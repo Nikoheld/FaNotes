@@ -2289,6 +2289,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun undo() {
+        val sheets = sheetImageHistory()
+        if (sheets.canUndo(session.undoStamp)) {
+            sheets.undo(session.changeCount)?.let { step -> updateWorksheetPlacement(step.worksheetId, record = false) { step.before } }
+            return
+        }
         val marks = pdfMarkHistory()
         if (marks.canUndo(session.undoStamp)) {
             marks.undo(readPdfMarks(markdown.value), session.changeCount)?.let { updateMarkdown(writePdfMarks(markdown.value, it)) }
@@ -2298,6 +2303,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun redo() {
+        val sheets = sheetImageHistory()
+        if (sheets.canRedo(session.undoStamp, session.changeCount)) {
+            sheets.redo()?.let { step -> updateWorksheetPlacement(step.worksheetId, record = false) { step.after } }
+            return
+        }
         val marks = pdfMarkHistory()
         if (marks.canRedo(session.undoStamp, session.changeCount)) {
             marks.redo(readPdfMarks(markdown.value))?.let { updateMarkdown(writePdfMarks(markdown.value, it)) }
@@ -2307,10 +2317,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Ink undo plus the PDF text marks ([ch.fasrv.fanotes.desk.PdfMarkHistory]). */
-    val canUndo: Boolean get() = session.canUndo || pdfMarkHistory().canUndo(session.undoStamp)
-    val canRedo: Boolean get() = session.canRedo || pdfMarkHistory().canRedo(session.undoStamp, session.changeCount)
+    val canUndo: Boolean get() = session.canUndo || sheetImageHistory().canUndo(session.undoStamp) || pdfMarkHistory().canUndo(session.undoStamp)
+    val canRedo: Boolean get() = session.canRedo || sheetImageHistory().canRedo(session.undoStamp, session.changeCount) || pdfMarkHistory().canRedo(session.undoStamp, session.changeCount)
 
     private val markHistory = ch.fasrv.fanotes.desk.PdfMarkHistory()
+    private val sheetHistory = ch.fasrv.fanotes.desk.SheetImageHistory()
 
     /** The mark history of the open note; it starts empty for another note or a replaced ink history. */
     private fun pdfMarkHistory(): ch.fasrv.fanotes.desk.PdfMarkHistory {
@@ -2467,29 +2478,52 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      * `placement` and `aspect` fields change; every other field of the record stays as stored.
      */
     fun nudgeWorksheetImage(id: String, dx: Double, dy: Double, dWidth: Double) {
+        updateWorksheetPlacement(id) { current ->
+            ch.fasrv.fanotes.desk.SheetImagePlacement(current.x + dx, current.y + dy, current.width + dWidth)
+        }
+    }
+
+    /** A finger drag ended: store [after] (the drag already clamped it) as one undo step. */
+    fun placeWorksheetImage(id: String, after: ch.fasrv.fanotes.desk.SheetImagePlacement) {
+        updateWorksheetPlacement(id) { after }
+    }
+
+    private fun updateWorksheetPlacement(
+        id: String,
+        record: Boolean = true,
+        change: (ch.fasrv.fanotes.desk.SheetImagePlacement) -> ch.fasrv.fanotes.desk.SheetImagePlacement,
+    ) {
         val note = open.value ?: return
         if (id !in note.worksheets) return
         val natural = backdrop.value.firstOrNull { it.worksheetId == id }?.bitmap
             ?.takeIf { !it.isRecycled && it.width > 0 }?.let { it.height.toDouble() / it.width }
+        val inkStamp = session.undoStamp
         viewModelScope.launch {
-            val changed = withContext(Dispatchers.IO) {
+            val step = withContext(Dispatchers.IO) {
                 val path = ".fanotes/worksheets/$id.json"
-                val raw = graph.vault.read(path)?.decodeToString() ?: return@withContext false
-                val root = parseJson(raw) as? JsonValue.Obj ?: return@withContext false
-                val current = ch.fasrv.fanotes.desk.readSheetPlacement(root) ?: return@withContext false
-                val next = ch.fasrv.fanotes.desk.clampSheetPlacement(
-                    ch.fasrv.fanotes.desk.SheetImagePlacement(current.x + dx, current.y + dy, current.width + dWidth),
-                )
+                val raw = graph.vault.read(path)?.decodeToString() ?: return@withContext null
+                val root = parseJson(raw) as? JsonValue.Obj ?: return@withContext null
+                val current = ch.fasrv.fanotes.desk.readSheetPlacement(root) ?: return@withContext null
+                val next = ch.fasrv.fanotes.desk.clampSheetPlacement(change(current))
                 ch.fasrv.fanotes.desk.writeSheetPlacement(root, next, ch.fasrv.fanotes.desk.readSheetAspect(root) ?: natural)
                 root.put("updatedAt", ch.fasrv.fanotes.json.jsonString(isoNow()))
                 graph.vault.write(path, root.stringify().encodeToByteArray())
-                true
+                ch.fasrv.fanotes.desk.SheetImageHistory.Step(id, current, next)
             }
-            if (!changed) return@launch
+            // Reload either way: after a failed write it also drops the drag preview.
             loadBackdrop(note)
+            if (step == null) return@launch
+            if (record) sheetImageHistory().record(step, inkStamp)
             noteChanged()
             graph.engine.notifyLocalChange()
         }
+    }
+
+    private fun sheetImageHistory(): ch.fasrv.fanotes.desk.SheetImageHistory {
+        val note = open.value
+        val key = note?.let { "${it.path}#${session.generation}" }
+        if (sheetHistory.key != key) sheetHistory.reset(key)
+        return sheetHistory
     }
 
     fun removeWorksheet(id: String) {

@@ -14,7 +14,7 @@ const css = read('src/styles.css')
 
 assert.match(app, /<div className="sidebar-search"[\s\S]*?<span className="sidebar-fold-slot" ref=\{setFoldSlot\} \/>\s*<\/div>/, 'slot lives inside the search row')
 assert.match(app, /foldSlot=\{foldSlot\}/)
-assert.match(tree, /createPortal\(foldButton, foldSlot\)/)
+assert.match(tree, /createPortal\(<>\{sortButton\}\{folderList\.length > 0 && foldButton\}<\/>, foldSlot\)/)
 assert.match(tree, /foldSlot \? null : <span>\{foldLabel\}<\/span>/, 'icon only in the search row')
 assert.match(tree, /aria-label=\{foldLabel\}/)
 

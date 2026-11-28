@@ -812,10 +812,11 @@ export type FaNotesApi = {
   importWorksheet: () => Promise<WorksheetDocument | null>
   importWorksheetFromData?: (payload: { name: string; mimeType: string; bytes: Uint8Array }) => Promise<WorksheetDocument>
   importPdfNote: (parentPath?: string) => Promise<CreateResult | null>
-  /** Desktop only: Word/PowerPoint file in the vault -> PDF note next to it (reuses an earlier conversion). */
-  importOfficeDocument?: (relativePath: string, options?: { reconvert?: boolean }) => Promise<OfficeImportResult>
+  /** Desktop only: Word/PowerPoint file in the vault -> PDF note next to it (reuses an earlier conversion). `lookupOnly` never converts and resolves null when there is no PDF note yet. */
+  importOfficeDocument?: (relativePath: string, options?: { reconvert?: boolean; lookupOnly?: boolean }) => Promise<OfficeImportResult>
   readOfficeSource?: (pdfRelativePath: string) => Promise<OfficeSourceStatus | null>
   /** Saves edited PDF bytes (page subset / new order) as a new PDF note. Desktop only. */
+  importDroppedFile?: (payload: { name: string; bytes: Uint8Array; parentPath?: string }) => Promise<{ relativePath: string; kind: 'pdf' | 'note' | 'office' }>
   createPdfNoteFromBytes?: (payload: { bytes: Uint8Array; name: string; parentPath?: string }) => Promise<CreateResult>
   /** Asks for a OneNote file, converts it and returns the page tree to choose from (null when cancelled). */
   importOneNote: () => Promise<OneNoteScan | null>
