@@ -766,7 +766,10 @@ export type FaNotesApi = {
   /** Copies a folder with everything in it (notes, sidecars, images) next to it as "<name> Kopie"; desktop only. */
   duplicateFolder?: (relativePath: string) => Promise<{ relativePath: string }>
   moveEntry: (relativePath: string, destFolder?: string | null) => Promise<string>
-  trashEntry: (relativePath: string) => Promise<void>
+  /** Resolves to an undo token (desktop) when the entry can be restored shortly afterwards. */
+  trashEntry: (relativePath: string) => Promise<string | null | void>
+  /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
+  restoreTrashed?: (token: string) => Promise<string[]>
   search: (query: string) => Promise<SearchHit[]>
   saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; noteRelativePath?: string }) => Promise<DrawingAsset>
   listDrawings: () => Promise<DrawingLibraryItem[]>

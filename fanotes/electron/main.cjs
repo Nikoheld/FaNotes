@@ -61,6 +61,7 @@ const { defaultPenOnlyForPlatform } = require('./ink-defaults.cjs')
 const officeConvert = require('./office-convert.cjs')
 const officeEngines = require('./office-engines.cjs')
 const shellState = require('./shell-state.cjs')
+const trashUndo = require('./trash-undo.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource } = require('./officeSource.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
@@ -342,6 +343,7 @@ const IPC = Object.freeze({
   duplicateFolder: 'fanotes:duplicate-folder',
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
+  restoreTrashed: 'fanotes:restore-trashed',
   search: 'fanotes:search',
   saveDrawing: 'fanotes:save-drawing',
   listDrawings: 'fanotes:list-drawings',
@@ -3671,7 +3673,7 @@ function mutatesVaultStructure(channel) {
 }
 
 // Channels that add, remove or move entries. The watcher rescans right after them.
-const STRUCTURAL_IPC = /^fanotes:(create-|convert-famd|story-create$|rename-entry$|move-entry$|trash-entry$|import-|delete-worksheet$|set-folder-locations$|select-vault$|share-open$)/
+const STRUCTURAL_IPC = /^fanotes:(create-|convert-famd|story-create$|rename-entry$|move-entry$|trash-entry$|restore-trashed$|import-|delete-worksheet$|set-folder-locations$|select-vault$|share-open$)/
 
 function handle(channel, listener) {
   const mutating = mutatesVaultStructure(channel)
@@ -5041,6 +5043,7 @@ function registerIpcHandlers() {
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultPath(relativePath)
     const mutationBarrier = beginFileMutationBarrier(initial.target, { recursive: true })
+    let undoToken = null
 
     try {
       await mutationBarrier.waitForPrecedingOperations()
@@ -5050,6 +5053,15 @@ function registerIpcHandlers() {
       }
       const trashedRelativePath = logicalIdentity(root, target)
       const trashedInfo = await fsp.lstat(target)
+      // Keep a private copy for a short undo window (null when too large: no undo is offered).
+      undoToken = await trashUndo.snapshot(trashUndoDir(), [
+        { relativePath: trashedRelativePath, absolutePath: target },
+        ...(trashedInfo.isFile() && isNoteExtension(path.extname(trashedRelativePath).toLocaleLowerCase('en-US'))
+          ? (await Promise.all(companionPaths(trashedRelativePath).map(async (rel) => {
+            try { return { relativePath: rel, absolutePath: (await resolveVaultPath(rel, { expected: 'file' })).target } } catch { return null }
+          }))).filter(Boolean)
+          : []),
+      ])
       await shell.trashItem(target)
       if (trashedInfo.isDirectory()) {
         const map = folderLocationMap(root)
@@ -5083,9 +5095,14 @@ function registerIpcHandlers() {
       await rewritePageTextSidecars(root, trashedRelativePath, null).catch((error) => {
         console.warn('FaNotes: Seitentext konnte nicht nachgeführt werden:', error?.message ?? error)
       })
+      return undoToken
     } finally {
       mutationBarrier.release()
     }
+  })
+  handle(IPC.restoreTrashed, async (_event, token) => {
+    await ensureBootstrap()
+    return trashUndo.restore(trashUndoDir(), token, async (relativePath) => (await resolveVaultPath(relativePath, { allowMissing: true })).target)
   })
 
   const RECOGNITION_MODEL_RELATIVE = '.fanotes/recognition-model.json'
@@ -6901,6 +6918,7 @@ function applyThemeToShell(theme) {
 }
 
 // Window geometry and UI zoom survive restarts. Stored next to the theme hint, read before the settings exist.
+const trashUndoDir = () => path.join(app.getPath('userData'), 'undo-trash')
 const windowStatePath = () => path.join(app.getPath('userData'), 'window-state.json')
 function readWindowState() {
   try {

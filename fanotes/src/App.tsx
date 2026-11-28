@@ -1681,7 +1681,7 @@ export default function App({ startupBootstrap }: AppProps) {
     if (kind === 'error') diagnosticLog.record({ at: Date.now(), kind: 'error', message })
     const id = ++toastCounter.current
     // The same message again (a retry, a repeated save error) replaces the old toast instead of stacking a copy.
-    setToasts((current) => [...current.filter((item) => !(item.message === message && item.kind === kind)).slice(-3), { id, kind, message, ...(action ? { action } : {}) }])
+    setToasts((current) => [...current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind)).slice(-3), { id, kind, message, ...(action ? { action } : {}) }])
     window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : kind === 'error' ? 6500 : 4000)
   }, [])
 
@@ -4384,7 +4384,7 @@ export default function App({ startupBootstrap }: AppProps) {
       mutatingEntryPathsRef.current.add(path)
       setMutatingEntryPaths((current) => current.includes(path) ? current : [...current, path])
       mutationMarked = true
-      await window.fanotes.trashEntry(path)
+      const undoToken = await window.fanotes.trashEntry(path)
       syncEngine.markDeleted(path)
       if (session !== vaultSessionGenerationRef.current) return
       remapNotePaperPaths(path, null)
@@ -4409,7 +4409,24 @@ export default function App({ startupBootstrap }: AppProps) {
         return remaining[Math.min(Math.max(previousIndex, 0), remaining.length - 1)]?.path ?? null
       })
       await refreshTree()
-      toast('In den Papierkorb verschoben.', 'success')
+      const restoreTrashed = window.fanotes.restoreTrashed
+      if (typeof undoToken === 'string' && restoreTrashed) {
+        toast('In den Papierkorb verschoben.', 'success', {
+          label: 'Rückgängig',
+          run: () => {
+            void restoreTrashed(undoToken)
+              .then(async (restored) => {
+                await refreshTree()
+                toast('Wiederhergestellt.', 'success')
+                const first = restored[0]
+                if (first && /\.(md|famd|pdf)$/iu.test(first)) void openNoteRef.current(first)
+              })
+              .catch((error) => toast(error instanceof Error ? error.message : 'Wiederherstellen fehlgeschlagen.', 'error'))
+          },
+        })
+      } else {
+        toast('In den Papierkorb verschoben.', 'success')
+      }
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
         toast(error instanceof Error ? error.message : 'Der Eintrag konnte nicht in den Papierkorb verschoben werden.', 'error')
@@ -6658,7 +6675,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const shortcutOverviewActions = useMemo<PaletteAction[]>(() => [
     ...paletteActions.filter((action) => action.shortcut),
     ...EXTRA_SHORTCUTS.map((entry) => ({ id: `extra:${entry.shortcut}`, label: entry.label, shortcut: entry.shortcut, group: entry.group, keywords: entry.keywords, run: () => {} })),
-  ], [paletteActions])
+  ].sort((left, right) => left.group.localeCompare(right.group, 'de')), [paletteActions])
 
   const closePalette = useCallback(() => {
     setPaletteOpen(false)
@@ -7074,7 +7091,7 @@ export default function App({ startupBootstrap }: AppProps) {
           {updateState.status === 'error' && updateState.failedPhase === 'download' && <button type="button" className="update-ready-button is-failed" title="Update-Download fehlgeschlagen. Details und erneut versuchen" onClick={() => openSettings('updates')}><CircleAlert size={12} /> Update fehlgeschlagen</button>}
           {addonState.statusItems.map((item) => item.clickable ? <button key={`${item.addonId}/${item.id}`} type="button" className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore onClick={() => addonRuntime.clickStatusItem(item.addonId, item.id)}>{item.text}</button> : <span key={`${item.addonId}/${item.id}`} className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore>{item.text}</span>)}
           {addonState.panels.length > 0 && !addonState.dockOpen && <button type="button" className="addon-status-item addon-status-item--dock" title="Add-on-Panels einblenden" onClick={() => addonRuntime.setDockOpen(true)}><Puzzle size={12} /> {addonState.panels.length}</button>}
-          {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status}`} title={`Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync')}>{syncState.status === 'syncing' ? <LoaderCircle className="spin" size={12} /> : syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'paused' ? 'Sync pausiert' : 'Synchron'}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
+          {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status}`} title={syncState.status === 'offline' ? 'Offline: Keine Verbindung zum Sync-Server. Deine Änderungen bleiben auf diesem Gerät und werden automatisch übertragen, sobald die Verbindung wieder steht. Klicken, um es jetzt erneut zu versuchen.' : syncState.status === 'error' ? `Sync-Fehler${syncState.error ? `: ${syncState.error}` : ''}. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen.` : `Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => { if (syncState.status === 'offline' || syncState.status === 'error') void syncEngine.syncNow('manual'); else openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync') }}>{syncState.status === 'syncing' ? <LoaderCircle className="spin" size={12} /> : syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'paused' ? 'Sync pausiert' : 'Synchron'}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
           {(() => {
             const saveText = shownSaveState === 'saved' ? 'Gespeichert' : shownSaveState === 'saving' ? 'Speichert …' : (activeHeld ? 'Nicht gespeichert' : 'Speicherfehler')
             return (
