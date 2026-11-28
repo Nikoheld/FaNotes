@@ -29,6 +29,7 @@ import {
   FileUp,
   History,
   FolderOpen,
+  FolderTree,
   FolderPlus,
   Info,
   Keyboard,
@@ -317,7 +318,7 @@ import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } fr
 import { bestContrastText, ensureReadableColor } from './lib/colorContrast'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
-import type { AppSettings, BootstrapData, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
+import type { AppSettings, BootstrapData, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
 let loadedDrawingBoard: typeof import('./components/DrawingBoard').DrawingBoard | null = null
@@ -506,9 +507,10 @@ type TabContextMenuProps = {
   onCopyWikiLink: () => void
   onDuplicate: () => void
   onReveal: () => void
+  onRevealInTree: () => void
 }
 
-function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, canCloseRight, onClose, onOpenInSplit, onTogglePin, onCloseTab, onCloseOthers, onCloseRight, onCopyPath, onCopyWikiLink, onDuplicate, onReveal }: TabContextMenuProps) {
+function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, canCloseRight, onClose, onOpenInSplit, onTogglePin, onCloseTab, onCloseOthers, onCloseRight, onCopyPath, onCopyWikiLink, onDuplicate, onReveal, onRevealInTree }: TabContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
   const onMenuKeyDown = useMenuKeyboard(menuRef, true, onClose)
   useEffect(() => {
@@ -538,6 +540,7 @@ function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, c
       <button type="button" role="menuitem" onClick={run(onDuplicate)}><Files aria-hidden="true" size={15} /> Notiz duplizieren</button>
       <button type="button" role="menuitem" onClick={run(onCopyWikiLink)}><Link2 aria-hidden="true" size={15} /> Wiki-Link kopieren</button>
       <button type="button" role="menuitem" onClick={run(onCopyPath)}><Copy aria-hidden="true" size={15} /> Pfad kopieren</button>
+      <button type="button" role="menuitem" onClick={run(onRevealInTree)}><FolderTree aria-hidden="true" size={15} /> Im Dateibaum zeigen</button>
       <button type="button" role="menuitem" onClick={run(onReveal)}>{isWeb ? <Download aria-hidden="true" size={15} /> : <FolderOpen aria-hidden="true" size={15} />} {isWeb ? 'Herunterladen' : 'Im Dateimanager zeigen'}</button>
       <span className="file-tree__menu-separator" role="separator" />
       <button type="button" role="menuitem" disabled={pinned} onClick={run(onCloseTab)}><X aria-hidden="true" size={15} /> Schließen</button>
@@ -826,6 +829,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null)
   const [officeBusy, setOfficeBusy] = useState<{ path: string; reconvert: boolean } | null>(null)
   const officeBusyRef = useRef<string | null>(null)
+  const officeToastedRef = useRef<Set<string>>(new Set())
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [tabs, setTabs] = useState<NoteTab[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
@@ -2160,7 +2164,11 @@ export default function App({ startupBootstrap }: AppProps) {
           vaultStructureRevisionRef.current += 1
           try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach der Umwandlung nicht aktualisiert werden:', error) }
         }
-        if (result.created) toast('Als PDF-Notiz geöffnet. Das Original bleibt unverändert.', 'success')
+        // Only the conversion that made the PDF note says so, never a later reopen.
+        if (result.created && !officeToastedRef.current.has(result.pdfPath)) {
+          officeToastedRef.current.add(result.pdfPath)
+          toast('Als PDF-Notiz geöffnet. Das Original bleibt unverändert.', 'success')
+        }
         return await openNoteRef.current(result.pdfPath)
       } catch (error) {
         if (officeSession === vaultSessionGenerationRef.current) {
@@ -2252,6 +2260,56 @@ export default function App({ startupBootstrap }: AppProps) {
       setOfficeBusy(null)
     }
   }, [openNote, refreshTree, toast])
+
+  /** Shows a row in the sidebar tree (opens the sidebar, expands the folders, scrolls). */
+  const revealInTree = useCallback((path: string) => {
+    setSidebarVisible(true)
+    setRevealPath(null)
+    window.requestAnimationFrame(() => setRevealPath(path))
+  }, [])
+
+  /** Context menu of a .docx/.pptx: jump to the PDF note made from it without converting anything. */
+  const showOfficePdf = useCallback(async (sourcePath: string) => {
+    const lookup = window.fanotes.importOfficeDocument
+    if (!lookup) return
+    try {
+      const result = await lookup(sourcePath, { lookupOnly: true }) as OfficeImportResult | null
+      if (!result) {
+        toast('Aus diesem Dokument gibt es noch keine PDF-Notiz. Öffne es einmal, um sie zu erstellen.', 'info')
+        return
+      }
+      revealInTree(result.pdfPath)
+    } catch (error) {
+      toast(error instanceof Error && error.message ? error.message : 'Das PDF konnte nicht gefunden werden.', 'error')
+    }
+  }, [revealInTree, toast])
+
+  /** Files dragged from the file manager onto the tree (or a folder in it). */
+  const importDroppedFiles = useCallback(async (files: File[], destFolder: string) => {
+    const importFile = window.fanotes.importDroppedFile
+    if (!importFile || !files.length) return
+    const session = vaultSessionGenerationRef.current
+    vaultStructureRevisionRef.current += 1
+    const parentPath = destFolder && folderPaths(tree).has(destFolder) ? destFolder : undefined
+    const imported: Array<{ relativePath: string; kind: 'pdf' | 'note' | 'office' }> = []
+    const failed: string[] = []
+    let lastError = ''
+    for (const file of files.slice(0, 50)) {
+      try {
+        imported.push(await importFile({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), parentPath }))
+      } catch (error) {
+        failed.push(file.name)
+        lastError = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : ''
+      }
+    }
+    if (session !== vaultSessionGenerationRef.current) return
+    vaultStructureRevisionRef.current += 1
+    try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach dem Import nicht aktualisiert werden:', error) }
+    if (imported.length === 1 && imported[0].kind !== 'office') await openNote(imported[0].relativePath)
+    else if (imported.length) revealInTree(imported[0].relativePath)
+    if (imported.length) toast(imported.length === 1 ? uiText(`„${fileName(imported[0].relativePath)}“ importiert.`, `Imported “${fileName(imported[0].relativePath)}”.`) : uiText(`${imported.length} Dateien importiert.`, `${imported.length} files imported.`), 'success')
+    if (failed.length) toast((failed.length === 1 ? uiText(`„${failed[0]}“ konnte nicht importiert werden.`, `“${failed[0]}” could not be imported.`) : uiText(`${failed.length} Dateien konnten nicht importiert werden.`, `${failed.length} files could not be imported.`)) + (lastError ? ` ${lastError}` : ''), 'error')
+  }, [openNote, refreshTree, revealInTree, toast, tree])
 
   /**
    * Bring back the tabs, pins and split the vault was left with. The active
@@ -7146,6 +7204,9 @@ export default function App({ startupBootstrap }: AppProps) {
                 onRename={renameEntry}
                 onMove={moveEntry}
                 onTrash={trashEntry}
+                onDropFiles={window.fanotes.importDroppedFile ? importDroppedFiles : undefined}
+                onOfficeReconvert={window.fanotes.importOfficeDocument ? (path) => void reconvertOffice(path) : undefined}
+                onOfficeShowPdf={window.fanotes.importOfficeDocument ? (path) => void showOfficePdf(path) : undefined}
                 onDuplicate={(path) => void duplicateNote(path)}
                 onDuplicateFolder={window.fanotes.duplicateFolder ? (path) => void duplicateFolder(path) : undefined}
                 onCopyWikiLink={copyWikiLink}
@@ -7252,6 +7313,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onCopyWikiLink={() => copyWikiLink(menuTab.path)}
                 onDuplicate={() => void duplicateNote(menuTab.path)}
                 onReveal={() => void window.fanotes.revealInFolder(menuTab.path)}
+                onRevealInTree={() => revealInTree(menuTab.path)}
               />
             )
           })()}

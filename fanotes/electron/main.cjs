@@ -370,6 +370,7 @@ const IPC = Object.freeze({
   importOfficeDocument: 'fanotes:import-office-document',
   readOfficeSource: 'fanotes:read-office-source',
   createPdfNoteFromBytes: 'fanotes:create-pdf-note-from-bytes',
+  importDroppedFile: 'fanotes:import-dropped-file',
   importOneNote: 'fanotes:import-onenote',
   importOneNotePages: 'fanotes:import-onenote-pages',
   cancelOneNoteImport: 'fanotes:cancel-onenote-import',
@@ -5899,6 +5900,48 @@ function registerIpcHandlers() {
     return createPdfNoteFromSource(source, payload?.parentPath, name)
   })
 
+  // A file dragged from the file manager onto the tree: PDF -> PDF note, Markdown/text -> note, Word/PowerPoint -> copied
+  // next to the notes (converted on first open). Everything else is refused with a readable message.
+  handle(IPC.importDroppedFile, async (_event, payload) => {
+    await ensureBootstrap()
+    const rawName = typeof payload?.name === 'string' ? payload.name : ''
+    const extension = path.extname(rawName).toLocaleLowerCase('en-US')
+    const parentPath = typeof payload?.parentPath === 'string' ? payload.parentPath : ''
+    if (extension === '.pdf') {
+      const format = WORKSHEET_FORMATS.get('.pdf')
+      if (!format) throw new Error('PDF-Notizen sind in dieser Version nicht verfügbar.')
+      const source = coerceWorksheetBytes(payload?.bytes, format.maxBytes)
+      if (!source.length) throw new Error('Das PDF ist leer.')
+      validateWorksheetBytes(source, '.pdf')
+      const created = await createPdfNoteFromSource(source, parentPath, rawName)
+      return { relativePath: created.relativePath, kind: 'pdf' }
+    }
+    const isText = extension === '.md' || extension === '.markdown' || extension === '.txt'
+    const isOffice = extension === '.docx' || extension === '.pptx'
+    if (!isText && !isOffice) throw new Error('Dieser Dateityp lässt sich nicht importieren. Unterstützt: PDF, Markdown, Text, Word und PowerPoint.')
+    const bytes = coerceWorksheetBytes(payload?.bytes, isOffice ? officeConvert.MAX_OFFICE_BYTES : MAX_TEXT_BYTES)
+    if (!bytes.length) throw new Error('Die Datei ist leer.')
+    const normalizedParent = parentPath ? normalizeRelativePath(parentPath, { allowRoot: true }).split(path.sep).join('/') : ''
+    const { root, target: parentTarget } = await resolveVaultPath(normalizedParent, { allowRoot: true, expected: 'directory', asContent: true })
+    const stem = splitName(path.basename(rawName)).stem
+    const desiredName = safeEntryName(`${stem}${extension === '.txt' ? '.md' : extension}`, localizeText('Unbenannte Notiz', currentUiLanguage()))
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const candidate = await availableName(parentTarget, desiredName)
+      const absolutePath = path.join(parentTarget, candidate)
+      try {
+        const text = isText ? Buffer.from(bytes).toString('utf8') : null
+        await queueFileWrite(absolutePath, async () => atomicWrite(absolutePath, isText ? text : bytes, { mode: 0o600, exclusive: true, ...(isText ? { encoding: 'utf8' } : {}) }))
+        const info = await fsp.lstat(absolutePath)
+        const entry = folderLocations.assignLogical(entryFromStat(root, absolutePath, info), normalizedParent, candidate)
+        if (isText) await writeFamdCompanion(entry.relativePath, text).catch((error) => console.warn('FaNotes: .famd-Begleiter zur importierten Notiz fehlte:', error?.message ?? error))
+        return { relativePath: entry.relativePath, kind: isText ? 'note' : 'office' }
+      } catch (error) {
+        if (error?.code !== 'EEXIST') throw error
+      }
+    }
+    throw new Error('Es konnte kein eindeutiger Dateiname erzeugt werden.')
+  })
+
   async function createPdfNoteFromSource(source, rawParentPath, fileNameHint) {
     const parentPath = typeof rawParentPath === 'string' ? rawParentPath : ''
     const normalizedParent = parentPath ? normalizeRelativePath(parentPath, { allowRoot: true }).split(path.sep).join('/') : ''
@@ -6012,6 +6055,8 @@ function registerIpcHandlers() {
     const info = await fsp.lstat(target)
     if (!info.isFile() || info.isSymbolicLink()) throw new Error('Die Datei ist keine reguläre Datei.')
     const linked = await findLinkedOfficePdf(relativePath, format)
+    // "Show the PDF": only look the conversion up, never start one.
+    if (options.lookupOnly === true) return linked ? { pdfPath: linked.pdfPath, created: false, changed: officeSourceChanged(linked.source, info), engine: linked.source.engine, fallback: linked.source.engine === 'builtin' } : null
     if (linked && options.reconvert !== true) {
       return { pdfPath: linked.pdfPath, created: false, changed: officeSourceChanged(linked.source, info), engine: linked.source.engine, fallback: linked.source.engine === 'builtin' }
     }
@@ -6039,9 +6084,12 @@ function registerIpcHandlers() {
   handle(IPC.importOfficeDocument, async (_event, rawPath, options) => {
     const key = typeof rawPath === 'string' ? rawPath : ''
     const reconvert = options?.reconvert === true
-    const running = !reconvert && officeJobs.get(key)
-    if (running) return running
-    const job = importOfficeDocument(rawPath, { reconvert })
+    const lookupOnly = options?.lookupOnly === true
+    // A second open that joins a running conversion did not create anything itself (no second "converted" toast).
+    const running = !reconvert && !lookupOnly && officeJobs.get(key)
+    if (running) return running.then((result) => (result && result.created ? { ...result, created: false } : result))
+    const job = importOfficeDocument(rawPath, { reconvert, lookupOnly })
+    if (lookupOnly) return job
     officeJobs.set(key, job)
     try {
       return await job
