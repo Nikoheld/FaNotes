@@ -30,6 +30,7 @@ assert.match(handler, /event\.shiftKey \? 0\.02 : 0\.004/)
 assert.match(handler, /nudgeSelectedInk\(arrow\[0\], arrow\[1\]\)/)
 assert.match(handler, /event\.key === 'Delete' \|\| event\.key === 'Backspace'[\s\S]{0,80}deleteSelectedInk\(\)/)
 assert.match(handler, /key\.toLowerCase\(\) === 'd'[\s\S]{0,80}copySelectedInk\(\)/)
+assert.doesNotMatch(handler, /ctrlKey \|\| event\.metaKey\) && event\.key\.toLowerCase\(\) === 'd'/, 'Ctrl+D is the app-wide Stift toggle')
 const nudge = board.slice(board.indexOf('const nudgeSelectedInk = useCallback('), board.indexOf('const beginSelectionRecognition'))
 assert.match(nudge, /undoRef\.current\.push\(/, 'a nudge is undoable')
 assert.match(nudge, /nudgeBurstRef/, 'a burst of key presses is one undo step')
@@ -46,10 +47,19 @@ for (const key of [
   'Zuletzt benutzte Farbe',
   'Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)',
   'Radierer: löscht den Buchstaben, den er wirklich berührt (E)',
-  'Handschrift einrahmen und dann verschieben (V) · Pfeiltasten schieben, Entf löscht, Strg+D dupliziert',
-  'Auswahl duplizieren (Strg+D)',
+  'Handschrift einrahmen und dann verschieben (V) · Pfeiltasten schieben, Entf löscht, D dupliziert',
+  'Auswahl duplizieren (D)',
   'Auswahl löschen (Entf)',
   'Stiftbreite (Tasten 1, 2, 3 für dünn, mittel, dick)',
 ]) assert.ok(en[key], `en.json has ${key}`)
 
+assert.match(handler, /event\.key\.toLowerCase\(\) === 'a' && tool === 'select'[\s\S]{0,80}selectAllInk\(\)/, 'Ctrl+A selects all ink in edit mode')
+assert.match(handler, /toolKey === 'h'[\s\S]{0,200}chooseArtBrush\(marker\)/, 'H picks the highlighter')
+assert.match(handler, /lassoOn && lassoIndexes\.length > 0 && \(event\.key === 'Delete'/, 'Delete removes the lasso selection')
+assert.match(board, /text: 'Nichts rückgängig zu machen\.'/)
+assert.match(board, /text: 'Nichts wiederherzustellen\.'/)
+assert.match(board, /className="lw-selection-actions" role="toolbar"/, 'quick actions sit on the selection')
+assert.match(board, /const recolorSelectedInk = useCallback\(/)
+for (const key of ['Nichts rückgängig zu machen.', 'Nichts wiederherzustellen.', 'Auswahl in der aktuellen Stiftfarbe färben', 'Auswahl bearbeiten']) assert.ok(en[key], key)
+assert.match(board, /keep keyboard shortcuts alive\.\n\s*queueMicrotask\(\(\) => boardRef\.current\?\.focus/, 'focus returns to the board after deleting a selection')
 console.log(JSON.stringify({ toolKeys: true, selectionKeys: true, recentColors: true }))
