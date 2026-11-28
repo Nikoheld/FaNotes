@@ -58,8 +58,8 @@ async function convertOfficeToPdf({ bytes, kind, title = 'Dokument', scratchDir,
       try {
         if (engine === 'com') {
           const output = path.join(workDir, 'com-output.pdf')
-          const command = engines.buildComCommand(kind, input, output)
-          const result = await engines.runProcess({ ...command, timeoutMs: timeoutMs ?? engines.ENGINE_TIMEOUT_MS, platform })
+          const command = engines.buildComCommand(kind, input, output, { pidFile: path.join(workDir, 'office.pid') })
+          const result = await engines.runProcess({ ...command, pidFile: command.env[engines.PID_VAR], timeoutMs: timeoutMs ?? engines.ENGINE_TIMEOUT_MS, platform })
           if (result.code === engines.NOT_INSTALLED) { unavailable.add('com'); continue }
           if (result.code !== 0) throw new Error(result.timedOut ? 'Zeitüberschreitung' : result.output || result.error?.message || `Exit ${result.code}`)
           const pdf = await fsp.readFile(output)

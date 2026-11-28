@@ -60,6 +60,8 @@ const { isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entr
 const { defaultPenOnlyForPlatform } = require('./ink-defaults.cjs')
 const officeConvert = require('./office-convert.cjs')
 const officeEngines = require('./office-engines.cjs')
+const shellState = require('./shell-state.cjs')
+const trashUndo = require('./trash-undo.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource } = require('./officeSource.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
@@ -341,6 +343,7 @@ const IPC = Object.freeze({
   duplicateFolder: 'fanotes:duplicate-folder',
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
+  restoreTrashed: 'fanotes:restore-trashed',
   search: 'fanotes:search',
   saveDrawing: 'fanotes:save-drawing',
   listDrawings: 'fanotes:list-drawings',
@@ -424,6 +427,7 @@ const IPC = Object.freeze({
   requestClose: 'fanotes:request-close',
   captureWindow: 'fanotes:capture-window',
   setFullscreen: 'fanotes:window-fullscreen',
+  uiZoom: 'fanotes:ui-zoom',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
 })
@@ -3664,13 +3668,13 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$)/
+const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
 
 // Channels that add, remove or move entries. The watcher rescans right after them.
-const STRUCTURAL_IPC = /^fanotes:(create-|convert-famd|story-create$|rename-entry$|move-entry$|trash-entry$|import-|delete-worksheet$|set-folder-locations$|select-vault$|share-open$)/
+const STRUCTURAL_IPC = /^fanotes:(create-|convert-famd|story-create$|rename-entry$|move-entry$|trash-entry$|restore-trashed$|import-|delete-worksheet$|set-folder-locations$|select-vault$|share-open$)/
 
 function handle(channel, listener) {
   const mutating = mutatesVaultStructure(channel)
@@ -5040,6 +5044,7 @@ function registerIpcHandlers() {
     const requestedVaultGeneration = currentVaultGeneration
     const initial = await resolveVaultPath(relativePath)
     const mutationBarrier = beginFileMutationBarrier(initial.target, { recursive: true })
+    let undoToken = null
 
     try {
       await mutationBarrier.waitForPrecedingOperations()
@@ -5049,6 +5054,15 @@ function registerIpcHandlers() {
       }
       const trashedRelativePath = logicalIdentity(root, target)
       const trashedInfo = await fsp.lstat(target)
+      // Keep a private copy for a short undo window (null when too large: no undo is offered).
+      undoToken = await trashUndo.snapshot(trashUndoDir(), [
+        { relativePath: trashedRelativePath, absolutePath: target },
+        ...(trashedInfo.isFile() && isNoteExtension(path.extname(trashedRelativePath).toLocaleLowerCase('en-US'))
+          ? (await Promise.all(companionPaths(trashedRelativePath).map(async (rel) => {
+            try { return { relativePath: rel, absolutePath: (await resolveVaultPath(rel, { expected: 'file' })).target } } catch { return null }
+          }))).filter(Boolean)
+          : []),
+      ])
       await shell.trashItem(target)
       if (trashedInfo.isDirectory()) {
         const map = folderLocationMap(root)
@@ -5082,9 +5096,14 @@ function registerIpcHandlers() {
       await rewritePageTextSidecars(root, trashedRelativePath, null).catch((error) => {
         console.warn('FaNotes: Seitentext konnte nicht nachgeführt werden:', error?.message ?? error)
       })
+      return undoToken
     } finally {
       mutationBarrier.release()
     }
+  })
+  handle(IPC.restoreTrashed, async (_event, token) => {
+    await ensureBootstrap()
+    return trashUndo.restore(trashUndoDir(), token, async (relativePath) => (await resolveVaultPath(relativePath, { allowMissing: true })).target)
   })
 
   const RECOGNITION_MODEL_RELATIVE = '.fanotes/recognition-model.json'
@@ -6770,6 +6789,13 @@ function registerIpcHandlers() {
     trashItem: (target) => shell.trashItem(target),
     folderLocations: (root) => folderLocationMap(root),
   }))
+  handle(IPC.uiZoom, (event, action) => {
+    const contents = event.sender
+    const factor = shellState.nextZoomFactor(contents.getZoomFactor(), action === 'in' || action === 'out' ? action : 'reset')
+    contents.setZoomFactor(factor)
+    writeShellState({ uiZoom: factor })
+    return factor
+  })
   handle(IPC.setFullscreen, (event, on) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     if (!win || win.isDestroyed()) return false
@@ -6939,14 +6965,49 @@ function applyThemeToShell(theme) {
   try { fs.writeFileSync(themeHintPath(), JSON.stringify({ theme: known })) } catch { /* the hint is optional */ }
 }
 
+// Window geometry and UI zoom survive restarts. Stored next to the theme hint, read before the settings exist.
+const trashUndoDir = () => path.join(app.getPath('userData'), 'undo-trash')
+const windowStatePath = () => path.join(app.getPath('userData'), 'window-state.json')
+function readWindowState() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(windowStatePath(), 'utf8'))
+    return { raw, restored: shellState.restoreWindowState(raw, require('electron').screen.getAllDisplays().map((display) => display.workArea)) }
+  } catch { return { raw: {}, restored: null } }
+}
+let shellStateCache = {}
+function writeShellState(patch) {
+  shellStateCache = { ...shellStateCache, ...patch }
+  try { fs.writeFileSync(windowStatePath(), JSON.stringify(shellStateCache)) } catch { /* remembering is optional */ }
+}
+function trackWindowState(win, initial) {
+  let timer = null
+  const save = () => {
+    if (win.isDestroyed() || win.isFullScreen() || win.isMinimized()) return
+    const maximized = win.isMaximized()
+    // While maximized, keep the last normal bounds so un-maximizing returns to them.
+    writeShellState(maximized ? { maximized } : { ...win.getBounds(), maximized })
+  }
+  const later = () => { clearTimeout(timer); timer = setTimeout(save, 400); timer.unref?.() }
+  win.on('resize', later)
+  win.on('move', later)
+  win.on('maximize', later)
+  win.on('unmaximize', later)
+  win.on('close', () => { clearTimeout(timer); save() })
+  if (initial?.maximized) win.maximize()
+}
+
 async function createWindow() {
   const themeHint = readThemeHint()
+  const savedShell = readWindowState()
+  shellStateCache = savedShell.raw && typeof savedShell.raw === 'object' ? savedShell.raw : {}
+  const savedWindow = savedShell.restored
   applyThemeToShell(themeHint)
   allowWindowClose = false
   invalidateCloseWarningState()
   mainWindow = new BrowserWindow({
-    width: 1480,
-    height: 940,
+    width: savedWindow?.width ?? 1480,
+    height: savedWindow?.height ?? 940,
+    ...(savedWindow && 'x' in savedWindow ? { x: savedWindow.x, y: savedWindow.y } : {}),
     minWidth: 940,
     minHeight: 640,
     show: false,
@@ -6975,6 +7036,11 @@ async function createWindow() {
   })
   mainWindow.setMenuBarVisibility(false)
   forwardLockedSheetZoom(mainWindow.webContents)
+  trackWindowState(mainWindow, savedWindow)
+  mainWindow.webContents.on('did-finish-load', () => {
+    const factor = shellState.sanitizeZoomFactor(shellStateCache.uiZoom)
+    if (factor !== 1 && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomFactor(factor)
+  })
   const revealWindow = () => {
     if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isVisible()) return
     mainWindow.show()

@@ -43,6 +43,7 @@ const CHANNELS = Object.freeze({
   duplicateFolder: 'fanotes:duplicate-folder',
   moveEntry: 'fanotes:move-entry',
   trashEntry: 'fanotes:trash-entry',
+  restoreTrashed: 'fanotes:restore-trashed',
   search: 'fanotes:search',
   saveDrawing: 'fanotes:save-drawing',
   listDrawings: 'fanotes:list-drawings',
@@ -143,6 +144,7 @@ const CHANNELS = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  uiZoom: 'fanotes:ui-zoom',
   sheetZoom: 'fanotes:sheet-zoom',
   captureWindow: 'fanotes:capture-window',
   setFullscreen: 'fanotes:window-fullscreen',
@@ -194,6 +196,7 @@ const api = Object.freeze({
   duplicateFolder: (relativePath) => invoke(CHANNELS.duplicateFolder, relativePath),
   moveEntry: (relativePath, destFolder) => invoke(CHANNELS.moveEntry, relativePath, destFolder),
   trashEntry: (relativePath) => invoke(CHANNELS.trashEntry, relativePath),
+  restoreTrashed: (token) => invoke(CHANNELS.restoreTrashed, token),
   search: (query) => invoke(CHANNELS.search, query),
   saveDrawing: (payload) => invoke(CHANNELS.saveDrawing, payload),
   listDrawings: () => invoke(CHANNELS.listDrawings),
@@ -307,6 +310,7 @@ const api = Object.freeze({
   confirmClose: () => ipcRenderer.send(CHANNELS.confirmClose),
   cancelClose: () => ipcRenderer.send(CHANNELS.cancelClose),
   requestClose: () => ipcRenderer.send(CHANNELS.requestClose),
+  uiZoom: (action) => invoke(CHANNELS.uiZoom, action),
   onSheetZoom: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, direction) => callback(direction)

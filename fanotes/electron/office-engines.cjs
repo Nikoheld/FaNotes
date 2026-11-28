@@ -20,6 +20,7 @@ const OFFICE_KINDS = Object.freeze({
 const ENGINE_TIMEOUT_MS = 120_000
 const SRC_VAR = 'FANOTES_OFFICE_SRC'
 const DST_VAR = 'FANOTES_OFFICE_DST'
+const PID_VAR = 'FANOTES_OFFICE_PID_FILE'
 /** Exit code the scripts use for "this Office application is not installed". */
 const NOT_INSTALLED = 3
 
@@ -33,16 +34,38 @@ function isOfficeTempName(fileName) {
   return name.startsWith('~$') || name.startsWith('.') || name.startsWith('~WRL') || /^\.~lock\./u.test(name)
 }
 
+/**
+ * PowerShell lines that record the PID of the Office process this script started.
+ * They diff the running processes before and after New-Object: when COM attached
+ * to an instance the user already had open, no new PID appears and nothing is
+ * written, so a timeout can never kill the user's own Word/PowerPoint.
+ */
+function pidSnapshot(processName) {
+  return `$pidFile = $env:${PID_VAR}
+$before = @()
+try { $before = @(Get-Process -Name ${processName} -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) } catch {}
+`
+}
+function pidRecord(processName) {
+  return `  if ($pidFile) {
+    try {
+      $started = @(Get-Process -Name ${processName} -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id } | ForEach-Object { $_.Id })
+      if ($started.Count -eq 1) { Set-Content -LiteralPath $pidFile -Value $started[0] -Encoding ASCII }
+    } catch {}
+  }
+`
+}
+
 function wordScript() {
   return `$ErrorActionPreference = 'Stop'
 $src = $env:${SRC_VAR}
 $dst = $env:${DST_VAR}
 if (-not (Test-Path 'Registry::HKEY_CLASSES_ROOT\\Word.Application')) { exit ${NOT_INSTALLED} }
-$app = $null
+${pidSnapshot('WINWORD')}$app = $null
 $doc = $null
 try {
   $app = New-Object -ComObject Word.Application
-  $app.Visible = $false
+${pidRecord('WINWORD')}  $app.Visible = $false
   $app.DisplayAlerts = 0
   # msoAutomationSecurityForceDisable: macros never run.
   $app.AutomationSecurity = 3
@@ -65,11 +88,11 @@ function powerPointScript() {
 $src = $env:${SRC_VAR}
 $dst = $env:${DST_VAR}
 if (-not (Test-Path 'Registry::HKEY_CLASSES_ROOT\\PowerPoint.Application')) { exit ${NOT_INSTALLED} }
-$app = $null
+${pidSnapshot('POWERPNT')}$app = $null
 $presentation = $null
 try {
   $app = New-Object -ComObject PowerPoint.Application
-  # msoAutomationSecurityForceDisable: macros never run.
+${pidRecord('POWERPNT')}  # msoAutomationSecurityForceDisable: macros never run.
   $app.AutomationSecurity = 3
   # FileName, ReadOnly=msoTrue, Untitled=msoFalse, WithWindow=msoFalse
   $presentation = $app.Presentations.Open($src, -1, 0, 0)
@@ -86,13 +109,14 @@ try {
 }
 
 /** PowerShell invocation for a COM engine. The script travels as -EncodedCommand (UTF-16LE base64). */
-function buildComCommand(kind, sourcePath, outputPath, { powershell = 'powershell.exe' } = {}) {
+function buildComCommand(kind, sourcePath, outputPath, { powershell = 'powershell.exe', pidFile = null } = {}) {
   const script = kind === 'word' ? wordScript() : kind === 'powerpoint' ? powerPointScript() : null
   if (!script) throw new Error(`Unknown Office kind: ${kind}`)
   return {
     command: powershell,
     args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    env: { [SRC_VAR]: sourcePath, [DST_VAR]: outputPath },
+    env: { [SRC_VAR]: sourcePath, [DST_VAR]: outputPath, ...(pidFile ? { [PID_VAR]: pidFile } : {}) },
+    imageName: kind === 'word' ? 'WINWORD.EXE' : 'POWERPNT.EXE',
     script,
   }
 }
@@ -143,7 +167,16 @@ function planEngines({ kind, platform = process.platform, soffice = null, env = 
   return plan
 }
 
-function runProcess({ command, args, env = {}, timeoutMs = ENGINE_TIMEOUT_MS, cwd, platform = process.platform }) {
+/** PID a COM script recorded for the Office process it started; null when none or malformed. */
+function readOfficePid(pidFile) {
+  try {
+    const text = fs.readFileSync(pidFile, 'utf8').trim()
+    const pid = /^\d{1,9}$/u.test(text) ? Number(text) : 0
+    return pid > 4 ? pid : null
+  } catch { return null }
+}
+
+function runProcess({ command, args, env = {}, timeoutMs = ENGINE_TIMEOUT_MS, cwd, platform = process.platform, pidFile = null, imageName = null }) {
   return new Promise((resolve) => {
     let settled = false
     let output = ''
@@ -164,6 +197,9 @@ function runProcess({ command, args, env = {}, timeoutMs = ENGINE_TIMEOUT_MS, cw
       try {
         if (platform === 'win32' && child.pid) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {})
         else child.kill('SIGKILL')
+        // The PowerShell kill leaves an Office instance it started running: end that one too (never a user's own).
+        const officePid = platform === 'win32' && pidFile && imageName ? readOfficePid(pidFile) : null
+        if (officePid) spawn('taskkill', ['/PID', String(officePid), '/F', '/FI', `IMAGENAME eq ${imageName}`], { windowsHide: true, stdio: 'ignore' }).on('error', () => {})
       } catch { /* already gone */ }
       finish({ code: -1, timedOut: true })
     }, timeoutMs)
@@ -175,6 +211,6 @@ function runProcess({ command, args, env = {}, timeoutMs = ENGINE_TIMEOUT_MS, cw
 }
 
 module.exports = {
-  OFFICE_KINDS, ENGINE_TIMEOUT_MS, SRC_VAR, DST_VAR, NOT_INSTALLED,
+  OFFICE_KINDS, ENGINE_TIMEOUT_MS, SRC_VAR, DST_VAR, PID_VAR, NOT_INSTALLED, readOfficePid,
   officeKindOf, isOfficeTempName, buildComCommand, buildSofficeCommand, sofficeCandidates, findSoffice, planEngines, runProcess,
 }

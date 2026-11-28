@@ -18,6 +18,7 @@ on:
       - 'fanotes/scripts/check-sheet-images.mjs'
       - 'fanotes/scripts/check-tth-flow.mjs'
       - 'fanotes/scripts/check-office-to-pdf.mjs'
+      - 'fanotes/scripts/check-qol-shell.mjs'
       - 'fanotes/scripts/electron-test-stub.cjs'
       - 'fanotes/scripts/lib/desktop-flow.mjs'
       - '.github/workflows/desktop-flows.yml'
@@ -73,3 +74,5 @@ jobs:
         run: npm run check:tth-flow || { echo "::warning::tth flow check failed once; retrying"; npm run check:tth-flow; }
       - name: Word and PowerPoint files (convert to PDF note, reuse, changed original, zip bombs)
         run: npm run check:office-to-pdf-desktop || { echo "::warning::office to pdf check failed once; retrying"; npm run check:office-to-pdf-desktop; }
+      - name: Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)
+        run: npm run check:qol-shell
