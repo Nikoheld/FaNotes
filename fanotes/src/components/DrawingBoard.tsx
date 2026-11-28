@@ -1070,6 +1070,15 @@ const paperLabel: Record<PaperStyle, string> = Object.fromEntries(
 ) as Record<PaperStyle, string>
 
 const colorChoices = ['#191c24', '#3d52d5', '#7654d6', '#d74769', '#df7627', '#138d75']
+/** Keys 1-3 pick a thin, medium or thick pen. */
+const PEN_WIDTH_PRESETS: Record<string, number> = { 1: 2, 2: 4, 3: 8 }
+const RECENT_COLORS_KEY = 'fanotes.ink.recentColors'
+function readRecentColors(): string[] {
+  try {
+    const parsed = JSON.parse(globalThis.localStorage?.getItem(RECENT_COLORS_KEY) ?? '[]')
+    return Array.isArray(parsed) ? parsed.filter((color): color is string => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)).slice(0, 5) : []
+  } catch { return [] }
+}
 /** Drawing colours for the Wacom quick menu ring (Textmarker yellow first). */
 const QUICK_ART_COLORS = ['#f2b735', '#77ad3a', '#21a8c7', '#e5489a', '#f06c32', '#6548dc', '#d83b52', '#17191f']
 const artColorChoices = [
@@ -1968,6 +1977,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const laserLiveRef = useRef(false)
   const laserPressedRef = useRef(false)
   const [penColor, setPenColor] = useState(settings.penColor)
+  const [recentColors, setRecentColors] = useState<string[]>(readRecentColors)
   const [penWidth, setPenWidth] = useState(settings.penWidth)
   const [paperStyle, setPaperStyle] = useState(pagePaperStyle ?? settings.paperStyle)
   const [sourceHeight, setSourceHeight] = useState(WRITE_SLACK_HEIGHT)
@@ -2142,6 +2152,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const selectedStrokeIndexesRef = useRef<number[]>([])
   const inkDragRef = useRef<{ kind: 'move' | 'scale'; startX: number; startY: number; origin: SelectionRect; committed: boolean } | null>(null)
   const selectionOriginRef = useRef<InkStroke[] | null>(null)
+  const nudgeBurstRef = useRef(false)
+  const nudgeBurstTimerRef = useRef(0)
   const selectionMovedRef = useRef(false)
   const eraserAnchorRef = useRef<StrokePoint | null>(null)
   const [recognitionScope, setRecognitionScope] = useState<RecognitionScope>('page')
@@ -8712,6 +8724,26 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     fitPageToInk()
   }, [fitPageToInk, scheduleRedraw, setDirty, updateHistoryState])
 
+  /** Arrow keys move the selected ink by a small step (Shift: bigger); one undo step per burst of key presses. */
+  const nudgeSelectedInk = useCallback((dx: number, dy: number) => {
+    const indexes = selectedStrokeIndexesRef.current
+    if (!indexes.length) return
+    if (!selectionMovedRef.current || !nudgeBurstRef.current) {
+      undoRef.current.push(selectionOriginRef.current && !selectionMovedRef.current
+        ? selectionOriginRef.current
+        : inkEditUndoSnapshot(strokesRef.current))
+      if (undoRef.current.length > 80) undoRef.current.shift()
+      redoRef.current = []
+      selectionOriginRef.current = null
+      selectionMovedRef.current = true
+    }
+    nudgeBurstRef.current = true
+    window.clearTimeout(nudgeBurstTimerRef.current)
+    nudgeBurstTimerRef.current = window.setTimeout(() => { nudgeBurstRef.current = false }, 700)
+    commitTransformedInk(moveInkSelection(strokesRef.current, indexes, dx, dy))
+    setSelectionRect((current) => current && { ...current, x: clamp(current.x + dx), y: clamp(current.y + dy, 0, 8) })
+  }, [commitTransformedInk])
+
   const beginSelectionRecognition = useCallback(() => {
     if (!settings.experimentalHandwritingToText) {
       setNotice({ kind: 'info', text: 'Handschrift zu Text ist experimentell und in den Einstellungen ausgeschaltet.' })
@@ -9566,6 +9598,41 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     if (handleDraftingKey(event)) return
+    const typing = keyTarget instanceof HTMLElement && (keyTarget.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(keyTarget.tagName))
+    const hasInkSelection = selectionPurpose === 'edit' && Boolean(selectionRect) && !selectionMode && selectedStrokeIndexesRef.current.length > 0
+    if (!typing && hasInkSelection && !event.altKey) {
+      const step = event.shiftKey ? 0.02 : 0.004
+      const arrows: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }
+      const arrow = !(event.ctrlKey || event.metaKey) ? arrows[event.key] : undefined
+      if (arrow) {
+        event.preventDefault()
+        nudgeSelectedInk(arrow[0], arrow[1])
+        return
+      }
+      if (event.key === 'Delete' || event.key === 'Backspace') {
+        event.preventDefault()
+        deleteSelectedInk()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd') {
+        event.preventDefault()
+        copySelectedInk()
+        return
+      }
+    }
+    if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.repeat) {
+      const toolKey = event.key.toLowerCase()
+      if (toolKey === 'p') { event.preventDefault(); activateWriting(); return }
+      if (toolKey === 'e') { event.preventDefault(); if (tool === 'eraser') activateWriting(); else activateEraser(); return }
+      if (toolKey === 'v') { event.preventDefault(); beginInkEdit(); return }
+      const widthPreset = tool === 'pen' && inkMode === 'writing' ? PEN_WIDTH_PRESETS[toolKey] : undefined
+      if (widthPreset) {
+        event.preventDefault()
+        setPenWidth(widthPreset)
+        onSettingsChange?.({ penWidth: widthPreset })
+        return
+      }
+    }
     if (!(event.ctrlKey || event.metaKey)) {
       if (event.key === '[') {
         event.preventDefault()
@@ -9701,6 +9768,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const choosePenColor = (color: string) => {
     setPenColor(color)
+    const lower = color.toLowerCase()
+    if (!colorChoices.includes(lower) && /^#[0-9a-f]{6}$/.test(lower)) {
+      const next = [lower, ...recentColors.filter((entry) => entry !== lower)].slice(0, 5)
+      setRecentColors(next)
+      try { globalThis.localStorage?.setItem(RECENT_COLORS_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+    }
     onSettingsChange?.({ penColor: color })
     if (artBrush === 'marker') setArtEffect('solid')
   }
@@ -10080,16 +10153,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         data-fanotes-drawing-chrome={inline ? 'toolbar' : undefined}
       >
         <div className="lw-draw-toolgroup lw-segmented">
-          <button type="button" className={tool === 'pen' && inkMode === 'writing' ? 'is-active' : ''} aria-pressed={tool === 'pen' && inkMode === 'writing'} title="Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln" onClick={activateWriting}>
+          <button type="button" className={tool === 'pen' && inkMode === 'writing' ? 'is-active' : ''} aria-pressed={tool === 'pen' && inkMode === 'writing'} title="Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)" onClick={activateWriting}>
             <PenLine size={16} /> <span className="lw-tool-label">Schreiben</span>
           </button>
           <button type="button" className={tool === 'pen' && inkMode === 'drawing' ? 'is-active' : ''} aria-pressed={tool === 'pen' && inkMode === 'drawing'} title="Zeichenstudio mit Pinseln und Spezialfarben öffnen" onClick={activateDrawing}>
             <Paintbrush size={16} /> <span className="lw-tool-label">Zeichnen</span>
           </button>
-          <button type="button" className={tool === 'eraser' ? 'is-active' : ''} aria-pressed={tool === 'eraser'} title="Radierer: löscht den Buchstaben, den er wirklich berührt" onClick={activateEraser}>
+          <button type="button" className={tool === 'eraser' ? 'is-active' : ''} aria-pressed={tool === 'eraser'} title="Radierer: löscht den Buchstaben, den er wirklich berührt (E)" onClick={activateEraser}>
             <Eraser size={16} /> <span className="lw-tool-label">Radierer</span>
           </button>
-          <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} title="Handschrift einrahmen und dann verschieben" onClick={beginInkEdit}>
+          <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} title="Handschrift einrahmen und dann verschieben (V) · Pfeiltasten schieben, Entf löscht, Strg+D dupliziert" onClick={beginInkEdit}>
             <Move size={16} /> <span className="lw-tool-label">Verschieben</span>
           </button>
           <button
@@ -10216,12 +10289,24 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 onClick={() => choosePenColor(color)}
               />
             ))}
+            {recentColors.map((color) => (
+              <button
+                key={`recent-${color}`}
+                type="button"
+                className={penColor.toLowerCase() === color ? 'is-active' : ''}
+                aria-label={`Zuletzt benutzte Farbe ${color}`}
+                aria-pressed={penColor.toLowerCase() === color}
+                title="Zuletzt benutzte Farbe"
+                style={{ '--ink-color': color } as React.CSSProperties}
+                onClick={() => choosePenColor(color)}
+              />
+            ))}
             <label className="lw-color-custom" title="Eigene Farbe">
               <input type="color" value={penColor} onChange={(event) => choosePenColor(event.target.value)} />
               <span style={{ background: penColor }} />
             </label>
           </div>
-          <label className="lw-draw-range">
+          <label className="lw-draw-range" title="Stiftbreite (Tasten 1, 2, 3 für dünn, mittel, dick)">
             <span>Breite</span>
             <input
               type="range"
@@ -10402,8 +10487,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           </button>}
           {mergeActions(true)}
           {selectionPurpose === 'edit' && selectionRect && !selectionMode && <>
-            <button type="button" className="lw-draw-subtle" onClick={copySelectedInk} title="Auswahl duplizieren"><Copy size={14} /> <span className="lw-tool-label">Kopieren</span></button>
-            <button type="button" className="lw-draw-subtle lw-danger" onClick={deleteSelectedInk} title="Auswahl löschen"><Trash2 size={14} /> <span className="lw-tool-label">Löschen</span></button>
+            <button type="button" className="lw-draw-subtle" onClick={copySelectedInk} title="Auswahl duplizieren (Strg+D)"><Copy size={14} /> <span className="lw-tool-label">Kopieren</span></button>
+            <button type="button" className="lw-draw-subtle lw-danger" onClick={deleteSelectedInk} title="Auswahl löschen (Entf)"><Trash2 size={14} /> <span className="lw-tool-label">Löschen</span></button>
           </>}
           {settings.experimentalHandwritingToText && inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${selectionMode && selectionPurpose === 'conversion' ? 'is-active' : ''}`} onClick={beginSelectionRecognition} disabled={!handwritingCount || isRecognizing} title="Einen frei gewählten Bereich von Handschrift in Text oder Mathematik konvertieren">
             <ScanSearch size={15} /> <span className="lw-tool-label">Bereich</span>
@@ -11163,7 +11248,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           <button type="button" className="lw-draw-subtle" onClick={() => void saveDrawing(true)} disabled={!inkCount || isSaving}>
             <Save size={15} /> Seite als Bild einfügen
           </button>
-          {inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${tool === 'select' ? 'is-active' : ''}`} onClick={beginInkEdit} disabled={!handwritingCount} title="Handschrift einrahmen und dann verschieben">
+          {inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${tool === 'select' ? 'is-active' : ''}`} onClick={beginInkEdit} disabled={!handwritingCount} title="Handschrift einrahmen und dann verschieben (V) · Pfeiltasten schieben, Entf löscht, Strg+D dupliziert">
             <Move size={14} /> Verschieben
           </button>}
           {inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${lassoOn ? 'is-active' : ''}`} aria-pressed={lassoOn} onClick={() => { setLassoOn((value) => !value); setLassoPoints([]); setLassoIndexes([]) }} disabled={!handwritingCount} title="Lasso: Striche einrahmen, dann verschieben, kopieren, färben oder löschen">
@@ -11177,8 +11262,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           </button>}
           {mergeActions(false)}
           {selectionPurpose === 'edit' && selectionRect && !selectionMode && <>
-            <button type="button" className="lw-draw-subtle" onClick={copySelectedInk} title="Auswahl duplizieren"><Copy size={14} /> Kopieren</button>
-            <button type="button" className="lw-draw-subtle lw-danger" onClick={deleteSelectedInk} title="Auswahl löschen"><Trash2 size={14} /> Löschen</button>
+            <button type="button" className="lw-draw-subtle" onClick={copySelectedInk} title="Auswahl duplizieren (Strg+D)"><Copy size={14} /> Kopieren</button>
+            <button type="button" className="lw-draw-subtle lw-danger" onClick={deleteSelectedInk} title="Auswahl löschen (Entf)"><Trash2 size={14} /> Löschen</button>
           </>}
           {settings.experimentalHandwritingToText && inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${selectionMode && selectionPurpose === 'conversion' ? 'is-active' : ''}`} onClick={beginSelectionRecognition} disabled={!handwritingCount || isRecognizing} title="Einen frei gewählten Bereich von Handschrift in Text oder Mathematik konvertieren">
             <ScanSearch size={16} /> Bereich konvertieren
