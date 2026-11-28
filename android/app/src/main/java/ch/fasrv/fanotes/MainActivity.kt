@@ -3739,6 +3739,14 @@ private fun PageSurface(
             page.ink.accentSecondary = android.graphics.Color.parseColor(ch.fasrv.fanotes.desk.normalizeAccentSecondary(model.effectiveDesk()["accent-secondary"]))
             page.setWorkspace(model.effectiveDesk()["background"].orEmpty())
             page.ink.onPlaceHighlight = { worksheetId, mark -> model.addWorksheetHighlight(worksheetId, mark) }
+            page.ink.onSheetImageMoved = { worksheetId, _, after -> model.placeWorksheetImage(worksheetId, after) }
+            page.ink.onFingerTap = { tap ->
+                when (tap) {
+                    ch.fasrv.fanotes.input.FingerTapAction.UNDO -> if (model.canUndo) model.undo()
+                    ch.fasrv.fanotes.input.FingerTapAction.REDO -> if (model.canRedo) model.redo()
+                    ch.fasrv.fanotes.input.FingerTapAction.NONE -> Unit
+                }
+            }
             page.ink.onPlaceBox = { worksheetId, pageNumber, x, y ->
                 model.placeWorksheetBox(worksheetId, pageNumber, x, y, onEditBox)
                 model.textFieldPlacing.value = false
