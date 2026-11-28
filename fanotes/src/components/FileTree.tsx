@@ -16,6 +16,7 @@ import {
 import { colorSwatchName } from '../lib/colorNames'
 import { officeKindOfPath } from '../lib/officeFiles'
 import { useMenuKeyboard } from '../lib/useMenuKeyboard'
+import { uiText } from '../i18n'
 import {
   ArrowDownAZ,
   BookOpen,
@@ -41,6 +42,8 @@ import {
   Palette,
   Pencil,
   Plus,
+  Pin,
+  PinOff,
   Presentation,
   RefreshCw,
   Share2,
@@ -86,6 +89,11 @@ export type FileTreeProps = {
   /** Resolves to the entry's new path when it moved (it can be renamed to stay unique). */
   onMove: (relativePath: string, destFolder: string) => MaybePromise<string | void>
   onTrash: (relativePath: string) => MaybePromise
+  /** Ctrl/Cmd+click, Shift+click and Shift+arrows select several rows to move or trash together (desktop). */
+  multiSelect?: boolean
+  /** Notes pinned to the top of the sidebar; the menu offers to pin or unpin. */
+  pinnedPaths?: ReadonlySet<string>
+  onTogglePin?: (relativePath: string) => void
   /** Files dragged in from the file manager; `destFolder` is '' for the vault root. */
   onDropFiles?: (files: File[], destFolder: string) => MaybePromise
   /** Word/PowerPoint files: convert again, or jump to the PDF note made from it. */
@@ -156,6 +164,15 @@ function sortedEntries(entries: VaultEntry[], mode: TreeSortMode = 'name') {
   return sorted
 }
 
+function collectEntries(entries: VaultEntry[], into = new Map<string, VaultEntry>()) {
+  for (const entry of entries) {
+    into.set(entry.relativePath, entry)
+    if (entry.children) collectEntries(entry.children, into)
+  }
+  return into
+}
+const collectPaths = (entries: VaultEntry[]) => [...collectEntries(entries).keys()]
+
 function parentFolders(relativePath: string) {
   const parts = relativePath.split('/').filter(Boolean)
   return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join('/'))
@@ -195,7 +212,7 @@ function errorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Umbenennen fehlgeschlagen.'
 }
 
-const FANOTES_DRAG_TYPE = 'application/x-fanotes-entry'
+export const FANOTES_DRAG_TYPE = 'application/x-fanotes-entry'
 
 function parentPath(relativePath: string) {
   const parts = relativePath.split('/').filter(Boolean)
@@ -280,6 +297,9 @@ export const FileTree = memo(function FileTree({
   onMove,
   onTrash,
   onDropFiles,
+  multiSelect = false,
+  pinnedPaths,
+  onTogglePin,
   onOfficeReconvert,
   onOfficeShowPdf,
   onDuplicate,
@@ -314,7 +334,9 @@ export const FileTree = memo(function FileTree({
   const renameInputRef = useRef<HTMLInputElement>(null)
   const treeRef = useRef<HTMLElement>(null)
   const treeScrollTop = useRef<number | null>(null)
-  const dragSourceRef = useRef<{ path: string; kind: VaultEntry['kind'] } | null>(null)
+  const dragSourceRef = useRef<{ path: string; kind: VaultEntry['kind']; items?: Array<{ path: string; kind: VaultEntry['kind'] }> } | null>(null)
+  const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set())
+  const anchorRef = useRef<string | null>(null)
   const expandedRef = useRef(expanded)
   expandedRef.current = expanded
   const [sortMode, setSortMode] = useState<TreeSortMode>(readSortMode)
@@ -514,6 +536,49 @@ export const FileTree = memo(function FileTree({
     }
   }
 
+  const clearSelection = useCallback(() => { setSelected((current) => (current.size ? new Set() : current)) }, [])
+  const rowPaths = () => visibleRowButtons().map((button) => button.dataset.path ?? '').filter(Boolean)
+  const selectRange = (from: string, to: string) => {
+    const paths = rowPaths()
+    const a = paths.indexOf(from)
+    const b = paths.indexOf(to)
+    if (a < 0 || b < 0) { setSelected(new Set([to])); return }
+    setSelected(new Set(paths.slice(Math.min(a, b), Math.max(a, b) + 1)))
+  }
+  const toggleSelected = (path: string) => {
+    setSelected((current) => {
+      const next = new Set(current)
+      if (next.has(path)) next.delete(path)
+      else next.add(path)
+      return next
+    })
+    anchorRef.current = path
+  }
+  /** The selection without entries that sit inside a selected folder (moving the folder moves them). */
+  const topLevelSelection = () => {
+    const items = [...selected]
+    return items.filter((path) => !items.some((other) => other !== path && path.startsWith(`${other}/`)))
+  }
+  // Entries that disappear (moved, renamed, trashed, synced away) leave the selection.
+  useEffect(() => {
+    if (!selected.size) return
+    const present = new Set(collectPaths(entries))
+    if ([...selected].some((path) => !present.has(path))) setSelected(new Set([...selected].filter((path) => present.has(path))))
+  }, [entries, selected])
+
+  const requestTrashSelection = async () => {
+    setContextMenu(null)
+    const paths = topLevelSelection()
+    if (!paths.length) return
+    const message = paths.length === 1
+      ? uiText(`„${paths[0].split('/').pop()}“ in den Papierkorb verschieben?`, `Move “${paths[0].split('/').pop()}” to the trash?`)
+      : uiText(`${paths.length} ausgewählte Einträge in den Papierkorb verschieben?`, `Move ${paths.length} selected items to the trash?`)
+    const confirmed = confirmTrash ? await confirmTrash(message) : false
+    if (!confirmed) return
+    clearSelection()
+    for (const path of paths) await onTrash(path)
+  }
+
   const requestTrash = async (entry: VaultEntry) => {
     setContextMenu(null)
     const type = entry.kind === 'folder' ? 'Ordner' : 'Notiz'
@@ -536,9 +601,13 @@ export const FileTree = memo(function FileTree({
       event.preventDefault()
       return
     }
+    const kindOf = (path: string) => (collectEntries(entries).get(path)?.kind ?? 'file')
+    const multi = selected.size > 1 && selected.has(entry.relativePath)
+    const items = multi ? topLevelSelection().map((path) => ({ path, kind: kindOf(path) })) : undefined
     const payload = { path: entry.relativePath, kind: entry.kind }
-    dragSourceRef.current = payload
-    event.dataTransfer.setData(FANOTES_DRAG_TYPE, JSON.stringify(payload))
+    dragSourceRef.current = items ? { ...payload, items } : payload
+    // `links` lets an open note take the dropped notes as wiki links.
+    event.dataTransfer.setData(FANOTES_DRAG_TYPE, JSON.stringify({ ...payload, links: (items ?? [payload]).filter((item) => item.kind === 'file').map((item) => item.path) }))
     event.dataTransfer.setData('text/plain', entry.relativePath)
     event.dataTransfer.effectAllowed = 'move'
     setDragPath(entry.relativePath)
@@ -557,6 +626,8 @@ export const FileTree = memo(function FileTree({
     targetPath = '',
   ) => {
     const dest = dropFolderFor(targetKind, targetPath)
+    const items = dragSourceRef.current?.items
+    if (items && dragSourceRef.current?.path === source.path) return items.some((item) => canMoveTo(item.path, item.kind, dest)) ? dest : null
     return canMoveTo(source.path, source.kind, dest) ? dest : null
   }
 
@@ -603,13 +674,19 @@ export const FileTree = memo(function FileTree({
       return
     }
     const source = dragSourceRef.current ?? parseDragSource(event)
+    const items = dragSourceRef.current?.items
     const dest = source
-      ? (canMoveTo(source.path, source.kind, dropFolderFor(targetKind, targetPath))
+      ? (items ? destForSource(source, targetKind, targetPath) : canMoveTo(source.path, source.kind, dropFolderFor(targetKind, targetPath))
         ? dropFolderFor(targetKind, targetPath)
         : null)
       : null
     endDrag()
     if (!source || dest === null) return
+    if (items) {
+      clearSelection()
+      for (const item of items) if (canMoveTo(item.path, item.kind, dest)) await performMove(item, dest)
+      return
+    }
     await performMove(source, dest)
   }
 
@@ -697,6 +774,22 @@ export const FileTree = memo(function FileTree({
       beginRename(entry)
       return
     }
+    if (multiSelect && event.shiftKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault()
+      const paths = rowPaths()
+      const index = paths.indexOf(entry.relativePath)
+      const next = paths[index + (event.key === 'ArrowDown' ? 1 : -1)]
+      if (!next) return
+      if (!selected.size || !anchorRef.current) anchorRef.current = entry.relativePath
+      selectRange(anchorRef.current, next)
+      focusRowAt(event.key === 'ArrowDown' ? 1 : -1, row)
+      return
+    }
+    if (event.key === 'Escape' && selected.size) {
+      event.preventDefault()
+      clearSelection()
+      return
+    }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault()
       focusRowAt(event.key === 'ArrowDown' ? 1 : -1, row)
@@ -709,7 +802,8 @@ export const FileTree = memo(function FileTree({
     }
     if (event.key === 'Delete') {
       event.preventDefault()
-      void requestTrash(entry)
+      if (selected.size > 1 && selected.has(entry.relativePath)) void requestTrashSelection()
+      else void requestTrash(entry)
       return
     }
     if (event.key === 'Enter' && event.shiftKey && entry.kind === 'file' && onOpenInSplit) {
@@ -833,12 +927,14 @@ export const FileTree = memo(function FileTree({
         <div
           className={`file-tree__row ${
             isFolder && dropFolder === entry.relativePath ? 'is-drop-target' : ''
-          }`.trim()}
+          } ${selected.has(entry.relativePath) ? 'is-selected' : ''}`.trim()}
+          aria-selected={multiSelect && selected.size ? selected.has(entry.relativePath) : undefined}
           data-kind={entry.kind}
           data-new={newPaths?.has(entry.relativePath) ? '' : undefined}
           data-colored={!isFolder && entry.color ? '' : undefined}
           onContextMenu={(event) => {
             event.preventDefault()
+            if (selected.size && !selected.has(entry.relativePath)) clearSelection()
             setContextMenu({ entry, x: event.clientX, y: event.clientY })
           }}
           onDragOver={(event) => handleDragOver(event, entry.kind, entry.relativePath)}
@@ -906,10 +1002,22 @@ export const FileTree = memo(function FileTree({
                 draggable={!isRenaming && !moveBusy}
                 onMouseDown={(event) => { if (isFolder) rememberTreeScroll(event) }}
                 onClick={(event) => {
+                  if (multiSelect && (event.ctrlKey || event.metaKey)) {
+                    toggleSelected(entry.relativePath)
+                    event.currentTarget.focus({ preventScroll: true })
+                    return
+                  }
+                  if (multiSelect && event.shiftKey && selected.size > 0) {
+                    selectRange(anchorRef.current ?? entry.relativePath, entry.relativePath)
+                    event.currentTarget.focus({ preventScroll: true })
+                    return
+                  }
+                  if (selected.size) clearSelection()
+                  anchorRef.current = entry.relativePath
                   if (isFolder) {
                     toggleFolder(entry.relativePath)
                     event.currentTarget.focus({ preventScroll: true })
-                  } else if (event.shiftKey && onOpenInSplit) void Promise.resolve(onOpenInSplit(entry.relativePath))
+                  } else if ((event.shiftKey || event.altKey) && onOpenInSplit) void Promise.resolve(onOpenInSplit(entry.relativePath))
                   else void Promise.resolve(onOpen(entry.relativePath))
                 }}
                 onDragStart={(event) => beginDrag(entry, event)}
@@ -917,7 +1025,7 @@ export const FileTree = memo(function FileTree({
                 onKeyDown={(event) => handleRowKey(event, entry)}
                 title={isFolder
                   ? `${entry.relativePath}${entry.locations?.length ? ` · Verknüpfter Ordner (${entry.locations.length})` : ''} · Ziehen, um in einen Ordner oder auf die oberste Ebene zu legen`
-                  : `${entry.relativePath} · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben`}
+                  : `${entry.relativePath} · Umschalt+Klick öffnet rechts · Ziehen zum Verschieben${multiSelect ? ' · Strg+Klick wählt mehrere' : ''}`}
                 type="button"
               >
                 <span className="file-tree__chevron" aria-hidden="true">
@@ -1106,6 +1214,14 @@ export const FileTree = memo(function FileTree({
         </div>
       )}
 
+      {selected.size > 1 && (
+        <div className="file-tree__selection-bar" role="toolbar" aria-label="Auswahl">
+          <span>{uiText(`${selected.size} ausgewählt`, `${selected.size} selected`)}</span>
+          <button type="button" onClick={() => void requestTrashSelection()}><Trash2 aria-hidden="true" size={14} /> Papierkorb</button>
+          <button type="button" aria-label="Auswahl aufheben" title="Auswahl aufheben (Esc)" onClick={clearSelection}><X aria-hidden="true" size={14} /></button>
+        </div>
+      )}
+
       {entries.length > 0 && (foldSlot ? createPortal(<>{sortButton}{folderList.length > 0 && foldButton}</>, foldSlot) : <div className="file-tree__fold">{sortButton}{folderList.length > 0 && foldButton}</div>)}
 
       {orderedEntries.length > 0 ? (
@@ -1261,6 +1377,20 @@ export const FileTree = memo(function FileTree({
               })}
               <span className="file-tree__menu-separator" role="separator" />
             </>
+          )}
+          {contextMenu.entry.kind === 'file' && onTogglePin && !officeKindOf(contextMenu.entry) && (
+            <button
+              onClick={() => {
+                const path = contextMenu.entry.relativePath
+                setContextMenu(null)
+                onTogglePin(path)
+              }}
+              role="menuitem"
+              type="button"
+            >
+              {pinnedPaths?.has(contextMenu.entry.relativePath) ? <PinOff aria-hidden="true" size={15} /> : <Pin aria-hidden="true" size={15} />}
+              {pinnedPaths?.has(contextMenu.entry.relativePath) ? 'Von der Leiste lösen' : 'An die Leiste anheften'}
+            </button>
           )}
           {contextMenu.entry.kind === 'file' && officeKindOf(contextMenu.entry) && (onOfficeReconvert || onOfficeShowPdf) && (
             <>
