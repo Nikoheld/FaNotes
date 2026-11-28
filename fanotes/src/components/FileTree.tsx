@@ -17,8 +17,10 @@ import { colorSwatchName } from '../lib/colorNames'
 import { officeKindOfPath } from '../lib/officeFiles'
 import { useMenuKeyboard } from '../lib/useMenuKeyboard'
 import {
+  ArrowDownAZ,
   BookOpen,
   Check,
+  Clock,
   ChevronDown,
   ChevronRight,
   Ellipsis,
@@ -40,6 +42,7 @@ import {
   Pencil,
   Plus,
   Presentation,
+  RefreshCw,
   Share2,
   Trash2,
   X,
@@ -83,6 +86,11 @@ export type FileTreeProps = {
   /** Resolves to the entry's new path when it moved (it can be renamed to stay unique). */
   onMove: (relativePath: string, destFolder: string) => MaybePromise<string | void>
   onTrash: (relativePath: string) => MaybePromise
+  /** Files dragged in from the file manager; `destFolder` is '' for the vault root. */
+  onDropFiles?: (files: File[], destFolder: string) => MaybePromise
+  /** Word/PowerPoint files: convert again, or jump to the PDF note made from it. */
+  onOfficeReconvert?: (relativePath: string) => MaybePromise
+  onOfficeShowPdf?: (relativePath: string) => MaybePromise
   onDuplicate?: (relativePath: string) => MaybePromise
   /** Copies a folder with everything in it (desktop only). */
   onDuplicateFolder?: (relativePath: string) => MaybePromise
@@ -123,16 +131,28 @@ const FOLDER_COLORS = [
   '#6b7280', '#2a6f97', '#337ea9', '#0f7b6c', '#448361',
   '#ba9b4a', '#d9730d', '#c4554d', '#9065b0', '#787774',
 ]
-const sortedEntryCache = new WeakMap<VaultEntry[], VaultEntry[]>()
+export type TreeSortMode = 'name' | 'modified'
+const SORT_STORAGE_KEY = 'fanotes.treeSort.v1'
+const sortedEntryCache = { name: new WeakMap<VaultEntry[], VaultEntry[]>(), modified: new WeakMap<VaultEntry[], VaultEntry[]>() }
 
-function sortedEntries(entries: VaultEntry[]) {
-  const cached = sortedEntryCache.get(entries)
+function readSortMode(): TreeSortMode {
+  try { return window.localStorage.getItem(SORT_STORAGE_KEY) === 'modified' ? 'modified' : 'name' } catch { return 'name' }
+}
+
+/** Folders first (by name); notes by name, or newest change first. */
+function sortedEntries(entries: VaultEntry[], mode: TreeSortMode = 'name') {
+  const cache = sortedEntryCache[mode]
+  const cached = cache.get(entries)
   if (cached) return cached
   const sorted = [...entries].sort((left, right) => {
     if (left.kind !== right.kind) return left.kind === 'folder' ? -1 : 1
+    if (mode === 'modified' && left.kind === 'file') {
+      const delta = (Date.parse(right.modifiedAt ?? '') || 0) - (Date.parse(left.modifiedAt ?? '') || 0)
+      if (delta) return delta
+    }
     return collator.compare(left.name, right.name)
   })
-  sortedEntryCache.set(entries, sorted)
+  cache.set(entries, sorted)
   return sorted
 }
 
@@ -259,6 +279,9 @@ export const FileTree = memo(function FileTree({
   onRename,
   onMove,
   onTrash,
+  onDropFiles,
+  onOfficeReconvert,
+  onOfficeShowPdf,
   onDuplicate,
   onDuplicateFolder,
   onCopyWikiLink,
@@ -294,7 +317,13 @@ export const FileTree = memo(function FileTree({
   const dragSourceRef = useRef<{ path: string; kind: VaultEntry['kind'] } | null>(null)
   const expandedRef = useRef(expanded)
   expandedRef.current = expanded
-  const orderedEntries = useMemo(() => sortedEntries(entries), [entries])
+  const [sortMode, setSortMode] = useState<TreeSortMode>(readSortMode)
+  const orderedEntries = useMemo(() => sortedEntries(entries, sortMode), [entries, sortMode])
+  const toggleSortMode = () => {
+    const next: TreeSortMode = sortMode === 'name' ? 'modified' : 'name'
+    setSortMode(next)
+    try { window.localStorage.setItem(SORT_STORAGE_KEY, next) } catch { /* sorting still works for this session */ }
+  }
   const folderList = useMemo(() => folderPathsIn(entries), [entries])
   const foldersOpen = folderList.some((path) => expanded.has(path))
   const foldLabel = foldersOpen ? 'Alle Ordner einklappen' : 'Alle Ordner aufklappen'
@@ -542,6 +571,12 @@ export const FileTree = memo(function FileTree({
     targetPath = '',
   ) => {
     if (targetKind !== 'root') event.stopPropagation()
+    if (onDropFiles && !dragSourceRef.current && event.dataTransfer.types.includes('Files')) {
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'copy'
+      setDropFolder(dropFolderFor(targetKind, targetPath))
+      return
+    }
     const dest = destForTarget(targetKind, targetPath)
     if (dest === null) {
       setDropFolder(null)
@@ -559,6 +594,14 @@ export const FileTree = memo(function FileTree({
   ) => {
     if (targetKind !== 'root') event.stopPropagation()
     event.preventDefault()
+    if (onDropFiles && !dragSourceRef.current && event.dataTransfer.files.length) {
+      const files = [...event.dataTransfer.files]
+      const folder = dropFolderFor(targetKind, targetPath)
+      setDropFolder(null)
+      if (folder) toggleFolder(folder, true)
+      await Promise.resolve(onDropFiles(files, folder))
+      return
+    }
     const source = dragSourceRef.current ?? parseDragSource(event)
     const dest = source
       ? (canMoveTo(source.path, source.kind, dropFolderFor(targetKind, targetPath))
@@ -626,8 +669,29 @@ export const FileTree = memo(function FileTree({
     revealTreeRow(target)
   }
 
+  const typeAheadRef = useRef({ text: '', at: 0 })
   const handleRowKey = (event: KeyboardEvent, entry: VaultEntry) => {
     const row = event.currentTarget as HTMLElement
+    if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+      // Keyboard route to the same menu as the right click.
+      event.preventDefault()
+      const rect = row.getBoundingClientRect()
+      setContextMenu({ entry, x: rect.left + 28, y: rect.bottom })
+      return
+    }
+    if (event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      // Type-ahead like a file manager: "ma" jumps to the next row starting with "ma".
+      const now = Date.now()
+      const state = typeAheadRef.current
+      state.text = now - state.at > 700 ? event.key.toLocaleLowerCase('de') : `${state.text}${event.key.toLocaleLowerCase('de')}`
+      state.at = now
+      const rows = visibleRowButtons()
+      const start = rows.indexOf(row as HTMLButtonElement)
+      const ordered = [...rows.slice(start + (state.text.length === 1 ? 1 : 0)), ...rows.slice(0, start + (state.text.length === 1 ? 1 : 0))]
+      const match = ordered.find((button) => (button.textContent ?? '').trim().toLocaleLowerCase('de').startsWith(state.text))
+      if (match) { event.preventDefault(); match.focus() }
+      return
+    }
     if (event.key === 'F2') {
       event.preventDefault()
       beginRename(entry)
@@ -750,7 +814,7 @@ export const FileTree = memo(function FileTree({
     const isActive = !isFolder && activePath === entry.relativePath
     const isInSplit = !isFolder && splitPath === entry.relativePath
     const isRenaming = renaming?.entry.relativePath === entry.relativePath
-    const children = isFolder ? sortedEntries(entry.children ?? []) : []
+    const children = isFolder ? sortedEntries(entry.children ?? [], sortMode) : []
     const depthStyle = {
       '--tree-depth': depth,
       ...(isFolder ? { '--folder-color': entry.color ?? 'var(--accent)' } : {}),
@@ -973,6 +1037,25 @@ export const FileTree = memo(function FileTree({
     </button>
   )
 
+  const sortLabel = sortMode === 'name' ? 'Sortierung: Name (A–Z). Klicken für zuletzt geändert zuerst.' : 'Sortierung: zuletzt geändert zuerst. Klicken für Name (A–Z).'
+  const sortButton = (
+    <button
+      type="button"
+      className={foldSlot ? 'file-tree__fold-button is-compact' : 'file-tree__fold-button'}
+      aria-label={sortLabel}
+      title={sortLabel}
+      aria-pressed={sortMode === 'modified'}
+      onMouseDown={rememberTreeScroll}
+      onClick={(event) => {
+        holdTreeScroll(toggleSortMode)
+        event.currentTarget.focus({ preventScroll: true })
+      }}
+    >
+      {sortMode === 'name' ? <ArrowDownAZ aria-hidden="true" size={14} /> : <Clock aria-hidden="true" size={14} />}
+      {foldSlot ? null : <span>{sortMode === 'name' ? 'Name' : 'Geändert'}</span>}
+    </button>
+  )
+
   return (
     <section
       ref={treeRef}
@@ -980,6 +1063,9 @@ export const FileTree = memo(function FileTree({
       aria-label={rootLabel}
       onDragOver={(event) => handleDragOver(event, 'root')}
       onDrop={(event) => void handleDrop(event, 'root')}
+      onDragLeave={(event) => {
+        if (!dragSourceRef.current && !event.currentTarget.contains(event.relatedTarget as Node | null)) setDropFolder(null)
+      }}
     >
       {showHeader && (
         <div className="file-tree__header">
@@ -1020,7 +1106,7 @@ export const FileTree = memo(function FileTree({
         </div>
       )}
 
-      {folderList.length > 0 && (foldSlot ? createPortal(foldButton, foldSlot) : <div className="file-tree__fold">{foldButton}</div>)}
+      {entries.length > 0 && (foldSlot ? createPortal(<>{sortButton}{folderList.length > 0 && foldButton}</>, foldSlot) : <div className="file-tree__fold">{sortButton}{folderList.length > 0 && foldButton}</div>)}
 
       {orderedEntries.length > 0 ? (
         <ul className="file-tree__root" role="tree">
@@ -1173,6 +1259,40 @@ export const FileTree = memo(function FileTree({
                 group: 'Dokumentfarbe wählen',
                 clear: 'Dokumentfarbe entfernen',
               })}
+              <span className="file-tree__menu-separator" role="separator" />
+            </>
+          )}
+          {contextMenu.entry.kind === 'file' && officeKindOf(contextMenu.entry) && (onOfficeReconvert || onOfficeShowPdf) && (
+            <>
+              <span className="file-tree__menu-label">PDF-Notiz</span>
+              {onOfficeShowPdf && (
+                <button
+                  onClick={() => {
+                    const path = contextMenu.entry.relativePath
+                    setContextMenu(null)
+                    void Promise.resolve(onOfficeShowPdf(path))
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <File aria-hidden="true" size={15} />
+                  Zugehöriges PDF zeigen
+                </button>
+              )}
+              {onOfficeReconvert && (
+                <button
+                  onClick={() => {
+                    const path = contextMenu.entry.relativePath
+                    setContextMenu(null)
+                    void Promise.resolve(onOfficeReconvert(path))
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <RefreshCw aria-hidden="true" size={15} />
+                  Neu umwandeln
+                </button>
+              )}
               <span className="file-tree__menu-separator" role="separator" />
             </>
           )}
