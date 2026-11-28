@@ -23,7 +23,7 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
   assert.match(app, /SidebarQuickAccess/u)
   assert.match(app, /insertTextAtPoint/u)
   assert.match(app, /inTree\(event\)/u, 'the window picture drop ignores drops on the tree')
-  assert.match(app, /multiSelect=\{!isWeb\}/u, 'web build has no multi-select')
+  assert.match(app, /multiSelect=\{isDesktopShell\}/u, 'web build has no multi-select')
   console.log('qol tree 2: static wiring checks passed')
 }
 

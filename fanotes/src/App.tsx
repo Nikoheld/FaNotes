@@ -827,6 +827,8 @@ const useSystemDark = () => {
 
 export default function App({ startupBootstrap }: AppProps) {
   const isWeb = window.fanotes?.platform === 'web'
+  /** The real desktop shell (not the web build or the browser preview): sidebar quick access and multi-select live here. */
+  const isDesktopShell = window.fanotes?.platform !== 'web' && window.fanotes?.platform !== 'browser-preview'
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null)
   const [officeBusy, setOfficeBusy] = useState<{ path: string; reconvert: boolean } | null>(null)
   const officeBusyRef = useRef<string | null>(null)
@@ -7260,7 +7262,7 @@ export default function App({ startupBootstrap }: AppProps) {
               </div>
             )}
             <SharedWithMePanel onReveal={setRevealPath} onOpen={(path) => { void openNote(path) }} toast={toast} />
-            {!isWeb && (
+            {isDesktopShell && (
               <SidebarQuickAccess
                 pinned={quickAccess.pinned}
                 recent={quickAccess.recent}
@@ -7300,9 +7302,9 @@ export default function App({ startupBootstrap }: AppProps) {
                 onRename={renameEntry}
                 onMove={moveEntry}
                 onTrash={trashEntry}
-                multiSelect={!isWeb}
+                multiSelect={isDesktopShell}
                 pinnedPaths={quickAccess.pinnedSet}
-                onTogglePin={isWeb ? undefined : togglePinnedNote}
+                onTogglePin={isDesktopShell ? togglePinnedNote : undefined}
                 onDropFiles={window.fanotes.importDroppedFile ? importDroppedFiles : undefined}
                 onOfficeReconvert={window.fanotes.importOfficeDocument ? (path) => void reconvertOffice(path) : undefined}
                 onOfficeShowPdf={window.fanotes.importOfficeDocument ? (path) => void showOfficePdf(path) : undefined}
