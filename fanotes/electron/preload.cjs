@@ -142,6 +142,7 @@ const CHANNELS = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  uiZoom: 'fanotes:ui-zoom',
   sheetZoom: 'fanotes:sheet-zoom',
   captureWindow: 'fanotes:capture-window',
   setFullscreen: 'fanotes:window-fullscreen',
@@ -305,6 +306,7 @@ const api = Object.freeze({
   confirmClose: () => ipcRenderer.send(CHANNELS.confirmClose),
   cancelClose: () => ipcRenderer.send(CHANNELS.cancelClose),
   requestClose: () => ipcRenderer.send(CHANNELS.requestClose),
+  uiZoom: (action) => invoke(CHANNELS.uiZoom, action),
   onSheetZoom: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, direction) => callback(direction)

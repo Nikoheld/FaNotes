@@ -14,7 +14,7 @@ export type PaletteAction = {
   run: () => void
 }
 
-export type PaletteMode = 'commands' | 'notes'
+export type PaletteMode = 'commands' | 'notes' | 'shortcuts'
 
 type PaletteRow =
   | { kind: 'action'; id: string; group: string; action: PaletteAction }
@@ -55,12 +55,12 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
     if (mode === 'notes') return noteRows(NOTES_IN_NOTE_MODE)
     const actionRows: PaletteRow[] = (terms.length
       ? actions.filter((action) => {
-        const haystack = `${action.label} ${action.detail ?? ''} ${action.group} ${action.keywords ?? ''}`.toLocaleLowerCase('de')
+        const haystack = `${action.label} ${action.detail ?? ''} ${action.group} ${action.keywords ?? ''} ${action.shortcut ?? ''}`.toLocaleLowerCase('de')
         return terms.every((term) => haystack.includes(term))
       })
       : actions
     ).map((action) => ({ kind: 'action', id: action.id, group: action.group, action }))
-    return terms.length ? [...actionRows, ...noteRows(NOTES_IN_COMMAND_MODE)] : actionRows
+    return terms.length && mode === 'commands' ? [...actionRows, ...noteRows(NOTES_IN_COMMAND_MODE)] : actionRows
   }, [actions, activePath, mode, query, rankNotes])
 
   useEffect(() => { inputRef.current?.focus() }, [])
@@ -81,17 +81,18 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
   }
 
   const noteMode = mode === 'notes'
+  const shortcutMode = mode === 'shortcuts'
 
   return (
     <div className="modal-backdrop palette-backdrop" onPointerDown={onClose}>
-      <section ref={dialogRef} className={`command-palette ${noteMode ? 'is-note-switcher' : ''}`} role="dialog" aria-modal="true" aria-label={noteMode ? 'Notiz öffnen' : 'Befehlspalette'} onPointerDown={(event) => event.stopPropagation()}>
+      <section ref={dialogRef} className={`command-palette ${noteMode ? 'is-note-switcher' : ''}`} role="dialog" aria-modal="true" aria-label={noteMode ? 'Notiz öffnen' : shortcutMode ? 'Tastenkürzel' : 'Befehlspalette'} onPointerDown={(event) => event.stopPropagation()}>
         <div className="palette-search">
           <Search size={19} />
           <input
             ref={inputRef}
             value={query}
-            placeholder={noteMode ? 'Notiz öffnen …' : 'Befehl suchen …'}
-            aria-label={noteMode ? 'Notiz suchen' : 'Befehl suchen'}
+            placeholder={noteMode ? 'Notiz öffnen …' : shortcutMode ? 'Tastenkürzel suchen …' : 'Befehl suchen …'}
+            aria-label={noteMode ? 'Notiz suchen' : shortcutMode ? 'Tastenkürzel suchen' : 'Befehl suchen'}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Escape') onClose()
@@ -105,7 +106,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
           <button type="button" onClick={onClose} aria-label="Schließen"><X size={16} /></button>
         </div>
         <div className="palette-results" ref={listRef}>
-          {!rows.length && <div className="palette-empty">{noteMode ? 'Keine passende Notiz' : 'Kein passender Befehl'}</div>}
+          {!rows.length && <div className="palette-empty">{noteMode ? 'Keine passende Notiz' : shortcutMode ? 'Kein passendes Tastenkürzel' : 'Kein passender Befehl'}</div>}
           {rows.map((row, index) => {
             const previousGroup = rows[index - 1]?.group
             return (
@@ -139,7 +140,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
             )
           })}
         </div>
-        <footer><span><ArrowUp size={13} /><ArrowDown size={13} /> auswählen</span><span><CornerDownLeft size={13} /> öffnen</span>{(noteMode || rows.some((row) => row.kind === 'note')) && <span>⇧ <CornerDownLeft size={13} /> rechts öffnen</span>}<span>Esc schließen</span></footer>
+        <footer><span><ArrowUp size={13} /><ArrowDown size={13} /> auswählen</span><span><CornerDownLeft size={13} /> {shortcutMode ? 'ausführen' : 'öffnen'}</span>{(noteMode || rows.some((row) => row.kind === 'note')) && <span>⇧ <CornerDownLeft size={13} /> rechts öffnen</span>}<span>Esc schließen</span></footer>
       </section>
     </div>
   )

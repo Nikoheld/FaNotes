@@ -32,6 +32,9 @@ import {
   FolderPlus,
   Info,
   Keyboard,
+  Sun,
+  ZoomIn,
+  ZoomOut,
   Link2,
   ListChecks,
   LoaderCircle,
@@ -394,6 +397,20 @@ type AppProps = { startupBootstrap?: Promise<BootstrapData> }
 type SaveState = 'saved' | 'saving' | 'error'
 /** How long a toast with an undo button stays; the removed file is deleted after the same time. */
 const UNDO_TOAST_MS = 9000
+const LIGHT_THEMES: string[] = ['light', 'sepia', 'snow']
+/** Shortcuts that are handled outside the command list (tabs, zoom, dialogs), so the overview is complete. */
+const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; keywords?: string }> = [
+  { label: 'Befehlspalette', shortcut: 'Ctrl P', group: 'Navigation', keywords: 'command palette befehle' },
+  { label: 'Tastenkürzel anzeigen', shortcut: 'Ctrl /', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht' },
+  { label: 'Nächster Tab', shortcut: 'Ctrl Tab', group: 'Navigation', keywords: 'tab wechseln' },
+  { label: 'Vorheriger Tab', shortcut: 'Ctrl ⇧ Tab', group: 'Navigation', keywords: 'tab wechseln' },
+  { label: 'Tab 1 bis 8 öffnen', shortcut: 'Ctrl 1 … 8', group: 'Navigation', keywords: 'tab nummer' },
+  { label: 'Letzten Tab öffnen', shortcut: 'Ctrl 9', group: 'Navigation', keywords: 'tab letzter' },
+  { label: 'Tab schließen', shortcut: 'Ctrl W', group: 'Navigation', keywords: 'tab zumachen' },
+  { label: 'Blatt vergrößern / verkleinern', shortcut: 'Ctrl + / Ctrl −', group: 'Ansicht', keywords: 'zoom blatt seite' },
+  { label: 'Blatt auf 100 % zurücksetzen', shortcut: 'Ctrl 0', group: 'Ansicht', keywords: 'zoom blatt seite' },
+  { label: 'Dialog oder Werkzeug schließen', shortcut: 'Esc', group: 'FaNotes', keywords: 'abbrechen schließen escape' },
+]
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; action?: { label: string; run: () => void } }
 type DrawingSession = NoteOverlaySession<DrawingLibraryDocument>
 const EMPTY_DRAWING_SESSION: DrawingSession = { key: 0, document: null, path: null }
@@ -983,7 +1000,7 @@ export default function App({ startupBootstrap }: AppProps) {
   focusedPaneRef.current = focusedPane
   const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null)
   const [tabDrag, setTabDrag] = useState<{ path: string; over: string | null; side: 'before' | 'after' } | null>(null)
-  const [paletteMode, setPaletteMode] = useState<'commands' | 'notes'>('commands')
+  const [paletteMode, setPaletteMode] = useState<'commands' | 'notes' | 'shortcuts'>('commands')
   const [historyOpen, setHistoryOpen] = useState(false)
   const worksheetDialogRef = useRef<HTMLElement>(null)
   const shareJoinDialogRef = useRef<HTMLElement>(null)
@@ -1663,7 +1680,8 @@ export default function App({ startupBootstrap }: AppProps) {
     // Error toasts feed the opt-in diagnostics: a hash and a count, never the text itself.
     if (kind === 'error') diagnosticLog.record({ at: Date.now(), kind: 'error', message })
     const id = ++toastCounter.current
-    setToasts((current) => [...current.slice(-3), { id, kind, message, ...(action ? { action } : {}) }])
+    // The same message again (a retry, a repeated save error) replaces the old toast instead of stacking a copy.
+    setToasts((current) => [...current.filter((item) => !(item.message === message && item.kind === kind)).slice(-3), { id, kind, message, ...(action ? { action } : {}) }])
     window.setTimeout(() => setToasts((current) => current.filter((item) => item.id !== id)), action ? UNDO_TOAST_MS : kind === 'error' ? 6500 : 4000)
   }, [])
 
@@ -6374,6 +6392,13 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'focus', label: focusMode ? 'Fokusmodus verlassen' : 'Fokusmodus starten', detail: 'Blendet Seitenleisten für ungestörtes Schreiben aus', shortcut: 'Ctrl ⇧ E', group: 'Ansicht', icon: <Maximize2 size={15} />, run: toggleFocusMode },
     { id: 'sidebar', label: 'Dateileiste umschalten', group: 'Ansicht', icon: <PanelLeftClose size={15} />, run: () => setSidebarVisible((value) => !value) },
     { id: 'inspector', label: 'Gliederung umschalten', group: 'Ansicht', icon: <PanelRightClose size={15} />, run: () => setInspectorVisible((value) => !value) },
+    { id: 'shortcuts', label: 'Tastenkürzel anzeigen', detail: 'Alle Kürzel durchsuchen', shortcut: 'Ctrl /', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht tasten', icon: <Keyboard size={15} />, run: () => { setPaletteMode('shortcuts'); setPaletteOpen(true) } },
+    { id: 'toggle-theme', label: LIGHT_THEMES.includes(effectiveTheme(settings, systemDark)) ? 'Dunkles Design' : 'Helles Design', detail: 'Zwischen hell und dunkel wechseln', group: 'Ansicht', keywords: 'theme design dunkel hell dark light modus', icon: <Sun size={15} />, run: () => applySettings({ ...settingsRef.current, theme: LIGHT_THEMES.includes(effectiveTheme(settingsRef.current, systemDark)) ? 'dark' : 'light' }) },
+    ...(window.fanotes.uiZoom ? [
+      { id: 'ui-zoom-in', label: 'Oberfläche vergrößern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom größer schrift oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('in') } },
+      { id: 'ui-zoom-out', label: 'Oberfläche verkleinern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom kleiner schrift oberfläche interface', icon: <ZoomOut size={15} />, run: () => { void window.fanotes.uiZoom?.('out') } },
+      { id: 'ui-zoom-reset', label: 'Oberfläche auf 100 % zurücksetzen', group: 'Ansicht', keywords: 'zoom zurücksetzen standard oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('reset') } },
+    ] : []),
     { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Ctrl ,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
     ...(syncApi && syncState.account ? [{ id: 'sync-now', label: 'Jetzt synchronisieren', detail: syncStatusLabel(syncState), group: 'FaNotes', keywords: 'sync synchronisieren cloud server geräte', icon: <Cloud size={15} />, run: () => { void syncEngine.syncNow('manual') } }] : []),
     ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Sync-Einstellungen' : 'Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
@@ -6383,7 +6408,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation])
+  ], [pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is
@@ -6630,6 +6655,11 @@ export default function App({ startupBootstrap }: AppProps) {
     rankSwitcherNotes(switcherNotes.paths, query, switcherNotes.recent, limit)
   ), [switcherNotes])
 
+  const shortcutOverviewActions = useMemo<PaletteAction[]>(() => [
+    ...paletteActions.filter((action) => action.shortcut),
+    ...EXTRA_SHORTCUTS.map((entry) => ({ id: `extra:${entry.shortcut}`, label: entry.label, shortcut: entry.shortcut, group: entry.group, keywords: entry.keywords, run: () => {} })),
+  ], [paletteActions])
+
   const closePalette = useCallback(() => {
     setPaletteOpen(false)
     setPaletteMode('commands')
@@ -6838,6 +6868,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (mod && event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); openWorksheetImport() }
       if (mod && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); void createNote() }
       if (mod && event.key === ',') { event.preventDefault(); openSettings() }
+      if (mod && !event.shiftKey && !event.altKey && event.key === '/') { event.preventDefault(); setPaletteMode('shortcuts'); setPaletteOpen(true) }
       if (mod && event.shiftKey && event.key.toLowerCase() === 'e') { event.preventDefault(); toggleFocusMode() }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd') {
         const target = event.target as HTMLElement | null
@@ -7886,7 +7917,7 @@ export default function App({ startupBootstrap }: AppProps) {
           </ul>
         </DialogFrame>
       )}
-      {paletteOpen && <Suspense fallback={null}><SafeBoundary name="Befehlspalette"><CommandPalette actions={paletteActions} mode={paletteMode} rankNotes={rankNotesForPalette} activePath={activePath} onOpenNote={(path) => void openNote(path)} onOpenNoteInSplit={(path) => void openInSplit(path)} onClose={closePalette} /></SafeBoundary></Suspense>}
+      {paletteOpen && <Suspense fallback={null}><SafeBoundary name="Befehlspalette"><CommandPalette actions={paletteMode === 'shortcuts' ? shortcutOverviewActions : paletteActions} mode={paletteMode} rankNotes={rankNotesForPalette} activePath={activePath} onOpenNote={(path) => void openNote(path)} onOpenNoteInSplit={(path) => void openInSplit(path)} onClose={closePalette} /></SafeBoundary></Suspense>}
       <ProfileOverviewPublisher settings={settings} />
       {storyImportParent !== undefined && <Suspense fallback={null}><SafeBoundary name="Import" fallbackTitle="Der Import ist abgestürzt"><StoryImportDialog onImport={(story) => importStoryFile(story)} onClose={() => setStoryImportParent(undefined)} /></SafeBoundary></Suspense>}
       {writingPath && (

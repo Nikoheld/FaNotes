@@ -899,6 +899,8 @@ export type FaNotesApi = {
   confirmClose: () => void
   cancelClose: () => void
   requestClose: () => void
+  /** Desktop only: step the whole interface zoom (remembered across restarts). Resolves to the new factor. */
+  uiZoom?: (action: 'in' | 'out' | 'reset') => Promise<number>
   onSheetZoom?: (callback: (direction: 'in' | 'out') => void) => () => void
   captureWindow?: () => Promise<string>
   /** Desktop only: puts the window in (or out of) fullscreen and resolves to the new state. */
