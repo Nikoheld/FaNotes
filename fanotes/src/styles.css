@@ -5747,3 +5747,23 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 }
 .office-notice button:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .office-notice .office-notice__close { padding: 3px; border-color: transparent; color: var(--text-muted); }
+
+/* Tree: multi-select bar, selected rows, pinned / recent sections */
+.file-tree__row.is-selected { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.file-tree__selection-bar { display: flex; align-items: center; gap: 6px; margin: 2px 0 4px; padding: 4px 6px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel-strong); font-size: 12px; color: var(--text); }
+.file-tree__selection-bar span { flex: 1; min-width: 0; }
+.file-tree__selection-bar button { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 12px; cursor: pointer; }
+.file-tree__selection-bar button:hover { color: var(--text); background: var(--panel-hover); }
+.quick-access { display: grid; gap: 2px; margin: 2px 0 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.quick-access__head { display: flex; align-items: center; gap: 5px; width: 100%; min-height: 24px; padding: 0 6px; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); font-size: 11px; font-weight: 600; letter-spacing: .02em; text-transform: uppercase; cursor: pointer; }
+.quick-access__head:hover { color: var(--text); background: var(--panel-hover); }
+.quick-access__head small { margin-left: auto; font-weight: 500; }
+.quick-access__list { list-style: none; margin: 0; padding: 0; }
+.quick-access__list li { display: flex; align-items: center; border-radius: 6px; }
+.quick-access__list li.is-active { background: var(--panel-active); }
+.quick-access__note { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; min-height: 28px; padding: 0 8px 0 20px; border: 0; background: transparent; color: var(--text-muted); font-size: 13px; text-align: left; cursor: pointer; border-radius: 6px; }
+.quick-access__note span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-access__list li:hover .quick-access__note, .quick-access__list li.is-active .quick-access__note { color: var(--text); }
+.quick-access__unpin { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); opacity: 0; cursor: pointer; }
+.quick-access__list li:hover .quick-access__unpin, .quick-access__unpin:focus-visible { opacity: 1; }
+@media (pointer: coarse) { .quick-access__unpin { opacity: 1; } .quick-access__note { min-height: 36px; } }

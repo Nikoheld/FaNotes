@@ -186,6 +186,8 @@
     "check:qol-shell": "node scripts/check-qol-shell.mjs",
     "check:qol-tree": "node scripts/check-qol-tree.mjs",
     "check:qol-tree-desktop": "cross-env FANOTES_QOL_TREE_DESKTOP=1 node scripts/check-qol-tree.mjs",
+    "check:qol-tree-2": "node scripts/check-qol-tree-2.mjs",
+    "check:qol-tree-2-desktop": "cross-env FANOTES_QOL_TREE_DESKTOP=1 node scripts/check-qol-tree-2.mjs",
     "check:office-to-pdf": "node scripts/check-office-to-pdf.mjs",
     "check:office-to-pdf-desktop": "cross-env FANOTES_OFFICE_DESKTOP=1 node scripts/check-office-to-pdf.mjs",
     "check:i18n-sorted": "node scripts/sort-i18n.cjs --check",

@@ -75,7 +75,7 @@ import type { DrawingBoardHandle, DrawingSavePayload, InkActivity } from './comp
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ExternalChangeBanner } from './components/ExternalChangeBanner'
 import { FolderPathDialog } from './components/FolderPathDialog'
-import { FileTree } from './components/FileTree'
+import { FANOTES_DRAG_TYPE, FileTree } from './components/FileTree'
 import { EditorExportControls } from './components/EditorExportControls'
 import { FormattingToolbar } from './components/FormattingToolbar'
 import { NoteLinkLayer } from './components/NoteLinkLayer'
@@ -90,6 +90,7 @@ import { retitleGeneratedHeading } from './lib/autoHeading'
 import { errorLocation, friendlyFileError, sanitizeToastMessage } from './lib/fileErrors'
 import { officeKindOfPath } from './lib/officeFiles'
 import { OfficeSourceNotice } from './components/OfficeSourceNotice'
+import { SidebarQuickAccess } from './components/SidebarQuickAccess'
 import { companionNotePath, emptyFamdPayload, famdEncodingForSave, inkHasMarks, isNoteFileName, isPdfNotePath, parseFamd, readPageStatsFromNote, serializeFamd, stripFamdPayload, writePageStatsIntoNote } from './lib/famd'
 import { inkJsonForRewrite } from './lib/packedInk'
 import { createAppAddonBridge, safeSettingsView, type AppAddonDeps } from './lib/addons/appBridge'
@@ -843,10 +844,16 @@ const useSystemDark = () => {
 
 export default function App({ startupBootstrap }: AppProps) {
   const isWeb = window.fanotes?.platform === 'web'
+  /** The real desktop shell (not the web build or the browser preview): sidebar quick access and multi-select live here. */
+  const isDesktopShell = window.fanotes?.platform !== 'web' && window.fanotes?.platform !== 'browser-preview'
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null)
   const [officeBusy, setOfficeBusy] = useState<{ path: string; reconvert: boolean } | null>(null)
   const officeBusyRef = useRef<string | null>(null)
   const officeToastedRef = useRef<Set<string>>(new Set())
+  /** Puts a picture into the open note (set once the sheet code below exists). */
+  /** The note the last render showed; `updateContent` writes to that one, not to `activePathRef`. */
+  const renderedActivePathRef = useRef<string | null>(null)
+  const dropImageRef = useRef<((file: File) => Promise<void>) | null>(null)
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [tabs, setTabs] = useState<NoteTab[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
@@ -970,6 +977,25 @@ export default function App({ startupBootstrap }: AppProps) {
   const [noteLinkStyle, setNoteLinkStyle] = useState<NoteLinkStyleId>('symbol')
   const [selectedNoteLinkId, setSelectedNoteLinkId] = useState<string | null>(null)
   const [noteHistory, setNoteHistory] = useState<NoteHistory>(EMPTY_NOTE_HISTORY)
+  /** Notes pinned to the top of the sidebar, per vault. */
+  const pinnedStorageKey = `fanotes.pinnedNotes.v1:${bootstrap?.vaultPath || 'default'}`
+  const [pinnedNotes, setPinnedNotes] = useState<string[]>([])
+  useEffect(() => {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem(pinnedStorageKey) ?? '[]')
+      setPinnedNotes(Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [])
+    } catch { setPinnedNotes([]) }
+  }, [pinnedStorageKey])
+  const updatePinnedNotes = useCallback((update: (current: string[]) => string[]) => {
+    setPinnedNotes((current) => {
+      const next = update(current)
+      try { window.localStorage.setItem(pinnedStorageKey, JSON.stringify(next)) } catch { /* pins last for this session */ }
+      return next
+    })
+  }, [pinnedStorageKey])
+  const togglePinnedNote = useCallback((path: string) => {
+    updatePinnedNotes((current) => current.includes(path) ? current.filter((item) => item !== path) : [...current, path])
+  }, [updatePinnedNotes])
   const [noteBackups, setNoteBackups] = useState<NoteBackupSnapshot[]>([])
   const [backupMenuOpen, setBackupMenuOpen] = useState(false)
   const editorMenuRef = useRef<HTMLDivElement>(null)
@@ -2303,12 +2329,16 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [revealInTree, toast])
 
   /** Files dragged from the file manager onto the tree (or a folder in it). */
-  const importDroppedFiles = useCallback(async (files: File[], destFolder: string) => {
+  const importDroppedFiles = useCallback(async (droppedFiles: File[], destFolder: string) => {
     const importFile = window.fanotes.importDroppedFile
+    let files = droppedFiles
     if (!importFile || !files.length) return
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
     const parentPath = destFolder && folderPaths(tree).has(destFolder) ? destFolder : undefined
+    const isImage = (file: File) => /^image\/(?:png|jpeg|webp)$/u.test(file.type) || /\.(?:png|jpe?g|webp)$/iu.test(file.name)
+    const images = files.filter(isImage).slice(0, 10)
+    files = files.filter((file) => !isImage(file))
     const imported: Array<{ relativePath: string; kind: 'pdf' | 'note' | 'office' }> = []
     const failed: string[] = []
     let lastError = ''
@@ -2322,8 +2352,32 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     if (session !== vaultSessionGenerationRef.current) return
     vaultStructureRevisionRef.current += 1
+    // A picture becomes a new note that holds it, the same way a pasted picture lands in a note.
+    const imageNotes: string[] = []
+    for (const image of images) {
+      try {
+        const created = await window.fanotes.createNote(parentPath, `${image.name.replace(/\.[^.]+$/u, '') || 'Bild'}.md`)
+        try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach dem Import nicht aktualisiert werden:', error) }
+        if (!await openNote(created.relativePath)) throw new Error('Die Notiz konnte nicht geöffnet werden.')
+        // The picture goes to the note the screen shows: wait for the render that switched to it.
+        for (let wait = 0; wait < 60 && renderedActivePathRef.current !== created.relativePath; wait += 1) await new Promise((resolve) => window.setTimeout(resolve, 50))
+        await dropImageRef.current?.(image)
+        imageNotes.push(created.relativePath)
+      } catch (error) {
+        failed.push(image.name)
+        lastError = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : ''
+      }
+    }
     try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach dem Import nicht aktualisiert werden:', error) }
-    if (imported.length === 1 && imported[0].kind !== 'office') await openNote(imported[0].relativePath)
+    for (const path of imageNotes) imported.push({ relativePath: path, kind: 'note' })
+    if (imageNotes.length) {
+      // The last picture's note is already open; no second open for it.
+      if (imported.length === imageNotes.length && imageNotes.length === 1) {
+        toast(uiText(`Notiz „${fileName(imageNotes[0])}“ mit dem Bild angelegt.`, `Created note “${fileName(imageNotes[0])}” with the picture.`), 'success')
+        return
+      }
+    }
+    if (imported.length === 1 && imported[0].kind !== 'office' && !imageNotes.length) await openNote(imported[0].relativePath)
     else if (imported.length) revealInTree(imported[0].relativePath)
     if (imported.length) toast(imported.length === 1 ? uiText(`„${fileName(imported[0].relativePath)}“ importiert.`, `Imported “${fileName(imported[0].relativePath)}”.`) : uiText(`${imported.length} Dateien importiert.`, `${imported.length} files imported.`), 'success')
     if (failed.length) toast((failed.length === 1 ? uiText(`„${failed[0]}“ konnte nicht importiert werden.`, `“${failed[0]}” could not be imported.`) : uiText(`${failed.length} Dateien konnten nicht importiert werden.`, `${failed.length} files could not be imported.`)) + (lastError ? ` ${lastError}` : ''), 'error')
@@ -4226,7 +4280,8 @@ export default function App({ startupBootstrap }: AppProps) {
     noteHistoryRef.current = nextHistory
     setNoteHistory(nextHistory)
     closedTabsRef.current = closedTabsRef.current.map((path) => remapPath(path, from, to) ?? path)
-  }, [])
+    updatePinnedNotes((current) => current.map((path) => remapPath(path, from, to) ?? path))
+  }, [updatePinnedNotes])
 
   const forgetWorkspacePaths = useCallback((path: string) => {
     setSplitPath((current) => (current && (current === path || current.startsWith(`${path}/`)) ? null : current))
@@ -5957,6 +6012,9 @@ export default function App({ startupBootstrap }: AppProps) {
     await attachImportedWorksheet(document)
   }, [attachImportedWorksheet, placeNewSheetImage, toast])
 
+  dropImageRef.current = (file) => importImageBytes(file)
+  renderedActivePathRef.current = activePath
+
   /** Swaps the picture of a worksheet for another file, on the same spot of the sheet. */
   const replaceWorksheetImage = useCallback(async (id: string, file: File) => {
     const notePath = activePathRef.current
@@ -6726,6 +6784,15 @@ export default function App({ startupBootstrap }: AppProps) {
       .map((path) => ({ path, title: noteTitleFromPath(path) }))
   }, [activePath, noteHistory.entries, tree])
 
+  const quickAccess = useMemo(() => {
+    const existing = new Set(collectNotePaths(tree))
+    const pinned = pinnedNotes.filter((path) => existing.has(path))
+    const pinnedSet = new Set(pinned)
+    const recent = recentNotePaths(noteHistory.entries, (path) => existing.has(path) && !pinnedSet.has(path), 5, null)
+    const note = (path: string) => ({ path, title: noteTitleFromPath(path) })
+    return { pinned: pinned.map(note), recent: recent.map(note), pinnedSet }
+  }, [noteHistory.entries, pinnedNotes, tree])
+
   const rankNotesForPalette = useCallback((query: string, limit: number) => (
     rankSwitcherNotes(switcherNotes.paths, query, switcherNotes.recent, limit)
   ), [switcherNotes])
@@ -7011,9 +7078,30 @@ export default function App({ startupBootstrap }: AppProps) {
       void importImageBytes(file, at).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
     }
     const onPaste = (event: ClipboardEvent) => placeImage(event.clipboardData, event, 'Bild konnte nicht eingefügt werden.')
-    const onDrop = (event: DragEvent) => placeImage(event.dataTransfer, event, 'Bild konnte nicht abgelegt werden.', { x: event.clientX, y: event.clientY })
+    const inTree = (event: Event) => event.target instanceof Element && Boolean(event.target.closest('.file-tree'))
+    const onDrop = (event: DragEvent) => {
+      // The tree turns dropped pictures into notes itself.
+      if (inTree(event)) return
+      // A note dragged from the tree into an open note becomes a wiki link at the drop point.
+      const raw = event.dataTransfer?.getData(FANOTES_DRAG_TYPE)
+      if (raw && event.target instanceof Element && event.target.closest('.cm-editor')) {
+        let links: string[] = []
+        try { links = (JSON.parse(raw) as { links?: unknown }).links as string[] ?? [] } catch { links = [] }
+        links = links.filter((link) => typeof link === 'string' && (isNoteFileName(fileName(link)) || isPdfNotePath(link)))
+        event.preventDefault()
+        event.stopPropagation()
+        if (!links.length) return
+        const text = links.map(wikiLinkForNote).join(' ')
+        const done = (editorRef.current?.insertTextAtPoint(text, event.clientX, event.clientY) ?? false) || (splitEditorRef.current?.insertTextAtPoint(text, event.clientX, event.clientY) ?? false)
+        if (!done) toast('Der Link konnte nicht eingefügt werden.', 'error')
+        return
+      }
+      placeImage(event.dataTransfer, event, 'Bild konnte nicht abgelegt werden.', { x: event.clientX, y: event.clientY })
+    }
     const onDragOver = (event: DragEvent) => {
-      if ([...(event.dataTransfer?.types ?? [])].includes('Files')) event.preventDefault()
+      const types = [...(event.dataTransfer?.types ?? [])]
+      if (types.includes('Files')) event.preventDefault()
+      else if (types.includes(FANOTES_DRAG_TYPE) && event.target instanceof Element && event.target.closest('.cm-editor')) event.preventDefault()
     }
     window.addEventListener('paste', onPaste, true)
     window.addEventListener('drop', onDrop, true)
@@ -7222,6 +7310,16 @@ export default function App({ startupBootstrap }: AppProps) {
               </div>
             )}
             <SharedWithMePanel onReveal={setRevealPath} onOpen={(path) => { void openNote(path) }} toast={toast} />
+            {isDesktopShell && (
+              <SidebarQuickAccess
+                pinned={quickAccess.pinned}
+                recent={quickAccess.recent}
+                activePath={activePath}
+                storageKey={`fanotes.quickAccessFolded.v1:${bootstrap?.vaultPath || 'default'}`}
+                onOpen={(path) => { void openNote(path) }}
+                onUnpin={togglePinnedNote}
+              />
+            )}
             <div className="file-tree-wrap">
               <FileTree
                 entries={visibleTree}
@@ -7252,6 +7350,9 @@ export default function App({ startupBootstrap }: AppProps) {
                 onRename={renameEntry}
                 onMove={moveEntry}
                 onTrash={trashEntry}
+                multiSelect={isDesktopShell}
+                pinnedPaths={quickAccess.pinnedSet}
+                onTogglePin={isDesktopShell ? togglePinnedNote : undefined}
                 onDropFiles={window.fanotes.importDroppedFile ? importDroppedFiles : undefined}
                 onOfficeReconvert={window.fanotes.importOfficeDocument ? (path) => void reconvertOffice(path) : undefined}
                 onOfficeShowPdf={window.fanotes.importOfficeDocument ? (path) => void showOfficePdf(path) : undefined}

@@ -232,6 +232,8 @@ export type MarkdownEditorHandle = {
   getSelection: () => { from: number; to: number; text: string; line: number } | null
   insertText: (text: string, where: 'cursor' | 'start' | 'end' | 'line-end') => boolean
   replaceSelection: (text: string) => boolean
+  /** Inserts at the document position under a screen point (a note dragged from the tree); false when the point is outside this editor. */
+  insertTextAtPoint: (text: string, x: number, y: number) => boolean
   setText: (text: string) => boolean
   /** Turn the selected lines into tasks, or tick the tasks that are already there. */
   toggleTasks: () => boolean
@@ -1872,6 +1874,14 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       const { doc } = view.state
       const head = view.state.selection.main.head
       const at = where === 'start' ? 0 : where === 'end' ? doc.length : where === 'line-end' ? doc.lineAt(head).to : head
+      return commitEditorChange(view, at, at, text, at + text.length)
+    },
+    insertTextAtPoint: (text, x, y) => {
+      const view = viewRef.current
+      if (!view || readOnly) return false
+      const box = view.dom.getBoundingClientRect()
+      if (x < box.left || x > box.right || y < box.top || y > box.bottom) return false
+      const at = view.posAtCoords({ x, y }) ?? view.state.selection.main.head
       return commitEditorChange(view, at, at, text, at + text.length)
     },
     replaceSelection: (text) => {
