@@ -121,3 +121,6 @@ fun tiltDegrees(tiltRadians: Float, orientationRadians: Float): Pair<Float, Floa
     val tiltY = (kotlin.math.cos(orientationRadians) * degrees)
     return tiltX to tiltY
 }
+
+/** Value to store when the pen-only toolbar button is tapped. */
+fun penOnlyToggledValue(raw: String?): String = if (penOnlyEnabled(raw)) "off" else "on"

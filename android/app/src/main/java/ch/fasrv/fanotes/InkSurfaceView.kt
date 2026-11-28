@@ -28,6 +28,7 @@ import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.MotionPredictor
 import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import android.view.View
 import ch.fasrv.fanotes.ink.A4_WIDTH_MM
 import ch.fasrv.fanotes.ink.DraftingDisplay
@@ -142,6 +143,8 @@ class InkSurfaceView @JvmOverloads constructor(
     var backdrop: List<BackdropSlice> = emptyList()
         set(value) {
             field = value
+            sheetPreview = null
+            if (selectedSheetId != null && value.none { it.worksheetId == selectedSheetId && it.placement != null }) selectedSheetId = null
             invalidateTiles()
             // The slices arrive after the first frame (they are decoded off the main thread); without a redraw
             // the worksheet stays invisible until something else, such as a scroll, repaints the view.
@@ -291,6 +294,10 @@ class InkSurfaceView @JvmOverloads constructor(
     }
     var onPlaceBox: (String, Int, Double, Double) -> Unit = { _, _, _, _ -> }
     var onPlaceHighlight: (String, ch.fasrv.fanotes.desk.WorksheetHighlight) -> Unit = { _, _ -> }
+    /** A finger drag moved or resized a placed picture: worksheet id, placement before, placement after. */
+    var onSheetImageMoved: (String, ch.fasrv.fanotes.desk.SheetImagePlacement, ch.fasrv.fanotes.desk.SheetImagePlacement) -> Unit = { _, _, _ -> }
+    /** A short two-finger (undo) or three-finger (redo) tap on the page. */
+    var onFingerTap: (ch.fasrv.fanotes.input.FingerTapAction) -> Unit = {}
     var onRemoveHighlight: (String) -> Unit = {}
     var onPlaceSection: (Double) -> String = { "" }
     var onSectionChrome: (Boolean) -> Unit = {}
@@ -366,6 +373,8 @@ class InkSurfaceView @JvmOverloads constructor(
     var tabletButtons: String = ""
     /** When set, only a real stylus lays ink. Fingers still pan and zoom. */
     var penOnly: Boolean = false
+    /** Setting `finger-tap-gestures`: two-finger tap undoes, three-finger tap redoes. */
+    var fingerTapGestures: Boolean = true
     /** When set, the next pen tap stamps this desktop art symbol. */
     var placingSymbol: String? = null
     var symbolSize: Double = ch.fasrv.fanotes.ink.ART_SYMBOL_SIZE
@@ -445,6 +454,18 @@ class InkSurfaceView @JvmOverloads constructor(
     var setSquarePose: DraftingPose? = null
     var compassPose: DraftingPose? = null
     private var guideDrag: GuideDrag? = null
+    private var selectedSheetId: String? = null
+    private var sheetDrag: SheetDrag? = null
+    private var sheetPreview: Pair<String, ch.fasrv.fanotes.desk.SheetImagePlacement>? = null
+    private var tapFirstDownAt = 0L
+    private var tapMaxFingers = 0
+    private var tapTravel = 0f
+    private var tapStart = HashMap<Int, Pair<Float, Float>>()
+    private val sheetSelectPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#3B82F6")
+        style = Paint.Style.STROKE
+    }
+    private val sheetHandlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#3B82F6") }
     private var snapLock: DraftingSnapLock? = null
     private var shapeSnapped = false
     private var didShapeSnap = false
@@ -931,7 +952,19 @@ class InkSurfaceView @JvmOverloads constructor(
         val now = SystemClock.uptimeMillis()
         when (action) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
-                if (action == MotionEvent.ACTION_DOWN) onPageFocus()
+                if (action == MotionEvent.ACTION_DOWN) {
+                    onPageFocus()
+                    tapFirstDownAt = now
+                    tapMaxFingers = 0
+                    tapTravel = 0f
+                    tapStart.clear()
+                }
+                if (tool == PointerTool.FINGER) {
+                    tapMaxFingers = max(tapMaxFingers, event.pointerCount)
+                    tapStart[id] = event.getX(index) to event.getY(index)
+                } else {
+                    tapMaxFingers = 0
+                }
                 pendingCamera = null
                 val sample = sample(event, index, PointerAction.DOWN)
                 palm = touchPalmState(palm, sample)
@@ -997,10 +1030,10 @@ class InkSurfaceView @JvmOverloads constructor(
                         quickChord.begin(id, ch.fasrv.fanotes.ink.QuickMenuSource.INK, event.getX(index), event.getY(index), now)
                         scheduleQuickMenu(ch.fasrv.fanotes.ink.QUICK_MENU_LONG_PRESS_MS)
                     }
-                } else if (guideDrag != null) {
+                } else if (guideDrag != null || sheetDrag != null) {
                     // A tool already owns this gesture. A second finger does not pan it away.
                 } else if (fingerMayNavigate(palm, now)) {
-                    if (fingers.isEmpty() && tryBeginGuideDrag(id, event, index)) {
+                    if (fingers.isEmpty() && (tryBeginGuideDrag(id, event, index) || tryBeginSheetDrag(id, event, index))) {
                         navTap = false
                     } else {
                         if (fingers.isEmpty()) {
@@ -1024,6 +1057,12 @@ class InkSurfaceView @JvmOverloads constructor(
                 }
             }
             MotionEvent.ACTION_MOVE -> {
+                if (tapStart.isNotEmpty()) {
+                    for (i in 0 until event.pointerCount) {
+                        val origin = tapStart[event.getPointerId(i)] ?: continue
+                        tapTravel = max(tapTravel, hypot(event.getX(i) - origin.first, event.getY(i) - origin.second))
+                    }
+                }
                 if (quickChord.menuPointer != MotionEvent.INVALID_POINTER_ID) {
                     val menuIndex = event.findPointerIndex(quickChord.menuPointer)
                     if (menuIndex >= 0) {
@@ -1062,6 +1101,8 @@ class InkSurfaceView @JvmOverloads constructor(
                     }
                 } else if (guideDrag != null) {
                     moveGuide(event)
+                } else if (sheetDrag != null) {
+                    moveSheetDrag(event)
                 } else if (fingerMayNavigate(palm, now)) {
                     if (navTap) {
                         val dx = event.x - navTapX
@@ -1102,6 +1143,15 @@ class InkSurfaceView @JvmOverloads constructor(
                 if (cancelled) eraserHold = 0
                 if (id == tabletPanId || cancelled) tabletPanId = MotionEvent.INVALID_POINTER_ID
                 if (guideDrag?.pointerId == id || cancelled) guideDrag = null
+                if (sheetDrag?.pointerId == id || cancelled) finishSheetDrag(event, revoked)
+                if (!revoked && fingerTapGestures && tapMaxFingers >= 2 && fingers.size == 1 && fingers.containsKey(id)) {
+                    // The last finger of a multi-finger contact lifts now.
+                    val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+                    val verdict = ch.fasrv.fanotes.input.classifyFingerTap(tapMaxFingers, now - tapFirstDownAt, tapTravel, slop)
+                    tapMaxFingers = 0
+                    if (verdict != ch.fasrv.fanotes.input.FingerTapAction.NONE) onFingerTap(verdict)
+                }
+                if (cancelled) tapMaxFingers = 0
                 val endingInk = id == inkPointer || cancelled
                 if (endingInk && inkPointer != MotionEvent.INVALID_POINTER_ID) {
                     val inkIndex = event.findPointerIndex(inkPointer).coerceAtLeast(0)
@@ -1117,6 +1167,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     else if (taskTap && tryTogglePaperTask(event.getX(index), event.getY(index))) navTap = false
                     else if (taskTap && tryFollowPaperLink(event.getX(index), event.getY(index))) navTap = false
                     else if (taskTap && tryOpenStudyBlock(event.getX(index), event.getY(index))) navTap = false
+                    else if (taskTap && trySelectSheetImage(event.getX(index), event.getY(index))) navTap = false
                     else maybeSwipe(event)
                     settleZoom()
                 }
@@ -1759,6 +1810,7 @@ class InkSurfaceView @JvmOverloads constructor(
         val worksheets = backdrop.any { it.worksheetId.isNotEmpty() }
         if (backdrop.isEmpty() || worksheets) drawRuling(canvas, current.document.paperStyle, (current.document.sourceWidth * scale).toFloat(), (current.document.sourceHeight * scale).toFloat(), scale)
         drawBackdrop(canvas, scale, placements)
+        drawSheetSelection(canvas, scale, placements)
         if (pageFrames.isNotEmpty()) pdfText.drawMarks(canvas, -height.toFloat(), 2f * height)
         if (showMarkdown && markdown.isNotBlank()) drawMarkdown(canvas, scale)
         drawTiles(canvas, current, scale)
@@ -3017,6 +3069,96 @@ class InkSurfaceView @JvmOverloads constructor(
         DraftingKind.COMPASS -> compassPose
     }
 
+    private class SheetDrag(
+        val pointerId: Int,
+        val id: String,
+        val grab: ch.fasrv.fanotes.desk.SheetImageGrab,
+        val startX: Double,
+        val startY: Double,
+        val origin: ch.fasrv.fanotes.desk.SheetImagePlacement,
+        val aspect: Double?,
+    )
+
+    private fun floatingSheetIds(): Set<String> =
+        backdrop.filter { it.worksheetId.isNotEmpty() && it.placement != null }.mapTo(HashSet()) { it.worksheetId }
+
+    /** Page units (the unit of [WorksheetPlacement]) under a screen point. */
+    private fun pagePoint(x: Float, y: Float): Pair<Double, Double> {
+        val (ux, uy) = unrotate(x, y)
+        val scale = pixelsPerPageUnit().toDouble().coerceAtLeast(0.0001)
+        return (ux - pageLeft) / scale to (uy - pageTop) / scale
+    }
+
+    private fun sheetHandleRadius(): Double = 24.0 * resources.displayMetrics.density / pixelsPerPageUnit().toDouble().coerceAtLeast(0.0001)
+
+    private fun tryBeginSheetDrag(pointerId: Int, event: MotionEvent, index: Int): Boolean {
+        val selected = selectedSheetId ?: return false
+        val slice = backdrop.firstOrNull { it.worksheetId == selected && it.placement != null } ?: return false
+        val origin = slice.placement ?: return false
+        val frame = currentPlacements(pixelsPerPageUnit()).firstOrNull { it.id == selected } ?: return false
+        val (px, py) = pagePoint(event.getX(index), event.getY(index))
+        val grab = ch.fasrv.fanotes.desk.hitSheetImage(frame, px, py, sheetHandleRadius())
+        if (grab == ch.fasrv.fanotes.desk.SheetImageGrab.NONE) return false
+        val bitmap = slice.bitmap
+        val aspect = slice.storedAspect ?: bitmap?.takeIf { !it.isRecycled && it.width > 0 }?.let { it.height.toDouble() / it.width }
+        sheetDrag = SheetDrag(pointerId, selected, grab, px, py, origin, aspect)
+        navTap = false
+        return true
+    }
+
+    private fun moveSheetDrag(event: MotionEvent) {
+        val drag = sheetDrag ?: return
+        val index = event.findPointerIndex(drag.pointerId)
+        if (index < 0) return
+        val (px, py) = pagePoint(event.getX(index), event.getY(index))
+        val next = ch.fasrv.fanotes.desk.draggedSheetPlacement(
+            drag.origin, drag.grab, px - drag.startX, py - drag.startY, sessionWidth(), drag.aspect,
+        )
+        sheetPreview = drag.id to next
+        invalidate()
+    }
+
+    private fun finishSheetDrag(event: MotionEvent, revoked: Boolean) {
+        val drag = sheetDrag ?: return
+        sheetDrag = null
+        val preview = sheetPreview?.takeIf { it.first == drag.id }?.second
+        if (revoked || preview == null || !ch.fasrv.fanotes.desk.sheetPlacementChanged(drag.origin, preview)) {
+            sheetPreview = null
+        } else {
+            // The preview stays until the saved placement arrives with the next backdrop.
+            onSheetImageMoved(drag.id, drag.origin, preview)
+        }
+        invalidate()
+    }
+
+    /** A tap selects a placed picture (handles appear) or, on empty paper, clears the selection. */
+    private fun trySelectSheetImage(x: Float, y: Float): Boolean {
+        val floating = floatingSheetIds()
+        if (floating.isEmpty()) return false
+        val (px, py) = pagePoint(x, y)
+        val hit = ch.fasrv.fanotes.desk.sheetImageAt(currentPlacements(pixelsPerPageUnit()), floating, px, py)
+        val next = hit?.id
+        if (next == selectedSheetId) return next != null
+        selectedSheetId = next
+        invalidate()
+        return next != null
+    }
+
+    private fun drawSheetSelection(canvas: Canvas, scale: Float, placements: List<ch.fasrv.fanotes.desk.WorksheetPlacement>) {
+        val id = selectedSheetId ?: return
+        val frame = placements.firstOrNull { it.id == id } ?: return
+        val density = resources.displayMetrics.density
+        val rect = android.graphics.RectF(
+            pageLeft + frame.left.toFloat() * scale,
+            pageTop + frame.top.toFloat() * scale,
+            pageLeft + (frame.left + frame.width).toFloat() * scale,
+            pageTop + (frame.top + frame.height).toFloat() * scale,
+        )
+        sheetSelectPaint.strokeWidth = 2f * density
+        canvas.drawRect(rect, sheetSelectPaint)
+        canvas.drawCircle(rect.right, rect.bottom, 9f * density, sheetHandlePaint)
+    }
+
     private fun tryBeginGuideDrag(pointerId: Int, event: MotionEvent, index: Int): Boolean {
         val (nx, ny) = pageNorm(event.getX(index), event.getY(index))
         val kind = hitGuide(nx, ny) ?: return false
@@ -3219,7 +3361,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 slice.worksheetId,
                 slice.page,
                 slice.storedAspect ?: (bitmap.height.toDouble() / bitmap.width.toDouble()),
-                slice.placement,
+                sheetPreview?.takeIf { it.first == slice.worksheetId }?.second ?: slice.placement,
             )
         }
         return ch.fasrv.fanotes.desk.layoutWorksheetPages(sessionWidth(), markdownBottomPagePx(scale), pages)

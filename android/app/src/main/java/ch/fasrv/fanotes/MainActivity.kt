@@ -3730,6 +3730,8 @@ private fun PageSurface(
             page.ink.strokeSmoothing = pen.smoothing.toFloat()
             page.ink.tabletButtons = model.effectiveDesk()["tablet-buttons"].orEmpty()
             page.ink.penOnly = ch.fasrv.fanotes.input.penOnlyEnabled(model.effectiveDesk()["pen-only"])
+            page.ink.fingerTapGestures = ch.fasrv.fanotes.input.fingerTapGesturesEnabled(model.effectiveDesk()["finger-tap-gestures"])
+            page.onPenOnlyToggle = { model.updateDesk("pen-only", ch.fasrv.fanotes.input.penOnlyToggledValue(model.effectiveDesk()["pen-only"])) }
             // Pen toolbar: position, tool memory (writing/drawing pen), quick menu by long press.
             page.onStyle = { model.style.value = it }
             page.onToolMemory = { model.updateDesk("tool-memory", it) }
@@ -3739,6 +3741,14 @@ private fun PageSurface(
             page.ink.accentSecondary = android.graphics.Color.parseColor(ch.fasrv.fanotes.desk.normalizeAccentSecondary(model.effectiveDesk()["accent-secondary"]))
             page.setWorkspace(model.effectiveDesk()["background"].orEmpty())
             page.ink.onPlaceHighlight = { worksheetId, mark -> model.addWorksheetHighlight(worksheetId, mark) }
+            page.ink.onSheetImageMoved = { worksheetId, _, after -> model.placeWorksheetImage(worksheetId, after) }
+            page.ink.onFingerTap = { tap ->
+                when (tap) {
+                    ch.fasrv.fanotes.input.FingerTapAction.UNDO -> if (model.canUndo) model.undo()
+                    ch.fasrv.fanotes.input.FingerTapAction.REDO -> if (model.canRedo) model.redo()
+                    ch.fasrv.fanotes.input.FingerTapAction.NONE -> Unit
+                }
+            }
             page.ink.onPlaceBox = { worksheetId, pageNumber, x, y ->
                 model.placeWorksheetBox(worksheetId, pageNumber, x, y, onEditBox)
                 model.textFieldPlacing.value = false
@@ -3796,28 +3806,8 @@ private fun PageSurface(
     }
 }
 
-private fun syncDetail(state: ch.fasrv.fanotes.sync.SyncPublicState): String {
-    if (state.status == SyncStatus.SYNCING) {
-        val progress = state.progress
-        if (progress != null && progress.total > 0) {
-            val verb = when (progress.phase) {
-                "pull" -> ui("Laden")
-                "push" -> ui("Senden")
-                else -> ui("Prüfen")
-            }
-            return "$verb ${progress.done}/${progress.total}"
-        }
-        return ui("Synchronisiert…")
-    }
-    return when (state.status) {
-        SyncStatus.IDLE -> ui("Synchron")
-        SyncStatus.OFFLINE -> ui("Offline")
-        SyncStatus.ERROR -> state.error?.take(42) ?: ui("Sync-Fehler")
-        SyncStatus.SIGNED_OUT -> ui("Anmelden")
-        SyncStatus.PAUSED -> ui("Pausiert")
-        else -> ui("Sync")
-    }
-}
+private fun syncDetail(state: ch.fasrv.fanotes.sync.SyncPublicState): String =
+    ch.fasrv.fanotes.sync.syncChipText(state) { ui(it) }
 
 @Composable
 private fun InkCanvas(
