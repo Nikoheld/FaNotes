@@ -20,3 +20,6 @@ fun classifyFingerTap(maxFingers: Int, durationMs: Long, travelPx: Float, slopPx
         else -> FingerTapAction.NONE
     }
 }
+
+/** Setting `finger-tap-gestures`: on unless the user turned it off. */
+fun fingerTapGesturesEnabled(raw: String?): Boolean = raw != "off"

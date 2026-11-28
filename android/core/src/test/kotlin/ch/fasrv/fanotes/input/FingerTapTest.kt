@@ -18,3 +18,14 @@ class FingerTapTest {
         assertEquals(FingerTapAction.NONE, classifyFingerTap(4, 100, 0f, 16f))
     }
 }
+
+class FingerTapSettingTest {
+    @Test
+    fun gesturesAreOnUnlessTurnedOff() {
+        assertEquals(true, fingerTapGesturesEnabled(null))
+        assertEquals(true, fingerTapGesturesEnabled("on"))
+        assertEquals(false, fingerTapGesturesEnabled("off"))
+        assertEquals("on", penOnlyToggledValue(null))
+        assertEquals("off", penOnlyToggledValue("on"))
+    }
+}

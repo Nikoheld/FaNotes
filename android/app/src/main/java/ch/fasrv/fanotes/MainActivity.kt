@@ -3730,6 +3730,8 @@ private fun PageSurface(
             page.ink.strokeSmoothing = pen.smoothing.toFloat()
             page.ink.tabletButtons = model.effectiveDesk()["tablet-buttons"].orEmpty()
             page.ink.penOnly = ch.fasrv.fanotes.input.penOnlyEnabled(model.effectiveDesk()["pen-only"])
+            page.ink.fingerTapGestures = ch.fasrv.fanotes.input.fingerTapGesturesEnabled(model.effectiveDesk()["finger-tap-gestures"])
+            page.onPenOnlyToggle = { model.updateDesk("pen-only", ch.fasrv.fanotes.input.penOnlyToggledValue(model.effectiveDesk()["pen-only"])) }
             // Pen toolbar: position, tool memory (writing/drawing pen), quick menu by long press.
             page.onStyle = { model.style.value = it }
             page.onToolMemory = { model.updateDesk("tool-memory", it) }
@@ -3804,28 +3806,8 @@ private fun PageSurface(
     }
 }
 
-private fun syncDetail(state: ch.fasrv.fanotes.sync.SyncPublicState): String {
-    if (state.status == SyncStatus.SYNCING) {
-        val progress = state.progress
-        if (progress != null && progress.total > 0) {
-            val verb = when (progress.phase) {
-                "pull" -> ui("Laden")
-                "push" -> ui("Senden")
-                else -> ui("Prüfen")
-            }
-            return "$verb ${progress.done}/${progress.total}"
-        }
-        return ui("Synchronisiert…")
-    }
-    return when (state.status) {
-        SyncStatus.IDLE -> ui("Synchron")
-        SyncStatus.OFFLINE -> ui("Offline")
-        SyncStatus.ERROR -> state.error?.take(42) ?: ui("Sync-Fehler")
-        SyncStatus.SIGNED_OUT -> ui("Anmelden")
-        SyncStatus.PAUSED -> ui("Pausiert")
-        else -> ui("Sync")
-    }
-}
+private fun syncDetail(state: ch.fasrv.fanotes.sync.SyncPublicState): String =
+    ch.fasrv.fanotes.sync.syncChipText(state) { ui(it) }
 
 @Composable
 private fun InkCanvas(

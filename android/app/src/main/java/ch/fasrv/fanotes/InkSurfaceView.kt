@@ -373,6 +373,8 @@ class InkSurfaceView @JvmOverloads constructor(
     var tabletButtons: String = ""
     /** When set, only a real stylus lays ink. Fingers still pan and zoom. */
     var penOnly: Boolean = false
+    /** Setting `finger-tap-gestures`: two-finger tap undoes, three-finger tap redoes. */
+    var fingerTapGestures: Boolean = true
     /** When set, the next pen tap stamps this desktop art symbol. */
     var placingSymbol: String? = null
     var symbolSize: Double = ch.fasrv.fanotes.ink.ART_SYMBOL_SIZE
@@ -1142,7 +1144,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 if (id == tabletPanId || cancelled) tabletPanId = MotionEvent.INVALID_POINTER_ID
                 if (guideDrag?.pointerId == id || cancelled) guideDrag = null
                 if (sheetDrag?.pointerId == id || cancelled) finishSheetDrag(event, revoked)
-                if (!revoked && tapMaxFingers >= 2 && fingers.size == 1 && fingers.containsKey(id)) {
+                if (!revoked && fingerTapGestures && tapMaxFingers >= 2 && fingers.size == 1 && fingers.containsKey(id)) {
                     // The last finger of a multi-finger contact lifts now.
                     val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
                     val verdict = ch.fasrv.fanotes.input.classifyFingerTap(tapMaxFingers, now - tapFirstDownAt, tapTravel, slop)

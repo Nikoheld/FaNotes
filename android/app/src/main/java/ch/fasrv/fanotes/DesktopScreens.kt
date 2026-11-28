@@ -8566,6 +8566,12 @@ private fun SettingsPage(
                         SettingRow("Nur Stift", "Im Handschriftmodus schreiben nur echte Stifte. Finger, Handfläche und Maus zeichnen nicht. Zoom und Tasten bleiben nutzbar.") {
                             Switch(checked = penOnly, onCheckedChange = { model.updateDesk("pen-only", if (it) "on" else "off") })
                         }
+                        SettingRow("Tipp-Gesten mit mehreren Fingern", "Zwei Finger kurz antippen macht Rückgängig, drei Finger Wiederholen.") {
+                            Switch(
+                                checked = ch.fasrv.fanotes.input.fingerTapGesturesEnabled(settings["finger-tap-gestures"]),
+                                onCheckedChange = { model.updateDesk("finger-tap-gestures", if (it) "on" else "off") },
+                            )
+                        }
                         SettingRow(
                             "Schnellmenü mit langem Druck",
                             "Für Stifte ohne Tasten: Die Spitze am Anfang eines Strichs still halten öffnet Farben und Werkzeuge am Stift. Mit Tasten: Schwenken-Taste + Spitze antippen oder eine Taste auf „Schnellmenü“ legen.",
@@ -9213,12 +9219,17 @@ fun NoteSearchBar(model: FaNotesViewModel) {
                     if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.isNotEmpty()) {
                         model.updateNoteSearch("")
                         true
+                    } else if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter) && hits.isNotEmpty()) {
+                        model.stepNoteSearch(ch.fasrv.fanotes.desk.noteSearchEnterStep(event.isShiftPressed, hits.size))
+                        true
                     } else {
                         false
                     }
                 },
                 singleLine = true,
                 label = { Text(ui("Im Text suchen …")) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { model.stepNoteSearch(ch.fasrv.fanotes.desk.noteSearchEnterStep(false, hits.size)) }),
             )
             if (status.isNotEmpty()) Text(ui(status), fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
         }

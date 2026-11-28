@@ -945,6 +945,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
     ) -> Unit = { _, _, _, _, _, _, _, _ -> }
     var onRecallCamera: (String) -> ch.fasrv.fanotes.desk.PaperViewMemoryEntry? = { null }
     var onUndo: () -> Unit = {}
+    var onPenOnlyToggle: () -> Unit = {}
     var onRedo: () -> Unit = {}
     var onColor: (String) -> Unit = {}
     var onWidth: (Float) -> Unit = {}
@@ -1881,7 +1882,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         val inset = ch.fasrv.fanotes.desk.editorSideInsetDp(metricsPx.widthPixels, metricsPx.heightPixels, metricsPx.densityDpi)
         val toolbarPad = ch.fasrv.fanotes.desk.EDITOR_TOOLBAR_PAD_DP + inset
         toolbar.setPadding(dp(toolbarPad), 0, dp(toolbarPad), 0)
-        val signature = "$tool|${style.color}|${style.brush}|${style.colorEffect}|${ink.placingSymbol}|${ink.placingSection}|${ink.symbolSize}|${ink.symbolRotation}|${ink.symbolOpacity}|${ink.symbolCategory}|$paper|$fingerDraws|$text|$pdfNote|$canUndo|$canRedo|$dark|$themeId|$systemDark|$followPen|$studyOpen|${ink.study.tool}|${ink.study.selected.hashCode()}|${ink.study.stampId}|${ink.study.numbered}|${ink.study.labelColor}|${ink.study.branchColor}|${ink.study.branchWidth}|$studyCanUndo|$studyCanRedo|${ink.study.crop?.rect}|$compareId|${studyTimerChip != null}|${toolMemory.inkMode}|$barPosition|${ink.placingFigure != null}|${ink.placingGraph != null}|${penCard.cardId}|${toolMemory.recentColors.firstOrNull()}|${ink.guideOn(DraftingKind.RULER)}${ink.guideOn(DraftingKind.SET_SQUARE)}${ink.guideOn(DraftingKind.COMPASS)}"
+        val signature = "$tool|${style.color}|${style.brush}|${style.colorEffect}|${ink.placingSymbol}|${ink.placingSection}|${ink.symbolSize}|${ink.symbolRotation}|${ink.symbolOpacity}|${ink.symbolCategory}|$paper|$fingerDraws|$text|$pdfNote|$canUndo|$canRedo|$dark|$themeId|$systemDark|$followPen|$studyOpen|${ink.study.tool}|${ink.study.selected.hashCode()}|${ink.study.stampId}|${ink.study.numbered}|${ink.study.labelColor}|${ink.study.branchColor}|${ink.study.branchWidth}|$studyCanUndo|$studyCanRedo|${ink.study.crop?.rect}|$compareId|${studyTimerChip != null}|${toolMemory.inkMode}|$barPosition|${ink.placingFigure != null}|${ink.placingGraph != null}|${penCard.cardId}|${toolMemory.recentColors.firstOrNull()}|${ink.penOnly}|${ink.guideOn(DraftingKind.RULER)}${ink.guideOn(DraftingKind.SET_SQUARE)}${ink.guideOn(DraftingKind.COMPASS)}"
         if (signature != toolSignature) {
             toolSignature = signature
             rebuildTools(tool, style, paper, fingerDraws, canUndo, canRedo)
@@ -2528,6 +2529,11 @@ class NotePageView(context: Context) : FrameLayout(context) {
         tools.addView(penKit.divider())
         toolButton("undo", "undo-2", "Zurück", false, "Rückgängig", enabled = canUndo) { onUndo() }
         toolButton("redo", "redo-2", "Vor", false, "Wiederholen", enabled = canRedo) { onRedo() }
+        toolButton("penonly", "hand", "Nur Stift", ink.penOnly, if (ink.penOnly) "Nur Stift ist an: Finger und Handfläche zeichnen nicht. Antippen zum Ausschalten" else "Nur Stift einschalten: Finger und Handfläche zeichnen nicht") {
+            ink.penOnly = !ink.penOnly
+            onPenOnlyToggle()
+            refreshTools()
+        }
         toolButton("study", "graduation-cap", "Lernen", false, "Lernwerkzeuge") { setStudyOpen(true) }
         if (tool == InkTool.LASSO && ink.session?.selection?.isNotEmpty() == true) {
             // Recognition of the selection (work package 4); the panel opens over the page.
