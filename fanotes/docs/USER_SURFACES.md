@@ -221,6 +221,11 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Palette actions | `src/App.tsx` | `id: 'bug-report'` |
 | Reveal in folder | `src/App.tsx` | `id: 'reveal'` |
 | Palette ids | `src/App.tsx` | `id: 'new-folder'` |
+| Palette: Tastenkürzel (Strg+/), Design hell/dunkel, Oberflächen-Zoom | `src/App.tsx` | `id: 'toggle-theme'` |
+| Palette ids (shortcuts, zoom) | `src/App.tsx` | `id: 'shortcuts'` |
+| Palette ids (zoom in/out/reset) | `src/App.tsx` | `id: 'ui-zoom-in'` |
+| Palette ids (zoom out, reset) | `src/App.tsx` | `id: 'ui-zoom-out'` |
+| Palette ids (zoom reset) | `src/App.tsx` | `id: 'ui-zoom-reset'` |
 | Place Verlinkung palette | `src/App.tsx` | `id: 'note-link'` |
 | Subject book palette | `src/App.tsx` | `id: 'subject-book'` |
 | Editor more menu | `src/App.tsx` | `editor-menu-label">Datei` |
