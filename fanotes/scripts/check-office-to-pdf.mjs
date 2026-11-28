@@ -240,7 +240,25 @@ assert.ok(!engines.isOfficeTempName('Ordner/Bericht.docx'))
     assert.match(script, /exit 3/u, 'not-installed exit code')
     assert.match(script, /Quit\(/u)
     assert.match(script, /finally \{/u)
+    // PID tracking: snapshot before, record only a single new process, never kill by name.
+    assert.match(script, /\$env:FANOTES_OFFICE_PID_FILE/u)
+    assert.ok(script.indexOf('$before =') < script.indexOf('New-Object -ComObject'), 'snapshot precedes start')
+    assert.ok(script.indexOf('New-Object -ComObject') < script.indexOf('$started ='), 'record follows start')
+    assert.match(script, /\$before -notcontains \$_\.Id/u)
+    assert.match(script, /\$started\.Count -eq 1/u)
+    assert.ok(!/Stop-Process|taskkill/iu.test(script), 'script itself never kills')
   }
+  assert.equal(engines.buildComCommand('word', 'a', 'b', { pidFile: '/t/x.pid' }).env.FANOTES_OFFICE_PID_FILE, '/t/x.pid')
+  assert.equal(engines.buildComCommand('word', 'a', 'b').imageName, 'WINWORD.EXE')
+  assert.match(engines.buildComCommand('powerpoint', 'a', 'b').script, /Get-Process -Name POWERPNT/u)
+  const pidDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pid-'))
+  const pidFile = path.join(pidDir, 'p')
+  assert.equal(engines.readOfficePid(pidFile), null, 'missing file')
+  for (const [text, expected] of [['4242\r\n', 4242], ['abc', null], ['0', null], ['12 34', null], ['', null]]) {
+    fs.writeFileSync(pidFile, text)
+    assert.equal(engines.readOfficePid(pidFile), expected, JSON.stringify(text))
+  }
+  fs.rmSync(pidDir, { recursive: true, force: true })
   const word = engines.buildComCommand('word', 'a.docx', 'a.pdf').script
   assert.match(word, /Word\.Application/u)
   assert.match(word, /Documents\.Open\(\$src, \$false, \$true, \$false\)/u, 'read-only, no recent file')
