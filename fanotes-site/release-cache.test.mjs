@@ -200,3 +200,30 @@ test('an unknown channel is not masked by a stored list of another channel', asy
   await cache.get('stable')
   await assert.rejects(cache.get('bogus'), /Unbekannter/)
 })
+
+test('a stale listing is retried only after staleRetryMs while the share stays down', async () => {
+  let clock = 0
+  let loads = 0
+  let down = false
+  const cache = createReleaseCache(async () => {
+    loads += 1
+    if (down) throw Object.assign(new Error('share down'), { code: 'EOTHER' })
+    return { version: '1' }
+  }, 5_000, () => clock, { staleRetryMs: 30_000, log: { warn() {} } })
+  await cache.get()
+  down = true
+  clock = 6_000
+  await cache.get() // stale: triggers one refresh that fails
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  const afterFirstFailure = loads
+  for (let i = 0; i < 4; i += 1) {
+    clock += 1_000
+    assert.deepEqual(await cache.get(), { version: '1' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  assert.equal(loads, afterFirstFailure, 'no reload inside the stale retry window')
+  clock += 30_000
+  await cache.get()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.equal(loads, afterFirstFailure + 1, 'one retry after the window')
+})

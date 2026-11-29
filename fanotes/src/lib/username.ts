@@ -35,7 +35,8 @@ export type ResolvedUsername = {
 export const sanitizeDeviceUsername = (raw: unknown): string => {
   if (typeof raw !== 'string') return ''
   // eslint-disable-next-line no-control-regex
-  return raw.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 32)
+  // Trim after cutting: a space that lands on the 32nd character must not stay as a trailing space.
+  return raw.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 32).trim()
 }
 
 /** The device-local name; before `deviceUsername` existed it was the name claimed for the public profile. */

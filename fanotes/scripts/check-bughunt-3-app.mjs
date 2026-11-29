@@ -137,6 +137,15 @@ try {
     assert.match(api, /if \(snapshot\.locations\)[\s\S]*?persistFolderLocations\(\)/u)
   })
 
+  await test('N1-W4 a failed web trash write is reported apart from "too large"', () => {
+    const api = read('src/lib/browserApi.ts')
+    assert.match(api, /let undoToken: string \| null = ''/u, 'too large yields the empty token')
+    assert.match(api, /catch \{ undoToken = null \}/u, 'a failed write yields null')
+    const app = read('src/App.tsx')
+    assert.match(app, /copyFailed: undoToken === null && isWeb/u)
+    assert.match(app, /items\.some\(\(item\) => item\.copyFailed\)/u)
+  })
+
   await test('WM2 a popover replacement is skipped once the paragraph changed', () => {
     const created = freshScenes()
     const doc = docMod.makeDoc(created.manifest, new Map(created.scenes.map((entry) => [entry.id, entry])))

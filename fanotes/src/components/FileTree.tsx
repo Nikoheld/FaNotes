@@ -86,7 +86,8 @@ export type FileTreeProps = {
   /** Colours a note or PDF icon in the tree; `null` restores the default. */
   onSetFileColor?: (relativePath: string, color: string | null) => MaybePromise
   onEditFolderPath?: (relativePath: string) => MaybePromise
-  onRename: (relativePath: string, nextName: string) => MaybePromise
+  /** Resolves to the entry's new path when it was renamed. */
+  onRename: (relativePath: string, nextName: string) => MaybePromise<string | void>
   /** Resolves to the entry's new path when it moved (it can be renamed to stay unique). */
   onMove: (relativePath: string, destFolder: string) => MaybePromise<string | void>
   onTrash: (relativePath: string) => MaybePromise
@@ -103,6 +104,8 @@ export type FileTreeProps = {
   onOfficeReconvert?: (relativePath: string) => MaybePromise
   onOfficeShowPdf?: (relativePath: string) => MaybePromise
   onDuplicate?: (relativePath: string) => MaybePromise
+  /** Opens the searchable "Verschieben nach …" dialog for these entries. */
+  onMoveTo?: (relativePaths: string[]) => void
   /** Copies a folder with everything in it (desktop only). */
   onDuplicateFolder?: (relativePath: string) => MaybePromise
   onCopyWikiLink?: (relativePath: string) => MaybePromise
@@ -300,6 +303,7 @@ export const FileTree = memo(function FileTree({
   onOfficeReconvert,
   onOfficeShowPdf,
   onDuplicate,
+  onMoveTo,
   onDuplicateFolder,
   onCopyWikiLink,
   onCopyPath,
@@ -507,8 +511,34 @@ export const FileTree = memo(function FileTree({
     setRenaming({ entry, value: entry.name })
   }
 
+  /** Puts keyboard focus on a tree row once it exists (the refreshed tree may arrive a moment later). */
+  const focusRowByPath = (path: string) => {
+    let tries = 0
+    const attempt = () => {
+      const button = visibleRowButtons().find((candidate) => candidate.dataset.path === path)
+      if (button) button.focus()
+      else if ((tries += 1) < 20) window.setTimeout(attempt, 50)
+    }
+    window.requestAnimationFrame(attempt)
+  }
+  const cancelRename = () => {
+    const path = renaming?.entry.relativePath
+    setRenaming(null)
+    if (path) focusRowByPath(path)
+  }
+  /** The row to focus when `paths` leave the tree: the next visible row outside them, else the previous one. */
+  const neighbourRowOutside = (paths: string[]) => {
+    const rows = rowPaths()
+    const inside = (row: string) => paths.some((path) => row === path || row.startsWith(`${path}/`))
+    const first = rows.findIndex(inside)
+    if (first < 0) return null
+    return rows.slice(first).find((row) => !inside(row)) ?? [...rows.slice(0, first)].reverse().find((row) => !inside(row)) ?? null
+  }
+
   const commitRename = async (event?: FormEvent) => {
     event?.preventDefault()
+    // Enter or the check button keeps focus in the tree; a blur commit must not steal it from where the user went.
+    const restoreFocus = Boolean(event)
     if (!renaming || renameBusy) return
     const nextName = renaming.value.trim()
     if (!nextName) {
@@ -517,13 +547,30 @@ export const FileTree = memo(function FileTree({
     }
     if (nextName === renaming.entry.name) {
       setRenaming(null)
+      if (restoreFocus) focusRowByPath(renaming.entry.relativePath)
       return
     }
 
     setRenameBusy(true)
     try {
-      await onRename(renaming.entry.relativePath, nextName)
+      const oldPath = renaming.entry.relativePath
+      const openBefore = renaming.entry.kind === 'folder'
+        ? [...expandedRef.current].filter((open) => open === oldPath || open.startsWith(`${oldPath}/`))
+        : []
+      const nextPath = await onRename(oldPath, nextName)
+      // Open folders under a renamed folder get new paths; without this the folder collapses and stale paths stay saved.
+      if (typeof nextPath === 'string' && nextPath && nextPath !== oldPath && openBefore.length) {
+        setExpanded((current) => {
+          const next = new Set(current)
+          openBefore.forEach((open) => {
+            next.delete(open)
+            next.add(`${nextPath}${open.slice(oldPath.length)}`)
+          })
+          return next
+        })
+      }
       setRenaming(null)
+      if (restoreFocus) focusRowByPath(typeof nextPath === 'string' && nextPath ? nextPath : oldPath)
     } catch (error) {
       setRenaming((current) =>
         current ? { ...current, error: errorMessage(error) } : current,
@@ -563,7 +610,7 @@ export const FileTree = memo(function FileTree({
     if ([...selected].some((path) => !present.has(path))) setSelected(new Set([...selected].filter((path) => present.has(path))))
   }, [entries, selected])
 
-  const requestTrashSelection = async () => {
+  const requestTrashSelection = async (focusAfter = false) => {
     setContextMenu(null)
     const paths = topLevelSelection()
     if (!paths.length) return
@@ -572,12 +619,14 @@ export const FileTree = memo(function FileTree({
       : uiText(`${paths.length} ausgewählte Einträge in den Papierkorb verschieben?`, `Move ${paths.length} selected items to the trash?`)
     const confirmed = confirmTrash ? await confirmTrash(message) : false
     if (!confirmed) return
+    const neighbour = focusAfter ? neighbourRowOutside(paths) : null
     clearSelection()
     if (onTrashMany && paths.length > 1) await onTrashMany(paths)
     else for (const path of paths) await onTrash(path)
+    if (neighbour) focusRowByPath(neighbour)
   }
 
-  const requestTrash = async (entry: VaultEntry) => {
+  const requestTrash = async (entry: VaultEntry, focusAfter = false) => {
     setContextMenu(null)
     const type = entry.kind === 'folder' ? 'Ordner' : 'Notiz'
     const message = `${type} „${displayName(entry)}“ in den Papierkorb verschieben?`
@@ -585,7 +634,9 @@ export const FileTree = memo(function FileTree({
       ? await confirmTrash(message)
       : false
     if (!confirmed) return
+    const neighbour = focusAfter ? neighbourRowOutside([entry.relativePath]) : null
     await onTrash(entry.relativePath)
+    if (neighbour) focusRowByPath(neighbour)
   }
 
   useEffect(() => {
@@ -800,8 +851,8 @@ export const FileTree = memo(function FileTree({
     }
     if (event.key === 'Delete') {
       event.preventDefault()
-      if (selected.size > 1 && selected.has(entry.relativePath)) void requestTrashSelection()
-      else void requestTrash(entry)
+      if (selected.size > 1 && selected.has(entry.relativePath)) void requestTrashSelection(true)
+      else void requestTrash(entry, true)
       return
     }
     if (event.key === 'Enter' && event.shiftKey && entry.kind === 'file' && onOpenInSplit) {
@@ -960,7 +1011,7 @@ export const FileTree = memo(function FileTree({
                 onKeyDown={(event) => {
                   if (event.key === 'Escape') {
                     event.preventDefault()
-                    setRenaming(null)
+                    cancelRename()
                   }
                 }}
                 ref={renameInputRef}
@@ -1215,6 +1266,7 @@ export const FileTree = memo(function FileTree({
       {selected.size > 1 && (
         <div className="file-tree__selection-bar" role="toolbar" aria-label="Auswahl">
           <span>{uiText(`${selected.size} ausgewählt`, `${selected.size} selected`)}</span>
+          {onMoveTo && <button type="button" onClick={() => onMoveTo([...selected])}><FolderInput aria-hidden="true" size={14} /> Verschieben nach …</button>}
           <button type="button" onClick={() => void requestTrashSelection()}><Trash2 aria-hidden="true" size={14} /> Papierkorb</button>
           <button type="button" aria-label="Auswahl aufheben" title="Auswahl aufheben (Esc)" onClick={clearSelection}><X aria-hidden="true" size={14} /></button>
         </div>
@@ -1424,6 +1476,20 @@ export const FileTree = memo(function FileTree({
               <span className="file-tree__menu-separator" role="separator" />
             </>
           )}
+          {onMoveTo && (
+            <button
+              onClick={() => {
+                const path = contextMenu.entry.relativePath
+                setContextMenu(null)
+                onMoveTo(selected.size > 1 && selected.has(path) ? [...selected] : [path])
+              }}
+              role="menuitem"
+              type="button"
+            >
+              <FolderInput aria-hidden="true" size={15} />
+              Verschieben nach …
+            </button>
+          )}
           {(onDuplicate || onDuplicateFolder || onCopyWikiLink || onCopyPath) && (
             <>
               <span className="file-tree__menu-label">Kopieren</span>
@@ -1572,7 +1638,11 @@ export const FileTree = memo(function FileTree({
           </button>
           <button
             className="is-danger"
-            onClick={() => void requestTrash(contextMenu.entry)}
+            onClick={() => {
+              // Right-clicking a row inside a multi-selection acts on the whole selection, like Delete.
+              if (selected.size > 1 && selected.has(contextMenu.entry.relativePath)) void requestTrashSelection()
+              else void requestTrash(contextMenu.entry)
+            }}
             role="menuitem"
             type="button"
           >
