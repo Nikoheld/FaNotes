@@ -16,6 +16,23 @@ const finitePoints = (strokes: Stroke[]) => strokes.flatMap((stroke) => (
   stroke.points.filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y))
 ))
 
+/** Bounding box in pixels; a loop, because spreading 150k+ points into Math.min throws a RangeError. */
+export const inkBounds = (points: ReadonlyArray<{ x: number; y: number }>, width: number, height: number) => {
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (const point of points) {
+    const x = point.x * width
+    const y = point.y * height
+    if (x < minX) minX = x
+    if (x > maxX) maxX = x
+    if (y < minY) minY = y
+    if (y > maxY) maxY = y
+  }
+  return { minX, maxX, minY, maxY }
+}
+
 /**
  * Renders a complete 2-D formula without first segmenting it into glyphs.
  * PosFormer was trained on tightly cropped black-on-white formula images.
@@ -30,10 +47,7 @@ export const renderEnhancedMathImage = (
 ): EnhancedMathImage | null => {
   const points = finitePoints(strokes)
   if (!points.length || !Number.isFinite(sourceWidth) || !Number.isFinite(sourceHeight)) return null
-  const minX = Math.min(...points.map((point) => point.x * sourceWidth))
-  const maxX = Math.max(...points.map((point) => point.x * sourceWidth))
-  const minY = Math.min(...points.map((point) => point.y * sourceHeight))
-  const maxY = Math.max(...points.map((point) => point.y * sourceHeight))
+  const { minX, maxX, minY, maxY } = inkBounds(points, sourceWidth, sourceHeight)
   const inkWidth = Math.max(1, maxX - minX)
   const inkHeight = Math.max(1, maxY - minY)
   const scale = Math.min(

@@ -92,9 +92,21 @@ const recordForFile = (raw, file) => {
 const buildForWrite = (payload, file) => {
   const record = sanitize(payload)
   if (!record || record.path !== file.path || record.size !== file.size) return null
-  const serialized = `${JSON.stringify(record)}\n`
-  if (Buffer.byteLength(serialized, 'utf8') > MAX_BYTES) return null
-  return { record, serialized }
+  // Above the limit the longest run of leading pages that fits is kept (a long scanned book still shares its first pages).
+  const bytes = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8')
+  let fitted = record
+  if (bytes(record) + 1 > MAX_BYTES) {
+    let total = bytes({ ...record, pages: [] }) + 1
+    const kept = []
+    for (const page of record.pages) {
+      total += bytes(page) + 1
+      if (total > MAX_BYTES) break
+      kept.push(page)
+    }
+    if (!kept.length) return null
+    fitted = { ...record, pages: kept }
+  }
+  return { record: fitted, serialized: `${JSON.stringify(fitted)}\n` }
 }
 
 module.exports = { FORMAT, DIRECTORY, MAX_BYTES, sidecarName, sidecarRelative, sanitize, recordForFile, buildForWrite }
