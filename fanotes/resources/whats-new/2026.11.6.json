@@ -1,0 +1,26 @@
+{
+  "version": "2026.11.6",
+  "title": "Neu in FaNotes 2026.11.6",
+  "intro": "Word und PowerPoint als PDF, viele kleine Verbesserungen und überarbeitete Menüs.",
+  "highlights": [
+    { "icon": "file-up", "title": "Word und PowerPoint", "text": "Office-Dateien öffnen sich als PDF-Notiz, die du beschriften kannst.", "platforms": ["desktop"] },
+    { "icon": "keyboard", "title": "Tastenkürzel im Überblick", "text": "Alle Kürzel auf einen Blick, ohne etwas auswendig zu lernen.", "platforms": ["desktop"] },
+    { "icon": "undo-2", "title": "Löschen rückgängig", "text": "Eine gelöschte Notiz holst du sofort mit Ctrl+Z zurück.", "platforms": ["desktop"] },
+    { "icon": "mouse-pointer-click", "title": "Mehrfachauswahl", "text": "Mehrere Notizen markieren und gemeinsam verschieben oder löschen.", "platforms": ["desktop"] },
+    { "icon": "pin", "title": "Angeheftet und zuletzt", "text": "Wichtige Notizen oben anheften, zuletzt geöffnete sofort griffbereit.", "platforms": ["desktop"] },
+    { "icon": "pen-tool", "title": "Stift mit Tasten", "text": "Werkzeug-Tasten, Breiten-Voreinstellungen und zuletzt benutzte Farben.", "platforms": ["desktop"] },
+    { "icon": "app-window", "title": "Neue Menüs und Dialoge", "text": "Einheitlich gestaltet und komplett per Tastatur bedienbar.", "platforms": ["desktop"] },
+    { "icon": "tablet", "title": "Neues Tablet-Layout", "text": "Android bekommt ein Layout, das den großen Bildschirm ausnutzt.", "platforms": ["android"], "draft": true },
+    { "icon": "replace", "title": "Suchen und Ersetzen", "text": "Im Design der App und mit Vorschau jeder Ersetzung.", "platforms": ["desktop"], "draft": true }
+  ],
+  "pages": [
+    {
+      "icon": "users",
+      "headline": "Gemeinsam in Echtzeit schreiben",
+      "text": "Teile eine Notiz mit einem Code und schreibt gleichzeitig daran. Änderungen erscheinen sofort bei allen, jeder Cursor hat seine Farbe. Ohne Konto bleibt alles wie bisher.",
+      "illustration": "collab",
+      "platforms": ["desktop"],
+      "draft": true
+    }
+  ]
+}
