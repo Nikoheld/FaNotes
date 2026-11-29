@@ -487,7 +487,7 @@ fun PlannerScreen(model: CompanionModel) {
         if (aksa) others = runCatching { model.graph.classTimetables() }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(ClassTimetableSummary())
     }
     if (showOthers && others.available) {
-        OtherTimetablesScreen(model.graph, others, TimetableLook(model.colors, model.desk.courseAliases, model.desk.planCompact)) { showOthers = false }
+        OtherTimetablesScreen(model.graph, others, TimetableLook(model.colors, model.desk.courseAliases, model.desk.planCompact), model.snapshot) { showOthers = false }
         return
     }
     Column(Modifier.fillMaxSize()) {

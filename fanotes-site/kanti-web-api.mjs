@@ -1002,6 +1002,12 @@ export const createKantiWebApi = (options = {}) => {
       return
     }
     if (!store) fail(404, 'Diesen Endpunkt gibt es nicht.')
+    if (kind === 'rooms') {
+      const all = await store.allRooms()
+      if (!all) fail(404, 'Diese Räume gibt es nicht.')
+      send(response, 200, all)
+      return
+    }
     let name = ''
     try { name = decodeURIComponent(rawName) } catch { fail(404, 'Diesen Stundenplan gibt es nicht.') }
     if (kind === 'class' && !name.endsWith('.png')) {
@@ -1427,9 +1433,9 @@ export const createKantiWebApi = (options = {}) => {
         await pushRoute(request, response, session, hash, pushMatch[1], method)
         return true
       }
-      const timetableMatch = /^\/connections\/([^/]+)\/timetables(?:\/(class|room)\/([^/]+))?$/u.exec(route)
+      const timetableMatch = /^\/connections\/([^/]+)\/timetables(?:\/(class|room)\/([^/]+)|\/(rooms))?$/u.exec(route)
       if (timetableMatch && method === 'GET') {
-        await timetableRoute(response, session, timetableMatch[1], timetableMatch[2] || '', timetableMatch[3] || '', url)
+        await timetableRoute(response, session, timetableMatch[1], timetableMatch[2] || timetableMatch[4] || '', timetableMatch[3] || '', url)
         return true
       }
       // Pendelstrecken (commute-api.md): the same routes, boards and alerts the app uses.
