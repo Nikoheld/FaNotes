@@ -48,6 +48,8 @@
     "check:idle-wakeups": "node scripts/check-idle-wakeups.mjs",
     "check:desktop-latency": "node scripts/check-desktop-latency.mjs",
     "check:share-presence": "node scripts/check-share-presence.mjs",
+    "check:share-protocol": "node scripts/check-share-protocol.mjs",
+    "check:share-page-live": "node scripts/check-share-page-live.mjs",
     "check:share-poll-cost": "node scripts/check-share-poll-cost.mjs",
     "check:no-periodic-stalls": "node scripts/check-no-periodic-stalls.mjs",
     "check:desktop-memory": "node scripts/check-desktop-memory.mjs",
@@ -395,6 +397,14 @@
     "asarUnpack": [
       "dist/ocr/pylaia-iam.onnx",
       "dist/ocr/fanotes-ink/ink.onnx"
+    ],
+    "protocols": [
+      {
+        "name": "FaNotes",
+        "schemes": [
+          "fanotes"
+        ]
+      }
     ],
     "electronLanguages": [
       "de",

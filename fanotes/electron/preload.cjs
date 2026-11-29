@@ -141,6 +141,7 @@ const CHANNELS = Object.freeze({
   syncWriteSecrets: 'fanotes:sync-write-secrets',
   beforeClose: 'fanotes:before-close',
   shareOpen: 'fanotes:share-open',
+  shareOpenPending: 'fanotes:share-open-pending',
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
@@ -295,6 +296,7 @@ const api = Object.freeze({
     ipcRenderer.on(CHANNELS.shareOpen, listener)
     return () => ipcRenderer.removeListener(CHANNELS.shareOpen, listener)
   },
+  takePendingShareOpen: () => invoke(CHANNELS.shareOpenPending),
   onVaultChanged: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, change) => callback(change)
