@@ -599,6 +599,25 @@ export const createClassTimetables = (options = {}) => {
     return { room: name, entries: rooms[name] }
   }
 
+  /** Every room's week in one response (for the free-room finder): the rooms the PDF names, built from the stored rooms.json. */
+  const allRooms = async () => {
+    const index = await readIndex()
+    if (!index) return null
+    const rooms = await readJson(join(versionDir(index.version), 'rooms.json'))
+    if (rooms == null) return null
+    const known = typeof rooms === 'object' && !Array.isArray(rooms) && Object.values(rooms).every((entries) => Array.isArray(entries))
+    if (!known) throw Object.assign(new Error('timetable rooms'), { code: 'EBADMSG' })
+    const names = index.rooms.filter((name) => Object.hasOwn(rooms, name))
+    return {
+      uploadedAt: index.uploadedAt,
+      semester: index.semester || '',
+      rooms: names.map((name) => ({
+        room: name,
+        lessons: rooms[name].map(({ day, start, end, class: code, subject, teacher }) => ({ day, start, end, class: code, subject, teacher })),
+      })),
+    }
+  }
+
   /** classes.json of a version; versions uploaded before it existed are built once from their source.pdf. */
   const readClasses = (version) => {
     if (weeksCache.has(version)) return weeksCache.get(version)
@@ -766,5 +785,6 @@ export const createClassTimetables = (options = {}) => {
     classPng: logged('/timetables/class.png', classPng),
     classWeek: logged('/timetables/class', classWeek),
     room: logged('/timetables/room', room),
+    allRooms: logged('/timetables/rooms', allRooms),
   }
 }

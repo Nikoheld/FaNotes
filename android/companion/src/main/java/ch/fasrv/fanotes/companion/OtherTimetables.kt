@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import ch.fasrv.fanotes.schulnetz.ClassTimetableSummary
 import ch.fasrv.fanotes.schulnetz.ClassWeek
 import ch.fasrv.fanotes.schulnetz.RoomWeek
+import ch.fasrv.fanotes.schulnetz.SchulnetzSnapshot
 import ch.fasrv.fanotes.schulnetz.TimetableCell
 import ch.fasrv.fanotes.schulnetz.classWeekCells
 import ch.fasrv.fanotes.schulnetz.roomWeekCells
@@ -38,7 +39,7 @@ data class TimetableLook(val colors: Map<String, String> = emptyMap(), val alias
  * shown only to Alte Kanti users). A class or a room opens its week in the design of the own timetable.
  */
 @Composable
-fun OtherTimetablesScreen(graph: CompanionGraph, summary: ClassTimetableSummary, look: TimetableLook = TimetableLook(), onClose: () -> Unit) {
+fun OtherTimetablesScreen(graph: CompanionGraph, summary: ClassTimetableSummary, look: TimetableLook = TimetableLook(), snapshot: SchulnetzSnapshot = SchulnetzSnapshot(), onClose: () -> Unit) {
     var segment by rememberSaveable { mutableStateOf(if (summary.classes.isNotEmpty()) "classes" else "rooms") }
     var openClass by rememberSaveable { mutableStateOf<String?>(null) }
     var openRoom by rememberSaveable { mutableStateOf<String?>(null) }
@@ -51,8 +52,9 @@ fun OtherTimetablesScreen(graph: CompanionGraph, summary: ClassTimetableSummary,
             Text(openClass ?: openRoom ?: t(R.string.other_classes_rooms), style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).semantics { heading() })
         }
         if (!inDetail) {
-            SegmentedTabs(listOf("classes" to t(R.string.classes_segment), "rooms" to t(R.string.rooms_segment)), segment, { segment = it }, Modifier.padding(horizontal = Space.page, vertical = 6.dp))
-            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = Space.page, vertical = 4.dp)) {
+            SegmentedTabs(listOf("classes" to t(R.string.classes_segment), "rooms" to t(R.string.rooms_segment), "free" to t(R.string.free_rooms_segment)), segment, { segment = it }, Modifier.padding(horizontal = Space.page, vertical = 6.dp))
+            if (segment == "free") FreeRoomsPane(graph, snapshot, onOpenRoom = { openRoom = it }, modifier = Modifier.weight(1f))
+            else LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = Space.page, vertical = 4.dp)) {
                 if (segment == "classes") {
                     items(summary.classes, key = { "c:" + it.code }) { entry ->
                         ListRow(entry.code, entry.teacher) { openClass = entry.code }
