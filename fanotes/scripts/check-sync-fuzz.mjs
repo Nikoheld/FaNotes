@@ -95,6 +95,11 @@ const runSeed = async (seed) => {
 
   // Request log for the loop invariant: every refused upload from one base of one file, per device.
   const refusedFrom = new Map()
+  // Who wrote or renamed which path during the random steps, for the "renamed away stays gone" invariant.
+  let currentStep = -1
+  const touches = new Map()
+  const touch = (path, device) => { if (currentStep < 0) return; const list = touches.get(path) ?? []; list.push({ device: device.name, step: currentStep }); touches.set(path, list) }
+  const renamedAway = new Map()
   const violations = []
   const makeFetch = (device) => async (input, init = {}) => {
     const method = init.method ?? 'GET'
@@ -123,6 +128,8 @@ const runSeed = async (seed) => {
       }
       if (DEBUG) note(`    ${device.name} PUT ${file[1].slice(0, 8)} base=${headers.get('If-Match')} -> ${response.status}`)
       device.puts += 1
+      // A stop (sign-out, sync switched off, quit) that arrives right after this upload landed.
+      if (device.stopAfterPut) { device.stopAfterPut = false; device.engine.requestStop() }
       if (response.status === 409) device.refused += 1
     } else if (DEBUG && file) note(`    ${device.name} ${method} ${file[1].slice(0, 8)} -> ${response.status}`)
     return response
@@ -146,7 +153,7 @@ const runSeed = async (seed) => {
       async readSecrets(slot = 'account') { return store.secrets.get(slot) ?? null },
       async writeSecrets(json, slot = 'account') { if (json === null) store.secrets.delete(slot); else store.secrets.set(slot, json) },
     }
-    device.put = (path, text) => { clock += 1000 + Math.floor(random() * 5000); files.set(path, { bytes: encoder.encode(text), mtimeMs: clock }) }
+    device.put = (path, text) => { clock += 1000 + Math.floor(random() * 5000); files.set(path, { bytes: encoder.encode(text), mtimeMs: clock }); touch(path, device) }
     device.text = (path) => (files.has(path) ? decoder.decode(files.get(path).bytes) : null)
     device.engine = new SyncEngine(new SyncApi(ORIGIN, makeFetch(device)))
     device.engine.attach(device.host, {
@@ -204,6 +211,7 @@ const runSeed = async (seed) => {
   const userPaths = (device) => [...device.files.keys()].filter((path) => !path.includes('(Konflikt'))
   const steps = 25 + Math.floor(random() * 30)
   for (let step = 0; step < steps; step += 1) {
+    currentStep = step
     const device = pick(devices)
     const paths = userPaths(device)
     const roll = random()
@@ -271,9 +279,14 @@ const runSeed = async (seed) => {
       if (device.files.has(target)) continue
       device.files.set(target, device.files.get(path))
       device.files.delete(path)
-      device.engine.markDeleted(path)
+      // In the app (the engine is told) or in a file manager (it only sees a vanished and a new file).
+      const external = chance(0.5)
+      if (!external) device.engine.markDeleted(path)
       device.busy.delete(path)
-      note(`${device.name} renames ${path} -> ${target}`)
+      touch(path, device)
+      touch(target, device)
+      renamedAway.set(path, { device: device.name, step })
+      note(`${device.name} renames ${path} -> ${target}${external ? ' (outside the app)' : ''}`)
     } else if (roll < 0.63 && path) {
       if (device.busy.has(path)) device.busy.delete(path)
       else device.busy.add(path)
@@ -287,6 +300,12 @@ const runSeed = async (seed) => {
       if (path && other.files.has(path) && chance(0.6)) { userEdit(device, path); userEdit(other, path) }
       note(`${device.name} and ${other.name} sync at the same time`)
       await Promise.all([sync(device), sync(other)])
+    } else if (roll < 0.80) {
+      // A stop right after an upload landed (it may fall between the two halves of a rename); the next cycle goes on.
+      device.stopAfterPut = true
+      note(`${device.name} syncs and is stopped after its first upload`)
+      await sync(device)
+      device.stopAfterPut = false
     } else if (roll < 0.83 && path) {
       device.duringUpload = () => { userEdit(device, pick(userPaths(device).length ? userPaths(device) : [path])) }
       userEdit(device, path)
@@ -299,6 +318,7 @@ const runSeed = async (seed) => {
     }
   }
 
+  currentStep = -1
   // ── Settle: everyone online, nothing open ──
   for (const device of devices) { device.offline = false; device.busy.clear() }
   let quiet = false
@@ -330,6 +350,15 @@ const runSeed = async (seed) => {
     const lost = [...created].filter((marker) => !removedOnPurpose.has(marker) && !all.includes(marker))
     if (lost.length) silence(trace.join('\n'), '\n', dumpAll())
     assert.deepEqual(lost, [], `seed ${seed}: nothing is lost on ${device.name}`)
+  }
+  // 1b. A note renamed away by one device that no other device wrote meanwhile is gone everywhere (no duplicate).
+  for (const [path, { device: renamer, step }] of renamedAway) {
+    const others = (touches.get(path) ?? []).filter((item) => item.device !== renamer || item.step > step)
+    if (others.length) continue
+    for (const device of devices) {
+      if (device.files.has(path)) silence(trace.join('\n'), '\n', dumpAll())
+      assert.ok(!device.files.has(path), `seed ${seed}: ${path}, renamed away by ${renamer}, is gone from ${device.name}`)
+    }
   }
   // 4. Quiet, also after app-internal writes everywhere.
   const putsBefore = devices.reduce((sum, device) => sum + device.puts, 0)

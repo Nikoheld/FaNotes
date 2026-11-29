@@ -189,12 +189,12 @@ const makeDevice = (id, name, { mergeBases = true } = {}) => {
   const store = { state: new Map(), secrets: new Map() }
   const device = { name, files, store, busy: new Set(), conflicts: [] }
   const host = {
-    async vaultId() { return `vault-conflicts-${id}` },
+    async vaultId() { return device.vaultName ?? `vault-conflicts-${id}` },
     async scan() { return [...files.entries()].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
     async read(path) { const file = files.get(path); if (!file) throw new Error('ENOENT'); return file.bytes },
     async write(path, bytes, mtimeMs) { clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
     async remove(path) { files.delete(path) },
-    async readState(vault) { return store.state.get(vault) ?? null },
+    async readState(vault) { if (device.slowState?.(vault)) await new Promise((resolve) => setTimeout(resolve, 400)); return store.state.get(vault) ?? null },
     async writeState(vault, json) { if (json === null) store.state.delete(vault); else store.state.set(vault, json) },
     async readSecrets(slot = 'account') { return store.secrets.get(slot) ?? null },
     async writeSecrets(json, slot = 'account') { if (json === null) store.secrets.delete(slot); else store.secrets.set(slot, json) },
@@ -203,6 +203,8 @@ const makeDevice = (id, name, { mergeBases = true } = {}) => {
     const response = await nodeFetch(input, init)
     const url = String(input)
     log.push({ device: name, method: init.method ?? 'GET', file: /\/sync\/files\/[a-f0-9]{64}$/u.test(url), status: response.status })
+    // A stop (sign-out, sync switched off, quit) that arrives right after an upload landed.
+    if ((init.method ?? 'GET') === 'PUT' && device.stopAfterPut) { device.stopAfterPut = false; device.engine.requestStop() }
     return response
   }
   device.engine = new SyncEngine(new SyncApi(ORIGIN, fetchImpl))
@@ -388,6 +390,76 @@ await check('a note deleted elsewhere and shortened here is kept here without a 
   for (let cycle = 0; cycle < 5; cycle += 1) await a.sync()
   assert.equal(since(mark, (item) => item.file), 0, 'no file request on the following cycles')
   assert.equal(a.text('Gross.md'), '# Gross\n\nnur noch kurz\n', 'the local file stays')
+})
+
+await check('a stop between the upload of a renamed note and the delete of its old name leaves no duplicate', async () => {
+  const [a, b] = await world(['Linux', 'Tablet'])
+  a.put('Alt.md', '# Notiz\n\nInhalt\n')
+  await a.sync()
+  await b.sync()
+  // Renamed in the file manager: the old name vanishes, the same bytes appear under the new one.
+  a.files.set('Neu.md', a.files.get('Alt.md'))
+  a.files.delete('Alt.md')
+  a.stopAfterPut = true
+  await a.engine.syncNow('manual')
+  assert.ok(!a.files.has('Alt.md'), 'the stopped cycle did not put the old name back')
+  await a.sync()
+  await b.sync()
+  await a.sync()
+  for (const device of [a, b]) assert.deepEqual([...device.files.keys()].sort(), ['Neu.md'], `${device.name} holds the note once, under its new name`)
+})
+
+await check('a cycle asked for during a vault switch never pairs the new vault with the old state', async () => {
+  const [a] = await world(['Linux'])
+  a.put('Alter Vault.md', '# A\n\nnur im alten Vault\n')
+  await a.sync()
+  // The app opens another folder: the host now answers for the new vault, whose state takes a moment to read.
+  a.files.clear()
+  a.put('Neuer Vault.md', '# B\n')
+  a.vaultName = 'vault-conflicts-switched'
+  a.slowState = (vault) => vault === 'vault-conflicts-switched'
+  const mark = log.length
+  let switched = false
+  const switching = a.engine.switchVault().then(() => { switched = true })
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  // Focus, network and a click all ask for a cycle while the old state is still loaded.
+  const asked = ['focus', 'online', 'manual'].map((reason) => a.engine.syncNow(reason))
+  await Promise.all(asked)
+  assert.equal(switched, false, 'the switch was still running when the cycles were asked for')
+  assert.equal(log.length, mark, 'no request went out while the vault was being switched')
+  assert.equal(a.files.has('Alter Vault.md'), false, 'nothing from the old state was written into the new vault')
+  await switching
+  a.slowState = null
+  await a.sync()
+  assert.ok(a.files.has('Neuer Vault.md') && a.files.has('Alter Vault.md'), 'after the switch the new vault syncs normally (same account)')
+})
+
+await check('a newer server version that cannot be used here holds the upload and says so; a busy one stays quiet', async () => {
+  const [a] = await world(['Linux'])
+  a.put('Notiz.md', '# Notiz\n\neins\n')
+  await a.sync()
+  const engineState = a.engine.state
+  const base = engineState.files['Notiz.md']
+  // A newer revision is known but unusable here (damaged, cannot be decrypted): it waits on the retry list.
+  engineState.skipped.push({ id: base.id, revision: base.revision + 5, deleted: false, size: 10, sha256: 'x'.repeat(64), meta: null, updatedAt: null, deviceId: null })
+  a.put('Notiz.md', '# Notiz\n\neins\nzwei\n')
+  const mark = log.length
+  const state = await a.sync()
+  assert.equal(puts(mark, a), 0, 'no upload that can only be refused')
+  assert.ok(state.failed.some((item) => item.path === 'Notiz.md' && /nicht übernehmen/u.test(item.reason)), 'listed as not uploaded, with the reason')
+  // A newer revision that waits because the note is open with unsaved work here: held without a failure.
+  const [c, d] = await world(['Linux', 'Tablet'])
+  c.put('Offen.md', '# Offen\n\neins\n')
+  await c.sync()
+  await d.sync()
+  d.put('Offen.md', '# Offen\n\neins\nvom Tablet\n')
+  await d.sync()
+  c.busy.add('Offen.md')
+  c.put('Offen.md', '# Offen\n\nzwei\neins\n')
+  const quietMark = log.length
+  const quiet = await c.sync()
+  assert.equal(puts(quietMark, c), 0)
+  assert.ok(!quiet.failed.some((item) => item.path === 'Offen.md'), 'a busy note is not reported as failed')
 })
 
 await check('a base stored by this device is encrypted (no note text in the state store)', async () => {

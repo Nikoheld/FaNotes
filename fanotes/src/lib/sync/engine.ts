@@ -74,7 +74,7 @@ export type SyncPublicState = {
 type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean }
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[] }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string }> }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 type RemoteOutcome = { result: 'written' | 'removed' | 'conflict' | 'skipped' | 'deferred' | 'noop'; path: string | null; unreadable?: true; /** Both sides' edits were merged into the file here; the merge still has to be uploaded. */ merged?: true }
 type Secrets = { v: 1; accountId: string; deviceId: string; token: string; expiresAt: string; email: string; vaultSecret: string; username?: string | null; credential?: SyncCredential }
@@ -268,6 +268,7 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       conflicts: Array.isArray(parsed.conflicts) ? parsed.conflicts.filter((item): item is SyncConflict => Boolean(item) && typeof item.path === 'string' && typeof item.copyPath === 'string').slice(-50) : [],
       pendingDeletes: Array.isArray(parsed.pendingDeletes) ? parsed.pendingDeletes.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(-500) : [],
       skipped: Array.isArray(parsed.skipped) ? parsed.skipped.filter((item): item is SkippedEntry => Boolean(item) && typeof item.id === 'string' && typeof item.revision === 'number').slice(-MAX_SKIPPED) : [],
+      pendingRenames: Array.isArray(parsed.pendingRenames) ? parsed.pendingRenames.filter((item): item is { from: string; to: string } => Boolean(item) && typeof item.from === 'string' && typeof item.to === 'string' && item.from !== item.to && isSyncablePath(item.from, PERSISTED_SYNC_PATHS) && isSyncablePath(item.to, PERSISTED_SYNC_PATHS)).slice(-500) : [],
     }
   } catch {
     return emptyState(accountId)
@@ -386,6 +387,8 @@ export class SyncEngine {
   private stopRequested = false
   /** A logout (or account removal) is running: nothing new starts until the session is gone. */
   private leaving = false
+  /** A vault switch or a sign-in is replacing the vault or the state: no cycle may start in between (it would pair the new vault with the old state). */
+  private switching = 0
   private windowListeners: Array<() => void> = []
   private readonly localChangeListeners = new Set<() => void>()
 
@@ -612,17 +615,24 @@ export class SyncEngine {
   /** Called when the app switches to another vault: state is per vault, the account stays. */
   async switchVault() {
     if (!this.host) return
-    await this.stopAndWait()
-    this.vaultId = await this.host.vaultId()
-    if (this.session) {
-      this.state = parseState(await this.host.readState(this.vaultId), this.session.accountId)
-      this.unreadableLogged.clear()
-      this.publishCounts()
-      this.setState({ vaultId: this.vaultId, lastSyncAt: this.state.lastSyncAt })
-      this.schedule(0)
-    } else {
-      this.setState({ vaultId: this.vaultId })
+    this.switching += 1
+    try {
+      await this.stopAndWait()
+      // The old vault's state goes first: until the new one is read, nothing can pair it with the new vault.
+      this.state = null
+      this.vaultId = await this.host.vaultId()
+      if (this.session) {
+        this.state = parseState(await this.host.readState(this.vaultId), this.session.accountId)
+        this.unreadableLogged.clear()
+        this.publishCounts()
+        this.setState({ vaultId: this.vaultId, lastSyncAt: this.state.lastSyncAt })
+      } else {
+        this.setState({ vaultId: this.vaultId })
+      }
+    } finally {
+      this.switching -= 1
     }
+    if (this.session) this.schedule(0)
   }
 
   dispose() {
@@ -926,10 +936,15 @@ export class SyncEngine {
   }
 
   private async signInWith(secrets: Secrets) {
-    await this.stopAndWait()
-    if (this.host && this.vaultId) await this.host.writeState(this.vaultId, null)
-    await this.persistSecrets(secrets)
-    await this.adoptSecrets(secrets)
+    this.switching += 1
+    try {
+      await this.stopAndWait()
+      if (this.host && this.vaultId) await this.host.writeState(this.vaultId, null)
+      await this.persistSecrets(secrets)
+      await this.adoptSecrets(secrets)
+    } finally {
+      this.switching -= 1
+    }
     this.schedule(0)
   }
 
@@ -1096,7 +1111,7 @@ export class SyncEngine {
 
   /** `resume`: go on with an interrupted cycle even when automatic sync is off (it was started on purpose). */
   private schedule(delay: number, resume = false) {
-    if (this.disposed || !this.session || this.leaving) return
+    if (this.disposed || !this.session || this.leaving || this.switching) return
     if (this.timer !== null) window.clearTimeout(this.timer)
     this.timer = window.setTimeout(() => {
       this.timer = null
@@ -1131,7 +1146,7 @@ export class SyncEngine {
 
   /** Runs one full cycle; concurrent calls coalesce into at most one follow-up cycle. The promise settles when the engine is idle again. */
   syncNow(reason = 'manual'): Promise<void> {
-    if (!this.session || !this.host || this.leaving) return Promise.resolve()
+    if (!this.session || !this.host || this.leaving || this.switching) return Promise.resolve()
     if (reason === 'manual' || reason === 'online') for (const listener of [...this.syncRequestListeners]) { try { listener() } catch (error) { console.error('[sync] sync-request listener failed', error) } }
     if (reason !== 'resume') {
       const wait = this.pauseRemaining()
@@ -1638,6 +1653,14 @@ export class SyncEngine {
     // file holds exactly the vanished file's bytes, it is the same note under a new name: the old path is deleted
     // on the server after the new one is uploaded, instead of being downloaded again beside it.
     const renames = await this.matchExternalRenames(vanished, changed)
+    // A rename found by an earlier push that stopped (or crashed) after the new name was uploaded and before the old
+    // one was deleted: the new name is tracked now, so it no longer looks new. Without this the old name was put back.
+    for (const { from, to } of this.state.pendingRenames ?? []) {
+      if (!renames.has(from) && vanished.includes(from) && present.has(to) && ![...renames.values()].includes(to)) renames.set(from, to)
+    }
+    // Recorded before anything is uploaded, so the two halves of each rename survive a stop between them.
+    this.state.pendingRenames = [...renames].map(([from, to]) => ({ from, to }))
+    if (renames.size) await this.persistState()
     for (const path of vanished) {
       if (renames.has(path)) continue
       this.checkStop()
@@ -1690,9 +1713,14 @@ export class SyncEngine {
         const old = this.state.files[oldPath]
         if (moved && old && moved.sha256 === old.sha256 && moved.id !== old.id) {
           if (await this.deletePath(oldPath) === 'deleted') deletes += 1
-        } else {
+        } else if (moved || !this.state.files[oldPath] || !this.failures.has(newPath)) {
+          // Not (or no longer) the same content under the new name: the old name comes back, nothing is deleted.
           await this.restoreVanished(oldPath)
+        } else {
+          // The new name did not upload this time (it is listed as failed): keep the rename for the next push.
+          continue
         }
+        this.state.pendingRenames = (this.state.pendingRenames ?? []).filter((item) => item.from !== oldPath)
       } catch (error) {
         if (cycleWide(error)) throw error
         this.log('error', `„${oldPath}“ konnte nicht auf dem Server gelöscht werden: ${error instanceof Error ? error.message : 'unbekannt'}`)
@@ -1760,8 +1788,20 @@ export class SyncEngine {
    * the pull applies that revision once it can (merged, or the local file kept beside it), and the next push sends
    * what is left. Without this, every cycle sent the same upload and got the same 409.
    */
-  private newerRemoteWaiting(id: string, baseRevision: number) {
-    return Boolean(this.state?.skipped.some((item) => item.id === id && item.revision > baseRevision))
+  private newerRemoteWaiting(id: string, baseRevision: number): 'held' | 'unusable' | null {
+    const waiting = this.state?.skipped.filter((item) => item.id === id && item.revision > baseRevision) ?? []
+    if (!waiting.length) return null
+    return waiting.some((item) => item.held) ? 'held' : 'unusable'
+  }
+
+  /**
+   * Not sent because a newer server revision has to be applied here first. When that revision waits for the note to
+   * be closed this is quiet; when it cannot be used on this device (damaged, cannot be decrypted), the file is listed
+   * as not uploaded with the reason, instead of staying out of sync without a word.
+   */
+  private holdUpload(path: string, why: 'held' | 'unusable'): 'held' {
+    if (why === 'unusable') this.failures.set(path, 'Eine neuere Fassung auf dem Server lässt sich auf diesem Gerät nicht übernehmen. Die lokale Fassung wird erst nach ihr hochgeladen.')
+    return 'held'
   }
 
   /**
@@ -1772,7 +1812,8 @@ export class SyncEngine {
     if (!this.session || !this.host || !this.state || !this.keys) return 'skipped'
     // Checked before the file is read: a note that stays open for hours is not hashed on every cycle for nothing.
     const tracked = this.state.files[entry.path]
-    if (tracked && this.newerRemoteWaiting(tracked.id, tracked.revision)) return 'held'
+    const waitingEarly = tracked ? this.newerRemoteWaiting(tracked.id, tracked.revision) : null
+    if (waitingEarly) return this.holdUpload(entry.path, waitingEarly)
     let readError = ''
     const raw = await this.host.read(entry.path).catch((error: unknown) => {
       readError = error instanceof Error ? error.message : ''
@@ -1841,7 +1882,8 @@ export class SyncEngine {
       return this.restoreInstead(entry, base!, raw)
     }
     const id = base?.id ?? await fileIdFor(this.keys, entry.path)
-    if (this.newerRemoteWaiting(id, base?.revision ?? 0)) return 'held'
+    const waiting = this.newerRemoteWaiting(id, base?.revision ?? 0)
+    if (waiting) return this.holdUpload(entry.path, waiting)
     const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: bytes.byteLength, sha256 })
     const blob = await encryptBytes(this.keys, id, bytes)
     const blobSha256 = await sha256Hex(blob)
@@ -1925,7 +1967,7 @@ export class SyncEngine {
               // Not settled now: the note is open with unsaved work here, or the server copy cannot be used yet. The
               // revision waits on the retry list for the pull, and this file is not sent again until it is applied.
               this.rememberSkip(current, applied.result === 'deferred')
-              return 'held'
+              return this.holdUpload(entry.path, applied.result === 'deferred' ? 'held' : 'unusable')
             }
             this.forgetSkip(current.id)
             if (applied.result === 'written' && applied.path === entry.path && (storyRole || applied.merged) && depth === 0) {
@@ -1940,9 +1982,9 @@ export class SyncEngine {
           } catch (applyError) {
             if (cycleWide(applyError)) throw applyError
             this.log('warn', `„${entry.path}“ konnte nicht abgeglichen werden und wird später erneut versucht (${applyError instanceof Error ? applyError.message : 'unbekannt'}).`)
-            // The entry stays on the retry list, and the upload waits for it like a busy note.
+            // The entry stays on the retry list, and the upload waits for it; the file is listed as not uploaded.
             this.rememberSkip(current)
-            return 'held'
+            return this.holdUpload(entry.path, 'unusable')
           }
         }
         if (kind === 'blank' && base) return this.restoreInstead(entry, base, raw)

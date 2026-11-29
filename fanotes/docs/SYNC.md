@@ -179,7 +179,12 @@ and the file is not uploaded again until the pull has applied it: an upload from
 be refused again. Up to 2026.11.6 every cycle sent that upload again and got another 409 (the "409
 storm": 93 % of all uploads of one account were refused for weeks). A server that is behind the device's
 record (restored backup) makes the device compare its file as new; a note deleted elsewhere and heavily
-shortened here stays on this device instead of being retried every cycle.
+shortened here stays on this device instead of being retried every cycle. A held upload is quiet while the newer revision only waits for the note to be closed;
+when that revision cannot be used on this device (damaged, cannot be decrypted) the file is listed as not uploaded,
+with the reason. An external rename (vanished file + same bytes under a new name) is recorded in the state
+(`pendingRenames`, ignored by older versions) before the new name is uploaded, so a stop between the upload and the
+delete of the old name finishes the rename on the next cycle instead of putting the old name back. No cycle starts
+while a vault switch or a sign-in replaces the state.
 
 **Server log.** Every refused upload or delete is logged with `reason` (`stale`/`guard`), `base` (the
 `If-Match` revision), `current` (the server revision) and `fileKey` = first 16 hex of
