@@ -193,6 +193,15 @@ export const writeJournal = (path: string, entry: { manifest: StoryManifest | nu
   }
 }
 
+const stable = (value: unknown): string => JSON.stringify(value, (_key, inner) => (inner && typeof inner === 'object' && !Array.isArray(inner)
+  ? Object.fromEntries(Object.entries(inner as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+  : inner))
+
+/** Footnotes and comments are not part of the paragraph comparison of `mergeScenes`. */
+export const sidecarsDiffer = (merged: Scene, disk: Scene) => (
+  stable(merged.footnotes ?? {}) !== stable(disk.footnotes ?? {}) || stable(merged.comments ?? {}) !== stable(disk.comments ?? {})
+)
+
 /**
  * Unsaved edits from a session that ended before its last save. They are
  * merged into the files paragraph by paragraph (nothing is overwritten).
@@ -218,7 +227,7 @@ export const recoverJournal = (path: string, project: LoadedProject): { scenes: 
     if (!scene) continue
     const disk = scenes.get(scene.id)
     const merged = disk ? mergeScenes(scene, disk) : null
-    if (!merged || merged.changedFromRight) {
+    if (!merged || merged.changedFromRight || (disk && sidecarsDiffer(merged.scene, disk))) {
       scenes.set(scene.id, merged?.scene ?? scene)
       recovered += 1
     }

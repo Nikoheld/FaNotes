@@ -985,6 +985,30 @@ async function checkWindowsHelpers(temporary) {
     assert.equal(readResult(directory).ok, true)
     assert.equal(fs.existsSync(installerPath), false, 'Der Installer wird nach dem Erfolg entfernt.')
   }
+  {
+    // Relaunch mode must pass the user's launch switches on (found by the real update e2e: Windows
+    // PowerShell 5.1 returns a JSON array as one object, so every switch was dropped).
+    const directory = path.join(root, 'relaunch-args')
+    fs.mkdirSync(directory, { recursive: true })
+    const installerPath = path.join(directory, 'setup.cmd')
+    fs.writeFileSync(installerPath, '@echo off\r\nexit /b 0\r\n')
+    const recorded = path.join(directory, 'args.txt')
+    const executable = path.join(directory, 'fanotes-relaunch.cmd')
+    fs.writeFileSync(executable, `@echo off\r\nif "%~1"=="--fanotes-self-test" (\r\n  echo {"ok":true,"version":"2.17.0"}> "%FANOTES_SELF_TEST_FILE%"\r\n  exit /b 0\r\n)\r\necho %*>> "${recorded}"\r\nexit /b 0\r\n`)
+    const switches = ['--use-gl=angle', '--force-device-scale-factor=2', '--user-data-dir=C:\\Temp\\fanotes profile']
+    const run = runHelper(WINDOWS_INSTALLER_HELPER, {
+      ParentPid: 0, Installer: installerPath, ExpectedSha: sha256(fs.readFileSync(installerPath)),
+      Executable: executable, ...common(directory), Mode: 'relaunch',
+      LaunchArgs: Buffer.from(JSON.stringify(switches), 'utf8').toString('base64'),
+    })
+    assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`)
+    for (let attempt = 0; attempt < 50 && !fs.existsSync(recorded); attempt += 1) await sleep(200)
+    const line = fs.readFileSync(recorded, 'utf8')
+    assert.match(line, /--use-gl=angle/u, line)
+    assert.match(line, /--force-device-scale-factor=2/u, line)
+    assert.match(line, /--user-data-dir=C:\\Temp\\fanotes profile/u, line)
+    assert.match(line, /--fanotes-updated-from=2\.16\.0/u, line)
+  }
   await checkWindowsRealSpawn(root)
 }
 

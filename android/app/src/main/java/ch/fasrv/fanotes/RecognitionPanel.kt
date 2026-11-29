@@ -74,7 +74,7 @@ fun RecognitionOverlays(model: FaNotesViewModel, modifier: Modifier = Modifier) 
 
 @Composable
 private fun RecognitionCard(modifier: Modifier, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(14).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     Surface(
         modifier
@@ -121,7 +121,7 @@ private fun RecognitionError(text: String) {
 /** `.segmented.compact` with touch-sized segments. */
 @Composable
 private fun <T> Segmented(options: List<Pair<T, String>>, selected: T, enabled: Boolean = true, onSelect: (T) -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp)
     Row(
         Modifier.clip(shape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)).padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -131,7 +131,7 @@ private fun <T> Segmented(options: List<Pair<T, String>>, selected: T, enabled: 
             Box(
                 Modifier
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
                     .background(if (on) MaterialTheme.colorScheme.surface else Color.Transparent)
                     .clickable(enabled = enabled && !on) { onSelect(value) }
                     .padding(horizontal = 12.dp),
@@ -259,7 +259,7 @@ private fun CheckContent(controller: RecognitionController, ui: CheckUi) {
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(10.dp).clip(RoundedCornerShape(5.dp)).background(color))
+                Box(Modifier.size(10.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(5).dp)).background(color))
                 OutlinedTextField(
                     value = line.input,
                     onValueChange = { controller.editCheckLine(index, it) },

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'vite'
 import {
   acceptBugReportPayload,
+  scrubReportNoteId,
   BUG_REPORT_MAX_BODY_BYTES as handlerMaxBody,
   BUG_REPORT_MAX_EVENTS as handlerMaxEvents,
 } from '../../fanotes-site/bug-report-api.mjs'
@@ -51,7 +52,18 @@ try {
   assert.match(request.url, /^https:\/\/fanotes\.fasrv\.ch\/api\/v1\/bug-report$/u)
   assert.equal(request.body.description, 'Stift springt nach oben')
   assert.equal(request.body.events.length, 1)
-  assert.equal(request.body.events[0].noteId, 'Physik.md')
+  assert.match(request.body.events[0].noteId, /^n-[0-9a-f]{1,8}$/u, 'the vault path leaves the device as a short hash (P1)')
+  assert.ok(!JSON.stringify(request.body).includes('Physik'), 'no note name in the payload')
+  assert.equal(request.body.events[0].noteId, scrubReportNoteId('Physik.md'), 'app and server hash a path the same way')
+  const errorRequest = buildBugReportRequest({
+    description: 'Absturz',
+    events: [{ at: now - 1000, kind: 'error', noteId: 'Schule/Geheim/Tagebuch.md', message: "Error invoking remote method 'vault:read': Error: ENOENT /home/anna/Notizen/Schule/Geheim/Tagebuch.md for „Mein Tagebuch“ from 192.168.1.20 token=abc123", version: '1', platform: 'linux' }],
+    version: '1',
+    platform: 'linux',
+    now,
+  })
+  const errorJson = JSON.stringify(errorRequest.body)
+  for (const leak of ['Tagebuch', 'Geheim', '/home/anna', '192.168', 'abc123', 'vault:read']) assert.ok(!errorJson.includes(leak), `payload must not contain ${leak}`)
 
   const accepted = acceptBugReportPayload(request.body)
   assert.equal(accepted.ok, true)

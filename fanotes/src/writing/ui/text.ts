@@ -6,23 +6,38 @@ import type { Marks, Run } from '../model/types'
 const segmenter = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.Segmenter(undefined, { granularity: 'word' }) : null
 const counts = new WeakMap<Run[], { words: number; chars: number; charsNoSpaces: number }>()
 
+const HYPHENS = new Set(['-', '\u2010', '\u2011'])
+
+/**
+ * Words of a text. A hyphen between two letters joins them ("Hals-Nasen-Ohren-Arzt" is one word, as in Word);
+ * a dash with spaces around it or a dash of another kind does not.
+ */
+export const countWords = (text: string) => {
+  if (!segmenter) return text.split(/\s+/u).filter(Boolean).length
+  let words = 0
+  let last: 'word' | 'hyphen' | 'other' = 'other'
+  for (const segment of segmenter.segment(text)) {
+    if (segment.isWordLike) {
+      if (last !== 'hyphen') words += 1
+      last = 'word'
+    } else last = last === 'word' && HYPHENS.has(segment.segment) ? 'hyphen' : 'other'
+  }
+  return words
+}
+
 /** Words and characters of a block's runs, cached by identity. */
 export const countRuns = (runs: Run[]) => {
   const cached = counts.get(runs)
   if (cached) return cached
   const text = runsText(runs)
-  let words = 0
-  if (segmenter) for (const segment of segmenter.segment(text)) { if (segment.isWordLike) words += 1 }
-  else words = text.split(/\s+/u).filter(Boolean).length
+  const words = countWords(text)
   const value = { words, chars: text.length, charsNoSpaces: text.replace(/\s/gu, '').length }
   counts.set(runs, value)
   return value
 }
 
 export const countText = (text: string) => {
-  let words = 0
-  if (segmenter) for (const segment of segmenter.segment(text)) { if (segment.isWordLike) words += 1 }
-  else words = text.split(/\s+/u).filter(Boolean).length
+  const words = countWords(text)
   return { words, chars: text.length, charsNoSpaces: text.replace(/\s/gu, '').length }
 }
 

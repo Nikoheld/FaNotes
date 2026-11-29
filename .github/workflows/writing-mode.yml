@@ -15,8 +15,19 @@ on:
       - 'fanotes/src/lib/collab/**'
       - 'fanotes-site/user-shares.mjs'
       - 'fanotes-site/live-relay*.mjs'
+      - 'fanotes-site/share-*.mjs'
+      - 'fanotes-site/vendor/**'
+      - 'fanotes/scripts/check-public-share-live.mjs'
+      - 'fanotes/src/components/useLiveNote.ts'
       - 'fanotes/src/lib/docSearch/**'
       - 'fanotes/scripts/check-writing*.mjs'
+      - 'fanotes/scripts/check-bughunt-3-app*.mjs'
+      - 'fanotes/src/lib/browserApi.ts'
+      - 'fanotes/src/lib/browserTrash.ts'
+      - 'fanotes/src/lib/webNoteNames.ts'
+      - 'fanotes/electron/config-recovery.cjs'
+      - 'fanotes/electron/worksheet-journal.cjs'
+      - 'fanotes/electron/page-stats-local.cjs'
       - 'fanotes/scripts/fixtures/writing-sync/**'
       - 'android/core/src/**/vault/StoryFiles*.kt'
       - 'android/core/src/**/sync/**'
@@ -45,6 +56,7 @@ jobs:
       - run: node scripts/stage-main-i18n.cjs
       - run: npx tsc -b
       - run: node scripts/check-writing.mjs
+      - run: node scripts/check-bughunt-3-app.mjs
       - run: node scripts/check-writing-assist.mjs
       - run: node scripts/check-writing-tools.mjs
       - run: node scripts/check-writing-export.mjs
@@ -55,6 +67,7 @@ jobs:
       - run: node scripts/check-live-collab.mjs
       - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-live-collab-ink.mjs
+      - run: node scripts/check-public-share-live.mjs
       - run: node scripts/check-doc-search.mjs
 
   kotlin:

@@ -920,6 +920,8 @@ export type FaNotesApi = {
   /** Files added, changed or removed outside FaNotes. Desktop only. */
   onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean }) => void) => () => void
   onShareOpen?: (callback: (id: string) => void) => () => void
+  /** Desktop only: the share id a fanotes://share/<id> link started FaNotes with, once ('' when none). */
+  takePendingShareOpen?: () => Promise<string>
   platform: string
 }
 

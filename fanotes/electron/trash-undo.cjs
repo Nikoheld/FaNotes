@@ -37,10 +37,12 @@ async function purgeOld(baseDir, now = Date.now()) {
 }
 
 /**
- * items: [{ relativePath, absolutePath }]. Returns a token, or null when nothing could be kept
- * (too large, unreadable): the caller then simply offers no undo.
+ * items: [{ relativePath, absolutePath, internal? }]. `internal` entries (PDF side pages) are best effort on
+ * restore and never reported. `meta` is small JSON the caller gets back on restore (folder/file colours).
+ * Returns a token, or null when nothing could be kept (too large, unreadable): the caller then simply
+ * offers no undo.
  */
-async function snapshot(baseDir, items) {
+async function snapshot(baseDir, items, meta = null) {
   try {
     await purgeOld(baseDir)
     let total = 0
@@ -52,34 +54,72 @@ async function snapshot(baseDir, items) {
     const entries = []
     for (const [index, item] of items.entries()) {
       await fsp.cp(item.absolutePath, path.join(dir, 'files', String(index)), { recursive: true, errorOnExist: false })
-      entries.push({ index, relativePath: item.relativePath })
+      entries.push({ index, relativePath: item.relativePath, ...(item.internal ? { internal: true } : {}) })
     }
-    await fsp.writeFile(path.join(dir, 'manifest.json'), JSON.stringify({ entries }))
+    await fsp.writeFile(path.join(dir, 'manifest.json'), JSON.stringify({ entries, meta }))
     return token
   } catch {
     return null
   }
 }
 
+const exists = async (target) => { try { await fsp.lstat(target); return true } catch { return false } }
+
 /**
  * Copy the snapshot back. `locate(relativePath)` maps a vault path to an absolute destination
- * (and may throw). Existing destinations are skipped. Returns the restored relative paths.
+ * (and may throw). All or nothing: when any visible entry (the note or its companions) is already
+ * taken, nothing is restored and the snapshot stays for a retry (a new note with the same name must
+ * never inherit the old ink). Every file is copied to a temporary name and renamed into place, so an
+ * interrupted copy never leaves a truncated file. `onRestored(meta, restoredPaths)` runs afterwards.
+ * Returns the restored relative paths.
  */
-async function restore(baseDir, token, locate) {
+async function restore(baseDir, token, locate, onRestored = null, now = Date.now()) {
   if (typeof token !== 'string' || !TOKEN_RE.test(token)) throw new Error('Rückgängig ist nicht mehr möglich.')
   const dir = path.join(baseDir, token)
   let manifest
-  try { manifest = JSON.parse(await fsp.readFile(path.join(dir, 'manifest.json'), 'utf8')) } catch { throw new Error('Rückgängig ist nicht mehr möglich.') }
-  const restored = []
+  try {
+    const info = await fsp.stat(dir)
+    if (now - info.mtimeMs > KEEP_MS) {
+      await fsp.rm(dir, { recursive: true, force: true })
+      throw new Error('expired')
+    }
+    manifest = JSON.parse(await fsp.readFile(path.join(dir, 'manifest.json'), 'utf8'))
+  } catch { throw new Error('Rückgängig ist nicht mehr möglich.') }
+  const plan = []
   for (const entry of manifest.entries ?? []) {
-    const destination = await locate(entry.relativePath)
-    try { await fsp.lstat(destination); continue } catch { /* free to restore */ }
-    await fsp.mkdir(path.dirname(destination), { recursive: true })
-    await fsp.cp(path.join(dir, 'files', String(entry.index)), destination, { recursive: true, errorOnExist: true })
-    restored.push(entry.relativePath)
+    let destination
+    try { destination = await locate(entry.relativePath) } catch (error) { if (entry.internal) continue; throw error }
+    if (await exists(destination)) {
+      if (entry.internal) continue
+      throw new Error('Der Eintrag existiert bereits oder konnte nicht wiederhergestellt werden.')
+    }
+    plan.push({ entry, destination })
   }
-  await fsp.rm(dir, { recursive: true, force: true })
+  const done = []
+  try {
+    for (const { entry, destination } of plan) {
+      await fsp.mkdir(path.dirname(destination), { recursive: true })
+      const temporary = `${destination}.restoring-${crypto.randomBytes(4).toString('hex')}`
+      try {
+        await fsp.cp(path.join(dir, 'files', String(entry.index)), temporary, { recursive: true, force: false, errorOnExist: true })
+        if (await exists(destination)) throw new Error('Der Eintrag existiert bereits oder konnte nicht wiederhergestellt werden.')
+        await fsp.rename(temporary, destination)
+      } catch (error) {
+        await fsp.rm(temporary, { recursive: true, force: true }).catch(() => {})
+        if (entry.internal) continue
+        throw error
+      }
+      done.push({ entry, destination })
+    }
+  } catch (error) {
+    // Roll back what this call put in place; the snapshot stays so a retry still works.
+    for (const { destination } of done.reverse()) await fsp.rm(destination, { recursive: true, force: true }).catch(() => {})
+    throw error
+  }
+  const restored = done.filter(({ entry }) => !entry.internal).map(({ entry }) => entry.relativePath)
   if (!restored.length) throw new Error('Der Eintrag existiert bereits oder konnte nicht wiederhergestellt werden.')
+  await fsp.rm(dir, { recursive: true, force: true })
+  if (onRestored) { try { await onRestored(manifest.meta ?? null, restored) } catch { /* colours are cosmetic */ } }
   return restored
 }
 

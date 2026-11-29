@@ -106,6 +106,7 @@ check-send-data-battery.mjs
 check-send-data-policy.mjs
 check-shape-snap-hold.mjs
 check-sheet-write.mjs
+check-share-protocol.mjs
 check-simple-latex.mjs
 check-standard-recognition.cjs
 check-startup-critical-path.cjs

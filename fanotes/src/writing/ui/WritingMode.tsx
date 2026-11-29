@@ -502,7 +502,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
 const spelling = found?.issue.category === 'spelling' ? found.issue : null
     const word = spelling && block ? { from: spelling.from, to: spelling.to, text: runsText(block.runs).slice(spelling.from, spelling.to) } : wordAround(pos)
     if (!found && !word) return
-    setPopover({ block: pos.block, left: rect.left + x * zoom, top: rect.top + y * zoom + 18, issue: found?.issue ?? null, word, synonyms: !spelling, language: language.startsWith('de') ? 'de' : 'en' })
+    setPopover({ block: pos.block, left: rect.left + x * zoom, top: rect.top + y * zoom + 18, issue: found?.issue ?? null, word, synonyms: !spelling, language: language.startsWith('de') ? 'de' : 'en', blockText: block ? runsText(block.runs) : '' })
   }
   // Keyed on the assistant's inputs only (not on the layout), so that pages whose lines did not change keep their underlines.
   const storyLanguage = doc?.manifest.language ?? 'de'
@@ -1078,7 +1078,8 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     onJump: sceneActions.jump,
   }), [assistant, assistSettings, autocorrect, headSceneId, sceneActions])
   const scenePanel = useMemo(() => {
-    const node = headSceneId && slowDoc ? findIn(slowDoc.manifest.binder, headSceneId) : null
+    // The live binder, not the throttled copy: a field fed by a stale value drops keystrokes typed in quick succession.
+    const node = headSceneId && doc ? findIn(doc.manifest.binder, headSceneId) : null
     return (
       <ScenePanel
         key={headSceneId ?? 'none'}
@@ -1093,7 +1094,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
         onCompare={sceneActions.compare}
       />
     )
-  }, [headSceneId, slowDoc?.manifest.binder, sceneWords, characters, places, tools.stampsFor, sceneActions])
+  }, [headSceneId, doc?.manifest.binder, sceneWords, characters, places, tools.stampsFor, sceneActions])
 
   if (error) {
     return (
@@ -1218,7 +1219,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
               target={popover}
               focusRequest={popoverFocus}
               onClose={() => { setPopover(null); refocus() }}
-              onReplace={(from, to, text) => { run(commands.replaceInBlockRange(controller.state, popover.block, from, to, text), 'format'); setPopover(null); refocus() }}
+              onReplace={(from, to, text) => { run(commands.replaceInBlockRange(controller.state, popover.block, from, to, text, 'after', popover.blockText), 'format'); setPopover(null); refocus() }}
               onIgnore={(issue) => {
                 const block = blockAt(controller.state.doc, popover.block)
                 if (block) controller.replaceDoc(makeDoc({ ...doc.manifest, ignored: [...new Set([...(doc.manifest.ignored ?? []), issueSignature(issue, runsText(block.runs))])] }, controller.state.doc.scenes))

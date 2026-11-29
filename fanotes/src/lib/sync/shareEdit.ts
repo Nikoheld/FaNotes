@@ -123,10 +123,16 @@ export const editorNames = (value: unknown): string[] => {
   return names
 }
 
-const postShare = (id: string, action: string, body: unknown, origin: string): ShareHttpRequestLike => ({
+const postShare = (id: string, action: string, body: unknown, origin: string, token = ''): ShareHttpRequestLike => ({
   method: 'POST',
   url: `${shareApiUrl(id, origin)}/${action}`,
-  headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-FaNotes-Share': '1' },
+  headers: {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'X-FaNotes-Share': '1',
+    // The editor token from a live join (publicShareLive): the server then knows this is that person.
+    ...(token ? { 'X-FaNotes-Share-Token': token } : {}),
+  },
   body: JSON.stringify(body),
 })
 
@@ -407,12 +413,15 @@ export async function openShareEditor(input: {
   origin: string
   clientId?: string
   vaultPaths?: Readonly<Record<string, string>>
+  /** Editor token of a live join. With it the text goes through the live document and this client sends handwriting and text boxes only. */
+  token?: string
 }): Promise<ShareEditClient> {
   if (input.share.mode !== 'edit' || input.share.stopped) throw new Error('Diese Freigabe kann nicht bearbeitet werden.')
   const name = input.name.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 80)
   if (!name) throw new Error('Der Name fehlt.')
   const clientId = input.clientId || `c${Math.random().toString(16).slice(2)}${Date.now().toString(16)}`
-  const joined = await input.port.exchange(postShare(input.share.id, 'join', { name }, input.origin))
+  const token = input.token ?? ''
+  const joined = await input.port.exchange(postShare(input.share.id, 'join', { name }, input.origin, token))
   if (joined.status < 200 || joined.status >= 300) throw new Error(`Die Freigabe konnte nicht bearbeitet werden (${joined.status}).`)
   let basis = cloneNotes(input.share.notes)
   let remote = cloneNotes(input.share.notes)
@@ -486,7 +495,8 @@ export async function openShareEditor(input: {
       baseRevision: basisRevision,
       baseNotes: baseSnapshot,
       notes: merged,
-    }, input.origin))
+      ...(token ? { liveText: true } : {}),
+    }, input.origin, token))
     if (response.status < 200 || response.status >= 300) {
       throw new Error(`Die Änderung wurde nicht übernommen (${response.status}).`)
     }
@@ -553,7 +563,7 @@ export async function openShareEditor(input: {
     adoptRemote(body, true)
   }
 
-  await input.port.exchange(postShare(input.share.id, 'presence', { clientId, name, present: true }, input.origin))
+  await input.port.exchange(postShare(input.share.id, 'presence', { clientId, name, present: true }, input.origin, token))
   await pull()
 
   return {
@@ -575,7 +585,7 @@ export async function openShareEditor(input: {
     leave: async () => {
       left = true
       present = present.filter((person) => person !== name)
-      await input.port.exchange(postShare(input.share.id, 'presence', { clientId, name, present: false }, input.origin))
+      await input.port.exchange(postShare(input.share.id, 'presence', { clientId, name, present: false }, input.origin, token))
     },
     sharePathFor: (path: string) => {
       if (basis.some((note) => note.path === path) || remote.some((note) => note.path === path)) return path

@@ -1,0 +1,675 @@
+// Live co-editing for editable link shares (fanotes.fasrv.ch/share/?id=…, "Gemeinsam"): which local notes
+// belong to which share, the long poll that brings everyone's edits, and the merge of edits made while no
+// live session ran (the app was closed, offline, or an older version that did not upload anything).
+//
+// Every bound note keeps a live session while the app runs, also when it is not open in the editor: a
+// Yjs document (liveChannel.ts, unencrypted: the server of a link share holds the readable text anyway,
+// see fanotes-site/share-live.mjs) that follows the share. Open in the editor, y-codemirror binds the
+// editor to it and the editor's autosave writes the file. Not open, this module writes the file itself.
+//
+// `basis` is the text that was last both in the local file and acknowledged by the server. Local edits
+// made without a session are the difference between the file and the basis; they are merged with what
+// the others wrote meanwhile (three-way, line based: neither side's lines are dropped) and sent as live
+// edits. A binding without a basis (a share made by a version that did not record one) keeps every
+// line of both copies.
+import type { LiveChannel, LivePort, LiveSendBody } from './liveChannel'
+import type { LiveNote } from './liveNotes'
+import type { LiveNoteInfo, LiveOpenOutcome } from '../sync/userShares'
+import { mergeShareText, mergeShareTextWithoutBase, textEdits } from '../sync/shareMerge.mjs'
+import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload } from '../famd'
+
+export type PublicShareRole = 'owner' | 'editor'
+
+export type PublicShareBinding = {
+  shareId: string
+  /** The note's path inside the share. */
+  sharePath: string
+  /** The local note (vault-relative). */
+  vaultPath: string
+  role: PublicShareRole
+  /** The name the others see. */
+  name: string
+  /** Editor token from POST /join. */
+  token: string
+  /** Text last both in the file and on the server; null when unknown. */
+  basis: string | null
+  stopped?: boolean
+}
+
+export type PublicShareIdentity = { name: string; account?: string; ownerId?: string }
+
+export type PublicShareHost = {
+  vaultId(): Promise<string>
+  readState(id: string): Promise<string | null>
+  writeState(id: string, json: string | null): Promise<void>
+  /** The note's file text, or null when it does not exist. */
+  readFile(path: string): Promise<string | null>
+  writeFile(path: string, text: string): Promise<void>
+  origin(): string
+  fetch?: typeof fetch
+  /** This module wrote the file (a note not open in the editor): open views reload it. */
+  onWritten?(path: string): void
+  /** The share was stopped by its owner. */
+  onStopped?(binding: PublicShareBinding): void
+}
+
+export class ShareNameTakenError extends Error {
+  constructor() {
+    super('Dieser Name wird in dieser Freigabe schon verwendet.')
+    this.name = 'ShareNameTakenError'
+  }
+}
+
+class ShareHttpError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
+const SHARE_ID = /^[a-f0-9]{32}$/u
+const POLL_RETRY_MIN_MS = 1_000
+const POLL_RETRY_MAX_MS = 30_000
+const OPEN_RETRY_MS = 15_000
+const FILE_WRITE_MS = 300
+const BASIS_CHECK_MS = 1_500
+const PERSIST_MS = 400
+const MERGE_ORIGIN = 'public-share-merge'
+
+const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
+
+const sha256Hex = async (text: string) => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+const randomId = () => {
+  const bytes = new Uint8Array(8)
+  crypto.getRandomValues(bytes)
+  return `d${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+
+const cleanName = (value: unknown) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 80) : '')
+
+const sanitizeBinding = (value: unknown): PublicShareBinding | null => {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, unknown>
+  const shareId = typeof raw.shareId === 'string' && SHARE_ID.test(raw.shareId) ? raw.shareId : ''
+  const sharePath = typeof raw.sharePath === 'string' && raw.sharePath.length <= 512 ? raw.sharePath : ''
+  const vaultPath = typeof raw.vaultPath === 'string' && raw.vaultPath.length <= 1024 ? raw.vaultPath : ''
+  const name = cleanName(raw.name)
+  const token = typeof raw.token === 'string' && /^[A-Za-z0-9_-]{32,64}$/u.test(raw.token) ? raw.token : ''
+  if (!shareId || !sharePath || !vaultPath || !name || !token) return null
+  return {
+    shareId,
+    sharePath,
+    vaultPath,
+    role: raw.role === 'owner' ? 'owner' : 'editor',
+    name,
+    token,
+    basis: typeof raw.basis === 'string' ? raw.basis : null,
+    ...(raw.stopped === true ? { stopped: true } : {}),
+  }
+}
+
+/**
+ * Visible markdown of a note file: the FaMD payload (page statistics, embedded ink) is local, not shared.
+ * A plain note comes back exactly as it is (stripFamdPayload also trims the end, which would make every
+ * comparison with the live text fail).
+ */
+const visibleText = (file: string) => {
+  const stripped = stripFamdPayload(file)
+  return stripped === file.trimEnd() ? file : stripped
+}
+
+/** Equal apart from trailing blank lines (the editor drops them on load). */
+const sameText = (left: string, right: string) => left === right || left.trimEnd() === right.trimEnd()
+
+/** The file with its visible text replaced and its FaMD payload kept. */
+const withVisibleText = (file: string, text: string) => {
+  const parsed = parseFamd(file)
+  return parsed.payload ? serializeFamd(text, parsed.payload, famdEncodingForSave(file)) : text
+}
+
+/**
+ * The text both sides end up with. `basis` null: no known common ancestor (keep all lines of both; a joined
+ * copy starts as the share's text, so there the share wins).
+ */
+export const mergeLocalIntoShare = (input: { remote: string; local: string; basis: string | null; role: PublicShareRole }) => {
+  const { remote, local, basis, role } = input
+  if (local === remote) return remote
+  if (basis === null) return role === 'owner' ? mergeShareTextWithoutBase(remote, local) : remote
+  if (local === basis) return remote
+  if (remote === basis) return local
+  return mergeShareText(basis, remote, local)
+}
+
+type Session = {
+  binding: PublicShareBinding
+  note: LiveNote | null
+  opening: Promise<void> | null
+  attached: number
+  /** The visible text this module last wrote into the file (to tell its own writes from others'). */
+  lastWritten: string | null
+  fileTimer: ReturnType<typeof setTimeout> | null
+  basisTimer: ReturnType<typeof setTimeout> | null
+  retryTimer: ReturnType<typeof setTimeout> | null
+  closed: boolean
+}
+
+type Pump = {
+  shareId: string
+  channels: Set<LiveChannel>
+  since: number
+  pseq: number
+  running: boolean
+  abort: AbortController | null
+}
+
+export class PublicShareLive {
+  private host: PublicShareHost | null = null
+  private stateId = ''
+  private bindings: PublicShareBinding[] = []
+  private readonly sessions = new Map<string, Session>()
+  private readonly pumps = new Map<string, Pump>()
+  private readonly listeners = new Set<() => void>()
+  private readonly waiters = new Map<string, Set<() => void>>()
+  private persistTimer: ReturnType<typeof setTimeout> | null = null
+  private loaded: Promise<void> = Promise.resolve()
+  private version = 0
+  /** This app run's id: the server leaves this client's own updates out of its polls. */
+  readonly clientId = randomId()
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  getState = () => this.version
+
+  private changed() {
+    this.version += 1
+    for (const listener of [...this.listeners]) listener()
+  }
+
+  /** Starts with the bindings stored for this vault. Call again after the vault changed. */
+  attach(host: PublicShareHost) {
+    this.detach()
+    this.host = host
+    this.loaded = this.load().catch((error) => { console.warn('[share-live] bindings could not be read', error) })
+    return this.loaded
+  }
+
+  /** Closes every session (vault switch, quit). Pending edits go out first. */
+  detach() {
+    for (const session of [...this.sessions.values()]) void this.closeSession(session)
+    for (const pump of this.pumps.values()) pump.abort?.abort()
+    this.pumps.clear()
+    this.bindings = []
+    this.host = null
+  }
+
+  ready() { return this.loaded }
+
+  private async load() {
+    const host = this.host
+    if (!host) return
+    this.stateId = await sha256Hex(`public-share-live:${await host.vaultId()}`)
+    const raw = await host.readState(this.stateId)
+    let list: unknown[] = []
+    try { list = raw ? (JSON.parse(raw) as { bindings?: unknown[] }).bindings ?? [] : [] } catch { list = [] }
+    if (this.host !== host) return
+    this.bindings = list.flatMap((item) => { const binding = sanitizeBinding(item); return binding ? [binding] : [] })
+    this.changed()
+    for (const binding of this.bindings) if (!binding.stopped) this.ensureSession(binding)
+  }
+
+  private persist() {
+    if (this.persistTimer) return
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null
+      void this.persistNow()
+    }, PERSIST_MS)
+  }
+
+  async persistNow() {
+    if (this.persistTimer) { clearTimeout(this.persistTimer); this.persistTimer = null }
+    const host = this.host
+    if (!host || !this.stateId) return
+    await host.writeState(this.stateId, JSON.stringify({ v: 1, bindings: this.bindings })).catch(() => undefined)
+  }
+
+  // ── Bindings ────────────────────────────────────────────────────────────
+
+  list(): readonly PublicShareBinding[] { return this.bindings }
+
+  bindingFor(path: string) {
+    return this.bindings.find((binding) => binding.vaultPath === path && !binding.stopped) ?? null
+  }
+
+  isBound(path: string | null | undefined) { return Boolean(path && this.bindingFor(path)) }
+
+  hasShare(shareId: string) { return this.bindings.some((binding) => binding.shareId === shareId && !binding.stopped) }
+
+  /** The share note this vault note is (for useLiveNote). */
+  liveInfoFor(path: string): LiveNoteInfo | null {
+    const binding = this.bindingFor(path)
+    if (!binding) return null
+    return {
+      shareId: binding.shareId,
+      rel: binding.sharePath,
+      canWrite: true,
+      role: binding.role === 'owner' ? 'owner' : 'recipient',
+      peer: '',
+      username: binding.name,
+      deviceId: this.clientId,
+    }
+  }
+
+  private url(shareId: string, suffix = '') {
+    const origin = (this.host?.origin() ?? 'https://fanotes.fasrv.ch').replace(/\/$/u, '')
+    return `${origin}/api/v1/share/${shareId}${suffix}`
+  }
+
+  private async request(url: string, init: RequestInit & { token?: string; signal?: AbortSignal } = {}) {
+    const fetchImpl = this.host?.fetch ?? fetch
+    const headers: Record<string, string> = { Accept: 'application/json', 'X-FaNotes-Share': '1' }
+    if (init.body) headers['Content-Type'] = 'application/json'
+    if (init.token) headers['X-FaNotes-Share-Token'] = init.token
+    const response = await fetchImpl(url, { method: init.method ?? 'GET', headers, body: init.body, cache: 'no-store', signal: init.signal })
+    const text = await response.text()
+    let body: Record<string, unknown> | null = null
+    try { body = text ? JSON.parse(text) as Record<string, unknown> : null } catch { body = null }
+    if (!response.ok) {
+      const error = new ShareHttpError(response.status, typeof body?.error === 'string' ? body.error : `Die Freigabe antwortete mit ${response.status}.`)
+      if (response.status === 409 && body?.taken === true) throw Object.assign(new ShareNameTakenError(), { status: 409 })
+      throw error
+    }
+    return body ?? {}
+  }
+
+  /** Joins a share as an editor and returns the editor token. A name somebody else holds on this share fails with ShareNameTakenError. */
+  async join(shareId: string, identity: PublicShareIdentity, token = ''): Promise<{ token: string; editors: string[] }> {
+    if (!SHARE_ID.test(shareId)) throw new Error('Ungültige Freigabe.')
+    const name = cleanName(identity.name)
+    if (!name) throw new Error('Der Name fehlt.')
+    const body = await this.request(this.url(shareId, '/join'), {
+      method: 'POST',
+      token,
+      body: JSON.stringify({ name, ...(identity.account ? { account: identity.account } : {}), ...(identity.ownerId ? { ownerId: identity.ownerId } : {}), token: true }),
+    })
+    const issued = typeof body.token === 'string' ? body.token : ''
+    if (!issued) throw new Error('Diese Freigabe unterstützt noch kein gemeinsames Bearbeiten.')
+    const editors = Array.isArray(body.editors)
+      ? body.editors.flatMap((entry) => { const value = cleanName((entry as { name?: unknown })?.name); return value ? [value] : [] })
+      : []
+    return { token: issued, editors }
+  }
+
+  /** Binds a local note to a share note and starts its live session. Replaces an older binding of the same note. */
+  async bind(binding: PublicShareBinding) {
+    await this.loaded
+    const clean = sanitizeBinding(binding)
+    if (!clean) throw new Error('Ungültige Freigabe.')
+    const previous = this.sessions.get(clean.vaultPath)
+    if (previous) await this.closeSession(previous)
+    this.bindings = [...this.bindings.filter((item) => item.vaultPath !== clean.vaultPath), clean]
+    this.changed()
+    await this.persistNow()
+    this.ensureSession(clean)
+  }
+
+  /** Stops following a share for this note (the note stays as it is). */
+  async unbind(vaultPath: string) {
+    const session = this.sessions.get(vaultPath)
+    if (session) await this.closeSession(session)
+    this.bindings = this.bindings.filter((binding) => binding.vaultPath !== vaultPath)
+    this.changed()
+    await this.persistNow()
+  }
+
+  /** A bound note, or a folder holding bound notes, was renamed or moved in the vault. */
+  async renamed(from: string, to: string) {
+    if (from === to) return
+    const moved = this.bindings.filter((item) => item.vaultPath === from || item.vaultPath.startsWith(`${from}/`))
+    for (const binding of moved) {
+      const session = this.sessions.get(binding.vaultPath)
+      if (session) await this.closeSession(session)
+      this.bindings = this.bindings.filter((item) => item !== binding)
+      await this.bind({ ...binding, vaultPath: `${to}${binding.vaultPath.slice(from.length)}` })
+    }
+  }
+
+  // ── Sessions ────────────────────────────────────────────────────────────
+
+  private ensureSession(binding: PublicShareBinding) {
+    let session = this.sessions.get(binding.vaultPath)
+    if (session && (session.note || session.opening)) return session
+    if (!session) {
+      session = { binding, note: null, opening: null, attached: 0, lastWritten: null, fileTimer: null, basisTimer: null, retryTimer: null, closed: false }
+      this.sessions.set(binding.vaultPath, session)
+    }
+    session.binding = binding
+    const current = session
+    current.opening = this.openSession(current).catch((error) => {
+      console.warn('[share-live] session could not start', error instanceof Error ? error.message : error)
+      this.retrySession(current)
+    }).finally(() => { current.opening = null })
+    return current
+  }
+
+  private retrySession(session: Session) {
+    if (session.closed || session.retryTimer) return
+    session.retryTimer = setTimeout(() => {
+      session.retryTimer = null
+      if (!session.closed && !session.note && this.bindingFor(session.binding.vaultPath) === session.binding) this.ensureSession(session.binding)
+    }, OPEN_RETRY_MS)
+  }
+
+  private port(session: Session): LivePort {
+    const { shareId, sharePath } = session.binding
+    return {
+      send: async (body: LiveSendBody) => {
+        try {
+          return await this.request(this.url(shareId, '/live/send'), {
+            method: 'POST',
+            token: session.binding.token,
+            body: JSON.stringify({ c: sharePath, k: body.k, d: body.d, f: this.clientId, ...(body.upTo !== undefined ? { upTo: body.upTo } : {}) }),
+          }) as { q?: number; seq?: number; stale?: boolean }
+        } catch (error) {
+          if (error instanceof ShareHttpError && error.status === 410) this.shareStopped(shareId)
+          throw error
+        }
+      },
+      fetch: async (since: number) => {
+        const body = await this.request(this.url(shareId, `/live/state?c=${encodeURIComponent(sharePath)}&since=${Math.max(0, Math.floor(since))}`))
+        // The poll starts where the first snapshot ends.
+        const pump = this.pumpObject(shareId)
+        if (pump.since === 0 && Number.isInteger(body.seq)) pump.since = body.seq as number
+        return body as unknown as Awaited<ReturnType<LivePort['fetch']>>
+      },
+    }
+  }
+
+  private async openSession(session: Session) {
+    const host = this.host
+    if (!host || session.closed) return
+    const [{ LiveChannel }, { LiveNote }, { liveUserFor }] = await Promise.all([
+      import('./liveChannel'),
+      import('./liveNotes'),
+      import('./liveAwareness'),
+    ])
+    const binding = session.binding
+    const channel = new LiveChannel({
+      port: this.port(session),
+      keys: null,
+      channel: binding.sharePath,
+      deviceId: this.clientId,
+      canWrite: true,
+      serverCompacts: true,
+      openTimeoutMs: 6_000,
+    })
+    channel.awareness.setLocalState({ user: liveUserFor(binding.name), cursor: null, pen: null })
+    const result = await channel.open('', false)
+    if (!result.ok || session.closed) {
+      await channel.close()
+      if (!session.closed) this.retrySession(session)
+      return
+    }
+    const info = this.liveInfoFor(binding.vaultPath)
+    if (!info) { await channel.close(); return }
+    const note = new LiveNote(info, channel)
+    note.text = result.text
+    session.note = note
+    const pump = this.pumpObject(binding.shareId)
+    pump.channels.add(channel)
+    this.pumpFor(binding.shareId)
+    // Updates delivered to the other notes of this share before this one was in the poll.
+    void channel.catchUp()
+    channel.doc.on('update', () => this.scheduleBasisCheck(session))
+    channel.onRemote(() => { if (!session.attached) this.scheduleFileWrite(session) })
+    note.onClosed(() => {
+      pump.channels.delete(channel)
+      if (session.note !== note) return
+      session.note = null
+      this.changed()
+      if (!session.closed) this.retrySession(session)
+    })
+    // Edits made while no session ran: the file against the basis.
+    const file = await host.readFile(binding.vaultPath).catch(() => null)
+    if (file === null) {
+      // The local note is not there (deleted, moved outside FaNotes, or not readable right now): this run
+      // leaves it alone. The binding stays, so a note that comes back follows the share on the next start.
+      await this.closeSession(session)
+      return
+    }
+    this.mergeLocal(session, visibleText(file))
+    if (!session.attached) await this.writeFile(session)
+    this.changed()
+    for (const wake of [...(this.waiters.get(binding.shareId) ?? [])]) wake()
+  }
+
+  /** Puts local text into the live document (three-way against the basis). */
+  private mergeLocal(session: Session, local: string) {
+    const note = session.note
+    if (!note) return
+    const ytext = note.ytext
+    const remote = ytext.toString()
+    // A share made by an older version may hold a FaMD payload in its text; it leaves the shared text here.
+    const shared = visibleText(remote)
+    if (sameText(local, shared) && shared === remote) return
+    const merged = mergeLocalIntoShare({ remote: shared, local, basis: session.binding.basis, role: session.binding.role })
+    if (merged === remote) return
+    const edits = textEdits(remote, merged)
+    note.channel.doc.transact(() => {
+      for (let index = edits.length - 1; index >= 0; index -= 1) {
+        const edit = edits[index]
+        if (edit.to > edit.from) ytext.delete(edit.from, edit.to - edit.from)
+        if (edit.insert) ytext.insert(edit.from, edit.insert)
+      }
+    }, MERGE_ORIGIN)
+  }
+
+  private scheduleFileWrite(session: Session) {
+    if (session.fileTimer || session.closed) return
+    session.fileTimer = setTimeout(() => {
+      session.fileTimer = null
+      if (!session.attached) void this.writeFile(session).catch(() => undefined)
+    }, FILE_WRITE_MS)
+  }
+
+  /** Not open in the editor: the file follows the live text (and an edit made to the file meanwhile is merged first). */
+  private async writeFile(session: Session) {
+    const host = this.host
+    const note = session.note
+    if (!host || !note || session.attached) return
+    const path = session.binding.vaultPath
+    const file = await host.readFile(path)
+    if (file === null || session.attached) return
+    let visible = visibleText(file)
+    if (session.lastWritten !== null && !sameText(visible, session.lastWritten) && !sameText(visible, note.ytext.toString())) {
+      // Somebody wrote the file since (sync from another device, an outside editor): merge that first.
+      this.mergeLocal(session, visible)
+    }
+    const text = note.ytext.toString()
+    if (!sameText(visible, text)) {
+      await host.writeFile(path, withVisibleText(file, text))
+      visible = text
+      host.onWritten?.(path)
+    }
+    session.lastWritten = text
+    this.advanceBasis(session, visible)
+  }
+
+  private scheduleBasisCheck(session: Session) {
+    if (session.basisTimer || session.closed) return
+    session.basisTimer = setTimeout(() => {
+      session.basisTimer = null
+      void this.checkBasis(session).catch(() => undefined)
+    }, BASIS_CHECK_MS)
+  }
+
+  private async checkBasis(session: Session) {
+    const note = session.note
+    if (!note || !this.host) return
+    if (note.channel.hasUnsent) { this.scheduleBasisCheck(session); return }
+    const file = await this.host.readFile(session.binding.vaultPath)
+    if (file !== null) this.advanceBasis(session, visibleText(file))
+  }
+
+  /** The basis moves only to text that is in the file and acknowledged by the server. */
+  private advanceBasis(session: Session, fileVisible: string) {
+    const note = session.note
+    if (!note || note.status !== 'live' || note.channel.hasUnsent) return
+    if (!sameText(note.ytext.toString(), fileVisible) || session.binding.basis === fileVisible) return
+    session.binding.basis = fileVisible
+    this.persist()
+  }
+
+  private async closeSession(session: Session) {
+    session.closed = true
+    this.sessions.delete(session.binding.vaultPath)
+    for (const timer of [session.fileTimer, session.basisTimer, session.retryTimer]) if (timer) clearTimeout(timer)
+    const note = session.note
+    session.note = null
+    if (note) await note.close().catch(() => undefined)
+    const pump = this.pumps.get(session.binding.shareId)
+    if (pump && ![...this.sessions.values()].some((other) => other.binding.shareId === session.binding.shareId)) {
+      pump.abort?.abort()
+      this.pumps.delete(session.binding.shareId)
+    }
+  }
+
+  // ── The poll ────────────────────────────────────────────────────────────
+
+  private pumpObject(shareId: string) {
+    let pump = this.pumps.get(shareId)
+    if (!pump) {
+      pump = { shareId, channels: new Set(), since: 0, pseq: 0, running: false, abort: null }
+      this.pumps.set(shareId, pump)
+    }
+    return pump
+  }
+
+  private pumpFor(shareId: string) {
+    const pump = this.pumpObject(shareId)
+    if (!pump.running) void this.runPump(pump)
+    return pump
+  }
+
+  private async runPump(pump: Pump) {
+    pump.running = true
+    let delay = POLL_RETRY_MIN_MS
+    let offline = false
+    try {
+      while (this.pumps.get(pump.shareId) === pump && pump.channels.size) {
+        const controller = new AbortController()
+        pump.abort = controller
+        try {
+          const body = await this.request(this.url(pump.shareId, `/live/poll?since=${pump.since}&p=${pump.pseq}&f=${this.clientId}`), { signal: controller.signal })
+          const events = Array.isArray(body.events) ? body.events as Array<{ c: string; k: string; q?: number; f?: string; d?: string; big?: boolean }> : []
+          for (const event of events) for (const channel of [...pump.channels]) await channel.handlePush(event)
+          if (body.reset === true) for (const channel of [...pump.channels]) void channel.catchUp(true)
+          if (Number.isInteger(body.seq)) pump.since = body.seq as number
+          if (Number.isInteger(body.pseq)) pump.pseq = body.pseq as number
+          if (offline) {
+            offline = false
+            for (const channel of [...pump.channels]) void channel.resync()
+          }
+          delay = POLL_RETRY_MIN_MS
+        } catch (error) {
+          if (controller.signal.aborted) return
+          if (error instanceof ShareHttpError && (error.status === 410 || error.status === 404)) {
+            this.shareStopped(pump.shareId)
+            return
+          }
+          offline = true
+          await sleep(delay)
+          delay = Math.min(POLL_RETRY_MAX_MS, delay * 2)
+        }
+      }
+    } finally {
+      pump.running = false
+      pump.abort = null
+    }
+  }
+
+  private shareStopped(shareId: string) {
+    let any = false
+    for (const binding of this.bindings) {
+      if (binding.shareId !== shareId || binding.stopped) continue
+      binding.stopped = true
+      any = true
+      const session = this.sessions.get(binding.vaultPath)
+      if (session) void this.closeSession(session)
+      this.host?.onStopped?.(binding)
+    }
+    if (!any) return
+    this.changed()
+    void this.persistNow()
+  }
+
+  // ── The editor (useLiveNote) ───────────────────────────────────────────
+
+  /** Calls `wake` when a session of the share opens. */
+  waitForLive(shareId: string, wake: () => void) {
+    const set = this.waiters.get(shareId) ?? new Set<() => void>()
+    set.add(wake)
+    this.waiters.set(shareId, set)
+    return () => { set.delete(wake) }
+  }
+
+  /** The live note for the editor. `localText` is the editor's text: what it has beyond the basis is merged in. */
+  async openLive(path: string, localText: string): Promise<LiveOpenOutcome> {
+    await this.loaded
+    const binding = this.bindingFor(path)
+    if (!binding) return { note: null, reason: 'unavailable' }
+    const session = this.ensureSession(binding)
+    if (session.opening) await session.opening
+    if (!session.note) return { note: null, reason: 'offline' }
+    this.mergeLocal(session, visibleText(localText))
+    session.attached += 1
+    if (session.fileTimer) { clearTimeout(session.fileTimer); session.fileTimer = null }
+    return { note: session.note }
+  }
+
+  /** The editor let go of the note: this module writes the file again when others type. */
+  release(note: LiveNote) {
+    for (const session of this.sessions.values()) {
+      if (session.note !== note) continue
+      session.attached = Math.max(0, session.attached - 1)
+      if (!session.attached) {
+        // The editor saved what it had; whatever arrived after that goes into the file now.
+        session.lastWritten = null
+        this.scheduleFileWrite(session)
+      }
+    }
+  }
+
+  /** The app saved a bound note (visible markdown). */
+  noteSaved(path: string, text: string) {
+    const session = this.sessions.get(path)
+    if (!session?.note) return
+    if (session.attached) {
+      this.advanceBasis(session, visibleText(text))
+      if (session.binding.basis !== visibleText(text)) this.scheduleBasisCheck(session)
+      return
+    }
+    // Saved while not bound to the editor (another view of the note): that text joins the live document.
+    this.mergeLocal(session, visibleText(text))
+    session.lastWritten = visibleText(text)
+    this.scheduleFileWrite(session)
+  }
+
+  /** Files changed outside the editor (vault watcher). */
+  filesChanged(paths: readonly string[]) {
+    for (const path of paths) {
+      const session = this.sessions.get(path)
+      if (session?.note && !session.attached) this.scheduleFileWrite(session)
+    }
+  }
+
+  /** Test hook: the sessions' live notes. */
+  _noteFor(path: string) { return this.sessions.get(path)?.note ?? null }
+}
+
+export const publicShareLive = new PublicShareLive()
