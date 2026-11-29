@@ -34,7 +34,7 @@ const {
 // Ozone is chosen in Chromium C++ before most JS runs. Mutate argv/env first.
 applyLinuxOzoneLaunchEnvironment()
 
-const { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, powerMonitor, protocol, safeStorage, session, shell } = require('electron')
+const { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, net, powerMonitor, protocol, safeStorage, session, shell } = require('electron')
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
@@ -119,6 +119,7 @@ const {
   firstFreeName,
   lowerName,
   numberedName,
+  stemGroupTaken,
 } = require('./note-companions.cjs')
 const { packInk: packDrawingInk } = require('./famdPack.mjs')
 // Only the PDF OCR / page-text IPC paths use these two stores: load them on first use.
@@ -2563,7 +2564,8 @@ async function availableName(parentTarget, desiredName, excluding = null, option
   const occupied = await siblingNames(parentTarget, excluding)
   const currentName = options?.currentName ?? ''
   return firstFreeName(desiredName, occupied, (candidate) => (
-    Boolean(currentName) && companionNameTaken(currentName, candidate, occupied, options?.ownCompanionNames ?? null)
+    (Boolean(currentName) && companionNameTaken(currentName, candidate, occupied, options?.ownCompanionNames ?? null))
+    || (options?.sharedStem === true && stemGroupTaken(candidate, occupied))
   ))
 }
 
@@ -5067,6 +5069,21 @@ function registerIpcHandlers() {
       const trashedRelativePath = logicalIdentity(root, target)
       const trashedInfo = await fsp.lstat(target)
       // Keep a private copy for a short undo window (null when too large: no undo is offered).
+      // The PDF side pages and the folder/file colours go with the entry, so undo brings them back too.
+      const undoItems = []
+      if (trashedInfo.isDirectory() || isPdfNoteExtension(path.extname(trashedRelativePath).toLocaleLowerCase('en-US'))) {
+        try {
+          const sideTarget = pdfSideTarget(root, trashedRelativePath, !trashedInfo.isDirectory())
+          const sideInfo = await fsp.lstat(sideTarget).catch(() => null)
+          if (sideInfo && !sideInfo.isSymbolicLink()) undoItems.push({ relativePath: path.relative(root, sideTarget).split(path.sep).join('/'), absolutePath: sideTarget, internal: true })
+        } catch { /* no side pages to keep */ }
+      }
+      const undoMeta = { folderColors: [], fileColors: [] }
+      try {
+        const inside = (candidate) => candidate === trashedRelativePath || candidate.startsWith(`${trashedRelativePath}/`)
+        undoMeta.folderColors = [...(await readFolderColors(root)).entries()].filter(([candidate]) => inside(candidate))
+        undoMeta.fileColors = [...(await readFileColors(root)).entries()].filter(([candidate]) => inside(candidate))
+      } catch { /* colours are cosmetic */ }
       undoToken = await trashUndo.snapshot(trashUndoDir(), [
         { relativePath: trashedRelativePath, absolutePath: target },
         ...(trashedInfo.isFile() && isNoteExtension(path.extname(trashedRelativePath).toLocaleLowerCase('en-US'))
@@ -5074,7 +5091,8 @@ function registerIpcHandlers() {
             try { return { relativePath: rel, absolutePath: (await resolveVaultPath(rel, { expected: 'file' })).target } } catch { return null }
           }))).filter(Boolean)
           : []),
-      ])
+        ...undoItems,
+      ], undoMeta)
       await shell.trashItem(target)
       if (trashedInfo.isDirectory()) {
         const map = folderLocationMap(root)
@@ -5115,7 +5133,26 @@ function registerIpcHandlers() {
   })
   handle(IPC.restoreTrashed, async (_event, token) => {
     await ensureBootstrap()
-    return trashUndo.restore(trashUndoDir(), token, async (relativePath) => (await resolveVaultPath(relativePath, { allowMissing: true })).target)
+    const generation = currentVaultGeneration
+    return trashUndo.restore(
+      trashUndoDir(),
+      token,
+      async (relativePath) => (await resolveVaultPath(relativePath, { allowMissing: true, allowInternal: relativePath.startsWith(`${INTERNAL_VAULT_DIRECTORY}/`) })).target,
+      async (meta) => {
+        const root = await assertCurrentVaultRoot()
+        const pairs = (list) => (Array.isArray(list) ? list.filter((pair) => Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') : [])
+        const bring = (mutate, list) => {
+          const entries = pairs(list)
+          if (entries.length) return mutate(root, generation, (colors) => {
+            let changed = false
+            for (const [candidate, color] of entries) if (!colors.has(candidate)) { colors.set(candidate, color); changed = true }
+            return changed
+          })
+        }
+        await bring(mutateFolderColors, meta?.folderColors)
+        await bring(mutateFileColors, meta?.fileColors)
+      },
+    )
   })
 
   const RECOGNITION_MODEL_RELATIVE = '.fanotes/recognition-model.json'
@@ -5733,7 +5770,7 @@ function registerIpcHandlers() {
       const famdName = `${splitName(candidate).stem}.famd`
       const candidateKey = candidate.normalize('NFC').toLocaleLowerCase('de-DE')
       const famdKey = famdName.normalize('NFC').toLocaleLowerCase('de-DE')
-      if (occupied.has(candidateKey) || occupied.has(famdKey)) continue
+      if (occupied.has(candidateKey) || occupied.has(famdKey) || stemGroupTaken(candidate, occupied)) continue
       const absolutePath = path.join(parentTarget, candidate)
       try {
         await queueFileWrite(absolutePath, async () => atomicWrite(absolutePath, source, { mode: 0o600, exclusive: true }))
@@ -5957,7 +5994,7 @@ function registerIpcHandlers() {
     const stem = splitName(path.basename(rawName)).stem
     const desiredName = safeEntryName(`${stem}${extension === '.txt' ? '.md' : extension}`, localizeText('Unbenannte Notiz', currentUiLanguage()))
     for (let attempt = 0; attempt < 100; attempt += 1) {
-      const candidate = await availableName(parentTarget, desiredName)
+      const candidate = await availableName(parentTarget, desiredName, null, { sharedStem: true })
       const absolutePath = path.join(parentTarget, candidate)
       try {
         const text = isText ? Buffer.from(bytes).toString('utf8') : null
@@ -5990,7 +6027,7 @@ function registerIpcHandlers() {
       const famdName = `${splitName(candidate).stem}.famd`
       const candidateKey = candidate.normalize('NFC').toLocaleLowerCase('de-DE')
       const famdKey = famdName.normalize('NFC').toLocaleLowerCase('de-DE')
-      if (occupied.has(candidateKey) || occupied.has(famdKey)) continue
+      if (occupied.has(candidateKey) || occupied.has(famdKey) || stemGroupTaken(candidate, occupied)) continue
       const absolutePath = path.join(parentTarget, candidate)
       try {
         await queueFileWrite(absolutePath, async () => atomicWrite(absolutePath, source, { mode: 0o600, exclusive: true }))
@@ -6060,7 +6097,7 @@ function registerIpcHandlers() {
     for (let index = 0; index < OFFICE_NAME_SLOTS; index += 1) {
       const candidate = officePdfName(stem, format, index)
       const famdName = `${splitName(candidate).stem}.famd`
-      if (occupied.has(keyOf(candidate)) || occupied.has(keyOf(famdName))) continue
+      if (occupied.has(keyOf(candidate)) || occupied.has(keyOf(famdName)) || stemGroupTaken(candidate, occupied)) continue
       const absolutePath = path.join(parentTarget, candidate)
       try {
         await queueFileWrite(absolutePath, async () => atomicWrite(absolutePath, pdf, { mode: 0o600, exclusive: true }))
@@ -7189,6 +7226,21 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(async () => {
     await coordinateWithBackgroundUpdater()
     void refreshLinuxMonitorScale()
+    void trashUndo.purgeOld(trashUndoDir())
+    // The default menu (hidden, but its accelerators still fire) zooms the page with Ctrl+Plus/Minus/0 and bypasses
+    // the persisted UI zoom (ui-zoom IPC). Disable just those items; the other accelerators stay as they were.
+    try {
+      const disableZoomItems = (items) => {
+        for (const item of items) {
+          if (item.submenu) disableZoomItems(item.submenu.items)
+          if (/^(?:resetzoom|zoomin|zoomout)$/iu.test(item.role || '')) item.enabled = false
+        }
+      }
+      const defaultMenu = Menu.getApplicationMenu()
+      if (defaultMenu) disableZoomItems(defaultMenu.items)
+    } catch (error) {
+      console.warn('FaNotes: Zoom-Kurzbefehle des Standardmenüs ließen sich nicht abschalten:', error?.message ?? error)
+    }
     pendingShareOpenId = pendingShareOpenId || shareOpenIdFromArgv(process.argv)
     // Only the installed, packaged app owns the fanotes:// handler (QA-019).
     // Dev, portable and --user-data-dir/test runs must not re-point it.

@@ -109,6 +109,8 @@
     "check:pdf-highlighter-erase": "node scripts/check-pdf-highlighter-erase.mjs",
     "check:live-ink-handoff": "node scripts/check-live-ink-handoff.mjs",
     "check:ink-select": "node scripts/check-ink-select.mjs",
+    "check:bughunt-1": "node scripts/check-bughunt-1.mjs",
+    "check:bughunt-1-desktop": "cross-env FANOTES_BUGHUNT_DESKTOP=1 node scripts/check-bughunt-1.mjs",
     "check:qol-ink": "node scripts/check-qol-ink.mjs",
     "check:trackpad-after-pen": "node scripts/check-trackpad-after-pen.mjs",
     "check:hand-gestures": "node scripts/check-hand-gestures.mjs",
