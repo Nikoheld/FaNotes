@@ -108,11 +108,6 @@ const session = async (body) => {
     browser = connected.browser
     page = connected.page
     await dismissNotices(page)
-    // The "what's new" card opens on a profile that has not seen this version; it covers the file tree.
-    if (await page.waitForSelector('.wn-backdrop', { timeout: 4000 }).then(() => true, () => false)) {
-      await page.mouse.click(4, 4)
-      await page.waitForSelector('.wn-backdrop', { state: 'detached', timeout: 5000 }).catch(() => {})
-    }
     await body(page)
     await sleep(2500)
     await quit(app, page)
