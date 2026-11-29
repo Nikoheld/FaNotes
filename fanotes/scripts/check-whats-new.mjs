@@ -15,6 +15,12 @@ const test = (name, fn) => { try { fn() } catch (error) { failures.push(`${name}
 // ---- show rules -------------------------------------------------------------------------------------------------
 const cards = ['2026.11.6', '2026.11.8']
 const decide = (currentVersion, lastSeen, extra = {}) => decideWhatsNew({ currentVersion, lastSeen, onboardingRequired: false, cardVersions: cards, ...extra })
+test('a disabled gate (unpackaged run) neither shows nor records', () => assert.deepEqual(decide('2026.11.6', '2026.11.5', { enabled: false }), { action: 'none' }))
+test('the main process gates the card on packaged builds or FANOTES_QA_VERSION', () => {
+  const main = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')
+  assert.match(main, /app\.isPackaged \|\| Boolean\(process\.env\.FANOTES_QA_VERSION\)/u)
+  assert.match(main, /whatsNewEnabled: whatsNewEnabled\(\)/u)
+})
 test('new stable with a card shows once', () => assert.deepEqual(decide('2026.11.6', '2026.11.5'), { action: 'show', cardVersion: '2026.11.6', markSeen: '2026.11.6' }))
 test('upgrade from a build that never recorded a version shows', () => assert.equal(decide('2026.11.6', '').action, 'show'))
 test('same version does not show again', () => assert.equal(decide('2026.11.6', '2026.11.6').action, 'none'))

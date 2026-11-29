@@ -6890,7 +6890,11 @@ function registerIpcHandlers() {
     }
   })
 
-  handle(IPC.updateGetState, async () => updateManager?.getState() ?? {
+  // The "Was ist neu" card only shows in packaged builds (or with the QA version override), so unpackaged test runs
+  // are never blocked by its overlay and never record a seen version.
+  const whatsNewEnabled = () => app.isPackaged || Boolean(process.env.FANOTES_QA_VERSION)
+  handle(IPC.updateGetState, async () => updateManager ? { ...updateManager.getState(), whatsNewEnabled: whatsNewEnabled() } : {
+    whatsNewEnabled: whatsNewEnabled(),
     status: 'idle',
     supported: false,
     currentVersion: app.getVersion(),
