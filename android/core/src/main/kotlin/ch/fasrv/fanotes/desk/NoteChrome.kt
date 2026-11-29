@@ -27,6 +27,29 @@ fun pageTopStart(rowPx: Int, gapPx: Float): Float = rowPx + gapPx
 
 fun clampPageTop(pageTop: Float, rowPx: Int, gapPx: Float): Float = minOf(pageTop, pageTopStart(rowPx, gapPx))
 
+/**
+ * Page top (px) that centres page fraction [y] (0..1) in a view of [viewHeight]; a hit at the very top (a PDF's first
+ * page, a search hit on line 1) would leave the page half a screen low, so it is clamped like every other camera.
+ */
+fun revealPageTop(y: Double, viewHeight: Int, sessionHeight: Double, scale: Float, rowPx: Int, gapPx: Float): Float =
+    clampPageTop(viewHeight / 2f - (y.coerceIn(0.0, 1.0) * sessionHeight * scale).toFloat(), rowPx, gapPx)
+
+/**
+ * Page top after the host's top row changed from [oldStart] to [newStart] (see [pageTopStart]). A page at its start, or
+ * a camera just restored relative to the start ([followStart]), follows the row; one the user scrolled stays put.
+ */
+fun pageTopAfterInset(pageTop: Float, oldStart: Float, newStart: Float, followStart: Boolean): Float =
+    if (followStart || kotlin.math.abs(pageTop - oldStart) < 1f) pageTop + (newStart - oldStart) else pageTop
+
+/** The pen pill needs at least this much room in the top row (grip, collapse, mode switch and "...") to sit between the islands. */
+const val PEN_PILL_MIN_SLOT_DP = 264
+
+/** True when the slot between the title and action islands is wide enough for the pill; otherwise it docks under the row. */
+fun penPillFitsRow(slotWidthPx: Int, minPx: Int): Boolean = slotWidthPx >= minPx
+
+/** Width of the pen pill: its content, but never wider than the room [freePx] (no floor, so it cannot overlap a neighbour). */
+fun penPillWidth(wantedPx: Int, freePx: Int): Int = minOf(wantedPx, freePx).coerceAtLeast(0)
+
 /** Gap between the pen pill and the title / action islands of the top row. */
 const val TOOLBAR_SLOT_GAP_DP = 6
 
@@ -123,11 +146,24 @@ fun toolbarOrigin(placement: ToolbarPlacement, containerW: Int, containerH: Int,
  * near the left or right edge it docks as a side rail, anywhere else it floats there.
  * The side edges win over the top edge so a drop in a corner behaves the same on every size.
  */
-fun toolbarDrop(pointerX: Float, pointerY: Float, containerW: Int, containerH: Int, snapPx: Int, marginPx: Int): ToolbarPlacement {
-    val freeW = (containerW - 2 * marginPx).coerceAtLeast(1)
-    val freeH = (containerH - 2 * marginPx).coerceAtLeast(1)
-    val fx = fraction((pointerX - marginPx) / freeW)
-    val fy = fraction((pointerY - marginPx) / freeH)
+fun toolbarDrop(
+    pointerX: Float,
+    pointerY: Float,
+    containerW: Int,
+    containerH: Int,
+    snapPx: Int,
+    marginPx: Int,
+    barW: Int = 0,
+    barH: Int = 0,
+    originX: Float = pointerX,
+    originY: Float = pointerY,
+): ToolbarPlacement {
+    // The fractions invert [toolbarOrigin] (free area = window minus the bar minus both margins), measured at the bar's
+    // top-left corner, so the bar stays where it was dropped instead of jumping.
+    val freeW = (containerW - barW - 2 * marginPx).coerceAtLeast(1)
+    val freeH = (containerH - barH - 2 * marginPx).coerceAtLeast(1)
+    val fx = fraction((originX - marginPx) / freeW)
+    val fy = fraction((originY - marginPx) / freeH)
     val position = when {
         pointerX <= snapPx -> ToolbarPosition.SIDE
         pointerX >= containerW - snapPx -> ToolbarPosition.SIDE_RIGHT
@@ -167,3 +203,7 @@ fun roundedDp(radiusDp: Int): Int = when {
     radiusDp < SHAPE_LARGE_DP -> SHAPE_LARGE_DP
     else -> radiusDp
 }
+
+/** A moved picture only needs its own backdrop slice patched when it is a placed image whose placement really changed. */
+fun canPatchSheetPlacement(before: SheetImagePlacement?, after: SheetImagePlacement): Boolean =
+    before != null && sheetPlacementChanged(before, after)

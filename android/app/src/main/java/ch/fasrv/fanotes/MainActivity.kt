@@ -1040,6 +1040,7 @@ fun FaNotesScreen(
                 canBack = canGoBack(trail),
                 canForward = canGoForward(trail),
                 syncText = syncText,
+                syncState = sync,
                 conflicts = sync.conflicts.size,
                 onMenu = toggleSidebar,
                 onTabs = { tabsOpen = !tabsOpen },
