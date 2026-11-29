@@ -1553,7 +1553,7 @@ export function PdfNoteView({
               if (event.key === 'Escape') setSearchOpen(false)
             }}
           />
-          <small>{searching ? 'Sucht …' : searchHits.length ? `${searchIndex + 1} / ${searchHits.length}` : searchQuery.trim() ? 'Keine Treffer' : ''}</small>
+          <small>{searching ? 'Sucht …' : searchHits.length ? `${searchIndex + 1} von ${searchHits.length}` : searchQuery.trim() ? 'Keine Treffer' : ''}</small>
           <button type="button" aria-label="Vorheriger Treffer" disabled={!searchHits.length} onClick={() => jumpSearch(-1)}><ChevronLeft size={13} /></button>
           <button type="button" aria-label="Nächster Treffer" disabled={!searchHits.length} onClick={() => jumpSearch(1)}><ChevronRight size={13} /></button>
           <button type="button" aria-label="Suche schließen" onClick={() => setSearchOpen(false)}><X size={13} /></button>

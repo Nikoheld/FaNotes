@@ -1,0 +1,45 @@
+/* Native form controls follow the app theme. Loaded last (main.tsx) so it wins over the per-component select/input
+   rules, which only set colours and borders. Everything here reads the theme variables, so every theme and the
+   light/dark sheet scopes pick the right values. */
+
+html, body, .app-shell { accent-color: var(--accent); }
+
+/* Selects: one chevron drawn in the text colour instead of the browser arrow. */
+select:not([multiple]):not([size]) {
+  appearance: none !important;
+  -webkit-appearance: none !important;
+  padding-inline-end: 26px !important;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%) !important;
+  background-position: calc(100% - 14px) 52%, calc(100% - 9px) 52% !important;
+  background-size: 5px 5px, 5px 5px !important;
+  background-repeat: no-repeat !important;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+select:disabled { cursor: default; opacity: .55; }
+select option, select optgroup { color: var(--text); background: var(--panel-strong); }
+
+/* Date, time and number fields: themed picker buttons and spinners. */
+input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"] { color-scheme: inherit; }
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="time"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator,
+input[type="month"]::-webkit-calendar-picker-indicator,
+input[type="week"]::-webkit-calendar-picker-indicator { cursor: pointer; opacity: .7; border-radius: 4px; }
+input[type="date"]::-webkit-calendar-picker-indicator:hover,
+input[type="time"]::-webkit-calendar-picker-indicator:hover,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover { opacity: 1; background-color: var(--panel-hover); }
+input[type="number"]::-webkit-inner-spin-button { opacity: .45; }
+input[type="number"]:hover::-webkit-inner-spin-button, input[type="number"]:focus::-webkit-inner-spin-button { opacity: .9; }
+
+/* Text fields: placeholder, caret and the focus ring use the theme instead of the browser defaults. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), textarea { caret-color: var(--accent); }
+input::placeholder, textarea::placeholder { color: var(--text-muted); opacity: .75; }
+input[type="search"]::-webkit-search-cancel-button { filter: none; opacity: .6; cursor: pointer; }
+
+/* Colour fields: rounded swatch inside the themed frame. */
+input[type="color"] { cursor: pointer; }
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 2px; }
+input[type="color"]::-webkit-color-swatch { border: 0; border-radius: 5px; }
