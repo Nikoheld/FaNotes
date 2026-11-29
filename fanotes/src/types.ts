@@ -365,7 +365,9 @@ export type OsSearchStatus = {
   integrated: boolean
   scriptsPath: string
   hint: string
-  warning: '' | 'cloud' | 'not-indexed'
+  warning: '' | 'cloud-moved' | 'cloud-off' | 'not-indexed'
+  /** The cloud service Documents lives in (OneDrive, Dropbox, ...), or ''. */
+  cloud: string
 }
 
 export type BackgroundUpdateResult = 'installing' | 'staged' | 'up-to-date' | 'available' | 'metered' | 'busy' | 'blocked' | 'error'

@@ -197,7 +197,7 @@ results="$(search "$query" --tsv --limit 30 2>/dev/null)"
 [ -z "$results" ] && { command -v notify-send >/dev/null 2>&1 && notify-send "FaNotes" "Nothing found for: $query"; exit 0; }
 choice="$(printf '%s\\n' "$results" | awk -F'\\t' '{ printf "%s  —  %s\\n", $1, $2 }' | pick "FaNotes: $query")"
 [ -z "$choice" ] && exit 0
-uri="$(printf '%s\\n' "$results" | awk -F'\\t' -v want="$choice" '{ if (($1 "  —  " $2) == want) { print $3; exit } }')"
+uri="$(printf '%s\\n' "$results" | WANT="$choice" awk -F'\\t' '{ if (($1 "  —  " $2) == ENVIRON["WANT"]) { print $3; exit } }')"
 case "$uri" in fanotes://open/*) exec "$OPENER" "$uri" ;; esac
 `
 }

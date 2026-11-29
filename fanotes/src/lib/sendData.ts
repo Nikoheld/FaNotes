@@ -163,10 +163,12 @@ export const buildSendDataPayload = (input: {
   }
 }
 
+/** The body's hash. The send time is not part of it, or two identical bodies would never compare equal. */
 export const sendDataBodyHash = (body: string) => {
+  const text = body.replace(/"sentAt":\d+,?/u, '')
   let hash = 5381
-  for (let index = 0; index < body.length; index += 1) {
-    hash = ((hash << 5) + hash + body.charCodeAt(index)) | 0
+  for (let index = 0; index < text.length; index += 1) {
+    hash = ((hash << 5) + hash + text.charCodeAt(index)) | 0
   }
   return (hash >>> 0).toString(16)
 }
