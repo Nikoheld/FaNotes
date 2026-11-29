@@ -127,8 +127,8 @@ fun GlyphenWerkScreen(model: FaNotesViewModel, onDismiss: () -> Unit) {
                         Box(
                             Modifier
                                 .size(padSide)
-                                .clip(RoundedCornerShape(16.dp))
-                                .border(1.dp, ink.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
+                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(16).dp))
+                                .border(1.dp, ink.copy(alpha = 0.2f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(16).dp))
                                 .background(LocalStatusInk.current.panelStrong)
                                 .onSizeChanged { pad = it }
                                 .pointerInteropFilter { event -> handlePad(event, penSeen, { penSeen = true }, live, { tick += 1 }) { finished -> strokes.add(finished); error = null } },
@@ -171,7 +171,7 @@ fun GlyphenWerkScreen(model: FaNotesViewModel, onDismiss: () -> Unit) {
                                 Box(
                                     Modifier
                                         .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp))
                                         .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else ink.copy(alpha = 0.05f))
                                         .clickable { categoryIndex = index; strokes.clear() }
                                         .padding(horizontal = 12.dp),
@@ -186,7 +186,7 @@ fun GlyphenWerkScreen(model: FaNotesViewModel, onDismiss: () -> Unit) {
                                 Box(
                                     Modifier
                                         .size(48.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp))
                                         .background(
                                             when {
                                                 on -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
