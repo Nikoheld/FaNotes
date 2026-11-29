@@ -1149,7 +1149,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
         <div className="wm-find" role="search">
           <Search size={14} />
           <input autoFocus placeholder={L('Suchen', 'Find')} value={find.query} data-i18n-ignore onChange={(event) => setFind((value) => ({ ...value, query: event.target.value, current: 0 }))} onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); goToMatch(currentMatch + (event.shiftKey ? -1 : 1)) } if (event.key === 'Escape') { setFind((value) => ({ ...value, open: false })); refocus() } }} />
-          <span className="wm-find-count">{find.query ? (matches.length ? `${currentMatch + 1} / ${matches.length}` : L('Keine Treffer', 'No matches')) : ''}</span>
+          <span className="wm-find-count">{find.query ? (matches.length ? L(`${currentMatch + 1} von ${matches.length}`, `${currentMatch + 1} of ${matches.length}`) : L('Keine Treffer', 'No matches')) : ''}</span>
           <button type="button" className="wm-icon" title={L('Vorheriger Treffer (Umschalt+Enter)', 'Previous (Shift+Enter)')} onClick={() => goToMatch(currentMatch - 1)}><ChevronDown size={14} style={{ transform: 'rotate(180deg)' }} /></button>
           <button type="button" className="wm-icon" title={L('Nächster Treffer (Enter)', 'Next (Enter)')} onClick={() => goToMatch(currentMatch + 1)}><ChevronDown size={14} /></button>
           <label><input type="checkbox" checked={find.caseSensitive} onChange={(event) => setFind((value) => ({ ...value, caseSensitive: event.target.checked }))} /> Aa</label>
