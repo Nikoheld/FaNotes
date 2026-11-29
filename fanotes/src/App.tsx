@@ -86,6 +86,7 @@ import type { GlyphenWerkView } from './components/GlyphenWerkWorkspace'
 import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/MarkdownEditor'
 import type { WorksheetLayerHandle } from './components/WorksheetLayer'
 import { hasConnectedAiProvider } from './lib/aiProviderConnection'
+import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { clipboardImageFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
 import { errorLocation, friendlyFileError, sanitizeToastMessage } from './lib/fileErrors'
@@ -284,6 +285,7 @@ import {
   collectSendDataNutzerdaten,
   linuxHyprlandRuntimeContext,
   planSendDataTick,
+  sendDataBodyHash,
   sendDataPolicy,
   sendDataSubmitTarget,
   SEND_DATA_MIN_INTERVAL_MS,
@@ -1737,7 +1739,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const toast = useCallback((rawMessage: string, kind: Toast['kind'] = 'info', action?: Toast['action']) => {
     const message = kind === 'error' ? sanitizeToastMessage(rawMessage) : rawMessage
     // Error toasts feed the opt-in diagnostics: a hash and a count, never the text itself.
-    if (kind === 'error') diagnosticLog.record({ at: Date.now(), kind: 'error', message })
+    if (kind === 'error') diagnosticLog.record({ at: Date.now(), kind: 'error', message: `toast-error-${sendDataBodyHash(message)}` })
     const id = ++toastCounter.current
     // The same message again (a retry, a repeated save error) replaces the old toast instead of stacking a copy.
     setToasts((current) => [...current.filter((item) => !(!action && !item.action && item.message === message && item.kind === kind)).slice(-3), { id, kind, message, ...(action ? { action } : {}) }])
@@ -5448,6 +5450,23 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => {
     void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.setOsSearch(osSearchWanted))
   }, [osSearchWanted, bootstrap?.vaultPath])
+  // Documents inside a cloud folder: the search files go to a local folder (or the feature stays off). Said once.
+  useEffect(() => {
+    if (!osSearchWanted || !window.fanotes?.getOsSearchStatus) return
+    const timer = window.setTimeout(() => {
+      void window.fanotes?.getOsSearchStatus?.().then((status) => {
+        if (!status?.cloud) return
+        try {
+          if (window.localStorage.getItem('fanotes.osSearchCloudNotice') === status.cloud) return
+          window.localStorage.setItem('fanotes.osSearchCloudNotice', status.cloud)
+        } catch { /* shown again next time */ }
+        toast(status.warning === 'cloud-off'
+          ? 'Dein Dokumente-Ordner wird in die Cloud synchronisiert: Die Systemsuche bleibt aus, damit kein Notiztext hochgeladen wird.'
+          : 'Dein Dokumente-Ordner wird in die Cloud synchronisiert: Die Suchdateien der Systemsuche liegen deshalb in einem lokalen Ordner.', 'info')
+      }).catch(() => undefined)
+    }, 6000)
+    return () => window.clearTimeout(timer)
+  }, [osSearchWanted, toast])
   const whatsNew = useWhatsNew({ ready: Boolean(bootstrap), onboardingRequired: Boolean(bootstrap?.onboardingRequired), treeShown: startupTreeShown, settingsRef, applySettings })
   useEffect(() => {
     if (!tree.length) return
@@ -7379,6 +7398,8 @@ export default function App({ startupBootstrap }: AppProps) {
         else toggleSplit()
         return
       }
+      // Closing tabs never acts behind an open dialog or from a field inside one.
+      if (mod && event.key.toLowerCase() === 'w' && !event.altKey && isModalOpen()) return
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'w') {
         event.preventDefault()
         void closeAllTabs()
@@ -7408,10 +7429,10 @@ export default function App({ startupBootstrap }: AppProps) {
       if (mod && event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); openWorksheetImport() }
       if (mod && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); void createNote() }
       if (mod && event.key === ',') { event.preventDefault(); openSettings() }
-      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current) {
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen()) {
         const target = event.target as HTMLElement | null
         // Editors, text fields and the ink canvas keep their own undo; only a neutral focus restores the trash.
-        if (!target?.closest('textarea, input, select, [contenteditable], .cm-editor, .markdown-editor, canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field')) {
+        if (!isTextEntryTarget(target) && !target?.closest('canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field')) {
           event.preventDefault()
           trashUndoRef.current.run()
           return

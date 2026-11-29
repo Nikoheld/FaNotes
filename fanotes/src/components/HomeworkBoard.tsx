@@ -25,7 +25,7 @@ import {
   type HomeworkKind,
   type HomeworkTask,
 } from '../lib/homeworkStore'
-import { CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, isMissingNoteError } from '../lib/calendarModel'
+import { CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, addMonths, isMissingNoteError } from '../lib/calendarModel'
 import { calendarMarkdownWithHomework } from '../lib/homeworkCalendar'
 import { bindHandGestures } from '../../../src/lib/handGestures'
 import { getUiLanguage } from '../i18n'
@@ -464,7 +464,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     setCalendarCursor((current) => {
       const next = new Date(current)
       if (plannerView === 'week') next.setDate(next.getDate() + delta * 7)
-      else next.setMonth(next.getMonth() + delta)
+      else return addMonths(current, delta)
       return next
     })
   }

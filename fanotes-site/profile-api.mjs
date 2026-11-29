@@ -10,7 +10,7 @@ import { accountFromRequest } from './account-identity.mjs'
 
 const PROFILE_ROOT = resolve(process.env.FANOTES_PROFILE_DIR || '/var/lib/fanotes-profiles')
 const PAGE_PATH = fileURLToPath(new URL('./public/user/index.html', import.meta.url))
-const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9]|[-_](?![_-])){1,22}[a-z0-9]$/u
+const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9]|[._-](?![._-])){1,30}[a-z0-9]$/u
 const OWNER_PATTERN = /^[a-f0-9]{32}$/u
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/u
 const MAX_BODY_BYTES = 64 * 1024
@@ -260,10 +260,21 @@ const requireAccount = (raw, account, username) => {
 /** The record belongs to this request: the device secret that claimed it, or the account it is linked to. */
 const ownsRecord = (existing, ownerId, account) => Boolean(existing && (existing.ownerId === ownerId || (account && existing.accountId === account.id)))
 
+/** A claim made with a device secret only (no account) that was never published: nothing worth keeping. */
+const isReleasableClaim = (record) => !record.accountId && record.public !== true
+
 const claimRecord = async (raw, account = null) => {
   const { ownerId, username } = requireOwner(raw)
-  const existing = await readRecord(username)
-  if (existing && !ownsRecord(existing, ownerId, account)) fail(409, 'Dieser Benutzername ist vergeben.', true)
+  let existing = await readRecord(username)
+  if (existing && !ownsRecord(existing, ownerId, account)) {
+    // An account's username wins over a bare device claim that never published anything (a pre-claimed name).
+    // A published profile, or one linked to another account, is kept: that needs its secret.
+    if (!account || !isReleasableClaim(existing)) fail(409, 'Dieser Benutzername ist vergeben.', true)
+    if (typeof existing.ownerId === 'string' && OWNER_PATTERN.test(existing.ownerId) && await readOwnerName(existing.ownerId) === username) {
+      await fs.rm(ownerPath(existing.ownerId), { force: true })
+    }
+    existing = null
+  }
   const previousName = await readOwnerName(ownerId)
   if (previousName && previousName !== username) {
     const previous = await readRecord(previousName)

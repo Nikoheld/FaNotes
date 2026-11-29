@@ -251,6 +251,8 @@ export const createEditorFindPanel = (view: EditorView): Panel => {
       searchField.select()
       return
     }
+    // Enter on a focused button (close, toggles, prev/next, replace) activates that button natively.
+    if (event.key === 'Enter' && event.target !== searchField && event.target !== replaceField) return
     if (runScopeHandlers(view, event, 'search-panel')) {
       event.preventDefault()
       return
