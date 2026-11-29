@@ -126,7 +126,10 @@ const launch = (extra, name) => {
 const instancePids = () => {
   const needle = `--user-data-dir=${profile}`
   if (windows) {
-    const script = `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${needle.replace(/'/gu, "''")}') -and $_.Name -eq 'FaNotes.exe' } | ForEach-Object { $_.ProcessId }`
+    // The relaunch started by a 2026.11.5 helper drops --user-data-dir (see the updater fix), so the
+    // relaunched app is found by its one-shot --fanotes-updated-from switch as well.
+    const updated = `--fanotes-updated-from=${fromVersion}`
+    const script = `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.Name -eq 'FaNotes.exe' -and ($_.CommandLine.Contains('${needle.replace(/'/gu, "''")}') -or $_.CommandLine.Contains('${updated}')) } | ForEach-Object { $_.ProcessId }`
     const text = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8' })
     return text.split(/\s+/u).filter(Boolean).map(Number)
   }
@@ -134,7 +137,8 @@ const instancePids = () => {
   for (const entry of fs.readdirSync('/proc')) {
     if (!/^\d+$/u.test(entry)) continue
     try {
-      if (fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8').split('\0').includes(needle)) pids.push(Number(entry))
+      // Chromium rewrites its argv in place, so the NUL separators can become spaces.
+      if (fs.readFileSync(`/proc/${entry}/cmdline`, 'utf8').includes(needle)) pids.push(Number(entry))
     } catch { /* gone */ }
   }
   return pids.filter((pid) => pid !== process.pid)
