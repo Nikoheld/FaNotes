@@ -67,7 +67,7 @@ import { newTableText } from '../lib/markdownTable'
 import { htmlTableToMarkdown } from '../lib/markdownTableDom'
 import { htmlToMarkdown } from '../lib/htmlToMarkdown'
 import { imageCandidates, isLocalImageSource } from '../lib/noteImagePaths'
-import { createEditorFindPanel } from '../lib/editorFindBar'
+import { createEditorFindPanel, openFindAndReplace } from '../lib/editorFindBar'
 import { touchSelection } from '../lib/cmTouchSelection'
 import type { AppSettings, DetectedTextLanguage } from '../types'
 import type { EditActivity } from '../lib/pageStats'
@@ -2001,6 +2001,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           indentWithTab,
           ...closeBracketsKeymap,
           ...defaultKeymap,
+          { key: 'Mod-h', preventDefault: true, run: openFindAndReplace },
           ...searchKeymap,
           ...historyKeymap,
           ...foldKeymap,

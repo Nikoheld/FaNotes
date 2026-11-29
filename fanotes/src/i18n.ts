@@ -519,6 +519,8 @@ function translateDerived(source: string, catalog: EnglishCatalog): string | nul
     const joins = Number(tthPreview[3])
     return `${glyphs} ${glyphs === 1 ? 'character' : 'characters'} · ${lines} ${lines === 1 ? 'line' : 'lines'} · ${joins} ${joins === 1 ? 'connection' : 'connections'}`
   }
+  const hitPosition = /^(\d+) von (\d+)$/u.exec(source)
+  if (hitPosition) return `${hitPosition[1]} of ${hitPosition[2]}`
   const patternCount = /^(\d+) Muster$/u.exec(source)
   if (patternCount) {
     const count = Number(patternCount[1])
