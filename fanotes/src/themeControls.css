@@ -5,7 +5,8 @@
 html, body, .app-shell { accent-color: var(--accent); }
 
 /* Selects: one chevron drawn in the text colour instead of the browser arrow. */
-select:not([multiple]):not([size]) {
+/* Toolbar selects (paper type, tool options) are sized to the icon rail and keep their compact native arrow. */
+select:not([multiple]):not([size]):not(.lw-paper-select select, .lw-draw-toolbar select, .editor-toolbar select) {
   appearance: none !important;
   -webkit-appearance: none !important;
   padding-inline-end: 26px !important;
