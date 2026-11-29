@@ -5467,6 +5467,9 @@ export default function App({ startupBootstrap }: AppProps) {
     return () => window.clearTimeout(timer)
   }, [osSearchWanted, toast])
   const whatsNew = useWhatsNew({ ready: Boolean(bootstrap), onboardingRequired: Boolean(bootstrap?.onboardingRequired), treeShown: startupTreeShown, settingsRef, applySettings })
+  // The card is a modal dialog above every other surface: global shortcuts must not open the palette, search or Settings behind it.
+  const whatsNewOpenRef = useRef(false)
+  whatsNewOpenRef.current = Boolean(whatsNew.openVersion)
   useEffect(() => {
     if (!tree.length) return
     void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.notifyChanged())
@@ -7366,6 +7369,7 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
+      if (whatsNewOpenRef.current && mod && event.key.toLowerCase() !== 'q') return
       if (mod && event.key === 'Tab') { event.preventDefault(); cycleTabs(event.shiftKey ? -1 : 1); return }
       if (event.altKey && !mod && !event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
         const target = event.target as HTMLElement | null
