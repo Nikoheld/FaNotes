@@ -98,3 +98,5 @@ jobs:
         run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
       - name: Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
+      - name: Section height handle in keyboard mode (drag, Alt+Arrow, undo, ink stays put)
+        run: npm run check:section-resize-keyboard || { echo "::warning::section resize check failed once; retrying"; npm run check:section-resize-keyboard; }
