@@ -10,6 +10,8 @@ const stylesheet = fs.readFileSync(path.join(root, 'public/fanotes-site.css'), '
 const homepage = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8')
 const sharedCatalog = JSON.parse(fs.readFileSync(path.join(root, 'public/i18n/en.json'), 'utf8'))
 const siteCatalog = JSON.parse(fs.readFileSync(path.join(root, 'public/i18n/site.en.json'), 'utf8'))
+const shareCatalog = JSON.parse(fs.readFileSync(path.join(root, 'public/i18n/share.en.json'), 'utf8'))
+const sharePage = fs.readFileSync(path.join(root, 'public/share/index.html'), 'utf8')
 const baseStylesheet = fs.readFileSync(path.join(root, 'public/fanotes-base.css'), 'utf8')
 const germanHint = /[ÄÖÜäöüß]|\b(?:der|die|das|den|dem|des|ein|eine|einen|einem|und|oder|für|mit|ohne|von|bei|auf|aus|zu|zum|zur|dein|deine|wird|werden|ist|sind|nicht|noch|nur|alle|keine|bitte)\b|(?:ung|keit|heit|lich|isch|ieren|zeichen|schrift|farbe|ordner|notiz|seite|speicher|erkenn|install|herunter|öffnen|laden)/iu
 
@@ -54,6 +56,11 @@ const checkCatalog = (name, catalog) => {
 
 const sharedCount = checkCatalog('en.json', sharedCatalog)
 const siteCount = checkCatalog('site.en.json', siteCatalog)
+const shareCount = checkCatalog('share.en.json', shareCatalog)
+assert.match(sharePage, /data-catalog="\/i18n\/share\.en\.json/u, 'The share page must load its own small catalogue.')
+// The note itself is never translated: only the page chrome is.
+const shareScript = fs.readFileSync(path.join(root, 'public/share/share.js'), 'utf8')
+assert.ok((shareScript.match(/data-i18n-ignore/gu) || []).length >= 4, 'Shared note text must be excluded from translation.')
 
 assert.match(runtime, /const textTranslations = new WeakMap\(\)/u, 'Text translations must be stabilized per DOM node.')
 assert.match(runtime, /const attributeTranslations = new WeakMap\(\)/u, 'Attribute translations must be stabilized per DOM node.')
@@ -74,4 +81,4 @@ for (const [source, english] of [
   assert.equal(localizeText(source, 'de'), source, source)
 }
 
-console.log(`${sharedCount} + ${siteCount} englische Übersetzungen sind idempotent; Firefox-Stabilitätsschutz ist aktiv.`)
+console.log(`${sharedCount} + ${siteCount} + ${shareCount} englische Übersetzungen sind idempotent; Firefox-Stabilitätsschutz ist aktiv.`)

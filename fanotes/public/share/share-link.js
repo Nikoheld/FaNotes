@@ -10,6 +10,10 @@ var FANOTES_SHARE_LINK = {
     download: 'Installer herunterladen',
     installed: 'FaNotes ist schon installiert',
     again: 'Öffne die Datei jetzt in FaNotes.',
+    opened: 'Die Notiz ist in FaNotes geöffnet.',
+    openAgain: 'Nochmals in FaNotes öffnen',
+    notOpened: 'FaNotes hat sich nicht geöffnet?',
+    versionHint: 'Für das gemeinsame Bearbeiten in Echtzeit braucht es FaNotes 2026.12 oder neuer.',
   },
   openLabel: 'In FaNotes öffnen',
   installers: {
@@ -18,7 +22,9 @@ var FANOTES_SHARE_LINK = {
     mac: '/download/appimage',
   },
   openRequest: function (id) {
-    return { protocol: FANOTES_SHARE_LINK.protocol + id, id: id }
+    var clean = String(id || '').toLowerCase()
+    if (!/^[a-f0-9]{32}$/.test(clean)) return { protocol: '', id: '' }
+    return { protocol: FANOTES_SHARE_LINK.protocol + clean, id: clean }
   },
   installerFor: function (platform) {
     var name = platform === 'windows' || platform === 'win32' ? 'windows' : platform === 'mac' || platform === 'darwin' ? 'mac' : 'linux'

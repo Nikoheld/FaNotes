@@ -1,0 +1,299 @@
+// Live co-editing of editable link shares (share-live.mjs through share-api.mjs): migration of a share made
+// before live editing, two people typing at once, long polls, editor tokens, older clients' POST /edit,
+// size caps, restart persistence and stopping. Temp directories and synthetic notes only.
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+import * as Y from './vendor/yjs.mjs'
+
+const scratch = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'share-live-'))
+const shareDir = join(scratch, 'shares')
+const profileDir = join(scratch, 'profiles')
+mkdirSync(shareDir, { recursive: true })
+mkdirSync(profileDir, { recursive: true })
+process.env.FANOTES_SHARE_DIR = shareDir
+process.env.FANOTES_PROFILE_DIR = profileDir
+process.env.FANOTES_SHARE_LIVE_MATERIALIZE_MS = '60'
+process.env.FANOTES_SHARE_LIVE_MATERIALIZE_MAX_MS = '200'
+process.env.FANOTES_SHARE_LIVE_WAIT_MS = '1500'
+process.env.FANOTES_SHARE_LIVE_NOTE_CHARS = '20000'
+process.env.FANOTES_SHARE_LIVE_COMPACT_LINES = '5'
+
+const { handleShareRequest, releaseShareLive } = await import('./share-api.mjs')
+
+let server
+let origin = ''
+before(async () => {
+  server = createServer(async (request, response) => {
+    const url = new URL(request.url, 'http://127.0.0.1')
+    if (!(await handleShareRequest(request, response, url))) { response.writeHead(404); response.end() }
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  origin = `http://127.0.0.1:${server.address().port}`
+})
+after(async () => {
+  releaseShareLive()
+  await new Promise((resolve) => server.close(resolve))
+  rmSync(scratch, { recursive: true, force: true })
+})
+
+const api = async (method, path, body, headers = {}) => {
+  const response = await fetch(`${origin}/api/v1/share/${path}`, {
+    method,
+    headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const text = await response.text()
+  return { status: response.status, body: text ? JSON.parse(text) : null }
+}
+const b64 = (bytes) => Buffer.from(bytes).toString('base64')
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const until = async (check, what, timeout = 4000) => {
+  const start = Date.now()
+  while (Date.now() - start < timeout) {
+    if (await check()) return
+    await sleep(40)
+  }
+  assert.fail(`timed out: ${what}`)
+}
+
+const HOTEL_START = "# À l'hôtel: faire une réservation\n\nA) Bonjour, je voudrais réserver une chambre.\nB) Pour combien de nuits ?\n"
+const HOTEL_FULL = `${HOTEL_START}A) Pour trois nuits, s'il vous plaît.\nB) Très bien. Une chambre double ?\nA) Oui, avec salle de bains.\nB) C'est noté. Bonne journée !\nA) Au revoir.\n`
+
+/** A share record as the site stored it before live editing (schema 1, revision 17, four history entries). */
+const legacyRecord = (id, content = HOTEL_START) => ({
+  schemaVersion: 1,
+  id,
+  mode: 'edit',
+  kind: 'note',
+  rootPath: 'Französisch/Hotel.md',
+  title: "À l'hôtel: faire une réservation",
+  notes: [{ path: 'Französisch/Hotel.md', title: "À l'hôtel: faire une réservation", content }],
+  updatedAt: '2026-11-24T11:11:54.000Z',
+  stopped: false,
+  editors: [{ name: 'fabio' }],
+  present: [{ name: 'fabio', clientId: 'cold', seenAt: Date.parse('2026-11-24T11:11:54.000Z') }],
+  revision: 17,
+  history: [13, 14, 15, 16].map((revision) => ({ revision, notes: [{ path: 'Französisch/Hotel.md', title: 'x', content: content.slice(0, 40 + revision) }] })),
+})
+
+const newId = () => Array.from({ length: 32 }, () => '0123456789abcdef'[Math.floor(Math.random() * 16)]).join('')
+const writeLegacy = (id, content) => writeFileSync(join(shareDir, `${id}.json`), JSON.stringify(legacyRecord(id, content)))
+const PATH = 'Französisch/Hotel.md'
+
+/** A desktop-like client: a Yjs document kept in step through the live endpoints. */
+const client = async (id, name, extra = {}) => {
+  const joined = await api('POST', `${id}/join`, { name, token: true, ...extra })
+  assert.equal(joined.status, 200, JSON.stringify(joined.body))
+  const token = joined.body.token
+  const doc = new Y.Doc()
+  const f = `client-${name}-${Math.random().toString(16).slice(2, 8)}`
+  const state = await api('GET', `${id}/live/state?c=${encodeURIComponent(PATH)}&since=0`)
+  assert.equal(state.status, 200)
+  Y.applyUpdate(doc, Buffer.from(state.body.snapshot.d, 'base64'), 'remote')
+  let seq = state.body.seq
+  let pseq = 0
+  const text = () => doc.getText('text').toString()
+  const send = async (change) => {
+    const vector = Y.encodeStateVector(doc)
+    change(doc.getText('text'))
+    const update = Y.encodeStateAsUpdate(doc, vector)
+    return api('POST', `${id}/live/send`, { c: PATH, k: 'u', d: b64(update), f }, { 'X-FaNotes-Share-Token': token })
+  }
+  const poll = async () => {
+    const answer = await api('GET', `${id}/live/poll?since=${seq}&p=${pseq}&f=${f}`)
+    if (answer.status !== 200) return answer
+    for (const event of answer.body.events) if (event.k === 'u' && event.d) Y.applyUpdate(doc, Buffer.from(event.d, 'base64'), 'remote')
+    seq = answer.body.seq
+    pseq = answer.body.pseq
+    return answer
+  }
+  return { token, doc, f, text, send, poll, lineage: state.body.lineage }
+}
+
+test('a share made before live editing migrates and the owner grown text is uploaded', async () => {
+  const id = newId()
+  writeLegacy(id)
+  const owner = await client(id, 'fabio')
+  assert.equal(owner.text(), HOTEL_START, 'the document starts from the record text')
+  assert.ok(existsSync(join(shareDir, `${id}.live.json`)), 'the seeded state is on disk before anyone edits')
+  // The owner's local note grew to the full dialogue while nothing was uploaded: the app sends the difference.
+  const sent = await owner.send((ytext) => ytext.insert(ytext.length, HOTEL_FULL.slice(HOTEL_START.length)))
+  assert.equal(sent.status, 200)
+  await until(async () => (await api('GET', id)).body.notes[0].content === HOTEL_FULL, 'record holds the full dialogue')
+  const record = (await api('GET', id)).body
+  assert.equal(record.revision, 18)
+  assert.equal(record.history, undefined, 'history stays private')
+  const stored = JSON.parse(readFileSync(join(shareDir, `${id}.json`), 'utf8'))
+  assert.equal(stored.history.length, 4)
+  assert.equal(stored.history.at(-1).revision, 17)
+  assert.equal(stored.history.at(-1).notes[0].content, HOTEL_START)
+  assert.ok(record.editors.every((editor) => !('tokens' in editor)), 'token hashes never leave the server')
+  assert.ok(stored.editors.find((editor) => editor.name === 'fabio').tokens.length === 1)
+})
+
+test('two people typing at once in different places both survive', async () => {
+  const id = newId()
+  writeLegacy(id, HOTEL_FULL)
+  const fabio = await client(id, 'fabio')
+  const anna = await client(id, 'anna')
+  // Neither has seen the other's change when sending.
+  const [one, two] = await Promise.all([
+    fabio.send((ytext) => ytext.insert(ytext.toString().indexOf('A) Au revoir.'), 'B) Merci, à bientôt.\n')),
+    anna.send((ytext) => ytext.insert(0, '<!-- Dialog 4 -->\n')),
+  ])
+  assert.equal(one.status, 200)
+  assert.equal(two.status, 200)
+  await fabio.poll()
+  await anna.poll()
+  assert.equal(fabio.text(), anna.text(), 'both documents converge')
+  assert.ok(fabio.text().startsWith('<!-- Dialog 4 -->\n'))
+  assert.ok(fabio.text().includes('B) Merci, à bientôt.\nA) Au revoir.'))
+  await until(async () => (await api('GET', id)).body.notes[0].content === fabio.text(), 'record has the merged text')
+  // Same characters typed in the same place at the same moment: both stay (no lost keystrokes).
+  const at = fabio.text().length
+  await Promise.all([fabio.send((ytext) => ytext.insert(at, 'X')), anna.send((ytext) => ytext.insert(at, 'Y'))])
+  await fabio.poll()
+  await anna.poll()
+  assert.equal(fabio.text(), anna.text())
+  assert.ok(/XY$|YX$/u.test(fabio.text()))
+})
+
+test('a waiting poll answers within a fraction of a second, without echoing the sender', async () => {
+  const id = newId()
+  writeLegacy(id)
+  const fabio = await client(id, 'fabio')
+  const anna = await client(id, 'anna')
+  const started = Date.now()
+  const waiting = anna.poll()
+  await sleep(100)
+  await fabio.send((ytext) => ytext.insert(ytext.length, 'B) Live!\n'))
+  const answer = await waiting
+  assert.ok(Date.now() - started < 1000, `poll answered after ${Date.now() - started} ms`)
+  assert.equal(answer.body.events.filter((event) => event.k === 'u').length, 1)
+  assert.ok(anna.text().endsWith('B) Live!\n'))
+  const own = await api('GET', `${id}/live/poll?since=${answer.body.seq - 1}&p=${answer.body.pseq}&f=${fabio.f}`)
+  assert.equal(own.body.events.length, 0, 'the sender does not get its own update back')
+  // Presence goes through the poll and carries the editor's own name only.
+  const presence = (name) => b64(Buffer.from(JSON.stringify({ c: 7, s: { user: { name, color: '#123456', colorLight: '#12345633' }, cursor: null } })))
+  const ok = await api('POST', `${id}/live/send`, { c: PATH, k: 'p', d: presence('fabio'), f: fabio.f }, { 'X-FaNotes-Share-Token': fabio.token })
+  assert.equal(ok.status, 200)
+  const spoof = await api('POST', `${id}/live/send`, { c: PATH, k: 'p', d: presence('anna'), f: fabio.f }, { 'X-FaNotes-Share-Token': fabio.token })
+  assert.equal(spoof.status, 403, 'nobody shows up under another name')
+  const people = await anna.poll()
+  assert.deepEqual(people.body.people, ['fabio'])
+  assert.equal(people.body.events.filter((event) => event.k === 'p').length, 1)
+  const session = await api('GET', `${id}/session`)
+  assert.ok(session.body.present.some((person) => person.name === 'fabio'), 'older clients see live editors too')
+})
+
+test('editor tokens: no token no edit, a held name stays with its holder, a verified username may join again', async () => {
+  const id = newId()
+  writeLegacy(id)
+  const update = b64(Y.encodeStateAsUpdate(new Y.Doc()))
+  assert.equal((await api('POST', `${id}/live/send`, { c: PATH, k: 'u', d: update, f: 'x' })).status, 403)
+  assert.equal((await api('POST', `${id}/live/send`, { c: PATH, k: 'u', d: update, f: 'x' }, { 'X-FaNotes-Share-Token': 'a'.repeat(32) })).status, 403)
+  const fabio = await client(id, 'fabio')
+  const stranger = await api('POST', `${id}/join`, { name: 'fabio', token: true })
+  assert.equal(stranger.status, 409)
+  assert.equal(stranger.body.taken, true)
+  const again = await api('POST', `${id}/join`, { name: 'fabio', token: true }, { 'X-FaNotes-Share-Token': fabio.token })
+  assert.equal(again.status, 200)
+  assert.equal(again.body.token, fabio.token, 'the same device keeps its token')
+  // The owner's second device proves the FaNotes username with the profile's owner secret.
+  const ownerId = 'ab'.repeat(16)
+  mkdirSync(join(profileDir, 'names'), { recursive: true })
+  writeFileSync(join(profileDir, 'names', 'fabio.json'), JSON.stringify({ username: 'fabio', ownerId, joinedAt: '2026-11-01T00:00:00.000Z' }))
+  const wrong = await api('POST', `${id}/join`, { name: 'fabio', account: 'fabio', ownerId: 'cd'.repeat(16), token: true })
+  assert.equal(wrong.status, 409)
+  const second = await api('POST', `${id}/join`, { name: 'fabio', account: 'fabio', ownerId, token: true })
+  assert.equal(second.status, 200)
+  assert.notEqual(second.body.token, fabio.token)
+  // An older client's name-only POST /edit is refused for a held name (it cannot prove it is that person).
+  const legacy = await api('POST', `${id}/edit`, { name: 'fabio', clientId: 'old', baseRevision: 17, notes: [{ path: PATH, title: 't', content: 'gone' }] })
+  assert.equal(legacy.status, 403)
+  // A stopped share or a view-only share has no live editing.
+  const viewId = newId()
+  writeFileSync(join(shareDir, `${viewId}.json`), JSON.stringify({ ...legacyRecord(viewId), mode: 'live' }))
+  assert.equal((await api('GET', `${viewId}/live/state?c=${encodeURIComponent(PATH)}`)).status, 409)
+  assert.equal((await api('GET', `${viewId}/watch?rev=0`)).status, 400)
+})
+
+test("an older client's POST /edit reaches the live document and live text reaches its merge", async () => {
+  const id = newId()
+  writeLegacy(id, HOTEL_FULL)
+  const fabio = await client(id, 'fabio')
+  // Live text not yet in the record when the older client merges.
+  await fabio.send((ytext) => ytext.insert(0, 'LIVE\n'))
+  const join = await api('POST', `${id}/join`, { name: 'otto' })
+  assert.equal(join.status, 200)
+  assert.equal(join.body.token, undefined, 'an older client gets no token, so its name stays usable')
+  const base = (await api('GET', `${id}/session`)).body
+  const changed = base.notes[0].content.replace('B) Pour combien de nuits ?', 'B) Pour combien de nuits, madame ?')
+  const edit = await api('POST', `${id}/edit`, { name: 'otto', clientId: 'otto-1', baseRevision: base.revision, baseNotes: base.notes, notes: [{ ...base.notes[0], content: changed }] })
+  assert.equal(edit.status, 200, JSON.stringify(edit.body))
+  await fabio.poll()
+  assert.ok(fabio.text().startsWith('LIVE\n'), 'the live edit survived the older merge')
+  assert.ok(fabio.text().includes('B) Pour combien de nuits, madame ?'), 'the older edit is in the live document')
+  // A new client sending ink only (liveText) does not touch the text.
+  const ink = await api('POST', `${id}/edit`, {
+    name: 'fabio', clientId: 'ink', baseRevision: edit.body.revision, baseNotes: edit.body.notes, liveText: true,
+    notes: [{ ...edit.body.notes[0], content: 'stale text', ink: { width: 900, height: 1273, strokes: [{ color: '#20222b', width: 3, opacity: 1, points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] }] } }],
+  }, { 'X-FaNotes-Share-Token': fabio.token })
+  assert.equal(ink.status, 200)
+  assert.equal(ink.body.notes[0].content, fabio.text())
+  assert.equal(ink.body.notes[0].ink.strokes.length, 1)
+})
+
+test('size caps, bad updates and the state after a restart', async () => {
+  const id = newId()
+  writeLegacy(id)
+  const fabio = await client(id, 'fabio')
+  for (let index = 0; index < 8; index += 1) await fabio.send((ytext) => ytext.insert(ytext.length, `Zeile ${index}\n`))
+  const huge = await fabio.send((ytext) => ytext.insert(0, 'x'.repeat(25_000)))
+  assert.equal(huge.status, 413)
+  const garbage = await api('POST', `${id}/live/send`, { c: PATH, k: 'u', d: b64(Buffer.from('not a yjs update at all')), f: fabio.f }, { 'X-FaNotes-Share-Token': fabio.token })
+  assert.equal(garbage.status, 400)
+  const tooBig = await api('POST', `${id}/live/send`, { c: PATH, k: 'u', d: 'A'.repeat(2_900_000), f: fabio.f }, { 'X-FaNotes-Share-Token': fabio.token })
+  assert.equal(tooBig.status, 413)
+  const lineage = fabio.lineage
+  releaseShareLive()
+  const fresh = await api('GET', `${id}/live/state?c=${encodeURIComponent(PATH)}&since=0`)
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, Buffer.from(fresh.body.snapshot.d, 'base64'))
+  const expected = `${HOTEL_START}${Array.from({ length: 8 }, (_, index) => `Zeile ${index}\n`).join('')}`
+  assert.equal(doc.getText('text').toString(), expected, 'json plus log rebuild every acknowledged edit, not the refused one')
+  assert.equal(fresh.body.lineage, lineage, 'the lineage survives the restart')
+  // The client's old sequence numbers are past the new buffer: the poll says to catch up.
+  const answer = await api('GET', `${id}/live/poll?since=${fresh.body.seq}&p=99&f=${fabio.f}`)
+  assert.equal(answer.body.reset, true)
+})
+
+test('the browser watch answers on a change, and stopping ends polls and deletes the live state', async () => {
+  const id = newId()
+  writeLegacy(id)
+  const fabio = await client(id, 'fabio')
+  const first = await api('GET', `${id}/watch?rev=0`)
+  assert.equal(first.status, 200)
+  assert.equal(first.body.notes[0].content, HOTEL_START)
+  const watching = api('GET', `${id}/watch?rev=${first.body.revision}`)
+  await sleep(80)
+  await fabio.send((ytext) => ytext.insert(ytext.length, 'A) Merci.\n'))
+  const changed = await watching
+  assert.ok(changed.body.revision !== first.body.revision)
+  assert.ok(changed.body.notes[0].content.endsWith('A) Merci.\n'), 'the browser gets the live text before it is materialized')
+  const idle = await api('GET', `${id}/watch?rev=${changed.body.revision}`)
+  assert.ok(idle.body.unchanged === true || idle.body.revision !== changed.body.revision)
+  const waiting = fetch(`${origin}/api/v1/share/${id}/live/poll?since=${(await api('GET', `${id}/live/state?c=${encodeURIComponent(PATH)}&since=0`)).body.seq}&p=0&f=y`)
+  await sleep(80)
+  assert.equal((await api('DELETE', id)).status, 200)
+  const ended = await waiting
+  assert.equal(ended.status, 410)
+  assert.ok(!existsSync(join(shareDir, `${id}.live.json`)) && !existsSync(join(shareDir, `${id}.live.log`)))
+  const stored = JSON.parse(readFileSync(join(shareDir, `${id}.json`), 'utf8'))
+  assert.deepEqual([stored.notes.length, stored.history.length, stored.stopped], [0, 0, true])
+  assert.equal((await fabio.send((ytext) => ytext.insert(0, 'late'))).status, 410)
+})
