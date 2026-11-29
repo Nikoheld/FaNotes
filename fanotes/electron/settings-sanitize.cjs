@@ -93,6 +93,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   qwenVisionLicenseAccepted: { type: 'boolean' },
   experimentalHandwritingToText: { type: 'boolean' },
   experimentalHandwritingToTextSeenVersion: { type: 'string', max: 40 },
+  whatsNewSeenVersion: { type: 'string', max: 40 },
   experimentalHomeworkApi: { type: 'boolean' },
   experimentalRemoteSupport: { type: 'boolean' },
   experimentalNoteBackup: { type: 'boolean' },

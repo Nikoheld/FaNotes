@@ -171,3 +171,4 @@ check-famd-v2.cjs
 check-famd-open.cjs
 check-onenote-images.cjs
 check-office-to-pdf.mjs
+check-whats-new.mjs

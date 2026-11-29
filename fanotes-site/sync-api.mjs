@@ -137,6 +137,21 @@ const rateLimit = (key, maximum, windowMs) => {
   current.count += 1
 }
 
+/** Throws 429 when the key already used up its failures in the live window. It does not count. */
+const rateBlocked = (key, maximum) => {
+  const current = rateWindows.get(key)
+  const now = Date.now()
+  if (current && current.until > now && current.count >= maximum) fail(429, 'Zu viele Anfragen. Bitte später erneut versuchen.', { retryAfter: Math.max(1, Math.ceil((current.until - now) / 1000)) })
+}
+
+/** Counts one failure for the key. */
+const rateFailure = (key, windowMs) => {
+  const now = Date.now()
+  const current = rateWindows.get(key)
+  if (!current || current.until <= now) rateWindows.set(key, { count: 1, until: now + windowMs })
+  else current.count += 1
+}
+
 const scryptHash = (secret, salt) => new Promise((resolveHash, rejectHash) => {
   scrypt(secret, salt, 32, { N: 32_768, r: 8, p: 1, maxmem: 64 * 1024 * 1024 }, (error, key) => {
     if (error) rejectHash(error)
@@ -678,7 +693,10 @@ const appendChange = async (accountId, table, entry) => {
   // The revision becomes visible only after the log line is durable.
   applyLoggedEntry(table, entry)
   table.logBytes = offset + line.length
-  if (table.logBytes > COMPACT_LOG_BYTES) await compactTable(accountId, table)
+  // The revision is durable and visible. A failed compaction only leaves the log long; the next write retries it. It must not turn a committed write into a 500 that the client retries into a conflict.
+  if (table.logBytes > COMPACT_LOG_BYTES) {
+    try { await compactTable(accountId, table) } catch (error) { console.warn('Sync log compaction failed:', error?.message ?? error) }
+  }
 }
 
 const compactTable = async (accountId, table) => {
@@ -875,8 +893,8 @@ const handleRegister = async (request, response) => {
   if (!hasEmail && !hasUsername) fail(400, 'Bitte einen Benutzernamen angeben.')
   const email = hasEmail ? normalizeEmail(body.email) : null
   const username = hasUsername ? parseUsername(body.username) : null
-  if (email) rateLimit(`sync:register-email:${sha256(email)}`, 8, 60 * 60 * 1000)
-  if (username) rateLimit(`sync:register-username:${sha256(username.key)}`, 8, 60 * 60 * 1000)
+  if (email) rateLimit(`sync:register-email:${clientAddress(request)}:${sha256(email)}`, 8, 60 * 60 * 1000)
+  if (username) rateLimit(`sync:register-username:${clientAddress(request)}:${sha256(username.key)}`, 8, 60 * 60 * 1000)
   const authKey = parseAuthKey(body.authKey)
   const kdf = parseKdf(body.kdf)
   const vaultKeyWrap = parseKeyWrap(body.vaultKeyWrap)
@@ -957,7 +975,9 @@ const handleLogin = async (request, response) => {
   rateLimit(`sync:login:${address}`, 30, 15 * 60 * 1000)
   const body = await readJsonBody(request)
   const identifier = parseIdentifier(body)
-  rateLimit(`sync:login:${sha256(identifier.value)}`, 12, 15 * 60 * 1000)
+  // Only failed attempts count, and per identifier AND client. A stranger who guesses wrong passwords for someone else's name locks out their own address, not the owner.
+  const failureKey = `sync:login-fail:${sha256(identifier.value)}:${address}`
+  rateBlocked(failureKey, 12)
   const authKey = parseAuthKey(body.authKey)
   const device = parseDevice(body.device)
   const account = await loadAccountByIdentifier(identifier)
@@ -970,9 +990,14 @@ const handleLogin = async (request, response) => {
   if (!account) {
     // Burn the same time as a real check so timing does not reveal unknown names.
     await scryptHash(authKey, randomBytes(16))
+    rateFailure(failureKey, 15 * 60 * 1000)
     fail(401, wrong)
   }
-  if (!await verify(account)) fail(401, wrong)
+  if (!await verify(account)) {
+    rateFailure(failureKey, 15 * 60 * 1000)
+    fail(401, wrong)
+  }
+  rateWindows.delete(failureKey)
   await withAccountLock(account.id, async () => {
     const fresh = await loadAccountById(account.id)
     // The key was checked on the account from before this lock. A password
@@ -1981,6 +2006,17 @@ const listPartialMetas = async (accountId) => {
   return metas
 }
 
+// An abandoned resumable upload would otherwise hold a slot and its quota for ever. Last activity is the newest of the creation time and the body file's mtime (every patch rewrites it).
+const PARTIAL_MAX_IDLE_MS = 24 * 60 * 60 * 1000
+const sweepStalePartials = async (accountId, now = Date.now()) => {
+  for (const meta of await listPartialMetas(accountId)) {
+    const created = Date.parse(meta.createdAt)
+    const body = await fs.stat(safeJoin(partialDirectory(accountId, meta.uploadId), 'body.bin')).catch(() => null)
+    const lastActive = Math.max(Number.isFinite(created) ? created : 0, body?.mtimeMs ?? 0)
+    if (now - lastActive > PARTIAL_MAX_IDLE_MS) await removePartial(accountId, meta.uploadId).catch(() => {})
+  }
+}
+
 const partialDecision = async (accountId, table, meta) => {
   const size = Number(meta.size) || 0
   const current = table.entries.get(meta.fileId) ?? null
@@ -2110,6 +2146,7 @@ const handleCreateUpload = async (request, response, auth, fileId) => {
   const clear = request.headers['x-fanotes-clear'] === '1'
   await withAccountLock(auth.account.id, async () => {
     const table = await loadTable(auth.account.id)
+    await sweepStalePartials(auth.account.id)
     const existing = await listPartialMetas(auth.account.id)
     if (existing.length >= MAX_PARTIALS) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
     const reserved = await reservedPartialBytes(auth.account.id)

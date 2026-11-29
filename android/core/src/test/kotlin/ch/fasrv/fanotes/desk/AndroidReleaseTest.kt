@@ -146,8 +146,8 @@ class AndroidReleaseTest {
             .map { it.groupValues[1] }
             .distinct()
             // "pdf-side-pages": blank pages beside PDF pages, scoped to the desktop app by the owner.
-            // "shortcuts", "toggle-theme", "ui-zoom-*": keyboard help and window/UI zoom of the desktop shell.
-            .filterNot { it == "quit" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "shortcuts" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
+            // "shortcuts", "whats-new", "toggle-theme", "ui-zoom-*": keyboard help, release card and window/UI zoom of the desktop shell.
+            .filterNot { it == "quit" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
             .toList()
         assertTrue(ids.size >= 40, "parsed ${ids.size} command ids")
         val palette = paletteCommands().map { it.id }.toSet()

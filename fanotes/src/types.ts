@@ -215,6 +215,8 @@ export type AppSettings = {
   experimentalHandwritingToText: boolean
   /** App version that last applied the experimental H2T default. */
   experimentalHandwritingToTextSeenVersion: string
+  /** Newest stable version whose "Was ist neu" card was shown (or skipped as a fresh install). Empty = never. */
+  whatsNewSeenVersion: string
   /** Experimental: publish the homework list to fanotes.fasrv.ch. Off by default. */
   experimentalHomeworkApi: boolean
   /** Experimental: opt-in Remote Support session. Off by default; no session until Start. */

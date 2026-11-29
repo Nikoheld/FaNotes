@@ -200,6 +200,8 @@
     "check:qol-tree-2": "node scripts/check-qol-tree-2.mjs",
     "check:qol-tree-2-desktop": "cross-env FANOTES_QOL_TREE_DESKTOP=1 node scripts/check-qol-tree-2.mjs",
     "check:office-to-pdf": "node scripts/check-office-to-pdf.mjs",
+    "check:whats-new": "node --experimental-strip-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-whats-new.mjs",
+    "check:whats-new:desktop": "node scripts/check-whats-new-desktop.mjs",
     "check:office-to-pdf-desktop": "cross-env FANOTES_OFFICE_DESKTOP=1 node scripts/check-office-to-pdf.mjs",
     "check:i18n-sorted": "node scripts/sort-i18n.cjs --check",
     "build:glyphenwerk": "node scripts/stage-glyphenwerk.cjs",
