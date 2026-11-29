@@ -24,7 +24,7 @@ const { createWebPush } = await import(`${site}web-push.mjs`)
 const vapid = createECDH('prime256v1')
 vapid.generateKeys()
 const webPush = createWebPush({
-  keys: { publicKey: vapid.getPublicKey().toString('base64url'), privateKey: vapid.getPrivateKey().toString('base64url') },
+  keys: { publicKey: vapid.getPublicKey().toString('base64url'), privateKey: Buffer.from(vapid.getPrivateKey().toString('hex').padStart(64, '0'), 'hex').toString('base64url') },
   send: async () => ({ status: 201 }),
 })
 

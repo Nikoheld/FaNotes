@@ -20,10 +20,12 @@ const WEB = 'schulnetz.fasrv.ch'
 const ORIGIN = `https://${WEB}`
 const DEVICE = '0123456789abcdef01234567'
 
+// getPrivateKey() drops leading zero bytes (1 in 256 keys), which parseVapidKeys rejects as not 32 bytes.
+const privateKeyText = (ecdh) => Buffer.from(ecdh.getPrivateKey().toString('hex').padStart(64, '0'), 'hex').toString('base64url')
 const vapid = () => {
   const ecdh = createECDH('prime256v1')
   ecdh.generateKeys()
-  return { publicKey: ecdh.getPublicKey().toString('base64url'), privateKey: ecdh.getPrivateKey().toString('base64url') }
+  return { publicKey: ecdh.getPublicKey().toString('base64url'), privateKey: privateKeyText(ecdh) }
 }
 const newSubscription = (name = 'one') => {
   const ecdh = createECDH('prime256v1')
