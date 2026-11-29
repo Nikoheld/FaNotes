@@ -25,6 +25,7 @@ on:
       - 'fanotes/scripts/check-pdf-reading-spot-find.mjs'
       - 'fanotes/scripts/check-os-search-e2e.mjs'
       - 'fanotes/electron/os-search*.cjs'
+      - 'fanotes/scripts/check-pdf-find.mjs'
       - 'fanotes/scripts/check-settings-nav-desktop.mjs'
       - 'fanotes/scripts/check-night-visual-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
@@ -94,12 +95,16 @@ jobs:
         run: npm run check:office-to-pdf-desktop || { echo "::warning::office to pdf check failed once; retrying"; npm run check:office-to-pdf-desktop; }
       - name: Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)
         run: npm run check:qol-shell
+      - name: Organisation QoL checks
+        run: npm run check:qol-night-organisation-desktop || { echo "::warning::organisation qol check failed once; retrying"; npm run check:qol-night-organisation-desktop; }
       - name: Close all notes (tab bar button, shortcut, restore)
         run: npm run check:qol-close-all-desktop || { echo "::warning::close-all check failed once; retrying"; npm run check:qol-close-all-desktop; }
       - name: Bug hunt 1 regressions (trash undo, export text, ink keys, default menu zoom)
         run: npm run check:bughunt-1-desktop || { echo "::warning::bughunt 1 desktop check failed once; retrying"; npm run check:bughunt-1-desktop; }
       - name: Find bar unit checks (match label, shortcuts, floating CSS)
         run: npm run check:editor-find
+      - name: PDF find unit checks (pattern validation, regex replace, replace all)
+        run: npm run check:pdf-find
       - name: Theme consistency (no new hard-coded colours)
         run: npm run check:theme-consistency
       - name: Desktop (Hyprland) scheme (unit tests for every palette source, contrast)

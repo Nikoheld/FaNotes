@@ -332,6 +332,18 @@ test('watcher: Lua colours module edits and a newly created source are picked up
   } finally { second.close() }
 })
 
+test('watcher: a refresh during the first detection waits for it instead of reporting nothing', async () => {
+  const home = homeWith('omarchy')
+  const watcher = theme.createWatcher({ ...options(home), debounceMs: 40 }, () => {})
+  try {
+    const first = watcher.refresh()
+    const second = watcher.refresh()
+    const [a, b] = await Promise.all([first, second])
+    assert.ok(a && b, 'both callers get the state')
+    assert.equal(b.vars['--bg'], '#1a1b26')
+  } finally { watcher.close() }
+})
+
 test('hyprlang: long whitespace lines parse in linear time and normal lines still parse (N1-S4)', () => {
   const started = Date.now()
   const evil = `${' '.repeat(60_000)}x`

@@ -444,6 +444,9 @@
   var PDFJS_URL = '/vendor/pdfjs/pdf.min.mjs'
   var PDFJS_WORKER_URL = '/vendor/pdfjs/pdf.worker.min.mjs'
   var PDF_GAP = 16
+  // Every page gets its box (a long script has hundreds), but only the pages near the screen are painted.
+  var PDF_MAX_PAGES = 5000
+  var PDF_PAINT_MARGIN = '1500px 0px'
   var currentShareId = ''
   var pdfLibrary = null
   var pdfDocuments = {}
@@ -485,7 +488,7 @@
     if (reported.length) return Promise.resolve({ boxes: reported, height: null })
     var sizes = []
     var chain = Promise.resolve()
-    for (var number = 1; number <= Math.min(pdf.numPages, 400); number += 1) {
+    for (var number = 1; number <= Math.min(pdf.numPages, PDF_MAX_PAGES); number += 1) {
       (function (pageNumber) {
         chain = chain.then(function () { return pdf.getPage(pageNumber) }).then(function (page) {
           var viewport = page.getViewport({ scale: 1 })
@@ -508,9 +511,38 @@
     })
   }
 
+  function pdfCanvasKey(file, box, cssWidth) {
+    return file.hash + '|' + box.page + '|' + Math.round(cssWidth) + '|' + (box.rotation || 0)
+  }
+
+  /**
+   * Paints a page when it comes near the screen and lets go of it when it is far away again (a canvas per page
+   * of a 450-page script would not fit in memory). A page painted before is put back at once.
+   */
+  function paintPdfPageLazily(observer, holder, pdf, file, box, cssWidth, cssHeight) {
+    var key = pdfCanvasKey(file, box, cssWidth)
+    if (!observer) { holder.appendChild(paintPdfPage(pdf, file, box, cssWidth, cssHeight)); return }
+    holder.__paint = function (visible) {
+      var canvas = holder.querySelector('.share-pdf-canvas')
+      if (visible && !canvas) holder.appendChild(paintPdfPage(pdf, file, box, cssWidth, cssHeight))
+      if (!visible && canvas) { holder.removeChild(canvas); delete pdfCanvases[key] }
+    }
+    if (pdfCanvases[key]) holder.appendChild(pdfCanvases[key])
+    observer.observe(holder)
+  }
+
+  function pdfPaintObserver() {
+    if (typeof IntersectionObserver !== 'function') return null
+    return new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.target.__paint) entry.target.__paint(entry.isIntersecting)
+      })
+    }, { rootMargin: PDF_PAINT_MARGIN })
+  }
+
   function paintPdfPage(pdf, file, box, cssWidth, cssHeight) {
     var scale = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
-    var key = file.hash + '|' + box.page + '|' + Math.round(cssWidth) + '|' + (box.rotation || 0)
+    var key = pdfCanvasKey(file, box, cssWidth)
     if (pdfCanvases[key]) return pdfCanvases[key]
     var canvas = document.createElement('canvas')
     canvas.className = 'share-pdf-canvas'
@@ -524,7 +556,7 @@
       return page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise
     }).then(function () {
       canvas.setAttribute('data-painted', '1')
-    }).catch(function () { delete pdfCanvases[key] })
+    }).catch(function () { if (pdfCanvases[key] === canvas) delete pdfCanvases[key] })
     return canvas
   }
 
@@ -560,6 +592,7 @@
         page.className = 'share-page is-pdf'
         frame.appendChild(page)
         fit.appendChild(frame)
+        var observer = pdfPaintObserver()
         layout.boxes.forEach(function (box) {
           var holder = document.createElement('div')
           holder.className = 'share-pdf-page'
@@ -568,8 +601,8 @@
           holder.style.top = (box.top * height) + 'px'
           holder.style.width = (box.width * width) + 'px'
           holder.style.height = (box.height * height) + 'px'
-          holder.appendChild(paintPdfPage(pdf, note.file, box, box.width * width, box.height * height))
           page.appendChild(holder)
+          paintPdfPageLazily(observer, holder, pdf, note.file, box, box.width * width, box.height * height)
         })
         drawInk(page, ink, height)
         drawPdfFields(page, note.textFields, layout.boxes, width, height)

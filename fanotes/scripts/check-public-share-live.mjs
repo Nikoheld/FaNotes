@@ -11,7 +11,7 @@
 // again after a verified join withdrew the device's token (FC5), and which vault a share belongs to (FC3).
 // Usage: node scripts/check-public-share-live.mjs
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, promises as fsPromises, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -29,6 +29,11 @@ Object.assign(process.env, {
   FANOTES_SHARE_LIVE_MATERIALIZE_MAX_MS: '300',
   FANOTES_SHARE_LIVE_WAIT_MS: '4000',
 })
+// A slow disk: the server appends every accepted update to its log before it announces it. Polls answered in
+// that window used to say "seq N" without update N, and the device skipped the update for good (the flaky
+// "the restored note follows the share"). Slowing the append makes that window wide.
+const appendFile = fsPromises.appendFile.bind(fsPromises)
+fsPromises.appendFile = async (...args) => { await new Promise((resolve) => setTimeout(resolve, 40)); return appendFile(...args) }
 globalThis.window ??= Object.assign(Object.create(null), { fanotes: { platform: 'linux' } })
 
 const deadline = setTimeout(() => { console.log('not ok - the whole check timed out'); process.exit(1) }, 150_000)
@@ -239,6 +244,8 @@ try {
   ok('FC6: the released note\'s file follows the others again', await until(() => vaultA.files.get('Mathe/Brüche.md')?.startsWith('Von Carl\n'), 'the file is written after release'))
 
   // FF1: the bound note goes to the trash; a new note at the same path does not join the share; undo restores.
+  // The share record follows the live document after a short delay: wait for Carl's line before taking the reference.
+  await until(async () => ((await shareText(vaultShare)) ?? '').startsWith('Von Carl\n'), 'the share record has the line of the other device')
   const before = await shareText(vaultShare)
   const unbound = await liveA2.unbindUnder('Mathe')
   ok('FF1: trashing unbinds the note', unbound.length === 1 && !liveA2.isBound('Mathe/Brüche.md'))
