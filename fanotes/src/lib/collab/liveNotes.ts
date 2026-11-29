@@ -12,6 +12,11 @@ export type LivePerson = { id: number; name: string; color: string; pen: LivePen
 export class LiveNote {
   readonly channel: LiveChannel
   ink: LiveInk<InkLike> | null = null
+  /**
+   * An editable link share whose server keeps handwriting and text boxes in the live document too (share-live.mjs
+   * answers `ink: 1`). False for older servers: there the share's own merge (shareEdit.ts) carries them.
+   */
+  inkLive = false
   /** The local text could not be taken over by the live state (it was kept as a copy by the caller). */
   diverged: string | null = null
   text = ''
@@ -60,6 +65,24 @@ export class LiveNote {
   /** The pen position in page coordinates, or null when the pen is up and away. */
   setPen(pen: LivePen | null) {
     this.channel.awareness.setLocalStateField('pen', pen)
+  }
+
+  /**
+   * The page the strokes are 0-1 of (and, for a PDF note, where its pages sit, 0-1 of the page), so the share
+   * record and the browser can draw them. Written only when it changed.
+   */
+  setPage(page: { w: number; h: number; pages?: string }) {
+    if (!this.canWrite) return
+    const meta = this.channel.doc.getMap('meta')
+    const w = Math.round(page.w)
+    const h = Math.round(page.h)
+    if (!(w > 0) || !(h > 0)) return
+    if (meta.get('w') === w && meta.get('h') === h && (page.pages === undefined || meta.get('pages') === page.pages)) return
+    this.channel.doc.transact(() => {
+      if (meta.get('w') !== w) meta.set('w', w)
+      if (meta.get('h') !== h) meta.set('h', h)
+      if (page.pages !== undefined && meta.get('pages') !== page.pages) meta.set('pages', page.pages)
+    }, 'live-page')
   }
 
   /** Binds the ink of the open page. Remote changes arrive through `onRemote`. */
