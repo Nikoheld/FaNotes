@@ -113,6 +113,7 @@ import { WorkRequestsClient } from './lib/workRequests'
 import { failedLabel, syncStatusLabel } from './lib/sync/status'
 import { SharePresence, type SharePeople } from './components/SharePresence'
 import type { SettingsSection } from './components/SettingsModal'
+import { desktopThemeUsable, useDesktopTheme } from './lib/desktopTheme'
 import { ProfileOverviewPublisher } from './components/ProfileOverviewPublisher'
 import { createAddonFetchText, createAddonStoragePort } from './lib/addons/storagePort'
 import type { AddonPromptRequest } from './components/addons/AddonPromptDialog'
@@ -142,7 +143,7 @@ import {
   type PageStatsSession,
 } from './lib/pageStats'
 import { clearNoteTextFieldRescue, readNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
-import { chooseRestoredNote, collectNotePaths } from './lib/lastOpenNote'
+import { chooseRestoredNote, collectNotePaths, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
 import { headingFoldKey, headingFoldScope, pruneHeadingFolds, remapHeadingFolds } from './lib/headingFolds'
 import { chooseStartSurface } from './lib/dashboardLayout'
 import {
@@ -319,6 +320,7 @@ import { createPdfMarkEraseHost, unmarkPdfNote } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
+import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
 import { applyNoteTags, collectVaultTags, filterTreeByTag, parseNoteTags } from './lib/noteTags'
 import { applyRendererResourceLimits } from './lib/resourceLimits'
@@ -328,7 +330,7 @@ import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } fr
 import { bestContrastText, ensureReadableColor } from './lib/colorContrast'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
-import type { AppSettings, BootstrapData, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
+import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
 let loadedDrawingBoard: typeof import('./components/DrawingBoard').DrawingBoard | null = null
@@ -816,9 +818,12 @@ const hexRgb = (hex: string) => {
   return `${(parsed >> 16) & 255}, ${(parsed >> 8) & 255}, ${parsed & 255}`
 }
 
-const effectiveTheme = (settings: AppSettings, systemDark: boolean) => settings.theme === 'system'
-  ? (systemDark ? 'dark' : 'light')
-  : settings.theme
+const effectiveTheme = (settings: AppSettings, systemDark: boolean, desktop?: DesktopThemeState | null) => {
+  if (settings.theme === 'hyprland') return desktopThemeUsable(desktop) ? 'hyprland' : (systemDark ? 'dark' : 'light')
+  return settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
+}
+const isLightTheme = (theme: string, desktop?: DesktopThemeState | null) =>
+  theme === 'hyprland' ? Boolean(desktop && !desktop.dark) : LIGHT_THEMES.includes(theme)
 
 const THEME_CONTRAST_SURFACES: Record<string, string[]> = {
   dark: ['#191919', '#202020', '#202020', '#2f2f2f', '#3a3a3a'],
@@ -1181,6 +1186,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const rolledBackNoteRef = useRef<string | null>(null)
   const secureSettingsLoadRef = useRef<Promise<void> | null>(null)
   const systemDark = useSystemDark()
+  const desktopTheme = useDesktopTheme(settings.theme === 'hyprland')
 
   useEffect(() => {
     const root = document.documentElement
@@ -2075,6 +2081,8 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Read a note into a tab record without activating it. */
   const readNoteTab = useCallback(async (path: string): Promise<NoteTab> => {
+    // Never ask the main process to read a picture, an Office file or a search file as a note.
+    if (!isOpenableNotePath(path)) throw new Error('Diese Datei lässt sich nicht als Notiz öffnen.')
     const pdfNote = isPdfNotePath(path)
     let content = ''
     if (pdfNote) {
@@ -2244,6 +2252,10 @@ export default function App({ startupBootstrap }: AppProps) {
         officeBusyRef.current = null
         setOfficeBusy(null)
       }
+    }
+    if (!isOpenableNotePath(path)) {
+      toast('Diese Datei lässt sich nicht als Notiz öffnen.', 'info')
+      return false
     }
     const session = vaultSessionGenerationRef.current
     const structureRevision = vaultStructureRevisionRef.current
@@ -2680,7 +2692,12 @@ export default function App({ startupBootstrap }: AppProps) {
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent)
+      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent)
+      // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
+      if (written?.modifiedAt) {
+        const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
+        if (touched !== treeRef.current) treeSyncRef.current!.patch(touched)
+      }
       addonRuntime.emit('note:saved', { path, title: fileName(path).replace(/\.(md|markdown|pdf)$/iu, ''), length: visibleContent.length })
       // Document search re-reads changed notes in the background (debounced).
       if (!options?.quiet) void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.notifyChanged())
@@ -3215,8 +3232,10 @@ export default function App({ startupBootstrap }: AppProps) {
       vaultId: () => sync.vaultId(),
       readState: (id) => sync.readState(id),
       writeState: (id, json) => sync.writeState(id, json),
-      readFile: (path) => window.fanotes.readFile(path).catch(() => null),
+      // A binding to something that is not a text note (a moved or renamed file) is left alone, never read.
+      readFile: (path) => (isTextNotePath(path) ? window.fanotes.readFile(path).catch(() => null) : Promise.resolve(null)),
       writeFile: async (path, text) => {
+        if (!isTextNotePath(path)) return
         publicShareDepsRef.current.noteOwnWrite(path, stripFamdPayload(text))
         await window.fanotes.writeFile(path, text)
       },
@@ -4987,7 +5006,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const vaultId = await currentShareVaultId().catch(() => null)
       if (cancelled || !vaultId) return
       const readLocal = async (path: string) => {
-        const file = await window.fanotes.readFile(path).catch(() => null)
+        const file = isTextNotePath(path) ? await window.fanotes.readFile(path).catch(() => null) : null
         return typeof file === 'string' ? stripFamdPayload(file) : null
       }
       const claimed: string[] = []
@@ -6796,7 +6815,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'sidebar', label: 'Dateileiste umschalten', group: 'Ansicht', icon: <PanelLeftClose size={15} />, run: () => setSidebarVisible((value) => !value) },
     { id: 'inspector', label: 'Gliederung umschalten', group: 'Ansicht', icon: <PanelRightClose size={15} />, run: () => setInspectorVisible((value) => !value) },
     { id: 'shortcuts', label: 'Tastenkürzel anzeigen', detail: 'Alle Kürzel durchsuchen', shortcut: 'Ctrl /', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht tasten', icon: <Keyboard size={15} />, run: () => { setPaletteMode('shortcuts'); setPaletteOpen(true) } },
-    { id: 'toggle-theme', label: LIGHT_THEMES.includes(effectiveTheme(settings, systemDark)) ? 'Dunkles Design' : 'Helles Design', detail: 'Zwischen hell und dunkel wechseln', group: 'Ansicht', keywords: 'theme design dunkel hell dark light modus', icon: <Sun size={15} />, run: () => applySettings({ ...settingsRef.current, theme: LIGHT_THEMES.includes(effectiveTheme(settingsRef.current, systemDark)) ? 'dark' : 'light' }) },
+    { id: 'toggle-theme', label: isLightTheme(effectiveTheme(settings, systemDark, desktopTheme), desktopTheme) ? 'Dunkles Design' : 'Helles Design', detail: 'Zwischen hell und dunkel wechseln', group: 'Ansicht', keywords: 'theme design dunkel hell dark light modus', icon: <Sun size={15} />, run: () => applySettings({ ...settingsRef.current, theme: isLightTheme(effectiveTheme(settingsRef.current, systemDark, desktopTheme), desktopTheme) ? 'dark' : 'light' }) },
     ...(window.fanotes.uiZoom ? [
       { id: 'ui-zoom-in', label: 'Oberfläche vergrößern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom größer schrift oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('in') } },
       { id: 'ui-zoom-out', label: 'Oberfläche verkleinern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom kleiner schrift oberfläche interface', icon: <ZoomOut size={15} />, run: () => { void window.fanotes.uiZoom?.('out') } },
@@ -6811,7 +6830,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme])
+  ], [whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is
@@ -7400,7 +7419,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [importImageBytes, toast])
 
-  const theme = effectiveTheme(settings, systemDark)
+  const theme = effectiveTheme(settings, systemDark, desktopTheme)
+  const desktopVars = theme === 'hyprland' ? desktopTheme?.vars ?? null : null
   const cssVars = useMemo(() => {
     const contrastSurface = THEME_CONTRAST_SURFACES[theme] ?? THEME_CONTRAST_SURFACES.dark
     return {
@@ -7423,8 +7443,10 @@ export default function App({ startupBootstrap }: AppProps) {
       ...(clampPaperSquareMm(settings.paperSquareMm) > 0
         ? { '--paper-square-size': `${paperSquarePx(paperSheetPx(settings.contentWidth, settings.readableLineLength), clampPaperSquareMm(settings.paperSquareMm))}px` }
         : {}),
+      // "Desktop (Hyprland)": the palette of the desktop replaces the accent and every colour token of the theme.
+      ...(desktopVars ?? {}),
     } as React.CSSProperties
-  }, [settings, sidebarVisible, theme])
+  }, [settings, sidebarVisible, theme, desktopVars])
 
   // Remembered for public/boot-theme.js so the next start paints the right background before React mounts.
   useEffect(() => {
@@ -7475,7 +7497,7 @@ export default function App({ startupBootstrap }: AppProps) {
     )
   }
   if (bootstrap.onboardingRequired) return (
-    <div className={`app-shell first-run-shell theme-${theme} background-${settings.workspaceBackground} ${settings.reduceMotion ? 'no-motion' : ''}`} style={cssVars}>
+    <div className={`app-shell first-run-shell theme-${theme}${theme === 'hyprland' && desktopTheme && !desktopTheme.dark ? ' theme-hyprland-light' : ''} background-${settings.workspaceBackground} ${settings.reduceMotion ? 'no-motion' : ''}`} style={cssVars}>
       {snowLayerActive(theme) ? <SnowLayer reduceMotion={settings.reduceMotion} /> : null}
       {sanitizeCustomCss(settings.customCss) && <style>{sanitizeCustomCss(settings.customCss)}</style>}
       <Suspense fallback={<div className="fatal-screen"><section className="fatal-card"><LoaderCircle className="spin" color="var(--accent)" /><h1>Fächerauswahl wird geladen …</h1></section></div>}>
@@ -7487,7 +7509,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const sideToolbar = editorToolbarVisible && settings.toolbarPosition === 'side'
 
   return (
-    <div className={`app-shell theme-${theme} background-${settings.workspaceBackground} ${focusMode ? 'focus-mode' : ''} ${toolbarFullscreen ? 'toolbar-fullscreen' : ''} ${settings.compactMode ? 'compact' : ''} ${settings.reduceMotion ? 'no-motion' : ''} ${settings.glassEffects ? 'with-glass' : 'no-glass'}`} style={cssVars}>
+    <div className={`app-shell theme-${theme}${theme === 'hyprland' && desktopTheme && !desktopTheme.dark ? ' theme-hyprland-light' : ''} background-${settings.workspaceBackground} ${focusMode ? 'focus-mode' : ''} ${toolbarFullscreen ? 'toolbar-fullscreen' : ''} ${settings.compactMode ? 'compact' : ''} ${settings.reduceMotion ? 'no-motion' : ''} ${settings.glassEffects ? 'with-glass' : 'no-glass'}`} style={cssVars}>
       {snowLayerActive(theme) ? <SnowLayer reduceMotion={settings.reduceMotion} /> : null}
       {sanitizeCustomCss(settings.customCss) && <style>{sanitizeCustomCss(settings.customCss)}</style>}
       <nav className="ribbon" aria-label="Hauptnavigation">

@@ -65,7 +65,7 @@ try {
   const wasm = createSpellWasm()
   const input = await spelling.loadSpellingWorkerInput()
   let started = performance.now()
-  await wasm.install(input, [])
+  await wasm.install(input, suggestModule.workerUserWords())
   const wasmLoadMs = performance.now() - started
   started = performance.now()
   const lexicon = await spelling.loadSpellingLexicon()
@@ -118,7 +118,7 @@ try {
   }
 
   // The probes above replaced the wasm lexicon (it is one per module): install the real one again.
-  await wasm.install(input, [])
+  await wasm.install(input, suggestModule.workerUserWords())
 
   // ---- correction candidates -------------------------------------------------------------
   const typed = []
@@ -135,7 +135,7 @@ try {
     'nciht', 'Nciht', 'NCIHT', 'teh', 'recieve', 'Beleive', 'Zürcher', 'Zuercher', 'Hausaufgabe', 'Hausaufgaebn', 'ab', 'x', 'qq')
   const personal = ['fanotes', 'zürivorlage', 'kurzel']
   for (const word of personal) suggestModule.addPersonalWord(word, { getItem: () => null, setItem: () => undefined })
-  wasm.setUserWords([...suggestModule.personalWords()])
+  wasm.setUserWords(suggestModule.workerUserWords())
   typed.push('Zürivorlge', 'kurzl', 'fanotse')
 
   let compared = 0

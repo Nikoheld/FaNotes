@@ -26,7 +26,7 @@ import { createAnalyticsService } from './analytics.mjs'
 import { loadGithubReleases, pickGithubPackage } from './github-release.mjs'
 import { startSystemdWatchdog } from './systemd-notify.mjs'
 import { readBackupStatus } from './backup-status.mjs'
-import { createReleaseCache } from './release-cache.mjs'
+import { createReleaseCache, createReleaseListStore } from './release-cache.mjs'
 import { readReleaseShare } from './release-list.mjs'
 import { FAVICON_TARGET, clientAddress, createPublicLimiter, publicCacheControl } from './public-http.mjs'
 import {
@@ -319,7 +319,12 @@ const discoverReleases = async (channel = 'stable') => {
 
 // The release share can take many seconds when its directory cache is cold.
 // Health and download routes keep the last listing for five minutes.
-const releaseCache = createReleaseCache(discoverReleases, 5 * 60 * 1000)
+// The last good listing is also kept on disk (a state directory the service may write to), so a restart while
+// the share is down still serves the download pages. Without a writable directory it stays in memory only.
+const RELEASE_STATE_DIR = resolve(process.env.FANOTES_RELEASE_STATE_DIR || ANALYTICS_DIR)
+const releaseCache = createReleaseCache(discoverReleases, 5 * 60 * 1000, Date.now, {
+  persist: createReleaseListStore(RELEASE_STATE_DIR, { fs, join }),
+})
 
 const discoverRelease = async () => {
   const { linux, windows } = await releaseCache.get()
