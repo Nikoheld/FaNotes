@@ -66,11 +66,38 @@ try {
   assert.equal(describeError(Object.assign(new Error('x'), { name: 'AnwaltMuellerError' })).class, 'Error', 'unknown error names collapse to Error')
   assert.equal(described.msg, undefined, 'no message unless asked for')
 
-  // A thrown error can carry a scrubbed message and up to 8 frames; ResizeObserver noise is recognised.
-  const detailed = describeError(thrown, '', { withMessage: true, context })
-  assert.ok(detailed.msg && detailed.msg.length <= 160, 'a short message is kept')
-  for (const word of ['anna', 'Notizen', 'Scheidung', 'Krankheit', '/home']) assert.ok(!detailed.msg.includes(word), `message leaks ${word}: ${detailed.msg}`)
-  assert.ok(!/\d/u.test(describeError(new Error('row 42 of 7 failed'), '', { withMessage: true }).msg), 'numbers are removed from the message')
+  // A thrown error carries its message only when it is a known fixed engine shape; everything else is dropped.
+  const { safeErrorMessage } = lib
+  assert.equal(safeErrorMessage("Cannot read properties of undefined (reading 'length')"), "Cannot read properties of undefined (reading 'length')")
+  assert.equal(safeErrorMessage("Uncaught TypeError: Cannot read properties of null (reading 'x')"), "Cannot read properties of null (reading 'x')")
+  assert.equal(safeErrorMessage('foo.bar is not a function'), 'foo.bar is not a function')
+  assert.equal(safeErrorMessage('Maximum call stack size exceeded'), 'Maximum call stack size exceeded')
+  const leaks = [
+    "Cannot read properties of undefined (reading 'Mein Tagebuch Scheidung')",
+    "Cannot read properties of undefined (reading '/home/anna/Notizen/Krankheit.md')",
+    "Cannot read properties of undefined (reading 'anna@example.com')",
+    'Die Notiz Mein Tagebuch konnte nicht gespeichert werden.',
+    'Fehler beim Öffnen von Mein Tagebuch in /home/anna/Notizen/Privat/Krankheit.md',
+    'ENOENT: no such file or directory, open C:\\Users\\Anna\\Befund.md',
+    'Scheidung is not a function and anna@example.com',
+    'Mail an anna@example.com fehlgeschlagen',
+    "Cannot read properties of undefined (reading 'x') Scheidung",
+  ]
+  for (const text of leaks) assert.equal(safeErrorMessage(text), '', `free text must not pass: ${text}`)
+  for (const text of leaks) {
+    const error = Object.assign(new TypeError(text), { stack: `TypeError: ${text}\n    at open (https://app/assets/index-AbCd1234.js:10:5)` })
+    const entry = describeError(error, '', { withMessage: true, context })
+    assert.equal(entry.msg, undefined, `no msg for: ${text}`)
+    const whole = JSON.stringify(buildDiagnosticsPayload({ consent: { logs: true }, installId: 'a'.repeat(32), app: {}, logs: [{ ...entry, at: 1, msg: text }], context }))
+    for (const word of ['Tagebuch', 'Scheidung', 'anna', 'example.com', 'Krankheit', 'Befund', 'gespeichert', 'Öffnen', 'fehlgeschlagen']) assert.ok(!whole.includes(word), `client payload leaks ${word} for: ${text}`)
+    const onServer = validateDiagnosticsPayload(JSON.parse(JSON.stringify({ schemaVersion: 1, kind: 'report', installId: 'a'.repeat(32), app: {}, logs: [{ at: 1, class: 'TypeError', code: '', hash: '0123456789ab', frames: [], msg: text }] })))
+    assert.equal(onServer.record.logs[0].msg, undefined, `the server drops: ${text}`)
+  }
+  assert.equal(describeError(new Error('Titel Alpha'), '', { withMessage: true }).hash, describeError(new Error('Titel Beta'), '', { withMessage: true }).hash, 'the hash does not depend on free text')
+  const framed = (text) => describeError(Object.assign(new Error(text), { stack: 'Error\n    at a (https://app/assets/index-AbCd1234.js:3:1)' })).hash
+  assert.equal(framed('x1'), framed('y2'), 'with frames the hash is class + frames only')
+  const safe = describeError(Object.assign(new TypeError("Cannot read properties of undefined (reading 'length')"), { stack: 'TypeError\n    at a (https://app/assets/index-AbCd1234.js:3:1)' }), '', { withMessage: true })
+  assert.equal(safe.msg, "Cannot read properties of undefined (reading 'length')")
   const deep = Object.assign(new Error('deep'), { stack: `Error: deep\n${Array.from({ length: 12 }, (_, index) => `    at f${index} (https://app/assets/index-AbCd1234.js:${index + 1}:3)`).join('\n')}` })
   assert.equal(describeError(deep).frames.length, 8, 'up to 8 frames')
   assert.deepEqual(describeError(null, 'Script error.', { at: { file: 'file:///opt/app/assets/index-AbCd1234.js', line: 7, col: 2 } }).frames, [{ file: 'index-AbCd1234.js', line: 7, col: 2 }], 'the event position stands in for a missing stack')
@@ -78,18 +105,22 @@ try {
   assert.equal(lib.isBenignError('ResizeObserver loop completed with undelivered notifications.'), true)
   assert.equal(lib.isBenignError('ResizeObserver loop limit exceeded'), true)
   assert.equal(lib.isBenignError('TypeError: x is undefined'), false)
-  const detailedPayload = buildDiagnosticsPayload({ consent: { logs: true }, installId: 'a'.repeat(32), app: {}, logs: [{ ...deep && describeError(deep, '', { withMessage: true, context }), at: 1 }], context })
-  assert.equal(detailedPayload.logs[0].frames.length, 8)
-  assert.equal(detailedPayload.logs[0].msg, 'deep')
-  const serverSide = validateDiagnosticsPayload(JSON.parse(JSON.stringify({ ...detailedPayload, logs: [{ ...detailedPayload.logs[0], msg: 'open /home/anna/Notizen/Krankheit.md for anna@example.com 12 times' }] })))
+  const detailedPayload = buildDiagnosticsPayload({ consent: { logs: true }, installId: 'a'.repeat(32), app: {}, logs: [{ ...safe, at: 1 }], context })
+  assert.equal(detailedPayload.logs[0].msg, "Cannot read properties of undefined (reading 'length')")
+  const manyFrames = buildDiagnosticsPayload({ consent: { logs: true }, installId: 'a'.repeat(32), app: {}, logs: [{ ...describeError(deep), at: 1 }], context })
+  assert.equal(manyFrames.logs[0].frames.length, 8)
+  const serverSide = validateDiagnosticsPayload(JSON.parse(JSON.stringify(manyFrames)))
   assert.equal(serverSide.ok, true)
   assert.equal(serverSide.record.logs[0].frames.length, 8, 'the server keeps 8 frames with columns')
   assert.equal(serverSide.record.logs[0].frames[0].col, 3)
-  assert.ok(!/anna|Krankheit|example|12/u.test(serverSide.record.logs[0].msg), `the server scrubs the message again: ${serverSide.record.logs[0].msg}`)
-  const crashBody = { schemaVersion: 2, kind: 'batch', installId: 'a'.repeat(32), app: {}, crashes: [{ type: 'renderer-error', process: 'renderer', ...describeError(deep, '', { withMessage: true }), reason: '', exitCode: 0, count: 1, lastAt: 1 }] }
+  assert.equal(validateDiagnosticsPayload(JSON.parse(JSON.stringify(detailedPayload))).record.logs[0].msg, "Cannot read properties of undefined (reading 'length')")
+  const grabSafe = (file) => { const text = fs.readFileSync(new URL(file, import.meta.url), 'utf8'); return text.slice(text.indexOf('// safe-message:begin'), text.indexOf('// safe-message:end')).split('\n').slice(1).join('\n') }
+  assert.equal(grabSafe('../src/lib/diagnostics.mjs'), grabSafe('../../fanotes-site/diagnostics-api.mjs'), 'client and server allow-lists are identical')
+  assert.equal(grabSafe('../src/lib/diagnostics.mjs').replace('export const safeErrorMessage', 'const safeErrorMessage'), grabSafe('../electron/diagnostics.cjs'), 'the main process uses the same allow-list')
+  const crashBody = { schemaVersion: 2, kind: 'batch', installId: 'a'.repeat(32), app: {}, crashes: [{ type: 'renderer-error', process: 'renderer', ...describeError(deep), reason: '', exitCode: 0, count: 1, lastAt: 1 }] }
   const crashRecord = validateDiagnosticsPayload(crashBody).record.crashes[0]
   assert.equal(crashRecord.frames.length, 8)
-  assert.equal(crashRecord.msg, 'deep')
+  assert.equal(crashRecord.msg, undefined)
 
   // Payload schema.
   const installId = newInstallId()

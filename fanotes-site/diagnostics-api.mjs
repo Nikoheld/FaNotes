@@ -84,13 +84,33 @@ export const scrubText = (input, context = {}, max = 300) => {
 const int = (value, max = 1_000_000) => (Number.isFinite(value) && value >= 0 ? Math.min(max, Math.round(value)) : 0)
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '')
 
+// safe-message:begin (identical in fanotes/src/lib/diagnostics.mjs and fanotes-site/diagnostics-api.mjs; a check compares them)
+// An error message leaves the device only when it is one of these fixed shapes of the engine's own messages.
+// The only variable parts are identifiers of the program's code (never text a user typed). Any other message,
+// such as one that holds a note title, a path, an e-mail address or a sentence, is dropped completely.
+const SAFE_ID = '[A-Za-z_$][\\w$]{0,40}'
+const SAFE_PATH = `${SAFE_ID}(?:\\.${SAFE_ID}){0,3}`
+const SAFE_MESSAGES = [
+  new RegExp(`^Cannot read properties of (?:undefined|null) \\(reading '${SAFE_ID}'\\)$`, 'u'),
+  new RegExp(`^Cannot set properties of (?:undefined|null) \\(setting '${SAFE_ID}'\\)$`, 'u'),
+  new RegExp(`^${SAFE_PATH} is not (?:defined|a function|a constructor|iterable)$`, 'u'),
+  new RegExp(`^Cannot access '${SAFE_ID}' before initialization$`, 'u'),
+  /^(?:Assignment to constant variable\.|Maximum call stack size exceeded|Invalid array length|Invalid string length|Unexpected end of JSON input|Script error\.|Failed to fetch|Load failed|The operation was aborted\.|Out of memory|Array buffer allocation failed|Cannot convert undefined or null to object|Reduce of empty array with no initial value|Illegal invocation|The quota has been exceeded\.)$/u,
+]
+/** The message itself when it is a known fixed shape, else ''. A leading "Uncaught " and "TypeError: " are ignored. */
+export const safeErrorMessage = (message) => {
+  const text = (typeof message === 'string' ? message : '').slice(0, 200).replace(/^Uncaught\s+/u, '').replace(/^[A-Za-z]{2,24}Error:\s+/u, '').trim()
+  return SAFE_MESSAGES.some((pattern) => pattern.test(text)) ? text : ''
+}
+// safe-message:end
+
 // Error frames: file:line (and col, fn when sent), at most `max`. A scrubbed short message may travel with a log or crash.
 const cleanFrames = (frames, allowed, max) => (Array.isArray(frames) ? frames : [])
   .filter((frame) => allowed(frame?.file ?? '') && Number.isInteger(frame.line) && frame.line >= 0 && frame.line < 10_000_000)
   .slice(0, max)
   .map((frame) => ({ file: frame.file, line: frame.line, ...(Number.isInteger(frame.col) && frame.col >= 0 && frame.col < 10_000_000 ? { col: frame.col } : {}), ...(typeof frame.fn === 'string' && FUNCTION_NAME.test(frame.fn) ? { fn: frame.fn } : {}) }))
 const errorMessage = (value) => {
-  const msg = typeof value === 'string' ? scrubText(value.slice(0, 600), {}, 160).replace(/\d+/gu, '#') : ''
+  const msg = safeErrorMessage(value)
   return msg ? { msg } : {}
 }
 

@@ -37,9 +37,8 @@ export const ERROR_KEY: RegExp
 export const BUNDLE_FILE: RegExp
 export function hashText(text: string): string
 export const DIAGNOSTICS_MAX_FRAMES: number
-export const DIAGNOSTICS_MAX_ERROR_MESSAGE: number
 export function isBenignError(message: unknown): boolean
-export function scrubErrorMessage(message: unknown, context?: DiagnosticsContext): string
+export function safeErrorMessage(message: unknown): string
 export function cleanBundleFrames(frames: unknown): DiagnosticsFrame[]
 export function describeError(error: unknown, fallbackMessage?: string, options?: { withMessage?: boolean; context?: DiagnosticsContext; at?: { file?: string; line?: number; col?: number } }): DescribedError
 export function errorGroupKey(entry: DescribedError): string

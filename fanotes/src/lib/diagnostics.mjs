@@ -89,15 +89,31 @@ export const hashText = (text) => {
 export const isBenignError = (message) => /ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/iu.test(typeof message === 'string' ? message : String(message ?? ''))
 
 export const DIAGNOSTICS_MAX_FRAMES = 8
-export const DIAGNOSTICS_MAX_ERROR_MESSAGE = 160
 
-/** A scrubbed, short error message: paths, quoted names and file names are gone, numbers become "#". */
-export const scrubErrorMessage = (message, context = {}) => scrubText(message, context, DIAGNOSTICS_MAX_ERROR_MESSAGE).replace(/\d+/gu, '#')
+// safe-message:begin (identical in fanotes/src/lib/diagnostics.mjs and fanotes-site/diagnostics-api.mjs; a check compares them)
+// An error message leaves the device only when it is one of these fixed shapes of the engine's own messages.
+// The only variable parts are identifiers of the program's code (never text a user typed). Any other message,
+// such as one that holds a note title, a path, an e-mail address or a sentence, is dropped completely.
+const SAFE_ID = '[A-Za-z_$][\\w$]{0,40}'
+const SAFE_PATH = `${SAFE_ID}(?:\\.${SAFE_ID}){0,3}`
+const SAFE_MESSAGES = [
+  new RegExp(`^Cannot read properties of (?:undefined|null) \\(reading '${SAFE_ID}'\\)$`, 'u'),
+  new RegExp(`^Cannot set properties of (?:undefined|null) \\(setting '${SAFE_ID}'\\)$`, 'u'),
+  new RegExp(`^${SAFE_PATH} is not (?:defined|a function|a constructor|iterable)$`, 'u'),
+  new RegExp(`^Cannot access '${SAFE_ID}' before initialization$`, 'u'),
+  /^(?:Assignment to constant variable\.|Maximum call stack size exceeded|Invalid array length|Invalid string length|Unexpected end of JSON input|Script error\.|Failed to fetch|Load failed|The operation was aborted\.|Out of memory|Array buffer allocation failed|Cannot convert undefined or null to object|Reduce of empty array with no initial value|Illegal invocation|The quota has been exceeded\.)$/u,
+]
+/** The message itself when it is a known fixed shape, else ''. A leading "Uncaught " and "TypeError: " are ignored. */
+export const safeErrorMessage = (message) => {
+  const text = (typeof message === 'string' ? message : '').slice(0, 200).replace(/^Uncaught\s+/u, '').replace(/^[A-Za-z]{2,24}Error:\s+/u, '').trim()
+  return SAFE_MESSAGES.some((pattern) => pattern.test(text)) ? text : ''
+}
+// safe-message:end
 
 /**
  * Describes an error without identifying anything: class, code, up to 8 frames of the app's own bundle files
- * as file:line:col and a stable hash. With `withMessage` a scrubbed message is added (thrown errors only,
- * never UI toast text). `at` is the ErrorEvent position, used when the error has no stack.
+ * as file:line:col and a stable hash. With `withMessage` the message is added only when it is a known fixed
+ * engine shape (safeErrorMessage; thrown errors only, never UI toast text). The hash comes from class, code and frames. `at` is the ErrorEvent position, used when the error has no stack.
  */
 export const describeError = (error, fallbackMessage = '', options = {}) => {
   const source = error && typeof error === 'object' ? error : {}
@@ -113,14 +129,11 @@ export const describeError = (error, fallbackMessage = '', options = {}) => {
   if (!frames.length && at && BUNDLE_FILE.test(String(at.file ?? '').split(/[\\/]/u).pop() ?? '') && Number.isInteger(at.line) && at.line > 0) {
     frames.push({ file: String(at.file).split(/[\\/]/u).pop(), line: at.line, ...(Number.isInteger(at.col) && at.col > 0 ? { col: at.col } : {}) })
   }
-  const normalized = message.toLowerCase().replace(/"[^"]*"|'[^']*'|„[^“]*“|«[^»]*»/gu, '').replace(/\d+/gu, '#').replace(/\s+/gu, ' ').trim().slice(0, 300)
-  // Without any message the top frame still groups equal errors.
-  const hash = hashText(normalized || (frames[0] ? `${frames[0].file}:${frames[0].line}` : ''))
+  const msg = options.withMessage ? safeErrorMessage(message) : ''
+  // The hash never sees free text: class, code and frames; without frames the (allow-listed) message tells errors apart.
+  const hash = hashText(`${name}|${code}|${frames.map((frame) => `${frame.file}:${frame.line}`).join('|')}${frames.length ? '' : `|${msg}`}`)
   const described = { class: name, code, frames, hash }
-  if (options.withMessage) {
-    const msg = scrubErrorMessage(message, options.context)
-    if (msg) described.msg = msg
-  }
+  if (msg) described.msg = msg
   return described
 }
 /** Up to 8 frames of the app's own bundle files: { file, line, col? }. */
@@ -200,7 +213,7 @@ export const buildDiagnosticsPayload = (input) => {
         at: Math.round(Number(entry.at) / 1000) * 1000 || 0,
         class: entry.class,
         code: ERROR_CODE.test(entry.code ?? '') ? entry.code : '',
-        ...(typeof entry.msg === 'string' && entry.msg ? { msg: scrubErrorMessage(entry.msg, context) } : {}),
+        ...(safeErrorMessage(entry.msg) ? { msg: safeErrorMessage(entry.msg) } : {}),
         frames: cleanBundleFrames(entry.frames),
         hash: entry.hash,
       }]

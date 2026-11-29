@@ -300,13 +300,15 @@ const main = async () => {
   assert.deepEqual(crash.frames, [{ file: 'index-AbCd1234.js', line: 10 }])
   // Renderer errors keep up to 8 frames with columns and a short message; the ResizeObserver warning is dropped.
   const many = Array.from({ length: 12 }, (_, index) => ({ file: 'index-AbCd1234.js', line: index + 1, col: 4 }))
-  s.service.recordRenderer({ k: 'error', class: 'TypeError', code: '', hash: 'abcdef012345', msg: 'cannot read <path> of "x"', frames: many })
-  s.service.recordRenderer({ k: 'error', class: 'Error', code: '', hash: 'abcdef012346', msg: 'ResizeObserver loop completed with undelivered notifications.', frames: [] })
+  s.service.recordRenderer({ k: 'error', class: 'TypeError', code: '', hash: 'abcdef012345', msg: "Cannot read properties of undefined (reading 'length')", frames: many })
+  s.service.recordRenderer({ k: 'error', class: 'Error', code: '', hash: 'abcdef012346', msg: 'Die Notiz Mein Tagebuch in /home/anna/x.md für anna@example.com', frames: [] })
   const logs = s.service.preview().logs
-  assert.equal(logs.length, 1, 'the ResizeObserver warning is ignored')
+  assert.equal(logs.length, 2)
   assert.equal(logs[0].frames.length, 8)
   assert.equal(logs[0].frames[0].col, 4)
-  assert.ok(!/[\\/"]/u.test(logs[0].msg), 'path separators and quotes never pass the main process')
+  assert.equal(logs[0].msg, "Cannot read properties of undefined (reading 'length')", 'a known engine message passes')
+  assert.equal(logs[1].msg, undefined, 'free text is dropped in the main process')
+  assert.ok(!JSON.stringify(logs).includes('Tagebuch'))
   fs.rmSync(s.dir, { recursive: true, force: true })
 }
 
