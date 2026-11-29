@@ -99,10 +99,15 @@ export const createPdfFindBar = (options: PdfFindBarOptions): PdfFindBar => {
   const pin = () => {
     pinFrame = 0
     const rect = options.area.getBoundingClientRect()
-    host.style.left = `${Math.round(rect.left)}px`
-    host.style.top = `${Math.round(rect.top)}px`
-    host.style.width = `${Math.round(rect.width)}px`
-    host.style.maxHeight = `${Math.round(rect.height)}px`
+    // Only the part of the area that is on screen (a narrow window can clip the area at the right edge).
+    const left = Math.max(0, rect.left)
+    const top = Math.max(0, rect.top)
+    const right = Math.min(window.innerWidth, rect.right)
+    const bottom = Math.min(window.innerHeight, rect.bottom)
+    host.style.left = `${Math.round(left)}px`
+    host.style.top = `${Math.round(top)}px`
+    host.style.width = `${Math.max(0, Math.round(right - left))}px`
+    host.style.maxHeight = `${Math.max(0, Math.round(bottom - top))}px`
   }
   const schedulePin = () => { if (!pinFrame) pinFrame = requestAnimationFrame(pin) }
   const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(schedulePin) : null
