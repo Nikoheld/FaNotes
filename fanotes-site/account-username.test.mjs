@@ -174,8 +174,9 @@ test('a profile claimed with a device secret before is linked to the account whe
   const ownerId = '77'.repeat(16)
   const legacy = await call('PUT', '/api/v1/profile', { action: 'claim', username: 'gustav', ownerId })
   assert.equal(legacy.status, 200)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'publish', username: 'gustav', ownerId, noteCount: 2, dwellMs: 60000, activeDays: ['2026-11-20'] })).status, 200)
   assert.equal(JSON.parse(readFileSync(join(profileDir, 'names', 'gustav.json'), 'utf8')).accountId, undefined)
-  // Somebody else's account of that name cannot claim it without the old secret.
+  // Somebody else's account of that name cannot take a published profile without the old secret.
   const squatter = await register('gustav')
   assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'gustav', ownerId: '88'.repeat(16), viaAccount: true }, squatter.session)).status, 409)
   // With the old secret the claim links the record (no rewrite of its content), and the secret still works.
@@ -184,6 +185,50 @@ test('a profile claimed with a device secret before is linked to the account whe
   assert.equal(record.accountId, squatter.session.accountId)
   assert.equal(record.ownerId, ownerId)
   assert.equal((await call('PUT', '/api/v1/profile', { action: 'publish', username: 'gustav', ownerId, noteCount: 2, dwellMs: 60000, activeDays: ['2026-11-20'] })).status, 200)
+})
+
+test('N1-S2: account usernames with dots and 32 characters are valid profile names', async () => {
+  const long = 'Anna.Maria-Schmidt_Notes.2026-x1'
+  assert.equal(long.length, 32)
+  const user = await register(long)
+  const ownerId = '31'.repeat(16)
+  const claim = await call('PUT', '/api/v1/profile', { action: 'claim', username: long, ownerId, viaAccount: true }, user.session)
+  assert.equal(claim.status, 200, JSON.stringify(claim.body))
+  assert.equal(claim.body.username, long.toLowerCase())
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'a..b', ownerId })).status, 400)
+})
+
+test('N1-S2: an account wins over an unpublished device pre-claim of its username', async () => {
+  const squatterOwner = '41'.repeat(16)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'hanna.k', ownerId: squatterOwner })).status, 200)
+  const hanna = await register('Hanna.K')
+  const ownerId = '42'.repeat(16)
+  const claim = await call('PUT', '/api/v1/profile', { action: 'claim', username: 'hanna.k', ownerId, viaAccount: true }, hanna.session)
+  assert.equal(claim.status, 200, JSON.stringify(claim.body))
+  const record = JSON.parse(readFileSync(join(profileDir, 'names', 'hanna.k.json'), 'utf8'))
+  assert.equal(record.ownerId, ownerId)
+  assert.equal(record.accountId, hanna.session.accountId)
+  // The squatter's secret no longer works for the name.
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'publish', username: 'hanna.k', ownerId: squatterOwner, noteCount: 1, dwellMs: 60000, activeDays: ['2026-11-20'] })).status, 409)
+})
+
+test('N1-S3: a username freed by account deletion does not inherit the old account share identity', async () => {
+  const first = await register('ivo.meier')
+  const id = writeShare([])
+  const joined = await join_(id, { name: 'ivo.meier', viaAccount: true }, first.session)
+  assert.equal(joined.status, 200)
+  assert.equal(storedEditors(id)[0].accountId, first.session.accountId)
+  const removed = await call('DELETE', '/api/v1/sync/account', { authKey: first.authKey }, first.session)
+  assert.equal(removed.status, 204, JSON.stringify(removed.body))
+  const second = await register('ivo.meier')
+  assert.notEqual(second.session.accountId, first.session.accountId)
+  const again = await join_(id, { name: 'ivo.meier', viaAccount: true }, second.session)
+  assert.equal(again.status, 409, 'the new account is not the old accountVerified person')
+  assert.equal(storedEditors(id)[0].accountId, first.session.accountId)
+  // Entries stored before the id existed bind on the next matching join (no regression for live shares).
+  const legacyId = writeShare([{ name: 'ivo.meier', account: 'ivo.meier', accountVerified: true }])
+  assert.equal((await join_(legacyId, { name: 'ivo.meier', viaAccount: true }, second.session)).status, 200)
+  assert.equal(storedEditors(legacyId)[0].accountId, second.session.accountId)
 })
 
 test('profile names without an account request behave as before', async () => {

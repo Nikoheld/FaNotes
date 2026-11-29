@@ -12,6 +12,8 @@ on:
       - 'fanotes/src/lib/calendarModel.ts'
       - 'fanotes/src/lib/bugReport.ts'
       - 'fanotes/scripts/check-calendar-recurrence.mjs'
+      - 'fanotes/scripts/check-ics-import.mjs'
+      - 'fanotes/src/lib/icsCalendar.ts'
       - 'fanotes/scripts/check-bug-report-submit.mjs'
       - '.github/workflows/data-integrity.yml'
   workflow_dispatch:
@@ -36,4 +38,5 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: node --test ../fanotes-site/homework-api.test.mjs ../fanotes-site/bug-report-api.test.mjs
       - run: npm run check:calendar-recurrence
+      - run: npm run check:ics-import
       - run: node scripts/check-bug-report-submit.mjs
