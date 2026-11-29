@@ -734,6 +734,7 @@ export function PdfNoteView({
     setToolbarHost((current) => (current === live ? current : live))
   })
   const [pageDraft, setPageDraft] = useState('1')
+  const pageInputRef = useRef<HTMLInputElement>(null)
   const [rotation, setRotation] = useState(() => loadPdfTurn(path))
   const [frame, setFrame] = useState<PdfFrame | null>(() => knownPdfFrame(path, frameMode))
   const legacyFrame = frame === 'legacy'
@@ -1341,6 +1342,11 @@ export function PdfNoteView({
       find.openBar()
       return
     }
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'g') {
+      event.preventDefault()
+      pageInputRef.current?.focus()
+      return
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'h') {
       event.preventDefault()
       find.openBar(undefined, undefined, true)
@@ -1545,11 +1551,16 @@ export function PdfNoteView({
         </span>
         <span className="pdf-note-pager">
           <button type="button" aria-label="Vorherige Seite" disabled={!pdf || currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)}><ChevronUp size={14} /></button>
-          <form onSubmit={(event) => { event.preventDefault(); scrollToPage(Number(pageDraft) || 1) }}>
+          <form onSubmit={(event) => { event.preventDefault(); scrollToPage(Number(pageDraft) || 1); pageInputRef.current?.blur(); viewRef.current?.focus() }}>
             <input
               value={pageDraft}
               onChange={(event) => setPageDraft(event.target.value.replace(/[^\d]/gu, ''))}
+              ref={pageInputRef}
               aria-label="Seitennummer"
+              title="Gehe zu Seite (Strg+G)"
+              onFocus={(event) => event.currentTarget.select()}
+              onBlur={() => window.setTimeout(() => setPageDraft(String(currentPageRef.current)), 0)}
+              onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); event.currentTarget.blur(); viewRef.current?.focus() } }}
               inputMode="numeric"
               disabled={!pdf}
             />
@@ -1590,7 +1601,7 @@ export function PdfNoteView({
       </header>
 
       {organizerOpen && pdf && onPagesOrganized ? (
-        <PdfPageOrganizer pdf={pdf} path={path} title={title} onClose={() => setOrganizerOpen(false)} onCreated={(created) => { setOrganizerOpen(false); onPagesOrganized(created) }} />
+        <PdfPageOrganizer pdf={pdf} path={path} title={title} currentPage={currentPage} onClose={() => setOrganizerOpen(false)} onCreated={(created) => { setOrganizerOpen(false); onPagesOrganized(created) }} />
       ) : null}
 
     </>
