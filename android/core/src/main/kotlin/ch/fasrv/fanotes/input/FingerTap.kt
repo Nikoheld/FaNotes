@@ -24,3 +24,6 @@ fun classifyFingerTap(maxFingers: Int, durationMs: Long, travelPx: Float, slopPx
 
 /** Setting `finger-tap-gestures`: on unless the user turned it off. */
 fun fingerTapGesturesEnabled(raw: String?): Boolean = raw != "off"
+
+/** A swipe to the next or previous note needs a one-finger gesture; lifting after a pinch or two-finger pan is not one. */
+fun swipeNoteAllowed(peakFingers: Int): Boolean = peakFingers <= 1
