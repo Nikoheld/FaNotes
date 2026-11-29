@@ -92,6 +92,7 @@ import { errorLocation, friendlyFileError, sanitizeToastMessage } from './lib/fi
 import { officeKindOfPath } from './lib/officeFiles'
 import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
+import { appendQuestionCard, cardsFromMarkdown, clozeFromSelection, dueCards, splitTermDefinition } from './lib/flashcards'
 import { companionNotePath, emptyFamdPayload, famdEncodingForSave, inkHasMarks, isNoteFileName, isPdfNotePath, parseFamd, readPageStatsFromNote, serializeFamd, stripFamdPayload, writePageStatsIntoNote } from './lib/famd'
 import { inkJsonForRewrite } from './lib/packedInk'
 import { createAppAddonBridge, safeSettingsView, type AppAddonDeps } from './lib/addons/appBridge'
@@ -3600,6 +3601,30 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!inserted) toast('Das Datum konnte nicht eingefügt werden.', 'error')
   }, [toast])
 
+  /** One-step flashcard from the editor selection: "Term: definition" or a fill-in-the-blank card. */
+  const addCardFromSelection = useCallback((kind: 'pair' | 'cloze') => {
+    const path = commandNotePath()
+    const editor = commandEditor()
+    if (!path || isPdfNotePath(path) || !editor) {
+      toast('Öffne eine Markdown-Notiz und markiere Text für die Karteikarte.', 'info')
+      return
+    }
+    editor.flushChanges()
+    const text = editor.getText()
+    const selection = editor.getSelection()
+    if (!selection || selection.to <= selection.from || text == null) {
+      toast('Markiere zuerst Text für die Karteikarte.', 'info')
+      return
+    }
+    const card = kind === 'cloze' ? clozeFromSelection(text, selection.from, selection.to) : splitTermDefinition(selection.text)
+    if (!card) {
+      toast(kind === 'cloze' ? 'Markiere ein Wort oder eine Wendung innerhalb eines Satzes.' : 'Markiere „Begriff: Definition“ oder nutze die Lückenkarte.', 'info')
+      return
+    }
+    updateContentFor(path, appendQuestionCard(text, card.front, card.back))
+    toast('Karteikarte unter „Lernfragen“ angelegt.', 'success')
+  }, [toast, updateContentFor])
+
   const toggleTask = useCallback(() => {
     const path = commandNotePath()
     if (!path || isPdfNotePath(path)) {
@@ -6889,7 +6914,9 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'overview', label: 'Vault-Übersicht', detail: 'Ordner und offene Notizen überblicken', group: 'Navigation', icon: <Network size={15} />, run: openOverview },
     { id: 'study', label: 'Lernzeit', detail: 'Zeit, Tippen und Handschrift je Fach, nur lokal', group: 'Ansicht', keywords: 'statistik lernen heatmap', icon: <BarChart3 size={15} />, run: () => { setStudyOpen(true); setOverviewOpen(false); setHomeworkOpen(false); setCalendarOpen(false); setGlyphenWerkOpen(false) } },
     ...(pdfSide.available ? [{ id: 'pdf-side-pages', label: pdfSide.shown ? 'Leere Seiten daneben ausblenden' : 'Leere Seiten daneben', detail: 'Neben jeder PDF-Seite eine leere Schreibseite gleicher Grösse', group: 'Ansicht', keywords: 'pdf leer seite daneben rechts notizen schreiben platz side blank page', icon: <SquareSplitHorizontal size={15} />, run: () => { if (isPdfActive) void pdfSide.toggle(); else toast('Öffne zuerst ein PDF.', 'info') } }] : []),
-    { id: 'flashcards', label: 'Karteikarten', detail: 'Lernfragen dieser Notiz wiederholen', group: 'Lernen', keywords: 'flashcards karten spaced', icon: <Sparkles size={15} />, run: () => { editorRef.current?.flushChanges(); setCardsOpen(true) } },
+    { id: 'flashcard-from-selection', label: 'Karteikarte aus Auswahl', detail: 'Markierter „Begriff: Definition“ wird Frage und Antwort', group: 'Lernen', keywords: 'flashcard karteikarte auswahl begriff definition', icon: <Sparkles size={15} />, run: () => addCardFromSelection('pair') },
+    { id: 'flashcard-cloze', label: 'Lückenkarte aus Auswahl', detail: 'Markiertes Wort im Satz wird zur Lücke', group: 'Lernen', keywords: 'cloze lücke lückentext karteikarte', icon: <Sparkles size={15} />, run: () => addCardFromSelection('cloze') },
+    { id: 'flashcards', label: 'Karteikarten', detail: activeTab && !isPdfNotePath(activeTab.path) && (activeTab.content.includes('Lernfragen') || activeTab.content.includes('fanotes-cards')) ? `Lernfragen dieser Notiz wiederholen · ${dueCards(cardsFromMarkdown(activeTab.content)).length} fällig` : 'Lernfragen dieser Notiz wiederholen', group: 'Lernen', keywords: 'flashcards karten spaced', icon: <Sparkles size={15} />, run: () => { editorRef.current?.flushChanges(); setCardsOpen(true) } },
     ...NOTE_TEMPLATES.map((german) => {
       const template = localizeTemplate(german, getUiLanguage())
       return {
@@ -6949,7 +6976,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is

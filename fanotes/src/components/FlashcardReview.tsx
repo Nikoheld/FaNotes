@@ -1,10 +1,10 @@
-import { Layers } from 'lucide-react'
+import { Download, Layers, Undo2, Upload } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type HTMLAttributes } from 'react'
 import { DialogFrame } from './DialogFrame'
 import { bindHandGestures } from '../../../src/lib/handGestures'
 import { getUiLanguage } from '../i18n'
 import { VaultImg } from './study/VaultImg'
-import { applyReview, cardsFromMarkdown, dueCards, reviewQueue, type FlashGrade } from '../lib/flashcards'
+import { appendQuestionCard, applyReview, cardsFromMarkdown, cardsToTsv, dueCards, gradePreviewDays, parseCardsTsv, reviewQueue, type FlashGrade } from '../lib/flashcards'
 
 const COPY = {
   de: {
@@ -20,6 +20,16 @@ const COPY = {
     good: 'Gut',
     easy: 'Leicht',
     status: (due: number, total: number) => `${due} fällig · ${total} Karten · Wiederholung bleibt in der Notiz.`,
+    progress: (done: number, left: number) => `${done} erledigt · ${left} offen`,
+    allDone: (done: number) => `Geschafft: ${done} ${done === 1 ? 'Karte' : 'Karten'} wiederholt.`,
+    undo: 'Letzte Antwort rückgängig (Z)',
+    undone: 'Rückgängig gemacht.',
+    exportTsv: 'Als TSV exportieren (Anki)',
+    importTsv: 'TSV oder CSV importieren',
+    imported: (count: number) => `${count} Karten importiert.`,
+    importNone: 'Keine Karten in der Datei gefunden.',
+    today: 'heute',
+    days: (count: number) => `${count} T`,
   },
   en: {
     kicker: 'Flashcards',
@@ -34,6 +44,16 @@ const COPY = {
     good: 'Good',
     easy: 'Easy',
     status: (due: number, total: number) => `${due} due · ${total} cards · The schedule stays in the note.`,
+    progress: (done: number, left: number) => `${done} done · ${left} left`,
+    allDone: (done: number) => `All done: ${done} ${done === 1 ? 'card' : 'cards'} reviewed.`,
+    undo: 'Undo last answer (Z)',
+    undone: 'Undone.',
+    exportTsv: 'Export as TSV (Anki)',
+    importTsv: 'Import TSV or CSV',
+    imported: (count: number) => `${count} cards imported.`,
+    importNone: 'No cards found in the file.',
+    today: 'today',
+    days: (count: number) => `${count} d`,
   },
 }
 
@@ -56,11 +76,21 @@ export function FlashcardReview({
   const [source, setSource] = useState(markdown)
   const [revealed, setRevealed] = useState(false)
   const [later, setLater] = useState<string[]>([])
+  const [reviewed, setReviewed] = useState(0)
+  const [notice, setNotice] = useState('')
+  const undoStack = useRef<Array<{ source: string; later: string[] }>>([])
+  const importRef = useRef<HTMLInputElement>(null)
   const dialogRef = useRef<HTMLElement>(null)
   const cards = useMemo(() => cardsFromMarkdown(source), [source])
   const due = useMemo(() => dueCards(cards), [cards])
   const queue = useMemo(() => reviewQueue(due, later), [due, later])
   const card = queue[0]
+  const preview = (value: FlashGrade) => {
+    if (!card) return ''
+    const days = gradePreviewDays(card, value)
+    return days <= 0 ? copy.today : copy.days(days)
+  }
+  const total = reviewed + queue.length
   const cardRef = useRef(card)
   const revealedRef = useRef(revealed)
   cardRef.current = card
@@ -70,6 +100,9 @@ export function FlashcardReview({
     if (!card) return
     const id = card.id
     const next = applyReview(source, id, value)
+    undoStack.current.push({ source, later })
+    setReviewed((count) => count + 1)
+    setNotice('')
     setSource(next)
     setRevealed(false)
     onSave(next)
@@ -78,8 +111,45 @@ export function FlashcardReview({
       return value === 'again' ? [...without, id] : without
     })
   }
+  const undo = () => {
+    const previous = undoStack.current.pop()
+    if (!previous) return
+    setSource(previous.source)
+    setLater(previous.later)
+    setRevealed(false)
+    setReviewed((count) => Math.max(0, count - 1))
+    setNotice(copy.undone)
+    onSave(previous.source)
+  }
+  const undoRef = useRef(undo)
+  undoRef.current = undo
   const gradeRef = useRef(grade)
   gradeRef.current = grade
+
+  const exportDeck = () => {
+    const blob = new Blob([cardsToTsv(cards)], { type: 'text/tab-separated-values;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${title.replace(/[\\/:*?"<>|]+/gu, '_').trim() || 'karteikarten'}.tsv`
+    document.body.append(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
+  }
+  const importDeck = (file: File | undefined) => {
+    if (!file) return
+    void file.text().then((text) => {
+      const known = new Set(cards.map((item) => item.front))
+      const rows = parseCardsTsv(text).filter((row) => !known.has(row.front))
+      if (!rows.length) { setNotice(copy.importNone); return }
+      const next = rows.reduce((markdown, row) => appendQuestionCard(markdown, row.front, row.back), source)
+      undoStack.current = []
+      setSource(next)
+      onSave(next)
+      setNotice(copy.imported(rows.length))
+    }).catch(() => setNotice(copy.importNone))
+  }
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
@@ -112,6 +182,11 @@ export function FlashcardReview({
       const target = event.target as HTMLElement | null
       if (target?.closest('textarea, input, [contenteditable="true"]')) return
       if (event.metaKey || event.ctrlKey || event.altKey) return
+      if ((event.key === 'z' || event.key === 'Z') && undoStack.current.length) {
+        event.preventDefault()
+        undoRef.current()
+        return
+      }
       if (!cardRef.current) return
       if (!revealedRef.current) {
         if (event.key === ' ' || event.key === 'Enter') {
@@ -143,23 +218,31 @@ export function FlashcardReview({
       dialogRef={dialogRef}
       dialogProps={{ 'data-hand-gesture-root': '' } as HTMLAttributes<HTMLElement>}
     >
-      {!card && <p className="history-empty">{cards.length ? copy.noneDue : copy.none}</p>}
+      {!card && <p className="history-empty">{reviewed ? copy.allDone(reviewed) : cards.length ? copy.noneDue : copy.none}</p>}
       {card && (
         <div className="flashcard-dialog__card">
+          <div className="flashcard-dialog__progress" role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={reviewed} aria-label={copy.progress(reviewed, queue.length)}><span style={{ width: `${total ? Math.round((reviewed / total) * 100) : 0}%` }} /></div>
           <strong className="flashcard-dialog__front">{card.front}</strong>
           {card.frontImage && <VaultImg className="lw-card-image" src={card.frontImage} draggable={false} />}
           {revealed ? <p className="flashcard-dialog__back">{card.back || copy.noAnswer}</p> : <button type="button" className="secondary-button" data-autofocus="" title={copy.showHint} onClick={() => setRevealed(true)}>{copy.show}</button>}
           {revealed && (
             <div className="flashcard-dialog__grades">
-              <button type="button" className="secondary-button" title="1" onClick={() => grade('again')}>{copy.again}</button>
-              <button type="button" className="secondary-button" title="2" onClick={() => grade('hard')}>{copy.hard}</button>
-              <button type="button" className="primary-button" title="3" onClick={() => grade('good')}>{copy.good}</button>
-              <button type="button" className="primary-button" title="4" onClick={() => grade('easy')}>{copy.easy}</button>
+              <button type="button" className="secondary-button" title="1" onClick={() => grade('again')}>{copy.again}<small className="flashcard-dialog__interval">{preview('again')}</small></button>
+              <button type="button" className="secondary-button" title="2" onClick={() => grade('hard')}>{copy.hard}<small className="flashcard-dialog__interval">{preview('hard')}</small></button>
+              <button type="button" className="primary-button" title="3" onClick={() => grade('good')}>{copy.good}<small className="flashcard-dialog__interval">{preview('good')}</small></button>
+              <button type="button" className="primary-button" title="4" onClick={() => grade('easy')}>{copy.easy}<small className="flashcard-dialog__interval">{preview('easy')}</small></button>
             </div>
           )}
-          <small>{copy.status(due.length, cards.length)}</small>
+          <small>{reviewed ? copy.progress(reviewed, queue.length) : copy.status(due.length, cards.length)}</small>
         </div>
       )}
+      <div className="flashcard-dialog__tools">
+        <button type="button" className="icon-button" title={copy.undo} aria-label={copy.undo} disabled={!undoStack.current.length} onClick={undo}><Undo2 size={15} /></button>
+        <button type="button" className="icon-button" title={copy.exportTsv} aria-label={copy.exportTsv} disabled={!cards.length} onClick={exportDeck}><Download size={15} /></button>
+        <button type="button" className="icon-button" title={copy.importTsv} aria-label={copy.importTsv} onClick={() => importRef.current?.click()}><Upload size={15} /></button>
+        <input ref={importRef} type="file" accept=".tsv,.csv,.txt,text/tab-separated-values,text/csv,text/plain" hidden onChange={(event) => { importDeck(event.target.files?.[0]); event.target.value = '' }} />
+        {notice && <small role="status">{notice}</small>}
+      </div>
     </DialogFrame>
   )
 }
