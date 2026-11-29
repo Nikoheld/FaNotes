@@ -63,7 +63,22 @@ const firstFreeName = (desiredName, occupied, taken = () => false) => {
   throw new Error('Es konnte kein eindeutiger Name erzeugt werden.')
 }
 
+/**
+ * True when a new prose note or PDF called `candidateName` would share its `.famd` with a note that is
+ * already there: its own `.famd`, or a prose note / PDF with the same stem. `occupied` holds NFC
+ * lowercase basenames.
+ */
+const stemGroupTaken = (candidateName, occupied) => {
+  const extension = extensionOf(candidateName)
+  if (!['.md', '.markdown', '.pdf'].includes(extension)) return false
+  const stem = String(candidateName).slice(0, -extension.length)
+  return ['.famd', '.md', '.markdown', '.pdf']
+    .filter((other) => other !== extension)
+    .some((other) => occupied.has(lowerName(`${stem}${other}`)))
+}
+
 module.exports = {
+  stemGroupTaken,
   companionDestinationNames,
   companionNameTaken,
   companionPaths,

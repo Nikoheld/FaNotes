@@ -1472,6 +1472,105 @@ try {
     rmSync(root, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }); rmSync(userData, { recursive: true, force: true })
   }
 
+  // ── Bug hunt 2: data integrity ─────────────────────────────────────────
+  {
+    const hostP = createFakeHost('hunt-p')
+    const hostQ = createFakeHost('hunt-q')
+    const P = createEngine(hostP, 'Laptop')
+    const Q = createEngine(hostQ, 'Tablet')
+    await P.engine.register('hunt2@example.com', 'korrektes pferd batterie')
+    await Q.engine.login('hunt2@example.com', 'korrektes pferd batterie')
+    const rename = (host, from, to) => { const file = host.files.get(from); host.files.delete(from); host.put(to, file.bytes) }
+
+    // Y1: a note moved in the app takes its .famd companion along; only the main path is marked deleted.
+    hostP.put('Y1/Alt.md', '# Alt\n\nText der Notiz.')
+    hostP.put('Y1/Alt.famd', '{"schema":"fanotes-famd-v1","note":"alt"}')
+    await P.engine.syncNow()
+    await Q.engine.syncNow()
+    assert.ok(hostQ.files.has('Y1/Alt.famd'))
+    rename(hostP, 'Y1/Alt.md', 'Y1/Neu.md')
+    rename(hostP, 'Y1/Alt.famd', 'Y1/Neu.famd')
+    P.engine.markDeleted('Y1/Alt.md')
+    await P.engine.syncNow()
+    assert.ok(!hostP.files.has('Y1/Alt.famd'), 'Y1: the moved companion is not downloaded again')
+    await Q.engine.syncNow()
+    assert.deepEqual([...hostQ.files.keys()].filter((path) => path.startsWith('Y1/')).sort(), ['Y1/Neu.famd', 'Y1/Neu.md'], 'Y1: the other device sees the move, no orphan companion')
+    // Trash: the same from the .famd side (its prose companion).
+    hostP.files.delete('Y1/Neu.md'); hostP.files.delete('Y1/Neu.famd')
+    P.engine.markDeleted('Y1/Neu.famd')
+    await P.engine.syncNow()
+    assert.deepEqual([...hostP.files.keys()].filter((path) => path.startsWith('Y1/')), [], 'Y1: a trashed note stays gone with its companion')
+    await Q.engine.syncNow()
+    assert.deepEqual([...hostQ.files.keys()].filter((path) => path.startsWith('Y1/')), [])
+
+    // Y3: a rename outside the app (same bytes under a new name) is a rename, not a duplicate.
+    const bodyY3 = `# Extern\n\n${'Zeile mit Inhalt. '.repeat(20)}`
+    hostP.put('Y3/Eins.md', bodyY3)
+    hostP.put('Y3/Zwei.md', `${bodyY3} zwei`)
+    await P.engine.syncNow()
+    await Q.engine.syncNow()
+    rename(hostP, 'Y3/Eins.md', 'Y3/Umbenannt.md')
+    await P.engine.syncNow()
+    assert.deepEqual([...hostP.files.keys()].filter((path) => path.startsWith('Y3/')).sort(), ['Y3/Umbenannt.md', 'Y3/Zwei.md'], 'Y3: no copy under the old name')
+    await Q.engine.syncNow()
+    assert.deepEqual([...hostQ.files.keys()].filter((path) => path.startsWith('Y3/')).sort(), ['Y3/Umbenannt.md', 'Y3/Zwei.md'], 'Y3: the other device follows the rename')
+    // A vanished file without a matching new file is still restored.
+    hostP.files.delete('Y3/Zwei.md')
+    await P.engine.syncNow()
+    assert.equal(hostP.text('Y3/Zwei.md'), `${bodyY3} zwei`, 'Y3: a plain vanish is restored')
+    // Different content under a new name is not a rename: the old file comes back and the new one is uploaded.
+    rename(hostP, 'Y3/Zwei.md', 'Y3/Anders.md')
+    hostP.put('Y3/Anders.md', `${bodyY3} anders`)
+    await P.engine.syncNow()
+    assert.equal(hostP.text('Y3/Zwei.md'), `${bodyY3} zwei`, 'Y3: no match, the old file is restored')
+    assert.equal(hostP.text('Y3/Anders.md'), `${bodyY3} anders`)
+
+    // Y4: the retry list keeps far more than 200 skipped notes (each one is a note nobody else will list again).
+    {
+      const probe = createEngine(createFakeHost('hunt-skip'), 'Probe').engine
+      probe.state = { version: 1, accountId: 'x', cursor: 0, lastSyncAt: null, files: {}, conflicts: [], pendingDeletes: [], skipped: [] }
+      for (let index = 0; index < 600; index += 1) probe.rememberSkip({ id: `id${index}`, revision: index + 1, deleted: false, size: 1, sha256: 'a', meta: 'm', updatedAt: '', deviceId: 'd' })
+      assert.equal(probe.state.skipped.length, 600, 'Y4: 600 skipped notes are all kept')
+      assert.equal(probe.state.skipped[0].id, 'id0')
+    }
+
+    // Y5: a save that lands while the conflict copy is written defers the note; no extra copy stays behind.
+    {
+      hostP.put('Y5/Note.md', '# Y5\n\nBasis.')
+      await P.engine.syncNow()
+      await Q.engine.syncNow()
+      hostP.put('Y5/Note.md', '# Y5\n\nVom Laptop geaendert.')
+      hostQ.put('Y5/Note.md', '# Y5\n\nAuf dem Tablet geaendert.')
+      await P.engine.syncNow()
+      const baseWrite = hostQ.write
+      let armed = true
+      hostQ.write = async (path, bytes, mtimeMs) => {
+        const stat = await baseWrite(path, bytes, mtimeMs)
+        if (armed && path.includes('Konflikt')) { armed = false; hostQ.put('Y5/Note.md', '# Y5\n\nNoch einmal auf dem Tablet geaendert.') }
+        return stat
+      }
+      await Q.engine.syncNow()
+      hostQ.write = baseWrite
+      await Q.engine.syncNow()
+      await P.engine.syncNow()
+      const copies = [...hostQ.files.keys()].filter((path) => path.startsWith('Y5/') && path.includes('Konflikt'))
+      assert.equal(copies.length, 1, 'Y5: exactly one conflict copy')
+      assert.equal(hostQ.text(copies[0]), '# Y5\n\nNoch einmal auf dem Tablet geaendert.', 'Y5: the copy holds the newest local text')
+      assert.equal(Q.events.conflicts.filter((conflict) => conflict.path === 'Y5/Note.md').length, 1, 'Y5: one conflict entry')
+    }
+
+    // Y7: signing in again with the same files on the device makes no conflict copies (identical notes match by content).
+    {
+      const before = [...hostQ.files.keys()].filter((path) => path.includes('Konflikt')).length
+      await Q.engine.logout()
+      await Q.engine.login('hunt2@example.com', 'korrektes pferd batterie')
+      await Q.engine.syncNow()
+      assert.equal([...hostQ.files.keys()].filter((path) => path.includes('Konflikt')).length, before, 'Y7: no conflict copies after signing in again')
+    }
+    P.engine.dispose()
+    Q.engine.dispose()
+  }
+
   const appSource = read('src/App.tsx')
   assert.match(appSource, /useSyncExternalStore\(syncEngine\.subscribe, syncEngine\.getState, syncEngine\.getState\)/u)
   assert.match(appSource, /syncEngine\.notifyLocalChange\(\)/u, 'saves kick the engine')

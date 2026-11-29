@@ -13,7 +13,8 @@ assert.ok(start > 0, 'handleKeyboard exists')
 const handler = board.slice(start, board.indexOf('const requestTraining', start))
 
 // Tool keys: plain letters only, never while typing in a field, never with a modifier.
-assert.match(handler, /const typing = keyTarget instanceof HTMLElement && \(keyTarget\.isContentEditable \|\| \/\^\(INPUT\|TEXTAREA\|SELECT\)\$\/\.test\(keyTarget\.tagName\)\)/)
+assert.match(handler, /const typing = keyTarget instanceof HTMLElement && \(keyTarget\.isContentEditable \|\| \/\^\(TEXTAREA\|SELECT\)\$\/\.test\(keyTarget\.tagName\)/)
+assert.match(handler, /keyTarget instanceof HTMLInputElement && !\/\^\(range\|color\|checkbox\|radio\|button/, 'sliders and colour pickers are not text fields')
 assert.match(handler, /!typing && !event\.ctrlKey && !event\.metaKey && !event\.altKey && !event\.shiftKey && !event\.repeat/)
 assert.match(handler, /toolKey === 'p'[^\n]*activateWriting\(\)/)
 assert.match(handler, /toolKey === 'e'[^\n]*activateEraser\(\)/)

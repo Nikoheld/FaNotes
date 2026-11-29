@@ -273,3 +273,93 @@ export const sanitizeSharePersonName = (value) => {
   if (typeof value !== 'string') return ''
   return value.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 80)
 }
+
+// ── Live co-editing helpers (share-live.mjs on the server, publicShareLive.ts on the desktop) ──
+
+/** Lines with their own line break, so joining the pieces gives the text back exactly. */
+const linePieces = (text) => String(text ?? '').match(/[^\n]*\n|[^\n]+$/gu) ?? []
+
+const shrinkEdit = (before, from, to, insert) => {
+  const old = before.slice(from, to)
+  const limit = Math.min(old.length, insert.length)
+  let prefix = 0
+  while (prefix < limit && old.charCodeAt(prefix) === insert.charCodeAt(prefix)) prefix += 1
+  if (prefix > 0 && prefix < limit && old.charCodeAt(prefix) >= 0xdc00 && old.charCodeAt(prefix) <= 0xdfff) prefix -= 1
+  let suffix = 0
+  while (
+    suffix < limit - prefix
+    && old.charCodeAt(old.length - 1 - suffix) === insert.charCodeAt(insert.length - 1 - suffix)
+  ) suffix += 1
+  if (suffix > 0 && suffix < limit - prefix) {
+    const code = old.charCodeAt(old.length - suffix)
+    if (code >= 0xdc00 && code <= 0xdfff) suffix -= 1
+  }
+  return { from: from + prefix, to: to - suffix, insert: insert.slice(prefix, insert.length - suffix) }
+}
+
+/**
+ * The edits that turn `before` into `after`, one per changed run of lines, in ascending order and in
+ * `before` offsets (apply them from the last to the first). Applying a change this way leaves the
+ * untouched lines alone, so a concurrent edit elsewhere in a live document is not deleted and retyped.
+ */
+export const textEdits = (before, after) => {
+  const left = String(before ?? '')
+  const right = String(after ?? '')
+  if (left === right) return []
+  const leftPieces = linePieces(left)
+  const rightPieces = linePieces(right)
+  const pairs = alignment(leftPieces, rightPieces)
+  if (!pairs) return [shrinkEdit(left, 0, left.length, right)]
+  const leftStart = [0]
+  for (const piece of leftPieces) leftStart.push(leftStart[leftStart.length - 1] + piece.length)
+  const anchors = [[-1, -1], ...pairs, [leftPieces.length, rightPieces.length]]
+  const edits = []
+  for (let index = 0; index < anchors.length - 1; index += 1) {
+    const fromPiece = anchors[index][0] + 1
+    const toPiece = anchors[index + 1][0]
+    const insert = rightPieces.slice(anchors[index][1] + 1, anchors[index + 1][1]).join('')
+    const from = leftStart[fromPiece]
+    const to = leftStart[toPiece]
+    if (from === to && !insert) continue
+    if (left.slice(from, to) === insert) continue
+    edits.push(shrinkEdit(left, from, to, insert))
+  }
+  return edits
+}
+
+/** Applies `textEdits` output to a string (for tests and for callers without a live document). */
+export const applyTextEdits = (text, edits) => {
+  let out = String(text ?? '')
+  for (let index = edits.length - 1; index >= 0; index -= 1) {
+    const edit = edits[index]
+    out = out.slice(0, edit.from) + edit.insert + out.slice(edit.to)
+  }
+  return out
+}
+
+/**
+ * Two copies without a known common ancestor: keep every line of both. Lines only one side has stay,
+ * in place; where both changed the same lines, the shared copy's lines come first, then this side's.
+ * A copy that only grew (the usual case: one person kept typing while offline) comes out unchanged.
+ */
+export const mergeShareTextWithoutBase = (shared, local) => {
+  const sharedText = String(shared ?? '').replace(/\r\n/gu, '\n')
+  const localText = String(local ?? '').replace(/\r\n/gu, '\n')
+  if (sharedText === localText || !localText) return sharedText
+  if (!sharedText) return localText
+  const sharedLines = linesOf(sharedText)
+  const hunks = hunksOf(sharedLines, linesOf(localText))
+  if (!hunks) return `${sharedText}\n${localText}`
+  const out = []
+  let cursor = 0
+  for (const hunk of hunks) {
+    out.push(...sharedLines.slice(cursor, hunk.baseStart))
+    // Lines only the shared copy has stay; a blank line is not content and may go.
+    const removed = sharedLines.slice(hunk.baseStart, hunk.baseEnd).filter((line) => line.trim())
+    out.push(...removed)
+    for (const line of hunk.lines) if (!removed.includes(line) || !line.trim()) out.push(line)
+    cursor = hunk.baseEnd
+  }
+  out.push(...sharedLines.slice(cursor))
+  return out.join('\n')
+}
