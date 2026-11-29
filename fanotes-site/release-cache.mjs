@@ -42,8 +42,8 @@ export const createReleaseCache = (load, ttlMs, now = Date.now, {
     }
     const kept = snapshots.get(channel)
     if (kept) {
-      // Look again after staleRetryMs, not after a whole TTL.
-      snapshots.set(channel, { at: Math.min(kept.at, now() - ttlMs + staleRetryMs), value: kept.value })
+      // Look again after staleRetryMs, not after a whole TTL and not on every request (keeping the old `at` would stay stale).
+      snapshots.set(channel, { at: now() - ttlMs + staleRetryMs, value: kept.value })
       return kept.value
     }
     let stored = null

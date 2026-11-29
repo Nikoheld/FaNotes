@@ -19,6 +19,15 @@ try {
   assert.equal(names.resolveUsername(null, { deviceUsername: 'an' }).source, 'none', 'a half-typed name is not a name')
   assert.equal(names.sanitizeDeviceUsername('a\u0000b\n'), 'ab')
   assert.equal(names.sanitizeDeviceUsername('x'.repeat(50)).length, 32)
+  assert.equal(names.sanitizeDeviceUsername(`${'a'.repeat(31)} b`), 'a'.repeat(31), 'no trailing space when the cut lands on a space')
+  {
+    const search = await vite.ssrLoadModule('/src/lib/settingsSearch.ts')
+    for (const id of ['settings-sync-status', 'settings-sync-devices', 'settings-sync-shares', 'settings-sync-password', 'settings-sync-delete']) {
+      assert.equal(search.settingsSearchTargetAvailable(id, false), false, `${id} does not exist signed out`)
+      assert.equal(search.settingsSearchTargetAvailable(id, true), true)
+    }
+    for (const id of ['settings-sync-account', 'settings-profile', 'settings-surface']) assert.equal(search.settingsSearchTargetAvailable(id, false), true, id)
+  }
   assert.deepEqual(names.shareIdentityFor(null, { deviceUsername: 'fabio.d' }), { name: 'fabio.d' }, 'a device name joins unverified')
   assert.equal(names.shareIdentityFor(null, {}), null)
 
@@ -46,7 +55,8 @@ try {
 
   // The public page name: the account's username when it fits, else the earlier claimed one.
   assert.deepEqual(names.publicProfileNameFor({ username: 'Anna_F' }, mixed), { name: 'anna_f', viaAccount: true })
-  assert.equal(names.publicProfileNameFor({ username: 'Anna.F' }, mixed), null, 'a dot does not fit the public page')
+  assert.deepEqual(names.publicProfileNameFor({ username: 'Anna.F' }, mixed), { name: 'anna.f', viaAccount: true }, 'a dot fits the public page (N1-S2)')
+  assert.deepEqual(names.publicProfileNameFor({ username: 'A'.repeat(32) }, mixed), { name: 'a'.repeat(32), viaAccount: true })
   assert.deepEqual(names.publicProfileNameFor(null, mixed), { name: 'fabio', viaAccount: false })
   assert.equal(names.publicProfileNameFor(null, {}), null)
 

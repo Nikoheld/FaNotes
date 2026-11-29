@@ -775,6 +775,11 @@ class InkSurfaceView @JvmOverloads constructor(
         }
     }
 
+    /** Four-finger tap: back to fit (PDF: page width, notes: 100 %) without moving the scroll position. */
+    fun resetZoomGesture() {
+        if (pageFrames.isNotEmpty()) applyPdfCamera("fit-width") else setCameraZoom(1f)
+    }
+
     fun setCameraZoom(value: Float) {
         zoom = clampZoom(value)
         settleZoom()

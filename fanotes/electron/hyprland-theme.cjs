@@ -155,20 +155,25 @@ function resolveVars(value, vars) {
   return out
 }
 
+const MAX_LINE_CHARS = 2000
+
 /** Parses hyprlang text into variables, border colours, rounding and source lines. Never throws. */
 function parseHyprlang(text, into = { vars: {}, activeBorder: null, inactiveBorder: null, rounding: null, sources: [] }) {
   const lines = String(text).slice(0, MAX_FILE_BYTES).split(/\r?\n/u)
   const section = []
   for (const raw of lines.slice(0, 5000)) {
+    if (raw.length > MAX_LINE_CHARS) continue
     const line = raw.replace(/(^|\s)#(?![0-9a-f]{3,8}\b).*$/iu, '$1').trim()
     if (!line) continue
     let match = /^([\w:.-]+)\s*\{$/u.exec(line)
     if (match) { section.push(match[1]); continue }
     if (line === '}') { section.pop(); continue }
-    match = /^([^=]+?)\s*=\s*(.*)$/u.exec(line)
-    if (!match) continue
-    const key = match[1].trim()
-    const value = match[2].trim()
+    // A linear split on the first '=' (a regex with lazy groups is quadratic on long runs of whitespace).
+    const equals = line.indexOf('=')
+    if (equals <= 0) continue
+    const key = line.slice(0, equals).trim()
+    const value = line.slice(equals + 1).trim()
+    if (!key) continue
     if (key.startsWith('$')) {
       const name = key.slice(1)
       if (/^[\w-]{1,48}$/u.test(name)) into.vars[name] = resolveVars(value, into.vars).slice(0, 200)
@@ -815,6 +820,8 @@ function deriveTokens(palette, darkHint = true, lightHint = null) {
     return [background, elevated, panelColor, mix(background, pole, dark ? 0.11 : 0.09), mix(background, pole, dark ? 0.16 : 0.13), mix(background, pole, dark ? 0.21 : 0.18)]
   }
   // A mid-tone background cannot hold AA text on its hover/active shades: nudge it away from the text pole.
+  // Deliberately only to 5.5:1, not to the 7:1 text target below: more would repaint palettes that are readable
+  // already, and at the worst mid-tone the text is the pole colour itself (about 5.5:1, still above AA).
   for (let step = 0; step < 60 && surfacesOf(bg).some((surface) => contrast(pole, surface) < 5.5); step += 1) {
     bg = mix(bg, dark ? BLACK : WHITE, 0.04)
   }
@@ -928,6 +935,7 @@ function createWatcher(options, onChange) {
   let last = null
   let running = false
   let again = false
+  let inflight = null
 
   const closeWatchers = () => { for (const watcher of watchers) { try { watcher.close() } catch { /* gone */ } } watchers = [] }
   const arm = (dirs) => {
@@ -942,8 +950,11 @@ function createWatcher(options, onChange) {
   }
   const refresh = async () => {
     if (closed) return last
-    if (running) { again = true; return last }
+    // A call during the first detection waits for it: returning `last` (still null) would report "unavailable".
+    if (running) { again = true; return inflight ?? last }
     running = true
+    let finish
+    inflight = new Promise((resolve) => { finish = resolve })
     try {
       const state = await detect(options)
       if (closed) return last
@@ -955,7 +966,9 @@ function createWatcher(options, onChange) {
       } else last = publicState
     } finally {
       running = false
+      inflight = null
       if (again && !closed) { again = false; schedule() }
+      finish(last)
     }
     return last
   }

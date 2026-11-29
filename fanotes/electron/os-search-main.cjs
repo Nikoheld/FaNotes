@@ -12,6 +12,7 @@ const core = require('./os-search-core.cjs')
 const store = require('./os-search-store.cjs')
 const linux = require('./os-search-linux.cjs')
 const windows = require('./os-search-windows.cjs')
+const cloud = require('./cloud-folders.cjs')
 
 /** Files the plain-Node entry needs (copied to `<userData>/os-search/runtime`). */
 const RUNTIME_FILES = [
@@ -29,23 +30,28 @@ const HEAD_BYTES = 8192
 function sanitizePayload(payload) {
   if (!payload || typeof payload !== 'object') return null
   const upserts = []
+  // Documents that did not fit the payload cap: not written (an empty one would delete the sidecar), reported back so the renderer sends them again.
+  const deferred = []
   let chars = 0
   for (const doc of Array.isArray(payload.upserts) ? payload.upserts.slice(0, MAX_UPSERTS) : []) {
     if (!doc || typeof doc.path !== 'string' || !core.validNotePath(doc.path)) continue
     const units = []
+    const before = chars
+    let overflow = false
     for (const unit of Array.isArray(doc.units) ? doc.units.slice(0, MAX_UNITS) : []) {
       if (!unit || typeof unit.text !== 'string' || !UNIT_KINDS.has(unit.kind)) continue
       const text = unit.text.slice(0, MAX_UNIT_CHARS)
       chars += text.length
-      if (chars > MAX_PAYLOAD_CHARS) break
+      if (chars > MAX_PAYLOAD_CHARS) { overflow = true; break }
       units.push({ kind: unit.kind, source: typeof unit.source === 'string' ? unit.source.slice(0, 20) : 'text', ...(Number.isSafeInteger(unit.page) && unit.page > 0 ? { page: unit.page } : {}), text })
     }
+    if (overflow && upserts.length) { chars = before; deferred.push(doc.path); continue }
     upserts.push({ path: doc.path, title: typeof doc.title === 'string' ? doc.title.slice(0, 300) : doc.path, units })
   }
   const paths = (list) => (Array.isArray(list) ? list.slice(0, MAX_PATHS).filter((value) => typeof value === 'string' && value.length <= 1024) : null)
   const removes = paths(payload.removes) ?? []
   const keep = payload.keep === undefined ? null : paths(payload.keep)
-  return { upserts, removes, keep }
+  return { upserts, removes, keep, deferred }
 }
 
 /** `{ vaultId, path }` from a sidecar file, or null. Only a regular `.fnsearch` file; only its header is read. */
@@ -84,6 +90,7 @@ async function noteLinkFromArgv(argv) {
  * @param {{
  *   userData: string, documentsDir: string, home?: string, dataHome?: string, platform?: string,
  *   command: string, windowsExe?: string, runCommand?: Function, registry?: object, sourceDir?: string,
+ *   cloud?: { env?: object, syncRoots?: string[], exists?: Function, readdir?: Function, realpath?: Function },
  * }} options
  */
 function createOsSearch(options) {
@@ -94,7 +101,37 @@ function createOsSearch(options) {
 
   const vaultId = (vaultPath) => require('./vault-exclusions.cjs').vaultKey(vaultPath)
   const excludedOf = (settings) => core.parseExcluded([settings?.syncExcludedFolders, settings?.mcpExcludedFolders].filter(Boolean).join('\n'))
-  const folderOf = (vaultPath) => store.vaultFolder(options.documentsDir, path.basename(vaultPath) || 'Vault', vaultId(vaultPath))
+  const homeDir = () => options.home || require('node:os').homedir()
+
+  // The sidecars are plain text: never inside a cloud-synced folder. Documents in a cloud folder (OneDrive Known Folder
+  // Move, Dropbox, Nextcloud, ...) moves the files to a local folder the indexers still cover; with no safe place the
+  // feature stays off and the settings say why.
+  let syncRootsCache = null
+  const cloudOf = (dir) => {
+    if (platform === 'win32' && !syncRootsCache) syncRootsCache = options.cloud?.syncRoots ?? cloud.readWindowsSyncRoots()
+    return cloud.detectCloudFolder(dir, { platform, home: homeDir(), syncRoots: syncRootsCache ?? options.cloud?.syncRoots ?? [], env: options.cloud?.env, exists: options.cloud?.exists, readdir: options.cloud?.readdir, realpath: options.cloud?.realpath })
+  }
+  /** { root, provider, relocated, blocked }: where `FaNotes Search/` goes. `provider` names the cloud service of Documents. */
+  let place = null
+  const locate = () => {
+    const provider = cloudOf(options.documentsDir)
+    if (!provider) return (place = { root: options.documentsDir, provider: '', relocated: false, blocked: false })
+    for (const candidate of [homeDir(), path.join(options.userData, 'os-search', 'files')]) {
+      if (!cloudOf(candidate)) return (place = { root: candidate, provider, relocated: true, blocked: false })
+    }
+    return (place = { root: '', provider, relocated: false, blocked: true })
+  }
+  const where = () => place ?? locate()
+  const folderOf = (vaultPath) => (where().blocked ? '' : store.vaultFolder(where().root, path.basename(vaultPath) || 'Vault', vaultId(vaultPath)))
+  const clearFolder = (dir) => store.createSidecarStore({ dir, vaultId: '0'.repeat(32), vaultName: '' }).clear().catch(() => undefined)
+  /** Sidecars an earlier version (or an earlier place) left in a cloud-synced folder go; nothing else is touched. */
+  const purgeCloudCopies = async (vaultPath) => {
+    const current = vaultPath ? folderOf(vaultPath) : ''
+    const dirs = new Set()
+    if (vaultPath && options.documentsDir && cloudOf(options.documentsDir)) dirs.add(store.vaultFolder(options.documentsDir, path.basename(vaultPath) || 'Vault', vaultId(vaultPath)))
+    for (const vault of Object.values(store.readState(options.userData).vaults)) if (vault.dir !== current && cloudOf(vault.dir)) dirs.add(vault.dir)
+    for (const dir of dirs) if (dir !== current) await clearFolder(dir)
+  }
 
   const storeFor = (vaultPath, settings) => {
     const id = vaultId(vaultPath)
@@ -157,11 +194,24 @@ function createOsSearch(options) {
       return
     }
     if (!vaultPath) return
-    const key = `on|${vaultPath}`
+    const previousRoot = place?.root
+    locate()
+    if (previousRoot !== undefined && previousRoot !== place.root) stores.clear()
+    if (place.blocked) {
+      const key = `blocked|${vaultPath}`
+      if (applied !== key) {
+        applied = key
+        await purgeCloudCopies(vaultPath)
+        if (Object.keys(store.readState(options.userData).vaults).length) await store.writeState(options.userData, { enabled: false, current: '', vaults: {} })
+      }
+      return
+    }
+    const key = `on|${vaultPath}|${place.root}`
     const entry = storeFor(vaultPath, settings)
     await entry.setExcluded(excludedOf(settings))
     if (applied !== key) {
       applied = key
+      await purgeCloudCopies(vaultPath)
       await writeVaultState(vaultPath)
       // Keep the copy of the plain-Node entry current for launcher files from an earlier version.
       if (platform === 'linux' && linux.isInstalled({ home: options.home, dataHome: options.dataHome })) syncRuntime()
@@ -173,9 +223,11 @@ function createOsSearch(options) {
     if (!supported || !vaultPath) return { changed: 0, total: 0 }
     // Off in the main process (the renderer's switch may be ahead of the saved setting): the caller retries later.
     if (settings?.osSearchEnabled === false) return { changed: 0, total: 0, off: true }
+    if (where().blocked) return { changed: 0, total: 0, off: true }
     const clean = sanitizePayload(payload)
     if (!clean) return { changed: 0, total: 0 }
-    return storeFor(vaultPath, settings).apply({ upserts: clean.upserts, removes: clean.removes, ...(clean.keep ? { keep: clean.keep } : {}) })
+    const result = await storeFor(vaultPath, settings).apply({ upserts: clean.upserts, removes: clean.removes, ...(clean.keep ? { keep: clean.keep } : {}) })
+    return clean.deferred.length ? { ...result, deferred: clean.deferred } : result
   }
 
   const setup = async () => {
@@ -194,16 +246,20 @@ function createOsSearch(options) {
   }
 
   const status = async (settings, vaultPath) => {
-    const base = { supported, platform, enabled: supported && settings?.osSearchEnabled !== false, folder: '', count: 0, integrated: false, scriptsPath: '', hint: '', warning: '' }
+    const base = { supported, platform, enabled: supported && settings?.osSearchEnabled !== false, folder: '', count: 0, integrated: false, scriptsPath: '', hint: '', warning: '', cloud: '' }
     if (!base.supported || !vaultPath) return base
+    locate()
+    base.cloud = place.provider
+    if (place.blocked) {
+      base.warning = 'cloud-off'
+      return base
+    }
     const folder = folderOf(vaultPath)
     let count = 0
     try { count = (await fsp.readdir(folder)).filter((name) => name.endsWith(core.SIDECAR_EXTENSION)).length } catch { count = 0 }
     base.folder = folder
     base.count = count
-    if (/onedrive|dropbox|nextcloud|google ?drive|icloud|syncthing/iu.test(options.documentsDir)) {
-      base.warning = 'cloud'
-    }
+    if (place.relocated) base.warning = 'cloud-moved'
     if (platform === 'linux') {
       base.integrated = linux.isInstalled({ home: options.home, dataHome: options.dataHome })
       if (base.integrated) {
@@ -213,7 +269,7 @@ function createOsSearch(options) {
       }
     } else {
       base.integrated = await windows.isRegistered(exeForWindows(), options.registry ?? {})
-      if (!windows.isUnderDefaultIndex(options.documentsDir)) base.warning = base.warning || 'not-indexed'
+      if (!windows.isUnderDefaultIndex(place.root)) base.warning = base.warning || 'not-indexed'
     }
     return base
   }

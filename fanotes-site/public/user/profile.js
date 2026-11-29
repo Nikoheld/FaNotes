@@ -3,7 +3,7 @@
   var MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember']
   var MONTH_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez']
   var WEEKDAYS = ['Mo', '', 'Mi', '', 'Fr', '', '']
-  var NAME = /^[a-z0-9](?:[a-z0-9]|[-_](?![_-])){1,22}[a-z0-9]$/
+  var NAME = /^[a-z0-9](?:[a-z0-9]|[._-](?![._-])){1,30}[a-z0-9]$/
   var HEX = /^#[0-9a-f]{6}$/i
   var THEMES = {
     dark: '#191919',

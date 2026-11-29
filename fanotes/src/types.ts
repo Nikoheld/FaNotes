@@ -365,7 +365,9 @@ export type OsSearchStatus = {
   integrated: boolean
   scriptsPath: string
   hint: string
-  warning: '' | 'cloud' | 'not-indexed'
+  warning: '' | 'cloud-moved' | 'cloud-off' | 'not-indexed'
+  /** The cloud service Documents lives in (OneDrive, Dropbox, ...), or ''. */
+  cloud: string
 }
 
 export type BackgroundUpdateResult = 'installing' | 'staged' | 'up-to-date' | 'available' | 'metered' | 'busy' | 'blocked' | 'error'
@@ -972,7 +974,7 @@ export type FaNotesApi = {
   /** A fanotes://open link or search-index file asked for this note (vault-relative path, already checked by the main process). */
   onNoteOpen?: (callback: (path: string) => void) => () => void
   takePendingNoteOpen?: () => Promise<string>
-  syncOsSearch?: (payload: OsSearchPayload) => Promise<{ changed: number; total: number; off?: boolean }>
+  syncOsSearch?: (payload: OsSearchPayload) => Promise<{ changed: number; total: number; off?: boolean; deferred?: string[]; failed?: string[] }>
   setupOsSearch?: () => Promise<OsSearchSetupResult>
   getOsSearchStatus?: () => Promise<OsSearchStatus>
   platform: string

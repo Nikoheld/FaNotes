@@ -33,6 +33,7 @@ import {
   ordered,
   removeParagraphs,
   setNodeTitle,
+  updateBinder,
   updateParagraph,
   withScene,
   type Doc,
@@ -144,6 +145,15 @@ export const deleteSelection = (state: EditorState): Result => {
   if (firstBlock.editable) next = replaceInBlock(next, blockAt(next, firstBlock.key)!, from.offset, blockLength(firstBlock), [])
   if (lastBlock.editable) next = replaceInBlock(next, blockAt(next, lastBlock.key)!, 0, to.offset, [])
   for (const [sceneId, ids] of removed) next = removeParagraphs(next, sceneId, ids)
+  // A scene that lay entirely inside the selection is gone with its text (no empty scene, no two breaks in a row).
+  // Undo brings it back; a saved scene file is written as tombstones (see the controller).
+  const boundary = new Set([firstBlock, lastBlock].flatMap((block) => (block.sceneId ? [block.sceneId] : [])))
+  const emptied = [...removed.keys()].filter((sceneId) => !boundary.has(sceneId) && !next.scenes.get(sceneId)?.paragraphs.some((paragraph) => !paragraph.deleted))
+  if (emptied.length) {
+    const scenes = new Map(next.scenes)
+    for (const sceneId of emptied) scenes.delete(sceneId)
+    next = updateBinder(next, (node) => (emptied.includes(node.id) ? null : node), scenes)
+  }
   // The two ends join when they are paragraphs of the same scene.
   if (firstBlock.ref.kind === 'para' && lastBlock.ref.kind === 'para' && firstBlock.ref.sceneId === lastBlock.ref.sceneId) {
     const tail = blockAt(next, lastBlock.key)
@@ -552,14 +562,27 @@ export const addComment = (state: EditorState, author: string, text: string): { 
 export const resolveComment = (state: EditorState, sceneId: string, id: string, remove = false): Result => {
   const scene = state.doc.scenes.get(sceneId)
   const comment = scene?.comments?.[id]
-  if (!scene || !comment) return null
-  if (!remove) return { ...state, doc: withScene(state.doc, { ...scene, comments: { ...scene.comments, [id]: { ...comment, resolved: !comment.resolved } } }) }
-  const comments = { ...scene.comments }
-  delete comments[id]
-  const paragraphs = scene.paragraphs.map((paragraph) => (paragraph.runs.some((run) => run.m?.cm === id)
+  if (!remove) {
+    if (!scene || !comment || comment.deleted) return null
+    return { ...state, doc: withScene(state.doc, { ...scene, comments: { ...scene.comments, [id]: { ...comment, resolved: !comment.resolved } } }) }
+  }
+  // A comment can mark text in several scenes while its record lives in one: the marks go everywhere.
+  // The record stays as a tombstone, so a sync merge does not bring the deleted comment back.
+  const unmark = (paragraph: Paragraph): Paragraph => (paragraph.runs.some((run) => run.m?.cm === id)
     ? { ...paragraph, runs: normalizeRuns(paragraph.runs.map((run) => (run.m?.cm === id ? { text: run.text, ...(() => { const { cm: _cm, ...rest } = run.m!; return Object.keys(rest).length ? { m: rest } : {} })() } : run))) }
-    : paragraph))
-  return { ...state, doc: withScene(state.doc, { ...scene, paragraphs, comments }) }
+    : paragraph)
+  let doc = state.doc
+  let changed = false
+  for (const other of state.doc.scenes.values()) {
+    const record = other.comments?.[id]
+    const marked = other.paragraphs.some((paragraph) => paragraph.runs.some((run) => run.m?.cm === id))
+    if ((!record || record.deleted) && !marked) continue
+    const paragraphs = marked ? other.paragraphs.map(unmark) : other.paragraphs
+    const comments = record && !record.deleted ? { ...other.comments, [id]: { id, author: record.author, at: record.at, text: '', deleted: true as const } } : other.comments
+    doc = withScene(doc, { ...other, paragraphs, ...(comments ? { comments } : {}) })
+    changed = true
+  }
+  return changed ? { ...state, doc } : null
 }
 
 // ── Selection helpers ──────────────────────────────────────────────────────

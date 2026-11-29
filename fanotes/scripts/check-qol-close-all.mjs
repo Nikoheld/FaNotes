@@ -111,6 +111,17 @@ try {
     await bar.asElement().screenshot({ path: path.join(shotDir, 'tab-bar.png') })
   }
 
+  // Clean tabs (nothing typed): closing them in one go must not leave the active note on a tab that is already closed.
+  await button.click()
+  await pause(1500)
+  ok('clean tabs: every tab is closed', await tabCount() === 0, await tabCount())
+  ok('clean tabs: no note is still active in the tree or the editor', await page.locator('.file-tree__item.is-active').count() === 0 && await page.locator('.cm-content').count() === 0, `${await page.locator('.file-tree__item.is-active').count()} active, ${await page.locator('.cm-content').count()} editors`)
+  await page.keyboard.press('Control+Shift+T')
+  await pause(1200)
+  ok('clean tabs: Ctrl+Shift+T restores all three', await tabCount() === 3, await tabCount())
+  await row('Gamma').click()
+  await pause(400)
+
   await page.locator('.cm-content').click()
   await page.keyboard.press('End')
   await page.keyboard.type(' getippt vor dem Schließen')
