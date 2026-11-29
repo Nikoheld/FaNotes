@@ -99,6 +99,9 @@ export const mergeScenes = (left: Scene, right: Scene): SceneMerge => {
   merged.sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : x.id.localeCompare(y.id)))
   const footnotes = { ...(right.footnotes ?? {}), ...(left.footnotes ?? {}) }
   const comments = { ...(right.comments ?? {}), ...(left.comments ?? {}) }
+  // A deleted comment (tombstone) stays deleted whichever side holds the live copy.
+  for (const [id, note] of Object.entries(right.comments ?? {})) if (note.deleted) comments[id] = note
+  for (const [id, note] of Object.entries(left.comments ?? {})) if (note.deleted) comments[id] = note
   const scene: Scene = {
     format: SCENE_FORMAT,
     id: left.id,
@@ -141,6 +144,19 @@ export const stampEdits = (current: Scene, saved: Scene | null, writer: string):
   paragraphs.sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : x.id.localeCompare(y.id)))
   return { ...current, paragraphs }
 }
+
+/**
+ * A scene that left the document (an undone split): the same file with a
+ * tombstone for every paragraph, so its text is not adopted a second time
+ * as a stray scene. A paragraph another device edited meanwhile wins on merge.
+ */
+export const retireScene = (saved: Scene, writer: string): Scene => ({
+  format: SCENE_FORMAT,
+  id: saved.id,
+  paragraphs: saved.paragraphs.map((paragraph) => (paragraph.deleted
+    ? paragraph
+    : { id: paragraph.id, key: paragraph.key, style: paragraph.style, runs: [], deleted: true, v: { ...paragraph.v, [writer]: (paragraph.v[writer] ?? 0) + 1 } })),
+})
 
 // ── Manifest merge ─────────────────────────────────────────────────────────
 

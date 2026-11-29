@@ -420,6 +420,53 @@ try {
   assert.equal(JSON.parse(data.get('reader')).k.n, 1)
   assert.equal(data.has('writer'), false)
 
+  // N1-AD1: concurrent storage.set calls on a cold cache must all land (randomized port delays).
+  let lcg = 12345
+  const rnd = () => { lcg = (lcg * 1103515245 + 12345) % 2147483648; return lcg / 2147483648 }
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  const baseRead = port.readData
+  const baseWrite = port.writeData
+  port.readData = async (id) => { await sleep(rnd() * 8); return baseRead(id) }
+  port.writeData = async (id, value) => { await sleep(rnd() * 8); return baseWrite(id, value) }
+  for (let round = 0; round < 6; round++) {
+    const id = `cold-${round}`
+    await install(id, ['storage'])
+    const w = workers.find((x) => x.name === `fanotes-addon:${id}`)
+    const keys = Array.from({ length: 8 }, (_, i) => `key${i}`)
+    const replies = await Promise.all(keys.map((k, i) => call(w, 'storage.set', k, i)))
+    assert.ok(replies.every((r) => r.ok), 'concurrent storage.set calls succeed')
+    assert.deepEqual((await ok(w, 'storage.keys')).sort(), keys, `round ${round}: no key lost by concurrent cold-cache sets`)
+    assert.deepEqual(Object.keys(JSON.parse(data.get(id))).sort(), keys, `round ${round}: persisted data holds every key`)
+  }
+  port.readData = baseRead
+  port.writeData = baseWrite
+
+  // N1-AD2: a failed read (EACCES) rejects the call and writes nothing; unparsable JSON resets to {}.
+  await install('flaky', ['storage'])
+  const flakyWorker = workers.find((x) => x.name === 'fanotes-addon:flaky')
+  data.set('flaky', JSON.stringify({ keep: 1 }))
+  let failReads = true
+  let writes = 0
+  port.readData = async (id) => { if (failReads) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }); return baseRead(id) }
+  port.writeData = async (id, value) => { writes++; return baseWrite(id, value) }
+  await fails(flakyWorker, 'E_HOST', 'storage.get', 'keep')
+  await fails(flakyWorker, 'E_HOST', 'storage.set', 'other', 2)
+  await fails(flakyWorker, 'E_HOST', 'storage.remove', 'keep')
+  assert.equal(writes, 0, 'a failed read writes nothing')
+  assert.equal(data.get('flaky'), JSON.stringify({ keep: 1 }), 'stored data survives a failed read')
+  failReads = false
+  assert.equal(await ok(flakyWorker, 'storage.get', 'keep'), 1, 'the read is retried after a failure')
+  await ok(flakyWorker, 'storage.set', 'other', 2)
+  assert.deepEqual(JSON.parse(data.get('flaky')), { keep: 1, other: 2 })
+  await install('corrupt', ['storage'])
+  const corruptWorker = workers.find((x) => x.name === 'fanotes-addon:corrupt')
+  data.set('corrupt', '{not json')
+  assert.deepEqual(await ok(corruptWorker, 'storage.keys'), [], 'unparsable JSON resets to an empty store')
+  await ok(corruptWorker, 'storage.set', 'a', 1)
+  assert.deepEqual(JSON.parse(data.get('corrupt')), { a: 1 })
+  port.readData = baseRead
+  port.writeData = baseWrite
+
   // Rate limit: the burst above the per-second budget is rejected, not the app.
   const burst = await Promise.all(Array.from({ length: protocol.ADDON_LIMITS.maxCallsPerSecond + 40 }, () => call(readerWorker, 'app.info')))
   assert.ok(burst.some((r) => r.ok === false && r.error.code === 'E_RATE'), 'burst hits E_RATE')
