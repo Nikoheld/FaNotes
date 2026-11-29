@@ -80,6 +80,39 @@ export async function run(_middlewareVite, test, tmp) {
       assert.match(outcome.again, /existiert (nicht mehr|bereits)/u)
     })
 
+    await test('FW1/FW3/FW4 trash takes the note .famd along, restore never shares a .famd or loses a folder link (browser)', async () => {
+      const outcome = await page.evaluate(async () => {
+        const out = {}
+        const note = await window.api.createNote('', 'Mit Tinte')
+        await window.api.writeFile('Mit Tinte.famd', 'INK')
+        const token = await window.api.trashEntry(note.relativePath)
+        const walk = (entries) => entries.flatMap((entry) => entry.kind === 'folder' ? walk(entry.children ?? []) : [entry.relativePath])
+        out.afterTrash = walk(await window.api.getTree())
+        out.orphan = await window.api.readFile('Mit Tinte.famd').then(() => true, () => false)
+        out.restored = await window.api.restoreTrashed(token)
+        out.ink = await window.api.readFile('Mit Tinte.famd').catch(() => null)
+        // A same-stem note created in the meantime would share the restored .famd: the restore is refused.
+        const second = await window.api.createNote('', 'Doppel')
+        await window.api.writeFile('Doppel.famd', 'DOPPEL')
+        const doppelToken = await window.api.trashEntry(second.relativePath)
+        const sibling = await window.api.createNote('', 'Dopp')
+        await window.api.renameEntry(sibling.relativePath, 'Doppel.markdown')
+        out.blocked = await window.api.restoreTrashed(doppelToken).then(() => 'restored', (error) => error.message)
+        // Renaming onto the name of an existing note/.famd pair is refused.
+        const other = await window.api.createNote('', 'Ziel')
+        await window.api.writeFile('Ziel.famd', 'ZIEL')
+        const mover = await window.api.createNote('', 'Quelle')
+        out.renameTaken = await window.api.renameEntry(mover.relativePath, other.relativePath.replace(/\.md$/u, '')).then(() => 'renamed', (error) => error.message)
+        return out
+      })
+      assert.ok(!outcome.afterTrash.includes('Mit Tinte.famd'), 'no orphaned .famd in the tree')
+      assert.equal(outcome.orphan, false)
+      assert.ok(outcome.restored.includes('Mit Tinte.famd'))
+      assert.equal(outcome.ink, 'INK')
+      assert.match(outcome.blocked, /existiert bereits/u)
+      assert.match(outcome.renameTaken, /existiert bereits/u)
+    })
+
     await test('W7 same-named .famd files in other folders stay visible (browser)', async () => {
       await page.evaluate(async () => {
         await window.api.createFolder('', 'A'); await window.api.createFolder('', 'B')

@@ -72,7 +72,23 @@ console.log('qol shell: zoom steps, window state, shortcut overview and toast ch
   assert.equal(await undo.snapshot(base, [{ relativePath: 'x', absolutePath: path.join(tmp, 'missing') }]), null, 'unreadable: no undo')
   fs.rmSync(tmp, { recursive: true, force: true })
   const appSource = read('src/App.tsx')
-  assert.match(appSource, /label: 'Rückgängig',\s*run: \(\) => \{\s*void restoreTrashed\(undoToken\)/u)
+  assert.match(appSource, /'success', \{ label: 'Rückgängig', run \}\)/u, 'the trash toast offers Undo')
+  assert.match(appSource, /await restoreTrashed\(item\.token\)/u)
+  // FS4: undo puts the pins back; FS6: a multi-selection is one batch with one Undo
+  assert.match(appSource, /updatePinnedNotes\(\(current\) => \[\.\.\.current, \.\.\.back\.filter/u)
+  assert.match(appSource, /for \(const path of paths\) await trashEntry\(path, items\)\s*if \(items\.length[^\n]*showTrashUndo\(items\)/u)
+  assert.match(read('src/components/FileTree.tsx'), /onTrashMany && paths\.length > 1\) await onTrashMany\(paths\)/u)
+  // FS2: Ctrl+Z restores the newest trash outside editors and the ink canvas, while its Undo is live
+  assert.match(appSource, /key\.toLowerCase\(\) === 'z' && !event\.defaultPrevented && trashUndoRef\.current && !drawingOpenRef\.current/u)
+  assert.match(appSource, /\.lw-drawing-board[^\n]*\)\) \{\s*event\.preventDefault\(\)\s*trashUndoRef\.current\.run\(\)/u)
+  // FS1: Ctrl+/ is Shift+7 on a German layout
+  assert.match(appSource, /mod && !event\.altKey && event\.key === '\/'\) \{ event\.preventDefault\(\); setPaletteMode\('shortcuts'\)/u)
+  // FS5 / FF3: files beyond the drop limit are reported and the vault session is checked per file
+  assert.match(appSource, /failed\.push\(\.\.\.files\.slice\(50\)\.map\(\(file\) => file\.name\)\)\s*for \(const file of files\.slice\(0, 50\)\) \{\s*[^\n]*\n\s*if \(session !== vaultSessionGenerationRef\.current\) return/u)
+  // FE2: the scroll listener is removed from the element it was added to
+  const findBar = read('src/lib/editorFindBar.ts')
+  assert.match(findBar, /scrollTarget = scrollHost \?\? window\s*scrollTarget\.addEventListener\('scroll'/u)
+  assert.match(findBar, /scrollTarget\?\.removeEventListener\('scroll', onScroll\)/u)
   assert.match(appSource, /syncState\.status === 'offline' \|\| syncState\.status === 'error'\) void syncEngine\.syncNow/u)
   console.log('qol shell: trash undo and sync retry checks passed')
 }
