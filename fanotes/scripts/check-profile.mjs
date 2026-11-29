@@ -620,6 +620,7 @@ try {
       installationKind: 'appimage',
       autoCheckUpdates: false,
       autoDownloadUpdates: false,
+      whatsNewSeenVersion: '9999.0.0',
       installUpdatesOnQuit: false,
       updateChannel: 'stable',
     },

@@ -126,6 +126,30 @@ export const forgetPaperView = (store: PaperViewMemoryStore, key: string): Paper
   return next
 }
 
+/** A renamed or moved note (or folder) keeps its camera, in the main and the split pane. */
+export const remapPaperViewMemory = (store: PaperViewMemoryStore, from: string, to: string): PaperViewMemoryStore => {
+  if (!from || !to || from === to) return store
+  let changed = false
+  const next: PaperViewMemoryStore = {}
+  for (const [key, entry] of Object.entries(store)) {
+    const prefix = key.startsWith('split:') ? 'split:' : ''
+    const path = key.slice(prefix.length)
+    if (path === from || path.startsWith(`${from}/`)) {
+      next[`${prefix}${to}${path.slice(from.length)}`] = entry
+      changed = true
+    } else if (!(key in next)) {
+      next[key] = entry
+    }
+  }
+  return changed ? next : store
+}
+
+export const remapSavedPaperViewMemory = (from: string, to: string) => {
+  const store = loadPaperViewMemory()
+  const next = remapPaperViewMemory(store, from, to)
+  if (next !== store) savePaperViewMemory(next)
+}
+
 /** Snapshot the camera applies to the sheet plane for a remembered entry. */
 export const paperViewFromMemory = (entry: PaperViewMemoryEntry | null): PaperViewSnapshot => (
   entry

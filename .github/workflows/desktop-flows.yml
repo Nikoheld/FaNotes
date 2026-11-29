@@ -84,6 +84,8 @@ jobs:
         run: npm run check:office-to-pdf-desktop || { echo "::warning::office to pdf check failed once; retrying"; npm run check:office-to-pdf-desktop; }
       - name: Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)
         run: npm run check:qol-shell
+      - name: Close all notes (tab bar button, shortcut, restore)
+        run: npm run check:qol-close-all-desktop || { echo "::warning::close-all check failed once; retrying"; npm run check:qol-close-all-desktop; }
       - name: Bug hunt 1 regressions (trash undo, export text, ink keys, default menu zoom)
         run: npm run check:bughunt-1-desktop || { echo "::warning::bughunt 1 desktop check failed once; retrying"; npm run check:bughunt-1-desktop; }
       - name: Find bar unit checks (match label, shortcuts, floating CSS)
