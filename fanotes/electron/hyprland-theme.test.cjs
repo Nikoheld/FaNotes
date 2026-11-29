@@ -343,3 +343,15 @@ test('watcher: a refresh during the first detection waits for it instead of repo
     assert.equal(b.vars['--bg'], '#1a1b26')
   } finally { watcher.close() }
 })
+
+test('hyprlang: long whitespace lines parse in linear time and normal lines still parse (N1-S4)', () => {
+  const started = Date.now()
+  const evil = `${' '.repeat(60_000)}x`
+  const hostile = `a${' '.repeat(50_000)}b\n${' '.repeat(50_000)}\n`
+  const parsed = theme.parseHyprlang(`${evil}\n${hostile}$accent = rgb(112233)\ngeneral {\n  col.active_border = rgba(33ccffee)\n}\n`)
+  assert.ok(Date.now() - started < 1000, `took ${Date.now() - started} ms`)
+  assert.equal(parsed.vars.accent, 'rgb(112233)')
+  assert.ok(parsed.activeBorder)
+  // An 'a=b' line keeps splitting on the first '='.
+  assert.equal(theme.parseHyprlang('$x = a=b').vars.x, 'a=b')
+})

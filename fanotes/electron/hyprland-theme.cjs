@@ -155,20 +155,25 @@ function resolveVars(value, vars) {
   return out
 }
 
+const MAX_LINE_CHARS = 2000
+
 /** Parses hyprlang text into variables, border colours, rounding and source lines. Never throws. */
 function parseHyprlang(text, into = { vars: {}, activeBorder: null, inactiveBorder: null, rounding: null, sources: [] }) {
   const lines = String(text).slice(0, MAX_FILE_BYTES).split(/\r?\n/u)
   const section = []
   for (const raw of lines.slice(0, 5000)) {
+    if (raw.length > MAX_LINE_CHARS) continue
     const line = raw.replace(/(^|\s)#(?![0-9a-f]{3,8}\b).*$/iu, '$1').trim()
     if (!line) continue
     let match = /^([\w:.-]+)\s*\{$/u.exec(line)
     if (match) { section.push(match[1]); continue }
     if (line === '}') { section.pop(); continue }
-    match = /^([^=]+?)\s*=\s*(.*)$/u.exec(line)
-    if (!match) continue
-    const key = match[1].trim()
-    const value = match[2].trim()
+    // A linear split on the first '=' (a regex with lazy groups is quadratic on long runs of whitespace).
+    const equals = line.indexOf('=')
+    if (equals <= 0) continue
+    const key = line.slice(0, equals).trim()
+    const value = line.slice(equals + 1).trim()
+    if (!key) continue
     if (key.startsWith('$')) {
       const name = key.slice(1)
       if (/^[\w-]{1,48}$/u.test(name)) into.vars[name] = resolveVars(value, into.vars).slice(0, 200)

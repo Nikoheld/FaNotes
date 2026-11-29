@@ -50,6 +50,15 @@ const runOnce = () => {
   assert.equal(duplicate.send, false)
   assert.equal(duplicate.reason, 'duplicate')
 
+  // N1-D1: the send time is not part of the hash, so an unchanged payload is a duplicate whenever it is built.
+  const body1 = JSON.stringify({ schemaVersion: 1, kind: 'send-data', sentAt: 1_700_000_000_000, logs: [{ kind: 'app' }] })
+  const body2 = JSON.stringify({ schemaVersion: 1, kind: 'send-data', sentAt: 1_700_000_300_123, logs: [{ kind: 'app' }] })
+  const sentFirst = decideSendDataTick({ enabled: true, now: 1_000, body: body1 })
+  const repeat = decideSendDataTick({ enabled: true, now: 1_000 + interval, lastSentAt: 1_000, body: body2, lastBodyHash: sentFirst.hash, minIntervalMs: interval })
+  assert.equal(repeat.reason, 'duplicate')
+  const changedBody = JSON.stringify({ schemaVersion: 1, kind: 'send-data', sentAt: 1_700_000_300_123, logs: [{ kind: 'app' }, { kind: 'note' }] })
+  assert.equal(decideSendDataTick({ enabled: true, now: 1_000 + interval, lastSentAt: 1_000, body: changedBody, lastBodyHash: sentFirst.hash, minIntervalMs: interval }).send, true)
+
   const empty = decideSendDataTick({
     enabled: true,
     now: 1_000 + interval,

@@ -55,7 +55,8 @@ try {
 
   // The public page name: the account's username when it fits, else the earlier claimed one.
   assert.deepEqual(names.publicProfileNameFor({ username: 'Anna_F' }, mixed), { name: 'anna_f', viaAccount: true })
-  assert.equal(names.publicProfileNameFor({ username: 'Anna.F' }, mixed), null, 'a dot does not fit the public page')
+  assert.deepEqual(names.publicProfileNameFor({ username: 'Anna.F' }, mixed), { name: 'anna.f', viaAccount: true }, 'a dot fits the public page (N1-S2)')
+  assert.deepEqual(names.publicProfileNameFor({ username: 'A'.repeat(32) }, mixed), { name: 'a'.repeat(32), viaAccount: true })
   assert.deepEqual(names.publicProfileNameFor(null, mixed), { name: 'fabio', viaAccount: false })
   assert.equal(names.publicProfileNameFor(null, {}), null)
 
