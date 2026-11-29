@@ -1607,6 +1607,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         written to listNoteHistory(graph.vault, historyPathFor(written))
                     }
                     if (revision != editRevision) continue
+                    // A forced open may have replaced the note while this one was written: the file is saved, but the
+                    // editor now shows another note and must keep its own state.
+                    if (open.value?.path != note.path) {
+                        graph.engine.notifyLocalChange()
+                        return
+                    }
                     open.value = saved.first
                     adoptSavedTextFields(saved.first)
                     noteHistory.value = saved.second
@@ -1904,7 +1910,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (!splitUnsaved.value) return
         val text = splitMarkdown.value
         val document = splitSession.document
-        splitNote = withContext(Dispatchers.IO) { graph.store.save(note.copy(markdown = text), document, text) }
+        val saved = withContext(Dispatchers.IO) { graph.store.save(note.copy(markdown = text), document, text) }
+        // The split may have been closed or switched to another note while the file was written.
+        if (splitNote?.path == note.path) splitNote = saved
         splitUnsaved.value = false
     }
 
@@ -2081,19 +2089,40 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Bild konnte nicht eingefügt werden.")
                     return@launch
                 }
-                val next = ch.fasrv.fanotes.famd.attachWorksheet(markdown.value, stored.id)
-                markdown.value = next
-                val updated = note.copy(markdown = next, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(next))
-                open.value = updated
-                loadBackdrop(updated)
-                refreshOverlays()
-                noteChanged()
-                message.value = "„${stored.title}“ liegt auf dem Blatt."
-                graph.engine.notifyLocalChange()
+                attachStoredWorksheet(note, stored, "„${stored.title}“ liegt auf dem Blatt.")
                 return@launch
             }
             importPdfNote(null, name, bytes)
         }
+    }
+
+    /**
+     * Puts a stored worksheet into the note the import was started for. The import suspends on IO; when the user
+     * opened another note meanwhile, the worksheet goes into the original note's file, never into the editor state
+     * of the note on screen (that would save one note's text under another note's path).
+     */
+    private suspend fun attachStoredWorksheet(startedFor: OpenNote, stored: ch.fasrv.fanotes.vault.NoteStore.StoredWorksheet, done: String) {
+        val current = open.value
+        if (current != null && ch.fasrv.fanotes.desk.noteEditRoute(current.path, startedFor.path) == ch.fasrv.fanotes.desk.NoteEditRoute.OPEN_NOTE) {
+            val next = ch.fasrv.fanotes.famd.attachWorksheet(markdown.value, stored.id)
+            markdown.value = next
+            val updated = current.copy(markdown = next, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(next))
+            open.value = updated
+            loadBackdrop(updated)
+            refreshOverlays()
+            noteChanged()
+            message.value = done
+            graph.engine.notifyLocalChange()
+            return
+        }
+        try {
+            withContext(Dispatchers.IO) { graph.store.attachWorksheetOnDisk(startedFor.path, stored.id) }
+        } catch (error: Exception) {
+            message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Das Arbeitsblatt konnte nicht eingefügt werden.")
+            return
+        }
+        message.value = done
+        graph.engine.notifyLocalChange()
     }
 
     /** Desktop PDF import: the file becomes a note in the chosen folder, or the default folder. */
@@ -2136,15 +2165,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Das Arbeitsblatt konnte nicht importiert werden.")
                     return@launch
                 }
-                val next = ch.fasrv.fanotes.famd.attachWorksheet(markdown.value, stored.id)
-                markdown.value = next
-                val updated = note.copy(markdown = next, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(next))
-                open.value = updated
-                loadBackdrop(updated)
-                refreshOverlays()
-                noteChanged()
-                message.value = "Arbeitsblatt „${stored.title}“ wurde in die Notiz eingefügt."
-                graph.engine.notifyLocalChange()
+                attachStoredWorksheet(note, stored, "Arbeitsblatt „${stored.title}“ wurde in die Notiz eingefügt.")
                 return@launch
             }
             val path = try {
@@ -2512,6 +2533,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             // A moved picture only changes its own slice: reloading the backdrop would blank (and for a PDF note
             // re-render) every page. A failed write or an unchanged placement reloads, which also drops the drag preview.
+            if (open.value?.path != note.path) {
+                // Another note is open now: the sheet record is written, but this note's overlays are not on screen.
+                if (step != null) graph.engine.notifyLocalChange()
+                return@launch
+            }
             val before = backdrop.value.firstOrNull { it.worksheetId == id }?.placement
             if (step != null && open.value?.path == note.path && ch.fasrv.fanotes.desk.canPatchSheetPlacement(before, step.after)) {
                 backdrop.value = backdrop.value.map { if (it.worksheetId == id) it.copy(placement = step.after, storedAspect = it.storedAspect ?: natural) else it }
@@ -2545,14 +2571,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         ) {
             viewModelScope.launch {
                 val current = open.value ?: return@launch
+                // The confirmation may outlive a note switch: only the note it was asked for loses the sheet.
+                if (current.path != note.path || id !in current.worksheets) return@launch
                 val next = ch.fasrv.fanotes.famd.detachWorksheet(markdown.value, id)
                 markdown.value = next
                 val updated = current.copy(markdown = next, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(next))
                 open.value = updated
-                withContext(Dispatchers.IO) { graph.store.deleteWorksheet(id) }
-                loadBackdrop(updated)
-                refreshOverlays()
+                // Mark the note and detach before the IO suspends, so a note switch cannot separate them.
                 noteChanged()
+                withContext(Dispatchers.IO) { graph.store.deleteWorksheet(id) }
+                if (open.value?.path == updated.path) {
+                    loadBackdrop(open.value ?: updated)
+                    refreshOverlays()
+                }
                 message.value = "„$label“ wurde aus der Notiz entfernt."
                 graph.engine.notifyLocalChange()
             }
@@ -2747,6 +2778,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val created = withContext(Dispatchers.IO) {
                     graph.store.createMarkdown(ch.fasrv.fanotes.desk.linkedNoteParent(source.path), ch.fasrv.fanotes.desk.linkedNotePreferredName(source.path))
                 }
+                // The note was created off the main thread; the link goes to the note it was placed on.
+                val current = open.value
+                if (current == null || !ch.fasrv.fanotes.desk.stillOpen(current.path, source.path)) {
+                    refreshTree()
+                    message.value = "Die Notiz wurde gewechselt. Die Verlinkung wurde nicht gesetzt."
+                    return@launch
+                }
                 val link = ch.fasrv.fanotes.desk.placeNewNoteLink(
                     sourcePath = source.path,
                     targetPath = created,
@@ -2755,10 +2793,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     y = y,
                     style = style,
                 )
-                val links = ch.fasrv.fanotes.desk.parseNoteLinkMarks(source.payload) + link
-                val payload = (source.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj)
+                val links = ch.fasrv.fanotes.desk.parseNoteLinkMarks(current.payload) + link
+                val payload = (current.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj)
                 payload.put("noteLinks", ch.fasrv.fanotes.desk.noteLinksJson(links))
-                open.value = source.copy(payload = payload)
+                open.value = current.copy(payload = payload)
                 noteLinks.value = links
                 noteChanged()
                 refreshTree()
@@ -3547,6 +3585,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var boxesNeedSave = false
     val aiReply = MutableStateFlow("")
     val aiPreview = MutableStateFlow<String?>(null)
+    /** The note [aiPreview] was generated from; the preview is applied to that note only. */
+    private var aiPreviewPath: String? = null
     val aiBusy = MutableStateFlow(false)
     val aiOpen = MutableStateFlow(false)
     val settingsOpen = MutableStateFlow(false)
@@ -4919,6 +4959,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val savedSplit = withContext(Dispatchers.IO) {
             graph.store.save(split, splitSession.document, split.markdown)
         }
+        // The main pane may have switched notes during the two saves; then there is nothing left to swap.
+        if (open.value?.path != main.path) return
         val mainDocument = session.document
         val mainMarkdown = markdown.value
         val mainNote = open.value ?: main
@@ -5149,7 +5191,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val note = splitNote ?: return@launch
             val text = splitMarkdown.value
             val document = splitSession.document
-            splitNote = withContext(Dispatchers.IO) { graph.store.save(note.copy(markdown = text), document, text) }
+            val saved = withContext(Dispatchers.IO) { graph.store.save(note.copy(markdown = text), document, text) }
+            // Another note in the split (or a closed split) keeps its own state; only the same note takes the result.
+            if (splitNote?.path == note.path) splitNote = saved
             graph.engine.notifyLocalChange()
             if (generation == splitSaveGeneration) splitUnsaved.value = false
         }
@@ -5428,6 +5472,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val note = open.value ?: return
         viewModelScope.launch {
             val file = withContext(Dispatchers.IO) { readNoteHistory(graph.vault, historyPathFor(note), snapshotId) }
+            // The snapshot belongs to the note it was read for; never restore it into another note.
+            if (open.value?.path != note.path) return@launch
             val inkSource = file.companion?.takeIf { it.isNotEmpty() } ?: file.content
             val payload = runCatching { parseFamd(inkSource) }.getOrNull()?.payload
             val ink = payload?.obj("ink")
@@ -5642,6 +5688,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 outcome.onSuccess { text ->
+                    aiPreviewPath = note.path
                     aiPreview.value = text
                     aiStatus.value = "Vorschau bereit."
                 }.onFailure { error ->
@@ -5680,6 +5727,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun applyAiPreview() {
         val text = aiPreview.value ?: return
+        if (aiPreviewPath != null && open.value?.path != aiPreviewPath) {
+            aiPreview.value = null
+            aiStatus.value = "Die Vorschau gehörte zu einer anderen Notiz und wurde verworfen."
+            return
+        }
         updateMarkdown(text)
         aiPreview.value = null
         aiStatus.value = "Die Notiz wurde übernommen."
