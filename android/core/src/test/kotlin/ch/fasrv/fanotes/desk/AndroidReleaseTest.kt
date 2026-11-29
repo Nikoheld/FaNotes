@@ -147,9 +147,10 @@ class AndroidReleaseTest {
             .distinct()
             // "pdf-side-pages": blank pages beside PDF pages, scoped to the desktop app by the owner.
             // "shortcuts", "whats-new", "toggle-theme", "ui-zoom-*": keyboard help, release card and window/UI zoom of the desktop shell.
+            // "flashcard-from-selection", "flashcard-cloze": editor-selection card creation, desktop-only scope for this round.
             // "close-all-tabs": desktop tab-bar button and Ctrl+Shift+W; the owner scoped it to the Electron app.
             // "move-note", "quick-capture": desktop-only dialogs (searchable move-to list, Ctrl+Shift+N Inbox capture); the owner scoped this round to the Electron app.
-            .filterNot { it == "quit" || it == "close-all-tabs" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
+            .filterNot { it == "quit" || it == "close-all-tabs" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "flashcard-from-selection" || it == "flashcard-cloze" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
             .toList()
         assertTrue(ids.size >= 40, "parsed ${ids.size} command ids")
         val palette = paletteCommands().map { it.id }.toSet()

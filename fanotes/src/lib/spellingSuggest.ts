@@ -319,6 +319,27 @@ export const addPersonalWord = (word: string, storage = safeStorage()) => {
   return true
 }
 
+/** Adds many words with one worker update (dictionary import); returns how many were new. */
+export const addPersonalWords = (input: Iterable<string>, storage = safeStorage()) => {
+  const words = personalWords(storage)
+  let added = 0
+  for (const word of input) {
+    const normalized = normalizeForDictionary(word)
+    if (!normalized || words.has(normalized)) continue
+    words.add(normalized)
+    added += 1
+  }
+  while (words.size > PERSONAL_DICTIONARY_LIMIT) words.delete(words.values().next().value as string)
+  if (!added) return 0
+  try {
+    storage?.setItem(PERSONAL_DICTIONARY_STORAGE_KEY, JSON.stringify([...words]))
+  } catch {
+    // See addPersonalWord.
+  }
+  notifyPersonalWordsChanged()
+  return added
+}
+
 export const removePersonalWord = (word: string, storage = safeStorage()) => {
   const words = personalWords(storage)
   if (!words.delete(normalizeForDictionary(word))) return false

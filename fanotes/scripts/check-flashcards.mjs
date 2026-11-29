@@ -70,6 +70,64 @@ try {
   assert.match(view, /addEventListener\('keydown', onKey, true\)/)
   assert.match(view, /bindHandGestures/)
   assert.match(view, /copy\.show/)
+  // QoL night: cards from a selection, cloze, TSV exchange, dictionary import.
+  const lib = await server.ssrLoadModule('/src/lib/flashcards.ts')
+  const base = '# Bio\n\nDie Mitochondrien sind das Kraftwerk der Zelle. Sie bilden ATP.\n'
+  const added = lib.appendQuestionCard(base, 'Mitose', 'Zellteilung <2n>')
+  assert.match(added, /## Lernfragen\n\n<details><summary>Mitose<\/summary>Zellteilung &lt;2n&gt;<\/details>/)
+  const twice = lib.appendQuestionCard(added, 'Meiose', 'Reifeteilung')
+  assert.equal(lib.cardsFromMarkdown(twice, now).length, 2)
+  assert.equal(lib.cardsFromMarkdown(twice, now)[0].back, 'Zellteilung <2n>')
+  const scheduled = lib.applyReview(twice, lib.cardsFromMarkdown(twice, now)[0].id, 'good', now)
+  const third = lib.appendQuestionCard(scheduled, 'Zelle', 'Baustein')
+  assert.ok(third.indexOf('Zelle</summary>') < third.indexOf('fanotes-cards-v1'), 'new cards land above the stored schedule')
+  assert.equal(lib.cardsFromMarkdown(third, now).find((c) => c.front === 'Mitose').reps, 1, 'schedule survives adding a card')
+  assert.deepEqual(lib.splitTermDefinition('**ATP**: Energieträger der Zelle'), { front: 'ATP', back: 'Energieträger der Zelle' })
+  assert.deepEqual(lib.splitTermDefinition('Zelle – kleinste Einheit'), { front: 'Zelle', back: 'kleinste Einheit' })
+  assert.equal(lib.splitTermDefinition('nur ein Wort'), null)
+  const from = base.indexOf('Kraftwerk')
+  const cloze = lib.clozeFromSelection(base, from, from + 'Kraftwerk'.length)
+  assert.equal(cloze.front, 'Die Mitochondrien sind das […] der Zelle.')
+  assert.equal(cloze.back, 'Die Mitochondrien sind das Kraftwerk der Zelle.')
+  assert.equal(lib.clozeFromSelection(base, 0, 0), null)
+  const tsv = lib.cardsToTsv([{ front: 'A\tb', back: 'C\nd' }, { front: 'E', back: 'F' }])
+  assert.equal(tsv, 'A b\tC d\nE\tF\n')
+  assert.deepEqual(lib.parseCardsTsv('#separator:tab\nA\tB<br>c\n\nonly\nE;F\n'), [{ front: 'A', back: 'B c' }])
+  assert.deepEqual(lib.parseCardsTsv('E;F\nG;H'), [{ front: 'E', back: 'F' }, { front: 'G', back: 'H' }])
+  assert.equal(lib.gradePreviewDays({ id: 'x', front: 'x', back: '', ease: 2.5, intervalDays: 10, due: '2026-10-16', reps: 3, lapses: 0 }, 'good', now), 25)
+  assert.match(view, /undoStack/)
+  assert.match(view, /flashcard-dialog__progress/)
+
+  const suggest = await server.ssrLoadModule('/src/lib/spellingSuggest.ts')
+  const store = new Map()
+  const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) }
+  suggest.resetPersonalDictionaryCache()
+  let changes = 0
+  const stop = suggest.onPersonalWordsChanged(() => { changes += 1 })
+  assert.equal(suggest.addPersonalWords(['Mitochondrium', 'mitochondrium', 'Quarkzelle'], storage), 2)
+  assert.equal(changes, 1, 'a bulk import updates the spelling worker once')
+  assert.equal(suggest.addPersonalWords(['Quarkzelle'], storage), 0)
+  assert.equal(suggest.isUserAcceptedWord('Quarkzelle', storage), true)
+  suggest.removePersonalWord('quarkzelle', storage)
+  assert.equal(suggest.isUserAcceptedWord('Quarkzelle', storage), false)
+  stop()
+  suggest.resetPersonalDictionaryCache()
+  const quality = await server.ssrLoadModule('/src/lib/spellingQuality.ts')
+  assert.deepEqual(quality.parsePersonalDictionary(quality.serializePersonalDictionary(['Zeta', 'Alpha'])), ['Alpha', 'Zeta'])
+  const dictionary = readFileSync(join(root, 'src/components/PersonalDictionarySection.tsx'), 'utf8')
+  assert.match(dictionary, /parsePersonalDictionary/)
+  assert.match(readFileSync(join(root, 'src/components/SettingsModal.tsx'), 'utf8'), /<PersonalDictionarySection \/>/)
+
+  const overview = await server.ssrLoadModule('/src/lib/studyOverview.ts')
+  const stats = { dwellMs: 1, focusMs: 1, dwellByWeekday: [0, 0, 0, 0, 0, 0, 0] }
+  const study = overview.aggregateStudy([
+    { path: 'Bio/a.md', stats, cards: { due: 2, total: 5 } },
+    { path: 'Bio/b.md', stats, cards: { due: 1, total: 1 } },
+    { path: 'c.md', stats },
+  ])
+  assert.equal(study.cardsDue, 3)
+  assert.equal(study.cardsTotal, 6)
+  assert.equal(study.subjects.find((row) => row.subject === 'Bio').cardsDue, 3)
   console.log('flashcards ok')
 } finally {
   await server.close()
