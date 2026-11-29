@@ -34,6 +34,8 @@ const APP_FRAME = /^ch\.fasrv\.fanotes(?:\.[A-Za-z_][A-Za-z0-9_]{0,60}){1,6}$/u
 const COUNTER_NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/u
 const DAY_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/u
 
+// Longer free text is cut before scrubbing so a huge comment cannot hold the single-process server.
+const MAX_COMMENT_INPUT = 8000
 // scrub:begin (identical in fanotes/src/lib/diagnostics.mjs and fanotes-site/diagnostics-api.mjs; a check compares them)
 const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 const SYSTEM_WORDS = new Set(['home', 'users', 'user', 'usr', 'var', 'mnt', 'media', 'srv', 'tmp', 'root', 'opt', 'etc', 'lib', 'bin'])
@@ -61,8 +63,8 @@ export const scrubText = (input, context = {}, max = 300) => {
     .replace(/\b(secret|password|passwort|passwd|token|key|apikey|api[_-]key|authorization|auth|credentials?)\b[ \t]*[:=][^\n]*/giu, '$1: <redacted>')
     .replace(/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?/gu, '<token>')
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{12,}\b|\bsk-[A-Za-z0-9_-]{6,}|\b(?:gh[pousr]_|github_pat_|xox[abprs]-|AIza|glpat-|npm_|pk_live_|sk_live_|rk_live_)[A-Za-z0-9_-]{6,}/gu, '<token>')
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s)"'<>]+|\bwww\.[^\s)"'<>]+/giu, '<url>')
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9._-]+/gu, '<email>')
+    .replace(/(?<![a-z0-9+.-])\b[a-z][a-z0-9+.-]*:\/\/[^\s)"'<>]+|\bwww\.[^\s)"'<>]+/giu, '<url>')
+    .replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9._-]+/gu, '<email>')
     .replace(/\[[0-9a-f:.]{2,45}\](?::\d{1,5})?/giu, '<ip>')
     .replace(/(?<![\w:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?![\w:])|(?<![\w:])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){0,6}::[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){0,6}(?![\w:])/giu, '<ip>')
     .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b/gu, '<ip>')
@@ -70,8 +72,8 @@ export const scrubText = (input, context = {}, max = 300) => {
     .replace(QUOTES, '<quoted>')
     .replace(/<dir>(?:[\\/][^\n,;<>|?*"]*)?/gu, '<path>')
     .replace(/(?:[A-Za-z]:[\\/]|\\\\[^\s\\]+\\|\/(?:home|Users|mnt|media|srv|var|tmp|root|opt|run|Volumes)\/)[^\n,;<>|?*"]*/gu, '<path>')
-    .replace(/[^\s/\\<>]+(?:[\\/][^\s/\\<>]+)+[\\/]?|[\\/][^\s/\\<>]+[\\/]/gu, '<path>')
-    .replace(/[^\s<>]+\.(?:md|markdown|famd|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)\b/giu, '<file>')
+    .replace(/(?<![^\s/\\<>])[^\s/\\<>]+(?:[\\/][^\s/\\<>]+)+[\\/]?|[\\/][^\s/\\<>]+[\\/]/gu, '<path>')
+    .replace(/(?<![^\s<>])[^\s<>]+\.(?:md|markdown|famd|pdf|png|jpe?g|gif|webp|svg|story|json|txt|docx?|odt|mp3|wav|m4a|mp4|webm|zip|onetoc2|onepkg)\b/giu, '<file>')
     .replace(/\b[A-Fa-f0-9]{24,}\b/gu, '<hash>')
     .replace(/\b(?=[A-Za-z0-9_-]*\d)(?=[A-Za-z0-9_-]*[A-Za-z])[A-Za-z0-9_-]{20,}\b|\b[A-Za-z0-9_-]{40,}\b/gu, '<token>')
   for (const word of words) text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(word)}(?![\\p{L}\\p{N}])`, 'giu'), '<name>')
@@ -166,7 +168,7 @@ export const validateDiagnosticsPayload = (body) => {
     }
     if (perf.memory && typeof perf.memory === 'object') record.perf.memory = { processes: int(perf.memory.processes, 1000), totalMb: int(perf.memory.totalMb, 1_000_000), mainRssMb: int(perf.memory.mainRssMb, 1_000_000), ...(perf.memory.byType && typeof perf.memory.byType === 'object' ? { byType: Object.fromEntries(['main', 'renderer', 'gpu', 'utility', 'other'].map((kind) => [kind, int(perf.memory.byType[kind], 1_000_000)])) } : {}) }
   }
-  if (typeof body.comment === 'string' && body.comment.trim()) record.comment = scrubText(body.comment, {}, 1000)
+  if (typeof body.comment === 'string' && body.comment.trim()) record.comment = scrubText(body.comment.slice(0, MAX_COMMENT_INPUT), {}, 1000)
   if (!record.usage && !record.logs && !record.crashes && !record.perf) return { ok: false, error: 'Leere Nutzlast.' }
   return { ok: true, record }
 }

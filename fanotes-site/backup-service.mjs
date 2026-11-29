@@ -564,6 +564,14 @@ const saveSnapshot = async (request, response, auth) => withVaultLock(auth.id, a
   writeJson(response, 200, { savedAt: snapshot.createdAt, sizeBytes: await directoryBytes(vaultPath(auth.id)), counts: { notes: snapshot.files.length, folders: snapshot.folders.length, drawings: snapshot.drawings.length, worksheets: snapshot.worksheets.length, assets: snapshot.assets.length } })
 })
 
+// A file removed between stat and open (garbage collection, DELETE) must not raise an unhandled stream error that ends the process.
+export const pipeFile = (path, response) => {
+  const stream = createReadStream(path)
+  stream.on('error', () => response.destroy())
+  response.on('close', () => stream.destroy())
+  stream.pipe(response)
+}
+
 const sendSnapshot = async (request, response, auth) => {
   let stats
   try { stats = await fs.stat(snapshotPath(auth.id)) } catch { fail(404, 'Für diesen Schlüssel ist noch kein Backup gespeichert.') }
@@ -576,7 +584,7 @@ const sendSnapshot = async (request, response, auth) => {
     'X-Content-Type-Options': 'nosniff',
   })
   if (request.method === 'HEAD') response.end()
-  else createReadStream(snapshotPath(auth.id)).pipe(response)
+  else pipeFile(snapshotPath(auth.id), response)
 }
 
 const sendAsset = async (request, response, auth, digest) => {
@@ -594,7 +602,7 @@ const sendAsset = async (request, response, auth, digest) => {
     'X-Content-Type-Options': 'nosniff',
   })
   if (request.method === 'HEAD') response.end()
-  else createReadStream(path).pipe(response)
+  else pipeFile(path, response)
 }
 
 const deleteBackup = async (response, auth) => withVaultLock(auth.id, async () => {

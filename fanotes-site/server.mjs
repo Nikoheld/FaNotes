@@ -535,8 +535,10 @@ const releaseDownload = async (request, response, kind, channel = 'stable') => {
   response.end()
 }
 
+const BAD_PATH = Symbol('malformed percent-encoding')
 const staticPathFor = (pathname) => {
-  const decoded = decodeURIComponent(pathname)
+  let decoded
+  try { decoded = decodeURIComponent(pathname) } catch { return BAD_PATH }
   const requested = decoded === '/'
     ? 'index.html'
     : decoded.endsWith('/')
@@ -549,6 +551,10 @@ const staticPathFor = (pathname) => {
 
 const serveStatic = async (request, response, pathname) => {
   const filePath = staticPathFor(pathname)
+  if (filePath === BAD_PATH) {
+    json(response, 400, { error: 'Ungültiger Pfad.' })
+    return true
+  }
   if (!filePath) return false
   let stats
   try {

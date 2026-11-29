@@ -3,12 +3,17 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { FAVICON_TARGET, PUBLIC_LIMIT, clientAddress, createPublicLimiter, isLimitedPublicPath, publicCacheControl } from './public-http.mjs'
 
+test('only content-hashed assets are immutable', () => {
+  for (const name of ['/assets/screens/note-pen.17a30351.800.webp', '/assets/index-Ab12_x-9.js', '/assets/fonts/newsreader-latin-wght.v5-3-0.woff2']) assert.equal(publicCacheControl(name), 'public, max-age=2592000, immutable', name)
+  for (const name of ['/assets/fanotes.svg', '/assets/hero-desk.webp', '/assets/app-overview.webp', '/assets/og/fanotes-og.png']) assert.equal(publicCacheControl(name), 'public, max-age=3600', name)
+})
+
 test('sitemap and robots can be cached and pages stay fresh', () => {
   assert.equal(publicCacheControl('/sitemap.xml'), 'public, max-age=3600')
   assert.equal(publicCacheControl('/robots.txt'), 'public, max-age=3600')
   assert.equal(publicCacheControl('/'), 'no-cache')
   assert.equal(publicCacheControl('/kantiplus/datenschutz/'), 'no-cache')
-  assert.equal(publicCacheControl('/assets/fanotes.svg'), 'public, max-age=2592000, immutable')
+  assert.equal(publicCacheControl('/assets/fanotes.svg'), 'public, max-age=3600')
 })
 
 test('a large sync upload is allowed the same 300 seconds nginx allows', () => {
@@ -40,4 +45,10 @@ test('a flood of the public pages is limited and the API is not', () => {
   assert.equal(hit('/'), false)
   assert.equal(clientAddress('203.0.113.8, 10.0.0.1'), '203.0.113.8')
   assert.equal(clientAddress('not an address'), '')
+})
+
+test('a malformed percent sequence in a path is a 400, not a release outage', () => {
+  const server = readFileSync(new URL('./server.mjs', import.meta.url), 'utf8')
+  assert.match(server, /try \{ decoded = decodeURIComponent\(pathname\) \} catch \{ return BAD_PATH \}/u)
+  assert.match(server, /filePath === BAD_PATH[\s\S]{0,80}json\(response, 400/u)
 })
