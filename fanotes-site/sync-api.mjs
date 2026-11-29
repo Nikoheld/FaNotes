@@ -815,7 +815,70 @@ const baseHeaders = (request) => ({
   ...corsHeaders(request),
 })
 
+// ── Refused uploads (409) ───────────────────────────────────────────────────
+// Every 409 that names a file is logged with an anonymised file key and the two revisions involved, so a device
+// that keeps sending the same stale upload can be told from real edits on two devices. The key is a hash of the
+// account and the (already opaque) file id: an operator can match it against the account's own file table, but a
+// log line alone does not name a file. One file refused over and over within an hour also gets its own warning.
+const CONFLICT_WINDOW_MS = 60 * 60 * 1000
+const CONFLICT_REPEAT_LOG = [10, 100, 1000, 10_000]
+const MAX_CONFLICT_COUNTERS = 20_000
+const conflictCounters = new Map()
+
+export const syncConflictFileKey = (accountId, fileId) => sha256(`fanotes-sync-conflict\n${accountId}\n${fileId}`).slice(0, 16)
+
+const parseBaseRevision = (request) => {
+  const value = Number(request.headers['if-match'])
+  return Number.isInteger(value) && value >= 0 ? value : null
+}
+
+/** Remembered on the request by sendJson and written by the request log, which knows the account. */
+const noteConflict = (request, body) => {
+  const entry = body?.entry
+  if (!entry || typeof entry.id !== 'string' || !/^[a-f0-9]{64}$/u.test(entry.id)) return
+  request.syncConflict = {
+    fileId: entry.id,
+    reason: body.reason === 'guard' ? 'guard' : 'stale',
+    base: parseBaseRevision(request),
+    current: Number.isInteger(entry.revision) ? entry.revision : null,
+    deleted: Boolean(entry.deleted),
+  }
+}
+
+/** Counts one refused upload per account and file; returns the count when it reached a step worth a warning. */
+const countConflict = (accountId, fileKey, now = Date.now()) => {
+  const key = `${accountId}:${fileKey}`
+  let counter = conflictCounters.get(key)
+  if (!counter || now - counter.since > CONFLICT_WINDOW_MS) {
+    if (!counter && conflictCounters.size >= MAX_CONFLICT_COUNTERS) {
+      for (const [candidate, value] of conflictCounters) if (now - value.since > CONFLICT_WINDOW_MS) conflictCounters.delete(candidate)
+      if (conflictCounters.size >= MAX_CONFLICT_COUNTERS) conflictCounters.delete(conflictCounters.keys().next().value)
+    }
+    counter = { since: now, count: 0 }
+    conflictCounters.set(key, counter)
+  }
+  counter.count += 1
+  return CONFLICT_REPEAT_LOG.includes(counter.count) ? counter.count : 0
+}
+
+/** Refused uploads per account in the current window (tests, diagnostics): `{ [accountId]: { files, refused, top } }`. */
+export const syncConflictSummary = (now = Date.now()) => {
+  const out = {}
+  for (const [key, counter] of conflictCounters) {
+    if (now - counter.since > CONFLICT_WINDOW_MS) continue
+    const [accountId, fileKey] = key.split(':')
+    const account = (out[accountId] ??= { files: 0, refused: 0, top: null })
+    account.files += 1
+    account.refused += counter.count
+    if (!account.top || counter.count > account.top.count) account.top = { fileKey, count: counter.count }
+  }
+  return out
+}
+
+export const resetSyncConflictCounters = () => conflictCounters.clear()
+
 const sendJson = (request, response, status, body, extra = {}) => {
+  if (status === 409) noteConflict(request, body)
   // Only the human-readable error text is localised; ids, base64 and revisions pass through untouched.
   const localized = typeof body?.error === 'string' ? { ...body, error: localizeText(body.error, languageForRequest(request)) } : body
   const payload = JSON.stringify(localized)
@@ -2469,9 +2532,35 @@ export const handleSyncRequest = async (request, response, url) => {
     }
     if (/^[a-f0-9]{32}$/u.test(accountId)) entry.account = accountId
     if (failureCode) entry.code = failureCode
+    const refused = status === 409 && entry.account ? request.syncConflict : null
+    if (refused) {
+      entry.fileKey = syncConflictFileKey(entry.account, refused.fileId)
+      entry.reason = refused.reason
+      if (refused.base !== null) entry.base = refused.base
+      if (refused.current !== null) entry.current = refused.current
+      if (refused.deleted) entry.deleted = true
+    }
     const line = JSON.stringify(entry)
     if (entry.level === 'error') console.error(line)
     else console.log(line)
+    if (refused) {
+      const count = countConflict(entry.account, entry.fileKey)
+      if (count) {
+        console.warn(JSON.stringify({
+          time: entry.time,
+          level: 'warn',
+          msg: 'sync-conflict-repeat',
+          account: entry.account,
+          fileKey: entry.fileKey,
+          route: entry.route,
+          count,
+          windowMinutes: CONFLICT_WINDOW_MS / 60_000,
+          reason: refused.reason,
+          ...(refused.base !== null ? { base: refused.base } : {}),
+          ...(refused.current !== null ? { current: refused.current } : {}),
+        }))
+      }
+    }
   }
   // 'close' can run before writeHead, while statusCode is still the default 200.
   response.on('finish', logRequest)

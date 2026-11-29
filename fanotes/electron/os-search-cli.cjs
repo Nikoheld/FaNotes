@@ -46,21 +46,37 @@ function parseArgs(argv) {
   return args
 }
 
+/** Parsed entries by file, keyed by path: a file is read again only when its mtime or size changed. */
+const FILE_CACHE_LIMIT = 50_000
+const fileCache = new Map()
+
 /** Prepared entries of one sidecar folder (synchronous reads: the folder holds small files only). */
 function loadFolder(dir) {
   const entries = []
   let names = []
   try { names = fs.readdirSync(dir) } catch { return entries }
+  const seen = new Set()
   for (const name of names) {
     if (!name.endsWith(core.SIDECAR_EXTENSION)) continue
     try {
       const file = path.join(dir, name)
       const info = fs.statSync(file)
       if (!info.isFile() || info.size > MAX_FILE_BYTES) continue
+      seen.add(file)
+      const cached = fileCache.get(file)
+      if (cached && cached.mtimeMs === info.mtimeMs && cached.size === info.size) {
+        if (cached.prepared) entries.push(cached.prepared)
+        continue
+      }
       const prepared = core.prepareEntry(fs.readFileSync(file, 'utf8'), info.mtimeMs)
+      fileCache.set(file, { mtimeMs: info.mtimeMs, size: info.size, prepared })
       if (prepared) entries.push(prepared)
     } catch { /* a file that vanished or is unreadable is skipped */ }
   }
+  // Forget the files of this folder that are gone (and bound the cache for a long-lived service).
+  const prefix = dir.endsWith(path.sep) ? dir : dir + path.sep
+  for (const file of fileCache.keys()) if (file.startsWith(prefix) && !seen.has(file)) fileCache.delete(file)
+  if (fileCache.size > FILE_CACHE_LIMIT) fileCache.clear()
   return entries
 }
 

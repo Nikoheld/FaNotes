@@ -74,6 +74,37 @@ class SyncEngineTest {
         }
     }
 
+    /** N1-AN2: a rejected account deletion keeps the session, so the automatic timer must be armed again. */
+    @Test
+    fun aFailedAccountDeletionRearmsTheAutomaticTimer() = runBlocking {
+        val server = MemorySyncServer()
+        val engine = SyncEngine(
+            SyncApi(server),
+            SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, autoIntervalMs = 100L),
+        )
+        engine.attach(MemoryHost("vault"))
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            // Hold the DELETE request (the second request after this point, after the prelogin) so the timer fires
+            // while the engine is leaving; that tick is skipped and nothing arms the next one.
+            var requests = 0
+            server.beforeRequest = { if (++requests == 2) delay(600) }
+            var rejected = false
+            try {
+                engine.deleteAccount("wrong password")
+            } catch (_: Exception) {
+                rejected = true
+            }
+            server.beforeRequest = null
+            assertTrue(rejected)
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            val mark = server.callCount()
+            engine.waitFor("automatic cycle after the failed delete") { server.callCount() > mark }
+        } finally {
+            engine.close()
+        }
+    }
+
     @Test
     fun twoDevicesRoundTripAndKeepBothSidesOfAConflict() = runBlocking {
         val server = MemorySyncServer()

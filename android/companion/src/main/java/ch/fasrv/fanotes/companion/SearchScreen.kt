@@ -47,7 +47,7 @@ fun CompanionSearchScreen(model: CompanionModel) {
     val local = remember(needle, model.calendar.events) { if (needle.length < 2) emptyList() else model.calendar.events.filter { "${it.title} ${it.location} ${it.notes}".contains(needle, true) } }
     val recentNotes = remember(model.tree) { flattenNotes(model.tree).sortedByDescending { it.modifiedAt }.take(3) }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { if (query.isEmpty()) runCatching { focus.requestFocus() } }
+    PageLoadEffect { if (query.isEmpty()) runCatching { focus.requestFocus() } }
     Column {
         SearchField(query, { query = it }, if (model.notesAccount) t(R.string.notes_tasks_subjects_events) else t(R.string.tasks_subjects_events), Modifier.padding(horizontal = Space.page, vertical = 6.dp).focusRequester(focus))
         ChoiceRow(listOf("all" to t(R.string.all), "tasks" to t(R.string.tasks), "school" to t(R.string.school)) + if (model.notesAccount) listOf("notes" to t(R.string.documents)) else emptyList(), scope, { scope = it }, Modifier.padding(horizontal = Space.page))

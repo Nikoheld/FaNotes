@@ -91,7 +91,7 @@ fun DocSearchSettings(model: CompanionModel) {
     var problems by remember { mutableStateOf<List<Pair<DocRecord, List<PageEntry>>>>(emptyList()) }
     var confirmRebuild by remember { mutableStateOf(false) }
     LaunchedEffect(status.running, status.stats) { problems = runCatching { model.graph.docSearch.problems() }.getOrDefault(emptyList()) }
-    LaunchedEffect(Unit) { model.graph.docSearch.request() }
+    PageLoadEffect { model.graph.docSearch.request() }
     ScreenList {
         item(key = "intro") {
             Text(t(R.string.doc_search_body), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))

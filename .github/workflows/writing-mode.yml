@@ -8,6 +8,8 @@ on:
     paths:
       - 'fanotes/src/writing/**'
       - 'fanotes/src/lib/sync/**'
+      - 'fanotes/scripts/check-sync*.mjs'
+      - 'fanotes-site/sync-api.mjs'
       - 'fanotes/scripts/check-account-share.mjs'
       - 'fanotes/scripts/check-username.mjs'
       - 'fanotes/src/lib/username.ts'
@@ -79,6 +81,9 @@ jobs:
       - run: node scripts/check-writing-sync.mjs
       - run: node scripts/check-sync.mjs
       - run: node scripts/check-sync-stress.mjs
+      - run: node scripts/check-sync-conflicts.mjs
+      # Fast seed set of the sync safety fuzz (run SYNC_FUZZ_SEEDS=500 locally for the long one).
+      - run: node scripts/check-sync-fuzz.mjs
       - run: node scripts/check-account-share.mjs
       - run: node scripts/check-username.mjs
       - run: node scripts/check-live-collab.mjs
