@@ -363,8 +363,10 @@ export const switcherNoteFor = (path: string): SwitcherNote => {
   }
 }
 
+// German folding on both sides: "Übung" = "uebung" = "ubung" (the latter as a subsequence), "Straße" = "strasse".
 const normalizeForMatch = (text: string) => text
   .toLocaleLowerCase('de')
+  .replace(/ä/gu, 'ae').replace(/ö/gu, 'oe').replace(/ü/gu, 'ue').replace(/ß/gu, 'ss')
   .normalize('NFD')
   .replace(/[\u0300-\u036f]/g, '')
 

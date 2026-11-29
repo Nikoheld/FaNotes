@@ -134,6 +134,24 @@ export const pageTextRecordMatches = (record: PageTextRecord | null, document: {
 )
 
 /** Builds a record, trimming page text to the limits instead of rejecting it. */
+/**
+ * A record above the size limit keeps the longest run of leading pages that fits (a long scanned book still
+ * shares its first pages; readers extract the pages they do not find). Null only when not even one page fits.
+ */
+export const fitPageTextRecord = (record: PageTextRecord): PageTextRecord | null => {
+  const encoder = new TextEncoder()
+  const size = (value: unknown) => encoder.encode(JSON.stringify(value)).length
+  if (size(record) <= PAGE_TEXT_MAX_BYTES) return record
+  let total = size({ ...record, pages: [] })
+  const kept: PageTextPage[] = []
+  for (const page of record.pages) {
+    total += size(page) + 1
+    if (total > PAGE_TEXT_MAX_BYTES) break
+    kept.push(page)
+  }
+  return kept.length ? { ...record, pages: kept } : null
+}
+
 export const buildPageTextRecord = (input: {
   path: string
   size: number
@@ -161,5 +179,5 @@ export const buildPageTextRecord = (input: {
     pages,
   })
   if (!record) return null
-  return new TextEncoder().encode(JSON.stringify(record)).length <= PAGE_TEXT_MAX_BYTES ? record : null
+  return fitPageTextRecord(record)
 }

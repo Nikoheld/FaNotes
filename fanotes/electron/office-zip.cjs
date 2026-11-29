@@ -52,6 +52,8 @@ function readZip(buffer, overrides = {}) {
     cursor += 46 + nameLength + extraLength + commentLength
     if (name.endsWith('/')) continue
     if (flags & 1) throw new OfficeZipError('Verschlüsselte Dokumente werden nicht unterstützt.')
+    // A stored entry is returned as is: its size must match, or the size caps below would not bind what read() returns.
+    if (method === 0 && compressed !== size) throw new OfficeZipError('Die Datei ist beschädigt.')
     if (size > limits.maxEntryBytes) throw new OfficeZipError('Das Dokument enthält eine zu große Datei.')
     if (size > limits.minRatioCheckBytes && size / Math.max(1, compressed) > limits.maxRatio) throw new OfficeZipError('Das Dokument sieht wie eine Zip-Bombe aus.')
     total += size

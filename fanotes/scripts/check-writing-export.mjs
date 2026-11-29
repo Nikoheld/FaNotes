@@ -480,6 +480,22 @@ try {
     assert.deepEqual(second.paragraphs.map((paragraph) => [paragraph.style, paragraph.runs[0]?.text, paragraph.breakBefore ?? null]), [['first', 'Zweite Szene beginnt.', null], ['body', 'Nach der Seite.', 'page'], ['quote', 'Ein Zitat.', null]])
   })
 
+  await test('import: Markdown is linear (many links, unmatched brackets) and keeps a trailing # in headings', async () => {
+    const { parseInline } = await load('/src/writing/import/text.ts')
+    const links = Array.from({ length: 20000 }, (_, i) => `[x${i}](https://e.org/${i})`).join(' ')
+    let started = performance.now()
+    const runs = parseInline(links, () => null)
+    assert.equal(runs.filter((run) => run.m?.link).length, 20000)
+    assert.ok(performance.now() - started < 1500, `links took ${Math.round(performance.now() - started)} ms`)
+    started = performance.now()
+    parseInline('[ '.repeat(60000), () => null)
+    assert.ok(performance.now() - started < 1500, `unmatched [ took ${Math.round(performance.now() - started)} ms`)
+    assert.deepEqual(parseInline('a [b *c*](https://e.org/x) d', () => null).map((run) => [run.text, run.m?.link ?? null]), [['a ', null], ['b ', 'https://e.org/x'], ['c', 'https://e.org/x'], [' d', null]])
+    const heading = async (line) => (await importer.importStory(new TextEncoder().encode(`# Buch\n\n## ${line}\n\nText.\n`), 'h.md', { deviceId: 'dev4' })).manifest.binder.flatMap((node) => [node.title, ...node.children.map((scene) => scene.title)])
+    assert.ok((await heading('Music in C#')).includes('Music in C#'))
+    assert.ok((await heading('Music in F# ##')).includes('Music in F#'))
+  })
+
   await test('import: Markdown (German) and text (German and English chapter headings)', async () => {
     const md = '---\ntitle: "Über Berge"\nauthor: Jörg\n---\n\n# Kapitel 1\n\nSie lief **schnell** und *leise* über die Brücke.[^a]\nZeile zwei.\n\n* * *\n\n> Ein Zitat\n\n# Kapitel 2\n\n## Am Morgen\n\nDer Tag begann mit ~~Regen~~ Sonne, siehe [Karte](https://example.org/map).\n\n[^a]: Die alte Brücke.\n'
     const a = await importer.importStory(new TextEncoder().encode(md), 'berge.md', { deviceId: 'dev4' })

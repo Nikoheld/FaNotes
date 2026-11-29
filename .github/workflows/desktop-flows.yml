@@ -19,6 +19,7 @@ on:
       - 'fanotes/scripts/check-tth-flow.mjs'
       - 'fanotes/scripts/check-office-to-pdf.mjs'
       - 'fanotes/scripts/check-qol-shell.mjs'
+      - 'fanotes/scripts/check-bughunt-1.mjs'
       - 'fanotes/scripts/check-find-bar-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
@@ -82,6 +83,8 @@ jobs:
         run: npm run check:office-to-pdf-desktop || { echo "::warning::office to pdf check failed once; retrying"; npm run check:office-to-pdf-desktop; }
       - name: Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)
         run: npm run check:qol-shell
+      - name: Bug hunt 1 regressions (trash undo, export text, ink keys, default menu zoom)
+        run: npm run check:bughunt-1-desktop || { echo "::warning::bughunt 1 desktop check failed once; retrying"; npm run check:bughunt-1-desktop; }
       - name: Find bar unit checks (match label, shortcuts, floating CSS)
         run: npm run check:editor-find
       - name: Theme consistency (no new hard-coded colours)

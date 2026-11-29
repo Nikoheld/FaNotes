@@ -23,6 +23,7 @@ import {
   chapterOfScene,
   clampPos,
   comparePos,
+  findNode,
   insertNodesAfter,
   insertParagraph,
   isCollapsed,
@@ -300,9 +301,11 @@ export const splitParagraph = (state: EditorState, options: { breakBefore?: 'pag
 }
 
 /** Replaces text inside one block (autocorrect, a suggestion, a synonym), keeping the formatting there. */
-export const replaceInBlockRange = (state: EditorState, blockKey: string, from: number, to: number, text: string, caretAt: 'after' | 'keep' = 'after'): Result => {
+export const replaceInBlockRange = (state: EditorState, blockKey: string, from: number, to: number, text: string, caretAt: 'after' | 'keep' = 'after', expectedBlockText?: string): Result => {
   const block = blockAt(state.doc, blockKey)
   if (!block?.editable) return null
+  // A popover captured the range before later edits: replace only while the paragraph is still the text it was made for.
+  if (expectedBlockText !== undefined && runsText(block.runs) !== expectedBlockText) return null
   const marks = sliceRuns(block.runs, from, Math.max(from + 1, to))[0]?.m ?? marksAt(block.runs, from)
   const clean = marks ? (() => { const { fn: _fn, cm: _cm, ...rest } = marks; return Object.keys(rest).length ? rest : undefined })() : undefined
   const doc = replaceInBlock(state.doc, block, from, to, [{ text, ...(clean ? { m: clean } : {}) }])
@@ -365,12 +368,11 @@ export const splitScene = (state: EditorState, options: { chapter?: boolean; tit
   if (options.chapter) {
     const chapter = chapterOfScene(binder, scene.id)
     const chapterNode: BinderNode = { id: newId(), kind: 'chapter', title: options.titles.chapter, children: [sceneNode] }
-    // Scenes after this one in the chapter move into the new chapter too.
+    // Scenes after this one in the chapter move into the new chapter too (also those behind a folder the scene sits in).
     if (chapter?.children) {
-      const sceneIndex = chapter.children.findIndex((node) => node.id === scene.id)
-      const later = chapter.children.slice(sceneIndex + 1)
+      const { kept, moved: later } = splitBinderAfter(chapter.children, scene.id)
       chapterNode.children = [sceneNode, ...later]
-      const trimmed = { ...chapter, children: chapter.children.slice(0, sceneIndex + 1) }
+      const trimmed = { ...chapter, children: kept }
       binder = insertNodesAfter(binder.map(function replace(node): BinderNode {
         if (node.id === chapter.id) return trimmed
         return node.children ? { ...node, children: node.children.map(replace) } : node
@@ -382,10 +384,43 @@ export const splitScene = (state: EditorState, options: { chapter?: boolean; tit
     binder = insertNodesAfter(binder, scene.id, [sceneNode])
   }
   const scenes = new Map(doc.scenes)
-  scenes.set(oldScene.id, oldScene)
   scenes.set(newScene.id, newScene)
+  // Footnotes and comments follow the paragraphs that carry their marks.
+  const carried = (paragraphs: Paragraph[], id: 'fn' | 'cm') => new Set(paragraphs.flatMap((value) => value.deleted ? [] : value.runs.flatMap((run) => (run.m?.[id] ? [String(run.m[id])] : []))))
+  const split = (records: Record<string, unknown> | undefined, id: 'fn' | 'cm') => {
+    if (!records) return { stay: undefined, go: undefined }
+    const movedIds = carried(moved, id)
+    const stay: Record<string, unknown> = {}
+    const go: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(records)) (movedIds.has(key) ? go : stay)[key] = value
+    return { stay: Object.keys(stay).length ? stay : undefined, go: Object.keys(go).length ? go : undefined }
+  }
+  const notes = split(oldScene.footnotes, 'fn')
+  const remarks = split(oldScene.comments, 'cm')
+  const keptScene: Scene = { ...oldScene, footnotes: notes.stay as Scene['footnotes'], comments: remarks.stay as Scene['comments'] }
+  if (!keptScene.footnotes) delete keptScene.footnotes
+  if (!keptScene.comments) delete keptScene.comments
+  if (notes.go) newScene.footnotes = notes.go as Scene['footnotes']
+  if (remarks.go) newScene.comments = remarks.go as Scene['comments']
+  scenes.set(oldScene.id, keptScene)
   const next = makeDoc({ ...doc.manifest, binder }, scenes)
   return { doc: next, selection: caret({ block: paragraphKey(moved[0].id), offset: 0 }), storedMarks: null }
+}
+
+/**
+ * Cuts a binder level after the node that holds `sceneId`: `kept` ends with that node, `moved` is everything behind
+ * it. A folder around the scene is cut too, so its later scenes follow into `moved` inside a copy of the folder.
+ */
+const splitBinderAfter = (nodes: BinderNode[], sceneId: string): { kept: BinderNode[]; moved: BinderNode[] } => {
+  const index = nodes.findIndex((node) => node.id === sceneId || (node.children && findNode(node.children, sceneId)))
+  if (index < 0) return { kept: nodes, moved: [] }
+  const holder = nodes[index]
+  if (holder.id === sceneId || !holder.children) return { kept: nodes.slice(0, index + 1), moved: nodes.slice(index + 1) }
+  const inner = splitBinderAfter(holder.children, sceneId)
+  return {
+    kept: [...nodes.slice(0, index), { ...holder, children: inner.kept }],
+    moved: [...(inner.moved.length ? [{ ...holder, id: newId(), children: inner.moved }] : []), ...nodes.slice(index + 1)],
+  }
 }
 
 // ── Formatting ─────────────────────────────────────────────────────────────

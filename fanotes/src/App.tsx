@@ -2343,10 +2343,12 @@ export default function App({ startupBootstrap }: AppProps) {
     vaultStructureRevisionRef.current += 1
     const parentPath = destFolder && folderPaths(tree).has(destFolder) ? destFolder : undefined
     const isImage = (file: File) => /^image\/(?:png|jpeg|webp)$/u.test(file.type) || /\.(?:png|jpe?g|webp)$/iu.test(file.name)
-    const images = files.filter(isImage).slice(0, 10)
+    const allImages = files.filter(isImage)
+    const images = allImages.slice(0, 10)
     files = files.filter((file) => !isImage(file))
     const imported: Array<{ relativePath: string; kind: 'pdf' | 'note' | 'office' }> = []
-    const failed: string[] = []
+    // Pictures beyond the limit are reported instead of dropped silently.
+    const failed: string[] = allImages.slice(10).map((image) => image.name)
     let lastError = ''
     for (const file of files.slice(0, 50)) {
       try {
@@ -2361,12 +2363,15 @@ export default function App({ startupBootstrap }: AppProps) {
     // A picture becomes a new note that holds it, the same way a pasted picture lands in a note.
     const imageNotes: string[] = []
     for (const image of images) {
+      if (session !== vaultSessionGenerationRef.current) return
       try {
         const created = await window.fanotes.createNote(parentPath, `${image.name.replace(/\.[^.]+$/u, '') || 'Bild'}.md`)
         try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach dem Import nicht aktualisiert werden:', error) }
         if (!await openNote(created.relativePath)) throw new Error('Die Notiz konnte nicht geöffnet werden.')
         // The picture goes to the note the screen shows: wait for the render that switched to it.
         for (let wait = 0; wait < 60 && renderedActivePathRef.current !== created.relativePath; wait += 1) await new Promise((resolve) => window.setTimeout(resolve, 50))
+        // Never put the picture into another note when the new one did not open in time or the tab was switched.
+        if (renderedActivePathRef.current !== created.relativePath || activePathRef.current !== created.relativePath) throw new Error('Die Notiz konnte nicht geöffnet werden.')
         await dropImageRef.current?.(image)
         imageNotes.push(created.relativePath)
       } catch (error) {
@@ -2376,16 +2381,17 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach dem Import nicht aktualisiert werden:', error) }
     for (const path of imageNotes) imported.push({ relativePath: path, kind: 'note' })
+    let singlePictureNote = false
     if (imageNotes.length) {
       // The last picture's note is already open; no second open for it.
-      if (imported.length === imageNotes.length && imageNotes.length === 1) {
-        toast(uiText(`Notiz „${fileName(imageNotes[0])}“ mit dem Bild angelegt.`, `Created note “${fileName(imageNotes[0])}” with the picture.`), 'success')
-        return
-      }
+      if (imported.length === imageNotes.length && imageNotes.length === 1) singlePictureNote = true
     }
-    if (imported.length === 1 && imported[0].kind !== 'office' && !imageNotes.length) await openNote(imported[0].relativePath)
-    else if (imported.length) revealInTree(imported[0].relativePath)
-    if (imported.length) toast(imported.length === 1 ? uiText(`„${fileName(imported[0].relativePath)}“ importiert.`, `Imported “${fileName(imported[0].relativePath)}”.`) : uiText(`${imported.length} Dateien importiert.`, `${imported.length} files imported.`), 'success')
+    if (singlePictureNote) toast(uiText(`Notiz „${fileName(imageNotes[0])}“ mit dem Bild angelegt.`, `Created note “${fileName(imageNotes[0])}” with the picture.`), 'success')
+    else {
+      if (imported.length === 1 && imported[0].kind !== 'office' && !imageNotes.length) await openNote(imported[0].relativePath)
+      else if (imported.length) revealInTree(imported[0].relativePath)
+    }
+    if (imported.length && !singlePictureNote) toast(imported.length === 1 ? uiText(`„${fileName(imported[0].relativePath)}“ importiert.`, `Imported “${fileName(imported[0].relativePath)}”.`) : uiText(`${imported.length} Dateien importiert.`, `${imported.length} files imported.`), 'success')
     if (failed.length) toast((failed.length === 1 ? uiText(`„${failed[0]}“ konnte nicht importiert werden.`, `“${failed[0]}” could not be imported.`) : uiText(`${failed.length} Dateien konnten nicht importiert werden.`, `${failed.length} files could not be imported.`)) + (lastError ? ` ${lastError}` : ''), 'error')
   }, [openNote, refreshTree, revealInTree, toast, tree])
 
@@ -4325,7 +4331,9 @@ export default function App({ startupBootstrap }: AppProps) {
     noteHistoryRef.current = nextHistory
     setNoteHistory(nextHistory)
     closedTabsRef.current = closedTabsRef.current.filter((entry) => entry !== path && !entry.startsWith(`${path}/`))
-  }, [])
+    // A pin must not outlive its note: a new note with the same path would otherwise show up pinned.
+    updatePinnedNotes((current) => current.filter((entry) => entry !== path && !entry.startsWith(`${path}/`)))
+  }, [updatePinnedNotes])
 
   const renameEntry = useCallback(async (path: string, nextName: string) => {
     const session = vaultSessionGenerationRef.current
@@ -4576,7 +4584,8 @@ export default function App({ startupBootstrap }: AppProps) {
           },
         })
       } else {
-        toast('In den Papierkorb verschoben.', 'success')
+        // The web trash keeps 30 days of copies; without a token the entry was too large to keep.
+        toast(isWeb ? 'Endgültig gelöscht (zu groß für den Papierkorb).' : 'In den Papierkorb verschoben.', 'success')
       }
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {

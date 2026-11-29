@@ -15,6 +15,11 @@ export const decodeText = (bytes: Uint8Array) => {
 
 // ── Markdown inline ──────────────────────────────────────────────────────
 
+const FOOTNOTE_REF = /\[\^([^\]\s]+)\]/uy
+const INLINE_TAG = /<(\/?)(u|sup|sub|ins|s|del|b|strong|i|em)>/iuy
+const LINK_TARGET = /\(([^)\s]+)(?:\s+"[^"]*")?\)/uy
+const DELIMITER = /(\*\*\*|___|\*\*|__|\*|_|~~)/uy
+
 type Flag = 'b' | 'i' | 's' | 'u' | 'sup' | 'sub'
 
 /** Inline Markdown to runs: emphasis, strike, <u>/<sup>/<sub>, links, footnote references, escapes. */
@@ -36,16 +41,29 @@ export const parseInline = (source: string, footnote: (label: string) => string 
     const at = source.indexOf(delimiter, from)
     return at > from && !/\s/u.test(source[at - 1])
   }
-  const linkEnds: number[] = []
+  // Sticky matching at the cursor keeps the scan linear (no slicing the rest of the source per character).
+  const stickyAt = (pattern: RegExp, at: number) => { pattern.lastIndex = at; return pattern.exec(source) }
+  // Bracket partners are paired once up front; a '[' without partner never rescans the source.
+  const partner = new Map<number, number>()
+  {
+    const open: number[] = []
+    for (let at = 0; at < source.length; at += 1) {
+      const c = source[at]
+      if (c === '\\') at += 1
+      else if (c === '[') open.push(at)
+      else if (c === ']' && open.length) partner.set(open.pop()!, at)
+    }
+  }
+  // Closing bracket position -> length of the "](url)" part to skip.
+  const linkEnds = new Map<number, number>()
   let index = 0
   while (index < source.length) {
     const char = source[index]
-    const rest = source.slice(index)
     if (char === '\\' && index + 1 < source.length) {
       if (source[index + 1] === '\n') { text += '\n'; index += 2; continue }
       if (/[\\`*_[\]<>~#+\-.!()|{}]/u.test(source[index + 1])) { text += source[index + 1]; index += 2; continue }
     }
-    const note = /^\[\^([^\]\s]+)\]/u.exec(rest)
+    const note = char === '[' ? stickyAt(FOOTNOTE_REF, index) : null
     if (note) {
       const id = footnote(note[1])
       if (id) {
@@ -55,7 +73,7 @@ export const parseInline = (source: string, footnote: (label: string) => string 
         continue
       }
     }
-    const tag = /^<(\/?)(u|sup|sub|ins|s|del|b|strong|i|em)>/iu.exec(rest)
+    const tag = char === '<' ? stickyAt(INLINE_TAG, index) : null
     if (tag) {
       flush()
       const name = tag[2].toLowerCase()
@@ -66,35 +84,29 @@ export const parseInline = (source: string, footnote: (label: string) => string 
       continue
     }
     if (char === '[' && !link) {
-      // [text](url): find the matching ']' and '('.
-      let depth = 0
-      let end = -1
-      for (let at = index; at < source.length; at += 1) {
-        if (source[at] === '\\') { at += 1; continue }
-        if (source[at] === '[') depth += 1
-        else if (source[at] === ']') { depth -= 1; if (depth === 0) { end = at; break } }
-      }
-      const target = end > 0 ? /^\(([^)\s]+)(?:\s+"[^"]*")?\)/u.exec(source.slice(end + 1)) : null
+      // [text](url): the matching ']' is followed by '('.
+      const end = partner.get(index) ?? -1
+      const target = end > 0 ? stickyAt(LINK_TARGET, end + 1) : null
       if (target) {
         flush()
         link = /^(https?:|mailto:)/iu.test(target[1]) ? target[1] : null
-        linkEnds.push(end)
-        source = `${source.slice(0, end)}\u0000${source.slice(end + 1 + target[0].length)}`
+        linkEnds.set(end, 1 + target[0].length)
         index += 1
         continue
       }
     }
-    if (char === '\u0000') {
+    const closing = linkEnds.get(index)
+    if (closing !== undefined) {
       flush()
       link = null
-      index += 1
+      index += closing
       continue
     }
     if (char === '`') {
       const end = source.indexOf('`', index + 1)
       if (end > index) { text += source.slice(index + 1, end); index = end + 1; continue }
     }
-    const delimiter = /^(\*\*\*|___|\*\*|__|\*|_|~~)/u.exec(rest)?.[0]
+    const delimiter = char === '*' || char === '_' || char === '~' ? stickyAt(DELIMITER, index)?.[0] : undefined
     if (delimiter) {
       const kinds: Flag[] = delimiter.length === 3 ? ['b', 'i'] : delimiter === '~~' ? ['s'] : delimiter.length === 2 ? ['b'] : ['i']
       const before = source[index - 1] ?? ' '
@@ -119,7 +131,6 @@ export const parseInline = (source: string, footnote: (label: string) => string 
     index += 1
   }
   flush()
-  void linkEnds
   return runs
 }
 
@@ -182,7 +193,7 @@ export const importMarkdown = (source: string, builder: StoryBuilder) => {
   }
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]
-    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/u.exec(line)
+    const heading = /^(#{1,6})\s+(.*?)(?:\s+#+)?\s*$/u.exec(line)
     if (heading) { flush(); blocks.push({ kind: 'heading', level: heading[1].length, text: heading[2] }); continue }
     if (/^\s{0,3}((\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/u.test(line) && !(paragraph.length && /^\s{0,3}-+\s*$/u.test(line))) { flush(); blocks.push({ kind: 'break' }); continue }
     if (paragraph.length && /^=+\s*$/u.test(line)) { const title = paragraph.join(' '); paragraph = []; blocks.push({ kind: 'heading', level: 1, text: title }); continue }

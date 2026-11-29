@@ -7654,6 +7654,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreignEraseRef.current?.undo(foreignStep)
     }
     strokesRef.current = snapshotStrokes(previous)
+    // The step changed the strokes under the selection: its indexes no longer point at the same strokes.
+    selectedStrokeIndexesRef.current = []
+    selectionOriginRef.current = null
+    selectionMovedRef.current = false
+    setSelectionRect(null)
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
@@ -7681,6 +7686,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreignEraseRef.current?.redo(foreignStep)
     }
     strokesRef.current = snapshotStrokes(next)
+    selectedStrokeIndexesRef.current = []
+    selectionOriginRef.current = null
+    selectionMovedRef.current = false
+    setSelectionRect(null)
     setTokens([])
     setCorrection('')
     setAutomaticResult(null)
@@ -9244,12 +9253,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const inspection = mathSolverInspection.inspection
     if (!selection || selection.status !== 'ready' || !inspection) return
     const variable = action === 'solve' ? (mathSolverVariable || inspection.variables[0]) : undefined
+    // Closing the popover (or opening another selection) bumps the run id: a solve that finishes afterwards writes nothing.
+    const runId = mathSolverRunRef.current
     setIsMathSolving(true)
     setNotice(null)
     try {
       const { solveMathExpressionSafely } = await import('../lib/mathSolverClient')
       const result = await solveMathExpressionSafely(mathSolverInput, action, variable)
+      if (runId !== mathSolverRunRef.current) return
       const loaded = resourcesRef.current ?? await loadRecognitionResources()
+      if (runId !== mathSolverRunRef.current) return
       if (!loaded.sampleCount || !loaded.samples.length) {
         throw new Error('Für die handschriftliche Ausgabe fehlt dein GlyphenWerk-Training.')
       }
@@ -9354,9 +9367,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         text: `${mathSolverActionLabel[action]} lokal berechnet und in deiner persönlichen Handschrift ${placement === 'same-line' ? 'rechts fortgesetzt' : 'darunter weitergeführt'}.`,
       })
     } catch (error) {
+      if (runId !== mathSolverRunRef.current) return
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Der Ausdruck konnte nicht verarbeitet werden.' })
     } finally {
-      if (mountedRef.current) setIsMathSolving(false)
+      if (mountedRef.current && runId === mathSolverRunRef.current) setIsMathSolving(false)
     }
   }, [bumpInkRevision, closeMathSolverSelection, mathSolverInput, mathSolverInspection.inspection, mathSolverPlacement, mathSolverSelection, mathSolverVariable, penColor, penWidth, scheduleRedraw, setDirty, settings.pressureEnabled, sourceHeight, updateHistoryState])
 
@@ -9639,7 +9653,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
     }
     if (handleDraftingKey(event)) return
-    const typing = keyTarget instanceof HTMLElement && (keyTarget.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(keyTarget.tagName))
+    // Sliders, colour pickers, checkboxes and buttons keep the focus after a click but take no text: the tool keys still work there.
+    const typing = keyTarget instanceof HTMLElement && (keyTarget.isContentEditable || /^(TEXTAREA|SELECT)$/.test(keyTarget.tagName)
+      || (keyTarget instanceof HTMLInputElement && !/^(range|color|checkbox|radio|button|submit|reset|file|image)$/.test(keyTarget.type)))
     const hasInkSelection = selectionPurpose === 'edit' && Boolean(selectionRect) && !selectionMode && selectedStrokeIndexesRef.current.length > 0
     if (!typing && hasInkSelection && !event.altKey) {
       const step = event.shiftKey ? 0.02 : 0.004
@@ -9712,6 +9728,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       event.preventDefault()
       forceEndActivePointer('view-gesture')
       resetView()
+      return
+    }
+    if ((event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y') && typing) {
+      // A text field (e.g. the handwriting correction) keeps its own undo.
       return
     }
     if (event.key.toLowerCase() === 'z') {
@@ -9817,14 +9837,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [])
   const activeFigurePaths = useMemo(() => mathFigurePaths(figureId, figureParams), [figureId, figureParams])
 
-  const choosePenColor = (color: string) => {
-    setPenColor(color)
+  const rememberRecentColor = (color: string) => {
     const lower = color.toLowerCase()
     if (!colorChoices.includes(lower) && /^#[0-9a-f]{6}$/.test(lower)) {
       const next = [lower, ...recentColors.filter((entry) => entry !== lower)].slice(0, 5)
       setRecentColors(next)
       try { globalThis.localStorage?.setItem(RECENT_COLORS_KEY, JSON.stringify(next)) } catch { /* ignore */ }
     }
+  }
+  const rememberRecentColorRef = useRef(rememberRecentColor)
+  rememberRecentColorRef.current = rememberRecentColor
+  /** `remember: false` while a colour picker is still being dragged: only the committed colour joins the recent ones. */
+  const choosePenColor = (color: string, remember = true) => {
+    setPenColor(color)
+    if (remember) rememberRecentColor(color)
     onSettingsChange?.({ penColor: color })
     if (artBrush === 'marker') setArtEffect('solid')
   }
@@ -10353,7 +10379,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               />
             ))}
             <label className="lw-color-custom" title="Eigene Farbe">
-              <input type="color" value={penColor} onChange={(event) => choosePenColor(event.target.value)} />
+              <input
+                type="color"
+                value={penColor}
+                onChange={(event) => choosePenColor(event.target.value, false)}
+                ref={(element) => {
+                  // The native change event fires once, when the picker is closed or the colour is committed.
+                  if (!element || element.dataset.recentBound) return
+                  element.dataset.recentBound = '1'
+                  element.addEventListener('change', () => rememberRecentColorRef.current(element.value))
+                }}
+              />
               <span style={{ background: penColor }} />
             </label>
           </div>

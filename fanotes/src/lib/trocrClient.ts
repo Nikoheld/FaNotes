@@ -193,17 +193,22 @@ export const recognizeTrocrLineCandidates = async (
   const runtimeModuleSource = await loadVerifiedDesktopRuntimeModule(root)
   const transferable = Uint8ClampedArray.from(pixels).buffer
   return new Promise<TrocrLineRecognition>((resolve, reject) => {
-    const timeout = globalThis.setTimeout(() => {
-      pending.delete(id)
-      unavailableUntil = Date.now() + 15_000
-      stopWorker(new Error('Die lokale TrOCR-Erkennung hat das Zeitlimit überschritten.'))
-      reject(new Error('Die lokale TrOCR-Erkennung hat das Zeitlimit überschritten.'))
-    }, Math.max(5_000, Math.min(120_000, timeoutMs)))
-    pending.set(id, { resolve, reject, timeout })
+    let timeout: ReturnType<typeof globalThis.setTimeout> | undefined
     try {
       if (idleTimer !== null) { globalThis.clearTimeout(idleTimer); idleTimer = null }
       const target = createWorker()
-      inFlight.set(target, (inFlight.get(target) ?? 0) + 1)
+      // A worker reads its lines one after the other: a line queued behind k others only starts after them,
+      // so it gets k + 1 budgets. Otherwise a healthy but busy worker would time out (and, as a timeout
+      // restarts the worker, fail every other pending line with it).
+      const queued = inFlight.get(target) ?? 0
+      timeout = globalThis.setTimeout(() => {
+        pending.delete(id)
+        unavailableUntil = Date.now() + 15_000
+        stopWorker(new Error('Die lokale TrOCR-Erkennung hat das Zeitlimit überschritten.'))
+        reject(new Error('Die lokale TrOCR-Erkennung hat das Zeitlimit überschritten.'))
+      }, Math.max(5_000, Math.min(120_000, timeoutMs)) * (queued + 1))
+      pending.set(id, { resolve, reject, timeout })
+      inFlight.set(target, queued + 1)
       target.postMessage({
         id,
         pixels: transferable,
@@ -218,7 +223,7 @@ export const recognizeTrocrLineCandidates = async (
       }, [transferable])
     } catch (error) {
       pending.delete(id)
-      globalThis.clearTimeout(timeout)
+      if (timeout !== undefined) globalThis.clearTimeout(timeout)
       reject(error instanceof Error ? error : new Error('Der lokale TrOCR-Worker konnte nicht angesprochen werden.'))
     }
   })

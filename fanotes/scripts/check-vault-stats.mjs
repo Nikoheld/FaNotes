@@ -28,6 +28,10 @@ try {
   const cards = [
     { id: 'a', front: 'Q1', back: 'A1', ease: 2.5, intervalDays: 1, due: '2026-11-10', reps: 4, lapses: 1 },
     { id: 'b', front: 'Q2', back: 'A2', ease: 2.5, intervalDays: 3, due: '2026-12-31', reps: 0, lapses: 0 },
+    // Failed three times and answered again once since: reps counts successes since the last lapse, lapses all of them.
+    { id: 'c', front: 'Q3', back: 'A3', ease: 1.5, intervalDays: 1, due: '2026-12-31', reps: 1, lapses: 3 },
+    // Just failed: reviewed, nothing succeeded since.
+    { id: 'd', front: 'Q4', back: 'A4', ease: 2.3, intervalDays: 0, due: '2026-11-15', reps: 0, lapses: 1 },
   ]
   let math = embedCards('# Mathe\n\nEins zwei drei vier fünf sechs.\n', cards)
   math = writePageStatsIntoNote(math, stats({ dwellMs: 600_000, dwellByWeekday: [0, 600_000, 0, 0, 0, 0, 0], activeDays: ['2026-11-13', '2026-11-14'], typing: { ...emptyPageStats(0).typing, wordsTyped: 40 } }))
@@ -90,8 +94,9 @@ try {
   assert.equal(final.writing.strokes, 120)
   assert.equal(final.time.dwellMs, 600_000)
   assert.equal(final.time.byWeekday[1], 600_000)
-  assert.deepEqual({ total: final.cards.total, due: final.cards.due, reviewed: final.cards.reviewed }, { total: 2, due: 1, reviewed: 1 })
-  assert.equal(final.cards.retention, 0.75)
+  assert.deepEqual({ total: final.cards.total, due: final.cards.due, reviewed: final.cards.reviewed }, { total: 4, due: 2, reviewed: 3 })
+  // 5 successes against 5 lapses; never negative, never null while a card was reviewed.
+  assert.equal(final.cards.retention, 0.5)
   assert.deepEqual({ done: final.school.done, open: final.school.open, overdue: final.school.overdue }, { done: 1, open: 2, overdue: 1 })
   assert.equal(final.school.upcoming.length, 2)
   assert.equal(final.school.exams.length, 1)

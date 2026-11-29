@@ -81,19 +81,28 @@ export const listSearchDocuments = (tree: VaultEntry[], storyStamp?: (path: stri
 
 const unitId = (path: string, kind: UnitKind, n: number) => `${path}#${kind}:${n}`
 
-const chunk = (text: string, size = NOTE_CHUNK_CHARS) => {
+/** Longest text of one PDF page or worksheet that is indexed (a page of 6000 characters is already dense). */
+const MAX_PAGE_INDEX_CHARS = 120_000
+
+export const chunk = (text: string, size = NOTE_CHUNK_CHARS, limit = MAX_NOTE_CHARS) => {
+  const source = text.slice(0, limit)
   const parts: string[] = []
-  let rest = text.slice(0, MAX_NOTE_CHARS)
-  while (rest.length > size) {
-    let cut = rest.lastIndexOf('\n', size)
-    if (cut < size * 0.6) cut = rest.lastIndexOf(' ', size)
-    if (cut < size * 0.6) cut = size
-    parts.push(rest.slice(0, cut))
-    rest = rest.slice(cut)
+  let start = 0
+  while (source.length - start > size) {
+    let cut = source.lastIndexOf('\n', start + size)
+    if (cut < start + size * 0.6) cut = source.lastIndexOf(' ', start + size)
+    if (cut < start + size * 0.6) cut = start + size
+    parts.push(source.slice(start, cut))
+    start = cut
   }
-  if (rest.trim()) parts.push(rest)
+  if (source.slice(start).trim()) parts.push(source.slice(start))
   return parts
 }
+
+/** One unit per chunk of a page (first keeps the plain id, later ones get a `~n` suffix), so no text of a long page is dropped. */
+export const pageUnits = (base: Omit<IndexUnit, 'text'>, text: string): IndexUnit[] => chunk(text, PAGE_TEXT_MAX_PAGE_CHARS, MAX_PAGE_INDEX_CHARS)
+  .map((part, index) => ({ ...base, id: index ? `${base.id}~${index + 1}` : base.id, text: part }))
+const isContinuation = (unit: Pick<IndexUnit, 'id'>) => /~\d+$/u.test(unit.id)
 
 const decodeImage = async (bytes: Uint8Array, mimeType: string) => {
   const blob = new Blob([bytes.slice().buffer], { type: mimeType || 'image/png' })
@@ -191,12 +200,12 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
       } else if (worksheet.kind === 'pdf') {
         context.issue({ kind: 'worksheet', page: n, status: 'skipped', reason: 'pdf-worksheet-typed-text-only' })
       }
-      const text = [worksheet.title, typed, ocrText].filter(Boolean).join('\n').slice(0, PAGE_TEXT_MAX_PAGE_CHARS)
+      const text = [worksheet.title, typed, ocrText].filter(Boolean).join('\n')
       if (text.trim()) {
-        units.push({
+        units.push(...pageUnits({
           id: unitId(source.path, 'worksheet', n), path: source.path, kind: 'worksheet', page: n, worksheetId: worksheet.id,
-          source: ocrText ? 'ocr' : 'text', ...(confidence !== undefined ? { confidence } : {}), text,
-        })
+          source: ocrText ? 'ocr' : 'text', ...(confidence !== undefined ? { confidence } : {}),
+        }, text))
       }
       await context.commit(units, { nextPage: n + 1, ...(ocrText || worksheet.kind === 'image' ? { ocrPages: 1 } : {}) })
     }
@@ -263,7 +272,7 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
       try {
         const companion = await api.readFile(`${stemOf(source.path)}.famd`)
         const markdown = stripFamdPayload(String(companion ?? '')).replace(WORKSHEET_MARKER, ' ').trim()
-        if (markdown) await context.commit([{ id: unitId(source.path, 'annotations', 1), path: source.path, kind: 'annotations', source: 'text', text: markdown.slice(0, PAGE_TEXT_MAX_PAGE_CHARS) }])
+        if (markdown) await context.commit(pageUnits({ id: unitId(source.path, 'annotations', 1), path: source.path, kind: 'annotations', source: 'text' }, markdown))
       } catch { /* no companion */ }
     }
     let pdf: PDFDocumentProxy | null = null
@@ -311,11 +320,11 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
           text = ''
         }
         if (collapsedPdfText(text).length >= PDF_OCR_MIN_TEXT) {
-          batch.push({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'text-layer', text: text.slice(0, PAGE_TEXT_MAX_PAGE_CHARS) })
+          batch.push(...pageUnits({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'text-layer' }, text))
         } else if (sharedPage?.source === 'ocr' || known.has(pageNumber)) {
           const reused = sharedPage?.source === 'ocr' ? sharedPage.text : known.get(pageNumber) ?? ''
           if (letterCount(reused) >= 3) {
-            batch.push({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'ocr', ...(sharedPage?.confidence !== undefined ? { confidence: sharedPage.confidence } : {}), text: reused.slice(0, PAGE_TEXT_MAX_PAGE_CHARS) })
+            batch.push(...pageUnits({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'ocr', ...(sharedPage?.confidence !== undefined ? { confidence: sharedPage.confidence } : {}) }, reused))
           } else context.issue({ kind: 'pdf-page', page: pageNumber, status: 'empty', reason: 'no-letters' })
         } else {
           if (ocrBudget <= 0) {
@@ -340,7 +349,7 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
             if (!bitmap) throw new Error('Seite konnte nicht gerendert werden')
             const result = await ocrBitmap(bitmap, context)
             if (letterCount(result.text) >= 3) {
-              batch.push({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'ocr', confidence: result.confidence, text: result.text.slice(0, PAGE_TEXT_MAX_PAGE_CHARS) })
+              batch.push(...pageUnits({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'ocr', confidence: result.confidence }, result.text))
               newOcr += 1
             } else context.issue({ kind: 'pdf-page', page: pageNumber, status: 'empty', reason: 'no-letters' })
           } catch (error) {
@@ -367,7 +376,7 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
     known: Map<number, string>,
     context: ExtractContext,
   ) => {
-    const units = context.previousUnits().filter((unit) => unit.kind === 'pdf-page' && unit.page)
+    const units = context.previousUnits().filter((unit) => unit.kind === 'pdf-page' && unit.page && !isContinuation(unit))
     if (hasOcr && api.writePdfOcr) {
       const merged = new Map(known)
       for (const unit of units) if (unit.source === 'ocr') merged.set(unit.page!, unit.text)

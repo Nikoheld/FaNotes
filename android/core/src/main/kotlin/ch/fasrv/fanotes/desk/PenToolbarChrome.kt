@@ -19,14 +19,16 @@ const val TOUCH_GROUP_GAP_DP = 10
 const val TOUCH_PANEL_WIDTH_DP = 400
 const val TOUCH_PANEL_RADIUS_DP = 16
 
-/** Desktop setting `toolbarPosition`: "top" (horizontal) or "side" (vertical, left). Android adds "side-right". */
+/** Desktop setting `toolbarPosition`: "top" (horizontal) or "side" (vertical, left). Android adds "side-right" and "float". */
 enum class ToolbarPosition(val id: String, val label: String) {
     TOP("top", "Oben (horizontal)"),
     SIDE("side", "Seitlich (vertikal)"),
     SIDE_RIGHT("side-right", "Rechts (vertikal)"),
+    /** Round pill that floats over the page; the user drags it anywhere (position in `toolbar-float`). */
+    FLOAT("float", "Frei schwebend"),
     ;
 
-    val vertical: Boolean get() = this != TOP
+    val vertical: Boolean get() = this == SIDE || this == SIDE_RIGHT
 }
 
 fun toolbarPosition(raw: String?): ToolbarPosition = ToolbarPosition.entries.firstOrNull { it.id == raw } ?: ToolbarPosition.TOP
