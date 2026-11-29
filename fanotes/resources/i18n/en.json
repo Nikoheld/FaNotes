@@ -1753,6 +1753,8 @@
   "Die Datei wurde nicht gefunden.": "The file was not found.",
   "Die Datei wurde vom Malware-Schutz abgelehnt.": "The file was rejected by malware protection.",
   "Die Datei wurde während des Speicherns verschoben oder gelöscht.": "The file was moved or deleted while saving.",
+  "Die Dateien konnten nicht hochgeladen werden und die Freigabe konnte nicht zurückgenommen werden.": "The files could not be uploaded and the share could not be withdrawn.",
+  "Die Dateien konnten nicht hochgeladen werden.": "The files could not be uploaded.",
   "Die Dateitypen des Delta-Pakets passen nicht zur Plattform.": "The delta package file types do not match the platform.",
   "Die Daten bleiben in diesem Browser": "The data remains in this browser",
   "Die Delta-Rekonstruktion wurde abgebrochen.": "The delta reconstruction was aborted.",

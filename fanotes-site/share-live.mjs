@@ -895,10 +895,12 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
 
   /** Logs an update that is already in the note's document and buffers it for the polls. Caller holds the lock. */
   const publish = async (state, path, update, clientId) => {
-    state.seq += 1
-    const q = state.seq
+    // The sequence number is announced only together with the update: a poll answered while the log is being
+    // written (it does not take the share lock) must not say "seq q" without update q, or the device skips it.
+    const q = state.seq + 1
     const data = toBase64(update)
     await appendLog(state, { q, c: path, d: data })
+    state.seq = q
     const big = update.length > limits.inlineBytes
     state.buffer.push({ q, c: path, d: big ? '' : data, f: clientId, big })
     state.bufferBytes += big ? 0 : data.length
