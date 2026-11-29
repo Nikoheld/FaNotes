@@ -884,7 +884,9 @@ export function PdfNoteView({
     expectedZoomRef.current = null
     setFit(UNMEASURED_FIT)
     // The open document; the ratio is page 1 at rotation 0 (rotation was just reset).
-    const adoptNow = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, ratio: number | null) => {
+    const adoptNow = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, pageRatio: number | null, legacyRatio: number | null = pageRatio) => {
+      // A legacy-frame note shows the page without its own /Rotate: use the matching placeholder ratio.
+      const ratio = frameRef.current === 'legacy' ? legacyRatio ?? pageRatio : pageRatio
       pdfTaskRef.current = task
       setPdf(loaded)
       setPageCount(loaded.numPages)
@@ -898,15 +900,15 @@ export function PdfNoteView({
       setLoading(false)
       notifyLayout()
     }
-    const adopt = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, ratio: number | null) => {
-      if (frameRef.current !== null) adoptNow(loaded, task, ratio)
-      else adoptWhenFrameKnownRef.current = () => { if (alive) adoptNow(loaded, task, ratio) }
+    const adopt = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, ratio: number | null, legacyRatio: number | null = ratio) => {
+      if (frameRef.current !== null) adoptNow(loaded, task, ratio, legacyRatio)
+      else adoptWhenFrameKnownRef.current = () => { if (alive) adoptNow(loaded, task, ratio, legacyRatio) }
     }
     const ready = password ? null : takePreparedPdfDocument(path)
     const adoptedAt = performance.now()
     if (ready) {
       pdfIdentityRef.current = { path, size: ready.size, stamp: ready.stamp }
-      adopt(ready.pdf, ready.task, ready.ratio)
+      adopt(ready.pdf, ready.task, ready.ratio, ready.legacyRatio ?? ready.ratio)
     } else {
       void (password ? Promise.resolve(null) : claimPreparingPdfDocument(path)).then(async (claimed) => {
         if (!alive) {
@@ -915,7 +917,7 @@ export function PdfNoteView({
         }
         if (claimed) {
           pdfIdentityRef.current = { path, size: claimed.size, stamp: claimed.stamp }
-          adopt(claimed.pdf, claimed.task, claimed.ratio)
+          adopt(claimed.pdf, claimed.task, claimed.ratio, claimed.legacyRatio ?? claimed.ratio)
           return
         }
         const bytes = await loadVaultPdfBytes(path)

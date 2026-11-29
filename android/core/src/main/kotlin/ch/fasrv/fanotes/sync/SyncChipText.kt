@@ -28,3 +28,26 @@ fun syncChipText(state: SyncPublicState, t: (String) -> String): String {
         else -> t("Sync")
     }
 }
+
+/**
+ * Tone of the save dot on the note screen once sync is taken into account: the worse of [saveTone] and the sync state.
+ * Signed-out or unavailable sync never changes the save tone. Tones: "success", "warning", "danger".
+ */
+fun noteDotTone(saveTone: String, state: SyncPublicState): String {
+    val sync = when (state.status) {
+        SyncStatus.UNAVAILABLE, SyncStatus.SIGNED_OUT -> "success"
+        SyncStatus.ERROR -> "danger"
+        SyncStatus.OFFLINE, SyncStatus.PAUSED, SyncStatus.SYNCING -> "warning"
+        SyncStatus.IDLE -> if (state.pendingLocal > 0) "warning" else "success"
+    }
+    fun rank(tone: String) = when (tone) { "danger" -> 2; "warning" -> 1; else -> 0 }
+    return if (rank(sync) > rank(saveTone)) sync else saveTone
+}
+
+/** Small count badge for changes waiting for upload ("" when none or when no account is signed in). */
+fun noteDotBadge(state: SyncPublicState): String = when {
+    state.status == SyncStatus.UNAVAILABLE || state.status == SyncStatus.SIGNED_OUT -> ""
+    state.pendingLocal <= 0 -> ""
+    state.pendingLocal > 99 -> "99+"
+    else -> state.pendingLocal.toString()
+}

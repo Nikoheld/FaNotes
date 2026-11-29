@@ -113,7 +113,7 @@ impl Docs {
     ) -> Result<fanotes_pdf::PageBitmap, Error> {
         if !self.opened.contains_key(key) {
             let Some(bytes) = self.pending.get(key).cloned() else {
-                return Err(Error::Open("Das PDF ist nicht geöffnet.".to_owned()));
+                return Err(Error::NotOpen);
             };
             let opened = open_pdf(bytes, password)?;
             self.pending.remove(key);
@@ -144,6 +144,7 @@ fn reply(id: u64, result: Result<Option<fanotes_pdf::PageBitmap>, Error>) -> (Va
                 "id": id,
                 "ok": false,
                 "error": error.to_string(),
+                "code": error.code(),
             }),
             Vec::new(),
         ),

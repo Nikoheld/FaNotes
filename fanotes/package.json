@@ -49,6 +49,7 @@
     "check:idle-wakeups": "node scripts/check-idle-wakeups.mjs",
     "check:desktop-latency": "node scripts/check-desktop-latency.mjs",
     "check:share-presence": "node scripts/check-share-presence.mjs",
+    "check:final-main": "node scripts/check-final-main.mjs",
     "check:share-protocol": "node scripts/check-share-protocol.mjs",
     "check:share-page-live": "node scripts/check-share-page-live.mjs",
     "check:share-poll-cost": "node scripts/check-share-poll-cost.mjs",

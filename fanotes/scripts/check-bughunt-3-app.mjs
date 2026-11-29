@@ -102,6 +102,41 @@ try {
     assert.deepEqual(Object.keys(moved.comments ?? {}), ['cmBBBBBBBB'])
   })
 
+  await test('FE1 splitting a scene inside a comment keeps the record in both halves', () => {
+    const created = freshScenes()
+    const scene = sceneWith('sceneAAAAAAAA', 'x')
+    scene.paragraphs = [
+      { ...scene.paragraphs[0], runs: [{ text: 'Vor ' }, { text: 'Mittendrin', m: { cm: 'cmSpanAAAAA' } }, { text: ' Rest' }] },
+      { ...scene.paragraphs[0], id: 'paraBBBBBBBB', key: 'a5', runs: [{ text: 'Nur hinten', m: { cm: 'cmBackBBBBB' } }] },
+    ]
+    scene.comments = {
+      cmSpanAAAAA: { id: 'cmSpanAAAAA', author: 'a', at: 'now', text: 'span' },
+      cmBackBBBBB: { id: 'cmBackBBBBB', author: 'a', at: 'now', text: 'back' },
+    }
+    const binder = [{ id: 'chapter1', kind: 'chapter', title: 'K1', children: [{ id: scene.id, kind: 'scene', title: 'S', status: 'draft' }] }]
+    const doc = docMod.makeDoc({ ...created.manifest, binder }, new Map([[scene.id, scene]]))
+    const block = doc.flow.find((entry) => entry.ref.kind === 'para')
+    const result = commands.splitScene({ doc, selection: docMod.caret({ block: block.key, offset: 8 }), storedMarks: null }, { titles: { scene: 'Szene', chapter: 'Kapitel' } })
+    const [kept, moved] = [...result.doc.scenes.values()]
+    assert.deepEqual(Object.keys(kept.comments ?? {}), ['cmSpanAAAAA'], 'the head still anchors the straddling comment')
+    assert.deepEqual(Object.keys(moved.comments ?? {}).sort(), ['cmBackBBBBB', 'cmSpanAAAAA'])
+  })
+
+  await test('FI2 the prepared PDF carries the placeholder ratio of the legacy frame too', async () => {
+    const prep = await vite.ssrLoadModule('/src/lib/pdfPrepare.ts')
+    const page = { rotate: 90, getViewport: ({ rotation }) => (rotation % 180 ? { width: 100, height: 141 } : { width: 141, height: 100 }) }
+    const open = async () => ({ pdf: { getPage: async () => page }, task: { destroy: async () => {} } })
+    const prepared = await prep.preparePdfDocument('Rot.pdf', open, async () => new Uint8Array([1, 2, 3]), () => 1)
+    assert.ok(Math.abs(prepared.ratio - 141 / 100) < 1e-9 || Math.abs(prepared.ratio - 100 / 141) < 1e-9)
+    assert.ok(prepared.legacyRatio != null && Math.abs(prepared.legacyRatio - prepared.ratio) > 0.1, 'legacy frame ignores /Rotate')
+  })
+
+  await test('FW4 the web trash keeps the linked-folder mapping for the undo', () => {
+    const api = read('src/lib/browserApi.ts')
+    assert.match(api, /forgottenLocations \? \{ locations: forgottenLocations \}/u)
+    assert.match(api, /if \(snapshot\.locations\)[\s\S]*?persistFolderLocations\(\)/u)
+  })
+
   await test('WM2 a popover replacement is skipped once the paragraph changed', () => {
     const created = freshScenes()
     const doc = docMod.makeDoc(created.manifest, new Map(created.scenes.map((entry) => [entry.id, entry])))

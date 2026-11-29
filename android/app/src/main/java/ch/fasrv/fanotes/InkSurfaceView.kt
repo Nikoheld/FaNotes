@@ -737,7 +737,9 @@ class InkSurfaceView @JvmOverloads constructor(
 
     fun revealY(y: Double) {
         val scale = pixelsPerPageUnit()
-        pageTop = height / 2f - (y.coerceIn(0.0, 1.0) * sessionHeight() * scale).toFloat()
+        pageTop = ch.fasrv.fanotes.desk.revealPageTop(
+            y, height, sessionHeight(), scale, topInsetPx, ch.fasrv.fanotes.desk.PAGE_TOP_GAP_DP * resources.displayMetrics.density,
+        )
         invalidate()
         publishCamera()
     }
@@ -849,6 +851,7 @@ class InkSurfaceView @JvmOverloads constructor(
         val scale = pixelsPerPageUnit()
         pageLeft = padding() - (request.centreX * scale).toFloat()
         pageTop = topStart() - (request.centreY * scale).toFloat()
+        insetFollowsCamera = true
         // The saved centre came from a view of another height (rotation, other pane): never open on an empty band.
         clampTop()
         settleZoom()
@@ -970,6 +973,7 @@ class InkSurfaceView @JvmOverloads constructor(
                     tapMaxFingers = 0
                 }
                 pendingCamera = null
+                insetFollowsCamera = false
                 val sample = sample(event, index, PointerAction.DOWN)
                 palm = touchPalmState(palm, sample)
                 val asStylus = isPenTool(tool) || (palm.lastStylusAt > 0L && now - palm.lastStylusAt < POST_PEN_IGNORE_MS)
@@ -2520,13 +2524,17 @@ class InkSurfaceView @JvmOverloads constructor(
     private fun padding() = 24f * resources.displayMetrics.density
 
     /** Height (px) of the host's top row drawn over this view; the page starts below it. */
+    /** A camera was just restored relative to the page start: the next inset change (the host's row arriving) moves it too. */
+    private var insetFollowsCamera = false
+
     var topInsetPx = 0
         set(value) {
             if (field == value) return
             val old = topStart()
             field = value
             // A page still at its start position follows the row; one the user scrolled stays put.
-            if (kotlin.math.abs(pageTop - old) < 1f) pageTop = topStart()
+            pageTop = ch.fasrv.fanotes.desk.pageTopAfterInset(pageTop, old, topStart(), insetFollowsCamera)
+            insetFollowsCamera = false
             invalidate()
         }
 

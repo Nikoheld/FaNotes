@@ -53,6 +53,35 @@ pub enum Error {
     Read(String),
 }
 
+impl Error {
+    /// A stable machine-readable code for the sidecar protocol, so the host never matches on the German message.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::Bind(_) => "bind",
+            Error::Open(_) => "open",
+            Error::Page => "page",
+            Error::Size => "size",
+            Error::Rotation => "rotation",
+            Error::Render(_) => "render",
+            Error::Request => "request",
+            Error::NotOpen => "not_open",
+            Error::Cancelled => "cancelled",
+            Error::Read(_) => "read",
+        }
+    }
+}
+
+#[cfg(test)]
+mod error_code_tests {
+    use super::Error;
+
+    #[test]
+    fn not_open_has_its_own_code() {
+        assert_eq!(Error::NotOpen.code(), "not_open");
+        assert_eq!(Error::Open("x".to_owned()).code(), "open");
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderRequest {

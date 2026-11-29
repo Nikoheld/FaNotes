@@ -260,7 +260,7 @@ import { defaultSettingsForPlatform } from './defaults'
 import { assignShareVault, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { claimUsername, createFetchProfilePort, createProfileOwnerId, isProfileOwnerId, normalizeUsername, ProfileRequestError } from './lib/sync/profile'
-import { publicShareLive, ShareNameTakenError, type PublicShareIdentity } from './lib/collab/publicShareLive'
+import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
 import { PaperStylePicker } from './components/PaperStylePicker'
 import { PaperView } from './components/PaperView'
@@ -417,6 +417,8 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
   { label: 'Blatt auf 100 % zurücksetzen', shortcut: 'Ctrl 0', group: 'Ansicht', keywords: 'zoom blatt seite' },
   { label: 'Dialog oder Werkzeug schließen', shortcut: 'Esc', group: 'FaNotes', keywords: 'abbrechen schließen escape' },
 ]
+/** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
+type TrashedItem = { token: string; pins: string[]; shareBindings: PublicShareBinding[]; session: number }
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; action?: { label: string; run: () => void } }
 type DrawingSession = NoteOverlaySession<DrawingLibraryDocument>
 const EMPTY_DRAWING_SESSION: DrawingSession = { key: 0, document: null, path: null }
@@ -993,6 +995,8 @@ export default function App({ startupBootstrap }: AppProps) {
       setPinnedNotes(Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [])
     } catch { setPinnedNotes([]) }
   }, [pinnedStorageKey])
+  const pinnedNotesRef = useRef<string[]>([])
+  pinnedNotesRef.current = pinnedNotes
   const updatePinnedNotes = useCallback((update: (current: string[]) => string[]) => {
     setPinnedNotes((current) => {
       const next = update(current)
@@ -1163,6 +1167,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const searchRequestRef = useRef(0)
   const openingNotesRef = useRef(new Set<string>())
   const toastCounter = useRef(0)
+  const trashUndoCounter = useRef(0)
   const updateStatusRef = useRef<UpdateState['status']>('idle')
   const justUpdatedNoteRef = useRef<string | null>(null)
   const rolledBackNoteRef = useRef<string | null>(null)
@@ -2352,7 +2357,11 @@ export default function App({ startupBootstrap }: AppProps) {
     // Pictures beyond the limit are reported instead of dropped silently.
     const failed: string[] = allImages.slice(10).map((image) => image.name)
     let lastError = ''
+    // Files beyond the per-drop limit are reported instead of dropped silently.
+    failed.push(...files.slice(50).map((file) => file.name))
     for (const file of files.slice(0, 50)) {
+      // A vault switch in the middle of the drop must not write the remaining files into the new vault.
+      if (session !== vaultSessionGenerationRef.current) return
       try {
         imported.push(await importFile({ name: file.name, bytes: new Uint8Array(await file.arrayBuffer()), parentPath }))
       } catch (error) {
@@ -4531,8 +4540,49 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [flushDocumentLayers, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast])
 
-  const trashEntry = useCallback(async (path: string) => {
+  /** The newest trash with a live Undo (toast window): Ctrl+Z outside editable fields runs it. */
+  const trashUndoRef = useRef<{ id: number; run: () => void } | null>(null)
+  const showTrashUndo = useCallback((items: TrashedItem[]) => {
+    const restoreTrashed = window.fanotes.restoreTrashed
+    const undoable = items.filter((item) => item.token)
+    if (!undoable.length || !restoreTrashed) {
+      // The web trash keeps 30 days of copies; without a token the entry was too large to keep.
+      toast(isWeb ? 'Endgültig gelöscht (zu groß für den Papierkorb).' : 'In den Papierkorb verschoben.', 'success')
+      return
+    }
+    const undoId = ++trashUndoCounter.current
+    let used = false
+    const run = () => {
+      if (used) return
+      used = true
+      if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null
+      void (async () => {
+        try {
+          const restored: string[] = []
+          for (const item of undoable) {
+            restored.push(...await restoreTrashed(item.token))
+            if (item.shareBindings.length && item.session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(item.shareBindings)
+          }
+          await refreshTree()
+          // The trash dropped the pins of the entries; bring them back for what was restored.
+          const back = undoable.flatMap((item) => item.pins).filter((pin) => restored.some((entry) => entry === pin || entry.startsWith(`${pin}/`) || pin.startsWith(`${entry}/`)))
+          if (back.length) updatePinnedNotes((current) => [...current, ...back.filter((pin) => !current.includes(pin))])
+          toast('Wiederhergestellt.', 'success')
+          const first = restored[0]
+          if (first && /\.(md|famd|pdf)$/iu.test(first)) void openNoteRef.current(first)
+        } catch (error) {
+          toast(error instanceof Error ? error.message : 'Wiederherstellen fehlgeschlagen.', 'error')
+        }
+      })()
+    }
+    trashUndoRef.current = { id: undoId, run }
+    window.setTimeout(() => { if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null }, UNDO_TOAST_MS)
+    toast(undoable.length === 1 ? 'In den Papierkorb verschoben.' : uiText(`${undoable.length} Einträge in den Papierkorb verschoben.`, `Moved ${undoable.length} items to the trash.`), 'success', { label: 'Rückgängig', run })
+  }, [refreshTree, toast, updatePinnedNotes])
+
+  const trashEntry = useCallback(async (path: string, batch?: TrashedItem[]) => {
     const session = vaultSessionGenerationRef.current
+    const pins = pinnedNotesRef.current.filter((pin) => pin === path || pin.startsWith(`${path}/`))
     vaultStructureRevisionRef.current += 1
     let mutationMarked = false
     try {
@@ -4583,26 +4633,9 @@ export default function App({ startupBootstrap }: AppProps) {
         return remaining[Math.min(Math.max(previousIndex, 0), remaining.length - 1)]?.path ?? null
       })
       await refreshTree()
-      const restoreTrashed = window.fanotes.restoreTrashed
-      if (typeof undoToken === 'string' && restoreTrashed) {
-        toast('In den Papierkorb verschoben.', 'success', {
-          label: 'Rückgängig',
-          run: () => {
-            void restoreTrashed(undoToken)
-              .then(async (restored) => {
-                await refreshTree()
-                if (shareBindings.length && session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(shareBindings)
-                toast('Wiederhergestellt.', 'success')
-                const first = restored[0]
-                if (first && /\.(md|famd|pdf)$/iu.test(first)) void openNoteRef.current(first)
-              })
-              .catch((error) => toast(error instanceof Error ? error.message : 'Wiederherstellen fehlgeschlagen.', 'error'))
-          },
-        })
-      } else {
-        // The web trash keeps 30 days of copies; without a token the entry was too large to keep.
-        toast(isWeb ? 'Endgültig gelöscht (zu groß für den Papierkorb).' : 'In den Papierkorb verschoben.', 'success')
-      }
+      const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', pins, shareBindings, session }
+      if (batch) batch.push(item)
+      else showTrashUndo([item])
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
         toast(error instanceof Error ? error.message : 'Der Eintrag konnte nicht in den Papierkorb verschoben werden.', 'error')
@@ -4613,7 +4646,15 @@ export default function App({ startupBootstrap }: AppProps) {
         setMutatingEntryPaths((current) => current.filter((entryPath) => entryPath !== path))
       }
     }
-  }, [flushDocumentLayers, flushPendingEntry, forgetPageStats, forgetWorkspacePaths, refreshTree, remapNotePaperPaths, toast])
+  }, [flushDocumentLayers, flushPendingEntry, forgetPageStats, forgetWorkspacePaths, refreshTree, remapNotePaperPaths, showTrashUndo, toast])
+
+  /** Several entries from a multi-selection: one batch toast with one Undo for all of them. */
+  const trashEntries = useCallback(async (paths: string[]) => {
+    const session = vaultSessionGenerationRef.current
+    const items: TrashedItem[] = []
+    for (const path of paths) await trashEntry(path, items)
+    if (items.length && session === vaultSessionGenerationRef.current) showTrashUndo(items)
+  }, [showTrashUndo, trashEntry])
 
   const syncPublishedHomework = useCallback(async (current: AppSettings, document?: HomeworkDocument) => {
     const channelId = current.homeworkApiChannelId
@@ -7188,7 +7229,16 @@ export default function App({ startupBootstrap }: AppProps) {
       if (mod && event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); openWorksheetImport() }
       if (mod && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); void createNote() }
       if (mod && event.key === ',') { event.preventDefault(); openSettings() }
-      if (mod && !event.shiftKey && !event.altKey && event.key === '/') { event.preventDefault(); setPaletteMode('shortcuts'); setPaletteOpen(true) }
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current) {
+        const target = event.target as HTMLElement | null
+        // Editors, text fields and the ink canvas keep their own undo; only a neutral focus restores the trash.
+        if (!target?.closest('textarea, input, select, [contenteditable], .cm-editor, .markdown-editor, canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field')) {
+          event.preventDefault()
+          trashUndoRef.current.run()
+          return
+        }
+      }
+      if (mod && !event.altKey && event.key === '/') { event.preventDefault(); setPaletteMode('shortcuts'); setPaletteOpen(true) }
       if (mod && event.shiftKey && event.key.toLowerCase() === 'e') { event.preventDefault(); toggleFocusMode() }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd') {
         const target = event.target as HTMLElement | null
@@ -7528,6 +7578,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onRename={renameEntry}
                 onMove={moveEntry}
                 onTrash={trashEntry}
+                onTrashMany={trashEntries}
                 multiSelect={isDesktopShell}
                 pinnedPaths={quickAccess.pinnedSet}
                 onTogglePin={isDesktopShell ? togglePinnedNote : undefined}
