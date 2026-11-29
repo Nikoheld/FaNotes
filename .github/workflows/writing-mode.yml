@@ -11,6 +11,9 @@ on:
       - 'fanotes/scripts/check-sync*.mjs'
       - 'fanotes-site/sync-api.mjs'
       - 'fanotes/scripts/check-account-share.mjs'
+      - 'fanotes/scripts/check-username.mjs'
+      - 'fanotes/src/lib/username.ts'
+      - 'fanotes-site/account-*.mjs'
       - 'fanotes/scripts/check-live-collab*.mjs'
       - 'fanotes/scripts/live-collab-harness/**'
       - 'fanotes/scripts/live-ink-harness/**'
@@ -77,6 +80,7 @@ jobs:
       # Fast seed set of the sync safety fuzz (run SYNC_FUZZ_SEEDS=500 locally for the long one).
       - run: node scripts/check-sync-fuzz.mjs
       - run: node scripts/check-account-share.mjs
+      - run: node scripts/check-username.mjs
       - run: node scripts/check-live-collab.mjs
       - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-live-collab-ink.mjs

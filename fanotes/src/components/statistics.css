@@ -1,5 +1,8 @@
 /* Settings → Statistik. Plain SVG/CSS charts on the app's tokens. */
 .statistics-page { --stat-2: #d19a3f; --stat-3: #4fa36f; --stat-4: #9b7fd9; --stat-5: #d9728c; display: grid; gap: 12px; }
+.app-shell.theme-hyprland-light .statistics-page {
+  --stat-2: #a97d33; --stat-3: #489465; --stat-4: #9277cc; --stat-5: #c5687f;
+}
 /* The pastel category colours are 2.4:1 to 3.3:1 on the light cards, so those themes use darker steps of the same hues (3.5:1 and up).
    Dark themes keep them (4.1:1 and up). Graphics need 3:1 (WCAG 1.4.11); scripts/check-graphics-contrast.mjs checks every theme. */
 .app-shell.theme-light .statistics-page, .app-shell.theme-sepia .statistics-page, .app-shell.theme-snow .statistics-page { --stat-2: #a97d33; --stat-3: #489465; --stat-4: #9277cc; --stat-5: #c5687f; }

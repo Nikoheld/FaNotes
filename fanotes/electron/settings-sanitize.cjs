@@ -9,7 +9,7 @@ const DANGEROUS_CUSTOM_CSS = /(?:@import|@charset|@namespace|@font-face|expressi
 
 const SETTINGS_SCHEMA = Object.freeze({
   uiLanguage: { type: 'enum', values: ['system', 'de', 'en'] },
-  theme: { type: 'enum', values: ['dark', 'light', 'system', 'midnight', 'forest', 'aurora', 'sepia', 'snow', 'oled'] },
+  theme: { type: 'enum', values: ['dark', 'light', 'system', 'midnight', 'forest', 'aurora', 'sepia', 'snow', 'oled', 'hyprland'] },
   workspaceBackground: { type: 'enum', values: ['clean', 'gradient', 'mesh', 'paper'] },
   accent: { type: 'color' },
   accentSecondary: { type: 'color' },
@@ -51,6 +51,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   shareMode: { type: 'enum', values: ['copy', 'live', 'edit'] },
   // JSON of the last share directory (src/lib/sync/share.ts serializeShareDirectory).
   shareRecent: { type: 'string', max: 200000 },
+  deviceUsername: { type: 'string', max: 32 },
   profileOwnerId: { type: 'string', max: 32 },
   profileUsername: { type: 'string', max: 24 },
   profilePublic: { type: 'boolean' },
