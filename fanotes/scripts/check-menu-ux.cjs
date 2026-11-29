@@ -21,21 +21,14 @@ const requirements = [
   [app, 'editor-menu-label">Datei', 'Dateigruppe im Notizmenü'],
   [app, 'aria-haspopup="menu" aria-expanded={editorMenuOpen}', 'semantischer Menüschalter'],
   [tree, 'className="file-tree__menu-head"', 'Kontextmenü mit erkennbarem Objektkopf'],
+  [settings, "label: 'Schreiben & Arbeitsbereich'", 'kompakte Einstellungsgruppe für Schreiben und Arbeitsbereich'],
+  [settings, "label: 'Sync & Verbindungen'", 'kompakte Einstellungsgruppe für Sync'],
+  [settings, "label: 'Konto & Daten'", 'kompakte Einstellungsgruppe für Konto und Daten'],
+  [settings, "label: 'App'", 'kompakte Einstellungsgruppe für die App'],
   [tree, 'file-tree__menu-label">Erstellen', 'Erstellen-Gruppe im Ordner-Menü'],
   [tree, 'file-tree__menu-label">Verwalten', 'Verwalten-Gruppe im Datei-Menü'],
   [tree, "renderDisclosure('share'", 'Teilen im Datei- und Ordner-Menü'],
   [app, 'onShare={shareVaultEntry}', 'Seitenleiste teilt die gewählte Notiz oder den Ordner'],
-  [settings, "label: 'Aussehen & Schreiben'", 'übersichtliche Einstellungsgruppe für Aussehen und Schreiben'],
-  [settings, "label: 'Stift & Arbeitsbereich'", 'übersichtliche Einstellungsgruppe für Stift und Arbeitsbereich'],
-  [settings, "label: 'Bedienung'", 'eigene Gruppe für Bedienung'],
-  [settings, "label: 'Dateien & Vault'", 'eigene Gruppe für Dateien und Vault'],
-  [settings, "label: 'Sync'", 'eigene Gruppe für Sync'],
-  [settings, "label: 'Profil'", 'eigene Gruppe für das öffentliche Profil'],
-  [settings, "label: 'Teilen'", 'eigene Gruppe für Freigaben'],
-  [settings, "label: 'Add-ons'", 'eigene Gruppe für Add-ons'],
-  [settings, "label: 'Updates'", 'eigene Gruppe für Updates'],
-  [settings, "label: 'Experimentell'", 'eigene Gruppe für Experimente'],
-  [settings, "label: 'Erweitert'", 'eigene Gruppe für App-Daten und Ressourcen'],
   [settings, 'placeholder="Einstellungen suchen"', 'durchsuchbares Einstellungsmenü'],
   [settings, 'className="settings-search-results" aria-live="polite"', 'zugängliche Einstellungssuche'],
   [settings, 'id="settings-onenote"', 'direkt anspringbarer OneNote-Import'],
@@ -134,5 +127,5 @@ for (const needle of searchTargets) {
 if (!settings.includes('`Anpassung · ${section.count} Optionen`')) throw new Error('Die Optionszahl wird nicht mehr aus section.count gelesen.')
 
 console.log(`Menüprüfung erfolgreich: Notizmenü, Datei-Kontextmenü, Zeichenstudio und ${preservedSettings.length} vorhandene Einstellungen sind gruppiert, durchsuchbar, zugänglich und responsiv.`)
-console.log('Gruppen Aussehen & Schreiben|Bedienung|Stift & Arbeitsbereich|Dateien & Vault|Sync|Profil|Teilen|Add-ons|Updates|Experimentell|Erweitert')
+console.log('Gruppen Schreiben & Arbeitsbereich|Sync & Verbindungen|Konto & Daten|App')
 console.log('Sammelgruppe FaNotes & System fehlt')
