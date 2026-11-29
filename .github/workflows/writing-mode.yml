@@ -33,6 +33,8 @@ on:
       - 'fanotes/scripts/check-search-excerpt.mjs'
       - 'fanotes/scripts/check-writing*.mjs'
       - 'fanotes/scripts/check-bughunt-3-app*.mjs'
+      - 'fanotes/scripts/check-pwa-sw.mjs'
+      - 'fanotes/scripts/build-web-pwa.mjs'
       - 'fanotes/src/lib/browserApi.ts'
       - 'fanotes/src/lib/browserTrash.ts'
       - 'fanotes/src/lib/webNoteNames.ts'
@@ -68,6 +70,7 @@ jobs:
       - run: npx tsc -b
       - run: node scripts/check-writing.mjs
       - run: node scripts/check-bughunt-3-app.mjs
+      - run: node scripts/check-pwa-sw.mjs
       - run: node scripts/check-writing-assist.mjs
       - run: node scripts/check-writing-tools.mjs
       - run: node scripts/check-writing-export.mjs
