@@ -4405,9 +4405,7 @@ function registerIpcHandlers() {
   handle(IPC.noteOpenPending, (event) => {
     if (!isTrustedIpcSender(event)) return ''
     noteOpenListening = true
-    const notePath = pendingNoteOpenPath
-    pendingNoteOpenPath = ''
-    return notePath
+    return takePendingNoteOpenPath()
   })
 
   ipcMain.on(IPC.rendererReady, (event) => {
@@ -7302,6 +7300,11 @@ async function createWindow() {
   mainWindow.setMenuBarVisibility(false)
   forwardLockedSheetZoom(mainWindow.webContents)
   trackWindowState(mainWindow, savedWindow)
+  // A reloading renderer has no listener until it asks again: links arriving meanwhile wait.
+  mainWindow.webContents.on('did-start-loading', () => {
+    noteOpenListening = false
+    shareOpenListening = false
+  })
   mainWindow.webContents.on('did-finish-load', () => {
     const factor = shellState.sanitizeZoomFactor(shellStateCache.uiZoom)
     if (factor !== 1 && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.setZoomFactor(factor)
@@ -7398,13 +7401,23 @@ async function createWindow() {
 
 let pendingShareOpenId = ''
 let pendingNoteOpenPath = ''
+// The vault the pending link was checked against: a link never opens a note of another vault.
+let pendingNoteOpenVault = ''
 let noteOpenListening = false
+
+/** The pending note path, or '' when there is none or the open vault changed since it was checked. */
+const takePendingNoteOpenPath = () => {
+  const notePath = pendingNoteOpenPath
+  const vault = pendingNoteOpenVault
+  pendingNoteOpenPath = ''
+  pendingNoteOpenVault = ''
+  return notePath && vault && vault === currentVaultPath ? notePath : ''
+}
 
 const deliverNoteOpen = () => {
   if (!noteOpenListening || !pendingNoteOpenPath || !mainWindow || mainWindow.isDestroyed()) return
-  const notePath = pendingNoteOpenPath
-  pendingNoteOpenPath = ''
-  mainWindow.webContents.send(IPC.noteOpen, notePath)
+  const notePath = takePendingNoteOpenPath()
+  if (notePath) mainWindow.webContents.send(IPC.noteOpen, notePath)
 }
 
 /** fanotes://open/<vault>/<note> or a .fnsearch sidecar: only a note inside the open vault is ever opened. */
@@ -7412,17 +7425,23 @@ async function queueNoteLinkFromArgv(argv) {
   try {
     const link = await require('./os-search-main.cjs').noteLinkFromArgv(argv)
     if (!link) return
+    // The profile migration must be done before the config (and so the open vault) is read.
+    await startupPreparationPromise
     await readConfig()
-    const resolved = await osSearch().resolveLink(link, currentVaultPath)
+    const vault = currentVaultPath
+    const resolved = await osSearch().resolveLink(link, vault)
     if (resolved.path) {
       pendingNoteOpenPath = resolved.path
+      pendingNoteOpenVault = vault
       deliverNoteOpen()
-    } else if (resolved.error === 'other-vault' && mainWindow && !mainWindow.isDestroyed()) {
-      void dialog.showMessageBox(mainWindow, {
-        type: 'info',
-        message: localizeText('Diese Notiz liegt in einem anderen Vault.', currentUiLanguage()),
-        detail: localizeText('Öffne zuerst den Vault, zu dem die Notiz gehört, und suche dann erneut.', currentUiLanguage()),
-      })
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      const language = currentUiLanguage()
+      const text = resolved.error === 'other-vault'
+        ? ['Diese Notiz liegt in einem anderen Vault.', 'Öffne zuerst den Vault, zu dem die Notiz gehört, und suche dann erneut.']
+        : resolved.error === 'no-vault'
+          ? ['Es ist kein Vault geöffnet.', 'Öffne zuerst den Vault, zu dem die Notiz gehört, und öffne den Link dann erneut.']
+          : ['Notiz nicht gefunden.', 'Die Notiz wurde verschoben, umbenannt oder gelöscht. Suche sie über den Titel.']
+      void dialog.showMessageBox(mainWindow, { type: 'info', message: localizeText(text[0], language), detail: localizeText(text[1], language) })
     }
   } catch (error) {
     console.warn('FaNotes-Notizlink:', error?.message ?? error)
