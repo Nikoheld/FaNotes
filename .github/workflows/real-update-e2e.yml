@@ -70,18 +70,24 @@ jobs:
           $expected = (Select-String -Path "$env:WORK\dl\SHA256SUMS" -Pattern ([regex]::Escape($name))).Line.Split(' ')[0]
           $actual = (Get-FileHash "$env:WORK\dl\$name" -Algorithm SHA256).Hash.ToLower()
           if ($expected -ne $actual) { throw "SHA-256 mismatch for $name" }
-      - name: Install silently (per user)
+      - name: Install silently (per user), update and verify (${{ matrix.scenario }})
+        # Up to three attempts: the app asks GitHub's anonymous API (60 requests per hour
+        # and IP), which shared runners sometimes exhaust. The driver exits 75 then.
         shell: pwsh
         run: |
-          $p = Start-Process "$env:WORK\dl\FaNotes-Setup-${{ env.FROM_VERSION }}-x64.exe" -ArgumentList '/S' -PassThru -Wait
-          if ($p.ExitCode -ne 0) { throw "Installer exit code $($p.ExitCode)" }
-          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName -like 'FaNotes*' } | Select-Object DisplayName, DisplayVersion, InstallLocation
-      - name: Update and verify (${{ matrix.scenario }})
-        run: >
-          node fanotes/scripts/real-update-e2e.mjs
-          --scenario ${{ matrix.scenario }} --channel ${{ env.UPDATE_CHANNEL }}
-          --from ${{ env.FROM_VERSION }} --expect ${{ env.EXPECT_VERSION }}
-          --work "$env:WORK\run" --logs "$env:WORK\logs" --launcher unused
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $p = Start-Process "$env:WORK\dl\FaNotes-Setup-${{ env.FROM_VERSION }}-x64.exe" -ArgumentList '/S' -PassThru -Wait
+            if ($p.ExitCode -ne 0) { throw "Installer exit code $($p.ExitCode)" }
+            node fanotes/scripts/real-update-e2e.mjs `
+              --scenario ${{ matrix.scenario }} --channel ${{ env.UPDATE_CHANNEL }} `
+              --from ${{ env.FROM_VERSION }} --expect ${{ env.EXPECT_VERSION }} `
+              --work "$env:WORK\run" --logs "$env:WORK\logs" --launcher unused
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            if ($LASTEXITCODE -ne 75) { exit $LASTEXITCODE }
+            Write-Host "GitHub API rate limit (attempt $attempt); retrying in 3 minutes"
+            Start-Sleep -Seconds 180
+          }
+          exit 75
       - name: Collect installer logs
         if: failure()
         shell: pwsh
@@ -121,14 +127,23 @@ jobs:
           name="FaNotes-${{ env.FROM_VERSION }}-x86_64.AppImage"
           gh release download "v${{ env.FROM_VERSION }}" -R "${{ github.repository }}" -p "$name" -p SHA256SUMS -D "$WORK/dl"
           (cd "$WORK/dl" && sha256sum -c --ignore-missing SHA256SUMS)
-          cp "$WORK/dl/$name" "$WORK/run/FaNotes.AppImage"
-          chmod +x "$WORK/run/FaNotes.AppImage"
       - name: Update and verify (${{ matrix.scenario }})
-        run: >
-          xvfb-run -a node fanotes/scripts/real-update-e2e.mjs
-          --scenario ${{ matrix.scenario }} --channel ${{ env.UPDATE_CHANNEL }}
-          --from ${{ env.FROM_VERSION }} --expect ${{ env.EXPECT_VERSION }}
-          --work "$WORK/run" --logs "$WORK/logs" --launcher "$WORK/run/FaNotes.AppImage"
+        # Up to three attempts, see the Windows job (exit 75 = GitHub API rate limit).
+        run: |
+          for attempt in 1 2 3; do
+            cp "$WORK/dl/FaNotes-${{ env.FROM_VERSION }}-x86_64.AppImage" "$WORK/run/FaNotes.AppImage"
+            chmod +x "$WORK/run/FaNotes.AppImage"
+            code=0
+            xvfb-run -a node fanotes/scripts/real-update-e2e.mjs \
+              --scenario ${{ matrix.scenario }} --channel ${{ env.UPDATE_CHANNEL }} \
+              --from ${{ env.FROM_VERSION }} --expect ${{ env.EXPECT_VERSION }} \
+              --work "$WORK/run" --logs "$WORK/logs" --launcher "$WORK/run/FaNotes.AppImage" || code=$?
+            [ "$code" -eq 0 ] && exit 0
+            [ "$code" -eq 75 ] || exit "$code"
+            echo "GitHub API rate limit (attempt $attempt); retrying in 3 minutes"
+            sleep 180
+          done
+          exit 75
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

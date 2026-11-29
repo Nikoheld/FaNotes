@@ -67,7 +67,12 @@ const logLine = (message) => {
   console.log(line)
   fs.appendFileSync(path.join(logs, 'driver.log'), `${line}\n`)
 }
-const fail = (message) => { throw new Error(message) }
+/** A GitHub API rate limit (403) on the update check is the runner's problem, not an updater failure: exit 75 lets the workflow retry. */
+class RateLimited extends Error {}
+const fail = (message) => {
+  if (/HTTP 403/u.test(message) && /Updateprüfung|check/u.test(message)) throw new RateLimited(message)
+  throw new Error(message)
+}
 const readJson = (file) => {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')) } catch { return null }
 }
@@ -133,6 +138,17 @@ const instancePids = () => {
     } catch { /* gone */ }
   }
   return pids.filter((pid) => pid !== process.pid)
+}
+
+const diagnoseProcesses = (label) => {
+  try {
+    const text = windows
+      ? execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'FaNotes*' } | ForEach-Object { \"$($_.ProcessId) parent=$($_.ParentProcessId) $($_.CommandLine)\" }"], { encoding: 'utf8' })
+      : execFileSync('sh', ['-c', "ps -eo pid,ppid,stat,etimes,args | grep -i 'fanotes\\|appimage' | grep -v grep | cut -c1-260 || true"], { encoding: 'utf8' })
+    logLine(`processes (${label}):\n${text.trim() || '(none)'}`)
+  } catch (error) {
+    logLine(`processes (${label}): listing failed: ${error.message}`)
+  }
 }
 
 const killAll = async () => {
@@ -276,9 +292,9 @@ const main = async () => {
     const child = launch(['--background-update'], 'background')
     const exit = await Promise.race([child.exited, sleep(10 * 60_000).then(() => fail('--background-update did not finish in 10 minutes.'))])
     logLine(`--background-update exited ${JSON.stringify(exit)}`)
-    if (exit.code !== 0) fail(`--background-update exited with ${exit.code}.`)
     const status = readJson(path.join(updatesDir, 'background-status.json'))
     logLine(`background status: ${JSON.stringify(status)}`)
+    if (exit.code !== 0) fail(`--background-update exited with ${exit.code}: ${status?.message ?? ''} (check)`)
   } else {
     const { child, page } = await startApp('app-1')
     let state
@@ -307,7 +323,8 @@ const main = async () => {
 
   // The relaunch mode starts the new version itself; give it time, then it must be alive.
   if (scenario === 'restart') {
-    await waitFor('the relaunched FaNotes', 90_000, () => instancePids().length > 0)
+    await waitFor('the relaunched FaNotes', 90_000, () => instancePids().length > 0).catch((error) => { diagnoseProcesses('relaunch timeout'); throw error })
+    diagnoseProcesses('after relaunch')
     logLine(`the helper relaunched FaNotes (pids ${instancePids().join(',')}); watching for ${stay}s`)
     await sleep(stay * 1000)
     if (instancePids().length === 0) fail(`The relaunched FaNotes closed within ${stay}s of the update.`)
@@ -331,6 +348,7 @@ const main = async () => {
   for (const lock of ['SingletonLock', 'SingletonSocket', 'SingletonCookie']) {
     logLine(`${lock}: ${fs.existsSync(path.join(profile, lock)) ? 'present' : 'absent'}`)
   }
+  diagnoseProcesses('before the verification start')
   const { child, page } = await startApp('app-2')
   const state = await updateState(page)
   logLine(`updated app reports ${state.currentVersion}, status=${state.status}`)
@@ -364,6 +382,7 @@ const main = async () => {
 main().then(() => process.exit(0), async (error) => {
   logLine(`FAIL: ${error.stack || error.message}`)
   dumpLogs()
+  diagnoseProcesses('at failure')
   try { await killAll() } catch { /* best effort */ }
-  process.exit(1)
+  process.exit(error instanceof RateLimited ? 75 : 1)
 })
