@@ -83,7 +83,7 @@ const runOnce = () => {
   assert.match(css, /\.pdf-note-page\.is-visible \{[^}]*content-visibility:\s*visible/)
 
   assert.match(board, /applyPdfTextOverlayScale/)
-  assert.match(board, /getViewport\(\{ scale: overlayScale, rotation: used \}\)/)
+  assert.match(board, /getViewport\(\{ scale: overlayScale, rotation: pdfViewRotation\(page, used\) \}\)/)
   assert.match(board, /includeMarkedContent: true/)
   assert.match(board, /disableNormalization: true/)
   assert.match(board, /textHost\.style\.width = '100%'/)
