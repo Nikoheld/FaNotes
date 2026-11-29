@@ -96,6 +96,16 @@ class NoteChromeTest {
     }
 
     @Test
+    fun thePageStartsJustBelowTheRowAndNeverLower() {
+        assertTrue(PAGE_TOP_GAP_DP in 8..12)
+        assertEquals(144f, pageTopStart(96, 48f))
+        // A camera restored from another orientation can put the page far down: it is pulled back to the start.
+        assertEquals(144f, clampPageTop(740f, 96, 48f))
+        // Scrolled up (page top above the start) stays where the user put it.
+        assertEquals(-300f, clampPageTop(-300f, 96, 48f))
+    }
+
+    @Test
     fun onlyTheSideDocksAreVertical() {
         assertFalse(ToolbarPosition.TOP.vertical)
         assertFalse(ToolbarPosition.FLOAT.vertical)

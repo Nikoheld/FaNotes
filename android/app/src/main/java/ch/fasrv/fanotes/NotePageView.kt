@@ -998,7 +998,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
         slotStartPx = startPx
         slotEndPx = endPx
         slotRowPx = rowPx
-        post { fitBars() }
+        post {
+            ink.topInsetPx = if (underTopRow()) slotRowPx else 0
+            fitBars()
+        }
     }
     private var slotStartPx = 0
     private var slotEndPx = 0

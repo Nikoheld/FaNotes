@@ -16,6 +16,17 @@ const val NOTE_TOP_BAR_TOUCH_DP = 48
 /** The pen tools sit in the top row as a pill of the same height; its icon buttons are 40-48 dp wide, 48 dp tall. */
 const val TOOLBAR_PILL_DP = 48
 
+/** Gap between the top row and the top edge of the page when a note opens (8-12 dp). */
+const val PAGE_TOP_GAP_DP = 12
+
+/**
+ * Where the page top sits in the view (px): below the top row that is drawn over the view plus the gap. A restored or
+ * rotated camera never leaves the page lower than this, so no empty band opens between the row and the paper.
+ */
+fun pageTopStart(rowPx: Int, gapPx: Float): Float = rowPx + gapPx
+
+fun clampPageTop(pageTop: Float, rowPx: Int, gapPx: Float): Float = minOf(pageTop, pageTopStart(rowPx, gapPx))
+
 /** Gap between the pen pill and the title / action islands of the top row. */
 const val TOOLBAR_SLOT_GAP_DP = 6
 
