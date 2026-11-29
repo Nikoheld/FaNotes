@@ -57,8 +57,11 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/download/')) return
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).then((response) => {
-      const copy = response.clone()
-      void caches.open(CACHE).then((cache) => cache.put('./index.html', copy))
+      // Only a good page becomes the offline shell; an error page must never replace it.
+      if (response.ok && response.type === 'basic') {
+        const copy = response.clone()
+        void caches.open(CACHE).then((cache) => cache.put('./index.html', copy))
+      }
       return response
     }).catch(() => caches.match('./index.html')))
     return
