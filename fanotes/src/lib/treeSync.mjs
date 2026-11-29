@@ -24,6 +24,10 @@ export function createTreeSync(apply) {
       apply(tree)
       return true
     },
+    /** Apply a local edit of the current tree (a saved note's new time). Tickets are untouched, so a scan in flight still lands. */
+    patch(tree) {
+      apply(tree)
+    },
     /** Ask for a tree via load(); apply it unless a later request already won. */
     async request(load) {
       const ticket = this.begin()
