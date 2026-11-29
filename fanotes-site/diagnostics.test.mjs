@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Readable } from 'node:stream'
 import { gzipSync } from 'node:zlib'
 import test from 'node:test'
-import { clientAddress, createDiagnosticsHandler, createDiagnosticsStore, validateDiagnosticsPayload } from './diagnostics-api.mjs'
+import { clientAddress, createDiagnosticsHandler, createDiagnosticsStore, scrubText, validateDiagnosticsPayload } from './diagnostics-api.mjs'
 import { aggregate, readRecords } from './scripts/diagnostics-report.mjs'
 
 const ID = 'a'.repeat(32)
@@ -241,4 +241,19 @@ test('a gzipped batch is accepted, an inflation bomb and an unknown encoding are
     assert.doesNotMatch(stored, /127\.0\.0\.1|::1|"ip"|user-agent/iu, 'no request metadata in the data')
     assert.match(stored, /"crashes"/u)
   } finally { await s.close() }
+})
+
+test('a huge comment of dotted or dashed filler cannot hold the event loop', () => {
+  for (const filler of ['a.', 'a-', 'a/', 'a@']) {
+    const started = Date.now()
+    const result = validateDiagnosticsPayload(payload({ comment: filler.repeat(95_000) }))
+    assert.equal(result.ok, true)
+    assert.ok(Date.now() - started < 1500, `${JSON.stringify(filler)} took ${Date.now() - started} ms`)
+  }
+  // The scrubber itself stays linear on a long unspaced run, not only behind the cap.
+  const started = Date.now()
+  scrubText('a.'.repeat(95_000), {}, 1000)
+  assert.ok(Date.now() - started < 1500, `scrubText took ${Date.now() - started} ms`)
+  // The linear regexes still redact what they did before.
+  assert.equal(scrubText('mail me@example.com see https://x.example/y and Notes/a.md'), 'mail <email> see <url> and <path>')
 })

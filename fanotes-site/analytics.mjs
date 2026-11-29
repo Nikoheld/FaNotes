@@ -17,6 +17,10 @@ const PUBLIC_EVENTS = Object.freeze({
 const PLATFORMS = new Set(['linux', 'windows'])
 const DOWNLOAD_KINDS = new Set(['appimage', 'portable', 'windows-installer', 'windows-portable'])
 
+const MAX_VERSIONS_PER_DAY = 60
+const OTHER_VERSION = 'other'
+const KNOWN_VERSION_KEY = { test: (key) => key === OTHER_VERSION || VERSION_PATTERN.test(key) }
+
 const emptyCounters = () => ({ websiteViews: 0, webAppOpens: 0, desktopAppOpens: 0, downloads: 0 })
 const emptyDay = () => ({
   ...emptyCounters(),
@@ -49,7 +53,7 @@ const cleanDay = (candidate) => {
     countries,
     downloadsByArtifact: safeMap(candidate?.downloadsByArtifact, /^[a-z-]{1,40}$/u, 20),
     appOpensByPlatform: safeMap(candidate?.appOpensByPlatform, /^[a-z]{1,20}$/u, 10),
-    appOpensByVersion: safeMap(candidate?.appOpensByVersion, VERSION_PATTERN, 200),
+    appOpensByVersion: safeMap(candidate?.appOpensByVersion, KNOWN_VERSION_KEY, 200),
   }
 }
 
@@ -178,7 +182,11 @@ export const createAnalyticsService = async ({ directory }) => {
     if (metric === 'downloads' && artifact) day.downloadsByArtifact[artifact] = (day.downloadsByArtifact[artifact] || 0) + 1
     if (metric === 'desktopAppOpens') {
       if (platform) day.appOpensByPlatform[platform] = (day.appOpensByPlatform[platform] || 0) + 1
-      if (version) day.appOpensByVersion[version] = (day.appOpensByVersion[version] || 0) + 1
+      if (version) {
+        // A client can send any well-formed version. Past the cap, new ones share one bucket so the file stays below MAX_STORE_BYTES.
+        const key = Object.hasOwn(day.appOpensByVersion, version) || Object.keys(day.appOpensByVersion).length < MAX_VERSIONS_PER_DAY ? version : OTHER_VERSION
+        day.appOpensByVersion[key] = (day.appOpensByVersion[key] || 0) + 1
+      }
     }
     await persist()
   }
@@ -197,7 +205,7 @@ export const createAnalyticsService = async ({ directory }) => {
       throw error
     }
     const body = await readJsonBody(request)
-    const metric = PUBLIC_EVENTS[body?.type]
+    const metric = typeof body?.type === 'string' && Object.hasOwn(PUBLIC_EVENTS, body.type) ? PUBLIC_EVENTS[body.type] : null
     if (!metric) {
       const error = new Error('Unbekanntes Statistikereignis.')
       error.statusCode = 400
