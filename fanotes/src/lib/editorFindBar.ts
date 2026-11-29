@@ -1,4 +1,4 @@
-import { SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery, replaceAll, replaceNext, setSearchQuery } from '@codemirror/search'
+import { SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery, openSearchPanel, replaceAll, replaceNext, setSearchQuery } from '@codemirror/search'
 import type { EditorState } from '@codemirror/state'
 import { runScopeHandlers, type EditorView, type Panel, type ViewUpdate } from '@codemirror/view'
 
@@ -21,8 +21,16 @@ export const findMatchStatus = (state: EditorState, query: SearchQuery): string 
     if (count === MATCH_LIMIT && !cursor.next().done) return `${MATCH_LIMIT}+`
   }
   if (!count) return 'Keine Treffer'
-  if (index) return `${index} / ${count}`
+  if (index) return `${index} von ${count}`
   return count === 1 ? '1 Treffer' : `${count} Treffer`
+}
+
+/** Ctrl+H: opens the find bar (prefilled from the selection) and puts the cursor in the replace field. */
+export const openFindAndReplace = (view: EditorView): boolean => {
+  openSearchPanel(view)
+  const replace = view.dom.querySelector<HTMLInputElement>('.fanotes-find input[name="replace"]')
+  if (replace && !view.state.readOnly) replace.focus({ preventScroll: true })
+  return true
 }
 
 const svg = (paths: string[]) => {
@@ -201,6 +209,19 @@ export const createEditorFindPanel = (view: EditorView): Panel => {
   searchField.addEventListener('input', commit)
   replaceField.addEventListener('input', commit)
   dom.addEventListener('keydown', (event) => {
+    const mod = event.ctrlKey || event.metaKey
+    if (mod && !event.altKey && !event.shiftKey && (event.key === 'h' || event.key === 'H') && !view.state.readOnly) {
+      event.preventDefault()
+      replaceField.focus({ preventScroll: true })
+      replaceField.select()
+      return
+    }
+    if (mod && !event.altKey && !event.shiftKey && (event.key === 'f' || event.key === 'F')) {
+      event.preventDefault()
+      searchField.focus({ preventScroll: true })
+      searchField.select()
+      return
+    }
     if (runScopeHandlers(view, event, 'search-panel')) {
       event.preventDefault()
       return
@@ -215,6 +236,34 @@ export const createEditorFindPanel = (view: EditorView): Panel => {
     else findNext(view)
   })
 
+  // The bar is absolutely positioned inside the editor, but follows the visible part of the note: the scroll
+  // container moves under it, so its offset is recomputed from the container's rectangle. It never adds height.
+  let pinFrame = 0
+  let scrollHost: HTMLElement | null = null
+  const scrollParent = (): HTMLElement | null => {
+    for (let node: HTMLElement | null = view.dom.parentElement; node; node = node.parentElement) {
+      const overflow = getComputedStyle(node).overflowY
+      if ((overflow === 'auto' || overflow === 'scroll') && node.scrollHeight > node.clientHeight + 1) return node
+    }
+    return null
+  }
+  const pin = () => {
+    pinFrame = 0
+    const host = dom.parentElement
+    if (!host) return
+    const area = (scrollHost ??= scrollParent())
+    const editor = view.dom.getBoundingClientRect()
+    const visibleTop = area ? area.getBoundingClientRect().top : 0
+    const visibleBottom = area ? area.getBoundingClientRect().bottom : window.innerHeight
+    // A zoomed or rotated sheet is scaled by a transform: convert screen pixels back to layout pixels.
+    const scale = view.dom.offsetHeight ? editor.height / view.dom.offsetHeight || 1 : 1
+    const offset = (visibleTop - editor.top) / scale + 10
+    const limit = (Math.min(editor.bottom, visibleBottom) - editor.top) / scale - dom.offsetHeight - 10
+    host.style.top = `${Math.round(Math.min(offset, Math.max(limit, 10)))}px`
+  }
+  const schedulePin = () => { if (!pinFrame) pinFrame = requestAnimationFrame(pin) }
+  const onScroll = () => schedulePin()
+
   applyQuery(query)
   dom.classList.toggle('is-readonly', view.state.readOnly)
 
@@ -224,6 +273,10 @@ export const createEditorFindPanel = (view: EditorView): Panel => {
     mount() {
       searchField.select()
       paintStatus()
+      scrollHost = scrollParent()
+      ;(scrollHost ?? window).addEventListener('scroll', onScroll, { passive: true })
+      window.addEventListener('resize', onScroll, { passive: true })
+      pin()
     },
     update(update: ViewUpdate) {
       dom.classList.toggle('is-readonly', update.view.state.readOnly)
@@ -233,9 +286,13 @@ export const createEditorFindPanel = (view: EditorView): Panel => {
         }
       }
       if (update.docChanged || update.selectionSet) scheduleStatus()
+      if (update.geometryChanged || update.heightChanged) schedulePin()
     },
     destroy() {
       if (statusFrame) cancelAnimationFrame(statusFrame)
+      if (pinFrame) cancelAnimationFrame(pinFrame)
+      ;(scrollHost ?? window).removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onScroll)
     },
   }
 }
