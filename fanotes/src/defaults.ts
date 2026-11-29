@@ -38,6 +38,7 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   mcpWriteAccess: false,
   mcpHttpEnabled: false,
   mcpExcludedFolders: '',
+  osSearchEnabled: true,
   syncHandwritingModel: false,
   syncNoteHistory: false,
   syncAttachments: true,

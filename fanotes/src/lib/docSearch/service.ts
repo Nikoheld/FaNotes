@@ -3,7 +3,7 @@
  * persisted in IndexedDB, extraction in the background whenever the user is
  * not typing or writing, and a small event bus for progress and page reveals.
  */
-import type { DocIndex, SearchResult } from './docIndex'
+import type { DocIndex, DocRecord, SearchResult } from './docIndex'
 import { createBrowserExtractor, listSearchDocuments, OCR_ENGINE_ID, type DocSearchHostApi } from './extract'
 import { useExtendedDesktopOcrModel } from '../resourceLimits'
 import { DocIndexer, type IndexerProgress } from './indexer'
@@ -13,6 +13,12 @@ import { openOcrCache, type OcrCacheStore } from './ocrCache'
 /** Input this recent means "the user is working"; indexing waits. */
 const QUIET_MS = 1500
 const CHANGE_DEBOUNCE_MS = 1500
+
+/** Mirrors to the system-search sidecars at most this often, in documents per call. */
+const OS_SYNC_DELAY_MS = 4000
+const OS_SYNC_BATCH = 25
+/** The main process still had the setting off (saving is a moment behind the switch). */
+const OS_SYNC_RETRY_MS = 3000
 
 type Listener = (progress: IndexerProgress) => void
 
@@ -104,6 +110,11 @@ class DocSearchService {
   private changeTimer: number | null = null
   private generation = 0
   private latest: IndexerProgress | null = null
+  private osEnabled = false
+  private osSent = new Map<string, string>()
+  private osPruned = false
+  private osBusy = false
+  private osTimer: number | null = null
 
   get ready() { return Boolean(this.indexer) }
   get index(): DocIndex | null { return this.indexer?.index ?? null }
@@ -148,6 +159,7 @@ class DocSearchService {
       onProgress: (progress) => {
         if (generation !== this.generation) return
         this.latest = progress
+        if (this.osEnabled) this.scheduleOsSync(OS_SYNC_DELAY_MS)
         for (const listener of this.listeners) listener(progress)
       },
     })
@@ -166,6 +178,69 @@ class DocSearchService {
     this.vaultKey = ''
     if (this.changeTimer !== null) window.clearTimeout(this.changeTimer)
     this.changeTimer = null
+    if (this.osTimer !== null) window.clearTimeout(this.osTimer)
+    this.osTimer = null
+    this.osSent.clear()
+    this.osPruned = false
+  }
+
+  /**
+   * Desktop system search (Windows Search, GNOME, KRunner, rofi, file indexers): while on, what this index holds
+   * is mirrored to plain-text sidecars by the main process. The index is only read (listDocs/unitsOf).
+   */
+  setOsSearch(enabled: boolean) {
+    if (enabled === this.osEnabled) return
+    this.osEnabled = enabled
+    this.osSent.clear()
+    this.osPruned = false
+    if (enabled) this.scheduleOsSync(1500)
+  }
+
+  private scheduleOsSync(delay: number) {
+    if (this.osTimer !== null) window.clearTimeout(this.osTimer)
+    this.osTimer = window.setTimeout(() => { this.osTimer = null; void this.runOsSync() }, delay)
+  }
+
+  private async runOsSync() {
+    const send = window.fanotes?.syncOsSearch
+    const index = this.indexer?.index
+    if (!this.osEnabled || !send || !index || this.osBusy || this.latest?.state === 'loading') return
+    const generation = this.generation
+    this.osBusy = true
+    try {
+      const current = new Map<string, string>()
+      const changed: DocRecord[] = []
+      for (const doc of index.listDocs()) {
+        const signature = `${doc.fingerprint}|${doc.status}|${doc.ocrPages}|${doc.updatedAt}`
+        current.set(doc.path, signature)
+        if (this.osSent.get(doc.path) !== signature) changed.push(doc)
+      }
+      for (let at = 0; at < changed.length; at += OS_SYNC_BATCH) {
+        const upserts: Array<{ path: string; title: string; units: Array<{ kind: string; source: string; page?: number; text: string }> }> = []
+        const signatures = new Map<string, string>()
+        for (const doc of changed.slice(at, at + OS_SYNC_BATCH)) {
+          const units = index.unitsOf(doc.path).map((unit) => ({ kind: unit.kind, source: unit.source, ...(unit.page ? { page: unit.page } : {}), text: unit.text }))
+          // A document that is being read again has no units for a moment: keep its sidecar until the new text is in.
+          if (!units.length && (doc.status === 'indexed' || doc.status === 'partial') && this.osSent.has(doc.path)) continue
+          upserts.push({ path: doc.path, title: doc.title, units })
+          signatures.set(doc.path, current.get(doc.path) ?? '')
+        }
+        if (generation !== this.generation || !this.osEnabled) return
+        if (upserts.length && (await send({ upserts }))?.off) { this.scheduleOsSync(OS_SYNC_RETRY_MS); return }
+        for (const [path, signature] of signatures) this.osSent.set(path, signature)
+      }
+      // Sidecars of deleted or renamed documents go once the pass is over (the index is complete then).
+      const gone = [...this.osSent.keys()].filter((path) => !current.has(path))
+      if (generation === this.generation && this.osEnabled && this.latest?.state === 'idle' && this.latest.pending === 0 && (gone.length || !this.osPruned)) {
+        if ((await send({ keep: [...current.keys()] }))?.off) { this.scheduleOsSync(OS_SYNC_RETRY_MS); return }
+        this.osPruned = true
+        for (const path of gone) this.osSent.delete(path)
+      }
+    } catch {
+      // The sidecars are a convenience; the next progress event tries again.
+    } finally {
+      this.osBusy = false
+    }
   }
 
   /** Call after saves, imports, renames, moves, deletes and sync. Coalesced. */
