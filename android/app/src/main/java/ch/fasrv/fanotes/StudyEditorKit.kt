@@ -50,7 +50,7 @@ internal val OkGreen = Color(0xFF2E7D32)
 @Composable
 internal fun StudyChoice(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Surface(
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(24).dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
         border = BorderStroke(if (selected) 2.dp else 1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
         modifier = modifier.heightIn(min = TouchTarget).clickable(role = Role.RadioButton, onClick = onClick),
@@ -106,7 +106,7 @@ internal fun PadCell(
         Modifier
             .padding(1.dp)
             .size(width = width, height = TouchTarget)
-            .border(BorderStroke(if (selected || verdict != CellVerdict.OPEN) 2.dp else 1.dp, color), RoundedCornerShape(6.dp))
+            .border(BorderStroke(if (selected || verdict != CellVerdict.OPEN) 2.dp else 1.dp, color), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -124,7 +124,7 @@ internal fun Pad(keys: String, dim: Set<Char> = emptySet(), onKey: (Char) -> Uni
     FlowRow(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         keys.forEach { key ->
             Surface(
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (key in dim) 0.35f else 1f),
                 modifier = Modifier.size(TouchTarget).clickable(role = Role.Button) { onKey(key) },
             ) {
@@ -134,7 +134,7 @@ internal fun Pad(keys: String, dim: Set<Char> = emptySet(), onKey: (Char) -> Uni
             }
         }
         Surface(
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp),
             color = MaterialTheme.colorScheme.errorContainer,
             modifier = Modifier.size(width = 72.dp, height = TouchTarget).clickable(role = Role.Button, onClick = onClear),
         ) {

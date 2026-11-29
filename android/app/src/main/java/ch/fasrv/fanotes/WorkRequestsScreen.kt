@@ -141,9 +141,9 @@ private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
     Text(
         ui(label), fontSize = 13.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, color = ink,
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
             .background(if (selected) ink.copy(alpha = 0.1f) else Color.Transparent)
-            .border(1.dp, ink.copy(alpha = if (selected) 0.4f else 0.15f), RoundedCornerShape(8.dp))
+            .border(1.dp, ink.copy(alpha = if (selected) 0.4f else 0.15f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     )
@@ -167,7 +167,7 @@ fun WorkRequestsDialog(model: FaNotesViewModel) {
     var selected by remember { mutableStateOf<String?>(null) }
     val dismiss = { model.closeWorkRequests() }
     val ink = MaterialTheme.colorScheme.onSurface
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.BUG_REPORT_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.BUG_REPORT_RADIUS_DP).dp)
 
     // The list refreshes every 5 s while it is visible.
     LaunchedEffect(tab, selected) {
@@ -281,7 +281,7 @@ fun WorkRequestsDialog(model: FaNotesViewModel) {
                             list.isEmpty() -> Text(t("Noch keine Anfragen."), color = LocalStatusInk.current.muted)
                             else -> list.forEach { item ->
                                 Row(
-                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { selected = item.id }.padding(vertical = 10.dp),
+                                    Modifier.fillMaxWidth().clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).clickable { selected = item.id }.padding(vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
                                     Text(item.title, Modifier.weight(1f), fontSize = 14.sp, maxLines = 2)

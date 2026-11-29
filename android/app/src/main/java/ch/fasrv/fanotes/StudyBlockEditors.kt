@@ -99,7 +99,7 @@ fun KeyEditor(model: FaNotesViewModel, data: KeyData, update: Update<KeyData>) {
     ActionButton("Merkmal hinzufügen", data.table.features.size < KEY_MAX_FEATURES) { update { d -> keyAddFeature(d, "") } }
     data.table.items.forEach { item ->
         Column(
-            Modifier.fillMaxWidth().padding(top = 10.dp).border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(10.dp)).padding(8.dp),
+            Modifier.fillMaxWidth().padding(top = 10.dp).border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp)).padding(8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SyncField("ki-${item.id}", item.name, "Art", Modifier.weight(1f), maxChars = 120) { update { d -> keySetItemName(d, item.id, it) } }
@@ -141,7 +141,7 @@ fun KeyEditor(model: FaNotesViewModel, data: KeyData, update: Update<KeyData>) {
 private fun KeyNodeEditor(data: KeyData, node: KeyNode, byId: Map<String, KeyNode>, update: Update<KeyData>, depth: Int) {
     Column(
         Modifier.fillMaxWidth().padding(top = 8.dp, start = if (depth == 0) 0.dp else 12.dp)
-            .border(BorderStroke(1.dp, if (node.leaf) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)), RoundedCornerShape(10.dp))
+            .border(BorderStroke(1.dp, if (node.leaf) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp))
             .padding(8.dp),
     ) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -188,7 +188,7 @@ fun MapEditor(data: MapData, update: Update<MapData>) {
     SectionTitle("Pfeile")
     val names = data.nodes.associate { it.id to it.text.ifBlank { "(leer)" } }
     data.edges.forEach { edge ->
-        Column(Modifier.fillMaxWidth().padding(top = 6.dp).border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(10.dp)).padding(8.dp)) {
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp).border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp)).padding(8.dp)) {
             FlowRow(verticalArrangement = Arrangement.spacedBy(4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 NodePicker(names, edge.from) { id -> update { d -> mapSetEdgeEnds(d, edge.id, id, edge.to) } }
                 Text("→", fontSize = 20.sp)
@@ -230,7 +230,7 @@ internal fun StudyThumb(model: FaNotesViewModel, ref: String, edgeDp: Int) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val edgePx = with(density) { edgeDp.dp.roundToPx() }
     val bitmap by produceState<ImageBitmap?>(null, ref) { value = model.readStudyThumb(ref, edgePx)?.asImageBitmap() }
-    Box(Modifier.size(edgeDp.dp).clip(RoundedCornerShape(8.dp)).border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(edgeDp.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)), contentAlignment = Alignment.Center) {
         val shown = bitmap
         if (shown != null) Image(shown, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(edgeDp.dp))
         else Text("…", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
@@ -260,10 +260,10 @@ fun PlateEditor(model: FaNotesViewModel, data: PlateData, update: Update<PlateDa
         val replace = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null) model.importStudyPlateImage(uri) { ref, _ -> if (ref != null) update { d -> plateSetItem(d, item.id) { it.copy(img = ref) } } }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 10.dp).border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(10.dp)).padding(8.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp).border(BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp)).padding(8.dp)) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 if (item.img.isNotEmpty()) StudyThumb(model, item.img, 96)
-                else Box(Modifier.size(96.dp).border(BorderStroke(1.dp, MaterialTheme.colorScheme.outline), RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) { Text(ui("kein Bild"), fontSize = 12.sp) }
+                else Box(Modifier.size(96.dp).border(BorderStroke(1.dp, MaterialTheme.colorScheme.outline), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)), contentAlignment = Alignment.Center) { Text(ui("kein Bild"), fontSize = 12.sp) }
                 ActionButton(if (item.img.isEmpty()) "Bild wählen" else "Ersetzen") { replace.launch("image/*") }
             }
             Gap(8.dp)

@@ -585,7 +585,7 @@ class InkSurfaceView @JvmOverloads constructor(
         paperBlocks = emptyList()
         invalidateTiles()
         pageLeft = padding()
-        pageTop = padding()
+        pageTop = topStart()
         zoom = 1f
         invalidate()
         publishCamera()
@@ -814,21 +814,21 @@ class InkSurfaceView @JvmOverloads constructor(
         zoom = 1f
         rotation = 0f
         pageLeft = padding()
-        pageTop = padding()
+        pageTop = topStart()
         settleZoom()
         invalidate()
         publishCamera()
     }
 
-    /** Page point under the middle of the screen, in source pixels. */
+    /** Page point at the page start line (left padding, top row + gap), in source pixels; 0,0 = the page at its start. */
     fun cameraSample(): PaperCameraSample? {
         if (width <= 0 || height <= 0) return null
         val scale = pixelsPerPageUnit().toDouble().coerceAtLeast(0.0001)
         return PaperCameraSample(
             zoom = zoom.toDouble(),
             rotation = rotation.toDouble(),
-            centreX = ((width / 2f - pageLeft) / scale).coerceAtLeast(0.0),
-            centreY = ((height / 2f - pageTop) / scale).coerceAtLeast(0.0),
+            centreX = ((padding() - pageLeft) / scale).coerceAtLeast(0.0),
+            centreY = ((topStart() - pageTop) / scale).coerceAtLeast(0.0),
             pageWidth = sessionWidth(),
             pageHeight = sessionHeight(),
         )
@@ -847,8 +847,10 @@ class InkSurfaceView @JvmOverloads constructor(
         zoom = clampZoom(request.zoom)
         rotation = request.rotation
         val scale = pixelsPerPageUnit()
-        pageLeft = width / 2f - (request.centreX * scale).toFloat()
-        pageTop = height / 2f - (request.centreY * scale).toFloat()
+        pageLeft = padding() - (request.centreX * scale).toFloat()
+        pageTop = topStart() - (request.centreY * scale).toFloat()
+        // The saved centre came from a view of another height (rotation, other pane): never open on an empty band.
+        clampTop()
         settleZoom()
         invalidate()
         publishCamera()
@@ -887,7 +889,9 @@ class InkSurfaceView @JvmOverloads constructor(
         super.onSizeChanged(w, h, oldw, oldh)
         if (oldw == 0) {
             pageLeft = padding()
-            pageTop = padding()
+            pageTop = topStart()
+        } else if (h != oldh) {
+            clampTop()
         }
         clipBounds = android.graphics.Rect(0, 0, w, h)
         invalidateTiles()
@@ -2514,6 +2518,24 @@ class InkSurfaceView @JvmOverloads constructor(
     private fun sessionWidth() = session?.document?.sourceWidth ?: PAGE_START_WIDTH
     private fun sessionHeight() = session?.document?.sourceHeight ?: ch.fasrv.fanotes.ink.PAGE_START_HEIGHT
     private fun padding() = 24f * resources.displayMetrics.density
+
+    /** Height (px) of the host's top row drawn over this view; the page starts below it. */
+    var topInsetPx = 0
+        set(value) {
+            if (field == value) return
+            val old = topStart()
+            field = value
+            // A page still at its start position follows the row; one the user scrolled stays put.
+            if (kotlin.math.abs(pageTop - old) < 1f) pageTop = topStart()
+            invalidate()
+        }
+
+    // The saved camera is measured from the page start (left padding, row + gap at the top), not from the view's middle:
+    // opening a note after a rotation or in another pane (other view size) then keeps its scroll position from the start.
+    private fun topStart() = ch.fasrv.fanotes.desk.pageTopStart(topInsetPx, ch.fasrv.fanotes.desk.PAGE_TOP_GAP_DP * resources.displayMetrics.density)
+    private fun clampTop() {
+        pageTop = ch.fasrv.fanotes.desk.clampPageTop(pageTop, topInsetPx, ch.fasrv.fanotes.desk.PAGE_TOP_GAP_DP * resources.displayMetrics.density)
+    }
     private fun eraserRadius() = (18.0 + style.baseWidth) * (if (style.brush == "highlighter") 2.2 else 1.0)
     private fun nowIso() = ch.fasrv.fanotes.famd.isoNow()
 
