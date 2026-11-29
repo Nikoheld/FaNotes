@@ -57,6 +57,7 @@ export const Inspector = memo(function Inspector({ controller, manifest, footnot
     const footnotes: Array<{ sceneId: string; id: string; text: string }> = []
     for (const scene of doc.scenes.values()) {
       for (const [id, comment] of Object.entries(scene.comments ?? {})) {
+        if (comment.deleted) continue
         let excerpt = ''
         let paragraphId: string | null = null
         let from = 0
