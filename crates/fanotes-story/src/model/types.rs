@@ -214,6 +214,8 @@ pub struct Comment {
     pub at: String,
     pub text: String,
     pub resolved: bool,
+    /// Tombstone: the comment was deleted (it keeps the text it had).
+    pub deleted: bool,
 }
 
 impl ToJs for Comment {
@@ -224,6 +226,7 @@ impl ToJs for Comment {
             .set("at", self.at.as_str())
             .set("text", self.text.as_str())
             .flag("resolved", self.resolved)
+            .flag("deleted", self.deleted)
             .build()
     }
 }

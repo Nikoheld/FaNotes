@@ -19,13 +19,28 @@ class StorySyncTest {
 
     @Test
     fun everyFixtureMergesLikeTheDesktopFromEitherSide() {
-        assertTrue(cases.size >= 7)
+        assertTrue(cases.size >= 9)
         for (case in cases) {
             val path = case.string("path")!!
             val expected = jsStringify(case["expected"]!!)
             assertEquals(expected, jsStringify(merged(path, case["left"]!!, case["right"]!!)), case.string("name"))
             assertEquals(expected, jsStringify(merged(path, case["right"]!!, case["left"]!!)), "${case.string("name")} (swapped)")
         }
+    }
+
+    @Test
+    fun tombstonesRemoveOnlyWhatIsUnchangedSinceTheDeletion() {
+        fun fixture(name: String) = cases.first { it.string("name")!!.contains(name) }
+        val comments = ((fixture("comment tombstone")["expected"] as JsonValue.Obj)["comments"] as JsonValue.Obj)
+        fun comment(id: String) = comments[id] as JsonValue.Obj
+        assertEquals(JsonValue.Bool(true), comment("cm00000001")["deleted"])
+        assertEquals(null, comment("cm00000002")["deleted"], "a comment edited after its deletion stays")
+        assertEquals("Alt (überarbeitet)", comment("cm00000002").string("text"))
+        assertEquals(JsonValue.Bool(true), comment("cm00000004")["deleted"], "an empty-text tombstone covers any version")
+        val manifest = fixture("binder tombstone")["expected"] as JsonValue.Obj
+        val chapter = (manifest.array("binder")!!.items.single() as JsonValue.Obj)
+        val titles = chapter.array("children")!!.items.map { (it as JsonValue.Obj).string("title") }
+        assertEquals(listOf("Anfang", "Schluss (neu geschrieben)", "Zurück"), titles)
     }
 
     @Test
