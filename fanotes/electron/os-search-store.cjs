@@ -85,11 +85,15 @@ function createSidecarStore({ dir, vaultId, vaultName, excluded = [] }) {
     const run = async () => {
       await load()
       let changed = 0
-      for (const notePath of removes) if (await remove1(notePath)) changed += 1
+      // One document that cannot be written (file system limits, a full disk) must not stop the others or the prune below.
+      const failed = []
+      for (const notePath of removes) {
+        try { if (await remove1(notePath)) changed += 1 } catch { failed.push(notePath) }
+      }
       const seen = new Set()
       for (const doc of upserts) {
         seen.add(doc.path)
-        if (await upsertOne(doc)) changed += 1
+        try { if (await upsertOne(doc)) changed += 1 } catch { failed.push(doc.path) }
       }
       if (full || keep) {
         const wanted = keep ? new Set(keep) : seen
@@ -102,7 +106,7 @@ function createSidecarStore({ dir, vaultId, vaultName, excluded = [] }) {
         }
       }
       if (changed || full || keep) await save()
-      return { changed, total: Object.keys(manifest).length }
+      return { changed, total: Object.keys(manifest).length, ...(failed.length ? { failed } : {}) }
     }
     const result = queue.then(run, run)
     queue = result.catch(() => undefined)

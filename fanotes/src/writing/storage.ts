@@ -3,7 +3,7 @@
 // only allows reads and writes inside a `.story` folder.
 import type { StorageAdapter } from './editor/controller'
 import { newStory, type NewStoryOptions } from './model/defaults'
-import { mergeScenes } from './model/merge'
+import { mergeScenes, stampEdits } from './model/merge'
 import { mergeableManifest, mergeableScene } from './syncMerge'
 import { binderSceneIds, sanitizeManifest, sanitizeScene } from './model/sanitize'
 import { newId } from './model/ids'
@@ -75,6 +75,12 @@ export const loadProject = async (host: StoryHost, path: string, labels: { recov
     if (scene) scenes.set(scene.id, scene)
   }
   const named = new Set(binderSceneIds(manifest.binder))
+  // A scene file no binder node names and that holds no text (an undone split leaves one, as tombstones) is not adopted.
+  for (const [id, scene] of scenes) {
+    if (named.has(id)) continue
+    const empty = scene.paragraphs.every((paragraph) => paragraph.deleted || !paragraph.runs.some((run) => run.text || run.m?.fn)) && !Object.keys(scene.footnotes ?? {}).length && !Object.values(scene.comments ?? {}).some((note) => !note.deleted)
+    if (empty) scenes.delete(id)
+  }
   const missing = [...named].filter((id) => !scenes.has(id))
   const recovered = [...scenes.keys()].filter((id) => !named.has(id))
   let manifestChanged = false
@@ -184,7 +190,7 @@ export const saveImportedProject = async (host: StoryHost, parentFolder: string,
 
 const journalKey = (path: string) => `fanotes.writing.journal.v1:${path}`
 
-export const writeJournal = (path: string, entry: { manifest: StoryManifest | null; scenes: Scene[] } | null) => {
+export const writeJournal = (path: string, entry: { manifest: StoryManifest | null; scenes: Scene[]; bases?: Scene[] } | null) => {
   try {
     if (!entry) localStorage.removeItem(journalKey(path))
     else localStorage.setItem(journalKey(path), JSON.stringify({ at: Date.now(), ...entry }))
@@ -206,7 +212,7 @@ export const sidecarsDiffer = (merged: Scene, disk: Scene) => (
  * Unsaved edits from a session that ended before its last save. They are
  * merged into the files paragraph by paragraph (nothing is overwritten).
  */
-export const recoverJournal = (path: string, project: LoadedProject): { scenes: Map<string, Scene>; manifest: StoryManifest; recovered: number } => {
+export const recoverJournal = (path: string, project: LoadedProject, writer = 'journal'): { scenes: Map<string, Scene>; manifest: StoryManifest; recovered: number } => {
   let raw: string | null = null
   try {
     raw = localStorage.getItem(journalKey(path))
@@ -214,7 +220,7 @@ export const recoverJournal = (path: string, project: LoadedProject): { scenes: 
     raw = null
   }
   if (!raw) return { scenes: project.scenes, manifest: project.manifest, recovered: 0 }
-  let parsed: { manifest?: unknown; scenes?: unknown[] }
+  let parsed: { manifest?: unknown; scenes?: unknown[]; bases?: unknown[] }
   try {
     parsed = JSON.parse(raw)
   } catch {
@@ -222,9 +228,20 @@ export const recoverJournal = (path: string, project: LoadedProject): { scenes: 
   }
   const scenes = new Map(project.scenes)
   let recovered = 0
+  // The saved versions the journal's edits were made from.
+  const bases = new Map<string, Scene>()
+  for (const value of Array.isArray(parsed.bases) ? parsed.bases : []) {
+    const base = mergeableScene(value)
+    if (base) bases.set(base.id, base)
+  }
   for (const value of parsed.scenes ?? []) {
-    const scene = sanitizeScene(value)
+    let scene = sanitizeScene(value)
     if (!scene) continue
+    // The journal holds unstamped text. Stamped against the version it grew from, its edits count as newer
+    // than that version (so they win over it, and an unsaved deletion stays deleted) but stay concurrent
+    // with anything written to the file since (both texts are kept).
+    const base = bases.get(scene.id)
+    if (base) scene = stampEdits(scene, base, writer)
     const disk = scenes.get(scene.id)
     const merged = disk ? mergeScenes(scene, disk) : null
     if (!merged || merged.changedFromRight || (disk && sidecarsDiffer(merged.scene, disk))) {
