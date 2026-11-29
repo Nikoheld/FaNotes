@@ -39,6 +39,8 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Autokorrektur setting | `src/components/SettingsModal.tsx` | `title="Autokorrektur"` |
 | Lernzeit | `src/App.tsx` | `id: 'study'` |
 | Karteikarten | `src/App.tsx` | `id: 'flashcards'` |
+| Karteikarte aus Auswahl | `src/App.tsx` | `id: 'flashcard-from-selection'` |
+| Lückenkarte aus Auswahl | `src/App.tsx` | `id: 'flashcard-cloze'` |
 | Duplicate a note (text, ink, links, worksheets) | `src/App.tsx` | `id: 'duplicate-note'` |
 | Duplicate name, wiki link, date stamp, recent notes | `src/lib/noteQoL.ts` | `export const duplicatePreferredStem` |
 | Copy wiki link | `src/App.tsx` | `id: 'copy-wiki-link'` |
