@@ -428,7 +428,7 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
   { label: 'Dialog oder Werkzeug schließen', shortcut: 'Esc', group: 'FaNotes', keywords: 'abbrechen schließen escape' },
 ]
 /** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
-type TrashedItem = { token: string; pins: string[]; shareBindings: PublicShareBinding[]; session: number }
+type TrashedItem = { token: string; copyFailed?: boolean; pins: string[]; shareBindings: PublicShareBinding[]; session: number }
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; action?: { label: string; run: () => void } }
 type DrawingSession = NoteOverlaySession<DrawingLibraryDocument>
 const EMPTY_DRAWING_SESSION: DrawingSession = { key: 0, document: null, path: null }
@@ -4638,7 +4638,8 @@ export default function App({ startupBootstrap }: AppProps) {
     const undoable = items.filter((item) => item.token)
     if (!undoable.length || !restoreTrashed) {
       // The web trash keeps 30 days of copies; without a token the entry was too large to keep.
-      toast(isWeb ? 'Endgültig gelöscht (zu groß für den Papierkorb).' : 'In den Papierkorb verschoben.', 'success')
+      if (isWeb && items.some((item) => item.copyFailed)) toast('Gelöscht, aber die Papierkorb-Kopie konnte nicht gespeichert werden (kein Rückgängig).', 'error')
+      else toast(isWeb ? 'Endgültig gelöscht (zu groß für den Papierkorb).' : 'In den Papierkorb verschoben.', 'success')
       return
     }
     const undoId = ++trashUndoCounter.current
@@ -4724,7 +4725,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return remaining[Math.min(Math.max(previousIndex, 0), remaining.length - 1)]?.path ?? null
       })
       await refreshTree()
-      const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', pins, shareBindings, session }
+      const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', copyFailed: undoToken === null && isWeb, pins, shareBindings, session }
       if (batch) batch.push(item)
       else showTrashUndo([item])
     } catch (error) {

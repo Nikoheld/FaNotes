@@ -2949,6 +2949,7 @@
   "gelb": "yellow",
   "Gelernte Positionsmuster wurden zurückgesetzt.": "Learned position patterns have been reset.",
   "gelernten Positionsmuster löschen?": "delete learned position patterns?",
+  "Gelöscht, aber die Papierkorb-Kopie konnte nicht gespeichert werden (kein Rückgängig).": "Deleted, but the trash copy could not be saved (no undo).",
   "Gelöschte Notizen bleiben auf diesem Tablet. Andere Geräte sehen sie nicht.": "Deleted notes stay on this tablet. Other devices do not see them.",
   "Gelöschte Notizen wiederherstellen oder endgültig entfernen": "Restore deleted notes or remove them permanently",
   "Gemeinsam": "Collaborative",
