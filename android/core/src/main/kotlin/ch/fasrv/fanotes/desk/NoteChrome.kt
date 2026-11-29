@@ -6,9 +6,18 @@ package ch.fasrv.fanotes.desk
  * is unit tested here and the Compose/View code only applies the numbers.
  */
 
-/** Height of the single top bar in a note (large touch layer: 56). The system status bar is an inset on top of it. */
+/**
+ * Height of the single top row in a note: title, pen tools and actions share it. The large touch layer keeps
+ * the same height (every target is already 48 dp; the drawn icons stay smaller). The system status bar is an inset on top of it.
+ */
 const val NOTE_TOP_BAR_DP = 48
-const val NOTE_TOP_BAR_TOUCH_DP = 56
+const val NOTE_TOP_BAR_TOUCH_DP = 48
+
+/** The pen tools sit in the top row as a pill of the same height; its icon buttons are 40-48 dp wide, 48 dp tall. */
+const val TOOLBAR_PILL_DP = 48
+
+/** Gap between the pen pill and the title / action islands of the top row. */
+const val TOOLBAR_SLOT_GAP_DP = 6
 
 /** The most chrome a note may keep at the top of the window; the owner asked for about 56 dp. */
 const val NOTE_CHROME_TOP_MAX_DP = 56
@@ -50,6 +59,14 @@ data class FocusChrome(val topBar: Boolean, val toolbar: Boolean, val systemBars
 fun focusChrome(focus: Boolean): FocusChrome =
     if (focus) FocusChrome(topBar = false, toolbar = false, systemBars = false, restoreButton = true)
     else FocusChrome(topBar = true, toolbar = true, systemBars = true, restoreButton = false)
+
+/** Width left for the pen pill between the title island (ends at [slotStart]) and the action island ([slotEnd] from the right). */
+fun barSlotWidth(windowWidth: Int, slotStart: Int, slotEnd: Int, gap: Int): Int =
+    (windowWidth - slotStart - slotEnd - 2 * gap).coerceAtLeast(0)
+
+/** Left edge of a pill of [barWidth] centred in that slot (never left of the slot start). */
+fun barSlotOrigin(slotStart: Int, slotWidth: Int, barWidth: Int, gap: Int): Int =
+    slotStart + gap + (slotWidth - barWidth).coerceAtLeast(0) / 2
 
 // ---- floating pen toolbar -------------------------------------------------------------------------------
 

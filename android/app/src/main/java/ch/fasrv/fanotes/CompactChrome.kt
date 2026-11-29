@@ -41,6 +41,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -57,11 +61,32 @@ import ch.fasrv.fanotes.desk.ChromeText
  * save dot, search, focus and an overflow menu with everything the old ribbon, tab bar
  * and status bar offered. It replaces three stacked bars (about 160 dp) with 48 dp.
  */
+/** Where the pen pill sits in the top row: window pixels, written by the bar, read by the note page. */
+internal object BarSlot {
+    var startPx by androidx.compose.runtime.mutableIntStateOf(0)
+    var endPx by androidx.compose.runtime.mutableIntStateOf(0)
+    var rowPx by androidx.compose.runtime.mutableIntStateOf(0)
+    fun clear() {
+        startPx = 0
+        endPx = 0
+        rowPx = 0
+    }
+}
+
+/** Height of the top row. */
+internal val TopRowHeight = ch.fasrv.fanotes.desk.NOTE_TOP_BAR_DP.dp
+
+/**
+ * The one slim row of the app (48 dp): file drawer button, note title (opens the open-notes card), save dot, search,
+ * focus and an overflow menu with everything the old ribbon, tab bar and status bar offered. With [overlay] (a note is
+ * open) it is drawn over the page as two rounded islands, the title on the left and the actions on the right; the gap
+ * between them is where the pen tools sit, so the whole top of a note is one row. Without it (browse screens) it is a
+ * normal bar above the content.
+ */
 @Composable
 fun CompactTopBar(
     destination: String,
     title: String,
-    parentLabel: String,
     noteOpen: Boolean,
     penOpen: Boolean,
     aiOpen: Boolean,
@@ -85,130 +110,161 @@ fun CompactTopBar(
     onForward: () -> Unit,
     onStatus: () -> Unit,
     modifier: Modifier = Modifier,
+    overlay: Boolean = false,
 ) {
     val touch = LocalTouch.current
     val ink = LocalStatusInk.current
     var menu by remember { mutableStateOf(false) }
-    val barHeight = ch.fasrv.fanotes.desk.noteTopBarDp(touch.large, focus = false).dp
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(bottomStart = ch.fasrv.fanotes.desk.SHAPE_MEDIUM_DP.dp, bottomEnd = ch.fasrv.fanotes.desk.SHAPE_MEDIUM_DP.dp),
-        shadowElevation = 3.dp,
-    ) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val pill = RoundedCornerShape(ch.fasrv.fanotes.desk.PILL_DP.dp)
+    val islandColor = MaterialTheme.colorScheme.surface
+
+    val left: @Composable () -> Unit = {
+        BarIcon(ui("Dateileiste"), onMenu) { Icon(Icons.Filled.Menu, contentDescription = null) }
         Row(
-            Modifier.fillMaxWidth().height(barHeight).padding(horizontal = 4.dp),
+            Modifier
+                .widthIn(max = if (overlay) 190.dp else 2000.dp)
+                .heightIn(min = 40.dp)
+                .clip(pill)
+                .background(if (tabsOpen) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                .clickable(onClickLabel = ui("Offene Notizen"), enabled = tabCount > 0 || noteOpen, onClick = onTabs)
+                .padding(start = 8.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            BarIcon(ui("Dateileiste"), onMenu) { Icon(Icons.Filled.Menu, contentDescription = null) }
+            Text(
+                presentTitle(title),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (tabCount > 1) {
+                Spacer(Modifier.size(6.dp))
+                Text(
+                    "$tabCount",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = ink.muted,
+                    modifier = Modifier.clip(pill).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 7.dp, vertical = 1.dp),
+                )
+            }
+        }
+    }
+    val right: @Composable () -> Unit = {
+        if (noteOpen && saveLabel.isNotBlank()) {
+            val tone = when (ch.fasrv.fanotes.desk.statusSaveTone(saveLabel)) {
+                "danger" -> MaterialTheme.colorScheme.error
+                "warning" -> ink.warning
+                else -> ink.success
+            }
+            val saveText = ChromeText.ui(saveLabel)
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(onClickLabel = ui("Jetzt speichern"), onClick = onSave)
+                    .semantics { contentDescription = saveText },
+                contentAlignment = Alignment.Center,
+            ) { Box(Modifier.size(10.dp).clip(CircleShape).background(tone)) }
+        }
+        if (conflicts > 0) {
+            val conflictLabel = ui("Konflikte")
+            Surface(
+                onClick = { onDestination("conflicts") },
+                modifier = Modifier.heightIn(min = 40.dp).padding(vertical = 6.dp).semantics { contentDescription = conflictLabel },
+                shape = pill,
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
+            ) {
+                Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                    Text("$conflicts", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                }
+            }
+        }
+        BarIcon(ui("Suchen"), onSearch) { Icon(Icons.Filled.Search, contentDescription = null) }
+        BarIcon(ui("Fokus"), onFocus) { Icon(Icons.Filled.Fullscreen, contentDescription = null) }
+        Box {
+            BarIcon(ui("Mehr"), { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = null) }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                @Composable fun item(label: String, active: Boolean = false, enabled: Boolean = true, action: () -> Unit) {
+                    DropdownMenuItem(
+                        text = { Text(ChromeText.ui(label), fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal) },
+                        enabled = enabled,
+                        modifier = Modifier.heightIn(min = maxOf(touch.menuRowDp, 48).dp),
+                        onClick = {
+                            menu = false
+                            action()
+                        },
+                    )
+                }
+                ch.fasrv.fanotes.desk.RIBBON_PRIMARY.forEach { entry ->
+                    val active = ch.fasrv.fanotes.desk.ribbonItemActive(entry.id, destination, penOpen, aiOpen)
+                    if (entry.id == "pen") {
+                        item(if (penOpen) "Zur Tastatur wechseln" else "Stift", active) { onPen() }
+                    } else {
+                        item(entry.label, active) { onDestination(entry.id) }
+                    }
+                }
+                item("Einstellungen", destination == "settings") { onDestination("settings") }
+                HorizontalDivider()
+                ch.fasrv.fanotes.desk.RIBBON_TOOLS.forEach { entry ->
+                    val active = ch.fasrv.fanotes.desk.ribbonItemActive(entry.id, destination, penOpen, aiOpen)
+                    item(entry.label, active) {
+                        when (entry.id) {
+                            "daily" -> onDaily()
+                            "commands" -> onPalette()
+                            "focus" -> onFocus()
+                            else -> onDestination(entry.id)
+                        }
+                    }
+                }
+                HorizontalDivider()
+                item("Zurück", enabled = canBack) { onBack() }
+                item("Vor", enabled = canForward) { onForward() }
+                item("Status") { onStatus() }
+            }
+        }
+    }
+
+    if (overlay) {
+        androidx.compose.runtime.DisposableEffect(Unit) { onDispose { BarSlot.clear() } }
+        Row(modifier.fillMaxWidth().height(TopRowHeight).padding(horizontal = 4.dp), verticalAlignment = Alignment.Top) {
             Row(
                 Modifier
-                    .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SHAPE_SMALL_DP.dp))
-                    .background(if (tabsOpen) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                    .clickable(onClickLabel = ui("Offene Notizen"), enabled = tabCount > 0 || noteOpen, onClick = onTabs)
-                    .padding(horizontal = 10.dp),
+                    .height(TopRowHeight)
+                    .shadow(6.dp, pill)
+                    .clip(pill)
+                    .background(islandColor)
+                    .onGloballyPositioned { coords ->
+                        val bounds = coords.boundsInWindow()
+                        BarSlot.startPx = bounds.right.toInt()
+                        BarSlot.rowPx = coords.size.height
+                    },
                 verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f, fill = false)) {
-                    Text(
-                        presentTitle(title),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (parentLabel.isNotBlank()) {
-                        Text(
-                            presentTitle(parentLabel),
-                            fontSize = 11.sp,
-                            color = ink.muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (tabCount > 1) {
-                    Spacer(Modifier.size(6.dp))
-                    Surface(shape = RoundedCornerShape(ch.fasrv.fanotes.desk.PILL_DP.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
-                        Row(Modifier.padding(start = 8.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("$tabCount", fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
-            if (noteOpen && saveLabel.isNotBlank()) {
-                val tone = when (ch.fasrv.fanotes.desk.statusSaveTone(saveLabel)) {
-                    "danger" -> MaterialTheme.colorScheme.error
-                    "warning" -> ink.warning
-                    else -> ink.success
-                }
-                val saveText = ChromeText.ui(saveLabel)
-                Box(
-                    Modifier
-                        .size(48.dp)
-                        .clickable(onClickLabel = ui("Jetzt speichern"), onClick = onSave)
-                        .semantics { contentDescription = saveText },
-                    contentAlignment = Alignment.Center,
-                ) { Box(Modifier.size(10.dp).clip(CircleShape).background(tone)) }
-            }
-            if (conflicts > 0) {
-                val conflictLabel = ui("Konflikte")
-                Surface(
-                    onClick = { onDestination("conflicts") },
-                    modifier = Modifier.heightIn(min = 48.dp).padding(vertical = 8.dp).semantics { contentDescription = conflictLabel },
-                    shape = RoundedCornerShape(ch.fasrv.fanotes.desk.PILL_DP.dp),
-                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.14f),
-                ) {
-                    Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                        Text("$conflicts", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                    }
-                }
-            }
-            BarIcon(ui("Suchen"), onSearch) { Icon(Icons.Filled.Search, contentDescription = null) }
-            BarIcon(ui("Fokus"), onFocus) { Icon(Icons.Filled.Fullscreen, contentDescription = null) }
-            Box {
-                BarIcon(ui("Mehr"), { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = null) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    @Composable fun item(label: String, active: Boolean = false, enabled: Boolean = true, action: () -> Unit) {
-                        DropdownMenuItem(
-                            text = { Text(ChromeText.ui(label), fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal) },
-                            enabled = enabled,
-                            modifier = Modifier.heightIn(min = maxOf(touch.menuRowDp, 48).dp),
-                            onClick = {
-                                menu = false
-                                action()
-                            },
-                        )
-                    }
-                    ch.fasrv.fanotes.desk.RIBBON_PRIMARY.forEach { entry ->
-                        val active = ch.fasrv.fanotes.desk.ribbonItemActive(entry.id, destination, penOpen, aiOpen)
-                        if (entry.id == "pen") {
-                            item(if (penOpen) "Zur Tastatur wechseln" else "Stift", active) { onPen() }
-                        } else {
-                            item(entry.label, active) { onDestination(entry.id) }
-                        }
-                    }
-                    item("Einstellungen", destination == "settings") { onDestination("settings") }
-                    HorizontalDivider()
-                    ch.fasrv.fanotes.desk.RIBBON_TOOLS.forEach { entry ->
-                        val active = ch.fasrv.fanotes.desk.ribbonItemActive(entry.id, destination, penOpen, aiOpen)
-                        item(entry.label, active) {
-                            when (entry.id) {
-                                "daily" -> onDaily()
-                                "commands" -> onPalette()
-                                "focus" -> onFocus()
-                                else -> onDestination(entry.id)
-                            }
-                        }
-                    }
-                    HorizontalDivider()
-                    item("Zurück", enabled = canBack) { onBack() }
-                    item("Vor", enabled = canForward) { onForward() }
-                    item("Status") { onStatus() }
-                }
+            ) { left() }
+            Spacer(Modifier.weight(1f))
+            Row(
+                Modifier
+                    .height(TopRowHeight)
+                    .shadow(6.dp, pill)
+                    .clip(pill)
+                    .background(islandColor)
+                    .onGloballyPositioned { coords ->
+                        BarSlot.endPx = (coords.findRootCoordinates().size.width - coords.boundsInWindow().left).toInt()
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) { right() }
+        }
+    } else {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(bottomStart = ch.fasrv.fanotes.desk.SHAPE_MEDIUM_DP.dp, bottomEnd = ch.fasrv.fanotes.desk.SHAPE_MEDIUM_DP.dp),
+            shadowElevation = 3.dp,
+        ) {
+            Row(Modifier.fillMaxWidth().height(TopRowHeight).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { left() }
+                right()
             }
         }
     }

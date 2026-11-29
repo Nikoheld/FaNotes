@@ -1023,11 +1023,14 @@ fun FaNotesScreen(
                 (ch.fasrv.fanotes.desk.RIBBON_PRIMARY + ch.fasrv.fanotes.desk.RIBBON_TOOLS).firstOrNull { it.id == destination }?.label ?: "FaNotes",
             )
         }
-        if (!focus) {
+        // A note open on the notes/search screen: the top row is drawn over the page, pen tools in its middle.
+        val overlayBar = !focus && open?.path != null && (destination == "notes" || destination == "search")
+        val topBar: @Composable (Modifier) -> Unit = { barModifier ->
             CompactTopBar(
+                modifier = barModifier,
+                overlay = overlayBar,
                 destination = destination,
                 title = barTitle,
-                parentLabel = if (destination == "notes" || destination == "search") crumbs.dropLast(1).lastOrNull()?.label.orEmpty() else "",
                 noteOpen = open?.path != null,
                 penOpen = !showText,
                 aiOpen = aiOpen,
@@ -1052,6 +1055,7 @@ fun FaNotesScreen(
                 onStatus = { statusOpen = true },
             )
         }
+        if (!focus && !overlayBar) topBar(Modifier)
         val panels = ch.fasrv.fanotes.desk.adaptivePanels(
             width = when {
                 wide -> ch.fasrv.fanotes.desk.WidthClass.EXPANDED
@@ -1261,6 +1265,7 @@ fun FaNotesScreen(
                 }
             }
         }
+        if (overlayBar) topBar(Modifier.align(Alignment.TopStart))
         val calmDrawer = ch.fasrv.fanotes.desk.reduceMotion(desk["reduce-motion"])
         val drawerScrim = remember { MutableInteractionSource() }
         androidx.compose.animation.AnimatedVisibility(
@@ -1288,7 +1293,7 @@ fun FaNotesScreen(
                 Modifier
                     .width(ch.fasrv.fanotes.desk.drawerWidthDp(windowConfig.screenWidthDp, sidebarDp).dp)
                     .fillMaxHeight()
-                    .padding(top = 6.dp, bottom = 6.dp, end = 6.dp)
+                    .padding(top = if (overlayBar) 54.dp else 6.dp, bottom = 6.dp, end = 6.dp)
                     .let { base ->
                         val drawerShape = RoundedCornerShape(topEnd = ch.fasrv.fanotes.desk.SHAPE_LARGE_DP.dp, bottomEnd = ch.fasrv.fanotes.desk.SHAPE_LARGE_DP.dp)
                         base.shadow(16.dp, drawerShape).clip(drawerShape).background(MaterialTheme.colorScheme.surface)
@@ -1297,7 +1302,7 @@ fun FaNotesScreen(
         }
         androidx.compose.animation.AnimatedVisibility(
             visible = panels.inspectorOverlay,
-            modifier = Modifier.align(Alignment.CenterEnd),
+            modifier = Modifier.align(Alignment.CenterEnd).padding(top = if (overlayBar) ch.fasrv.fanotes.desk.NOTE_TOP_BAR_DP.dp else 0.dp),
             enter = if (calmDrawer) androidx.compose.animation.EnterTransition.None else androidx.compose.animation.slideInHorizontally { it },
             exit = if (calmDrawer) androidx.compose.animation.ExitTransition.None else androidx.compose.animation.slideOutHorizontally { it },
         ) {
@@ -1318,6 +1323,7 @@ fun FaNotesScreen(
                 },
                 Modifier
                     .align(Alignment.CenterStart)
+                    .padding(top = if (overlayBar) ch.fasrv.fanotes.desk.NOTE_TOP_BAR_DP.dp else 0.dp)
                     .width((chrome.sidebarDp ?: ch.fasrv.fanotes.desk.searchPanelWidthDp(desk["sidebar-width"])).dp)
                     .fillMaxHeight()
                     .directionalSearchShade(),
@@ -1330,7 +1336,7 @@ fun FaNotesScreen(
                     .fillMaxSize()
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { tabsOpen = false },
             )
-            TabsPanel(Modifier.align(Alignment.TopCenter)) { tabsContent() }
+            TabsPanel(Modifier.align(Alignment.TopCenter).padding(top = if (overlayBar) ch.fasrv.fanotes.desk.NOTE_TOP_BAR_DP.dp else 0.dp)) { tabsContent() }
         }
         if (focus) {
             FocusRestoreButton(
@@ -3476,6 +3482,9 @@ private fun PageSurface(
     val focusOn = deskNow["focus"] == "on"
     val toolbarPositionRaw = model.effectiveDesk()["toolbar-position"]
     val toolbarFloatRaw = model.effectiveDesk()["toolbar-float"]
+    val slotStart = BarSlot.startPx
+    val slotEnd = BarSlot.endPx
+    val slotRow = BarSlot.rowPx
     val spellingEpoch by model.spellingEpoch.collectAsStateWithLifecycle()
     val spellWave = MaterialTheme.colorScheme.error.toArgb()
     val spellInk = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -3810,6 +3819,7 @@ private fun PageSurface(
             page.toolbarPosition = ch.fasrv.fanotes.desk.toolbarPosition(toolbarPositionRaw)
             page.toolbarFloatRaw = toolbarFloatRaw
             page.chromeHidden = focusOn
+            page.setToolbarSlot(slotStart, slotEnd, slotRow)
             page.onToolbarPlaced = { placement ->
                 val (position, float) = ch.fasrv.fanotes.desk.toolbarSettings(placement)
                 model.updateDesk("toolbar-float", float)

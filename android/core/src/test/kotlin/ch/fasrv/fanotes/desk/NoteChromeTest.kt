@@ -10,7 +10,8 @@ class NoteChromeTest {
     fun topChromeStaysWithinTheBudgetAndSidesAreFree() {
         for (large in listOf(false, true)) {
             val budget = noteChromeBudget(large, focus = false)
-            assertTrue(budget.topDp <= NOTE_CHROME_TOP_MAX_DP, "top bar $large")
+            assertTrue(budget.topDp <= 48, "one slim row incl. the pen tools: $large")
+            assertEquals(TOOLBAR_PILL_DP, budget.topDp, "the pen pill fills the row")
             assertTrue(budget.topDp >= TOUCH_MIN_DP, "top bar keeps a 48 dp target")
             assertEquals(0, budget.horizontalDp)
             assertEquals(0, budget.bottomDp)
@@ -22,6 +23,7 @@ class NoteChromeTest {
         assertEquals(0, noteTopBarDp(touchLarge = true, focus = true))
         assertEquals(1280 to 800, noteCanvasDp(1280, 800, touchLarge = false, focus = true))
         assertEquals(1280 to 752, noteCanvasDp(1280, 800, touchLarge = false, focus = false))
+        assertEquals(1280 to 752, noteCanvasDp(1280, 800, touchLarge = true, focus = false))
         val focus = focusChrome(true)
         assertFalse(focus.topBar || focus.toolbar || focus.systemBars)
         assertTrue(focus.restoreButton)
@@ -81,6 +83,16 @@ class NoteChromeTest {
         // A bar wider than the window sticks to the margin instead of going negative.
         assertEquals(margin to margin, toolbarOrigin(ToolbarPlacement(ToolbarPosition.FLOAT, 0.5f, 0f), 400, 800, 900, 56, margin))
         assertEquals(margin to 700, clampToolbarOrigin(-50, 900, 1000, 800, 600, 92, margin))
+    }
+
+    @Test
+    fun theSlotBetweenTheIslandsHoldsTheCentredPill() {
+        assertEquals(1280 - 300 - 200 - 12, barSlotWidth(1280, 300, 200, 6))
+        assertEquals(0, barSlotWidth(400, 300, 200, 6))
+        // A narrow pill is centred in the slot, a pill as wide as the slot starts at the slot.
+        assertEquals(300 + 6 + (782 - 400) / 2, barSlotOrigin(300, 782, 400, 6))
+        assertEquals(306, barSlotOrigin(300, 782, 782, 6))
+        assertEquals(306, barSlotOrigin(300, 782, 900, 6))
     }
 
     @Test
