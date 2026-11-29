@@ -84,6 +84,16 @@ export const scrubText = (input, context = {}, max = 300) => {
 const int = (value, max = 1_000_000) => (Number.isFinite(value) && value >= 0 ? Math.min(max, Math.round(value)) : 0)
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '')
 
+// Error frames: file:line (and col, fn when sent), at most `max`. A scrubbed short message may travel with a log or crash.
+const cleanFrames = (frames, allowed, max) => (Array.isArray(frames) ? frames : [])
+  .filter((frame) => allowed(frame?.file ?? '') && Number.isInteger(frame.line) && frame.line >= 0 && frame.line < 10_000_000)
+  .slice(0, max)
+  .map((frame) => ({ file: frame.file, line: frame.line, ...(Number.isInteger(frame.col) && frame.col >= 0 && frame.col < 10_000_000 ? { col: frame.col } : {}), ...(typeof frame.fn === 'string' && FUNCTION_NAME.test(frame.fn) ? { fn: frame.fn } : {}) }))
+const errorMessage = (value) => {
+  const msg = typeof value === 'string' ? scrubText(value.slice(0, 600), {}, 160).replace(/\d+/gu, '#') : ''
+  return msg ? { msg } : {}
+}
+
 export const validateDiagnosticsPayload = (body) => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: 'Ungültige Nutzlast.' }
   if (body.schemaVersion !== 1 && body.schemaVersion !== 2) return { ok: false, error: 'Unbekannte Schemaversion.' }
@@ -124,7 +134,8 @@ export const validateDiagnosticsPayload = (body) => {
         at: int(entry.at, 4e12),
         class: entry.class,
         code: typeof entry.code === 'string' && ERROR_CODE.test(entry.code) ? entry.code : '',
-        frames: (Array.isArray(entry.frames) ? entry.frames : []).filter((frame) => (BUNDLE_FILE.test(frame?.file ?? '') || APP_FRAME.test(frame?.file ?? '')) && Number.isInteger(frame.line)).slice(0, 3).map((frame) => ({ file: frame.file, line: frame.line })),
+        ...errorMessage(entry.msg),
+        frames: cleanFrames(entry.frames, (file) => BUNDLE_FILE.test(file) || APP_FRAME.test(file), 8),
         hash: entry.hash,
       }]
     })
@@ -140,7 +151,8 @@ export const validateDiagnosticsPayload = (body) => {
         code: typeof entry.code === 'string' && ERROR_CODE.test(entry.code) ? entry.code : '',
         reason: GONE_REASONS.includes(entry.reason) ? entry.reason : '',
         exitCode: int(entry.exitCode, 0xffffffff),
-        frames: (Array.isArray(entry.frames) ? entry.frames : []).filter((frame) => (MAIN_FILE.test(frame?.file ?? '') || BUNDLE_FILE.test(frame?.file ?? '')) && Number.isInteger(frame.line) && frame.line >= 0 && frame.line < 10_000_000).slice(0, 4).map((frame) => ({ file: frame.file, line: frame.line, ...(typeof frame.fn === 'string' && FUNCTION_NAME.test(frame.fn) ? { fn: frame.fn } : {}) })),
+        ...errorMessage(entry.msg),
+        frames: cleanFrames(entry.frames, (file) => MAIN_FILE.test(file) || BUNDLE_FILE.test(file), entry.process === 'renderer' ? 8 : 4),
         hash: entry.hash,
         count: Math.max(1, int(entry.count, 1_000_000)),
         lastAt: int(entry.lastAt, 4e12),

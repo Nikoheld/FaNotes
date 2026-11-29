@@ -141,7 +141,7 @@ import {
   type PageStatsSession,
 } from './lib/pageStats'
 import { clearNoteTextFieldRescue, readNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
-import { chooseRestoredNote, collectNotePaths } from './lib/lastOpenNote'
+import { chooseRestoredNote, collectNotePaths, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
 import { headingFoldKey, headingFoldScope, pruneHeadingFolds, remapHeadingFolds } from './lib/headingFolds'
 import { chooseStartSurface } from './lib/dashboardLayout'
 import {
@@ -2068,6 +2068,8 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Read a note into a tab record without activating it. */
   const readNoteTab = useCallback(async (path: string): Promise<NoteTab> => {
+    // Never ask the main process to read a picture, an Office file or a search file as a note.
+    if (!isOpenableNotePath(path)) throw new Error('Diese Datei lässt sich nicht als Notiz öffnen.')
     const pdfNote = isPdfNotePath(path)
     let content = ''
     if (pdfNote) {
@@ -2237,6 +2239,10 @@ export default function App({ startupBootstrap }: AppProps) {
         officeBusyRef.current = null
         setOfficeBusy(null)
       }
+    }
+    if (!isOpenableNotePath(path)) {
+      toast('Diese Datei lässt sich nicht als Notiz öffnen.', 'info')
+      return false
     }
     const session = vaultSessionGenerationRef.current
     const structureRevision = vaultStructureRevisionRef.current
@@ -3208,8 +3214,10 @@ export default function App({ startupBootstrap }: AppProps) {
       vaultId: () => sync.vaultId(),
       readState: (id) => sync.readState(id),
       writeState: (id, json) => sync.writeState(id, json),
-      readFile: (path) => window.fanotes.readFile(path).catch(() => null),
+      // A binding to something that is not a text note (a moved or renamed file) is left alone, never read.
+      readFile: (path) => (isTextNotePath(path) ? window.fanotes.readFile(path).catch(() => null) : Promise.resolve(null)),
       writeFile: async (path, text) => {
+        if (!isTextNotePath(path)) return
         publicShareDepsRef.current.noteOwnWrite(path, stripFamdPayload(text))
         await window.fanotes.writeFile(path, text)
       },
@@ -4942,7 +4950,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const vaultId = await currentShareVaultId().catch(() => null)
       if (cancelled || !vaultId) return
       const readLocal = async (path: string) => {
-        const file = await window.fanotes.readFile(path).catch(() => null)
+        const file = isTextNotePath(path) ? await window.fanotes.readFile(path).catch(() => null) : null
         return typeof file === 'string' ? stripFamdPayload(file) : null
       }
       const claimed: string[] = []

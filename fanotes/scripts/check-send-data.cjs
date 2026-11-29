@@ -298,6 +298,15 @@ const main = async () => {
   s.service.recordRenderer({ k: 'crash', type: 'renderer-error', class: 'TypeError', code: 'ENOENT', hash: HASH, frames: [{ file: 'index-AbCd1234.js', line: 10 }, { file: '/home/anna/x.js', line: 1 }, { file: 'Scheidung.md', line: 2 }] })
   const crash = s.service.preview().crashes[0]
   assert.deepEqual(crash.frames, [{ file: 'index-AbCd1234.js', line: 10 }])
+  // Renderer errors keep up to 8 frames with columns and a short message; the ResizeObserver warning is dropped.
+  const many = Array.from({ length: 12 }, (_, index) => ({ file: 'index-AbCd1234.js', line: index + 1, col: 4 }))
+  s.service.recordRenderer({ k: 'error', class: 'TypeError', code: '', hash: 'abcdef012345', msg: 'cannot read <path> of "x"', frames: many })
+  s.service.recordRenderer({ k: 'error', class: 'Error', code: '', hash: 'abcdef012346', msg: 'ResizeObserver loop completed with undelivered notifications.', frames: [] })
+  const logs = s.service.preview().logs
+  assert.equal(logs.length, 1, 'the ResizeObserver warning is ignored')
+  assert.equal(logs[0].frames.length, 8)
+  assert.equal(logs[0].frames[0].col, 4)
+  assert.ok(!/[\\/"]/u.test(logs[0].msg), 'path separators and quotes never pass the main process')
   fs.rmSync(s.dir, { recursive: true, force: true })
 }
 

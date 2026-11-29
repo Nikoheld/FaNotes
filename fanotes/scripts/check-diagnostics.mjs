@@ -59,11 +59,37 @@ try {
   const thrown = Object.assign(new TypeError('Fehler beim Öffnen von Mein Tagebuch „Scheidung“ in /home/anna/Notizen/Privat/Krankheit.md'), { code: 'ENOENT' })
   thrown.stack = 'TypeError: Fehler beim Öffnen von Mein Tagebuch\n    at open (https://app/assets/index-AbCd1234.js:10:5)\n    at file:///home/anna/Notizen/Scheidung.js:3:1\n    at run (app://x/assets/vendor-Zz99Yy88.js:200:9)'
   const described = describeError(thrown)
-  assert.deepEqual({ class: described.class, code: described.code, frames: described.frames }, { class: 'TypeError', code: 'ENOENT', frames: [{ file: 'index-AbCd1234.js', line: 10 }, { file: 'vendor-Zz99Yy88.js', line: 200 }] })
+  assert.deepEqual({ class: described.class, code: described.code, frames: described.frames }, { class: 'TypeError', code: 'ENOENT', frames: [{ file: 'index-AbCd1234.js', line: 10, col: 5 }, { file: 'vendor-Zz99Yy88.js', line: 200, col: 9 }] })
   assert.match(described.hash, /^[0-9a-f]{12}$/u)
   assert.equal(describeError(new Error('x 12 "a"')).hash, describeError(new Error('x 99 "b"')).hash, 'digits and quoted parts do not split a group')
   assert.notEqual(hashText('a'), hashText('b'))
   assert.equal(describeError(Object.assign(new Error('x'), { name: 'AnwaltMuellerError' })).class, 'Error', 'unknown error names collapse to Error')
+  assert.equal(described.msg, undefined, 'no message unless asked for')
+
+  // A thrown error can carry a scrubbed message and up to 8 frames; ResizeObserver noise is recognised.
+  const detailed = describeError(thrown, '', { withMessage: true, context })
+  assert.ok(detailed.msg && detailed.msg.length <= 160, 'a short message is kept')
+  for (const word of ['anna', 'Notizen', 'Scheidung', 'Krankheit', '/home']) assert.ok(!detailed.msg.includes(word), `message leaks ${word}: ${detailed.msg}`)
+  assert.ok(!/\d/u.test(describeError(new Error('row 42 of 7 failed'), '', { withMessage: true }).msg), 'numbers are removed from the message')
+  const deep = Object.assign(new Error('deep'), { stack: `Error: deep\n${Array.from({ length: 12 }, (_, index) => `    at f${index} (https://app/assets/index-AbCd1234.js:${index + 1}:3)`).join('\n')}` })
+  assert.equal(describeError(deep).frames.length, 8, 'up to 8 frames')
+  assert.deepEqual(describeError(null, 'Script error.', { at: { file: 'file:///opt/app/assets/index-AbCd1234.js', line: 7, col: 2 } }).frames, [{ file: 'index-AbCd1234.js', line: 7, col: 2 }], 'the event position stands in for a missing stack')
+  assert.deepEqual(describeError(null, 'x', { at: { file: 'file:///home/anna/vault/evil.js', line: 7, col: 2 } }).frames, [], 'non-bundle files are never kept')
+  assert.equal(lib.isBenignError('ResizeObserver loop completed with undelivered notifications.'), true)
+  assert.equal(lib.isBenignError('ResizeObserver loop limit exceeded'), true)
+  assert.equal(lib.isBenignError('TypeError: x is undefined'), false)
+  const detailedPayload = buildDiagnosticsPayload({ consent: { logs: true }, installId: 'a'.repeat(32), app: {}, logs: [{ ...deep && describeError(deep, '', { withMessage: true, context }), at: 1 }], context })
+  assert.equal(detailedPayload.logs[0].frames.length, 8)
+  assert.equal(detailedPayload.logs[0].msg, 'deep')
+  const serverSide = validateDiagnosticsPayload(JSON.parse(JSON.stringify({ ...detailedPayload, logs: [{ ...detailedPayload.logs[0], msg: 'open /home/anna/Notizen/Krankheit.md for anna@example.com 12 times' }] })))
+  assert.equal(serverSide.ok, true)
+  assert.equal(serverSide.record.logs[0].frames.length, 8, 'the server keeps 8 frames with columns')
+  assert.equal(serverSide.record.logs[0].frames[0].col, 3)
+  assert.ok(!/anna|Krankheit|example|12/u.test(serverSide.record.logs[0].msg), `the server scrubs the message again: ${serverSide.record.logs[0].msg}`)
+  const crashBody = { schemaVersion: 2, kind: 'batch', installId: 'a'.repeat(32), app: {}, crashes: [{ type: 'renderer-error', process: 'renderer', ...describeError(deep, '', { withMessage: true }), reason: '', exitCode: 0, count: 1, lastAt: 1 }] }
+  const crashRecord = validateDiagnosticsPayload(crashBody).record.crashes[0]
+  assert.equal(crashRecord.frames.length, 8)
+  assert.equal(crashRecord.msg, 'deep')
 
   // Payload schema.
   const installId = newInstallId()
@@ -79,7 +105,7 @@ try {
   assert.equal(payload.usage.vault.notes, 100, 'vault size is bucketed')
   assert.equal(payload.usage.vault.sizeMb, 50)
   assert.equal(payload.usage.perf.startupMs, 1200)
-  assert.deepEqual(Object.keys(payload.logs[0]).sort(), ['at', 'class', 'code', 'frames', 'hash'], 'a log entry has no message field')
+  assert.deepEqual(Object.keys(payload.logs[0]).sort(), ['at', 'class', 'code', 'frames', 'hash'], 'a log entry without a described message has no message field')
   const text = JSON.stringify(payload)
   for (const word of ['anna', 'Notizen', 'example.com', 'Tagebuch', 'Scheidung', 'Krankheit', 'Secret', 'Fehler beim']) assert.ok(!text.includes(word), `payload leaks ${word}`)
   assert.deepEqual(Object.keys(payload).sort(), ['app', 'installId', 'kind', 'logs', 'schemaVersion', 'sentAt', 'usage'])
@@ -137,6 +163,11 @@ try {
   assert.ok(!JSON.stringify(sent).includes('konnte') && !JSON.stringify(sent).includes('Bio'), 'the error text never leaves the renderer')
   assert.equal(sent.filter((event) => event.k === 'pen' || event.k === 'crash').length, 0, 'perf and crash stay off')
   assert.equal(fetches, 0, 'the renderer itself never sends automatically')
+  // ResizeObserver noise is ignored everywhere; real thrown errors keep a scrubbed message and frames.
+  const before = sent.length
+  diagnosticLog.record({ at: Date.now(), kind: 'error', message: 'ResizeObserver loop completed with undelivered notifications.' })
+  assert.equal(sent.length, before, 'the ResizeObserver warning is not captured')
+  assert.equal(diagnosticLog.snapshot().filter((event) => /ResizeObserver/u.test(event.message ?? '')).length, 0, 'nor kept in the bug-report event log')
   assert.equal(await client.sendLogsNow('hi'), true, 'an explicit click sends even while off')
   assert.equal(fetches, 1)
   console.log('Diagnose-Prüfung bestanden: Bereinigung, Schema, Server-Kompatibilität, Einwilligung und "aus heisst nichts senden".')

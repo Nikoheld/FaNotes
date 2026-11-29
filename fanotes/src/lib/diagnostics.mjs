@@ -85,19 +85,50 @@ export const hashText = (text) => {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, '0').slice(-12)
 }
 
-export const describeError = (error, fallbackMessage = '') => {
+/** Chromium's harmless "ResizeObserver loop ..." warning. It carries no error object and says nothing about a bug. */
+export const isBenignError = (message) => /ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/iu.test(typeof message === 'string' ? message : String(message ?? ''))
+
+export const DIAGNOSTICS_MAX_FRAMES = 8
+export const DIAGNOSTICS_MAX_ERROR_MESSAGE = 160
+
+/** A scrubbed, short error message: paths, quoted names and file names are gone, numbers become "#". */
+export const scrubErrorMessage = (message, context = {}) => scrubText(message, context, DIAGNOSTICS_MAX_ERROR_MESSAGE).replace(/\d+/gu, '#')
+
+/**
+ * Describes an error without identifying anything: class, code, up to 8 frames of the app's own bundle files
+ * as file:line:col and a stable hash. With `withMessage` a scrubbed message is added (thrown errors only,
+ * never UI toast text). `at` is the ErrorEvent position, used when the error has no stack.
+ */
+export const describeError = (error, fallbackMessage = '', options = {}) => {
   const source = error && typeof error === 'object' ? error : {}
   const message = typeof source.message === 'string' ? source.message : typeof error === 'string' ? error : String(fallbackMessage ?? '')
   const name = ERROR_CLASSES.includes(source.name) ? source.name : 'Error'
   const code = typeof source.code === 'string' && ERROR_CODE.test(source.code) ? source.code : ''
   const frames = []
-  for (const match of String(source.stack ?? '').matchAll(/([A-Za-z0-9_.-]+\.m?js):(\d{1,7})(?::\d+)?/gu)) {
-    if (BUNDLE_FILE.test(match[1])) frames.push({ file: match[1], line: Number(match[2]) })
-    if (frames.length >= 3) break
+  for (const match of String(source.stack ?? '').matchAll(/([A-Za-z0-9_.-]+\.m?js):(\d{1,7})(?::(\d{1,7}))?/gu)) {
+    if (BUNDLE_FILE.test(match[1])) frames.push({ file: match[1], line: Number(match[2]), ...(match[3] ? { col: Number(match[3]) } : {}) })
+    if (frames.length >= DIAGNOSTICS_MAX_FRAMES) break
+  }
+  const at = options.at
+  if (!frames.length && at && BUNDLE_FILE.test(String(at.file ?? '').split(/[\\/]/u).pop() ?? '') && Number.isInteger(at.line) && at.line > 0) {
+    frames.push({ file: String(at.file).split(/[\\/]/u).pop(), line: at.line, ...(Number.isInteger(at.col) && at.col > 0 ? { col: at.col } : {}) })
   }
   const normalized = message.toLowerCase().replace(/"[^"]*"|'[^']*'|„[^“]*“|«[^»]*»/gu, '').replace(/\d+/gu, '#').replace(/\s+/gu, ' ').trim().slice(0, 300)
-  return { class: name, code, frames, hash: hashText(normalized) }
+  // Without any message the top frame still groups equal errors.
+  const hash = hashText(normalized || (frames[0] ? `${frames[0].file}:${frames[0].line}` : ''))
+  const described = { class: name, code, frames, hash }
+  if (options.withMessage) {
+    const msg = scrubErrorMessage(message, options.context)
+    if (msg) described.msg = msg
+  }
+  return described
 }
+/** Up to 8 frames of the app's own bundle files: { file, line, col? }. */
+export const cleanBundleFrames = (frames) => (Array.isArray(frames) ? frames : [])
+  .filter((frame) => BUNDLE_FILE.test(frame?.file ?? '') && Number.isInteger(frame.line) && frame.line >= 0 && frame.line < 10_000_000)
+  .slice(0, DIAGNOSTICS_MAX_FRAMES)
+  .map((frame) => ({ file: frame.file, line: frame.line, ...(Number.isInteger(frame.col) && frame.col >= 0 && frame.col < 10_000_000 ? { col: frame.col } : {}) }))
+
 export const errorGroupKey = (entry) => `${entry.class}|${entry.code}|${entry.hash}`
 
 const bucketOf = (value, edges) => {
@@ -169,7 +200,8 @@ export const buildDiagnosticsPayload = (input) => {
         at: Math.round(Number(entry.at) / 1000) * 1000 || 0,
         class: entry.class,
         code: ERROR_CODE.test(entry.code ?? '') ? entry.code : '',
-        frames: (Array.isArray(entry.frames) ? entry.frames : []).filter((frame) => BUNDLE_FILE.test(frame?.file ?? '') && Number.isInteger(frame.line)).slice(0, 3).map((frame) => ({ file: frame.file, line: frame.line })),
+        ...(typeof entry.msg === 'string' && entry.msg ? { msg: scrubErrorMessage(entry.msg, context) } : {}),
+        frames: cleanBundleFrames(entry.frames),
         hash: entry.hash,
       }]
     })

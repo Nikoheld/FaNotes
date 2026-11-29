@@ -163,6 +163,8 @@ export const createBugReportLog = (windowMs = BUG_REPORT_WINDOW_MS, onRecord?: (
   let events: BugReportEvent[] = []
   return {
     record(event: BugReportEvent, now = Date.now()) {
+      // Chromium's harmless ResizeObserver warning is not an error worth reporting.
+      if (event.kind === 'error' && typeof event.message === 'string' && /ResizeObserver loop (?:completed with undelivered notifications|limit exceeded)/iu.test(event.message)) return events
       events = recordBugReportEvent(events, event, now, windowMs)
       if (onRecord) { try { onRecord(event) } catch { /* diagnostics must never break recording */ } }
       return events
