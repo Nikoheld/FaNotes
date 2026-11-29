@@ -22,6 +22,7 @@ on:
       - 'fanotes/scripts/check-qol-shell.mjs'
       - 'fanotes/scripts/check-bughunt-1.mjs'
       - 'fanotes/scripts/check-find-bar-desktop.mjs'
+      - 'fanotes/scripts/check-pdf-find.mjs'
       - 'fanotes/scripts/check-settings-nav-desktop.mjs'
       - 'fanotes/scripts/check-night-visual-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
@@ -97,6 +98,8 @@ jobs:
         run: npm run check:bughunt-1-desktop || { echo "::warning::bughunt 1 desktop check failed once; retrying"; npm run check:bughunt-1-desktop; }
       - name: Find bar unit checks (match label, shortcuts, floating CSS)
         run: npm run check:editor-find
+      - name: PDF find unit checks (pattern validation, regex replace, replace all)
+        run: npm run check:pdf-find
       - name: Theme consistency (no new hard-coded colours)
         run: npm run check:theme-consistency
       - name: Desktop (Hyprland) scheme (unit tests for every palette source, contrast)

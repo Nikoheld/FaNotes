@@ -39,6 +39,8 @@ export const compilePdfFind = (query: PdfFindQuery): RegExp | null | 'invalid' =
   if (!query.search) return null
   try {
     const source = query.regexp ? query.search : escapeRegExp(query.search)
+    // The whole-word wrapper must not repair a broken pattern (`a)(b` is valid once wrapped in a group).
+    if (query.regexp) new RegExp(source, 'u')
     const body = query.wholeWord ? `(?<![\\p{L}\\p{N}_])(?:${source})(?![\\p{L}\\p{N}_])` : source
     const pattern = new RegExp(body, `gu${query.caseSensitive ? '' : 'i'}`)
     // A pattern that matches the empty string would never advance; treat it as no match.
@@ -173,10 +175,44 @@ export const pdfFindStatus = (query: PdfFindQuery, pattern: RegExp | null | 'inv
 }
 
 /** The text of a text box with the matches of `hits` (all in that box) replaced; later ranges first so offsets stay valid. */
-export const replaceInText = (text: string, ranges: ReadonlyArray<{ start: number; end: number }>, replacement: (matched: string) => string): string => {
+export const replaceInText = (
+  text: string,
+  ranges: ReadonlyArray<{ start: number; end: number }>,
+  replacement: (matched: string, range: { start: number; end: number }) => string,
+): string => {
   let result = text
   for (const range of [...ranges].sort((a, b) => b.start - a.start)) {
-    result = `${result.slice(0, range.start)}${replacement(text.slice(range.start, range.end))}${result.slice(range.end)}`
+    result = `${result.slice(0, range.start)}${replacement(text.slice(range.start, range.end), range)}${result.slice(range.end)}`
   }
   return result
+}
+
+/**
+ * The replacement text for the match at `range` in `text`. A regular expression is evaluated again at that place of
+ * the whole string (sticky), so lookbehind, lookahead and anchors behave as they did while searching and `$1`, `$&`
+ * and `$<name>` expand; plain searches use `template` as it is.
+ */
+export const pdfReplacementAt = (text: string, range: { start: number; end: number }, pattern: RegExp, query: PdfFindQuery): string => {
+  if (!query.regexp) return query.replace
+  try {
+    const sticky = new RegExp(pattern.source, pattern.flags.replace('g', '') + 'y')
+    sticky.lastIndex = range.start
+    if (!sticky.test(text)) return query.replace
+    sticky.lastIndex = range.start
+    const replaced = text.replace(sticky, query.replace)
+    return replaced.slice(range.start, replaced.length - (text.length - range.end))
+  } catch {
+    return query.replace
+  }
+}
+
+/** Replace-all over text boxes: every match in every box, independent of how far the page scan has come. */
+export const pdfReplaceAllInFields = (pattern: RegExp, fields: readonly PdfFindFieldText[], query: PdfFindQuery): Array<{ id: string; text: string }> => {
+  const changed: Array<{ id: string; text: string }> = []
+  for (const field of fields) {
+    const ranges = pdfFindRanges(field.text, pattern, Number.MAX_SAFE_INTEGER)
+    if (!ranges.length) continue
+    changed.push({ id: field.id, text: replaceInText(field.text, ranges, (_matched, range) => pdfReplacementAt(field.text, range, pattern, query)) })
+  }
+  return changed
 }
