@@ -18,6 +18,8 @@ name: Real update e2e
 # updated app starts and stays up for 30 s, and no failedInstall /
 # install-attempt marker is left behind.
 on:
+  push:
+    branches: [ci/real-update-e2e]  # TEMP: first dispatch before the file is on main
   workflow_dispatch:
     inputs:
       from_version:
@@ -36,6 +38,11 @@ on:
 
 permissions:
   contents: read
+
+env:
+  FROM_VERSION: ${{ inputs.from_version || '2026.11.5' }}
+  EXPECT_VERSION: ${{ inputs.expect_version || '2026.11.6-beta.1' }}
+  UPDATE_CHANNEL: ${{ inputs.channel || 'beta' }}
 
 jobs:
   windows:
@@ -58,22 +65,22 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force "$env:WORK\dl", "$env:WORK\logs" | Out-Null
-          $name = "FaNotes-Setup-${{ inputs.from_version }}-x64.exe"
-          gh release download "v${{ inputs.from_version }}" -R "${{ github.repository }}" -p $name -p SHA256SUMS -D "$env:WORK\dl"
+          $name = "FaNotes-Setup-${{ env.FROM_VERSION }}-x64.exe"
+          gh release download "v${{ env.FROM_VERSION }}" -R "${{ github.repository }}" -p $name -p SHA256SUMS -D "$env:WORK\dl"
           $expected = (Select-String -Path "$env:WORK\dl\SHA256SUMS" -Pattern ([regex]::Escape($name))).Line.Split(' ')[0]
           $actual = (Get-FileHash "$env:WORK\dl\$name" -Algorithm SHA256).Hash.ToLower()
           if ($expected -ne $actual) { throw "SHA-256 mismatch for $name" }
       - name: Install silently (per user)
         shell: pwsh
         run: |
-          $p = Start-Process "$env:WORK\dl\FaNotes-Setup-${{ inputs.from_version }}-x64.exe" -ArgumentList '/S' -PassThru -Wait
+          $p = Start-Process "$env:WORK\dl\FaNotes-Setup-${{ env.FROM_VERSION }}-x64.exe" -ArgumentList '/S' -PassThru -Wait
           if ($p.ExitCode -ne 0) { throw "Installer exit code $($p.ExitCode)" }
           Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName -like 'FaNotes*' } | Select-Object DisplayName, DisplayVersion, InstallLocation
       - name: Update and verify (${{ matrix.scenario }})
         run: >
           node fanotes/scripts/real-update-e2e.mjs
-          --scenario ${{ matrix.scenario }} --channel ${{ inputs.channel }}
-          --from ${{ inputs.from_version }} --expect ${{ inputs.expect_version }}
+          --scenario ${{ matrix.scenario }} --channel ${{ env.UPDATE_CHANNEL }}
+          --from ${{ env.FROM_VERSION }} --expect ${{ env.EXPECT_VERSION }}
           --work "$env:WORK\run" --logs "$env:WORK\logs" --launcher unused
       - name: Collect installer logs
         if: failure()
@@ -111,16 +118,16 @@ jobs:
       - name: Download the real AppImage
         run: |
           mkdir -p "$WORK/dl" "$WORK/logs" "$WORK/run"
-          name="FaNotes-${{ inputs.from_version }}-x86_64.AppImage"
-          gh release download "v${{ inputs.from_version }}" -R "${{ github.repository }}" -p "$name" -p SHA256SUMS -D "$WORK/dl"
+          name="FaNotes-${{ env.FROM_VERSION }}-x86_64.AppImage"
+          gh release download "v${{ env.FROM_VERSION }}" -R "${{ github.repository }}" -p "$name" -p SHA256SUMS -D "$WORK/dl"
           (cd "$WORK/dl" && sha256sum -c --ignore-missing SHA256SUMS)
           cp "$WORK/dl/$name" "$WORK/run/FaNotes.AppImage"
           chmod +x "$WORK/run/FaNotes.AppImage"
       - name: Update and verify (${{ matrix.scenario }})
         run: >
           xvfb-run -a node fanotes/scripts/real-update-e2e.mjs
-          --scenario ${{ matrix.scenario }} --channel ${{ inputs.channel }}
-          --from ${{ inputs.from_version }} --expect ${{ inputs.expect_version }}
+          --scenario ${{ matrix.scenario }} --channel ${{ env.UPDATE_CHANNEL }}
+          --from ${{ env.FROM_VERSION }} --expect ${{ env.EXPECT_VERSION }}
           --work "$WORK/run" --logs "$WORK/logs" --launcher "$WORK/run/FaNotes.AppImage"
       - uses: actions/upload-artifact@v4
         if: failure()
