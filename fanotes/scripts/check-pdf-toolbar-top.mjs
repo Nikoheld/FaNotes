@@ -101,9 +101,9 @@ const runOnce = () => {
   const ribbonEnd = css.indexOf('.toolbar-group {', ribbonStart)
   assert.ok(ribbonStart >= 0 && ribbonEnd > ribbonStart)
   const ribbon = css.slice(ribbonStart, ribbonEnd)
-  assert.match(ribbon, /\.toolbar-context \.pdf-note-toolbar button,[\s\S]*?background:\s*transparent/)
+  assert.match(ribbon, /\.toolbar-context \.pdf-note-toolbar button \{[\s\S]*?background:\s*transparent/)
   assert.match(ribbon, /\.toolbar-context \.pdf-note-toolbar button\.is-active \{[\s\S]*?background:\s*var\(--panel-active\)/)
-  assert.match(ribbon, /\.toolbar-context \.pdf-note-pager input,[\s\S]*?background:\s*var\(--panel\)/)
+  assert.match(ribbon, /\.toolbar-context \.pdf-note-pager input \{[\s\S]*?background:\s*var\(--panel\)/)
   assert.match(ribbon, /\.toolbar-context \.pdf-note-identity svg \{ color: var\(--accent-readable\)/)
   assert.doesNotMatch(ribbon, /#fff|#f1f2f6|249,\s*249,\s*252/)
 }
