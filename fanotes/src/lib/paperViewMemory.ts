@@ -386,6 +386,14 @@ export const registerPaperViewMemoryFlush = (flush: PaperViewMemoryFlush) => {
   return () => { paperViewMemoryFlushes.delete(flush) }
 }
 
+/** Fired on a note's scroller when something other than the user's hand moved its camera on purpose (a find match revealed). */
+export const PAPER_CAMERA_MOVED_EVENT = 'fanotes:paper-camera-moved'
+
+/** The camera of the sheet inside `scroller` was moved on purpose; the sheet remembers where it ended up. */
+export const announcePaperCameraMoved = (scroller: Element | null | undefined) => {
+  scroller?.dispatchEvent(new Event(PAPER_CAMERA_MOVED_EVENT))
+}
+
 /** Save every open note's camera. Safe to call when nothing is registered. */
 export const flushPaperViewMemory = () => {
   paperViewMemoryFlushes.forEach((flush) => {

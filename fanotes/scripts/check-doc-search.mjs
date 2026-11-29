@@ -268,6 +268,30 @@ try {
     ]) assert.equal(contract.sanitizePageTextRecord(broken), null)
   })
 
+  await test('page-text contract: a page longer than 6000 chars keeps its whole text in the additive fullText field', () => {
+    const long = `${'Seitenanfang '.repeat(700)}Endwort${'x'.repeat(10)}`
+    assert.ok(long.length > contract.PAGE_TEXT_MAX_PAGE_CHARS)
+    const input = { path: 'Lang.pdf', size: 5, stamp: 'a1b2c3d4', pageCount: 2, producer: 'test', pages: [{ page: 1, source: 'ocr', status: 'ok', text: long.slice(0, 6000), fullText: long }, { page: 2, source: 'ocr', status: 'ok', text: 'kurz' }] }
+    const record = contract.buildPageTextRecord(input)
+    assert.equal(record.pages[0].text, long.slice(0, 6000), 'the old field keeps the first 6000 chars')
+    assert.equal(record.pages[0].fullText, long)
+    assert.equal(record.pages[1].fullText, undefined, 'short pages carry no extra field')
+    const copy = JSON.parse(JSON.stringify(record))
+    assert.equal(contract.pageTextOf(contract.sanitizePageTextRecord(copy).pages[0]), long)
+    assert.equal(contract.pageTextOf(contract.sanitizePageTextRecord(copy).pages[1]), 'kurz')
+    // An older reader only knows text: it still accepts the record.
+    for (const page of copy.pages) assert.ok(typeof page.text === 'string' && page.text.length <= 6000)
+    // A malformed fullText is dropped, the record stays valid.
+    const bad = JSON.parse(JSON.stringify(record))
+    bad.pages[0].fullText = 'does not start with the text'
+    assert.equal(contract.sanitizePageTextRecord(bad).pages[0].fullText, undefined)
+    // The desktop main process keeps the field too.
+    const host = createRequire(import.meta.url)('../electron/page-text.cjs')
+    const built = host.buildForWrite({ ...record, format: 'fanotes-page-text-v1' }, { path: 'Lang.pdf', size: 5 })
+    assert.equal(built.record.pages[0].fullText, long)
+    assert.equal(host.sanitize(bad).pages[0].fullText, undefined)
+  })
+
   await test('OCR orientation: upright, 90°, 180° and 270° scans are turned back before recognition', async () => {
     const meta = JSON.parse(fs.readFileSync(new URL('./fixtures/doc-search/lines.json', import.meta.url), 'utf8'))
     const pixels = new Uint8ClampedArray(zlib.inflateSync(fs.readFileSync(new URL('./fixtures/doc-search/lines.rgba.z', import.meta.url))))

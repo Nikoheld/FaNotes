@@ -38,7 +38,7 @@ fs.writeFileSync(path.join(vault, 'Eins.md'), '# Eins\n\nNur ein Nachbar.\n')
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true, syncExcludedFolders: 'Privat', osSearchEnabled: true },
+  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true, mcpExcludedFolders: 'Privat', osSearchEnabled: true },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 
@@ -75,6 +75,9 @@ const until = async (what, check, ms = 60_000) => {
 }
 const search = (...args) => spawnSync(electron, ['--no-sandbox', path.join(root, 'electron', 'main.cjs'), '--search', ...args], { env, encoding: 'utf8', timeout: 20_000 })
 
+// A search that times out under load answers nothing: count it as no hit (the polling callers try again).
+const hits = (query) => { try { return JSON.parse(search(query, '--json').stdout) } catch { return [] } }
+
 let browser = null
 for (let attempt = 0; attempt < 60 && !browser; attempt += 1) {
   try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${port}`) } catch { await sleep(1000) }
@@ -98,7 +101,7 @@ const [hit] = JSON.parse(found.stdout)
 assert.equal(hit.title, 'Optik')
 assert.equal(hit.path, 'Physik/Optik.md')
 assert.match(hit.uri, /^fanotes:\/\/open\/[0-9a-f]{32}\/Physik\/Optik\.md$/u)
-assert.equal(JSON.parse(search('quokkaschatz', '--json').stdout).length, 0, 'excluded note is not searchable')
+assert.equal(hits('quokkaschatz').length, 0, 'excluded note is not searchable')
 const text = fs.readFileSync(path.join(sidecarFolder(), sidecars().find((name) => name.startsWith('Optik'))), 'utf8')
 assert.match(text, /Zebrastreifenwort/u)
 const cold = Date.now()
@@ -107,16 +110,16 @@ console.log(`os search e2e: CLI through the app binary took ${Date.now() - cold}
 
 // 3: edit, rename, delete
 fs.writeFileSync(path.join(vault, 'Physik', 'Optik.md'), '# Optik\n\nNeues Wort Flamingoteich im Text.\n')
-await until('edited text in the sidecar', () => JSON.parse(search('flamingoteich', '--json').stdout).length === 1, 90_000)
-assert.equal(JSON.parse(search('zebrastreifenwort', '--json').stdout).length, 0, 'old text is gone')
+await until('edited text in the sidecar', () => hits('flamingoteich').length === 1, 90_000)
+assert.equal(hits('zebrastreifenwort').length, 0, 'old text is gone')
 fs.renameSync(path.join(vault, 'Physik', 'Optik.md'), path.join(vault, 'Physik', 'Lichtlehre.md'))
-await until('renamed note under its new title', () => JSON.parse(search('flamingoteich', '--json').stdout)[0]?.title === 'Lichtlehre', 90_000)
+await until('renamed note under its new title', () => hits('flamingoteich')[0]?.title === 'Lichtlehre', 90_000)
 assert.equal(sidecars().length, 2)
 fs.rmSync(path.join(vault, 'Eins.md'))
 await until('deleted note loses its sidecar', () => sidecars().length === 1, 90_000)
 
 // 4: a link started as a second instance opens the note in the running app
-const link = JSON.parse(search('flamingoteich', '--json').stdout)[0].uri
+const link = hits('flamingoteich')[0].uri
 const second = spawn('xvfb-run', ['-a', electron, root, '--no-sandbox', link], { env, stdio: 'ignore', detached: true })
 await until('the note opened from the link', async () => page.evaluate(() => document.querySelector('.cm-content')?.textContent?.includes('Flamingoteich') ?? false), 60_000)
 try { process.kill(-second.pid, 'SIGKILL') } catch { /* gone */ }
@@ -134,21 +137,36 @@ const toggle = page.getByRole('switch', { name: 'In der Systemsuche anzeigen' })
 await toggle.waitFor({ timeout: 30_000 })
 assert.equal(await toggle.getAttribute('aria-checked'), 'true')
 await page.getByRole('button', { name: 'Systemsuche einrichten' }).click({ timeout: 30_000 })
-await until('launcher files written to the user data home', () => fs.existsSync(path.join(home, '.local', 'share', 'dbus-1', 'services', 'ch.fanotes.SearchProvider.service')), 30_000)
-for (const file of ['gnome-shell/search-providers/ch.fanotes.SearchProvider.ini', 'krunner/dbusplugins/fanotes.desktop', 'mime/packages/application-x-fanotes-search.xml', 'fanotes/os-search/fanotes-rofi', 'fanotes/os-search/fanotes-search-menu']) {
-  assert.ok(fs.existsSync(path.join(home, '.local', 'share', file)), file)
-}
+const launcherFiles = ['dbus-1/services/ch.fanotes.SearchProvider.service', 'gnome-shell/search-providers/ch.fanotes.SearchProvider.ini', 'krunner/dbusplugins/fanotes.desktop', 'mime/packages/application-x-fanotes-search.xml', 'fanotes/os-search/fanotes-rofi', 'fanotes/os-search/fanotes-search-menu']
+// The files are written one after the other: wait for the last one, not the first.
+await until('launcher files written to the user data home', () => launcherFiles.every((file) => fs.existsSync(path.join(home, '.local', 'share', file))), 30_000)
+for (const file of launcherFiles) assert.ok(fs.existsSync(path.join(home, '.local', 'share', file)), file)
 assert.ok(fs.existsSync(path.join(userData, 'os-search', 'runtime', 'os-search-entry.cjs')))
 await page.getByText('bind = SUPER CTRL, F, exec, rofi -show fanotes', { exact: false }).first().waitFor({ timeout: 10_000 }).catch(() => undefined)
 const hint = await page.getByLabel('Hyprland-Tastenkürzel').inputValue({ timeout: 10_000 })
 assert.match(hint, /bind = SUPER CTRL, F, exec, rofi -show fanotes -modi "fanotes:.*fanotes-rofi"/u)
 
+// 5b: the excluded folders change while the app runs. Privat was excluded from the start (its notes were offered to the
+// main process and refused): once it is no longer excluded it gets its sidecars without a restart or a toggle. Physik,
+// newly excluded, loses its sidecars, and gets them back when the exclusion goes.
+await page.getByRole('button', { name: /MCP-Server/u }).first().click({ timeout: 30_000 })
+const excluded = page.getByLabel('Für die KI ausgeschlossene Ordner')
+await excluded.waitFor({ timeout: 30_000 })
+await excluded.fill('Physik')
+await until('Physik sidecar removed, Privat sidecar written', () => sidecars().length === 1 && sidecars()[0].startsWith('Tagebuch'), 60_000)
+assert.equal(hits('flamingoteich').length, 0, 'newly excluded note is not searchable')
+assert.equal(hits('quokkaschatz').length, 1, 'a note whose folder is no longer excluded is searchable')
+await excluded.fill('')
+await until('Physik sidecar written again', () => sidecars().length === 2, 60_000)
+assert.equal(hits('flamingoteich').length, 1, 'un-excluded note is searchable again')
+await page.getByRole('button', { name: /Dateien & Vault/u }).first().click({ timeout: 30_000 })
+
 await toggle.click()
 await until('all sidecars and launcher files removed', () => !fs.existsSync(path.join(home, 'Documents', 'FaNotes Search')) && !fs.existsSync(path.join(userData, 'os-search')) && !fs.existsSync(path.join(home, '.local', 'share', 'dbus-1', 'services', 'ch.fanotes.SearchProvider.service')), 30_000)
 assert.equal(search('flamingoteich').status, 2)
 await toggle.click()
-await until('sidecars written again after switching back on', () => sidecars().length === 1, 90_000)
-assert.equal(JSON.parse(search('flamingoteich', '--json').stdout).length, 1)
+await until('sidecars written again after switching back on', () => sidecars().length === 2, 90_000)
+assert.equal(hits('flamingoteich').length, 1)
 
 clearTimeout(watchdog)
 console.log('os search e2e: ok')

@@ -16,7 +16,7 @@ import { letterCount, type RecognizeLine } from './ocrOrientation'
 import { preparePageInWorker } from './ocrPrep'
 import { recognizePageCached, type OcrCacheStore } from './ocrCache'
 import { storySearchUnits } from '../../writing/searchUnits'
-import { buildPageTextRecord, PAGE_TEXT_MAX_DOCUMENT_BYTES, PAGE_TEXT_MAX_PAGE_CHARS, pageTextRecordMatches, sanitizePageTextRecord, type PageTextPage, type PageTextRecord } from './pageText'
+import { buildPageTextRecord, PAGE_TEXT_MAX_DOCUMENT_BYTES, PAGE_TEXT_MAX_PAGE_CHARS, pageTextOf, pageTextRecordMatches, sanitizePageTextRecord, type PageTextPage, type PageTextRecord } from './pageText'
 
 export const OCR_ENGINE_ID = 'fanotes-trocr-v1'
 const NOTE_CHUNK_CHARS = 6000
@@ -322,7 +322,7 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
         if (collapsedPdfText(text).length >= PDF_OCR_MIN_TEXT) {
           batch.push(...pageUnits({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'text-layer' }, text))
         } else if (sharedPage?.source === 'ocr' || known.has(pageNumber)) {
-          const reused = sharedPage?.source === 'ocr' ? sharedPage.text : known.get(pageNumber) ?? ''
+          const reused = sharedPage?.source === 'ocr' ? pageTextOf(sharedPage) : known.get(pageNumber) ?? ''
           if (letterCount(reused) >= 3) {
             batch.push(...pageUnits({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'ocr', ...(sharedPage?.confidence !== undefined ? { confidence: sharedPage.confidence } : {}) }, reused))
           } else context.issue({ kind: 'pdf-page', page: pageNumber, status: 'empty', reason: 'no-letters' })
@@ -376,7 +376,12 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
     known: Map<number, string>,
     context: ExtractContext,
   ) => {
-    const units = context.previousUnits().filter((unit) => unit.kind === 'pdf-page' && unit.page && !isContinuation(unit))
+    const all = context.previousUnits().filter((unit) => unit.kind === 'pdf-page' && unit.page)
+    const units = all.filter((unit) => !isContinuation(unit))
+    // A long page is indexed in chunks; the shared record keeps the whole text (`fullText`, additive) next to the first 6000 characters.
+    const wholeText = new Map<number, string>()
+    const chunkIndex = (unit: Pick<IndexUnit, 'id'>) => Number(/~(\d+)$/u.exec(unit.id)?.[1] ?? 1)
+    for (const unit of [...all].sort((a, b) => chunkIndex(a) - chunkIndex(b))) wholeText.set(unit.page!, `${wholeText.get(unit.page!) ?? ''}${unit.text}`)
     if (hasOcr && api.writePdfOcr) {
       const merged = new Map(known)
       for (const unit of units) if (unit.source === 'ocr') merged.set(unit.page!, unit.text)
@@ -389,6 +394,7 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
       source: unit.source === 'ocr' ? 'ocr' : 'text-layer',
       status: 'ok',
       text: unit.text,
+      ...((wholeText.get(unit.page!) ?? '').length > unit.text.length ? { fullText: wholeText.get(unit.page!) } : {}),
       ...(unit.confidence !== undefined ? { confidence: unit.confidence } : {}),
     }))
     const record = buildPageTextRecord({ path, size, stamp, pageCount, producer: deps.producer, ocrEngine: OCR_ENGINE_ID, pages })
