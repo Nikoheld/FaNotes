@@ -214,6 +214,8 @@
     "check:spelling": "node scripts/check-spelling.mjs",
     "check:spelling-languages": "node scripts/check-spelling-languages.mjs",
     "check:spelling-languages-desktop": "node scripts/check-spelling-languages-desktop.mjs",
+    "check:spelling-quality": "node scripts/check-spelling-quality.mjs",
+    "check:spelling-quality-desktop": "node scripts/check-spelling-quality-desktop.mjs",
     "check:orthography": "node scripts/check-swiss-orthography.mjs",
     "check:onenote": "node scripts/check-onenote-import.cjs && node scripts/check-onenote-markdown.cjs && node scripts/check-onenote-images.cjs && node scripts/check-onenote-ink.cjs && node scripts/check-onenote-selection.cjs && node scripts/check-onenote-layout.cjs",
     "build:web": "npm run build:glyphenwerk && npm run build:spelling && npm run build:proper-names && npm run stage:trocr-runtime && node scripts/stage-main-i18n.cjs && tsc -b && vite build && node scripts/build-web-pwa.mjs",

@@ -99,7 +99,7 @@ class SpellingTest {
         )
         assertNull(
             decideAutocorrect(
-                "xyz",
+                "abz",
                 listOf(
                     SpellingSuggestion("abc", 1, 100, "de"),
                     SpellingSuggestion("abd", 1, 110, "de"),
@@ -140,6 +140,17 @@ class SpellingTest {
         assertTrue(session.accepts("strassenbahnhaltestelle", emptySet()))
         val kept = check("Das ist ein Tset.", bloom, acceptedWords = setOf("tset"))
         assertEquals(emptyList(), kept.errors)
+    }
+
+    @Test
+    fun schoolVocabularyFormulasAndSwissSpellingAreNotUnderlined() {
+        val subjects = check("Die Mitochondrien und Ribosomen liefern Energie, HCl und MgCl sind Stoffe, und die Maturarbeit handelt vom Velo.", bloom)
+        assertEquals(emptyList(), subjects.errors)
+        val swiss = check("Die Strasse ist gross, und die Straße ist es auch. Ein Tset bleibt falsch.", bloom)
+        assertEquals(listOf("Tset"), swiss.errors.map { it.word })
+        assertFalse(SpellingLexicon(full).isMisspelled("Eukaryoten", listOf("de")), "a listed school term is no typo")
+        // A fix keeps the typed first letter: "Tset" may become "Test" but "evry" never "very" by a first-letter swap.
+        assertNull(decideAutocorrect("evry", listOf(SpellingSuggestion("very", 1, 80, "en"), SpellingSuggestion("every", 1, 121, "en")), AutocorrectContext("en", false) { false }))
     }
 
     private fun check(
