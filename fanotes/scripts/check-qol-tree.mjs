@@ -12,6 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import JSZip from 'jszip'
+import { compareTreeEntries, entryRecency, touchTreeEntry } from '../src/lib/treeRecency.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
@@ -36,6 +37,37 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
   const en = JSON.parse(read('resources/i18n/en.json'))
   for (const key of ['Zugehöriges PDF zeigen', 'Neu umwandeln', 'Im Dateibaum zeigen', 'PDF-Notiz']) assert.ok(en[key], `en.json: ${key}`)
   console.log('qol tree: static wiring checks passed')
+}
+
+// ---- Part 1b: folder recency in "zuletzt geändert" order (pure) ---------------------------------------------------
+{
+  const at = (day) => `2025-01-${String(day).padStart(2, '0')}T10:00:00.000Z`
+  const file = (relativePath, day) => ({ name: relativePath.split('/').pop(), relativePath, kind: 'file', extension: 'md', ...(day ? { modifiedAt: at(day) } : {}) })
+  const folder = (relativePath, day, children) => ({ name: relativePath.split('/').pop(), relativePath, kind: 'folder', ...(day ? { modifiedAt: at(day) } : {}), children })
+  const names = (a, b) => a.localeCompare(b)
+  const order = (entries, mode) => [...entries].sort((l, r) => compareTreeEntries(l, r, mode, names)).map((e) => e.name)
+  const deep = folder('Alpha', 1, [folder('Alpha/Mitte', 2, [folder('Alpha/Mitte/Tief', 3, [file('Alpha/Mitte/Tief/n.md', 20)])])])
+  const fresh = folder('Beta', 30, [file('Beta/n.md', 10)])
+  const empty = folder('Gamma', 15, [])
+  const emptyOld = folder('Delta', 2, [])
+  const loose = file('Zettel.md', 25)
+  const tree = [fresh, empty, deep, emptyOld, loose, file('Alt.md', 5)]
+  assert.equal(entryRecency(deep), Date.parse(at(20)), 'a folder is as recent as its newest descendant, however deep (not its own time)')
+  assert.equal(entryRecency(empty), Date.parse(at(15)), 'an empty folder falls back to its own time')
+  assert.equal(entryRecency(folder('Leer', 0, [])), 0, 'no time at all sorts last')
+  assert.equal(entryRecency(fresh), Date.parse(at(10)), 'children win over the folder own (newer) time')
+  assert.equal(order(tree, 'name').join(), 'Alpha,Beta,Delta,Gamma,Alt.md,Zettel.md', 'A-Z mode is unchanged')
+  assert.equal(order(tree, 'modified').join(), 'Alpha,Gamma,Beta,Delta,Zettel.md,Alt.md', 'folders newest first, still above the files')
+  assert.equal(order(deep.children.concat(file('Alpha/x.md', 1)), 'modified').join(), 'Mitte,x.md', 'nested level sorted too')
+  const touched = touchTreeEntry(tree, 'Beta/n.md', at(28))
+  assert.notEqual(touched, tree)
+  assert.equal(order(touched, 'modified').slice(0, 2).join(), 'Beta,Alpha', 'saving a note inside a folder moves the folder up')
+  assert.equal(tree[0].children[0].modifiedAt, at(10), 'touch does not mutate the old snapshot')
+  assert.equal(touched[2], deep, 'untouched branches keep their identity (sort caches stay valid)')
+  assert.equal(touchTreeEntry(tree, 'Beta/n.md', at(10)), tree, 'same time: same tree')
+  assert.equal(touchTreeEntry(tree, 'Nope/x.md', at(1)), tree, 'unknown path: same tree')
+  assert.match(read('src/components/FileTree.tsx'), /compareTreeEntries\(left, right, mode, collator\.compare\)/u)
+  console.log('qol tree: folder recency checks passed')
 }
 
 const electron = path.join(root, 'node_modules', 'electron', 'dist', 'electron')
@@ -70,6 +102,13 @@ const makeDocx = async (text) => {
 }
 const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>\nendobj\ntrailer\n<< /Root 1 0 R /Size 4 >>\n%%EOF\n')
 
+// Alpha (first, so the app opens it and keeps it fresh), Mitte (old), Zeta (in between): A-Z and recency order differ.
+const pin = (target, iso) => fs.utimesSync(target, new Date(iso), new Date(iso))
+for (const [dir, note, iso] of [['Alpha', 'a.md', ''], ['Mitte', 'm.md', '2023-01-01T10:00:00Z'], ['Zeta', 'z.md', '2024-06-01T10:00:00Z']]) {
+  fs.mkdirSync(v(dir), { recursive: true })
+  fs.writeFileSync(v(dir, note), `# ${note}\n`)
+  if (iso) { pin(v(dir, note), iso); pin(v(dir), iso) }
+}
 fs.writeFileSync(v('Alt.md'), '# Alt\n')
 fs.writeFileSync(v('Neu.md'), '# Neu\n')
 fs.writeFileSync(v('Zebra.md'), '# Zebra\n')
@@ -79,7 +118,7 @@ fs.writeFileSync(v('Bericht.docx'), await makeDocx('Quartalsbericht'))
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true },
+  settings: { uiLanguage: 'de', whatsNewSeenVersion: JSON.parse(read('package.json')).version, autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 
@@ -161,12 +200,18 @@ try {
   await pause(300)
   const byDate = (await topNotes()).map((name) => name.replace(/\.md$/u, ''))
   ok('sort toggle puts the oldest note last (newest first)', byDate[byDate.length - 1] === 'Neu', byDate.join())
+  const folderOrder = async () => (await names()).filter((name) => ['Alpha', 'Mitte', 'Zeta'].includes(name))
+  ok('in "geändert" mode folders follow their newest content (not by name)', (await folderOrder()).join() === 'Alpha,Zeta,Mitte', (await folderOrder()).join())
+  fs.writeFileSync(v('Mitte', 'm.md'), '# m\n\nneu\n')
+  await page.waitForFunction(() => document.querySelector('.file-tree__row .file-tree__name')?.textContent?.trim() === 'Mitte', null, { timeout: 15_000 }).catch(() => undefined)
+  ok('a change inside the old folder moves it to the top', (await folderOrder()).join() === 'Mitte,Alpha,Zeta', (await folderOrder()).join())
   await page.locator('.file-tree__fold-button[aria-label^="Sortierung"]').click()
-  await pause(200)
+  await pause(300)
+  ok('A-Z mode keeps folders by name', (await folderOrder()).join() === 'Alpha,Mitte,Zeta', (await folderOrder()).join())
 
   // Type-ahead.
   await row('Zebra.md').locator('.file-tree__entry-button').focus().catch(async () => { await row('Zebra').locator('.file-tree__entry-button').focus() })
-  await page.keyboard.press('a')
+  await page.keyboard.type('alt')
   const focused = await page.evaluate(() => document.activeElement?.textContent?.trim() ?? '')
   ok('type-ahead jumps to the next row starting with the typed letter', /^Alt/u.test(focused), focused)
   await page.keyboard.press('Shift+F10')

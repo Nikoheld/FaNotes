@@ -2098,16 +2098,20 @@ function noteByteLimit(relativePath) {
 }
 
 function omitFamdCompanions(entries) {
-  const noteStems = new Set()
+  const notesByStem = new Map()
+  const stemOf = (entry) => path.basename(entry.name, path.extname(entry.name)).normalize('NFC').toLocaleLowerCase('de-DE')
   for (const entry of entries) {
     if (entry?.kind === 'file' && (entry.extension === 'md' || entry.extension === 'markdown' || entry.extension === 'pdf')) {
-      noteStems.add(path.basename(entry.name, path.extname(entry.name)).normalize('NFC').toLocaleLowerCase('de-DE'))
+      notesByStem.set(stemOf(entry), entry)
     }
   }
   return entries.filter((entry) => {
     if (!entry || entry.kind !== 'file' || entry.extension !== 'famd') return true
-    const stem = path.basename(entry.name, path.extname(entry.name)).normalize('NFC').toLocaleLowerCase('de-DE')
-    return !noteStems.has(stem)
+    const note = notesByStem.get(stemOf(entry))
+    if (!note) return true
+    // The hidden companion carries the ink: its newer time is the note's "last changed" in the sorted tree.
+    if (entry.modifiedAt && (!note.modifiedAt || Date.parse(entry.modifiedAt) > Date.parse(note.modifiedAt))) note.modifiedAt = entry.modifiedAt
+    return false
   })
 }
 

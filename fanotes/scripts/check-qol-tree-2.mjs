@@ -24,6 +24,8 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
   assert.match(app, /insertTextAtPoint/u)
   assert.match(app, /inTree\(event\)/u, 'the window picture drop ignores drops on the tree')
   assert.match(app, /multiSelect=\{isDesktopShell\}/u, 'web build has no multi-select')
+  assert.match(app, /touchTreeEntry\(treeRef\.current, path, written\.modifiedAt\)/u, 'a save updates the tree time, so the "geändert" order (folders too) follows')
+  assert.match(read('electron/main.cjs'), /note\.modifiedAt = entry\.modifiedAt/u, 'a companion file counts for its note')
   console.log('qol tree 2: static wiring checks passed')
 }
 
@@ -54,7 +56,7 @@ for (const name of ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon']) fs.writeFileS
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true },
+  settings: { uiLanguage: 'de', whatsNewSeenVersion: JSON.parse(read('package.json')).version, autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
