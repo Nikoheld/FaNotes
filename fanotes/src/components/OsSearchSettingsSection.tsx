@@ -53,7 +53,8 @@ export function OsSearchSettingsSection({ settings, update }: Props) {
           <button type="button" className={`toggle ${settings.osSearchEnabled ? 'is-on' : ''}`} role="switch" aria-checked={settings.osSearchEnabled} aria-label="In der Systemsuche anzeigen" onClick={() => update('osSearchEnabled', !settings.osSearchEnabled)}><span /></button>
         </div>
       </div>
-      {settings.osSearchEnabled && status && (
+      {settings.osSearchEnabled && status && status.warning === 'cloud-off' && <div className="setting-callout" role="alert"><TriangleAlert size={15} /> Dein Dokumente-Ordner liegt in einem Cloud-Ordner und es gibt keinen lokalen Ort ohne Synchronisation. Die Systemsuche bleibt aus, damit kein Notiztext in die Cloud hochgeladen wird.</div>}
+      {settings.osSearchEnabled && status && status.warning !== 'cloud-off' && (
         <>
           <div className="setting-row">
             <div className="setting-copy">
@@ -62,7 +63,7 @@ export function OsSearchSettingsSection({ settings, update }: Props) {
             </div>
             <div className="setting-control"><input data-i18n-ignore readOnly value={status.folder} aria-label="Ordner der Suchdateien" /></div>
           </div>
-          {status.warning === 'cloud' && <div className="setting-callout" role="alert"><TriangleAlert size={15} /> Dieser Ordner liegt in einem Cloud-Ordner. Die Suchdateien würden dort mit hochgeladen. Schalte die Systemsuche aus, wenn das nicht gewollt ist.</div>}
+          {status.warning === 'cloud-moved' && <div className="setting-callout" role="status"><TriangleAlert size={15} /> Dein Dokumente-Ordner liegt in einem Cloud-Ordner. Die Suchdateien enthalten Klartext und werden deshalb nicht dort, sondern in einem lokalen Ordner gespeichert, der nicht synchronisiert wird.</div>}
           {status.warning === 'not-indexed' && <div className="setting-callout" role="alert"><TriangleAlert size={15} /> Dieser Ordner gehört nicht zu den Orten, die die Windows-Suche standardmäßig durchsucht. Füge ihn unter Einstellungen, Datenschutz und Sicherheit, Windows durchsuchen, Suchorte hinzu.</div>}
           <div className="setting-row">
             <div className="setting-copy">

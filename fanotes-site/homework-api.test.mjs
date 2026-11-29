@@ -79,3 +79,25 @@ test('a failing request releases the channel lock', async () => {
   assert.equal((await call(`${id}/tasks`, 'POST', { id: 'b', title: 'B' })).status, 201)
   assert.equal((await list(id)).length, 1)
 })
+
+test('invalid dates and times get 400 and a patch never clears a stored date (N1-T7)', async () => {
+  const id = channel(40)
+  assert.equal((await publish(id, [{ id: 'd1', title: 'Datum', dueDate: '2026-12-01', dueTime: '08:30' }])).status, 200)
+  for (const bad of ['2026-02-31', '2026-13-01', 'morgen', '01.12.2026', 20261201, {}]) {
+    assert.equal((await call(`${id}/tasks`, 'POST', { title: 'Neu', dueDate: bad })).status, 400, `create with ${JSON.stringify(bad)}`)
+    assert.equal((await call(`${id}/tasks/d1`, 'PATCH', { dueDate: bad })).status, 400, `patch with ${JSON.stringify(bad)}`)
+  }
+  assert.equal((await call(`${id}/tasks`, 'POST', { title: 'Neu', dueTime: '25:00' })).status, 400)
+  assert.equal((await call(`${id}/tasks/d1`, 'PATCH', { dueTime: '8:30' })).status, 400)
+  const kept = (await list(id)).find((task) => task.id === 'd1')
+  assert.equal(kept.dueDate, '2026-12-01', 'invalid patches left the date alone')
+  assert.equal(kept.dueTime, '08:30')
+  assert.equal((await list(id)).length, 1, 'no task was created by an invalid request')
+  // Valid values and explicit clears still work.
+  assert.equal((await call(`${id}/tasks/d1`, 'PATCH', { dueDate: '2026-12-24' })).status, 200)
+  assert.equal((await call(`${id}/tasks/d1`, 'PATCH', { done: true })).status, 200)
+  assert.equal((await list(id))[0].dueDate, '2026-12-24', 'a patch without a date keeps it')
+  assert.equal((await call(`${id}/tasks/d1`, 'PATCH', { dueDate: null })).status, 200)
+  assert.equal((await list(id))[0].dueDate, null, 'null clears on purpose')
+  assert.equal((await call(`${id}/tasks`, 'POST', { title: 'Ohne Datum' })).status, 201)
+})
