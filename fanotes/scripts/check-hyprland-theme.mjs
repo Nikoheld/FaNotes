@@ -30,7 +30,7 @@ const luminance = (hex) => {
 const contrast = (a, b) => (Math.max(luminance(a), luminance(b)) + 0.05) / (Math.min(luminance(a), luminance(b)) + 0.05)
 const toHex = (css) => `#${(css.match(/\d+/gu) ?? []).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join('')}`
 
-const profile = createProfile('hyprland-theme-', { theme: 'hyprland', whatsNewSeenVersion: '9999.1.1' })
+const profile = createProfile('hyprland-theme-', { theme: 'hyprland' })
 const omarchy = path.join(profile.home, '.config', 'omarchy', 'current')
 const writeOmarchy = (name, toml) => {
   const next = path.join(omarchy, 'next-theme')

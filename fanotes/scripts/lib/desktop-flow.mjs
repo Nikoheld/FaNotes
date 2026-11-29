@@ -43,7 +43,7 @@ export const makePdf = (boxes = ['[0 0 595 842]', '[0 0 842 595]'], label = 'Sei
   return Buffer.from(out, 'latin1')
 }
 
-/** A temp HOME/config/vault. `extraSettings` are merged into the app settings. */
+/** A temp HOME/config/vault. `extraSettings` are merged into the app settings. The "Was ist neu" card is marked as seen so it never covers a click target (pass whatsNewSeenVersion to test it). */
 export const createProfile = (prefix, extraSettings = {}) => {
   const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), prefix))
   const profile = {
@@ -60,7 +60,7 @@ export const createProfile = (prefix, extraSettings = {}) => {
   fs.writeFileSync(path.join(profile.userData, 'config.json'), `${JSON.stringify({
     version: 3,
     vaultPath: profile.vault,
-    settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true, ...extraSettings },
+    settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true, whatsNewSeenVersion: '9999.1.1', ...extraSettings },
     onboarding: { version: 1, completed: true },
   }, null, 2)}\n`, { mode: 0o600 })
   profile.answerDialogs = (answers) => fs.writeFileSync(profile.dialogs, JSON.stringify(answers))
