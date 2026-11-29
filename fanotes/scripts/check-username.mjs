@@ -19,6 +19,15 @@ try {
   assert.equal(names.resolveUsername(null, { deviceUsername: 'an' }).source, 'none', 'a half-typed name is not a name')
   assert.equal(names.sanitizeDeviceUsername('a\u0000b\n'), 'ab')
   assert.equal(names.sanitizeDeviceUsername('x'.repeat(50)).length, 32)
+  assert.equal(names.sanitizeDeviceUsername(`${'a'.repeat(31)} b`), 'a'.repeat(31), 'no trailing space when the cut lands on a space')
+  {
+    const search = await vite.ssrLoadModule('/src/lib/settingsSearch.ts')
+    for (const id of ['settings-sync-status', 'settings-sync-devices', 'settings-sync-shares', 'settings-sync-password', 'settings-sync-delete']) {
+      assert.equal(search.settingsSearchTargetAvailable(id, false), false, `${id} does not exist signed out`)
+      assert.equal(search.settingsSearchTargetAvailable(id, true), true)
+    }
+    for (const id of ['settings-sync-account', 'settings-profile', 'settings-surface']) assert.equal(search.settingsSearchTargetAvailable(id, false), true, id)
+  }
   assert.deepEqual(names.shareIdentityFor(null, { deviceUsername: 'fabio.d' }), { name: 'fabio.d' }, 'a device name joins unverified')
   assert.equal(names.shareIdentityFor(null, {}), null)
 
