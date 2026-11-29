@@ -411,6 +411,18 @@ test('Linux scripts: rofi script mode and the dmenu menu work against a real ind
   assert.equal(fs.readFileSync(log, 'utf8').trim(), `fanotes://open/${VAULT}/B%C3%BCcher/Skript.pdf`)
 })
 
+test('Linux dmenu script: a title with a backslash still resolves to its link (N1-S6)', { skip: process.platform === 'win32' }, async () => {
+  const dir = tmp()
+  const dataHome = path.join(dir, 'data')
+  await linux.install({ command: process.execPath, entry: path.join(__dirname, 'os-search-entry.cjs'), userData: path.join(dir, 'ud'), dataHome, dataDirs: '', runCommand: async () => {} })
+  const script = fs.readFileSync(path.join(dataHome, 'fanotes', 'os-search', 'fanotes-search-menu'), 'utf8')
+  const line = script.split('\n').find((entry) => entry.startsWith('uri="$('))
+  assert.ok(line)
+  const results = 'Pfad C:\\neu\\tag\tPhysik/A.md\tfanotes://open/' + VAULT + '/Physik/A.md\nAnderes\tB.md\tfanotes://open/' + VAULT + '/B.md'
+  const run = spawnSync('sh', ['-c', `${line}\nprintf '%s' "$uri"`], { encoding: 'utf8', env: { ...process.env, results, choice: 'Pfad C:\\neu\\tag  —  Physik/A.md' } })
+  assert.equal(run.stdout, `fanotes://open/${VAULT}/Physik/A.md`)
+})
+
 // ── D-Bus ───────────────────────────────────────────────────────────────────
 
 test('D-Bus marshalling round trips', () => {
@@ -599,4 +611,98 @@ test('Windows: default index scope', () => {
   assert.equal(windows.isUnderDefaultIndex('C:\\Users\\Anna\\AppData\\Roaming\\FaNotes', env), false)
   assert.equal(windows.isUnderDefaultIndex('D:\\Vault', env), false)
   assert.equal(windows.isUnderDefaultIndex('D:\\OneDrive\\Documents', { ...env, OneDrive: 'D:\\OneDrive' }), true)
+})
+
+// ── cloud-synced folders (N1-S1) ─────────────────────────────────────────────
+
+const cloudFolders = require('./cloud-folders.cjs')
+const noFs = { exists: () => false, readdir: () => [], realpath: (p) => p }
+
+test('cloud folders: Windows OneDrive (names, env roots, registry roots), Dropbox, Nextcloud, Google Drive, iCloud', () => {
+  const win = { platform: 'win32', ...noFs }
+  assert.equal(cloudFolders.detectCloudFolder('C:\\Users\\Anna\\OneDrive\\Documents', { ...win, env: {} }), 'OneDrive')
+  assert.equal(cloudFolders.detectCloudFolder('C:\\Users\\Anna\\OneDrive - Contoso AG\\Dokumente', { ...win, env: {} }), 'OneDrive')
+  // Known Folder Move into a root with a custom name: found through the OneDrive* variables and the registry roots.
+  assert.equal(cloudFolders.detectCloudFolder('D:\\Cloud\\Docs', { ...win, env: { OneDriveCommercial: 'd:\\cloud' } }), 'OneDrive')
+  assert.equal(cloudFolders.detectCloudFolder('E:\\Firma\\Dokumente', { ...win, env: {}, syncRoots: ['E:\\Firma'] }), 'Cloud')
+  assert.equal(cloudFolders.detectCloudFolder('C:\\Users\\Anna\\Documents', { ...win, env: { OneDrive: 'C:\\Users\\Anna\\OneDrive' } }), '')
+  assert.equal(cloudFolders.detectCloudFolder('C:\\Users\\Anna\\Dropbox (Personal)\\Docs', { ...win, env: {} }), 'Dropbox')
+  const posix = { platform: 'linux', ...noFs, env: {} }
+  assert.equal(cloudFolders.detectCloudFolder('/home/a/Nextcloud/Documents', posix), 'Nextcloud')
+  assert.equal(cloudFolders.detectCloudFolder('/home/a/Google Drive/Docs', posix), 'Google Drive')
+  assert.equal(cloudFolders.detectCloudFolder('/Users/a/Library/Mobile Documents/com~apple~CloudDocs/Docs', posix), 'iCloud')
+  assert.equal(cloudFolders.detectCloudFolder('/Users/a/Library/CloudStorage/GoogleDrive-a@b.c/My Drive', posix), 'iCloud')
+  assert.equal(cloudFolders.detectCloudFolder('/run/user/1000/gvfs/google-drive:host=x/Docs', posix), 'Cloud')
+  assert.equal(cloudFolders.detectCloudFolder('/home/a/Documents', posix), '')
+})
+
+test('cloud folders: client markers in a parent folder and symlinks into a synced folder', () => {
+  const dir = tmp()
+  const sync = path.join(dir, 'work', 'shared')
+  fs.mkdirSync(path.join(sync, 'Docs'), { recursive: true })
+  const env = { env: {} }
+  assert.equal(cloudFolders.detectCloudFolder(path.join(sync, 'Docs', 'FaNotes Search'), env), '')
+  fs.writeFileSync(path.join(sync, '.dropbox'), '')
+  assert.equal(cloudFolders.detectCloudFolder(path.join(sync, 'Docs', 'FaNotes Search'), env), 'Dropbox')
+  fs.rmSync(path.join(sync, '.dropbox'))
+  fs.writeFileSync(path.join(sync, '.sync_5f3a9c1d2e4b.db'), '')
+  assert.equal(cloudFolders.detectCloudFolder(path.join(sync, 'Docs'), env), 'Nextcloud')
+  fs.rmSync(path.join(sync, '.sync_5f3a9c1d2e4b.db'))
+  fs.mkdirSync(path.join(dir, 'st'))
+  fs.mkdirSync(path.join(dir, 'st', '.stfolder'))
+  assert.equal(cloudFolders.detectCloudFolder(path.join(dir, 'st', 'x'), env), 'Syncthing')
+  // ~/Documents is a symlink into a Dropbox folder.
+  fs.mkdirSync(path.join(dir, 'Dropbox', 'Documents'), { recursive: true })
+  fs.symlinkSync(path.join(dir, 'Dropbox', 'Documents'), path.join(dir, 'Documents'))
+  assert.equal(cloudFolders.detectCloudFolder(path.join(dir, 'Documents'), env), 'Dropbox')
+})
+
+test('system search: Documents in a cloud folder moves the sidecars to a local folder and removes the old ones', { skip: process.platform === 'win32' }, async () => {
+  const dir = tmp()
+  const vault = path.join(dir, 'My Vault')
+  fs.mkdirSync(vault)
+  const userData = path.join(dir, 'ud')
+  const home = path.join(dir, 'home')
+  const docs = path.join(home, 'Dropbox', 'Documents')
+  fs.mkdirSync(docs, { recursive: true })
+  const make = (documentsDir) => main.createOsSearch({ userData, documentsDir, dataHome: path.join(dir, 'data'), home, platform: 'linux', command: process.execPath, sourceDir: __dirname, runCommand: async () => {}, cloud: { env: {} } })
+  const on = { osSearchEnabled: true }
+  // An earlier version wrote into the cloud folder.
+  const previous = store.createSidecarStore({ dir: store.vaultFolder(docs, 'My Vault', require('./vault-exclusions.cjs').vaultKey(vault)), vaultId: require('./vault-exclusions.cjs').vaultKey(vault), vaultName: 'My Vault' })
+  await previous.apply({ upserts: [doc('A/x.md', 'x', 'secret text')] })
+  assert.ok(fs.existsSync(path.join(docs, 'FaNotes Search')))
+  const osSearch = make(docs)
+  await osSearch.apply(on, vault)
+  assert.equal(fs.existsSync(path.join(docs, 'FaNotes Search')), false, 'the plain-text files left the synced folder')
+  const status = await osSearch.status(on, vault)
+  assert.equal(status.warning, 'cloud-moved')
+  assert.equal(status.cloud, 'Dropbox')
+  assert.ok(status.folder.startsWith(path.join(home, 'FaNotes Search')))
+  await osSearch.sync({ upserts: [doc('A/y.md', 'y', 'hello')] }, on, vault)
+  assert.equal(fs.readdirSync(status.folder).filter((n) => n.endsWith('.fnsearch')).length, 1)
+  assert.equal(fs.existsSync(path.join(docs, 'FaNotes Search')), false)
+  // Without a Dropbox the default stays in Documents.
+  const plain = path.join(dir, 'plain', 'Documents')
+  fs.mkdirSync(plain, { recursive: true })
+  const normal = main.createOsSearch({ userData: path.join(dir, 'ud2'), documentsDir: plain, dataHome: path.join(dir, 'data'), home, platform: 'linux', command: process.execPath, sourceDir: __dirname, runCommand: async () => {}, cloud: { env: {} } })
+  await normal.apply(on, vault)
+  const normalStatus = await normal.status(on, vault)
+  assert.equal(normalStatus.warning, '')
+  assert.ok(normalStatus.folder.startsWith(plain))
+})
+
+test('system search: stays off with a notice when every local place is synced too', { skip: process.platform === 'win32' }, async () => {
+  const dir = tmp()
+  const vault = path.join(dir, 'Dropbox', 'My Vault')
+  fs.mkdirSync(vault, { recursive: true })
+  const home = path.join(dir, 'Dropbox')
+  const osSearch = main.createOsSearch({ userData: path.join(dir, 'Dropbox', 'ud'), documentsDir: path.join(home, 'Documents'), home, platform: 'linux', command: process.execPath, runCommand: async () => {}, cloud: { env: {} } })
+  const on = { osSearchEnabled: true }
+  await osSearch.apply(on, vault)
+  const status = await osSearch.status(on, vault)
+  assert.equal(status.warning, 'cloud-off')
+  assert.equal(status.folder, '')
+  assert.deepEqual(await osSearch.sync({ upserts: [doc('A/x.md', 'x', 'hello')] }, on, vault), { changed: 0, total: 0, off: true })
+  assert.equal(fs.existsSync(path.join(home, 'FaNotes Search')), false)
+  assert.equal(fs.existsSync(path.join(home, 'Documents', 'FaNotes Search')), false)
 })

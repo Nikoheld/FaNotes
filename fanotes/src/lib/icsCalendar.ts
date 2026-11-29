@@ -3,6 +3,8 @@ import {
   addMonths,
   createEvent,
   dateKey,
+  lastInstanceStartOnOrBefore,
+  nthInstanceStart,
   parseDateKey,
   parseWall,
   sanitizeCalendarDocument,
@@ -70,7 +72,87 @@ const icsOffsetMinutes = (zone: string) => {
   return (match[1] === '-' ? -1 : 1) * (hours * 60 + minutes)
 }
 
-const parseIcsDate = (raw: string): { date: Date; allDay: boolean } | null => {
+/** Common Windows (Outlook/Exchange) zone names mapped to IANA names. Keys are lower case. */
+const WINDOWS_ZONES: Record<string, string> = {
+  'utc': 'UTC',
+  'greenwich standard time': 'Atlantic/Reykjavik',
+  'gmt standard time': 'Europe/London',
+  'w. europe standard time': 'Europe/Berlin',
+  'central europe standard time': 'Europe/Budapest',
+  'central european standard time': 'Europe/Warsaw',
+  'romance standard time': 'Europe/Paris',
+  'e. europe standard time': 'Europe/Chisinau',
+  'fle standard time': 'Europe/Kiev',
+  'gtb standard time': 'Europe/Bucharest',
+  'turkey standard time': 'Europe/Istanbul',
+  'russian standard time': 'Europe/Moscow',
+  'eastern standard time': 'America/New_York',
+  'central standard time': 'America/Chicago',
+  'mountain standard time': 'America/Denver',
+  'us mountain standard time': 'America/Phoenix',
+  'pacific standard time': 'America/Los_Angeles',
+  'alaskan standard time': 'America/Anchorage',
+  'canada central standard time': 'America/Regina',
+  'atlantic standard time': 'America/Halifax',
+  'e. south america standard time': 'America/Sao_Paulo',
+  'india standard time': 'Asia/Kolkata',
+  'china standard time': 'Asia/Shanghai',
+  'tokyo standard time': 'Asia/Tokyo',
+  'korea standard time': 'Asia/Seoul',
+  'singapore standard time': 'Asia/Singapore',
+  'arabian standard time': 'Asia/Dubai',
+  'israel standard time': 'Asia/Jerusalem',
+  'south africa standard time': 'Africa/Johannesburg',
+  'egypt standard time': 'Africa/Cairo',
+  'aus eastern standard time': 'Australia/Sydney',
+  'new zealand standard time': 'Pacific/Auckland',
+}
+
+const zoneCache = new Map<string, string | null>()
+
+/** An IANA name the runtime knows, from an IANA or Windows zone name. Null when unknown. */
+const resolveZone = (raw: string): string | null => {
+  const name = raw.trim().replace(/^"|"$/gu, '').replace(/^\//u, '')
+  if (!name) return null
+  const cached = zoneCache.get(name)
+  if (cached !== undefined) return cached
+  let zone: string | null = WINDOWS_ZONES[name.toLowerCase()] ?? name
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone })
+  } catch {
+    zone = null
+  }
+  zoneCache.set(name, zone)
+  return zone
+}
+
+/** Minutes east of UTC in `zone` at the given instant. */
+const zoneOffsetAt = (zone: string, ms: number) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+  }).formatToParts(new Date(ms))
+  const get = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? 0)
+  const asUtc = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), get('second'))
+  return Math.round((asUtc - Math.floor(ms / 1000) * 1000) / 60_000)
+}
+
+/** The instant at which `zone` shows this wall time. */
+const zonedWallToDate = (zone: string, wallUtcMs: number) => {
+  const first = zoneOffsetAt(zone, wallUtcMs)
+  let ms = wallUtcMs - first * 60_000
+  const second = zoneOffsetAt(zone, ms)
+  if (second !== first) ms = wallUtcMs - second * 60_000
+  return new Date(ms)
+}
+
+const parseIcsDate = (raw: string, zoneName?: string | null): { date: Date; allDay: boolean } | null => {
   const value = raw.trim()
   const day = /^(\d{4})(\d{2})(\d{2})$/u.exec(value)
   if (day) {
@@ -91,6 +173,12 @@ const parseIcsDate = (raw: string): { date: Date; allDay: boolean } | null => {
   const second = Number(timed[6] ?? 0)
   const zone = timed[7] ?? ''
   if (!zone) {
+    const named = zoneName ? resolveZone(zoneName) : null
+    if (named) {
+      if (!realUtcTime(year, month, dayOfMonth, hour, minute, second)) return null
+      const zoned = zonedWallToDate(named, Date.UTC(year, month, dayOfMonth, hour, minute, second))
+      return Number.isNaN(zoned.getTime()) ? null : { date: zoned, allDay: false }
+    }
     if (!realCivilTime(year, month, dayOfMonth, hour, minute, second)) return null
     return { date: new Date(year, month, dayOfMonth, hour, minute, second), allDay: false }
   }
@@ -118,47 +206,49 @@ const applyIcsDuration = (start: Date, allDay: boolean, raw: string): Date | nul
   return new Date(start.getTime() + sign * ((((weeks * 7 + days) * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000)
 }
 
-const recurrenceFromRule = (rule: string): RecurrenceFreq => {
-  const freq = /FREQ=(DAILY|WEEKLY|MONTHLY|YEARLY)/iu.exec(rule)?.[1]?.toLowerCase()
-  if (freq === 'daily' || freq === 'weekly' || freq === 'monthly' || freq === 'yearly') return freq
-  return 'none'
+const WEEKDAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA']
+
+type Rule = {
+  recurrence: RecurrenceFreq
+  interval: number
+  days: number[]
+  monthDays: number[]
+  count: number
+  untilRaw: string
 }
 
-const calendarDaysBetween = (from: Date, to: Date) => {
-  const fromUtc = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate())
-  const toUtc = Date.UTC(to.getFullYear(), to.getMonth(), to.getDate())
-  return Math.floor((toUtc - fromUtc) / 86_400_000)
-}
-
-const instanceAt = (origin: Date, frequency: RecurrenceFreq, step: number) => {
-  if (frequency === 'weekly') return addDays(origin, step * 7)
-  if (frequency === 'monthly') return addMonths(origin, step)
-  if (frequency === 'yearly') return addMonths(origin, step * 12)
-  return addDays(origin, step)
-}
-
-/** Last generated start at or before `untilMs`. The cadence matches the calendar model. */
-const lastStartOnOrBefore = (origin: Date, frequency: RecurrenceFreq, untilMs: number) => {
-  if (origin.getTime() > untilMs) return null
-  if (frequency === 'daily' || frequency === 'weekly') {
-    const unit = frequency === 'weekly' ? 7 : 1
-    let step = Math.floor(calendarDaysBetween(origin, new Date(untilMs)) / unit)
-    if (step < 0) return null
-    let last = instanceAt(origin, frequency, step)
-    if (last.getTime() > untilMs) {
-      step -= 1
-      if (step < 0) return null
-      last = instanceAt(origin, frequency, step)
-    }
-    return last
+const parseRule = (rule: string, start: Date): Rule => {
+  const parts = new Map<string, string>()
+  for (const part of rule.split(';')) {
+    const index = part.indexOf('=')
+    if (index > 0) parts.set(part.slice(0, index).trim().toUpperCase(), part.slice(index + 1).trim())
   }
-  let best = origin
-  for (let step = 1; step <= 2400; step += 1) {
-    const next = instanceAt(origin, frequency, step)
-    if (next.getTime() <= best.getTime() || next.getTime() > untilMs) break
-    best = next
+  const freq = parts.get('FREQ')?.toLowerCase()
+  const recurrence: RecurrenceFreq = freq === 'daily' || freq === 'weekly' || freq === 'monthly' || freq === 'yearly' ? freq : 'none'
+  const interval = Number(parts.get('INTERVAL') ?? '1')
+  const count = Number(parts.get('COUNT') ?? '0')
+  let days: number[] = []
+  if (recurrence === 'weekly') {
+    days = [...new Set((parts.get('BYDAY') ?? '').split(',')
+      .map((token) => WEEKDAY_CODES.indexOf(token.trim().replace(/^[+-]?\d*/u, '').toUpperCase()))
+      .filter((day) => day >= 0))].sort((left, right) => left - right)
+    if (days.length === 1 && days[0] === start.getDay()) days = []
   }
-  return best
+  let monthDays: number[] = []
+  if (recurrence === 'monthly') {
+    monthDays = [...new Set((parts.get('BYMONTHDAY') ?? '').split(',')
+      .map((token) => Number(token.trim()))
+      .filter((day) => Number.isInteger(day) && day >= 1 && day <= 31))].sort((left, right) => left - right)
+    if (monthDays.length === 1 && monthDays[0] === start.getDate()) monthDays = []
+  }
+  return {
+    recurrence,
+    interval: Number.isInteger(interval) && interval >= 1 && interval <= 999 ? interval : 1,
+    days,
+    monthDays,
+    count: Number.isInteger(count) && count >= 1 && count <= 20_000 ? count : 0,
+    untilRaw: parts.get('UNTIL') ?? '',
+  }
 }
 
 const earlierDateKey = (left: string | null, right: string | null) => {
@@ -169,27 +259,24 @@ const earlierDateKey = (left: string | null, right: string | null) => {
 
 /**
  * Last day the series should show. A date-only UNTIL includes that whole day.
- * A date-time UNTIL includes an instance only when it starts at or before that
- * instant. COUNT is the number of instances when INTERVAL is 1 or absent.
- * A larger INTERVAL is not representable here, so COUNT is ignored then.
+ * A date-time UNTIL includes that day only when the instance starts at or before that
+ * instant. COUNT counts instances of the real series (interval, weekdays, month days).
  */
-const recurrenceUntilFor = (rule: string, start: Date, frequency: RecurrenceFreq): string | null => {
-  if (frequency === 'none') return null
-  const untilRaw = /UNTIL=([^;]+)/iu.exec(rule)?.[1]?.trim() ?? ''
+const recurrenceUntilFor = (rule: Rule, event: CalendarEvent, start: Date, zoneName: string | null): string | null => {
+  if (rule.recurrence === 'none') return null
   let untilKey: string | null = null
-  if (untilRaw) {
-    const parsed = parseIcsDate(untilRaw)
+  if (rule.untilRaw) {
+    const parsed = parseIcsDate(rule.untilRaw, zoneName)
     if (parsed?.allDay) untilKey = dateKey(parsed.date)
     else if (parsed) {
-      const last = lastStartOnOrBefore(start, frequency, parsed.date.getTime())
+      const last = lastInstanceStartOnOrBefore({ ...event, recurrenceUntil: null }, parsed.date)
       untilKey = last ? dateKey(last) : dateKey(addDays(startOfDay(start), -1))
     }
   }
-  const interval = Number(/INTERVAL=(\d+)/iu.exec(rule)?.[1] ?? '1')
-  const count = Number(/COUNT=(\d+)/iu.exec(rule)?.[1] ?? '')
   let countKey: string | null = null
-  if (Number.isInteger(count) && count >= 1 && count <= 20_000 && Number.isInteger(interval) && interval <= 1) {
-    countKey = dateKey(instanceAt(start, frequency, count - 1))
+  if (rule.count) {
+    const last = nthInstanceStart({ ...event, recurrenceUntil: null }, rule.count)
+    if (last) countKey = dateKey(last)
   }
   return earlierDateKey(untilKey, countKey)
 }
@@ -220,51 +307,103 @@ const field = (lines: string[], name: string) => {
   return index >= 0 ? icsUnescape(line.slice(index + 1)) : ''
 }
 
-const eventUid = (lines: string[]) => field(lines, 'UID').replace(/[^\w.-]/gu, '').slice(0, 80)
+/** Split a content line into name, parameters and value. Colons inside quoted parameters are skipped. */
+const lineParts = (line: string) => {
+  let quoted = false
+  let colon = -1
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line[index]
+    if (char === '"') quoted = !quoted
+    else if (char === ':' && !quoted) {
+      colon = index
+      break
+    }
+  }
+  if (colon < 0) return null
+  const head = line.slice(0, colon).match(/(?:[^;"]|"[^"]*")+/gu) ?? []
+  const params: Record<string, string> = {}
+  for (const param of head.slice(1)) {
+    const eq = param.indexOf('=')
+    if (eq > 0) params[param.slice(0, eq).toUpperCase()] = param.slice(eq + 1).replace(/^"|"$/gu, '')
+  }
+  return { name: (head[0] ?? '').toUpperCase(), params, value: line.slice(colon + 1) }
+}
+
+const property = (lines: string[], name: string) => {
+  const line = lines.find((entry) => entry.startsWith(`${name}:`) || entry.startsWith(`${name};`))
+  return line ? lineParts(line) : null
+}
+
+const OWN_UID_SUFFIX = '@fanotes'
+
+/** Our own export writes `<id>@fanotes`; that maps back to the original id so a re-import updates in place. */
+const eventUid = (lines: string[]) => {
+  const raw = field(lines, 'UID').trim()
+  const own = raw.endsWith(OWN_UID_SUFFIX) ? raw.slice(0, -OWN_UID_SUFFIX.length) : raw
+  return own.replace(/[^\w.-]/gu, '').slice(0, 80)
+}
 
 /** Skipped recurrence days. Several EXDATE lines and comma-separated values count. */
 const exceptionDatesFrom = (lines: string[]): string[] => {
   const dates: string[] = []
   for (const line of lines) {
     if (!line.startsWith('EXDATE')) continue
-    const colon = line.indexOf(':')
-    if (colon < 0) continue
-    const dateOnly = /VALUE=DATE/iu.test(line.slice(0, colon))
-    for (const part of line.slice(colon + 1).split(',')) {
+    const parts = lineParts(line)
+    if (!parts) continue
+    const zone = parts.params.TZID ?? null
+    for (const part of parts.value.split(',')) {
       const raw = part.trim()
       if (!raw) continue
-      if (dateOnly || /^\d{8}$/u.test(raw)) {
-        const day = /^(\d{4})(\d{2})(\d{2})$/u.exec(raw)
-        if (!day || !realCivilTime(Number(day[1]), Number(day[2]) - 1, Number(day[3]), 0, 0, 0)) continue
-        dates.push(`${day[1]}-${day[2]}-${day[3]}`)
-        continue
-      }
-      const parsed = parseIcsDate(raw)
+      const parsed = parseIcsDate(raw, zone)
       if (parsed) dates.push(dateKey(parsed.date))
     }
   }
   return [...new Set(dates)].slice(0, 400)
 }
 
-const parseIcs = (ics: string, calendarId: string): { events: CalendarEvent[], cancelledIds: string[] } => {
+const overrideId = (uid: string, day: string) => `${uid.slice(0, 60)}-r${day.replace(/-/gu, '')}`
+
+type ParsedIcs = {
+  events: CalendarEvent[]
+  cancelledIds: string[]
+  /** Instance days to skip per series UID (moved or cancelled single instances). */
+  exceptions: Map<string, string[]>
+}
+
+const parseIcs = (ics: string, calendarId: string): ParsedIcs => {
   const events: CalendarEvent[] = []
   const cancelledIds: string[] = []
+  const exceptions = new Map<string, string[]>()
+  const addException = (uid: string, day: string) => {
+    exceptions.set(uid, [...new Set([...(exceptions.get(uid) ?? []), day])])
+  }
   for (const lines of splitEvents(ics)) {
     const uid = eventUid(lines)
-    if (field(lines, 'STATUS').trim().toUpperCase() === 'CANCELLED') {
-      if (uid) cancelledIds.push(uid)
+    const cancelled = field(lines, 'STATUS').trim().toUpperCase() === 'CANCELLED'
+    const startProp = property(lines, 'DTSTART')
+    const zone = startProp?.params.TZID ?? null
+    const recurrenceIdProp = property(lines, 'RECURRENCE-ID')
+    const instance = recurrenceIdProp && uid
+      ? parseIcsDate(recurrenceIdProp.value, recurrenceIdProp.params.TZID ?? zone)
+      : null
+    const instanceDay = instance ? dateKey(instance.date) : null
+    if (cancelled) {
+      if (uid && instanceDay) {
+        // One cancelled instance of a series: skip that day, drop a moved copy of it, keep the series.
+        addException(uid, instanceDay)
+        cancelledIds.push(overrideId(uid, instanceDay))
+      } else if (uid) cancelledIds.push(uid)
       continue
     }
     const summary = field(lines, 'SUMMARY').trim().slice(0, 240)
-    const startRaw = lines.find((entry) => entry.startsWith('DTSTART'))
-    if (!summary || !startRaw) continue
-    const start = parseIcsDate(startRaw.slice(startRaw.indexOf(':') + 1))
+    if (!summary || !startProp) continue
+    const start = parseIcsDate(startProp.value, zone)
     if (!start) continue
-    const endRaw = lines.find((entry) => entry.startsWith('DTEND'))
-    const end = endRaw ? parseIcsDate(endRaw.slice(endRaw.indexOf(':') + 1)) : null
+    const endProp = property(lines, 'DTEND')
+    const end = endProp ? parseIcsDate(endProp.value, endProp.params.TZID ?? zone) : null
     const durationEnd = end ? null : applyIcsDuration(start.date, start.allDay, field(lines, 'DURATION'))
-    const rule = field(lines, 'RRULE')
-    const recurrence = recurrenceFromRule(rule)
+    const isOverride = Boolean(uid && instanceDay)
+    const rule = parseRule(isOverride ? '' : field(lines, 'RRULE'), start.date)
     const built = createEvent({
       calendarId,
       title: summary,
@@ -274,15 +413,31 @@ const parseIcs = (ics: string, calendarId: string): { events: CalendarEvent[], c
       location: field(lines, 'LOCATION'),
       notes: field(lines, 'DESCRIPTION'),
     })
-    events.push({
+    if (isOverride && uid && instanceDay) {
+      // A moved or edited instance: a separate one-off event, and the series skips the original day.
+      addException(uid, instanceDay)
+      events.push({ ...built, id: overrideId(uid, instanceDay) })
+      continue
+    }
+    const series: CalendarEvent = {
       ...built,
       id: uid || built.id,
-      recurrence,
-      recurrenceUntil: recurrenceUntilFor(rule, start.date, recurrence),
-      exceptionDates: recurrence === 'none' ? [] : exceptionDatesFrom(lines),
-    })
+      recurrence: rule.recurrence,
+      recurrenceUntil: null,
+      exceptionDates: rule.recurrence === 'none' ? [] : exceptionDatesFrom(lines),
+      ...(rule.recurrence !== 'none' && rule.interval > 1 ? { recurrenceInterval: rule.interval } : {}),
+      ...(rule.days.length ? { recurrenceDays: rule.days } : {}),
+      ...(rule.monthDays.length ? { recurrenceMonthDays: rule.monthDays } : {}),
+    }
+    events.push({ ...series, recurrenceUntil: recurrenceUntilFor(rule, series, start.date, zone) })
   }
-  return { events: events.slice(0, 2_000), cancelledIds }
+  for (const event of events) {
+    const skipped = exceptions.get(event.id)
+    if (skipped && event.recurrence !== 'none') {
+      event.exceptionDates = [...new Set([...event.exceptionDates, ...skipped])].slice(0, 400)
+    }
+  }
+  return { events: events.slice(0, 2_000), cancelledIds, exceptions }
 }
 
 /** Import VEVENT blocks. Unknown lines are ignored. `previous` is accepted for existing callers. */
@@ -301,7 +456,7 @@ export type IcsImportResult = {
 
 /** Fold an ICS file into a calendar. The same UID updates in place and keeps its calendar. */
 export const applyIcsImport = (document: CalendarDocument, ics: string, calendarId: string): IcsImportResult => {
-  const { events, cancelledIds } = parseIcs(ics, calendarId)
+  const { events, cancelledIds, exceptions } = parseIcs(ics, calendarId)
   const cancelled = new Set(cancelledIds)
   const incoming = new Map<string, CalendarEvent>()
   for (const event of events) {
@@ -317,7 +472,11 @@ export const applyIcsImport = (document: CalendarDocument, ics: string, calendar
     }
     const next = incoming.get(event.id)
     if (!next) {
-      kept.push(event)
+      const skipped = exceptions.get(event.id)
+      // Overrides in a file without the series itself still skip those days in the stored series.
+      kept.push(skipped && event.recurrence !== 'none'
+        ? { ...event, exceptionDates: [...new Set([...event.exceptionDates, ...skipped])].slice(0, 400) }
+        : event)
       continue
     }
     incoming.delete(event.id)
@@ -344,7 +503,14 @@ const ruleFor = (event: CalendarEvent) => {
   if (event.recurrence === 'none') return ''
   const freq = event.recurrence.toUpperCase()
   const until = event.recurrenceUntil ? `;UNTIL=${event.recurrenceUntil.replace(/-/gu, '')}` : ''
-  return `RRULE:FREQ=${freq}${until}\n`
+  const interval = event.recurrenceInterval && event.recurrenceInterval > 1 ? `;INTERVAL=${event.recurrenceInterval}` : ''
+  const byDay = event.recurrence === 'weekly' && event.recurrenceDays?.length
+    ? `;BYDAY=${event.recurrenceDays.map((day) => WEEKDAY_CODES[day]).join(',')}`
+    : ''
+  const byMonthDay = event.recurrence === 'monthly' && event.recurrenceMonthDays?.length
+    ? `;BYMONTHDAY=${event.recurrenceMonthDays.join(',')}`
+    : ''
+  return `RRULE:FREQ=${freq}${interval}${byDay}${byMonthDay}${until}\n`
 }
 
 /** Export one calendar's events. Recurrence is daily, weekly, monthly or yearly. */
@@ -359,7 +525,7 @@ export const exportIcs = (document: CalendarDocument, calendarId?: string) => {
     const dtEnd = event.allDay ? `DTEND;VALUE=DATE:${dateStamp(endDate)}` : `DTEND:${stamp(endDate)}`
     return [
       'BEGIN:VEVENT',
-      `UID:${event.id}@fanotes`,
+      `UID:${event.id}${OWN_UID_SUFFIX}`,
       `SUMMARY:${icsEscape(event.title)}`,
       dtStart,
       dtEnd,
