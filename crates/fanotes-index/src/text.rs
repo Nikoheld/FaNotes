@@ -502,7 +502,10 @@ pub fn strip_internal_comments(text: &[u16]) -> Vec<u16> {
                 unit == want || (*want > 0x60 && *want < 0x7b && *unit == *want - 0x20)
             };
             let named = text[at..].len() >= name.len()
-                && text[at..].iter().zip(&name).all(|(unit, want)| same(unit, want));
+                && text[at..]
+                    .iter()
+                    .zip(&name)
+                    .all(|(unit, want)| same(unit, want));
             let from = at + name.len();
             let close = if named {
                 (from..text.len()).find(|&i| text[i..].starts_with(&CLOSE))
@@ -640,7 +643,10 @@ mod tests {
     fn internal_comments_are_stripped_from_snippets() {
         let strip = |text: &str| from_utf16(&strip_internal_comments(&utf16(text)));
         assert_eq!(strip("a <!-- fanotes-ink:abc --> b"), "a  b");
-        assert_eq!(strip("a <!--FANOTES-x--> b <!-- other --> c"), "a  b <!-- other --> c");
+        assert_eq!(
+            strip("a <!--FANOTES-x--> b <!-- other --> c"),
+            "a  b <!-- other --> c"
+        );
         assert_eq!(strip("a <!-- fanotes-open"), "a <!-- fanotes-open");
     }
 
