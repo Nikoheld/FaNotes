@@ -84,6 +84,15 @@ const run = async (theme) => {
     await page.keyboard.press('Shift+Enter')
     await sleep(300)
     expect((await barState()).count === first, `${theme}: Shift+Enter does not go back`)
+    // Enter on a focused button activates it (it must not step to the next match): the close button closes the bar.
+    await page.focus('.fanotes-find button[name="close"]')
+    await page.keyboard.press('Enter')
+    await sleep(300)
+    expect(!(await barState()), `${theme}: Enter on the focused close button does not close the bar`)
+    await page.click('.cm-content', { position: { x: 220, y: 160 } })
+    await page.keyboard.press('Control+f')
+    await sleep(400)
+    expect(Boolean(await barState()), `${theme}: Ctrl+F does not reopen the bar`)
     // The bar follows the viewport while the note scrolls.
     for (const target of [200, 1800, 4200]) {
       await holder.evaluate((node, y) => { node.scrollTop = y }, target)
@@ -121,6 +130,17 @@ const run = async (theme) => {
     const undone = await page.evaluate(() => document.querySelector('.cm-editor').innerText)
     expect(!/Wolf/u.test(undone), `${theme}: one Ctrl+Z does not undo the whole replace all`)
     expect(Math.abs((await top()) - scrollBefore) < 4000, `${theme}: sanity`)
+    // Global tab shortcuts stay out of an open dialog: Ctrl+W / Ctrl+Shift+W with the settings dialog focused close nothing.
+    const tabCount = await page.locator('.note-tab').count()
+    await page.keyboard.press('Control+,')
+    await sleep(600)
+    expect(await page.locator('.modal-backdrop').count() > 0, `${theme}: Ctrl+, does not open the settings dialog`)
+    for (const combo of ['Control+w', 'Control+Shift+w']) {
+      await page.keyboard.press(combo)
+      await sleep(400)
+      expect(await page.locator('.note-tab').count() === tabCount, `${theme}: ${combo} closed tabs behind an open dialog`)
+    }
+    await page.keyboard.press('Escape')
   } finally {
     await stop(app, browser)
     profile.dispose()
@@ -259,6 +279,12 @@ const runPdf = async (theme) => {
     await page.locator('.pdf-note-toolbar button[aria-label="Im PDF suchen"]').click()
     await sleep(400)
     expect(Boolean(await bar()), `pdf ${theme}: the toolbar search icon does not open the bar`)
+    await page.focus('.fanotes-find button[name="close"]')
+    await page.keyboard.press('Enter')
+    await sleep(300)
+    expect(!(await bar()), `pdf ${theme}: Enter on the focused close button does not close the bar`)
+    await page.locator('.pdf-note-toolbar button[aria-label="Im PDF suchen"]').click()
+    await sleep(300)
     await page.keyboard.press('Escape')
   } finally {
     await stop(app, browser)

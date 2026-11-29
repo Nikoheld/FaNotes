@@ -85,6 +85,8 @@ export const createPdfFindBar = (options: PdfFindBarOptions): PdfFindBar => {
       return
     }
     if (event.key !== 'Enter') return
+    // Enter on a focused button (close, toggles, prev/next) activates that button; only the fields step or replace.
+    if (event.target !== searchField && event.target !== replaceField) return
     event.preventDefault()
     if (event.target === replaceField) {
       if (replaceAvailable()) options.onReplace()

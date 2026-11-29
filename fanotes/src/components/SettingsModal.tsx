@@ -803,10 +803,10 @@ export function SettingsModal({
                   const item = SECTIONS.find((candidate) => candidate.id === sectionId)!
                   const Icon = item.icon
                   return (
-                    <button key={item.id} type="button" className={active === item.id ? 'active' : ''} title={item.description} aria-label={item.label} aria-current={active === item.id ? 'page' : undefined} onClick={() => setActive(item.id)}>
+                    <button key={item.id} type="button" className={active === item.id ? 'active' : ''} title={item.description} aria-label={item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 ? `${item.label}, ${syncState?.openConflicts} offen` : item.label} aria-current={active === item.id ? 'page' : undefined} onClick={() => setActive(item.id)}>
                       <Icon size={14} />
                       <span><b>{item.label}</b></span>
-                      {item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 && <em className="settings-nav-badge" aria-label={`${syncState?.openConflicts} offen`}>{syncState?.openConflicts}</em>}
+                      {item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 && <em className="settings-nav-badge" aria-hidden="true">{syncState?.openConflicts}</em>}
                       <ChevronRight size={12} />
                     </button>
                   )
