@@ -114,7 +114,7 @@ fun ConflictScreen(model: FaNotesViewModel, onClose: () -> Unit) {
                             fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                             modifier = Modifier
                                 .heightIn(min = Target)
-                                .clip(RoundedCornerShape(24.dp))
+                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(24).dp))
                                 .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else LocalStatusInk.current.panelActive)
                                 .clickable { selectedCopy = conflict.copyPath }
                                 .padding(horizontal = 16.dp, vertical = 13.dp),
@@ -267,8 +267,8 @@ private fun VersionPanel(
 ) {
     Column(
         modifier
-            .clip(RoundedCornerShape(10.dp))
-            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -330,9 +330,9 @@ private fun InkThumb(document: InkDocument) {
         Modifier
             .fillMaxWidth()
             .height(240.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
             .background(Color.White)
-            .border(1.dp, Color(0x22000000), RoundedCornerShape(6.dp)),
+            .border(1.dp, Color(0x22000000), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp)),
     ) {
         val width = document.sourceWidth.toFloat().coerceAtLeast(1f)
         val height = document.sourceHeight.toFloat().coerceAtLeast(1f)
@@ -382,7 +382,7 @@ private fun ShowBitmap(bitmap: Bitmap?, missing: String = "Vorschau wird geladen
     Image(
         bitmap.asImageBitmap(),
         contentDescription = null,
-        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(6.dp)).border(1.dp, Color(0x22000000), RoundedCornerShape(6.dp)),
+        modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp)).border(1.dp, Color(0x22000000), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp)),
     )
 }
 

@@ -306,183 +306,6 @@ internal fun hasHardwareKeyboard(): Boolean {
 }
 
 @Composable
-private fun tabletSideInset(): androidx.compose.ui.unit.Dp {
-    val config = LocalConfiguration.current
-    val density = config.densityDpi / 160f
-    val inset = if (density <= 0f) 0 else ch.fasrv.fanotes.desk.editorSideInsetDp(
-        (config.screenWidthDp * density).toInt(),
-        (config.screenHeightDp * density).toInt(),
-        config.densityDpi,
-    )
-    return inset.dp
-}
-
-@Composable
-private fun StatusLabel(
-    text: String,
-    color: Color,
-    modifier: Modifier = Modifier,
-    fontWeight: FontWeight? = null,
-    maxWidthDp: Int? = null,
-    onClick: (() -> Unit)? = null,
-    verbatim: Boolean = false,
-) {
-    Box(
-        modifier
-            .height(LocalTouch.current.statusChipDp.dp)
-            .then(if (maxWidthDp != null) Modifier.widthIn(max = maxWidthDp.dp) else Modifier)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Text(
-            if (verbatim) text else ui(text),
-            color = color,
-            fontSize = 12.sp,
-            fontWeight = fontWeight,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = StatusLineStyle,
-        )
-    }
-}
-
-@Composable
-fun DeskRibbon(
-    destination: String,
-    focus: Boolean,
-    penOpen: Boolean,
-    onDestination: (String) -> Unit,
-    onPalette: () -> Unit,
-    onFocus: () -> Unit,
-    onDaily: () -> Unit,
-    onPen: () -> Unit,
-    aiOpen: Boolean = false,
-) {
-    var toolsOpen by remember { mutableStateOf(false) }
-    val toolIds = ch.fasrv.fanotes.desk.RIBBON_TOOLS.map { it.id }.toSet()
-    // Narrow windows (portrait tablet) list the extra tools in a popup instead of widening the ribbon past the screen.
-    val toolsPopup = LocalConfiguration.current.screenWidthDp < ch.fasrv.fanotes.desk.RIBBON_TOOLS_POPUP_BELOW_DP
-    var toolsMenu by remember { mutableStateOf(false) }
-    LaunchedEffect(destination, aiOpen) { if (!toolsPopup && (aiOpen || destination in toolIds)) toolsOpen = true }
-    val mark = Color(android.graphics.Color.parseColor(ch.fasrv.fanotes.desk.brandMarkColor(LocalDeskThemeId.current, androidx.compose.foundation.isSystemInDarkTheme())))
-    val ribbonScroll = rememberScrollState()
-    Row(
-        Modifier.fillMaxWidth().height(LocalTouch.current.ribbonHeightDp.dp).background(MaterialTheme.colorScheme.surface)
-            .scrollEndFade(ribbonScroll, horizontal = true, color = MaterialTheme.colorScheme.surface)
-            .horizontalScroll(ribbonScroll).padding(horizontal = 8.dp + tabletSideInset()),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(ui("F"), modifier = Modifier.padding(end = 8.dp), fontWeight = FontWeight.SemiBold, color = mark)
-        Text(ui("FaNotes"), fontWeight = FontWeight.SemiBold, color = mark, modifier = Modifier.padding(end = 12.dp))
-        if (focus) {
-            RibbonButton("Fokus aus", active = false, onClick = onFocus)
-            return@Row
-        }
-        ch.fasrv.fanotes.desk.RIBBON_PRIMARY.forEach { item ->
-            val active = ch.fasrv.fanotes.desk.ribbonItemActive(item.id, destination, penOpen, aiOpen)
-            RibbonButton(
-                item.label,
-                active,
-                onClickLabel = if (item.id == "pen" && penOpen) "Zur Tastatur wechseln" else item.label,
-            ) {
-                if (item.id == "pen") onPen() else onDestination(item.id)
-            }
-        }
-        if (toolsPopup) {
-            Box {
-                RibbonButton(
-                    ch.fasrv.fanotes.desk.ribbonToolLabel(false),
-                    toolsMenu || destination in toolIds || aiOpen,
-                    onClickLabel = ui("Zusätzliche Werkzeuge öffnen"),
-                ) { toolsMenu = !toolsMenu }
-                DropdownMenu(expanded = toolsMenu, onDismissRequest = { toolsMenu = false }) {
-                    ch.fasrv.fanotes.desk.RIBBON_TOOLS.forEach { item ->
-                        val active = ch.fasrv.fanotes.desk.ribbonItemActive(item.id, destination, penOpen, aiOpen)
-                        val label = if (item.id == "focus") "Fokus" else item.label
-                        DropdownMenuItem(
-                            text = { Text(ch.fasrv.fanotes.desk.ChromeText.ui(label), fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal) },
-                            modifier = Modifier.heightIn(min = LocalTouch.current.menuRowDp.dp),
-                            onClick = {
-                                toolsMenu = false
-                                when (item.id) {
-                                    "daily" -> onDaily()
-                                    "commands" -> onPalette()
-                                    "focus" -> onFocus()
-                                    else -> onDestination(item.id)
-                                }
-                            },
-                        )
-                    }
-                }
-            }
-        } else {
-        RibbonButton(
-            ch.fasrv.fanotes.desk.ribbonToolLabel(toolsOpen),
-            toolsOpen,
-            onClickLabel = if (toolsOpen) "Zusätzliche Werkzeuge einklappen" else "Zusätzliche Werkzeuge ausklappen",
-        ) { toolsOpen = !toolsOpen }
-        }
-        if (!toolsPopup && toolsOpen) {
-            ch.fasrv.fanotes.desk.RIBBON_TOOLS.forEach { item ->
-                val active = ch.fasrv.fanotes.desk.ribbonItemActive(item.id, destination, penOpen, aiOpen)
-                val label = if (item.id == "focus") "Fokus" else item.label
-                RibbonButton(
-                    label,
-                    active,
-                    onClickLabel = if (item.id == "daily") "Heutige Tagesnotiz öffnen" else label,
-                ) {
-                    when (item.id) {
-                        "daily" -> onDaily()
-                        "commands" -> onPalette()
-                        "focus" -> onFocus()
-                        else -> onDestination(item.id)
-                    }
-                }
-            }
-        }
-        RibbonButton("Einstellungen", destination == "settings") { onDestination("settings") }
-    }
-}
-
-@Composable
-private fun RibbonButton(
-    label: String,
-    active: Boolean,
-    onClickLabel: String = label,
-    onClick: () -> Unit,
-) {
-    val shown = ch.fasrv.fanotes.desk.ChromeText.ui(label)
-    val clickLabel = ch.fasrv.fanotes.desk.ChromeText.ui(onClickLabel)
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.RIBBON_BUTTON_RADIUS_DP.dp)
-    val touch = LocalTouch.current
-    // The hit box follows the touch layer; the drawn button keeps the compact desktop size.
-    Box(
-        Modifier
-            .padding(horizontal = 1.dp)
-            .height(touch.ribbonButtonDp.dp)
-            .clickable(onClickLabel = clickLabel, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            Modifier
-                .height(touch.ribbonButtonVisualDp.dp)
-                .clip(shape)
-                .background(if (active) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                .padding(horizontal = ch.fasrv.fanotes.desk.RIBBON_BUTTON_PAD_DP.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                ui(shown),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                color = if (active) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.muted,
-            )
-        }
-    }
-}
-
-@Composable
 fun FaNotesToast(
     message: String,
     onDismiss: () -> Unit,
@@ -490,7 +313,7 @@ fun FaNotesToast(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.TOAST_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.TOAST_RADIUS_DP).dp)
     Row(
         modifier
             .widthIn(max = ch.fasrv.fanotes.desk.TOAST_MAX_DP.dp)
@@ -528,203 +351,11 @@ fun FaNotesToast(
         Box(
             Modifier
                 .size(ch.fasrv.fanotes.desk.TOAST_CLOSE_DP.dp)
-                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.TOAST_CLOSE_RADIUS_DP.dp))
+                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.TOAST_CLOSE_RADIUS_DP).dp))
                 .clickable(onClickLabel = ui("Schliessen"), onClick = onDismiss),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Filled.Close, contentDescription = ui("Schliessen"), modifier = Modifier.size(14.dp), tint = LocalStatusInk.current.muted)
-        }
-    }
-}
-
-@Composable
-private fun StatusChip(
-    label: String,
-    idle: Color,
-    onClick: () -> Unit,
-    onClickLabel: String,
-    radiusDp: Int = ch.fasrv.fanotes.desk.STATUS_BUTTON_RADIUS_DP,
-    padDp: Int = ch.fasrv.fanotes.desk.STATUS_CRUMB_PAD_DP,
-    maxWidthDp: Int? = null,
-    badge: Int = 0,
-    verbatim: Boolean = false,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val pressed by interaction.collectIsPressedAsState()
-    val hot = hovered || pressed
-    val ink = if (ch.fasrv.fanotes.desk.statusChipInk(hot, "inherit") == "text") MaterialTheme.colorScheme.onSurface else idle
-    Row(
-        Modifier
-            .height(LocalTouch.current.statusChipDp.dp)
-            .then(if (maxWidthDp != null) Modifier.widthIn(max = maxWidthDp.dp) else Modifier)
-            .clip(RoundedCornerShape(radiusDp.dp))
-            .background(if (hot) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-            .hoverable(interaction)
-            .clickable(interactionSource = interaction, indication = null, onClickLabel = onClickLabel, onClick = onClick)
-            .padding(horizontal = padDp.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text(
-            if (verbatim) label else ui(label),
-            fontSize = 12.sp,
-            color = ink,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = StatusLineStyle,
-            modifier = if (maxWidthDp != null) Modifier.weight(1f, fill = false) else Modifier,
-        )
-        if (badge > 0) {
-            Box(
-                Modifier
-                    .height(ch.fasrv.fanotes.desk.STATUS_CONFLICT_HEIGHT_DP.dp)
-                    .widthIn(min = ch.fasrv.fanotes.desk.STATUS_CONFLICT_MIN_DP.dp)
-                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.STATUS_CONFLICT_RADIUS_DP.dp))
-                    .background(MaterialTheme.colorScheme.error.copy(alpha = ch.fasrv.fanotes.desk.STATUS_CONFLICT_ALPHA))
-                    .padding(horizontal = ch.fasrv.fanotes.desk.STATUS_CONFLICT_PAD_DP.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    "$badge",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun DeskStatusBar(
-    words: Int,
-    syncText: String,
-    syncTone: String = "muted",
-    language: String,
-    showWords: Boolean,
-    conflicts: Int = 0,
-    onConflicts: () -> Unit = {},
-    crumbs: List<Breadcrumb> = emptyList(),
-    onCrumb: (String) -> Unit = {},
-    notice: String? = null,
-    onDismissNotice: () -> Unit = {},
-    sidebarOpen: Boolean = true,
-    onToggleSidebar: (() -> Unit)? = null,
-    mode: String = "",
-    worksheets: String? = null,
-    saveLabel: String = "",
-    onSave: () -> Unit = {},
-) {
-    val ink = LocalStatusInk.current
-    val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-        Box(Modifier.fillMaxWidth().height(1.dp).background(rule))
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(LocalTouch.current.statusBarDp.dp)
-                .padding(horizontal = ch.fasrv.fanotes.desk.STATUS_PAD_DP.dp + tabletSideInset()),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.STATUS_GROUP_GAP_DP.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (onToggleSidebar != null) {
-                StatusChip(
-                    label = ch.fasrv.fanotes.desk.ChromeText.ui(if (sidebarOpen) "Leiste zu" else "Leiste"),
-                    idle = ink.muted,
-                    onClick = onToggleSidebar,
-                    onClickLabel = ch.fasrv.fanotes.desk.ChromeText.ui(if (sidebarOpen) "Seitenleiste einklappen" else "Seitenleiste einblenden"),
-                )
-            }
-            if (mode.isNotBlank()) {
-                StatusLabel(ch.fasrv.fanotes.desk.ChromeText.ui(mode), ink.muted)
-            }
-            if (!worksheets.isNullOrBlank()) {
-                StatusLabel(ch.fasrv.fanotes.desk.ChromeText.ui(worksheets), ink.muted)
-            }
-            if (!notice.isNullOrBlank()) {
-                StatusLabel(ch.fasrv.fanotes.desk.ChromeText.ui(notice), ink.muted, onClick = onDismissNotice)
-            }
-        }
-        if (crumbs.isNotEmpty()) {
-            Box(
-                Modifier
-                    .padding(start = ch.fasrv.fanotes.desk.STATUS_CRUMB_INSET_DP.dp)
-                    .width(1.dp)
-                    .height(16.dp)
-                    .background(rule),
-            )
-            Row(
-                Modifier
-                    .weight(1f)
-                    .padding(start = ch.fasrv.fanotes.desk.STATUS_CRUMB_INSET_DP.dp)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.STATUS_CRUMB_GAP_DP.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                crumbs.forEachIndexed { index, crumb ->
-                    val crumbLabel = ch.fasrv.fanotes.desk.presentNoteText(crumb.label)
-                    if (index > 0) StatusLabel("›", ink.muted.copy(alpha = 0.6f))
-                    if (crumb.isNote) {
-                        StatusLabel(
-                            crumbLabel,
-                            ink.soft,
-                            fontWeight = FontWeight.SemiBold,
-                            maxWidthDp = ch.fasrv.fanotes.desk.STATUS_NOTE_MAX_DP,
-                            verbatim = true,
-                        )
-                    } else {
-                        StatusChip(
-                            label = crumbLabel,
-                            idle = ink.muted,
-                            onClick = { onCrumb(crumb.path) },
-                            onClickLabel = ui("„$crumbLabel“ in der Dateileiste zeigen"),
-                            maxWidthDp = ch.fasrv.fanotes.desk.STATUS_FOLDER_MAX_DP,
-                            verbatim = true,
-                        )
-                    }
-                }
-            }
-        } else {
-            Spacer(Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.STATUS_GROUP_GAP_DP.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (language.isNotBlank()) StatusLabel(language, ink.muted)
-            if (showWords) StatusLabel("$words ${ch.fasrv.fanotes.desk.ChromeText.ui("Wörter")}", ink.muted)
-            val syncIdle = when (ch.fasrv.fanotes.desk.statusSyncTone(syncTone)) {
-                "success" -> ink.success
-                "danger" -> MaterialTheme.colorScheme.error
-                else -> ink.muted
-            }
-            StatusChip(
-                label = ch.fasrv.fanotes.desk.ChromeText.ui(syncText),
-                idle = syncIdle,
-                onClick = onConflicts,
-                onClickLabel = ui("Synchronisation"),
-                radiusDp = ch.fasrv.fanotes.desk.STATUS_SYNC_RADIUS_DP,
-                padDp = ch.fasrv.fanotes.desk.STATUS_SYNC_PAD_DP,
-                badge = conflicts,
-            )
-            if (saveLabel.isNotBlank()) {
-                val saveColor = when (ch.fasrv.fanotes.desk.statusSaveTone(saveLabel)) {
-                    "danger" -> MaterialTheme.colorScheme.error
-                    "warning" -> ink.warning
-                    else -> ink.success
-                }
-                StatusChip(
-                    label = ch.fasrv.fanotes.desk.ChromeText.ui(saveLabel),
-                    idle = saveColor,
-                    onClick = onSave,
-                    onClickLabel = ui("Jetzt speichern"),
-                    padDp = ch.fasrv.fanotes.desk.STATUS_SAVE_PAD_DP,
-                )
-            }
-            StatusLabel(ch.fasrv.fanotes.desk.ChromeText.ui(ch.fasrv.fanotes.desk.STATUS_LOCAL_PRIVATE), ink.muted)
-        }
         }
     }
 }
@@ -1050,7 +681,7 @@ private fun NoteTabChip(
                     Modifier
                         .size(LocalTouch.current.tabCloseHitDp.dp)
                         .alpha(if (showClose) 1f else 0f)
-                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.NOTE_TAB_CLOSE_RADIUS_DP.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.NOTE_TAB_CLOSE_RADIUS_DP).dp))
                         .background(
                             if (showClose && (closeHovered || closePressed)) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
                         )
@@ -1081,7 +712,7 @@ private fun NoteTabChip(
                     .padding(vertical = ch.fasrv.fanotes.desk.NOTE_TAB_DROP_INSET_DP.dp)
                     .fillMaxHeight()
                     .width(ch.fasrv.fanotes.desk.NOTE_TAB_DROP_WIDTH_DP.dp)
-                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.NOTE_TAB_DROP_RADIUS_DP.dp))
+                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.NOTE_TAB_DROP_RADIUS_DP).dp))
                     .background(MaterialTheme.colorScheme.primary),
             )
         }
@@ -1130,7 +761,7 @@ private fun VaultSearchField(query: String, onQuery: (String) -> Unit, keys: Mod
             .padding(horizontal = ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_MARGIN_X_DP.dp)
             .padding(bottom = ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_MARGIN_BOTTOM_DP.dp)
             .height(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_DP.dp)
-            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_RADIUS_DP.dp))
+            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_RADIUS_DP).dp))
             .background(if (hot) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
             .hoverable(interaction)
             .padding(horizontal = ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_PAD_DP.dp),
@@ -1154,7 +785,7 @@ private fun VaultSearchField(query: String, onQuery: (String) -> Unit, keys: Mod
         )
         if (query.isNotEmpty()) {
             Box(
-                Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_CLEAR_DP.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_CLEAR_RADIUS_DP.dp)).clickable(onClickLabel = ui("Suchbegriff löschen")) { onQuery("") },
+                Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_CLEAR_DP.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_CLEAR_RADIUS_DP).dp)).clickable(onClickLabel = ui("Suchbegriff löschen")) { onQuery("") },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Filled.Close, contentDescription = ui("Suchbegriff löschen"), modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_SEARCH_CLEAR_ICON_DP.dp), tint = ink.muted)
@@ -1170,8 +801,8 @@ private fun SearchKbd(label: String) {
         fontSize = 12.sp,
         color = LocalStatusInk.current.muted,
         modifier = Modifier
-            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SEARCH_KBD_RADIUS_DP.dp))
-            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), RoundedCornerShape(ch.fasrv.fanotes.desk.SEARCH_KBD_RADIUS_DP.dp))
+            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SEARCH_KBD_RADIUS_DP).dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SEARCH_KBD_RADIUS_DP).dp))
             .padding(horizontal = 5.dp, vertical = 1.dp),
     )
 }
@@ -1225,7 +856,7 @@ fun SearchScreen(
                 )
             }
             Box(
-                Modifier.size(30.dp).clip(RoundedCornerShape(6.dp)).clickable(onClick = onClose),
+                Modifier.size(30.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp)).clickable(onClick = onClose),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Filled.Close, contentDescription = ui(ch.fasrv.fanotes.desk.SEARCH_CLOSE), modifier = Modifier.size(17.dp), tint = LocalStatusInk.current.muted)
@@ -1290,7 +921,7 @@ fun SearchScreen(
         }
         LazyColumn(state = listState, modifier = Modifier.padding(horizontal = 7.dp).weight(1f)) {
             itemsIndexed(hits, key = { _, hit -> "${hit.kind}:${hit.path}:${hit.line}:${hit.anchorY}" }) { index, hit ->
-                val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.SEARCH_RESULT_RADIUS_DP.dp)
+                val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SEARCH_RESULT_RADIUS_DP).dp)
                 Column(Modifier.fillMaxWidth().padding(bottom = 2.dp)) {
                     Column(
                         Modifier
@@ -1328,7 +959,7 @@ fun SearchScreen(
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SEARCH_BADGE_RADIUS_DP.dp))
+                                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SEARCH_BADGE_RADIUS_DP).dp))
                                     .background(LocalStatusInk.current.panelActive)
                                     .padding(
                                         horizontal = ch.fasrv.fanotes.desk.SEARCH_BADGE_PAD_X_DP.dp,
@@ -1536,9 +1167,9 @@ fun HomeworkScreen(model: FaNotesViewModel) {
             if (planner != "list") {
                 val days = ch.fasrv.fanotes.desk.homeworkPlannerDays(cursor, planner)
                 val byDate = shownTasks.filter { it.dueDate != null }.groupBy { it.dueDate }
-                val calShape = RoundedCornerShape(ch.fasrv.fanotes.desk.HOMEWORK_CAL_RADIUS_DP.dp)
-                val dayShape = RoundedCornerShape(ch.fasrv.fanotes.desk.HOMEWORK_DAY_RADIUS_DP.dp)
-                val navShape = RoundedCornerShape(6.dp)
+                val calShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_CAL_RADIUS_DP).dp)
+                val dayShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_DAY_RADIUS_DP).dp)
+                val navShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp)
                 val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
                 val limit = ch.fasrv.fanotes.desk.homeworkDayLimit(planner)
                 Column(
@@ -1630,7 +1261,7 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                                             if (clock == null) task.title else "$clock · ${task.title}",
                                             modifier = Modifier
                                                 .padding(top = 3.dp)
-                                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.HOMEWORK_CHIP_RADIUS_DP.dp))
+                                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_CHIP_RADIUS_DP).dp))
                                                 .background(chipFill)
                                                 .padding(horizontal = 5.dp, vertical = 2.dp)
                                                 .alpha(if (task.done) 0.55f else 1f),
@@ -1769,7 +1400,7 @@ private fun HomeworkIntro() {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.HOMEWORK_CODE_RADIUS_DP.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_CODE_RADIUS_DP).dp))
                         .background(ink.panelStrong.copy(alpha = ch.fasrv.fanotes.desk.HOMEWORK_CODE_FILL)),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1782,7 +1413,7 @@ private fun HomeworkIntro() {
 
 @Composable
 private fun HomeworkHeaderActions(onOpen: () -> Unit, onClose: () -> Unit) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.HOMEWORK_ACTION_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_ACTION_RADIUS_DP).dp)
     val ink = LocalStatusInk.current
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val fill = ink.panelStrong.copy(alpha = ch.fasrv.fanotes.desk.HOMEWORK_SECONDARY_FILL)
@@ -1846,7 +1477,7 @@ private fun HomeworkStat(count: Int, label: String, warn: Boolean) {
     val ink = LocalStatusInk.current
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val border = if (warn) homeworkMix(rule, ink.warning, ch.fasrv.fanotes.desk.HOMEWORK_STAT_WARN_MIX) else rule
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(999).dp)
     Row(
         Modifier
             .heightIn(min = ch.fasrv.fanotes.desk.HOMEWORK_STAT_MIN_DP.dp)
@@ -1891,7 +1522,7 @@ private fun HomeworkComposer(
     onNotes: (String) -> Unit,
     onSubmit: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.HOMEWORK_COMPOSER_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_COMPOSER_RADIUS_DP).dp)
     val strong = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA)
     val suggestionScroll = rememberScrollState()
     Column(
@@ -2159,7 +1790,7 @@ private fun HomeworkChrome(
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.HOMEWORK_INPUT_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_INPUT_RADIUS_DP).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val primary = MaterialTheme.colorScheme.primary
     val border = if (focused) homeworkMix(rule, primary, ch.fasrv.fanotes.desk.HOMEWORK_FOCUS_BORDER) else rule
@@ -2194,7 +1825,7 @@ private fun HomeworkChrome(
 
 @Composable
 private fun HomeworkAddButton(enabled: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.HOMEWORK_INPUT_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_INPUT_RADIUS_DP).dp)
     val ink = MaterialTheme.colorScheme.background
     val fill = MaterialTheme.colorScheme.onSurface
     Row(
@@ -2226,7 +1857,7 @@ private fun HomeworkAddButton(enabled: Boolean, onClick: () -> Unit) {
 
 @Composable
 private fun HomeworkSuggestion(label: String, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(999).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     Box(
         Modifier
@@ -2257,7 +1888,7 @@ private fun HomeworkChoiceRow(options: List<Pair<String, String>>, selected: Str
 
 @Composable
 private fun HomeworkChoice(label: String, active: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(999.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(999).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val primary = MaterialTheme.colorScheme.primary
     val border = if (active) homeworkMix(rule, primary, ch.fasrv.fanotes.desk.HOMEWORK_CHIP_ACTIVE_BORDER) else rule
@@ -2389,8 +2020,8 @@ private fun HomeworkTaskCard(
     val danger = MaterialTheme.colorScheme.error
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val overdue = bucket == "overdue"
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.HOMEWORK_CARD_RADIUS_DP.dp)
-    val actionShape = RoundedCornerShape(ch.fasrv.fanotes.desk.HOMEWORK_CARD_ACTION_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_CARD_RADIUS_DP).dp)
+    val actionShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.HOMEWORK_CARD_ACTION_RADIUS_DP).dp)
     val borderColor = if (overdue) homeworkMix(rule, danger, ch.fasrv.fanotes.desk.HOMEWORK_OVERDUE_BORDER) else rule
     val fill = if (overdue) {
         homeworkMix(ink.panelStrong, danger, ch.fasrv.fanotes.desk.HOMEWORK_OVERDUE_FILL)
@@ -2621,8 +2252,8 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                         Box(
                             Modifier
                                 .size(ch.fasrv.fanotes.desk.CAL_ICON_DP.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
+                                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
                                 .clickable { model.showDestination("notes") },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -2650,8 +2281,8 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(8.dp))
-                                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
+                                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
                                 .clickable { onOpenNote(CALENDAR_NOTE_PATH) }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                         ) { Text(ui("Als Notiz öffnen"), fontSize = 12.sp) }
@@ -2683,7 +2314,7 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
             if (listsOpen) CalendarLists(model, document, calendarName) { calendarName = it }
         }
         val calRule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
-        val calShape = RoundedCornerShape(8.dp)
+        val calShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)
         // Wraps onto a second line on a narrow screen; one Row squeezed the title down to a stray ".".
         FlowRow(
             Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -2750,12 +2381,12 @@ fun CalendarScreen(model: FaNotesViewModel, onOpenNote: (String) -> Unit, onImpo
                 )
             }
             Row(
-                Modifier.clip(RoundedCornerShape(ch.fasrv.fanotes.desk.CAL_VIEW_RADIUS_DP.dp)).border(1.dp, calRule, RoundedCornerShape(ch.fasrv.fanotes.desk.CAL_VIEW_RADIUS_DP.dp)).padding(2.dp),
+                Modifier.clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CAL_VIEW_RADIUS_DP).dp)).border(1.dp, calRule, RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CAL_VIEW_RADIUS_DP).dp)).padding(2.dp),
             ) {
                 listOf("day" to "Tag", "three" to "3 Tage", "week" to "Woche", "month" to "Monat", "agenda" to "Agenda").forEach { (id, label) ->
                     val active = view == id
                     Box(
-                        Modifier.height(ch.fasrv.fanotes.desk.CAL_TOOL_DP.dp).clip(RoundedCornerShape(8.dp)).background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent).clickable {
+                        Modifier.height(ch.fasrv.fanotes.desk.CAL_TOOL_DP.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).background(if (active) MaterialTheme.colorScheme.primary else Color.Transparent).clickable {
                             view = id
                             if (id == "month") month = YearMonth.from(anchor)
                         }.padding(horizontal = 10.dp),
@@ -3044,7 +2675,7 @@ private fun CalendarMini(
                     Modifier
                         .weight(1f)
                         .height(ch.fasrv.fanotes.desk.CAL_MINI_CELL_DP.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
                         .background(if (selected) LocalStatusInk.current.panelActive else Color.Transparent)
                         .clickable { onSelect(date) },
                     contentAlignment = Alignment.Center,
@@ -3158,7 +2789,7 @@ private fun MonthGrid(
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.CAL_CHIP_RADIUS_DP.dp))
+                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CAL_CHIP_RADIUS_DP).dp))
                                 .background(calendarSwatch(tint).copy(alpha = ch.fasrv.fanotes.desk.CAL_CHIP_ALPHA))
                                 .clickable { onEdit(event, date) }
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -3256,7 +2887,7 @@ private fun DayColumns(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(top = 2.dp)
-                                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.CAL_CHIP_RADIUS_DP.dp))
+                                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CAL_CHIP_RADIUS_DP).dp))
                                         .background(calendarSwatch(tint).copy(alpha = ch.fasrv.fanotes.desk.CAL_CHIP_ALPHA))
                                         .clickable { onEdit(span.event, date) }
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -3382,7 +3013,7 @@ private fun HourColumn(
                         .padding(horizontal = ch.fasrv.fanotes.desk.CAL_EVENT_INSET_DP.dp)
                         .offset(y = top.dp)
                         .height(block.dp)
-                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.CAL_EVENT_RADIUS_DP.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CAL_EVENT_RADIUS_DP).dp))
                         .background(LocalStatusInk.current.panelActive),
                 )
             }
@@ -3414,7 +3045,7 @@ private fun TimedBlock(
     val inset = ch.fasrv.fanotes.desk.CAL_EVENT_INSET_DP.dp
     val columnWidth = width / slice.columns
     val tint = document.calendars.find { it.id == slice.event.calendarId }?.color ?: "#7f6df2"
-    val eventShape = RoundedCornerShape(ch.fasrv.fanotes.desk.CAL_EVENT_RADIUS_DP.dp)
+    val eventShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CAL_EVENT_RADIUS_DP).dp)
     Box(
         Modifier
             .offset { IntOffset((columnWidth * slice.column).roundToPx() + inset.roundToPx(), top.dp.roundToPx()) }
@@ -3806,7 +3437,7 @@ private fun CalendarEventEditor(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scrim = remember { MutableInteractionSource() }
         val card = remember { MutableInteractionSource() }
-        val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.CAL_EDITOR_RADIUS_DP.dp)
+        val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CAL_EDITOR_RADIUS_DP).dp)
         val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
         val ink = LocalStatusInk.current
         val screen = androidx.compose.ui.platform.LocalConfiguration.current
@@ -3975,7 +3606,7 @@ private fun CalEditorInput(
     readOnly: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.CAL_EDITOR_FIELD_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CAL_EDITOR_FIELD_RADIUS_DP).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     Box(
         Modifier
@@ -4018,7 +3649,7 @@ private fun CalEditorAction(
     primary: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.CAL_EDITOR_ACTION_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CAL_EDITOR_ACTION_RADIUS_DP).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val ink = if (primary) MaterialTheme.colorScheme.background else if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
     val fill = if (primary) MaterialTheme.colorScheme.onSurface else Color.Transparent
@@ -4048,9 +3679,9 @@ fun BugReportDialog(model: FaNotesViewModel) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scrim = remember { MutableInteractionSource() }
         val card = remember { MutableInteractionSource() }
-        val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.BUG_REPORT_RADIUS_DP.dp)
-        val fieldShape = RoundedCornerShape(ch.fasrv.fanotes.desk.BUG_REPORT_FIELD_RADIUS_DP.dp)
-        val buttonShape = RoundedCornerShape(ch.fasrv.fanotes.desk.BUG_REPORT_BUTTON_RADIUS_DP.dp)
+        val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.BUG_REPORT_RADIUS_DP).dp)
+        val fieldShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.BUG_REPORT_FIELD_RADIUS_DP).dp)
+        val buttonShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.BUG_REPORT_BUTTON_RADIUS_DP).dp)
         val strong = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA)
         val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
         val ink = LocalStatusInk.current
@@ -4117,7 +3748,7 @@ fun BugReportDialog(model: FaNotesViewModel) {
                     Box(
                         Modifier
                             .size(ch.fasrv.fanotes.desk.BUG_REPORT_CLOSE_DP.dp)
-                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.BUG_REPORT_CLOSE_RADIUS_DP.dp))
+                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.BUG_REPORT_CLOSE_RADIUS_DP).dp))
                             .clickable(onClick = dismiss),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -4260,8 +3891,8 @@ fun FaNotesConfirmDialog(request: PendingConfirm, onConfirm: () -> Unit, onDismi
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scrim = remember { MutableInteractionSource() }
         val card = remember { MutableInteractionSource() }
-        val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.CONFIRM_RADIUS_DP.dp)
-        val buttonShape = RoundedCornerShape(ch.fasrv.fanotes.desk.CONFIRM_BUTTON_RADIUS_DP.dp)
+        val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CONFIRM_RADIUS_DP).dp)
+        val buttonShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CONFIRM_BUTTON_RADIUS_DP).dp)
         Box(
             Modifier
                 .fillMaxSize()
@@ -4308,7 +3939,7 @@ fun FaNotesConfirmDialog(request: PendingConfirm, onConfirm: () -> Unit, onDismi
                     Box(
                         Modifier
                             .size(ch.fasrv.fanotes.desk.CONFIRM_ICON_DP.dp)
-                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.CONFIRM_ICON_RADIUS_DP.dp))
+                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.CONFIRM_ICON_RADIUS_DP).dp))
                             .background(MaterialTheme.colorScheme.error),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -4546,7 +4177,7 @@ fun CardsScreen(model: FaNotesViewModel) {
                 value = card.frontImage?.let { model.readStudyBitmap(it) }?.asImageBitmap()
             }
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(16).dp),
                 tonalElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(min = 220.dp).clickable { showBack = !showBack },
             ) {
@@ -4616,7 +4247,7 @@ fun BooksScreen(model: FaNotesViewModel, onOpen: (String) -> Unit) {
 @Composable
 private fun PathPicker(placeholder: String, options: List<String>, value: String, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)
     Box(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(
             Modifier
@@ -4701,9 +4332,9 @@ fun HistoryDialog(model: FaNotesViewModel, themeId: String) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scrim = remember { MutableInteractionSource() }
         val card = remember { MutableInteractionSource() }
-        val shape = RoundedCornerShape(ch.fasrv.fanotes.vault.HISTORY_DIALOG_RADIUS_DP.dp)
-        val rowShape = RoundedCornerShape(ch.fasrv.fanotes.vault.HISTORY_DIALOG_ROW_RADIUS_DP.dp)
-        val buttonShape = RoundedCornerShape(ch.fasrv.fanotes.desk.BUG_REPORT_BUTTON_RADIUS_DP.dp)
+        val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.vault.HISTORY_DIALOG_RADIUS_DP).dp)
+        val rowShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.vault.HISTORY_DIALOG_ROW_RADIUS_DP).dp)
+        val buttonShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.BUG_REPORT_BUTTON_RADIUS_DP).dp)
         val strong = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA)
         val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
         val ink = LocalStatusInk.current
@@ -4766,7 +4397,7 @@ fun HistoryDialog(model: FaNotesViewModel, themeId: String) {
                     Box(
                         Modifier
                             .size(ch.fasrv.fanotes.desk.BUG_REPORT_CLOSE_DP.dp)
-                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.BUG_REPORT_CLOSE_RADIUS_DP.dp))
+                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.BUG_REPORT_CLOSE_RADIUS_DP).dp))
                             .clickable(onClick = dismiss),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -4993,11 +4624,11 @@ fun FirstRunDialog(
                                 Text(ui(ch.fasrv.fanotes.desk.FIRST_RUN_FOLDER_TITLE), fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.052).em, lineHeight = 34.sp, modifier = Modifier.padding(top = 18.dp))
                                 Text(ch.fasrv.fanotes.desk.firstRunFolderIntro(profile?.title ?: "Schule"), fontSize = 12.sp, lineHeight = 21.sp, color = ink.muted, modifier = Modifier.padding(top = 13.dp).widthIn(max = 540.dp))
                                 Row(
-                                    Modifier.padding(top = 24.dp).heightIn(min = 67.dp).fillMaxWidth().clip(RoundedCornerShape(13.dp)).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(13.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)).padding(horizontal = 13.dp, vertical = 10.dp),
+                                    Modifier.padding(top = 24.dp).heightIn(min = 67.dp).fillMaxWidth().clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(13).dp)).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(13).dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)).padding(horizontal = 13.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(11.dp),
                                 ) {
-                                    Box(Modifier.size(39.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
+                                    Box(Modifier.size(39.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(11).dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
                                         Icon(Icons.Filled.Inbox, contentDescription = null, modifier = Modifier.size(21.dp), tint = accent)
                                     }
                                     Column(Modifier.weight(1f)) {
@@ -5011,7 +4642,7 @@ fun FirstRunDialog(
                                 FirstRunQuiet(ch.fasrv.fanotes.desk.FIRST_RUN_BACK, leading = true) { go(2) }
                             }
                             val picker: @Composable () -> Unit = {
-                                val pickerShape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_PICKER_RADIUS_DP.dp)
+                                val pickerShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_PICKER_RADIUS_DP).dp)
                                 Column(
                                     Modifier.fillMaxWidth().clip(pickerShape).border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA), pickerShape).background(MaterialTheme.colorScheme.surface).padding(18.dp),
                                 ) {
@@ -5029,14 +4660,14 @@ fun FirstRunDialog(
                                                     val on = folder.name in draft.selected
                                                     val subject = Color(ch.fasrv.fanotes.desk.firstRunFolderArgb(folder.color))
                                                     val mark = Color(ch.fasrv.fanotes.desk.firstRunSubjectInk(folder.color, MaterialTheme.colorScheme.onSurface.toArgb()))
-                                                    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_SUBJECT_RADIUS_DP.dp)
-                                                    val checkShape = RoundedCornerShape(6.dp)
+                                                    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_SUBJECT_RADIUS_DP).dp)
+                                                    val checkShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp)
                                                     Row(
                                                         Modifier.weight(1f).heightIn(min = 59.dp).clip(shape).border(1.dp, if (on) subject.copy(alpha = ch.fasrv.fanotes.desk.FIRST_RUN_SUBJECT_LINE) else MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), shape).background(if (on) subject.copy(alpha = ch.fasrv.fanotes.desk.FIRST_RUN_SUBJECT_FILL) else MaterialTheme.colorScheme.surface).clickable { onDraft(ch.fasrv.fanotes.desk.firstRunToggleFolder(draft, folder.name)) }.padding(horizontal = 9.dp, vertical = 7.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(9.dp),
                                                     ) {
-                                                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(subject.copy(alpha = ch.fasrv.fanotes.desk.FIRST_RUN_SUBJECT_FILL)), contentAlignment = Alignment.Center) {
+                                                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp)).background(subject.copy(alpha = ch.fasrv.fanotes.desk.FIRST_RUN_SUBJECT_FILL)), contentAlignment = Alignment.Center) {
                                                             Text(ch.fasrv.fanotes.desk.firstRunFolderMark(folder.name), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = mark)
                                                         }
                                                         Column(Modifier.weight(1f)) {
@@ -5088,7 +4719,7 @@ private fun FirstRunBrand(step: Int, onStep: (Int) -> Unit) {
     val ink = LocalStatusInk.current
     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
         Box(
-            Modifier.size(ch.fasrv.fanotes.desk.FIRST_RUN_LOGO_DP.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_LOGO_RADIUS_DP.dp)).background(MaterialTheme.colorScheme.onSurface),
+            Modifier.size(ch.fasrv.fanotes.desk.FIRST_RUN_LOGO_DP.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_LOGO_RADIUS_DP).dp)).background(MaterialTheme.colorScheme.onSurface),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.FIRST_RUN_LOGO_ICON_DP.dp), tint = MaterialTheme.colorScheme.background)
@@ -5149,7 +4780,7 @@ private fun FirstRunBrand(step: Int, onStep: (Int) -> Unit) {
         }
         val localBorder = Color(ch.fasrv.fanotes.desk.firstRunLocalBorder(ink.success.toArgb(), ch.fasrv.fanotes.desk.firstRunPreviewBorder(LocalDeskThemeId.current)))
         val localInk = Color(ch.fasrv.fanotes.desk.firstRunLocalInk(ink.success.toArgb(), MaterialTheme.colorScheme.onSurface.toArgb()))
-        val localShape = RoundedCornerShape(99.dp)
+        val localShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(99).dp)
         Row(
             Modifier
                 .padding(start = ch.fasrv.fanotes.desk.FIRST_RUN_LOCAL_MARGIN_START_DP.dp)
@@ -5177,7 +4808,7 @@ private fun FirstRunBrand(step: Int, onStep: (Int) -> Unit) {
 @Composable
 private fun FirstRunEyebrow(label: String, accent: Color) {
     Row(
-        Modifier.clip(RoundedCornerShape(99.dp)).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(99.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)).padding(horizontal = 9.dp, vertical = 6.dp),
+        Modifier.clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(99).dp)).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(99).dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)).padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -5188,7 +4819,7 @@ private fun FirstRunEyebrow(label: String, accent: Color) {
 @Composable
 private fun FirstRunChip(label: String, accent: Color) {
     Row(
-        Modifier.clip(RoundedCornerShape(9.dp)).border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), RoundedCornerShape(9.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)).padding(horizontal = 9.dp, vertical = 7.dp),
+        Modifier.clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(9).dp)).border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(9).dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f)).padding(horizontal = 9.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -5233,7 +4864,7 @@ private fun WelcomePreview(modifier: Modifier) {
         bottomEnd = ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_PAPER_RADIUS_BOTTOM_DP.dp,
         bottomStart = ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_PAPER_RADIUS_BOTTOM_DP.dp,
     )
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_RADIUS_DP).dp)
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val windowBorder = Color(ch.fasrv.fanotes.desk.firstRunPreviewWindowBorder(LocalDeskThemeId.current))
     val windowShadow = Color(ch.fasrv.fanotes.desk.firstRunPreviewWindowShadowColor())
@@ -5352,7 +4983,7 @@ private fun WelcomePreview(modifier: Modifier) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_SUBJECT_RADIUS_DP.dp))
+                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_SUBJECT_RADIUS_DP).dp))
                                 .background(if (index == 0) ink.panelActive else Color.Transparent)
                                 .padding(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_SUBJECT_PAD_DP.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -5361,7 +4992,7 @@ private fun WelcomePreview(modifier: Modifier) {
                             Box(
                                 Modifier
                                     .size(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_MARK_DP.dp)
-                                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_MARK_RADIUS_DP.dp))
+                                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_MARK_RADIUS_DP).dp))
                                     .background(Color(marks[index])),
                             )
                             Text(
@@ -5465,7 +5096,7 @@ private fun WelcomePreview(modifier: Modifier) {
                             ),
                         )
                     }
-                    val searchShape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_SEARCH_RADIUS_DP.dp)
+                    val searchShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_SEARCH_RADIUS_DP).dp)
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -5544,7 +5175,7 @@ private fun WelcomePreviewFloat(
     ink: StatusInk,
     modifier: Modifier,
 ) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_FLOAT_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_PREVIEW_FLOAT_RADIUS_DP).dp)
     val shadow = Color(ch.fasrv.fanotes.desk.firstRunPreviewFloatShadowColor())
     Row(
         modifier
@@ -5590,7 +5221,7 @@ private fun FirstRunWritingCopy(accent: Color, onStep: (Int) -> Unit) {
         ch.fasrv.fanotes.desk.FIRST_RUN_WRITING.forEachIndexed { index, (title, detail) ->
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
                 Box(
-                    Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
+                    Modifier.size(36.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(icons[index], contentDescription = null, modifier = Modifier.size(17.dp), tint = accent)
@@ -5618,13 +5249,13 @@ private fun WritingPreview(modifier: Modifier) {
     val sheetPad = ch.fasrv.fanotes.desk.firstRunWritingSheetPad(screen.screenWidthDp, screen.screenHeightDp)
     val sheetMin = ch.fasrv.fanotes.desk.firstRunWritingSheetMinDp(screen.screenWidthDp, screen.screenHeightDp).dp
     val inkHeight = ch.fasrv.fanotes.desk.firstRunWritingInkHeightDp(screen.screenWidthDp, screen.screenHeightDp).dp
-    val frameShape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_FRAME_RADIUS_DP.dp)
+    val frameShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_FRAME_RADIUS_DP).dp)
     val sheetShape = RoundedCornerShape(
         topStart = ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_SHEET_RADIUS_DP.dp,
         topEnd = ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_SHEET_RADIUS_DP.dp,
     )
-    val transcriptShape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_TRANSCRIPT_RADIUS_DP.dp)
-    val labelShape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_SELECTION_LABEL_RADIUS_DP.dp)
+    val transcriptShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_TRANSCRIPT_RADIUS_DP).dp)
+    val labelShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_SELECTION_LABEL_RADIUS_DP).dp)
     val strong = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val panelWash = ink.panelStrong.copy(alpha = ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_FRAME_PANEL_ALPHA)
@@ -5668,7 +5299,7 @@ private fun WritingPreview(modifier: Modifier) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_TOOLBAR_GAP_DP.dp), verticalAlignment = Alignment.CenterVertically) {
-                val markShape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_TOOLBAR_MARK_RADIUS_DP.dp)
+                val markShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_TOOLBAR_MARK_RADIUS_DP).dp)
                 Box(
                     Modifier.size(ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_TOOLBAR_MARK_DP.dp).clip(markShape).border(1.dp, rule, markShape).background(accent.copy(alpha = ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_TOOLBAR_DOT_ALPHA)),
                     contentAlignment = Alignment.Center,
@@ -5843,7 +5474,7 @@ private fun WritingPreview(modifier: Modifier) {
                 }
                 val handle = ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_SELECTION_HANDLE_DP.dp
                 val outset = ch.fasrv.fanotes.desk.FIRST_RUN_WRITING_SELECTION_HANDLE_OUTSET_DP.dp
-                val handleShape = RoundedCornerShape(1.dp)
+                val handleShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(1).dp)
                 Box(Modifier.align(Alignment.TopStart).offset(x = -outset, y = -outset).size(handle).clip(handleShape).border(1.dp, accent, handleShape).background(Color.White))
                 Box(Modifier.align(Alignment.BottomEnd).offset(x = outset, y = outset).size(handle).clip(handleShape).border(1.dp, accent, handleShape).background(Color.White))
                 Text(
@@ -5868,7 +5499,7 @@ private fun WritingPreview(modifier: Modifier) {
 
 @Composable
 private fun FirstRunContinue(label: String, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_CONTINUE_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_CONTINUE_RADIUS_DP).dp)
     Row(
         Modifier.height(ch.fasrv.fanotes.desk.FIRST_RUN_CONTINUE_DP.dp).widthIn(min = 160.dp).clip(shape).background(MaterialTheme.colorScheme.onSurface).clickable(onClick = onClick).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -5882,7 +5513,7 @@ private fun FirstRunContinue(label: String, onClick: () -> Unit) {
 @Composable
 private fun FirstRunQuiet(label: String, leading: Boolean = false, onClick: () -> Unit) {
     Row(
-        Modifier.height(34.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 7.dp),
+        Modifier.height(34.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).clickable(onClick = onClick).padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -5923,12 +5554,12 @@ private fun FirstRunProfileCard(
         "private" to Icons.Filled.Home,
         "work" to Icons.Filled.Work,
     )
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.FIRST_RUN_PROFILE_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.FIRST_RUN_PROFILE_RADIUS_DP).dp)
     Row(
         modifier.heightIn(min = ch.fasrv.fanotes.desk.FIRST_RUN_PROFILE_MIN_DP.dp).clip(shape).border(1.dp, if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f) else MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), shape).background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface).clickable(onClick = onPick).padding(21.dp),
         horizontalArrangement = Arrangement.spacedBy(13.dp),
     ) {
-        Box(Modifier.size(45.dp).clip(RoundedCornerShape(13.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(45.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(13).dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)), contentAlignment = Alignment.Center) {
             Icon(icons[profile.id] ?: Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(23.dp), tint = accent)
         }
         Column(Modifier.weight(1f)) {
@@ -6121,8 +5752,8 @@ private fun SyncCardAction(label: String, onClick: () -> Unit) {
         color = if (hot) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.muted,
         modifier = Modifier
             .heightIn(min = 24.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
+            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
             .background(if (hot) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
             .hoverable(interaction)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
@@ -6133,14 +5764,14 @@ private fun SyncCardAction(label: String, onClick: () -> Unit) {
 
 @Composable
 private fun AiStep(number: Int, title: String, detail: String, content: @Composable () -> Unit) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.AI_STEP_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.AI_STEP_RADIUS_DP).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     Column(
         Modifier.fillMaxWidth().clip(shape).border(1.dp, rule, shape).background(LocalStatusInk.current.panelStrong.copy(alpha = 0.76f)).padding(13.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.padding(bottom = 12.dp)) {
             Box(
-                Modifier.size(25.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.onSurface),
+                Modifier.size(25.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).background(MaterialTheme.colorScheme.onSurface),
                 contentAlignment = Alignment.Center,
             ) {
                 Text("$number", fontSize = 12.sp, color = MaterialTheme.colorScheme.background)
@@ -6178,7 +5809,7 @@ private fun AiChoiceGrid(count: Int, minColumns: Int, forcedColumns: Int = 0, it
 
 @Composable
 private fun AiChoiceCard(title: String, detail: String, badge: String, selected: Boolean, minDp: Int, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.AI_CARD_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.AI_CARD_RADIUS_DP).dp)
     val accent = Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f))
     val border = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.52f) else MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val fill = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.17f) else MaterialTheme.colorScheme.background.copy(alpha = 0.63f)
@@ -6186,7 +5817,7 @@ private fun AiChoiceCard(title: String, detail: String, badge: String, selected:
         Modifier.fillMaxWidth().heightIn(min = minDp.dp).clip(shape).border(1.dp, border, shape).background(fill).clickable(onClick = onClick).padding(horizontal = 7.dp, vertical = 9.dp),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            Box(Modifier.size(27.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(27.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.11f)), contentAlignment = Alignment.Center) {
                 if (selected) Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(14.dp), tint = accent) else Spacer(Modifier.size(14.dp))
             }
             Column(Modifier.weight(1f)) {
@@ -6202,7 +5833,7 @@ private fun AiChoiceCard(title: String, detail: String, badge: String, selected:
 
 @Composable
 private fun AiPanelButton(label: String, primary: Boolean, enabled: Boolean = true, minWidth: Int = 0, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(6.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp)
     val fill = if (primary) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.panelStrong
     val ink = if (primary) MaterialTheme.colorScheme.background else LocalStatusInk.current.soft
     val border = if (primary) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA)
@@ -6230,7 +5861,7 @@ private fun AiSegment(label: String, selected: Boolean, onClick: () -> Unit) {
         color = if (selected) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.muted,
         modifier = Modifier
             .height(27.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
             .background(if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp)
@@ -6247,7 +5878,7 @@ private fun AiField(
     password: Boolean = false,
     minLines: Int = 1,
 ) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.AI_FIELD_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.AI_FIELD_RADIUS_DP).dp)
     var focused by remember { mutableStateOf(false) }
     val border = if (focused) {
         MaterialTheme.colorScheme.primary
@@ -6325,7 +5956,7 @@ fun AiScreen(model: FaNotesViewModel) {
             val viewportWidth = maxWidth.value.toInt().coerceAtLeast(0)
             val viewportHeight = maxHeight.value.toInt().coerceAtLeast(0)
             val panel = ch.fasrv.fanotes.desk.aiPanelSize(viewportWidth, viewportHeight)
-            val panelShape = RoundedCornerShape(panel.radiusDp.dp)
+            val panelShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(panel.radiusDp).dp)
             val panelRule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
             Box(
                 Modifier
@@ -6356,7 +5987,7 @@ fun AiScreen(model: FaNotesViewModel) {
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Box(
-                Modifier.size(ch.fasrv.fanotes.desk.AI_MARK_DP.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.AI_MARK_RADIUS_DP.dp)).background(MaterialTheme.colorScheme.onSurface),
+                Modifier.size(ch.fasrv.fanotes.desk.AI_MARK_DP.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.AI_MARK_RADIUS_DP).dp)).background(MaterialTheme.colorScheme.onSurface),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.AI_MARK_ICON_DP.dp), tint = MaterialTheme.colorScheme.background)
@@ -6367,7 +5998,7 @@ fun AiScreen(model: FaNotesViewModel) {
                 Text(ui(ch.fasrv.fanotes.desk.AI_PANEL_DETAIL), fontSize = 12.sp, color = LocalStatusInk.current.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
             }
             Box(
-                Modifier.size(34.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = !busy, onClick = dismiss),
+                Modifier.size(34.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp)).clickable(enabled = !busy, onClick = dismiss),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(Icons.Filled.Close, contentDescription = ui(ch.fasrv.fanotes.desk.AI_CLOSE), modifier = Modifier.size(18.dp), tint = LocalStatusInk.current.muted)
@@ -6429,7 +6060,7 @@ fun AiScreen(model: FaNotesViewModel) {
                             Box(Modifier.weight(1f)) {
                                 AiField("Modell", setting("model"), { model.updateDesk("ai-$provider-model", it) }, hint = "Modell auswählen …")
                             }
-                            val refreshShape = RoundedCornerShape(ch.fasrv.fanotes.desk.AI_FIELD_RADIUS_DP.dp)
+                            val refreshShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.AI_FIELD_RADIUS_DP).dp)
                             Box(
                                 Modifier
                                     .padding(bottom = 0.dp)
@@ -6450,8 +6081,8 @@ fun AiScreen(model: FaNotesViewModel) {
                                     .fillMaxWidth()
                                     .padding(top = 9.dp)
                                     .heightIn(min = 43.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (chosen) 0.14f else 0f), RoundedCornerShape(9.dp))
+                                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(9).dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = if (chosen) 0.14f else 0f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(9).dp))
                                     .background(MaterialTheme.colorScheme.primary.copy(alpha = if (chosen) 0.085f else 0f))
                                     .clickable { model.updateDesk("ai-$provider-model", listed.key) }
                                     .padding(horizontal = 9.dp, vertical = 7.dp),
@@ -6773,9 +6404,9 @@ fun AiScreen(model: FaNotesViewModel) {
                                     Box(
                                         Modifier
                                             .size(taskChrome.boxDp.dp)
-                                            .clip(RoundedCornerShape(3.dp))
+                                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(3).dp))
                                             .background(if (taskLine.checked) link else Color.Transparent)
-                                            .border(1.5.dp, link, RoundedCornerShape(3.dp)),
+                                            .border(1.5.dp, link, RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(3).dp)),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         if (taskLine.checked) {
@@ -6858,7 +6489,7 @@ fun AiScreen(model: FaNotesViewModel) {
                     }
                     if (preview != null) {
                         Row(
-                            Modifier.padding(start = 12.dp).clip(RoundedCornerShape(8.dp)).border(1.dp, panelRule, RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surface).padding(2.dp),
+                            Modifier.padding(start = 12.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).border(1.dp, panelRule, RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp)).background(MaterialTheme.colorScheme.surface).padding(2.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             AiSegment("Schön", pretty) { pretty = true }
@@ -7228,7 +6859,7 @@ private fun SettingSlider(value: Float, min: Float, max: Float, step: Float, suf
     } else {
         Modifier.width(ch.fasrv.fanotes.desk.RANGE_SETTING_WIDTH_DP.dp)
     }
-    val valueShape = RoundedCornerShape(ch.fasrv.fanotes.desk.RANGE_SETTING_VALUE_RADIUS_DP.dp)
+    val valueShape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.RANGE_SETTING_VALUE_RADIUS_DP).dp)
     Row(
         width,
         verticalAlignment = Alignment.CenterVertically,
@@ -7363,8 +6994,8 @@ private fun TabletButtonMap(raw: String?, modifier: Modifier = Modifier, onChang
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(ch.fasrv.fanotes.input.TABLET_GROUP_RADIUS_DP.dp))
-                    .border(1.dp, rule, RoundedCornerShape(ch.fasrv.fanotes.input.TABLET_GROUP_RADIUS_DP.dp))
+                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.input.TABLET_GROUP_RADIUS_DP).dp))
+                    .border(1.dp, rule, RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.input.TABLET_GROUP_RADIUS_DP).dp))
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = ch.fasrv.fanotes.input.TABLET_GROUP_FILL_ALPHA))
                     .padding(ch.fasrv.fanotes.input.TABLET_GROUP_PAD_DP.dp),
                 verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.input.TABLET_GROUP_GAP_DP.dp),
@@ -7396,8 +7027,8 @@ private fun TabletButtonMap(raw: String?, modifier: Modifier = Modifier, onChang
                                 modifier = Modifier
                                     .width(ch.fasrv.fanotes.input.TABLET_ACTION_WIDTH_DP.dp)
                                     .height(31.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA), RoundedCornerShape(7.dp))
+                                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(7).dp))
+                                    .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(7).dp))
                                     .background(MaterialTheme.colorScheme.surface)
                                     .clickable { open = true }
                                     .wrapContentHeight(Alignment.CenterVertically)
@@ -7431,7 +7062,7 @@ internal fun SettingCard(
     action: (@Composable () -> Unit)? = null,
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.SETTING_CARD_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTING_CARD_RADIUS_DP).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val accent = Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f))
     Column(
@@ -7601,7 +7232,7 @@ private fun ThemeChoiceButton(
 ) {
     val swatch = ch.fasrv.fanotes.desk.themeSwatch(choice.id)
     val accent = Color(android.graphics.Color.parseColor(ch.fasrv.fanotes.desk.DEFAULT_ACCENT))
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.THEME_CHOICE_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.THEME_CHOICE_RADIUS_DP).dp)
     val border = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.48f) else MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     Row(
         modifier
@@ -7617,8 +7248,8 @@ private fun ThemeChoiceButton(
         Box(
             Modifier
                 .size(width = ch.fasrv.fanotes.desk.THEME_PREVIEW_W_DP.dp, height = ch.fasrv.fanotes.desk.THEME_PREVIEW_H_DP.dp)
-                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.THEME_PREVIEW_RADIUS_DP.dp))
-                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA), RoundedCornerShape(ch.fasrv.fanotes.desk.THEME_PREVIEW_RADIUS_DP.dp))
+                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.THEME_PREVIEW_RADIUS_DP).dp))
+                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.THEME_PREVIEW_RADIUS_DP).dp))
                 .background(Color(android.graphics.Color.parseColor(swatch.background))),
         ) {
             if (swatch.split) {
@@ -7641,7 +7272,7 @@ private fun ThemeChoiceButton(
                     .padding(start = 4.dp)
                     .width(5.dp)
                     .height(18.dp)
-                    .clip(RoundedCornerShape(3.dp))
+                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(3).dp))
                     .background(accent),
             )
         }
@@ -7699,9 +7330,9 @@ private fun SettingSegments(options: List<Pair<String, String>>, selected: Strin
             Box(
                 Modifier
                     .heightIn(min = hit.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
                     .background(if (on) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
-                    .border(1.dp, if (on) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f) else Color.Transparent, RoundedCornerShape(6.dp))
+                    .border(1.dp, if (on) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f) else Color.Transparent, RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
                     .selectable(selected = on, role = androidx.compose.ui.semantics.Role.RadioButton) { onPick(id) }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center,
@@ -7720,7 +7351,7 @@ private fun SettingSegments(options: List<Pair<String, String>>, selected: Strin
 @Composable
 private fun SettingsSearchField(query: String, onQuery: (String) -> Unit) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.SETTINGS_SEARCH_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_SEARCH_RADIUS_DP).dp)
     val accent = MaterialTheme.colorScheme.primary
     val readable = Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f))
     Row(
@@ -7782,7 +7413,7 @@ private fun SettingsSearchField(query: String, onQuery: (String) -> Unit) {
             Box(
                 Modifier
                     .size(ch.fasrv.fanotes.desk.SETTINGS_SEARCH_CLEAR_DP.dp)
-                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SETTINGS_SEARCH_CLEAR_RADIUS_DP.dp))
+                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_SEARCH_CLEAR_RADIUS_DP).dp))
                     .background(if (hot) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
                     .hoverable(clear)
                     .clickable(interactionSource = clear, indication = null, onClickLabel = ch.fasrv.fanotes.desk.SETTINGS_SEARCH_CLEAR) { onQuery("") },
@@ -7825,7 +7456,7 @@ private fun SettingsNavIconButton(
         Modifier
             .fillMaxWidth()
             .heightIn(min = ch.fasrv.fanotes.desk.SETTINGS_NAV_ROW_DP.dp)
-            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SETTINGS_NAV_RADIUS_DP.dp))
+            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_NAV_RADIUS_DP).dp))
             .background(if (active) LocalStatusInk.current.panelActive else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(ch.fasrv.fanotes.desk.SETTINGS_NAV_NARROW_BUTTON_PAD_DP.dp),
@@ -7847,7 +7478,7 @@ private fun SyncAccountCallout(
     actions: (@Composable () -> Unit)? = null,
 ) {
     val accent = Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f))
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.sync.SYNC_CALLOUT_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.sync.SYNC_CALLOUT_RADIUS_DP).dp)
     val layout = ch.fasrv.fanotes.desk.settingCalloutLayout(viewportWidth)
     val cross = if (layout.alignItems == ch.fasrv.fanotes.desk.SETTING_CALLOUT_ALIGN_NARROW) {
         Alignment.Top
@@ -7898,7 +7529,7 @@ private fun SyncAccountCallout(
 @Composable
 private fun RowScope.SyncCalloutBody(accent: Color) {
     Box(
-        Modifier.size(ch.fasrv.fanotes.sync.SYNC_CALLOUT_ICON_DP.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+        Modifier.size(ch.fasrv.fanotes.sync.SYNC_CALLOUT_ICON_DP.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(Icons.Filled.Cloud, contentDescription = null, modifier = Modifier.size(18.dp), tint = accent)
@@ -7911,7 +7542,7 @@ private fun RowScope.SyncCalloutBody(accent: Color) {
 
 @Composable
 internal fun SyncModeSwitch(register: Boolean, onRegister: (Boolean) -> Unit) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.sync.SYNC_MODE_TRACK_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.sync.SYNC_MODE_TRACK_RADIUS_DP).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     Row(
         Modifier.clip(shape).border(1.dp, rule, shape).background(MaterialTheme.colorScheme.surface).padding(2.dp),
@@ -7919,7 +7550,7 @@ internal fun SyncModeSwitch(register: Boolean, onRegister: (Boolean) -> Unit) {
     ) {
         listOf(false to ch.fasrv.fanotes.sync.SYNC_ACCOUNT_LOGIN, true to ch.fasrv.fanotes.sync.SYNC_ACCOUNT_REGISTER).forEach { (flag, label) ->
             val on = register == flag
-            val chip = RoundedCornerShape(ch.fasrv.fanotes.sync.SYNC_MODE_RADIUS_DP.dp)
+            val chip = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.sync.SYNC_MODE_RADIUS_DP).dp)
             Box(
                 Modifier.height(ch.fasrv.fanotes.sync.SYNC_MODE_DP.dp).clip(chip).background(if (on) LocalStatusInk.current.panelStrong else Color.Transparent).clickable { onRegister(flag) }.padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center,
@@ -7958,7 +7589,7 @@ internal fun SyncSignInFields(model: FaNotesViewModel, register: Boolean) {
         val problem = localError
         if (!problem.isNullOrBlank()) Text(ui(problem), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
-            val shape = RoundedCornerShape(6.dp)
+            val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp)
             Box(
                 Modifier.height(31.dp).alpha(if (canSubmit) 1f else 0.45f).clip(shape).background(MaterialTheme.colorScheme.onSurface).clickable(enabled = canSubmit) {
                     val error = ch.fasrv.fanotes.sync.syncAccountSubmitError(register, password, repeat)
@@ -7992,7 +7623,7 @@ private fun SyncFormField(
     placeholder: String = "",
     password: Boolean = false,
 ) {
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.sync.SYNC_FORM_FIELD_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.sync.SYNC_FORM_FIELD_RADIUS_DP).dp)
     val strong = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA)
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(ui(label), fontSize = 12.sp, fontWeight = FontWeight(650), color = LocalStatusInk.current.soft)
@@ -8031,7 +7662,7 @@ fun SettingsScreen(model: FaNotesViewModel, onSync: () -> Unit, onOpenVault: () 
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val viewportWidth = maxWidth.value.roundToInt()
             val panel = ch.fasrv.fanotes.desk.settingsModalSize(viewportWidth, maxHeight.value.roundToInt())
-            val shape = RoundedCornerShape(panel.radiusDp.dp)
+            val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(panel.radiusDp).dp)
             Box(
                 Modifier
                     .fillMaxSize()
@@ -8137,7 +7768,7 @@ private fun SettingsPage(
                 Box(
                     Modifier
                         .size(ch.fasrv.fanotes.desk.SETTINGS_BRAND_DP.dp)
-                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SETTINGS_BRAND_RADIUS_DP.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_BRAND_RADIUS_DP).dp))
                         .background(MaterialTheme.colorScheme.onSurface),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -8182,7 +7813,7 @@ private fun SettingsPage(
                                 Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = ch.fasrv.fanotes.desk.SETTINGS_NAV_ROW_DP.dp)
-                                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SETTINGS_NAV_RADIUS_DP.dp))
+                                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_NAV_RADIUS_DP).dp))
                                     .clickable {
                                         section = item.section
                                         scrollTarget = item.target
@@ -8245,7 +7876,7 @@ private fun SettingsPage(
                                 .fillMaxWidth()
                                 .padding(bottom = 2.dp)
                                 .heightIn(min = ch.fasrv.fanotes.desk.SETTINGS_NAV_ROW_DP.dp)
-                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SETTINGS_NAV_RADIUS_DP.dp))
+                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_NAV_RADIUS_DP).dp))
                                 .background(if (active) LocalStatusInk.current.panelActive else Color.Transparent)
                                 .clickable { section = item.id }
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
@@ -8285,7 +7916,7 @@ private fun SettingsPage(
                     Box(
                         Modifier
                             .size(ch.fasrv.fanotes.desk.SETTINGS_HEADING_ICON_DP.dp)
-                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SETTINGS_HEADING_ICON_RADIUS_DP.dp))
+                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_HEADING_ICON_RADIUS_DP).dp))
                             .background(MaterialTheme.colorScheme.onSurface),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -8705,7 +8336,7 @@ private fun SettingsPage(
                                             .padding(top = 4.dp)
                                             .fillMaxWidth()
                                             .height(4.dp)
-                                            .clip(RoundedCornerShape(2.dp))
+                                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(2).dp))
                                             .background(LocalStatusInk.current.muted.copy(alpha = 0.2f)),
                                     ) {
                                         Box(
@@ -8931,7 +8562,7 @@ private fun SettingsPage(
                 Box(
                     Modifier
                         .height(31.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
                         .background(MaterialTheme.colorScheme.onSurface)
                         .clickable(onClick = onClose)
                         .padding(horizontal = 12.dp),
@@ -8983,8 +8614,8 @@ fun NoteTagBar(model: FaNotesViewModel) {
                     fontSize = 12.sp,
                     modifier = Modifier
                         .padding(end = 6.dp)
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), androidx.compose.foundation.shape.RoundedCornerShape(99.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), androidx.compose.foundation.shape.RoundedCornerShape(99.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), androidx.compose.foundation.shape.RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(99).dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), androidx.compose.foundation.shape.RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(99).dp))
                         .clickable(onClickLabel = ui("Tag entfernen")) { model.setNoteTags(tags.filter { it != tag }) }
                         .padding(horizontal = 7.dp, vertical = 4.dp),
                 )
@@ -9006,7 +8637,7 @@ fun NoteTagBar(model: FaNotesViewModel) {
                     fontSize = 12.sp,
                     modifier = Modifier
                         .padding(end = 8.dp)
-                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), androidx.compose.foundation.shape.RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
                         .clickable(
                             onClickLabel = if (backupPolicy.restore) {
                                 "Backup: weiteres Backup oder wiederherstellen"
@@ -9063,7 +8694,7 @@ private fun PaperStylePicker(style: String, onSelect: (String) -> Unit) {
             ui(current),
             fontSize = 12.sp,
             modifier = Modifier
-                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f), androidx.compose.foundation.shape.RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
                 .clickable(onClickLabel = ui("Notizhintergrund: $current")) { open = true }
                 .padding(horizontal = 8.dp, vertical = 6.dp),
         )
@@ -9547,7 +9178,7 @@ fun Inspector(model: FaNotesViewModel, onOpen: (String) -> Unit) {
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier
                         .height(ch.fasrv.fanotes.desk.INSPECTOR_TAB_DP.dp)
-                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.INSPECTOR_TAB_RADIUS_DP.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.INSPECTOR_TAB_RADIUS_DP).dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant)
                         .padding(horizontal = 7.dp)
                         .wrapContentHeight(Alignment.CenterVertically),
@@ -9575,7 +9206,7 @@ fun Inspector(model: FaNotesViewModel, onOpen: (String) -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = ch.fasrv.fanotes.desk.INSPECTOR_OUTLINE_DP.dp)
-                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.INSPECTOR_OUTLINE_RADIUS_DP.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.INSPECTOR_OUTLINE_RADIUS_DP).dp))
                         .clickable { model.jumpToOutline(heading.line) }
                         .padding(start = ch.fasrv.fanotes.desk.outlineIndentDp(heading.level).dp, end = 7.dp)
                         .wrapContentHeight(Alignment.CenterVertically),
@@ -9594,12 +9225,12 @@ fun Inspector(model: FaNotesViewModel, onOpen: (String) -> Unit) {
                     Column(
                         Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.INSPECTOR_STAT_RADIUS_DP.dp))
+                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.INSPECTOR_STAT_RADIUS_DP).dp))
                             .background(LocalStatusInk.current.panelStrong.copy(alpha = 0.72f))
                             .border(
                                 1.dp,
                                 MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA),
-                                RoundedCornerShape(ch.fasrv.fanotes.desk.INSPECTOR_STAT_RADIUS_DP.dp),
+                                RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.INSPECTOR_STAT_RADIUS_DP).dp),
                             )
                             .padding(horizontal = 6.dp, vertical = 7.dp),
                     ) {
@@ -9643,7 +9274,7 @@ fun Inspector(model: FaNotesViewModel, onOpen: (String) -> Unit) {
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier
-                                .background(LocalStatusInk.current.panelActive, androidx.compose.foundation.shape.RoundedCornerShape(99.dp))
+                                .background(LocalStatusInk.current.panelActive, androidx.compose.foundation.shape.RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(99).dp))
                                 .padding(horizontal = 7.dp, vertical = 4.dp),
                         )
                     }
@@ -9657,9 +9288,9 @@ fun Inspector(model: FaNotesViewModel, onOpen: (String) -> Unit) {
                 Modifier
                     .fillMaxWidth()
                     .padding(top = 14.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp))
                     .background(MaterialTheme.colorScheme.surface)
-                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.1f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp))
                     .padding(10.dp),
             ) {
                 Text(ui("Local first"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = LocalStatusInk.current.soft)
@@ -9717,7 +9348,7 @@ fun CommandPalette(
         }
         onDismiss()
     }
-    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.PALETTE_RADIUS_DP.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.PALETTE_RADIUS_DP).dp)
     val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     val strong = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA)
     Column(
@@ -9795,7 +9426,7 @@ fun CommandPalette(
             Box(
                 Modifier
                     .size(ch.fasrv.fanotes.desk.PALETTE_CLOSE_DP.dp)
-                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.PALETTE_CLOSE_RADIUS_DP.dp))
+                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.PALETTE_CLOSE_RADIUS_DP).dp))
                     .clickable(onClickLabel = ui("Schliessen"), onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
@@ -9844,7 +9475,7 @@ fun CommandPalette(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = maxOf(if (note != null) ch.fasrv.fanotes.desk.PALETTE_NOTE_DP else ch.fasrv.fanotes.desk.PALETTE_ROW_DP, if (LocalTouch.current.large) ch.fasrv.fanotes.desk.TOUCH_MIN_DP else 0).dp)
-                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.PALETTE_ROW_RADIUS_DP.dp))
+                            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.PALETTE_ROW_RADIUS_DP).dp))
                             .background(if (index == selected) MaterialTheme.colorScheme.surfaceVariant else androidx.compose.ui.graphics.Color.Transparent)
                             .clickable { openRow(index, false) }
                             .padding(
@@ -9865,12 +9496,12 @@ fun CommandPalette(
                         Box(
                             Modifier
                                 .size(ch.fasrv.fanotes.desk.PALETTE_ICON_DP.dp)
-                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.PALETTE_ICON_RADIUS_DP.dp))
+                                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.PALETTE_ICON_RADIUS_DP).dp))
                                 .background(MaterialTheme.colorScheme.surface)
                                 .border(
                                     1.dp,
                                     if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else rule,
-                                    RoundedCornerShape(ch.fasrv.fanotes.desk.PALETTE_ICON_RADIUS_DP.dp),
+                                    RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.PALETTE_ICON_RADIUS_DP).dp),
                                 ),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -9906,9 +9537,9 @@ fun CommandPalette(
                                 fontSize = 12.sp,
                                 color = LocalStatusInk.current.muted,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.PALETTE_KBD_RADIUS_DP.dp))
+                                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.PALETTE_KBD_RADIUS_DP).dp))
                                     .background(MaterialTheme.colorScheme.surface)
-                                    .border(1.dp, strong, RoundedCornerShape(ch.fasrv.fanotes.desk.PALETTE_KBD_RADIUS_DP.dp))
+                                    .border(1.dp, strong, RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.PALETTE_KBD_RADIUS_DP).dp))
                                     .padding(horizontal = 6.dp, vertical = 3.dp),
                             )
                         }
