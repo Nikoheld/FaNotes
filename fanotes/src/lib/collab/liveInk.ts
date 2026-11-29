@@ -50,6 +50,39 @@ export const contentIdOf = (stroke: InkLike) => {
   return `f${fnv([points.length, round(first?.x), round(first?.y), round(mid?.x), round(mid?.y), round(last?.x), round(last?.y), round(sum), stroke.color ?? '', stroke.baseWidth ?? stroke.width ?? ''].join('|'))}`
 }
 
+/** Two copies of one stroke: a file may store points a little rounded (v2 packs them to 1/65535). */
+const TOLERANCE = 3e-4
+const shapeOf = (stroke: InkLike) => `${String(stroke.color ?? '')}|${Array.isArray(stroke.points) ? stroke.points.length : 0}`
+
+export const sameStroke = (left: InkLike, right: InkLike) => {
+  if (shapeOf(left) !== shapeOf(right)) return false
+  const a = left.points
+  const b = right.points
+  if (!a.length) return true
+  for (const index of [0, a.length >> 1, a.length - 1]) {
+    if (Math.abs(a[index].x - b[index].x) > TOLERANCE || Math.abs(a[index].y - b[index].y) > TOLERANCE) return false
+  }
+  return true
+}
+
+const cell = (stroke: InkLike, x: number, y: number) => `l${fnv(`${shapeOf(stroke)}|${Math.floor(x * 1000)}|${Math.floor(y * 1000)}`)}`
+
+/** The rounding-proof id of a stroke (colour, point count, first point on a 1/1000 grid). */
+export const looseIdOf = (stroke: InkLike) => {
+  const first = stroke.points?.[0]
+  return cell(stroke, Number(first?.x) || 0, Number(first?.y) || 0)
+}
+
+/** Every loose id a slightly rounded copy of this stroke can have (an erase marks them all). */
+export const looseIdsAround = (stroke: InkLike) => {
+  const first = stroke.points?.[0]
+  const x = Number(first?.x) || 0
+  const y = Number(first?.y) || 0
+  const ids = new Set<string>()
+  for (const dx of [-1e-4, 1e-4]) for (const dy of [-1e-4, 1e-4]) ids.add(cell(stroke, x + dx, y + dy))
+  return [...ids]
+}
+
 const randomId = () => {
   const bytes = new Uint8Array(9)
   globalThis.crypto.getRandomValues(bytes)
@@ -186,9 +219,31 @@ export class LiveInk<S extends InkLike> {
   attach(local: readonly S[]): S[] {
     const entries = this.assign(local, true)
     const present = new Set(entries.map((entry) => entry.id))
+    // A stroke drawn live has a random id in the document, and the file it was saved into has none (and may hold
+    // its points a little rounded): after a restart its content id differs. It is matched by shape instead, so it
+    // never comes back as a second copy.
+    const pool = new Map<string, Array<{ id: string; stroke: S }>>()
+    this.strokes.forEach((entry, id) => {
+      if (present.has(id)) return
+      const stroke = this.read(id, entry)
+      if (!stroke) return
+      const key = shapeOf(stroke)
+      pool.set(key, [...(pool.get(key) ?? []), { id, stroke }])
+    })
     this.doc.transact(() => {
-      for (const { id, stroke } of entries) {
+      for (const entry of entries) {
+        const { id, stroke } = entry
         if (this.strokes.has(id) || this.dead.has(id)) continue
+        // Erased elsewhere (an erase marks the loose ids of the stroke too).
+        if (this.dead.has(looseIdOf(stroke))) continue
+        const candidates = pool.get(shapeOf(stroke))
+        const index = candidates ? candidates.findIndex((candidate) => sameStroke(candidate.stroke, stroke)) : -1
+        if (candidates && index >= 0) {
+          const [twin] = candidates.splice(index, 1)
+          this.ids.set(stroke, twin.id)
+          entry.id = twin.id
+          continue
+        }
         this.put(id, stroke, this.order += 1)
       }
     }, INK_LOCAL)
@@ -259,9 +314,11 @@ export class LiveInk<S extends InkLike> {
     }
 
     this.doc.transact(() => {
-      for (const { id } of removedById.values()) {
+      for (const { id, stroke } of removedById.values()) {
         this.strokes.delete(id)
         this.dead.set(id, true)
+        // What a copy of this stroke read from a file is known by (a device that saved it, then went offline).
+        for (const loose of looseIdsAround(stroke)) if (!this.dead.has(loose)) this.dead.set(loose, true)
       }
       for (const { id, stroke } of moves) {
         const entry = this.strokes.get(id)
@@ -308,6 +365,39 @@ export class LiveInk<S extends InkLike> {
       else added.push(stroke)
     }
     if (added.length || removed.length || replaced.length) this.onRemote({ added, removed, replaced })
+  }
+
+  /** Loose ids of the strokes in the document (the ink basis: what both a file and the share hold). */
+  looseIds(): string[] {
+    return this.current().map((stroke) => looseIdOf(stroke))
+  }
+
+  /**
+   * Strokes erased while no session ran: in `basis` (both had them at the last sync) but gone from the local copy.
+   * They are erased in the document too. Call before attach.
+   */
+  eraseMissing(local: readonly S[], basis: ReadonlySet<string>) {
+    if (!basis.size) return 0
+    const byShape = new Map<string, S[]>()
+    for (const stroke of local) byShape.set(shapeOf(stroke), [...(byShape.get(shapeOf(stroke)) ?? []), stroke])
+    const gone: Array<{ id: string; stroke: S }> = []
+    this.strokes.forEach((entry, id) => {
+      const stroke = this.read(id, entry)
+      if (!stroke) return
+      if (!looseIdsAround(stroke).some((loose) => basis.has(loose))) return
+      if ((byShape.get(shapeOf(stroke)) ?? []).some((candidate) => sameStroke(candidate, stroke))) return
+      gone.push({ id, stroke })
+    })
+    if (!gone.length) return 0
+    this.doc.transact(() => {
+      for (const { id, stroke } of gone) {
+        this.strokes.delete(id)
+        this.dead.set(id, true)
+        for (const loose of looseIdsAround(stroke)) this.dead.set(loose, true)
+        this.known.delete(id)
+      }
+    }, INK_LOCAL)
+    return gone.length
   }
 
   /** Called by the board after it applied a remote change, so its next push does not echo it back. */

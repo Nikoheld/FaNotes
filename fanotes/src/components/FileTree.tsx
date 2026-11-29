@@ -1504,7 +1504,7 @@ export const FileTree = memo(function FileTree({
               <span className="file-tree__menu-separator" role="separator" />
             </>
           )}
-          {onShare && (contextMenu.entry.kind === 'folder' || (!isPdfEntry(contextMenu.entry) && !officeKindOf(contextMenu.entry) && !isStoryEntry(contextMenu.entry))) && (
+          {onShare && (contextMenu.entry.kind === 'folder' || !isStoryEntry(contextMenu.entry)) && (
             <>
               {renderDisclosure('share', <Share2 aria-hidden="true" size={15} />, 'Teilen', (
                 <>

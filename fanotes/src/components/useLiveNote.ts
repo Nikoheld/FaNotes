@@ -22,7 +22,9 @@ const RETRY_OFFLINE_MS = 30_000
  * Joins the open note for live co-editing when it belongs to an accepted share or an editable link
  * share. Everything else (Yjs, the editor binding) is loaded on demand, so unshared notes pay nothing.
  */
-export function useLiveNote(path: string | null, content: string, onDiverged?: (copyPath: string) => void): LiveNoteState {
+export function useLiveNote(path: string | null, content: string, onDiverged?: (copyPath: string) => void, options: { text?: boolean } = {}): LiveNoteState {
+  // A view without a text editor (a PDF note): a link share then only binds the ink, the file stays in sync by itself.
+  const textEditor = options.text !== false
   const sharesState = useSyncExternalStore(userShares.subscribe, userShares.getState)
   const linkState = useSyncExternalStore(publicShareLive.subscribe, publicShareLive.getState)
   void sharesState
@@ -30,7 +32,7 @@ export function useLiveNote(path: string | null, content: string, onDiverged?: (
   const linkInfo = path ? publicShareLive.liveInfoFor(path) : null
   const info = linkInfo ?? (path ? userShares.liveInfoFor(path) : null)
   const link = Boolean(linkInfo)
-  const key = path && info ? `${path}\n${info.shareId}\n${info.canWrite ? 'w' : 'r'}\n${link ? 'link' : 'user'}` : ''
+  const key = path && info ? `${path}\n${info.shareId}\n${info.canWrite ? 'w' : 'r'}\n${link ? 'link' : 'user'}\n${textEditor ? 't' : 'v'}` : ''
   const contentRef = useRef(content)
   contentRef.current = content
   const divergedRef = useRef(onDiverged)
@@ -50,14 +52,14 @@ export function useLiveNote(path: string | null, content: string, onDiverged?: (
       unwait = null
       let outcome: Awaited<ReturnType<typeof userShares.openLive>>
       try {
-        outcome = link ? await publicShareLive.openLive(path, contentRef.current) : await userShares.openLive(path, contentRef.current)
+        outcome = link ? await publicShareLive.openLive(path, contentRef.current, { text: textEditor }) : await userShares.openLive(path, contentRef.current)
       } catch (error) {
         console.warn('[live] could not join the note', error)
         outcome = { note: null, reason: 'offline' }
       }
       if (cancelled) {
         if (outcome.note) {
-          if (link) publicShareLive.release(outcome.note)
+          if (link) publicShareLive.release(outcome.note, { text: textEditor })
           else void outcome.note.close()
         }
         return
@@ -90,7 +92,7 @@ export function useLiveNote(path: string | null, content: string, onDiverged?: (
       setNote(null)
       // A link share's session stays open without the editor (it keeps the file up to date).
       if (closing) {
-        if (link) publicShareLive.release(closing)
+        if (link) publicShareLive.release(closing, { text: textEditor })
         else void closing.close()
       }
     }

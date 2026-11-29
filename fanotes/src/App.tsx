@@ -112,6 +112,9 @@ import { DialogFrame } from './components/DialogFrame'
 import { ShareWithUserDialog, type ShareWithUserTarget } from './components/ShareWithUserDialog'
 import { LivePeople } from './components/LivePeople'
 import { useLiveNote } from './components/useLiveNote'
+import { useLiveTextFields } from './components/useLiveTextFields'
+import { readSharedNotePage, writeSharedNotePage } from './lib/collab/sharedNotePage'
+import { downloadShareFile, enableShareFiles } from './lib/sync/shareFiles'
 import { externalArrivals, loadArrivals, saveArrivals } from './lib/newArrivals.mjs'
 import { useExternalTabChanges, useTabHolds } from './lib/useExternalTabChanges'
 import { WorkRequestsClient } from './lib/workRequests'
@@ -265,7 +268,7 @@ import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, o
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform } from './defaults'
-import { assignShareVault, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, type ShareTextField } from './lib/sync/share'
+import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -1793,7 +1796,22 @@ export default function App({ startupBootstrap }: AppProps) {
 
   // Shared notes (desktop): live co-editing with the other person. Unshared notes cost nothing.
   const liveEnabled = window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview'
-  const live = useLiveNote(liveEnabled && activeTab ? activeTab.path : null, activeTab?.content ?? '', (copy) => toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info'))
+  const live = useLiveNote(liveEnabled && activeTab ? activeTab.path : null, activeTab?.content ?? '', (copy) => toast(`Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden. Sie liegen als Kopie unter „${fileName(copy)}“.`, 'info'), { text: !isPdfActive })
+  // Text boxes of a note shared live through a link share whose server keeps them in the live document.
+  useLiveTextFields(
+    live.kind === 'link' ? live.note : null,
+    Boolean(activeTab && textFieldBasesRef.current.has(activeTab.path)),
+    noteTextFields,
+    noteTextFieldsRef,
+    (next) => {
+      if (!activeTab) return
+      noteTextFieldsRef.current = next
+      setNoteTextFields(next)
+      textFieldDirtyRef.current = true
+      textFieldSavePathRef.current = activeTab.path
+      void flushNoteTextFieldsRef.current()
+    },
+  )
 
   const dismissToast = useCallback((id: number) => {
     setToasts((current) => current.filter((item) => item.id !== id))
@@ -2670,6 +2688,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const pushEditableShare = useCallback((path: string, rawPatch: Parameters<ShareEditClient['editNote']>[1]) => {
     const liveEdit = shareEditRef.current
     if (!liveEdit || shareEditApplyingRef.current || !liveEdit.owns(path)) return
+    // Handwriting and text boxes in the live document (newer server): nothing goes through POST /edit.
+    if (publicShareLive.inkLiveFor(path)) return
     // A note edited live sends its text through the live document; this session carries ink and text boxes only.
     const patch = publicShareLive.isBound(path) ? { ...rawPatch, content: undefined } : rawPatch
     if (patch.content === undefined && patch.ink === undefined && patch.textFields === undefined) return
@@ -3271,6 +3291,13 @@ export default function App({ startupBootstrap }: AppProps) {
   const syncDepsRef = useRef({ isSyncPathBusy, applyRemoteChanges, toast })
   syncDepsRef.current = { isSyncPathBusy, applyRemoteChanges, toast }
 
+  // Desktop: link shares carry PDF notes, handwriting pages and pictures (their files are uploaded once by hash).
+  useEffect(() => {
+    if (isWeb || window.fanotes?.platform === 'browser-preview') return undefined
+    enableShareFiles()
+    return () => registerShareFiles(null)
+  }, [isWeb])
+
   // Editable link shares (desktop): bound notes follow the share live, also while they are not open.
   const publicShareDepsRef = useRef({ reloadCleanTab, noteOwnWrite, toast })
   publicShareDepsRef.current = { reloadCleanTab, noteOwnWrite, toast }
@@ -3282,13 +3309,19 @@ export default function App({ startupBootstrap }: AppProps) {
       vaultId: () => sync.vaultId(),
       readState: (id) => sync.readState(id),
       writeState: (id, json) => sync.writeState(id, json),
-      // A binding to something that is not a text note (a moved or renamed file) is left alone, never read.
-      readFile: (path) => (isTextNotePath(path) ? window.fanotes.readFile(path).catch(() => null) : Promise.resolve(null)),
+      // A PDF note's text (its text marks) is the body of its .famd. A binding to something that is not a note
+      // (a moved or renamed file) is left alone, never read.
+      readFile: (path) => (isPdfNotePath(path)
+        ? window.fanotes.readFile(companionNotePath(path, '.famd')).catch(() => null)
+        : isTextNotePath(path) ? window.fanotes.readFile(path).catch(() => null) : Promise.resolve(null)),
       writeFile: async (path, text) => {
-        if (!isTextNotePath(path)) return
+        if (!isTextNotePath(path) && !isPdfNotePath(path)) return
         publicShareDepsRef.current.noteOwnWrite(path, stripFamdPayload(text))
-        await window.fanotes.writeFile(path, text)
+        await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, text)
       },
+      readPage: (path) => readSharedNotePage(path),
+      writePage: (path, page) => writeSharedNotePage(path, page),
+      isOpen: (path) => tabsRef.current.some((tab) => tab.path === path) && (activePathRef.current === path || splitPathRef.current === path),
       origin: () => resolveShareOrigin(),
       onWritten: (path) => {
         void publicShareDepsRef.current.reloadCleanTab(path, false)
@@ -4954,7 +4987,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [applySettings])
 
   /** The owner's notes of a new editable share are edited live from now on. */
-  const startOwnerLiveShare = useCallback(async (payload: { id: string; kind: 'note' | 'folder'; notes: { path: string; content: string }[] }, relativePath: string) => {
+  const startOwnerLiveShare = useCallback(async (payload: { id: string; kind: 'note' | 'folder'; notes: { path: string; content: string; type?: string }[] }, relativePath: string) => {
     if (!liveEnabled) return
     const identity = await requireShareUsername('owner')
     if (!identity) {
@@ -4964,6 +4997,8 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const { token } = await publicShareLive.join(payload.id, identity)
       for (const note of payload.notes) {
+        // A picture is shared as it is; nothing of it is edited together.
+        if (note.type === 'image') continue
         await publicShareLive.bind({
           shareId: payload.id,
           sharePath: note.path,
@@ -4979,10 +5014,21 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [liveEnabled, requireShareUsername, toast])
 
-  const shareVaultEntry = useCallback(async (relativePath: string, mode: 'copy' | 'live' | 'edit') => {
-    if (shareInFlight.current || !relativePath || !window.fanotes?.getTree || !window.fanotes.readFile) return
+  const shareVaultEntry = useCallback(async (requestedPath: string, mode: 'copy' | 'live' | 'edit') => {
+    if (shareInFlight.current || !requestedPath || !window.fanotes?.getTree || !window.fanotes.readFile) return
     shareInFlight.current = true
     try {
+      let relativePath = requestedPath
+      // A Word or PowerPoint file is shared as the PDF note it is converted to (converted now if it never was).
+      if (/\.(docx|pptx)$/iu.test(relativePath)) {
+        const converted = window.fanotes.importOfficeDocument ? await window.fanotes.importOfficeDocument(relativePath).catch(() => null) : null
+        if (!converted?.pdfPath) {
+          toast('Die Datei konnte nicht in eine PDF-Notiz umgewandelt werden.', 'error')
+          return
+        }
+        relativePath = converted.pdfPath
+        if (converted.created) await refreshTree().catch(() => undefined)
+      }
       const saved = await flushPendingEntry(relativePath)
       if (!saved) {
         toast('Die Notiz konnte nicht vollständig gespeichert werden.', 'error')
@@ -5021,7 +5067,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } finally {
       shareInFlight.current = false
     }
-  }, [applySettings, flushPendingEntry, startOwnerLiveShare, toast])
+  }, [applySettings, flushPendingEntry, refreshTree, startOwnerLiveShare, toast])
 
   useEffect(() => {
     if (!shareLinkDialog) return
@@ -5149,6 +5195,16 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!liveEnabled || !activePath) return undefined
     const binding = publicShareLive.bindingFor(activePath)
     if (!binding) return undefined
+    // The server keeps this note's handwriting and text boxes in the live document: the whole-page merge stays off.
+    if (publicShareLive.inkLiveFor(activePath)) {
+      const previous = shareEditRef.current
+      if (previous?.owns(activePath)) {
+        shareEditRef.current = null
+        shareInkSessionRef.current = ''
+        void previous.leave().catch(() => undefined)
+      }
+      return undefined
+    }
     if (shareEditRef.current?.owns(activePath) && shareInkSessionRef.current === `${binding.shareId}\n${binding.vaultPath}`) return undefined
     let cancelled = false
     void (async () => {
@@ -5193,7 +5249,7 @@ export default function App({ startupBootstrap }: AppProps) {
         ?? owned[0]
       if (!tab) return
       const sharePath = session.sharePathFor(tab.path)
-      if (!sharePath) return
+      if (!sharePath || publicShareLive.inkLiveFor(tab.path)) return
       const editorHandle = tab.path === activePathRef.current
         ? editorRef.current
         : tab.path === splitPathRef.current
@@ -5310,23 +5366,60 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!identity) return
     try {
       const { token } = await publicShareLive.join(state.share.id, identity)
+      const origin = resolveShareOrigin()
+      // A newer server keeps handwriting and text boxes in the live document: the joiner's page starts empty and
+      // fills from there (writing the record's copy too would double every stroke).
+      const firstPath = state.files.find((file) => file.type !== 'image')?.sharePath
+      const inkLive = firstPath
+        ? await fetch(`${origin.replace(/\/$/u, '')}/api/v1/share/${state.share.id}/live/state?c=${encodeURIComponent(firstPath)}&since=0`, { cache: 'no-store' })
+          .then((response) => (response.ok ? response.json() : null)).then((body) => body?.ink === 1).catch(() => false)
+        : false
       let first = ''
+      // Folders made for one note of a folder share are there for the next (the tree is read again only at the end).
+      const folders = new Set(shareFolders())
       for (const file of state.files) {
         // A new note (never over one that is already there; createNote picks a free name), folders as needed.
         const slash = file.relativePath.lastIndexOf('/')
         const parent = slash >= 0 ? file.relativePath.slice(0, slash) : ''
         const leaf = slash >= 0 ? file.relativePath.slice(slash + 1) : file.relativePath
-        const folders = new Set(shareFolders())
         let made = ''
         for (const segment of parent ? parent.split('/') : []) {
           const next = made ? `${made}/${segment}` : segment
           made = folders.has(next) ? next : (await window.fanotes.createFolder(made || undefined, segment)).relativePath
           folders.add(made)
         }
-        const created = await window.fanotes.createNote(made || undefined, leaf)
-        const target = created.relativePath
-        await window.fanotes.writeFile(target, file.content)
-        if (file.ink && window.fanotes.saveDrawing) {
+        if (file.type === 'image' && file.file && window.fanotes.importWorksheetFromData) {
+          // A picture becomes a note that holds it (as a dropped picture does); it is not edited together.
+          const bytes = await downloadShareFile(state.share.id, file.file, origin)
+          const sheet = await window.fanotes.importWorksheetFromData({ name: file.file.name || leaf, mimeType: file.file.mime, bytes })
+          const created = await window.fanotes.createNote(made || undefined, leaf)
+          await window.fanotes.writeFile(created.relativePath, `# ${file.title}\n\n<!-- fanotes-worksheet:${sheet.id} -->\n`)
+          first ||= created.relativePath
+          continue
+        }
+        let target: string
+        if (file.type === 'pdf' && file.file && window.fanotes.createPdfNoteFromBytes) {
+          const bytes = await downloadShareFile(state.share.id, file.file, origin)
+          target = (await window.fanotes.createPdfNoteFromBytes({ bytes, name: leaf, parentPath: made || undefined })).relativePath
+          // The text marks; and the ink frame of the owner's note, so strokes sit on the same spot of a turned page.
+          await window.fanotes.writeFile(companionNotePath(target, '.famd'), file.content)
+          const frame = file.sheet?.pdfFrame
+          if ((frame === 1 || frame === 2) && window.fanotes.resolvePdfFrame) await window.fanotes.resolvePdfFrame(target, frame === 1 ? 'legacy' : 'page').catch(() => undefined)
+        } else {
+          target = (await window.fanotes.createNote(made || undefined, leaf)).relativePath
+          await window.fanotes.writeFile(target, file.content)
+        }
+        if (inkLive) {
+          const sheet = file.sheet ?? {}
+          if (typeof sheet.sourceWidth === 'number' && typeof sheet.sourceHeight === 'number' && window.fanotes.saveDrawing) {
+            const now = new Date().toISOString()
+            await window.fanotes.saveDrawing({
+              title: 'Handschrift',
+              drawingJson: JSON.stringify({ ...sheet, schemaVersion: 1, title: 'Handschrift', strokes: [], createdAt: now, updatedAt: now }),
+              noteRelativePath: target,
+            }).catch(() => undefined)
+          }
+        } else if (file.ink && window.fanotes.saveDrawing) {
           await window.fanotes.saveDrawing({
             title: file.title || 'Handschrift',
             drawingJson: JSON.stringify(file.ink),
@@ -8295,7 +8388,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         onInkActivity={handleInkActivity}
                         onTrainingChanged={handleTrainingChanged}
                         foreignErase={isPdfActive ? pdfMarkEraseHost : undefined}
-                        liveNote={live.kind === 'user' ? live.note : null}
+                        liveNote={live.kind === 'user' || (live.kind === 'link' && live.note?.inkLive && !pdfSide.board) ? live.note : null}
                         onOpenGlyphenWerk={openGlyphenWerk}
                         onSectionFold={(index, collapsed) => {
                           const line = headingLineForSection(activeTab.content, index)
