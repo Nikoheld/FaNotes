@@ -186,6 +186,7 @@
     "release:github": "python3 scripts/publish-github-releases.py",
     "check:windows": "node scripts/check-windows-release.cjs",
     "check:web": "node scripts/check-web-app.cjs",
+    "check:bughunt-3-app": "node scripts/check-bughunt-3-app.mjs",
     "check:i18n": "node scripts/check-i18n.cjs",
     "check:i18n-translate": "node scripts/check-i18n-translate.mjs",
     "check:i18n-catalog": "node scripts/check-i18n-catalog.mjs",

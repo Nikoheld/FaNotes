@@ -2,6 +2,8 @@ import { APP_VERSION } from './appVersion'
 import { DEFAULT_SETTINGS } from '../defaults'
 import { getUiLanguage } from '../i18n'
 import type { AppSettings, BootstrapData, DrawingLibraryDocument, FaNotesApi, PaperStyle, ServerBackupState, UpdateState, VaultEntry, WorksheetDocument } from '../types'
+import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, type TrashSnapshot } from './browserTrash'
+import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
 import { companionNotePath, emptyFamdPayload, famdEncodingForSave, parseFamd, serializeFamd } from './famd'
 import {
   PDF_OCR_FORMAT,
@@ -496,7 +498,15 @@ export function createBrowserApi(): FaNotesApi {
     linuxRuntime: null,
   })
 
+  const webTrash = createWebTrash()
+  if (typeof window !== 'undefined') window.setTimeout(() => { void webTrash.purge().catch(() => undefined) }, 15_000)
   const storedExists = (candidate: string) => files.has(candidate) || folders.has(candidate) || (assets.has(candidate) && !candidate.startsWith('.fanotes/'))
+  /** Taken by an entry, or by the `.famd` this name would share with another note or PDF (desktop: companionNameTaken). */
+  const nameTaken = (candidate: string) => {
+    if (storedExists(candidate)) return true
+    const companion = companionFamdPath(candidate)
+    return Boolean(companion) && files.has(companion)
+  }
   const resolveStored = (logical: string, allowMissing = false) => resolveWebStoredPath(folderLocations, logical, storedExists, allowMissing)
   const persistFolderLocations = () => setMeta('folderLocations', folderLocations)
   const logicalResult = (logical: string, storedResult: string) => [parentPath(logical), fileName(storedResult)].filter(Boolean).join('/')
@@ -520,18 +530,17 @@ export function createBrowserApi(): FaNotesApi {
       ;(directories.get(parentPath(folder.path)) ?? root).push(entry)
     })
     const hiddenFamd = new Set<string>()
-    const noteStems = new Set<string>()
+    // A .famd is only a companion of a note or PDF in its own folder.
+    const owners: string[] = []
+    const famdPaths: string[] = []
     files.forEach((record) => {
-      if (/\.(md|markdown)$/iu.test(record.path)) noteStems.add(stem(fileName(record.path)).normalize('NFC').toLocaleLowerCase('de-DE'))
+      if (/\.(md|markdown)$/iu.test(record.path)) owners.push(record.path)
+      else if (/\.famd$/iu.test(record.path)) famdPaths.push(record.path)
     })
     assets.forEach((_blob, path) => {
-      if (!path.startsWith('.') && /\.pdf$/iu.test(path)) noteStems.add(stem(fileName(path)).normalize('NFC').toLocaleLowerCase('de-DE'))
+      if (!path.startsWith('.') && /\.pdf$/iu.test(path)) owners.push(path)
     })
-    files.forEach((record) => {
-      if (!/\.famd$/iu.test(record.path)) return
-      const key = stem(fileName(record.path)).normalize('NFC').toLocaleLowerCase('de-DE')
-      if (noteStems.has(key)) hiddenFamd.add(record.path)
-    })
+    hiddenCompanionFamds(famdPaths, owners).forEach((path) => hiddenFamd.add(path))
     files.forEach((record) => {
       if (record.path === '.fanotes/recognition-model.json') return
       if (hiddenFamd.has(record.path)) return
@@ -1065,7 +1074,7 @@ export function createBrowserApi(): FaNotesApi {
         : english ? 'Untitled Note' : 'Unbenannte Notiz'
       const name = safeSegment(preferredName.replace(/\.md$/iu, ''), english ? 'Untitled Note' : 'Unbenannte Notiz')
       const roots = contentRoots(folderLocations, parent)
-      const taken = (candidateName: string) => roots.some((root) => storedExists([root, candidateName].filter(Boolean).join('/')))
+      const taken = (candidateName: string) => roots.some((root) => nameTaken([root, candidateName].filter(Boolean).join('/')))
       let chosen = `${name}.md`
       if (taken(chosen)) {
         let index = 2
@@ -1279,6 +1288,7 @@ export function createBrowserApi(): FaNotesApi {
         const blob = assets.get(path)!
         const oldCompanion = `${stem(path)}.famd`
         const nextCompanion = `${stem(next)}.famd`
+        if (nextCompanion !== oldCompanion && files.has(nextCompanion)) throw new Error('An diesem Ort existiert bereits ein Eintrag mit diesem Namen.')
         const companion = files.get(oldCompanion)
         await writeMany(['assets', 'files'], (stores) => {
           stores.get('assets')!.delete(path)
@@ -1304,12 +1314,24 @@ export function createBrowserApi(): FaNotesApi {
         return present(next)
       }
       if (files.has(path)) {
-        const name = `${safeSegment(nextName.replace(/\.md$/iu, ''), stem(fileName(path)))}.md`
+        const name = renamedFileName(fileName(path), nextName, stem(fileName(path)), safeSegment)
         const next = [parent, name].filter(Boolean).join('/')
         if (next !== path && (files.has(next) || folders.has(next) || displayTaken(next))) throw new Error('An diesem Ort existiert bereits ein Eintrag mit diesem Namen.')
-        const record = { ...files.get(path)!, path: next, modifiedAt: new Date().toISOString() }
-        await write('files', (store) => { store.delete(path); store.put(record) })
-        files.delete(path); files.set(next, record); cachedTree = null
+        // The note's .famd (ink, text boxes) moves with it; a name whose .famd belongs to another note or PDF is taken.
+        const oldCompanion = companionFamdPath(path)
+        const nextCompanion = companionFamdPath(next)
+        if (nextCompanion && nextCompanion !== oldCompanion && files.has(nextCompanion)) throw new Error('An diesem Ort existiert bereits ein Eintrag mit diesem Namen.')
+        const companion = oldCompanion && oldCompanion !== nextCompanion ? files.get(oldCompanion) : undefined
+        const now = new Date().toISOString()
+        const record = { ...files.get(path)!, path: next, modifiedAt: now }
+        const movedCompanion = companion ? { ...companion, path: nextCompanion, modifiedAt: now } : null
+        await write('files', (store) => {
+          store.delete(path); store.put(record)
+          if (companion && movedCompanion) { store.delete(oldCompanion); store.put(movedCompanion) }
+        })
+        files.delete(path); files.set(next, record)
+        if (companion && movedCompanion) { files.delete(oldCompanion); files.set(nextCompanion, movedCompanion) }
+        cachedTree = null
         await remapNotePaper(path, next)
         return present(next)
       }
@@ -1453,6 +1475,32 @@ export function createBrowserApi(): FaNotesApi {
       await remapNotePaper(path, next)
       return shownDest(next)
     },
+    restoreTrashed: async (token) => {
+      await ready
+      if (typeof token !== 'string' || !trashTokenPattern.test(token)) throw new Error('Dieser Papierkorb-Eintrag existiert nicht mehr.')
+      const snapshot = await webTrash.get(token)
+      if (!snapshot) throw new Error('Dieser Papierkorb-Eintrag existiert nicht mehr.')
+      // All or nothing, and never over something that exists now.
+      const occupied = [
+        ...snapshot.files.map((row) => row.path), ...snapshot.folders.map((row) => row.path), ...snapshot.assets.map((row) => row.path),
+      ].find((candidate) => storedExists(candidate))
+      if (occupied) throw new Error('Am ursprünglichen Ort existiert bereits ein Eintrag mit diesem Namen.')
+      await writeMany(['files', 'folders', 'assets'], (stores) => {
+        snapshot.files.forEach((row) => stores.get('files')!.put(row))
+        snapshot.folders.forEach((row) => stores.get('folders')!.put(row))
+        snapshot.assets.forEach((row) => stores.get('assets')!.put(row satisfies AssetRecord))
+      })
+      snapshot.files.forEach((row) => files.set(row.path, row))
+      snapshot.folders.forEach((row) => folders.set(row.path, row))
+      snapshot.assets.forEach((row) => assets.set(row.path, row.value))
+      cachedTree = null
+      if (snapshot.paper.length) {
+        snapshot.paper.forEach((row) => { if (isPaperStyle(row.style)) notePaper.set(row.path, row.style) })
+        await persistNotePaper()
+      }
+      await webTrash.remove(token).catch(() => undefined)
+      return [...snapshot.files.map((row) => row.path), ...snapshot.assets.map((row) => row.path), ...snapshot.folders.map((row) => row.path)]
+    },
     trashEntry: async (rawPath) => {
       await ready
       const logical = normalizePath(rawPath)
@@ -1467,6 +1515,23 @@ export function createBrowserApi(): FaNotesApi {
       const deletedAssets = [...assets.keys()].filter((candidate) => candidate === path || candidate.startsWith(`${path}/`))
       const pdfCompanion = /\.pdf$/iu.test(path) ? `${stem(path)}.famd` : ''
       if (pdfCompanion && files.has(pdfCompanion) && !deletedFiles.includes(pdfCompanion)) deletedFiles.push(pdfCompanion)
+      // Keep a copy for 30 days so the toast can offer "Rückgängig"; too large entries are deleted without one.
+      let undoToken: string | null = null
+      const snapshot: TrashSnapshot = {
+        token: [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
+        deletedAt: Date.now(),
+        files: deletedFiles.map((candidate) => ({ ...files.get(candidate)! })),
+        folders: deletedFolders.map((candidate) => ({ ...folders.get(candidate)! })),
+        assets: deletedAssets.map((candidate) => ({ path: candidate, value: assets.get(candidate)! })),
+        paper: [...notePaper].filter(([candidate]) => candidate === path || candidate.startsWith(`${path}/`)).map(([candidate, style]) => ({ path: candidate, style })),
+      }
+      if (snapshotBytes(snapshot) <= WEB_TRASH_MAX_BYTES) {
+        try {
+          await webTrash.put(snapshot)
+          undoToken = snapshot.token
+          void webTrash.purge().catch(() => undefined)
+        } catch { undoToken = null }
+      }
       await writeMany(['files', 'folders', 'assets'], (stores) => {
         deletedFiles.forEach((candidate) => stores.get('files')!.delete(candidate))
         deletedFolders.forEach((candidate) => stores.get('folders')!.delete(candidate))
@@ -1485,6 +1550,7 @@ export function createBrowserApi(): FaNotesApi {
       await remapNotePaper(path, null)
       if (logical !== path) await remapNotePaper(logical, null)
       await retargetPdfOcr(path, null)
+      return undoToken
     },
     search: async (query) => {
       await ready
@@ -1831,7 +1897,7 @@ export function createBrowserApi(): FaNotesApi {
       if (physicalParent && !folders.has(physicalParent)) throw new Error('Der verknüpfte Ordner wurde nicht gefunden.')
       const title = safeSegment(stem(file.name), english ? 'PDF note' : 'PDF-Notiz')
       const roots = contentRoots(folderLocations, parent)
-      const taken = (candidateName: string) => roots.some((root) => storedExists([root, candidateName].filter(Boolean).join('/')))
+      const taken = (candidateName: string) => roots.some((root) => nameTaken([root, candidateName].filter(Boolean).join('/')))
       let chosen = `${title}.pdf`
       if (taken(chosen)) {
         let index = 2

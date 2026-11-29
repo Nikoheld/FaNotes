@@ -47,6 +47,28 @@ function createLocalPageStats({ directory, atomicWrite, delayMs = 800 }) {
     await atomicWrite(fileFor(vaultPath), JSON.stringify(Object.fromEntries(map)), { encoding: 'utf8', mode: 0o600 })
   }
 
+  /**
+   * Writes every vault with pending changes, synchronously: the quit path cannot wait for the 800 ms timer
+   * (it is unref'd) or for an async write that the process exit would cut off.
+   */
+  function flushAllSync() {
+    for (const vaultPath of [...timers.keys()]) {
+      clearTimeout(timers.get(vaultPath))
+      timers.delete(vaultPath)
+      const map = maps.get(vaultPath)
+      if (!map) continue
+      try {
+        fs.mkdirSync(directory, { recursive: true })
+        const target = fileFor(vaultPath)
+        const temporary = `${target}.${process.pid}.tmp`
+        fs.writeFileSync(temporary, JSON.stringify(Object.fromEntries(map)), { encoding: 'utf8', mode: 0o600 })
+        fs.renameSync(temporary, target)
+      } catch {
+        // Statistics only: a failed write on quit is not worth blocking the exit.
+      }
+    }
+  }
+
   function schedule(vaultPath) {
     if (timers.has(vaultPath)) return
     const timer = setTimeout(() => {
@@ -68,6 +90,7 @@ function createLocalPageStats({ directory, atomicWrite, delayMs = 800 }) {
       if (load(vaultPath).delete(notePath)) schedule(vaultPath)
     },
     flush,
+    flushAllSync,
     fileFor,
   }
 }
