@@ -271,7 +271,7 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform } from './defaults'
 import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, type ShareTextField } from './lib/sync/share'
-import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
+import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
@@ -985,6 +985,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const shareLinkInputRef = useRef<HTMLInputElement>(null)
   const shareInFlight = useRef(false)
   const shareEditRef = useRef<ShareEditClient | null>(null)
+  // Notes a share join finished (share id, share path, vault path); a retry after a partial failure skips them. Pictures are not bound, so they are listed here.
+  const shareJoinDoneRef = useRef<{ shareId: string; sharePath: string; vaultPath: string }[]>([])
   const shareEditApplyingRef = useRef(false)
   const [sharePeople, setSharePeople] = useState<SharePeople | null>(null)
   // Test seam for scripts/check-share-presence.mjs: a live share needs a server, the presence UI only needs this state.
@@ -5152,6 +5154,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const identity = await requireShareUsername('join')
       if (!identity) return
       shareJoinIdentityRef.current = identity
+      shareJoinDoneRef.current = []
       setShareJoin(beginDesktopShareOpen(payload, shareFolders()))
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Die Freigabe konnte nicht geladen werden.', 'error')
@@ -5261,6 +5264,19 @@ export default function App({ startupBootstrap }: AppProps) {
     })().catch(() => undefined)
     return () => { cancelled = true }
   }, [activePath, liveEnabled, publicShareState])
+
+  // No open note belongs to the share session any more: stop polling and drop the presence header.
+  useEffect(() => {
+    const session = shareEditRef.current
+    if (!session) return
+    const open = [activePath, splitPath, ...tabs.map((tab) => tab.path)]
+    if (open.some((path) => path && session.owns(path))) return
+    shareEditRef.current = null
+    shareInkSessionRef.current = ''
+    setSharePeople(null)
+    setShareSessionToken((current) => current + 1)
+    void session.leave().catch(() => undefined)
+  }, [activePath, splitPath, tabs])
 
   useEffect(() => {
     const session = shareEditRef.current
@@ -5417,6 +5433,9 @@ export default function App({ startupBootstrap }: AppProps) {
       // Folders made for one note of a folder share are there for the next (the tree is read again only at the end).
       const folders = new Set(shareFolders())
       for (const file of state.files) {
+        // A retry after a partial failure: this share note was written and bound already.
+        const joined = joinedShareNotePath([...publicShareLive.list(), ...shareJoinDoneRef.current], state.share.id, file.sharePath)
+        if (joined) { first ||= joined; continue }
         // A new note (never over one that is already there; createNote picks a free name), folders as needed.
         const slash = file.relativePath.lastIndexOf('/')
         const parent = slash >= 0 ? file.relativePath.slice(0, slash) : ''
@@ -5427,16 +5446,19 @@ export default function App({ startupBootstrap }: AppProps) {
           made = folders.has(next) ? next : (await window.fanotes.createFolder(made || undefined, segment)).relativePath
           folders.add(made)
         }
+        let target = ''
+        try {
         if (file.type === 'image' && file.file && window.fanotes.importWorksheetFromData) {
           // A picture becomes a note that holds it (as a dropped picture does); it is not edited together.
           const bytes = await downloadShareFile(state.share.id, file.file, origin)
           const sheet = await window.fanotes.importWorksheetFromData({ name: file.file.name || leaf, mimeType: file.file.mime, bytes })
           const created = await window.fanotes.createNote(made || undefined, leaf)
+          target = created.relativePath
           await window.fanotes.writeFile(created.relativePath, `# ${file.title}\n\n<!-- fanotes-worksheet:${sheet.id} -->\n`)
+          shareJoinDoneRef.current.push({ shareId: state.share.id, sharePath: file.sharePath, vaultPath: created.relativePath })
           first ||= created.relativePath
           continue
         }
-        let target: string
         if (file.type === 'pdf' && file.file && window.fanotes.createPdfNoteFromBytes) {
           const bytes = await downloadShareFile(state.share.id, file.file, origin)
           target = (await window.fanotes.createPdfNoteFromBytes({ bytes, name: leaf, parentPath: made || undefined })).relativePath
@@ -5466,8 +5488,14 @@ export default function App({ startupBootstrap }: AppProps) {
           }).catch(() => undefined)
         }
         await publicShareLive.bind({ shareId: state.share.id, sharePath: file.sharePath, vaultPath: target, role: 'editor', name: identity.name, token, basis: file.content })
+        } catch (error) {
+          // The half-written note goes to the trash, so the retry makes it once (notes bound before stay).
+          if (target && !shareJoinDoneRef.current.some((entry) => entry.vaultPath === target) && !publicShareLive.isBound(target)) await window.fanotes.trashEntry(target).catch(() => undefined)
+          throw error
+        }
         first ||= target
       }
+      shareJoinDoneRef.current = []
       setShareJoin(null)
       await refreshTree()
       if (first) await openNote(first)
