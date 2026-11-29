@@ -690,6 +690,7 @@ fun FaNotesScreen(
     val touch = LocalTouch.current
     var tabsOpen by remember { mutableStateOf(false) }
     var statusOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(tabs.isEmpty()) { if (tabs.isEmpty()) tabsOpen = false }
     val toggleSidebar: () -> Unit = {
         if (wide) model.setSidebarOpen(!sidebarOpen) else model.setDrawerOpen(!showList)
     }
@@ -2285,11 +2286,18 @@ private fun NoteRow(
             .height(LocalTouch.current.treeRowHeightDp(ch.fasrv.fanotes.desk.chromeRowHeightDp(compact, rowHeightDp)).dp)
             .alpha(if (dragging) ch.fasrv.fanotes.desk.TREE_DRAG_ALPHA else 1f)
             .hoverable(rowInteraction)
-            .border(
-                if (dropHere || node.path == treeFocus) 1.dp else 0.dp,
-                if (dropHere) MaterialTheme.colorScheme.primary.copy(alpha = ch.fasrv.fanotes.desk.TREE_DROP_BORDER_ALPHA)
-                else MaterialTheme.colorScheme.primary,
-                treeShape,
+            // A 0 dp border still draws a hairline in Compose: only add the ring when it is shown.
+            .then(
+                if (dropHere || node.path == treeFocus) {
+                    Modifier.border(
+                        1.dp,
+                        if (dropHere) MaterialTheme.colorScheme.primary.copy(alpha = ch.fasrv.fanotes.desk.TREE_DROP_BORDER_ALPHA)
+                        else MaterialTheme.colorScheme.primary,
+                        treeShape,
+                    )
+                } else {
+                    Modifier
+                },
             )
             .clip(treeShape)
             .then(
@@ -3462,7 +3470,12 @@ private fun PageSurface(
         onDeskShortcut: (String) -> Unit,
         modifier: Modifier,
 ) {
-    val spellOn = model.deskSettings.collectAsStateWithLifecycle().value["spellcheck"] != "off"
+    val deskNow by model.deskSettings.collectAsStateWithLifecycle()
+    val spellOn = deskNow["spellcheck"] != "off"
+    // Read here, not inside the AndroidView update block, so a change recomposes the page and reaches the view.
+    val focusOn = deskNow["focus"] == "on"
+    val toolbarPositionRaw = model.effectiveDesk()["toolbar-position"]
+    val toolbarFloatRaw = model.effectiveDesk()["toolbar-float"]
     val spellingEpoch by model.spellingEpoch.collectAsStateWithLifecycle()
     val spellWave = MaterialTheme.colorScheme.error.toArgb()
     val spellInk = MaterialTheme.colorScheme.onSurface.toArgb()
@@ -3794,9 +3807,9 @@ private fun PageSurface(
             page.onStyle = { model.style.value = it }
             page.onToolMemory = { model.updateDesk("tool-memory", it) }
             page.toolMemoryRaw = model.effectiveDesk()["tool-memory"]
-            page.toolbarPosition = ch.fasrv.fanotes.desk.toolbarPosition(model.effectiveDesk()["toolbar-position"])
-            page.toolbarFloatRaw = model.effectiveDesk()["toolbar-float"]
-            page.chromeHidden = model.effectiveDesk()["focus"] == "on"
+            page.toolbarPosition = ch.fasrv.fanotes.desk.toolbarPosition(toolbarPositionRaw)
+            page.toolbarFloatRaw = toolbarFloatRaw
+            page.chromeHidden = focusOn
             page.onToolbarPlaced = { placement ->
                 val (position, float) = ch.fasrv.fanotes.desk.toolbarSettings(placement)
                 model.updateDesk("toolbar-float", float)
