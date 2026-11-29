@@ -99,6 +99,10 @@ const hashText = (text: string) => {
   return `${text.length}:${(hash >>> 0).toString(16)}`
 }
 
+/** Kinds whose text may be cut into several units (a group is one note, transcript, scene or page). */
+const SPLIT_KINDS = new Set<UnitKind>(['note', 'ink', 'scene', 'annotations', 'pdf-page', 'worksheet'])
+const groupOf = (unit: Pick<IndexUnit, 'path' | 'kind' | 'sceneId' | 'page'>) => `${unit.path}\u0000${unit.kind}\u0000${unit.sceneId ?? ''}\u0000${unit.page ?? ''}`
+
 const POSITIONED = /^\s*(\d+(?:\.\d+)?)\t(.*)$/u
 
 /** y of the first transcript line containing every term (or the first term). */
@@ -272,6 +276,7 @@ export class DocIndex {
     const titleOnlyDocs = new Set<string>()
     for (const path of this.docs.keys()) if (terms.every((term) => titleMatch(path, term))) titleOnlyDocs.add(path)
     const scored: SearchResult[] = []
+    const matchedGroups = new Set<string>()
     const seenDocTitleOnly = new Set<string>()
     const consider = (unit: StoredUnit, titleOnly: boolean) => {
       const doc = this.docs.get(unit.path)
@@ -311,6 +316,24 @@ export class DocIndex {
       const withTitle = textAll || perTerm.every((map, index) => map.has(id) || titleMatch(unit.path, terms[index]!))
       if (!withTitle) continue
       consider(unit, false)
+      matchedGroups.add(groupOf(unit))
+    }
+    // A long note, transcript or story scene is stored as several units: when no single unit holds every
+    // word but its units together do, the unit with the most words stands for the group.
+    if (terms.length > 1) {
+      const groups = new Map<string, { covered: Set<number>; best: StoredUnit; bestCount: number }>()
+      for (const id of candidates) {
+        const unit = this.units.get(id)!
+        if (!SPLIT_KINDS.has(unit.kind)) continue
+        const key = groupOf(unit)
+        if (matchedGroups.has(key)) continue
+        const count = perTerm.reduce((sum, map) => sum + (map.has(id) ? 1 : 0), 0)
+        let group = groups.get(key)
+        if (!group) { group = { covered: new Set(), best: unit, bestCount: 0 }; groups.set(key, group) }
+        perTerm.forEach((map, index) => { if (map.has(id)) group!.covered.add(index) })
+        if (count > group.bestCount) { group.best = unit; group.bestCount = count }
+      }
+      for (const group of groups.values()) if (group.covered.size === terms.length) consider(group.best, false)
     }
     // Documents found only by their title: one result at their first unit.
     for (const path of titleOnlyDocs) {
@@ -325,6 +348,8 @@ export class DocIndex {
     for (const result of scored) {
       const unit = this.units.get(result.unitId)!
       const key = unit.length >= 3 ? unit.textKey : `${unit.id}`
+      // A long page is several units: only its best-scoring one is listed.
+      if (result.page !== undefined && out.some((shown) => shown.path === result.path && shown.kind === result.kind && shown.page === result.page)) continue
       const first = byText.get(key)
       if (first && first.path !== result.path) { first.alsoIn += 1; continue }
       if (!first) byText.set(key, result)

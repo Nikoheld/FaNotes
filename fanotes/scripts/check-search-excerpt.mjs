@@ -75,6 +75,19 @@ try {
     queryLength: 7,
     excerpt,
   }))
+  // German digraphs: ae/oe/ue and ä/ö/ü find each other (plus ss/ß), in the main-process and the web matcher.
+  const german = await server.ssrLoadModule('/src/lib/germanSearch.ts')
+  const mainGerman = require(join(dirname(fileURLToPath(import.meta.url)), '../electron/german-search.cjs'))
+  for (const impl of [german, mainGerman]) {
+    assert.equal(impl.germanIndexOf('eine übung zur straße', 'uebung'), 5)
+    assert.equal(impl.germanIndexOf('eine uebung zur strasse', 'übung'), 5)
+    assert.equal(impl.germanIndexOf('im frühling', 'fruehling'), 3)
+    assert.equal(impl.germanIndexOf('die möwen', 'moewen'), 4)
+    assert.equal(impl.germanIndexOf('äpfel und mäuse', 'maeuse'), 10)
+    assert.equal(impl.germanIndexOf('ein stein', 'tue'), -1)
+    assert.equal(impl.germanCount('über uebel übel', 'ueber'), 1)
+    assert.equal(impl.germanCount('straße strasse', 'strasse'), 2)
+  }
   console.log('search excerpt ok')
 } finally {
   await server.close()

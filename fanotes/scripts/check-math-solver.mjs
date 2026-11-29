@@ -71,6 +71,11 @@ try {
   assert.deepEqual(selected.indexes, [0, 1, 2, 3, 4, 5], 'Bruchlayout muss zusammenbleiben, die nächste Zeile aber getrennt.')
   assert.equal(selectMathInkAtPoint(expression, { x: 0.8, y: 0.8 }, { width: 900, height: 1273 }), null)
 
+  // A long formula (hundreds of thousands of points) must not overflow the stack when its bounds are taken.
+  const { inkBounds } = await server.ssrLoadModule('/src/lib/enhancedMathRecognition.ts')
+  const dense = Array.from({ length: 400_000 }, (_, index) => ({ x: (index % 1000) / 1000, y: (index % 7) / 7 }))
+  assert.deepEqual(inkBounds(dense, 100, 50), { minX: 0, maxX: 99.9, minY: 0, maxY: 50 * 6 / 7 })
+
   console.log('Mathematik-Löser erfolgreich: Vereinfachen, lineare/quadratische Gleichungen, Brüche, Wurzeln, Transformationen, Parser-Schutz und räumliche Doppeltipp-Auswahl geprüft.')
 } finally {
   await server.close()

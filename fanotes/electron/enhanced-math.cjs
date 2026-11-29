@@ -280,7 +280,9 @@ function createEnhancedMathService({
     try {
       temporary = await fsp.mkdtemp(path.join(os.tmpdir(), 'fanotes-enhanced-math-'))
       const imagePath = path.join(temporary, 'formula.pgm')
-      const [executables, verifiedModel] = await Promise.all([verifyRuntime(), verifyModel()])
+      // One after the other: with both in flight, which failure the caller sees (runtime missing or model missing) depended on timing.
+      const executables = await verifyRuntime()
+      const verifiedModel = await verifyModel()
       const header = Buffer.from(`P5\n${request.width} ${request.height}\n255\n`, 'ascii')
       await fsp.writeFile(imagePath, Buffer.concat([header, Buffer.from(request.pixels)]), { mode: 0o600, flag: 'wx' })
       const configuredThreads = Number(request.threads)
