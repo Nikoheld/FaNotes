@@ -1,6 +1,7 @@
 export type TreeSync<T> = {
   begin(): number
   accept(ticket: number, tree: T): boolean
+  patch(tree: T): void
   request(load: () => Promise<T>): Promise<{ tree: T; applied: boolean }>
 }
 

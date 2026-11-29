@@ -320,6 +320,7 @@ import { createPdfMarkEraseHost, unmarkPdfNote } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
+import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
 import { applyNoteTags, collectVaultTags, filterTreeByTag, parseNoteTags } from './lib/noteTags'
 import { applyRendererResourceLimits } from './lib/resourceLimits'
@@ -2685,7 +2686,12 @@ export default function App({ startupBootstrap }: AppProps) {
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent)
+      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent)
+      // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
+      if (written?.modifiedAt) {
+        const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
+        if (touched !== treeRef.current) treeSyncRef.current!.patch(touched)
+      }
       addonRuntime.emit('note:saved', { path, title: fileName(path).replace(/\.(md|markdown|pdf)$/iu, ''), length: visibleContent.length })
       // Document search re-reads changed notes in the background (debounced).
       if (!options?.quiet) void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.notifyChanged())

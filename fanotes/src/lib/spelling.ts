@@ -15,6 +15,8 @@ import {
 import { isUserAcceptedWord, personalWords, type SuggestionLexicon } from './spellingSuggest'
 import { frenchDescriptor, loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from './spellingResources'
 import { isFrenchWord } from './frenchLexicon'
+import { isSchoolWord } from './spellingVocabulary'
+import { capitalisationFix, previousWordOf } from './spellingQuality'
 import {
   addEvidence,
   decideLanguage,
@@ -44,6 +46,8 @@ export type SpellingError = {
   to: number
   word: string
   language: TextLanguage
+  /** Set for a correctly spelled word that breaks a rule: the spelling it should have ("haus" after an article → "Haus"). */
+  fix?: string
 }
 export type SpellingLine = {
   from: number
@@ -453,7 +457,7 @@ const lexiconFrom = (dictionaries: Dictionaries, languages: TextLanguage[]): Spe
   // compound the dictionary filter also knows as a whole (“Rechtschreibfehler”)
   // ranks above one it does not (“Rechtschreibfehlt”).
   const listed = (language: TextLanguage, normalized: string) => (
-    Boolean(loadedCandidates[language]?.has(normalized)) || personalWords().has(normalized)
+    Boolean(loadedCandidates[language]?.has(normalized)) || personalWords().has(normalized) || isSchoolWord(normalized)
   )
   const exactPart = (part: string) => Boolean(loadedCandidates.de?.has(part))
   const compound = (language: TextLanguage, normalized: string) => language === 'de' && splitsIntoGermanParts(normalized, exactPart)
@@ -577,6 +581,8 @@ const collectTokens = (
       || segment.text[Math.max(0, (match.index ?? 0) - 1)] === '#'
       || (/^[A-ZÄÖÜ]{2,}$/u.test(word) && word.length <= 16)
       || /\p{Ll}\p{Lu}/u.test(word)
+      // Formulas and symbols: "HCl", "MgCl", "CaCO".
+      || (/^\p{Lu}{2,}\p{Ll}{1,2}$/u.test(word) && word.length <= 5)
     ) return []
     return [{ word, from, to, normalized, membership: wordMembership(word, dictionaries) }]
   })
@@ -604,8 +610,25 @@ const lineEvidence = (text: string, dictionaries: Dictionaries): LanguageEvidenc
 /** A note as the profile reads it: `iterLines(from)` yields the lines starting at the 1-based line `from`
  * (CodeMirror's `Text`). */
 export type TextSource = { iterLines: (from?: number) => Iterable<string> }
-type ProfileResult = { evidence: LanguageEvidence; complete: boolean }
-type ProfileProgress = { version: number; nextLine: number; evidence: LanguageEvidence; isProse: (line: string) => boolean; complete: boolean }
+type ProfileResult = { evidence: LanguageEvidence; complete: boolean; names: ReadonlyMap<string, number> }
+type ProfileProgress = { version: number; nextLine: number; evidence: LanguageEvidence; isProse: (line: string) => boolean; complete: boolean; names: Map<string, number> }
+
+/** Capitalised words inside a sentence (not its first word): names and terms the note uses. */
+const NAME_IN_LINE = /(?<=[\p{L}\p{M}\d,;)]\s+)\p{Lu}[\p{Ll}\p{M}'’-]{2,}/gu
+let lineNamesCache = new Map<string, string[]>()
+const namesOfLine = (line: string): string[] => {
+  const cached = lineNamesCache.get(line)
+  if (cached) return cached
+  const found = [...new Set([...(line.length > MAX_EVIDENCE_LINE_LENGTH * 4 ? line.slice(0, MAX_EVIDENCE_LINE_LENGTH * 4) : line).matchAll(NAME_IN_LINE)].map((match) => normalizeWord(match[0], 'de')))]
+  if (lineNamesCache.size >= LINE_EVIDENCE_LIMIT) lineNamesCache = new Map()
+  lineNamesCache.set(line, found)
+  return found
+}
+const countNames = (into: Map<string, number>, line: string) => {
+  for (const name of namesOfLine(line)) into.set(name, (into.get(name) ?? 0) + 1)
+}
+/** A name the note itself uses more than once is the author's spelling, not a typo. */
+const MIN_NAME_USES = 2
 const PROFILE_BUDGET_MS = 6
 const profileProgress = new WeakMap<object, ProfileProgress>()
 
@@ -616,10 +639,10 @@ const profileProgress = new WeakMap<object, ProfileProgress>()
 const documentProfile = (document: TextSource, dictionaries: Dictionaries, budgetMs = PROFILE_BUDGET_MS): ProfileResult => {
   let progress = profileProgress.get(document)
   if (!progress || progress.version !== lexiconVersion) {
-    progress = { version: lexiconVersion, nextLine: 1, evidence: emptyEvidence(), isProse: proseLineFilter(), complete: false }
+    progress = { version: lexiconVersion, nextLine: 1, evidence: emptyEvidence(), isProse: proseLineFilter(), complete: false, names: new Map() }
     profileProgress.set(document, progress)
   }
-  if (progress.complete) return { evidence: { ...progress.evidence }, complete: true }
+  if (progress.complete) return { evidence: { ...progress.evidence }, complete: true, names: progress.names }
   const started = performance.now()
   let uncached = 0
   let lineNumber = progress.nextLine
@@ -638,11 +661,12 @@ const documentProfile = (document: TextSource, dictionaries: Dictionaries, budge
       }
     }
     addEvidence(progress.evidence, known && known.version === lexiconVersion ? known.evidence : lineEvidence(line, dictionaries))
+    countNames(progress.names, line)
     lineNumber += 1
   }
   progress.nextLine = lineNumber
   progress.complete = finished
-  return { evidence: { ...progress.evidence }, complete: finished }
+  return { evidence: { ...progress.evidence }, complete: finished, names: progress.names }
 }
 
 /* ---------- passages ---------- */
@@ -753,6 +777,10 @@ export const resolvePassageAt = ({ text, offset, previous = [], next = [], profi
   return { passage: passage.resolution, present, allowed: allowedLanguages(present, passage.resolution.language) }
 }
 
+const isLearnedName = (word: string, names: ReadonlyMap<string, number>) => (
+  word[0] !== word[0].toLocaleLowerCase() && (names.get(normalizeWord(word, 'de')) ?? 0) >= MIN_NAME_USES
+)
+
 export async function checkSpelling({
   segments,
   ignoredRanges = [],
@@ -787,7 +815,9 @@ export async function checkSpelling({
   else {
     const evidence = emptyEvidence()
     ownEvidence.forEach((line) => { if (line) addEvidence(evidence, line) })
-    profileResult = { evidence, complete: true }
+    const names = new Map<string, number>()
+    segments.forEach((segment) => countNames(names, segment.text))
+    profileResult = { evidence, complete: true, names }
   }
   const profile = profileResult.evidence
   const present = presentLanguages(profile)
@@ -837,8 +867,14 @@ export async function checkSpelling({
       if (passage.resolution.unsupported) continue
       const allowed = allowedLanguages(present, passage.resolution.language)
       const language = passage.resolution.language ?? documentLanguage
+      const germanProse = passage.resolution.language === 'de' && passage.resolution.confident
       for (const token of passage.tokens) {
-        if (allowed.some((candidate) => token.membership[candidate])) continue
+        if (allowed.some((candidate) => token.membership[candidate])) {
+          const fix = germanProse ? capitalisationFix(previousWordOf(item.segment.text, token.from - item.segment.from) ?? '', token.word) : null
+          if (fix) errors.push({ from: token.from, to: token.to, word: token.word, language, fix })
+          continue
+        }
+        if (isLearnedName(token.word, profileResult.names)) continue
         errors.push({ from: token.from, to: token.to, word: token.word, language })
       }
     }
@@ -846,6 +882,7 @@ export async function checkSpelling({
     if (!item.passages.length) {
       for (const token of item.tokens) {
         if (allowedLanguages(present, null).some((candidate) => token.membership[candidate])) continue
+        if (isLearnedName(token.word, profileResult.names)) continue
         errors.push({ from: token.from, to: token.to, word: token.word, language: documentLanguage })
       }
     }
