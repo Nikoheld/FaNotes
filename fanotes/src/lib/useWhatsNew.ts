@@ -33,7 +33,7 @@ export function useWhatsNew({ ready, onboardingRequired, treeShown, settingsRef,
     if (!onboardingRequired && !treeShown) return
     decided.current = true
     void api.getUpdateState().then((state) => {
-      const decision = decideWhatsNew({ currentVersion: state.currentVersion, lastSeen: settingsRef.current.whatsNewSeenVersion ?? '', onboardingRequired, cardVersions: WHATS_NEW_CARD_VERSIONS })
+      const decision = decideWhatsNew({ currentVersion: state.currentVersion, lastSeen: settingsRef.current.whatsNewSeenVersion ?? '', onboardingRequired, cardVersions: WHATS_NEW_CARD_VERSIONS, enabled: state.whatsNewEnabled !== false })
       if (decision.action === 'none') return
       // Settings cannot be saved before the first-run setup is done: a fresh install records its version right after it.
       if (onboardingRequired) { pendingMark.current = decision.markSeen; return }
