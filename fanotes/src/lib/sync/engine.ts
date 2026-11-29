@@ -106,7 +106,7 @@ const OFFLINE_RETRY_MS = 30_000
 const THROTTLE_RETRY_MS = 20_000
 const THROTTLE_MAX_MS = 65_000
 const MAX_LOG = 120
-const MAX_SKIPPED = 200
+const MAX_SKIPPED = 1000
 const MAX_FILE_BYTES = 100 * 1024 * 1024
 /**
  * Requests in flight at once. The server allows 1200 requests per minute and account (20 per second), so six
@@ -255,6 +255,15 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
 }
 
 const parseState = loadPersistedSyncState
+
+/** Paths that Electron moves or trashes together with this note (see electron/note-companions.cjs). */
+const noteCompanionPaths = (path: string): string[] => {
+  const match = /^(.*)\.(md|markdown|pdf|famd)$/iu.exec(path)
+  if (!match) return []
+  const stem = match[1]
+  if (match[2].toLowerCase() === 'famd') return [`${stem}.md`, `${stem}.markdown`]
+  return [`${stem}.famd`]
+}
 
 const heldCount = (state: PersistedState) => state.skipped.reduce((count, item) => count + (item.held ? 1 : 0), 0)
 
@@ -909,6 +918,11 @@ export class SyncEngine {
     const normal = path.replace(/^\/+|\/+$/gu, '')
     if (!normal || normal.split('/').some((segment) => !segment || segment === '.' || segment === '..')) return
     if (!this.state.pendingDeletes.includes(normal)) this.state.pendingDeletes.push(normal)
+    // Electron moves or trashes a note's `.famd` / prose companion together with it. The companion is tracked
+    // under its own path: without its own mark it would count as "vanished" and be downloaded again.
+    for (const companion of noteCompanionPaths(normal)) {
+      if (!this.state.pendingDeletes.includes(companion)) this.state.pendingDeletes.push(companion)
+    }
     void this.persistState()
     this.notifyLocalChange()
   }
@@ -1294,6 +1308,7 @@ export class SyncEngine {
         return { result, path }
       }
     }
+    let newCopy: SyncConflict | null = null
     if (local && !storyAdopt && (localChanged || (remoteKind === 'blank' && local.kind !== 'blank'))) {
       // The download took a while: an editor may have started on this file meanwhile (writing mode). Ask before the
       // copy is written, not after: a deferral that leaves a copy and a conflict entry behind would write a second
@@ -1302,10 +1317,7 @@ export class SyncEngine {
       const at = new Date(this.options?.now?.() ?? Date.now())
       const copyPath = await this.freeConflictCopyPath(path, at)
       await this.host.write(copyPath, local.bytes, at.getTime())
-      const conflict = { path, copyPath, at: at.toISOString() }
-      this.state.conflicts = [...this.state.conflicts, conflict].slice(-50)
-      this.log('warn', `Konflikt bei „${path}“: die lokale Fassung liegt jetzt unter „${copyPath}“.`)
-      this.options?.onConflict?.(conflict)
+      newCopy = { path, copyPath, at: at.toISOString() }
       result = 'conflict'
     }
     let body = plain
@@ -1314,7 +1326,17 @@ export class SyncEngine {
       body = new TextEncoder().encode(spliced)
     }
     // The download took a while: an editor may have started on this file meanwhile (writing mode).
-    if (this.options?.isPathBusy?.(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
+    if (this.options?.isPathBusy?.(path) || (local && await this.changedSince(path, local.bytes))) {
+      // The copy just written holds bytes that are already outdated, and the next cycle writes a fresh one: drop it,
+      // so the same remote version does not leave two copies and two conflict entries.
+      if (newCopy) await this.host.remove(newCopy.copyPath).catch(() => undefined)
+      return { result: 'deferred', path }
+    }
+    if (newCopy) {
+      this.state.conflicts = [...this.state.conflicts, newCopy].slice(-50)
+      this.log('warn', `Konflikt bei „${path}“: die lokale Fassung liegt jetzt unter „${newCopy.copyPath}“.`)
+      this.options?.onConflict?.(newCopy)
+    }
     const stat = await this.host.write(path, body, meta.mtimeMs || Date.now())
     this.rememberStoryBase(path, download.revision, plain)
     const storedKind = noteSyncKind(path, body)
@@ -1400,7 +1422,11 @@ export class SyncEngine {
     const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !present.has(path) && !this.options?.isPathBusy?.(path))
     const deleted = missing.filter((path) => this.isPendingDelete(path))
     const vanished = missing.filter((path) => !this.isPendingDelete(path))
-    for (const path of vanished) await this.restoreVanished(path)
+    // A rename made outside the app (file manager, shell) looks like a vanished file plus a new one. When the new
+    // file holds exactly the vanished file's bytes, it is the same note under a new name: the old path is deleted
+    // on the server after the new one is uploaded, instead of being downloaded again beside it.
+    const renames = await this.matchExternalRenames(vanished, changed)
+    for (const path of vanished) if (!renames.has(path)) await this.restoreVanished(path)
     this.setState({ pendingLocal: changed.length + deleted.length, progress: { phase: 'push', done: 0, total: changed.length + deleted.length } })
 
     let uploads = 0
@@ -1435,6 +1461,22 @@ export class SyncEngine {
         tick()
       }
     }, { weight: (entry) => entry.size, budget: PUSH_BYTE_BUDGET })
+    // Renamed outside the app: the old name goes once the new one is on the server. If the upload did not
+    // happen the old file is put back (nothing is deleted while its content is not safe under the new name).
+    for (const [oldPath, newPath] of renames) {
+      try {
+        const moved = this.state.files[newPath]
+        const old = this.state.files[oldPath]
+        if (moved && old && moved.sha256 === old.sha256 && moved.id !== old.id) {
+          if (await this.deletePath(oldPath) === 'deleted') deletes += 1
+        } else {
+          await this.restoreVanished(oldPath)
+        }
+      } catch (error) {
+        if (cycleWide(error)) throw error
+        this.log('error', `„${oldPath}“ konnte nicht auf dem Server gelöscht werden: ${error instanceof Error ? error.message : 'unbekannt'}`)
+      }
+    }
     for (const path of deleted) {
       try {
         const outcome = await this.deletePath(path)
@@ -1453,6 +1495,41 @@ export class SyncEngine {
     this.publishFailures()
     await this.persistState()
     return { uploads, deletes, conflicts }
+  }
+
+  /**
+   * Pairs tracked files that vanished with new files that hold the same bytes (an external rename). Only an exact
+   * content match counts (the canonical hash the manifest stores, same size), each new file is used once, and
+   * a vanished file is paired only when exactly one new file matches it.
+   */
+  private async matchExternalRenames(vanished: string[], changed: SyncScanEntry[]): Promise<Map<string, string>> {
+    const result = new Map<string, string>()
+    if (!this.host || !this.state || !vanished.length) return result
+    const fresh = changed.filter((entry) => !this.state!.files[entry.path] && !this.state!.pendingDeletes.includes(entry.path))
+    if (!fresh.length) return result
+    const hashes = new Map<string, string>()
+    const hashOf = async (entry: SyncScanEntry) => {
+      const known = hashes.get(entry.path)
+      if (known !== undefined) return known
+      const raw = await this.host!.read(entry.path).catch(() => null)
+      const hash = raw ? await sha256Hex(canonicalSyncBytes(entry.path, raw)) : ''
+      hashes.set(entry.path, hash)
+      return hash
+    }
+    const taken = new Set<string>()
+    for (const oldPath of vanished) {
+      const base = this.state.files[oldPath]
+      if (!base?.sha256 || base.blank) continue
+      const matches: SyncScanEntry[] = []
+      for (const entry of fresh) {
+        if (taken.has(entry.path) || entry.size !== base.size) continue
+        if (await hashOf(entry) === base.sha256) matches.push(entry)
+      }
+      if (matches.length !== 1) continue
+      taken.add(matches[0].path)
+      result.set(oldPath, matches[0].path)
+    }
+    return result
   }
 
   private async uploadPath(entry: SyncScanEntry, depth = 0): Promise<'uploaded' | 'unchanged' | 'conflict' | 'skipped'> {
@@ -1512,11 +1589,11 @@ export class SyncEngine {
       // Every scene upload keeps every paragraph of the server's version (deleted ones as
       // tombstones). A file that lost paragraphs without a trace is merged back first.
       const verdict = await this.judgeStoryShrink(entry, base, raw)
-      if (verdict.kind === 'merge') return this.rewriteStory(entry, verdict.bytes, depth)
+      if (verdict.kind === 'merge') return this.rewriteStory(entry, verdict.bytes, depth, raw)
     }
     if (severeShrink && baseHoldsContent && !clearing && storyShrinkable && base) {
       const verdict = await this.judgeStoryShrink(entry, base, raw)
-      if (verdict.kind === 'merge') return this.rewriteStory(entry, verdict.bytes, depth)
+      if (verdict.kind === 'merge') return this.rewriteStory(entry, verdict.bytes, depth, raw)
       if (verdict.kind === 'guard') return this.restoreInstead(entry, base, raw)
       // 'cut' uploads with the clear flag; 'stale' (a newer version exists) is refused as stale and merged below.
       storyClear = verdict.kind === 'cut'
@@ -1565,7 +1642,7 @@ export class SyncEngine {
           if (storyShrinkable && base && !storyClear && attempt === 0) {
             // The server's guard counts encrypted bytes; check the story file the same way as above.
             const verdict = await this.judgeStoryShrink(entry, { ...base, revision: current?.revision ?? base.revision }, raw)
-            if (verdict.kind === 'merge') return this.rewriteStory(entry, verdict.bytes, depth)
+            if (verdict.kind === 'merge') return this.rewriteStory(entry, verdict.bytes, depth, raw)
             if (verdict.kind === 'cut') {
               storyClear = true
               continue
@@ -1638,8 +1715,10 @@ export class SyncEngine {
   }
 
   /** Writes a merged story file here and uploads it (once per push). The editor still holding the file waits for the next cycle. */
-  private async rewriteStory(entry: SyncScanEntry, bytes: Uint8Array, depth: number): Promise<'uploaded' | 'conflict' | 'skipped' | 'unchanged'> {
+  private async rewriteStory(entry: SyncScanEntry, bytes: Uint8Array, depth: number, raw: Uint8Array): Promise<'uploaded' | 'conflict' | 'skipped' | 'unchanged'> {
     if (!this.host || this.options?.isPathBusy?.(entry.path)) return 'skipped'
+    // The merge was made from `raw`. A save since then (the verdict may have waited on a download) must not be overwritten.
+    if (await this.changedSince(entry.path, raw)) return 'skipped'
     const stat = await this.host.write(entry.path, bytes, Date.now())
     this.options?.onApplied?.({ written: [entry.path], removed: [] })
     if (depth > 0) return 'conflict'

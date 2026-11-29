@@ -229,6 +229,10 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   const persistQueueRef = useRef(Promise.resolve())
   const persistGenerationRef = useRef(0)
   const canWriteHomework = useRef(false)
+  // The list as of the latest edit asked for. `document` only changes once a save finished, and a second quick
+  // edit built from it would drop the first (a superseded save is never written).
+  const committedDocumentRef = useRef<HomeworkDocument | null>(null)
+  const pendingDocumentRef = useRef<HomeworkDocument | null>(null)
 
   const persist = useCallback(async (next: HomeworkDocument): Promise<boolean> => {
     if (!canWriteHomework.current) {
@@ -236,6 +240,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
       return false
     }
     const generation = ++persistGenerationRef.current
+    pendingDocumentRef.current = next
     let saved = false
     const run = async () => {
       if (generation !== persistGenerationRef.current) return
@@ -275,12 +280,14 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           /* the homework list itself is already stored */
         }
         if (generation === persistGenerationRef.current) {
+          committedDocumentRef.current = next
           setDocument(next)
           onDocumentPersisted?.(next)
           saved = true
         }
       } catch (persistError) {
         if (generation === persistGenerationRef.current) {
+          pendingDocumentRef.current = committedDocumentRef.current
           setError(persistError instanceof Error ? persistError.message : homeworkText().saveError)
         }
       } finally {
@@ -306,13 +313,18 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           return
         }
         canWriteHomework.current = true
+        committedDocumentRef.current = loaded.document
+        pendingDocumentRef.current = loaded.document
         setDocument(loaded.document)
         setError(null)
       } catch (loadError) {
         if (cancelled) return
         if (isMissingNoteError(loadError)) {
           canWriteHomework.current = true
-          setDocument({ version: 1, tasks: [] })
+          const empty: HomeworkDocument = { version: 1, tasks: [] }
+          committedDocumentRef.current = empty
+          pendingDocumentRef.current = empty
+          setDocument(empty)
           setError(null)
           return
         }
@@ -374,7 +386,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
       kind,
       priority,
     })
-    const next = { ...document, version: 1 as const, tasks: [task, ...document.tasks] }
+    const current = pendingDocumentRef.current ?? document
+    const next = { ...current, version: 1 as const, tasks: [task, ...current.tasks] }
     if (!await persist(next)) return
     setTitle('')
     setNotes('')
@@ -383,10 +396,11 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   }
 
   const updateTask = async (id: string, patch: Partial<HomeworkTask>) => {
+    const current = pendingDocumentRef.current ?? document
     const next = {
-      ...document,
+      ...current,
       version: 1 as const,
-      tasks: document.tasks.map((task) => (
+      tasks: current.tasks.map((task) => (
         task.id === id
           ? { ...task, ...patch, updatedAt: new Date().toISOString() }
           : task
@@ -396,7 +410,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   }
 
   const removeTask = async (id: string) => {
-    const next = { ...document, version: 1 as const, tasks: document.tasks.filter((task) => task.id !== id) }
+    const current = pendingDocumentRef.current ?? document
+    const next = { ...current, version: 1 as const, tasks: current.tasks.filter((task) => task.id !== id) }
     await persist(next)
   }
 

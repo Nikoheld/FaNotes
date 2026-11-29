@@ -15,6 +15,10 @@ on:
       - 'fanotes/src/lib/collab/**'
       - 'fanotes-site/user-shares.mjs'
       - 'fanotes-site/live-relay*.mjs'
+      - 'fanotes-site/share-*.mjs'
+      - 'fanotes-site/vendor/**'
+      - 'fanotes/scripts/check-public-share-live.mjs'
+      - 'fanotes/src/components/useLiveNote.ts'
       - 'fanotes/src/lib/docSearch/**'
       - 'fanotes/scripts/check-writing*.mjs'
       - 'fanotes/scripts/fixtures/writing-sync/**'
@@ -55,6 +59,7 @@ jobs:
       - run: node scripts/check-live-collab.mjs
       - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-live-collab-ink.mjs
+      - run: node scripts/check-public-share-live.mjs
       - run: node scripts/check-doc-search.mjs
 
   kotlin:

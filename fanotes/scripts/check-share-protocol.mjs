@@ -1,0 +1,135 @@
+// fanotes://share/<id> links: the strict parser main.cjs uses for argv and open-url, the Linux AppImage
+// URL handler (.desktop text, escaping, write-once), and the packaging that registers the scheme.
+// Pure node, no Electron. Usage: node scripts/check-share-protocol.mjs
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const handler = require(path.join(root, 'electron', 'protocol-handler.cjs'))
+const { parseShareLink, shareIdFromArgv, buildUrlHandlerDesktopEntry, desktopExecArgument, registerLinuxUrlHandler, HANDLER_NAME } = handler
+
+const id = '0123456789abcdef0123456789abcdef'
+let passed = 0
+const ok = (value, expected, label) => { assert.equal(value, expected, label); passed += 1 }
+
+// Parser: exactly one link, nothing more and nothing less.
+ok(parseShareLink(`fanotes://share/${id}`), id, 'plain link')
+ok(parseShareLink(`fanotes://share/${id}/`), id, 'trailing slash')
+ok(parseShareLink(`FANOTES://SHARE/${id.toUpperCase()}`), id, 'upper case is folded')
+ok(parseShareLink(`"fanotes://share/${id}"`), id, 'quoted argv element')
+ok(parseShareLink(`  fanotes://share/${id}  `), id, 'surrounding spaces')
+ok(parseShareLink(`fanotes://share/${id}/extra`), '', 'extra path')
+ok(parseShareLink(`fanotes://share/${id}//`), '', 'two slashes')
+ok(parseShareLink(`fanotes://share/${id.slice(1)}`), '', '31 hex chars')
+ok(parseShareLink(`fanotes://share/${id}a`), '', '33 hex chars')
+ok(parseShareLink(`fanotes://share/${id}?x=1`), '', 'query string')
+ok(parseShareLink(`fanotes://share/${id}#x`), '', 'fragment')
+ok(parseShareLink(`fanotes://share/${'g'.repeat(32)}`), '', 'not hex')
+ok(parseShareLink(`https://share/${id}`), '', 'other scheme')
+ok(parseShareLink(`fanotes://note/${id}`), '', 'other host')
+ok(parseShareLink(`xfanotes://share/${id}`), '', 'scheme prefix')
+ok(parseShareLink(`fanotes://share/${id}"; rm -rf ~`), '', 'shell injection')
+ok(parseShareLink(`fanotes://share/${id}\nfanotes://share/${id}`), '', 'newline')
+ok(parseShareLink(`fanotes://share/${id}%00`), '', 'encoded NUL')
+ok(parseShareLink(`fanotes://share/../${id}`), '', 'path traversal')
+ok(parseShareLink(`"fanotes://share/${id}'`), '', 'mismatched quotes')
+ok(parseShareLink(null), '', 'null')
+ok(parseShareLink(42), '', 'number')
+ok(parseShareLink(`fanotes://share/${id}`.padEnd(400, '/')), '', 'overlong')
+
+// argv: a substring of a longer argument never counts, and the first exact element wins.
+ok(shareIdFromArgv(['/opt/FaNotes/fanotes', '--ozone-platform=x11', `fanotes://share/${id}`]), id, 'argv element')
+ok(shareIdFromArgv(['fanotes', `--flag=fanotes://share/${id}`]), '', 'embedded in another argument')
+ok(shareIdFromArgv(['fanotes', `fanotes://share/${id}x`, 'tail']), '', 'joined argv must not create a match')
+ok(shareIdFromArgv(['fanotes', `fanotes://share/${'a'.repeat(32)}`, `fanotes://share/${id}`]), 'a'.repeat(32), 'first link wins')
+ok(shareIdFromArgv('fanotes://share/' + id), '', 'not an array')
+ok(shareIdFromArgv([]), '', 'empty argv')
+
+// main.cjs uses this parser (and no longer greps the joined argv).
+const mainSource = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')
+assert.match(mainSource, /require\('\.\/protocol-handler\.cjs'\)/u)
+assert.match(mainSource, /const shareOpenIdFromArgv = \(argv\) => shareIdFromArgv\(argv\)/u)
+assert.doesNotMatch(mainSource, /argv\.join\(' '\)/u)
+assert.match(mainSource, /handle\(IPC\.shareOpenPending/u)
+assert.match(mainSource, /registerLinuxUrlHandler\(\{ appImagePath: process\.env\.APPIMAGE/u)
+const preloadSource = fs.readFileSync(path.join(root, 'electron', 'preload.cjs'), 'utf8')
+assert.match(preloadSource, /takePendingShareOpen: \(\) => invoke\(CHANNELS\.shareOpenPending\)/u)
+passed += 6
+
+// .desktop Exec escaping (Desktop Entry spec: quote, escape " ` $ \ inside, then escape backslashes again; % doubled).
+ok(desktopExecArgument('/home/a/FaNotes.AppImage'), '"/home/a/FaNotes.AppImage"', 'simple path')
+ok(desktopExecArgument('/home/a b/Fa Notes.AppImage'), '"/home/a b/Fa Notes.AppImage"', 'spaces stay inside quotes')
+ok(desktopExecArgument('/x/"q".AppImage'), '"/x/\\\\"q\\\\".AppImage"', 'double quote')
+ok(desktopExecArgument('/x/$HOME.AppImage'), '"/x/\\\\$HOME.AppImage"', 'dollar')
+ok(desktopExecArgument('/x/`id`.AppImage'), '"/x/\\\\`id\\\\`.AppImage"', 'backticks')
+ok(desktopExecArgument('/x/a\\b.AppImage'), '"/x/a\\\\\\\\b.AppImage"', 'backslash becomes four')
+ok(desktopExecArgument('/x/100%.AppImage'), '"/x/100%%.AppImage"', 'percent is not a field code')
+
+const entry = buildUrlHandlerDesktopEntry('/home/user/Apps/FaNotes 2026.AppImage')
+assert.match(entry, /^\[Desktop Entry\]$/mu)
+assert.match(entry, /^Type=Application$/mu)
+assert.match(entry, /^Name=FaNotes$/mu)
+assert.match(entry, /^Exec="\/home\/user\/Apps\/FaNotes 2026\.AppImage" --ozone-platform=x11 --ozone-platform-hint=x11 %u$/mu)
+assert.match(entry, /^MimeType=x-scheme-handler\/fanotes;$/mu)
+assert.match(entry, /^NoDisplay=true$/mu)
+assert.match(entry, /^Icon=fanotes$/mu)
+assert.throws(() => buildUrlHandlerDesktopEntry('/x/a\nExec=evil'), /invalid/u)
+assert.throws(() => buildUrlHandlerDesktopEntry(''), /invalid/u)
+passed += 9
+
+// Write-once into a temporary data home (xdg-mime/update-desktop-database are best effort and may be missing).
+const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'share-protocol-'))
+try {
+  const dataHome = path.join(temporary, 'data')
+  const target = path.join(dataHome, 'applications', HANDLER_NAME)
+  ok(await registerLinuxUrlHandler({ appImagePath: 'relative/FaNotes.AppImage', dataHome }), false, 'relative AppImage path is refused')
+  ok(fs.existsSync(target), false, 'nothing written for a relative path')
+  const env = { ...process.env }
+  // Keep the real user's MIME defaults untouched: xdg-mime writes to $XDG_CONFIG_HOME.
+  process.env.XDG_CONFIG_HOME = path.join(temporary, 'config')
+  process.env.XDG_DATA_HOME = dataHome
+  process.env.HOME = temporary
+  try {
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome }), true, 'first registration writes')
+    ok(fs.readFileSync(target, 'utf8'), buildUrlHandlerDesktopEntry('/opt/apps/FaNotes.AppImage'), 'written text')
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome }), false, 'same path is not rewritten')
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome }), true, 'moved AppImage rewrites')
+    assert.match(fs.readFileSync(target, 'utf8'), /^Exec="\/opt\/new\/FaNotes\.AppImage" /mu)
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', home: '' }), false, 'no data home: nothing, no throw')
+  } finally {
+    for (const key of ['XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'HOME']) {
+      if (env[key] === undefined) delete process.env[key]
+      else process.env[key] = env[key]
+    }
+  }
+} finally {
+  fs.rmSync(temporary, { recursive: true, force: true })
+}
+
+// Packaging: the scheme is declared for electron-builder, the Arch .desktop and the NSIS uninstaller.
+const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'))
+assert.deepEqual(pkg.build.protocols, [{ name: 'FaNotes', schemes: ['fanotes'] }])
+const desktop = fs.readFileSync(path.join(root, 'packaging', 'fanotes.desktop'), 'utf8')
+assert.match(desktop, /^Exec=fanotes .* %U$/mu)
+assert.match(desktop, /^MimeType=x-scheme-handler\/fanotes;$/mu)
+const nsh = fs.readFileSync(path.join(root, 'build', 'installer.nsh'), 'utf8')
+const uninstall = nsh.slice(nsh.indexOf('${ifNot} ${isUpdated}'), nsh.indexOf('${endIf}'))
+assert.ok(uninstall.includes('DeleteRegKey HKCU "Software\\Classes\\fanotes"'), 'uninstall removes the link handler, an update keeps it')
+passed += 4
+
+// The share page builds the same link and nothing else.
+const linkSource = fs.readFileSync(path.join(root, 'public', 'share', 'share-link.js'), 'utf8')
+const sandbox = {}
+new Function('window', `${linkSource}\nwindow.FANOTES_SHARE_LINK = FANOTES_SHARE_LINK`)(sandbox)
+const link = sandbox.FANOTES_SHARE_LINK
+ok(link.openRequest(id).protocol, `fanotes://share/${id}`, 'page link')
+ok(parseShareLink(link.openRequest(id.toUpperCase()).protocol), id, 'page link parses in the app')
+ok(link.openRequest(`${id}"><script>`).protocol, '', 'page refuses a bad id')
+ok(link.openRequest('').protocol, '', 'page refuses an empty id')
+
+console.log(`share protocol: ${passed} checks passed`)

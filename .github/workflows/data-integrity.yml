@@ -1,0 +1,39 @@
+name: Data integrity checks
+
+# Homework API and bug-report server tests, the recurring-event expansion and the bug-report payload scrubbing.
+# Pure Node checks on synthetic data; never builds or publishes a release.
+on:
+  pull_request:
+    paths:
+      - 'fanotes-site/homework-api.mjs'
+      - 'fanotes-site/homework-api.test.mjs'
+      - 'fanotes-site/bug-report-api.mjs'
+      - 'fanotes-site/bug-report-api.test.mjs'
+      - 'fanotes/src/lib/calendarModel.ts'
+      - 'fanotes/src/lib/bugReport.ts'
+      - 'fanotes/scripts/check-calendar-recurrence.mjs'
+      - 'fanotes/scripts/check-bug-report-submit.mjs'
+      - '.github/workflows/data-integrity.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: node --test ../fanotes-site/homework-api.test.mjs ../fanotes-site/bug-report-api.test.mjs
+      - run: npm run check:calendar-recurrence
+      - run: node scripts/check-bug-report-submit.mjs
