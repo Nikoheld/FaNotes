@@ -116,7 +116,7 @@ internal fun StatisticsSection(model: FaNotesViewModel, viewportWidth: Int, anch
                 fontWeight = FontWeight(600),
                 color = ink.soft,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
                     .clickable(enabled = !busy) { model.loadVaultStats(force = true) }
                     .heightIn(min = 32.dp)
                     .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -147,7 +147,7 @@ private fun StatSkeleton() {
             Modifier
                 .fillMaxWidth()
                 .height(88.dp)
-                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.SETTING_CARD_RADIUS_DP.dp))
+                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTING_CARD_RADIUS_DP).dp))
                 .background(ink.muted.copy(alpha = 0.10f))
                 .semantics { contentDescription = t("Notizen werden gelesen") },
         )
@@ -163,7 +163,7 @@ private fun StatLine(label: String, value: String, detail: String? = null, divid
 
 @Composable
 private fun Bar(fraction: Float, color: Color, modifier: Modifier = Modifier) {
-    Box(modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)).background(LocalStatusInk.current.muted.copy(alpha = 0.18f))) {
+    Box(modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(3).dp)).background(LocalStatusInk.current.muted.copy(alpha = 0.18f))) {
         Box(Modifier.fillMaxWidth(fraction.coerceIn(0.02f, 1f)).height(5.dp).background(color))
     }
 }
@@ -275,7 +275,7 @@ private fun ActivityCard(data: VaultStats, anchorY: MutableMap<String, Int>) {
             Text(t("Bearbeitet pro Woche"), fontSize = 11.sp, color = ink.muted)
             Row(Modifier.fillMaxWidth().height(46.dp).padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Bottom) {
                 weeks.forEach { week ->
-                    Box(Modifier.weight(1f).height((3 + 40f * week.edited / peak).dp).clip(RoundedCornerShape(2.dp)).background(accent.copy(alpha = if (week.edited > 0) 0.85f else 0.25f)))
+                    Box(Modifier.weight(1f).height((3 + 40f * week.edited / peak).dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(2).dp)).background(accent.copy(alpha = if (week.edited > 0) 0.85f else 0.25f)))
                 }
             }
         }
@@ -316,7 +316,7 @@ private fun TimeCard(data: VaultStats) {
                 order.forEach { (index, label) ->
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                         Box(Modifier.height(50.dp).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-                            Box(Modifier.fillMaxWidth().height((3 + 46f * time.byWeekday.getOrElse(index) { 0 } / peak).dp).clip(RoundedCornerShape(3.dp)).background(accent.copy(alpha = 0.8f)))
+                            Box(Modifier.fillMaxWidth().height((3 + 46f * time.byWeekday.getOrElse(index) { 0 } / peak).dp).clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(3).dp)).background(accent.copy(alpha = 0.8f)))
                         }
                         Text(ui(label), fontSize = 10.sp, color = LocalStatusInk.current.muted)
                     }
@@ -459,7 +459,7 @@ private fun DiagnosticsCard(model: FaNotesViewModel, anchorY: MutableMap<String,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 15.dp, vertical = 8.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp))
                         .background(LocalStatusInk.current.muted.copy(alpha = 0.10f))
                         .padding(10.dp)
                         .semantics { contentDescription = t("Vorschau der Daten") },
@@ -500,7 +500,7 @@ private fun DiagnosticsButton(label: String, enabled: Boolean, onClick: () -> Un
     Box(
         Modifier
             .heightIn(min = 31.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 0.08f else 0.04f))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp),

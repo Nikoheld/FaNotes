@@ -129,7 +129,7 @@ fun StudySheet(model: FaNotesViewModel, initialTab: String, modifier: Modifier =
                         .padding(top = 6.dp)
                         .width(36.dp)
                         .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(2).dp))
                         .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)),
                 )
                 Row(
@@ -425,7 +425,7 @@ private fun SortBoardEditor(data: SortData, onChange: (SortData) -> Unit) {
     fun CardChip(id: String, label: String) {
         val isDragging = dragging == id
         Surface(
-            shape = RoundedCornerShape(8.dp),
+            shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(8).dp),
             tonalElevation = if (isDragging) 6.dp else 1.dp,
             border = BorderStroke(if (selected == id) 2.dp else 1.dp, if (selected == id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline),
             modifier = Modifier
@@ -471,7 +471,7 @@ private fun SortBoardEditor(data: SortData, onChange: (SortData) -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(vertical = 6.dp)
             .onGloballyPositioned { groupBounds[poolKey] = it.boundsInRoot() }
-            .border(BorderStroke(if (hover == poolKey) 2.dp else 1.dp, if (hover == poolKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(10.dp))
+            .border(BorderStroke(if (hover == poolKey) 2.dp else 1.dp, if (hover == poolKey) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp))
             .padding(6.dp),
     ) {
         Text(ui("Noch nicht eingeordnet"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f))
@@ -482,7 +482,7 @@ private fun SortBoardEditor(data: SortData, onChange: (SortData) -> Unit) {
             Column(
                 Modifier.width(if (data.sequence) 320.dp else 190.dp)
                     .onGloballyPositioned { groupBounds[group.id] = it.boundsInRoot() }
-                    .border(BorderStroke(if (hover == group.id) 2.dp else 1.dp, if (hover == group.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(10.dp))
+                    .border(BorderStroke(if (hover == group.id) 2.dp else 1.dp, if (hover == group.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp))
                     .padding(6.dp),
             ) {
                 Text(group.title.ifEmpty { ui("Gruppe") }, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)

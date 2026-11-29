@@ -151,6 +151,9 @@ try {
   assert.equal(nav.fuzzyScore('xyz', 'Sets'), 0)
   assert.equal(nav.fuzzyScore('', 'Anything'), 1)
   assert.ok(nav.fuzzyScore('ubung', 'Übung') > 0, 'umlauts match their base letters')
+  assert.ok(nav.fuzzyScore('uebung', 'Übung') > 0, 'ue finds ü')
+  assert.ok(nav.fuzzyScore('strasse', 'Straße') > 0 && nav.fuzzyScore('straße', 'Strasse') > 0, 'ss and ß are the same')
+  assert.ok(nav.fuzzyScore('Übung', 'uebung') > 0 && nav.fuzzyScore('fruehling', 'Frühling') > nav.fuzzyScore('fruehling', 'Fruhe Lingen'), 'folding applies to both sides')
   const paths = ['Math/Sets.md', 'Bio/Cells.md', 'Inbox/Untitled Note 2.md', 'Welcome.md', 'Inbox/Untitled Note.md']
   const recentFirst = nav.rankSwitcherNotes(paths, '', ['Bio/Cells.md', 'Welcome.md']).map((note) => note.path)
   assert.deepEqual(recentFirst.slice(0, 2), ['Bio/Cells.md', 'Welcome.md'])

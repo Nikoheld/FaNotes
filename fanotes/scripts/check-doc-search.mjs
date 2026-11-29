@@ -3,6 +3,7 @@
 // Run from fanotes/: node scripts/check-doc-search.mjs
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import zlib from 'node:zlib'
 import { createServer } from 'vite'
 
@@ -30,7 +31,7 @@ try {
   const contract = await server.ssrLoadModule('/src/lib/docSearch/pageText.ts')
   const orientation = await server.ssrLoadModule('/src/lib/docSearch/ocrOrientation.ts')
   const { DocIndexer, EXTRACTOR_VERSION, retryDelay } = indexer
-  const { listSearchDocuments } = await server.ssrLoadModule('/src/lib/docSearch/extract.ts')
+  const { listSearchDocuments, chunk, pageUnits } = await server.ssrLoadModule('/src/lib/docSearch/extract.ts')
 
   await test('vault listing keeps .markdown notes and hides their .famd companion', () => {
     const file = (relativePath) => ({
@@ -50,6 +51,38 @@ try {
       file('Skizze.famd'),
     ]).map((source) => source.path).sort()
     assert.deepEqual(listed, ['Essay.markdown', 'Kurs/Heft.md', 'Scan.pdf', 'Skizze.famd'])
+  })
+
+  await test('long text: chunks lose nothing, long pages keep all their text, words in different units still match', () => {
+    const filler = (n, tag) => Array.from({ length: n }, (_, i) => `${tag}${i}`).join(' ')
+    const long = `anfang ${filler(3000, 'fuell')} ende`
+    const parts = chunk(long)
+    assert.ok(parts.length >= 3 && parts.length <= Math.ceil(long.length / 5500), `${parts.length} chunks`)
+    assert.ok(parts.every((part) => part.length <= 6100))
+    // Nothing is lost.
+    assert.ok(parts[0].startsWith('anfang') && parts.at(-1).endsWith(' ende'))
+    assert.equal(parts.join('').replace(/\s/gu, ''), long.replace(/\s/gu, ''))
+    assert.deepEqual(chunk('kurz'), ['kurz'])
+    assert.deepEqual(chunk('   '), [])
+    // A page of 6826 characters: the last word is searchable.
+    const page = `${filler(1100, 'seite')} schlusswort`
+    assert.ok(page.length > 6000)
+    const units = pageUnits({ id: 'Buch.pdf#pdf-page:1', path: 'Buch.pdf', kind: 'pdf-page', page: 1, source: 'text-layer' }, page)
+    assert.ok(units.length >= 2 && units[0].id === 'Buch.pdf#pdf-page:1' && units[1].id === 'Buch.pdf#pdf-page:1~2')
+    const index = new DocIndex()
+    index.setDoc({ path: 'Buch.pdf', title: 'Buch', kind: 'pdf', fingerprint: 'a', extractor: 1, status: 'indexed', attempts: 0, issues: [], ocrPages: 0, updatedAt: 1 })
+    for (const unit of units) index.addUnit(unit)
+    const hits = index.search('schlusswort')
+    assert.equal(hits.length, 1)
+    assert.equal(hits[0].page, 1)
+    // Whole-page query that spans both units: one result for the page.
+    assert.equal(index.search('seite5 schlusswort').length, 1)
+    // A note whose words sit in different units is found by both words.
+    index.setDoc({ path: 'Notiz.md', title: 'Notiz', kind: 'note', fingerprint: 'b', extractor: 1, status: 'indexed', attempts: 0, issues: [], ocrPages: 0, updatedAt: 1 })
+    chunk(long).forEach((part, i) => index.addUnit({ id: `Notiz.md#note:${i + 1}`, path: 'Notiz.md', kind: 'note', source: 'text', text: part }))
+    const both = index.search('anfang ende').filter((hit) => hit.path === 'Notiz.md')
+    assert.equal(both.length, 1, 'one result for the note')
+    assert.equal(index.search('anfang nirgendwo').length, 0)
   })
 
   await test('German folding matches Kanti+ rules', () => {
@@ -185,6 +218,24 @@ try {
     index.addUnit(unit('x.pdf', 'pdf-page', 3, 'Mitochondrien sind Kraftwerke', { page: 3, source: 'ocr', confidence: 0.8 }))
     const copy = DocIndex.fromSnapshot(JSON.parse(JSON.stringify(index.snapshot())))
     assert.deepEqual(copy.search('kraftwerk').map((hit) => [hit.path, hit.page, hit.source]), [['x.pdf', 3, 'ocr']])
+  })
+
+  await test('page-text contract: a record above 4 MiB keeps its leading pages instead of being dropped', () => {
+    const page = (n) => ({ page: n, source: 'ocr', status: 'ok', text: `${n} ${'wort '.repeat(1190)}` })
+    const pages = Array.from({ length: 1000 }, (_, i) => page(i + 1))
+    const base = { path: 'Buch.pdf', size: 9, stamp: 'a1b2c3d4', pageCount: 1000, producer: 'test', pages }
+    const record = contract.buildPageTextRecord(base)
+    assert.ok(record, 'record is kept')
+    assert.ok(record.pages.length > 500 && record.pages.length < 1000, `${record.pages.length} pages kept`)
+    assert.ok(new TextEncoder().encode(JSON.stringify(record)).length <= contract.PAGE_TEXT_MAX_BYTES)
+    assert.deepEqual(record.pages.map((entry) => entry.page), Array.from({ length: record.pages.length }, (_, i) => i + 1))
+    assert.ok(contract.sanitizePageTextRecord(JSON.parse(JSON.stringify(record))))
+    // The desktop writer applies the same rule.
+    const host = createRequire(import.meta.url)('../electron/page-text.cjs')
+    const built = host.buildForWrite({ ...record, format: 'fanotes-page-text-v1', createdAt: record.createdAt, pages }, { path: 'Buch.pdf', size: 9 })
+    assert.ok(built, 'main process keeps the leading pages too')
+    assert.ok(built.record.pages.length > 500 && built.record.pages.length < 1000)
+    assert.ok(Buffer.byteLength(built.serialized) <= host.MAX_BYTES)
   })
 
   await test('page-text contract: valid records round-trip, invalid ones are rejected', () => {

@@ -25,7 +25,7 @@ use crate::collate::german_compare;
 use crate::jsmath::js_log;
 use crate::text::{
     fold_plain_units, from_utf16, hash_text, ink_line_y, make_snippet, parse_doc_query,
-    strip_transcript_positions, tokenize, utf16, Snippet,
+    strip_internal_comments, strip_transcript_positions, tokenize, utf16, Snippet,
 };
 
 pub const MAX_RESULTS: usize = 40;
@@ -733,7 +733,7 @@ impl DocIndex {
                 } else {
                     raw.clone()
                 };
-                let snippet = make_snippet(&readable, &terms, 160);
+                let snippet = make_snippet(&strip_internal_comments(&readable), &terms, 160);
                 let matches = if result.title_only {
                     result.matches
                 } else {

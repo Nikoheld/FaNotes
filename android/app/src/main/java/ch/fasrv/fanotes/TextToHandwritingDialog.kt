@@ -133,9 +133,9 @@ fun TextToHandwritingDialog(
                 .widthIn(max = 1080.dp)
                 .fillMaxWidth()
                 .heightIn(max = (LocalConfiguration.current.screenHeightDp - 32).dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(12).dp))
                 .background(MaterialTheme.colorScheme.background)
-                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(12).dp))
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {})
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
@@ -196,7 +196,7 @@ fun TextToHandwritingDialog(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
                         .background(insertColor)
                         .clickable(enabled = canInsert) { onInsert(result) }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -238,8 +238,8 @@ private fun HandwritingControls(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 120.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f), RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(12).dp))
+                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(12).dp))
                 .padding(12.dp),
             decorationBox = { inner ->
                 Box {
@@ -304,7 +304,7 @@ private fun HandSlider(label: String, value: String, current: Float, min: Float,
 
 @Composable
 private fun Choice(label: String, active: Boolean, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp)
     Text(
         ui(label),
         fontSize = 12.sp,
@@ -346,7 +346,7 @@ private fun HandwritingPreviewPane(
         Box(
             Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(12).dp))
                 .background(Color(0xFFE7E2D8)),
         ) {
             Canvas(Modifier.fillMaxWidth().aspectRatio(ratio).background(Color(0xFFFBF8F2))) {

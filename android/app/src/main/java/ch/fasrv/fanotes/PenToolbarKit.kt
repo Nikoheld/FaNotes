@@ -99,12 +99,13 @@ internal class PenToolbarKit(private val context: Context) {
         val box = LinearLayout(context)
         box.orientation = LinearLayout.VERTICAL
         box.gravity = Gravity.CENTER
-        box.minimumWidth = dp(TOUCH_TARGET_DP)
+        box.minimumWidth = dp(if (vertical) TOUCH_TARGET_DP else 42)
         box.setPadding(dp(6), dp(3), dp(6), dp(3))
         val glyph = ImageView(context)
         glyph.setImageDrawable(PenIconDrawable(icon, if (active) colors.activeInk else colors.ink))
         box.addView(glyph, LinearLayout.LayoutParams(dp(TOUCH_TOOL_ICON_DP), dp(TOUCH_TOOL_ICON_DP)))
-        if (showLabel) {
+        // Icon-only bar: the label is the tooltip and the accessibility name, never drawn under the icon.
+        if (false && showLabel) {
             val text = TextView(context)
             text.text = ChromeText.ui(label)
             text.textSize = TOUCH_TOOL_LABEL_SP
@@ -115,9 +116,9 @@ internal class PenToolbarKit(private val context: Context) {
             if (active) text.typeface = Typeface.create(Typeface.DEFAULT, 650, false)
             box.addView(text, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(1) })
         }
-        box.background = rounded(if (active) colors.active else android.graphics.Color.TRANSPARENT, 10)
+        box.background = rounded(if (active) colors.active else android.graphics.Color.TRANSPARENT, 16)
         box.contentDescription = ChromeText.ui(description)
-        if (!showLabel) box.tooltipText = ChromeText.ui(description)
+        box.tooltipText = ChromeText.ui(description)
         box.isSelected = active
         box.isEnabled = enabled
         box.alpha = if (enabled) 1f else ch.fasrv.fanotes.desk.FORMAT_DISABLED_ALPHA

@@ -50,6 +50,8 @@ try {
   require('node:module').enableCompileCache?.(path.join(cacheBase, 'node-compile-cache'))
 } catch { /* a read-only profile or an old runtime starts without the cache */ }
 const folderLocations = require('./folder-locations.cjs')
+const { preserveUnreadableConfig } = require('./config-recovery.cjs')
+const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
 const vaultWatch = require('./vault-watch.cjs')
 const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
@@ -1538,11 +1540,39 @@ async function persistConfig({
     null,
     2,
   )
-  await fsp.mkdir(app.getPath('userData'), { recursive: true, mode: 0o700 })
+  // Claim the queue slot before any await: a call that awaited the directory first could be overtaken by a later
+  // call, and its older snapshot would be the one left on disk.
   configWriteQueue = configWriteQueue
     .catch(() => {})
-    .then(() => atomicWrite(configPath(), `${snapshot}\n`, { encoding: 'utf8' }))
+    .then(async () => {
+      if (configOverwriteBlocked) {
+        throw new Error('Die Konfiguration konnte nicht gelesen und nicht gesichert werden. Sie wird nicht überschrieben.')
+      }
+      await fsp.mkdir(app.getPath('userData'), { recursive: true, mode: 0o700 })
+      await atomicWrite(configPath(), `${snapshot}\n`, { encoding: 'utf8' })
+    })
   return configWriteQueue
+}
+
+/** Set when config.json exists but cannot be read and no backup copy could be made: nothing may replace it. */
+let configOverwriteBlocked = false
+
+function announceUnreadableConfig(backupPath) {
+  const show = () => {
+    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined
+    void dialog.showMessageBox(...[parent, localizedDialog({
+      type: 'warning',
+      title: 'Einstellungen nicht lesbar',
+      message: backupPath
+        ? 'Die FaNotes-Einstellungen konnten nicht gelesen werden und wurden zurückgesetzt. Die beschädigte Datei liegt als Kopie vor:'
+        : 'Die FaNotes-Einstellungen konnten nicht gelesen werden. Die Datei konnte nicht gesichert werden und bleibt unverändert.',
+      detail: backupPath || undefined,
+      buttons: ['OK'],
+      noLink: true,
+    })].filter(Boolean)).catch(() => {})
+  }
+  if (app.isReady()) show()
+  else void app.whenReady().then(show)
 }
 
 function readConfig() {
@@ -1552,6 +1582,7 @@ function readConfig() {
         const raw = await fsp.readFile(configPath(), 'utf8')
         if (Buffer.byteLength(raw, 'utf8') > 2 * 1024 * 1024) throw new Error('Konfiguration ist zu groß.')
         const parsed = JSON.parse(raw)
+        if (!isPlainObject(parsed)) throw new Error('Konfiguration hat ein ungültiges Format.')
         if (isPlainObject(parsed)) {
           const decodedSettings = settingsFromDisk(parsed.settings)
           const previousMode = decodedSettings?.recognitionMode === 'math' ? 'math' : 'text'
@@ -1593,6 +1624,10 @@ function readConfig() {
       } catch (error) {
         if (error?.code !== 'ENOENT') {
           console.warn('FaNotes-Konfiguration konnte nicht gelesen werden:', error?.message ?? error)
+          // Defaults are written over config.json later; keep what could not be read first.
+          const backupPath = await preserveUnreadableConfig(configPath())
+          if (!backupPath) configOverwriteBlocked = true
+          announceUnreadableConfig(backupPath)
         }
       }
       // A fresh install has no config yet: the same one-time migration gives it the "on" default.
@@ -3270,29 +3305,10 @@ async function deleteWorksheetFiles(rawId) {
 }
 
 const worksheetJournalPath = () => path.join(app.getPath('userData'), 'pending-worksheet-deletes.json')
-let worksheetJournalQueue = Promise.resolve()
-
-async function readWorksheetJournal() {
-  try {
-    const parsed = JSON.parse(await fsp.readFile(worksheetJournalPath(), 'utf8'))
-    return Array.isArray(parsed?.entries)
-      ? parsed.entries.filter((entry) => typeof entry?.vault === 'string' && typeof entry?.id === 'string' && /^[a-zA-Z0-9_-]{1,96}$/u.test(entry.id))
-      : []
-  } catch {
-    return []
-  }
-}
-
+const worksheetJournal = createWorksheetJournal({ filePath: worksheetJournalPath, atomicWrite })
+const readWorksheetJournal = () => worksheetJournal.read()
 /** Serialised read-modify-write of the journal (ids only, in the profile, never in the vault). */
-function mutateWorksheetJournal(change) {
-  const run = worksheetJournalQueue.then(async () => {
-    const entries = change(await readWorksheetJournal())
-    await atomicWrite(worksheetJournalPath(), `${JSON.stringify({ version: 1, entries })}\n`, { encoding: 'utf8', mode: 0o600 })
-    return { count: entries.length }
-  })
-  worksheetJournalQueue = run.catch(() => undefined)
-  return run
-}
+const mutateWorksheetJournal = (change) => worksheetJournal.mutate(change)
 
 /** Whether a note (or its .famd companion) still carries the marker of this worksheet. Unreadable counts as referenced. */
 async function noteStillReferencesWorksheet(notePath, id) {
@@ -7292,6 +7308,7 @@ app.on('will-quit', () => {
 
 app.on('before-quit', () => {
   appQuitting = true
+  try { localPageStatsStore?.flushAllSync() } catch { /* best effort */ }
   try { diagnosticsServiceInstance?.flush() } catch { /* best effort */ }
   void localMcpHostInstance?.stop()
   stopNativeOcr(new Error('FaNotes wird beendet.'))

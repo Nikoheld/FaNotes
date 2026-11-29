@@ -15,6 +15,8 @@ export type PopoverTarget = {
   /** Off for a misspelled word: the thesaurus has nothing for it. */
   synonyms: boolean
   language: 'de' | 'en'
+  /** The paragraph's text when the popover opened; a replacement is skipped once it no longer matches. */
+  blockText: string
 }
 
 const keepCase = (template: string, word: string) => (/^\p{Lu}/u.test(template) ? word[0].toLocaleUpperCase() + word.slice(1) : word)
