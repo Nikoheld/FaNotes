@@ -73,6 +73,16 @@ const joinVault = (folder: string, path: string) => {
 }
 
 /** The first screen after FaNotes opens an editable share. */
+/**
+ * A joined note is bound to its share note only after it was written completely. A join that failed halfway and is
+ * tried again skips the notes that are bound already (no "(2)" copies) and only creates the missing ones.
+ */
+export const joinedShareNotePath = (
+  bindings: readonly { shareId: string; sharePath: string; vaultPath: string }[],
+  shareId: string,
+  sharePath: string,
+): string | null => bindings.find((binding) => binding.shareId === shareId && binding.sharePath === sharePath)?.vaultPath ?? null
+
 export const beginDesktopShareOpen = (share: SharePayload, folders: readonly string[]): ShareOpenFolder => {
   if (share.mode !== 'edit' || share.stopped) throw new Error('Diese Freigabe kann nicht bearbeitet werden.')
   const unique = [...new Set(folders.map((folder) => normalizeFolder(folder)))]
