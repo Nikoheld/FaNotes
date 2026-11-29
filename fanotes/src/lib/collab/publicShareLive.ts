@@ -51,6 +51,11 @@ export type PublicShareHost = {
   onWritten?(path: string): void
   /** The share was stopped by its owner. */
   onStopped?(binding: PublicShareBinding): void
+  /**
+   * The verified FaNotes username, for joining again when the server refuses the stored token (a verified join of
+   * the same name elsewhere withdrew tokens handed out before it). Null without a username.
+   */
+  identity?(): PublicShareIdentity | null
 }
 
 export class ShareNameTakenError extends Error {
@@ -73,6 +78,7 @@ const OPEN_RETRY_MS = 15_000
 const FILE_WRITE_MS = 300
 const BASIS_CHECK_MS = 1_500
 const PERSIST_MS = 400
+const REJOIN_MS = 60_000
 const MERGE_ORIGIN = 'public-share-merge'
 
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
@@ -148,6 +154,8 @@ type Session = {
   note: LiveNote | null
   opening: Promise<void> | null
   attached: number
+  /** The live note the editor attachments count for: a note that closed and opened again starts from zero. */
+  attachedNote: LiveNote | null
   /** The visible text this module last wrote into the file (to tell its own writes from others'). */
   lastWritten: string | null
   fileTimer: ReturnType<typeof setTimeout> | null
@@ -176,6 +184,7 @@ export class PublicShareLive {
   private persistTimer: ReturnType<typeof setTimeout> | null = null
   private loaded: Promise<void> = Promise.resolve()
   private version = 0
+  private readonly rejoined = new Map<string, number>()
   /** This app run's id: the server leaves this client's own updates out of its polls. */
   readonly clientId = randomId()
 
@@ -195,29 +204,33 @@ export class PublicShareLive {
   attach(host: PublicShareHost) {
     this.detach()
     this.host = host
-    this.loaded = this.load().catch((error) => { console.warn('[share-live] bindings could not be read', error) })
+    this.loaded = this.load(host).catch((error) => { console.warn('[share-live] bindings could not be read', error) })
     return this.loaded
   }
 
   /** Closes every session (vault switch, quit). Pending edits go out first. */
   detach() {
+    // A binding change still waiting to be stored goes out now, under this vault's id: once the host changes it
+    // would be written under the next vault's id (or the next vault's empty list under this one's).
+    if (this.persistTimer) void this.persistNow()
     for (const session of [...this.sessions.values()]) void this.closeSession(session)
     for (const pump of this.pumps.values()) pump.abort?.abort()
     this.pumps.clear()
     this.bindings = []
     this.host = null
+    this.stateId = ''
   }
 
   ready() { return this.loaded }
 
-  private async load() {
-    const host = this.host
-    if (!host) return
-    this.stateId = await sha256Hex(`public-share-live:${await host.vaultId()}`)
-    const raw = await host.readState(this.stateId)
+  private async load(host: PublicShareHost) {
+    // The state id is set only once this vault's list is read: until then nothing is stored.
+    const stateId = await sha256Hex(`public-share-live:${await host.vaultId()}`)
+    const raw = await host.readState(stateId)
     let list: unknown[] = []
     try { list = raw ? (JSON.parse(raw) as { bindings?: unknown[] }).bindings ?? [] : [] } catch { list = [] }
     if (this.host !== host) return
+    this.stateId = stateId
     this.bindings = list.flatMap((item) => { const binding = sanitizeBinding(item); return binding ? [binding] : [] })
     this.changed()
     for (const binding of this.bindings) if (!binding.stopped) this.ensureSession(binding)
@@ -235,6 +248,7 @@ export class PublicShareLive {
     if (this.persistTimer) { clearTimeout(this.persistTimer); this.persistTimer = null }
     const host = this.host
     if (!host || !this.stateId) return
+    // Host, id and list are taken now, before anything waits.
     await host.writeState(this.stateId, JSON.stringify({ v: 1, bindings: this.bindings })).catch(() => undefined)
   }
 
@@ -307,7 +321,10 @@ export class PublicShareLive {
 
   /** Binds a local note to a share note and starts its live session. Replaces an older binding of the same note. */
   async bind(binding: PublicShareBinding) {
+    const host = this.host
     await this.loaded
+    // The vault changed meanwhile: this binding was meant for the previous one.
+    if (host && this.host !== host) return
     const clean = sanitizeBinding(binding)
     if (!clean) throw new Error('Ungültige Freigabe.')
     const previous = this.sessions.get(clean.vaultPath)
@@ -323,6 +340,42 @@ export class PublicShareLive {
     const session = this.sessions.get(vaultPath)
     if (session) await this.closeSession(session)
     this.bindings = this.bindings.filter((binding) => binding.vaultPath !== vaultPath)
+    this.changed()
+    await this.persistNow()
+  }
+
+  /**
+   * The note, or a folder of notes, went to the trash: its bindings end (a new note at the same path must not
+   * follow the old share) and are returned, so an undo can restore them with restoreBindings.
+   */
+  async unbindUnder(path: string): Promise<PublicShareBinding[]> {
+    await this.loaded
+    const gone = this.bindings.filter((binding) => binding.vaultPath === path || binding.vaultPath.startsWith(`${path}/`))
+    if (!gone.length) return []
+    for (const binding of gone) {
+      const session = this.sessions.get(binding.vaultPath)
+      if (session) await this.closeSession(session)
+    }
+    this.bindings = this.bindings.filter((binding) => !gone.includes(binding))
+    this.changed()
+    await this.persistNow()
+    return gone.map((binding) => ({ ...binding }))
+  }
+
+  /** The trashed notes came back (undo): their bindings return, unless the path was bound anew meanwhile. */
+  async restoreBindings(list: readonly PublicShareBinding[]) {
+    const host = this.host
+    await this.loaded
+    if (!host || this.host !== host) return
+    for (const binding of list) {
+      if (this.bindings.some((item) => item.vaultPath === binding.vaultPath)) continue
+      if (binding.stopped) {
+        const clean = sanitizeBinding(binding)
+        if (clean) this.bindings = [...this.bindings, clean]
+        continue
+      }
+      await this.bind(binding)
+    }
     this.changed()
     await this.persistNow()
   }
@@ -345,7 +398,7 @@ export class PublicShareLive {
     let session = this.sessions.get(binding.vaultPath)
     if (session && (session.note || session.opening)) return session
     if (!session) {
-      session = { binding, note: null, opening: null, attached: 0, lastWritten: null, fileTimer: null, basisTimer: null, retryTimer: null, closed: false }
+      session = { binding, note: null, opening: null, attached: 0, attachedNote: null, lastWritten: null, fileTimer: null, basisTimer: null, retryTimer: null, closed: false }
       this.sessions.set(binding.vaultPath, session)
     }
     session.binding = binding
@@ -377,6 +430,7 @@ export class PublicShareLive {
           }) as { q?: number; seq?: number; stale?: boolean }
         } catch (error) {
           if (error instanceof ShareHttpError && error.status === 410) this.shareStopped(shareId)
+          if (error instanceof ShareHttpError && error.status === 403) void this.rejoin(shareId)
           throw error
         }
       },
@@ -431,6 +485,9 @@ export class PublicShareLive {
       pump.channels.delete(channel)
       if (session.note !== note) return
       session.note = null
+      // The editor held this note; it attaches to the next one again (useLiveNote joins anew).
+      session.attached = 0
+      session.attachedNote = null
       this.changed()
       if (!session.closed) this.retrySession(session)
     })
@@ -593,6 +650,32 @@ export class PublicShareLive {
     }
   }
 
+  /**
+   * The server refused this device's token (403): a verified join of the same username elsewhere withdrew the
+   * tokens handed out before it. With the verified username the device joins again and keeps its bindings; the
+   * channel's retry then sends the waiting edits. At most once a minute per share.
+   */
+  private async rejoin(shareId: string) {
+    const identity = this.host?.identity?.() ?? null
+    const bound = this.bindings.filter((binding) => binding.shareId === shareId && !binding.stopped)
+    const at = Date.now()
+    if (!identity?.account || !identity.ownerId || !bound.length || bound[0].name !== cleanName(identity.name)) return
+    if (at - (this.rejoined.get(shareId) ?? 0) < REJOIN_MS) return
+    this.rejoined.set(shareId, at)
+    try {
+      const { token } = await this.join(shareId, identity, bound[0].token)
+      let changed = false
+      for (const binding of this.bindings) {
+        if (binding.shareId !== shareId || binding.token === token) continue
+        binding.token = token
+        changed = true
+      }
+      if (changed) this.persist()
+    } catch (error) {
+      console.warn('[share-live] could not join the share again', error instanceof Error ? error.message : error)
+    }
+  }
+
   private shareStopped(shareId: string) {
     let any = false
     for (const binding of this.bindings) {
@@ -627,6 +710,11 @@ export class PublicShareLive {
     if (session.opening) await session.opening
     if (!session.note) return { note: null, reason: 'offline' }
     this.mergeLocal(session, visibleText(localText))
+    // Attachments of a note that closed meanwhile were never released (release() matches the current note).
+    if (session.attachedNote !== session.note) {
+      session.attached = 0
+      session.attachedNote = session.note
+    }
     session.attached += 1
     if (session.fileTimer) { clearTimeout(session.fileTimer); session.fileTimer = null }
     return { note: session.note }

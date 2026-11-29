@@ -129,9 +129,76 @@ export type ShareLinkRecord = {
   stopped: boolean
   /** Names the sharer can see. Empty until someone joins an editable share. */
   editors?: string[]
+  /**
+   * The desktop vault the share was made from (sync vault id). The list is app-wide, so a live upload or a live
+   * session only follows the share in that vault: another vault may hold an unrelated note at the same path.
+   * Missing on shares made before 2026.11.6 until matchShareToVault finds their vault.
+   */
+  vaultId?: string
 }
 
 export type ShareDirectory = { shares: ShareLinkRecord[] }
+
+const VAULT_ID = /^[a-f0-9]{16,64}$/u
+
+/**
+ * The vault shares belong to here: desktop vaults have a sync vault id; the web app has a single vault and
+ * none (null: nothing to tell apart). Throws when the desktop cannot tell, so callers upload nothing.
+ */
+export const currentShareVaultId = async (): Promise<string | null> => {
+  const sync = typeof window !== 'undefined' ? window.fanotes?.sync : undefined
+  if (!sync?.vaultId) return null
+  const id = await sync.vaultId()
+  if (!VAULT_ID.test(id)) throw new Error('Der Tresor ist nicht bekannt.')
+  return id
+}
+
+/** Whether a share entry belongs to the vault `vaultId` (null: no vaults to tell apart). */
+export const shareInVault = (share: ShareLinkRecord, vaultId: string | null) => vaultId === null || share.vaultId === vaultId
+
+const meaningfulLines = (text: string) => text.replace(/\r\n?/gu, '\n').split('\n').map((line) => line.trim()).filter(Boolean)
+
+/**
+ * Whether a local note is the note a share holds: the same text, or (from three lines on) a local copy that
+ * still has at least 80 % of the share's lines (it was edited or grew since the last upload). A short or
+ * different note is not taken for it: unsure means no.
+ */
+export const sharedTextMatches = (shared: string, local: string) => {
+  if (shared.trimEnd() === local.trimEnd()) return true
+  const sharedLines = meaningfulLines(shared)
+  if (sharedLines.length < 3) return false
+  const localLines = new Set(meaningfulLines(local))
+  const hits = sharedLines.filter((line) => localLines.has(line)).length
+  return hits >= Math.ceil(sharedLines.length * 0.8)
+}
+
+/**
+ * Which notes of a share made before vault ids (no `vaultId`) are in this vault: `matched` lists the share
+ * paths whose local note exists and matches. The share belongs here (`claim`) when more than half of the
+ * notes that exist here match. `readLocal` returns the note's visible text or null.
+ */
+export async function matchShareToVault(input: {
+  payload: Pick<SharePayload, 'kind' | 'notes'>
+  rootPath: string
+  readLocal: (vaultPath: string) => Promise<string | null>
+}): Promise<{ matched: { sharePath: string; vaultPath: string }[]; claim: boolean }> {
+  const matched: { sharePath: string; vaultPath: string }[] = []
+  let existing = 0
+  for (const note of input.payload.notes) {
+    const vaultPath = input.payload.kind === 'note' ? input.rootPath : note.path
+    if (!vaultPath) continue
+    const local = await input.readLocal(vaultPath).catch(() => null)
+    if (local === null) continue
+    existing += 1
+    if (sharedTextMatches(String(note.content ?? ''), local)) matched.push({ sharePath: note.path, vaultPath })
+  }
+  return { matched, claim: matched.length > 0 && matched.length * 2 > existing }
+}
+
+/** The directory with `vaultId` recorded on the given shares. */
+export const assignShareVault = (directory: ShareDirectory, ids: readonly string[], vaultId: string): ShareDirectory => ({
+  shares: directory.shares.map((share) => (ids.includes(share.id) && !share.vaultId ? { ...share, vaultId } : share)),
+})
 
 export type ShareHttpRequest = {
   method: 'PUT' | 'GET' | 'DELETE' | 'POST'
@@ -685,6 +752,7 @@ export const parseShareDirectory = (raw: string | null | undefined): ShareDirect
         kind: record.kind === 'folder' ? 'folder' as const : 'note' as const,
         createdAt: typeof record.createdAt === 'string' ? record.createdAt : '',
         stopped: Boolean(record.stopped),
+        ...(typeof record.vaultId === 'string' && VAULT_ID.test(record.vaultId) ? { vaultId: record.vaultId } : {}),
       }]
     })
     return { shares }
@@ -734,8 +802,11 @@ export async function publishShare(input: {
   id?: string
   now?: string
   directory?: ShareDirectory
+  /** The vault the notes come from; read from the desktop when left out. */
+  vaultId?: string | null
 }): Promise<{ record: ShareLinkRecord; directory: ShareDirectory; request: ShareHttpRequest; payload: SharePayload }> {
   const origin = input.origin ?? resolveShareOrigin()
+  const vaultId = input.vaultId !== undefined ? input.vaultId : await currentShareVaultId().catch(() => null)
   const collected = collectShareNotes(input.entries, input.rootPath)
   const payload: SharePayload = {
     schemaVersion: 1,
@@ -761,6 +832,7 @@ export async function publishShare(input: {
     kind: payload.kind,
     createdAt: payload.updatedAt,
     stopped: false,
+    ...(vaultId ? { vaultId } : {}),
   }
   return { record, directory: rememberShare(input.directory ?? emptyShareDirectory(), record), request, payload }
 }
@@ -806,12 +878,15 @@ export async function refreshLiveShares(input: {
   port: SharePort
   origin?: string
   now?: string
+  /** Only shares of this vault are uploaded (another vault may hold an unrelated note at the same path); null: no vaults. */
+  vaultId?: string | null
 }): Promise<void> {
   const origin = input.origin ?? resolveShareOrigin()
   const revision = liveRefreshGeneration
+  const vaultId = input.vaultId !== undefined ? input.vaultId : await currentShareVaultId()
   for (const share of input.directory.shares) {
     if (revision !== liveRefreshGeneration) return
-    if (share.stopped || share.mode !== 'live') continue
+    if (share.stopped || share.mode !== 'live' || !shareInVault(share, vaultId)) continue
     const collected = collectShareNotes(input.entries, share.rootPath)
     const payload: SharePayload = {
       schemaVersion: 1,
