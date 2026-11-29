@@ -70,6 +70,7 @@ const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource } = require('./officeSource.mjs')
+const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
 const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitize.cjs')
 const diagnostics = require('./diagnostics.cjs')
@@ -5127,7 +5128,9 @@ function registerIpcHandlers() {
           if (sideInfo && !sideInfo.isSymbolicLink()) undoItems.push({ relativePath: path.relative(root, sideTarget).split(path.sep).join('/'), absolutePath: sideTarget, internal: true })
         } catch { /* no side pages to keep */ }
       }
-      const undoMeta = { folderColors: [], fileColors: [] }
+      const undoMeta = { folderColors: [], fileColors: [], folderLocations: [] }
+      // A linked (external) folder keeps its mapping through undo.
+      if (trashedInfo.isDirectory()) undoMeta.folderLocations = folderLocations.entriesWithin(folderLocationMap(root), trashedRelativePath)
       try {
         const inside = (candidate) => candidate === trashedRelativePath || candidate.startsWith(`${trashedRelativePath}/`)
         undoMeta.folderColors = [...(await readFolderColors(root)).entries()].filter(([candidate]) => inside(candidate))
@@ -5200,6 +5203,19 @@ function registerIpcHandlers() {
         }
         await bring(mutateFolderColors, meta?.folderColors)
         await bring(mutateFileColors, meta?.fileColors)
+      },
+      Date.now(),
+      // Before anything is copied back: a linked folder must resolve to its external location again.
+      async (meta) => {
+        const entries = Array.isArray(meta?.folderLocations) ? meta.folderLocations : []
+        if (!entries.length) return null
+        const root = await assertCurrentVaultRoot()
+        const before = folderLocationMap(root)
+        let next = before
+        for (const [key] of entries) if (typeof key === 'string') next = folderLocations.restoreEntries(next, key, entries.filter((entry) => entry?.[0] === key))
+        if (next === before) return null
+        rememberFolderLocationMap(root, next)
+        return () => rememberFolderLocationMap(root, before)
       },
     )
   })
@@ -5595,8 +5611,7 @@ function registerIpcHandlers() {
     try { sideExists = (await fsp.lstat(pdfSideTarget(root, notePath, true))).isFile() } catch { /* no side pages */ }
     const holds = Boolean(payload) && (
       inkHasMarks(payload.ink)
-      || (Array.isArray(payload.textFields) && payload.textFields.some((field) => typeof field?.text === 'string' && field.text.trim()))
-      || (Array.isArray(payload.annotations) && payload.annotations.length > 0)
+      || payloadHoldsPlacedText(payload) // the renderer's noteHoldsPlacedContent uses the same check
     )
     const frame = record === 'legacy' || record === 'page' ? record : (holds || sideExists ? 'legacy' : 'page')
     if (record === 'legacy' || record === 'page') {
@@ -6162,10 +6177,13 @@ function registerIpcHandlers() {
     return best
   }
 
-  async function writeOfficePdf(relativePath, format, pdf) {
+  async function writeOfficePdf(relativePath, format, pdf, context = { vaultPath: currentVaultPath, vaultGeneration: currentVaultGeneration }) {
     const folder = relativePath.includes('/') ? relativePath.slice(0, relativePath.lastIndexOf('/')) : ''
     const stem = splitName(path.basename(relativePath)).stem
+    // The conversion can take a while: the vault must still be the one the document was read from.
+    assertVaultWriteContext(context.vaultPath, context.vaultGeneration)
     const { root, target: parentTarget } = await resolveVaultPath(folder, { allowRoot: true, expected: 'directory', asContent: true })
+    assertVaultWriteContext(context.vaultPath, context.vaultGeneration)
     const occupied = await siblingNames(parentTarget)
     const keyOf = (name) => name.normalize('NFC').toLocaleLowerCase('de-DE')
     for (let index = 0; index < OFFICE_NAME_SLOTS; index += 1) {
@@ -6174,7 +6192,11 @@ function registerIpcHandlers() {
       if (occupied.has(keyOf(candidate)) || occupied.has(keyOf(famdName)) || stemGroupTaken(candidate, occupied)) continue
       const absolutePath = path.join(parentTarget, candidate)
       try {
-        await queueFileWrite(absolutePath, async () => atomicWrite(absolutePath, pdf, { mode: 0o600, exclusive: true }))
+        await queueFileWrite(absolutePath, async () => {
+          assertVaultWriteContext(context.vaultPath, context.vaultGeneration)
+          return atomicWrite(absolutePath, pdf, { mode: 0o600, exclusive: true })
+        })
+        assertVaultWriteContext(context.vaultPath, context.vaultGeneration)
         const info = await fsp.lstat(absolutePath)
         const entry = folderLocations.assignLogical(entryFromStat(root, absolutePath, info), folder, candidate)
         await writeFamdCompanion(entry.relativePath, '')
@@ -6188,6 +6210,7 @@ function registerIpcHandlers() {
 
   async function importOfficeDocument(rawPath, options = {}) {
     await ensureBootstrap()
+    const writeContext = { vaultPath: currentVaultPath, vaultGeneration: currentVaultGeneration }
     if (typeof rawPath !== 'string') throw new Error('Ungültiger Pfad.')
     const relativePath = normalizeRelativePath(rawPath).split(path.sep).join('/')
     const format = officeEngines.officeKindOf(relativePath)
@@ -6213,7 +6236,8 @@ function registerIpcHandlers() {
       onEngineFailure: (engine, error) => console.warn(`FaNotes: Office-Umwandlung (${engine}) fehlgeschlagen:`, error?.message ?? error),
     })
     validateWorksheetBytes(converted.pdf, '.pdf')
-    const entry = await writeOfficePdf(relativePath, format, converted.pdf)
+    const entry = await writeOfficePdf(relativePath, format, converted.pdf, writeContext)
+    assertVaultWriteContext(writeContext.vaultPath, writeContext.vaultGeneration)
     const source = { path: relativePath, size: info.size, mtimeMs: Math.round(info.mtimeMs), engine: converted.engine, convertedAt: new Date().toISOString() }
     await mutateFamdCompanion(entry.relativePath, () => ({ payload: { officeSource: source } }))
     if (linked) {
@@ -7330,9 +7354,13 @@ if (!app.requestSingleInstanceLock()) {
     // Only the installed, packaged app owns the fanotes:// handler (QA-019).
     // Dev, portable and --user-data-dir/test runs must not re-point it.
     if (shouldRegisterProtocolClient()) {
-      try { app.setAsDefaultProtocolClient('fanotes') } catch { /* the installed package registers the protocol on release */ }
-      // An AppImage has no installed .desktop file for xdg to point at: register a hidden URL handler for it.
-      if (process.platform === 'linux' && process.env.APPIMAGE) {
+      const appImageLinux = process.platform === 'linux' && Boolean(process.env.APPIMAGE)
+      // An AppImage has no installed .desktop file: Electron's call would point xdg at a missing entry on every start.
+      if (!appImageLinux) {
+        try { app.setAsDefaultProtocolClient('fanotes') } catch { /* the installed package registers the protocol on release */ }
+      }
+      // Register a hidden URL handler for the AppImage instead.
+      if (appImageLinux) {
         setTimeout(() => {
           void registerLinuxUrlHandler({ appImagePath: process.env.APPIMAGE, home: os.homedir(), dataHome: process.env.XDG_DATA_HOME })
         }, 5_000).unref?.()

@@ -25,6 +25,7 @@ export function newAnnotationId(): string
 export function sanitizeAnnotation(value: unknown, index?: number): NoteAnnotation | null
 export function parseAnnotations(value: unknown): NoteAnnotation[]
 export function annotationsHaveContent(list: readonly NoteAnnotation[] | null | undefined): boolean
+export function payloadHoldsPlacedText(payload: { textFields?: readonly { text?: unknown }[] | null; annotations?: readonly NoteAnnotation[] | null } | null | undefined): boolean
 export function angleAt(vertex: readonly number[], a: readonly number[], b: readonly number[]): number
 export function angleBetweenLines(a1: readonly number[], a2: readonly number[], b1: readonly number[], b2: readonly number[]): number
 export function distanceOf(a: readonly number[], b: readonly number[], pageSize: { width: number; height: number }): number
