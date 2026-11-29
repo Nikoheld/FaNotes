@@ -151,6 +151,8 @@ class InkSurfaceView @JvmOverloads constructor(
             invalidate()
         }
     var onChanged: () -> Unit = {}
+    /** Tablet-button undo/redo through the note model (sheet-image and PDF-mark history); null falls back to the ink session. */
+    var onHistoryRequest: ((redo: Boolean) -> Unit)? = null
     var onStroke: (ch.fasrv.fanotes.ink.InkStroke) -> Unit = {}
     var onErased: (Int) -> Unit = {}
     var onInkNotice: (InkNotice) -> Unit = {}
@@ -263,6 +265,7 @@ class InkSurfaceView @JvmOverloads constructor(
             override fun redraw() = invalidate()
             override fun releaseFingerGesture() {
                 fingers.clear()
+                peakFingers = 0
                 navTap = false
                 velocity?.recycle()
                 velocity = null
@@ -540,6 +543,8 @@ class InkSurfaceView @JvmOverloads constructor(
     private var pinchStart = 0f
     private var pinchZoom = 1f
     private var navTap = false
+    /** Most fingers down in the current touch gesture; a pinch or two-finger pan lift must not count as a note swipe. */
+    private var peakFingers = 0
     private var navTapX = 0f
     private var navTapY = 0f
     private var zoom = 1f
@@ -1002,14 +1007,8 @@ class InkSurfaceView @JvmOverloads constructor(
                 }
                 if (identity != null && buttonAction in setOf("none", "undo", "redo", "pan", "menu")) {
                     when (buttonAction) {
-                        "undo" -> if (session?.undo() == true) {
-                            invalidateTiles()
-                            onChanged()
-                        }
-                        "redo" -> if (session?.redo() == true) {
-                            invalidateTiles()
-                            onChanged()
-                        }
+                        "undo" -> onHistoryStep(false)
+                        "redo" -> onHistoryStep(true)
                         "pan" -> {
                             tabletPanId = id
                             tabletPanX = event.getX(index)
@@ -1050,6 +1049,7 @@ class InkSurfaceView @JvmOverloads constructor(
                         navTap = false
                     } else {
                         if (fingers.isEmpty()) {
+                            peakFingers = 0
                             navTapX = event.getX(index)
                             navTapY = event.getY(index)
                             navTap = true
@@ -1057,6 +1057,7 @@ class InkSurfaceView @JvmOverloads constructor(
                             navTap = false
                         }
                         fingers[id] = event.getX(index) to event.getY(index)
+                        peakFingers = maxOf(peakFingers, fingers.size)
                     }
                     if (fingers.size == 1) {
                         velocity?.recycle()
@@ -1175,6 +1176,11 @@ class InkSurfaceView @JvmOverloads constructor(
                     inkPointer = MotionEvent.INVALID_POINTER_ID
                 }
                 val taskTap = navTap && fingers.size == 1 && fingers.containsKey(id) && !revoked
+                // A system cancel ends every pointer at once; removing only this one would leave stale fingers behind.
+                if (cancelled) {
+                    fingers.clear()
+                    navTap = false
+                }
                 if (fingers.remove(id) != null && fingers.size < 2 && !revoked) {
                     if (taskTap && tapNoteTextField(event.getX(index), event.getY(index))) navTap = false
                     else if (taskTap && tryTogglePaperTask(event.getX(index), event.getY(index))) navTap = false
@@ -1192,6 +1198,19 @@ class InkSurfaceView @JvmOverloads constructor(
             }
         }
         return true
+    }
+
+    private fun onHistoryStep(redo: Boolean) {
+        val route = onHistoryRequest
+        if (route != null) {
+            route(redo)
+            return
+        }
+        val done = if (redo) session?.redo() else session?.undo()
+        if (done == true) {
+            invalidateTiles()
+            onChanged()
+        }
     }
 
     private fun buttonAssignments(): Map<String, String> {
@@ -1628,6 +1647,7 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     private fun maybeSwipe(event: MotionEvent) {
+        if (!ch.fasrv.fanotes.input.swipeNoteAllowed(peakFingers)) return
         val direction = ch.fasrv.fanotes.desk.swipeDirection(event.x - navTapX, event.y - navTapY)
         val history = direction?.let { ch.fasrv.fanotes.desk.paperEdgeHistory(navTapX, width.toFloat(), it) }
         if (history != null) {
