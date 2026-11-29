@@ -1,12 +1,13 @@
 import { Globe } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import {
+  accountProfilePort,
   claimUsername,
   createFetchProfilePort,
   createProfileOwnerId,
+  isProfileOwnerId,
   enableProfileOverview,
   loadProfileNotes,
-  normalizeUsername,
   profileHistoryReader,
   profileAppearanceFromSettings,
   ProfileRequestError,
@@ -15,6 +16,7 @@ import {
   setProfileVisibility as profileVisibilityControl,
   type ProfilePort,
 } from '../lib/sync/profile'
+import { publicProfileNameFor, type AccountNameSource } from '../lib/username'
 import type { AppSettings } from '../types'
 
 /** The public-overview switch. The same function turns the published page off. */
@@ -35,104 +37,85 @@ export function ProfileSettingsCard({
   onChange,
   port,
   origin,
+  account,
+  authHeaders,
 }: {
   settings: AppSettings
-  onChange: (settings: AppSettings) => void
+  onChange?: (settings: AppSettings) => void
   port?: ProfilePort
   origin?: string
+  /** The signed-in account. Its username is the public name; without one only an earlier claimed name is left. */
+  account?: AccountNameSource
+  authHeaders?: () => Record<string, string> | null
 }) {
-  const profilePort = port ?? createFetchProfilePort()
-  const profileOrigin = origin ?? resolveProfileOrigin()
-  const [draft, setDraft] = useState(settings.profileUsername)
-  const [busy, setBusy] = useState<'claim' | 'toggle' | null>(null)
+  const baseOrigin = origin ?? resolveProfileOrigin()
+  const publicName = publicProfileNameFor(account, settings)
+  const savedName = publicName?.name ?? ''
+  const viaAccount = publicName?.viaAccount === true
+  // The account's session proves the name on every write; a name claimed earlier proves itself with its device secret.
+  const profilePort = useMemo(() => {
+    const base = port ?? createFetchProfilePort()
+    return viaAccount ? accountProfilePort(base, () => authHeaders?.() ?? null) : base
+  }, [authHeaders, port, viaAccount])
+  const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
-  const savedName = normalizeUsername(settings.profileUsername)
   const settingsRef = useRef(settings)
   settingsRef.current = settings
   const toggleGeneration = useRef(0)
-
-  useEffect(() => {
-    setDraft(settings.profileUsername)
-  }, [settings.profileUsername])
-
-  const claim = async () => {
-    setBusy('claim')
-    setNotice(null)
-    const ownerId = settings.profileOwnerId || createProfileOwnerId()
-    try {
-      const claimed = await claimUsername({
-        username: draft,
-        ownerId,
-        loadNotes: readVaultNotes,
-        port: profilePort,
-        origin: profileOrigin,
-      })
-      onChange({
-        ...settings,
-        profileOwnerId: ownerId,
-        profileUsername: claimed.username,
-        profilePublic: claimed.public,
-      })
-      setNotice({ kind: 'success', text: 'Der Benutzername ist gespeichert.' })
-    } catch (error) {
-      const text = error instanceof ProfileRequestError && error.taken
-        ? 'Dieser Benutzername ist schon vergeben.'
-        : error instanceof ProfileRequestError && error.status === 400
-          ? 'Der Benutzername ist ungültig. Drei bis vierundzwanzig Zeichen, beginnend mit einem Buchstaben oder einer Ziffer.'
-          : 'Die Übersicht konnte nicht gespeichert werden.'
-      setNotice({ kind: 'error', text })
-    } finally {
-      setBusy(null)
-    }
-  }
+  const publicOn = Boolean(settings.profilePublic && savedName)
+  const accountName = account?.username?.trim() ?? ''
 
   const toggle = (enabled: boolean) => {
     if (enabled && !savedName) {
-      setNotice({ kind: 'error', text: 'Zuerst einen Benutzernamen festlegen.' })
+      setNotice({ kind: 'error', text: accountName ? 'Dieser Benutzername passt nicht zur öffentlichen Seite.' : 'Zuerst anmelden und einen Benutzernamen festlegen.' })
       return
     }
     const token = ++toggleGeneration.current
     const current = settingsRef.current
-    setBusy('toggle')
+    const ownerId = isProfileOwnerId(current.profileOwnerId) ? current.profileOwnerId : createProfileOwnerId()
+    setBusy(true)
     setNotice(null)
     void (async () => {
       try {
         if (!enabled) {
-          await profileVisibilityControl({
-            enabled: false,
-            username: current.profileUsername,
-            ownerId: current.profileOwnerId,
-            port: profilePort,
-            origin: profileOrigin,
-          })
+          await profileVisibilityControl({ enabled: false, username: savedName, ownerId, port: profilePort, origin: baseOrigin })
           if (toggleGeneration.current !== token) return
-          onChange({ ...settingsRef.current, profilePublic: false })
+          onChange?.({ ...settingsRef.current, profileOwnerId: ownerId, profilePublic: false })
           setNotice({ kind: 'success', text: 'Die öffentliche Aktivitätsübersicht ist ausgeschaltet.' })
           return
         }
+        // The public name is the account's username: claiming links the page to the account (any device of it may
+        // publish). A name claimed earlier with this device's secret is already registered.
+        if (viaAccount) {
+          const claimed = await claimUsername({ username: savedName, ownerId, loadNotes: readVaultNotes, port: profilePort, origin: baseOrigin })
+          if (toggleGeneration.current !== token) return
+          onChange?.({ ...settingsRef.current, profileOwnerId: ownerId, profileUsername: claimed.username })
+        }
         await enableProfileOverview({
-          username: current.profileUsername,
-          ownerId: current.profileOwnerId,
+          username: savedName,
+          ownerId,
           loadNotes: readVaultNotes,
           appearance: profileAppearanceFromSettings(current),
           port: profilePort,
-          origin: profileOrigin,
+          origin: baseOrigin,
           stillEnabled: () => toggleGeneration.current === token,
           onPublic: () => {
             if (toggleGeneration.current !== token) return
-            onChange({ ...settingsRef.current, profilePublic: true })
+            onChange?.({ ...settingsRef.current, profileOwnerId: ownerId, profileUsername: savedName, profilePublic: true })
             setNotice({ kind: 'success', text: 'Die öffentliche Aktivitätsübersicht ist eingeschaltet.' })
-            setBusy(null)
+            setBusy(false)
           },
         })
       } catch (error) {
         if (toggleGeneration.current !== token) return
-        const text = error instanceof ProfileRequestError && error.status === 400
-          ? 'Zuerst einen Benutzernamen festlegen.'
-          : 'Die Übersicht konnte nicht gespeichert werden.'
+        const text = error instanceof ProfileRequestError && error.taken
+          ? 'Dieser öffentliche Name ist schon vergeben.'
+          : error instanceof ProfileRequestError && error.status === 401
+            ? 'Bitte melde dich erneut an.'
+            : 'Die Übersicht konnte nicht gespeichert werden.'
         setNotice({ kind: 'error', text })
       } finally {
-        if (toggleGeneration.current === token) setBusy(null)
+        if (toggleGeneration.current === token) setBusy(false)
       }
     })()
   }
@@ -142,46 +125,28 @@ export function ProfileSettingsCard({
       <div className="setting-card-title"><Globe size={16} /><span>Öffentliche Aktivitätsübersicht</span></div>
       <div className="setting-row">
         <div className="setting-copy">
-          <span>Öffentlicher Benutzername</span>
-          <small>Ein eindeutiger Benutzername gehört zu deinem Konto. Die Übersicht darunter zeigt Beitritt, Notizanzahl, Zeit in FaNotes und die aktiven Tage, sobald du sie einschaltest.</small>
-        </div>
-        <div className="setting-control">
-          <input
-            data-i18n-ignore
-            type="text"
-            spellCheck={false}
-            autoComplete="off"
-            maxLength={24}
-            aria-label="Öffentlicher Benutzername"
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-          />
-        </div>
-      </div>
-      <div className="setting-row">
-        <div className="setting-copy">
           <span>Öffentliche Adresse</span>
-          <small>{savedName ? <span data-i18n-ignore>{profilePath(savedName)}</span> : 'Noch kein Benutzername festgelegt.'}</small>
+          <small>{savedName
+            ? <span data-i18n-ignore>{profilePath(savedName)}</span>
+            : accountName
+              ? 'Der Benutzername deines Kontos passt nicht zur öffentlichen Seite (Kleinbuchstaben, Ziffern, - und _, 3 bis 24 Zeichen).'
+              : 'Die Adresse ist der Benutzername deines Kontos. Melde dich an und lege einen Benutzernamen fest.'}</small>
         </div>
-        <div className="setting-control">
-          <button type="button" className="primary-button" disabled={busy !== null || !draft.trim()} onClick={() => { void claim() }}>
-            {busy === 'claim' ? 'Benutzername wird gespeichert …' : 'Benutzername festlegen'}
-          </button>
-        </div>
+        <div className="setting-control">{savedName && <span data-i18n-ignore>{savedName}</span>}</div>
       </div>
       <div className="setting-row">
         <div className="setting-copy">
           <span>Die öffentliche Aktivitätsübersicht zeigen</span>
-          <small>Ohne festgelegten Benutzernamen bleibt diese Übersicht aus.</small>
+          <small>Beitritt, Notizanzahl, Zeit in FaNotes und aktive Tage unter deinem Benutzernamen. Ohne gültigen Benutzernamen bleibt sie aus.</small>
         </div>
         <div className="setting-control">
           <button
             type="button"
-            className={`toggle ${settings.profilePublic && savedName ? 'is-on' : ''}`}
+            className={`toggle ${publicOn ? 'is-on' : ''}`}
             role="switch"
-            aria-checked={Boolean(settings.profilePublic && savedName)}
+            aria-checked={publicOn}
             aria-label="Die öffentliche Aktivitätsübersicht zeigen"
-            disabled={busy !== null || !savedName}
+            disabled={busy || !savedName}
             onClick={() => { void toggle(!settings.profilePublic) }}
           >
             <span />

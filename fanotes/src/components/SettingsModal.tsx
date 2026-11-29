@@ -37,7 +37,6 @@ import {
   Trash2,
   TriangleAlert,
   UploadCloud,
-  User,
   X,
 } from 'lucide-react'
 import { colorSwatchName } from '../lib/colorNames'
@@ -65,12 +64,12 @@ import {
 import type { AppSettings, BackgroundUpdateInfo, EnhancedMathRecognitionState, QwenVisionState, ServerBackupState, UpdateState } from '../types'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { SyncSettingsSection } from './SyncSettingsSection'
+import { ProfileSettingsCard } from './ProfileSettingsCard'
 import { McpSettingsSection } from './McpSettingsSection'
 import { StatisticsPage } from './StatisticsPage'
 import { DiagnosticsCard } from './DiagnosticsCard'
 import { SyncConflictsPage } from './SyncConflictsPage'
 import { ShareSettingsPage, type ShareTarget } from './ShareSettingsPage'
-import { ProfileSettingsCard } from './ProfileSettingsCard'
 import { InkPersonalizationCard } from './InkPersonalizationCard'
 import {
   createFetchSharePort,
@@ -103,7 +102,7 @@ const UPDATE_CHANNEL_COPY = {
 
 const updateChannelCopy = (channel: AppSettings['updateChannel']) => UPDATE_CHANNEL_COPY[channel] ?? UPDATE_CHANNEL_COPY.stable
 
-export type SettingsSection = 'appearance' | 'editor' | 'drawing' | 'files' | 'sync' | 'conflicts' | 'mcp' | 'statistics' | 'profile' | 'share' | 'addons' | 'updates' | 'accessibility' | 'experimental' | 'advanced' | 'senddata'
+export type SettingsSection = 'appearance' | 'editor' | 'drawing' | 'files' | 'sync' | 'conflicts' | 'mcp' | 'statistics' | 'share' | 'addons' | 'updates' | 'accessibility' | 'experimental' | 'advanced' | 'senddata'
 
 export type SettingsModalProps = {
   platform?: string
@@ -143,12 +142,11 @@ const SECTIONS: { id: SettingsSection; label: string; description: string; icon:
   { id: 'accessibility', label: 'Bedienung', description: 'Bewegung und Lesbarkeit', icon: Accessibility, count: 3 },
   { id: 'drawing', label: 'Stift & Erkennung', description: 'Tablet, Papier und Handschrift', icon: Brush, count: 18 },
   { id: 'files', label: 'Dateien & Vault', description: 'Import, Ordner und Speichern', icon: FolderOpen, count: 5 },
-  { id: 'sync', label: 'Sync', description: 'Konto, Geräte und Verschlüsselung', icon: Cloud, count: 1 },
+  { id: 'sync', label: 'Konto & Sync', description: 'Benutzername, Synchronisierung, Geräte und Profil', icon: Cloud, count: 1 },
   { id: 'mcp', label: 'MCP-Server', description: 'Claude, Cursor und andere KI-Programme', icon: Bot, count: 3 },
   { id: 'conflicts', label: 'Konflikte', description: 'Zwei Fassungen vergleichen und eine behalten', icon: GitCompareArrows, count: 0 },
   { id: 'statistics', label: 'Statistik', description: 'Vault, Aktivität und Schule', icon: BarChart3, count: 0 },
   { id: 'senddata', label: 'Daten senden', description: 'Absturzberichte, Fehler- und Leistungsdaten', icon: ShieldCheck, count: 5 },
-  { id: 'profile', label: 'Profil', description: 'Öffentliche Aktivitätsübersicht', icon: User, count: 3 },
   { id: 'share', label: 'Teilen', description: 'Link, Kopie oder Live', icon: Share2, count: 3 },
   { id: 'addons', label: 'Add-ons', description: 'Store, Quelle und Updates', icon: Puzzle, count: 2 },
   { id: 'updates', label: 'Updates', description: 'Stable, Beta und Sicherheit', icon: RefreshCw, count: 4 },
@@ -161,7 +159,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string; icon:
 const SECTION_GROUPS: Array<{ label: string; sections: SettingsSection[] }> = [
   { label: 'Schreiben & Arbeitsbereich', sections: ['appearance', 'editor', 'accessibility', 'drawing', 'files'] },
   { label: 'Sync & Verbindungen', sections: ['sync', 'conflicts', 'mcp'] },
-  { label: 'Konto & Daten', sections: ['statistics', 'senddata', 'profile', 'share'] },
+  { label: 'Konto & Daten', sections: ['statistics', 'senddata', 'share'] },
   { label: 'App', sections: ['addons', 'updates', 'experimental', 'advanced'] },
 ]
 
@@ -183,14 +181,16 @@ const settingsOptionCount = (
     case 'drawing': return input.isWeb ? 16 : 18
     case 'files': return 5
     case 'sync':
-      if (!input.hasSync || input.syncUnavailable) return 1
-      if (!input.syncSignedIn) return 0
-      return 5 + input.syncDeviceRows + input.syncConflictRows + 1
+      if (!input.hasSync || input.syncUnavailable) return 3
+      // Signed out: the device username and the public overview's two rows.
+      if (!input.syncSignedIn) return 3
+      // Konto (username, e-mail), Synchronisierung (five switches, excluded folders), Geräte (name + list),
+      // Teilen & Profil (shares, public overview) and the account deletion.
+      return 13 + input.syncDeviceRows + input.syncConflictRows
     case 'conflicts': return input.syncOpenConflicts
     case 'mcp': return input.isWeb ? 0 : 6
     case 'statistics': return 2
     case 'senddata': return 5
-    case 'profile': return 3
     case 'share': return 3
     case 'addons': return 2
     case 'updates': return input.isWeb ? 2 : 4
@@ -213,11 +213,13 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'MCP-Server', detail: 'Claude, Cursor und andere KI-Programme', section: 'mcp', target: 'settings-mcp-local', keywords: 'mcp ki ai claude cursor chatgpt grok server stdio http token lokal notizen aufgaben schreibzugriff' },
   { label: 'Statistik', detail: 'Statistik', section: 'statistics', target: 'settings-stat-activity', keywords: 'statistik aktivität kalender heatmap serie streak wörter notizen größe fächer lernzeit hausaufgaben karteikarten sync' },
   { label: 'Daten senden', detail: 'Absturzberichte, Fehler- und Leistungsdaten', section: 'senddata', target: 'settings-diagnostics', keywords: 'diagnose logs senden nutzungsstatistik telemetrie anonym absturz fehlerbericht daten löschen datenschutz' },
-  { label: 'Sync-Konto', detail: 'Sync', section: 'sync', target: 'settings-sync-account', keywords: 'sync konto anmelden registrieren account login passwort e-mail cloud server geräte' },
-  { label: 'Öffentliche Aktivitätsübersicht', detail: 'Profil', section: 'profile', target: 'settings-profile', keywords: 'benutzername profil user übersicht aktivität notizen zeit beigetreten tage öffentlich' },
-  { label: 'Angemeldete Geräte', detail: 'Sync', section: 'sync', target: 'settings-sync-devices', keywords: 'sync geräte devices laptop tablet abmelden' },
-  { label: 'Sync-Passwort ändern', detail: 'Sync', section: 'sync', target: 'settings-sync-password', keywords: 'sync passwort ändern password schlüssel' },
-  { label: 'Sync-Konto löschen', detail: 'Sync', section: 'sync', target: 'settings-sync-delete', keywords: 'sync konto löschen account delete server' },
+  { label: 'Konto & Benutzername', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-account', keywords: 'sync konto anmelden abmelden registrieren account login benutzername username name profil e-mail geräte nur auf diesem gerät' },
+  { label: 'Synchronisierung', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-status', keywords: 'sync synchronisieren jetzt cloud status automatisch anhänge ordner ausgeschlossen verlauf handschrift' },
+  { label: 'Öffentliche Aktivitätsübersicht', detail: 'Konto & Sync', section: 'sync', target: 'settings-profile', keywords: 'profil benutzername user übersicht aktivität notizen zeit beigetreten tage öffentlich' },
+  { label: 'Geräte', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-devices', keywords: 'sync geräte angemeldete devices laptop tablet abmelden gerätename name dieses geräts' },
+  { label: 'Freigaben an Benutzer', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-shares', keywords: 'sync teilen freigabe benutzer blockiert profil' },
+  { label: 'Passwort ändern', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-password', keywords: 'sync passwort ändern password schlüssel konto' },
+  { label: 'Konto löschen', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-delete', keywords: 'sync konto löschen account delete server' },
   { label: 'Sync-Konflikte lösen', detail: 'Konflikte', section: 'conflicts', target: 'settings-conflicts', keywords: 'konflikt konfliktkopie fassung version vergleichen behalten sync zwei geräte' },
   { label: 'Freigaben', detail: 'Teilen', section: 'share', target: 'settings-share', keywords: 'teilen freigabe link kopie live ordner notiz öffentlich stoppen beenden' },
   { label: 'App-Sprache', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'sprache language system deutsch englisch english' },
@@ -474,7 +476,8 @@ export function SettingsModal({
   onRemoteSupportStop,
 }: SettingsModalProps) {
   const isWeb = platform === 'web'
-  const [active, setActive] = useState<SettingsSection>(initialSection ?? 'appearance')
+  // The Profil page became part of Konto & Sync; the old name still opens it.
+  const [active, setActive] = useState<SettingsSection>(initialSection === ('profile' as string) ? 'sync' : initialSection ?? 'appearance')
   const [searchQuery, setSearchQuery] = useState('')
   const [trainingImportBusy, setTrainingImportBusy] = useState(false)
   const [trainingImportStatus, setTrainingImportStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
@@ -1319,8 +1322,13 @@ export function SettingsModal({
 
             {active === 'sync' && (
               syncEngine && syncState
-                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} onOpenConflicts={() => setActive('conflicts')} />
-                : <div className="setting-card"><div className="setting-card-title"><Cloud size={16} /><span>Sync</span></div><div className="setting-row"><div className="setting-copy"><span>Sync steht in dieser Umgebung nicht zur Verfügung.</span></div></div></div>
+                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} onOpenConflicts={() => setActive('conflicts')} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
+                : (
+                  <>
+                    <div className="setting-card"><div className="setting-card-title"><Cloud size={16} /><span>Konto & Sync</span></div><div className="setting-row"><div className="setting-copy"><span>Sync steht in dieser Umgebung nicht zur Verfügung.</span></div></div></div>
+                    <ProfileSettingsCard settings={settings} onChange={onChange} port={profilePort} origin={profileOrigin} account={null} />
+                  </>
+                )
             )}
 
             {active === 'mcp' && <McpSettingsSection settings={settings} update={update} />}
@@ -1339,10 +1347,6 @@ export function SettingsModal({
 
             {active === 'senddata' && !isWeb && (
               <DiagnosticsCard settings={settings} update={update} />
-            )}
-
-            {active === 'profile' && (
-              <ProfileSettingsCard settings={settings} onChange={onChange} port={profilePort} origin={profileOrigin} />
             )}
 
             {active === 'share' && (

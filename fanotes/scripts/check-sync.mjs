@@ -1584,7 +1584,7 @@ try {
   assert.match(appSource, /className=\{`sync-status-item/u)
   assert.match(appSource, /syncState\.status === 'paused' \? <Clock size=\{12\} \/> : <Cloud size=\{12\} \/>[^]*?syncState\.status === 'paused' \? 'Sync pausiert' : 'Synchron'/u, 'the status bar shows the pause')
   const settingsSource = read('src/components/SettingsModal.tsx')
-  assert.match(settingsSource, /\{ id: 'sync', label: 'Sync'/u)
+  assert.match(settingsSource, /\{ id: 'sync', label: 'Konto & Sync'/u)
   assert.match(settingsSource, /<SyncSettingsSection/u)
   const types = read('src/types.ts')
   assert.match(types, /sync\?: SyncHostApi/u)

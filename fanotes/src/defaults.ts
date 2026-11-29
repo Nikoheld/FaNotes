@@ -43,6 +43,7 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   syncAttachments: true,
   shareMode: 'copy',
   shareRecent: '',
+  deviceUsername: '',
   profileOwnerId: '',
   profileUsername: '',
   profilePublic: false,

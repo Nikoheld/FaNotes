@@ -261,7 +261,7 @@ import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform } from './defaults'
 import { assignShareVault, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
-import { claimUsername, createFetchProfilePort, createProfileOwnerId, isProfileOwnerId, normalizeUsername, ProfileRequestError } from './lib/sync/profile'
+import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
 import { PaperStylePicker } from './components/PaperStylePicker'
@@ -3226,11 +3226,9 @@ export default function App({ startupBootstrap }: AppProps) {
         syncEngine.notifyLocalChange()
       },
       onStopped: (binding) => publicShareDepsRef.current.toast(uiText(`Die Freigabe von „${fileName(binding.vaultPath)}“ wurde beendet. Die Notiz bleibt bei dir.`, `The share of “${fileName(binding.vaultPath)}” was stopped. You keep the note.`), 'info'),
-      identity: () => {
-        const name = normalizeUsername(settingsRef.current.profileUsername)
-        const ownerId = settingsRef.current.profileOwnerId
-        return name && isProfileOwnerId(ownerId) ? { name, account: name, ownerId } : null
-      },
+      identity: () => shareIdentityFor(syncEngine.getState().account, settingsRef.current),
+      legacyIdentity: () => legacyShareIdentity(settingsRef.current),
+      authHeaders: () => syncEngine.authHeaders(),
     })
     return () => { publicShareLive.detach() }
   }, [liveEnabled, bootstrap?.vaultPath])
@@ -4820,19 +4818,31 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [stopRemoteSupport, syncPublishedHomework, toast])
   applySettingsRef.current = applySettings
 
-  /** The FaNotes username for an editable share; asks for one (claimed on the server, unique) when there is none. */
+  /**
+   * The username for an editable share: the account's when signed in, otherwise this device's own name (kept only
+   * in the settings). Asks once when there is none; an account without a username claims it on the account.
+   */
   const requireShareUsername = useCallback((purpose: 'owner' | 'join'): Promise<PublicShareIdentity | null> => {
-    const name = normalizeUsername(settingsRef.current.profileUsername)
-    const ownerId = settingsRef.current.profileOwnerId
-    if (name && isProfileOwnerId(ownerId)) return Promise.resolve({ name, account: name, ownerId })
+    const identity = shareIdentityFor(syncEngine.getState().account, settingsRef.current)
+    if (identity) return Promise.resolve(identity)
     return new Promise((resolve) => setShareUsernameAsk({ purpose, resolve }))
   }, [])
 
   const claimShareUsername = useCallback(async (draft: string): Promise<PublicShareIdentity> => {
-    const ownerId = isProfileOwnerId(settingsRef.current.profileOwnerId) ? settingsRef.current.profileOwnerId : createProfileOwnerId()
-    const claimed = await claimUsername({ username: draft, ownerId, port: createFetchProfilePort() })
-    applySettings({ ...settingsRef.current, profileOwnerId: ownerId, profileUsername: claimed.username, profilePublic: claimed.public })
-    return { name: claimed.username, account: claimed.username, ownerId }
+    const name = draft.trim()
+    const problem = deviceUsernameProblem(name)
+    if (problem) throw new Error(problem)
+    const account = syncEngine.getState().account
+    if (account) {
+      // Signed in without a username: it belongs to the account from now on (unique, the same on every device).
+      await syncEngine.claimUsername(name)
+      if (!deviceUsernameOf(settingsRef.current)) applySettings({ ...settingsRef.current, deviceUsername: name })
+    } else {
+      applySettings({ ...settingsRef.current, deviceUsername: name })
+    }
+    const identity = shareIdentityFor(syncEngine.getState().account, { ...settingsRef.current, deviceUsername: name })
+    if (!identity) throw new Error('Der Benutzername konnte nicht gespeichert werden.')
+    return identity
   }, [applySettings])
 
   /** The owner's notes of a new editable share are edited live from now on. */
@@ -4970,9 +4980,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const adoptedSharesRef = useRef(new Set<string>())
   useEffect(() => {
     if (!liveEnabled || !bootstrap?.vaultPath) return undefined
-    const name = normalizeUsername(settings.profileUsername)
-    const ownerId = settings.profileOwnerId
-    const identity = name && isProfileOwnerId(ownerId) ? { name, account: name, ownerId } : null
+    const identity = shareIdentityFor(syncState.account, settings)
     let cancelled = false
     void publicShareLive.ready().then(async () => {
       const vaultId = await currentShareVaultId().catch(() => null)
@@ -5017,7 +5025,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     })
     return () => { cancelled = true }
-  }, [applySettings, bootstrap?.vaultPath, liveEnabled, settings.shareRecent, settings.profileUsername, settings.profileOwnerId])
+  }, [applySettings, bootstrap?.vaultPath, liveEnabled, settings.shareRecent, settings.profileUsername, settings.profileOwnerId, settings.deviceUsername, syncState.account?.username])
 
   // Handwriting and text boxes of a live-bound note keep the share's own merge (the text is live).
   useEffect(() => {
@@ -6790,7 +6798,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ] : []),
     { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Ctrl ,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
     ...(syncApi && syncState.account ? [{ id: 'sync-now', label: 'Jetzt synchronisieren', detail: syncStatusLabel(syncState), group: 'FaNotes', keywords: 'sync synchronisieren cloud server geräte', icon: <Cloud size={15} />, run: () => { void syncEngine.syncNow('manual') } }] : []),
-    ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Sync-Einstellungen' : 'Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
+    ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Konto & Sync' : 'Anmelden & Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login profil benutzername username', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
     { id: 'addon-store', label: 'Add-on-Store', detail: 'Add-ons aus GitHub entdecken, installieren und verwalten', group: 'FaNotes', keywords: 'addon add-on plugin erweiterung store extension', icon: <Puzzle size={15} />, run: () => setAddonStoreOpen(true) },
     ...addonPaletteActions,
     { id: 'reveal', label: isWeb ? 'Notiz herunterladen' : 'Im Dateimanager zeigen', detail: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der geöffneten Notiz öffnen', group: 'Dateien', keywords: 'ordner explorer finder dateimanager download export', icon: isWeb ? <Download size={15} /> : <FolderOpen size={15} />, run: () => { if (activePath) void window.fanotes.revealInFolder(activePath) } },
@@ -8376,7 +8384,7 @@ export default function App({ startupBootstrap }: AppProps) {
       )}
       {whatsNew.openVersion && <Suspense fallback={null}><SafeBoundary name="Neuigkeiten"><WhatsNewCard version={whatsNew.openVersion} onClose={whatsNew.close} /></SafeBoundary></Suspense>}
       {paletteOpen && <Suspense fallback={null}><SafeBoundary name="Befehlspalette"><CommandPalette actions={paletteMode === 'shortcuts' ? shortcutOverviewActions : paletteActions} mode={paletteMode} rankNotes={rankNotesForPalette} activePath={activePath} onOpenNote={(path) => void openNote(path)} onOpenNoteInSplit={(path) => void openInSplit(path)} onClose={closePalette} /></SafeBoundary></Suspense>}
-      <ProfileOverviewPublisher settings={settings} />
+      <ProfileOverviewPublisher settings={settings} account={syncState.account} authHeaders={() => syncEngine.authHeaders()} />
       {storyImportParent !== undefined && <Suspense fallback={null}><SafeBoundary name="Import" fallbackTitle="Der Import ist abgestürzt"><StoryImportDialog onImport={(story) => importStoryFile(story)} onClose={() => setStoryImportParent(undefined)} /></SafeBoundary></Suspense>}
       {writingPath && (
         <Suspense fallback={<div className="editor-module-loading"><LoaderCircle className="spin" size={20} /><span>Schreibmodus wird geladen …</span></div>}>
@@ -8419,7 +8427,8 @@ export default function App({ startupBootstrap }: AppProps) {
       {shareUsernameAsk && (
         <ShareUsernameDialog
           purpose={shareUsernameAsk.purpose}
-          initial={settings.profileUsername}
+          initial={deviceUsernameOf(settings)}
+          signedIn={Boolean(syncState.account)}
           onClaim={claimShareUsername}
           onDone={(identity) => {
             const ask = shareUsernameAsk
