@@ -319,6 +319,7 @@ import { createPdfMarkEraseHost, unmarkPdfNote } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
+import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
 import { applyNoteTags, collectVaultTags, filterTreeByTag, parseNoteTags } from './lib/noteTags'
 import { applyRendererResourceLimits } from './lib/resourceLimits'
@@ -2680,7 +2681,12 @@ export default function App({ startupBootstrap }: AppProps) {
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent)
+      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent)
+      // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
+      if (written?.modifiedAt) {
+        const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
+        if (touched !== treeRef.current) treeSyncRef.current!.patch(touched)
+      }
       addonRuntime.emit('note:saved', { path, title: fileName(path).replace(/\.(md|markdown|pdf)$/iu, ''), length: visibleContent.length })
       // Document search re-reads changed notes in the background (debounced).
       if (!options?.quiet) void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.notifyChanged())
@@ -4965,6 +4971,15 @@ export default function App({ startupBootstrap }: AppProps) {
     return stop
   }, [acceptEditableShare])
 
+  // fanotes://open links and search-index files (OS search results): the main process already checked the note.
+  const noteLinkReady = Boolean(bootstrap?.vaultPath) && tree.length > 0
+  useEffect(() => {
+    if (!noteLinkReady || !window.fanotes.onNoteOpen) return undefined
+    const stop = window.fanotes.onNoteOpen((notePath) => { void openNote(notePath) })
+    void window.fanotes.takePendingNoteOpen?.().then((notePath) => { if (notePath) void openNote(notePath) }).catch(() => undefined)
+    return stop
+  }, [noteLinkReady, openNote])
+
   // Shares made by an older version (no live binding yet, e.g. one stuck since its session ended): the owner's
   // notes join live again, and what changed locally meanwhile is uploaded. The share list is app-wide, so only
   // shares of this vault are taken: another vault may hold an unrelated note at the same path. Shares made
@@ -5316,6 +5331,11 @@ export default function App({ startupBootstrap }: AppProps) {
       void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.stop())
     }
   }, [bootstrap?.vaultPath, bootstrap?.onboardingRequired, startupTreeShown])
+  // System search: while the setting is on, the document index is mirrored to plain-text files for the OS search.
+  const osSearchWanted = settings.osSearchEnabled && Boolean(window.fanotes?.syncOsSearch) && Boolean(bootstrap?.vaultPath) && startupTreeShown
+  useEffect(() => {
+    void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.setOsSearch(osSearchWanted))
+  }, [osSearchWanted, bootstrap?.vaultPath])
   const whatsNew = useWhatsNew({ ready: Boolean(bootstrap), onboardingRequired: Boolean(bootstrap?.onboardingRequired), treeShown: startupTreeShown, settingsRef, applySettings })
   useEffect(() => {
     if (!tree.length) return
@@ -7512,7 +7532,7 @@ export default function App({ startupBootstrap }: AppProps) {
           {updateState.status === 'error' && updateState.failedPhase === 'download' && <button type="button" className="update-ready-button is-failed" title="Update-Download fehlgeschlagen. Details und erneut versuchen" onClick={() => openSettings('updates')}><CircleAlert size={12} /> Update fehlgeschlagen</button>}
           {addonState.statusItems.map((item) => item.clickable ? <button key={`${item.addonId}/${item.id}`} type="button" className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore onClick={() => addonRuntime.clickStatusItem(item.addonId, item.id)}>{item.text}</button> : <span key={`${item.addonId}/${item.id}`} className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore>{item.text}</span>)}
           {addonState.panels.length > 0 && !addonState.dockOpen && <button type="button" className="addon-status-item addon-status-item--dock" title="Add-on-Panels einblenden" onClick={() => addonRuntime.setDockOpen(true)}><Puzzle size={12} /> {addonState.panels.length}</button>}
-          {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status}`} title={syncState.status === 'offline' ? 'Offline: Keine Verbindung zum Sync-Server. Deine Änderungen bleiben auf diesem Gerät und werden automatisch übertragen, sobald die Verbindung wieder steht. Klicken, um es jetzt erneut zu versuchen.' : syncState.status === 'error' ? `Sync-Fehler${syncState.error ? `: ${syncState.error}` : ''}. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen.` : `Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => { if (syncState.status === 'offline' || syncState.status === 'error') void syncEngine.syncNow('manual'); else openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync') }}>{syncState.status === 'syncing' ? <LoaderCircle className="spin" size={12} /> : syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'paused' ? 'Sync pausiert' : 'Synchron'}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
+          {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status}`} title={syncState.status === 'offline' ? 'Offline: Keine Verbindung zum Sync-Server. Deine Änderungen bleiben auf diesem Gerät und werden automatisch übertragen, sobald die Verbindung wieder steht. Klicken, um es jetzt erneut zu versuchen.' : syncState.status === 'error' ? `Sync-Fehler${syncState.error ? `: ${syncState.error}` : ''}. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen.` : `Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => { if (syncState.status === 'offline' || syncState.status === 'error') void syncEngine.syncNow('manual'); else openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync') }}>{syncState.status === 'syncing' || syncState.status === 'stopping' ? <LoaderCircle className="spin" size={12} /> : syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'stopping' ? 'Sync angehalten …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'paused' ? 'Sync pausiert' : 'Synchron'}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
           {(() => {
             const saveText = shownSaveState === 'saved' ? 'Gespeichert' : shownSaveState === 'saving' ? 'Speichert …' : (activeHeld ? 'Nicht gespeichert' : 'Speicherfehler')
             return (
