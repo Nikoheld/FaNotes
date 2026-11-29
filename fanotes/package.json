@@ -316,6 +316,8 @@
     "check:sync-parallel": "node scripts/check-sync-parallel.mjs",
     "check:sync-stress": "node scripts/check-sync-stress.mjs",
     "check:sync-all-notes": "node scripts/check-sync-all-notes.mjs",
+    "check:sync-conflicts": "node scripts/check-sync-conflicts.mjs",
+    "check:sync-fuzz": "node scripts/check-sync-fuzz.mjs",
     "check:account-share": "node scripts/check-account-share.mjs",
     "check:live-collab": "node scripts/check-live-channel-gaps.mjs && node scripts/check-live-collab.mjs && node scripts/check-live-collab-editor.mjs && node scripts/check-live-collab-ink.mjs",
     "check:mcp": "node scripts/check-mcp.mjs",

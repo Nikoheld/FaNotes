@@ -17,10 +17,15 @@ import { HOMEWORK_NOTE_PATH, mergeHomeworkMarkdownBytes } from '../homeworkStore
 import { canonicalSyncBytes, identitySyncBytes, isFamdSyncPath, noteSyncKind, withLocalPageStats, type NoteSyncKind } from '../famd'
 
 const syncText = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
+const strictDecoder = new TextDecoder('utf-8', { fatal: true })
+/** The text of valid UTF-8, or null: two different invalid byte runs must never compare equal. */
+const strictText = (bytes: Uint8Array) => { try { return strictDecoder.decode(bytes) } catch { return null } }
+const sameBytes = (left: Uint8Array, right: Uint8Array) => left.byteLength === right.byteLength && left.every((value, index) => value === right[index])
 /** Sign-in, network, rate-limit and server errors concern every entry, so they end the cycle instead of skipping one file. */
 const cycleWide = (error: unknown) => error instanceof SyncApiError && (error.unauthorized || error.offline || error.status === 429 || error.status >= 500)
 import { pathIsSyncExcluded, RECOGNITION_MODEL_SYNC_PATH } from './folderSync'
 import { judgeStoryShrink, mergeStoryFile, storyRoleOf } from '../../writing/syncMerge'
+import { mergeNoteStrict, sameTextIgnoringLineEndings } from './autoMerge'
 import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, type ConflictGroup, type ConflictKeep } from './conflicts'
 import { SyncApi, SyncApiError, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession } from './api'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
@@ -66,7 +71,7 @@ type LocalBase = { id: string; revision: number; sha256: string; size: number; m
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[] }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
-type RemoteOutcome = { result: 'written' | 'removed' | 'conflict' | 'skipped' | 'deferred' | 'noop'; path: string | null; unreadable?: true }
+type RemoteOutcome = { result: 'written' | 'removed' | 'conflict' | 'skipped' | 'deferred' | 'noop'; path: string | null; unreadable?: true; /** Both sides' edits were merged into the file here; the merge still has to be uploaded. */ merged?: true }
 type Secrets = { v: 1; accountId: string; deviceId: string; token: string; expiresAt: string; email: string; vaultSecret: string; username?: string | null; credential?: SyncCredential }
 /** Device keys stand in for the password of accounts without one. They live in a separate keychain-protected file that survives sign-out. */
 type DeviceKeys = { v: 1; keys: Record<string, { username: string; key: string }> }
@@ -92,6 +97,11 @@ export type SyncEngineOptions = {
   includeAttachments?: () => boolean
   /** Compare with the server's file table on start and after a reconnect. Default on; the Rust parity harness turns it off because the Rust mirror engine does not implement it. */
   reconcile?: boolean
+  /**
+   * Keep the version last synced of each note (encrypted, in the sync state store) so a later clash can be merged
+   * three-way instead of becoming a conflict copy. Off: every clash keeps both files, as before.
+   */
+  mergeBases?: boolean
   /** Files the engine wrote or removed on behalf of another device – the app refreshes its tree and open tabs. */
   onApplied?: (change: { written: string[]; removed: string[] }) => void
   onConflict?: (conflict: SyncConflict) => void
@@ -118,6 +128,11 @@ const PUSH_CONCURRENCY = 6
 const PUSH_BYTE_BUDGET = 32 * 1024 * 1024
 /** The account details (storage use, devices) are fetched again after this long even when nothing here changed. */
 const ACCOUNT_MAX_AGE_MS = 10 * 60_000
+
+/** Notes above this size are not kept as merge bases; their clashes keep both files. */
+const MAX_MERGE_BASE_BYTES = 8 * 1024 * 1024
+/** Bases waiting to be written at once (a first sync of a large vault hands over many). Beyond it, bases are dropped. */
+const MAX_PENDING_BASE_BYTES = 64 * 1024 * 1024
 
 const INTERNAL_DIRECTORY = '.fanotes'
 const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash'])
@@ -366,6 +381,104 @@ export class SyncEngine {
   private readonly localChangeListeners = new Set<() => void>()
 
   /** Other components (shares) learn about every local save. */
+  // ── Merge bases ─────────────────────────────────────────────────────────
+  // The version of a note this device last had in common with the server, kept so a later clash can be merged
+  // three-way (see autoMerge.ts). It is stored encrypted with the vault's data key (the exact ciphertext the
+  // server holds where there is one) in its own slot of the sync state store, one slot per file. Writing it is
+  // best effort and runs behind the cycle: a missing or outdated base only means the clash keeps both files.
+  private readonly pendingBases = new Map<string, { slot: Promise<string>; record: { revision: number; sha256: string; blob: Uint8Array | null; plain: Uint8Array | null } | null }>()
+  private pendingBaseBytes = 0
+  private baseWriter: Promise<void> | null = null
+
+  private mergeBasesOn(path: string) {
+    return Boolean(this.options?.mergeBases) && isFamdSyncPath(path)
+  }
+
+  private baseSlot(id: string) {
+    return sha256Hex(new TextEncoder().encode(`fanotes-sync-merge-base\n${this.state?.accountId ?? ''}\n${this.vaultId ?? ''}\n${id}`))
+  }
+
+  /** Remembers the canonical bytes of revision `revision` (server ciphertext `blob`, or the plain bytes to encrypt). */
+  private keepBase(path: string, id: string, revision: number, sha256: string, source: { blob?: Uint8Array; plain?: Uint8Array }) {
+    if (!this.mergeBasesOn(path) || !sha256) return
+    const size = source.blob?.byteLength ?? source.plain?.byteLength ?? 0
+    const previous = this.pendingBases.get(id)
+    const previousSize = previous?.record ? (previous.record.blob?.byteLength ?? previous.record.plain?.byteLength ?? 0) : 0
+    if (size > MAX_MERGE_BASE_BYTES || this.pendingBaseBytes - previousSize + size > MAX_PENDING_BASE_BYTES) {
+      // Too big to keep: make sure no older base of this file is used for the next clash either.
+      this.dropBase(id)
+      return
+    }
+    this.pendingBaseBytes += size - previousSize
+    this.pendingBases.set(id, { slot: previous?.slot ?? this.baseSlot(id), record: { revision, sha256, blob: source.blob ?? null, plain: source.blob ? null : source.plain ?? null } })
+    this.startBaseWriter()
+  }
+
+  private dropBase(id: string) {
+    if (!this.options?.mergeBases) return
+    const previous = this.pendingBases.get(id)
+    if (previous?.record) this.pendingBaseBytes -= previous.record.blob?.byteLength ?? previous.record.plain?.byteLength ?? 0
+    this.pendingBases.set(id, { slot: previous?.slot ?? this.baseSlot(id), record: null })
+    this.startBaseWriter()
+  }
+
+  private startBaseWriter() {
+    if (this.baseWriter || !this.host) return
+    const host = this.host
+    const keys = this.keys
+    this.baseWriter = (async () => {
+      while (this.pendingBases.size) {
+        const [id, item] = this.pendingBases.entries().next().value!
+        this.pendingBases.delete(id)
+        const { record } = item
+        if (record) this.pendingBaseBytes -= record.blob?.byteLength ?? record.plain?.byteLength ?? 0
+        try {
+          const slot = await item.slot
+          if (!record) {
+            await host.writeState(slot, null)
+            continue
+          }
+          const blob = record.blob ?? (keys && record.plain ? await encryptBytes(keys, id, record.plain) : null)
+          if (!blob) continue
+          await host.writeState(slot, JSON.stringify({ v: 1, kind: 'merge-base', id, revision: record.revision, sha256: record.sha256, blob: toBase64(blob) }))
+        } catch {
+          // Best effort: without this base the next clash of the file keeps both files.
+        }
+      }
+    })().finally(() => { this.baseWriter = null; if (this.pendingBases.size) this.startBaseWriter() })
+  }
+
+  /** Waits until every base handed over so far is stored (end of a cycle, tests). */
+  async flushMergeBases() {
+    while (this.baseWriter) await this.baseWriter
+  }
+
+  /** The canonical bytes of the version `base` names, or null when this device does not have exactly that version. */
+  private async loadBase(path: string, base: LocalBase | undefined): Promise<Uint8Array | null> {
+    if (!base || !base.sha256 || !this.host || !this.keys || !this.mergeBasesOn(path)) return null
+    try {
+      const pending = this.pendingBases.get(base.id)
+      let blob: Uint8Array | null = null
+      let plain: Uint8Array | null = null
+      if (pending) {
+        if (!pending.record || pending.record.revision !== base.revision || pending.record.sha256 !== base.sha256) return null
+        blob = pending.record.blob
+        plain = pending.record.plain
+      } else {
+        const raw = await this.host.readState(await this.baseSlot(base.id))
+        if (!raw) return null
+        const record = JSON.parse(raw) as { v?: unknown; kind?: unknown; id?: unknown; revision?: unknown; sha256?: unknown; blob?: unknown }
+        if (record.v !== 1 || record.kind !== 'merge-base' || record.id !== base.id || record.revision !== base.revision || record.sha256 !== base.sha256 || typeof record.blob !== 'string') return null
+        blob = fromBase64(record.blob)
+      }
+      const bytes = plain ?? (blob ? await decryptBytes(this.keys, base.id, blob) : null)
+      if (!bytes || await sha256Hex(bytes) !== base.sha256) return null
+      return bytes
+    } catch {
+      return null
+    }
+  }
+
   onLocalChange(listener: () => void) {
     this.localChangeListeners.add(listener)
     return () => { this.localChangeListeners.delete(listener) }
@@ -1011,7 +1124,7 @@ export class SyncEngine {
         this.needsReconcile = false
       }
       const pushed = await this.push()
-      if (pushed.conflicts > 0) conflicts += await this.pull()
+      if (pushed.conflicts > 0 || pushed.refused > 0) conflicts += await this.pull()
       this.state.lastSyncAt = new Date(this.options?.now?.() ?? Date.now()).toISOString()
       await this.persistState()
       this.setState({ status: 'idle', progress: null, pendingLocal: 0 })
@@ -1154,14 +1267,18 @@ export class SyncEngine {
         idIndex.delete(entry.id)
         return { result: 'noop', path: knownPath }
       }
-      if (local.kind !== 'unreadable' && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256)) {
+      // Unchanged here, apart from what never counts as an edit (page statistics, a new timestamp): the delete applies.
+      if (local.kind !== 'unreadable' && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
         await this.host.remove(knownPath)
         delete this.state.files[knownPath]
+        this.dropBase(entry.id)
         idIndex.delete(entry.id)
         return { result: 'removed', path: knownPath }
       }
-      // Edited here after another device deleted it: keep ours, it is re-uploaded on top of the tombstone.
-      this.state.files[knownPath] = { ...base, revision: entry.revision, sha256: '' }
+      // Edited here after another device deleted it: keep ours, it is re-uploaded on top of the tombstone. The stored
+      // identity goes too, or the push would take the file for unchanged and it would stay on this device only.
+      const { contentSha256: _identity, ...kept } = base
+      this.state.files[knownPath] = { ...kept, revision: entry.revision, sha256: '' }
       this.log('info', `„${knownPath}“ wurde anderswo gelöscht, hier aber geändert – die lokale Fassung bleibt.`)
       return { result: 'noop', path: knownPath }
     }
@@ -1210,15 +1327,17 @@ export class SyncEngine {
         contentSha256: local.identity,
         ...(local.kind === 'blank' ? { blank: true } : {}),
       }
+      if (local.sha256 === meta.sha256) this.keepBase(path, entry.id, entry.revision, meta.sha256, { plain: canonicalSyncBytes(path, local.bytes) })
       idIndex.set(entry.id, path)
       return { result: 'noop', path }
     }
-    const localChanged = Boolean(local) && (
+    let localChanged = Boolean(local) && (
       !base
       || local!.kind === 'unreadable'
-      || (base.contentSha256
+      // The canonical bytes of the base itself are never a local change, whatever an older identity hash says.
+      || (local!.sha256 !== base.sha256 && local!.rawSha256 !== base.sha256 && (base.contentSha256
         ? local!.identity !== base.contentSha256
-        : local!.sha256 !== base.sha256 && local!.rawSha256 !== base.sha256)
+        : true))
     )
     const download = await this.api.download(this.session, entry.id)
     if ('deleted' in download) {
@@ -1244,6 +1363,7 @@ export class SyncEngine {
         contentSha256: local.identity || plainIdentity,
         ...(local.kind === 'blank' ? { blank: true } : {}),
       }
+      this.keepBase(path, entry.id, download.revision, plainCanonicalSha, plainCanonical === plain ? { blob: download.blob } : { plain: plainCanonical })
       idIndex.set(entry.id, path)
       return { result: 'noop', path }
     }
@@ -1308,6 +1428,30 @@ export class SyncEngine {
         return { result, path }
       }
     }
+    if (local && !storyAdopt && localChanged && local.kind === 'present' && remoteKind === 'present' && isFamdSyncPath(path) && !storyRoleOf(path)) {
+      const localCanonical = canonicalSyncBytes(path, local.bytes)
+      if (sameTextIgnoringLineEndings(strictText(localCanonical) ?? '\u0000local', strictText(plainCanonical) ?? '\u0000remote')) {
+        // The same note, only with other line endings (a Windows editor) or a byte-order mark: not a conflict.
+        localChanged = false
+      } else {
+        const baseBytes = await this.loadBase(path, base)
+        const merged = baseBytes ? mergeNoteStrict(baseBytes, localCanonical, plainCanonical) : null
+        if (merged && !sameBytes(merged, plainCanonical)) {
+          // Both sides changed different parts: the merge keeps every edit of both (see autoMerge.ts).
+          if (this.options?.isPathBusy?.(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
+          const body = new TextEncoder().encode(withLocalPageStats(syncText(merged), syncText(local.bytes)))
+          await this.host.write(path, body, Date.now())
+          // The base is the remote revision with the remote size and no mtime, so the push sends the merge.
+          this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
+          this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
+          idIndex.set(entry.id, path)
+          this.log('info', `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
+          return { result: 'written', path, merged: true }
+        }
+        // The merge is the remote version: everything this device had is in it already.
+        if (merged) localChanged = false
+      }
+    }
     let newCopy: SyncConflict | null = null
     if (local && !storyAdopt && (localChanged || (remoteKind === 'blank' && local.kind !== 'blank'))) {
       // The download took a while: an editor may have started on this file meanwhile (writing mode). Ask before the
@@ -1339,6 +1483,7 @@ export class SyncEngine {
     }
     const stat = await this.host.write(path, body, meta.mtimeMs || Date.now())
     this.rememberStoryBase(path, download.revision, plain)
+    this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
     const storedKind = noteSyncKind(path, body)
     const storedIdentity = identitySyncBytes(path, body)
     this.state.files[path] = {
@@ -1394,8 +1539,8 @@ export class SyncEngine {
 
   // ── Scan + push ─────────────────────────────────────────────────────────
 
-  private async push(): Promise<{ uploads: number; deletes: number; conflicts: number }> {
-    if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0 }
+  private async push(): Promise<{ uploads: number; deletes: number; conflicts: number; refused: number }> {
+    if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0, refused: 0 }
     this.setState({ progress: { phase: 'scan', done: 0, total: 0 } })
     const entries = (await this.host.scan()).filter((entry) => this.acceptsPath(entry.path))
     this.scanCache = new Map(entries.map((entry) => [entry.path, entry]))
@@ -1432,6 +1577,8 @@ export class SyncEngine {
     let uploads = 0
     let deletes = 0
     let conflicts = 0
+    /** Uploads the server refused (409) that were settled without a conflict copy. */
+    let refused = 0
     let done = 0
     const total = changed.length + deleted.length
     // Live numbers while the uploads run: files done of total, the shrinking upload queue and the tracked files.
@@ -1449,6 +1596,7 @@ export class SyncEngine {
         const outcome = await this.uploadPath(entry)
         if (outcome === 'uploaded') uploads += 1
         if (outcome === 'conflict') conflicts += 1
+        if (outcome === 'resolved') refused += 1
         if ((outcome === 'uploaded' || outcome === 'unchanged') && entry.ctimeMs) ctimes[entry.path] = entry.ctimeMs
       } catch (error) {
         // Sign-in, network and server-wide errors end the cycle. A refusal of this one file must not keep the
@@ -1494,7 +1642,7 @@ export class SyncEngine {
     this.scanCache = null
     this.publishFailures()
     await this.persistState()
-    return { uploads, deletes, conflicts }
+    return { uploads, deletes, conflicts, refused }
   }
 
   /**
@@ -1532,8 +1680,25 @@ export class SyncEngine {
     return result
   }
 
-  private async uploadPath(entry: SyncScanEntry, depth = 0): Promise<'uploaded' | 'unchanged' | 'conflict' | 'skipped'> {
+  /**
+   * A newer server revision of this file is known but waits on the retry list (the note is open with unsaved work, or
+   * the server copy cannot be used here yet). An upload from the old base can only be refused again, so it waits too:
+   * the pull applies that revision once it can (merged, or the local file kept beside it), and the next push sends
+   * what is left. Without this, every cycle sent the same upload and got the same 409.
+   */
+  private newerRemoteWaiting(id: string, baseRevision: number) {
+    return Boolean(this.state?.skipped.some((item) => item.id === id && item.revision > baseRevision))
+  }
+
+  /**
+   * `held`: not sent because a newer server revision waits to be applied here first. `resolved`: the server refused
+   * the base, and its newer revision was applied without a conflict copy (adopted, merged or written).
+   */
+  private async uploadPath(entry: SyncScanEntry, depth = 0): Promise<'uploaded' | 'unchanged' | 'conflict' | 'skipped' | 'held' | 'resolved'> {
     if (!this.session || !this.host || !this.state || !this.keys) return 'skipped'
+    // Checked before the file is read: a note that stays open for hours is not hashed on every cycle for nothing.
+    const tracked = this.state.files[entry.path]
+    if (tracked && this.newerRemoteWaiting(tracked.id, tracked.revision)) return 'held'
     let readError = ''
     const raw = await this.host.read(entry.path).catch((error: unknown) => {
       readError = error instanceof Error ? error.message : ''
@@ -1602,6 +1767,7 @@ export class SyncEngine {
       return this.restoreInstead(entry, base!, raw)
     }
     const id = base?.id ?? await fileIdFor(this.keys, entry.path)
+    if (this.newerRemoteWaiting(id, base?.revision ?? 0)) return 'held'
     const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: bytes.byteLength, sha256 })
     const blob = await encryptBytes(this.keys, id, bytes)
     const blobSha256 = await sha256Hex(blob)
@@ -1615,6 +1781,7 @@ export class SyncEngine {
         const revision = await this.api.upload(this.session, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear })
         this.cleared.delete(entry.path)
         this.rememberStoryBase(entry.path, revision, bytes)
+        this.keepBase(entry.path, id, revision, sha256, { blob })
         this.state.files[entry.path] = {
           id,
           revision,
@@ -1667,24 +1834,42 @@ export class SyncEngine {
           return 'conflict'
         }
         if (current) {
-          // A newer revision exists. Apply it now: a changed local file becomes a conflict copy.
+          // A newer revision exists. Apply it now: a change on both sides is merged when that is provably lossless,
+          // otherwise the local file becomes a conflict copy. Either way this 409 is settled here, once.
+          if (!current.deleted && base && current.revision < baseRevision) {
+            // The server is behind what this device recorded (a server restored from a backup, a reset account). The
+            // recorded base does not exist there, so the file is compared with the server copy as if it were new.
+            delete this.state.files[entry.path]
+            this.dropBase(id)
+            this.needsReconcile = true
+          }
           const idIndex = new Map(Object.entries(this.state.files).map(([filePath, known]) => [known.id, filePath]))
           try {
             const applied = await this.applyRemote(current, idIndex)
             if ((applied.result === 'written' || applied.result === 'conflict') && applied.path) this.options?.onApplied?.({ written: [applied.path], removed: [] })
-            if (applied.result === 'written' && applied.path === entry.path && storyRole && depth === 0) {
-              // A story file was merged with the newer version: upload the merge in this cycle.
+            if (applied.result === 'deferred' || applied.result === 'skipped') {
+              // Not settled now: the note is open with unsaved work here, or the server copy cannot be used yet. The
+              // revision waits on the retry list for the pull, and this file is not sent again until it is applied.
+              this.rememberSkip(current, applied.result === 'deferred')
+              return 'held'
+            }
+            this.forgetSkip(current.id)
+            if (applied.result === 'written' && applied.path === entry.path && (storyRole || applied.merged) && depth === 0) {
+              // Merged with the newer version (a story file, or both sides' edits of a note): upload the merge in this cycle.
               const fresh = (await this.host.scan()).find((item) => item.path === entry.path)
               if (fresh) {
                 const again = await this.uploadPath(fresh, depth + 1)
-                return again === 'uploaded' ? 'uploaded' : 'conflict'
+                return again === 'uploaded' ? 'uploaded' : again === 'held' || again === 'resolved' || again === 'unchanged' ? 'resolved' : 'conflict'
               }
             }
+            return applied.result === 'conflict' ? 'conflict' : 'resolved'
           } catch (applyError) {
             if (cycleWide(applyError)) throw applyError
             this.log('warn', `„${entry.path}“ konnte nicht abgeglichen werden und wird später erneut versucht (${applyError instanceof Error ? applyError.message : 'unbekannt'}).`)
+            // The entry stays on the retry list, and the upload waits for it like a busy note.
+            this.rememberSkip(current)
+            return 'held'
           }
-          return 'conflict'
         }
         if (kind === 'blank' && base) return this.restoreInstead(entry, base, raw)
         return 'conflict'
@@ -1715,7 +1900,7 @@ export class SyncEngine {
   }
 
   /** Writes a merged story file here and uploads it (once per push). The editor still holding the file waits for the next cycle. */
-  private async rewriteStory(entry: SyncScanEntry, bytes: Uint8Array, depth: number, raw: Uint8Array): Promise<'uploaded' | 'conflict' | 'skipped' | 'unchanged'> {
+  private async rewriteStory(entry: SyncScanEntry, bytes: Uint8Array, depth: number, raw: Uint8Array): Promise<'uploaded' | 'conflict' | 'skipped' | 'unchanged' | 'held' | 'resolved'> {
     if (!this.host || this.options?.isPathBusy?.(entry.path)) return 'skipped'
     // The merge was made from `raw`. A save since then (the verdict may have waited on a download) must not be overwritten.
     if (await this.changedSince(entry.path, raw)) return 'skipped'
@@ -1731,7 +1916,23 @@ export class SyncEngine {
     // The editor still holds this note. Writing under it would be saved over again; try once it is quiet.
     if (this.options?.isPathBusy?.(entry.path)) return 'skipped'
     const download = await this.api.download(this.session, base.id)
-    if ('deleted' in download) return 'conflict'
+    if ('deleted' in download) {
+      // Deleted on the other devices: there is nothing to put back, and the server keeps refusing a much shorter
+      // note on top of the deleted one. The file stays here as it is and is not sent again until it changes; without
+      // this every cycle downloaded the tombstone again and reported a conflict.
+      const identityBytes = identitySyncBytes(entry.path, localBytes)
+      this.state.files[entry.path] = {
+        id: base.id,
+        revision: download.revision,
+        sha256: await sha256Hex(canonicalSyncBytes(entry.path, localBytes)),
+        size: entry.size,
+        mtimeMs: entry.mtimeMs,
+        ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
+      }
+      this.failures.set(entry.path, 'Auf den anderen Geräten gelöscht. Diese stark gekürzte Fassung bleibt nur auf diesem Gerät.')
+      this.log('warn', `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.`)
+      return 'skipped'
+    }
     if (await sha256Hex(download.blob) !== download.sha256) return 'skipped'
     const plain = await decryptBytes(this.keys, base.id, download.blob)
     if (noteSyncKind(entry.path, plain) !== 'present') {
@@ -1775,6 +1976,7 @@ export class SyncEngine {
     try {
       await this.api.remove(this.session, base.id, base.revision)
       delete this.state.files[path]
+      this.dropBase(base.id)
       return 'deleted'
     } catch (error) {
       if (error instanceof SyncApiError && error.conflict) {
@@ -1922,10 +2124,12 @@ export class SyncEngine {
       const plain = await decryptBytes(this.keys, base.id, download.blob)
       const stat = await this.host.write(path, plain, Date.now())
       const identityBytes = identitySyncBytes(path, plain)
+      const plainSha = await sha256Hex(plain)
+      this.keepBase(path, base.id, download.revision, plainSha, { blob: download.blob })
       this.state.files[path] = {
         ...base,
         revision: download.revision,
-        sha256: await sha256Hex(plain),
+        sha256: plainSha,
         size: stat.size,
         mtimeMs: stat.mtimeMs,
         ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),

@@ -115,8 +115,8 @@ sync is on, when the window regains focus or comes back online, and on demand
    the last known state; hash the changed files.
 3. **Push.** Upload changed files with `If-Match` on the revision the device last saw;
    delete remotely what disappeared locally. A 409 means someone else changed the same file
-   in the meantime: the server's version wins the original path, the local bytes are kept
-   as a conflict copy, and both end up on every device.
+   in the meantime. The 409 carries the server's current entry (revision, hash, metadata), and
+   the device settles it right there, once (see "Conflicts" below).
 
 **Scope.** Settings → Sync → "Anhänge synchronisieren" (default on). Off, only notes travel: `.md`,
 `.markdown`, `.famd`, PDFs, writing projects (`*.story`) and everything under `.fanotes/` (companions,
@@ -144,6 +144,55 @@ other than `.fanotes/`, editor lock files (`.~lock.*`, `~$*`, `*.tmp`), `.DS_Sto
 
 Conflict copies are named `<name> (Konflikt <device> <YYYY-MM-DD HH-MM>).<ext>` next to the
 original and are listed in Settings → Sync until dismissed.
+
+## Conflicts
+
+A change from another device meets a local change of the same file either in the pull or as a 409 on
+upload. Both take the same path (`applyRemote`), in this order:
+
+1. **Same note.** Equal canonical bytes, equal identity (page statistics and timestamps left out), or the
+   same text apart from line endings and a byte-order mark: the server version is taken, no copy.
+2. **Automatic merge** (desktop, `src/lib/sync/autoMerge.ts`), only when it is provably lossless:
+   - Markdown and the prose of a `.famd`: three-way line merge against the version both devices last had
+     in common. Accepted only when the two sides' changes are separated by at least one unchanged line
+     (identical changes count once). The result is checked by projection: undoing one side's hunks must
+     give back the other side exactly, and the other way round.
+   - Ink: strokes have no id in the file, so a stroke's identity is its exact content. The result is the
+     local strokes minus those the other side erased, plus those it added. Every other payload part must be
+     changed on one side only (or identically on both); duplicate strokes or anything else changed on both
+     sides is not merged.
+   The merge is written here, uploaded in the same cycle with the remote revision as base, and logged
+   ("... wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.").
+3. **Conflict copy** as before, whenever 1 and 2 do not apply. Nothing is ever dropped.
+
+The common version (the *merge base*) is kept per note by the desktop (`mergeBases`): the exact
+ciphertext the server holds for the revision this device last synced, encrypted with the vault's data
+key, in its own slot of the sync state store (`state-<sha256(account, vault, file id)>.json` in the sync
+directory; JSON `{ v: 1, kind: 'merge-base', id, revision, sha256, blob }`). It is written best effort
+behind the cycle, only for `.md`/`.markdown`/`.famd` up to 8 MB, and used only when revision and hash match
+the manifest. A device without it (an older build, the web app, a fresh sign-in) keeps the conflict copy.
+The manifest format is unchanged.
+
+**A 409 is settled once.** When the newer revision cannot be applied now (the note is open with unsaved
+work, the pen mode holds the `.famd`, the server copy cannot be read here), it waits on the retry list,
+and the file is not uploaded again until the pull has applied it: an upload from the old base can only
+be refused again. Up to 2026.11.6 every cycle sent that upload again and got another 409 (the "409
+storm": 93 % of all uploads of one account were refused for weeks). A server that is behind the device's
+record (restored backup) makes the device compare its file as new; a note deleted elsewhere and heavily
+shortened here stays on this device instead of being retried every cycle.
+
+**Server log.** Every refused upload or delete is logged with `reason` (`stale`/`guard`), `base` (the
+`If-Match` revision), `current` (the server revision) and `fileKey` = first 16 hex of
+`sha256("fanotes-sync-conflict\n" + account + "\n" + fileId)`: no file id in the log, but the operator can
+match a key against the account's own file table. The tenth, hundredth, ... refusal of one file within an
+hour adds a `sync-conflict-repeat` warning line. `journalctl -u fanotes-site | grep sync-conflict-repeat`
+shows a loop at a glance; the same `fileKey@base` repeating is a client that does not settle its 409.
+
+Checks: `npm run check:sync-conflicts` (merge rules, the storm, line endings, statistics, a server behind
+the device), `npm run check:sync-fuzz` (random interleavings across 2-3 devices: no edit is lost, the vaults
+converge, no second 409 from the same base, nothing uploaded for app-internal writes; `SYNC_FUZZ_SEEDS=500`
+for a long run), `scripts/check-sync-storm-desktop.mjs` (the storm in the real desktop app under Xvfb, counted
+from the local server's log), `fanotes-site/sync-conflict-log.test.mjs`.
 
 ## Failure behaviour
 
