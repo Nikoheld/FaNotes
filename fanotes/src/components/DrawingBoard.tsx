@@ -282,6 +282,7 @@ import {
   expandSection,
   growBodyRoom,
   applyBodyResize,
+  minBodyHeightPx,
   planBodyResize,
   headerStrokeCount,
   insertSection,
@@ -5832,12 +5833,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const grabbedSection = sectionsRef.current.find((entry) => entry.id === id)
     const grabbedEdge = grabbedSection ? nextSectionTop(sectionsRef.current, grabbedSection) : null
     const grabOffset = grabbed && grabbedEdge !== null ? grabbed.y - grabbedEdge : 0
+    // The lowest ink of the body cannot change while the handle is dragged (no pen is down): scan the strokes once,
+    // not on every pointermove (a page with thousands of strokes made each move cost several frames).
+    let dragMinBodyPx: number | undefined
     const targetFor = (ev: PointerEvent) => {
       const section = sectionsRef.current.find((entry) => entry.id === id)
       const point = pointFromEvent(ev)
       if (!section || !point) return null
       const sheet = sheetPx()
-      const plan = planBodyResize(strokesRef.current, sectionsRef.current, section, point.y - grabOffset, sheet, MAX_SOURCE_HEIGHT - sourceHeightRef.current)
+      dragMinBodyPx ??= minBodyHeightPx(strokesRef.current, sectionsRef.current, section, sheet)
+      const plan = planBodyResize(strokesRef.current, sectionsRef.current, section, point.y - grabOffset, sheet, MAX_SOURCE_HEIGHT - sourceHeightRef.current, dragMinBodyPx)
       const nextTop = nextSectionTop(sectionsRef.current, section)
       return nextTop === null ? null : { deltaPx: plan?.deltaPx ?? 0, y: nextTop + (plan?.deltaPx ?? 0) / sheet.height }
     }

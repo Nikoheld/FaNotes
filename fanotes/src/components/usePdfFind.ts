@@ -5,6 +5,7 @@ import { pageNeedsLocalOcr } from '../lib/pdfOcr'
 import { parseTranscriptLine } from '../lib/searchInkAnchor'
 import { resolvePaperZoomScroller } from '../lib/paperView'
 import { createPdfFindBar, type PdfFindBar } from '../lib/pdfFindBar'
+import { createPdfFindRegexRunner, type PdfFindRegexRunner } from '../lib/pdfFindRegexRunner'
 import {
   EMPTY_PDF_FIND_QUERY,
   PDF_FIND_LIMIT,
@@ -105,6 +106,8 @@ export function usePdfFind(options: Options) {
   const scanningRef = useRef(false)
   const anchorPageRef = useRef(1)
   const scanTokenRef = useRef(0)
+  const regexRunnerRef = useRef<PdfFindRegexRunner | null>(null)
+  const regexTimerRef = useRef<number | null>(null)
   const rawTextRef = useRef(new Map<number, string>())
   const textSourceRef = useRef(new Map<number, 'text' | 'ocr'>())
   const textHostsRef = useRef(new Map<number, HTMLElement>())
@@ -303,6 +306,11 @@ export function usePdfFind(options: Options) {
     const query = queryRef.current
     const pattern = compilePdfFind(query)
     patternRef.current = pattern
+    regexRunnerRef.current?.dispose()
+    // A user regex runs in a worker with a time budget per page; a literal search cannot backtrack and stays inline.
+    const runner = query.regexp && pattern && pattern !== 'invalid' ? createPdfFindRegexRunner(pattern) : null
+    regexRunnerRef.current = runner
+    const rangesIn = async (text: string, limit: number) => (runner ? runner.ranges(text, limit) : pdfFindRanges(text, pattern as RegExp, limit))
     const { pdf } = optionsRef.current
     if (!pattern || pattern === 'invalid' || !pdf) {
       scanningRef.current = false
@@ -312,6 +320,16 @@ export function usePdfFind(options: Options) {
       updateBar()
       paint()
       return
+    }
+    // A pattern that ran over its page budget is shown like an invalid one: no hits, red field.
+    const runaway = () => {
+      patternRef.current = 'invalid'
+      scanningRef.current = false
+      hitsRef.current = []
+      selectedRef.current = null
+      indexRef.current = 0
+      updateBar()
+      paint()
     }
     scanningRef.current = true
     const textHits: PdfFindHit[] = []
@@ -336,11 +354,15 @@ export function usePdfFind(options: Options) {
       }
       // The text layer wins (its matches have a place on the page). A page with little text also gets its OCR text
       // searched, so a scanned page with a few stray glyphs is still found.
-      let found = pdfFindRanges(raw, pattern, PDF_FIND_LIMIT - textHits.length)
+      let found = await rangesIn(raw, PDF_FIND_LIMIT - textHits.length)
+      if (token !== scanTokenRef.current) return
+      if (!found) { runaway(); return }
       let source: 'text' | 'ocr' = 'text'
       const recognized = optionsRef.current.ocrPages.get(page) ?? ''
       if (!found.length && recognized.trim() && pageNeedsLocalOcr(raw)) {
-        found = pdfFindRanges(recognized, pattern, PDF_FIND_LIMIT - textHits.length)
+        found = await rangesIn(recognized, PDF_FIND_LIMIT - textHits.length)
+        if (token !== scanTokenRef.current) return
+        if (!found) { runaway(); return }
         source = 'ocr'
       }
       textSourceRef.current.set(page, source)
@@ -357,6 +379,10 @@ export function usePdfFind(options: Options) {
 
   const close = useCallback((restoreFocus = true) => {
     scanTokenRef.current += 1
+    regexRunnerRef.current?.dispose()
+    regexRunnerRef.current = null
+    if (regexTimerRef.current !== null) window.clearTimeout(regexTimerRef.current)
+    regexTimerRef.current = null
     navTokenRef.current += 1
     settleRef.current = null
     openRef.current = false
@@ -436,7 +462,11 @@ export function usePdfFind(options: Options) {
         if (!matchChanged) return
         anchorPageRef.current = 1
         selectedRef.current = null
-        void scan()
+        if (regexTimerRef.current !== null) window.clearTimeout(regexTimerRef.current)
+        regexTimerRef.current = null
+        // A regex is half typed on most keystrokes: let the typing settle before a worker runs it.
+        if (next.regexp) regexTimerRef.current = window.setTimeout(() => { regexTimerRef.current = null; void scan() }, 160)
+        else void scan()
       },
       onStep: (direction) => select(indexRef.current + direction, true),
       onClose: () => close(true),

@@ -29,7 +29,7 @@ const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd
 const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const lib = await server.ssrLoadModule('/src/lib/inkSections.ts')
 await server.close()
-const { SECTION_BODY_MARGIN_PX, SECTION_MIN_BODY_PX, applyBodyResize, planBodyResize, sectionPoint } = lib
+const { SECTION_BODY_MARGIN_PX, SECTION_MIN_BODY_PX, applyBodyResize, minBodyHeightPx, planBodyResize, sectionPoint } = lib
 
 const SHEET = { width: 1224, height: 2000 }
 const px = (y) => y / SHEET.height
@@ -60,6 +60,13 @@ const stroke = (y0, y1) => ({ points: [{ x: 0.2, y: px(y0) }, { x: 0.3, y: px(y1
   const shrink = planBodyResize(strokes, sections, sections[0], px(0), SHEET)
   const floor = Math.max(SECTION_MIN_BODY_PX, 560 - 300 + SECTION_BODY_MARGIN_PX)
   assert.equal(shrink.deltaPx, Math.round(floor - 528), `a shrink stops at the lowest ink plus the margin (${floor} px body)`)
+  // A drag asks once for the floor and passes it on: the same plan, without scanning the strokes again.
+  const known = minBodyHeightPx(strokes, sections, sections[0], SHEET)
+  assert.deepEqual(planBodyResize(strokes, sections, sections[0], px(0), SHEET, Number.POSITIVE_INFINITY, known), shrink, 'a known floor gives the same plan')
+  const scanned = { count: 0 }
+  const counting = [{ get points() { scanned.count += 1; return strokes[0].points } }]
+  planBodyResize(counting, sections, sections[0], px(0), SHEET, Number.POSITIVE_INFINITY, known)
+  assert.equal(scanned.count, 0, 'a known floor does not touch the strokes')
   assert.equal(planBodyResize(strokes, [band('a', 228, 300)], band('a', 228, 300), px(900), SHEET), null, 'the last section has no bottom edge to move')
   const collapsed = { ...band('a', 228, 300), collapsed: true }
   assert.equal(planBodyResize([], [collapsed, band('b', 828, 900)], collapsed, px(900), SHEET), null, 'a collapsed section does not resize')
