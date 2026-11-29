@@ -94,7 +94,7 @@ import { hasConnectedAiProvider } from './lib/aiProviderConnection'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { clipboardImageFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
-import { errorLocation, friendlyFileError, sanitizeToastMessage } from './lib/fileErrors'
+import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
 import { officeKindOfPath } from './lib/officeFiles'
 import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
@@ -870,6 +870,17 @@ const useSystemDark = () => {
     return () => media.removeEventListener('change', update)
   }, [])
   return dark
+}
+
+/** Fatal startup screen: the technical text stays behind a collapsed "Details" and never replaces the German summary. */
+function FatalDetails({ raw }: { raw: string }) {
+  const { summary, details } = describeStartupFailure(raw)
+  return (
+    <>
+      <code>{summary}</code>
+      {details && <details className="fatal-details"><summary>Details</summary><pre>{details}</pre></details>}
+    </>
+  )
 }
 
 export default function App({ startupBootstrap }: AppProps) {
@@ -2612,7 +2623,7 @@ export default function App({ startupBootstrap }: AppProps) {
             freshTreeTimer = window.setTimeout(() => {
               freshTreeIdle = window.requestIdleCallback(() => {
                 void loadFreshTree().catch((error) => {
-                  if (alive) toast(error instanceof Error ? error.message : 'Der Vault konnte nicht aktualisiert werden.', 'error')
+                  if (alive) toast(friendlyFileError(error, 'Der Vault konnte nicht aktualisiert werden.'), 'error')
                 })
               }, { timeout: 30_000 })
             }, STARTUP_TREE_REFRESH_DELAY_MS)
@@ -2620,10 +2631,7 @@ export default function App({ startupBootstrap }: AppProps) {
             await loadFreshTree()
           }
         } catch (error) {
-          if (alive) toast(
-            `${error instanceof Error ? error.message : 'Der Vault ist nicht erreichbar.'} Du kannst in den Einstellungen einen anderen Vault wählen.`,
-            'error',
-          )
+          if (alive) toast(`${friendlyVaultError(error)} Du kannst in den Einstellungen einen anderen Vault wählen.`, 'error')
         }
       } catch (error) {
         if (alive) setFatalError(error instanceof Error ? error.message : 'FaNotes konnte nicht gestartet werden.')
@@ -7733,7 +7741,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [theme, cssVars])
 
-  if (fatalError) return <div className="fatal-screen"><section className="fatal-card" role="alert"><div className="startup-mark is-error"><CircleAlert size={22} /></div><h1>FaNotes konnte nicht starten</h1><p>Deine Daten wurden nicht verändert. Prüfe den Vault und versuche es erneut.</p><code>{fatalError}</code><button className="primary-button" type="button" onClick={() => window.location.reload()}>Erneut versuchen</button></section></div>
+  if (fatalError) return <div className="fatal-screen"><section className="fatal-card" role="alert"><div className="startup-mark is-error"><CircleAlert size={22} /></div><h1>FaNotes konnte nicht starten</h1><p>Deine Daten wurden nicht verändert. Prüfe den Vault und versuche es erneut.</p><FatalDetails raw={fatalError} /><button className="primary-button" type="button" onClick={() => window.location.reload()}>Erneut versuchen</button></section></div>
   if (!bootstrap) return <div className="fatal-screen startup-screen"><section className="fatal-card startup-card" aria-live="polite"><div className="startup-mark"><PenLine size={22} /></div><h1>FaNotes öffnet deinen Schreibtisch</h1><p>Deine letzte Notiz erscheint gleich. Handschrift und weitere Werkzeuge werden danach im Hintergrund bereitgestellt.</p><div className="startup-progress" aria-hidden="true"><span /></div><small><LoaderCircle className="spin" size={12} /> Lokal und privat</small></section></div>
   if (popoutBookPath) {
     if (!currentBook) {
