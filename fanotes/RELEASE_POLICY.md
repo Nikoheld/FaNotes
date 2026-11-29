@@ -32,6 +32,15 @@ The maintainer decides when a beta cohort is promoted after reviewing the change
 
 GitHub Actions builds every app when the version tag is pushed. The server does not package Linux, Windows, or Android. Desktop auto-update reads the signed manifest and the packages from that GitHub release. Vault sync stays on `fanotes.fasrv.ch`. There is no macOS package.
 
+## What's new card (every stable release)
+
+Before starting **Update version** for a stable release, write the card for it:
+
+1. Create `fanotes/resources/whats-new/<version>.json` (copy the previous card; the format is in `fanotes/resources/whats-new/README.md`). One page of highlights; add a spotlight page only for a feature that needs it. Remove every `"draft": true` flag, or drop the item.
+2. Add the English text of every new string to `fanotes/resources/i18n/en.json` and run `npm run i18n:sort`.
+3. Run `npm run check:whats-new -- --release` in `fanotes/`. It must pass (the release mode also fails while an item is still a draft). The normal check runs in CI on every change.
+4. Merge the card, then release. The app shows the card once after the update, never on a fresh install or on beta and nightly builds.
+
 ## Updating the version
 
 Run **Update version** from the Actions tab. Give it a calendar version such as `2026.10.7` and one changelog line per change. The workflow writes that version into `fanotes/package.json`, the lockfile, the Tauri config, and the Android app, commits it on `main`, tags `v<version>`, and builds the GitHub release. Leave “Publish the release” off to only update the files.

@@ -35,6 +35,8 @@ const {
 applyLinuxOzoneLaunchEnvironment()
 
 const { app, BrowserWindow, dialog, ipcMain, nativeTheme, net, powerMonitor, protocol, safeStorage, session, shell } = require('electron')
+// QA only (never in a packaged build): lets an e2e run pretend to be another version, e.g. to test the "Was ist neu" card after an upgrade.
+if (!app.isPackaged && /^\d+\.\d+\.\d+(?:-[\w.]+)?$/u.test(process.env.FANOTES_QA_VERSION ?? '')) app.getVersion = () => process.env.FANOTES_QA_VERSION
 const crypto = require('node:crypto')
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
@@ -515,6 +517,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   qwenVisionLicenseAccepted: false,
   experimentalHandwritingToText: false,
   experimentalHandwritingToTextSeenVersion: '',
+  whatsNewSeenVersion: '',
   experimentalHomeworkApi: false,
   experimentalRemoteSupport: false,
   experimentalNoteBackup: false,

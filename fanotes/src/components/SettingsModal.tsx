@@ -128,6 +128,8 @@ export type SettingsModalProps = {
   onResetSettings: () => void
   onResetAppData: () => Promise<void>
   onOpenBugReport?: () => void
+  /** Opens the "Was ist neu" card (desktop). */
+  onOpenWhatsNew?: () => void
   onConvertNotes?: () => Promise<{ converted: number; skipped: number; failed: number }>
   onConvertFamd?: () => Promise<{ converted: number; skipped: number; failed: number }>
   remoteSupportSession?: RemoteSupportSession | null
@@ -472,6 +474,7 @@ export function SettingsModal({
   onResetSettings,
   onResetAppData,
   onOpenBugReport,
+  onOpenWhatsNew,
   onConvertNotes,
   onConvertFamd,
   remoteSupportSession = null,
@@ -1415,6 +1418,7 @@ export function SettingsModal({
                         ? <button type="button" className="secondary-button" onClick={() => void onInstallUpdateOnQuit(false)}>Nicht beim Beenden installieren</button>
                         : <button type="button" className="secondary-button" onClick={() => void onInstallUpdateOnQuit(true)}>Beim Beenden installieren</button>
                     )}
+                    {!isWeb && onOpenWhatsNew && <button type="button" className="secondary-button" onClick={onOpenWhatsNew}><Sparkles size={15} /> Was ist neu</button>}
                     {updateState.status === 'downloaded' && <button type="button" className="primary-button" onClick={() => void onInstallUpdate()}><Rocket size={15} /> {isWeb ? 'Neu laden' : 'Jetzt neu starten'}</button>}
                   </div>
                 </div>

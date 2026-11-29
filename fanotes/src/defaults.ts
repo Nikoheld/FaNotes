@@ -86,6 +86,7 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   qwenVisionLicenseAccepted: false,
   experimentalHandwritingToText: false,
   experimentalHandwritingToTextSeenVersion: '',
+  whatsNewSeenVersion: '',
   experimentalHomeworkApi: false,
   experimentalRemoteSupport: false,
   experimentalNoteBackup: false,
