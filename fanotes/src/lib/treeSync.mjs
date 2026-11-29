@@ -8,9 +8,16 @@
 //
 // A result is applied only if no request issued later has already been applied.
 
-export function createTreeSync(apply) {
+//
+// A local edit (patch) is remembered with the newest ticket at that moment. A tree
+// requested before the edit but applied after it is run through `reapply(tree, touch)`
+// for every such edit, so a scan that read the file before the save cannot bring
+// the old time back.
+
+export function createTreeSync(apply, reapply) {
   let issued = 0
   let applied = 0
+  let touches = []
   return {
     /** Take a ticket right before asking for a tree. */
     begin() {
@@ -21,11 +28,16 @@ export function createTreeSync(apply) {
     accept(ticket, tree) {
       if (ticket <= applied) return false
       applied = ticket
+      if (reapply) {
+        for (const entry of touches) if (ticket <= entry.mark) tree = reapply(tree, entry.touch)
+        touches = touches.filter((entry) => entry.mark >= ticket)
+      }
       apply(tree)
       return true
     },
-    /** Apply a local edit of the current tree (a saved note's new time). Tickets are untouched, so a scan in flight still lands. */
-    patch(tree) {
+    /** Apply a local edit of the current tree (a saved note's new time). Tickets are untouched, so a scan in flight still lands; `touch` is replayed on it. */
+    patch(tree, touch) {
+      if (reapply && touch !== undefined) touches.push({ touch, mark: issued })
       apply(tree)
     },
     /** Ask for a tree via load(); apply it unless a later request already won. */

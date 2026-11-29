@@ -1178,7 +1178,7 @@ export default function App({ startupBootstrap }: AppProps) {
     treeRef.current = next; setTree(next)
     // Folded-heading memory of notes that no longer exist goes away.
     if (next.length) pruneHeadingFolds(headingFoldScopeRef.current, new Set(collectNotePaths(next)))
-  })
+  }, (tree, touch: { path: string; modifiedAt: string }) => touchTreeEntry(tree, touch.path, touch.modifiedAt))
   const vaultSwitchInProgressRef = useRef(false)
   const searchRequestRef = useRef(0)
   const openingNotesRef = useRef(new Set<string>())
@@ -2716,7 +2716,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt) {
         const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
-        if (touched !== treeRef.current) treeSyncRef.current!.patch(touched)
+        if (touched !== treeRef.current) treeSyncRef.current!.patch(touched, { path, modifiedAt: written.modifiedAt })
       }
       addonRuntime.emit('note:saved', { path, title: fileName(path).replace(/\.(md|markdown|pdf)$/iu, ''), length: visibleContent.length })
       // Document search re-reads changed notes in the background (debounced).
@@ -4504,6 +4504,7 @@ export default function App({ startupBootstrap }: AppProps) {
         console.warn('FaNotes: Überschrift der umbenannten Notiz konnte nicht angepasst werden:', error)
       }
     }
+    return nextPath
   }, [flushDocumentLayers, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast, updateContentFor])
 
   /**
