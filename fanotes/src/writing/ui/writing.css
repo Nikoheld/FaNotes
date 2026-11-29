@@ -83,7 +83,7 @@
 .wm-hf span:nth-child(2) { text-align: center; }
 .wm-hf span:nth-child(3) { text-align: right; }
 .wm-fn-rule { position: absolute; height: 0; border-top: 1px solid color-mix(in srgb, currentColor 40%, transparent); }
-.wm-selection { position: absolute; background: rgba(37, 99, 235, .24); }
+.wm-selection { position: absolute; background: color-mix(in srgb, var(--accent) 26%, transparent); }
 .theme-night .wm-selection { background: rgba(96, 165, 250, .32); }
 .wm-highlight { position: absolute; background: rgba(250, 204, 21, .35); }
 .wm-highlight.is-current { background: rgba(249, 115, 22, .5); }
@@ -91,7 +91,7 @@
 .wm-underline.is-spelling { background-image: linear-gradient(135deg, transparent 45%, #dc2626 45%, #dc2626 60%, transparent 60%), linear-gradient(45deg, transparent 45%, #dc2626 45%, #dc2626 60%, transparent 60%); }
 .wm-underline.is-grammar { background-image: linear-gradient(135deg, transparent 45%, #2563eb 45%, #2563eb 60%, transparent 60%), linear-gradient(45deg, transparent 45%, #2563eb 45%, #2563eb 60%, transparent 60%); }
 .wm-underline.is-style { height: 2px; background-image: radial-gradient(circle, #a855f7 1px, transparent 1.2px); background-size: 4px 2px; }
-.wm-caret { position: absolute; width: 1.6px; margin-left: -.8px; background: #2563eb; pointer-events: none; }
+.wm-caret { position: absolute; width: 1.6px; margin-left: -.8px; background: var(--accent); pointer-events: none; }
 .theme-night .wm-caret { background: #93c5fd; }
 .wm-caret.is-hidden { opacity: 0; }
 .wm-input { position: absolute; z-index: -1; width: 2px; height: 20px; padding: 0; border: 0; outline: 0; opacity: 0; resize: none; overflow: hidden; color: transparent; background: transparent; font-size: 16px; caret-color: transparent; }
@@ -144,7 +144,7 @@
 .wm-assist section { display: grid; gap: 6px; }
 .wm-assist h5 { display: flex; align-items: center; gap: 5px; margin: 0; color: var(--text-muted); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
 .wm-assist-close { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; cursor: pointer; }
-.wm-assist-message { margin: 0 20px 0 0; padding-left: 8px; border-left: 3px solid #2563eb; line-height: 1.4; }
+.wm-assist-message { margin: 0 20px 0 0; padding-left: 8px; border-left: 3px solid var(--accent); line-height: 1.4; }
 .wm-assist-message.is-spelling { border-left-color: #dc2626; }
 .wm-assist-message.is-style { border-left-color: #a855f7; }
 .wm-assist-replacements { display: flex; flex-wrap: wrap; gap: 5px; }
@@ -160,7 +160,7 @@
 .wm-assist-close:hover { color: var(--text); background: var(--panel-hover); }
 .wm-assist button:focus-visible { outline: var(--focus-ring, 2px solid var(--accent)); outline-offset: 1px; }
 .wm-assist-hint { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text-muted); font-size: 12px; }
-.wm-finding { display: grid; gap: 4px; padding: 7px 8px; border: 1px solid var(--border); border-left: 3px solid #2563eb; border-radius: 8px; background: var(--bg-elevated); }
+.wm-finding { display: grid; gap: 4px; padding: 7px 8px; border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; background: var(--bg-elevated); }
 .wm-finding.is-spelling { border-left-color: #dc2626; }
 .wm-finding.is-style { border-left-color: #a855f7; }
 .wm-finding p { margin: 0; color: var(--text-soft); font-size: 12px; }
