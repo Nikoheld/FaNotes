@@ -118,13 +118,14 @@ try {
   await sleep(800)
   let strokeIndex = 0
   const draw = async () => {
-    // The board is larger than the window; draw in the visible part of the note, below its text.
-    const y = 600 + (strokeIndex % 12) * 22
-    const x = 450 + Math.floor(strokeIndex / 12) * 160
+    // The board is larger than the window; draw in the visible part of the note, below its text, in one band:
+    // drawing further down grows the drawing's frame, which rescales every stroke (then ink is not merged).
+    const y = 600 + (strokeIndex % 3) * 6
+    const x = 420 + (strokeIndex % 24) * 30
     strokeIndex += 1
     await page.mouse.move(x, y)
     await page.mouse.down()
-    for (let step = 1; step <= 10; step += 1) await page.mouse.move(x + step * 10, y + (step % 2) * 4)
+    for (let step = 1; step <= 10; step += 1) await page.mouse.move(x + step * 2, y + (step % 2) * 3)
     await page.mouse.up()
   }
   await draw()
@@ -143,10 +144,14 @@ try {
   })
   const tabletText = new TextDecoder().decode(tabletFiles.get('Heft.famd').bytes)
   const parsed = famd.parseFamd(tabletText)
-  const tabletStroke = { ...(parsed.payload.ink.strokes[0]), points: (parsed.payload.ink.strokes[0].points ?? []).map((point) => ({ ...point, y: (point.y ?? 0) + 300 })), color: '#d03030' }
+  const tabletStroke = { ...(parsed.payload.ink.strokes[0]), points: (parsed.payload.ink.strokes[0].points ?? []).map((point) => ({ ...point, y: (point.y ?? 0) + 0.1 })), color: '#d03030' }
   const tabletInk = { ...parsed.payload.ink, strokes: [...parsed.payload.ink.strokes, tabletStroke] }
   tabletFiles.set('Heft.famd', { bytes: new TextEncoder().encode(famd.serializeFamd(parsed.markdown, { ...parsed.payload, ink: tabletInk, updatedAt: new Date().toISOString() })), mtimeMs: Date.now() })
   await tabletSync()
+  if (process.env.STORM_SHOTS) {
+    fs.writeFileSync(path.join(process.env.STORM_SHOTS, 'base.famd'), tabletText)
+    fs.writeFileSync(path.join(process.env.STORM_SHOTS, 'remote.famd'), tabletFiles.get('Heft.famd').bytes)
+  }
 
   // The desktop keeps drawing with the note open: every ink save starts a sync cycle 2.5 s later.
   const mark = serverLines().length
@@ -180,6 +185,7 @@ try {
   await tabletSync()
   report.refusedAfterClose = refusedUploads(settleMark).length
   const vaultFiles = fs.readdirSync(profile.vault)
+  if (process.env.STORM_SHOTS) for (const name of vaultFiles) if (name.endsWith('.famd')) fs.copyFileSync(path.join(profile.vault, name), path.join(process.env.STORM_SHOTS, `vault-${name}`))
   report.conflictCopies = vaultFiles.filter((name) => name.includes('(Konflikt')).length
   const finalStrokes = strokesOf()
   report.strokesOnDesktop = finalStrokes.length

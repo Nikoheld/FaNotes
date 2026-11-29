@@ -29,7 +29,7 @@ globalThis.window = Object.assign(Object.create(null), {
 const dataDirectory = mkdtempSync(join(tmpdir(), 'fanotes-sync-conflicts-'))
 process.env.FANOTES_SYNC_DIR = dataDirectory
 process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
-const PORT = 19_900 + Math.floor(Math.random() * 90)
+const PORT = await new Promise((resolve) => { const probe = createHttpServer(); probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) }) })
 const ORIGIN = `http://127.0.0.1:${PORT}`
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const silence = console.log
@@ -142,6 +142,28 @@ await check('ink: strokes added on both sides are united; erasing on one side wh
   const merged = mergeNote(base, prose, remote)
   assert.deepEqual(labels(merged), ['s1', 's2', 'r1'])
   assert.ok(famdLib.parseFamd(merged).markdown.includes('neue Zeile'))
+})
+await check('ink: strokes of a grown drawing frame are not united; the undo history only stays with its own list', () => {
+  const frame = (height, strokes, history) => famdLib.serializeFamd('# Heft', { schema: 'fanotes-famd-v1', updatedAt: STAMP, ink: { sourceHeight: height, strokes, updatedAt: STAMP, ...(history ? { inkHistory: history } : {}) }, worksheets: [] }, 'v1')
+  const base = frame(432, [stroke('s1')])
+  assert.ok(famdLib.parseFamd(base).payload.ink.sourceHeight === 432, 'fixture carries a frame')
+  // The local drawing grew (every stroke is stored relative to the frame): a remote stroke would land elsewhere.
+  assert.equal(mergeNote(base, frame(576, [stroke('s1'), stroke('l')]), frame(432, [stroke('s1'), stroke('r')])), null)
+  const history = { extras: [], undo: [[], [{ live: 0 }]], redo: [] }
+  const merged = mergeNote(base, frame(432, [stroke('s1'), stroke('l')], history), frame(432, [stroke('s1'), stroke('r')]))
+  assert.deepEqual(labels(merged), ['s1', 'l', 'r'])
+  assert.equal(famdLib.parseFamd(merged).payload.ink.inkHistory, undefined, 'a merged list starts without undo steps')
+  const onlyLocal = mergeNote(base, frame(432, [stroke('s1'), stroke('l')], history), frame(432, [stroke('s1')]))
+  assert.deepEqual(famdLib.parseFamd(onlyLocal).payload.ink.inkHistory, history, 'an unchanged other side keeps the history')
+})
+await check('ink: a merge saved as famd v2 holds every stroke of both sides', () => {
+  const v2 = (strokes) => famdLib.serializeFamd('# Heft', { schema: 'fanotes-famd-v1', updatedAt: STAMP, ink: { strokes, updatedAt: STAMP }, worksheets: [] }, 'v2')
+  const long = (label, x) => ({ label, color: '#111', width: 2, points: Array.from({ length: 30 }, (_, index) => ({ x: x + index * 0.371, y: index * 1.13, p: 0.5 })) })
+  const merged = mergeNote(v2([long('s1', 0)]), v2([long('s1', 0), long('l', 9)]), famd('# Heft', [long('s1', 0), long('r', 20)]))
+  // The remote side is v1 here (an older or Android client); the merged file follows the local encoding.
+  assert.deepEqual(labels(merged), ['s1', 'l', 'r'])
+  const both = mergeNote(v2([long('s1', 0)]), v2([long('s1', 0), long('l', 9)]), v2([long('s1', 0), long('r', 20)]))
+  assert.deepEqual(labels(both), ['s1', 'l', 'r'])
 })
 await check('ink: duplicates, other payload parts changed on both sides, or no payload in the base are not merged', () => {
   const base = famd('# Heft', [stroke('s1')])

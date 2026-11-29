@@ -200,15 +200,30 @@ const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
   const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
   if (!isRecord(local) || !isRecord(remote) || (base !== null && base !== undefined && !isRecord(base))) return NO_MERGE
   const b = (base ?? {}) as Record<string, unknown>
+  const keys = new Set([...Object.keys(b), ...Object.keys(local), ...Object.keys(remote)])
+  // Stroke points are stored relative to the drawing's frame (source size and origin, which grow while one
+  // draws), and next to them sit values derived from the strokes (search transcript, recognition mode). Strokes
+  // of both sides can only be put together when everything else about the drawing is the same on both sides:
+  // a stroke from a smaller frame would land in the wrong place.
+  for (const key of keys) {
+    if (key === 'strokes' || key === 'updatedAt' || key === 'inkHistory') continue
+    if (stable(local[key]) !== stable(remote[key])) return NO_MERGE
+  }
   const out: Record<string, unknown> = {}
-  for (const key of new Set([...Object.keys(b), ...Object.keys(local), ...Object.keys(remote)])) {
+  for (const key of keys) {
     let value: Merged
     if (key === 'updatedAt') value = laterStamp(local[key], remote[key])
     else if (key === 'strokes') value = mergeStrokesStrict(b[key], local[key], remote[key]) ?? NO_MERGE
+    else if (key === 'inkHistory') continue
     else value = mergeValue(b[key], local[key], remote[key])
     if (value === NO_MERGE) return NO_MERGE
     if (value !== undefined) out[key] = value
   }
+  // The undo history names strokes by their place in the list. It is kept only when the merged list is exactly
+  // the list that history belongs to; otherwise the merge starts without undo steps (the key is optional).
+  const merged = stable(out.strokes ?? [])
+  if (local.inkHistory !== undefined && merged === stable(local.strokes ?? [])) out.inkHistory = local.inkHistory
+  else if (remote.inkHistory !== undefined && merged === stable(remote.strokes ?? [])) out.inkHistory = remote.inkHistory
   return out
 }
 
@@ -267,11 +282,24 @@ export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uin
   if (withPayload !== 3) return null
   const markdown = mergeTextStrict(pb.markdown, pl.markdown, pr.markdown)
   if (markdown === null) return null
-  const payload = mergePayload(pb.payload!, pl.payload!, pr.payload!)
+  // v2 stores points packed (rounded); v1 keeps them as written. When the three copies are not stored the same way,
+  // the same stroke would not compare equal, so all three are read as v2 stores them and the merge is saved as v2.
+  const encodings = new Set([baseText, localText, remoteText].map((text) => famdEncodingForSave(text)))
+  const encoding = encodings.size > 1 ? 'v2' : famdEncodingForSave(localText)
+  let payloads: FamdPayload[]
+  try {
+    payloads = encodings.size > 1
+      ? [pb, pl, pr].map((item) => parseFamd(serializeFamd(item.markdown, item.payload!, 'v2')).payload!)
+      : [pb.payload!, pl.payload!, pr.payload!]
+  } catch {
+    return null
+  }
+  if (payloads.some((item) => !item)) return null
+  const payload = mergePayload(payloads[0], payloads[1], payloads[2])
   if (!payload) return null
   let text: string
   try {
-    text = serializeFamd(markdown, payload, famdEncodingForSave(localText))
+    text = serializeFamd(markdown, payload, encoding)
   } catch {
     return null
   }
@@ -279,12 +307,17 @@ export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uin
   let check: ReturnType<typeof parseFamd>
   try { check = parseFamd(text) } catch { return null }
   if (!check.payload || check.markdown !== stripFamdPayload(markdown)) return null
-  const wanted = (payload.ink as Record<string, unknown> | null)?.strokes
+  // Saving may store points more compactly (v2 packs them); what counts is that the file holds exactly the merged
+  // list as this encoding stores it: same strokes, same order, none dropped.
   const got = strokesOf(check.payload)
-  const expected = Array.isArray(wanted) ? wanted.map(stable) : []
+  let expected: string[]
+  try {
+    expected = strokesOf(parseFamd(serializeFamd('', { ...payload, textFields: undefined, annotations: undefined }, encoding)).payload)
+  } catch {
+    return null
+  }
+  const wanted = (payload.ink as Record<string, unknown> | null)?.strokes
+  if (got.length !== (Array.isArray(wanted) ? wanted.length : 0)) return null
   if (got.length !== expected.length || got.some((key, index) => key !== expected[index])) return null
-  const baseStrokes = new Set(strokesOf(pb.payload))
-  const present = new Set(got)
-  for (const key of [...strokesOf(pl.payload), ...strokesOf(pr.payload)]) if (!baseStrokes.has(key) && !present.has(key)) return null
   return encoder.encode(text)
 }

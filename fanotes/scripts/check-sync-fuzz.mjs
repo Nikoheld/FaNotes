@@ -37,7 +37,7 @@ const dataDirectory = mkdtempSync(join(tmpdir(), 'fanotes-sync-fuzz-'))
 process.env.FANOTES_SYNC_DIR = dataDirectory
 process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '100000'
 process.env.FANOTES_SYNC_LOG = 'off'
-const PORT = 19_600 + Math.floor(Math.random() * 300)
+const PORT = await new Promise((resolve) => { const probe = createHttpServer(); probe.listen(0, '127.0.0.1', () => { const { port } = probe.address(); probe.close(() => resolve(port)) }) })
 const ORIGIN = `http://127.0.0.1:${PORT}`
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
 const silence = console.log
