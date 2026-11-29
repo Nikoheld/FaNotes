@@ -1,4 +1,7 @@
-/** `ß` and `ss` are the same letters when a German word is looked up. */
+/** `ß`/`ss`, `ä`/`ae`, `ö`/`oe` and `ü`/`ue` are the same letters when a German word is looked up. */
+
+const UMLAUTS: Record<string, string | undefined> = { 'ä': 'ä', 'ö': 'ö', 'ü': 'ü' }
+const UMLAUT_BASES: Record<string, string | undefined> = { a: 'ä', o: 'ö', u: 'ü' }
 
 /** A pattern whose match index still points into the lowercased note. */
 export const germanSearchExpression = (loweredQuery: string) => {
@@ -8,6 +11,13 @@ export const germanSearchExpression = (loweredQuery: string) => {
     if (char === 'ß' || (char === 's' && loweredQuery[index + 1] === 's')) {
       source += '(?:ß|ss)'
       if (char === 's') index += 1
+      continue
+    }
+    // ä/ae, ö/oe, ü/ue are the same letters in German.
+    const digraph = UMLAUTS[char] ?? (loweredQuery[index + 1] === 'e' ? UMLAUT_BASES[char] : undefined)
+    if (digraph) {
+      source += `(?:${digraph}|${digraph === 'ä' ? 'ae' : digraph === 'ö' ? 'oe' : 'ue'})`
+      if (!UMLAUTS[char]) index += 1
       continue
     }
     source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

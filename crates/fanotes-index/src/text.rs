@@ -485,6 +485,44 @@ fn number_end(units: &[u16], from: usize) -> Option<usize> {
     Some(end)
 }
 
+/// `text.replace(/<!--\s*fanotes-[\s\S]*?-->/giu, '')`: FaNotes' own markers never show in a snippet.
+pub fn strip_internal_comments(text: &[u16]) -> Vec<u16> {
+    const OPEN: [u16; 4] = [0x3c, 0x21, 0x2d, 0x2d];
+    const CLOSE: [u16; 3] = [0x2d, 0x2d, 0x3e];
+    let name: Vec<u16> = "fanotes-".encode_utf16().collect();
+    let mut out = Vec::with_capacity(text.len());
+    let mut index = 0;
+    while index < text.len() {
+        if text[index..].starts_with(&OPEN) {
+            let mut at = index + OPEN.len();
+            while at < text.len() && is_js_space(text[at]) {
+                at += 1;
+            }
+            let same = |unit: &u16, want: &u16| {
+                unit == want || (*want > 0x60 && *want < 0x7b && *unit == *want - 0x20)
+            };
+            let named = text[at..].len() >= name.len()
+                && text[at..]
+                    .iter()
+                    .zip(&name)
+                    .all(|(unit, want)| same(unit, want));
+            let from = at + name.len();
+            let close = if named {
+                (from..text.len()).find(|&i| text[i..].starts_with(&CLOSE))
+            } else {
+                None
+            };
+            if let Some(close) = close {
+                index = close + CLOSE.len();
+                continue;
+            }
+        }
+        out.push(text[index]);
+        index += 1;
+    }
+    out
+}
+
 /// `text.replace(/^[ \t]*\d+(?:\.\d+)?\t/gmu, '')`: transcript lines without their page position.
 pub fn strip_transcript_positions(text: &[u16]) -> Vec<u16> {
     let mut out = Vec::with_capacity(text.len());
@@ -599,6 +637,17 @@ mod tests {
         assert_eq!(f("soft\u{ad}hyphen"), "softhyphen");
         assert_eq!(f("  E = m·c²!  "), "e m c2");
         assert_eq!(f("ﬁnden Ærger"), "finden ærger");
+    }
+
+    #[test]
+    fn internal_comments_are_stripped_from_snippets() {
+        let strip = |text: &str| from_utf16(&strip_internal_comments(&utf16(text)));
+        assert_eq!(strip("a <!-- fanotes-ink:abc --> b"), "a  b");
+        assert_eq!(
+            strip("a <!--FANOTES-x--> b <!-- other --> c"),
+            "a  b <!-- other --> c"
+        );
+        assert_eq!(strip("a <!-- fanotes-open"), "a <!-- fanotes-open");
     }
 
     #[test]

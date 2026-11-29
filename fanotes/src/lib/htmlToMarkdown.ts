@@ -16,6 +16,16 @@ const escapeText = (text: string) => text
 
 const safeHref = (href: string) => (/^(?:https?:|mailto:)/iu.test(href.trim()) ? href.trim().replace(/ /gu, '%20').replace(/\)/gu, '%29').replace(/\(/gu, '%28') : '')
 
+/** <br> marker: whitespace to the padding logic, turned into a Markdown hard break at the end of inlineChildren. */
+const HARD_BREAK = '\u2028'
+
+/** Keeps pasted text from turning into block syntax at the start of a line ("1. Januar", "# 5 Tipps", "- x", "---"). */
+export const escapeLineStart = (line: string) => line
+  .replace(/^(\s*)(#{1,6})(\s|$)/u, '$1\\$2$3')
+  .replace(/^(\s*)([-+>])(\s|$)/u, '$1\\$2$3')
+  .replace(/^(\s*)(\d+)([.)])(\s|$)/u, '$1$2\\$3$4')
+  .replace(/^(\s*)([-=_]{3,})\s*$/u, '$1\\$2')
+
 const WORD_ITEM = '\u0001'
 type Ctx = { listDepth: number }
 
@@ -28,7 +38,7 @@ function inline(node: Node, inHeading: boolean): string {
   const tag = element.tagName.toLowerCase()
   if (SKIPPED.has(tag)) return ''
   if (/mso-list\s*:\s*ignore/iu.test(styleOf(element))) return ''
-  if (tag === 'br') return '  \n'
+  if (tag === 'br') return HARD_BREAK
   if (tag === 'img') return ''
   if (tag === 'code' || tag === 'kbd' || tag === 'samp' || tag === 'tt') {
     const text = (element.textContent ?? '').replace(/\s+/gu, ' ')
@@ -57,6 +67,8 @@ function inline(node: Node, inHeading: boolean): string {
 
 const inlineChildren = (element: Element, inHeading = false) => Array.from(element.childNodes).map((child) => inline(child, inHeading)).join('')
   .replace(/ *\n */gu, '\n').replace(/[ \t]{2,}(?!\n)/gu, ' ').replace(/^\s+|\s+$/gu, '')
+  .replace(/ *(\u2028+) */gu, (_, breaks: string) => (breaks.length === 1 ? '  \n' : '\n'.repeat(breaks.length)))
+  .split('\n').map(escapeLineStart).join('\n')
 
 const BLOCK_TAGS = new Set(['p', 'div', 'section', 'article', 'header', 'footer', 'main', 'aside', 'nav', 'figure', 'figcaption', 'address', 'center', 'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'blockquote', 'pre', 'table', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'form', 'fieldset'])
 const isBlock = (node: Node) => node.nodeType === 1 && BLOCK_TAGS.has((node as Element).tagName.toLowerCase())

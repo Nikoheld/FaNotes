@@ -9253,12 +9253,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const inspection = mathSolverInspection.inspection
     if (!selection || selection.status !== 'ready' || !inspection) return
     const variable = action === 'solve' ? (mathSolverVariable || inspection.variables[0]) : undefined
+    // Closing the popover (or opening another selection) bumps the run id: a solve that finishes afterwards writes nothing.
+    const runId = mathSolverRunRef.current
     setIsMathSolving(true)
     setNotice(null)
     try {
       const { solveMathExpressionSafely } = await import('../lib/mathSolverClient')
       const result = await solveMathExpressionSafely(mathSolverInput, action, variable)
+      if (runId !== mathSolverRunRef.current) return
       const loaded = resourcesRef.current ?? await loadRecognitionResources()
+      if (runId !== mathSolverRunRef.current) return
       if (!loaded.sampleCount || !loaded.samples.length) {
         throw new Error('Für die handschriftliche Ausgabe fehlt dein GlyphenWerk-Training.')
       }
@@ -9363,9 +9367,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         text: `${mathSolverActionLabel[action]} lokal berechnet und in deiner persönlichen Handschrift ${placement === 'same-line' ? 'rechts fortgesetzt' : 'darunter weitergeführt'}.`,
       })
     } catch (error) {
+      if (runId !== mathSolverRunRef.current) return
       setNotice({ kind: 'error', text: error instanceof Error ? error.message : 'Der Ausdruck konnte nicht verarbeitet werden.' })
     } finally {
-      if (mountedRef.current) setIsMathSolving(false)
+      if (mountedRef.current && runId === mathSolverRunRef.current) setIsMathSolving(false)
     }
   }, [bumpInkRevision, closeMathSolverSelection, mathSolverInput, mathSolverInspection.inspection, mathSolverPlacement, mathSolverSelection, mathSolverVariable, penColor, penWidth, scheduleRedraw, setDirty, settings.pressureEnabled, sourceHeight, updateHistoryState])
 

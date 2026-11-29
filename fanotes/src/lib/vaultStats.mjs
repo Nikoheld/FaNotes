@@ -79,7 +79,8 @@ export const summarizeCards = (cards, today) => {
   for (const card of cards) {
     if (card.due <= today) due += 1
     if (typeof card.due === 'string') dueDays.push(card.due)
-    if (card.reps > 0) reviewed += 1
+    // `reps` counts the successes since the last lapse (Again resets it), so a card with a lapse was reviewed too.
+    if (card.reps > 0 || card.lapses > 0) reviewed += 1
     reps += Math.max(0, card.reps || 0)
     lapses += Math.max(0, card.lapses || 0)
   }
@@ -261,7 +262,7 @@ export const aggregateVault = (input) => {
     activity: { cells, weeks, streak: streaks(activeDays, now), total: cells.reduce((sum, cell) => sum + cell.count, 0) },
     writing,
     time: { dwellMs: time.dwellMs, byWeekday: time.byWeekday, notesMeasured: time.notesMeasured, bySubject: subjectRows.filter((row) => row.dwellMs > 0).sort((a, b) => b.dwellMs - a.dwellMs).slice(0, 6).map((row) => ({ name: row.name, color: row.color, dwellMs: row.dwellMs })) },
-    cards: { ...cards, retention: cards.reps > 0 ? Math.max(0, Math.min(1, (cards.reps - cards.lapses) / cards.reps)) : null },
+    cards: { ...cards, retention: cards.reps + cards.lapses > 0 ? cards.reps / (cards.reps + cards.lapses) : null },
     school,
   }
 }

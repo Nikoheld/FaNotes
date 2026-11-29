@@ -1,5 +1,8 @@
 'use strict'
 
+const UMLAUTS = { 'ä': 'ä', 'ö': 'ö', 'ü': 'ü' }
+const UMLAUT_BASES = { a: 'ä', o: 'ö', u: 'ü' }
+
 const germanSearchExpression = (loweredQuery) => {
   let source = ''
   for (let index = 0; index < loweredQuery.length; index += 1) {
@@ -7,6 +10,13 @@ const germanSearchExpression = (loweredQuery) => {
     if (char === 'ß' || (char === 's' && loweredQuery[index + 1] === 's')) {
       source += '(?:ß|ss)'
       if (char === 's') index += 1
+      continue
+    }
+    // ä/ae, ö/oe, ü/ue are the same letters in German.
+    const digraph = UMLAUTS[char] ?? (loweredQuery[index + 1] === 'e' ? UMLAUT_BASES[char] : undefined)
+    if (digraph) {
+      source += `(?:${digraph}|${digraph === 'ä' ? 'ae' : digraph === 'ö' ? 'oe' : 'ue'})`
+      if (!UMLAUTS[char]) index += 1
       continue
     }
     source += char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
