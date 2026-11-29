@@ -430,6 +430,8 @@ function buildLayout(rootBlocks, imageInfo) {
   const fields = []
   const images = []
   const flowImages = []
+  // Text that does not fit into a positioned field (field cap, field length) is returned, never dropped.
+  const overflow = []
   let extentX = 0
   let extentY = 0
   const note = (x, y, w, h) => {
@@ -438,7 +440,9 @@ function buildLayout(rootBlocks, imageInfo) {
   }
   const addField = (x, y, width, text, fontSize, bold) => {
     const trimmed = text.trim()
-    if (!trimmed || fields.length >= MAX_FIELDS) return 0
+    if (!trimmed) return 0
+    if (fields.length >= MAX_FIELDS) { overflow.push(trimmed); return 0 }
+    if (trimmed.length > MAX_FIELD_CHARS) overflow.push(trimmed.slice(MAX_FIELD_CHARS))
     const height = estimateHeight(trimmed, width, fontSize)
     fields.push({ x, y, width, text: trimmed.slice(0, MAX_FIELD_CHARS), fontSize, ...(bold ? { bold: true } : {}), height })
     note(x, y, width, height)
@@ -476,7 +480,7 @@ function buildLayout(rootBlocks, imageInfo) {
     }
     flush()
   }
-  return { fields, images, flowImages, extentX, extentY }
+  return { fields, images, flowImages, overflow, extentX, extentY }
 }
 
 /**
@@ -643,7 +647,10 @@ function convertOneNotePage(html, { resolveImage = () => null, imageInfo = () =>
       for (const part of children(item)) {
         if (tag(part) === 'ul' || tag(part) === 'ol') nested.push(listBlock(part, offsetOf(part, here), depth + 1, `${indent}${ordered ? '   ' : '  '}`))
         else if (tag(part) === 'div' || tag(part) === 'p') {
-          const inner = blocks({ childNodes: [part] }, here, depth + 1).join('\n')
+          let inner = blocks({ childNodes: [part] }, here, depth + 1).join('\n')
+          // A checkbox inside li > div > p was already rendered as "- [x] ..." by blocks(); it belongs to this list item.
+          const box = !text && !state.checkbox ? /^- \[([ xX])\] /u.exec(inner) : null
+          if (box) { state.checkbox = box[1]; inner = inner.slice(box[0].length); stats.checkboxes -= 1 }
           text += `${text ? ' ' : ''}${inner}`
         } else text += isText(part) ? markText(part.value.replace(/[\u00a0\s]+/gu, ' ')) : inline({ childNodes: [part] }, state, offsetOf(part, here))
       }

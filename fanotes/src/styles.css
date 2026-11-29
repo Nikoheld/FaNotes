@@ -5655,6 +5655,12 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .flashcard-dialog__back { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--text-soft); white-space: pre-line; overflow-wrap: anywhere; }
 .flashcard-dialog__grades { display: flex; flex-wrap: wrap; gap: 8px; }
 .flashcard-dialog__card > small { color: var(--text-muted); font-size: 12px; }
+.flashcard-dialog__progress { height: 4px; border-radius: 999px; background: var(--border); overflow: hidden; }
+.flashcard-dialog__progress > span { display: block; height: 100%; background: var(--accent); transition: width 0.2s ease; }
+.flashcard-dialog__grades button { display: grid; gap: 1px; justify-items: center; }
+.flashcard-dialog__interval { font-size: 10.5px; opacity: 0.75; }
+.flashcard-dialog__tools { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
+.flashcard-dialog__tools > small { color: var(--text-muted); font-size: 12px; margin-left: 4px; }
 .addon-prompt__message { white-space: pre-wrap; }
 .work-requests-dialog .wr-tabs { margin: -2px 0 0; padding: 0; }
 .work-requests-dialog .wr-timeline time { white-space: nowrap; }
@@ -5778,3 +5784,11 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .quick-access__unpin { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--text-muted); opacity: 0; cursor: pointer; }
 .quick-access__list li:hover .quick-access__unpin, .quick-access__unpin:focus-visible { opacity: 1; }
 @media (pointer: coarse) { .quick-access__unpin { opacity: 1; } .quick-access__note { min-height: 36px; } }
+
+.personal-dictionary__add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0; }
+.personal-dictionary__add input[type='text'] { flex: 1 1 180px; min-width: 0; }
+.personal-dictionary__status { display: block; color: var(--text-muted); font-size: 12px; padding: 2px 0; }
+.personal-dictionary__filter { width: 100%; margin: 4px 0; }
+.personal-dictionary__list { display: flex; flex-wrap: wrap; gap: 4px; max-height: 220px; overflow: auto; margin: 6px 0 0; padding: 0; list-style: none; }
+.personal-dictionary__list li { display: inline-flex; align-items: center; gap: 2px; padding: 1px 2px 1px 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel-strong); font-size: 12.5px; }
+.personal-dictionary__list .icon-button { width: 22px; height: 22px; }

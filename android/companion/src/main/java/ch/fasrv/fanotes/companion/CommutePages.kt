@@ -48,7 +48,7 @@ const val COMMUTE_TICK_MS = 60_000L
 @Composable
 private fun CommuteListPage(model: CompanionModel) {
     // Opening the list is a deliberate use of the feature: ask the server even for an install that never linked a school.
-    LaunchedEffect(Unit) { model.refreshCommute(force = true, withRoutes = true) }
+    PageLoadEffect { model.refreshCommute(force = true, withRoutes = true) }
     CommuteListContent(
         ui = model.commute,
         onOpen = { model.editCommuteRoute(it.id) },
@@ -64,7 +64,7 @@ private fun CommuteEditPage(model: CompanionModel) {
     val draft = model.commuteDraft
     if (draft == null) {
         // Nothing to edit (the draft was saved or dropped): leave, except inside the onboarding dialog, which closes itself.
-        if (!model.onboardingCommute) LaunchedEffect(Unit) { model.back() }
+        if (!model.onboardingCommute) PageLoadEffect { model.back() }
         return
     }
     CommuteEditor(
@@ -129,7 +129,7 @@ fun CommuteTripPage(model: CompanionModel) {
     val ref = model.commuteTrip
     val ui = model.commute
     if (ref.tripId.isBlank()) {
-        LaunchedEffect(Unit) { model.back() }
+        PageLoadEffect { model.back() }
         return
     }
     val route = ui.routes.firstOrNull { it.id == ref.routeId }

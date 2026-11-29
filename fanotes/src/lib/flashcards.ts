@@ -29,7 +29,9 @@ const dayKey = (date: Date) => {
 /** The calendar day `days` ahead. A 24-hour step lands on the same day, or skips one, when the clocks change. */
 const dayAfter = (now: Date, days: number) => dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days))
 
-const clean = (value: string) => value.replace(/\s+/gu, ' ').trim().slice(0, 600)
+const unescapeHtml = (value: string) => value.replace(/&lt;/gu, '<').replace(/&gt;/gu, '>')
+
+const clean = (value: string) => unescapeHtml(value.replace(/\s+/gu, ' ').trim()).slice(0, 600)
 
 const questionBlocks = (markdown: string) => {
   const section = markdown.split(/^##\s+Lernfragen\s*$/imu)[1] ?? ''
@@ -185,3 +187,84 @@ export const applyReview = (markdown: string, cardId: string, grade: FlashGrade,
   const cards = cardsFromMarkdown(markdown, now).map((card) => card.id === cardId ? reviewCard(card, grade, now) : card)
   return embedCards(markdown, cards)
 }
+
+const escapeHtml = (value: string) => value.replace(/</gu, '&lt;').replace(/>/gu, '&gt;')
+
+/** Adds one question card to the note's "Lernfragen" section (created above the stored schedule when missing). */
+export const appendQuestionCard = (markdown: string, front: string, back: string): string => {
+  const question = clean(front)
+  const answer = clean(back)
+  if (!question || !answer) return markdown
+  const entry = `<details><summary>${escapeHtml(question)}</summary>${escapeHtml(answer)}</details>\n`
+  const heading = /^##\s+Lernfragen[ \t]*$/imu.exec(markdown)
+  if (heading) {
+    const bodyStart = heading.index + heading[0].length
+    const next = /^##\s+/mu.exec(markdown.slice(bodyStart))
+    const marker = markdown.indexOf(MARKER_START, bodyStart)
+    const limits = [next ? bodyStart + next.index : -1, marker].filter((value) => value >= 0)
+    const end = limits.length ? Math.min(...limits) : markdown.length
+    const head = markdown.slice(0, end).replace(/\s*$/u, '')
+    const tail = markdown.slice(end)
+    return `${head}\n\n${entry}${tail ? `\n${tail.replace(/^\s*/u, '')}` : ''}`
+  }
+  const existing = locateEmbeddedJsonComment(markdown, MARKER_START)
+  const cut = existing ? existing.start : markdown.length
+  const head = markdown.slice(0, cut).replace(/\s*$/u, '')
+  const tail = markdown.slice(cut)
+  return `${head}${head ? '\n\n' : ''}## Lernfragen\n\n${entry}${tail ? `\n${tail.replace(/^\s*/u, '')}` : ''}`
+}
+
+/** "Term: definition", "Term – definition" or "Term = definition" in one selection becomes a question and an answer. */
+export const splitTermDefinition = (selection: string): { front: string; back: string } | null => {
+  const text = selection.replace(/\s+/gu, ' ').trim()
+  const match = /^(.{1,200}?)\s*(?::|\s[–—-]\s|\s=\s)\s*(.{2,})$/u.exec(text)
+  if (!match) return null
+  const front = (match[1] ?? '').replace(/[*_`]+/gu, '').trim()
+  const back = (match[2] ?? '').trim()
+  return front && back ? { front, back } : null
+}
+
+/** A fill-in-the-blank card: the sentence around `selection` with the selection hidden; the answer shows it. */
+export const clozeFromSelection = (text: string, from: number, to: number): { front: string; back: string } | null => {
+  const picked = text.slice(from, to).trim()
+  if (!picked || picked.length > 200 || /\n/u.test(picked)) return null
+  const lineStart = text.lastIndexOf('\n', from - 1) + 1
+  const lineEndRaw = text.indexOf('\n', to)
+  const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw
+  const line = text.slice(lineStart, lineEnd)
+  const offset = from - lineStart
+  // Prefer the sentence over the whole line.
+  const before = line.slice(0, offset)
+  const after = line.slice(offset + (to - from))
+  const sentenceStart = Math.max(before.lastIndexOf('. '), before.lastIndexOf('! '), before.lastIndexOf('? ')) + 1
+  const afterEnd = after.search(/[.!?](\s|$)/u)
+  const prefix = before.slice(sentenceStart).replace(/^\s+/u, '').replace(/^(?:[-*+>]|\d+\.)\s+/u, '')
+  const suffix = afterEnd >= 0 ? after.slice(0, afterEnd + 1) : after
+  const strip = (value: string) => value.replace(/[*_`]+/gu, '')
+  const gapped = `${strip(prefix)}[…]${strip(suffix)}`.replace(/\s+/gu, ' ').trim()
+  const answered = `${strip(prefix)}${picked.replace(/[*_`]+/gu, '')}${strip(suffix)}`.replace(/\s+/gu, ' ').trim()
+  if (gapped.length < 8) return null
+  return { front: gapped, back: answered }
+}
+
+/** Tab-separated deck (front, back), importable by Anki ("Fields separated by tabs"). */
+export const cardsToTsv = (cards: ReadonlyArray<Pick<FlashCard, 'front' | 'back'>>): string => (
+  `${cards.map((card) => `${card.front.replace(/[\t\r\n]+/gu, ' ')}\t${card.back.replace(/[\t\r\n]+/gu, ' ')}`).join('\n')}\n`
+)
+
+/** Rows of a TSV or semicolon CSV deck; Anki "#" header lines and rows without both fields are skipped. */
+export const parseCardsTsv = (text: string): Array<{ front: string; back: string }> => {
+  const lines = text.replace(/^﻿/u, '').split(/\r?\n/u).filter((line) => line.trim() && !line.startsWith('#'))
+  const delimiter = lines.some((line) => line.includes('\t')) ? '\t' : ';'
+  const cards: Array<{ front: string; back: string }> = []
+  for (const line of lines) {
+    const cells = line.split(delimiter).map((cell) => cell.trim().replace(/^"(.*)"$/u, '$1'))
+    const front = clean((cells[0] ?? '').replace(/<[^>]+>/gu, ' '))
+    const back = clean((cells[1] ?? '').replace(/<br\s*\/?>/giu, ' ').replace(/<[^>]+>/gu, ' '))
+    if (front && back) cards.push({ front, back })
+  }
+  return cards.slice(0, 400)
+}
+
+/** How long a card would rest after each answer, for the buttons. */
+export const gradePreviewDays = (card: FlashCard, grade: FlashGrade, now = new Date()) => reviewCard(card, grade, now).intervalDays

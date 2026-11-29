@@ -703,9 +703,10 @@ async function importOneNotePages({ session, pageIds, destination, vaultRoot, se
           budget -= info.dataUrl.length
           annotations.push({ kind: 'image', id: `on-i${annotations.length + 1}`, page: 1, x: unit(image.x / width), y: unit(image.y / height), w: Math.max(0.05, Math.min(1, image.width / width)), aspect: image.width / image.height, opacity: 1, locked: true, src: info.dataUrl, title: image.alt.slice(0, 80) })
         }
-        if (layout.fields.length >= 190) result.warnings.push(`„${page.title}“: Textblöcke über dem Limit stehen nur in der Suche.`)
+        const overflow = layout.overflow ?? []
+        if (overflow.length) result.warnings.push(`„${page.title}“: ${overflow.length} Textabschnitt(e) passten nicht mehr auf die Tintenseite und stehen im Text der Notiz.`)
         inkDocument.searchTranscript = layout.fields.map((field) => field.text).join('\n').slice(0, 20000)
-        markdown = `# ${converted.markdown.split('\n', 1)[0].replace(/^#\s+/u, '')}\n${flowImages.length ? `\n${flowImages.join('\n\n')}\n` : ''}`
+        markdown = `# ${converted.markdown.split('\n', 1)[0].replace(/^#\s+/u, '')}\n${flowImages.length ? `\n${flowImages.join('\n\n')}\n` : ''}${overflow.length ? `\n${overflow.join('\n\n')}\n` : ''}`
         const { serializeFamd } = require('./famd.cjs')
         const { packV2Ink } = require('./famdV2.mjs')
         const updatedAt = new Date().toISOString()
