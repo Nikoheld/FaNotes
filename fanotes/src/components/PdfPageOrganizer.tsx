@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, LoaderCircle, RotateCcw, Trash2, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowLeft, ArrowRight, Copy, FilePlus2, LoaderCircle, RotateCcw, RotateCw, Trash2, Undo2, X } from 'lucide-react'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { enqueuePdfRender, loadVaultPdfBytes } from '../lib/pdfDocument'
-import { buildPdfWithPages, movePage } from '../lib/pdfPageOrder'
+import { buildPdfFromEntries, insertAfter, moveEntry, rotateEntry, type BlankPageStyle, type OrganizerEntry } from '../lib/pdfPageOrder'
 
 const TILE_WIDTH = 110
 
-function PageTile({ pdf, number }: { pdf: PDFDocumentProxy; number: number }) {
+function PageTile({ pdf, number, rot, blank }: { pdf: PDFDocumentProxy; number: number; rot: number; blank?: BlankPageStyle }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const hostRef = useRef<HTMLDivElement>(null)
   // Only tiles near the visible part of the grid hold a bitmap: 2000 pages at once cost about 550 MB.
@@ -22,6 +22,7 @@ function PageTile({ pdf, number }: { pdf: PDFDocumentProxy; number: number }) {
   }, [])
   useEffect(() => {
     const canvas = canvasRef.current
+    if (number === 0) return undefined
     if (!near) {
       if (canvas) { canvas.width = 0; canvas.height = 0 }
       return undefined
@@ -31,8 +32,9 @@ function PageTile({ pdf, number }: { pdf: PDFDocumentProxy; number: number }) {
       if (!alive || !canvasRef.current) return
       const page = await pdf.getPage(number)
       try {
-        const base = page.getViewport({ scale: 1 })
-        const viewport = page.getViewport({ scale: (TILE_WIDTH * 2) / Math.max(1, base.width) })
+        const rotation = (page.rotate + rot) % 360
+        const base = page.getViewport({ scale: 1, rotation })
+        const viewport = page.getViewport({ scale: (TILE_WIDTH * 2) / Math.max(1, base.width), rotation })
         const canvas = canvasRef.current
         if (!alive || !canvas) return
         canvas.width = Math.round(viewport.width)
@@ -47,8 +49,11 @@ function PageTile({ pdf, number }: { pdf: PDFDocumentProxy; number: number }) {
       }
     }, 'thumbnail').catch(() => undefined)
     return () => { alive = false }
-  }, [near, number, pdf])
+  }, [near, number, pdf, rot])
   // The host keeps a page-shaped box while the bitmap is released, so the grid does not jump.
+  if (number === 0) {
+    return <div ref={hostRef} className={`pdf-organizer__blank is-${blank ?? 'plain'}`} style={{ width: TILE_WIDTH, height: Math.round(TILE_WIDTH * 1.41) }} />
+  }
   return <div ref={hostRef} style={{ width: TILE_WIDTH, minHeight: Math.round(TILE_WIDTH * 1.41) }}><canvas ref={canvasRef} style={{ width: TILE_WIDTH, display: 'block' }} /></div>
 }
 
@@ -60,35 +65,65 @@ export function PdfPageOrganizer({
   pdf,
   path,
   title,
+  currentPage = 1,
   onClose,
   onCreated,
 }: {
   pdf: PDFDocumentProxy
   path: string
   title: string
+  currentPage?: number
   onClose: () => void
   onCreated: (relativePath: string) => void
 }) {
-  const initial = useMemo(() => Array.from({ length: pdf.numPages }, (_, index) => index + 1), [pdf])
-  const [order, setOrder] = useState<number[]>(initial)
+  const initial = useMemo<OrganizerEntry[]>(() => Array.from({ length: pdf.numPages }, (_, index) => ({ id: index + 1, src: index + 1, rot: 0 })), [pdf])
+  const [entries, setEntries] = useState<OrganizerEntry[]>(initial)
+  const [history, setHistory] = useState<OrganizerEntry[][]>([])
+  const nextId = useRef(pdf.numPages + 1)
+  const [blankStyle, setBlankStyle] = useState<BlankPageStyle>('plain')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [dragIndex, setDragIndex] = useState<number | null>(null)
-  const changed = order.length !== initial.length || order.some((page, index) => page !== initial[index])
+  const gridRef = useRef<HTMLDivElement>(null)
+  const changed = entries.length !== initial.length || entries.some((entry, index) => entry.src !== initial[index].src || entry.rot !== 0)
+  // Every edit goes through here so Ctrl+Z can step back (deleting a page by mistake is the common case).
+  const edit = useCallback((change: (current: OrganizerEntry[]) => OrganizerEntry[]) => {
+    setEntries((current) => {
+      const next = change(current)
+      if (next !== current) setHistory((past) => [...past.slice(-49), current])
+      return next
+    })
+  }, [])
+  const undo = useCallback(() => {
+    setHistory((past) => {
+      if (!past.length) return past
+      setEntries(past[past.length - 1])
+      return past.slice(0, -1)
+    })
+  }, [])
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape' && !busy) onClose() }
+    const onKey = (event: KeyboardEvent) => {
+      if (busy) return
+      if (event.key === 'Escape') onClose()
+      else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') { event.preventDefault(); undo() }
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [busy, onClose])
+  }, [busy, onClose, undo])
+
+  // Open on the page the user was reading.
+  useEffect(() => {
+    gridRef.current?.querySelector<HTMLElement>(`[data-organizer-page="${currentPage}"]`)?.scrollIntoView({ block: 'center' })
+  }, [currentPage])
 
   const save = async () => {
     const create = window.fanotes.createPdfNoteFromBytes
-    if (!create || !order.length) return
+    if (!create || !entries.length) return
     setBusy(true)
     setError('')
     try {
-      const bytes = await buildPdfWithPages(await loadVaultPdfBytes(path), order)
+      const bytes = await buildPdfFromEntries(await loadVaultPdfBytes(path), entries)
       const slash = path.lastIndexOf('/')
       const base = path.slice(slash + 1).replace(/\.pdf$/iu, '')
       const result = await create({ bytes, name: `${base} (bearbeitet).pdf`, parentPath: slash > 0 ? path.slice(0, slash) : '' })
@@ -109,11 +144,12 @@ export function PdfPageOrganizer({
           </div>
           <button type="button" className="icon-button" aria-label="Schließen" disabled={busy} onClick={onClose}><X size={16} /></button>
         </header>
-        <p className="pdf-organizer__hint">Seiten löschen oder per Ziehen bzw. Pfeil neu anordnen. Das Ergebnis wird als neue PDF-Notiz gespeichert; das Original bleibt unverändert.</p>
-        <div className="pdf-organizer__grid">
-          {order.map((page, index) => (
+        <p className="pdf-organizer__hint">Seiten löschen, duplizieren, drehen, leere Seiten einfügen oder per Ziehen bzw. Pfeil neu anordnen. Das Ergebnis wird als neue PDF-Notiz gespeichert; das Original bleibt unverändert.</p>
+        <div className="pdf-organizer__grid" ref={gridRef}>
+          {entries.map((entry, index) => (
             <div
-              key={page}
+              key={entry.id}
+              data-organizer-page={entry.src === 0 ? undefined : entry.src}
               className={`pdf-organizer__tile ${dragIndex === index ? 'is-dragging' : ''}`}
               draggable={!busy}
               onDragStart={() => setDragIndex(index)}
@@ -121,23 +157,36 @@ export function PdfPageOrganizer({
               onDragOver={(event) => event.preventDefault()}
               onDrop={(event) => {
                 event.preventDefault()
-                if (dragIndex !== null) setOrder((current) => movePage(current, dragIndex, index))
+                if (dragIndex !== null) { const from = dragIndex; edit((current) => moveEntry(current, from, index)) }
                 setDragIndex(null)
               }}
             >
-              <PageTile pdf={pdf} number={page} />
-              <small>{index + 1}{page !== index + 1 ? ` (alt ${page})` : ''}</small>
+              <PageTile pdf={pdf} number={entry.src} rot={entry.rot} blank={entry.blank} />
+              <small>{index + 1}{entry.src === 0 ? ' (leer)' : entry.src !== index + 1 ? ` (alt ${entry.src})` : ''}</small>
               <span className="pdf-organizer__actions">
-                <button type="button" aria-label="Nach vorn" disabled={busy || index === 0} onClick={() => setOrder((current) => movePage(current, index, index - 1))}><ArrowLeft size={13} /></button>
-                <button type="button" aria-label="Seite löschen" disabled={busy || order.length <= 1} onClick={() => setOrder((current) => current.filter((_, at) => at !== index))}><Trash2 size={13} /></button>
-                <button type="button" aria-label="Nach hinten" disabled={busy || index === order.length - 1} onClick={() => setOrder((current) => movePage(current, index, index + 1))}><ArrowRight size={13} /></button>
+                <button type="button" title="Nach vorn" aria-label="Nach vorn" disabled={busy || index === 0} onClick={() => edit((current) => moveEntry(current, index, index - 1))}><ArrowLeft size={13} /></button>
+                <button type="button" title="Drehen" aria-label="Seite drehen" disabled={busy} onClick={() => edit((current) => rotateEntry(current, index, 90))}><RotateCw size={13} /></button>
+                <button type="button" title="Seite duplizieren" aria-label="Seite duplizieren" disabled={busy || entry.src === 0} onClick={() => edit((current) => insertAfter(current, index, { ...entry, id: nextId.current++ }))}><Copy size={13} /></button>
+                <button type="button" title="Leere Seite danach einfügen" aria-label="Leere Seite danach einfügen" disabled={busy} onClick={() => edit((current) => insertAfter(current, index, { id: nextId.current++, src: 0, rot: 0, blank: blankStyle }))}><FilePlus2 size={13} /></button>
+                <button type="button" title="Seite löschen" aria-label="Seite löschen" disabled={busy || entries.length <= 1} onClick={() => edit((current) => current.filter((_, at) => at !== index))}><Trash2 size={13} /></button>
+                <button type="button" title="Nach hinten" aria-label="Nach hinten" disabled={busy || index === entries.length - 1} onClick={() => edit((current) => moveEntry(current, index, index + 1))}><ArrowRight size={13} /></button>
               </span>
             </div>
           ))}
         </div>
         {error ? <p className="pdf-organizer__error" role="alert">{error}</p> : null}
         <footer className="pdf-organizer__footer">
-          <button type="button" className="secondary-button" disabled={busy || !changed} onClick={() => setOrder(initial)}><RotateCcw size={14} /> Zurücksetzen</button>
+          <button type="button" className="secondary-button" disabled={busy || !history.length} title="Rückgängig (Strg+Z)" onClick={undo}><Undo2 size={14} /> Rückgängig</button>
+          <button type="button" className="secondary-button" disabled={busy || !changed} onClick={() => { setHistory((past) => changed ? [...past, entries] : past); setEntries(initial) }}><RotateCcw size={14} /> Zurücksetzen</button>
+          <label className="pdf-organizer__blank-style">
+            <span>Leere Seite</span>
+            <select value={blankStyle} aria-label="Muster neuer leerer Seiten" onChange={(event) => setBlankStyle(event.target.value as BlankPageStyle)}>
+              <option value="plain">Leer</option>
+              <option value="lined">Liniert</option>
+              <option value="grid">Kariert</option>
+            </select>
+          </label>
+          <span className="pdf-organizer__count">{entries.length} {entries.length === 1 ? 'Seite' : 'Seiten'}</span>
           <button type="button" className="primary-button" disabled={busy || !changed} onClick={() => void save()}>
             {busy ? <LoaderCircle className="spin" size={14} /> : null} Als neue PDF-Notiz speichern
           </button>
