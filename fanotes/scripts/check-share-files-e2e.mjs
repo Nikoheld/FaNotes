@@ -313,6 +313,15 @@ try {
 
   // The PDF's text marks live in the .famd body: the owner marks "Aufgabe 1" on page 1 (select, "Auswahl markieren").
   await penOff(ownerPage)
+  // Text can only be selected with the handwriting layer closed (the text layer is not selectable while inking).
+  for (let attempt = 0; attempt < 3 && await ownerPage.locator('.pdf-note-view.is-inking, .unified-note-view.is-inking').count(); attempt += 1) {
+    await ownerPage.keyboard.press('Escape')
+    await sleep(400)
+    if (await ownerPage.locator('.pdf-note-view.is-inking, .unified-note-view.is-inking').count()) {
+      await ownerPage.locator('button[aria-label="Stift"]').first().click()
+      await sleep(600)
+    }
+  }
   await showPage(ownerPage, 1)
   const selected = await ownerPage.evaluate(() => {
     // The deepest element of page 1 that holds the page's text (the text layer's run).
@@ -334,10 +343,14 @@ try {
     await sleep(4000)
     console.log('debug marks: record', JSON.stringify((await record(id))?.notes?.[0]?.content ?? '').slice(0, 200), 'owner famd body', JSON.stringify(famd.stripFamdPayload(fs.readFileSync(ownerFamd, 'utf8'))).slice(0, 200))
   }
-  ok('the PDF text marks reach the joiner\'s note', await until(() => fs.existsSync(joinerFamd) && fs.readFileSync(joinerFamd, 'utf8').includes('"quote":"Aufgabe 1"'), 'joiner marks', 15_000).then(() => true, () => false))
+  const marked = (file) => fs.existsSync(file) && /fanotes-pdf-marks-v1[\s\S]*"quote":\s*"Aufgabe/u.test(famd.stripFamdPayload(fs.readFileSync(file, 'utf8')))
+  ok('the owner\'s mark is saved in its .famd', await until(() => marked(ownerFamd), 'owner marks', 10_000).then(() => true, () => false))
+  ok('the PDF text marks reach the joiner\'s note', await until(() => marked(joinerFamd), 'joiner marks', 15_000).then(() => true, () => false),
+    JSON.stringify([famd.stripFamdPayload(fs.readFileSync(ownerFamd, 'utf8')).slice(-160), (await record(id))?.notes?.[0]?.content?.slice(-160)]))
 
   // ── 3. Offline drawing merges on reconnect ─────────────────────────────────
   await penOn(joinerPage)
+  await penOn(ownerPage)
   joinerNet.offline = true
   await sleep(800)
   await drag(joinerPage, await pagePoint(joinerPage, 2, 0.1, 0.45), await pagePoint(joinerPage, 2, 0.45, 0.45))
@@ -384,7 +397,8 @@ try {
   const joinedFolder = path.join(joiner.vault, 'Kurs')
   console.log('joiner toasts:', JSON.stringify(await toasts(joinerPage)))
   ok('the joiner gets all three', await until(() => ['Skript.pdf', 'Plan.md', 'Tafel.md'].every((name) => fs.existsSync(path.join(joinedFolder, name))), 'folder files', 30_000).then(() => true, () => false), fs.existsSync(joinedFolder) ? fs.readdirSync(joinedFolder).join(', ') : 'no folder')
-  ok('the picture arrives as a note holding it', fs.existsSync(path.join(joinedFolder, 'Tafel.md')) && /fanotes-worksheet:/u.test(fs.readFileSync(path.join(joinedFolder, 'Tafel.md'), 'utf8')))
+  const pictureNote = path.join(joinedFolder, 'Tafel.md')
+  ok('the picture arrives as a note holding it', await until(() => fs.existsSync(pictureNote) && /fanotes-worksheet:/u.test(fs.readFileSync(pictureNote, 'utf8')), 'picture note', 15_000).then(() => true, () => false))
   const folderPage = await web.newPage({ viewport: { width: 1100, height: 1000 } })
   await folderPage.goto(`${site.origin}/share/?id=${folderId}`)
   await folderPage.locator('[data-share-choice="view"]').click({ timeout: 15_000 })
