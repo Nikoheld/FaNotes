@@ -115,7 +115,7 @@ internal class PenToolbarKit(private val context: Context) {
             if (active) text.typeface = Typeface.create(Typeface.DEFAULT, 650, false)
             box.addView(text, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(1) })
         }
-        box.background = rounded(if (active) colors.active else android.graphics.Color.TRANSPARENT, 10)
+        box.background = rounded(if (active) colors.active else android.graphics.Color.TRANSPARENT, 16)
         box.contentDescription = ChromeText.ui(description)
         if (!showLabel) box.tooltipText = ChromeText.ui(description)
         box.isSelected = active

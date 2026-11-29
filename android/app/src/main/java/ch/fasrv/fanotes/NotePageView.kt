@@ -974,6 +974,27 @@ class NotePageView(context: Context) : FrameLayout(context) {
     var onSearchCommand: (String, String, Int) -> Unit = { _, _, _ -> }
     var onDeskShortcut: (String) -> Unit = {}
     var onToolbarAction: (String) -> Unit = {}
+    /** The user dragged the floating toolbar: new dock/float position (stored in the desk settings by the host). */
+    var onToolbarPlaced: (ch.fasrv.fanotes.desk.ToolbarPlacement) -> Unit = {}
+    /** Desk setting `toolbar-float` ("fx,fy"): where the toolbar sits while it floats or docks on a side. */
+    var toolbarFloatRaw: String?
+        get() = ch.fasrv.fanotes.desk.formatToolbarFloat(floatFx, floatFy)
+        set(value) {
+            val (fx, fy) = ch.fasrv.fanotes.desk.parseToolbarFloat(value)
+            if (fx == floatFx && fy == floatFy) return
+            floatFx = fx
+            floatFy = fy
+            positionBars()
+        }
+    private var floatFx = 0.5f
+    private var floatFy = 0f
+    /** Focus mode: no toolbar, no collapsed pill; the host shows its own restore button. */
+    var chromeHidden: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            applyChromeVisibility()
+        }
     /** "Lernen" menu: annotation undo/redo availability and the image picker, wired by the activity. */
     var studyCanUndo = false
     var studyCanRedo = false
@@ -1398,24 +1419,24 @@ class NotePageView(context: Context) : FrameLayout(context) {
         toolbar.isHorizontalScrollBarEnabled = false
         toolbar.setPadding(dp(ch.fasrv.fanotes.desk.EDITOR_TOOLBAR_PAD_DP), 0, dp(ch.fasrv.fanotes.desk.EDITOR_TOOLBAR_PAD_DP), 0)
         toolbar.addView(tools, LayoutParams(LayoutParams.WRAP_CONTENT, dp(ch.fasrv.fanotes.desk.TOUCH_TOOLBAR_DP)))
-        toolbar.elevation = 12f
+        // A round pill that floats over the page (no band that eats canvas height).
+        toolbar.elevation = dp(6).toFloat()
+        toolbar.clipToOutline = true
         toolbar.addOnLayoutChangeListener { _, left, _, right, _, _, _, _, _ ->
             if (right - left != fitWidth) toolbar.post { fitTextToolbar() }
+            positionBars()
         }
-        addView(toolbar, LayoutParams(LayoutParams.MATCH_PARENT, dp(ch.fasrv.fanotes.desk.TOUCH_TOOLBAR_DP), Gravity.TOP))
-        addView(
-            toolbarRule,
-            LayoutParams(LayoutParams.MATCH_PARENT, dp(1).coerceAtLeast(1), Gravity.TOP).apply {
-                topMargin = dp(ch.fasrv.fanotes.desk.TOUCH_TOOLBAR_DP) - dp(1).coerceAtLeast(1)
-            },
-        )
+        addView(toolbar, LayoutParams(LayoutParams.WRAP_CONTENT, dp(ch.fasrv.fanotes.desk.TOUCH_TOOLBAR_DP), Gravity.TOP or Gravity.START))
+        toolbarRule.visibility = GONE
+        addView(toolbarRule, LayoutParams(0, 0))
         handle.text = ch.fasrv.fanotes.desk.ChromeText.ui("Werkzeuge")
         handle.gravity = Gravity.CENTER
         handle.textSize = 13f
         handle.visibility = GONE
         handle.setOnClickListener { setChromeOpen(true) }
-        handle.elevation = 12f
-        addView(handle, LayoutParams(dp(120), dp(40), Gravity.TOP or Gravity.END))
+        handle.elevation = dp(6).toFloat()
+        handle.minHeight = dp(ch.fasrv.fanotes.desk.TOUCH_TARGET_DP)
+        addView(handle, LayoutParams(dp(132), dp(ch.fasrv.fanotes.desk.TOUCH_TARGET_DP), Gravity.TOP or Gravity.START))
         ink.onPaperImages = { paintLivePreview() }
         ink.onCamera = { _, _, _ ->
             placeEditor()
@@ -1880,8 +1901,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         syncPill.text = if (syncBusy && !syncLabel.contains('/')) "Startet…" else syncLabel
         val metricsPx = resources.displayMetrics
         val inset = ch.fasrv.fanotes.desk.editorSideInsetDp(metricsPx.widthPixels, metricsPx.heightPixels, metricsPx.densityDpi)
-        val toolbarPad = ch.fasrv.fanotes.desk.EDITOR_TOOLBAR_PAD_DP + inset
-        toolbar.setPadding(dp(toolbarPad), 0, dp(toolbarPad), 0)
+        toolbar.setPadding(dp(8), 0, dp(8), 0)
         val signature = "$tool|${style.color}|${style.brush}|${style.colorEffect}|${ink.placingSymbol}|${ink.placingSection}|${ink.symbolSize}|${ink.symbolRotation}|${ink.symbolOpacity}|${ink.symbolCategory}|$paper|$fingerDraws|$text|$pdfNote|$canUndo|$canRedo|$dark|$themeId|$systemDark|$followPen|$studyOpen|${ink.study.tool}|${ink.study.selected.hashCode()}|${ink.study.stampId}|${ink.study.numbered}|${ink.study.labelColor}|${ink.study.branchColor}|${ink.study.branchWidth}|$studyCanUndo|$studyCanRedo|${ink.study.crop?.rect}|$compareId|${studyTimerChip != null}|${toolMemory.inkMode}|$barPosition|${ink.placingFigure != null}|${ink.placingGraph != null}|${penCard.cardId}|${toolMemory.recentColors.firstOrNull()}|${ink.penOnly}|${ink.guideOn(DraftingKind.RULER)}${ink.guideOn(DraftingKind.SET_SQUARE)}${ink.guideOn(DraftingKind.COMPASS)}"
         if (signature != toolSignature) {
             toolSignature = signature
@@ -2047,22 +2067,25 @@ class NotePageView(context: Context) : FrameLayout(context) {
     }
 
     private fun applyChromeVisibility() {
-        val visible = userOpen && !(followPen && penDown)
+        val visible = userOpen && !chromeHidden && !(followPen && penDown)
         val side = barPosition.vertical
         toolbar.visibility = if (visible && !side) VISIBLE else GONE
-        toolbarRule.visibility = if (visible && !side) VISIBLE else GONE
+        toolbarRule.visibility = GONE
         rail.visibility = if (visible && side) VISIBLE else GONE
-        handle.visibility = if (visible) GONE else VISIBLE
+        handle.visibility = if (visible || chromeHidden) GONE else VISIBLE
+        positionBars()
     }
 
     // ---- pen toolbar behaviour (desktop DrawingBoard activate*, PenQuickMenu, art studio) --------
 
     private fun installPenChrome() {
         rail.isVerticalScrollBarEnabled = false
-        rail.elevation = 12f
+        rail.elevation = dp(6).toFloat()
         rail.visibility = GONE
         rail.clipToPadding = false
-        addView(rail, LayoutParams(dp(ch.fasrv.fanotes.desk.TOUCH_RAIL_DP), LayoutParams.MATCH_PARENT, Gravity.START))
+        rail.clipToOutline = true
+        rail.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionBars() }
+        addView(rail, LayoutParams(dp(ch.fasrv.fanotes.desk.TOUCH_RAIL_DP), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START))
         laserLayer.visibility = GONE
         laserLayer.elevation = 11f
         addView(laserLayer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -2096,10 +2119,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
             tools.setPadding(dp(4), dp(6), dp(4), dp(10))
             rail.addView(tools, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             val right = barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE_RIGHT
-            rail.layoutParams = LayoutParams(dp(ch.fasrv.fanotes.desk.TOUCH_RAIL_DP), LayoutParams.MATCH_PARENT, if (right) Gravity.END else Gravity.START)
+            rail.layoutParams = LayoutParams(dp(ch.fasrv.fanotes.desk.TOUCH_RAIL_DP), LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START)
             handle.text = if (right) "‹" else "›"
             handle.textSize = 20f
-            handle.layoutParams = LayoutParams(dp(40), dp(96), Gravity.CENTER_VERTICAL or if (right) Gravity.END else Gravity.START)
+            handle.layoutParams = LayoutParams(dp(ch.fasrv.fanotes.desk.TOUCH_TARGET_DP), dp(96), Gravity.TOP or Gravity.START)
         } else {
             tools.orientation = LinearLayout.HORIZONTAL
             tools.gravity = Gravity.CENTER_VERTICAL
@@ -2107,10 +2130,176 @@ class NotePageView(context: Context) : FrameLayout(context) {
             toolbar.addView(tools, LayoutParams(LayoutParams.WRAP_CONTENT, dp(ch.fasrv.fanotes.desk.TOUCH_TOOLBAR_DP)))
             handle.text = ch.fasrv.fanotes.desk.ChromeText.ui("Werkzeuge")
             handle.textSize = 13f
-            handle.layoutParams = LayoutParams(dp(120), dp(40), Gravity.TOP or Gravity.END)
+            handle.layoutParams = LayoutParams(dp(132), dp(ch.fasrv.fanotes.desk.TOUCH_TARGET_DP), Gravity.TOP or Gravity.START)
         }
         handle.contentDescription = ch.fasrv.fanotes.desk.ChromeText.ui("Werkzeuge")
         applyChromeVisibility()
+        applyBarShapes()
+        post { fitBars() }
+    }
+
+    // ---- floating toolbar: pill shape, fitted size, dock/float position, drag ------------------------
+
+    private val barMargin get() = dp(ch.fasrv.fanotes.desk.TOOLBAR_MARGIN_DP)
+
+    private fun pillBackground(color: Int, radiusDp: Int): android.graphics.drawable.Drawable =
+        GradientDrawable().apply {
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(color)
+            setStroke(dp(1).coerceAtLeast(1), ch.fasrv.fanotes.desk.editorToolbarRule(dark))
+        }
+
+    /** Rounded surfaces for the bar, rail and the collapsed pill; colours follow the theme. */
+    private fun applyBarShapes() {
+        val bg = ch.fasrv.fanotes.desk.editorToolbarColor(themeId, systemDark)
+        toolbar.background = pillBackground(bg, ch.fasrv.fanotes.desk.SHAPE_LARGE_DP)
+        rail.background = pillBackground(bg, ch.fasrv.fanotes.desk.SHAPE_LARGE_DP)
+        handle.background = pillBackground(bg, 24)
+        toolbar.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+        rail.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+        handle.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+    }
+
+    /**
+     * Sizes the floating bar to its tools: a keyboard-mode bar uses the free width (its "Mehr" menu fits the rest),
+     * other bars wrap their tools and scroll when the window is narrower. The side rail wraps its height.
+     */
+    private fun fitBars() {
+        if (width <= 0 || height <= 0) return
+        val spec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        tools.measure(spec, spec)
+        if (barPosition.vertical) {
+            val wanted = tools.measuredHeight.coerceAtLeast(dp(ch.fasrv.fanotes.desk.TOUCH_TARGET_DP))
+            val lp = rail.layoutParams as LayoutParams
+            val h = minOf(wanted, height - 2 * barMargin)
+            if (lp.height != h) {
+                lp.height = h
+                rail.layoutParams = lp
+            }
+        } else {
+            val free = width - 2 * barMargin
+            val wanted = tools.measuredWidth + toolbar.paddingLeft + toolbar.paddingRight
+            val w = if (textMode && !studyOpen && !pdfNote) free else minOf(wanted, free)
+            val lp = toolbar.layoutParams as LayoutParams
+            if (lp.width != w) {
+                lp.width = w
+                toolbar.layoutParams = lp
+            }
+        }
+        positionBars()
+    }
+
+    /** Moves the pill to its dock or free spot with a translation, so a drag never relayouts the page. */
+    private fun positionBars() {
+        if (width <= 0 || height <= 0) return
+        // A pill pushed to a window edge must not lose its taps and drags to the system back gesture.
+        for (bar in listOf<View>(toolbar, rail, handle)) {
+            if (bar.width > 0 && bar.height > 0) {
+                androidx.core.view.ViewCompat.setSystemGestureExclusionRects(bar, listOf(android.graphics.Rect(0, 0, bar.width, bar.height)))
+            }
+        }
+        val placement = ch.fasrv.fanotes.desk.ToolbarPlacement(barPosition, floatFx, floatFy)
+        val bar: View = if (barPosition.vertical) rail else toolbar
+        if (bar.width > 0 && bar.height > 0 && dragging == null) {
+            val (x, y) = ch.fasrv.fanotes.desk.toolbarOrigin(placement, width, height, bar.width, bar.height, barMargin)
+            bar.translationX = x.toFloat()
+            bar.translationY = y.toFloat()
+        }
+        if (handle.visibility == VISIBLE) {
+            val lp = handle.layoutParams
+            val hw = if (lp.width > 0) lp.width else dp(132)
+            val hh = if (lp.height > 0) lp.height else dp(48)
+            val (x, y) = ch.fasrv.fanotes.desk.toolbarOrigin(placement, width, height, hw, hh, barMargin)
+            handle.translationX = x.toFloat()
+            handle.translationY = y.toFloat()
+        }
+    }
+
+    private var dragging: View? = null
+
+    private fun installGrip(grip: View) {
+        var downX = 0f
+        var downY = 0f
+        var startX = 0f
+        var startY = 0f
+        grip.setOnTouchListener { gripView, event ->
+            val bar: View = if (barPosition.vertical) rail else toolbar
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startX = bar.translationX
+                    startY = bar.translationY
+                    dragging = bar
+                    gripView.parent?.requestDisallowInterceptTouchEvent(true)
+                    closeCard()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val (x, y) = ch.fasrv.fanotes.desk.clampToolbarOrigin(
+                        (startX + event.rawX - downX).toInt(), (startY + event.rawY - downY).toInt(),
+                        width, height, bar.width, bar.height, barMargin,
+                    )
+                    bar.translationX = x.toFloat()
+                    bar.translationY = y.toFloat()
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val at = IntArray(2)
+                    getLocationOnScreen(at)
+                    val placement = ch.fasrv.fanotes.desk.toolbarDrop(
+                        event.rawX - at[0], event.rawY - at[1], width, height,
+                        dp(ch.fasrv.fanotes.desk.TOOLBAR_DOCK_SNAP_DP), barMargin,
+                    )
+                    val cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL
+                    // Rebuilding the bar removes the grip that is still handling this touch: do it after dispatch.
+                    post {
+                        dragging = null
+                        if (cancelled) positionBars() else placeBar(placement)
+                    }
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    private fun placeBar(placement: ch.fasrv.fanotes.desk.ToolbarPlacement) {
+        floatFx = placement.fx
+        floatFy = placement.fy
+        if (placement.position != barPosition) {
+            barPosition = placement.position
+            closeCard()
+            placeToolbar()
+            toolSignature = ""
+        }
+        positionBars()
+        onToolbarPlaced(placement)
+    }
+
+    /** Dock edge and grip of a collapsed bar: a round pill with the "Werkzeuge" label. */
+    private fun toolbarHead(): View {
+        val vertical = barPosition.vertical
+        val head = LinearLayout(context)
+        head.orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER
+        val grip = ToolbarGrip(context, penKit.colors.muted, vertical)
+        grip.contentDescription = ch.fasrv.fanotes.desk.ChromeText.ui("Werkzeugleiste verschieben")
+        installGrip(grip)
+        head.addView(
+            grip,
+            if (vertical) LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(24)) else LinearLayout.LayoutParams(dp(24), LayoutParams.MATCH_PARENT),
+        )
+        val icon = when (barPosition) {
+            ch.fasrv.fanotes.desk.ToolbarPosition.SIDE -> "chevron-left"
+            ch.fasrv.fanotes.desk.ToolbarPosition.SIDE_RIGHT -> "chevron-right"
+            else -> "chevron-up"
+        }
+        head.addView(endIcon(icon, "Werkzeugleiste einklappen") { onToolbarAction("collapse") })
+        head.addView(modeSwitch())
+        head.layoutParams = if (vertical) LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+            else LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT)
+        return head
     }
 
     private fun refreshTools() = rebuildTools(builtTool, latestStyle, builtPaper, builtFinger, builtUndo, builtRedo)
@@ -2281,8 +2470,12 @@ class NotePageView(context: Context) : FrameLayout(context) {
         return android.graphics.Rect(dp(12), dp(12), dp(60), dp(60))
     }
 
-    private fun toolbarBandPx(): Int =
-        if (barPosition.vertical) dp(ch.fasrv.fanotes.desk.TOUCH_RAIL_DP) else dp(ch.fasrv.fanotes.desk.TOUCH_TOOLBAR_DP)
+    /** Distance from the window edge to the far side of the floating bar: cards open beside it, never under it. */
+    private fun toolbarBandPx(): Int = when (barPosition) {
+        ch.fasrv.fanotes.desk.ToolbarPosition.SIDE -> (rail.translationX + rail.width).toInt()
+        ch.fasrv.fanotes.desk.ToolbarPosition.SIDE_RIGHT -> (width - rail.translationX).toInt()
+        else -> (toolbar.translationY + toolbar.height).toInt()
+    }.coerceAtLeast(dp(ch.fasrv.fanotes.desk.TOUCH_TOOLBAR_DP))
 
     private fun cardContent(id: String): View? = when (id) {
         "studio" -> penCards.studioCard()
@@ -2367,7 +2560,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         ink.onStudyChrome = { post { rebuildTools(builtTool, builtStyle, builtPaper, builtFinger, builtUndo, builtRedo) } }
         tools.removeAllViews()
         timerChipView = null
-        tools.addView(modeSwitch())
+        tools.addView(toolbarHead())
         if (studyOpen && textMode) {
             studyOpen = false
             ink.study.tool = null
@@ -2394,7 +2587,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 }
             }
         }
-        toolbar.post { fitTextToolbar() }
+        toolbar.post {
+            fitBars()
+            fitTextToolbar()
+        }
     }
 
     private var moreButton: View? = null
@@ -2661,6 +2857,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (compareId != null) post { applyCompare() }
+        post { fitBars() }
     }
 
     private fun setStudyOpen(open: Boolean) {
@@ -2994,9 +3191,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         val bg = ch.fasrv.fanotes.desk.editorToolbarColor(themeId, systemDark)
         toolbarRule.setBackgroundColor(ch.fasrv.fanotes.desk.editorToolbarRule(dark))
         val fg = if (dark) 0xFFEDEDEC.toInt() else 0xFF252630.toInt()
-        toolbar.setBackgroundColor(bg)
-        rail.setBackgroundColor(bg)
-        handle.setBackgroundColor(bg)
+        applyBarShapes()
         handle.setTextColor(fg)
         syncPill.setTextColor(fg)
         syncPill.gravity = Gravity.CENTER
@@ -3236,13 +3431,13 @@ class NotePageView(context: Context) : FrameLayout(context) {
         val barWidth = noteBar.measuredWidth
         val barHeight = noteBar.measuredHeight
         val margin = dp(8)
-        val ceiling = if (toolbar.visibility == VISIBLE) toolbar.bottom + margin else margin
+        val ceiling = if (toolbar.visibility == VISIBLE) (toolbar.translationY + toolbar.height).toInt() + margin else margin
         val above = top - margin - barHeight
         val y = if (above >= ceiling) above else (bottom + margin).coerceAtMost(height - barHeight - margin)
         // A side rail covers one edge of the page: keep the bar beside it, not under it.
         val railOpen = rail.visibility == VISIBLE
-        val minX = if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE) rail.right + margin else margin
-        val maxX = (if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE_RIGHT) rail.left - margin else width - margin) - barWidth
+        val minX = if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE) (rail.translationX + rail.width).toInt() + margin else margin
+        val maxX = (if (railOpen && barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.SIDE_RIGHT) rail.translationX.toInt() - margin else width - margin) - barWidth
         val x = left.coerceIn(minX, maxX.coerceAtLeast(minX))
         noteBar.layout(x, y, x + barWidth, y + barHeight)
     }
@@ -3530,5 +3725,24 @@ private class EditorToolbarScroll(context: Context) : HorizontalScrollView(conte
             if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) return false
         }
         return super.onInterceptTouchEvent(event)
+    }
+}
+
+/** Drag handle of the floating toolbar: two columns of three dots. */
+private class ToolbarGrip(context: Context, private val color: Int, private val vertical: Boolean) : View(context) {
+    private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(canvas: android.graphics.Canvas) {
+        paint.color = color
+        val unit = resources.displayMetrics.density
+        val cx = width / 2f
+        val cy = height / 2f
+        val gap = 5f * unit
+        val r = 1.6f * unit
+        for (a in -1..1) for (b in 0..1) {
+            val along = a * gap
+            val across = (b - 0.5f) * gap
+            if (vertical) canvas.drawCircle(cx + along, cy + across, r, paint) else canvas.drawCircle(cx + across, cy + along, r, paint)
+        }
     }
 }
