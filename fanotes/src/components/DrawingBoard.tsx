@@ -2388,6 +2388,49 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [liveNote])
 
+  // A live link share (share-live.mjs keeps the ink): the page the strokes are 0-1 of, and for a PDF note where its
+  // pages sit on it, so the share record and the browser draw the strokes where they are here. Only after the
+  // board's own strokes are in the document: the server then adopts record-only strokes without doubling these.
+  useEffect(() => {
+    const note = liveNote
+    if (!note?.inkLive || !note.canWrite) return undefined
+    let timer = 0
+    let tries = 0
+    const round = (value: number) => Math.round(value * 1e6) / 1e6
+    const publish = () => {
+      timer = 0
+      if (!liveAttachedRef.current) {
+        if ((tries += 1) < 40) timer = window.setTimeout(publish, 250)
+        return
+      }
+      void (async () => {
+        let pages: string | undefined
+        const paper = surfaceRef.current?.closest('.unified-paper') as HTMLElement | null
+        if (paper?.querySelector('[data-pdf-page]')) {
+          const { capturePdfPageBoxes } = await import('../lib/noteExport/sheetCapture')
+          const rect = paper.getBoundingClientRect()
+          const zoom = paper.offsetWidth > 0 ? rect.width / paper.offsetWidth : 1
+          const width = rect.width / (zoom || 1)
+          const height = rect.height / (zoom || 1)
+          if (width > 0 && height > 0) {
+            pages = JSON.stringify(capturePdfPageBoxes(paper).map((box) => ({
+              page: box.page,
+              ...(box.side ? { side: true } : {}),
+              left: round(box.left / width),
+              top: round(box.top / height),
+              width: round(box.width / width),
+              height: round(box.height / height),
+              ...(box.rotation ? { rotation: box.rotation } : {}),
+            })))
+          }
+        }
+        if (liveNoteRef.current === note) note.setPage({ w: sourceWidthRef.current, h: sourceHeightRef.current, pages })
+      })().catch(() => undefined)
+    }
+    timer = window.setTimeout(publish, 400)
+    return () => { if (timer) window.clearTimeout(timer) }
+  }, [liveNote, revision])
+
   // This person's committed strokes go out as adds, erases and moves (one cheap diff per change).
   useEffect(() => {
     if (liveAttachedRef.current && liveInkRef.current && liveNoteRef.current?.canWrite) liveInkRef.current.push(strokesRef.current)
