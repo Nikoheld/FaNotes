@@ -5,9 +5,10 @@ import { classGridEntries, roomGridEntries, type ClassFootnote, type ClassWeek, 
 import { useKanti } from '../state'
 import { Banner, Button, Card, Empty } from '../components/ui'
 import { DetailsPanel, WeekGrid, type GridEntry } from '../components/WeekGrid'
+import { FreeRoomsPanel } from './FreeRooms'
 import { useClock } from './common'
 
-type Segment = 'classes' | 'rooms'
+type Segment = 'classes' | 'rooms' | 'free'
 
 /** The generic week of a class or room in the same grid as the own timetable, with a details panel. */
 const OtherWeek = ({ entries, footnotes = [], empty }: { entries: GridEntry[]; footnotes?: ClassFootnote[]; empty: string }) => {
@@ -47,10 +48,10 @@ const OtherWeek = ({ entries, footnotes = [], empty }: { entries: GridEntry[]; f
 /** The school's timetable for other classes and for rooms, as week grids like the own timetable. */
 export const OtherTimetables = ({ summary }: { summary: TimetableSummary }) => {
   const kanti = useKanti()
-  const { t, api, active, language } = kanti
+  const { t, api, active, language, demo } = kanti
   const classes = summary.classes || []
   const rooms = summary.rooms || []
-  const [segment, setSegment] = useState<Segment>(classes.length ? 'classes' : 'rooms')
+  const [segment, setSegment] = useState<Segment>(demo ? 'free' : classes.length ? 'classes' : 'rooms')
   const [code, setCode] = useState(classes[0]?.code || '')
   const [room, setRoom] = useState(rooms[0] || '')
   const [week, setWeek] = useState<RoomWeek | null>(null)
@@ -86,13 +87,14 @@ export const OtherTimetables = ({ summary }: { summary: TimetableSummary }) => {
           <h2 className="week-title">{t.otherTimetables}</h2>
         </div>
         <div className="segments" role="tablist" aria-label={t.otherTimetables}>
-          {(['classes', 'rooms'] as const).map((item) => (
+          {(demo ? ['free'] as const : ['classes', 'rooms', 'free'] as const).map((item) => (
             <button type="button" role="tab" aria-selected={segment === item} key={item} className={segment === item ? 'active' : ''} onClick={() => setSegment(item)}>
-              {item === 'classes' ? t.classesTab : t.roomsTab}
+              {item === 'classes' ? t.classesTab : item === 'rooms' ? t.roomsTab : t.freeRoomsTab}
             </button>
           ))}
         </div>
       </div>
+      {segment === 'free' ? <FreeRoomsPanel connectionId={connectionId} onOpenRoom={(name) => { setRoom(name); setSegment('rooms') }} /> : <>
       <Card className="tt-picker">
         <div className="tt-picker-row">
           {segment === 'classes' ? (
@@ -120,6 +122,7 @@ export const OtherTimetables = ({ summary }: { summary: TimetableSummary }) => {
       {failed ? null : segment === 'classes'
         ? (classWeek && classWeek.class === code ? <OtherWeek key={`c:${code}`} entries={classEntries} footnotes={classWeek.footnotes} empty={t.weekFree} /> : <div className="loading"><span className="spinner" /></div>)
         : (week && week.room === room ? <OtherWeek key={`r:${room}`} entries={roomEntries} empty={t.roomEmpty} /> : <div className="loading"><span className="spinner" /></div>)}
+      </>}
     </div>
   )
 }

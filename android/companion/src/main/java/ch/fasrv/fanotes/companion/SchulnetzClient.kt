@@ -14,6 +14,7 @@ import ch.fasrv.fanotes.schulnetz.RoomWeek
 import ch.fasrv.fanotes.schulnetz.isClassCode
 import ch.fasrv.fanotes.schulnetz.isRoomName
 import ch.fasrv.fanotes.schulnetz.parseClassTimetableSummary
+import ch.fasrv.fanotes.schulnetz.parseRoomOccupancy
 import ch.fasrv.fanotes.schulnetz.parseClassWeek
 import ch.fasrv.fanotes.schulnetz.parseRoomWeek
 import ch.fasrv.fanotes.schulnetz.WebPairInfo
@@ -913,6 +914,14 @@ class SchulnetzClient(
         val (status, body) = fanotes("GET", "/timetables/room/${java.net.URLEncoder.encode(room, "UTF-8").replace("+", "%20")}", session, null)
         if (status !in 200..299) throw SchulnetzHttpException(status, errorMessage(body, status))
         return parseRoomWeek(body) ?: throw SchulnetzHttpException(status, "Ungültige Antwort des Servers.")
+    }
+
+    /** Every room's lessons in one answer (the free-room finder); the raw body is returned so the app can cache it as is. */
+    fun roomOccupancyBody(session: SchoolAuth): String {
+        val (status, body) = fanotes("GET", "/timetables/rooms", session, null)
+        if (status !in 200..299) throw SchulnetzHttpException(status, errorMessage(body, status))
+        if (parseRoomOccupancy(body) == null) throw SchulnetzHttpException(status, "Ungültige Antwort des Servers.")
+        return body
     }
 
     /** One class's week as data (rendered in the app's own timetable design). */

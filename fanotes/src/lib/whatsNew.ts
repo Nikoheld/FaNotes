@@ -66,6 +66,15 @@ export function decideWhatsNew(input: { currentVersion: string; lastSeen: string
   return { action: 'mark', markSeen: currentVersion }
 }
 
+/**
+ * What to do with a decision while the first-run setup is still open (settings cannot be saved yet):
+ * - `record-later`: a fresh install only records its version after the setup;
+ * - `decide-again`: an upgrade whose card is due keeps it for after the setup instead of dropping and recording it;
+ * - `proceed`: no setup is pending.
+ */
+export const whatsNewDuringOnboarding = (decision: WhatsNewDecision, onboardingRequired: boolean): 'proceed' | 'record-later' | 'decide-again' =>
+  !onboardingRequired ? 'proceed' : decision.action === 'show' ? 'decide-again' : 'record-later'
+
 /** Card versions from the file names (`2026.11.6.json`), newest first. */
 export const cardVersionsFromFiles = (files: readonly string[]) =>
   files.map((file) => /(\d+\.\d+\.\d+)\.json$/u.exec(file)?.[1]).filter((v): v is string => Boolean(v)).sort((a, b) => compareStable(b, a))
