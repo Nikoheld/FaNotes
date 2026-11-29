@@ -77,12 +77,21 @@ export const mergeableManifest = (value: unknown): StoryManifest | null => {
   return ok(value.binder, 0) ? value as unknown as StoryManifest : null
 }
 
-/** Footnotes and comments by id; when both sides have one id, the larger JSON wins on every device alike. */
+const isTombstone = (value: unknown) => isRecord(value) && value.deleted === true
+
+/**
+ * Footnotes and comments by id; when both sides have one id, the larger JSON wins on every device alike.
+ * A tombstone (a deleted comment) beats a live record, so a delete is not undone by the other device's copy.
+ */
 const mergeById = <T>(left: Record<string, T> | undefined, right: Record<string, T> | undefined) => {
   const out: Record<string, T> = {}
   for (const source of [right ?? {}, left ?? {}]) {
     for (const [id, value] of Object.entries(source)) {
       const current = out[id]
+      if (current !== undefined && isTombstone(current) !== isTombstone(value)) {
+        if (isTombstone(value)) out[id] = value
+        continue
+      }
       out[id] = current === undefined || JSON.stringify(value) > JSON.stringify(current) ? value : current
     }
   }

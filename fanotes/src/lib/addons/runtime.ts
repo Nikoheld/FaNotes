@@ -160,6 +160,10 @@ type Instance = {
   pongTimer: number
   storageCache: Record<string, unknown> | null
   storageWrite: Promise<void>
+  /** Serializes storage.* calls so read-modify-write cycles never interleave. */
+  storageQueue: Promise<void>
+  /** In-flight or settled initial load; cleared when the read fails so a later call retries. */
+  storageLoad: Promise<Record<string, unknown>> | null
   generation: number
 }
 
@@ -339,6 +343,8 @@ export class AddonRuntime {
       pongTimer: 0,
       storageCache: null,
       storageWrite: Promise.resolve(),
+      storageQueue: Promise.resolve(),
+      storageLoad: null,
       generation: (this.state.statuses[id]?.restarts ?? 0) + 1,
     }
     this.instances.set(id, instance)
@@ -843,48 +849,74 @@ export class AddonRuntime {
         return true
       }
       case 'storage.get': {
-        const store = await this.loadStorage(instance)
-        return store[asText(args[0], 200, 'Schlüssel')] ?? null
+        const key = asText(args[0], 200, 'Schlüssel')
+        return this.storageOp(instance, async () => (await this.loadStorage(instance))[key] ?? null)
       }
       case 'storage.set': {
-        const store = await this.loadStorage(instance)
         const key = asText(args[0], 200, 'Schlüssel')
         const value = clonePlain(args[1])
-        const next = { ...store, [key]: value }
-        if (Object.keys(next).length > ADDON_LIMITS.maxStorageKeys) throw new AddonApiError('E_LIMIT', `Höchstens ${ADDON_LIMITS.maxStorageKeys} Schlüssel.`)
-        await this.saveStorage(instance, next)
-        return true
+        return this.storageOp(instance, async () => {
+          const store = await this.loadStorage(instance)
+          const next = { ...store, [key]: value }
+          if (Object.keys(next).length > ADDON_LIMITS.maxStorageKeys) throw new AddonApiError('E_LIMIT', `Höchstens ${ADDON_LIMITS.maxStorageKeys} Schlüssel.`)
+          await this.saveStorage(instance, next)
+          return true
+        })
       }
       case 'storage.remove': {
-        const store = await this.loadStorage(instance)
-        const next = { ...store }
-        delete next[asText(args[0], 200, 'Schlüssel')]
-        await this.saveStorage(instance, next)
-        return true
+        const key = asText(args[0], 200, 'Schlüssel')
+        return this.storageOp(instance, async () => {
+          const next = { ...(await this.loadStorage(instance)) }
+          delete next[key]
+          await this.saveStorage(instance, next)
+          return true
+        })
       }
       case 'storage.keys':
-        return Object.keys(await this.loadStorage(instance))
+        return this.storageOp(instance, async () => Object.keys(await this.loadStorage(instance)))
       case 'storage.clear':
-        await this.saveStorage(instance, {})
-        return true
+        return this.storageOp(instance, async () => {
+          await this.saveStorage(instance, {})
+          return true
+        })
       default:
         throw new AddonApiError('E_UNKNOWN_METHOD', `Unbekannte Methode "${method}".`)
     }
   }
 
-  private async loadStorage(instance: Instance) {
-    if (instance.storageCache) return instance.storageCache
-    if (!this.port) throw new AddonApiError('E_HOST', 'Kein Speicher verfügbar.')
-    let parsed: Record<string, unknown> = {}
-    try {
-      const raw = await this.port.readData(instance.id)
-      const value = raw ? JSON.parse(raw) : {}
-      if (isRecord(value)) parsed = value
-    } catch {
-      parsed = {}
-    }
-    instance.storageCache = parsed
-    return parsed
+  /** Runs one storage call after all earlier ones of the same add-on have settled. */
+  private storageOp<T>(instance: Instance, task: () => Promise<T>): Promise<T> {
+    const run = instance.storageQueue.then(task)
+    instance.storageQueue = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  /** Loads the store once per instance. Only unparsable JSON resets it to {}; other read errors reject and write nothing. */
+  private loadStorage(instance: Instance): Promise<Record<string, unknown>> {
+    if (instance.storageCache) return Promise.resolve(instance.storageCache)
+    if (instance.storageLoad) return instance.storageLoad
+    const port = this.port
+    if (!port) return Promise.reject(new AddonApiError('E_HOST', 'Kein Speicher verfügbar.'))
+    const load = (async () => {
+      let raw: string | null
+      try {
+        raw = await port.readData(instance.id)
+      } catch (error) {
+        throw new AddonApiError('E_HOST', `Add-on-Speicher konnte nicht gelesen werden: ${error instanceof Error ? error.message : String(error)}`)
+      }
+      let parsed: Record<string, unknown> = {}
+      try {
+        const value = raw ? JSON.parse(raw) : {}
+        if (isRecord(value)) parsed = value
+      } catch {
+        parsed = {}
+      }
+      instance.storageCache = parsed
+      return parsed
+    })()
+    instance.storageLoad = load
+    load.catch(() => { if (instance.storageLoad === load) instance.storageLoad = null })
+    return load
   }
 
   private async saveStorage(instance: Instance, next: Record<string, unknown>) {
