@@ -158,6 +158,12 @@ export type AppSettings = {
   shareMode: 'copy' | 'live' | 'edit'
   /** JSON list of recent public shares. Empty until the first link is created. */
   shareRecent: string
+  /**
+   * The username of this device while no FaNotes account is signed in (3 to 32 characters). Local only: it is never
+   * stored on a server and is used as an unverified name on link shares. Signed in, the account's username replaces
+   * it everywhere; this value stays as the fallback for when the device is signed out.
+   */
+  deviceUsername: string
   /** Stable id for the public username. Empty until the first claim on this device. */
   profileOwnerId: string
   /** Unique public name. Empty until it is claimed. The overview lives at /user/ plus this name. */

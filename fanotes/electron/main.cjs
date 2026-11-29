@@ -501,6 +501,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   syncAttachments: true,
   shareMode: 'copy',
   shareRecent: '',
+  deviceUsername: '',
   profileOwnerId: '',
   profileUsername: '',
   profilePublic: false,

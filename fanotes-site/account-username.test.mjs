@@ -1,0 +1,194 @@
+// One username per FaNotes account: the account's username (sync-api) proves a name on editable link shares and
+// owns the public profile record of the same name, on every device of the account. Names claimed before with the
+// device's profile secret keep working (no destructive rewrite). Temp directories and synthetic data only.
+import assert from 'node:assert/strict'
+import { createHash, randomBytes } from 'node:crypto'
+import { createServer } from 'node:http'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+const scratch = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'account-username-'))
+const shareDir = join(scratch, 'shares')
+const profileDir = join(scratch, 'profiles')
+mkdirSync(shareDir, { recursive: true })
+mkdirSync(profileDir, { recursive: true })
+process.env.FANOTES_SYNC_DIR = join(scratch, 'sync')
+process.env.FANOTES_SHARE_DIR = shareDir
+process.env.FANOTES_PROFILE_DIR = profileDir
+process.env.FANOTES_PUBLIC_ORIGIN = 'http://127.0.0.1'
+process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
+const { handleSyncRequest } = await import('./sync-api.mjs')
+const { handleShareRequest, releaseShareLive } = await import('./share-api.mjs')
+const { handleProfileRequest } = await import('./profile-api.mjs')
+
+const server = createServer(async (request, response) => {
+  const url = new URL(request.url, 'http://127.0.0.1')
+  if (await handleSyncRequest(request, response, url)) return
+  if (await handleShareRequest(request, response, url)) return
+  if (await handleProfileRequest(request, response, url)) return
+  response.writeHead(404)
+  response.end()
+})
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+const origin = `http://127.0.0.1:${server.address().port}`
+test.after(async () => {
+  releaseShareLive()
+  server.closeAllConnections?.()
+  await new Promise((resolve) => server.close(resolve))
+  rmSync(scratch, { recursive: true, force: true })
+})
+
+const b64 = (size) => randomBytes(size).toString('base64')
+const call = async (method, path, body, session, headers = {}) => {
+  const response = await fetch(`${origin}${path}`, {
+    method,
+    headers: {
+      Accept: 'application/json',
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(session ? { Authorization: `Bearer ${session.token}`, 'X-FaNotes-Account': session.accountId } : {}),
+      ...headers,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const text = await response.text()
+  let json = null
+  try { json = text ? JSON.parse(text) : null } catch { json = null }
+  return { status: response.status, body: json }
+}
+const device = { name: 'Test', platform: 'linux' }
+const register = async (username) => {
+  const authKey = b64(32)
+  const result = await call('POST', '/api/v1/sync/register', {
+    username, authKey, device, credential: 'device-key',
+    kdf: { algorithm: 'pbkdf2-sha256', iterations: 300_000, salt: b64(16) },
+    vaultKeyWrap: { iv: b64(12), data: b64(48) },
+    publicKey: b64(65), userKeyWrap: { iv: b64(12), data: b64(48) },
+  })
+  assert.equal(result.status, 201, JSON.stringify(result.body))
+  return { authKey, session: { accountId: result.body.accountId, token: result.body.token } }
+}
+/** A second device of the same account: another session, same username. */
+const secondDevice = async (username, authKey) => {
+  const result = await call('POST', '/api/v1/sync/login', { username, authKey, device: { name: 'Zweitgerät', platform: 'linux' } })
+  assert.equal(result.status, 200, JSON.stringify(result.body))
+  assert.equal(result.body.username, username, 'the account username is the same on the other device')
+  return { accountId: result.body.accountId, token: result.body.token }
+}
+
+const sha = (text) => createHash('sha256').update(text).digest('hex')
+const newId = () => randomBytes(16).toString('hex')
+const writeShare = (editors) => {
+  const id = newId()
+  writeFileSync(join(shareDir, `${id}.json`), JSON.stringify({
+    schemaVersion: 1, id, mode: 'edit', kind: 'note', rootPath: 'Hotel.md', title: 'Hotel',
+    notes: [{ path: 'Hotel.md', title: 'Hotel', content: 'Bonjour\n' }],
+    updatedAt: '2026-11-24T11:11:54.000Z', stopped: false, editors, present: [], revision: 3, history: [],
+  }))
+  return id
+}
+const join_ = (id, body, session, token) => call('POST', `/api/v1/share/${id}/join`, { token: true, ...body }, session, token ? { 'X-FaNotes-Share-Token': token } : {})
+const storedEditors = (id) => JSON.parse(readFileSync(join(shareDir, `${id}.json`), 'utf8')).editors
+
+test('the account username proves a share name from any device of the account', async () => {
+  const anna = await register('Anna.F')
+  const id = writeShare([])
+  const first = await join_(id, { name: 'Anna.F', viaAccount: true }, anna.session)
+  assert.equal(first.status, 200, JSON.stringify(first.body))
+  assert.ok(first.body.token)
+  assert.deepEqual(first.body.editors, [{ name: 'Anna.F', account: 'Anna.F' }])
+  // Another device: a fresh session (no editor token yet) joins the same verified name.
+  const other = await secondDevice('Anna.F', anna.authKey)
+  const second = await join_(id, { name: 'Anna.F', viaAccount: true }, other)
+  assert.equal(second.status, 200)
+  assert.ok(second.body.token)
+  assert.equal(storedEditors(id).filter((person) => person.name === 'Anna.F').length, 1)
+  // A stranger typing the name gets nothing, with or without the other spelling.
+  assert.equal((await join_(id, { name: 'Anna.F' })).status, 409)
+  assert.equal((await join_(id, { name: 'anna.f' })).status, 409)
+})
+
+test('a name that is not the account username, or a bad session, is refused', async () => {
+  const bob = await register('bob_notes')
+  const id = writeShare([])
+  assert.equal((await join_(id, { name: 'somebody_else', viaAccount: true }, bob.session)).status, 403)
+  assert.equal((await join_(id, { name: 'bob_notes', viaAccount: true }, { accountId: bob.session.accountId, token: 'x'.repeat(43) })).status, 401)
+  assert.equal((await join_(id, { name: 'bob_notes', viaAccount: true })).status, 401)
+  // Signed out (no viaAccount): the name is an unverified device name, as before.
+  const device = await join_(id, { name: 'bob_notes' })
+  assert.equal(device.status, 200)
+  assert.equal(storedEditors(id)[0].accountVerified, undefined)
+})
+
+test('a name verified by the old profile secret keeps working and is not taken over by an account of that name', async () => {
+  // Like the production share: its owner is a profile-verified name with an editor token.
+  const ownerId = 'f5'.repeat(16)
+  mkdirSync(join(profileDir, 'names'), { recursive: true })
+  writeFileSync(join(profileDir, 'names', 'fabio.json'), JSON.stringify({ username: 'fabio', ownerId, joinedAt: '2026-11-01T00:00:00.000Z' }))
+  const ownerToken = 'a'.repeat(32)
+  const id = writeShare([{ name: 'fabio', account: 'fabio', verified: true, tokens: [sha(ownerToken)] }])
+  const wasStored = JSON.stringify(storedEditors(id))
+  // Another person's sync account happens to be called fabio: no takeover without the token.
+  const impostor = await register('fabio')
+  const taken = await join_(id, { name: 'fabio', viaAccount: true }, impostor.session)
+  assert.equal(taken.status, 409)
+  assert.equal(JSON.stringify(storedEditors(id)), wasStored, 'refusing leaves the record untouched')
+  // The real owner still proves the name with the profile secret, and with the token.
+  const proof = await join_(id, { name: 'fabio', account: 'fabio', ownerId })
+  assert.equal(proof.status, 200)
+  const holds = await join_(id, { name: 'fabio' }, null, ownerToken)
+  assert.equal(holds.status, 200)
+  assert.equal(holds.body.token, ownerToken)
+  // The reverse: a name verified by an account is not taken over by a profile record of the same name.
+  const carol = await register('carol')
+  const id2 = writeShare([])
+  assert.equal((await join_(id2, { name: 'carol', viaAccount: true }, carol.session)).status, 200)
+  writeFileSync(join(profileDir, 'names', 'carol.json'), JSON.stringify({ username: 'carol', ownerId: 'cc'.repeat(16), joinedAt: '2026-11-01T00:00:00.000Z' }))
+  assert.equal((await join_(id2, { name: 'carol', account: 'carol', ownerId: 'cc'.repeat(16) })).status, 409)
+})
+
+test('the public profile name is the account username; any device of the account manages it', async () => {
+  const dora = await register('dora')
+  const ownerA = 'a1'.repeat(16)
+  const ownerB = 'b2'.repeat(16)
+  const claim = await call('PUT', '/api/v1/profile', { action: 'claim', username: 'dora', ownerId: ownerA, viaAccount: true }, dora.session)
+  assert.equal(claim.status, 200, JSON.stringify(claim.body))
+  // Wrong name for this account, no session.
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'other', ownerId: ownerA, viaAccount: true }, dora.session)).status, 403)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'dora', ownerId: ownerA, viaAccount: true })).status, 401)
+  // The second device has another device secret but the same account: it publishes and unpublishes.
+  const other = await secondDevice('dora', dora.authKey)
+  const publish = await call('PUT', '/api/v1/profile', { action: 'publish', username: 'dora', ownerId: ownerB, viaAccount: true, noteCount: 3, dwellMs: 60000, activeDays: ['2026-11-20'] }, other)
+  assert.equal(publish.status, 200, JSON.stringify(publish.body))
+  assert.equal(JSON.parse(readFileSync(join(profileDir, 'names', 'dora.json'), 'utf8')).ownerId, ownerA, 'the record keeps its first owner secret')
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'unpublish', username: 'dora', ownerId: ownerB, viaAccount: true }, other)).status, 200)
+  // Another account (and a bare device secret) cannot touch it.
+  const erin = await register('erin')
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'publish', username: 'dora', ownerId: ownerB }, null)).status, 409)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'erin', ownerId: ownerB, viaAccount: true }, erin.session)).status, 200)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'publish', username: 'dora', ownerId: 'e3'.repeat(16), viaAccount: true, noteCount: 1 }, erin.session)).status, 403)
+})
+
+test('a profile claimed with a device secret before is linked to the account when its owner signs in', async () => {
+  const ownerId = '77'.repeat(16)
+  const legacy = await call('PUT', '/api/v1/profile', { action: 'claim', username: 'gustav', ownerId })
+  assert.equal(legacy.status, 200)
+  assert.equal(JSON.parse(readFileSync(join(profileDir, 'names', 'gustav.json'), 'utf8')).accountId, undefined)
+  // Somebody else's account of that name cannot claim it without the old secret.
+  const squatter = await register('gustav')
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'gustav', ownerId: '88'.repeat(16), viaAccount: true }, squatter.session)).status, 409)
+  // With the old secret the claim links the record (no rewrite of its content), and the secret still works.
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'gustav', ownerId, viaAccount: true }, squatter.session)).status, 200)
+  const record = JSON.parse(readFileSync(join(profileDir, 'names', 'gustav.json'), 'utf8'))
+  assert.equal(record.accountId, squatter.session.accountId)
+  assert.equal(record.ownerId, ownerId)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'publish', username: 'gustav', ownerId, noteCount: 2, dwellMs: 60000, activeDays: ['2026-11-20'] })).status, 200)
+})
+
+test('profile names without an account request behave as before', async () => {
+  const ownerId = '99'.repeat(16)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'plain_user', ownerId })).status, 200)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'plain_user', ownerId: '98'.repeat(16) })).status, 409)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'publish', username: 'plain_user', ownerId: '98'.repeat(16) })).status, 409)
+})

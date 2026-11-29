@@ -51,6 +51,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   shareMode: { type: 'enum', values: ['copy', 'live', 'edit'] },
   // JSON of the last share directory (src/lib/sync/share.ts serializeShareDirectory).
   shareRecent: { type: 'string', max: 200000 },
+  deviceUsername: { type: 'string', max: 32 },
   profileOwnerId: { type: 'string', max: 32 },
   profileUsername: { type: 'string', max: 24 },
   profilePublic: { type: 'boolean' },
