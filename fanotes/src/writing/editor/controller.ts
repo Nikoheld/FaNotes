@@ -1,7 +1,7 @@
 // Holds the editor state, the undo history and what is saved. The UI calls
 // `apply` with the result of a command; saving writes only scenes that changed
 // since the last save, after stamping this writer's edits for the merge.
-import { mergeManifests, stampEdits } from '../model/merge'
+import { mergeManifests, retireScene, stampEdits } from '../model/merge'
 import { mergeSceneVersions } from '../syncMerge'
 import type { Scene, StoryManifest } from '../model/types'
 import { clampPos, makeDoc, samePos, type Doc, type Selection } from './doc'
@@ -48,6 +48,8 @@ export class WritingController {
   private savedManifest: StoryManifest
   private listeners = new Set<() => void>()
   private saving: Promise<void> | null = null
+  /** Scenes already written as tombstones after leaving the document (until they come back). */
+  private retiredIds = new Set<string>()
   /** Monotonic counter of document changes (for the view and autosave). */
   version = 0
   lastSaveError: string | null = null
@@ -71,7 +73,7 @@ export class WritingController {
   }
 
   /** Applies a command result. A changed document becomes an undo step. */
-  apply(next: EditorState | null, kind: EditKind = 'other', typed?: string) {
+  apply(next: EditorState | null, kind: EditKind = 'other', typed?: string, coalesce = false) {
     if (!next) return false
     const previous = this.state
     const docChanged = next.doc !== previous.doc
@@ -81,7 +83,8 @@ export class WritingController {
       const now = Date.now()
       const last = this.undoStack[this.undoStack.length - 1]
       const typedSpace = Boolean(typed && /\s/u.test(typed))
-      const continues = kind === 'typing' && last?.kind === 'typing' && now - last.at < GROUP_MS && samePos(last.selectionAfter.head, previous.selection.head) && !(!typedSpace && last.typedSpace)
+      // `coalesce`: the caller says this change continues the previous one (a field typed into), which must be what the document shows now.
+      const continues = (coalesce && last !== undefined && last.after.manifest === previous.doc.manifest && last.after.scenes === previous.doc.scenes) || kind === 'typing' && last?.kind === 'typing' && now - last.at < GROUP_MS && samePos(last.selectionAfter.head, previous.selection.head) && !(!typedSpace && last.typedSpace)
       if (continues) {
         last.after = { manifest: next.doc.manifest, scenes: next.doc.scenes }
         last.selectionAfter = next.selection
@@ -141,22 +144,36 @@ export class WritingController {
    * Replaces the document from outside (a sync merge, a binder edit made in a
    * panel) without losing the undo history of the editor.
    */
-  replaceDoc(doc: Doc, recordUndo = true) {
-    this.apply({ ...this.state, doc, selection: { anchor: clampPos(doc, this.state.selection.anchor), head: clampPos(doc, this.state.selection.head) } }, recordUndo ? 'structure' : 'other')
+  replaceDoc(doc: Doc, recordUndo = true, coalesce = false) {
+    this.apply({ ...this.state, doc, selection: { anchor: clampPos(doc, this.state.selection.anchor), head: clampPos(doc, this.state.selection.head) } }, recordUndo ? 'structure' : 'other', undefined, coalesce)
   }
 
   dirtyScenes() {
     return [...this.state.doc.scenes.values()].filter((scene) => this.savedScenes.get(scene.id) !== scene)
   }
 
-  isDirty() {
-    return this.state.doc.manifest !== this.savedManifest || this.dirtyScenes().length > 0
+  /** Saved scenes that left the document (an undone scene split) and still have text on disk. */
+  private retiredScenes() {
+    return [...this.savedScenes.values()].filter((scene) => !this.state.doc.scenes.has(scene.id) && !this.retiredIds.has(scene.id) && scene.paragraphs.some((paragraph) => !paragraph.deleted))
   }
 
-  /** Dirty scenes and manifest as JSON, for the crash journal. */
-  journal(): { manifest: StoryManifest | null; scenes: Scene[] } | null {
+  isDirty() {
+    return this.state.doc.manifest !== this.savedManifest || this.dirtyScenes().length > 0 || this.retiredScenes().length > 0
+  }
+
+  /**
+   * Dirty scenes and manifest as JSON, for the crash journal. `bases` holds the last saved
+   * version of each dirty scene: recovery stamps the journal's edits against it, so they
+   * count as newer than the file they were made from but not than anything written since.
+   */
+  journal(): { manifest: StoryManifest | null; scenes: Scene[]; bases: Scene[] } | null {
     if (!this.isDirty()) return null
-    return { manifest: this.state.doc.manifest !== this.savedManifest ? this.state.doc.manifest : null, scenes: this.dirtyScenes() }
+    const scenes = this.dirtyScenes()
+    return {
+      manifest: this.state.doc.manifest !== this.savedManifest ? this.state.doc.manifest : null,
+      scenes,
+      bases: scenes.flatMap((scene) => { const base = this.savedScenes.get(scene.id); return base ? [base] : [] }),
+    }
   }
 
   /** Writes what changed. Concurrent calls wait for the running save and then save again. */
@@ -166,6 +183,7 @@ export class WritingController {
     let ok = true
     this.saving = (async () => {
       const doc = this.state.doc
+      for (const id of [...this.retiredIds]) if (doc.scenes.has(id)) this.retiredIds.delete(id)
       const stamped = new Map<string, Scene>()
       for (const scene of this.dirtyScenes()) stamped.set(scene.id, stampEdits(scene, this.savedScenes.get(scene.id) ?? null, this.writer))
       let manifest = doc.manifest !== this.savedManifest ? { ...doc.manifest, updatedAt: new Date().toISOString() } : null
@@ -190,8 +208,19 @@ export class WritingController {
             merged = true
           }
         }
+        // A scene that left the document (undone split) is written with tombstones only, so its file is
+        // not adopted again as a stray scene (and its text is not there twice). The editor's scenes do not change.
+        const retired = new Map<string, Scene>()
+        for (const saved of this.retiredScenes()) {
+          let next = retireScene(saved, this.writer)
+          const disk = storage.readScene ? await storage.readScene(saved.id) : null
+          if (disk && !sameScene(disk, saved)) next = mergeSceneVersions(next, disk).scene
+          retired.set(saved.id, next)
+        }
         for (const scene of stamped.values()) await storage.writeScene(scene)
+        for (const scene of retired.values()) await storage.writeScene(scene)
         if (manifest) await storage.writeManifest(manifest)
+        for (const scene of retired.values()) { this.savedScenes.set(scene.id, scene); this.retiredIds.add(scene.id) }
         for (const scene of stamped.values()) this.savedScenes.set(scene.id, scene)
         if (manifest) this.savedManifest = manifest
         this.lastSaveError = null
