@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes
 
 import androidx.compose.material3.Text
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.Canvas
@@ -7860,35 +7861,43 @@ private fun SettingsPage(
                     }
                 }
             } else {
-                ch.fasrv.fanotes.desk.settingsNavGroups().forEach { (group, items) ->
-                    Text(
-                        upperUi(group),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight(ch.fasrv.fanotes.desk.SETTINGS_NAV_GROUP_WEIGHT),
-                        letterSpacing = ch.fasrv.fanotes.desk.SETTINGS_NAV_GROUP_TRACKING.em,
-                        color = LocalStatusInk.current.muted,
-                        modifier = Modifier.padding(start = 8.dp, top = 9.dp, end = 8.dp, bottom = 4.dp),
-                    )
+                // One compact line per page (icon + title). Groups are told apart by a thin divider; the page's own
+                // header shows what it covers, so neither category headers nor subtitles take rows here.
+                ch.fasrv.fanotes.desk.settingsNavGroups().forEachIndexed { groupIndex, (_, items) ->
+                    if (groupIndex > 0) {
+                        HorizontalDivider(
+                            Modifier.padding(vertical = ch.fasrv.fanotes.desk.SETTINGS_NAV_DIVIDER_PAD_DP.dp),
+                            thickness = 1.dp,
+                            color = LocalStatusInk.current.muted.copy(alpha = 0.18f),
+                        )
+                    }
                     items.forEach { item ->
                         val active = section == item.id
-                        Column(
+                        Row(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 2.dp)
-                                .heightIn(min = ch.fasrv.fanotes.desk.SETTINGS_NAV_ROW_DP.dp)
+                                .heightIn(min = ch.fasrv.fanotes.desk.SETTINGS_NAV_PAGE_ROW_DP.dp)
                                 .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_NAV_RADIUS_DP).dp))
                                 .background(if (active) LocalStatusInk.current.panelActive else Color.Transparent)
                                 .clickable { section = item.id }
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalArrangement = Arrangement.Center,
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
+                            Icon(
+                                settingsSectionIcon(item.id),
+                                contentDescription = null,
+                                modifier = Modifier.size(ch.fasrv.fanotes.desk.SETTINGS_NAV_ICON_DP.dp),
+                                tint = if (active) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.muted,
+                            )
                             Text(
                                 ui(item.label),
-                                fontSize = 12.sp,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 fontWeight = FontWeight(ch.fasrv.fanotes.desk.SETTINGS_NAV_LABEL_WEIGHT),
                                 color = if (active) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.muted,
                             )
-                            Text(ui(item.detail), fontSize = 12.sp, color = LocalStatusInk.current.muted)
                         }
                     }
                 }

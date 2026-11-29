@@ -67,6 +67,7 @@ import type { AppSettings, BackgroundUpdateInfo, EnhancedMathRecognitionState, Q
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { SyncSettingsSection } from './SyncSettingsSection'
 import { McpSettingsSection } from './McpSettingsSection'
+import { OsSearchSettingsSection } from './OsSearchSettingsSection'
 import { StatisticsPage } from './StatisticsPage'
 import { DiagnosticsCard } from './DiagnosticsCard'
 import { SyncConflictsPage } from './SyncConflictsPage'
@@ -157,21 +158,13 @@ const SECTIONS: { id: SettingsSection; label: string; description: string; icon:
   { id: 'advanced', label: 'Erweitert', description: 'Ressourcen, Datenschutz und App-Daten', icon: Code2, count: 8 },
 ]
 
+// Page rows in the nav are one compact line each. Groups are separated by a thin divider and carry no visible
+// header (the label only names the group for assistive technology); the page's own header shows its description.
 const SECTION_GROUPS: Array<{ label: string; sections: SettingsSection[] }> = [
-  { label: 'Aussehen & Schreiben', sections: ['appearance', 'editor'] },
-  { label: 'Bedienung', sections: ['accessibility'] },
-  { label: 'Stift & Arbeitsbereich', sections: ['drawing'] },
-  { label: 'Dateien & Vault', sections: ['files'] },
-  { label: 'Sync', sections: ['sync', 'conflicts'] },
-  { label: 'MCP-Server', sections: ['mcp'] },
-  { label: 'Statistik', sections: ['statistics'] },
-  { label: 'Daten senden', sections: ['senddata'] },
-  { label: 'Profil', sections: ['profile'] },
-  { label: 'Teilen', sections: ['share'] },
-  { label: 'Add-ons', sections: ['addons'] },
-  { label: 'Updates', sections: ['updates'] },
-  { label: 'Experimentell', sections: ['experimental'] },
-  { label: 'Erweitert', sections: ['advanced'] },
+  { label: 'Schreiben & Arbeitsbereich', sections: ['appearance', 'editor', 'accessibility', 'drawing', 'files'] },
+  { label: 'Sync & Verbindungen', sections: ['sync', 'conflicts', 'mcp'] },
+  { label: 'Konto & Daten', sections: ['statistics', 'senddata', 'profile', 'share'] },
+  { label: 'App', sections: ['addons', 'updates', 'experimental', 'advanced'] },
 ]
 
 const settingsOptionCount = (
@@ -257,6 +250,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Notiz-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-note-backup', keywords: 'backup sichern wiederherstellen snapshot notiz experimentell' },
   { label: 'Laufende Logs senden', detail: 'Experimentell', section: 'experimental', target: 'settings-send-data', keywords: 'send data laufend logs nutzerdaten hyprland telemetry diagnostik server' },
   { label: 'Vault & Speicherort', detail: 'Dateien & Vault', section: 'files', target: 'settings-vault', keywords: 'ordner wechseln pfad notizen markdown nas browser' },
+  { label: 'Systemsuche (Windows-Suche, GNOME, KRunner, rofi)', detail: 'Dateien & Vault', section: 'files', target: 'settings-os-search', keywords: 'os search windows suche spotlight krunner gnome rofi walker ml4w hyprland tracker baloo recoll ocr' },
   { label: 'Microsoft OneNote importieren', detail: 'Dateien & Vault', section: 'files', target: 'settings-onenote', keywords: 'one onetoc2 onepkg onedrive zip notizbuch migration' },
   { label: 'Server-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-backup', keywords: 'sicherung cloud wiederherstellen recovery kopie' },
   { label: 'Automatisches Speichern', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'autosave verzögerung dateiverhalten' },
@@ -799,15 +793,14 @@ export function SettingsModal({
                 {!searchResults.length && <p>Versuche zum Beispiel „Schrift“, „Backup“ oder „Handschrift“.</p>}
               </div>
             ) : SECTION_GROUPS.filter((group) => !(isWeb && group.sections.includes('senddata'))).map((group) => (
-              <div className="settings-nav-group" key={group.label}>
-                <small>{group.label}</small>
+              <div className="settings-nav-group" key={group.label} role="group" aria-label={group.label}>
                 {group.sections.map((sectionId) => {
                   const item = SECTIONS.find((candidate) => candidate.id === sectionId)!
                   const Icon = item.icon
                   return (
                     <button key={item.id} type="button" className={active === item.id ? 'active' : ''} title={item.description} aria-label={item.label} aria-current={active === item.id ? 'page' : undefined} onClick={() => setActive(item.id)}>
                       <Icon size={14} />
-                      <span><b>{item.label}</b><small>{item.description}</small></span>
+                      <span><b>{item.label}</b></span>
                       {item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 && <em className="settings-nav-badge" aria-label={`${syncState?.openConflicts} offen`}>{syncState?.openConflicts}</em>}
                       <ChevronRight size={12} />
                     </button>
@@ -1275,6 +1268,7 @@ export function SettingsModal({
                   <div className="vault-path"><code>{vaultPath}</code><button type="button" className="secondary-button" onClick={onSelectVault}>{isWeb ? 'Vault neu laden' : 'Ordner wechseln'}</button></div>
                   <p>{isWeb ? 'Notizen, Handschrift und Arbeitsblätter werden dauerhaft im privaten Browser-Speicher dieses Geräts abgelegt. Einzelne Notizen kannst du über die Download-Schaltfläche als Markdown exportieren.' : 'Alle Notizen sind normale Markdown-Dateien. Du kannst den Ordner jederzeit mit Git, Syncthing oder deinem NAS synchronisieren.'}</p>
                 </div>
+                {!isWeb && <OsSearchSettingsSection settings={settings} update={update} />}
                 <div id="settings-onenote" className="setting-card onenote-import-card">
                   <div className="setting-card-title"><NotebookTabs size={16} /><span>Microsoft OneNote Import</span><small className="settings-feature-badge">Seiten wählen</small></div>
                   <div className="onenote-import-intro">
