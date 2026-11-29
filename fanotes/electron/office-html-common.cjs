@@ -26,8 +26,9 @@ function fontFamily(name) {
   const serif = /times|georgia|garamond|cambria|palatino|book antiqua|serif$/iu.test(clean) && !/sans/iu.test(clean)
   const mono = /courier|consolas|mono|lucida console/iu.test(clean)
   const fallback = mono ? 'monospace' : serif ? 'serif' : 'sans-serif'
-  const metric = /^calibri$/iu.test(clean) ? ', Carlito' : /^cambria$/iu.test(clean) ? ', Caladea' : /^arial$/iu.test(clean) ? ', "Liberation Sans"' : /^times new roman$/iu.test(clean) ? ', "Liberation Serif"' : /^courier new$/iu.test(clean) ? ', "Liberation Mono"' : ''
-  return `"${clean}"${metric}, ${fallback}`
+  const metric = /^calibri$/iu.test(clean) ? ", Carlito" : /^cambria$/iu.test(clean) ? ", Caladea" : /^arial$/iu.test(clean) ? ", 'Liberation Sans'" : /^times new roman$/iu.test(clean) ? ", 'Liberation Serif'" : /^courier new$/iu.test(clean) ? ", 'Liberation Mono'" : ''
+  // Single quotes: the value is also used inside double-quoted style="..." attributes.
+  return `'${clean}'${metric}, ${fallback}`
 }
 
 function imageMime(bytes) {

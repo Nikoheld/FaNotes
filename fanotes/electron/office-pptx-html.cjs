@@ -365,6 +365,7 @@ function pptxToHtml(zip, { title = 'Präsentation' } = {}) {
         if (cell.attrs.hMerge === '1' || cell.attrs.vMerge === '1') continue
         const tcPr = child(cell, 'a:tcPr')
         const fill = fillOf(tcPr, context, new Map())
+        autoNumberState = null
         const text = childrenNamed(child(cell, 'a:txBody'), 'a:p').map((paragraph) => renderParagraph(paragraph, EMPTY_SHAPE, context, new Map(), 1)).join('')
         const span = num(cell.attrs.gridSpan, 1)
         const rowSpan = num(cell.attrs.rowSpan, 1)
@@ -412,6 +413,8 @@ function pptxToHtml(zip, { title = 'Präsentation' } = {}) {
     const spPr = child(shape, 'p:spPr')
     const geometry = child(spPr, 'a:prstGeom')?.attrs.prst ?? (child(spPr, 'a:custGeom') ? 'custom' : ph ? 'rect' : 'rect')
     if (shape.name === 'p:cxnSp' || ['line', 'straightConnector1', 'bentConnector2', 'bentConnector3', 'curvedConnector2', 'curvedConnector3'].includes(geometry)) {
+      // An explicit <a:ln><a:noFill/> hides the connector; only a connector without any line spec falls back to black.
+      if (child(child(spPr, 'a:ln'), 'a:noFill')) return ''
       const outline = outlineCss(spPr, context) ?? { color: '#000000', width: 1, style: 'solid' }
       const w = Math.max(1, px(box.w))
       const h = Math.max(1, px(box.h))
@@ -434,10 +437,18 @@ function pptxToHtml(zip, { title = 'Präsentation' } = {}) {
     }
     const hasText = child(shape, 'p:txBody') && childrenNamed(child(shape, 'p:txBody'), 'a:p').some((paragraph) => descendants(paragraph, 'a:t').length)
     if (!hasText && (!fill || fill === 'none') && !outline) return ''
-    const css = [boxCss(box), geometryCss(geometry, box)]
-    if (fill && fill !== 'none') css.push(`background:${fill};`)
-    if (outline) css.push(`border:${outline.width}px ${outline.style} ${outline.color};`)
-    return `<div style="${css.join('')}">${hasText ? renderTextBody(shape, context, rels) : ''}</div>`
+    const decoration = []
+    if (fill && fill !== 'none') decoration.push(`background:${fill};`)
+    if (outline) decoration.push(`border:${outline.width}px ${outline.style} ${outline.color};`)
+    if (box.flipH || box.flipV) {
+      // Flipping mirrors only the geometry. Text is never mirrored; PowerPoint turns it upside down for a vertical flip.
+      const flips = `${box.flipH ? 'scaleX(-1) ' : ''}${box.flipV ? 'scaleY(-1)' : ''}`.trim()
+      const layer = `<div style="position:absolute;inset:0;box-sizing:border-box;transform:${flips};${geometryCss(geometry, box)}${decoration.join('')}"></div>`
+      const outer = boxCss({ ...box, flipH: false, flipV: false })
+      const text = hasText ? renderTextBody(shape, context, rels) : ''
+      return `<div style="${outer}">${layer}${text ? `<div style="position:absolute;inset:0;${box.flipV ? 'transform:rotate(180deg);' : ''}">${text}</div>` : ''}</div>`
+    }
+    return `<div style="${boxCss(box)}${geometryCss(geometry, box)}${decoration.join('')}">${hasText ? renderTextBody(shape, context, rels) : ''}</div>`
   }
 
   const renderDecor = (root, part, context) => {
