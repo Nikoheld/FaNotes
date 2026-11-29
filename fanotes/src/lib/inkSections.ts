@@ -619,6 +619,8 @@ export const planBodyResize = <S extends SectionStroke>(
   endY: number,
   sheet: SheetPx,
   maxGrowPx = Number.POSITIVE_INFINITY,
+  /** `minBodyHeightPx` for these strokes and sections, when the caller already has it (a drag asks on every move). */
+  knownMinBodyPx?: number,
 ): ResizePlan<S> | null => {
   if (section.collapsed) return null
   const nextTop = nextSectionTop(sections, section)
@@ -627,7 +629,7 @@ export const planBodyResize = <S extends SectionStroke>(
   if (!next) return null
   const bodyPx = (nextTop - section.bodyTop.y) * sheet.height
   const wantedPx = (endY - section.bodyTop.y) * sheet.height
-  const targetPx = Math.min(bodyPx + Math.max(0, maxGrowPx), Math.max(minBodyHeightPx(strokes, sections, section, sheet), wantedPx))
+  const targetPx = Math.min(bodyPx + Math.max(0, maxGrowPx), Math.max(knownMinBodyPx ?? minBodyHeightPx(strokes, sections, section, sheet), wantedPx))
   const deltaPx = Math.round(targetPx - bodyPx)
   return deltaPx === 0 ? null : { deltaPx, next }
 }

@@ -7026,6 +7026,9 @@ function registerIpcHandlers() {
   handle(IPC.desktopThemeGet, async () => {
     if (process.platform !== 'linux') return { available: false, source: null, dark: true, vars: null, windowBackground: null, preview: null }
     const state = await ensureDesktopTheme().refresh()
+    // Settings only reads the palette for its preview: do not keep watching the desktop's config folders unless the
+    // Hyprland scheme itself is selected.
+    if (shellTheme !== 'hyprland') releaseDesktopTheme()
     return state ?? { available: false, source: null, dark: true, vars: null, windowBackground: null, preview: null }
   })
   handle(IPC.captureWindow, async (event) => encodeWindowCapture(await event.sender.capturePage()))
@@ -7200,10 +7203,17 @@ function ensureDesktopTheme() {
   })
   return desktopThemeWatcher
 }
+/** Closes the palette watcher (and its inotify watches) while another scheme is selected; the last state is kept. */
+function releaseDesktopTheme() {
+  if (!desktopThemeWatcher) return
+  desktopThemeWatcher.close()
+  desktopThemeWatcher = null
+}
 function applyThemeToShell(theme) {
   const known = theme === 'system' || theme in THEME_WINDOW_BACKGROUNDS || (theme === 'hyprland' && process.platform === 'linux') ? theme : 'light'
   shellTheme = known
   if (known === 'hyprland') void ensureDesktopTheme().refresh().catch(() => {})
+  else releaseDesktopTheme()
   const dark = known === 'hyprland'
     ? (desktopThemeLast?.dark ?? readThemeHintFile()?.dark ?? true)
     : ['oled', 'dark', 'midnight', 'forest', 'aurora'].includes(known)

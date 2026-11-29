@@ -797,3 +797,34 @@ test('system search: stays off with a notice when every local place is synced to
   assert.equal(fs.existsSync(path.join(home, 'FaNotes Search')), false)
   assert.equal(fs.existsSync(path.join(home, 'Documents', 'FaNotes Search')), false)
 })
+
+test('system search: a reload reads only the sidecars that changed (a sync must not make every launcher search rescan the folder)', () => {
+  const dir = tmp()
+  const file = (name, text) => {
+    const target = path.join(dir, name + core.SIDECAR_EXTENSION)
+    fs.writeFileSync(target, core.renderSidecar({ title: name, notePath: `A/${name}.md`, vaultId: VAULT, vaultName: 'V', units: [{ kind: 'note', source: 'text', text }] }))
+    return target
+  }
+  const first = file('one', 'alpha beta')
+  file('two', 'gamma delta')
+  assert.equal(cli.loadFolder(dir).length, 2)
+  const reads = []
+  const readFileSync = fs.readFileSync
+  fs.readFileSync = (target, ...rest) => { reads.push(String(target)); return readFileSync.call(fs, target, ...rest) }
+  try {
+    assert.equal(cli.loadFolder(dir).length, 2)
+    assert.deepEqual(reads, [], 'nothing changed: no file is read again')
+    file('three', 'epsilon')
+    fs.writeFileSync(first, `${fs.readFileSync(first, 'utf8')}more text\n`)
+    reads.length = 0
+    const entries = cli.loadFolder(dir)
+    assert.equal(entries.length, 3)
+    assert.ok(entries.find((entry) => entry.body.includes('more text')), 'the changed file is read again')
+    assert.equal(reads.filter((name) => name.endsWith('.fnsearch')).length, 2, 'only the new and the changed file are read')
+  } finally {
+    fs.readFileSync = readFileSync
+  }
+  fs.rmSync(path.join(dir, fs.readdirSync(dir).find((name) => name.startsWith('two'))))
+  assert.equal(cli.loadFolder(dir).length, 2)
+  fs.rmSync(dir, { recursive: true, force: true })
+})
