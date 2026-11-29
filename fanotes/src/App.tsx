@@ -67,6 +67,7 @@ import {
   Trash2,
   Type,
   X,
+  ListX,
 } from 'lucide-react'
 import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
@@ -175,6 +176,7 @@ import {
   rankSwitcherNotes,
   remapNoteHistory,
   remapPath,
+  CLOSED_TABS_LIMIT,
   rememberClosedTab,
   reorderTabs,
   saveSplitLayout,
@@ -521,12 +523,14 @@ type TabContextMenuProps = {
   isWeb: boolean
   canCloseOthers: boolean
   canCloseRight: boolean
+  canCloseAll: boolean
   onClose: () => void
   onOpenInSplit: () => void
   onTogglePin: () => void
   onCloseTab: () => void
   onCloseOthers: () => void
   onCloseRight: () => void
+  onCloseAll: () => void
   onCopyPath: () => void
   onCopyWikiLink: () => void
   onDuplicate: () => void
@@ -534,7 +538,7 @@ type TabContextMenuProps = {
   onRevealInTree: () => void
 }
 
-function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, canCloseRight, onClose, onOpenInSplit, onTogglePin, onCloseTab, onCloseOthers, onCloseRight, onCopyPath, onCopyWikiLink, onDuplicate, onReveal, onRevealInTree }: TabContextMenuProps) {
+function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, canCloseRight, canCloseAll, onClose, onOpenInSplit, onTogglePin, onCloseTab, onCloseOthers, onCloseRight, onCloseAll, onCopyPath, onCopyWikiLink, onDuplicate, onReveal, onRevealInTree }: TabContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
   const onMenuKeyDown = useMenuKeyboard(menuRef, true, onClose)
   useEffect(() => {
@@ -570,6 +574,7 @@ function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, c
       <button type="button" role="menuitem" disabled={pinned} onClick={run(onCloseTab)}><X aria-hidden="true" size={15} /> Schließen</button>
       <button type="button" role="menuitem" disabled={!canCloseOthers} onClick={run(onCloseOthers)}><X aria-hidden="true" size={15} /> Andere schließen</button>
       <button type="button" role="menuitem" disabled={!canCloseRight} onClick={run(onCloseRight)}><ArrowRight aria-hidden="true" size={15} /> Rechts davon schließen</button>
+      <button type="button" role="menuitem" disabled={!canCloseAll} onClick={run(onCloseAll)}><ListX aria-hidden="true" size={15} /> Alle schließen</button>
     </div>
   )
 }
@@ -1062,6 +1067,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const splitPathRef = useRef<string | null>(null)
   const noteHistoryRef = useRef<NoteHistory>(EMPTY_NOTE_HISTORY)
   const closedTabsRef = useRef<string[]>([])
+  /** Tabs of the last "close all", in tab order; Ctrl+Shift+T restores them together while they are still on top of the stack. */
+  const closedBatchRef = useRef<string[]>([])
   /** old → new path of renamed/moved entries, so late keystrokes never recreate the old file. */
   const movedPathsRef = useRef<Map<string, { to: string; at: number }>>(new Map())
   const workspaceRestoredRef = useRef(false)
@@ -3320,6 +3327,17 @@ export default function App({ startupBootstrap }: AppProps) {
   /** Ctrl+Shift+T: the most recently closed tab that still exists. */
   const reopenClosedTab = useCallback(async () => {
     const existing = new Set(collectNotePaths(treeRef.current))
+    const batch = closedBatchRef.current
+    if (batch.length > 1 && closedTabsRef.current[0] === batch[0]) {
+      closedBatchRef.current = []
+      closedTabsRef.current = closedTabsRef.current.filter((entry) => !batch.includes(entry))
+      const restorable = batch.filter((path) => existing.has(path) && !tabsRef.current.some((tab) => tab.path === path))
+      for (const path of restorable) await openNote(path)
+      if (restorable.length) {
+        await openNote(restorable[0])
+        return
+      }
+    }
     while (closedTabsRef.current.length) {
       const [path, ...rest] = closedTabsRef.current
       closedTabsRef.current = rest
@@ -3333,6 +3351,24 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const closeTabsOf = useCallback(async (anchor: string, scope: 'others' | 'right') => {
     for (const path of tabsToClose(tabsRef.current, anchor, scope)) await closeTab(path)
+  }, [closeTab])
+
+  /** Closes every unpinned tab. Each one is flushed and saved by closeTab, so no edit is lost. */
+  const closeAllTabs = useCallback(async () => {
+    const current = tabsRef.current
+    const targets = current.filter((tab) => !tab.pinned).map((tab) => tab.path)
+    if (!targets.length) return
+    const active = activePathRef.current
+    // The active tab goes last so focus does not hop through neighbours that are about to close too.
+    const sequence = [...targets.filter((path) => path !== active), ...targets.filter((path) => path === active)]
+    // closeTab records every tab it really closed on the stack; a failed save leaves the tab (and the stack) alone.
+    closedTabsRef.current = closedTabsRef.current.filter((entry) => !targets.includes(entry))
+    for (const path of sequence) await closeTab(path)
+    const closed = targets.filter((path) => closedTabsRef.current.includes(path))
+    if (!closed.length) return
+    // Leftmost tab on top: repeated Ctrl+Shift+T brings the tabs back in their old order.
+    closedBatchRef.current = closed
+    closedTabsRef.current = [...closed, ...closedTabsRef.current.filter((entry) => !closed.includes(entry))].slice(0, Math.max(CLOSED_TABS_LIMIT, closed.length))
   }, [closeTab])
 
   const togglePinTab = useCallback((path: string) => {
@@ -6732,6 +6768,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'quick-open', label: 'Notiz öffnen …', detail: 'Schnell zu einer Notiz springen', shortcut: 'Ctrl O', group: 'Navigation', keywords: 'quick open switcher wechseln springen', icon: <Files size={15} />, run: () => { setPaletteMode('notes'); setPaletteOpen(true) } },
     { id: 'nav-back', label: 'Zurück', detail: 'Zur zuvor geöffneten Notiz', shortcut: 'Alt ←', group: 'Navigation', keywords: 'zurück verlauf history', icon: <ArrowLeft size={15} />, run: () => void navigateHistory(-1) },
     { id: 'nav-forward', label: 'Vorwärts', detail: 'Wieder zur nächsten Notiz im Verlauf', shortcut: 'Alt →', group: 'Navigation', keywords: 'vorwärts verlauf history', icon: <ArrowRight size={15} />, run: () => void navigateHistory(1) },
+    { id: 'close-all-tabs', label: 'Alle Notizen schließen', detail: 'Schließt alle offenen Tabs außer den angehefteten', shortcut: 'Ctrl ⇧ W', group: 'Navigation', keywords: 'tabs alle zumachen schließen close all', icon: <ListX size={15} />, run: () => void closeAllTabs() },
     { id: 'reopen-tab', label: 'Geschlossenen Tab wieder öffnen', shortcut: 'Ctrl ⇧ T', group: 'Navigation', keywords: 'tab wieder öffnen geschlossen', icon: <History size={15} />, run: () => void reopenClosedTab() },
     { id: 'split', label: splitPath ? 'Geteilte Ansicht schließen' : 'Geteilte Ansicht öffnen', detail: 'Zwei Notizen nebeneinander oder untereinander', shortcut: 'Ctrl \\', group: 'Ansicht', keywords: 'split teilen nebeneinander zweite spalte', icon: <Columns2 size={15} />, run: toggleSplit },
     ...(splitPath ? [
@@ -6757,7 +6794,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme])
+  ], [whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is
@@ -7205,6 +7242,11 @@ export default function App({ startupBootstrap }: AppProps) {
         else toggleSplit()
         return
       }
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'w') {
+        event.preventDefault()
+        void closeAllTabs()
+        return
+      }
       if (mod && !event.shiftKey && event.key.toLowerCase() === 'w') {
         event.preventDefault()
         const active = activePathRef.current
@@ -7295,7 +7337,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openGlyphenWerk, openLmStudio, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openGlyphenWerk, openLmStudio, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -7667,6 +7709,7 @@ export default function App({ startupBootstrap }: AppProps) {
               ))}
             </div>
             <SharePresence people={sharePeople} />
+            {tabs.length >= 2 && tabs.some((tab) => !tab.pinned) && <button type="button" className="tabs-menu tabs-close-all" title={uiText('Alle Notizen schließen (Strg+Umschalt+W)', 'Close all notes (Ctrl+Shift+W)')} aria-label={uiText('Alle Notizen schließen', 'Close all notes')} onClick={() => void closeAllTabs()}><ListX aria-hidden="true" size={14} /></button>}
             <button type="button" className="tabs-menu" title="Neue Notiz (Strg+N)" aria-label="Neue Notiz" onClick={() => void createNote()}><Plus size={14} /></button>
           </div>
           {tabMenu && (() => {
@@ -7681,12 +7724,14 @@ export default function App({ startupBootstrap }: AppProps) {
                 isWeb={isWeb}
                 canCloseOthers={tabsToClose(tabs, menuTab.path, 'others').length > 0}
                 canCloseRight={tabsToClose(tabs, menuTab.path, 'right').length > 0}
+                canCloseAll={tabs.some((tab) => !tab.pinned)}
                 onClose={closeTabMenu}
                 onOpenInSplit={() => void openInSplit(menuTab.path)}
                 onTogglePin={() => togglePinTab(menuTab.path)}
                 onCloseTab={() => void closeTab(menuTab.path)}
                 onCloseOthers={() => void closeTabsOf(menuTab.path, 'others')}
                 onCloseRight={() => void closeTabsOf(menuTab.path, 'right')}
+                onCloseAll={() => void closeAllTabs()}
                 onCopyPath={() => { void copyPlainText(menuTab.path, 'Pfad kopiert.') }}
                 onCopyWikiLink={() => copyWikiLink(menuTab.path)}
                 onDuplicate={() => void duplicateNote(menuTab.path)}
