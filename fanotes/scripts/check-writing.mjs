@@ -1,5 +1,7 @@
 // Writing mode: model, merge, layout and pagination. Run: node scripts/check-writing.mjs
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
@@ -1100,6 +1102,206 @@ try {
     off()
     assert.equal(target[al.STORY_WRITTEN_ENTRY], undefined)
     assert.equal(target[al.REPORT_BUSY_ENTRY], undefined)
+  })
+  // ── Night review 1: long-text safety (journal recovery, undone splits, comment tombstones, flow breaks) ──
+  const storageMod = await load('/src/writing/storage.ts')
+  const syncMergeMod = await load('/src/writing/syncMerge.ts')
+  const memoryHost = () => {
+    const files = new Map()
+    return {
+      files,
+      host: {
+        read: async (path) => files.get(path) ?? null,
+        write: async (path, content) => { files.set(path, content) },
+        list: async (storyPath) => [...files.keys()].filter((file) => file.startsWith(`${storyPath}/`)).map((file) => file.slice(storyPath.length + 1)),
+        create: async (parent, name) => `${parent}/${name}`,
+      },
+    }
+  }
+  const journalStore = new Map()
+  globalThis.localStorage = { getItem: (key) => journalStore.get(key) ?? null, setItem: (key, value) => { journalStore.set(key, value) }, removeItem: (key) => { journalStore.delete(key) } }
+  const openStory = async (host, path, writer = 'dev1') => {
+    const project = await storageMod.loadProject(host, path, { recovered: 'Gefundene Szene' })
+    return { project, controller: new controllerMod.WritingController(docMod.makeDoc(project.manifest, project.scenes), writer) }
+  }
+  const allParagraphTexts = (project) => [...project.scenes.values()].flatMap((scene) => scene.paragraphs.filter((paragraph) => !paragraph.deleted).map((paragraph) => runs.runsText(paragraph.runs)))
+  const paraBlocks = (controller) => controller.state.doc.flow.filter((block) => block.ref.kind === 'para')
+
+  await test('N1-WM1: crash-journal recovery restores the unsaved text without a duplicate or a conflict copy', async () => {
+    const { host } = memoryHost()
+    const path = '/vault/J1.story'
+    await storageMod.createProject(host, '/vault', { title: 'J1', language: 'de', deviceId: 'dev1' })
+    const { controller } = await openStory(host, path)
+    for (const char of 'Alpha') controller.apply(commands.insertText(controller.state, char), 'typing', char)
+    controller.apply(commands.splitParagraph(controller.state), 'structure')
+    for (const char of 'Beta') controller.apply(commands.insertText(controller.state, char), 'typing', char)
+    assert.equal(await controller.save(storageMod.storageAdapter(host, path)), true)
+    // Unsaved: more text in the first paragraph, and the second paragraph deleted. Then the app dies.
+    const first = paraBlocks(controller)[0]
+    controller.select(docMod.caret({ block: first.key, offset: 5 }))
+    controller.apply(commands.insertText(controller.state, ' gamma'), 'typing', 'a')
+    const second = paraBlocks(controller)[1]
+    controller.select(docMod.caret({ block: second.key, offset: 0 }))
+    controller.apply(commands.deleteBackward(controller.state), 'delete')
+    controller.apply(commands.deleteBackward(controller.state), 'delete')
+    storageMod.writeJournal(path, controller.journal())
+    const expected = paraBlocks(controller).map((block) => runs.runsText(block.runs))
+    const reopened = await storageMod.loadProject(host, path, { recovered: 'x' })
+    const recovery = storageMod.recoverJournal(path, reopened)
+    const texts = [...recovery.scenes.values()].flatMap((scene) => scene.paragraphs.filter((paragraph) => !paragraph.deleted).map((paragraph) => runs.runsText(paragraph.runs)))
+    assert.deepEqual(texts, expected, 'exactly the text the writer had')
+    assert.equal([...recovery.scenes.values()].some((scene) => scene.paragraphs.some((paragraph) => paragraph.conflictOf)), false, 'no conflict copy')
+    // Newer text on disk (sync wrote another device's edit of the same paragraph after the journal's base): both are kept.
+    const disk = await storageMod.loadProject(host, path, { recovered: 'x' })
+    const sceneId = [...disk.scenes.keys()][0]
+    const scene = disk.scenes.get(sceneId)
+    const edited = { ...scene, paragraphs: scene.paragraphs.map((paragraph, index) => (index === 0 && !paragraph.deleted ? { ...paragraph, runs: [{ text: 'Alpha delta' }], v: { ...paragraph.v, dev2: 1 } } : paragraph)) }
+    await host.write(`${path}/scenes/${sceneId}.json`, `${JSON.stringify(edited)}\n`)
+    const later = storageMod.recoverJournal(path, await storageMod.loadProject(host, path, { recovered: 'x' }))
+    const joined = [...later.scenes.values()].flatMap((value) => value.paragraphs.filter((paragraph) => !paragraph.deleted).map((paragraph) => runs.runsText(paragraph.runs))).join('|')
+    assert.match(joined, /Alpha delta/u, 'the other device\'s newer text survives')
+    assert.match(joined, /Alpha gammBeta/u, 'and so does the journal text')
+  })
+
+  await test('N1-WM2: undoing a saved scene split leaves no stray scene file that comes back as duplicated text', async () => {
+    const { host } = memoryHost()
+    const path = '/vault/S1.story'
+    await storageMod.createProject(host, '/vault', { title: 'S1', language: 'de', deviceId: 'dev1' })
+    const { controller } = await openStory(host, path)
+    controller.apply(commands.insertText(controller.state, 'Vorher Nachher'), 'typing', 'x')
+    controller.apply(commands.splitParagraph(controller.state), 'structure')
+    controller.apply(commands.insertText(controller.state, 'Zweiter Absatz'), 'typing', 'x')
+    const first = paraBlocks(controller)[0]
+    controller.select(docMod.caret({ block: first.key, offset: 7 }))
+    controller.apply(commands.splitScene(controller.state, { titles: { scene: 'Szene', chapter: 'Kapitel' } }), 'structure')
+    assert.equal(controller.state.doc.scenes.size, 2)
+    const adapter = storageMod.storageAdapter(host, path)
+    assert.equal(await controller.save(adapter), true)
+    const before = allParagraphTexts((await openStory(host, path)).project).join('|')
+    assert.equal(before, 'Vorher |Nachher|Zweiter Absatz')
+    assert.equal(controller.undo(), true)
+    assert.equal(controller.state.doc.scenes.size, 1)
+    assert.equal(await controller.save(adapter), true)
+    const reopened = await storageMod.loadProject(host, path, { recovered: 'Gefundene Szene' })
+    assert.deepEqual(reopened.recovered, [], 'the undone scene is not adopted again')
+    assert.equal(allParagraphTexts(reopened).filter((text) => text).join('|'), 'Vorher Nachher|Zweiter Absatz', 'the text is there once')
+    // Redo brings the split back and saves cleanly.
+    assert.equal(controller.redo(), true)
+    assert.equal(await controller.save(adapter), true)
+    const again = await storageMod.loadProject(host, path, { recovered: 'x' })
+    assert.deepEqual(again.recovered, [])
+    assert.equal(allParagraphTexts(again).filter((text) => text).join('|'), 'Vorher |Nachher|Zweiter Absatz')
+  })
+
+  const commentScene = (comments, extra = {}) => ({ format: 'fanotes-story-scene-v1', id: 'scene1', paragraphs: [{ id: 'p1', key: 'a0', v: { dev1: 1 }, style: 'body', runs: [{ text: 'Text' }] }], ...(comments ? { comments } : {}), ...extra })
+
+  await test('N1-WM3: a deleted comment stays deleted after a sync merge (tombstone), on both sides', () => {
+    let state = type(freshState(), 'Ein kommentierter Satz.')
+    state = { ...state, selection: { anchor: { block: state.doc.flow[1].key, offset: 0 }, head: { block: state.doc.flow[1].key, offset: 3 } } }
+    const added = commands.addComment(state, 'Me', 'Bitte prüfen')
+    const sceneId = [...added.state.doc.scenes.keys()][0]
+    const withComment = added.state.doc.scenes.get(sceneId)
+    const removed = commands.resolveComment(added.state, sceneId, added.id, true).doc.scenes.get(sceneId)
+    assert.equal(withComment.comments[added.id].text, 'Bitte prüfen')
+    for (const [left, right] of [[removed, withComment], [withComment, removed]]) {
+      const merged = syncMergeMod.mergeSceneVersions(left, right).scene
+      const live = Object.values(merged.comments ?? {}).filter((comment) => !comment.deleted)
+      assert.equal(live.length, 0, 'the deleted comment does not come back')
+    }
+    // A tombstone survives the editor's own sanitising and saving round trip.
+    const sanitized = sanitize.sanitizeScene(JSON.parse(JSON.stringify(removed)))
+    assert.equal(sanitized.comments?.[added.id]?.deleted, true)
+    // Older files without tombstones merge as before.
+    const plain = commentScene({ cc1: { id: 'cc1', author: 'a', at: 'x', text: 'one' } })
+    assert.equal(Object.keys(syncMergeMod.mergeSceneVersions(plain, commentScene(undefined)).scene.comments).length, 1)
+  })
+
+  const threeScenes = () => {
+    let state = type(freshState(), 'Eins')
+    state = commands.splitParagraph(state)
+    state = type(state, 'Zwei')
+    state = commands.splitScene({ ...state, selection: docMod.caret({ block: state.doc.flow[2].key, offset: 0 }) }, { titles: { scene: 'Szene', chapter: 'Kapitel' } })
+    state = type(state, 'Zwei Text')
+    state = commands.splitParagraph(state)
+    state = type(state, 'Drei')
+    const last = state.doc.flow.filter((block) => block.ref.kind === 'para').at(-1)
+    state = commands.splitScene({ ...state, selection: docMod.caret({ block: last.key, offset: 0 }) }, { titles: { scene: 'Szene', chapter: 'Kapitel' } })
+    return type(state, 'Vier Text')
+  }
+
+  await test('N1-WM4: a comment across two scenes can be removed completely (no orphan marks)', () => {
+    const state = threeScenes()
+    const paras = state.doc.flow.filter((block) => block.ref.kind === 'para')
+    const selected = { ...state, selection: { anchor: { block: paras[0].key, offset: 0 }, head: { block: paras.at(-1).key, offset: 2 } } }
+    const added = commands.addComment(selected, 'Me', 'quer')
+    const marked = (doc) => [...doc.scenes.values()].flatMap((scene) => scene.paragraphs.flatMap((paragraph) => paragraph.runs.filter((run) => run.m?.cm === added.id)))
+    assert.ok(marked(added.state.doc).length >= 2)
+    const holder = [...added.state.doc.scenes.values()].find((scene) => scene.comments?.[added.id])
+    const removed = commands.resolveComment(added.state, holder.id, added.id, true)
+    assert.equal(marked(removed.doc).length, 0, 'no mark of the deleted comment is left in any scene')
+  })
+
+  await test('N1-WM5: a scene break separates a scene from the first scene of a following folder, and the other way round', () => {
+    const created = defaults.newStory({ title: 'F', language: 'de', deviceId: 'dev1' })
+    const mk = (id) => ({ ...created.scenes[0], id, paragraphs: [{ ...created.scenes[0].paragraphs[0], id: `p${id}`, runs: [{ text: id }] }] })
+    const scenes = new Map(['sceneone', 'scenetwo', 'scenethree'].map((id) => [id, mk(id)]))
+    const node = (id) => ({ id, kind: 'scene', title: id })
+    const kinds = (binder) => flow.buildFlow({ ...created.manifest, binder: [{ id: 'chap1', kind: 'chapter', title: 'K', children: binder }] }, scenes).map((block) => (block.ref.kind === 'para' ? block.runs[0].text : block.ref.kind))
+    assert.deepEqual(kinds([node('sceneone'), { id: 'fold1', kind: 'folder', title: 'F', children: [node('scenetwo')] }]), ['title', 'sceneone', 'break', 'scenetwo'])
+    assert.deepEqual(kinds([{ id: 'fold1', kind: 'folder', title: 'F', children: [node('sceneone')] }, node('scenetwo')]), ['title', 'sceneone', 'break', 'scenetwo'])
+    assert.deepEqual(kinds([{ id: 'fold1', kind: 'folder', title: 'F', children: [node('sceneone'), node('scenetwo')] }, node('scenethree')]), ['title', 'sceneone', 'break', 'scenetwo', 'break', 'scenethree'])
+    assert.deepEqual(kinds([{ id: 'fold1', kind: 'folder', title: 'F', children: [node('sceneone')] }]), ['title', 'sceneone'], 'no break before the first scene')
+  })
+
+  await test('N1-WM6: typing a binder title is one undo step', () => {
+    const controller = new controllerMod.WritingController(freshState().doc, 'dev1')
+    const rename = (title, coalesce) => {
+      const current = controller.state.doc
+      const binder = current.manifest.binder.map((node) => ({ ...node, title }))
+      controller.replaceDoc(docMod.makeDoc({ ...current.manifest, binder }, current.scenes), true, coalesce)
+    }
+    const original = controller.state.doc.manifest.binder[0].title
+    rename('K', false)
+    rename('Ka', true)
+    rename('Kap', true)
+    assert.equal(controller.state.doc.manifest.binder[0].title, 'Kap')
+    controller.undo()
+    assert.equal(controller.state.doc.manifest.binder[0].title, original, 'one undo takes back the whole title edit')
+    assert.equal(controller.canUndo(), false)
+    controller.redo()
+    assert.equal(controller.state.doc.manifest.binder[0].title, 'Kap')
+    const source = readFileSync(join(appRoot, 'src/writing/ui/WritingMode.tsx'), 'utf8')
+    assert.match(source, /replaceDoc\(makeDoc\(\{ \.\.\.current\.manifest, binder \}, current\.scenes\), true, coalesce\)/u, 'the binder field edit asks for coalescing')
+  })
+
+  await test('N1-WM7: deleting across three scenes leaves no empty scene and no two breaks in a row', async () => {
+    const state = threeScenes()
+    const paras = state.doc.flow.filter((block) => block.ref.kind === 'para')
+    assert.equal(state.doc.scenes.size, 3)
+    const selected = { ...state, selection: { anchor: { block: paras[0].key, offset: 2 }, head: { block: paras.at(-1).key, offset: 3 } } }
+    const next = commands.deleteSelection(selected)
+    const kinds = next.doc.flow.map((block) => block.ref.kind)
+    for (let index = 1; index < kinds.length; index += 1) assert.ok(!(kinds[index] === 'break' && kinds[index - 1] === 'break'), `two breaks in a row: ${kinds.join(',')}`)
+    assert.equal(next.doc.flow.filter((block) => block.ref.kind === 'break').length, 1, kinds.join(','))
+    assert.equal(next.doc.scenes.size, 2, 'the scenes that lay entirely inside the selection are gone')
+    const joined = texts(next.doc).join('|')
+    assert.match(joined, /Ei/u)
+    assert.match(joined, / Text/u)
+    // Undo gives every scene back.
+    const controller = new controllerMod.WritingController(state.doc, 'dev1', state.selection)
+    controller.apply(next, 'delete')
+    controller.undo()
+    assert.equal(controller.state.doc.scenes.size, 3)
+  })
+
+  await test('N1-WM8: a stale Check-panel replacement is refused', () => {
+    let state = type(freshState(), 'Das ist ein Fehlr.')
+    const block = state.doc.flow[1]
+    assert.ok(commands.replaceInBlockRange(state, block.key, 12, 17, 'Fehler', 'keep', 'Das ist ein Fehlr.'))
+    state = type({ ...state, selection: docMod.caret({ block: block.key, offset: 0 }) }, 'Wirklich: ')
+    assert.equal(commands.replaceInBlockRange(state, block.key, 12, 17, 'Fehler', 'keep', 'Das ist ein Fehlr.'), null, 'the paragraph changed since the finding was made')
+    const source = readFileSync(join(appRoot, 'src/writing/ui/CheckPanel.tsx'), 'utf8')
+    assert.match(source, /replaceInBlockRange\(controller\.state, entry\.block\.key, entry\.issue\.from, entry\.issue\.to, replacement, 'keep', entry\.text\)/u, 'the panel passes the text the finding was made for')
   })
 } finally {
   await vite.close()

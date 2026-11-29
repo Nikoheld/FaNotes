@@ -390,6 +390,7 @@ const freshPresent = (present, now = Date.now()) => {
   return people
 }
 
+const ACCOUNT_ID_PATTERN = /^[a-f0-9]{32}$/u
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,64}$/u
 const HASH_PATTERN = /^[a-f0-9]{64}$/u
 const tokenHash = (token) => createHash('sha256').update(token, 'utf8').digest('hex')
@@ -409,6 +410,7 @@ const storedEditors = (editors) => {
       ...(account ? { account } : {}),
       ...(entry.verified === true ? { verified: true } : {}),
       ...(entry.accountVerified === true ? { accountVerified: true } : {}),
+      ...(entry.accountVerified === true && typeof entry.accountId === 'string' && ACCOUNT_ID_PATTERN.test(entry.accountId) ? { accountId: entry.accountId } : {}),
       ...(tokens.length ? { tokens } : {}),
     })
     if (people.length >= 80) break
@@ -428,6 +430,9 @@ const presentedToken = (request) => {
 
 /** A name somebody holds: it has an editor token or a verified FaNotes username. */
 const isClaimed = (person) => Boolean(person && (person.verified || person.accountVerified || person.tokens?.length))
+
+/** An account-verified editor belongs to one account id. Entries from before the id was stored bind on the next matching join. */
+const accountOwnsPerson = (person, account) => !person.accountId || person.accountId === account?.id
 
 const holdsToken = (person, token) => Boolean(person && token && person.tokens?.includes(tokenHash(token)))
 
@@ -705,7 +710,7 @@ export const handleShareRequest = async (request, response, url) => {
         // The two proofs name separate namespaces (public profile names, sync usernames). A name verified by one
         // of them is not taken over by the other unless the same device holds its token.
         const proofAllows = !person || (!person.verified && !person.accountVerified && verified)
-          || (person.verified && byProfile) || (person.accountVerified && byAccount)
+          || (person.verified && byProfile) || (person.accountVerified && byAccount && accountOwnsPerson(person, sessionAccount))
         if (person && isClaimed(person) && !holds && !proofAllows) {
           fail(409, 'Dieser Name wird in dieser Freigabe schon verwendet.', { taken: true })
         }
@@ -719,7 +724,11 @@ export const handleShareRequest = async (request, response, url) => {
           // name (it may have been somebody else), so only the one this device presents keeps working.
           if (person.verified !== true && person.accountVerified !== true) person.tokens = holds ? [tokenHash(token)] : []
           if (byProfile) person.verified = true
-          if (byAccount) person.accountVerified = true
+          if (byAccount) {
+            person.accountVerified = true
+            // Bound to the account id: a username freed by an account deletion and registered again is another account.
+            person.accountId = sessionAccount.id
+          }
           person.account = byAccount ? sessionAccount.username : account
         }
         // Only clients that edit live ask for a token. An older client's join must not claim the name,

@@ -61,7 +61,7 @@ const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships
 const rels = (items) => `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${items.map(([id, type, target]) => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${target}"/>`).join('')}</Relationships>`
 const contentTypes = '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/></Types>'
 
-export async function makeDocx({ title = 'Testbericht', lines = ['Erster Absatz mit Umlauten: äöü ß.', 'Zweiter Absatz.'], pages = 1 } = {}) {
+export async function makeDocx({ title = 'Testbericht', lines = ['Erster Absatz mit Umlauten: äöü ß.', 'Zweiter Absatz.'], pages = 1, extraBody = '' } = {}) {
   const zip = new JSZip()
   zip.file('[Content_Types].xml', contentTypes)
   zip.file('_rels/.rels', rels([['rId1', 'officeDocument', 'word/document.xml']]))
@@ -79,6 +79,7 @@ export async function makeDocx({ title = 'Testbericht', lines = ['Erster Absatz 
     body += `<w:p><w:r><w:t>&lt;script&gt;alert(1)&lt;/script&gt; &lt;img src=x onerror=alert(2)&gt;</w:t></w:r></w:p>`
     if (page < pages - 1) body += '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'
   }
+  body += extraBody
   zip.file('word/document.xml', `<?xml version="1.0"?><w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:body></w:document>`)
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
 }
@@ -164,6 +165,12 @@ const pptx = await makePptx()
 {
   const { html, pageSize } = docxToHtml(readZip(docx), { title: 'Testbericht' })
   for (const text of ['Testbericht', 'Erster Absatz mit Umlauten: äöü ß.', 'Zweiter Absatz.', 'Fetter roter Listenpunkt', 'Zelle A', 'Zelle B']) assert.ok(html.includes(text), `docx html has "${text}"`)
+  assert.match(html, /<h1 [^>]*font-weight:700/u, 'heading style')
+  // Content controls (w:sdt) inside table cells, also nested and around whole paragraphs, keep their text.
+  const sdtP = (text) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
+  const sdtDocx = await makeDocx({ extraBody: `<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:sdt><w:sdtPr/><w:sdtContent>${sdtP('Inhalt im Steuerelement')}</w:sdtContent></w:sdt></w:tc><w:tc><w:sdt><w:sdtContent><w:sdt><w:sdtContent>${sdtP('Verschachtelt')}</w:sdtContent></w:sdt>${sdtP('Daneben')}</w:sdtContent></w:sdt></w:tc></w:tr></w:tbl>` })
+  const sdtHtml = docxToHtml(readZip(sdtDocx), { title: 'T' }).html
+  for (const text of ['Inhalt im Steuerelement', 'Verschachtelt', 'Daneben']) assert.ok(sdtHtml.includes(text), `table cell content control keeps "${text}"`)
   assert.match(html, /<h1 [^>]*font-weight:700/u, 'heading style')
   assert.match(html, /<span style="[^"]*color:#c00000/u, 'run color')
   assert.match(html, /<table /u)
