@@ -94,7 +94,8 @@ export const DIAGNOSTICS_MAX_FRAMES = 8
 // An error message leaves the device only when it is one of these fixed shapes of the engine's own messages.
 // The only variable parts are identifiers of the program's code (never text a user typed). Any other message,
 // such as one that holds a note title, a path, an e-mail address or a sentence, is dropped completely.
-const SAFE_ID = '[A-Za-z_$][\\w$]{0,40}'
+// Identifiers of the program's code only: lowerCamel or snake_case, letters only, 2 to 24 characters.
+const SAFE_ID = '[a-z_][A-Za-z_]{1,23}'
 const SAFE_PATH = `${SAFE_ID}(?:\\.${SAFE_ID}){0,3}`
 const SAFE_MESSAGES = [
   new RegExp(`^Cannot read properties of (?:undefined|null) \\(reading '${SAFE_ID}'\\)$`, 'u'),
