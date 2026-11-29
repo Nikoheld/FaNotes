@@ -41,6 +41,15 @@ jobs:
           # Unauthenticated GitHub API calls from shared runners hit the rate limit (HTTP 403).
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/check-release-policy.mjs --version "${{ inputs.version }}"
+      - name: Check the "Was ist neu" cards (no drafts, card present for a stable version)
+        working-directory: fanotes
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          node --experimental-strip-types scripts/check-whats-new.mjs --release
+          if ! printf '%s' "$RELEASE_VERSION" | grep -q -- '-'; then
+            test -f "resources/whats-new/$RELEASE_VERSION.json" || { echo "Missing resources/whats-new/$RELEASE_VERSION.json for a stable release"; exit 1; }
+          fi
       - name: Update the version files
         working-directory: fanotes
         env:

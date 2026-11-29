@@ -18,6 +18,8 @@ export type PreparedPdf = {
   stamp: string
   /** Height / width of page 1, rotation 0. */
   ratio: number | null
+  /** The same ratio in the legacy frame (the page's own /Rotate ignored), for notes written before the rotation fix. */
+  legacyRatio?: number | null
 }
 
 /** An unclaimed document is dropped after this; a later open reads the file again. */
@@ -73,14 +75,17 @@ export const preparePdfDocument = (
       const stamp = pdfByteStamp(bytes)
       const { pdf, task } = await open(bytes)
       let ratio: number | null = null
+      let legacyRatio: number | null = null
       try {
         const first = await pdf.getPage(1)
         const viewport = first.getViewport({ scale: 1, rotation: pdfViewRotation(first, 0) })
         ratio = viewport.height / Math.max(1, viewport.width)
+        const legacy = first.getViewport({ scale: 1, rotation: pdfViewRotation(first, 0, true) })
+        legacyRatio = legacy.height / Math.max(1, legacy.width)
       } catch {
         // The view keeps its A4 fallback.
       }
-      const prepared: PreparedPdf = { path, pdf, task, size, stamp, ratio }
+      const prepared: PreparedPdf = { path, pdf, task, size, stamp, ratio, legacyRatio }
       // A newer prepare for another PDF owns the slot now.
       if (inFlight?.token !== token) {
         release(prepared)

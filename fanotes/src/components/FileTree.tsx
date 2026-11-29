@@ -89,6 +89,8 @@ export type FileTreeProps = {
   /** Resolves to the entry's new path when it moved (it can be renamed to stay unique). */
   onMove: (relativePath: string, destFolder: string) => MaybePromise<string | void>
   onTrash: (relativePath: string) => MaybePromise
+  /** Trashes several entries as one batch (one Undo); falls back to `onTrash` per entry. */
+  onTrashMany?: (relativePaths: string[]) => MaybePromise
   /** Ctrl/Cmd+click, Shift+click and Shift+arrows select several rows to move or trash together (desktop). */
   multiSelect?: boolean
   /** Notes pinned to the top of the sidebar; the menu offers to pin or unpin. */
@@ -296,6 +298,7 @@ export const FileTree = memo(function FileTree({
   onRename,
   onMove,
   onTrash,
+  onTrashMany,
   onDropFiles,
   multiSelect = false,
   pinnedPaths,
@@ -576,7 +579,8 @@ export const FileTree = memo(function FileTree({
     const confirmed = confirmTrash ? await confirmTrash(message) : false
     if (!confirmed) return
     clearSelection()
-    for (const path of paths) await onTrash(path)
+    if (onTrashMany && paths.length > 1) await onTrashMany(paths)
+    else for (const path of paths) await onTrash(path)
   }
 
   const requestTrash = async (entry: VaultEntry) => {
