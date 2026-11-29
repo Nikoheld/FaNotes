@@ -96,6 +96,7 @@ fun CompactTopBar(
     canBack: Boolean,
     canForward: Boolean,
     syncText: String,
+    syncState: ch.fasrv.fanotes.sync.SyncPublicState,
     conflicts: Int,
     onMenu: () -> Unit,
     onTabs: () -> Unit,
@@ -153,12 +154,14 @@ fun CompactTopBar(
     }
     val right: @Composable () -> Unit = {
         if (noteOpen && saveLabel.isNotBlank()) {
-            val tone = when (ch.fasrv.fanotes.desk.statusSaveTone(saveLabel)) {
+            // One dot for save and sync: the worse of the two tones, plus a tiny count of changes waiting for upload.
+            val tone = when (ch.fasrv.fanotes.sync.noteDotTone(ch.fasrv.fanotes.desk.statusSaveTone(saveLabel), syncState)) {
                 "danger" -> MaterialTheme.colorScheme.error
                 "warning" -> ink.warning
                 else -> ink.success
             }
-            val saveText = ChromeText.ui(saveLabel)
+            val saveText = ChromeText.ui(saveLabel) + ", " + ChromeText.ui(syncText)
+            val badge = ch.fasrv.fanotes.sync.noteDotBadge(syncState)
             Box(
                 Modifier
                     .size(40.dp)
@@ -166,7 +169,19 @@ fun CompactTopBar(
                     .clickable(onClickLabel = ui("Jetzt speichern"), onClick = onSave)
                     .semantics { contentDescription = saveText },
                 contentAlignment = Alignment.Center,
-            ) { Box(Modifier.size(10.dp).clip(CircleShape).background(tone)) }
+            ) {
+                Box(Modifier.size(10.dp).clip(CircleShape).background(tone))
+                if (badge.isNotEmpty()) {
+                    Text(
+                        badge,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ink.muted,
+                        maxLines = 1,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = 5.dp, end = 3.dp),
+                    )
+                }
+            }
         }
         if (conflicts > 0) {
             val conflictLabel = ui("Konflikte")

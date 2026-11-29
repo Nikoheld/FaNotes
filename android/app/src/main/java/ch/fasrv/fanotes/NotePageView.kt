@@ -1016,6 +1016,17 @@ class NotePageView(context: Context) : FrameLayout(context) {
         return at[1] <= top + dp(2)
     }
 
+    /**
+     * A top-docked pill sits between the title and action islands only when that slot can hold it; in a narrow or split
+     * window it drops below the row instead of being covered by an island.
+     */
+    private fun pillInRow(): Boolean {
+        if (barPosition != ch.fasrv.fanotes.desk.ToolbarPosition.TOP || !underTopRow()) return false
+        val (start, end) = slotBounds()
+        val slot = ch.fasrv.fanotes.desk.barSlotWidth(end, start, 0, dp(ch.fasrv.fanotes.desk.TOOLBAR_SLOT_GAP_DP))
+        return ch.fasrv.fanotes.desk.penPillFitsRow(slot, dp(ch.fasrv.fanotes.desk.PEN_PILL_MIN_SLOT_DP))
+    }
+
     private fun slotBounds(): Pair<Int, Int> {
         val at = IntArray(2)
         getLocationInWindow(at)
@@ -2215,7 +2226,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 rail.layoutParams = lp
             }
         } else {
-            val inRow = barPosition == ch.fasrv.fanotes.desk.ToolbarPosition.TOP && underTopRow()
+            val inRow = pillInRow()
             val free = if (inRow) {
                 val (start, end) = slotBounds()
                 ch.fasrv.fanotes.desk.barSlotWidth(end, start, 0, dp(ch.fasrv.fanotes.desk.TOOLBAR_SLOT_GAP_DP))
@@ -2223,7 +2234,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 width - 2 * barMargin
             }
             val wanted = tools.measuredWidth + toolbar.paddingLeft + toolbar.paddingRight
-            val w = minOf(wanted, free.coerceAtLeast(dp(120)))
+            val w = ch.fasrv.fanotes.desk.penPillWidth(wanted, free)
             val lp = toolbar.layoutParams as LayoutParams
             if (lp.width != w) {
                 lp.width = w
@@ -2263,7 +2274,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
     /** Origin of a bar of [w] x [h] px: in the host's top row for a top dock, else clear of that row. */
     private fun originFor(placement: ch.fasrv.fanotes.desk.ToolbarPlacement, w: Int, h: Int): Pair<Int, Int> {
         val row = if (underTopRow()) slotRowPx else 0
-        if (placement.position == ch.fasrv.fanotes.desk.ToolbarPosition.TOP && row > 0) {
+        if (placement.position == ch.fasrv.fanotes.desk.ToolbarPosition.TOP && row > 0 && pillInRow()) {
             val (start, end) = slotBounds()
             val gap = dp(ch.fasrv.fanotes.desk.TOOLBAR_SLOT_GAP_DP)
             val slot = ch.fasrv.fanotes.desk.barSlotWidth(end, start, 0, gap)
@@ -2296,7 +2307,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 MotionEvent.ACTION_MOVE -> {
                     val (x, y) = ch.fasrv.fanotes.desk.clampToolbarOrigin(
                         (startX + event.rawX - downX).toInt(), (startY + event.rawY - downY).toInt(),
-                        width, height, bar.width, bar.height, 0,
+                        width, height, bar.width, bar.height, barMargin,
                     )
                     bar.translationX = x.toFloat()
                     bar.translationY = y.toFloat()
@@ -2305,9 +2316,13 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val at = IntArray(2)
                     getLocationOnScreen(at)
+                    // Fractions come from where the bar sits (below the host row, like [originFor]), the dock from the pointer.
+                    val row = if (underTopRow()) slotRowPx else 0
                     val placement = ch.fasrv.fanotes.desk.toolbarDrop(
-                        event.rawX - at[0], event.rawY - at[1], width, height,
+                        event.rawX - at[0], event.rawY - at[1], width, (height - row).coerceAtLeast(bar.height),
                         dp(ch.fasrv.fanotes.desk.TOOLBAR_DOCK_SNAP_DP), barMargin,
+                        barW = bar.width, barH = bar.height,
+                        originX = bar.translationX, originY = bar.translationY - row,
                     )
                     val cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL
                     // Rebuilding the bar removes the grip that is still handling this touch: do it after dispatch.
