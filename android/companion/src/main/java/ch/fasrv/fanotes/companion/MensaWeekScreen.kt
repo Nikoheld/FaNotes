@@ -80,7 +80,7 @@ fun MensaDishLine(menu: MensaMenu) {
 fun MensaWeekScreen(model: CompanionModel) {
     val zone = remember { ZoneId.of("Europe/Zurich") }
     val now = remember { LocalDateTime.now(zone) }
-    LaunchedEffect(Unit) { model.refreshMensa() }
+    PageLoadEffect { model.refreshMensa() }
     MensaWeekContent(model.mensa, now, LocalOnline.current, model.mensaRefreshing) { model.refreshMensa(force = true) }
 }
 

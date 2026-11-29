@@ -2,10 +2,16 @@
 package ch.fasrv.fanotes.companion
 
 import android.app.Activity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.snap
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
@@ -88,9 +94,27 @@ fun CompanionRoot(model: CompanionModel) {
     val savedScreens = rememberSaveableStateHolder()
     val barItems = presentedNavBar(model.desk.navBar, model.notesAccount)
     val barVisible = showsNavBar(route, model.plannerTasks, barItems)
-    BackHandler(route.page == Page.Editor || !model.atNavRoot()) {
-        if (route.page == Page.Editor) model.closeEditor() else model.back()
+    val motion = LocalKantiMotion.current
+    val gesture = remember { BackGesture() }
+    // Editor and file viewer are full-screen branches outside the page transition; they only get the gesture motion.
+    val inlinePage = (route.page == Page.Editor || route.page == Page.File) && model.notesAccount
+    val seek = remember(inlinePage) { SeekableTransitionState(route) }
+    LaunchedEffect(route) {
+        if (!inlinePage) seek.animateTo(route)
+        gesture.reset()
     }
+    // Enabled only while back has something to pop, so at the navigation root the system back-to-home preview runs.
+    PredictiveBackNav(
+        enabled = route.page == Page.Editor || !model.atNavRoot(),
+        reduced = motion.reduced,
+        gesture = gesture,
+        seek = seek,
+        route = { model.route },
+        isInline = { (it.page == Page.Editor || it.page == Page.File) && model.notesAccount },
+        preview = model::backPreview,
+        pop = { if (model.route.page == Page.Editor) model.closeEditor() else model.back() },
+        onNavMove = { model.navMove = NavMove.Back },
+    )
     var create by rememberSaveable { mutableStateOf<String?>(null) }
     var noteName by rememberSaveable { mutableStateOf(false) }
     var taskForm by rememberSaveable { mutableStateOf(false) }
@@ -101,13 +125,13 @@ fun CompanionRoot(model: CompanionModel) {
     }
     if (route.page == Page.Editor && model.notesAccount) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets.safeDrawing, containerColor = MaterialTheme.colorScheme.background) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { NoteEditorScreen(model) }
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) { PredictiveBackBox(gesture) { NoteEditorScreen(model) } }
         }
         return
     }
     if (route.page == Page.File && model.notesAccount) {
         Scaffold(snackbarHost = { SnackbarHost(snackbar) }, contentWindowInsets = WindowInsets.safeDrawing, containerColor = MaterialTheme.colorScheme.background) { padding ->
-            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) { FileViewerScreen(model) }
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) { PredictiveBackBox(gesture) { FileViewerScreen(model) } }
         }
         return
     }
@@ -123,7 +147,6 @@ fun CompanionRoot(model: CompanionModel) {
             else -> create = "choose"
         }
     }
-    val motion = LocalKantiMotion.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
         val primary = barVisible
@@ -190,18 +213,26 @@ fun CompanionRoot(model: CompanionModel) {
                             Box(Modifier.padding(horizontal = Space.page, vertical = 8.dp)) { InfoBanner(if (model.notesAccount) t(R.string.library_needs_attention) else t(R.string.tasks_and_calendar_need_attention), shownText(error), t(R.string.try_again), true, onAction = model::reload) }
                         }
                         Box(Modifier.weight(1f)) {
-                            AnimatedContent(
-                                targetState = route,
+                            rememberTransition(seek, "Screen transition").AnimatedContent(
                                 transitionSpec = {
                                     if (motion.reduced) EnterTransition.None togetherWith ExitTransition.None
+                                    else if (gesture.predictive) (EnterTransition.None togetherWith ExitTransition.None).apply { targetContentZIndex = -1f }
                                     else when (model.navMove) {
                                         NavMove.Forward -> (slideInHorizontally(tween(240, easing = KantiEase)) { it / 8 } + fadeIn(tween(200, easing = KantiEase))) togetherWith fadeOut(tween(90))
                                         NavMove.Back -> fadeIn(tween(200, delayMillis = 40)) togetherWith (slideOutHorizontally(tween(200, easing = KantiEase)) { it / 8 } + fadeOut(tween(150)))
                                         NavMove.Tab -> fadeIn(tween(170, delayMillis = 50)) togetherWith fadeOut(tween(90))
                                     }.using(SizeTransform(clip = false))
                                 },
-                                label = "Screen transition",
                             ) { current ->
+                            // Progress of this page leaving: 0 while shown, 1 once gone. Only moves for a predictive pop.
+                            val leaving by transition.animateFloat(
+                                transitionSpec = { if (gesture.predictive) tween(BACK_TRANSITION_MS, easing = LinearEasing) else snap() },
+                                label = "Back leave",
+                            ) { if (it == EnterExitState.PostExit) 1f else 0f }
+                            val peeked = gesture.predictive && current != route
+                            val surface = MaterialTheme.colorScheme.background
+                            Box(if (gesture.predictive) Modifier.predictiveBackLayer({ gesture.edge }, { leaving }).drawBehind { drawRect(surface) } else Modifier) {
+                            CompositionLocalProvider(LocalPagePeek provides peeked) {
                             savedScreens.SaveableStateProvider("${current.destination}:${current.page}:${if (current.page == Page.Course) model.focusCourseId else ""}") {
                             when (current.page) {
                                 Page.Search -> CompanionSearchScreen(model)
@@ -222,6 +253,8 @@ fun CompanionRoot(model: CompanionModel) {
                                     Destination.Notes -> if (model.notesAccount) NotesScreen(model) else TodayScreen(model)
                                     Destination.School -> SchoolScreen(model)
                                 }
+                            }
+                            }
                             }
                             }
                             }
