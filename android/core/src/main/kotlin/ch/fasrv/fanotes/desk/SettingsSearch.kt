@@ -114,6 +114,10 @@ fun settingsNavGroups(items: List<SettingsNavItem> = SETTINGS_NAV): List<Pair<St
 
 /** Nav metrics from `.settings-nav`. The later pass paints the active row as panel-active. */
 const val SETTINGS_NAV_ROW_DP = 43
+/** A page row in the nav: one line (icon + title), no subtitle and no category header. */
+const val SETTINGS_NAV_PAGE_ROW_DP = 36
+/** Space above and below the thin divider between two groups. */
+const val SETTINGS_NAV_DIVIDER_PAD_DP = 4
 const val SETTINGS_NAV_RADIUS_DP = 9
 const val SETTINGS_NAV_LABEL_WEIGHT = 650
 const val SETTINGS_NAV_GROUP_WEIGHT = 750

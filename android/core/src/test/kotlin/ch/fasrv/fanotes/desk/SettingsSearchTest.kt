@@ -36,6 +36,13 @@ class SettingsSearchTest {
         assertEquals("Stift & Erkennung", SETTINGS_NAV.first { it.id == "drawing" }.label)
         assertEquals("Dateien & Vault", SETTINGS_NAV.first { it.id == "files" }.label)
         assertEquals(43, SETTINGS_NAV_ROW_DP)
+        // Compact nav: one 36 dp line per page, thin dividers between groups, so every page fits an 800 dp tablet
+        // together with the brand and search field (about 160 dp) and the footer (47 dp).
+        assertEquals(36, SETTINGS_NAV_PAGE_ROW_DP)
+        val navHeight = SETTINGS_NAV.size * SETTINGS_NAV_PAGE_ROW_DP + (settingsNavGroups().size - 1) * (2 * SETTINGS_NAV_DIVIDER_PAD_DP + 1)
+        assertTrue(navHeight + 160 + SETTINGS_FOOTER_DP <= 800, "nav needs $navHeight dp")
+        // Subtitles are not shown any more but stay available for the tooltip and the search.
+        assertTrue(SETTINGS_NAV.all { it.detail.isNotBlank() })
         assertEquals(9, SETTINGS_NAV_RADIUS_DP)
         assertEquals(650, SETTINGS_NAV_LABEL_WEIGHT)
         assertEquals(750, SETTINGS_NAV_GROUP_WEIGHT)
