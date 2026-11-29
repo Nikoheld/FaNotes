@@ -740,6 +740,15 @@ export class SyncEngine {
     throw new Error('Bitte das Passwort angeben.')
   }
 
+  /**
+   * The signed-in account's session as HTTP headers, for APIs that prove the account's username (link shares, the
+   * public profile). Null when signed out.
+   */
+  authHeaders(): Record<string, string> | null {
+    if (!this.session?.token) return null
+    return { Authorization: `Bearer ${this.session.token}`, 'X-FaNotes-Account': this.session.accountId }
+  }
+
   private loginIdentifier() {
     if (!this.session) throw new Error('Nicht angemeldet.')
     return this.session.username ? { username: this.session.username } : { email: this.session.email }

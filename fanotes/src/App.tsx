@@ -113,6 +113,7 @@ import { WorkRequestsClient } from './lib/workRequests'
 import { failedLabel, syncStatusLabel } from './lib/sync/status'
 import { SharePresence, type SharePeople } from './components/SharePresence'
 import type { SettingsSection } from './components/SettingsModal'
+import { desktopThemeUsable, useDesktopTheme } from './lib/desktopTheme'
 import { ProfileOverviewPublisher } from './components/ProfileOverviewPublisher'
 import { createAddonFetchText, createAddonStoragePort } from './lib/addons/storagePort'
 import type { AddonPromptRequest } from './components/addons/AddonPromptDialog'
@@ -142,7 +143,7 @@ import {
   type PageStatsSession,
 } from './lib/pageStats'
 import { clearNoteTextFieldRescue, readNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
-import { chooseRestoredNote, collectNotePaths } from './lib/lastOpenNote'
+import { chooseRestoredNote, collectNotePaths, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
 import { headingFoldKey, headingFoldScope, pruneHeadingFolds, remapHeadingFolds } from './lib/headingFolds'
 import { chooseStartSurface } from './lib/dashboardLayout'
 import {
@@ -261,7 +262,7 @@ import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform } from './defaults'
 import { assignShareVault, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
-import { claimUsername, createFetchProfilePort, createProfileOwnerId, isProfileOwnerId, normalizeUsername, ProfileRequestError } from './lib/sync/profile'
+import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
 import { PaperStylePicker } from './components/PaperStylePicker'
@@ -329,7 +330,7 @@ import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } fr
 import { bestContrastText, ensureReadableColor } from './lib/colorContrast'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
-import type { AppSettings, BootstrapData, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
+import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
 let loadedDrawingBoard: typeof import('./components/DrawingBoard').DrawingBoard | null = null
@@ -817,9 +818,12 @@ const hexRgb = (hex: string) => {
   return `${(parsed >> 16) & 255}, ${(parsed >> 8) & 255}, ${parsed & 255}`
 }
 
-const effectiveTheme = (settings: AppSettings, systemDark: boolean) => settings.theme === 'system'
-  ? (systemDark ? 'dark' : 'light')
-  : settings.theme
+const effectiveTheme = (settings: AppSettings, systemDark: boolean, desktop?: DesktopThemeState | null) => {
+  if (settings.theme === 'hyprland') return desktopThemeUsable(desktop) ? 'hyprland' : (systemDark ? 'dark' : 'light')
+  return settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
+}
+const isLightTheme = (theme: string, desktop?: DesktopThemeState | null) =>
+  theme === 'hyprland' ? Boolean(desktop && !desktop.dark) : LIGHT_THEMES.includes(theme)
 
 const THEME_CONTRAST_SURFACES: Record<string, string[]> = {
   dark: ['#191919', '#202020', '#202020', '#2f2f2f', '#3a3a3a'],
@@ -1182,6 +1186,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const rolledBackNoteRef = useRef<string | null>(null)
   const secureSettingsLoadRef = useRef<Promise<void> | null>(null)
   const systemDark = useSystemDark()
+  const desktopTheme = useDesktopTheme(settings.theme === 'hyprland')
 
   useEffect(() => {
     const root = document.documentElement
@@ -2076,6 +2081,8 @@ export default function App({ startupBootstrap }: AppProps) {
 
   /** Read a note into a tab record without activating it. */
   const readNoteTab = useCallback(async (path: string): Promise<NoteTab> => {
+    // Never ask the main process to read a picture, an Office file or a search file as a note.
+    if (!isOpenableNotePath(path)) throw new Error('Diese Datei lässt sich nicht als Notiz öffnen.')
     const pdfNote = isPdfNotePath(path)
     let content = ''
     if (pdfNote) {
@@ -2245,6 +2252,10 @@ export default function App({ startupBootstrap }: AppProps) {
         officeBusyRef.current = null
         setOfficeBusy(null)
       }
+    }
+    if (!isOpenableNotePath(path)) {
+      toast('Diese Datei lässt sich nicht als Notiz öffnen.', 'info')
+      return false
     }
     const session = vaultSessionGenerationRef.current
     const structureRevision = vaultStructureRevisionRef.current
@@ -3221,8 +3232,10 @@ export default function App({ startupBootstrap }: AppProps) {
       vaultId: () => sync.vaultId(),
       readState: (id) => sync.readState(id),
       writeState: (id, json) => sync.writeState(id, json),
-      readFile: (path) => window.fanotes.readFile(path).catch(() => null),
+      // A binding to something that is not a text note (a moved or renamed file) is left alone, never read.
+      readFile: (path) => (isTextNotePath(path) ? window.fanotes.readFile(path).catch(() => null) : Promise.resolve(null)),
       writeFile: async (path, text) => {
+        if (!isTextNotePath(path)) return
         publicShareDepsRef.current.noteOwnWrite(path, stripFamdPayload(text))
         await window.fanotes.writeFile(path, text)
       },
@@ -3232,11 +3245,9 @@ export default function App({ startupBootstrap }: AppProps) {
         syncEngine.notifyLocalChange()
       },
       onStopped: (binding) => publicShareDepsRef.current.toast(uiText(`Die Freigabe von „${fileName(binding.vaultPath)}“ wurde beendet. Die Notiz bleibt bei dir.`, `The share of “${fileName(binding.vaultPath)}” was stopped. You keep the note.`), 'info'),
-      identity: () => {
-        const name = normalizeUsername(settingsRef.current.profileUsername)
-        const ownerId = settingsRef.current.profileOwnerId
-        return name && isProfileOwnerId(ownerId) ? { name, account: name, ownerId } : null
-      },
+      identity: () => shareIdentityFor(syncEngine.getState().account, settingsRef.current),
+      legacyIdentity: () => legacyShareIdentity(settingsRef.current),
+      authHeaders: () => syncEngine.authHeaders(),
     })
     return () => { publicShareLive.detach() }
   }, [liveEnabled, bootstrap?.vaultPath])
@@ -4826,19 +4837,31 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [stopRemoteSupport, syncPublishedHomework, toast])
   applySettingsRef.current = applySettings
 
-  /** The FaNotes username for an editable share; asks for one (claimed on the server, unique) when there is none. */
+  /**
+   * The username for an editable share: the account's when signed in, otherwise this device's own name (kept only
+   * in the settings). Asks once when there is none; an account without a username claims it on the account.
+   */
   const requireShareUsername = useCallback((purpose: 'owner' | 'join'): Promise<PublicShareIdentity | null> => {
-    const name = normalizeUsername(settingsRef.current.profileUsername)
-    const ownerId = settingsRef.current.profileOwnerId
-    if (name && isProfileOwnerId(ownerId)) return Promise.resolve({ name, account: name, ownerId })
+    const identity = shareIdentityFor(syncEngine.getState().account, settingsRef.current)
+    if (identity) return Promise.resolve(identity)
     return new Promise((resolve) => setShareUsernameAsk({ purpose, resolve }))
   }, [])
 
   const claimShareUsername = useCallback(async (draft: string): Promise<PublicShareIdentity> => {
-    const ownerId = isProfileOwnerId(settingsRef.current.profileOwnerId) ? settingsRef.current.profileOwnerId : createProfileOwnerId()
-    const claimed = await claimUsername({ username: draft, ownerId, port: createFetchProfilePort() })
-    applySettings({ ...settingsRef.current, profileOwnerId: ownerId, profileUsername: claimed.username, profilePublic: claimed.public })
-    return { name: claimed.username, account: claimed.username, ownerId }
+    const name = draft.trim()
+    const problem = deviceUsernameProblem(name)
+    if (problem) throw new Error(problem)
+    const account = syncEngine.getState().account
+    if (account) {
+      // Signed in without a username: it belongs to the account from now on (unique, the same on every device).
+      await syncEngine.claimUsername(name)
+      if (!deviceUsernameOf(settingsRef.current)) applySettings({ ...settingsRef.current, deviceUsername: name })
+    } else {
+      applySettings({ ...settingsRef.current, deviceUsername: name })
+    }
+    const identity = shareIdentityFor(syncEngine.getState().account, { ...settingsRef.current, deviceUsername: name })
+    if (!identity) throw new Error('Der Benutzername konnte nicht gespeichert werden.')
+    return identity
   }, [applySettings])
 
   /** The owner's notes of a new editable share are edited live from now on. */
@@ -4985,15 +5008,13 @@ export default function App({ startupBootstrap }: AppProps) {
   const adoptedSharesRef = useRef(new Set<string>())
   useEffect(() => {
     if (!liveEnabled || !bootstrap?.vaultPath) return undefined
-    const name = normalizeUsername(settings.profileUsername)
-    const ownerId = settings.profileOwnerId
-    const identity = name && isProfileOwnerId(ownerId) ? { name, account: name, ownerId } : null
+    const identity = shareIdentityFor(syncState.account, settings)
     let cancelled = false
     void publicShareLive.ready().then(async () => {
       const vaultId = await currentShareVaultId().catch(() => null)
       if (cancelled || !vaultId) return
       const readLocal = async (path: string) => {
-        const file = await window.fanotes.readFile(path).catch(() => null)
+        const file = isTextNotePath(path) ? await window.fanotes.readFile(path).catch(() => null) : null
         return typeof file === 'string' ? stripFamdPayload(file) : null
       }
       const claimed: string[] = []
@@ -5032,7 +5053,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     })
     return () => { cancelled = true }
-  }, [applySettings, bootstrap?.vaultPath, liveEnabled, settings.shareRecent, settings.profileUsername, settings.profileOwnerId])
+  }, [applySettings, bootstrap?.vaultPath, liveEnabled, settings.shareRecent, settings.profileUsername, settings.profileOwnerId, settings.deviceUsername, syncState.account?.username])
 
   // Handwriting and text boxes of a live-bound note keep the share's own merge (the text is live).
   useEffect(() => {
@@ -6802,7 +6823,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'sidebar', label: 'Dateileiste umschalten', group: 'Ansicht', icon: <PanelLeftClose size={15} />, run: () => setSidebarVisible((value) => !value) },
     { id: 'inspector', label: 'Gliederung umschalten', group: 'Ansicht', icon: <PanelRightClose size={15} />, run: () => setInspectorVisible((value) => !value) },
     { id: 'shortcuts', label: 'Tastenkürzel anzeigen', detail: 'Alle Kürzel durchsuchen', shortcut: 'Ctrl /', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht tasten', icon: <Keyboard size={15} />, run: () => { setPaletteMode('shortcuts'); setPaletteOpen(true) } },
-    { id: 'toggle-theme', label: LIGHT_THEMES.includes(effectiveTheme(settings, systemDark)) ? 'Dunkles Design' : 'Helles Design', detail: 'Zwischen hell und dunkel wechseln', group: 'Ansicht', keywords: 'theme design dunkel hell dark light modus', icon: <Sun size={15} />, run: () => applySettings({ ...settingsRef.current, theme: LIGHT_THEMES.includes(effectiveTheme(settingsRef.current, systemDark)) ? 'dark' : 'light' }) },
+    { id: 'toggle-theme', label: isLightTheme(effectiveTheme(settings, systemDark, desktopTheme), desktopTheme) ? 'Dunkles Design' : 'Helles Design', detail: 'Zwischen hell und dunkel wechseln', group: 'Ansicht', keywords: 'theme design dunkel hell dark light modus', icon: <Sun size={15} />, run: () => applySettings({ ...settingsRef.current, theme: isLightTheme(effectiveTheme(settingsRef.current, systemDark, desktopTheme), desktopTheme) ? 'dark' : 'light' }) },
     ...(window.fanotes.uiZoom ? [
       { id: 'ui-zoom-in', label: 'Oberfläche vergrößern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom größer schrift oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('in') } },
       { id: 'ui-zoom-out', label: 'Oberfläche verkleinern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom kleiner schrift oberfläche interface', icon: <ZoomOut size={15} />, run: () => { void window.fanotes.uiZoom?.('out') } },
@@ -6810,14 +6831,14 @@ export default function App({ startupBootstrap }: AppProps) {
     ] : []),
     { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Ctrl ,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
     ...(syncApi && syncState.account ? [{ id: 'sync-now', label: 'Jetzt synchronisieren', detail: syncStatusLabel(syncState), group: 'FaNotes', keywords: 'sync synchronisieren cloud server geräte', icon: <Cloud size={15} />, run: () => { void syncEngine.syncNow('manual') } }] : []),
-    ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Sync-Einstellungen' : 'Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
+    ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Konto & Sync' : 'Anmelden & Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login profil benutzername username', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
     { id: 'addon-store', label: 'Add-on-Store', detail: 'Add-ons aus GitHub entdecken, installieren und verwalten', group: 'FaNotes', keywords: 'addon add-on plugin erweiterung store extension', icon: <Puzzle size={15} />, run: () => setAddonStoreOpen(true) },
     ...addonPaletteActions,
     { id: 'reveal', label: isWeb ? 'Notiz herunterladen' : 'Im Dateimanager zeigen', detail: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der geöffneten Notiz öffnen', group: 'Dateien', keywords: 'ordner explorer finder dateimanager download export', icon: isWeb ? <Download size={15} /> : <FolderOpen size={15} />, run: () => { if (activePath) void window.fanotes.revealInFolder(activePath) } },
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme])
+  ], [whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is
@@ -7406,7 +7427,8 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [importImageBytes, toast])
 
-  const theme = effectiveTheme(settings, systemDark)
+  const theme = effectiveTheme(settings, systemDark, desktopTheme)
+  const desktopVars = theme === 'hyprland' ? desktopTheme?.vars ?? null : null
   const cssVars = useMemo(() => {
     const contrastSurface = THEME_CONTRAST_SURFACES[theme] ?? THEME_CONTRAST_SURFACES.dark
     return {
@@ -7429,8 +7451,10 @@ export default function App({ startupBootstrap }: AppProps) {
       ...(clampPaperSquareMm(settings.paperSquareMm) > 0
         ? { '--paper-square-size': `${paperSquarePx(paperSheetPx(settings.contentWidth, settings.readableLineLength), clampPaperSquareMm(settings.paperSquareMm))}px` }
         : {}),
+      // "Desktop (Hyprland)": the palette of the desktop replaces the accent and every colour token of the theme.
+      ...(desktopVars ?? {}),
     } as React.CSSProperties
-  }, [settings, sidebarVisible, theme])
+  }, [settings, sidebarVisible, theme, desktopVars])
 
   // Remembered for public/boot-theme.js so the next start paints the right background before React mounts.
   useEffect(() => {
@@ -7481,7 +7505,7 @@ export default function App({ startupBootstrap }: AppProps) {
     )
   }
   if (bootstrap.onboardingRequired) return (
-    <div className={`app-shell first-run-shell theme-${theme} background-${settings.workspaceBackground} ${settings.reduceMotion ? 'no-motion' : ''}`} style={cssVars}>
+    <div className={`app-shell first-run-shell theme-${theme}${theme === 'hyprland' && desktopTheme && !desktopTheme.dark ? ' theme-hyprland-light' : ''} background-${settings.workspaceBackground} ${settings.reduceMotion ? 'no-motion' : ''}`} style={cssVars}>
       {snowLayerActive(theme) ? <SnowLayer reduceMotion={settings.reduceMotion} /> : null}
       {sanitizeCustomCss(settings.customCss) && <style>{sanitizeCustomCss(settings.customCss)}</style>}
       <Suspense fallback={<div className="fatal-screen"><section className="fatal-card"><LoaderCircle className="spin" color="var(--accent)" /><h1>Fächerauswahl wird geladen …</h1></section></div>}>
@@ -7493,7 +7517,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const sideToolbar = editorToolbarVisible && settings.toolbarPosition === 'side'
 
   return (
-    <div className={`app-shell theme-${theme} background-${settings.workspaceBackground} ${focusMode ? 'focus-mode' : ''} ${toolbarFullscreen ? 'toolbar-fullscreen' : ''} ${settings.compactMode ? 'compact' : ''} ${settings.reduceMotion ? 'no-motion' : ''} ${settings.glassEffects ? 'with-glass' : 'no-glass'}`} style={cssVars}>
+    <div className={`app-shell theme-${theme}${theme === 'hyprland' && desktopTheme && !desktopTheme.dark ? ' theme-hyprland-light' : ''} background-${settings.workspaceBackground} ${focusMode ? 'focus-mode' : ''} ${toolbarFullscreen ? 'toolbar-fullscreen' : ''} ${settings.compactMode ? 'compact' : ''} ${settings.reduceMotion ? 'no-motion' : ''} ${settings.glassEffects ? 'with-glass' : 'no-glass'}`} style={cssVars}>
       {snowLayerActive(theme) ? <SnowLayer reduceMotion={settings.reduceMotion} /> : null}
       {sanitizeCustomCss(settings.customCss) && <style>{sanitizeCustomCss(settings.customCss)}</style>}
       <nav className="ribbon" aria-label="Hauptnavigation">
@@ -8396,7 +8420,7 @@ export default function App({ startupBootstrap }: AppProps) {
       )}
       {whatsNew.openVersion && <Suspense fallback={null}><SafeBoundary name="Neuigkeiten"><WhatsNewCard version={whatsNew.openVersion} onClose={whatsNew.close} /></SafeBoundary></Suspense>}
       {paletteOpen && <Suspense fallback={null}><SafeBoundary name="Befehlspalette"><CommandPalette actions={paletteMode === 'shortcuts' ? shortcutOverviewActions : paletteActions} mode={paletteMode} rankNotes={rankNotesForPalette} activePath={activePath} onOpenNote={(path) => void openNote(path)} onOpenNoteInSplit={(path) => void openInSplit(path)} onClose={closePalette} /></SafeBoundary></Suspense>}
-      <ProfileOverviewPublisher settings={settings} />
+      <ProfileOverviewPublisher settings={settings} account={syncState.account} authHeaders={() => syncEngine.authHeaders()} />
       {storyImportParent !== undefined && <Suspense fallback={null}><SafeBoundary name="Import" fallbackTitle="Der Import ist abgestürzt"><StoryImportDialog onImport={(story) => importStoryFile(story)} onClose={() => setStoryImportParent(undefined)} /></SafeBoundary></Suspense>}
       {writingPath && (
         <Suspense fallback={<div className="editor-module-loading"><LoaderCircle className="spin" size={20} /><span>Schreibmodus wird geladen …</span></div>}>
@@ -8439,7 +8463,8 @@ export default function App({ startupBootstrap }: AppProps) {
       {shareUsernameAsk && (
         <ShareUsernameDialog
           purpose={shareUsernameAsk.purpose}
-          initial={settings.profileUsername}
+          initial={deviceUsernameOf(settings)}
+          signedIn={Boolean(syncState.account)}
           onClaim={claimShareUsername}
           onDone={(identity) => {
             const ask = shareUsernameAsk

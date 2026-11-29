@@ -53,7 +53,7 @@ const openSync = async (page) => {
   await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {})
   await page.keyboard.press('Control+,')
   await page.waitForSelector('.settings-nav', { timeout: 15_000 })
-  await page.locator('.settings-nav button[aria-label="Sync"]').first().click()
+  await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
   await sleep(500)
 }
 const register = async (page, name) => {
@@ -113,7 +113,7 @@ const only = process.env.FANOTES_STOP_ONLY
 if (!only || only === 'logout') await run('logout', async (page, site, log) => {
   await openSync(page)
   await register(page, 'stop.logout')
-  ok('account created', await waitFor(async () => (await signedInAs(page)) === 'stop.logout', 'signed in', 90_000))
+  ok('account created', await waitFor(async () => (await toggle(page).count()) > 0, 'signed in', 90_000))
   await clickToggle(page)
   ok('the initial upload is running', await waitFor(() => fileOps(log).filter((entry) => entry.method === 'PUT').length >= 20, 'uploads running', 60_000))
   const clickedAt = Date.now()
@@ -124,7 +124,7 @@ if (!only || only === 'logout') await run('logout', async (page, site, log) => {
   })
   await domClick(page, 'button', 'Abmelden')
   const label = await page.locator('.sync-status-card').innerText().catch(() => '')
-  ok('signed out', await waitFor(async () => (await page.locator('.sync-mode-switch').count()) === 1 && (await signedInAs(page)) === null, 'signed out', 30_000))
+  ok('signed out', await waitFor(async () => (await page.locator('.sync-mode-switch').count()) === 1 && (await toggle(page).count()) === 0, 'signed out', 30_000))
   const signedOutAt = await page.evaluate(() => window.__signedOutAt)
   if (process.env.FANOTES_STOP_DEBUG) console.log(log.filter((entry) => entry.start >= clickedAt - 500).map((entry) => `${entry.start - clickedAt}..${entry.end - clickedAt} ${entry.method} ${entry.path.slice(0, 30)}`).join('\n'), `signedOut +${signedOutAt - clickedAt}`)
   const after = fileOps(log, clickedAt)
@@ -142,7 +142,7 @@ if (!only || only === 'logout') await run('logout', async (page, site, log) => {
 if (!only || only === 'disable') await run('disable', async (page, site, log) => {
   await openSync(page)
   await register(page, 'stop.disable')
-  ok('account created', await waitFor(async () => (await signedInAs(page)) === 'stop.disable', 'signed in', 90_000))
+  ok('account created', await waitFor(async () => (await toggle(page).count()) > 0, 'signed in', 90_000))
   await clickToggle(page)
   ok('the initial upload is running', await waitFor(() => fileOps(log).filter((entry) => entry.method === 'PUT').length >= 20, 'uploads running', 60_000))
   if (process.env.FANOTES_STOP_DEBUG) console.log('PAGE', (await page.locator('body').innerText().catch(() => '')).replace(/\s+/gu, ' ').slice(0, 600))
