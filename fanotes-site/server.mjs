@@ -6,7 +6,7 @@ import { extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { handleBackupRequest, initializeBackupService } from './backup-service.mjs'
 import { handleHomeworkRequest } from './homework-api.mjs'
-import { handleShareRequest } from './share-api.mjs'
+import { flushShareLive, handleShareRequest, releaseShareLive } from './share-api.mjs'
 import { handleProfileRequest } from './profile-api.mjs'
 import { handleRemoteSupportRequest } from './remote-support-api.mjs'
 import { handleBugReportRequest } from './bug-report-api.mjs'
@@ -776,6 +776,12 @@ server.listen(PORT, HOST, () => {
   schulnetz.start()
 })
 
-const shutdown = () => server.close(() => process.exit(0))
+// Live share text goes into the records and open long polls are answered, so close() does not wait for them.
+const shutdown = () => {
+  void flushShareLive().catch(() => undefined).finally(() => {
+    releaseShareLive()
+    server.close(() => process.exit(0))
+  })
+}
 process.on('SIGTERM', shutdown)
 process.on('SIGINT', shutdown)

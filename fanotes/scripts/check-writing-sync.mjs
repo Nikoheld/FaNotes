@@ -288,6 +288,29 @@ try {
     dispose(list)
   })
 
+  await check('a save made while the merge waits on the server download is not overwritten (Y6)', async () => {
+    const list = await devices('Laptop', 'Tablet')
+    const [A] = list
+    await seed(list)
+    const broken = A.host.json(SCENE)
+    broken.paragraphs = broken.paragraphs.slice(0, 1)
+    A.host.put(SCENE, `${JSON.stringify(broken)}\n`)
+    // No cached server version: the judgement downloads it, and a save lands meanwhile.
+    A.engine.storyBases.clear()
+    const download = A.engine.api.download.bind(A.engine.api)
+    let saved = false
+    A.engine.api.download = async (...args) => {
+      const result = await download(...args)
+      if (!saved) { saved = true; edit(A, (scene) => setText(scene, 'para000001', 'Zwischendurch gespeichert.')) }
+      return result
+    }
+    await syncAll(list, 3)
+    assert.ok(saved, 'the hook ran')
+    assert.ok(liveTexts(A).includes('Zwischendurch gespeichert.'), 'the save made meanwhile survives')
+    assert.equal(liveTexts(A).length, 6, 'the missing paragraphs still came back')
+    dispose(list)
+  })
+
   await check('manifest: binder edits on two devices merge; unknown fields survive', async () => {
     const list = await devices('Laptop', 'Tablet')
     const [A, B] = list

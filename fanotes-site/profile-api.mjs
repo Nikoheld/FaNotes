@@ -131,6 +131,17 @@ export const normalizeUsername = (raw) => {
   return name
 }
 
+/**
+ * True when `ownerId` is the secret that claimed `username` (the profile's owner). Lets other parts of the
+ * site (an editable share's editor list) trust a username without an account or e-mail.
+ */
+export const verifyProfileOwner = async (username, ownerId) => {
+  const name = normalizeUsername(username)
+  if (!name || typeof ownerId !== 'string' || !OWNER_PATTERN.test(ownerId)) return false
+  const record = await readRecord(name)
+  return Boolean(record && record.ownerId === ownerId)
+}
+
 const publicOrigin = () => (process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch').replace(/\/$/u, '')
 
 const profilePath = (username) => `/user/${username}`

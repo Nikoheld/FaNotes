@@ -41,6 +41,12 @@ export const inlineRuns = (source: string, base: { bold?: boolean; italic?: bool
     let last = 0
     for (const match of text.matchAll(INLINE)) {
       const at = match.index ?? 0
+      // CommonMark: `_` inside a word is no emphasis ("my_var_name"); the text stays literal.
+      if (match[1] === '___' || match[3] === '__' || match[5] === '_') {
+        const before = text[at - 1]
+        const after = text[at + match[0].length]
+        if ((before && /[\p{L}\p{N}]/u.test(before)) || (after && /[\p{L}\p{N}]/u.test(after))) continue
+      }
       push(text.slice(last, at), flags)
       last = at + match[0].length
       if (match[1]) {

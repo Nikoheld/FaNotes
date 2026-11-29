@@ -13,6 +13,21 @@ const TASK_FIELDS = Object.freeze([
 ])
 
 const rateWindows = new Map()
+// One write at a time per channel: every change reads the record, edits it and writes it back, so two overlapping
+// requests would lose one of the changes (or put an old secret record back).
+const channelLocks = new Map()
+const lockChannel = async (channelId) => {
+  const previous = channelLocks.get(channelId) ?? Promise.resolve()
+  let release
+  const mine = new Promise((resolveLock) => { release = resolveLock })
+  const tail = previous.then(() => mine)
+  channelLocks.set(channelId, tail)
+  await previous
+  return () => {
+    release()
+    if (channelLocks.get(channelId) === tail) channelLocks.delete(channelId)
+  }
+}
 const DUMMY_HOMEWORK_SALT = randomBytes(16).toString('base64')
 const DUMMY_HOMEWORK_HASH = randomBytes(32).toString('base64')
 
@@ -75,8 +90,14 @@ export const verifyHomeworkSecret = async (secret, record) => {
   }
 }
 
-const isIsoDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value)
-const isIsoTime = (value) => typeof value === 'string' && /^\d{2}:\d{2}$/u.test(value)
+const isIsoDate = (value) => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false
+  const [year, month, day] = value.split('-').map(Number)
+  const parsed = new Date(Date.UTC(year, month - 1, day))
+  // 2026-02-31 would roll over to March: only dates that exist are accepted.
+  return year >= 1 && parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day
+}
+const isIsoTime = (value) => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(value)
 
 export const sanitizeHomeworkApiTask = (raw) => {
   if (!raw || typeof raw !== 'object') return null
@@ -265,7 +286,16 @@ export const handleHomeworkRequest = async (request, response, url) => {
   const taskId = taskMatch?.[2]
   if (!CHANNEL_PATTERN.test(channelId)) return false
 
+  let releaseChannel = null
   try {
+    let bodyCache = null
+    const bodyOf = () => (bodyCache ??= readJsonBody(request))
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
+      // The body is read before the lock is taken, so a slow sender cannot hold up the channel's other writes.
+      bodyCache = readJsonBody(request)
+      await bodyCache.catch(() => undefined)
+      releaseChannel = await lockChannel(channelId)
+    }
     if (request.method === 'OPTIONS') {
       response.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
@@ -298,7 +328,7 @@ export const handleHomeworkRequest = async (request, response, url) => {
     if (tasksMatch && request.method === 'POST') {
       rateLimit(`hw-post:${clientAddress(request)}`, 40, 60_000)
       const record = await requireEnabledAuth()
-      const created = applyHomeworkTaskCreate(record.tasks, await readJsonBody(request))
+      const created = applyHomeworkTaskCreate(record.tasks, await bodyOf())
       if (created.status >= 400) {
         writeJson(response, created.status, denyBody(created.error))
         return true
@@ -325,7 +355,7 @@ export const handleHomeworkRequest = async (request, response, url) => {
     if (taskMatch && request.method === 'PATCH') {
       rateLimit(`hw-patch:${clientAddress(request)}`, 40, 60_000)
       const record = await requireEnabledAuth()
-      const patched = applyHomeworkTaskPatch(record.tasks, taskId, await readJsonBody(request))
+      const patched = applyHomeworkTaskPatch(record.tasks, taskId, await bodyOf())
       if (patched.status >= 400) {
         writeJson(response, patched.status, denyBody(patched.error))
         return true
@@ -378,7 +408,7 @@ export const handleHomeworkRequest = async (request, response, url) => {
     if (request.method === 'PUT') {
       rateLimit(`hw-put:${clientAddress(request)}`, 20, 60_000)
       assertPublishOrigin(request)
-      const body = await readJsonBody(request)
+      const body = await bodyOf()
       const enabled = body.enabled === true
       const secret = typeof body.secret === 'string' ? body.secret : ''
       const existing = await readRecord(channelId)
@@ -425,6 +455,7 @@ export const handleHomeworkRequest = async (request, response, url) => {
       return true
     }
     throw error
+  } finally {
+    releaseChannel?.()
   }
 }
-

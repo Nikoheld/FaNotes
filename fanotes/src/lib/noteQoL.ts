@@ -12,9 +12,9 @@ export const noteTitleFromPath = (relativePath: string) => {
   return name.replace(NOTE_EXTENSION, '')
 }
 
-/** `[[Title]]` for the note. Brackets and pipes in the title would break the link. */
+/** `[[Title]]` for the note. Brackets, pipes and `#` (the heading anchor separator: `[[C# Intro]]` would link note "C") in the title would break the link. */
 export const wikiLinkForNote = (relativePath: string) => {
-  const title = noteTitleFromPath(relativePath).replace(/[\[\]|]/g, ' ').replace(/\s+/g, ' ').trim()
+  const title = noteTitleFromPath(relativePath).replace(/[\[\]|#]/g, ' ').replace(/\s+/g, ' ').trim()
   return `[[${title || 'Notiz'}]]`
 }
 

@@ -1,12 +1,18 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { mergeShareNotes, sanitizeSharePersonName } from './share-edit.mjs'
+import { createShareLive, ShareLiveError } from './share-live.mjs'
+import { verifyProfileOwner } from './profile-api.mjs'
 
 // Public note links. This store is not vault sync (/api/v1/sync).
 // The link id is the capability: the desktop client uploads the readable
 // title, the markdown, and a public drawing of the handwriting. The browser
 // viewer reads the same record. Undo history is not accepted.
+//
+// Editable shares ("edit") are edited live: share-live.mjs keeps a Yjs document per note and writes
+// its text back into this record. Joining returns an editor token; a name that holds a token (or a
+// verified FaNotes username) cannot be used by somebody else on the same share.
 
 const SHARE_ROOT = resolve(process.env.FANOTES_SHARE_DIR || '/var/lib/fanotes-shares')
 const ID_PATTERN = /^[a-f0-9]{32}$/u
@@ -32,15 +38,16 @@ const withShareLock = (id, task) => {
 }
 
 class ShareApiError extends Error {
-  constructor(status, publicMessage) {
+  constructor(status, publicMessage, extra = {}) {
     super(publicMessage)
     this.status = status
     this.publicMessage = publicMessage
+    this.extra = extra
   }
 }
 
-const fail = (status, publicMessage) => {
-  throw new ShareApiError(status, publicMessage)
+const fail = (status, publicMessage, extra) => {
+  throw new ShareApiError(status, publicMessage, extra)
 }
 
 const clientAddress = (request) => {
@@ -292,7 +299,12 @@ const freshPresent = (present, now = Date.now()) => {
   return people
 }
 
-const editorRecords = (editors) => {
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,64}$/u
+const HASH_PATTERN = /^[a-f0-9]{64}$/u
+const tokenHash = (token) => createHash('sha256').update(token, 'utf8').digest('hex')
+
+/** The editor list as stored: names plus the hashes of their editor tokens. Never sent to anyone. */
+const storedEditors = (editors) => {
   if (!Array.isArray(editors)) return []
   const people = []
   for (const entry of editors) {
@@ -300,10 +312,42 @@ const editorRecords = (editors) => {
     const name = sanitizeSharePersonName(entry.name)
     if (!name || people.some((person) => person.name === name)) continue
     const account = sanitizeSharePersonName(entry.account)
-    people.push(account ? { name, account } : { name })
+    const tokens = Array.isArray(entry.tokens) ? entry.tokens.filter((hash) => typeof hash === 'string' && HASH_PATTERN.test(hash)).slice(-8) : []
+    people.push({
+      name,
+      ...(account ? { account } : {}),
+      ...(entry.verified === true ? { verified: true } : {}),
+      ...(tokens.length ? { tokens } : {}),
+    })
     if (people.length >= 80) break
   }
   return people
+}
+
+/** The editor list everybody may see: names (and the account name), no token hashes. */
+const editorRecords = (editors) => storedEditors(editors).map((person) => (
+  person.account ? { name: person.name, account: person.account } : { name: person.name }
+))
+
+const presentedToken = (request) => {
+  const value = request.headers['x-fanotes-share-token']
+  return typeof value === 'string' && TOKEN_PATTERN.test(value) ? value : ''
+}
+
+/** A name somebody holds: it has an editor token or a verified FaNotes username. */
+const isClaimed = (person) => Boolean(person && (person.verified || person.tokens?.length))
+
+const holdsToken = (person, token) => Boolean(person && token && person.tokens?.includes(tokenHash(token)))
+
+const editorForToken = (record, token) => (
+  token ? storedEditors(record?.editors).find((person) => holdsToken(person, token)) ?? null : null
+)
+
+/** Older clients send only a name: that still works for a name nobody holds a token for. */
+const mayActAs = (record, name, token) => {
+  const person = storedEditors(record.editors).find((entry) => entry.name === name)
+  if (!person) return false
+  return !isClaimed(person) || holdsToken(person, token)
 }
 
 const publicShareRecord = (record) => {
@@ -314,12 +358,20 @@ const publicShareRecord = (record) => {
   }
 }
 
-const sessionBody = (record) => ({
-  revision: Number.isInteger(record.revision) ? record.revision : 1,
-  notes: record.notes,
-  editors: editorRecords(record.editors),
-  present: freshPresent(record.present),
-})
+const sessionBody = (record) => {
+  const present = freshPresent(record.present)
+  // People editing live are in the note too; older clients list them from here.
+  const now = Date.now()
+  for (const name of typeof record.id === 'string' ? shareLive.presentNames(record.id) : []) {
+    if (!present.some((person) => person.name === name)) present.push({ name, clientId: `live-${present.length}`, seenAt: now })
+  }
+  return {
+    revision: Number.isInteger(record.revision) ? record.revision : 1,
+    notes: record.notes,
+    editors: editorRecords(record.editors),
+    present,
+  }
+}
 
 /**
  * The poll answer. A client that already holds `since` (the revision it last adopted) gets the people but not
@@ -343,7 +395,7 @@ const requireEditable = (record) => {
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Accept, Content-Type, X-FaNotes-Share',
+  'Access-Control-Allow-Headers': 'Accept, Content-Type, X-FaNotes-Share, X-FaNotes-Share-Token',
   'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
   'Access-Control-Max-Age': '600',
 }
@@ -362,9 +414,33 @@ const writeJson = (response, status, value, extraHeaders = {}) => {
 }
 
 const shareRoute = (pathname) => {
-  const match = /^\/api\/v1\/share\/([a-f0-9]{32})(?:\/(join|edit|presence|session))?$/u.exec(pathname)
+  const match = /^\/api\/v1\/share\/([a-f0-9]{32})(?:\/(join|edit|presence|session|watch|live\/poll|live\/state|live\/send))?$/u.exec(pathname)
   if (!match || !ID_PATTERN.test(match[1])) return null
   return { id: match[1], action: match[2] || '' }
+}
+
+const shareLive = createShareLive({ root: SHARE_ROOT, readRecord, writeRecord, withShareLock })
+const liveSweep = setInterval(() => { void shareLive.sweep().catch(() => undefined) }, 5 * 60_000)
+liveSweep.unref?.()
+
+/** Writes pending live text into the share records (on shutdown). */
+export const flushShareLive = () => shareLive.flushAll()
+
+/** Answers every open long poll and forgets the live state in memory (shutdown; tests use it as a restart). */
+export const releaseShareLive = () => shareLive._forget()
+
+const intParam = (url, name) => {
+  const raw = url.searchParams.get(name) ?? ''
+  return /^\d{1,12}$/u.test(raw) ? Number(raw) : 0
+}
+
+/** Aborted when the client goes away, so a long poll does not wait for nobody. */
+const closeSignal = (request, response) => {
+  const controller = new AbortController()
+  const abort = () => controller.abort()
+  request.once('aborted', abort)
+  response.once('close', abort)
+  return controller.signal
 }
 
 export const handleShareRequest = async (request, response, url) => {
@@ -386,7 +462,7 @@ export const handleShareRequest = async (request, response, url) => {
         const existing = await readRecord(id)
         if (existing?.stopped) fail(410, 'Diese Freigabe wurde beendet.')
         if (payload.mode === 'edit') {
-          payload.editors = editorRecords(existing?.editors)
+          payload.editors = storedEditors(existing?.editors)
           payload.present = freshPresent(existing?.present)
           payload.revision = Number.isInteger(existing?.revision) ? existing.revision : 1
           payload.history = Array.isArray(existing?.history) ? existing.history.slice(-4) : []
@@ -437,17 +513,80 @@ export const handleShareRequest = async (request, response, url) => {
       const name = sanitizeSharePersonName(body?.name)
       if (!name) fail(400, 'Ungültige Freigabe.')
       const account = sanitizeSharePersonName(body?.account)
-      const editors = await withShareLock(id, async () => {
+      const token = presentedToken(request)
+      // A FaNotes username proven by its owner secret: the same person may join from another device.
+      const verified = Boolean(account && account === name && await verifyProfileOwner(account, body?.ownerId))
+      const joined = await withShareLock(id, async () => {
         const record = requireEditable(await readRecord(id))
-        const people = editorRecords(record.editors)
-        if (!people.some((person) => person.name === name)) {
-          people.push(account ? { name, account } : { name })
+        const people = storedEditors(record.editors)
+        let person = people.find((entry) => entry.name === name)
+        const holds = holdsToken(person, token)
+        if (person && isClaimed(person) && !holds && !verified) {
+          fail(409, 'Dieser Name wird in dieser Freigabe schon verwendet.', { taken: true })
         }
+        if (!person) {
+          if (people.length >= 80) fail(409, 'Diese Freigabe hat schon zu viele Personen.')
+          person = { name }
+          people.push(person)
+        }
+        if (verified) {
+          person.verified = true
+          person.account = account
+        }
+        // Only clients that edit live ask for a token. An older client's join must not claim the name,
+        // or its own name-only POST /edit would be refused afterwards.
+        const wantsToken = body?.token === true
+        const issued = holds ? token : wantsToken ? randomBytes(24).toString('base64url') : ''
+        if (issued && !holds) person.tokens = [...(person.tokens ?? []), tokenHash(issued)].slice(-8)
         record.editors = people
         await writeRecord(id, record)
-        return people
+        return { editors: editorRecords(people), ...(issued ? { token: issued } : {}) }
       })
-      writeJson(response, 200, { editors })
+      writeJson(response, 200, joined)
+      return true
+    }
+
+    if (request.method === 'GET' && action === 'live/poll') {
+      rateLimit(`share-poll:${clientAddress(request)}`, 3000, 60_000)
+      const clientId = (url.searchParams.get('f') ?? '').replace(/[^\w.-]/gu, '').slice(0, 64)
+      const body = await shareLive.poll(id, {
+        since: intParam(url, 'since'),
+        pseq: intParam(url, 'p'),
+        clientId,
+        signal: closeSignal(request, response),
+      })
+      if (response.writableEnded || response.destroyed) return true
+      writeJson(response, body.stopped ? 410 : 200, body)
+      return true
+    }
+
+    if (request.method === 'GET' && action === 'live/state') {
+      rateLimit(`share-state:${clientAddress(request)}`, 600, 60_000)
+      const path = url.searchParams.get('c') ?? ''
+      if (!path || path.length > MAX_PATH_CHARS) fail(400, 'Ungültige Notiz.')
+      writeJson(response, 200, await shareLive.state(id, { path, since: intParam(url, 'since') }))
+      return true
+    }
+
+    if (request.method === 'POST' && action === 'live/send') {
+      rateLimit(`share-send:${clientAddress(request)}`, 6000, 60_000)
+      const token = presentedToken(request)
+      const record = requireEditable(await readRecord(id))
+      const editor = editorForToken(record, token)
+      if (!editor) fail(403, 'Diese Freigabe kann nicht bearbeitet werden.')
+      const body = await readJsonBody(request)
+      const path = typeof body?.c === 'string' && body.c.length <= MAX_PATH_CHARS ? body.c : ''
+      if (!path || typeof body?.k !== 'string' || typeof body?.d !== 'string') fail(400, 'Ungültige Änderung.')
+      const sent = await shareLive.send(id, { path, kind: body.k, data: body.d, clientId: body.f, editor })
+      writeJson(response, 200, sent)
+      return true
+    }
+
+    if (request.method === 'GET' && action === 'watch') {
+      rateLimit(`share-watch:${clientAddress(request)}`, 600, 60_000)
+      const body = await shareLive.watch(id, { rev: intParam(url, 'rev'), signal: closeSignal(request, response) })
+      if (response.writableEnded || response.destroyed) return true
+      writeJson(response, 200, body)
       return true
     }
 
@@ -459,7 +598,7 @@ export const handleShareRequest = async (request, response, url) => {
       if (!name || !clientId) fail(400, 'Ungültige Freigabe.')
       const present = await withShareLock(id, async () => {
         const record = requireEditable(await readRecord(id))
-        if (!editorRecords(record.editors).some((person) => person.name === name)) fail(403, 'Diese Freigabe kann nicht bearbeitet werden.')
+        if (!mayActAs(record, name, presentedToken(request))) fail(403, 'Diese Freigabe kann nicht bearbeitet werden.')
         const people = freshPresent(record.present).filter((person) => person.clientId !== clientId)
         if (body.present !== false) people.push({ name, clientId, seenAt: Date.now() })
         record.present = people
@@ -477,9 +616,12 @@ export const handleShareRequest = async (request, response, url) => {
       const clientId = typeof body?.clientId === 'string' ? body.clientId.replace(/[^\w.-]/gu, '').slice(0, 64) : ''
       const baseRevision = finiteNumber(body?.baseRevision)
       if (!name || !clientId || baseRevision === null || !Array.isArray(body?.notes)) fail(400, 'Ungültige Freigabe.')
+      const token = presentedToken(request)
       const saved = await withShareLock(id, async () => {
+        // Live text that is not in the record yet goes in first, so this merge sees it.
+        await shareLive.beforeRecordEdit(id)
         const record = requireEditable(await readRecord(id))
-        if (!editorRecords(record.editors).some((person) => person.name === name)) fail(403, 'Diese Freigabe kann nicht bearbeitet werden.')
+        if (!mayActAs(record, name, token)) fail(403, 'Diese Freigabe kann nicht bearbeitet werden.')
         const revision = Number.isInteger(record.revision) ? record.revision : 1
         const history = Array.isArray(record.history) ? record.history : []
         const supplied = Array.isArray(body.baseNotes) ? body.baseNotes : null
@@ -490,7 +632,14 @@ export const handleShareRequest = async (request, response, url) => {
         const baseNotes = supplied
           ?? (baseRevision === revision ? record.notes : historic)
         if (!baseNotes) fail(409, 'Diese Freigabe kann nicht bearbeitet werden.')
-        const merged = mergeShareNotes(baseNotes, record.notes, body.notes)
+        let merged = mergeShareNotes(baseNotes, record.notes, body.notes)
+        if (body.liveText === true) {
+          // This client edits the text live; here it only sends handwriting and text boxes.
+          merged = merged.map((note) => {
+            const current = Array.isArray(record.notes) ? record.notes.find((item) => item?.path === note.path) : null
+            return current ? { ...note, title: current.title, content: current.content } : note
+          })
+        }
         const sanitized = sanitizeSharePayload({
           schemaVersion: 1,
           id,
@@ -512,6 +661,7 @@ export const handleShareRequest = async (request, response, url) => {
         people.push({ name, clientId, seenAt: Date.now() })
         record.present = people
         await writeRecord(id, record)
+        if (changed && body.liveText !== true) await shareLive.afterRecordEdit(id, record)
         return record
       })
       writeJson(response, 200, sessionBody(saved))
@@ -523,8 +673,9 @@ export const handleShareRequest = async (request, response, url) => {
       await withShareLock(id, async () => {
         const record = await readRecord(id)
         if (record && !record.stopped) {
-          await writeRecord(id, { ...record, stopped: true, notes: [] })
+          await writeRecord(id, { ...record, stopped: true, notes: [], history: [] })
         }
+        await shareLive.stop(id)
       })
       writeJson(response, 200, { ok: true, stopped: true })
       return true
@@ -533,9 +684,12 @@ export const handleShareRequest = async (request, response, url) => {
     writeJson(response, 405, { error: 'Nur GET, PUT, POST und DELETE sind für Freigaben erlaubt.' }, { Allow: 'GET, PUT, POST, DELETE, OPTIONS' })
     return true
   } catch (error) {
-    const status = error instanceof ShareApiError ? error.status : 500
-    const message = error instanceof ShareApiError ? error.publicMessage : 'Die Freigabe ist vorübergehend nicht verfügbar.'
-    writeJson(response, status, { error: message })
+    const known = error instanceof ShareApiError || error instanceof ShareLiveError
+    const status = known ? error.status : 500
+    const message = known ? error.publicMessage : 'Die Freigabe ist vorübergehend nicht verfügbar.'
+    if (!known) console.error('[share] request failed', error instanceof Error ? error.message : error)
+    if (response.writableEnded || response.destroyed) return true
+    writeJson(response, status, { error: message, ...(error instanceof ShareApiError ? error.extra : {}) })
     return true
   }
 }

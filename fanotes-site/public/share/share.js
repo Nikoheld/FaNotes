@@ -442,6 +442,7 @@
     if (showTitle && note.title) {
       var title = document.createElement('h2')
       title.className = 'share-note-title'
+      title.setAttribute('data-i18n-ignore', '')
       title.textContent = note.title
       article.appendChild(title)
     }
@@ -462,6 +463,7 @@
       pageHeight = Math.max(sheetHeight, Math.ceil(textBottom))
       var fit = document.createElement('div')
       fit.className = 'share-fit'
+      fit.setAttribute('data-i18n-ignore', '')
       fit.style.setProperty('--sheet-w', width + 'px')
       fit.style.setProperty('--sheet-h', pageHeight + 'px')
       var frame = document.createElement('div')
@@ -495,6 +497,7 @@
     } else {
       proseHost = document.createElement('div')
       proseHost.className = 'share-prose'
+      proseHost.setAttribute('data-i18n-ignore', '')
       article.appendChild(proseHost)
       wrote = renderMarkdown(proseHost, note.content || '')
     }
@@ -573,7 +576,81 @@
     installed.setAttribute('data-share-choice', 'installed')
     box.appendChild(download)
     box.appendChild(installed)
+    if (payload && payload.mode === 'edit') {
+      var view = choiceButton(link.prompts.view, function () { viewInBrowser(payload) })
+      view.setAttribute('data-share-choice', 'view')
+      box.appendChild(view)
+      box.appendChild(paragraph('share-choice-hint', link.prompts.versionHint))
+    }
     root.appendChild(box)
+  }
+
+  var SHARE_ID = /^[a-f0-9]{32}$/
+  var LAUNCH_WAIT_MS = 2500
+
+  function shareIdOf(payload) {
+    var id = String((payload && payload.id) || '').toLowerCase()
+    return SHARE_ID.test(id) ? id : ''
+  }
+
+  function viewInBrowser(payload) {
+    var next = {}
+    Object.keys(payload).forEach(function (key) { next[key] = payload[key] })
+    next.__viewing = true
+    showPayload(next)
+  }
+
+  function showOpenedGate(payload) {
+    clear(root)
+    var link = window.FANOTES_SHARE_LINK
+    var box = document.createElement('section')
+    box.className = 'share-choice'
+    var heading = document.createElement('h1')
+    heading.textContent = link.prompts.opened
+    box.appendChild(heading)
+    var again = choiceButton(link.prompts.openAgain, function () { launchDesktop(payload) })
+    again.setAttribute('data-share-choice', 'open-again')
+    var view = choiceButton(link.prompts.view, function () { viewInBrowser(payload) })
+    view.setAttribute('data-share-choice', 'view')
+    var missing = choiceButton(link.prompts.notOpened, function () { showInstallGate(payload) })
+    missing.className = 'share-choice-link'
+    missing.setAttribute('data-share-choice', 'not-opened')
+    box.appendChild(again)
+    box.appendChild(view)
+    box.appendChild(missing)
+    root.appendChild(box)
+  }
+
+  /**
+   * Hands fanotes://share/<id> to the system. When FaNotes takes it, the page loses focus or is hidden;
+   * when nothing happens within a moment, the install gate explains what to do.
+   */
+  function launchDesktop(payload) {
+    var id = shareIdOf(payload)
+    if (!id) { showInstallGate(payload); return }
+    var href = window.FANOTES_SHARE_LINK.openRequest(id).protocol
+    window.__fanotesShareLaunch = href
+    var settled = false
+    var timer = 0
+    function finish(opened) {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      window.removeEventListener('blur', onBlur)
+      document.removeEventListener('visibilitychange', onVisibility)
+      if (opened) showOpenedGate(payload)
+      else showInstallGate(payload)
+    }
+    function onBlur() { finish(true) }
+    function onVisibility() { if (document.hidden) finish(true) }
+    window.addEventListener('blur', onBlur)
+    document.addEventListener('visibilitychange', onVisibility)
+    timer = window.setTimeout(function () { finish(false) }, LAUNCH_WAIT_MS)
+    try {
+      window.location.href = href
+    } catch (error) {
+      finish(false)
+    }
   }
 
   function showEditGate(payload) {
@@ -584,18 +661,36 @@
     var heading = document.createElement('h1')
     heading.textContent = link.prompts.viewOrEdit
     box.appendChild(heading)
-    var view = choiceButton(link.prompts.view, function () {
-      var next = {}
-      Object.keys(payload).forEach(function (key) { next[key] = payload[key] })
-      next.__viewing = true
-      showPayload(next)
-    })
+    var view = choiceButton(link.prompts.view, function () { viewInBrowser(payload) })
     view.setAttribute('data-share-choice', 'view')
-    var desktop = choiceButton(link.prompts.desktop, function () { showInstallGate(payload) })
+    var desktop = choiceButton(link.prompts.desktop, function () { launchDesktop(payload) })
     desktop.setAttribute('data-share-choice', 'desktop')
     box.appendChild(view)
     box.appendChild(desktop)
     root.appendChild(box)
+  }
+
+  function showPresence(names) {
+    var list = []
+    ;(Array.isArray(names) ? names : []).forEach(function (entry) {
+      var name = typeof entry === 'string' ? entry : entry && typeof entry.name === 'string' ? entry.name : ''
+      name = name.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 80)
+      if (name && list.indexOf(name) === -1 && list.length < 20) list.push(name)
+    })
+    if (!list.length) return
+    var line = document.createElement('p')
+    line.className = 'share-presence'
+    line.setAttribute('aria-live', 'polite')
+    var label = document.createElement('span')
+    label.className = 'share-presence-label'
+    label.textContent = 'Gerade am Bearbeiten:'
+    var people = document.createElement('span')
+    people.className = 'share-presence-names'
+    people.setAttribute('data-i18n-ignore', '')
+    people.textContent = ' ' + list.join(', ')
+    line.appendChild(label)
+    line.appendChild(people)
+    root.appendChild(line)
   }
 
   function showPayload(payload) {
@@ -609,15 +704,144 @@
       return
     }
     if (payload.title) document.title = payload.title + ' — FaNotes'
+    if (payload.mode === 'edit') showPresence(payload.__present)
     var many = payload.notes.length > 1
     if (many && payload.title) {
       var heading = document.createElement('h1')
       heading.className = 'share-title'
+      heading.setAttribute('data-i18n-ignore', '')
       heading.textContent = payload.title
       root.appendChild(heading)
     }
     payload.notes.forEach(function (note) { showNote(note || {}, many) })
+    if (payload.mode === 'edit' && payload.__viewing) watchShare(payload)
   }
+
+  // Live view of an editable share: the page asks the server to answer when the share's revision moves
+  // (a long poll of at most 25 s), then paints the new text in place. Older servers without /watch get a
+  // plain re-read every 5 s instead.
+  var live = null
+  var WATCH_RETRY_MIN_MS = 1000
+  var WATCH_RETRY_MAX_MS = 30000
+  var FALLBACK_POLL_MS = 5000
+
+  function revisionOf(body) {
+    var revision = Number(body && body.revision)
+    return Number.isInteger(revision) && revision >= 0 ? revision : 0
+  }
+
+  function mergeWatchedNotes(previous, incoming) {
+    if (!Array.isArray(incoming)) return previous
+    return incoming.flatMap(function (note) {
+      if (!note || typeof note.path !== 'string' || typeof note.content !== 'string') return []
+      var old = null
+      previous.forEach(function (candidate) { if (candidate && candidate.path === note.path) old = candidate })
+      var next = {}
+      if (old) Object.keys(old).forEach(function (key) { next[key] = old[key] })
+      Object.keys(note).forEach(function (key) { next[key] = note[key] })
+      return [next]
+    })
+  }
+
+  function repaint(payload) {
+    var scrollY = window.scrollY
+    live.painting = true
+    showPayload(payload)
+    live.painting = false
+    window.scrollTo(0, scrollY)
+  }
+
+  function scheduleWatch(delay) {
+    if (!live || live.stopped) return
+    window.clearTimeout(live.timer)
+    live.timer = window.setTimeout(watchOnce, delay)
+  }
+
+  function stopWatching() {
+    if (!live) return
+    live.stopped = true
+    window.clearTimeout(live.timer)
+  }
+
+  function watchOnce() {
+    if (!live || live.stopped || live.inFlight) return
+    if (document.hidden) { live.paused = true; return }
+    var id = live.id
+    var url = live.fallback
+      ? '/api/v1/share/' + id
+      : '/api/v1/share/' + id + '/watch?rev=' + live.payload.revision
+    live.inFlight = true
+    fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' })
+      .then(function (response) {
+        if (response.status === 410) return { stopped: true }
+        if (!live.fallback && (response.status === 404 || response.status === 405 || response.status === 400)) {
+          live.fallback = true
+          return { retryNow: true }
+        }
+        if (live.fallback && response.status === 404) return { stopped: true }
+        if (!response.ok) throw new Error('status ' + response.status)
+        return response.json()
+      })
+      .then(function (body) {
+        live.inFlight = false
+        if (!live || live.stopped) return
+        if (body && body.retryNow) { scheduleWatch(0); return }
+        if (!body || body.stopped) {
+          stopWatching()
+          showStopped()
+          return
+        }
+        live.retry = WATCH_RETRY_MIN_MS
+        var current = live.payload
+        var revision = revisionOf(body)
+        var presentChanged = Array.isArray(body.present) && JSON.stringify(body.present) !== JSON.stringify(current.__present || [])
+        if (!body.unchanged && revision !== current.revision && Array.isArray(body.notes)) {
+          var next = {}
+          Object.keys(current).forEach(function (key) { next[key] = current[key] })
+          next.notes = live.fallback ? body.notes : mergeWatchedNotes(current.notes || [], body.notes)
+          next.revision = revision
+          if (Array.isArray(body.present)) next.__present = body.present
+          if (typeof body.title === 'string' && body.title) next.title = body.title
+          live.payload = next
+          repaint(next)
+        } else if (presentChanged) {
+          var shown = {}
+          Object.keys(current).forEach(function (key) { shown[key] = current[key] })
+          shown.__present = body.present
+          if (revision > current.revision) shown.revision = revision
+          live.payload = shown
+          repaint(shown)
+        } else if (revision > current.revision) {
+          current.revision = revision
+        }
+        scheduleWatch(live.fallback ? FALLBACK_POLL_MS : 0)
+      })
+      .catch(function () {
+        if (!live) return
+        live.inFlight = false
+        scheduleWatch(live.retry)
+        live.retry = Math.min(WATCH_RETRY_MAX_MS, live.retry * 2)
+      })
+  }
+
+  function watchShare(payload) {
+    if (live && live.painting) return
+    var id = shareIdOf(payload)
+    if (!id) return
+    if (live) stopWatching()
+    var copy = {}
+    Object.keys(payload).forEach(function (key) { copy[key] = payload[key] })
+    copy.revision = revisionOf(payload)
+    live = { id: id, payload: copy, timer: 0, retry: WATCH_RETRY_MIN_MS, fallback: false, stopped: false, inFlight: false, paused: false, painting: false }
+    scheduleWatch(0)
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && live && live.paused && !live.stopped) {
+      live.paused = false
+      scheduleWatch(0)
+    }
+  })
 
   if (location.protocol === 'file:') {
     clear(root)
