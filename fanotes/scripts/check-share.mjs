@@ -491,6 +491,7 @@ try {
       installationKind: 'appimage',
       autoCheckUpdates: false,
       autoDownloadUpdates: false,
+      whatsNewSeenVersion: '9999.0.0',
       installUpdatesOnQuit: false,
       updateChannel: 'stable',
     },
@@ -501,11 +502,11 @@ try {
     onResetAppData: async () => undefined,
   }))
   const nav = html.slice(html.indexOf('aria-label="Einstellungsbereiche"'), html.indexOf('reset-settings'))
-  const groups = [...nav.matchAll(/<div class="settings-nav-group"><small>([^<]+)<\/small>/gu)].map((match) => match[1].replaceAll('&amp;', '&'))
+  const groups = [...nav.matchAll(/<div class="settings-nav-group" role="group" aria-label="([^"]+)">/gu)].map((match) => match[1].replaceAll('&amp;', '&'))
   const sections = [...nav.matchAll(/<span><b>[^<]+<\/b>/gu)].length
   const placeholder = html.match(/placeholder="([^"]+)"/u)?.[1] ?? ''
-  assert.deepEqual(groups, ['Aussehen & Schreiben', 'Bedienung', 'Stift & Arbeitsbereich', 'Dateien & Vault', 'Sync', 'Profil', 'Teilen', 'Add-ons', 'Updates', 'Experimentell', 'Erweitert'])
-  assert.equal(groups.includes('FaNotes & System'), false)
+  assert.deepEqual(groups, ['Schreiben & Arbeitsbereich', 'Sync & Verbindungen', 'Konto & Daten', 'App'])
+  assert.doesNotMatch(nav, /<small>/u, 'no visible category headers or subtitles in the nav')
   assert.equal(sections, 12)
   assert.equal(placeholder, 'Einstellungen suchen')
   assert.match(html, /id="settings-share"/u)

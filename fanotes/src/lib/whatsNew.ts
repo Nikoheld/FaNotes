@@ -52,8 +52,10 @@ export type WhatsNewDecision =
  *   a user who skipped versions therefore sees only the newest card. Showing records the current version at once,
  *   so the card never appears twice, even when the app is closed with the card open.
  */
-export function decideWhatsNew(input: { currentVersion: string; lastSeen: string; onboardingRequired: boolean; cardVersions: readonly string[] }): WhatsNewDecision {
+export function decideWhatsNew(input: { currentVersion: string; lastSeen: string; onboardingRequired: boolean; cardVersions: readonly string[]; enabled?: boolean }): WhatsNewDecision {
   const { currentVersion, lastSeen, onboardingRequired, cardVersions } = input
+  // Unpackaged runs without the QA version override: nothing is shown and nothing is recorded.
+  if (input.enabled === false) return { action: 'none' }
   if (!isStableVersion(currentVersion)) return { action: 'none' }
   const seen = isStableVersion(lastSeen) ? lastSeen : ''
   if (!seen && !lastSeen && onboardingRequired) return { action: 'mark', markSeen: currentVersion }
