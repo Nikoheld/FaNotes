@@ -11,6 +11,7 @@ import {
   DIAGNOSTICS_PATH,
   buildDiagnosticsPayload,
   describeError,
+  isBenignError,
   identityFromPath,
   newInstallId,
   type DescribedError,
@@ -77,9 +78,13 @@ export const recordPenLatency = (ms: number) => {
   if (penSamples.length >= PEN_FLUSH_AT) flushBuffers()
 }
 
-const recordError = (error: unknown, kind: 'crash' | 'error', type = '', fallbackMessage = '') => {
-  // Only a class, a code, bundle lines and a hash are kept. The message text is dropped here.
-  const entry = describeError(error, fallbackMessage)
+const recordError = (error: unknown, kind: 'crash' | 'error', type = '', fallbackMessage = '', at?: { file?: string; line?: number; col?: number }) => {
+  // The ResizeObserver loop warning is harmless Chromium noise, never a bug.
+  const text = error instanceof Error ? error.message : typeof error === 'string' ? error : fallbackMessage
+  if (isBenignError(text) || isBenignError(fallbackMessage)) return
+  // A class, a code, up to 8 bundle frames, a hash and (for thrown errors only) a scrubbed message.
+  // Text that only came from a UI toast is never sent: it can hold note names.
+  const entry = describeError(error, fallbackMessage, { withMessage: type !== '', context, at })
   logs = [...logs, { ...entry, at: Date.now() }].slice(-DIAGNOSTICS_MAX_LOGS)
   if (kind === 'crash' && consent.crashes) bridge()?.record({ k: 'crash', type, ...entry })
   else if (kind === 'error' && consent.errors) bridge()?.record({ k: 'error', ...entry })
@@ -88,7 +93,7 @@ const recordError = (error: unknown, kind: 'crash' | 'error', type = '', fallbac
 const install = () => {
   if (installed || typeof window === 'undefined') return
   installed = true
-  window.addEventListener('error', (event) => recordError(event.error, 'crash', 'renderer-error', event.message))
+  window.addEventListener('error', (event) => recordError(event.error, 'crash', 'renderer-error', event.message, { file: event.filename, line: event.lineno, col: event.colno }))
   window.addEventListener('unhandledrejection', (event) => recordError(event.reason, 'crash', 'renderer-rejection'))
   window.addEventListener('pagehide', flushBuffers)
   document.addEventListener('visibilitychange', () => { if (document.hidden) flushBuffers() })

@@ -4,6 +4,12 @@
     var theme = localStorage.getItem('fanotes.theme')
     var colors = { oled: '#000000', dark: '#191919', midnight: '#17181b', forest: '#171a18', aurora: '#18181c' }
     if (theme === 'system') theme = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    if (theme === 'hyprland') {
+      // Desktop (Hyprland): the last detected palette, kept by the app. Only dark palettes use this dark boot paint.
+      var boot = JSON.parse(localStorage.getItem('fanotes.hyprlandBoot') || 'null')
+      if (!boot || !boot.dark || !/^#[0-9a-f]{6}$/i.test(boot.bg)) return
+      colors.hyprland = boot.bg
+    }
     var bg = colors[theme]
     if (!bg) return
     var root = document.documentElement

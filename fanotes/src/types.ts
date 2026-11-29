@@ -24,7 +24,17 @@ export type VaultEntry = {
   children?: VaultEntry[]
 }
 
-export type ThemeMode = 'dark' | 'light' | 'system' | 'midnight' | 'forest' | 'aurora' | 'sepia' | 'snow' | 'oled'
+export type DesktopThemeState = {
+  available: boolean
+  source: { kind: string; label: string } | null
+  dark: boolean
+  /** CSS custom properties (and color-scheme) derived from the palette. */
+  vars: Record<string, string> | null
+  windowBackground: string | null
+  preview: { background: string; surface: string; accent: string; text: string } | null
+}
+
+export type ThemeMode = 'dark' | 'light' | 'system' | 'midnight' | 'forest' | 'aurora' | 'sepia' | 'snow' | 'oled' | 'hyprland'
 export type WorkspaceBackground = 'clean' | 'gradient' | 'mesh' | 'paper'
 export type PaperStyle = 'blank' | 'dots' | 'squares' | 'grid' | 'lines' | 'millimeter'
 export type UiLanguagePreference = 'system' | 'de' | 'en'
@@ -941,6 +951,11 @@ export type FaNotesApi = {
   uiZoom?: (action: 'in' | 'out' | 'reset') => Promise<number>
   onSheetZoom?: (callback: (direction: 'in' | 'out') => void) => () => void
   captureWindow?: () => Promise<string>
+  /** Desktop (Linux) only: the "Desktop (Hyprland)" palette. `onChange` fires when the source files change. */
+  desktopTheme?: {
+    get: () => Promise<DesktopThemeState>
+    onChange: (callback: (state: DesktopThemeState) => void) => () => void
+  }
   /** Desktop only: puts the window in (or out of) fullscreen and resolves to the new state. */
   setFullscreen?: (on: boolean) => Promise<boolean>
   onFullscreenChange?: (callback: (on: boolean) => void) => () => void
