@@ -8114,6 +8114,8 @@ export default function App({ startupBootstrap }: AppProps) {
                           beforeSideRelayout={pdfSide.beforeSideRelayout}
                           sidePaper={activePaper}
                           sidePaperMm={clampPaperSquareMm(settings.paperSquareMm)}
+                          textFields={noteTextFields}
+                          onReplaceTextField={changeTextFieldText}
                         />
                       </SafeBoundary>
                     </Suspense>
