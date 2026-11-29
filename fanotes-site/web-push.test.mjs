@@ -39,10 +39,12 @@ test('a fresh encryption has the aes128gcm header and a unique salt and key', ()
   assert.throws(() => encryptWebPush(Buffer.alloc(5000), { p256dh: sub.keys.p256dh, auth: sub.keys.auth }))
 })
 
+// getPrivateKey() drops leading zero bytes (1 in 256 keys), which parseVapidKeys rejects as not 32 bytes.
+const privateKeyText = (ecdh) => Buffer.from(ecdh.getPrivateKey().toString('hex').padStart(64, '0'), 'hex').toString('base64url')
 const vapid = () => {
   const ecdh = createECDH('prime256v1')
   ecdh.generateKeys()
-  return { publicKey: ecdh.getPublicKey().toString('base64url'), privateKey: ecdh.getPrivateKey().toString('base64url') }
+  return { publicKey: ecdh.getPublicKey().toString('base64url'), privateKey: privateKeyText(ecdh) }
 }
 
 test('VAPID JWT is ES256, names the push service origin and verifies', () => {
@@ -69,6 +71,18 @@ test('vapid key files must be consistent', () => {
   assert.equal(parseVapidKeys(JSON.stringify({ ...keys, privateKey: vapid().privateKey })), null)
   assert.equal(parseVapidKeys('nope'), null)
   assert.equal(parseVapidKeys('{}'), null)
+})
+
+test('a generated key whose private part starts with a zero byte is still valid (the 1 in 256 flake)', () => {
+  let shortKey = null
+  for (let tries = 0; tries < 20000 && !shortKey; tries += 1) {
+    const ecdh = createECDH('prime256v1')
+    ecdh.generateKeys()
+    if (ecdh.getPrivateKey().length < 32) shortKey = ecdh
+  }
+  assert.ok(shortKey, 'a key with a leading zero byte turns up')
+  const keys = { publicKey: shortKey.getPublicKey().toString('base64url'), privateKey: privateKeyText(shortKey) }
+  assert.ok(parseVapidKeys(JSON.stringify(keys)))
 })
 
 test('endpoint allow-list: major push services, https, default port', () => {

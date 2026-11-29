@@ -14,8 +14,10 @@ if (existsSync(file)) {
 }
 const ecdh = createECDH('prime256v1')
 ecdh.generateKeys()
+// getPrivateKey() drops leading zero bytes (1 in 256 keys); the server needs exactly 32.
+const privateKeyText = (key) => Buffer.from(key.getPrivateKey().toString('hex').padStart(64, '0'), 'hex').toString('base64url')
 const publicKey = ecdh.getPublicKey().toString('base64url')
 mkdirSync(dirname(file), { recursive: true })
-writeFileSync(file, `${JSON.stringify({ publicKey, privateKey: ecdh.getPrivateKey().toString('base64url') })}\n`, { mode: 0o600, flag: 'wx' })
+writeFileSync(file, `${JSON.stringify({ publicKey, privateKey: privateKeyText(ecdh) })}\n`, { mode: 0o600, flag: 'wx' })
 chmodSync(file, 0o600)
 console.log(`Wrote ${file} (mode 0600). Public key: ${publicKey}`)
