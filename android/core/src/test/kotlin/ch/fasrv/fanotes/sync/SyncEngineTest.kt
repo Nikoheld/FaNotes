@@ -10,6 +10,7 @@ import ch.fasrv.fanotes.famd.emptyFamdPayload
 import ch.fasrv.fanotes.famd.serializeFamd
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import ch.fasrv.fanotes.json.JsonValue
@@ -786,18 +787,29 @@ class SyncEngineTest {
             for (index in 1..12) host.put("Notes/N$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
             val running = java.util.concurrent.atomic.AtomicInteger()
             val peak = java.util.concurrent.atomic.AtomicInteger()
-            server.beforeRequest = {
-                peak.accumulateAndGet(running.incrementAndGet()) { a, b -> maxOf(a, b) }
-                try { delay(40) } finally { running.decrementAndGet() }
+            // Latch instead of a sleep: an upload holds until a second one is in flight, so the overlap never
+            // depends on machine speed. Sequential uploads would never reach two and fail on the timeout.
+            val overlapped = kotlinx.coroutines.CompletableDeferred<Unit>()
+            server.beforeRequestWith = { request ->
+                if (request.method == "PUT") {
+                    val now = running.incrementAndGet()
+                    peak.accumulateAndGet(now) { a, b -> maxOf(a, b) }
+                    if (now >= 2) overlapped.complete(Unit)
+                    try {
+                        withTimeout(10_000) { overlapped.await() }
+                    } finally {
+                        running.decrementAndGet()
+                    }
+                }
             }
             val progress = java.util.Collections.synchronizedList(mutableListOf<Int>())
-            val watcher = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            // Unconfined: every published value is seen in order, none is conflated away under load.
+            val watcher = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
                 engine.state.collect { state -> state.progress?.takeIf { it.phase == "push" }?.let { progress += it.done } }
             }
             engine.syncNow()
-            delay(100)
             watcher.cancel()
-            server.beforeRequest = null
+            server.beforeRequestWith = null
             assertTrue(peak.get() > 1, "uploads were sequential, peak=${peak.get()}")
             assertTrue(peak.get() <= PUSH_CONCURRENCY, "peak=${peak.get()}")
             assertTrue(progress.contains(12) && progress == progress.sorted(), "progress: $progress")
@@ -851,20 +863,30 @@ class SyncEngineTest {
             engineA.registerAndSettle("ada@example.com", "correct horse")
             for (index in 1..20) hostA.put("Notes/N$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
             engineA.syncNow()
+            // The hook is installed before the login: sign-in starts the pull cycle at once, so a hook set
+            // afterwards raced with it. The third download holds until the logout has asked the cycle to stop.
+            val fileGets = java.util.concurrent.atomic.AtomicInteger()
+            val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+            server.beforeRequestWith = { request ->
+                if (request.method == "GET" && request.url.contains("/files/") && fileGets.incrementAndGet() == 3) {
+                    reached.complete(Unit)
+                    withTimeout(10_000) { release.await() }
+                }
+            }
             engineB.login("ada@example.com", "correct horse")
-            server.beforeRequest = { delay(30) }
-            val start = server.callCount()
-            withTimeout(10_000) { while (server.callsSince(start).count { it.method == "GET" && it.fileId != null } < 3) delay(5) }
-            val getsAtLogout = server.callsSince(start).count { it.method == "GET" && it.fileId != null }
-            engineB.logout()
-            val gets = server.callsSince(start).count { it.method == "GET" && it.fileId != null }
-            assertTrue(gets - getsAtLogout <= 1, "one download in flight at most: ${gets - getsAtLogout}")
+            withTimeout(10_000) { reached.await() }
+            val logout = launch { engineB.logout() }
+            withTimeout(10_000) { engineB.state.first { it.stopping } }
+            release.complete(Unit)
+            logout.join()
+            assertEquals(3, fileGets.get(), "the download in flight finishes, no further one starts")
             assertTrue(hostB.files.size < 20, "the pull stopped early (${hostB.files.size})")
             val settled = server.callCount()
             delay(300)
             assertEquals(settled, server.callCount(), "nothing reaches the server after the logout")
             // Signing in again starts from an empty state and fetches everything: nothing was lost.
-            server.beforeRequest = null
+            server.beforeRequestWith = null
             engineB.loginAndSettle("ada@example.com", "correct horse")
             engineB.syncNow()
             for (index in 1..20) assertEquals("Note $index\n", hostB.read("Notes/N$index.md").decodeToString())
@@ -1313,6 +1335,9 @@ private class MemorySyncServer : SyncTransport {
     /** Runs before each request; a test suspends in here to hold a cycle mid-flight. */
     @Volatile var beforeRequest: (suspend () -> Unit)? = null
 
+    /** Like [beforeRequest] but sees the request, so a test can hold or gate one kind of call without wall-clock sleeps. */
+    @Volatile var beforeRequestWith: (suspend (SyncHttpRequest) -> Unit)? = null
+
     /** The next [times] requests (all when negative) answer [status], as an edge or origin failure. */
     fun failWith(status: Int, times: Int = -1) = synchronized(this) { failStatus = status; failTimes = times }
 
@@ -1324,6 +1349,7 @@ private class MemorySyncServer : SyncTransport {
 
     override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse {
         beforeRequest?.invoke()
+        beforeRequestWith?.invoke(request)
         if (failTransport) throw java.io.IOException("synthetic transport failure")
         synchronized(this) {
             if (failStatus != 0 && failTimes != 0) {

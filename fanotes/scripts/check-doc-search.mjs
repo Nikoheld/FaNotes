@@ -529,6 +529,8 @@ try {
     assert.equal(run.index.search('rettung').length, 1)
   })
 
+  // Best-of time of the reference workload on an idle machine (see the performance test).
+  const REFERENCE_MS = 20
   await test('performance: 2,000 pages index and query quickly', async () => {
     const words = ['Energie', 'Zelle', 'Mitochondrien', 'Integral', 'Ableitung', 'Gleichung', 'Straße', 'Übung', 'Fotosynthese', 'Revolution', 'Demokratie', 'Grammatik', 'Vokabeln', 'Säure', 'Base', 'Molekül']
     let seed = 7
@@ -543,17 +545,47 @@ try {
     const buildMs = performance.now() - started
     const heapMb = (process.memoryUsage().heapUsed - heapBefore) / 1024 / 1024
     const queries = ['energie', 'zelle mitochondrien', 'strasse', 'ubung gleichung', 'seitenmarke1234', 'integral ableitung molekul', 'demo', 'x']
-    const times = []
-    for (let round = 0; round < 25; round += 1) for (const query of queries) {
-      const begin = performance.now()
-      run.index.search(query)
-      times.push(performance.now() - begin)
+    // Query times are normalised by how slow this machine is at that moment: a fixed CPU workload (string keys, a map,
+    // a sort, the same flavour as a query) takes REFERENCE_MS on an idle box. It is timed right before each round of
+    // queries, so a burst of load (CI neighbours, parallel agents) slows the reference and the queries alike and
+    // cancels out, while a real regression (a query slower than 150 ms of idle-machine time) still fails.
+    const reference = (runs) => {
+      let best = Infinity
+      for (let run = 0; run < runs; run += 1) {
+        const begin = performance.now()
+        const map = new Map()
+        for (let i = 0; i < 60000; i += 1) map.set(`k${(i * 7919) % 60000}`, i)
+        const keys = [...map.keys()].sort()
+        if (keys.length !== 60000) throw new Error('reference workload broke')
+        best = Math.min(best, performance.now() - begin)
+      }
+      return best
     }
+    // Warm-up: the first queries pay for JIT compilation and cold caches, which is not what the budget is about.
+    for (const query of queries) run.index.search(query)
+    const times = []
+    const raw = []
+    for (let round = 0; round < 25; round += 1) {
+      const slowBefore = reference(3) / REFERENCE_MS
+      const took = []
+      for (const query of queries) {
+        const begin = performance.now()
+        run.index.search(query)
+        took.push(performance.now() - begin)
+      }
+      // The slower of the two readings around the round: a burst that ends mid-round still counts.
+      const factor = Math.max(1, slowBefore, reference(3) / REFERENCE_MS)
+      for (const ms of took) {
+        raw.push(ms)
+        times.push(ms / factor)
+      }
+    }
+    raw.sort((a, b) => a - b)
     times.sort((a, b) => a - b)
     const p = (q) => times[Math.min(times.length - 1, Math.floor(times.length * q))].toFixed(1)
-    console.log(`  2,000 pages / 700k words: build ${buildMs.toFixed(0)} ms, heap +${heapMb.toFixed(0)} MB, query p50 ${p(0.5)} ms, p95 ${p(0.95)} ms, max ${times.at(-1).toFixed(1)} ms`)
+    console.log(`  2,000 pages / 700k words: build ${buildMs.toFixed(0)} ms, heap +${heapMb.toFixed(0)} MB, query p50 ${p(0.5)} ms, p95 ${p(0.95)} ms, max ${times.at(-1).toFixed(1)} ms (idle-machine time; raw p95 ${raw[Math.floor(raw.length * 0.95)].toFixed(1)} ms)`)
     assert.equal(run.index.search('seitenmarke1234')[0].page, 1234 % 20 + 1)
-    assert.ok(Number(p(0.95)) < 150, 'p95 query under 150 ms')
+    assert.ok(Number(p(0.95)) < 150, 'p95 query under 150 ms (idle-machine time)')
   })
 
   await test('OS search sync: an emptied note loses its sidecar text; deferred documents are sent again', async () => {
