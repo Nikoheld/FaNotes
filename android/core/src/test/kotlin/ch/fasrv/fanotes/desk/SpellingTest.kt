@@ -110,7 +110,7 @@ class SpellingTest {
         assertEquals(
             "abc",
             decideAutocorrect(
-                "xyz",
+                "abz",
                 listOf(
                     SpellingSuggestion("abc", 1, 100, "de"),
                     SpellingSuggestion("abd", 1, 125, "de"),
