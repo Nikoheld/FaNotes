@@ -4,7 +4,7 @@ import { getUiLanguage } from '../i18n'
 import type { AppSettings, BootstrapData, DrawingLibraryDocument, FaNotesApi, PaperStyle, ServerBackupState, UpdateState, VaultEntry, WorksheetDocument } from '../types'
 import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, type TrashSnapshot } from './browserTrash'
 import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
-import { companionNotePath, emptyFamdPayload, famdEncodingForSave, parseFamd, serializeFamd } from './famd'
+import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, parseFamd, serializeFamd } from './famd'
 import {
   PDF_OCR_FORMAT,
   sanitizePdfOcrCache,
@@ -1484,7 +1484,19 @@ export function createBrowserApi(): FaNotesApi {
       const occupied = [
         ...snapshot.files.map((row) => row.path), ...snapshot.folders.map((row) => row.path), ...snapshot.assets.map((row) => row.path),
       ].find((candidate) => storedExists(candidate))
-      if (occupied) throw new Error('Am ursprünglichen Ort existiert bereits ein Eintrag mit diesem Namen.')
+      // A restored note or PDF must not land on a .famd that now belongs to another note or PDF with the same stem.
+      const snapshotPaths = new Set([...snapshot.files.map((row) => row.path), ...snapshot.assets.map((row) => row.path)])
+      const sharesFamd = [...snapshotPaths].some((candidate) => {
+        const own = /\.(md|markdown|pdf)$/iu.exec(candidate)?.[0].toLowerCase()
+        if (!own) return false
+        const base = noteStem(candidate)
+        return ['.md', '.markdown', '.pdf'].some((extension) => {
+          if (extension === own) return false
+          const other = `${base}${extension}`
+          return !snapshotPaths.has(other) && (files.has(other) || assets.has(other))
+        })
+      })
+      if (occupied || sharesFamd) throw new Error('Am ursprünglichen Ort existiert bereits ein Eintrag mit diesem Namen.')
       await writeMany(['files', 'folders', 'assets'], (stores) => {
         snapshot.files.forEach((row) => stores.get('files')!.put(row))
         snapshot.folders.forEach((row) => stores.get('folders')!.put(row))
@@ -1498,6 +1510,14 @@ export function createBrowserApi(): FaNotesApi {
         snapshot.paper.forEach((row) => { if (isPaperStyle(row.style)) notePaper.set(row.path, row.style) })
         await persistNotePaper()
       }
+      if (snapshot.locations) {
+        // The linked-folder mapping comes back unless the folder was linked again in the meantime.
+        const back = Object.entries(snapshot.locations).filter(([key]) => !(key in folderLocations))
+        if (back.length) {
+          folderLocations = { ...folderLocations, ...Object.fromEntries(back) }
+          await persistFolderLocations()
+        }
+      }
       await webTrash.remove(token).catch(() => undefined)
       return [...snapshot.files.map((row) => row.path), ...snapshot.assets.map((row) => row.path), ...snapshot.folders.map((row) => row.path)]
     },
@@ -1506,6 +1526,9 @@ export function createBrowserApi(): FaNotesApi {
       const logical = normalizePath(rawPath)
       const path = resolveStored(logical, false)
       const forgotten = forgetFolderLocations(folderLocations, logical)
+      const forgottenLocations = forgotten !== folderLocations
+        ? Object.fromEntries(Object.entries(folderLocations).filter(([key]) => key === logical || key.startsWith(`${logical}/`)))
+        : undefined
       if (forgotten !== folderLocations) {
         folderLocations = forgotten
         await persistFolderLocations()
@@ -1513,8 +1536,9 @@ export function createBrowserApi(): FaNotesApi {
       const deletedFiles = [...files.keys()].filter((candidate) => candidate === path || candidate.startsWith(`${path}/`))
       const deletedFolders = [...folders.keys()].filter((candidate) => candidate === path || candidate.startsWith(`${path}/`))
       const deletedAssets = [...assets.keys()].filter((candidate) => candidate === path || candidate.startsWith(`${path}/`))
-      const pdfCompanion = /\.pdf$/iu.test(path) ? `${stem(path)}.famd` : ''
-      if (pdfCompanion && files.has(pdfCompanion) && !deletedFiles.includes(pdfCompanion)) deletedFiles.push(pdfCompanion)
+      // A note's or PDF's .famd goes with it (desktop trashes the companions too); otherwise it stays as an orphan.
+      const companion = files.has(path) || assets.has(path) ? companionFamdPath(path) : ''
+      if (companion && files.has(companion) && !deletedFiles.includes(companion)) deletedFiles.push(companion)
       // Keep a copy for 30 days so the toast can offer "Rückgängig"; too large entries are deleted without one.
       let undoToken: string | null = null
       const snapshot: TrashSnapshot = {
@@ -1524,6 +1548,7 @@ export function createBrowserApi(): FaNotesApi {
         folders: deletedFolders.map((candidate) => ({ ...folders.get(candidate)! })),
         assets: deletedAssets.map((candidate) => ({ path: candidate, value: assets.get(candidate)! })),
         paper: [...notePaper].filter(([candidate]) => candidate === path || candidate.startsWith(`${path}/`)).map(([candidate, style]) => ({ path: candidate, style })),
+        ...(forgottenLocations ? { locations: forgottenLocations } : {}),
       }
       if (snapshotBytes(snapshot) <= WEB_TRASH_MAX_BYTES) {
         try {

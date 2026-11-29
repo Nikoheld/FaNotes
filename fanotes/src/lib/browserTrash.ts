@@ -12,6 +12,8 @@ export type TrashSnapshot = {
   folders: Array<{ path: string; color?: string }>
   assets: Array<{ path: string; value: Blob }>
   paper: Array<{ path: string; style: unknown }>
+  /** Linked-folder mappings the trash forgot (logical folder -> stored folders); put back on restore. */
+  locations?: Record<string, string[]>
 }
 
 const request = <T,>(value: IDBRequest<T>) => new Promise<T>((resolve, reject) => {
