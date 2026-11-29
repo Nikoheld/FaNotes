@@ -259,6 +259,16 @@ function docxToHtml(zip, { title = 'Dokument' } = {}) {
   }
 
   // ---- tables ----
+  /** The paragraphs and tables of `nodes`, looking through block-level content controls (w:sdt), also nested ones. */
+  const flattenBlocks = (nodes, depth = 0) => {
+    const out = []
+    for (const node of nodes ?? []) {
+      if (node.name === 'w:sdt' && depth < 8) out.push(...flattenBlocks(child(node, 'w:sdtContent')?.children, depth + 1))
+      else out.push(node)
+    }
+    return out
+  }
+
   const tableToHtml = (table) => {
     const props = child(table, 'w:tblPr')
     const bordered = Boolean(child(props, 'w:tblBorders')) && !['nil', 'none'].includes(val(child(child(props, 'w:tblBorders'), 'w:top')) ?? 'single')
@@ -294,7 +304,7 @@ function docxToHtml(zip, { title = 'Dokument' } = {}) {
         if (entry.vMerge === 'continue') continue
         const fill = hexColor(child(entry.tcPr, 'w:shd')?.attrs['w:fill'])
         const inner = []
-        for (const part of entry.cell.children) {
+        for (const part of flattenBlocks(entry.cell.children)) {
           if (part.name === 'w:p') inner.push(paragraphToHtml(part))
           else if (part.name === 'w:tbl') inner.push(tableToHtml(part))
         }
@@ -314,7 +324,7 @@ function docxToHtml(zip, { title = 'Dokument' } = {}) {
     if (node.name === 'w:p') blocks.push(paragraphToHtml(node))
     else if (node.name === 'w:tbl') blocks.push(tableToHtml(node))
     else if (node.name === 'w:sdt') {
-      for (const inner of child(node, 'w:sdtContent')?.children ?? []) {
+      for (const inner of flattenBlocks([node])) {
         if (inner.name === 'w:p') blocks.push(paragraphToHtml(inner))
         else if (inner.name === 'w:tbl') blocks.push(tableToHtml(inner))
       }

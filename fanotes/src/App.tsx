@@ -86,6 +86,7 @@ import type { GlyphenWerkView } from './components/GlyphenWerkWorkspace'
 import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/MarkdownEditor'
 import type { WorksheetLayerHandle } from './components/WorksheetLayer'
 import { hasConnectedAiProvider } from './lib/aiProviderConnection'
+import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { clipboardImageFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
 import { errorLocation, friendlyFileError, sanitizeToastMessage } from './lib/fileErrors'
@@ -7401,6 +7402,8 @@ export default function App({ startupBootstrap }: AppProps) {
         else toggleSplit()
         return
       }
+      // Closing tabs never acts behind an open dialog or from a field inside one.
+      if (mod && event.key.toLowerCase() === 'w' && !event.altKey && isModalOpen()) return
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'w') {
         event.preventDefault()
         void closeAllTabs()
@@ -7430,10 +7433,10 @@ export default function App({ startupBootstrap }: AppProps) {
       if (mod && event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); openWorksheetImport() }
       if (mod && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); void createNote() }
       if (mod && event.key === ',') { event.preventDefault(); openSettings() }
-      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current) {
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen()) {
         const target = event.target as HTMLElement | null
         // Editors, text fields and the ink canvas keep their own undo; only a neutral focus restores the trash.
-        if (!target?.closest('textarea, input, select, [contenteditable], .cm-editor, .markdown-editor, canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field')) {
+        if (!isTextEntryTarget(target) && !target?.closest('canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field')) {
           event.preventDefault()
           trashUndoRef.current.run()
           return
