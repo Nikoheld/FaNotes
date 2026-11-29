@@ -8206,7 +8206,7 @@ private fun SettingsPage(
                         SettingRow("Nur Stift", "Im Handschriftmodus schreiben nur echte Stifte. Finger, Handfläche und Maus zeichnen nicht. Zoom und Tasten bleiben nutzbar.") {
                             Switch(checked = penOnly, onCheckedChange = { model.updateDesk("pen-only", if (it) "on" else "off") })
                         }
-                        SettingRow("Tipp-Gesten mit mehreren Fingern", "Zwei Finger kurz antippen macht Rückgängig, drei Finger Wiederholen.") {
+                        SettingRow("Tipp-Gesten mit mehreren Fingern", "Zwei Finger kurz antippen macht Rückgängig, drei Finger Wiederholen, vier Finger setzen den Zoom zurück.") {
                             Switch(
                                 checked = ch.fasrv.fanotes.input.fingerTapGesturesEnabled(settings["finger-tap-gestures"]),
                                 onCheckedChange = { model.updateDesk("finger-tap-gestures", if (it) "on" else "off") },
