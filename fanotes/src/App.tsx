@@ -4538,7 +4538,8 @@ export default function App({ startupBootstrap }: AppProps) {
           },
         })
       } else {
-        toast('In den Papierkorb verschoben.', 'success')
+        // The web trash keeps 30 days of copies; without a token the entry was too large to keep.
+        toast(isWeb ? 'Endgültig gelöscht (zu groß für den Papierkorb).' : 'In den Papierkorb verschoben.', 'success')
       }
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) {
