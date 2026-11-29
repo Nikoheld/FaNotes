@@ -89,7 +89,7 @@ export const loadProject = async (host: StoryHost, path: string, labels: { recov
       id: newId(),
       kind: 'folder',
       title: labels.recovered,
-      children: recovered.map((id, index) => ({ id, kind: 'scene', title: `${labels.recovered} ${index + 1}` })),
+      children: recovered.map((id, index) => ({ id, kind: 'scene', title: manifest.removed?.[id]?.title || `${labels.recovered} ${index + 1}` })),
     }
     manifest = { ...manifest, binder: [...manifest.binder, folder] }
     manifestChanged = true
