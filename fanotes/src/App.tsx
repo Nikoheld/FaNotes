@@ -5449,6 +5449,12 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => {
     void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.setOsSearch(osSearchWanted))
   }, [osSearchWanted, bootstrap?.vaultPath])
+  // Folders excluded from the system search change: notes of a folder that is no longer excluded get their files back.
+  const osExclusionKey = `${settings.syncExcludedFolders ?? ''}\n${settings.mcpExcludedFolders ?? ''}`
+  useEffect(() => {
+    if (!osSearchWanted) return
+    void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.setOsExclusions(osExclusionKey))
+  }, [osSearchWanted, osExclusionKey])
   // Documents inside a cloud folder: the search files go to a local folder (or the feature stays off). Said once.
   useEffect(() => {
     if (!osSearchWanted || !window.fanotes?.getOsSearchStatus) return

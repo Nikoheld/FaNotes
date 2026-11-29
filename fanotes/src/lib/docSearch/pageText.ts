@@ -13,6 +13,8 @@ export const PAGE_TEXT_FORMAT = 'fanotes-page-text-v1' as const
 export const PAGE_TEXT_DIRECTORY = '.fanotes/page-text'
 export const PAGE_TEXT_MAX_PAGES = 2000
 export const PAGE_TEXT_MAX_PAGE_CHARS = 6000
+/** Longest `fullText` of one page (additive field; older readers ignore it and use `text`, the first 6000 characters). */
+export const PAGE_TEXT_MAX_FULL_CHARS = 120_000
 export const PAGE_TEXT_MAX_BYTES = 4 * 1024 * 1024
 export const PAGE_TEXT_MAX_DOCUMENT_BYTES = 96 * 1024 * 1024
 
@@ -36,7 +38,10 @@ export type PageTextPage = {
   page: number
   source: PageTextSource
   status: PageTextStatus
+  /** The first PAGE_TEXT_MAX_PAGE_CHARS characters of the page (the field every reader understands). */
   text: string
+  /** The whole page text, only present when it is longer than `text`. Additive: older readers ignore it. */
+  fullText?: string
   /** 0–1 engine confidence for OCR pages, when the engine reports one. */
   confidence?: number
   /** Clockwise degrees the page image was turned before OCR (0, 90, 180, 270). */
@@ -101,6 +106,8 @@ export const sanitizePageTextRecord = (value: unknown): PageTextRecord | null =>
     seen.add(page.page as number)
     if (!SOURCES.has(page.source as PageTextSource) || !STATUSES.has(page.status as PageTextStatus)) return null
     if (typeof page.text !== 'string' || page.text.length > PAGE_TEXT_MAX_PAGE_CHARS) return null
+    // A malformed `fullText` is dropped (the page keeps its `text`) instead of rejecting the whole record.
+    const fullText = typeof page.fullText === 'string' && page.fullText.length > page.text.length && page.fullText.length <= PAGE_TEXT_MAX_FULL_CHARS && page.fullText.startsWith(page.text) ? page.fullText : undefined
     if (page.confidence !== undefined && (typeof page.confidence !== 'number' || !(page.confidence >= 0 && page.confidence <= 1))) return null
     if (page.rotation !== undefined && !ROTATIONS.has(page.rotation as number)) return null
     if (page.reason !== undefined && (typeof page.reason !== 'string' || page.reason.length > 120)) return null
@@ -109,6 +116,7 @@ export const sanitizePageTextRecord = (value: unknown): PageTextRecord | null =>
       source: page.source as PageTextSource,
       status: page.status as PageTextStatus,
       text: page.text,
+      ...(fullText !== undefined ? { fullText } : {}),
       ...(page.confidence !== undefined ? { confidence: page.confidence as number } : {}),
       ...(page.rotation !== undefined ? { rotation: page.rotation as PageTextPage['rotation'] } : {}),
       ...(page.reason !== undefined ? { reason: page.reason as string } : {}),
@@ -166,7 +174,13 @@ export const buildPageTextRecord = (input: {
     .filter((page) => page.page >= 1 && page.page <= input.pageCount)
     .sort((left, right) => left.page - right.page)
     .slice(0, PAGE_TEXT_MAX_PAGES)
-    .map((page) => ({ ...page, text: page.text.slice(0, PAGE_TEXT_MAX_PAGE_CHARS) }))
+    .map((page) => {
+      const whole = page.fullText ?? page.text
+      const entry: PageTextPage = { ...page, text: whole.slice(0, PAGE_TEXT_MAX_PAGE_CHARS) }
+      if (whole.length > PAGE_TEXT_MAX_PAGE_CHARS) entry.fullText = whole.slice(0, PAGE_TEXT_MAX_FULL_CHARS)
+      else delete entry.fullText
+      return entry
+    })
   const record = sanitizePageTextRecord({
     format: PAGE_TEXT_FORMAT,
     path: input.path,
@@ -181,3 +195,6 @@ export const buildPageTextRecord = (input: {
   if (!record) return null
   return fitPageTextRecord(record)
 }
+
+/** The most complete text a record holds for a page. */
+export const pageTextOf = (page: Pick<PageTextPage, 'text' | 'fullText'>) => page.fullText ?? page.text

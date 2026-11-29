@@ -4,6 +4,7 @@ import { pdfTextLeafSpans } from '../lib/pdfMarkErase'
 import { pageNeedsLocalOcr } from '../lib/pdfOcr'
 import { parseTranscriptLine } from '../lib/searchInkAnchor'
 import { resolvePaperZoomScroller } from '../lib/paperView'
+import { announcePaperCameraMoved } from '../lib/paperViewMemory'
 import { createPdfFindBar, type PdfFindBar } from '../lib/pdfFindBar'
 import {
   EMPTY_PDF_FIND_QUERY,
@@ -210,7 +211,10 @@ export function usePdfFind(options: Options) {
     const area = scroller.getBoundingClientRect()
     const dx = rect.left + rect.width / 2 - (area.left + area.width / 2)
     const dy = rect.top + rect.height / 2 - (area.top + area.height / 2)
-    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) scroller.scrollBy({ left: dx, top: dy, behavior: 'auto' })
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+      scroller.scrollBy({ left: dx, top: dy, behavior: 'auto' })
+      announcePaperCameraMoved(scroller)
+    }
     return true
   }, [rectOf])
 
@@ -244,7 +248,10 @@ export function usePdfFind(options: Options) {
       await new Promise((resolve) => window.setTimeout(resolve, 80))
     }
     // No text layer for this hit (empty page): at least the page is centred.
-    if (token === navTokenRef.current) node?.scrollIntoView({ block: 'center', behavior: 'auto' })
+    if (token === navTokenRef.current) {
+      node?.scrollIntoView({ block: 'center', behavior: 'auto' })
+      announcePaperCameraMoved(optionsRef.current.viewRef.current ? (resolvePaperZoomScroller(optionsRef.current.viewRef.current) ?? scrollParentOf(optionsRef.current.viewRef.current)) : null)
+    }
   }, [centre, paint, rectOf])
 
   const select = useCallback((index: number, move: boolean) => {
