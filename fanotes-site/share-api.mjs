@@ -530,6 +530,9 @@ export const handleShareRequest = async (request, response, url) => {
           people.push(person)
         }
         if (verified) {
+          // The username is proven here for the first time: tokens handed out before went to whoever typed the
+          // name (it may have been somebody else), so only the one this device presents keeps working.
+          if (person.verified !== true) person.tokens = holds ? [tokenHash(token)] : []
           person.verified = true
           person.account = account
         }
@@ -661,7 +664,9 @@ export const handleShareRequest = async (request, response, url) => {
         people.push({ name, clientId, seenAt: Date.now() })
         record.present = people
         await writeRecord(id, record)
-        if (changed && body.liveText !== true) await shareLive.afterRecordEdit(id, record)
+        // Also after an ink-only edit (liveText): the live documents must know the record's new revision, or the
+        // next load would take the record's text over text typed since.
+        if (changed) await shareLive.afterRecordEdit(id, record)
         return record
       })
       writeJson(response, 200, sessionBody(saved))

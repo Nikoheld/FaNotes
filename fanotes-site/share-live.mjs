@@ -19,7 +19,15 @@
 // crash. The text is written into the share record ("materialized") shortly after the last update;
 // the record keeps its schema (notes, revision, history of 4), so the existing viewer, the session
 // poll and older clients keep working. `marker` is the record revision the documents last wrote:
-// when the record moved past it (an older client's POST /edit), its text is merged into the document.
+// when the record moved past it (an older client's POST /edit), its text is merged into the document:
+// three-way against the record's history entry for `marker` when there is one, so text typed after that
+// revision stays. Every path that writes the record's notes (materialization, POST /edit with or without
+// `liveText`) moves `marker` with it, for every note of the share (all documents are loaded first).
+//
+// An update is checked before it touches a document: only the root Y.Text "text" with plain strings is
+// accepted, and near a cap (note length, or `stateBytes` for the encoded state of all notes of a share)
+// the update is tried on a copy first. A refused update changes nothing: no document is unloaded and the
+// pending materialization stays.
 //
 // A record without live state (every share made before this) is migrated on first use: each note's
 // document is seeded from the record's text under a new random `lineage`. Clients key their local
@@ -27,7 +35,7 @@
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import * as Y from './vendor/yjs.mjs'
-import { textEdits } from './share-edit.mjs'
+import { mergeShareText, textEdits } from './share-edit.mjs'
 
 const num = (name, fallback) => {
   const value = Number(process.env[name])
@@ -58,6 +66,11 @@ const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/u
 const CLIENT = /^[\w.-]{1,64}$/u
 const REMOTE = 'share-live-remote'
 const SERVER = 'share-live-server'
+// Yjs content refs a link share's text may hold: deleted ranges and strings (y-codemirror inserts plain text).
+const CONTENT_DELETED = 1
+const CONTENT_STRING = 4
+/** Room an update may need beyond its own size once it is merged (split items). */
+const UPDATE_SLACK = 256
 
 export class ShareLiveError extends Error {
   constructor(status, publicMessage) {
@@ -76,6 +89,28 @@ const fromBase64 = (value, maxBytes) => {
 }
 
 const toBase64 = (bytes) => Buffer.from(bytes).toString('base64')
+
+const base64Bytes = (value) => (typeof value === 'string' ? Math.floor((value.length * 3) / 4) : 0)
+
+/**
+ * Refuses an update that is not a link share's text: another root type, a nested type, map entries or any
+ * content but strings. Returns how many characters it inserts at most (resent ones count too).
+ */
+const checkUpdate = (update) => {
+  let decoded = null
+  try { decoded = Y.decodeUpdate(update) } catch { fail(400, 'Ungültige Änderung.') }
+  let inserted = 0
+  for (const struct of decoded.structs) {
+    const content = struct?.content
+    // GC and skip ranges carry no content.
+    if (!content) continue
+    if ((struct.parent !== null && struct.parent !== 'text') || struct.parentSub !== null) fail(400, 'Ungültige Änderung.')
+    const ref = typeof content.getRef === 'function' ? content.getRef() : -1
+    if (ref === CONTENT_STRING) inserted += content.str.length
+    else if (ref !== CONTENT_DELETED) fail(400, 'Ungültige Änderung.')
+  }
+  return inserted
+}
 
 const unref = (timer) => { timer?.unref?.(); return timer }
 
@@ -147,6 +182,17 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     return state
   }
 
+  /** The live state of a share that has one (in memory or on disk), with the document of every note loaded. Caller holds the lock. */
+  const loadAll = async (id, record) => {
+    const cached = shares.get(id)
+    if (!cached || cached.unloaded) {
+      try { await fs.access(jsonPath(id)) } catch { try { await fs.access(logPath(id)) } catch { return null } }
+    }
+    const state = await load(id)
+    for (const path of notePaths(record)) await docFor(state, record, path)
+    return state
+  }
+
   const notePaths = (record) => (Array.isArray(record?.notes) ? record.notes.map((note) => note?.path).filter((path) => typeof path === 'string') : [])
 
   /** The document of one note: stored state plus the log, or a new one seeded from the record. Caller holds the lock. */
@@ -166,22 +212,38 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
       try { Y.applyUpdate(doc, new Uint8Array(Buffer.from(data, 'base64')), REMOTE) } catch { /* skip */ }
     }
     state.pendingLog.delete(path)
-    const entry = { doc, path }
+    const entry = { doc, path, bytes: 0 }
     if (Y.encodeStateVector(doc).length <= 1) {
       // First live use of this note (a share made before live editing): its text becomes the document.
       doc.getText('text').insert(0, String(note.content ?? ''))
       seeded = true
     } else if (state.marker !== null && Number.isInteger(record.revision) && record.revision !== state.marker) {
       // The record changed without the documents (an older desktop's POST /edit): bring its text in.
-      reconcile(state, entry, String(note.content ?? ''))
+      reconcile(state, entry, recordTextSinceMarker(state, record, note, docText(entry)))
     }
+    entry.bytes = Y.encodeStateAsUpdate(doc).length
     state.docs.set(path, entry)
+    // Text acknowledged before a restart that the record does not hold yet: it is written there soon.
+    if (!seeded && docText(entry) !== String(note.content ?? '')) scheduleMaterialize(state)
     if (seeded) {
       // The seed is the document's first history; it is on disk before any client sees it.
       if (state.marker === null) state.marker = Number.isInteger(record.revision) ? record.revision : 1
       await compactNow(state)
     }
     return entry
+  }
+
+  /**
+   * The record's text of a note, for a document that last wrote revision `marker`. With that revision still in
+   * the record's history the change since then is merged three-way, so text typed after it is kept; without
+   * it the record's text is taken as it is (the record was replaced, e.g. shared anew).
+   */
+  const recordTextSinceMarker = (state, record, note, current) => {
+    const text = String(note.content ?? '')
+    const base = Array.isArray(record.history) ? record.history.find((item) => item?.revision === state.marker) : null
+    const baseNote = Array.isArray(base?.notes) ? base.notes.find((item) => item?.path === note.path) : null
+    if (!baseNote) return text
+    return mergeShareText(String(baseNote.content ?? ''), current, text)
   }
 
   /** Applies `text` to the document as the smallest line edits, and tells the clients. Caller holds the lock. */
@@ -199,6 +261,7 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
       }
     }, SERVER)
     const update = Y.encodeStateAsUpdate(entry.doc, before)
+    entry.bytes += update.length
     state.reconciled = state.reconciled ?? []
     state.reconciled.push({ c: entry.path, update })
     return true
@@ -406,26 +469,80 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     if (shares.get(state.id) === state) shares.delete(state.id)
   }
 
+  /** The encoded size of a share's live state: loaded documents (as counted), stored states and logged updates of the others. */
+  const shareBytes = (state) => {
+    let total = 0
+    for (const entry of state.docs.values()) total += entry.bytes
+    for (const [path, value] of Object.entries(state.stored)) if (!state.docs.has(path)) total += base64Bytes(value)
+    for (const [path, list] of state.pendingLog) if (!state.docs.has(path)) for (const data of list) total += base64Bytes(data)
+    return total
+  }
+
+  /** Counts every loaded document exactly (accepted updates are counted by their size, an upper bound). */
+  const exactShareBytes = (state) => {
+    for (const entry of state.docs.values()) entry.bytes = Y.encodeStateAsUpdate(entry.doc).length
+    return shareBytes(state)
+  }
+
+  /** Builds one note's document again from disk (stored state plus its logged updates), the others stay as they are. */
+  const rebuildDoc = async (state, entry) => {
+    let log = ''
+    try { log = await fs.readFile(logPath(state.id), 'utf8') } catch { log = '' }
+    const doc = new Y.Doc()
+    const stored = state.stored[entry.path]
+    if (typeof stored === 'string' && stored) {
+      try { Y.applyUpdate(doc, new Uint8Array(Buffer.from(stored, 'base64')), REMOTE) } catch { /* skip */ }
+    }
+    for (const line of log.split('\n')) {
+      if (!line) continue
+      let item = null
+      try { item = JSON.parse(line) } catch { continue }
+      if (item?.c !== entry.path || typeof item.d !== 'string') continue
+      try { Y.applyUpdate(doc, new Uint8Array(Buffer.from(item.d, 'base64')), REMOTE) } catch { /* skip */ }
+    }
+    entry.doc.destroy()
+    entry.doc = doc
+    entry.bytes = Y.encodeStateAsUpdate(doc).length
+  }
+
   /**
    * Applies a client's update to the note's document, then logs and buffers it. Every accepted update is
    * logged, also one that looks like a resend: a delete-only update leaves the state vector unchanged. Yjs
-   * applies duplicates idempotently. Caller holds the lock.
+   * applies duplicates idempotently. A refused update leaves everything as it was. Caller holds the lock.
    */
   const accept = async (state, path, update, clientId) => {
     const entry = state.docs.get(path)
     if (!entry) fail(404, 'Diese Notiz ist nicht in der Freigabe.')
+    const inserted = checkUpdate(update)
+    const length = entry.doc.getText('text').length
+    let total = shareBytes(state)
+    if (total + update.length + UPDATE_SLACK > limits.stateBytes) total = exactShareBytes(state)
+    let measured = null
+    if (length + inserted > limits.noteChars || total + update.length + UPDATE_SLACK > limits.stateBytes) {
+      // Near a cap: the update is tried on a copy and its outcome measured. A note or share over its cap
+      // may still shrink.
+      const current = Y.encodeStateAsUpdate(entry.doc)
+      const trial = new Y.Doc()
+      try {
+        Y.applyUpdate(trial, current)
+        try { Y.applyUpdate(trial, update) } catch { fail(400, 'Ungültige Änderung.') }
+        const after = trial.getText('text').length
+        if (after > limits.noteChars && after > length) fail(413, 'Die Notiz ist zu lang.')
+        const bytes = Y.encodeStateAsUpdate(trial).length
+        if (total - entry.bytes + bytes > limits.stateBytes && bytes > current.length) fail(413, 'Die Freigabe ist zu groß.')
+        measured = bytes
+      } finally {
+        trial.destroy()
+      }
+    }
     try {
-      Y.decodeUpdate(update)
       Y.applyUpdate(entry.doc, update, REMOTE)
     } catch {
-      // The document may hold part of it now: read it back from disk, where the update never went.
-      unload(state)
+      // The document may hold part of it now: this note is read back from disk, where the update never went.
+      await rebuildDoc(state, entry)
       fail(400, 'Ungültige Änderung.')
     }
-    if (entry.doc.getText('text').length > limits.noteChars) {
-      unload(state)
-      fail(413, 'Die Notiz ist zu lang.')
-    }
+    entry.bytes = measured ?? entry.bytes + update.length
     return publish(state, path, update, clientId)
   }
 
@@ -563,33 +680,30 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
       return next
     },
 
-    /** Before an older client's POST /edit merges into the record: put the live text into the record first. Caller holds the lock. */
+    /** Before a POST /edit merges into the record: put the live text of every note into the record first. Caller holds the lock. */
     async beforeRecordEdit(id) {
-      const state = shares.get(id)
-      if (!state || state.unloaded) {
-        // Not in memory: a state on disk may still hold text the record does not (written after the last materialization).
-        try { await fs.access(jsonPath(id)) } catch { try { await fs.access(logPath(id)) } catch { return } }
-        const record = await readRecord(id)
-        if (!record || record.mode !== 'edit') return
-        const loaded = await load(id)
-        for (const path of notePaths(record)) await docFor(loaded, record, path)
-        await flushReconciled(loaded)
-        await materializeNow(loaded)
-        return
-      }
+      const record = await readRecord(id)
+      if (!record || record.stopped || record.mode !== 'edit') return
+      const state = await loadAll(id, record)
+      if (!state) return
+      await flushReconciled(state)
       await materializeNow(state)
     },
 
-    /** After an older client's POST /edit wrote the record: its text goes into the documents. Caller holds the lock. */
+    /**
+     * After a POST /edit wrote the record (an older client's text, or a live client's ink with `liveText`): its
+     * text goes into the documents of every note and the marker follows the record. Caller holds the lock.
+     */
     async afterRecordEdit(id, record) {
-      const state = shares.get(id)
-      if (!state || state.unloaded || !record) return
+      if (!record || record.stopped || record.mode !== 'edit') return
+      const state = await loadAll(id, record)
+      if (!state) return
       for (const note of Array.isArray(record.notes) ? record.notes : []) {
         const entry = state.docs.get(note?.path)
         if (entry) reconcile(state, entry, String(note.content ?? ''))
       }
       await flushReconciled(state)
-      if (Number.isInteger(record.revision)) {
+      if (Number.isInteger(record.revision) && record.revision !== state.marker) {
         state.marker = record.revision
         await appendLog(state, { m: record.revision })
       }

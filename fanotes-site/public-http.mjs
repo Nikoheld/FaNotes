@@ -4,8 +4,9 @@ export const FAVICON_TARGET = '/assets/fanotes.svg'
 export const PUBLIC_LIMIT = 800
 export const PUBLIC_WINDOW_MS = 10_000
 
-// Only content-addressed names may be immutable: `name.4d2fbf19.700.webp`, a bundler `name-Ab12_x-9.js` hash (needs a digit, capital or underscore) or a versioned font `name.v5-3-0.woff2`. A plain name like hero-desk.webp can change in place.
-const HASHED_ASSET = /(?:\.[0-9a-f]{8}(?:\.\d+)?\.[a-z0-9]+|-(?=[A-Za-z0-9_-]{0,7}[\dA-Z_])[A-Za-z0-9_-]{8}\.[a-z0-9]+|\.v\d+-\d+-\d+\.[a-z0-9]+)$/u
+// Only content-addressed names may be immutable: `name.4d2fbf19.700.webp`, a bundler `name-Ab12_x-9.js` hash (needs a digit, capital or underscore) or a versioned font `name.v5-3-0.woff2`. A plain name like hero-desk.webp can change in place, and so can
+// one whose last 8 characters only look like a hash: a size or date (`fanotes-logo-512.png`, `icon-512x512.png`, `banner-20261128.png`).
+const HASHED_ASSET = /(?:\.[0-9a-f]{8}(?:\.\d+)?\.[a-z0-9]+|-(?![a-z]*-?\d+(?:x\d+)?\.)(?=[A-Za-z0-9_-]{0,7}[\dA-Z_])[A-Za-z0-9_-]{8}\.[a-z0-9]+|\.v\d+-\d+-\d+\.[a-z0-9]+)$/u
 
 export const publicCacheControl = (pathname) => {
   if (pathname === '/sitemap.xml' || pathname === '/robots.txt') return 'public, max-age=3600'

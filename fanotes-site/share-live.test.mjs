@@ -21,6 +21,7 @@ process.env.FANOTES_SHARE_LIVE_MATERIALIZE_MAX_MS = '200'
 process.env.FANOTES_SHARE_LIVE_WAIT_MS = '1500'
 process.env.FANOTES_SHARE_LIVE_NOTE_CHARS = '20000'
 process.env.FANOTES_SHARE_LIVE_COMPACT_LINES = '5'
+process.env.FANOTES_SHARE_LIVE_STATE_BYTES = '60000'
 
 const { handleShareRequest, releaseShareLive } = await import('./share-api.mjs')
 
@@ -85,13 +86,13 @@ const writeLegacy = (id, content) => writeFileSync(join(shareDir, `${id}.json`),
 const PATH = 'Französisch/Hotel.md'
 
 /** A desktop-like client: a Yjs document kept in step through the live endpoints. */
-const client = async (id, name, extra = {}) => {
+const client = async (id, name, extra = {}, path = PATH) => {
   const joined = await api('POST', `${id}/join`, { name, token: true, ...extra })
   assert.equal(joined.status, 200, JSON.stringify(joined.body))
   const token = joined.body.token
   const doc = new Y.Doc()
   const f = `client-${name}-${Math.random().toString(16).slice(2, 8)}`
-  const state = await api('GET', `${id}/live/state?c=${encodeURIComponent(PATH)}&since=0`)
+  const state = await api('GET', `${id}/live/state?c=${encodeURIComponent(path)}&since=0`)
   assert.equal(state.status, 200)
   Y.applyUpdate(doc, Buffer.from(state.body.snapshot.d, 'base64'), 'remote')
   let seq = state.body.seq
@@ -101,7 +102,7 @@ const client = async (id, name, extra = {}) => {
     const vector = Y.encodeStateVector(doc)
     change(doc.getText('text'))
     const update = Y.encodeStateAsUpdate(doc, vector)
-    return api('POST', `${id}/live/send`, { c: PATH, k: 'u', d: b64(update), f }, { 'X-FaNotes-Share-Token': token })
+    return api('POST', `${id}/live/send`, { c: path, k: 'u', d: b64(update), f }, { 'X-FaNotes-Share-Token': token })
   }
   const poll = async () => {
     const answer = await api('GET', `${id}/live/poll?since=${seq}&p=${pseq}&f=${f}`)
@@ -296,4 +297,159 @@ test('the browser watch answers on a change, and stopping ends polls and deletes
   const stored = JSON.parse(readFileSync(join(shareDir, `${id}.json`), 'utf8'))
   assert.deepEqual([stored.notes.length, stored.history.length, stored.stopped], [0, 0, true])
   assert.equal((await fabio.send((ytext) => ytext.insert(0, 'late'))).status, 410)
+})
+
+// ── Pre-release hunt (FC1, FC2, FX2, FX3, FC5) ─────────────────────────────
+
+const INK = { width: 900, height: 1273, strokes: [{ color: '#20222b', width: 3, opacity: 1, points: [{ x: 0.1, y: 0.1 }, { x: 0.2, y: 0.2 }] }] }
+const stored = (id) => JSON.parse(readFileSync(join(shareDir, `${id}.json`), 'utf8'))
+const liveText = async (id, path = PATH) => {
+  const answer = await api('GET', `${id}/live/state?c=${encodeURIComponent(path)}&since=0`)
+  assert.equal(answer.status, 200, JSON.stringify(answer.body))
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, Buffer.from(answer.body.snapshot.d, 'base64'))
+  return doc.getText('text').toString()
+}
+const sendRaw = (id, who, update, path = PATH) => api('POST', `${id}/live/send`, { c: path, k: 'u', d: b64(update), f: who.f }, { 'X-FaNotes-Share-Token': who.token })
+
+test('FC1: an ink-only POST /edit (liveText) keeps the marker, so a restart does not revert typed text', async () => {
+  const id = newId()
+  writeLegacy(id, HOTEL_FULL)
+  const fabio = await client(id, 'fabio')
+  await fabio.send((ytext) => ytext.insert(0, 'ONE\n'))
+  await until(async () => stored(id).notes[0].content.startsWith('ONE\n'), 'first edit materialized')
+  const base = (await api('GET', `${id}/session`)).body
+  const ink = await api('POST', `${id}/edit`, {
+    name: 'fabio', clientId: 'ink', baseRevision: base.revision, baseNotes: base.notes, liveText: true,
+    notes: [{ ...base.notes[0], ink: INK }],
+  }, { 'X-FaNotes-Share-Token': fabio.token })
+  assert.equal(ink.status, 200, JSON.stringify(ink.body))
+  assert.equal(ink.body.revision, base.revision + 1)
+  // Acknowledged, then the server goes away before it is materialized.
+  assert.equal((await fabio.send((ytext) => ytext.insert(ytext.length, 'TYPED\n'))).status, 200)
+  releaseShareLive()
+  assert.ok((await liveText(id)).endsWith('TYPED\n'), 'the acknowledged edit survives the restart')
+  await until(async () => stored(id).notes[0].content.endsWith('TYPED\n'), 'and reaches the record')
+  assert.equal(stored(id).notes[0].ink.strokes.length, 1)
+})
+
+test('FX2: a bad or too long update is refused without unloading the share or dropping its materialization', async () => {
+  const id = newId()
+  writeLegacy(id)
+  const fabio = await client(id, 'fabio')
+  const anna = await client(id, 'anna')
+  assert.equal((await fabio.send((ytext) => ytext.insert(ytext.length, 'B) Deux nuits.\n'))).status, 200)
+  // Right after, before the materialization ran: one malformed and one too long update.
+  const garbage = await api('POST', `${id}/live/send`, { c: PATH, k: 'u', d: b64(Buffer.from('not a yjs update at all')), f: anna.f }, { 'X-FaNotes-Share-Token': anna.token })
+  assert.equal(garbage.status, 400)
+  const scratch = new Y.Doc()
+  Y.applyUpdate(scratch, Y.encodeStateAsUpdate(anna.doc))
+  const vector = Y.encodeStateVector(scratch)
+  scratch.getText('text').insert(0, 'y'.repeat(20_500))
+  assert.equal((await sendRaw(id, anna, Y.encodeStateAsUpdate(scratch, vector))).status, 413)
+  await until(async () => stored(id).notes[0].content.endsWith('B) Deux nuits.\n'), 'the pending materialization still lands')
+  const answer = await anna.poll()
+  assert.equal(answer.body.reset, undefined, 'the buffer was kept (no catch-up from scratch)')
+  assert.ok(anna.text().endsWith('B) Deux nuits.\n'))
+  assert.ok(!(await liveText(id)).includes('yyyy'), 'the refused update is not in the document')
+})
+
+test('FX3: only the text root type is accepted and the state size of a share is capped', async () => {
+  const id = newId()
+  const paths = ['Bio/A.md', 'Bio/B.md', 'Bio/C.md', 'Bio/D.md']
+  writeFileSync(join(shareDir, `${id}.json`), JSON.stringify({
+    ...legacyRecord(id), kind: 'folder', rootPath: 'Bio', notes: paths.map((path) => ({ path, title: path, content: `${path}\n` })),
+  }))
+  const fabio = await client(id, 'fabio', {}, paths[0])
+  // Another root type (a map, an array, a second text): refused, also when it comes with a text edit.
+  for (const make of [(doc) => doc.getMap('junk').set('k', 'v'.repeat(1000)), (doc) => doc.getArray('a').push([1, 2, 3]), (doc) => doc.getText('other').insert(0, 'x')]) {
+    const vector = Y.encodeStateVector(fabio.doc)
+    fabio.doc.transact(() => { fabio.doc.getText('text').insert(0, 'ok '); make(fabio.doc) })
+    const answer = await sendRaw(id, fabio, Y.encodeStateAsUpdate(fabio.doc, vector), paths[0])
+    assert.equal(answer.status, 400, 'a foreign root type is refused')
+  }
+  assert.equal(await liveText(id, paths[0]), `${paths[0]}\n`, 'nothing of the refused updates went in')
+  // Text only, but more than the share may hold (60000 bytes in this test): the last note does not fit.
+  const statuses = []
+  for (const path of paths) {
+    const doc = new Y.Doc()
+    Y.applyUpdate(doc, Buffer.from((await api('GET', `${id}/live/state?c=${encodeURIComponent(path)}&since=0`)).body.snapshot.d, 'base64'))
+    const vector = Y.encodeStateVector(doc)
+    doc.getText('text').insert(0, 'z'.repeat(19_000))
+    statuses.push((await sendRaw(id, fabio, Y.encodeStateAsUpdate(doc, vector), path)).status)
+  }
+  assert.deepEqual(statuses, [200, 200, 200, 413])
+  const before = await liveText(id, paths[0])
+  // Shrinking is always allowed, also over the cap.
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, Buffer.from((await api('GET', `${id}/live/state?c=${encodeURIComponent(paths[0])}&since=0`)).body.snapshot.d, 'base64'))
+  const vector = Y.encodeStateVector(doc)
+  doc.getText('text').delete(0, 1000)
+  assert.equal((await sendRaw(id, fabio, Y.encodeStateAsUpdate(doc, vector), paths[0])).status, 200)
+  assert.equal((await liveText(id, paths[0])).length, before.length - 1000)
+})
+
+test('FC2: an older client editing a note whose document is not loaded is not overwritten by the stored state', async () => {
+  const id = newId()
+  const paths = ['Bio/Zelle.md', 'Bio/Herz.md']
+  writeFileSync(join(shareDir, `${id}.json`), JSON.stringify({
+    ...legacyRecord(id), kind: 'folder', rootPath: 'Bio', notes: paths.map((path) => ({ path, title: path, content: `# ${path}\n\nErste Zeile.\n` })),
+  }))
+  const fabio = await client(id, 'fabio', {}, paths[0])
+  assert.equal(await liveText(id, paths[1]), `# ${paths[1]}\n\nErste Zeile.\n`, 'both documents are seeded')
+  releaseShareLive()
+  // After a restart only the first note is opened live.
+  assert.equal((await fabio.send((ytext) => ytext.insert(ytext.length, 'Live.\n'))).status, 200)
+  assert.equal((await api('POST', `${id}/join`, { name: 'otto' })).status, 200)
+  const base = (await api('GET', `${id}/session`)).body
+  const notes = base.notes.map((note) => (note.path === paths[1] ? { ...note, content: `${note.content}Von Otto.\n` } : note))
+  const edit = await api('POST', `${id}/edit`, { name: 'otto', clientId: 'otto-1', baseRevision: base.revision, baseNotes: base.notes, notes })
+  assert.equal(edit.status, 200, JSON.stringify(edit.body))
+  assert.ok((await liveText(id, paths[1])).endsWith('Von Otto.\n'), "the older client's edit is in the second document")
+  await fabio.send((ytext) => ytext.insert(0, '!'))
+  await sleep(300)
+  assert.ok(stored(id).notes.find((note) => note.path === paths[1]).content.endsWith('Von Otto.\n'), 'and stays in the record')
+  assert.ok(stored(id).notes.find((note) => note.path === paths[0]).content.startsWith('!'))
+})
+
+test('FC1 compat: a live state left with a stale marker merges the record instead of reverting typed text', async () => {
+  const id = newId()
+  const typed = `${HOTEL_FULL}TYPED\n`
+  // What the earlier server left behind: record revision 18 (an ink-only edit), live documents at marker 17
+  // that hold text typed after revision 17 was written.
+  const doc = new Y.Doc()
+  doc.getText('text').insert(0, HOTEL_FULL)
+  doc.getText('text').insert(HOTEL_FULL.length, 'TYPED\n')
+  const record = legacyRecord(id, HOTEL_FULL)
+  record.revision = 18
+  record.history = [...record.history.slice(-3), { revision: 17, notes: [{ path: PATH, title: 'x', content: HOTEL_FULL }] }]
+  writeFileSync(join(shareDir, `${id}.json`), JSON.stringify(record))
+  writeFileSync(join(shareDir, `${id}.live.json`), JSON.stringify({ v: 1, lineage: 'ab'.repeat(12), seq: 4, marker: 17, notes: { [PATH]: b64(Y.encodeStateAsUpdate(doc)) } }))
+  assert.equal(await liveText(id), typed)
+  // And a real older-client change since the marker still comes in.
+  const changed = legacyRecord(id, HOTEL_FULL.replace('Bonjour', 'Bonsoir'))
+  changed.revision = 19
+  changed.history = [{ revision: 17, notes: [{ path: PATH, title: 'x', content: HOTEL_FULL }] }, { revision: 18, notes: [{ path: PATH, title: 'x', content: HOTEL_FULL }] }]
+  writeFileSync(join(shareDir, `${id}.json`), JSON.stringify(changed))
+  releaseShareLive()
+  const merged = await liveText(id)
+  assert.ok(merged.includes('Bonsoir') && merged.endsWith('TYPED\n'), merged)
+})
+
+test('FC5: a verified join takes the name back from whoever joined with it before', async () => {
+  const id = newId()
+  writeLegacy(id)
+  const squatter = await client(id, 'mia')
+  const ownerId = 'ef'.repeat(16)
+  mkdirSync(join(profileDir, 'names'), { recursive: true })
+  writeFileSync(join(profileDir, 'names', 'mia.json'), JSON.stringify({ username: 'mia', ownerId, joinedAt: '2026-11-01T00:00:00.000Z' }))
+  const owner = await client(id, 'mia', { account: 'mia', ownerId })
+  assert.equal((await squatter.send((ytext) => ytext.insert(0, 'squat'))).status, 403, "the earlier token no longer edits")
+  assert.equal((await owner.send((ytext) => ytext.insert(0, 'mine '))).status, 200)
+  // The owner's second device (verified too) keeps working next to the first.
+  const second = await client(id, 'mia', { account: 'mia', ownerId })
+  assert.equal((await owner.send((ytext) => ytext.insert(0, 'a'))).status, 200)
+  assert.equal((await second.send((ytext) => ytext.insert(0, 'b'))).status, 200)
+  // The squatter cannot take the name again.
+  assert.equal((await api('POST', `${id}/join`, { name: 'mia', token: true }, { 'X-FaNotes-Share-Token': squatter.token })).status, 409)
 })
