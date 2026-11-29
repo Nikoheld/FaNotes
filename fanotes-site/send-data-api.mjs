@@ -5,7 +5,12 @@ import { resolve, sep } from 'node:path'
 const SEND_DATA_ROOT = resolve(process.env.FANOTES_SEND_DATA_DIR || '/var/lib/fanotes-send-data')
 export const SEND_DATA_MAX_BODY_BYTES = 48 * 1024
 export const SEND_DATA_MAX_LOGS = 900
+export const SEND_DATA_MAX_TOTAL_BYTES = 1024 ** 3
+export const SEND_DATA_RETENTION_DAYS = 90
+const PRUNE_INTERVAL_MS = 10 * 60 * 1000
+const REPORT_FILE = /^(\d{10,16})-[a-f0-9]{12}\.json$/u
 const rateWindows = new Map()
+const lastPrune = new Map()
 
 const clipText = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '')
 
@@ -108,6 +113,9 @@ const clientAddress = (request) => {
 
 const rateLimit = (key, maximum, windowMs) => {
   const now = Date.now()
+  if (rateWindows.size > 10_000) {
+    for (const [candidate, window] of rateWindows) if (window.until <= now) rateWindows.delete(candidate)
+  }
   const current = rateWindows.get(key)
   if (!current || current.until <= now) {
     rateWindows.set(key, { count: 1, until: now + windowMs })
@@ -158,9 +166,38 @@ const writeJson = (response, status, value) => {
   response.end(body)
 }
 
+/** Delete reports older than the retention and then the oldest ones until the folder fits the size cap. Only report files are touched. */
+export const pruneSendDataReports = async (root = SEND_DATA_ROOT, { now = Date.now(), maxBytes = SEND_DATA_MAX_TOTAL_BYTES, maxAgeMs = SEND_DATA_RETENTION_DAYS * 86_400_000 } = {}) => {
+  const base = resolve(root)
+  let names
+  try { names = await fs.readdir(base) } catch { return 0 }
+  const reports = []
+  for (const name of names) {
+    const match = REPORT_FILE.exec(name)
+    if (!match) continue
+    const stats = await fs.stat(resolve(base, name)).catch(() => null)
+    if (stats?.isFile()) reports.push({ name, at: Number(match[1]), size: stats.size })
+  }
+  reports.sort((left, right) => left.at - right.at)
+  let total = reports.reduce((sum, report) => sum + report.size, 0)
+  let removed = 0
+  for (const report of reports) {
+    if (now - report.at <= maxAgeMs && total <= maxBytes) break
+    await fs.rm(resolve(base, report.name), { force: true })
+    total -= report.size
+    removed += 1
+  }
+  return removed
+}
+
 export const persistSendDataReport = async (report, root = SEND_DATA_ROOT) => {
   const base = resolve(root)
   await fs.mkdir(base, { recursive: true, mode: 0o700 })
+  const nowMs = Date.now()
+  if (nowMs - (lastPrune.get(base) ?? 0) >= PRUNE_INTERVAL_MS) {
+    lastPrune.set(base, nowMs)
+    await pruneSendDataReports(base).catch(() => {})
+  }
   const id = `${Date.now()}-${randomBytes(6).toString('hex')}`
   const target = resolve(base, `${id}.json`)
   if (target !== base && !target.startsWith(`${base}${sep}`)) {
