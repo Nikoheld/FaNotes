@@ -29,23 +29,28 @@ const HEAD_BYTES = 8192
 function sanitizePayload(payload) {
   if (!payload || typeof payload !== 'object') return null
   const upserts = []
+  // Documents that did not fit the payload cap: not written (an empty one would delete the sidecar), reported back so the renderer sends them again.
+  const deferred = []
   let chars = 0
   for (const doc of Array.isArray(payload.upserts) ? payload.upserts.slice(0, MAX_UPSERTS) : []) {
     if (!doc || typeof doc.path !== 'string' || !core.validNotePath(doc.path)) continue
     const units = []
+    const before = chars
+    let overflow = false
     for (const unit of Array.isArray(doc.units) ? doc.units.slice(0, MAX_UNITS) : []) {
       if (!unit || typeof unit.text !== 'string' || !UNIT_KINDS.has(unit.kind)) continue
       const text = unit.text.slice(0, MAX_UNIT_CHARS)
       chars += text.length
-      if (chars > MAX_PAYLOAD_CHARS) break
+      if (chars > MAX_PAYLOAD_CHARS) { overflow = true; break }
       units.push({ kind: unit.kind, source: typeof unit.source === 'string' ? unit.source.slice(0, 20) : 'text', ...(Number.isSafeInteger(unit.page) && unit.page > 0 ? { page: unit.page } : {}), text })
     }
+    if (overflow && upserts.length) { chars = before; deferred.push(doc.path); continue }
     upserts.push({ path: doc.path, title: typeof doc.title === 'string' ? doc.title.slice(0, 300) : doc.path, units })
   }
   const paths = (list) => (Array.isArray(list) ? list.slice(0, MAX_PATHS).filter((value) => typeof value === 'string' && value.length <= 1024) : null)
   const removes = paths(payload.removes) ?? []
   const keep = payload.keep === undefined ? null : paths(payload.keep)
-  return { upserts, removes, keep }
+  return { upserts, removes, keep, deferred }
 }
 
 /** `{ vaultId, path }` from a sidecar file, or null. Only a regular `.fnsearch` file; only its header is read. */
@@ -175,7 +180,8 @@ function createOsSearch(options) {
     if (settings?.osSearchEnabled === false) return { changed: 0, total: 0, off: true }
     const clean = sanitizePayload(payload)
     if (!clean) return { changed: 0, total: 0 }
-    return storeFor(vaultPath, settings).apply({ upserts: clean.upserts, removes: clean.removes, ...(clean.keep ? { keep: clean.keep } : {}) })
+    const result = await storeFor(vaultPath, settings).apply({ upserts: clean.upserts, removes: clean.removes, ...(clean.keep ? { keep: clean.keep } : {}) })
+    return clean.deferred.length ? { ...result, deferred: clean.deferred } : result
   }
 
   const setup = async () => {

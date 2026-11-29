@@ -972,7 +972,7 @@ export type FaNotesApi = {
   /** A fanotes://open link or search-index file asked for this note (vault-relative path, already checked by the main process). */
   onNoteOpen?: (callback: (path: string) => void) => () => void
   takePendingNoteOpen?: () => Promise<string>
-  syncOsSearch?: (payload: OsSearchPayload) => Promise<{ changed: number; total: number; off?: boolean }>
+  syncOsSearch?: (payload: OsSearchPayload) => Promise<{ changed: number; total: number; off?: boolean; deferred?: string[]; failed?: string[] }>
   setupOsSearch?: () => Promise<OsSearchSetupResult>
   getOsSearchStatus?: () => Promise<OsSearchStatus>
   platform: string

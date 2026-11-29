@@ -600,3 +600,94 @@ test('Windows: default index scope', () => {
   assert.equal(windows.isUnderDefaultIndex('D:\\Vault', env), false)
   assert.equal(windows.isUnderDefaultIndex('D:\\OneDrive\\Documents', { ...env, OneDrive: 'D:\\OneDrive' }), true)
 })
+
+// ── night findings: batch cap, empty notes, long names, line separators, folding, MIME default ──
+
+test('payload cap: documents past the cap are deferred, never sent empty (their sidecars would be deleted)', () => {
+  const big = 'x'.repeat(400_000)
+  const heavy = (name) => ({ path: name, title: name, units: Array.from({ length: 12 }, () => ({ kind: 'note', source: 'text', text: big })) })
+  const clean = main.sanitizePayload({ upserts: [heavy('a.md'), heavy('b.md'), { path: 'c.md', title: 'c', units: [{ kind: 'note', source: 'text', text: 'small' }] }] })
+  assert.deepEqual(clean.upserts.map((entry) => entry.path), ['a.md', 'c.md'])
+  assert.ok(clean.upserts.every((entry) => entry.units.length > 0), 'no document is sent without text')
+  assert.deepEqual(clean.deferred, ['b.md'])
+})
+
+test('payload cap: the deferred documents keep their sidecars through a sync', async () => {
+  const userData = tmp()
+  const documentsDir = tmp()
+  const vault = path.join(tmp(), 'Vault')
+  fs.mkdirSync(vault)
+  const osSearch = main.createOsSearch({ userData, documentsDir, home: tmp(), platform: 'linux', command: '/bin/true', runCommand: async () => undefined })
+  const settings = { osSearchEnabled: true }
+  const big = 'y'.repeat(400_000)
+  const heavy = (name) => ({ path: name, title: name, units: Array.from({ length: 12 }, () => ({ kind: 'note', source: 'text', text: big })) })
+  await osSearch.sync({ upserts: [doc('b.md', 'b', 'keep me')] }, settings, vault)
+  const result = await osSearch.sync({ upserts: [heavy('a.md'), heavy('b.md')] }, settings, vault)
+  assert.deepEqual(result.deferred, ['b.md'])
+  const folder = fs.readdirSync(path.join(documentsDir, 'FaNotes Search'))[0]
+  const files = fs.readdirSync(path.join(documentsDir, 'FaNotes Search', folder)).filter((name) => name.endsWith('.fnsearch'))
+  assert.equal(files.length, 2)
+  assert.match(fs.readFileSync(path.join(documentsDir, 'FaNotes Search', folder, files.find((name) => name.startsWith('b '))), 'utf8'), /keep me/u)
+})
+
+test('sidecar names: long CJK titles stay under the 255 byte file name limit, in every form', async () => {
+  const title = '数学'.repeat(60)
+  const name = core.sidecarFileName(title, 'Mathe/lang.md')
+  assert.ok(Buffer.byteLength(name) <= 200, `${Buffer.byteLength(name)} bytes`)
+  assert.match(name, /\([0-9a-f]{8}\)\.fnsearch$/u)
+  assert.ok(!name.includes('\ufffd'))
+  const dir = path.join(tmp(), 'Vault (a1a1a1a1)')
+  const sidecars = store.createSidecarStore({ dir, vaultId: VAULT, vaultName: 'Vault' })
+  const result = await sidecars.apply({ upserts: [doc('a.md', title, 'Inhalt'), doc('b.md', 'B', 'zweite Notiz')] })
+  assert.equal(result.changed, 2)
+  assert.equal(fs.readdirSync(dir).filter((entry) => entry.endsWith('.fnsearch')).length, 2)
+})
+
+test('sidecars: one document that cannot be written never stops the batch or deletes other sidecars', async () => {
+  const dir = path.join(tmp(), 'Vault (a1a1a1a1)')
+  const sidecars = store.createSidecarStore({ dir, vaultId: VAULT, vaultName: 'Vault' })
+  await sidecars.apply({ upserts: [doc('keep.md', 'Keep', 'bleibt')] })
+  // A directory squats on the file name of 'bad.md': writing its sidecar fails.
+  const badName = core.sidecarFileName('Bad', 'bad.md')
+  fs.mkdirSync(path.join(dir, badName))
+  const result = await sidecars.apply({ upserts: [doc('bad.md', 'Bad', 'x'), doc('good.md', 'Good', 'neu')], keep: ['keep.md', 'bad.md', 'good.md'] })
+  assert.deepEqual(result.failed, ['bad.md'])
+  const names = fs.readdirSync(dir).filter((entry) => entry.endsWith('.fnsearch') && fs.statSync(path.join(dir, entry)).isFile())
+  assert.equal(names.length, 2)
+  assert.ok(names.some((entry) => entry.startsWith('Keep')) && names.some((entry) => entry.startsWith('Good')))
+})
+
+test('sidecar header: U+2028/U+2029/NEL in a title cannot break the header lines', () => {
+  const text = core.renderSidecar({ title: 'Mathe\u2028Analysis\u2029Teil\u0085Eins', notePath: 'a\u2028b.md', vaultId: VAULT, vaultName: 'V\u2028ault', units: [{ kind: 'note', source: 'text', text: 'Inhalt' }] })
+  const headerLines = text.split(/[\r\n\u0085\u2028\u2029]/u).slice(0, 6)
+  assert.equal(headerLines[1], 'Title: Mathe Analysis Teil Eins')
+  assert.equal(headerLines[2], 'Path: a b.md')
+  assert.equal(headerLines[3], 'Vault: V ault')
+  assert.equal(core.parseSidecarHeader(text).title, 'Mathe Analysis Teil Eins')
+})
+
+test('folding matches the in-app search: Mueller finds Müller and the snippet still points at the hit', () => {
+  assert.equal(core.fold('Müller'), core.fold('Mueller'))
+  assert.equal(core.fold('Straße Köln Öl'), core.fold('Strasse Koeln Oel'))
+  const entry = core.prepareEntry(core.renderSidecar({ title: 'Brief', notePath: 'b.md', vaultId: VAULT, vaultName: 'V', units: [{ kind: 'note', source: 'text', text: 'Herr Müller schreibt aus München über Bücher' }] }), 1)
+  const hits = core.searchEntries([entry], 'Mueller')
+  assert.equal(hits.length, 1)
+  assert.match(hits[0].snippet, /Müller/u)
+  assert.equal(core.searchEntries([entry], 'Muenchen').length, 1)
+  assert.equal(core.searchEntries([entry], 'Büchern').length, 0)
+})
+
+test('Linux uninstall resets the xdg-mime default it set and leaves other defaults alone', { skip: process.platform === 'win32' }, async () => {
+  const dir = tmp()
+  const dataHome = path.join(dir, 'data')
+  const configHome = path.join(dir, 'config')
+  await linux.install({ command: '/opt/fanotes', entry: '/x/os-search-entry.cjs', userData: '/x', dataHome, dataDirs: path.join(dir, 'none'), runCommand: async () => undefined })
+  fs.mkdirSync(configHome, { recursive: true })
+  const list = path.join(configHome, 'mimeapps.list')
+  fs.writeFileSync(list, '[Default Applications]\ntext/html=firefox.desktop;\napplication/x-fanotes-search=fanotes-search-open.desktop;\n\n[Added Associations]\napplication/x-fanotes-search=fanotes-search-open.desktop;\n')
+  await linux.uninstall({ dataHome, configHome, runCommand: async () => undefined })
+  const after = fs.readFileSync(list, 'utf8')
+  assert.ok(after.includes('text/html=firefox.desktop;'))
+  assert.ok(!/\[Default Applications\][^[]*fanotes-search/u.test(after), after)
+  assert.ok(after.includes('[Added Associations]'))
+})

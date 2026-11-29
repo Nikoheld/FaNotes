@@ -38,6 +38,37 @@ const dataHomeOf = ({ dataHome, home }) => {
   return base
 }
 
+const configHomeOf = ({ configHome, home }) => {
+  if (configHome && path.isAbsolute(configHome)) return configHome
+  if (home) return path.join(home, '.config')
+  const env = process.env.XDG_CONFIG_HOME
+  return env && path.isAbsolute(env) ? env : path.join(os.homedir(), '.config')
+}
+
+/** Removes our `application/x-fanotes-search=<our handler>` default from mimeapps.list (xdg-mime has no "undo"); other lines stay. */
+async function resetMimeDefault({ configHome }) {
+  const file = path.join(configHome, 'mimeapps.list')
+  let text
+  try { text = await fsp.readFile(file, 'utf8') } catch { return false }
+  let section = ''
+  let changed = false
+  const kept = []
+  for (const line of text.split('\n')) {
+    const header = /^\s*\[(.+)\]\s*$/u.exec(line)
+    if (header) section = header[1]
+    const match = section === 'Default Applications' ? /^\s*([^=\s]+)\s*=\s*(.*?)\s*$/u.exec(line) : null
+    if (!match || match[1] !== MIME_TYPE) { kept.push(line); continue }
+    const all = match[2].split(';').filter(Boolean)
+    const others = all.filter((entry) => entry !== OPEN_HANDLER)
+    if (others.length === all.length) { kept.push(line); continue }
+    changed = true
+    if (others.length) kept.push(`${MIME_TYPE}=${others.join(';')};`)
+  }
+  if (!changed) return false
+  await fsp.writeFile(file, kept.join('\n'), 'utf8')
+  return true
+}
+
 /** The .desktop file that GNOME uses to name and launch the provider: a system `fanotes.desktop` if there is one. */
 const findDesktopId = ({ dataHome, dataDirs }) => {
   const dirs = [dataHome, ...String(dataDirs ?? '/usr/local/share:/usr/share').split(':').filter(Boolean)]
@@ -207,7 +238,7 @@ async function install({ command, opener, entry, userData, home, dataHome: dataH
 }
 
 /** Removes exactly what `install` wrote. */
-async function uninstall({ home, dataHome: dataHomeOption, runCommand } = {}) {
+async function uninstall({ home, dataHome: dataHomeOption, configHome, runCommand } = {}) {
   const dataHome = dataHomeOf({ dataHome: dataHomeOption, home })
   let list = []
   try { list = JSON.parse(await fsp.readFile(path.join(dataHome, MANIFEST), 'utf8')).files } catch { return { removed: [] } }
@@ -218,6 +249,8 @@ async function uninstall({ home, dataHome: dataHomeOption, runCommand } = {}) {
     removed.push(relative)
   }
   await fsp.rm(path.join(dataHome, MANIFEST), { force: true }).catch(() => undefined)
+  // install() set our handler as the default for the MIME type; drop that line from the user's mimeapps.list.
+  await resetMimeDefault({ configHome: configHomeOf({ configHome, home }) }).catch(() => false)
   for (const dir of ['fanotes/os-search', 'fanotes']) await fsp.rmdir(path.join(dataHome, dir)).catch(() => undefined)
   await run('update-mime-database', [path.join(dataHome, 'mime')], runCommand)
   await run('update-desktop-database', [path.join(dataHome, 'applications')], runCommand)
