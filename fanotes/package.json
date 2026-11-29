@@ -323,6 +323,7 @@
     "check:bughunt-4": "node scripts/check-bughunt-4.mjs",
     "check:sync": "node scripts/check-sync.mjs",
     "check:sync-parallel": "node scripts/check-sync-parallel.mjs",
+    "check:sync-stop": "node scripts/check-sync-stop.mjs",
     "check:sync-stress": "node scripts/check-sync-stress.mjs",
     "check:sync-all-notes": "node scripts/check-sync-all-notes.mjs",
     "check:account-share": "node scripts/check-account-share.mjs",
