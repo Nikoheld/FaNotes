@@ -66,6 +66,23 @@ const deferred = () => {
   assert.deepEqual(names(shown), ['A', 'A2', 'A3'])
 }
 
+// A scan issued before a save must not bring the note's old time back (N1-TR1).
+{
+  const note = (modifiedAt) => ({ name: 'n.md', relativePath: 'n.md', kind: 'file', modifiedAt })
+  const reapply = (tree, touch) => tree.map((e) => (e.relativePath === touch.path ? { ...e, modifiedAt: touch.modifiedAt } : e))
+  let shown = [note('old')]
+  const sync = createTreeSync((tree) => { shown = tree }, reapply)
+  const scan = sync.begin() // scan starts, reads the old time
+  sync.patch([note('saved')], { path: 'n.md', modifiedAt: 'saved' }) // note saved meanwhile
+  assert.equal(sync.accept(scan, [note('old'), folder('B')]), true)
+  assert.equal(shown[0].modifiedAt, 'saved', 'the saved time must survive the older scan')
+  assert.deepEqual(shown.map((e) => e.name), ['n.md', 'B'], 'the scan result is still applied')
+  // A scan issued after the save is trusted as is.
+  const later = sync.begin()
+  assert.equal(sync.accept(later, [note('external')]), true)
+  assert.equal(shown[0].modifiedAt, 'external')
+}
+
 // The app must route every fetched tree through the guard.
 {
   const app = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8')
