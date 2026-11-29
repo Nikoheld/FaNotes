@@ -1,6 +1,7 @@
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist'
 import { loadVaultPdfBytes, openPdfDocument } from './pdfDocument'
 import { pdfByteStamp } from './pdfOcr'
+import { pdfViewRotation } from './pdfViewRotation'
 
 /**
  * A PDF opened before its view mounts. Opening a PDF tab used to swap the
@@ -73,7 +74,8 @@ export const preparePdfDocument = (
       const { pdf, task } = await open(bytes)
       let ratio: number | null = null
       try {
-        const viewport = (await pdf.getPage(1)).getViewport({ scale: 1, rotation: 0 })
+        const first = await pdf.getPage(1)
+        const viewport = first.getViewport({ scale: 1, rotation: pdfViewRotation(first, 0) })
         ratio = viewport.height / Math.max(1, viewport.width)
       } catch {
         // The view keeps its A4 fallback.

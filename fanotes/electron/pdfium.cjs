@@ -255,25 +255,37 @@ function createPdfiumHost(spawnImpl = spawn) {
         if (!Number.isSafeInteger(request[name])) throw new Error('Die PDF-Rasteranfrage ist unvollständig.')
       }
       const password = typeof request.password === 'string' ? request.password.slice(0, 1024) : ''
-      if (!opened.has(request.key)) {
-        const bytes = await request.readBytes()
-        if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new Error('Die PDF-Datei ist leer oder zu groß.')
-        await send({ op: 'open', key: request.key }, bytes)
-        opened.add(request.key)
+      const renderOnce = async () => {
+        if (!opened.has(request.key)) {
+          const bytes = await request.readBytes()
+          if (!Buffer.isBuffer(bytes) || bytes.length === 0) throw new Error('Die PDF-Datei ist leer oder zu groß.')
+          await send({ op: 'open', key: request.key }, bytes)
+          opened.add(request.key)
+        }
+        return send({
+          op: 'render',
+          key: request.key,
+          pageIndex: request.pageIndex,
+          pixelWidth: request.pixelWidth,
+          pixelHeight: request.pixelHeight,
+          pagePixelWidth: request.pagePixelWidth,
+          pagePixelHeight: request.pagePixelHeight,
+          originX: request.originX,
+          originY: request.originY,
+          rotation: request.rotation,
+          password,
+        }, Buffer.alloc(0))
       }
-      const rendered = await send({
-        op: 'render',
-        key: request.key,
-        pageIndex: request.pageIndex,
-        pixelWidth: request.pixelWidth,
-        pixelHeight: request.pixelHeight,
-        pagePixelWidth: request.pagePixelWidth,
-        pagePixelHeight: request.pagePixelHeight,
-        originX: request.originX,
-        originY: request.originY,
-        rotation: request.rotation,
-        password,
-      }, Buffer.alloc(0))
+      let rendered
+      try {
+        rendered = await renderOnce()
+      } catch (error) {
+        // The sidecar keeps only a few documents and drops the oldest. When it dropped this one, send the bytes
+        // again instead of failing the page (which would move the whole session to pdf.js).
+        if (!/nicht geöffnet/iu.test(String(error?.message ?? error))) throw error
+        opened.delete(request.key)
+        rendered = await renderOnce()
+      }
       const width = rendered.header.width
       const height = rendered.header.height
       if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) {

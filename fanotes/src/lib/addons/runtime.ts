@@ -100,7 +100,7 @@ export type AddonHostBridge = {
   stats: { read: (path: string) => Promise<unknown> }
   settings: { read: () => Record<string, unknown> }
   clipboard: { writeText: (text: string) => Promise<void> }
-  net: { fetch: (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => Promise<AddonNetResponse> }
+  net: { fetch: (url: string, init: { method: string; headers: Record<string, string>; body?: string; allowedHosts?: string[] }) => Promise<AddonNetResponse> }
   ui: {
     toast: (message: string, kind: 'info' | 'success' | 'error') => void
     confirm: (message: string, options: { title?: string; confirmLabel?: string }) => Promise<boolean>
@@ -189,6 +189,20 @@ const clonePlain = <T>(value: T): T => {
     return structuredClone(value)
   } catch {
     return JSON.parse(JSON.stringify(value)) as T
+  }
+}
+
+/** What an update asks for beyond the installed version: permissions and network hosts it did not have. Null when nothing grew. */
+export const addonAccessGrowth = (installed: Pick<AddonManifest, 'permissions' | 'networkHosts'>, next: Pick<AddonManifest, 'permissions' | 'networkHosts'>) => {
+  const permissions = next.permissions.filter((permission) => !installed.permissions.includes(permission))
+  const hosts = next.networkHosts.filter((host) => !installed.networkHosts.includes(host))
+  return permissions.length || hosts.length ? { permissions, hosts } : null
+}
+
+export class AddonUpdateHeldError extends Error {
+  constructor(name: string) {
+    super(`${name}: Das Update braucht neue Berechtigungen und wartet auf deine Bestätigung im Add-on-Store.`)
+    this.name = 'AddonUpdateHeldError'
   }
 }
 
@@ -684,7 +698,7 @@ export class AddonRuntime {
         }
         const methodName = typeof init.method === 'string' && /^(GET|POST|PUT|PATCH|DELETE|HEAD)$/iu.test(init.method) ? init.method.toUpperCase() : 'GET'
         const body = typeof init.body === 'string' ? init.body.slice(0, 2_000_000) : undefined
-        const response = await bridge.net.fetch(parsed.toString(), { method: methodName, headers, body })
+        const response = await bridge.net.fetch(parsed.toString(), { method: methodName, headers, body, allowedHosts: [...instance.record.manifest.networkHosts] })
         if (response.body.length > ADDON_LIMITS.maxNetworkResponseBytes) throw new AddonApiError('E_TOO_LARGE', 'Die Antwort ist größer als 5 MB.')
         return response
       }
@@ -987,7 +1001,7 @@ export class AddonRuntime {
   }
 
   /** Installs (or updates) an add-on from the registry. Verifies size, id and sha256 before anything is stored. */
-  async install(entry: AddonIndexEntry, fetchText: AddonFetchText): Promise<InstalledAddonRecord> {
+  async install(entry: AddonIndexEntry, fetchText: AddonFetchText, options: { holdIfAccessGrows?: boolean } = {}): Promise<InstalledAddonRecord> {
     if (!this.port) throw new Error('Kein Speicher verfügbar.')
     const main = await fetchText(entry.mainUrl)
     if (main.length > ADDON_MAX_MAIN_BYTES) throw new Error('main.js ist größer als 1,5 MB.')
@@ -1015,6 +1029,8 @@ export class AddonRuntime {
       } catch { /* icon is optional */ }
     }
     const previous = this.record(manifest.id)
+    // An unattended update must never widen what the add-on may do: new permissions or network hosts wait for the user.
+    if (options.holdIfAccessGrows && previous && addonAccessGrowth(previous.manifest, manifest)) throw new AddonUpdateHeldError(manifest.name)
     if (previous && this.instances.has(manifest.id)) await this.deactivate(manifest.id)
     const now = new Date().toISOString()
     const record: InstalledAddonRecord = {

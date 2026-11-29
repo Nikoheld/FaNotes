@@ -307,6 +307,7 @@
     "check:workspace-nav": "node scripts/check-workspace-nav.mjs",
     "check:split-view": "node scripts/check-split-view.mjs",
     "check:addons": "node scripts/check-addons.mjs",
+    "check:bughunt-4": "node scripts/check-bughunt-4.mjs",
     "check:sync": "node scripts/check-sync.mjs",
     "check:sync-parallel": "node scripts/check-sync-parallel.mjs",
     "check:sync-stress": "node scripts/check-sync-stress.mjs",

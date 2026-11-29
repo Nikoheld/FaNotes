@@ -67,6 +67,7 @@ const officeConvert = require('./office-convert.cjs')
 const officeEngines = require('./office-engines.cjs')
 const shellState = require('./shell-state.cjs')
 const trashUndo = require('./trash-undo.cjs')
+const vaultExclusionLists = require('./vault-exclusions.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource } = require('./officeSource.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
@@ -357,6 +358,7 @@ const IPC = Object.freeze({
   readFamdInk: 'fanotes:read-famd-ink',
   readPdfSidePages: 'fanotes:read-pdf-side-pages',
   writePdfSidePages: 'fanotes:write-pdf-side-pages',
+  resolvePdfFrame: 'fanotes:resolve-pdf-frame',
   readNotePageStats: 'fanotes:read-note-page-stats',
   readNotePaperStyle: 'fanotes:read-note-paper-style',
   setNotePaperStyle: 'fanotes:set-note-paper-style',
@@ -1524,16 +1526,21 @@ async function readFileColorsForTree(root) {
   }
 }
 
+// Per-vault folder exclusion lists (sync / AI): { <vault key>: { syncExcludedFolders, mcpExcludedFolders } }.
+let vaultExclusions = {}
+
 async function persistConfig({
   vaultPath = currentVaultPath,
   settings = currentSettings,
   onboardingCompleted = !currentOnboardingRequired,
   preserveProtectedSecrets = true,
 } = {}) {
+  vaultExclusions = vaultExclusionLists.recordFor(vaultExclusions, vaultPath, settings)
   const snapshot = JSON.stringify(
     {
       version: 3,
       vaultPath,
+      vaultExclusions,
       settings: settingsForDisk(settings, { preserveProtectedSecrets }),
       onboarding: {
         version: 1,
@@ -1623,6 +1630,14 @@ function readConfig() {
             // existing users and must never trigger a retroactive setup.
             currentOnboardingRequired = onboardingRequiredFromConfig(parsed)
           }
+          // The exclusion lists are per vault. A config without the map holds one global value: it moves to the vault
+          // that is current now and no other vault inherits it.
+          if (parsed.vaultExclusions === undefined) {
+            vaultExclusions = vaultExclusionLists.recordFor({}, currentVaultPath, currentSettings)
+          } else {
+            vaultExclusions = vaultExclusionLists.sanitizeMap(parsed.vaultExclusions)
+            currentSettings = vaultExclusionLists.applyFor(vaultExclusions, currentVaultPath, currentSettings)
+          }
         }
       } catch (error) {
         if (error?.code !== 'ENOENT') {
@@ -1636,6 +1651,7 @@ function readConfig() {
       // A fresh install has no config yet: the same one-time migration gives it the "on" default.
       currentSettings = migrateBetaToStable(diagnostics.migrateDiagnosticsSettings(currentSettings), app.getVersion())
       diagnosticsService()?.applySettings(currentSettings)
+      void sweepTrashUndo()
     })()
   }
   return configLoadPromise
@@ -4398,6 +4414,7 @@ function registerIpcHandlers() {
       const previousVaultGeneration = currentVaultGeneration
       const previousSettings = { ...currentSettings }
       const previousOnboardingRequired = currentOnboardingRequired
+      let configPointsToCandidate = false
 
       try {
         const validatedVaultPath = await validateVaultRoot(selectedVaultPath)
@@ -4408,14 +4425,18 @@ function registerIpcHandlers() {
         // Persist the complete candidate snapshot first. Main-process state is
         // committed only after the atomic config write succeeds, so renderer
         // and main can never observe a half-applied vault switch.
+        // The old vault keeps its exclusion lists; the new vault brings its own (empty when it never had any).
+        vaultExclusions = vaultExclusionLists.recordFor(vaultExclusions, previousVaultPath, previousSettings)
+        const candidateSettings = vaultExclusionLists.applyFor(vaultExclusions, validatedVaultPath, previousSettings)
         await persistConfig({
           vaultPath: validatedVaultPath,
-          settings: previousSettings,
+          settings: candidateSettings,
           onboardingCompleted: !onboardingRequired,
         })
+        configPointsToCandidate = true
         setCurrentVaultPath(validatedVaultPath)
         markCurrentVaultValidated()
-        currentSettings = previousSettings
+        currentSettings = candidateSettings
         currentOnboardingRequired = onboardingRequired
         return bootstrapData()
       } catch (error) {
@@ -4423,6 +4444,15 @@ function registerIpcHandlers() {
         currentVaultGeneration = previousVaultGeneration
         currentSettings = previousSettings
         currentOnboardingRequired = previousOnboardingRequired
+        // The config already named the new vault: put the old one back, or the next start opens a vault this
+        // session never switched to.
+        if (configPointsToCandidate) {
+          await persistConfig({
+            vaultPath: previousVaultPath,
+            settings: previousSettings,
+            onboardingCompleted: !previousOnboardingRequired,
+          }).catch(() => {})
+        }
         throw error
       }
     })
@@ -5548,6 +5578,31 @@ function registerIpcHandlers() {
       if (error?.code === 'ENOENT') return null
       throw new Error('Die leeren PDF-Seiten konnten nicht gelesen werden.')
     }
+  })
+
+  // Which frame a PDF note's ink lives in (see src/lib/pdfFrame.ts). A note written before the rotation fix has ink
+  // without a marker and stays in the legacy frame; `record` stores the frame in the note once, so it is not
+  // re-guessed after the first stroke of a blank note is saved.
+  handle(IPC.resolvePdfFrame, async (_event, relativePath, record) => {
+    await ensureBootstrap()
+    const notePath = assertPdfSideNotePath(relativePath)
+    const root = await assertCurrentVaultRoot()
+    const famdRelative = companionNotePath(notePath, '.famd')
+    const source = await readOptionalNoteFile(famdRelative).catch(() => null)
+    const payload = source ? parseFamd(source, { unpack: false }).payload : null
+    if (payload?.pdfFrame === 1 || payload?.pdfFrame === 2) return { frame: payload.pdfFrame === 1 ? 'legacy' : 'page', marked: true }
+    let sideExists = false
+    try { sideExists = (await fsp.lstat(pdfSideTarget(root, notePath, true))).isFile() } catch { /* no side pages */ }
+    const holds = Boolean(payload) && (
+      inkHasMarks(payload.ink)
+      || (Array.isArray(payload.textFields) && payload.textFields.some((field) => typeof field?.text === 'string' && field.text.trim()))
+      || (Array.isArray(payload.annotations) && payload.annotations.length > 0)
+    )
+    const frame = record === 'legacy' || record === 'page' ? record : (holds || sideExists ? 'legacy' : 'page')
+    if (record === 'legacy' || record === 'page') {
+      await mutateFamdCompanion(notePath, () => ({ payload: { pdfFrame: record === 'legacy' ? 1 : 2 } }))
+    }
+    return { frame, marked: record === 'legacy' || record === 'page' }
   })
 
   handle(IPC.writePdfSidePages, async (_event, relativePath, source) => {
@@ -7034,7 +7089,18 @@ function applyThemeToShell(theme) {
 }
 
 // Window geometry and UI zoom survive restarts. Stored next to the theme hint, read before the settings exist.
-const trashUndoDir = () => path.join(app.getPath('userData'), 'undo-trash')
+// Undo snapshots are kept per vault (one sub folder per vault root), so a token from vault A can never restore a
+// note into vault B: in B the token simply does not exist.
+const trashUndoRoot = () => path.join(app.getPath('userData'), 'undo-trash')
+/** Expires old snapshots of every vault and of the former shared folder layout. */
+async function sweepTrashUndo() {
+  try {
+    const base = trashUndoRoot()
+    await trashUndo.purgeOld(base)
+    for (const name of await fsp.readdir(base)) if (/^vault-[0-9a-f]{32}$/u.test(name)) await trashUndo.purgeOld(path.join(base, name))
+  } catch { /* nothing to sweep */ }
+}
+const trashUndoDir = () => path.join(trashUndoRoot(), `vault-${vaultExclusionLists.vaultKey(currentVaultPath || '')}`)
 const windowStatePath = () => path.join(app.getPath('userData'), 'window-state.json')
 function readWindowState() {
   try {

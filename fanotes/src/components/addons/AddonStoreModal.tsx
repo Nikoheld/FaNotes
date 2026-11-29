@@ -5,6 +5,7 @@ import { addonIndexCache } from '../../lib/addons/indexCache'
 import { compareAddonVersions } from '../../lib/addons/manifest'
 import { searchAddonEntries, type AddonFetchText, type AddonIndexEntry, type AddonSource } from '../../lib/addons/registry'
 import type { AddonRuntime, AddonRuntimeState, AddonStatus, InstalledAddonRecord } from '../../lib/addons/runtime'
+import { addonAccessGrowth } from '../../lib/addons/runtime'
 import { MarkdownPreview } from '../MarkdownPreview'
 import { SafeBoundary } from '../SafeBoundary'
 
@@ -162,11 +163,11 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
     void addonIndexCache.load(source, fetchText, { force: true })
   }, [fetchText, source])
 
-  const install = useCallback(async (entry: AddonIndexEntry) => {
+  const install = useCallback(async (entry: AddonIndexEntry, holdIfAccessGrows = false) => {
     if (!fetchText) return
     setBusy(entry.manifest.id)
     try {
-      await runtime.install(entry, fetchText)
+      await runtime.install(entry, fetchText, { holdIfAccessGrows })
       toast(`${entry.manifest.name} wurde installiert.`, 'success')
     } catch (error) {
       toast(`${entry.manifest.name}: ${error instanceof Error ? error.message : String(error)}`, 'error')
@@ -187,7 +188,7 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
   }, [runtime, toast])
 
   const updateAll = useCallback(async () => {
-    for (const update of updates) await install(update.entry)
+    for (const update of updates) await install(update.entry, true)
   }, [install, updates])
 
   const openDetail = useCallback(async (target: DetailTarget) => {
@@ -289,6 +290,11 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
         <section className="addon-detail__section">
           <h4>Berechtigungen</h4>
           <PermissionList permissions={manifest.permissions} hosts={manifest.networkHosts} />
+          {canUpdate && entry && installed && addonAccessGrowth(installed.manifest, entry.manifest) ? (
+            <p className="addon-detail__muted">
+              Das Update braucht zusätzlich: {[...addonAccessGrowth(installed.manifest, entry.manifest)!.permissions.map((permission) => ADDON_PERMISSION_LABELS[permission]?.title ?? permission), ...addonAccessGrowth(installed.manifest, entry.manifest)!.hosts].join(', ')}. Es wird erst nach deinem Klick auf Aktualisieren installiert.
+            </p>
+          ) : null}
           <p className="addon-detail__muted">Add-ons laufen in einem eigenen Worker ohne Zugriff auf Fenster, Dateien oder Netzwerk. Sie erreichen FaNotes nur über die oben genannten Berechtigungen; jeder Aufruf wird geprüft und begrenzt.</p>
         </section>
         <section className="addon-detail__section">

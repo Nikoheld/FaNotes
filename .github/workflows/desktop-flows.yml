@@ -23,6 +23,7 @@ on:
       - 'fanotes/scripts/check-find-bar-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
+      - 'fanotes/scripts/check-bughunt-4.mjs'
       - 'fanotes/src/themeControls.css'
       - 'fanotes/src/lib/editorFindBar.ts'
       - 'fanotes/scripts/electron-test-stub.cjs'
@@ -88,5 +89,7 @@ jobs:
         run: npm run check:editor-find
       - name: Theme consistency (no new hard-coded colours)
         run: npm run check:theme-consistency
+      - name: Bug hunt 4 regressions (sync vault binding, per-vault lists, PDF rotation, add-on lockdown in a real worker)
+        run: FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4 || { echo "::warning::bughunt 4 check failed once; retrying"; FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4; }
       - name: Find and replace in a note (floating bar stays in view, shortcuts, one undo step)
         run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }

@@ -42,6 +42,8 @@ export type FamdPayload = {
   annotations?: NoteAnnotation[]
   /** Office file this PDF note was converted from (desktop). Older versions drop it on save. */
   officeSource?: OfficeSource
+  /** PDF notes: which frame the ink was written in. 1 = the page shown without its own /Rotate (older versions), 2 = with it. Older versions drop this key on save. */
+  pdfFrame?: 1 | 2
 }
 
 export const isNoteFileName = (name: string) => (
@@ -117,6 +119,7 @@ const payloadFromParsed = (parsed: Partial<FamdPayload> & { schema?: string } | 
   const textFieldTombstones = parseNoteTextFieldTombstones(parsed.textFieldTombstones)
   const annotations = parseAnnotations(parsed.annotations)
   const officeSource = parseOfficeSource(parsed.officeSource)
+  const pdfFrame = parsed.pdfFrame === 1 || parsed.pdfFrame === 2 ? parsed.pdfFrame : undefined
   return {
     schema: FAMD_SCHEMA,
     updatedAt,
@@ -130,6 +133,7 @@ const payloadFromParsed = (parsed: Partial<FamdPayload> & { schema?: string } | 
     ...(textFieldTombstones.length ? { textFieldTombstones } : {}),
     ...(annotations.length ? { annotations } : {}),
     ...(officeSource ? { officeSource } : {}),
+    ...(pdfFrame ? { pdfFrame } : {}),
   }
 }
 
@@ -220,7 +224,7 @@ export const inkHasMarks = (value: unknown, depth = 0): boolean => {
   return inkHasMarks(record.ink, depth + 1) || inkHasMarks(record.hidden, depth + 1) || inkHasMarks(record.sections, depth + 1)
 }
 
-const textFieldsHaveText = (payload: FamdPayload | null) => (
+export const textFieldsHaveText = (payload: FamdPayload | null) => (
   (payload?.textFields?.some((field) => typeof field.text === 'string' && field.text.trim().length > 0) ?? false)
   || annotationsHaveContent(payload?.annotations)
 )
@@ -309,6 +313,7 @@ export const serializeFamd = (markdown: string, payload: FamdPayload, encoding?:
   if (annotations.length) next.annotations = annotations
   const officeSource = parseOfficeSource(payload.officeSource)
   if (officeSource) next.officeSource = officeSource
+  if (payload.pdfFrame === 1 || payload.pdfFrame === 2) next.pdfFrame = payload.pdfFrame
   if (encoding === 'v2') return encodeV2Document(body, next)
   const json = JSON.stringify(next)
   return `${body ? `${body}\n\n` : ''}<!-- fanotes-famd:v1 chars=${json.length} -->\n${json}\n`

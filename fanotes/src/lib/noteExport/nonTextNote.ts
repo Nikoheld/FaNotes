@@ -29,6 +29,16 @@ const copyBytes = (bytes: Uint8Array) => {
   return copy
 }
 
+/** The ink frame of the note; without the desktop bridge (web) every note keeps the frame it always had. */
+const noteInkFrame = async (pdfPath: string): Promise<'legacy' | 'page'> => {
+  try {
+    const resolve = window.fanotes?.resolvePdfFrame
+    return resolve ? (await resolve(pdfPath)).frame : 'legacy'
+  } catch {
+    return 'legacy'
+  }
+}
+
 export const exportPdfNoteBytes = async (
   format: 'pdf' | 'docx',
   options: NoteExportOptions,
@@ -51,6 +61,7 @@ export const exportPdfNoteBytes = async (
       loadFont: rendererFontLoader,
       paperBackground: options.paperBackground,
       title: context.title,
+      frame: await noteInkFrame(context.pdfPath),
     })
   } finally {
     await text?.close()

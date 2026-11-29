@@ -1,6 +1,8 @@
 import {
+  createContext,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -45,6 +47,8 @@ import {
   pdfStartPageForLoad,
 } from '../lib/pdfDocument'
 import { createPdfPagePainter, type PdfBasePaintInfo, type PdfPagePainter } from '../lib/pdfPagePainter'
+import { pdfHasOwnRotation, pdfViewRotation } from '../lib/pdfViewRotation'
+import type { PdfFrame } from '../lib/pdfFrame'
 import { spanRangesForQuotes, type PdfQuoteRef } from '../lib/pdfTextMarks'
 import { markedSpansInSelection, markSpanRange, pdfTextLeafSpans, type ErasedPdfMarkSpans } from '../lib/pdfMarkErase'
 import { bindPdfTextSelection, releasePdfTextSelection } from '../lib/pdfTextSelection'
@@ -111,6 +115,8 @@ type PdfNoteViewProps = {
   sidePaper?: PaperStyle
   /** Custom square size in mm for squares/grid; 0 keeps the built-in size. */
   sidePaperMm?: number
+  /** 'legacy' keeps pages without their own /Rotate (a book whose ink lives elsewhere); 'note' reads the note's frame (pdfFrame.ts). */
+  frameMode?: 'note' | 'legacy'
 }
 
 const SIDE_PAGES_PAPER_CLASS = 'has-pdf-side-pages'
@@ -165,6 +171,18 @@ type FitZoom = { width: number; page: number; measured: boolean }
 
 const UNMEASURED_FIT: FitZoom = { width: 1, page: 1, measured: false }
 
+/** Frame per note path for this session: a note keeps its frame once seen, whatever its ink looks like later. */
+const pdfFrameMemory = new Map<string, PdfFrame>()
+/** Notes whose frame is known to be stored in the note itself. */
+const pdfFrameStored = new Set<string>()
+const knownPdfFrame = (path: string, mode: 'note' | 'legacy'): PdfFrame | null => {
+  if (mode === 'legacy' || typeof window === 'undefined' || typeof window.fanotes?.resolvePdfFrame !== 'function') return 'legacy'
+  return pdfFrameMemory.get(path) ?? null
+}
+
+/** True while the note's ink frame is the legacy one: pages are shown without their own /Rotate (see pdfFrame.ts). */
+const PdfFrameContext = createContext(false)
+
 function PdfPageCanvas({
   pdf,
   number,
@@ -209,6 +227,9 @@ function PdfPageCanvas({
   const pageRef = useRef<PDFPageProxy | null>(null)
   const rotationRef = useRef(rotation)
   rotationRef.current = rotation
+  const legacyFrame = useContext(PdfFrameContext)
+  const legacyFrameRef = useRef(legacyFrame)
+  legacyFrameRef.current = legacyFrame
 
   // The selectable text layer follows the page box, not the camera: it is
   // rebuilt with the base bitmap and left alone by scroll and zoom.
@@ -230,7 +251,7 @@ function PdfPageCanvas({
         disableNormalization: true,
       }),
       container: textHost,
-      viewport: page.getViewport({ scale: overlayScale, rotation: used }),
+      viewport: page.getViewport({ scale: overlayScale, rotation: pdfViewRotation(page, used, info.legacyFrame) }),
     })
     // pdf.js rounds the layer box down to a whole pixel. The page bitmap fills
     // the host, so the glyph percentages have to use that same box.
@@ -268,6 +289,7 @@ function PdfPageCanvas({
       detail: [detailA, detailB],
       label: `PDF-Seite ${number}`,
       pdfium: () => ({ path: sourcePath, pageIndex: number - 1, password }),
+      legacyFrame: () => legacyFrameRef.current,
       onBasePainted: paintTextLayer,
       onFirstPaint: () => onReadyRef.current(),
     })
@@ -313,7 +335,7 @@ function PdfPageCanvas({
       }
       loaded = page
       pageRef.current = page
-      const viewport = page.getViewport({ scale: 1, rotation })
+      const viewport = page.getViewport({ scale: 1, rotation: pdfViewRotation(page, rotation, legacyFrame) })
       onRatio(viewport.height / Math.max(1, viewport.width))
       painterRef.current?.setPage(page, rotation)
       void painterRef.current?.paint()
@@ -327,7 +349,7 @@ function PdfPageCanvas({
       try { loaded?.cleanup() } catch { /* ignore */ }
       loaded = null
     }
-  }, [number, onRatio, pdf, rotation])
+  }, [legacyFrame, number, onRatio, pdf, rotation])
 
   useEffect(() => {
     const host = hostRef.current
@@ -545,6 +567,7 @@ const Thumbnail = memo(function Thumbnail({
   onOpen: (page: number) => void
 }) {
   const buttonRef = useRef<HTMLButtonElement>(null)
+  const legacyFrame = useContext(PdfFrameContext)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   // Rotation of the bitmap on the canvas; empty while there is none.
   const paintedRef = useRef('')
@@ -577,7 +600,7 @@ const Thumbnail = memo(function Thumbnail({
       paintedRef.current = ''
       return
     }
-    const key = String(rotation)
+    const key = `${rotation}:${legacyFrame ? 1 : 2}`
     if (paintedRef.current === key) return
     let alive = true
     let page: PDFPageProxy | null = null
@@ -588,10 +611,11 @@ const Thumbnail = memo(function Thumbnail({
         page.cleanup()
         return
       }
-      const base = page.getViewport({ scale: 1, rotation })
+      const effectiveRotation = pdfViewRotation(page, rotation, legacyFrame)
+      const base = page.getViewport({ scale: 1, rotation: effectiveRotation })
       const cssWidth = PDF_THUMBNAIL_CSS_WIDTH
       const cssHeight = thumbnailCssHeight(base.width, base.height)
-      const viewport = page.getViewport({ scale: cssWidth / Math.max(1, base.width), rotation })
+      const viewport = page.getViewport({ scale: cssWidth / Math.max(1, base.width), rotation: effectiveRotation })
       const canvas = canvasRef.current
       if (!canvas) return
       canvas.width = Math.round(viewport.width)
@@ -609,7 +633,7 @@ const Thumbnail = memo(function Thumbnail({
       alive = false
       try { page?.cleanup() } catch { /* ignore */ }
     }
-  }, [near, number, pdf, rotation])
+  }, [legacyFrame, near, number, pdf, rotation])
 
   return (
     <button
@@ -677,6 +701,7 @@ export function PdfNoteView({
   beforeSideRelayout,
   sidePaper = 'blank',
   sidePaperMm = 0,
+  frameMode = 'note',
 }: PdfNoteViewProps) {
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null)
   const [loading, setLoading] = useState(true)
@@ -695,6 +720,41 @@ export function PdfNoteView({
   })
   const [pageDraft, setPageDraft] = useState('1')
   const [rotation, setRotation] = useState(0)
+  const [frame, setFrame] = useState<PdfFrame | null>(() => knownPdfFrame(path, frameMode))
+  const legacyFrame = frame === 'legacy'
+  // The document is adopted only once the frame is known, so no page is laid out in the wrong frame.
+  const frameRef = useRef<PdfFrame | null>(frame)
+  frameRef.current = frame
+  const adoptWhenFrameKnownRef = useRef<(() => void) | null>(null)
+  const legacyFrameRef = useRef(legacyFrame)
+  legacyFrameRef.current = legacyFrame
+  useLayoutEffect(() => {
+    const known = knownPdfFrame(path, frameMode)
+    frameRef.current = known
+    setFrame(known)
+    if (known) return undefined
+    let alive = true
+    void window.fanotes.resolvePdfFrame!(path).then((result) => {
+      pdfFrameMemory.set(path, result.frame)
+      if (result.marked) pdfFrameStored.add(path)
+      if (!alive) return
+      frameRef.current = result.frame
+      setFrame(result.frame)
+      const adoptNow = adoptWhenFrameKnownRef.current
+      adoptWhenFrameKnownRef.current = null
+      adoptNow?.()
+    }).catch(() => {
+      // Unknown: the old frame is the one that never moves existing ink.
+      pdfFrameMemory.set(path, 'legacy')
+      if (!alive) return
+      frameRef.current = 'legacy'
+      setFrame('legacy')
+      const adoptNow = adoptWhenFrameKnownRef.current
+      adoptWhenFrameKnownRef.current = null
+      adoptNow?.()
+    })
+    return () => { alive = false; adoptWhenFrameKnownRef.current = null }
+  }, [frameMode, path])
   const [zoomMode, setZoomMode] = useState<ZoomMode>('fit-width')
   const [scale, setScale] = useState(1)
   const [sidebar, setSidebar] = useState<'none' | 'thumbs' | 'outline'>('none')
@@ -824,7 +884,7 @@ export function PdfNoteView({
     expectedZoomRef.current = null
     setFit(UNMEASURED_FIT)
     // The open document; the ratio is page 1 at rotation 0 (rotation was just reset).
-    const adopt = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, ratio: number | null) => {
+    const adoptNow = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, ratio: number | null) => {
       pdfTaskRef.current = task
       setPdf(loaded)
       setPageCount(loaded.numPages)
@@ -837,6 +897,10 @@ export function PdfNoteView({
       void outlineFromPdf(loaded).then((items) => { if (alive) setOutline(items) }).catch(() => undefined)
       setLoading(false)
       notifyLayout()
+    }
+    const adopt = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, ratio: number | null) => {
+      if (frameRef.current !== null) adoptNow(loaded, task, ratio)
+      else adoptWhenFrameKnownRef.current = () => { if (alive) adoptNow(loaded, task, ratio) }
     }
     const ready = password ? null : takePreparedPdfDocument(path)
     const adoptedAt = performance.now()
@@ -866,7 +930,8 @@ export function PdfNoteView({
           }
           let ratio: number | null = null
           try {
-            const viewport = (await loaded.getPage(1)).getViewport({ scale: 1, rotation: 0 })
+            const firstPage = await loaded.getPage(1)
+            const viewport = firstPage.getViewport({ scale: 1, rotation: pdfViewRotation(firstPage, 0, legacyFrameRef.current) })
             ratio = viewport.height / Math.max(1, viewport.width)
           } catch {
             // Keep the A4 fallback.
@@ -1391,8 +1456,8 @@ export function PdfNoteView({
   }
   // Side pages: every page's box in points, read once per document, so each
   // pair has its exact height before the ink board measures it.
-  const [sideSizes, setSideSizes] = useState<{ pdf: PDFDocumentProxy; sizes: PdfSidePageSize[] } | null>(null)
-  const pageSizes = sideSizes && sideSizes.pdf === pdf ? sideSizes.sizes : null
+  const [sideSizes, setSideSizes] = useState<{ pdf: PDFDocumentProxy; legacyFrame: boolean; sizes: PdfSidePageSize[] } | null>(null)
+  const pageSizes = sideSizes && sideSizes.pdf === pdf && sideSizes.legacyFrame === legacyFrame ? sideSizes.sizes : null
   useEffect(() => {
     if (!sidePages || !pdf || pageSizes) return undefined
     let alive = true
@@ -1401,15 +1466,35 @@ export function PdfNoteView({
       for (let number = 1; number <= pdf.numPages; number += 1) {
         const page = await pdf.getPage(number)
         if (!alive) return
-        const viewport = page.getViewport({ scale: 1, rotation: 0 })
+        const viewport = page.getViewport({ scale: 1, rotation: pdfViewRotation(page, 0, legacyFrame) })
         sizes.push({ width: viewport.width, height: viewport.height })
       }
-      if (alive) setSideSizes({ pdf, sizes })
+      if (alive) setSideSizes({ pdf, legacyFrame, sizes })
     })().catch((reason: unknown) => {
       if (alive) console.error('Seitengrößen für die leeren Seiten konnten nicht gelesen werden.', reason)
     })
     return () => { alive = false }
-  }, [pageSizes, pdf, sidePages])
+  }, [legacyFrame, pageSizes, pdf, sidePages])
+  // A PDF with a page of its own /Rotate is where the two ink frames differ: record the note's frame once, so a
+  // note that is blank today is not read as an old one the moment its first stroke is saved.
+  useEffect(() => {
+    if (!pdf || !frame || frameMode !== 'note' || inputDisabled || pdfFrameStored.has(path) || typeof window.fanotes?.resolvePdfFrame !== 'function') return undefined
+    let alive = true
+    void (async () => {
+      const pages: Array<{ rotate: number }> = []
+      for (let number = 1; number <= pdf.numPages; number += 1) {
+        const page = await pdf.getPage(number)
+        pages.push({ rotate: page.rotate })
+        try { page.cleanup() } catch { /* ignore */ }
+        if (!alive) return
+        if (pdfHasOwnRotation(pages)) break
+      }
+      if (!alive || !pdfHasOwnRotation(pages)) return
+      pdfFrameStored.add(path)
+      await window.fanotes.resolvePdfFrame!(path, frame)
+    })().catch(() => { pdfFrameStored.delete(path) })
+    return () => { alive = false }
+  }, [frame, frameMode, inputDisabled, path, pdf])
   const sideStep = sidePagePaperStepPercent(sidePaper, sidePaperMm)
   const sideActive = Boolean(sidePages && pdf && pageSizes && pageSizes.length === pdf.numPages)
 
@@ -1563,6 +1648,7 @@ export function PdfNoteView({
   )
 
   return (
+    <PdfFrameContext.Provider value={legacyFrame}>
     <section
       ref={viewRef}
       className={`pdf-note-view ${inputDisabled ? PDF_INKING_CLASS : ''} ${sidebar !== 'none' ? 'has-sidebar' : ''} ${sideActive ? 'has-side-pages' : ''}`}
@@ -1664,6 +1750,7 @@ export function PdfNoteView({
         </div>
       )}
     </section>
+    </PdfFrameContext.Provider>
   )
 }
 

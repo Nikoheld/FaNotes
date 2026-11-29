@@ -395,6 +395,7 @@ const encodeV2Document = (body, payload) => {
   if (Array.isArray(payload.textFieldTombstones) && payload.textFieldTombstones.length) stored.textFieldTombstones = payload.textFieldTombstones
   if (Array.isArray(payload.annotations) && payload.annotations.length) stored.annotations = payload.annotations
   if (payload.officeSource) stored.officeSource = payload.officeSource
+  if (payload.pdfFrame === 1 || payload.pdfFrame === 2) stored.pdfFrame = payload.pdfFrame
   const json = JSON.stringify(stored)
   const header = `<!-- fanotes-famd:v2 chars=${json.length} crc=${crcHex(json)} -->\n`
   const text = typeof body === 'string' ? body : ''

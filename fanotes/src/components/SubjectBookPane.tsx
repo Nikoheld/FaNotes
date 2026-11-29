@@ -92,6 +92,7 @@ export function SubjectBookPane({
             path={book.bookPath}
             title={title}
             toolbarSlotId={SUBJECT_BOOK_TOOLBAR_SLOT_ID}
+            frameMode="legacy"
             initialPage={book.lastPage}
             inputDisabled={inking}
             onPageChange={onPageChange}

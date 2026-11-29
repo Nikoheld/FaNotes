@@ -8,6 +8,7 @@ import {
 } from './pdfDocument'
 import { rasterizePdfPage } from './pdfiumRaster'
 import { layoutOffsetInScroller, readUsedSheetZoom, resolvePaperZoomScroller } from './paperView'
+import { pdfiumRotation, pdfViewRotation } from './pdfViewRotation'
 
 /**
  * Flicker-free PDF page painter.
@@ -41,6 +42,8 @@ export type PdfBasePaintInfo = {
   cssHeight: number
   naturalWidth: number
   rotation: number
+  /** The note's ink frame: the page is shown without its own /Rotate (see pdfFrame.ts). */
+  legacyFrame: boolean
 }
 
 export type PdfiumPageSource = {
@@ -56,6 +59,8 @@ export type PdfPagePainterOptions = {
   label: string
   /** Vault PDF for PDFium. The same paper camera still plans the bitmap. */
   pdfium?: () => PdfiumPageSource | null
+  /** True for notes whose ink was written without the page's own /Rotate (see pdfFrame.ts). */
+  legacyFrame?: () => boolean
   /** After a base paint has been swapped in (text layer). Not awaited on the raster queue. */
   onBasePainted?: (info: PdfBasePaintInfo) => void | Promise<void>
   onFirstPaint?: () => void
@@ -152,6 +157,7 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
     cancelLayer(layer)
     const token = layer.token
     const usedRotation = rotation
+    const usedLegacy = options.legacyFrame?.() ?? false
     layer.pending = job.key
     void enqueuePdfRender(async () => {
       if (disposed || token !== layer.token || page !== livePage) return
@@ -159,7 +165,7 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
       const { box } = job
       const backingPerCss = box.pixelWidth / Math.max(1, box.cssWidth)
       const scale = backingPerCss * (cssWidth / Math.max(1, naturalWidth))
-      const viewport = livePage.getViewport({ scale, rotation: usedRotation })
+      const viewport = livePage.getViewport({ scale, rotation: pdfViewRotation(livePage, usedRotation, usedLegacy) })
       back.width = box.pixelWidth
       back.height = box.pixelHeight
       const context = back.getContext('2d', { alpha: false })
@@ -206,7 +212,7 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
           pagePixelHeight: fullPage ? box.pixelHeight : Math.max(1, Math.round(viewport.height)),
           originX: Math.round(box.cssLeft * backingPerCss),
           originY: Math.round(box.cssTop * (box.pixelHeight / Math.max(1, box.cssHeight))),
-          rotation: usedRotation,
+          rotation: pdfiumRotation(livePage, usedRotation, usedLegacy),
         })
         if (bitmap && bitmap.length === box.pixelWidth * box.pixelHeight * 4 && token === layer.token) {
           try {
@@ -249,7 +255,8 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
     const cssWidth = stablePageCssWidth(host.clientWidth, pageCssWidth)
     pageCssWidth = cssWidth
     if (cssWidth < 8) return
-    const natural = livePage.getViewport({ scale: 1, rotation })
+    const legacyFrame = options.legacyFrame?.() ?? false
+    const natural = livePage.getViewport({ scale: 1, rotation: pdfViewRotation(livePage, rotation, legacyFrame) })
     const cssHeight = Math.max(1, Math.round(cssWidth * (natural.height / Math.max(1, natural.width))))
     const scroller = resolvePaperZoomScroller(host)
     const offset = layoutOffsetInScroller(host, scroller)
@@ -292,6 +299,7 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
           cssHeight,
           naturalWidth: natural.width,
           rotation,
+          legacyFrame,
         })
       })
     }

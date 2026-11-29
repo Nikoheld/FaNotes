@@ -147,6 +147,17 @@ const publicAddressesFor = async (hostname) => {
  * renderer already checked the host against the manifest; this side enforces
  * https, blocks private ranges, caps size/time and never forwards cookies.
  */
+/** Same rule as the renderer's manifest check: exact host or `*.suffix`. */
+const hostMatchesPattern = (hostname, pattern) => {
+  const host = String(hostname).toLowerCase()
+  const rule = pattern.toLowerCase()
+  if (rule.startsWith('*.')) {
+    const suffix = rule.slice(1)
+    return host.endsWith(suffix) && host.length > suffix.length
+  }
+  return host === rule
+}
+
 const fetchForAddon = (rawUrl, rawInit, redirectsLeft = MAX_REDIRECTS) => new Promise((resolve, reject) => {
   let url
   try {
@@ -160,6 +171,11 @@ const fetchForAddon = (rawUrl, rawInit, redirectsLeft = MAX_REDIRECTS) => new Pr
     return
   }
   const init = rawInit && typeof rawInit === 'object' ? rawInit : {}
+  // The manifest's networkHosts apply to every hop: a redirect may not leave them.
+  if (Array.isArray(init.allowedHosts) && !init.allowedHosts.some((pattern) => typeof pattern === 'string' && hostMatchesPattern(url.hostname, pattern))) {
+    reject(new Error(`${url.hostname} steht nicht in "networkHosts" des Add-ons.`))
+    return
+  }
   const method = NET_ALLOWED_METHODS.has(String(init.method || 'GET').toUpperCase()) ? String(init.method || 'GET').toUpperCase() : 'GET'
   const headers = { 'User-Agent': 'FaNotes-Addon', Accept: '*/*' }
   if (init.headers && typeof init.headers === 'object') {
@@ -406,4 +422,4 @@ const registerAddonIpc = (handle, store) => {
   handle(ADDON_IPC.netFetch, (_event, url, init) => fetchForAddon(url, init))
 }
 
-module.exports = { ADDON_IPC, ALLOWED_HOSTS, MAX_RECORD_BYTES, assertAllowedUrl, createAddonStore, fetchAddonText, fetchForAddon, isPrivateAddress, isPrivateHost, registerAddonIpc }
+module.exports = { ADDON_IPC, ALLOWED_HOSTS, MAX_RECORD_BYTES, assertAllowedUrl, createAddonStore, fetchAddonText, fetchForAddon, hostMatchesPattern, isPrivateAddress, isPrivateHost, registerAddonIpc }

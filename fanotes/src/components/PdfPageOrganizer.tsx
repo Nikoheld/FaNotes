@@ -8,7 +8,24 @@ const TILE_WIDTH = 110
 
 function PageTile({ pdf, number }: { pdf: PDFDocumentProxy; number: number }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const hostRef = useRef<HTMLDivElement>(null)
+  // Only tiles near the visible part of the grid hold a bitmap: 2000 pages at once cost about 550 MB.
+  const [near, setNear] = useState(typeof IntersectionObserver === 'undefined')
   useEffect(() => {
+    const host = hostRef.current
+    if (!host || typeof IntersectionObserver === 'undefined') return undefined
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) setNear(entry.isIntersecting)
+    }, { rootMargin: '800px 0px' })
+    observer.observe(host)
+    return () => observer.disconnect()
+  }, [])
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!near) {
+      if (canvas) { canvas.width = 0; canvas.height = 0 }
+      return undefined
+    }
     let alive = true
     void enqueuePdfRender(async () => {
       if (!alive || !canvasRef.current) return
@@ -30,8 +47,9 @@ function PageTile({ pdf, number }: { pdf: PDFDocumentProxy; number: number }) {
       }
     }, 'thumbnail').catch(() => undefined)
     return () => { alive = false }
-  }, [number, pdf])
-  return <canvas ref={canvasRef} style={{ width: TILE_WIDTH }} />
+  }, [near, number, pdf])
+  // The host keeps a page-shaped box while the bitmap is released, so the grid does not jump.
+  return <div ref={hostRef} style={{ width: TILE_WIDTH, minHeight: Math.round(TILE_WIDTH * 1.41) }}><canvas ref={canvasRef} style={{ width: TILE_WIDTH, display: 'block' }} /></div>
 }
 
 /**

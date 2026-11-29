@@ -1,4 +1,6 @@
-import { PDFDocument } from 'pdf-lib'
+import { EncryptedPDFError, PDFDocument } from 'pdf-lib'
+
+export const ENCRYPTED_PDF_PAGES_MESSAGE = 'Passwortgeschützte PDFs lassen sich hier nicht umsortieren. Entferne zuerst den Passwortschutz.'
 
 /** Returns a copy of `order` with the entry at `from` moved to `to`. */
 export const movePage = (order: number[], from: number, to: number): number[] => {
@@ -12,7 +14,14 @@ export const movePage = (order: number[], from: number, to: number): number[] =>
 /** Builds a new PDF holding the 1-based pages of `source` in the given order (repeats and gaps allowed). */
 export const buildPdfWithPages = async (source: Uint8Array, pages: number[]): Promise<Uint8Array> => {
   if (!pages.length) throw new Error('Mindestens eine Seite muss bleiben.')
-  const original = await PDFDocument.load(source, { ignoreEncryption: false })
+  let original: PDFDocument
+  try {
+    original = await PDFDocument.load(source, { ignoreEncryption: false })
+  } catch (error) {
+    // pdf-lib's own message is English and technical.
+    if (error instanceof EncryptedPDFError || /is encrypted/iu.test(error instanceof Error ? error.message : '')) throw new Error(ENCRYPTED_PDF_PAGES_MESSAGE)
+    throw error
+  }
   const count = original.getPageCount()
   if (pages.some((page) => !Number.isInteger(page) || page < 1 || page > count)) throw new Error('Ungültige Seitenauswahl.')
   const result = await PDFDocument.create()
