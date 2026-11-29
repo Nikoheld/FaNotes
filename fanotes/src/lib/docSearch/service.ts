@@ -222,6 +222,7 @@ class DocSearchService {
     const generation = this.generation
     this.osBusy = true
     try {
+      let retryLater = false
       const current = new Map<string, string>()
       const changed: DocRecord[] = []
       for (const doc of index.listDocs()) {
@@ -235,14 +236,22 @@ class DocSearchService {
         for (const doc of changed.slice(at, at + OS_SYNC_BATCH)) {
           const units = index.unitsOf(doc.path).map((unit) => ({ kind: unit.kind, source: unit.source, ...(unit.page ? { page: unit.page } : {}), text: unit.text }))
           // A document that is being read again has no units for a moment: keep its sidecar until the new text is in.
-          if (!units.length && (doc.status === 'indexed' || doc.status === 'partial') && this.osSent.has(doc.path)) continue
+          // An indexed note that really became empty must lose its sidecar text, so only a partial read keeps it.
+          if (!units.length && doc.status === 'partial' && this.osSent.has(doc.path)) continue
           upserts.push({ path: doc.path, title: doc.title, units })
           signatures.set(doc.path, current.get(doc.path) ?? '')
         }
         if (generation !== this.generation || !this.osEnabled) return
-        if (upserts.length && (await send({ upserts }))?.off) { this.scheduleOsSync(OS_SYNC_RETRY_MS); return }
-        for (const [path, signature] of signatures) this.osSent.set(path, signature)
+        const result = upserts.length ? await send({ upserts }) : null
+        if (result?.off) { this.scheduleOsSync(OS_SYNC_RETRY_MS); return }
+        // Documents the main process did not write (payload cap, a file system error) are sent again later.
+        const deferred: string[] = Array.isArray(result?.deferred) ? result.deferred : []
+        const failed: string[] = Array.isArray(result?.failed) ? result.failed : []
+        const unsent = new Set<string>([...deferred, ...failed])
+        for (const [path, signature] of signatures) if (!unsent.has(path)) this.osSent.set(path, signature)
+        if (deferred.length) retryLater = true
       }
+      if (retryLater) this.scheduleOsSync(OS_SYNC_RETRY_MS)
       // Sidecars of deleted or renamed documents go once the pass is over (the index is complete then).
       const gone = [...this.osSent.keys()].filter((path) => !current.has(path))
       if (generation === this.generation && this.osEnabled && this.latest?.state === 'idle' && this.latest.pending === 0 && (gone.length || !this.osPruned)) {
