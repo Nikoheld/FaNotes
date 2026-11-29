@@ -400,15 +400,16 @@ try {
   await openPdf()
   ok('the toggle sits in the PDF toolbar', await toggleButton().count() === 1)
   ok('the toggle starts off', await toggleButton().getAttribute('aria-pressed') === 'false')
-  // QA-009: with the find field open, no toolbar button is covered by it.
+  // QA-009: the toolbar keeps only the search icon; the find bar is the note editor's floating bar, so it covers no toolbar button.
   await page.locator('.pdf-note-toolbar button[aria-label="Im PDF suchen"]').click()
-  await page.locator('.pdf-note-search input').fill('Seite')
+  await page.locator('.fanotes-find input[name="search"]').fill('Seite')
   await settle()
+  ok('the old toolbar search field is gone', (await page.locator('.pdf-note-search').count()) === 0)
   const covered = await page.evaluate(() => [...document.querySelectorAll('.pdf-note-toolbar button')]
     .filter((button) => button.getBoundingClientRect().width > 0)
     .filter((button) => { const box = button.getBoundingClientRect(); const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return !(hit && (hit === button || button.contains(hit))) })
     .map((button) => button.getAttribute('aria-label')))
-  ok('the open find field covers no toolbar button', covered.length === 0, covered.join(', '))
+  ok('the open find bar covers no toolbar button', covered.length === 0, covered.join(', '))
   await page.locator('.pdf-note-toolbar button[aria-label="Im PDF suchen"]').click()
   ok('no side pages before the toggle', (await page.locator('[data-pdf-side-page]').count()) === 0)
 

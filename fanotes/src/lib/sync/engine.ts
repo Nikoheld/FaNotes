@@ -437,6 +437,12 @@ export class SyncEngine {
     const keys = this.keys
     this.baseWriter = (async () => {
       while (this.pendingBases.size) {
+        // Signed out meanwhile: the bases belonged to that session and are not written any more.
+        if (!this.session) {
+          this.pendingBases.clear()
+          this.pendingBaseBytes = 0
+          break
+        }
         const [id, item] = this.pendingBases.entries().next().value!
         this.pendingBases.delete(id)
         const { record } = item
@@ -945,6 +951,8 @@ export class SyncEngine {
   private async forgetSession() {
     this.session = null
     this.keys = null
+    this.pendingBases.clear()
+    this.pendingBaseBytes = 0
     this.vaultSecretBase64 = null
     this.state = null
     // The pause belonged to this session. Whoever signs in next starts with an open gate.

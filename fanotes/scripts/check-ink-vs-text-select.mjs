@@ -86,7 +86,7 @@ const runOnce = () => {
   assert.match(board, /\.lw-drawing-board\.is-inline\.is-input-active\{[^}]*pointer-events:\s*auto/)
 
   assert.doesNotMatch(pdfView, /textEnabled=\{!inputDisabled\}/)
-  assert.match(pdfView, /textEnabled\n\s+highlight=/)
+  assert.match(pdfView, /textEnabled\n\s+onTextLayer=/)
   assert.match(pdfView, /textEnabledRef\.current \|\| textHost\.childElementCount > 0/)
 
   return {

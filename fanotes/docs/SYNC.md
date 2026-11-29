@@ -386,6 +386,51 @@ lines on, 80 % of the share's lines); only those notes are bound, and when unsur
 the trash stops following its share (undo binds it again), so a new note at that path never joins it.
 Handwriting and text boxes of a shared note still go through `POST /edit`.
 
+### PDFs, handwriting and pictures in link shares
+
+A link share holds every kind of note: markdown (with ink), PDF notes (also Word and PowerPoint files, shared as
+the PDF note they are converted to), handwriting-only `.famd` pages and pictures, alone or mixed in a folder.
+
+- **What a note is.** A record note may carry `type` (`pdf`, `handwriting`, `image`; missing is markdown),
+  `file` `{ hash, mime, size, name }`, `sheet` (the handwriting page's geometry without strokes: `sourceWidth`,
+  `sourceHeight`, origin, and for a PDF its ink frame `pdfFrame`) and `pages`. A PDF note's text is the body of
+  its `.famd` (with the text marks), so the marks are live like any text.
+- **Files** (`fanotes-site/share-files.mjs`). `PUT /api/v1/share/<id>/files/<sha256>` uploads the bytes once (the
+  desktop asks with `HEAD` first); the server checks the hash, the type the note names (PDF, PNG, JPEG, WebP, GIF,
+  by their first bytes) and the caps: `FANOTES_SHARE_FILE_BYTES` (96 MB, the app's PDF cap) and
+  `FANOTES_SHARE_FILES_BYTES` per share (512 MB). Files live in `<share dir>/<id>.files/<hash>` (0600), are swept
+  when no note names them and deleted with the share. `GET` serves a file to anyone holding the link (that is the
+  membership of a link share, view or edit) only while a note of the share names it, as an attachment with its fixed
+  type, `nosniff` and a sandbox policy. Editors cannot change the bytes; the owner replaces a file by sharing again.
+- **Owner key.** A share made by this version is created with `X-FaNotes-Share-Owner` (32 random bytes, kept in
+  `shareRecent` as `ownerKey`); from then on `PUT`, `DELETE` and file uploads need it. Shares made before keep
+  working without one, and cannot hold files.
+- **Live ink** (`share-live.mjs`). Besides `text`, a note's Yjs document holds `strokes` (stroke id -> `{ j, o }`,
+  liveInk.ts), `dead`, `fields` (text box id -> JSON, liveFields.ts), `fdead` and `meta` (`w`, `h`: the page the
+  0-1 strokes refer to; `pages`: where the PDF pages sit, for the browser). The server checks every struct of an
+  update against that shape (it resolves where an overwrite or an insert lands), refuses anything else with 400 and
+  caps strokes (20 000), points per stroke and per note, text boxes, and the share's state (32 MB). A refused update
+  changes nothing. Answers carry `ink: 1`; desktops bind the board to the document only then. Strokes go out on
+  pen-up, the pen position with the name as presence; undo stays per person (DrawingBoard keeps the others' strokes
+  in its undo snapshots).
+- **Older clients.** The record's `ink` and `textFields` are written from the document (same 1.5 s debounce as the
+  text). An older client's `POST /edit` is diffed against the record it replaced: added strokes and boxes join the
+  document, removed ones are erased there. The first desktop that brings a page to the document adopts the record's
+  strokes it has no copy of. The whole-page merge of shareEdit.ts stays off for a note whose server keeps ink live.
+- **The owner's files.** While a bound note is not open, publicShareLive.ts merges its page itself
+  (`readPage`/`writePage`, sharedNotePage.ts): the others' strokes and boxes go into the `.famd`, strokes drawn
+  while no session ran join the share, and strokes erased then (in `inkBasis`, the content ids last both in the file
+  and the share, but gone from the file) are erased in the share. A stroke drawn live and read back from a file is
+  matched by content, so it is never doubled, and an erase also marks its content id dead.
+- **Joiners.** A PDF note is created from the downloaded bytes (`createPdfNoteFromBytes`) with the owner's ink frame,
+  a picture becomes a note holding it as a worksheet, a handwriting page a `.famd`. Their page starts empty and
+  fills from the document.
+- **The browser** paints PDFs with pdf.js (vendored at `fanotes-site/public/vendor/pdfjs/`, the app's version,
+  `scripts/vendor-pdfjs.mjs --check`), at the page boxes a desktop reported, with the ink and text boxes from the
+  live document (`/watch`), and shows pictures; it is view-only ("In der Desktop-App bearbeiten" edits).
+- **Not live.** Blank PDF side pages stay local (the board is not bound while they are shown: their merged page
+  would move every stroke), study annotations, worksheet pictures inside markdown notes, the web and Android apps.
+
 `fanotes://share/<id>` (strictly 32 hex) opens a share in the app: Windows registers the scheme at run time
 (HKCU), the AppImage writes `~/.local/share/applications/fanotes-url-handler.desktop`, the Arch package's
 desktop entry lists the MimeType. Without a username the app asks for one first (see "One username per person"):
