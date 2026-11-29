@@ -57,6 +57,31 @@ for (const theme of themeNames) {
   console.log(`${theme.padEnd(8)} Mindestkontrast ${Math.min(...ratios).toFixed(2)}:1`)
 }
 
+// "Desktop (Hyprland)": tokens derived from real-world palettes must reach AA on every surface too.
+{
+  const hyprland = require('../electron/hyprland-theme.cjs')
+  const palettes = {
+    'hyprland/tokyo-night': { background: '#1a1b26', foreground: '#a9b1d6', accent: '#7aa2f7' },
+    'hyprland/rose-pine-dawn': { background: '#faf4ed', foreground: '#575279', accent: '#b4637a' },
+    'hyprland/gruvbox-light-muted': { background: '#fbf1c7', foreground: '#928374', accent: '#d79921' },
+    'hyprland/mid-grey': { background: '#808080', foreground: '#909090', accent: '#a0a0a0' },
+  }
+  const surfaceNames = ['--bg', '--bg-elevated', '--panel', '--panel-strong', '--panel-hover', '--panel-active']
+  for (const [name, palette] of Object.entries(palettes)) {
+    const parsed = Object.fromEntries(Object.entries(palette).map(([key, value]) => [key, hyprland.parseColor(value)]))
+    const { vars } = hyprland.deriveTokens(parsed)
+    const ratios = []
+    for (const foreground of ['--text', '--text-soft', '--text-muted', '--danger', '--success', '--warning', '--accent-readable']) {
+      for (const surface of surfaceNames) {
+        const ratio = hyprland.contrast(hyprland.parseColor(vars[foreground]), hyprland.parseColor(vars[surface]))
+        ratios.push(ratio)
+        if (ratio < 4.5) { failures += 1; console.error(`${name}: ${foreground} auf ${surface} erreicht nur ${ratio.toFixed(2)}:1`) }
+      }
+    }
+    console.log(`${name.padEnd(28)} Mindestkontrast ${Math.min(...ratios).toFixed(2)}:1`)
+  }
+}
+
 if (failures) {
   console.error(`${failures} Theme-Kontrastprüfung(en) fehlgeschlagen.`)
   process.exitCode = 1

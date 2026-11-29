@@ -37,7 +37,6 @@ import {
   Trash2,
   TriangleAlert,
   UploadCloud,
-  User,
   X,
 } from 'lucide-react'
 import { colorSwatchName } from '../lib/colorNames'
@@ -53,6 +52,7 @@ import {
 } from '../lib/homeworkApi'
 import { bestContrastText } from '../lib/colorContrast'
 import { applyThemeChoice } from '../lib/snowTheme'
+import { useDesktopTheme } from '../lib/desktopTheme'
 import { clampPaperSquareMm, paperSquareSizeLabel } from '../lib/paperSquare'
 import type { RemoteSupportSession } from '../lib/remoteSupport'
 import {
@@ -65,12 +65,13 @@ import {
 import type { AppSettings, BackgroundUpdateInfo, EnhancedMathRecognitionState, QwenVisionState, ServerBackupState, UpdateState } from '../types'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { SyncSettingsSection } from './SyncSettingsSection'
+import { ProfileSettingsCard } from './ProfileSettingsCard'
 import { McpSettingsSection } from './McpSettingsSection'
+import { OsSearchSettingsSection } from './OsSearchSettingsSection'
 import { StatisticsPage } from './StatisticsPage'
 import { DiagnosticsCard } from './DiagnosticsCard'
 import { SyncConflictsPage } from './SyncConflictsPage'
 import { ShareSettingsPage, type ShareTarget } from './ShareSettingsPage'
-import { ProfileSettingsCard } from './ProfileSettingsCard'
 import { InkPersonalizationCard } from './InkPersonalizationCard'
 import {
   createFetchSharePort,
@@ -103,7 +104,7 @@ const UPDATE_CHANNEL_COPY = {
 
 const updateChannelCopy = (channel: AppSettings['updateChannel']) => UPDATE_CHANNEL_COPY[channel] ?? UPDATE_CHANNEL_COPY.stable
 
-export type SettingsSection = 'appearance' | 'editor' | 'drawing' | 'files' | 'sync' | 'conflicts' | 'mcp' | 'statistics' | 'profile' | 'share' | 'addons' | 'updates' | 'accessibility' | 'experimental' | 'advanced' | 'senddata'
+export type SettingsSection = 'appearance' | 'editor' | 'drawing' | 'files' | 'sync' | 'conflicts' | 'mcp' | 'statistics' | 'share' | 'addons' | 'updates' | 'accessibility' | 'experimental' | 'advanced' | 'senddata'
 
 export type SettingsModalProps = {
   platform?: string
@@ -143,12 +144,11 @@ const SECTIONS: { id: SettingsSection; label: string; description: string; icon:
   { id: 'accessibility', label: 'Bedienung', description: 'Bewegung und Lesbarkeit', icon: Accessibility, count: 3 },
   { id: 'drawing', label: 'Stift & Erkennung', description: 'Tablet, Papier und Handschrift', icon: Brush, count: 18 },
   { id: 'files', label: 'Dateien & Vault', description: 'Import, Ordner und Speichern', icon: FolderOpen, count: 5 },
-  { id: 'sync', label: 'Sync', description: 'Konto, Geräte und Verschlüsselung', icon: Cloud, count: 1 },
+  { id: 'sync', label: 'Konto & Sync', description: 'Benutzername, Synchronisierung, Geräte und Profil', icon: Cloud, count: 1 },
   { id: 'mcp', label: 'MCP-Server', description: 'Claude, Cursor und andere KI-Programme', icon: Bot, count: 3 },
   { id: 'conflicts', label: 'Konflikte', description: 'Zwei Fassungen vergleichen und eine behalten', icon: GitCompareArrows, count: 0 },
   { id: 'statistics', label: 'Statistik', description: 'Vault, Aktivität und Schule', icon: BarChart3, count: 0 },
   { id: 'senddata', label: 'Daten senden', description: 'Absturzberichte, Fehler- und Leistungsdaten', icon: ShieldCheck, count: 5 },
-  { id: 'profile', label: 'Profil', description: 'Öffentliche Aktivitätsübersicht', icon: User, count: 3 },
   { id: 'share', label: 'Teilen', description: 'Link, Kopie oder Live', icon: Share2, count: 3 },
   { id: 'addons', label: 'Add-ons', description: 'Store, Quelle und Updates', icon: Puzzle, count: 2 },
   { id: 'updates', label: 'Updates', description: 'Stable, Beta und Sicherheit', icon: RefreshCw, count: 4 },
@@ -161,7 +161,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string; icon:
 const SECTION_GROUPS: Array<{ label: string; sections: SettingsSection[] }> = [
   { label: 'Schreiben & Arbeitsbereich', sections: ['appearance', 'editor', 'accessibility', 'drawing', 'files'] },
   { label: 'Sync & Verbindungen', sections: ['sync', 'conflicts', 'mcp'] },
-  { label: 'Konto & Daten', sections: ['statistics', 'senddata', 'profile', 'share'] },
+  { label: 'Konto & Daten', sections: ['statistics', 'senddata', 'share'] },
   { label: 'App', sections: ['addons', 'updates', 'experimental', 'advanced'] },
 ]
 
@@ -183,14 +183,16 @@ const settingsOptionCount = (
     case 'drawing': return input.isWeb ? 16 : 18
     case 'files': return 5
     case 'sync':
-      if (!input.hasSync || input.syncUnavailable) return 1
-      if (!input.syncSignedIn) return 0
-      return 5 + input.syncDeviceRows + input.syncConflictRows + 1
+      if (!input.hasSync || input.syncUnavailable) return 3
+      // Signed out: the device username and the public overview's two rows.
+      if (!input.syncSignedIn) return 3
+      // Konto (username, e-mail), Synchronisierung (five switches, excluded folders), Geräte (name + list),
+      // Teilen & Profil (shares, public overview) and the account deletion.
+      return 13 + input.syncDeviceRows + input.syncConflictRows
     case 'conflicts': return input.syncOpenConflicts
     case 'mcp': return input.isWeb ? 0 : 6
     case 'statistics': return 2
     case 'senddata': return 5
-    case 'profile': return 3
     case 'share': return 3
     case 'addons': return 2
     case 'updates': return input.isWeb ? 2 : 4
@@ -213,15 +215,17 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'MCP-Server', detail: 'Claude, Cursor und andere KI-Programme', section: 'mcp', target: 'settings-mcp-local', keywords: 'mcp ki ai claude cursor chatgpt grok server stdio http token lokal notizen aufgaben schreibzugriff' },
   { label: 'Statistik', detail: 'Statistik', section: 'statistics', target: 'settings-stat-activity', keywords: 'statistik aktivität kalender heatmap serie streak wörter notizen größe fächer lernzeit hausaufgaben karteikarten sync' },
   { label: 'Daten senden', detail: 'Absturzberichte, Fehler- und Leistungsdaten', section: 'senddata', target: 'settings-diagnostics', keywords: 'diagnose logs senden nutzungsstatistik telemetrie anonym absturz fehlerbericht daten löschen datenschutz' },
-  { label: 'Sync-Konto', detail: 'Sync', section: 'sync', target: 'settings-sync-account', keywords: 'sync konto anmelden registrieren account login passwort e-mail cloud server geräte' },
-  { label: 'Öffentliche Aktivitätsübersicht', detail: 'Profil', section: 'profile', target: 'settings-profile', keywords: 'benutzername profil user übersicht aktivität notizen zeit beigetreten tage öffentlich' },
-  { label: 'Angemeldete Geräte', detail: 'Sync', section: 'sync', target: 'settings-sync-devices', keywords: 'sync geräte devices laptop tablet abmelden' },
-  { label: 'Sync-Passwort ändern', detail: 'Sync', section: 'sync', target: 'settings-sync-password', keywords: 'sync passwort ändern password schlüssel' },
-  { label: 'Sync-Konto löschen', detail: 'Sync', section: 'sync', target: 'settings-sync-delete', keywords: 'sync konto löschen account delete server' },
+  { label: 'Konto & Benutzername', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-account', keywords: 'sync konto anmelden abmelden registrieren account login benutzername username name profil e-mail geräte nur auf diesem gerät' },
+  { label: 'Synchronisierung', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-status', keywords: 'sync synchronisieren jetzt cloud status automatisch anhänge ordner ausgeschlossen verlauf handschrift' },
+  { label: 'Öffentliche Aktivitätsübersicht', detail: 'Konto & Sync', section: 'sync', target: 'settings-profile', keywords: 'profil benutzername user übersicht aktivität notizen zeit beigetreten tage öffentlich' },
+  { label: 'Geräte', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-devices', keywords: 'sync geräte angemeldete devices laptop tablet abmelden gerätename name dieses geräts' },
+  { label: 'Freigaben an Benutzer', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-shares', keywords: 'sync teilen freigabe benutzer blockiert profil' },
+  { label: 'Passwort ändern', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-password', keywords: 'sync passwort ändern password schlüssel konto' },
+  { label: 'Konto löschen', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-delete', keywords: 'sync konto löschen account delete server' },
   { label: 'Sync-Konflikte lösen', detail: 'Konflikte', section: 'conflicts', target: 'settings-conflicts', keywords: 'konflikt konfliktkopie fassung version vergleichen behalten sync zwei geräte' },
   { label: 'Freigaben', detail: 'Teilen', section: 'share', target: 'settings-share', keywords: 'teilen freigabe link kopie live ordner notiz öffentlich stoppen beenden' },
   { label: 'App-Sprache', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'sprache language system deutsch englisch english' },
-  { label: 'Farbschema & Themes', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'theme dunkel hell system graphit klar mitternacht wald aurora sepia schnee farbe' },
+  { label: 'Farbschema & Themes', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'theme dunkel hell system graphit klar mitternacht wald aurora sepia schnee farbe hyprland omarchy desktop wal matugen' },
   { label: 'Arbeitsflächen-Design', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'hintergrund verlauf mesh papier clean' },
   { label: 'Akzentfarben', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'farbe primär sekundär eigene accent' },
   { label: 'Kompakte Oberfläche', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'dichte platz klein kompakt' },
@@ -248,6 +252,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Notiz-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-note-backup', keywords: 'backup sichern wiederherstellen snapshot notiz experimentell' },
   { label: 'Laufende Logs senden', detail: 'Experimentell', section: 'experimental', target: 'settings-send-data', keywords: 'send data laufend logs nutzerdaten hyprland telemetry diagnostik server' },
   { label: 'Vault & Speicherort', detail: 'Dateien & Vault', section: 'files', target: 'settings-vault', keywords: 'ordner wechseln pfad notizen markdown nas browser' },
+  { label: 'Systemsuche (Windows-Suche, GNOME, KRunner, rofi)', detail: 'Dateien & Vault', section: 'files', target: 'settings-os-search', keywords: 'os search windows suche spotlight krunner gnome rofi walker ml4w hyprland tracker baloo recoll ocr' },
   { label: 'Microsoft OneNote importieren', detail: 'Dateien & Vault', section: 'files', target: 'settings-onenote', keywords: 'one onetoc2 onepkg onedrive zip notizbuch migration' },
   { label: 'Server-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-backup', keywords: 'sicherung cloud wiederherstellen recovery kopie' },
   { label: 'Automatisches Speichern', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'autosave verzögerung dateiverhalten' },
@@ -474,7 +479,11 @@ export function SettingsModal({
   onRemoteSupportStop,
 }: SettingsModalProps) {
   const isWeb = platform === 'web'
-  const [active, setActive] = useState<SettingsSection>(initialSection ?? 'appearance')
+  const desktopTheme = useDesktopTheme(platform === 'linux')
+  const desktopChoiceVisible = platform === 'linux' && (Boolean(desktopTheme?.available) || settings.theme === 'hyprland')
+  const desktopPreview = desktopTheme?.available ? desktopTheme.preview : null
+  // The Profil page became part of Konto & Sync; the old name still opens it.
+  const [active, setActive] = useState<SettingsSection>(initialSection === ('profile' as string) ? 'sync' : initialSection ?? 'appearance')
   const [searchQuery, setSearchQuery] = useState('')
   const [trainingImportBusy, setTrainingImportBusy] = useState(false)
   const [trainingImportStatus, setTrainingImportStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
@@ -844,7 +853,29 @@ export function SettingsModal({
                           {settings.theme === theme.id && <Check size={13} />}
                         </button>
                       ))}
+                      {desktopChoiceVisible && (
+                        <button
+                          type="button"
+                          className={`theme-choice theme-choice-desktop ${settings.theme === 'hyprland' ? 'active' : ''}`}
+                          data-theme-id="hyprland"
+                          onClick={() => onChange({ ...settings, theme: 'hyprland' })}
+                        >
+                          <span className="theme-choice-preview" style={desktopPreview ? { background: desktopPreview.background } : undefined}>
+                            <i style={desktopPreview ? { background: desktopPreview.surface } : undefined} />
+                            <b style={desktopPreview ? { background: desktopPreview.accent } : undefined} />
+                          </span>
+                          <span><strong>Desktop (Hyprland)</strong><small>Farben deines Desktops</small></span>
+                          {settings.theme === 'hyprland' && <Check size={13} />}
+                        </button>
+                      )}
                     </div>
+                    {desktopChoiceVisible && (
+                      <p className="theme-desktop-source" data-desktop-theme-source={desktopTheme?.source?.kind ?? 'none'}>
+                        {desktopTheme?.available && desktopTheme.source
+                          ? <><span>Erkannt:</span> <strong>{desktopTheme.source.label}</strong></>
+                          : <span>Kein Desktop-Farbschema gefunden. FaNotes folgt dem System.</span>}
+                      </p>
+                    )}
                   </SettingRow>
                   <SettingRow title="Arbeitsflächen-Design" description="Dekoriert den Hintergrund dezent, ohne vom Inhalt abzulenken.">
                     <div className="segmented compact background-options">
@@ -1240,6 +1271,7 @@ export function SettingsModal({
                   <div className="vault-path"><code>{vaultPath}</code><button type="button" className="secondary-button" onClick={onSelectVault}>{isWeb ? 'Vault neu laden' : 'Ordner wechseln'}</button></div>
                   <p>{isWeb ? 'Notizen, Handschrift und Arbeitsblätter werden dauerhaft im privaten Browser-Speicher dieses Geräts abgelegt. Einzelne Notizen kannst du über die Download-Schaltfläche als Markdown exportieren.' : 'Alle Notizen sind normale Markdown-Dateien. Du kannst den Ordner jederzeit mit Git, Syncthing oder deinem NAS synchronisieren.'}</p>
                 </div>
+                {!isWeb && <OsSearchSettingsSection settings={settings} update={update} />}
                 <div id="settings-onenote" className="setting-card onenote-import-card">
                   <div className="setting-card-title"><NotebookTabs size={16} /><span>Microsoft OneNote Import</span><small className="settings-feature-badge">Seiten wählen</small></div>
                   <div className="onenote-import-intro">
@@ -1319,8 +1351,13 @@ export function SettingsModal({
 
             {active === 'sync' && (
               syncEngine && syncState
-                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} onOpenConflicts={() => setActive('conflicts')} />
-                : <div className="setting-card"><div className="setting-card-title"><Cloud size={16} /><span>Sync</span></div><div className="setting-row"><div className="setting-copy"><span>Sync steht in dieser Umgebung nicht zur Verfügung.</span></div></div></div>
+                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} onOpenConflicts={() => setActive('conflicts')} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
+                : (
+                  <>
+                    <div className="setting-card"><div className="setting-card-title"><Cloud size={16} /><span>Konto & Sync</span></div><div className="setting-row"><div className="setting-copy"><span>Sync steht in dieser Umgebung nicht zur Verfügung.</span></div></div></div>
+                    <ProfileSettingsCard settings={settings} onChange={onChange} port={profilePort} origin={profileOrigin} account={null} />
+                  </>
+                )
             )}
 
             {active === 'mcp' && <McpSettingsSection settings={settings} update={update} />}
@@ -1339,10 +1376,6 @@ export function SettingsModal({
 
             {active === 'senddata' && !isWeb && (
               <DiagnosticsCard settings={settings} update={update} />
-            )}
-
-            {active === 'profile' && (
-              <ProfileSettingsCard settings={settings} onChange={onChange} port={profilePort} origin={profileOrigin} />
             )}
 
             {active === 'share' && (

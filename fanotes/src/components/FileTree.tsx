@@ -54,6 +54,7 @@ import { createPortal } from 'react-dom'
 import type { VaultEntry } from '../types'
 import { bestContrastText } from '../lib/colorContrast'
 import { folderPathsIn, nextExpandedFolders } from '../lib/noteQoL'
+import { compareTreeEntries } from '../lib/treeRecency.mjs'
 
 type MaybePromise<T = void> = T | Promise<T>
 
@@ -149,19 +150,12 @@ function readSortMode(): TreeSortMode {
   try { return window.localStorage.getItem(SORT_STORAGE_KEY) === 'modified' ? 'modified' : 'name' } catch { return 'name' }
 }
 
-/** Folders first (by name); notes by name, or newest change first. */
+/** Folders first, then notes. By name, or newest change first (a folder's change is the newest one inside it). */
 function sortedEntries(entries: VaultEntry[], mode: TreeSortMode = 'name') {
   const cache = sortedEntryCache[mode]
   const cached = cache.get(entries)
   if (cached) return cached
-  const sorted = [...entries].sort((left, right) => {
-    if (left.kind !== right.kind) return left.kind === 'folder' ? -1 : 1
-    if (mode === 'modified' && left.kind === 'file') {
-      const delta = (Date.parse(right.modifiedAt ?? '') || 0) - (Date.parse(left.modifiedAt ?? '') || 0)
-      if (delta) return delta
-    }
-    return collator.compare(left.name, right.name)
-  })
+  const sorted = [...entries].sort((left, right) => compareTreeEntries(left, right, mode, collator.compare))
   cache.set(entries, sorted)
   return sorted
 }

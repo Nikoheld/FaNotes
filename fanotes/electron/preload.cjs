@@ -143,12 +143,19 @@ const CHANNELS = Object.freeze({
   beforeClose: 'fanotes:before-close',
   shareOpen: 'fanotes:share-open',
   shareOpenPending: 'fanotes:share-open-pending',
+  noteOpen: 'fanotes:note-open',
+  noteOpenPending: 'fanotes:note-open-pending',
+  osSearchSync: 'fanotes:os-search-sync',
+  osSearchSetup: 'fanotes:os-search-setup',
+  getOsSearchStatus: 'fanotes:get-os-search-status',
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
   uiZoom: 'fanotes:ui-zoom',
   sheetZoom: 'fanotes:sheet-zoom',
   captureWindow: 'fanotes:capture-window',
+  desktopThemeGet: 'fanotes:desktop-theme-get',
+  desktopThemeChanged: 'fanotes:desktop-theme-changed',
   setFullscreen: 'fanotes:window-fullscreen',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
@@ -299,6 +306,16 @@ const api = Object.freeze({
     return () => ipcRenderer.removeListener(CHANNELS.shareOpen, listener)
   },
   takePendingShareOpen: () => invoke(CHANNELS.shareOpenPending),
+  onNoteOpen: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, notePath) => callback(notePath)
+    ipcRenderer.on(CHANNELS.noteOpen, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.noteOpen, listener)
+  },
+  takePendingNoteOpen: () => invoke(CHANNELS.noteOpenPending),
+  syncOsSearch: (payload) => invoke(CHANNELS.osSearchSync, payload),
+  setupOsSearch: () => invoke(CHANNELS.osSearchSetup),
+  getOsSearchStatus: () => invoke(CHANNELS.getOsSearchStatus),
   onVaultChanged: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, change) => callback(change)
@@ -322,6 +339,15 @@ const api = Object.freeze({
     return () => ipcRenderer.removeListener(CHANNELS.sheetZoom, listener)
   },
   captureWindow: () => invoke(CHANNELS.captureWindow),
+  desktopTheme: process.platform === 'linux' ? {
+    get: () => invoke(CHANNELS.desktopThemeGet),
+    onChange: (callback) => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, state) => callback(state)
+      ipcRenderer.on(CHANNELS.desktopThemeChanged, listener)
+      return () => ipcRenderer.removeListener(CHANNELS.desktopThemeChanged, listener)
+    },
+  } : undefined,
   setFullscreen: (on) => invoke(CHANNELS.setFullscreen, Boolean(on)),
   onFullscreenChange: (callback) => {
     if (typeof callback !== 'function') return () => {}

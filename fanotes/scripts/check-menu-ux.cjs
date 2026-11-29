@@ -76,8 +76,8 @@ const sliceBetween = (start, end) => {
 }
 const drawingPage = sliceBetween("active === 'drawing'", "active === 'files'")
 const filesPage = sliceBetween("active === 'files'", "active === 'sync'")
-const syncPage = sliceBetween("active === 'sync'", "active === 'profile'")
-const profilePage = sliceBetween("active === 'profile'", "active === 'share'")
+const syncPage = sliceBetween("active === 'sync'", "active === 'mcp'")
+const syncSection = fs.readFileSync(path.join(root, 'src', 'components', 'SyncSettingsSection.tsx'), 'utf8')
 const updatesPage = sliceBetween("active === 'updates'", "active === 'accessibility'")
 const experimentalPage = sliceBetween("active === 'experimental'", "active === 'advanced'")
 const advancedPage = sliceBetween("active === 'advanced'", '')
@@ -99,10 +99,9 @@ if (!filesPage.includes('id="settings-backup"') || !filesPage.includes('id="sett
 if (experimentalPage.includes('id="settings-note-backup"') || experimentalPage.includes('title="Notiz-Backup"')) {
   throw new Error('Notiz-Backup liegt noch unter Experimentell.')
 }
-if (syncPage.includes('ProfileSettingsCard') || syncPage.includes('id="settings-profile"')) {
-  throw new Error('Das öffentliche Profil liegt noch in den Sync-Karten.')
+if (!syncPage.includes('SyncSettingsSection') || /active === 'profile'/u.test(settings) || !syncSection.includes('<ProfileSettingsCard')) {
+  throw new Error('Konto, Sync und Profil sind nicht eine Seite.')
 }
-if (!profilePage.includes('ProfileSettingsCard')) throw new Error('Die Profil-Seite zeigt das öffentliche Profil nicht.')
 if (updatesPage.includes('id="settings-bug-report"') || updatesPage.includes('Fehler melden')) {
   throw new Error('Fehler melden liegt noch zwischen Update-Status und Automatisierung.')
 }
@@ -112,7 +111,7 @@ if (updateStatus < 0 || updateAutomation < updateStatus) throw new Error('Die Up
 const searchTargets = [
   ["label: 'Handschrift zu Text', detail: 'Experimentell', section: 'experimental', target: 'settings-experimental'"],
   ["label: 'Freigaben', detail: 'Teilen', section: 'share', target: 'settings-share'"],
-  ["label: 'Öffentliche Aktivitätsübersicht', detail: 'Profil', section: 'profile', target: 'settings-profile'"],
+  ["label: 'Öffentliche Aktivitätsübersicht', detail: 'Konto & Sync', section: 'sync', target: 'settings-profile'"],
   ["label: 'Präzises Formelmodell', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-enhanced-math'"],
   ["label: 'Empfohlen: Qwen3-VL Texterkennung (Intel NPU)', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-qwen-vision'"],
   ["label: 'Microsoft OneNote importieren', detail: 'Dateien & Vault', section: 'files', target: 'settings-onenote'"],

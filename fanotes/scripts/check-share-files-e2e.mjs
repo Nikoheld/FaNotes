@@ -315,16 +315,20 @@ try {
   await penOff(ownerPage)
   await showPage(ownerPage, 1)
   const selected = await ownerPage.evaluate(() => {
-    const span = [...document.querySelectorAll('[data-pdf-page="1"] span')].find((node) => node.textContent?.includes('Aufgabe 1') && !node.children.length)
-    if (!span?.firstChild) return false
+    // The deepest element of page 1 that holds the page's text (the text layer's run).
+    const holders = [...document.querySelectorAll('[data-pdf-page="1"] *')].filter((node) => node.textContent?.includes('Aufgabe'))
+    const span = holders.find((node) => ![...node.children].some((child) => child.textContent?.includes('Aufgabe')))
+    if (!span) return false
     const range = document.createRange()
     range.selectNodeContents(span)
     const selection = window.getSelection()
     selection.removeAllRanges()
     selection.addRange(range)
-    return selection.toString().includes('Aufgabe')
+    const text = selection.toString()
+    // The button reads the selection when it is pressed (the toolbar may be tucked away while the pen is out).
+    document.querySelector('button[aria-label="Auswahl markieren"]')?.click()
+    return text.includes('Aufgabe')
   })
-  await ownerPage.locator('button[aria-label="Auswahl markieren"]').click()
   ok('the owner selects text on the PDF page', selected)
   if (process.env.SHARE_FILES_DEBUG_DIR) {
     await sleep(4000)

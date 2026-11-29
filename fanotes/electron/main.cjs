@@ -15,6 +15,16 @@ if (process.argv.slice(1).includes('--background-update')) {
   require('./background-update.cjs').runCli()
   return
 }
+// `FaNotes --search "<query>" [--json|--tsv] [--limit N]` answers from the system-search sidecars without a window.
+if (process.argv.slice(1).some((arg) => arg === '--search' || arg.startsWith('--search='))) {
+  const cli = require('./os-search-cli.cjs')
+  cli.exitAfterDrain(cli.runSearch(process.argv.slice(1)))
+  return
+}
+if (process.argv.slice(1).includes('--os-search-service')) {
+  require('./os-search-service.cjs').runService().catch(() => process.exit(1))
+  return
+}
 if (process.argv.slice(1).includes('--fanotes-self-test')) {
   require('./background-update.cjs').runSelfTest()
   return
@@ -66,6 +76,7 @@ const { defaultPenOnlyForPlatform } = require('./ink-defaults.cjs')
 const officeConvert = require('./office-convert.cjs')
 const officeEngines = require('./office-engines.cjs')
 const shellState = require('./shell-state.cjs')
+const hyprlandTheme = require('./hyprland-theme.cjs')
 const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
@@ -431,11 +442,18 @@ const IPC = Object.freeze({
   beforeClose: 'fanotes:before-close',
   shareOpen: 'fanotes:share-open',
   shareOpenPending: 'fanotes:share-open-pending',
+  noteOpen: 'fanotes:note-open',
+  noteOpenPending: 'fanotes:note-open-pending',
+  osSearchSync: 'fanotes:os-search-sync',
+  osSearchSetup: 'fanotes:os-search-setup',
+  getOsSearchStatus: 'fanotes:get-os-search-status',
   vaultChanged: 'fanotes:vault-changed',
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
   captureWindow: 'fanotes:capture-window',
+  desktopThemeGet: 'fanotes:desktop-theme-get',
+  desktopThemeChanged: 'fanotes:desktop-theme-changed',
   setFullscreen: 'fanotes:window-fullscreen',
   uiZoom: 'fanotes:ui-zoom',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
@@ -477,11 +495,13 @@ const DEFAULT_SETTINGS = Object.freeze({
   mcpWriteAccess: false,
   mcpHttpEnabled: false,
   mcpExcludedFolders: '',
+  osSearchEnabled: true,
   syncHandwritingModel: false,
   syncNoteHistory: false,
   syncAttachments: true,
   shareMode: 'copy',
   shareRecent: '',
+  deviceUsername: '',
   profileOwnerId: '',
   profileUsername: '',
   profilePublic: false,
@@ -1176,6 +1196,29 @@ function localMcpHost() {
   return localMcpHostInstance
 }
 
+let osSearchInstance = null
+/** System search (OS search sidecars, launcher files, registry entries). See os-search-main.cjs. */
+function osSearch() {
+  osSearchInstance ??= require('./os-search-main.cjs').createOsSearch({
+    userData: app.getPath('userData'),
+    documentsDir: (() => { try { return app.getPath('documents') } catch { return path.join(os.homedir(), 'Documents') } })(),
+    home: os.homedir(),
+    dataHome: process.env.XDG_DATA_HOME,
+    command: process.env.APPIMAGE || process.execPath,
+    // The Arch package starts the app through a wrapper that sets the display flags.
+    opener: !process.env.APPIMAGE && process.platform === 'linux' && process.execPath.startsWith('/opt/') && fs.existsSync('/usr/bin/fanotes') ? '/usr/bin/fanotes' : undefined,
+  })
+  return osSearchInstance
+}
+let osSearchApplyQueue = Promise.resolve()
+/** Brings sidecars and registrations in line with the setting and the open vault. Serialised, never throws. */
+function applyOsSearch() {
+  osSearchApplyQueue = osSearchApplyQueue.catch(() => {}).then(() => osSearch().apply(currentSettings, currentVaultPath)).catch((error) => {
+    console.warn('FaNotes-Systemsuche:', error?.message ?? error)
+  })
+  return osSearchApplyQueue
+}
+
 function configPath() {
   return path.join(app.getPath('userData'), 'config.json')
 }
@@ -1264,6 +1307,8 @@ function setCurrentVaultPath(nextVaultPath) {
     currentVaultGeneration += 1
     validatedVaultGeneration = -1
     validatedVaultAt = 0
+    // The sidecars follow the open vault (after the caller finished switching the settings too).
+    if (app.isReady()) setImmediate(() => { void applyOsSearch() })
   }
   currentVaultPath = nextVaultPath
   if (['linux', 'win32'].includes(process.platform)) {
@@ -2098,16 +2143,20 @@ function noteByteLimit(relativePath) {
 }
 
 function omitFamdCompanions(entries) {
-  const noteStems = new Set()
+  const notesByStem = new Map()
+  const stemOf = (entry) => path.basename(entry.name, path.extname(entry.name)).normalize('NFC').toLocaleLowerCase('de-DE')
   for (const entry of entries) {
     if (entry?.kind === 'file' && (entry.extension === 'md' || entry.extension === 'markdown' || entry.extension === 'pdf')) {
-      noteStems.add(path.basename(entry.name, path.extname(entry.name)).normalize('NFC').toLocaleLowerCase('de-DE'))
+      notesByStem.set(stemOf(entry), entry)
     }
   }
   return entries.filter((entry) => {
     if (!entry || entry.kind !== 'file' || entry.extension !== 'famd') return true
-    const stem = path.basename(entry.name, path.extname(entry.name)).normalize('NFC').toLocaleLowerCase('de-DE')
-    return !noteStems.has(stem)
+    const note = notesByStem.get(stemOf(entry))
+    if (!note) return true
+    // The hidden companion carries the ink: its newer time is the note's "last changed" in the sorted tree.
+    if (entry.modifiedAt && (!note.modifiedAt || Date.parse(entry.modifiedAt) > Date.parse(note.modifiedAt))) note.modifiedAt = entry.modifiedAt
+    return false
   })
 }
 
@@ -3708,7 +3757,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$)/
+const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|os-search-(sync|setup)$)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -4337,6 +4386,28 @@ function registerIpcHandlers() {
     const id = pendingShareOpenId
     pendingShareOpenId = ''
     return id
+  })
+
+  // System search: the renderer's document index pushes changed notes; the sidecars follow.
+  handle(IPC.osSearchSync, async (_event, payload) => {
+    await ensureBootstrap()
+    return osSearch().sync(payload, currentSettings, currentVaultPath)
+  })
+  handle(IPC.osSearchSetup, async () => {
+    await ensureBootstrap()
+    return osSearch().setup()
+  })
+  handle(IPC.getOsSearchStatus, async () => {
+    await ensureBootstrap()
+    return osSearch().status(currentSettings, currentVaultPath)
+  })
+  // A note link that started FaNotes waits here until the renderer asks.
+  handle(IPC.noteOpenPending, (event) => {
+    if (!isTrustedIpcSender(event)) return ''
+    noteOpenListening = true
+    const notePath = pendingNoteOpenPath
+    pendingNoteOpenPath = ''
+    return notePath
   })
 
   ipcMain.on(IPC.rendererReady, (event) => {
@@ -6825,6 +6896,7 @@ function registerIpcHandlers() {
         diagnosticsService()?.applySettings(currentSettings)
         applyThemeToShell(currentSettings.theme)
         void localMcpHost().apply(currentSettings).catch(() => {})
+        void applyOsSearch()
         if (clearProtectedSecrets) {
           protectedSettingsOnDisk.clear()
           protectedSettingsLoaded = true
@@ -6952,6 +7024,11 @@ function registerIpcHandlers() {
     if (!win || win.isDestroyed()) return false
     win.setFullScreen(Boolean(on))
     return win.isFullScreen()
+  })
+  handle(IPC.desktopThemeGet, async () => {
+    if (process.platform !== 'linux') return { available: false, source: null, dark: true, vars: null, windowBackground: null, preview: null }
+    const state = await ensureDesktopTheme().refresh()
+    return state ?? { available: false, source: null, dark: true, vars: null, windowBackground: null, preview: null }
   })
   handle(IPC.captureWindow, async (event) => encodeWindowCapture(await event.sender.capturePage()))
   handle(IPC.renderPdfPage, async (_event, request) => {
@@ -7093,27 +7170,53 @@ const THEME_WINDOW_BACKGROUNDS = {
 }
 const themeHintPath = () => path.join(app.getPath('userData'), 'theme-hint.json')
 function themeWindowBackground(theme) {
+  if (theme === 'hyprland') return desktopThemeLast?.windowBackground ?? readThemeHintFile()?.background ?? '#191919'
   return THEME_WINDOW_BACKGROUNDS[theme] ?? '#f7f6f3'
 }
+function readThemeHintFile() {
+  try { return JSON.parse(fs.readFileSync(themeHintPath(), 'utf8')) } catch { return null }
+}
 function readThemeHint() {
-  try {
-    const theme = JSON.parse(fs.readFileSync(themeHintPath(), 'utf8'))?.theme
-    return typeof theme === 'string' && (theme === 'system' || theme in THEME_WINDOW_BACKGROUNDS) ? theme : 'light'
-  } catch { return 'light' }
+  const theme = readThemeHintFile()?.theme
+  if (theme === 'hyprland' && process.platform === 'linux') return theme
+  return typeof theme === 'string' && (theme === 'system' || theme in THEME_WINDOW_BACKGROUNDS) ? theme : 'light'
 }
 function windowBackgroundForTheme(theme) {
   if (theme !== 'system') return themeWindowBackground(theme)
   return nativeTheme.shouldUseDarkColors ? themeWindowBackground('dark') : themeWindowBackground('light')
 }
+
+// "Desktop (Hyprland)": the palette watcher runs only while that scheme is selected (or the renderer asks for it
+// in the settings). It pushes every change to all windows, so switching the desktop theme re-colours the app live.
+let desktopThemeWatcher = null
+let desktopThemeLast = null
+let shellTheme = 'light'
+function ensureDesktopTheme() {
+  if (desktopThemeWatcher) return desktopThemeWatcher
+  desktopThemeWatcher = hyprlandTheme.createWatcher({ nativeTheme }, (state) => {
+    desktopThemeLast = state
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(IPC.desktopThemeChanged, state)
+    }
+    if (shellTheme === 'hyprland') applyThemeToShell('hyprland')
+  })
+  return desktopThemeWatcher
+}
 function applyThemeToShell(theme) {
-  const known = theme === 'system' || theme in THEME_WINDOW_BACKGROUNDS ? theme : 'light'
-  const dark = ['oled', 'dark', 'midnight', 'forest', 'aurora'].includes(known)
+  const known = theme === 'system' || theme in THEME_WINDOW_BACKGROUNDS || (theme === 'hyprland' && process.platform === 'linux') ? theme : 'light'
+  shellTheme = known
+  if (known === 'hyprland') void ensureDesktopTheme().refresh().catch(() => {})
+  const dark = known === 'hyprland'
+    ? (desktopThemeLast?.dark ?? readThemeHintFile()?.dark ?? true)
+    : ['oled', 'dark', 'midnight', 'forest', 'aurora'].includes(known)
   nativeTheme.themeSource = known === 'system' ? 'system' : dark ? 'dark' : 'light'
   const background = windowBackgroundForTheme(known)
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) window.setBackgroundColor(background)
   }
-  try { fs.writeFileSync(themeHintPath(), JSON.stringify({ theme: known })) } catch { /* the hint is optional */ }
+  try {
+    fs.writeFileSync(themeHintPath(), JSON.stringify(known === 'hyprland' ? { theme: known, background, dark } : { theme: known }))
+  } catch { /* the hint is optional */ }
 }
 
 // Window geometry and UI zoom survive restarts. Stored next to the theme hint, read before the settings exist.
@@ -7294,6 +7397,37 @@ async function createWindow() {
 }
 
 let pendingShareOpenId = ''
+let pendingNoteOpenPath = ''
+let noteOpenListening = false
+
+const deliverNoteOpen = () => {
+  if (!noteOpenListening || !pendingNoteOpenPath || !mainWindow || mainWindow.isDestroyed()) return
+  const notePath = pendingNoteOpenPath
+  pendingNoteOpenPath = ''
+  mainWindow.webContents.send(IPC.noteOpen, notePath)
+}
+
+/** fanotes://open/<vault>/<note> or a .fnsearch sidecar: only a note inside the open vault is ever opened. */
+async function queueNoteLinkFromArgv(argv) {
+  try {
+    const link = await require('./os-search-main.cjs').noteLinkFromArgv(argv)
+    if (!link) return
+    await readConfig()
+    const resolved = await osSearch().resolveLink(link, currentVaultPath)
+    if (resolved.path) {
+      pendingNoteOpenPath = resolved.path
+      deliverNoteOpen()
+    } else if (resolved.error === 'other-vault' && mainWindow && !mainWindow.isDestroyed()) {
+      void dialog.showMessageBox(mainWindow, {
+        type: 'info',
+        message: localizeText('Diese Notiz liegt in einem anderen Vault.', currentUiLanguage()),
+        detail: localizeText('Öffne zuerst den Vault, zu dem die Notiz gehört, und suche dann erneut.', currentUiLanguage()),
+      })
+    }
+  } catch (error) {
+    console.warn('FaNotes-Notizlink:', error?.message ?? error)
+  }
+}
 
 // Only an argument that is exactly fanotes://share/<32 hex> counts (protocol-handler.cjs).
 const shareOpenIdFromArgv = (argv) => shareIdFromArgv(argv)
@@ -7321,6 +7455,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('second-instance', (_event, argv) => {
     const id = shareOpenIdFromArgv(argv)
     if (id) pendingShareOpenId = id
+    void queueNoteLinkFromArgv(argv)
     if (!mainWindow) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
@@ -7330,6 +7465,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.on('open-url', (event, url) => {
     event.preventDefault()
+    void queueNoteLinkFromArgv([url])
     const id = shareOpenIdFromArgv([url])
     if (!id) return
     pendingShareOpenId = id
@@ -7376,6 +7512,8 @@ if (!app.requestSingleInstanceLock()) {
     await createWindow()
     // The local MCP host (and its modules) only matter when the HTTP transport is switched on.
     void readConfig().then(() => {
+      void applyOsSearch()
+      void queueNoteLinkFromArgv(process.argv)
       if (currentSettings.mcpEnabled === true && currentSettings.mcpHttpEnabled === true) return localMcpHost().apply(currentSettings)
     }).catch(() => {})
 

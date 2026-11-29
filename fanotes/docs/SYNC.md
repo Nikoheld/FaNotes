@@ -16,7 +16,7 @@ guarantees and where the code lives. User-facing surfaces are listed in `USER_SU
 | Host (desktop) | `electron/sync.cjs` + `preload.cjs` | Raw vault file access and `safeStorage`-encrypted secrets over IPC. |
 | Host (web) | `src/lib/sync/browserSyncHost.ts` | Maps IndexedDB stores to a virtual file tree; secrets and state live in the `meta` store. |
 | Host (Android) | `android/` | Native tablet client. Same account, crypto, and `/api/v1/sync` routes. The device platform token is `android`. |
-| UI | `src/components/SyncSettingsSection.tsx`, `src/App.tsx` | Settings → Sync, status-bar item, palette commands, remote-change application. |
+| UI | `src/components/SyncSettingsSection.tsx`, `src/App.tsx` | Settings → Konto & Sync, status-bar item, palette commands, remote-change application. |
 | Shares | `fanotes-site/user-shares.mjs`, `src/lib/sync/userShares.ts` | End-to-end encrypted shares to a username and the push channel (see "Accounts without e-mail" and "Shares between users"). |
 | Check | `scripts/check-sync-all-notes.mjs` (`npm run check:sync-all-notes`): a synthetic vault (nested, linked, Unicode, long names, side pages, closed-app changes, failures, reconciliation, scopes). `scripts/check-sync.mjs` (`npm run check:sync`) | Crypto unit tests, path rules, transport retry, and a three-device end-to-end run against the real server module. |
 | Live co-editing | `fanotes-site/live-relay.mjs`, `src/lib/collab/` | Real-time text (Yjs), ink and presence for shared notes (see "Live co-editing"). |
@@ -101,7 +101,7 @@ Limits: 100 MB per file, 4 GB and 50 000 files per account, 20 devices, sessions
 The engine runs a cycle right after sign-in, 2.5 s after a local change is reported
 (`syncEngine.notifyLocalChange()` from save and tree refresh), every 60 s while automatic
 sync is on, when the window regains focus or comes back online, and on demand
-(palette → "Jetzt synchronisieren", or the button in Settings → Sync).
+(palette → "Jetzt synchronisieren", or the button in Settings → Konto & Sync).
 
 1. **Pull.** Fetch `/changes` from the stored cursor. For each entry: look the id up in the
    local table; if unknown, download the blob to learn the path from its metadata. A remote
@@ -118,7 +118,7 @@ sync is on, when the window regains focus or comes back online, and on demand
    in the meantime: the server's version wins the original path, the local bytes are kept
    as a conflict copy, and both end up on every device.
 
-**Scope.** Settings → Sync → "Anhänge synchronisieren" (default on). Off, only notes travel: `.md`,
+**Scope.** Settings → Konto & Sync → "Anhänge synchronisieren" (default on). Off, only notes travel: `.md`,
 `.markdown`, `.famd`, PDFs, writing projects (`*.story`) and everything under `.fanotes/` (companions,
 `pdf-side` pages, metadata). Images and other files are attachments. Linked folders (folder locations)
 take part: the desktop host walks their real folders and maps files back to the logical path; a file that
@@ -127,7 +127,7 @@ trash, caches, temp and lock files.
 
 **Failures are never silent.** A file that cannot upload (above 100 MB, unreadable or damaged, refused by
 the server, account storage full) is listed in `failed` with its reason: the status line reads "3 Dateien
-nicht hochgeladen", Settings → Sync lists each file with a retry button. One refused file does not stop the
+nicht hochgeladen", Settings → Konto & Sync lists each file with a retry button. One refused file does not stop the
 files after it; sign-in, network and server-wide errors still end the cycle.
 
 **Reconciliation.** On start, after sign-in and after a connection came back (offline error or the `online`
@@ -143,7 +143,7 @@ other than `.fanotes/`, editor lock files (`.~lock.*`, `~$*`, `*.tmp`), `.DS_Sto
 `Thumbs.db`, `desktop.ini`, and anything above 100 MB (reported in the log).
 
 Conflict copies are named `<name> (Konflikt <device> <YYYY-MM-DD HH-MM>).<ext>` next to the
-original and are listed in Settings → Sync until dismissed.
+original and are listed in Settings → Konto & Sync until dismissed.
 
 ## Failure behaviour
 
@@ -192,10 +192,38 @@ exclusive hard link like the e-mail index). E-mail and password are optional.
   later** uses `POST /email`. An e-mail never allows a password reset: only the password (or device key)
   opens the vault secret, so the data cannot be recovered without it.
 - Existing accounts are unchanged: they keep e-mail sign-in and have `username: null` until the user
-  claims one in Settings → Sync, which also creates their sharing key.
+  claims one in Settings → Konto & Sync, which also creates their sharing key.
 - **Cloud sync is off for new accounts** (`syncVaultEnabled`, default `true` only for settings that
   already existed). The account stays signed in for sharing; the engine skips pull, scan and push until
   the user turns the switch on. Existing users' setting is not changed.
+
+## One username per person
+
+Settings → Konto & Sync is one page (Konto, Synchronisierung, Geräte, Teilen & Profil); the old "Profil" page is
+gone and `initialSection: 'profile'` opens the new one. `src/lib/username.ts` holds the rules:
+
+- **Signed in:** the username is the account's (`sync-api`, `usernames/<sha256(lowercase name)>`, unique, cannot be
+  changed, the same on every device after sign-in). It names the person for user shares, in presence and as the
+  verified name on link shares and live editing.
+- **Not signed in:** the username is `deviceUsername` in the local settings only ("nur auf diesem Gerät"). It joins
+  link shares as an unverified name (an editor token still protects it on that share).
+- **Account without a username** (older accounts): the device name is offered first. `POST /username` claims it if
+  free, otherwise the person picks another. An account that has one keeps it; the device name stays as the fallback.
+- **Sign out** returns to the device name. Nothing is deleted on either side.
+- **Names from before.** `profileUsername` + `profileOwnerId` (the profile secret, `profile-api.mjs`, a separate
+  namespace of lowercase names up to 24 characters) keep working: as the device name while signed out, as proof
+  for link-share joins (`legacyIdentity`), and for the bindings that already exist (they keep their name and
+  token; a withdrawn token is renewed with the proof that matches the binding's name).
+
+Server (all additive, nothing is rewritten):
+
+| Where | What |
+|---|---|
+| `POST /api/v1/share/<id>/join` | `viaAccount: true` plus the sync session headers proves the account's username. The editor entry gets `accountVerified`. A name verified by the profile secret is not taken over by an account of the same spelling (and the reverse) unless the device holds the editor token. |
+| `PUT /api/v1/profile` | `viaAccount: true` plus the sync session: the public name must equal the account's username (when it fits the page's rules). The record gets `accountId`, so any device of the account may publish and unpublish. A record made with a device secret is linked when its owner presents the old secret and the matching account. |
+| `fanotes-site/account-identity.mjs` | Reads the account of a request through `authenticateSyncRequest`. |
+
+Tests: `fanotes-site/account-username.test.mjs`, `scripts/check-username.mjs`.
 
 ## Shares between users
 
@@ -356,5 +384,5 @@ the PDF note they are converted to), handwriting-only `.famd` pages and pictures
 
 `fanotes://share/<id>` (strictly 32 hex) opens a share in the app: Windows registers the scheme at run time
 (HKCU), the AppImage writes `~/.local/share/applications/fanotes-url-handler.desktop`, the Arch package's
-desktop entry lists the MimeType. Without a FaNotes username the app asks for one first (profile claim,
-unique on the server, no e-mail).
+desktop entry lists the MimeType. Without a username the app asks for one first (see "One username per person"):
+the account's when signed in, otherwise a name that stays on this device.

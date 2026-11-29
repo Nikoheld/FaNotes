@@ -38,6 +38,8 @@ data class SpellingRange(val from: Int, val to: Int)
 
 private val WORD_PATTERN = Regex("""\p{L}[\p{L}\p{M}'’\-]*""")
 private val CAMEL = Regex("""\p{Ll}\p{Lu}""")
+/** Formulas and symbols: "HCl", "MgCl", "CaCO". */
+private val FORMULA = Regex("""^\p{Lu}{2,}\p{Ll}{1,2}$""")
 private val INLINE_CODE = Regex("`[^`]*`")
 private val MATH = Regex("""\$\$[^$]*\$\$|\$[^$\n]+\$""")
 private val URLS = Regex(
@@ -227,7 +229,8 @@ private fun collectTokens(
             cursorPositions.any { cursor -> cursor in from..to } ||
             (match.range.first > 0 && segment.text[match.range.first - 1] == '#') ||
             (word.length in 2..16 && word.all { it in 'A'..'Z' || it == 'Ä' || it == 'Ö' || it == 'Ü' }) ||
-            CAMEL.containsMatchIn(word)
+            CAMEL.containsMatchIn(word) ||
+            (word.length <= 5 && FORMULA.matches(word))
         ) {
             null
         } else {
@@ -556,7 +559,7 @@ internal fun wordMembership(
 ): WordLanguages {
     val normalized = normalizeWord(word, "de")
     val all = WordLanguages(de = true, en = true, fr = true)
-    if (normalized.isEmpty() || normalized in TECHNICAL_WORDS || normalized in acceptedWords) return all
+    if (normalized.isEmpty() || normalized in TECHNICAL_WORDS || normalized in acceptedWords || SchoolVocabulary.contains(normalized)) return all
     val french = normalizeWord(word, "fr")
     // Without the French dictionary only the small school lexicon can vouch for a French word.
     fun frenchWord(part: String) = if (dictionaries.fr != null) frenchKnown(part, dictionaries.fr) else isFrenchWord(part)

@@ -80,9 +80,9 @@ try {
   apps.push(second)
   const dialog = joinerPage.locator('.share-username-dialog')
   ok('no username yet: the app asks for one', await dialog.waitFor({ timeout: 30_000 }).then(() => true, () => false))
-  await dialog.locator('input').fill('fabio')
-  await dialog.getByRole('button', { name: 'Festlegen' }).click()
-  ok('a username somebody else holds is refused', await dialog.locator('.share-user-error').waitFor({ timeout: 10_000 }).then(() => true, () => false))
+  // Signed out: the name stays on this device (no server claim), so a clash only shows when joining.
+  await dialog.locator('input').fill('an')
+  ok('a name that is too short is refused', await dialog.getByRole('button', { name: 'Festlegen' }).isDisabled())
   await dialog.locator('input').fill('anna')
   await dialog.getByRole('button', { name: 'Festlegen' }).click()
   await joinerPage.getByRole('button', { name: 'Vault-Wurzel' }).click({ timeout: 15_000 })
@@ -90,7 +90,7 @@ try {
   await until(() => Boolean(joinedFile()), 'joined file', 20_000).catch(() => undefined)
   const joinedPath = path.join(joiner.vault, joinedFile() ?? 'missing.md')
   ok('the shared note is in the joiner\'s vault with the full dialogue', await until(() => fs.existsSync(joinedPath) && fs.readFileSync(joinedPath, 'utf8').trimEnd() === FULL, 'joined text', 20_000).then(() => true, () => false), `${fs.readdirSync(joiner.vault).join(', ')}: ${fs.existsSync(joinedPath) ? JSON.stringify(fs.readFileSync(joinedPath, 'utf8').slice(-50)) : ''}`)
-  ok('the username is saved', await until(async () => (await joinerPage.evaluate(() => window.fanotes.bootstrap().then((data) => data.settings.profileUsername))) === 'anna', 'username saved', 10_000).then(() => true, () => false))
+  ok('the device username is saved locally (nothing claimed on the server)', await until(async () => (await joinerPage.evaluate(() => window.fanotes.bootstrap().then((data) => data.settings.deviceUsername))) === 'anna', 'username saved', 10_000).then(() => true, () => false))
   await joinerPage.locator('.cm-content').waitFor({ timeout: 20_000 })
   await until(async () => (await editorText(joinerPage)).includes('Au revoir'), 'joiner editor shows the note', 20_000)
 
