@@ -319,6 +319,7 @@ import { createPdfMarkEraseHost, unmarkPdfNote } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
+import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
 import { applyNoteTags, collectVaultTags, filterTreeByTag, parseNoteTags } from './lib/noteTags'
 import { applyRendererResourceLimits } from './lib/resourceLimits'
@@ -2680,7 +2681,12 @@ export default function App({ startupBootstrap }: AppProps) {
       const visibleContent = stripFamdPayload(nextContent)
       // The vault watcher reports this write a moment later; it must not look like an outside edit.
       noteOwnWrite(path, visibleContent)
-      await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent)
+      const written = await window.fanotes.writeFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path, nextContent)
+      // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
+      if (written?.modifiedAt) {
+        const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
+        if (touched !== treeRef.current) treeSyncRef.current!.patch(touched)
+      }
       addonRuntime.emit('note:saved', { path, title: fileName(path).replace(/\.(md|markdown|pdf)$/iu, ''), length: visibleContent.length })
       // Document search re-reads changed notes in the background (debounced).
       if (!options?.quiet) void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.notifyChanged())
@@ -4963,6 +4969,15 @@ export default function App({ startupBootstrap }: AppProps) {
     return stop
   }, [acceptEditableShare])
 
+  // fanotes://open links and search-index files (OS search results): the main process already checked the note.
+  const noteLinkReady = Boolean(bootstrap?.vaultPath) && tree.length > 0
+  useEffect(() => {
+    if (!noteLinkReady || !window.fanotes.onNoteOpen) return undefined
+    const stop = window.fanotes.onNoteOpen((notePath) => { void openNote(notePath) })
+    void window.fanotes.takePendingNoteOpen?.().then((notePath) => { if (notePath) void openNote(notePath) }).catch(() => undefined)
+    return stop
+  }, [noteLinkReady, openNote])
+
   // Shares made by an older version (no live binding yet, e.g. one stuck since its session ended): the owner's
   // notes join live again, and what changed locally meanwhile is uploaded. The share list is app-wide, so only
   // shares of this vault are taken: another vault may hold an unrelated note at the same path. Shares made
@@ -5314,6 +5329,11 @@ export default function App({ startupBootstrap }: AppProps) {
       void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.stop())
     }
   }, [bootstrap?.vaultPath, bootstrap?.onboardingRequired, startupTreeShown])
+  // System search: while the setting is on, the document index is mirrored to plain-text files for the OS search.
+  const osSearchWanted = settings.osSearchEnabled && Boolean(window.fanotes?.syncOsSearch) && Boolean(bootstrap?.vaultPath) && startupTreeShown
+  useEffect(() => {
+    void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.setOsSearch(osSearchWanted))
+  }, [osSearchWanted, bootstrap?.vaultPath])
   const whatsNew = useWhatsNew({ ready: Boolean(bootstrap), onboardingRequired: Boolean(bootstrap?.onboardingRequired), treeShown: startupTreeShown, settingsRef, applySettings })
   useEffect(() => {
     if (!tree.length) return

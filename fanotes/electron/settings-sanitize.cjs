@@ -44,6 +44,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   mcpWriteAccess: { type: 'boolean' },
   mcpHttpEnabled: { type: 'boolean' },
   mcpExcludedFolders: { type: 'string', max: 4000 },
+  osSearchEnabled: { type: 'boolean' },
   syncHandwritingModel: { type: 'boolean' },
   syncNoteHistory: { type: 'boolean' },
   syncAttachments: { type: 'boolean' },
