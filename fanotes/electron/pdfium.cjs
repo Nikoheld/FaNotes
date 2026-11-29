@@ -13,6 +13,12 @@ const MAX_EXECUTABLE_BYTES = 256 * 1024 * 1024
 const REQUEST_TIMEOUT_MS = 120_000
 const STOP_GRACE_MS = 2_000
 
+/** The sidecar dropped the document: its error code, or (an older sidecar without codes) its exact message. */
+function isPdfiumNotOpen(error) {
+  if (typeof error?.pdfiumCode === 'string') return error.pdfiumCode === 'not_open'
+  return /(?:^|: )Das PDF ist nicht geöffnet\.?$/u.test(String(error?.message ?? error))
+}
+
 function isPdfiumHostFailure(error) {
   const message = String(error && error.message ? error.message : error)
   return /nicht verfügbar|beendet|nicht rechtzeitig|ENOENT|spawn /iu.test(message)
@@ -187,7 +193,7 @@ function createPdfiumHost(spawnImpl = spawn) {
     pending.delete(header.id)
     clearTimeout(request.timeout)
     if (header.ok === false) {
-      request.reject(new Error(String(header.error || 'PDFium konnte die Seite nicht rasterisieren.').slice(0, 500)))
+      request.reject(Object.assign(new Error(String(header.error || 'PDFium konnte die Seite nicht rasterisieren.').slice(0, 500)), typeof header.code === 'string' ? { pdfiumCode: header.code.slice(0, 40) } : {}))
       return
     }
     // A payload that spans chunks already has its own buffer. A slice of one
@@ -282,7 +288,7 @@ function createPdfiumHost(spawnImpl = spawn) {
       } catch (error) {
         // The sidecar keeps only a few documents and drops the oldest. When it dropped this one, send the bytes
         // again instead of failing the page (which would move the whole session to pdf.js).
-        if (!/nicht geöffnet/iu.test(String(error?.message ?? error))) throw error
+        if (!isPdfiumNotOpen(error)) throw error
         opened.delete(request.key)
         rendered = await renderOnce()
       }
@@ -321,4 +327,4 @@ function renderPdfPage(request) {
   return host.renderPdfPage(request)
 }
 
-module.exports = { createPdfiumHost, findExecutable, isPdfiumHostFailure, renderPdfPage }
+module.exports = { createPdfiumHost, findExecutable, isPdfiumHostFailure, isPdfiumNotOpen, renderPdfPage }

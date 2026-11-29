@@ -6,13 +6,15 @@
 const fs = require('node:fs')
 const fsp = require('node:fs/promises')
 const path = require('node:path')
+const { Worker } = require('node:worker_threads')
 const { readZip } = require('./office-zip.cjs')
-const { docxToHtml } = require('./office-docx-html.cjs')
-const { pptxToHtml } = require('./office-pptx-html.cjs')
 const engines = require('./office-engines.cjs')
 
 const MAX_OFFICE_BYTES = 96 * 1024 * 1024
 const MAX_PDF_BYTES = 96 * 1024 * 1024
+// Total of all XML parts (.xml/.rels), independent of any compression ratio.
+const MAX_XML_TOTAL_BYTES = 64 * 1024 * 1024
+const RENDER_TIMEOUT_MS = 90_000
 const MAIN_PART = { word: 'word/document.xml', powerpoint: 'ppt/presentation.xml' }
 
 /** Engines that turned out to be missing stay off for the rest of the session. */
@@ -37,11 +39,36 @@ function validateOfficePackage(bytes, kind) {
   if (!zip.has(MAIN_PART[kind])) {
     throw new OfficeConvertError(kind === 'word' ? 'Die Datei ist kein gültiges Word-Dokument (.docx).' : 'Die Datei ist keine gültige PowerPoint-Präsentation (.pptx).')
   }
+  let xmlBytes = 0
+  for (const name of zip.names()) if (/\.(?:xml|rels)$/iu.test(name)) xmlBytes += zip.size(name)
+  if (xmlBytes > MAX_XML_TOTAL_BYTES) throw new OfficeConvertError('Das Dokument enthält zu viel XML.')
   return zip
 }
 
-async function convertOfficeToPdf({ bytes, kind, title = 'Dokument', scratchDir, printHtmlToPdf, platform = process.platform, env = process.env, soffice, timeoutMs, onEngineFailure = () => {} }) {
-  const zip = validateOfficePackage(bytes, kind)
+/** Renders the package to print HTML in a worker thread (never on the main thread); killed after the timeout. */
+function renderInWorker(bytes, kind, title, timeoutMs = RENDER_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(path.join(__dirname, 'office-html-worker.cjs'), {
+      workerData: { bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length), kind, title },
+      resourceLimits: { maxOldGenerationSizeMb: 1024 },
+    })
+    let done = false
+    const finish = (fn, value) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      void worker.terminate()
+      fn(value)
+    }
+    const timer = setTimeout(() => finish(reject, new Error('Zeitüberschreitung')), timeoutMs)
+    worker.once('message', (message) => (message?.ok ? finish(resolve, message.rendered) : finish(reject, new Error(message?.message || 'Umwandlung fehlgeschlagen'))))
+    worker.once('error', (error) => finish(reject, error))
+    worker.once('exit', (code) => finish(reject, new Error(`Worker beendet (${code})`)))
+  })
+}
+
+async function convertOfficeToPdf({ bytes, kind, title = 'Dokument', scratchDir, printHtmlToPdf, platform = process.platform, env = process.env, soffice, timeoutMs, renderTimeoutMs, onEngineFailure = () => {} }) {
+  validateOfficePackage(bytes, kind)
   const extension = kind === 'word' ? '.docx' : '.pptx'
   const plan = engines.planEngines({
     kind,
@@ -79,7 +106,7 @@ async function convertOfficeToPdf({ bytes, kind, title = 'Dokument', scratchDir,
           if (!looksLikePdf(pdf) || pdf.length > MAX_PDF_BYTES) throw new Error('LibreOffice lieferte kein gültiges PDF.')
           return { pdf, engine: 'libreoffice', fallback: false }
         }
-        const rendered = kind === 'word' ? docxToHtml(zip, { title }) : pptxToHtml(zip, { title })
+        const rendered = await renderInWorker(bytes, kind, title, renderTimeoutMs)
         const pdf = await printHtmlToPdf(rendered.html, { kind, ...(rendered.pageSize ? { pageSize: rendered.pageSize } : {}), ...(rendered.slideSize ? { slideSize: rendered.slideSize } : {}) })
         if (!looksLikePdf(pdf) || pdf.length > MAX_PDF_BYTES) throw new Error('Die eingebaute Umwandlung lieferte kein gültiges PDF.')
         return { pdf, engine: 'builtin', fallback: true, warnings: rendered.warnings ?? [] }
@@ -94,4 +121,4 @@ async function convertOfficeToPdf({ bytes, kind, title = 'Dokument', scratchDir,
   }
 }
 
-module.exports = { convertOfficeToPdf, validateOfficePackage, OfficeConvertError, MAX_OFFICE_BYTES, resetUnavailableEngines: () => unavailable.clear() }
+module.exports = { convertOfficeToPdf, validateOfficePackage, OfficeConvertError, MAX_OFFICE_BYTES, MAX_XML_TOTAL_BYTES, renderInWorker, resetUnavailableEngines: () => unavailable.clear() }

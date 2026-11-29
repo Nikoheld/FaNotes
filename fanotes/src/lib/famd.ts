@@ -1,7 +1,7 @@
 import { parseNoteBackups, serializeNoteBackups, type NoteBackupSnapshot } from './noteBackup'
 import { parseNoteLinks, serializeNoteLinks, type NoteLinkRecord } from './noteLink'
 import { parseNoteTextFields, parseNoteTextFieldTombstones, type NoteTextField, type NoteTextFieldTombstone } from './noteTextField'
-import { annotationsHaveContent, parseAnnotations, type NoteAnnotation } from '../../electron/noteAnnotation.mjs'
+import { parseAnnotations, payloadHoldsPlacedText, type NoteAnnotation } from '../../electron/noteAnnotation.mjs'
 import { parseOfficeSource, type OfficeSource } from '../../electron/officeSource.mjs'
 import { parsePageStats, type PageStats } from './pageStats'
 import { isPaperStyle } from './paperStyles'
@@ -224,10 +224,7 @@ export const inkHasMarks = (value: unknown, depth = 0): boolean => {
   return inkHasMarks(record.ink, depth + 1) || inkHasMarks(record.hidden, depth + 1) || inkHasMarks(record.sections, depth + 1)
 }
 
-export const textFieldsHaveText = (payload: FamdPayload | null) => (
-  (payload?.textFields?.some((field) => typeof field.text === 'string' && field.text.trim().length > 0) ?? false)
-  || annotationsHaveContent(payload?.annotations)
-)
+export const textFieldsHaveText = (payload: FamdPayload | null) => payloadHoldsPlacedText(payload)
 
 /** Blank means no prose and no ink. A truncated famd is unreadable and must not be uploaded. */
 export const noteSyncKind = (path: string, bytes: Uint8Array): NoteSyncKind => {

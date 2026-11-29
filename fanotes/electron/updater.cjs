@@ -415,7 +415,7 @@ $ErrorActionPreference = 'Stop'
 $program = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
 $parsed = ConvertFrom-Json -InputObject ([System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($Arguments)))
 # CommandLineToArgvW rules: backslashes before a quote (or before the closing quote) are doubled.
-$quoted = foreach ($item in $parsed) { '"' + (([string]$item -replace '(\*)"', '$1$1"') -replace '(\+)$', '$1$1') + '"' }
+$quoted = foreach ($item in $parsed) { '"' + (([string]$item -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1') + '"' }
 $line = @($quoted) -join ' '
 if ($Method -ne 'cim') {
   try {

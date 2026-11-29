@@ -282,6 +282,30 @@ function forgetMap(map, relative) {
   return changed ? next : map
 }
 
+/** The mapping entries at or below `relative`, as [[logicalKey, [absolutePath...]]...] (kept for an undo of a trash). */
+function entriesWithin(map, relative) {
+  return Object.entries(map || {}).filter(([key]) => key === relative || key.startsWith(`${relative}/`)).map(([key, paths]) => [key, [...paths]])
+}
+
+/**
+ * Puts entries saved by entriesWithin back. Anything malformed, outside `relative` or already mapped is ignored,
+ * so an undo can never replace a mapping the user made in the meantime. Returns `map` itself when nothing changed.
+ */
+function restoreEntries(map, relative, entries) {
+  if (!Array.isArray(entries)) return map
+  let next = map
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Array.isArray(entry[1])) continue
+    const [key, paths] = entry
+    if (key !== relative && !key.startsWith(`${relative}/`)) continue
+    if (Object.hasOwn(next, key)) continue
+    const valid = paths.filter((candidate) => typeof candidate === 'string' && candidate.length < 4096 && !candidate.includes('\0') && (path.isAbsolute(candidate) || path.win32.isAbsolute(candidate)))
+    if (!valid.length) continue
+    next = { ...next, [key]: valid }
+  }
+  return next
+}
+
 async function occupiedNames(directories, excluding = null) {
   const occupied = new Set()
   for (const directory of directories) {
@@ -385,6 +409,8 @@ module.exports = {
   contentRoots,
   exactPaths,
   forgetMap,
+  entriesWithin,
+  restoreEntries,
   identityPath,
   isInsideRoot,
   loadStore,
