@@ -4392,8 +4392,8 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 }
 .fanotes-find-host .fanotes-find { pointer-events: auto; }
 /* Matches in the PDF text layer (CSS Custom Highlight API: the text layer itself is not touched). */
-::highlight(fanotes-find) { background-color: rgba(255, 214, 90, .5); }
-::highlight(fanotes-find-current) { background-color: rgba(255, 140, 30, .78); }
+::highlight(fanotes-find) { background-color: rgba(255, 214, 90, .5); } /* theme-ok: marker colours over the white PDF page */
+::highlight(fanotes-find-current) { background-color: rgba(255, 140, 30, .78); } /* theme-ok: marker colours over the white PDF page */
 /* Matches without text geometry (scanned pages, handwriting, annotations) mark their page; text boxes mark the box. */
 .pdf-note-page[data-find-page="hit"] { box-shadow: inset 0 0 0 2px color-mix(in srgb, #f5b400 55%, transparent); }
 .pdf-note-page[data-find-page="current"] { box-shadow: inset 0 0 0 3px #ff8c1e; }
