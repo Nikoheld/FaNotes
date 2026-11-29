@@ -85,7 +85,7 @@ export async function makeDocx({ title = 'Testbericht', lines = ['Erster Absatz 
 }
 
 const P = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
-export async function makePptx({ slides = 3, width = 9144000, height = 5143500 } = {}) {
+export async function makePptx({ slides = 3, width = 9144000, height = 5143500, extraShapes = '' } = {}) {
   const zip = new JSZip()
   zip.file('[Content_Types].xml', contentTypes)
   zip.file('_rels/.rels', rels([['rId1', 'officeDocument', 'ppt/presentation.xml']]))
@@ -103,7 +103,7 @@ export async function makePptx({ slides = 3, width = 9144000, height = 5143500 }
 <p:sp><p:nvSpPr><p:cNvPr id="2" name="Titel"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="de-DE"/><a:t>Folie ${n} Titel</a:t></a:r></a:p></p:txBody></p:sp>
 <p:sp><p:nvSpPr><p:cNvPr id="3" name="Kasten"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="914400" y="1828800"/><a:ext cx="2743200" cy="1371600"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="C00000"/></a:solidFill></p:spPr><p:txBody><a:bodyPr anchor="ctr"/><a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="2400" b="1"><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill></a:rPr><a:t>Roter Kasten ${n}</a:t></a:r></a:p></p:txBody></p:sp>
 <p:pic><p:nvPicPr><p:cNvPr id="4" name="Bild"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId2"/></p:blipFill><p:spPr><a:xfrm><a:off x="4572000" y="1828800"/><a:ext cx="2743200" cy="1828800"/></a:xfrm></p:spPr></p:pic>
-</p:spTree></p:cSld></p:sld>`)
+${extraShapes}</p:spTree></p:cSld></p:sld>`)
     zip.file(`ppt/slides/_rels/slide${n}.xml.rels`, rels([['rId1', 'slideLayout', '../slideLayouts/slideLayout1.xml'], ['rId2', 'image', '../media/image1.png']]))
   }
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
@@ -183,6 +183,49 @@ const pptx = await makePptx()
   assert.match(html, /Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'"/u)
   assert.ok(!/(?:src|href)="(?!data:)/iu.test(html), 'no external references')
   assert.throws(() => docxToHtml(readZip(pptx)), /document\.xml/u)
+}
+
+// Round 2 import fixes (docx): fonts in style attributes, per-section page setup.
+{
+  // IM1: a font family must not contain double quotes (they end the style="..." attribute and the explicit font was lost).
+  const fontDocx = await makeDocx({ extraBody: '<w:p><w:r><w:rPr><w:rFonts w:ascii="Arial"/></w:rPr><w:t>Arial-Text</w:t></w:r></w:p><w:p><w:r><w:rPr><w:rFonts w:ascii="Georgia"/></w:rPr><w:t>Georgia-Text</w:t></w:r></w:p>' })
+  const fontHtml = docxToHtml(readZip(fontDocx), { title: 'T' }).html
+  assert.match(fontHtml, /<span style="[^"]*font-family:'Arial', 'Liberation Sans', sans-serif[^"]*">Arial-Text/u, 'font family survives inside the style attribute')
+  assert.match(fontHtml, /<span style="[^"]*font-family:'Georgia', serif[^"]*">Georgia-Text/u)
+  assert.ok(!/style="[^"]*font-family:"/u.test(fontHtml), 'no double quote inside a style attribute value')
+  // IM5: every section keeps its own page size and margins (landscape section in a portrait document).
+  const sect = (w, h) => `<w:sectPr><w:pgSz w:w="${w}" w:h="${h}"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr>`
+  const sectionDocx = await makeDocx({ extraBody: `<w:p><w:pPr>${sect(16838, 11906)}</w:pPr><w:r><w:t>Querformat-Abschnitt</w:t></w:r></w:p><w:p><w:r><w:t>Hochformat-Ende</w:t></w:r></w:p>` })
+  const sectionResult = docxToHtml(readZip(sectionDocx), { title: 'T' })
+  // A paragraph's w:sectPr closes the section that ends there, so everything up to "Querformat-Abschnitt" is landscape.
+  assert.match(sectionResult.html, /@page s0\{size:297mm 210mm/u, 'first section is landscape')
+  assert.match(sectionResult.html, /@page s1\{size:210mm 297mm/u, 'last section is portrait')
+  assert.deepEqual(sectionResult.pageSize, { widthMm: 297, heightMm: 210 })
+  assert.match(sectionResult.html, /<div style="page:s0;">.*Querformat-Abschnitt/su)
+  assert.match(sectionResult.html, /<div style="page:s1;break-before:page">.*Hochformat-Ende/su)
+  assert.ok(!/@page s\d/u.test(docxToHtml(readZip(docx), { title: 'T' }).html), 'a single-section document stays free of named pages')
+}
+
+// Round 2 import fixes (pptx): flipped text, numbering across table cells, invisible connectors.
+{
+  const shape = (flip, text) => `<p:sp><p:nvSpPr><p:cNvPr id="9" name="F"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm ${flip} rot="0"><a:off x="914400" y="914400"/><a:ext cx="1828800" cy="914400"/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="00AA00"/></a:solidFill></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:t>${text}</a:t></a:r></a:p></p:txBody></p:sp>`
+  const numbered = (text) => `<a:p><a:pPr marL="342900" indent="-342900"><a:buAutoNum type="arabicPeriod"/></a:pPr><a:r><a:t>${text}</a:t></a:r></a:p>`
+  const cell = (text) => `<a:tc><a:txBody><a:bodyPr/>${numbered(text)}</a:txBody><a:tcPr/></a:tc>`
+  const table = `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="20" name="T"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="0" y="3000000"/><a:ext cx="4000000" cy="800000"/></p:xfrm><a:graphic><a:graphicData><a:tbl><a:tblGrid><a:gridCol w="2000000"/><a:gridCol w="2000000"/></a:tblGrid><a:tr h="400000">${cell('ZelleEins')}${cell('ZelleZwei')}</a:tr><a:tr h="400000">${cell('ZelleDrei')}${cell('ZelleVier')}</a:tr></a:tbl></a:graphicData></a:graphic></p:graphicFrame>`
+  const connector = (ln) => `<p:cxnSp><p:nvCxnSpPr><p:cNvPr id="30" name="C"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr><p:spPr><a:xfrm><a:off x="100000" y="100000"/><a:ext cx="1000000" cy="500000"/></a:xfrm><a:prstGeom prst="line"/>${ln}</p:spPr></p:cxnSp>`
+  const html = pptxToHtml(readZip(await makePptx({ slides: 1, extraShapes: shape('', 'PlainText') + shape('flipH="1"', 'MirrorH') + shape('flipV="1"', 'MirrorV') + table + connector('<a:ln><a:noFill/></a:ln>') + connector('<a:ln w="12700"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>') })), { title: 'T' }).html
+  // IM3: the text of a flipped shape is not mirrored; a vertical flip turns it by 180 degrees like PowerPoint does.
+  const around = (text) => html.slice(html.lastIndexOf('<div style="position:absolute;left:96px', html.indexOf(text)), html.indexOf(text))
+  assert.match(around('MirrorH'), /transform:scaleX\(-1\);[^"]*background:#00aa00;"><\/div><div style="position:absolute;inset:0;"><div/u, 'only the empty geometry layer is mirrored, the text sits in a sibling')
+  assert.match(around('MirrorV'), /transform:scaleY\(-1\)/u)
+  assert.match(around('MirrorV'), /transform:rotate\(180deg\);/u, 'vertical flip rotates the text by 180 degrees')
+  assert.ok(!/rotate\(180deg\)/u.test(around('MirrorH')) && !/rotate\(180deg\)/u.test(around('PlainText')))
+  // IM7: automatic numbering restarts in every table cell.
+  const marks = [...html.matchAll(/>(\d+)\.<\/span><span[^>]*>(Zelle\w+)/gu)].map((m) => `${m[2]}=${m[1]}`)
+  assert.deepEqual(marks, ['ZelleEins=1', 'ZelleZwei=1', 'ZelleDrei=1', 'ZelleVier=1'])
+  // IM8: <a:ln><a:noFill/> on a connector draws nothing, a real line still does.
+  assert.equal((html.match(/<svg /gu) ?? []).length, 1, 'only the connector with a line is drawn')
+  assert.match(html, /stroke="#0000ff"/u)
 }
 
 // pptx -> HTML: real slide size, positions in px (1 px = 9525 EMU), background, picture, text.
