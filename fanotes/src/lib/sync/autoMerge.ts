@@ -1,0 +1,323 @@
+// Automatic merges for sync conflicts that are provably lossless. Everything here either returns a
+// result that keeps every edit of both sides, or null, and null means "keep both files" (the
+// conflict copy, as before). Nothing in this module is allowed to guess.
+//
+// Text (Markdown, the prose part of a .famd): a three-way line merge against the version both
+// devices last had in common. Each side's changes are hunks of base lines replaced by new lines.
+// The merge is accepted only when no hunk of one side overlaps or touches a hunk of the other side
+// (at least one unchanged base line between them); identical hunks on both sides count once. The
+// result is then checked by projection: taking the merge and putting the base lines back where the
+// remote side changed them must give exactly the local text, and the same the other way round. So
+// every line either side has is in the result, in its place, and nothing else changed.
+//
+// Ink (.famd): strokes carry no id in the file, so a stroke's identity is its full content (the
+// exact JSON). Both sides' changes are "strokes added" and "strokes removed" against the base. The
+// result is the local list minus what the remote side erased, plus what the remote side added, in
+// order. Any other part of the payload must be changed on one side only (or identically on both).
+// Duplicate strokes in one list, an unparseable side, or anything both sides changed differently
+// means null.
+import { famdEncodingForSave, parseFamd, serializeFamd, stripFamdPayload, type FamdPayload } from '../famd'
+
+const MAX_MERGE_CHARS = 8 * 1024 * 1024
+/** Lines of the changed middle part (after common prefix and suffix) per side, and the size of the LCS table. */
+const MAX_MIDDLE_LINES = 20_000
+const MAX_TABLE_CELLS = 6_000_000
+
+const decoder = new TextDecoder('utf-8', { fatal: true })
+const encoder = new TextEncoder()
+
+/** Lines with their terminators, so joining them gives back the exact text (CR, missing final newline and all). */
+export const splitLines = (text: string): string[] => text.match(/[^\n]*\n|[^\n]+$/gu) ?? []
+
+type Hunk = { start: number; end: number; lines: string[] }
+
+/** Hunks that turn `base` into `edit`: base lines [start, end) are replaced by `lines`. Null when the texts are too large to compare. */
+const hunksOf = (base: string[], edit: string[]): Hunk[] | null => {
+  let prefix = 0
+  while (prefix < base.length && prefix < edit.length && base[prefix] === edit[prefix]) prefix += 1
+  let suffix = 0
+  while (suffix < base.length - prefix && suffix < edit.length - prefix && base[base.length - 1 - suffix] === edit[edit.length - 1 - suffix]) suffix += 1
+  const left = base.slice(prefix, base.length - suffix)
+  const right = edit.slice(prefix, edit.length - suffix)
+  if (!left.length && !right.length) return []
+  if (left.length > MAX_MIDDLE_LINES || right.length > MAX_MIDDLE_LINES || (left.length + 1) * (right.length + 1) > MAX_TABLE_CELLS) return null
+  // Longest common subsequence of the middle parts; every row fits Uint16 because both sides stay below 65535 lines.
+  const columns = right.length + 1
+  const table = new Uint16Array((left.length + 1) * columns)
+  for (let row = left.length - 1; row >= 0; row -= 1) {
+    for (let column = right.length - 1; column >= 0; column -= 1) {
+      table[row * columns + column] = left[row] === right[column]
+        ? table[(row + 1) * columns + column + 1] + 1
+        : Math.max(table[(row + 1) * columns + column], table[row * columns + column + 1])
+    }
+  }
+  const hunks: Hunk[] = []
+  let row = 0
+  let column = 0
+  let open: Hunk | null = null
+  const close = () => { if (open) { hunks.push(open); open = null } }
+  while (row < left.length || column < right.length) {
+    if (row < left.length && column < right.length && left[row] === right[column]) {
+      close()
+      row += 1
+      column += 1
+    } else if (column < right.length && (row >= left.length || table[row * columns + column + 1] >= table[(row + 1) * columns + column])) {
+      open ??= { start: prefix + row, end: prefix + row, lines: [] }
+      open.lines.push(right[column])
+      column += 1
+    } else {
+      open ??= { start: prefix + row, end: prefix + row, lines: [] }
+      row += 1
+      open.end = prefix + row
+    }
+  }
+  close()
+  return hunks
+}
+
+const sameHunk = (left: Hunk, right: Hunk) => left.start === right.start && left.end === right.end && left.lines.length === right.lines.length && left.lines.every((line, index) => line === right.lines[index])
+/** Closed intervals: hunks that overlap, or touch without an unchanged base line between them, are one edit region. */
+const touches = (left: Hunk, right: Hunk) => left.start <= right.end && right.start <= left.end
+
+type Segment = { from: 'base' | 'local' | 'remote' | 'both'; base: string[]; lines: string[] }
+
+/**
+ * Three-way line merge. Returns the merged text, or null when the two sides changed the same region
+ * (or the text is too large to compare). `local === remote` and one-sided changes merge trivially.
+ */
+export const mergeTextStrict = (base: string, local: string, remote: string): string | null => {
+  if (local === remote) return local
+  if (local === base) return remote
+  if (remote === base) return local
+  if (base.length > MAX_MERGE_CHARS || local.length > MAX_MERGE_CHARS || remote.length > MAX_MERGE_CHARS) return null
+  const baseLines = splitLines(base)
+  const localHunks = hunksOf(baseLines, splitLines(local))
+  const remoteHunks = hunksOf(baseLines, splitLines(remote))
+  if (!localHunks || !remoteHunks) return null
+  const events = [
+    ...localHunks.map((hunk) => ({ hunk, side: 'local' as const })),
+    ...remoteHunks.map((hunk) => ({ hunk, side: 'remote' as const })),
+  ].sort((a, b) => a.hunk.start - b.hunk.start || a.hunk.end - b.hunk.end || (a.side === 'local' ? -1 : 1))
+  const segments: Segment[] = []
+  let cursor = 0
+  for (let index = 0; index < events.length; index += 1) {
+    const { hunk, side } = events[index]
+    const next = events[index + 1]
+    let from: Segment['from'] = side
+    if (next && touches(hunk, next.hunk)) {
+      // Both sides edited this region. Only the very same edit on both sides is safe to take once.
+      if (next.side === side || !sameHunk(hunk, next.hunk)) return null
+      const after = events[index + 2]
+      if (after && touches(hunk, after.hunk)) return null
+      from = 'both'
+      index += 1
+    }
+    if (hunk.start < cursor) return null
+    if (hunk.start > cursor) segments.push({ from: 'base', base: baseLines.slice(cursor, hunk.start), lines: baseLines.slice(cursor, hunk.start) })
+    segments.push({ from, base: baseLines.slice(hunk.start, hunk.end), lines: hunk.lines })
+    cursor = hunk.end
+  }
+  if (cursor < baseLines.length) segments.push({ from: 'base', base: baseLines.slice(cursor), lines: baseLines.slice(cursor) })
+  const merged = segments.map((segment) => segment.lines.join('')).join('')
+  // Projection proof: undoing the other side's edits must give back each side exactly.
+  const asLocal = segments.map((segment) => (segment.from === 'remote' ? segment.base : segment.lines).join('')).join('')
+  const asRemote = segments.map((segment) => (segment.from === 'local' ? segment.base : segment.lines).join('')).join('')
+  if (asLocal !== local || asRemote !== remote) return null
+  return merged
+}
+
+/** Same text apart from line endings or a byte-order mark: the same note on a Windows and a Linux device. */
+export const sameTextIgnoringLineEndings = (left: string, right: string) => {
+  if (left === right) return true
+  const plain = (text: string) => text.replace(/^\uFEFF/u, '').replace(/\r\n?/gu, '\n')
+  return plain(left) === plain(right)
+}
+
+/** JSON with sorted object keys, so two equal values always compare equal. */
+const stable = (value: unknown): string => {
+  if (value === undefined) return 'undefined'
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(stable).join(',')}]`
+  const record = value as Record<string, unknown>
+  return `{${Object.keys(record).filter((key) => record[key] !== undefined).sort().map((key) => `${JSON.stringify(key)}:${stable(record[key])}`).join(',')}}`
+}
+
+const NO_MERGE = Symbol('no-merge')
+type Merged = unknown | typeof NO_MERGE
+
+/** One value that only one side changed (or both the same way). */
+const mergeValue = (base: unknown, local: unknown, remote: unknown): Merged => {
+  const [b, l, r] = [stable(base), stable(local), stable(remote)]
+  if (l === r) return local
+  if (l === b) return remote
+  if (r === b) return local
+  return NO_MERGE
+}
+
+const laterStamp = (local: unknown, remote: unknown) => {
+  const l = typeof local === 'string' ? local : ''
+  const r = typeof remote === 'string' ? remote : ''
+  return (Date.parse(r) || 0) > (Date.parse(l) || 0) ? remote : local
+}
+
+/** Strokes by content. Null when a list holds the same stroke twice (then identity by content is ambiguous). */
+const strokeKeys = (list: unknown[]): string[] | null => {
+  const keys = list.map(stable)
+  return new Set(keys).size === keys.length ? keys : null
+}
+
+export const mergeStrokesStrict = (base: unknown, local: unknown, remote: unknown): unknown[] | null => {
+  const asList = (value: unknown) => (value === undefined || value === null ? [] : Array.isArray(value) ? value : null)
+  const [b, l, r] = [asList(base), asList(local), asList(remote)]
+  if (!b || !l || !r) return null
+  const [bk, lk, rk] = [strokeKeys(b), strokeKeys(l), strokeKeys(r)]
+  if (!bk || !lk || !rk) return null
+  const baseSet = new Set(bk)
+  const localSet = new Set(lk)
+  const remoteSet = new Set(rk)
+  const removedRemote = new Set(bk.filter((key) => !remoteSet.has(key)))
+  const result: unknown[] = []
+  const resultKeys = new Set<string>()
+  l.forEach((stroke, index) => {
+    if (removedRemote.has(lk[index])) return
+    result.push(stroke)
+    resultKeys.add(lk[index])
+  })
+  r.forEach((stroke, index) => {
+    if (baseSet.has(rk[index]) || resultKeys.has(rk[index])) return
+    result.push(stroke)
+    resultKeys.add(rk[index])
+  })
+  // Every stroke either side added is there, and only strokes one side erased are gone.
+  for (const key of [...lk, ...rk]) if (!baseSet.has(key) && !resultKeys.has(key)) return null
+  for (const key of bk) if (!resultKeys.has(key) && localSet.has(key) && remoteSet.has(key)) return null
+  return result
+}
+
+const mergeInk = (base: unknown, local: unknown, remote: unknown): Merged => {
+  const simple = mergeValue(base, local, remote)
+  if (simple !== NO_MERGE) return simple
+  const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+  if (!isRecord(local) || !isRecord(remote) || (base !== null && base !== undefined && !isRecord(base))) return NO_MERGE
+  const b = (base ?? {}) as Record<string, unknown>
+  const keys = new Set([...Object.keys(b), ...Object.keys(local), ...Object.keys(remote)])
+  // Stroke points are stored relative to the drawing's frame (source size and origin, which grow while one
+  // draws), and next to them sit values derived from the strokes (search transcript, recognition mode). Strokes
+  // of both sides can only be put together when everything else about the drawing is the same on both sides:
+  // a stroke from a smaller frame would land in the wrong place.
+  for (const key of keys) {
+    if (key === 'strokes' || key === 'updatedAt' || key === 'inkHistory') continue
+    if (stable(local[key]) !== stable(remote[key])) return NO_MERGE
+  }
+  const out: Record<string, unknown> = {}
+  for (const key of keys) {
+    let value: Merged
+    if (key === 'updatedAt') value = laterStamp(local[key], remote[key])
+    else if (key === 'strokes') value = mergeStrokesStrict(b[key], local[key], remote[key]) ?? NO_MERGE
+    else if (key === 'inkHistory') continue
+    else value = mergeValue(b[key], local[key], remote[key])
+    if (value === NO_MERGE) return NO_MERGE
+    if (value !== undefined) out[key] = value
+  }
+  // The undo history names strokes by their place in the list. It is kept only when the merged list is exactly
+  // the list that history belongs to; otherwise the merge starts without undo steps (the key is optional).
+  const merged = stable(out.strokes ?? [])
+  if (local.inkHistory !== undefined && merged === stable(local.strokes ?? [])) out.inkHistory = local.inkHistory
+  else if (remote.inkHistory !== undefined && merged === stable(remote.strokes ?? [])) out.inkHistory = remote.inkHistory
+  return out
+}
+
+const PAYLOAD_LOCAL_ONLY = new Set(['pageStats'])
+
+const mergePayload = (base: FamdPayload, local: FamdPayload, remote: FamdPayload): FamdPayload | null => {
+  const b = base as unknown as Record<string, unknown>
+  const l = local as unknown as Record<string, unknown>
+  const r = remote as unknown as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  for (const key of new Set([...Object.keys(b), ...Object.keys(l), ...Object.keys(r)])) {
+    if (PAYLOAD_LOCAL_ONLY.has(key)) continue
+    let value: Merged
+    if (key === 'updatedAt') value = laterStamp(l[key], r[key])
+    else if (key === 'ink') value = mergeInk(b[key], l[key], r[key])
+    else value = mergeValue(b[key], l[key], r[key])
+    if (value === NO_MERGE) return null
+    if (value !== undefined) out[key] = value
+  }
+  if (!Array.isArray(out.worksheets)) out.worksheets = []
+  return out as unknown as FamdPayload
+}
+
+const strokesOf = (payload: FamdPayload | null) => {
+  const ink = payload?.ink as Record<string, unknown> | null | undefined
+  return Array.isArray(ink?.strokes) ? (ink!.strokes as unknown[]).map(stable) : []
+}
+
+/**
+ * Three-way merge of a .md/.markdown/.famd note. Inputs are the canonical sync bytes (page statistics removed).
+ * Returns the merged bytes, or null when the merge is not provably lossless.
+ */
+export const mergeNoteStrict = (base: Uint8Array, local: Uint8Array, remote: Uint8Array): Uint8Array | null => {
+  let baseText: string
+  let localText: string
+  let remoteText: string
+  try {
+    baseText = decoder.decode(base)
+    localText = decoder.decode(local)
+    remoteText = decoder.decode(remote)
+  } catch {
+    return null
+  }
+  const parsed = [baseText, localText, remoteText].map((text) => {
+    try { return parseFamd(text) } catch { return null }
+  })
+  if (parsed.some((item) => item === null)) return null
+  const [pb, pl, pr] = parsed as Array<ReturnType<typeof parseFamd>>
+  const withPayload = [pb, pl, pr].filter((item) => item.payload).length
+  if (withPayload === 0) {
+    // Plain Markdown on all three sides: merge the exact bytes.
+    if ([baseText, localText, remoteText].some((text) => text.includes('fanotes-famd:'))) return null
+    const merged = mergeTextStrict(baseText, localText, remoteText)
+    return merged === null ? null : encoder.encode(merged)
+  }
+  if (withPayload !== 3) return null
+  const markdown = mergeTextStrict(pb.markdown, pl.markdown, pr.markdown)
+  if (markdown === null) return null
+  // v2 stores points packed (rounded); v1 keeps them as written. When the three copies are not stored the same way,
+  // the same stroke would not compare equal, so all three are read as v2 stores them and the merge is saved as v2.
+  const encodings = new Set([baseText, localText, remoteText].map((text) => famdEncodingForSave(text)))
+  const encoding = encodings.size > 1 ? 'v2' : famdEncodingForSave(localText)
+  let payloads: FamdPayload[]
+  try {
+    payloads = encodings.size > 1
+      ? [pb, pl, pr].map((item) => parseFamd(serializeFamd(item.markdown, item.payload!, 'v2')).payload!)
+      : [pb.payload!, pl.payload!, pr.payload!]
+  } catch {
+    return null
+  }
+  if (payloads.some((item) => !item)) return null
+  const payload = mergePayload(payloads[0], payloads[1], payloads[2])
+  if (!payload) return null
+  let text: string
+  try {
+    text = serializeFamd(markdown, payload, encoding)
+  } catch {
+    return null
+  }
+  // The written file must read back as exactly this merge: same prose, every stroke either side added, none the other kept.
+  let check: ReturnType<typeof parseFamd>
+  try { check = parseFamd(text) } catch { return null }
+  if (!check.payload || check.markdown !== stripFamdPayload(markdown)) return null
+  // Saving may store points more compactly (v2 packs them); what counts is that the file holds exactly the merged
+  // list as this encoding stores it: same strokes, same order, none dropped.
+  const got = strokesOf(check.payload)
+  let expected: string[]
+  try {
+    expected = strokesOf(parseFamd(serializeFamd('', { ...payload, textFields: undefined, annotations: undefined }, encoding)).payload)
+  } catch {
+    return null
+  }
+  const wanted = (payload.ink as Record<string, unknown> | null)?.strokes
+  if (got.length !== (Array.isArray(wanted) ? wanted.length : 0)) return null
+  if (got.length !== expected.length || got.some((key, index) => key !== expected[index])) return null
+  return encoder.encode(text)
+}

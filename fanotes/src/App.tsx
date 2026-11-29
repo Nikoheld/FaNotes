@@ -3352,6 +3352,8 @@ export default function App({ startupBootstrap }: AppProps) {
       includeHistory: () => settingsRef.current.syncNoteHistory === true,
       includeAttachments: () => settingsRef.current.syncAttachments !== false,
       isPathBusy: (path) => syncDepsRef.current.isSyncPathBusy(path),
+      // Desktop: keep the last synced version of each note so edits on two devices merge instead of clashing.
+      mergeBases: window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview',
       onApplied: (change) => { void syncDepsRef.current.applyRemoteChanges(change) },
       onConflict: (conflict) => syncDepsRef.current.toast(`Sync-Konflikt bei „${fileName(conflict.path)}“ – beide Fassungen sind gesichert. Vergleichen unter Einstellungen → Konflikte.`, 'info'),
       onSignedOut: (reason) => syncDepsRef.current.toast(reason, 'error'),
