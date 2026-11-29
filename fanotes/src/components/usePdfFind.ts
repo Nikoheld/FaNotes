@@ -15,6 +15,8 @@ import {
   pdfItemsFindText,
   pdfLeafIndexAt,
   pdfLeafText,
+  pdfReplaceAllInFields,
+  pdfReplacementAt,
   replaceInText,
   sortPdfFindHits,
   syncPdfFindHits,
@@ -395,37 +397,24 @@ export function usePdfFind(options: Options) {
     if (restoreFocus) optionsRef.current.viewRef.current?.focus({ preventScroll: true })
   }, [clearMarks])
 
-  const replacementFor = useCallback((matched: string) => {
-    const query = queryRef.current
-    if (!query.regexp) return query.replace
-    try {
-      return matched.replace(new RegExp(query.search, `u${query.caseSensitive ? '' : 'i'}`), query.replace)
-    } catch {
-      return query.replace
-    }
-  }, [])
-
   const replaceCurrent = useCallback(() => {
     const { fields, onReplaceField } = optionsRef.current
     const hit = hitsRef.current[indexRef.current]
     if (!hit || hit.source !== 'field' || !onReplaceField) return
     const field = fields.find((entry) => entry.id === hit.fieldId)
-    if (!field) return
-    onReplaceField(field.id, replaceInText(field.text, [hit], replacementFor))
-  }, [replacementFor])
+    const pattern = patternRef.current
+    if (!field || !pattern || pattern === 'invalid') return
+    onReplaceField(field.id, replaceInText(field.text, [hit], (_matched, range) => pdfReplacementAt(field.text, range, pattern, queryRef.current)))
+  }, [])
 
   const replaceAll = useCallback(() => {
     const { fields, onReplaceField } = optionsRef.current
-    if (!onReplaceField) return
-    const byField = new Map<string, PdfFindHit[]>()
-    for (const hit of hitsRef.current) {
-      if (hit.source === 'field' && hit.fieldId) byField.set(hit.fieldId, [...(byField.get(hit.fieldId) ?? []), hit])
-    }
-    for (const [id, hits] of byField) {
-      const field = fields.find((entry) => entry.id === id)
-      if (field) onReplaceField(id, replaceInText(field.text, hits, replacementFor))
-    }
-  }, [replacementFor])
+    const pattern = compilePdfFind(queryRef.current)
+    if (!onReplaceField || !pattern || pattern === 'invalid') return
+    // Text boxes are searched here, not taken from the hit list: during a lazy page scan that list only holds the
+    // scanned pages, and "replace all" must not skip the boxes on the pages that follow.
+    for (const change of pdfReplaceAllInFields(pattern, fields, queryRef.current)) onReplaceField(change.id, change.text)
+  }, [])
 
   /** Opens the bar (or focuses it); `search` prefills it, `page` makes the first selected match the first one from there on. */
   const openBar = useCallback((search?: string, page?: number, replace = false) => {

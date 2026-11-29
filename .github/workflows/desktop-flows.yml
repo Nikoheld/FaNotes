@@ -22,7 +22,9 @@ on:
       - 'fanotes/scripts/check-qol-shell.mjs'
       - 'fanotes/scripts/check-bughunt-1.mjs'
       - 'fanotes/scripts/check-find-bar-desktop.mjs'
+      - 'fanotes/scripts/check-pdf-find.mjs'
       - 'fanotes/scripts/check-settings-nav-desktop.mjs'
+      - 'fanotes/scripts/check-night-visual-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
       - 'fanotes/scripts/check-bughunt-4.mjs'
@@ -96,6 +98,8 @@ jobs:
         run: npm run check:bughunt-1-desktop || { echo "::warning::bughunt 1 desktop check failed once; retrying"; npm run check:bughunt-1-desktop; }
       - name: Find bar unit checks (match label, shortcuts, floating CSS)
         run: npm run check:editor-find
+      - name: PDF find unit checks (pattern validation, regex replace, replace all)
+        run: npm run check:pdf-find
       - name: Theme consistency (no new hard-coded colours)
         run: npm run check:theme-consistency
       - name: Desktop (Hyprland) scheme (unit tests for every palette source, contrast)
@@ -108,5 +112,7 @@ jobs:
         run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
       - name: Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
+      - name: Night visual round (shortcuts behind the what's-new card, share list overflow, PDF find bar wrap, settings rail rows)
+        run: npm run check:night-visual-desktop || { echo "::warning::night visual check failed once; retrying"; npm run check:night-visual-desktop; }
       - name: Section height handle in keyboard mode (drag, Alt+Arrow, undo, ink stays put)
         run: npm run check:section-resize-keyboard || { echo "::warning::section resize check failed once; retrying"; npm run check:section-resize-keyboard; }

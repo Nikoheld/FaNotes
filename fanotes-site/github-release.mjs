@@ -4,6 +4,7 @@ import { VERSION_PATTERN, compareSemanticVersions, releaseVisibleOnChannel } fro
 const GITHUB_API_RELEASES = 'https://api.github.com/repos/Nikoheld/FaNotes/releases'
 const GITHUB_REPOSITORY = 'Nikoheld/FaNotes'
 const CACHE_MS = 10 * 60 * 1000
+const FAILURE_MS = 60 * 1000
 const FILE_NAME_PATTERN = /^[\w.+-]{1,180}$/u
 const PACKAGE_FILE = Object.freeze({
   appimage: (version) => `FaNotes-${version}-x86_64.AppImage`,
@@ -13,6 +14,7 @@ const PACKAGE_FILE = Object.freeze({
 })
 
 let cachedReleases = null
+let lastFailure = null
 
 const githubPackageUrl = (version, fileName) => {
   if (!VERSION_PATTERN.test(version) || !FILE_NAME_PATTERN.test(fileName)) return null
@@ -51,6 +53,8 @@ export const loadGithubReleases = async () => {
   if (fixture) return normalizeReleaseList(JSON.parse(await readFile(fixture, 'utf8')))
   const now = Date.now()
   if (cachedReleases && now - cachedReleases.at < CACHE_MS) return cachedReleases.releases
+  // After a failed lookup, fail fast for a minute so downloads use the NAS fallback instead of waiting up to 12 s each.
+  if (lastFailure && now - lastFailure.at < FAILURE_MS) throw lastFailure.error
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 12_000)
   try {
@@ -73,7 +77,11 @@ export const loadGithubReleases = async () => {
       // The first page still contains Stable when few prereleases were published.
     }
     cachedReleases = { at: now, releases }
+    lastFailure = null
     return releases
+  } catch (error) {
+    lastFailure = { at: now, error }
+    throw error
   } finally {
     clearTimeout(timer)
   }
