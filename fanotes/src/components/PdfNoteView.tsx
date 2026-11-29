@@ -45,6 +45,7 @@ import {
   pdfStartPageForLoad,
 } from '../lib/pdfDocument'
 import { createPdfPagePainter, type PdfBasePaintInfo, type PdfPagePainter } from '../lib/pdfPagePainter'
+import { pdfViewRotation } from '../lib/pdfViewRotation'
 import { spanRangesForQuotes, type PdfQuoteRef } from '../lib/pdfTextMarks'
 import { markedSpansInSelection, markSpanRange, pdfTextLeafSpans, type ErasedPdfMarkSpans } from '../lib/pdfMarkErase'
 import { bindPdfTextSelection, releasePdfTextSelection } from '../lib/pdfTextSelection'
@@ -230,7 +231,7 @@ function PdfPageCanvas({
         disableNormalization: true,
       }),
       container: textHost,
-      viewport: page.getViewport({ scale: overlayScale, rotation: used }),
+      viewport: page.getViewport({ scale: overlayScale, rotation: pdfViewRotation(page, used) }),
     })
     // pdf.js rounds the layer box down to a whole pixel. The page bitmap fills
     // the host, so the glyph percentages have to use that same box.
@@ -313,7 +314,7 @@ function PdfPageCanvas({
       }
       loaded = page
       pageRef.current = page
-      const viewport = page.getViewport({ scale: 1, rotation })
+      const viewport = page.getViewport({ scale: 1, rotation: pdfViewRotation(page, rotation) })
       onRatio(viewport.height / Math.max(1, viewport.width))
       painterRef.current?.setPage(page, rotation)
       void painterRef.current?.paint()
@@ -588,10 +589,11 @@ const Thumbnail = memo(function Thumbnail({
         page.cleanup()
         return
       }
-      const base = page.getViewport({ scale: 1, rotation })
+      const effectiveRotation = pdfViewRotation(page, rotation)
+      const base = page.getViewport({ scale: 1, rotation: effectiveRotation })
       const cssWidth = PDF_THUMBNAIL_CSS_WIDTH
       const cssHeight = thumbnailCssHeight(base.width, base.height)
-      const viewport = page.getViewport({ scale: cssWidth / Math.max(1, base.width), rotation })
+      const viewport = page.getViewport({ scale: cssWidth / Math.max(1, base.width), rotation: effectiveRotation })
       const canvas = canvasRef.current
       if (!canvas) return
       canvas.width = Math.round(viewport.width)
@@ -866,7 +868,8 @@ export function PdfNoteView({
           }
           let ratio: number | null = null
           try {
-            const viewport = (await loaded.getPage(1)).getViewport({ scale: 1, rotation: 0 })
+            const firstPage = await loaded.getPage(1)
+            const viewport = firstPage.getViewport({ scale: 1, rotation: pdfViewRotation(firstPage, 0) })
             ratio = viewport.height / Math.max(1, viewport.width)
           } catch {
             // Keep the A4 fallback.
@@ -1401,7 +1404,7 @@ export function PdfNoteView({
       for (let number = 1; number <= pdf.numPages; number += 1) {
         const page = await pdf.getPage(number)
         if (!alive) return
-        const viewport = page.getViewport({ scale: 1, rotation: 0 })
+        const viewport = page.getViewport({ scale: 1, rotation: pdfViewRotation(page, 0) })
         sizes.push({ width: viewport.width, height: viewport.height })
       }
       if (alive) setSideSizes({ pdf, sizes })

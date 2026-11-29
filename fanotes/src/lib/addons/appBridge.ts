@@ -87,25 +87,32 @@ export const safeSettingsView = (settings: AppSettings): Record<string, unknown>
   return view
 }
 
-/** Built-in actions an add-on must not trigger, even with the commands permission. */
-export const ADDON_BLOCKED_APP_COMMANDS = new Set([
-  'import-pdf-note',
-  'onenote-import',
-  'worksheet',
-  'export-pdf',
-  'history',
-  'settings',
-  'sync-now',
-  'sync-settings',
-  'addon-store',
-  'reveal',
-  'bug-report',
-  'quit',
-  'ai-assistant',
+/**
+ * The only built-in palette actions an add-on may run with the `commands` permission: navigation, views and search.
+ * Everything that changes a note, creates or exports files, syncs, or opens settings is deliberately absent; an add-on
+ * that needs to edit uses the editor / notes APIs, which carry their own permissions. New palette actions are
+ * therefore blocked for add-ons until they are added here on purpose.
+ */
+export const ADDON_ALLOWED_APP_COMMANDS = new Set([
+  'save',
+  'search',
+  'quick-open',
+  'overview',
+  'study',
+  'flashcards',
+  'homework',
+  'calendar',
+  'nav-back',
+  'nav-forward',
+  'reopen-tab',
+  'sidebar',
+  'inspector',
+  'shortcuts',
+  'toggle-theme',
 ])
 
 export const addonMayRunAppCommand = (id: string) => (
-  typeof id === 'string' && id.length > 0 && id.length <= 80 && !id.startsWith('addon:') && !ADDON_BLOCKED_APP_COMMANDS.has(id)
+  typeof id === 'string' && id.length > 0 && id.length <= 80 && !id.startsWith('addon:') && ADDON_ALLOWED_APP_COMMANDS.has(id)
 )
 
 export const stripTreeForAddons = (entries: VaultEntry[]): unknown => entries.map((entry) => ({

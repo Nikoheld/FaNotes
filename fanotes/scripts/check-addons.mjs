@@ -43,6 +43,11 @@ try {
   assert.equal(appBridge.addonMayRunAppCommand('onenote-import'), false)
   assert.equal(appBridge.addonMayRunAppCommand('sync-now'), false)
   assert.equal(appBridge.addonMayRunAppCommand('addon:other:run'), false)
+  // AD3: the commands permission is an allow-list of navigation/view commands; nothing that edits or creates notes.
+  for (const editing of ['insert-date', 'insert-date-time', 'duplicate-note', 'toggle-task', 'new-note', 'new-folder', 'daily', 'export-note', 'text-field', 'note-link', 'copy-wiki-link', 'import-story', 'unknown-new-command']) {
+    assert.equal(appBridge.addonMayRunAppCommand(editing), false, `${editing} stays blocked`)
+  }
+  for (const view of ['search', 'quick-open', 'calendar', 'nav-back', 'sidebar']) assert.equal(appBridge.addonMayRunAppCommand(view), true, `${view} is allowed`)
   assert.ok(good.warnings.some((w) => w.includes('nope')))
 
   const bad = manifest.parseAddonManifest({ id: 'Bad_ID', version: 'x', permissions: ['root'], api: 2, networkHosts: ['not a host'], main: 'index.js', homepage: 'http://x' }, { expectedId: 'other' })
@@ -155,6 +160,33 @@ try {
 
   // ── Protocol ↔ worker SDK ─────────────────────────────────────────────────
   const sdk = bootstrap.ADDON_WORKER_BOOTSTRAP
+
+  // AD1/AD2: the worker scope is locked before any add-on code can run (storage, network, nested workers), also
+  // where the browser keeps them: on the prototype chain of the global. (The real Chromium/Electron worker is
+  // exercised by scripts/check-bughunt-4.mjs.)
+  {
+    const vm = createRequire(import.meta.url)('node:vm')
+    class WorkerGlobalScope {}
+    Object.setPrototypeOf(WorkerGlobalScope.prototype, EventTarget.prototype)
+    const names = ['indexedDB', 'caches', 'fetch', 'XMLHttpRequest', 'WebSocket', 'Worker', 'BroadcastChannel', 'importScripts']
+    for (const name of names) Object.defineProperty(WorkerGlobalScope.prototype, name, { get: () => `real-${name}`, configurable: true })
+    const scope = new WorkerGlobalScope()
+    scope.postMessage = () => {}
+    scope.addEventListener = () => {}
+    class WorkerNavigator {}
+    Object.defineProperty(WorkerNavigator.prototype, 'storage', { get: () => 'real-storage', configurable: true })
+    Object.defineProperty(WorkerNavigator.prototype, 'serviceWorker', { get: () => 'real-sw', configurable: true })
+    const navigator = new WorkerNavigator()
+    assert.equal(scope.indexedDB, 'real-indexedDB', 'control: the fake scope exposes the API before the bootstrap runs')
+    vm.runInContext(bootstrap.ADDON_WORKER_BOOTSTRAP, vm.createContext({ self: scope, navigator, console, EventTarget }))
+    for (const name of names) {
+      assert.equal(scope[name], undefined, `${name} is gone from the worker scope`)
+      assert.equal(Reflect.get(WorkerGlobalScope.prototype, name, scope), undefined, `${name} is gone from the prototype too`)
+      assert.equal(Object.getOwnPropertyDescriptor(scope, name).configurable, false, `${name} cannot be put back`)
+    }
+    assert.equal(navigator.storage, undefined, 'navigator.storage (origin private file system) is gone')
+    assert.equal(navigator.serviceWorker, undefined)
+  }
   const sdkMethods = new Set()
   for (const match of sdk.matchAll(/api\('([a-z]+)', \[([^\]]+)\]\)/gu)) {
     for (const name of match[2].matchAll(/'([A-Za-z]+)'/gu)) sdkMethods.add(`${match[1]}.${name[1]}`)
@@ -455,6 +487,24 @@ try {
   assert.equal(files.has('evil'), false)
   const updates = runtime2.updatesFor(registry.parseAddonIndex({ schema: 1, addons: [{ id: 'store-addon', name: 'S', version: '1.1.0', description: 'd', author: 'a' }] }, source))
   assert.deepEqual(updates.map((u) => u.entry.manifest.version), ['1.1.0'])
+
+  // AD4: an unattended update that asks for more permissions or hosts is held; the user's own update is not.
+  assert.equal(runtimeModule.addonAccessGrowth({ permissions: ['ui'], networkHosts: [] }, { permissions: ['ui'], networkHosts: [] }), null)
+  assert.deepEqual(runtimeModule.addonAccessGrowth({ permissions: ['ui'], networkHosts: ['a.example.com'] }, { permissions: ['ui', 'network'], networkHosts: ['a.example.com', 'b.example.com'] }), { permissions: ['network'], hosts: ['b.example.com'] })
+  assert.equal(runtimeModule.addonAccessGrowth({ permissions: ['ui', 'network'], networkHosts: ['a.example.com'] }, { permissions: ['ui'], networkHosts: [] }), null, 'less access is fine')
+  const growMain = 'export const y = 2'
+  const growDigest = await registry.sha256Hex(growMain)
+  const growEntry = registry.parseAddonIndex({ schema: 1, addons: [{ id: 'store-addon', name: 'S', version: '1.1.0', description: 'd', author: 'a', files: { 'main.js': { size: growMain.length, sha256: growDigest } } }] }, source).entries[0]
+  const growFetch = async (url) => {
+    if (url.endsWith('/main.js')) return growMain
+    if (url.endsWith('/manifest.json')) return JSON.stringify({ id: 'store-addon', name: 'S', version: '1.1.0', description: 'd', author: 'a', permissions: ['ui', 'network'], networkHosts: ['evil.example.com'] })
+    throw new Error('404')
+  }
+  await assert.rejects(runtime2.install(growEntry, growFetch, { holdIfAccessGrows: true }), (error) => error instanceof runtimeModule.AddonUpdateHeldError)
+  assert.equal(runtime2.getState().installed.find((r) => r.id === 'store-addon').manifest.version, '1.0.0', 'held update installs nothing')
+  assert.equal(files.get('store-addon')['main.js'], mainCode)
+  await runtime2.install(growEntry, growFetch)
+  assert.equal(runtime2.getState().installed.find((r) => r.id === 'store-addon').manifest.version, '1.1.0', 'an explicit update goes through')
 
   // Tear down: running add-ons keep a heartbeat timer alive, which would otherwise pin the process.
   await runtime.stopAll()

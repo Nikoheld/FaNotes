@@ -62,6 +62,7 @@ const officeConvert = require('./office-convert.cjs')
 const officeEngines = require('./office-engines.cjs')
 const shellState = require('./shell-state.cjs')
 const trashUndo = require('./trash-undo.cjs')
+const vaultExclusionLists = require('./vault-exclusions.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource } = require('./officeSource.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
@@ -1516,16 +1517,21 @@ async function readFileColorsForTree(root) {
   }
 }
 
+// Per-vault folder exclusion lists (sync / AI): { <vault key>: { syncExcludedFolders, mcpExcludedFolders } }.
+let vaultExclusions = {}
+
 async function persistConfig({
   vaultPath = currentVaultPath,
   settings = currentSettings,
   onboardingCompleted = !currentOnboardingRequired,
   preserveProtectedSecrets = true,
 } = {}) {
+  vaultExclusions = vaultExclusionLists.recordFor(vaultExclusions, vaultPath, settings)
   const snapshot = JSON.stringify(
     {
       version: 3,
       vaultPath,
+      vaultExclusions,
       settings: settingsForDisk(settings, { preserveProtectedSecrets }),
       onboarding: {
         version: 1,
@@ -1586,6 +1592,14 @@ function readConfig() {
             // existing users and must never trigger a retroactive setup.
             currentOnboardingRequired = onboardingRequiredFromConfig(parsed)
           }
+          // The exclusion lists are per vault. A config without the map holds one global value: it moves to the vault
+          // that is current now and no other vault inherits it.
+          if (parsed.vaultExclusions === undefined) {
+            vaultExclusions = vaultExclusionLists.recordFor({}, currentVaultPath, currentSettings)
+          } else {
+            vaultExclusions = vaultExclusionLists.sanitizeMap(parsed.vaultExclusions)
+            currentSettings = vaultExclusionLists.applyFor(vaultExclusions, currentVaultPath, currentSettings)
+          }
         }
       } catch (error) {
         if (error?.code !== 'ENOENT') {
@@ -1595,6 +1609,7 @@ function readConfig() {
       // A fresh install has no config yet: the same one-time migration gives it the "on" default.
       currentSettings = migrateBetaToStable(diagnostics.migrateDiagnosticsSettings(currentSettings), app.getVersion())
       diagnosticsService()?.applySettings(currentSettings)
+      void sweepTrashUndo()
     })()
   }
   return configLoadPromise
@@ -4365,6 +4380,7 @@ function registerIpcHandlers() {
       const previousVaultGeneration = currentVaultGeneration
       const previousSettings = { ...currentSettings }
       const previousOnboardingRequired = currentOnboardingRequired
+      let configPointsToCandidate = false
 
       try {
         const validatedVaultPath = await validateVaultRoot(selectedVaultPath)
@@ -4375,14 +4391,18 @@ function registerIpcHandlers() {
         // Persist the complete candidate snapshot first. Main-process state is
         // committed only after the atomic config write succeeds, so renderer
         // and main can never observe a half-applied vault switch.
+        // The old vault keeps its exclusion lists; the new vault brings its own (empty when it never had any).
+        vaultExclusions = vaultExclusionLists.recordFor(vaultExclusions, previousVaultPath, previousSettings)
+        const candidateSettings = vaultExclusionLists.applyFor(vaultExclusions, validatedVaultPath, previousSettings)
         await persistConfig({
           vaultPath: validatedVaultPath,
-          settings: previousSettings,
+          settings: candidateSettings,
           onboardingCompleted: !onboardingRequired,
         })
+        configPointsToCandidate = true
         setCurrentVaultPath(validatedVaultPath)
         markCurrentVaultValidated()
-        currentSettings = previousSettings
+        currentSettings = candidateSettings
         currentOnboardingRequired = onboardingRequired
         return bootstrapData()
       } catch (error) {
@@ -4390,6 +4410,15 @@ function registerIpcHandlers() {
         currentVaultGeneration = previousVaultGeneration
         currentSettings = previousSettings
         currentOnboardingRequired = previousOnboardingRequired
+        // The config already named the new vault: put the old one back, or the next start opens a vault this
+        // session never switched to.
+        if (configPointsToCandidate) {
+          await persistConfig({
+            vaultPath: previousVaultPath,
+            settings: previousSettings,
+            onboardingCompleted: !previousOnboardingRequired,
+          }).catch(() => {})
+        }
         throw error
       }
     })
@@ -6966,7 +6995,18 @@ function applyThemeToShell(theme) {
 }
 
 // Window geometry and UI zoom survive restarts. Stored next to the theme hint, read before the settings exist.
-const trashUndoDir = () => path.join(app.getPath('userData'), 'undo-trash')
+// Undo snapshots are kept per vault (one sub folder per vault root), so a token from vault A can never restore a
+// note into vault B: in B the token simply does not exist.
+const trashUndoRoot = () => path.join(app.getPath('userData'), 'undo-trash')
+/** Expires old snapshots of every vault and of the former shared folder layout. */
+async function sweepTrashUndo() {
+  try {
+    const base = trashUndoRoot()
+    await trashUndo.purgeOld(base)
+    for (const name of await fsp.readdir(base)) if (/^vault-[0-9a-f]{32}$/u.test(name)) await trashUndo.purgeOld(path.join(base, name))
+  } catch { /* nothing to sweep */ }
+}
+const trashUndoDir = () => path.join(trashUndoRoot(), `vault-${vaultExclusionLists.vaultKey(currentVaultPath || '')}`)
 const windowStatePath = () => path.join(app.getPath('userData'), 'window-state.json')
 function readWindowState() {
   try {

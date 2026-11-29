@@ -10,6 +10,32 @@
 export const ADDON_WORKER_BOOTSTRAP = String.raw`
 'use strict';
 (() => {
+  // Lock the worker scope before any add-on code runs. The worker shares the app's origin, so without this a
+  // zero-permission add-on could read IndexedDB (document index, OCR cache, handwriting lines) or the Cache API and
+  // send it out with a raw fetch, bypassing the permission and networkHosts checks. Every capability that reaches
+  // storage, the network or another realm is replaced by a non-configurable undefined, on the global and on its
+  // prototype chain; the add-on gets data only through the checked fanotes.* calls.
+  const lockedGlobals = ['indexedDB', 'IDBFactory', 'caches', 'CacheStorage', 'fetch', 'XMLHttpRequest', 'WebSocket', 'WebSocketStream', 'WebTransport', 'EventSource', 'importScripts', 'Worker', 'SharedWorker', 'BroadcastChannel', 'RTCPeerConnection', 'webkitRequestFileSystem', 'webkitRequestFileSystemSync', 'webkitResolveLocalFileSystemURL', 'webkitResolveLocalFileSystemSyncURL'];
+  const lockedNavigator = ['serviceWorker', 'storage', 'locks', 'sendBeacon', 'connection'];
+  const lock = (target, name) => {
+    try {
+      Object.defineProperty(target, name, { value: undefined, writable: false, configurable: false, enumerable: false });
+    } catch (_) {
+      try { delete target[name]; } catch (__) { /* nothing more to do */ }
+    }
+  };
+  const lockAll = (root, names) => {
+    if (!root) return;
+    for (const name of names) lock(root, name);
+    let level = Object.getPrototypeOf(root);
+    while (level && level !== Object.prototype && level !== EventTarget.prototype) {
+      for (const name of names) if (Object.prototype.hasOwnProperty.call(level, name)) lock(level, name);
+      level = Object.getPrototypeOf(level);
+    }
+  };
+  lockAll(self, lockedGlobals);
+  if (typeof navigator === 'object') lockAll(navigator, lockedNavigator);
+
   const pending = new Map();
   let sequence = 0;
   let context = { appVersion: '', platform: '', language: 'de', apiVersion: 1, web: false };

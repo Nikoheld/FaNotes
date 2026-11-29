@@ -268,6 +268,39 @@ await test('annotated PDF note: rotated and cropped pages map ink onto the crop 
   assert.match(decoded, /1 0 0 -1 100 700 cm/u)
 })
 
+await test('annotated PDF note: a page with /Rotate takes ink in the frame the viewer shows (same as a viewer turn)', async () => {
+  const { exportAnnotatedPdfNote } = await load('/src/lib/noteExport/pdfNote.ts')
+  const build = async (rotate) => {
+    const doc = await pdfLib.PDFDocument.create()
+    const page = doc.addPage([600, 800])
+    if (rotate) page.setRotation(pdfLib.degrees(rotate))
+    return new Uint8Array(await doc.save())
+  }
+  const snapshotFor = (turn) => ({
+    paperWidth: 800,
+    paperHeight: 600,
+    smoothing: 0,
+    strokes: [{ points: [{ x: 0.1, y: 0.1 }, { x: 0.6, y: 0.4 }], baseWidth: 2, color: '#000000' }],
+    pages: [{ page: 1, side: false, left: 0, top: 0, width: 800, height: 600, rotation: turn }],
+    fields: [],
+  })
+  const contentOf = async (bytes) => {
+    const pdfDoc = await pdfLib.PDFDocument.load(bytes)
+    const streams = pdfDoc.getPage(0).node.Contents().asArray().map((ref) => pdfDoc.context.lookup(ref))
+    return streams.map((stream) => Buffer.from(pdfLib.decodePDFRawStream(stream).decode()).toString('latin1')).join('\n')
+  }
+  // Viewer shows the 600 x 800 page turned by 90 degrees (800 x 600). Either the page says so itself (/Rotate 90) or
+  // the viewer turned it; the ink must end up at the same place in the page content.
+  const ownRotate = await contentOf(await exportAnnotatedPdfNote({ original: await build(90), snapshot: snapshotFor(0), marks: [], loadFont }))
+  const viewerTurn = await contentOf(await exportAnnotatedPdfNote({ original: await build(0), snapshot: snapshotFor(90), marks: [], loadFont }))
+  assert.equal(ownRotate, viewerTurn, '/Rotate 90 + no turn == no /Rotate + turn 90')
+  const both = await contentOf(await exportAnnotatedPdfNote({ original: await build(90), snapshot: snapshotFor(90), marks: [], loadFont }))
+  const half = await contentOf(await exportAnnotatedPdfNote({ original: await build(0), snapshot: snapshotFor(180), marks: [], loadFont }))
+  assert.equal(both, half, '/Rotate 90 + turn 90 == turn 180')
+  const plainContent = await contentOf(await exportAnnotatedPdfNote({ original: await build(0), snapshot: { ...snapshotFor(0), paperWidth: 600, paperHeight: 800, pages: [{ page: 1, side: false, left: 0, top: 0, width: 600, height: 800, rotation: 0 }] }, marks: [], loadFont }))
+  assert.notEqual(plainContent, ownRotate, 'control: the unrotated page is placed differently')
+})
+
 await test('docx: zip structure, well-formed XML, one picture page per page, text fields as paragraphs', async () => {
   const { exportInkDocx } = await load('/src/lib/noteExport/inkDocx.ts')
   const png = Uint8Array.from(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))

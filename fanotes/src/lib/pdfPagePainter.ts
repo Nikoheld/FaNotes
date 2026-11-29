@@ -8,6 +8,7 @@ import {
 } from './pdfDocument'
 import { rasterizePdfPage } from './pdfiumRaster'
 import { layoutOffsetInScroller, readUsedSheetZoom, resolvePaperZoomScroller } from './paperView'
+import { pdfViewRotation } from './pdfViewRotation'
 
 /**
  * Flicker-free PDF page painter.
@@ -159,7 +160,7 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
       const { box } = job
       const backingPerCss = box.pixelWidth / Math.max(1, box.cssWidth)
       const scale = backingPerCss * (cssWidth / Math.max(1, naturalWidth))
-      const viewport = livePage.getViewport({ scale, rotation: usedRotation })
+      const viewport = livePage.getViewport({ scale, rotation: pdfViewRotation(livePage, usedRotation) })
       back.width = box.pixelWidth
       back.height = box.pixelHeight
       const context = back.getContext('2d', { alpha: false })
@@ -249,7 +250,7 @@ export const createPdfPagePainter = (options: PdfPagePainterOptions): PdfPagePai
     const cssWidth = stablePageCssWidth(host.clientWidth, pageCssWidth)
     pageCssWidth = cssWidth
     if (cssWidth < 8) return
-    const natural = livePage.getViewport({ scale: 1, rotation })
+    const natural = livePage.getViewport({ scale: 1, rotation: pdfViewRotation(livePage, rotation) })
     const cssHeight = Math.max(1, Math.round(cssWidth * (natural.height / Math.max(1, natural.width))))
     const scroller = resolvePaperZoomScroller(host)
     const offset = layoutOffsetInScroller(host, scroller)

@@ -97,7 +97,7 @@ import { createAppAddonBridge, safeSettingsView, type AppAddonDeps } from './lib
 import { sanitizeCustomCss } from './lib/customCss'
 import { addonIndexCache } from './lib/addons/indexCache'
 import { parseAddonSource } from './lib/addons/registry'
-import { addonRuntime } from './lib/addons/runtime'
+import { addonRuntime, AddonUpdateHeldError } from './lib/addons/runtime'
 import { syncEngine } from './lib/sync/engine'
 import { userShares } from './lib/sync/userShares'
 import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
@@ -6720,15 +6720,18 @@ export default function App({ startupBootstrap }: AppProps) {
         const index = await addonIndexCache.load(parseAddonSource(settingsRef.current.addonSource), addonFetchText)
         const updates = addonRuntime.updatesFor(index)
         let updated = 0
+        let held = 0
         for (const update of updates) {
           try {
-            await addonRuntime.install(update.entry, addonFetchText)
+            await addonRuntime.install(update.entry, addonFetchText, { holdIfAccessGrows: true })
             updated += 1
           } catch (error) {
-            console.warn(`Add-on ${update.record.id} konnte nicht aktualisiert werden:`, error)
+            if (error instanceof AddonUpdateHeldError) held += 1
+            else console.warn(`Add-on ${update.record.id} konnte nicht aktualisiert werden:`, error)
           }
         }
         if (updated && !cancelled) toast(updated === 1 ? 'Ein Add-on wurde aktualisiert.' : `${updated} Add-ons wurden aktualisiert.`, 'info')
+        if (held && !cancelled) toast(held === 1 ? 'Ein Add-on-Update braucht neue Berechtigungen und wartet im Add-on-Store auf dich.' : `${held} Add-on-Updates brauchen neue Berechtigungen und warten im Add-on-Store auf dich.`, 'info')
       })
     }
     const useIdle = typeof window.requestIdleCallback === 'function'
