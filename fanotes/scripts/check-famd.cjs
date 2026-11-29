@@ -175,8 +175,11 @@ const writeFileHandler = main.slice(main.indexOf('handle(IPC.writeFile'), main.i
 assert.match(writeFileHandler, /await writeFamdCompanion\(normalizedRelativePath, content, companionInk/u)
 assert.doesNotMatch(writeFileHandler, /Begleiter konnte nicht geschrieben werden/u)
 const searchHandler = main.slice(main.indexOf('handle(IPC.search'), main.indexOf('handle(IPC.saveDrawing'))
-assert.match(searchHandler, /rememberDrawingOwner\(drawingOwners/u)
-assert.match(searchHandler, /const notePath = drawingOwners\.get\(id\)/u)
+// Drawing owners: the first note naming a drawing (marker or ink id) opens it from search. The index keeps the ids per note.
+assert.match(searchHandler, /getVaultSearchIndex\(root\)\.search\(/u)
+assert.match(main, /const markerId = noteInkMarkerId\(content\)/u)
+assert.match(main, /ownerInk\.id/u)
+assert.match(fs.readFileSync(path.join(__dirname, '..', 'electron', 'vault-search-index.cjs'), 'utf8'), /const notePath = owners\.get\(record\.id\)/u)
 assert.match(app, /activeWorksheetMarkerKey/u)
 assert.match(app, /const restored = stripFamdPayload\(raw\)/u)
 assert.match(app, /pendingHistoryInkRef/u)
