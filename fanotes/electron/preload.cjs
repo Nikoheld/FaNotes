@@ -149,6 +149,8 @@ const CHANNELS = Object.freeze({
   uiZoom: 'fanotes:ui-zoom',
   sheetZoom: 'fanotes:sheet-zoom',
   captureWindow: 'fanotes:capture-window',
+  desktopThemeGet: 'fanotes:desktop-theme-get',
+  desktopThemeChanged: 'fanotes:desktop-theme-changed',
   setFullscreen: 'fanotes:window-fullscreen',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
@@ -322,6 +324,15 @@ const api = Object.freeze({
     return () => ipcRenderer.removeListener(CHANNELS.sheetZoom, listener)
   },
   captureWindow: () => invoke(CHANNELS.captureWindow),
+  desktopTheme: process.platform === 'linux' ? {
+    get: () => invoke(CHANNELS.desktopThemeGet),
+    onChange: (callback) => {
+      if (typeof callback !== 'function') return () => {}
+      const listener = (_event, state) => callback(state)
+      ipcRenderer.on(CHANNELS.desktopThemeChanged, listener)
+      return () => ipcRenderer.removeListener(CHANNELS.desktopThemeChanged, listener)
+    },
+  } : undefined,
   setFullscreen: (on) => invoke(CHANNELS.setFullscreen, Boolean(on)),
   onFullscreenChange: (callback) => {
     if (typeof callback !== 'function') return () => {}

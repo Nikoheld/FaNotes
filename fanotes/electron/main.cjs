@@ -66,6 +66,7 @@ const { defaultPenOnlyForPlatform } = require('./ink-defaults.cjs')
 const officeConvert = require('./office-convert.cjs')
 const officeEngines = require('./office-engines.cjs')
 const shellState = require('./shell-state.cjs')
+const hyprlandTheme = require('./hyprland-theme.cjs')
 const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
@@ -436,6 +437,8 @@ const IPC = Object.freeze({
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
   captureWindow: 'fanotes:capture-window',
+  desktopThemeGet: 'fanotes:desktop-theme-get',
+  desktopThemeChanged: 'fanotes:desktop-theme-changed',
   setFullscreen: 'fanotes:window-fullscreen',
   uiZoom: 'fanotes:ui-zoom',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
@@ -6949,6 +6952,11 @@ function registerIpcHandlers() {
     win.setFullScreen(Boolean(on))
     return win.isFullScreen()
   })
+  handle(IPC.desktopThemeGet, async () => {
+    if (process.platform !== 'linux') return { available: false, source: null, dark: true, vars: null, windowBackground: null, preview: null }
+    const state = await ensureDesktopTheme().refresh()
+    return state ?? { available: false, source: null, dark: true, vars: null, windowBackground: null, preview: null }
+  })
   handle(IPC.captureWindow, async (event) => encodeWindowCapture(await event.sender.capturePage()))
   handle(IPC.renderPdfPage, async (_event, request) => {
     await ensureBootstrap()
@@ -7089,27 +7097,53 @@ const THEME_WINDOW_BACKGROUNDS = {
 }
 const themeHintPath = () => path.join(app.getPath('userData'), 'theme-hint.json')
 function themeWindowBackground(theme) {
+  if (theme === 'hyprland') return desktopThemeLast?.windowBackground ?? readThemeHintFile()?.background ?? '#191919'
   return THEME_WINDOW_BACKGROUNDS[theme] ?? '#f7f6f3'
 }
+function readThemeHintFile() {
+  try { return JSON.parse(fs.readFileSync(themeHintPath(), 'utf8')) } catch { return null }
+}
 function readThemeHint() {
-  try {
-    const theme = JSON.parse(fs.readFileSync(themeHintPath(), 'utf8'))?.theme
-    return typeof theme === 'string' && (theme === 'system' || theme in THEME_WINDOW_BACKGROUNDS) ? theme : 'light'
-  } catch { return 'light' }
+  const theme = readThemeHintFile()?.theme
+  if (theme === 'hyprland' && process.platform === 'linux') return theme
+  return typeof theme === 'string' && (theme === 'system' || theme in THEME_WINDOW_BACKGROUNDS) ? theme : 'light'
 }
 function windowBackgroundForTheme(theme) {
   if (theme !== 'system') return themeWindowBackground(theme)
   return nativeTheme.shouldUseDarkColors ? themeWindowBackground('dark') : themeWindowBackground('light')
 }
+
+// "Desktop (Hyprland)": the palette watcher runs only while that scheme is selected (or the renderer asks for it
+// in the settings). It pushes every change to all windows, so switching the desktop theme re-colours the app live.
+let desktopThemeWatcher = null
+let desktopThemeLast = null
+let shellTheme = 'light'
+function ensureDesktopTheme() {
+  if (desktopThemeWatcher) return desktopThemeWatcher
+  desktopThemeWatcher = hyprlandTheme.createWatcher({ nativeTheme }, (state) => {
+    desktopThemeLast = state
+    for (const window of BrowserWindow.getAllWindows()) {
+      if (!window.isDestroyed()) window.webContents.send(IPC.desktopThemeChanged, state)
+    }
+    if (shellTheme === 'hyprland') applyThemeToShell('hyprland')
+  })
+  return desktopThemeWatcher
+}
 function applyThemeToShell(theme) {
-  const known = theme === 'system' || theme in THEME_WINDOW_BACKGROUNDS ? theme : 'light'
-  const dark = ['oled', 'dark', 'midnight', 'forest', 'aurora'].includes(known)
+  const known = theme === 'system' || theme in THEME_WINDOW_BACKGROUNDS || (theme === 'hyprland' && process.platform === 'linux') ? theme : 'light'
+  shellTheme = known
+  if (known === 'hyprland') void ensureDesktopTheme().refresh().catch(() => {})
+  const dark = known === 'hyprland'
+    ? (desktopThemeLast?.dark ?? readThemeHintFile()?.dark ?? true)
+    : ['oled', 'dark', 'midnight', 'forest', 'aurora'].includes(known)
   nativeTheme.themeSource = known === 'system' ? 'system' : dark ? 'dark' : 'light'
   const background = windowBackgroundForTheme(known)
   for (const window of BrowserWindow.getAllWindows()) {
     if (!window.isDestroyed()) window.setBackgroundColor(background)
   }
-  try { fs.writeFileSync(themeHintPath(), JSON.stringify({ theme: known })) } catch { /* the hint is optional */ }
+  try {
+    fs.writeFileSync(themeHintPath(), JSON.stringify(known === 'hyprland' ? { theme: known, background, dark } : { theme: known }))
+  } catch { /* the hint is optional */ }
 }
 
 // Window geometry and UI zoom survive restarts. Stored next to the theme hint, read before the settings exist.

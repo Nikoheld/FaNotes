@@ -53,6 +53,7 @@ import {
 } from '../lib/homeworkApi'
 import { bestContrastText } from '../lib/colorContrast'
 import { applyThemeChoice } from '../lib/snowTheme'
+import { useDesktopTheme } from '../lib/desktopTheme'
 import { clampPaperSquareMm, paperSquareSizeLabel } from '../lib/paperSquare'
 import type { RemoteSupportSession } from '../lib/remoteSupport'
 import {
@@ -229,7 +230,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Sync-Konflikte lösen', detail: 'Konflikte', section: 'conflicts', target: 'settings-conflicts', keywords: 'konflikt konfliktkopie fassung version vergleichen behalten sync zwei geräte' },
   { label: 'Freigaben', detail: 'Teilen', section: 'share', target: 'settings-share', keywords: 'teilen freigabe link kopie live ordner notiz öffentlich stoppen beenden' },
   { label: 'App-Sprache', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'sprache language system deutsch englisch english' },
-  { label: 'Farbschema & Themes', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'theme dunkel hell system graphit klar mitternacht wald aurora sepia schnee farbe' },
+  { label: 'Farbschema & Themes', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'theme dunkel hell system graphit klar mitternacht wald aurora sepia schnee farbe hyprland omarchy desktop wal matugen' },
   { label: 'Arbeitsflächen-Design', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'hintergrund verlauf mesh papier clean' },
   { label: 'Akzentfarben', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'farbe primär sekundär eigene accent' },
   { label: 'Kompakte Oberfläche', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'dichte platz klein kompakt' },
@@ -482,6 +483,9 @@ export function SettingsModal({
   onRemoteSupportStop,
 }: SettingsModalProps) {
   const isWeb = platform === 'web'
+  const desktopTheme = useDesktopTheme(platform === 'linux')
+  const desktopChoiceVisible = platform === 'linux' && (Boolean(desktopTheme?.available) || settings.theme === 'hyprland')
+  const desktopPreview = desktopTheme?.available ? desktopTheme.preview : null
   const [active, setActive] = useState<SettingsSection>(initialSection ?? 'appearance')
   const [searchQuery, setSearchQuery] = useState('')
   const [trainingImportBusy, setTrainingImportBusy] = useState(false)
@@ -853,7 +857,29 @@ export function SettingsModal({
                           {settings.theme === theme.id && <Check size={13} />}
                         </button>
                       ))}
+                      {desktopChoiceVisible && (
+                        <button
+                          type="button"
+                          className={`theme-choice theme-choice-desktop ${settings.theme === 'hyprland' ? 'active' : ''}`}
+                          data-theme-id="hyprland"
+                          onClick={() => onChange({ ...settings, theme: 'hyprland' })}
+                        >
+                          <span className="theme-choice-preview" style={desktopPreview ? { background: desktopPreview.background } : undefined}>
+                            <i style={desktopPreview ? { background: desktopPreview.surface } : undefined} />
+                            <b style={desktopPreview ? { background: desktopPreview.accent } : undefined} />
+                          </span>
+                          <span><strong>Desktop (Hyprland)</strong><small>Farben deines Desktops</small></span>
+                          {settings.theme === 'hyprland' && <Check size={13} />}
+                        </button>
+                      )}
                     </div>
+                    {desktopChoiceVisible && (
+                      <p className="theme-desktop-source" data-desktop-theme-source={desktopTheme?.source?.kind ?? 'none'}>
+                        {desktopTheme?.available && desktopTheme.source
+                          ? <><span>Erkannt:</span> <strong>{desktopTheme.source.label}</strong></>
+                          : <span>Kein Desktop-Farbschema gefunden. FaNotes folgt dem System.</span>}
+                      </p>
+                    )}
                   </SettingRow>
                   <SettingRow title="Arbeitsflächen-Design" description="Dekoriert den Hintergrund dezent, ohne vom Inhalt abzulenken.">
                     <div className="segmented compact background-options">
