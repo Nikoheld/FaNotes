@@ -9,6 +9,9 @@ on:
       - 'fanotes/resources/i18n/**'
       - 'fanotes-site/public/i18n/**'
       - 'fanotes/scripts/sort-i18n.cjs'
+      - 'fanotes/scripts/check-startup-errors.mjs'
+      - 'fanotes/src/lib/fileErrors.ts'
+      - 'fanotes/src/lib/whatsNew.ts'
       - '.github/workflows/i18n.yml'
   workflow_dispatch:
 
@@ -30,3 +33,4 @@ jobs:
         with:
           node-version: 22
       - run: node fanotes/scripts/sort-i18n.cjs --check
+      - run: node --experimental-strip-types --disable-warning=ExperimentalWarning fanotes/scripts/check-startup-errors.mjs

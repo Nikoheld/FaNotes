@@ -1778,12 +1778,17 @@ function askExistingDefaultVault(defaultPath) {
           title: 'Vorhandenen Ordner verwenden?',
           message: 'Der Ordner „FaNotes“ in Dokumente existiert bereits und enthält Dateien. Möchtest du ihn als Vault verwenden oder einen anderen Ordner wählen?',
           detail: defaultPath,
-          buttons: ['Diesen Ordner verwenden', 'Anderen Ordner wählen …'],
+          buttons: ['Diesen Ordner verwenden', 'Anderen Ordner wählen …', 'FaNotes beenden'],
           defaultId: 1,
-          cancelId: 1,
+          // Closing the question must not trap the user in a loop: it quits, only the folder picker returns here.
+          cancelId: 2,
           noLink: true,
         }))
         if (response === 0) return defaultPath
+        if (response === 2) {
+          app.quit()
+          throw new Error('Die Vault-Auswahl wurde abgebrochen.')
+        }
         const picked = await dialog.showOpenDialog(localizedDialog({
           title: 'FaNotes-Vault auswählen',
           defaultPath: app.getPath('documents'),

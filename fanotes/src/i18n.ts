@@ -474,6 +474,34 @@ function translateDerived(source: string, catalog: EnglishCatalog): string | nul
   if (twoVersions) return `${twoVersions[1]} files have two versions`
   const conflictToast = /^Sync-Konflikt bei „(.+)“ – beide Fassungen sind gesichert\. Vergleichen unter Einstellungen → Konflikte\.$/u.exec(source)
   if (conflictToast) return `Sync conflict in “${conflictToast[1]}”: both versions are saved. Compare them under Settings → Conflicts.`
+  const liveMergeCopy = /^Deine Änderungen aus der Zeit ohne Verbindung konnten nicht zusammengeführt werden\. Sie liegen als Kopie unter „(.+)“\.$/u.exec(source)
+  if (liveMergeCopy) return `Your changes from the time you were offline could not be merged. They are saved as a copy named “${liveMergeCopy[1]}”.`
+  const updateNotStarted = /^Das Update konnte nicht gestartet werden: (.+)$/u.exec(source)
+  if (updateNotStarted) return `The update could not be started: ${translateCore(updateNotStarted[1])}`
+  const startFailedRestored = /^FaNotes (\d+(?:\.\d+){2}(?:-beta\.\d+|-nightly\.\d{14}\.[a-f0-9]{7,40})?) ließ sich nicht starten\. Die bisherige Version (\d+(?:\.\d+){2}(?:-beta\.\d+|-nightly\.\d{14}\.[a-f0-9]{7,40})?) wurde wiederhergestellt\.(?: (.+))?$/u.exec(source)
+  if (startFailedRestored) return `FaNotes ${startFailedRestored[1]} did not start. The previous version ${startFailedRestored[2]} was restored.${startFailedRestored[3] ? ` ${translateCore(startFailedRestored[3])}` : ''}`
+  const vaultTrouble = /^(.+?) Du kannst in den Einstellungen einen anderen Vault wählen\.$/u.exec(source)
+  if (vaultTrouble) return `${translateCore(vaultTrouble[1])} ${translateCore('Du kannst in den Einstellungen einen anderen Vault wählen.')}`
+  const createdNotOpened = /^Die Notiz wurde erstellt, konnte aber nicht geöffnet werden: (.+)$/u.exec(source)
+  if (createdNotOpened) return `The note was created but could not be opened: ${translateCore(createdNotOpened[1])}`
+  const pdfNowNote = /^PDF „(.+)“ ist jetzt eine Notiz\.$/u.exec(source)
+  if (pdfNowNote) return `PDF “${pdfNowNote[1]}” is now a note.`
+  const dailyNote = /^Tagesnotiz (.+) (geöffnet|ist bereit)\.$/u.exec(source)
+  if (dailyNote) return `Daily note ${dailyNote[1]} ${dailyNote[2] === 'geöffnet' ? 'opened' : 'is ready'}.`
+  const vaultOpened = /^Vault „(.+)“ geöffnet\.$/u.exec(source)
+  if (vaultOpened) return `Vault “${vaultOpened[1]}” opened.`
+  const trainingSamples = /^(\d+) persönliche Trainingsbeispiele sind aktiv\.$/u.exec(source)
+  if (trainingSamples) return `${trainingSamples[1]} personal training ${trainingSamples[1] === '1' ? 'sample is' : 'samples are'} active.`
+  const worksheetNote = /^Arbeitsblatt „(.+)“ wurde (als neue Notiz angelegt|in die Notiz eingefügt)\.$/u.exec(source)
+  if (worksheetNote) return `Worksheet “${worksheetNote[1]}” was ${worksheetNote[2] === 'in die Notiz eingefügt' ? 'inserted into the note' : 'created as a new note'}.`
+  const removedFromNote = /^„(.+)“ wurde aus der Notiz entfernt\.$/u.exec(source)
+  if (removedFromNote) return `“${removedFromNote[1]}” was removed from the note.`
+  const deviceSignedOut = /^„(.+)“ wurde abgemeldet\.$/u.exec(source)
+  if (deviceSignedOut) return `“${deviceSignedOut[1]}” was signed out.`
+  const syncErrorTitle = /^Sync-Fehler(?:: (.+))?\. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen\.$/u.exec(source)
+  if (syncErrorTitle) return `Sync error${syncErrorTitle[1] ? `: ${translateCore(syncErrorTitle[1])}` : ''}. Click to try again; details are in the sync settings.`
+  const oneNoteOverflow = /^„(.+)“: Textblöcke über dem Limit stehen nur in der Suche\.$/u.exec(source)
+  if (oneNoteOverflow) return `“${oneNoteOverflow[1]}”: text blocks over the limit are only available in search.`
   const busyConflict = /^„(.+)“ ist gerade geöffnet und noch nicht gespeichert\. Speichere die Notiz und versuche es dann erneut\.$/u.exec(source)
   if (busyConflict) return `“${busyConflict[1]}” is open and not saved yet. Save the note, then try again.`
   const customizationOptions = /^Anpassung · (\d+) Optionen$/u.exec(source)

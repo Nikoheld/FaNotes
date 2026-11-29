@@ -3595,6 +3595,7 @@ kbd { padding: 3px 6px; border: 1px solid var(--border-strong); border-bottom-wi
 .fatal-screen { width: 100%; height: 100%; display: grid; place-items: center; padding: 30px; background: var(--bg); }
 .fatal-card { width: min(520px, 90vw); padding: 28px; border: 1px solid var(--border); border-radius: 17px; background: var(--panel); box-shadow: var(--shadow); }
 .fatal-card h1 { font-size: 20px; margin: 0 0 8px; }.fatal-card p { color: var(--text-muted); line-height: 1.6; font-size: 12px; }.fatal-card code { display: block; padding: 10px; margin: 13px 0; border-radius: 8px; background: var(--bg); color: var(--danger); font-size: 12px; }
+.fatal-details { margin: 0 0 13px; font-size: 12px; color: var(--text-muted); }.fatal-details summary { cursor: pointer; }.fatal-details pre { margin: 8px 0 0; padding: 10px; max-height: 160px; overflow: auto; white-space: pre-wrap; word-break: break-word; border-radius: 8px; background: var(--bg); color: var(--text-muted); font-size: 11px; user-select: text; }
 .startup-screen { background: radial-gradient(circle at 50% 44%, rgba(var(--accent-rgb),.1), transparent 35%), var(--bg); }
 .startup-card { width: min(410px,90vw); padding: 34px; text-align: center; }
 .startup-mark { width: 48px; height: 48px; display: grid; place-items: center; margin: 0 auto 17px; border: 1px solid rgba(var(--accent-rgb),.28); border-radius: 15px; color: var(--on-accent); background: linear-gradient(145deg,color-mix(in srgb,var(--accent) 88%,white),var(--accent)); box-shadow: 0 13px 34px rgba(var(--accent-rgb),.24); }
