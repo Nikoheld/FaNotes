@@ -285,7 +285,7 @@ const runSeed = async (seed) => {
       device.busy.delete(path)
       touch(path, device)
       touch(target, device)
-      renamedAway.set(path, { device: device.name, step })
+      renamedAway.set(path, { device: device.name, step, external, target })
       note(`${device.name} renames ${path} -> ${target}${external ? ' (outside the app)' : ''}`)
     } else if (roll < 0.63 && path) {
       if (device.busy.has(path)) device.busy.delete(path)
@@ -352,9 +352,12 @@ const runSeed = async (seed) => {
     assert.deepEqual(lost, [], `seed ${seed}: nothing is lost on ${device.name}`)
   }
   // 1b. A note renamed away by one device that no other device wrote meanwhile is gone everywhere (no duplicate).
-  for (const [path, { device: renamer, step }] of renamedAway) {
+  for (const [path, { device: renamer, step, external, target }] of renamedAway) {
     const others = (touches.get(path) ?? []).filter((item) => item.device !== renamer || item.step > step)
     if (others.length) continue
+    // Outside the app a rename is only recognised by identical bytes. Once the new file was written again before
+    // that, the engine cannot prove it is the same note and puts the old name back rather than deleting it.
+    if (external && (touches.get(target) ?? []).some((item) => item.step > step)) continue
     for (const device of devices) {
       if (device.files.has(path)) silence(trace.join('\n'), '\n', dumpAll())
       assert.ok(!device.files.has(path), `seed ${seed}: ${path}, renamed away by ${renamer}, is gone from ${device.name}`)
