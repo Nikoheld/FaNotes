@@ -36,7 +36,11 @@ export type PublicShareBinding = {
   stopped?: boolean
 }
 
-export type PublicShareIdentity = { name: string; account?: string; ownerId?: string }
+/**
+ * Who joins a share. `viaAccount`: the name is the signed-in FaNotes account's username and the sync session proves
+ * it. `account` + `ownerId`: a name claimed earlier with the device's profile secret. Neither: an unverified name.
+ */
+export type PublicShareIdentity = { name: string; account?: string; ownerId?: string; viaAccount?: boolean }
 
 export type PublicShareHost = {
   vaultId(): Promise<string>
@@ -56,6 +60,10 @@ export type PublicShareHost = {
    * the same name elsewhere withdrew tokens handed out before it). Null without a username.
    */
   identity?(): PublicShareIdentity | null
+  /** The name claimed with the profile secret before the account owned the username (its bindings keep working). */
+  legacyIdentity?(): PublicShareIdentity | null
+  /** The signed-in account's session headers (the proof for `viaAccount`); null when signed out. */
+  authHeaders?(): Record<string, string> | null
 }
 
 export class ShareNameTakenError extends Error {
@@ -284,9 +292,9 @@ export class PublicShareLive {
     return `${origin}/api/v1/share/${shareId}${suffix}`
   }
 
-  private async request(url: string, init: RequestInit & { token?: string; signal?: AbortSignal } = {}) {
+  private async request(url: string, init: Omit<RequestInit, 'headers'> & { token?: string; signal?: AbortSignal; headers?: Record<string, string> } = {}) {
     const fetchImpl = this.host?.fetch ?? fetch
-    const headers: Record<string, string> = { Accept: 'application/json', 'X-FaNotes-Share': '1' }
+    const headers: Record<string, string> = { Accept: 'application/json', 'X-FaNotes-Share': '1', ...init.headers }
     if (init.body) headers['Content-Type'] = 'application/json'
     if (init.token) headers['X-FaNotes-Share-Token'] = init.token
     const response = await fetchImpl(url, { method: init.method ?? 'GET', headers, body: init.body, cache: 'no-store', signal: init.signal })
@@ -306,10 +314,13 @@ export class PublicShareLive {
     if (!SHARE_ID.test(shareId)) throw new Error('Ungültige Freigabe.')
     const name = cleanName(identity.name)
     if (!name) throw new Error('Der Name fehlt.')
+    const auth = identity.viaAccount ? this.host?.authHeaders?.() ?? null : null
+    if (identity.viaAccount && !auth) throw new Error('Bitte erneut anmelden.')
     const body = await this.request(this.url(shareId, '/join'), {
       method: 'POST',
       token,
-      body: JSON.stringify({ name, ...(identity.account ? { account: identity.account } : {}), ...(identity.ownerId ? { ownerId: identity.ownerId } : {}), token: true }),
+      ...(auth ? { headers: auth } : {}),
+      body: JSON.stringify({ name, ...(auth ? { viaAccount: true } : {}), ...(identity.account ? { account: identity.account } : {}), ...(identity.ownerId ? { ownerId: identity.ownerId } : {}), token: true }),
     })
     const issued = typeof body.token === 'string' ? body.token : ''
     if (!issued) throw new Error('Diese Freigabe unterstützt noch kein gemeinsames Bearbeiten.')
@@ -656,10 +667,13 @@ export class PublicShareLive {
    * channel's retry then sends the waiting edits. At most once a minute per share.
    */
   private async rejoin(shareId: string) {
-    const identity = this.host?.identity?.() ?? null
     const bound = this.bindings.filter((binding) => binding.shareId === shareId && !binding.stopped)
+    if (!bound.length) return
+    // The binding's own name decides which proof applies: the account's username, or the older profile name.
+    const identity = [this.host?.identity?.(), this.host?.legacyIdentity?.()]
+      .find((candidate) => candidate && cleanName(candidate.name) === bound[0].name && (candidate.viaAccount || (candidate.account && candidate.ownerId))) ?? null
     const at = Date.now()
-    if (!identity?.account || !identity.ownerId || !bound.length || bound[0].name !== cleanName(identity.name)) return
+    if (!identity) return
     if (at - (this.rejoined.get(shareId) ?? 0) < REJOIN_MS) return
     this.rejoined.set(shareId, at)
     try {

@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { accountFromRequest } from './account-identity.mjs'
 
 // Public usernames and the activity overview. Not vault sync (/api/v1/sync)
 // and not a note share (/api/v1/share). The record is a name, the claim time,
@@ -239,35 +240,50 @@ const identityOf = (record, username) => ({
   schemaVersion: 1,
   username,
   ownerId: record.ownerId,
+  ...(typeof record.accountId === 'string' && record.accountId ? { accountId: record.accountId } : {}),
   path: profilePath(username),
   joinedAt: record.joinedAt,
   public: false,
 })
 
-const claimRecord = async (raw) => {
+/**
+ * A request signed in to a FaNotes account (`viaAccount`): its profile name is the account's username, so the
+ * same name is the account's on every device. Records made before this carry only the device's ownerId; the
+ * first account request that proves that ownerId links the record to the account (lazy, additive).
+ */
+const requireAccount = (raw, account, username) => {
+  if (!account) fail(401, 'Bitte erneut anmelden.')
+  if (!account.key || normalizeUsername(account.key) !== username) fail(403, 'Der öffentliche Name muss dem Benutzernamen deines Kontos entsprechen.')
+  return account
+}
+
+/** The record belongs to this request: the device secret that claimed it, or the account it is linked to. */
+const ownsRecord = (existing, ownerId, account) => Boolean(existing && (existing.ownerId === ownerId || (account && existing.accountId === account.id)))
+
+const claimRecord = async (raw, account = null) => {
   const { ownerId, username } = requireOwner(raw)
   const existing = await readRecord(username)
-  if (existing && existing.ownerId !== ownerId) fail(409, 'Dieser Benutzername ist vergeben.', true)
+  if (existing && !ownsRecord(existing, ownerId, account)) fail(409, 'Dieser Benutzername ist vergeben.', true)
   const previousName = await readOwnerName(ownerId)
   if (previousName && previousName !== username) {
     const previous = await readRecord(previousName)
     if (previous?.ownerId === ownerId) await fs.rm(namePath(previousName), { force: true })
   }
-  const joinedAt = existing?.ownerId === ownerId
+  const joinedAt = existing
     ? earlierJoined(existing.joinedAt, raw.joinedAt)
     : parseJoined(raw.joinedAt) || new Date().toISOString()
-  const record = existing?.ownerId === ownerId
-    ? { ...existing, username, path: profilePath(username), joinedAt }
-    : { ...identityOf({ ownerId, joinedAt }, username), joinedAt }
+  const record = existing
+    ? { ...existing, username, path: profilePath(username), joinedAt, ...(account ? { accountId: account.id } : {}) }
+    : { ...identityOf({ ownerId, joinedAt, accountId: account?.id }, username), joinedAt }
   await writeRecord(username, record)
-  await writeOwnerName(ownerId, username)
+  await writeOwnerName(existing?.ownerId ?? ownerId, username)
   return record
 }
 
-const publishRecord = async (raw) => {
+const publishRecord = async (raw, account = null) => {
   const { ownerId, username } = requireOwner(raw)
   const existing = await readRecord(username)
-  if (!existing || existing.ownerId !== ownerId) fail(409, 'Zuerst den Benutzernamen festlegen.')
+  if (!ownsRecord(existing, ownerId, account)) fail(409, 'Zuerst den Benutzernamen festlegen.')
   const activity = sanitizeActivity(raw)
   const previousDays = Array.isArray(existing.activeDays)
     ? existing.activeDays.filter((day) => typeof day === 'string' && DAY_PATTERN.test(day))
@@ -299,11 +315,11 @@ const publishRecord = async (raw) => {
   return record
 }
 
-const unpublishRecord = async (raw) => {
+const unpublishRecord = async (raw, account = null) => {
   const { ownerId, username } = requireOwner(raw)
   const existing = await readRecord(username)
   if (!existing) return identityOf({ ownerId, joinedAt: new Date().toISOString() }, username)
-  if (existing.ownerId !== ownerId) fail(409, 'Dieser Benutzername ist vergeben.', true)
+  if (!ownsRecord(existing, ownerId, account)) fail(409, 'Dieser Benutzername ist vergeben.', true)
   const record = identityOf(existing, username)
   await writeRecord(username, record)
   return record
@@ -343,7 +359,7 @@ const overviewResponse = (record) => {
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Accept, Content-Type',
+  'Access-Control-Allow-Headers': 'Accept, Content-Type, Authorization, X-FaNotes-Account',
   'Access-Control-Allow-Methods': 'GET, PUT, OPTIONS',
   'Access-Control-Max-Age': '600',
 }
@@ -416,10 +432,11 @@ export const handleProfileRequest = async (request, response, url) => {
       rateLimit(`profile-put:${clientAddress(request)}`, 60, 60_000)
       const raw = await readJsonBody(request)
       const action = raw?.action
+      const account = raw?.viaAccount === true ? requireAccount(raw, await accountFromRequest(request), normalizeUsername(raw.username)) : null
       const record = await withProfileLock(async () => {
-        if (action === 'claim') return claimRecord(raw)
-        if (action === 'publish') return publishRecord(raw)
-        if (action === 'unpublish') return unpublishRecord(raw)
+        if (action === 'claim') return claimRecord(raw, account)
+        if (action === 'publish') return publishRecord(raw, account)
+        if (action === 'unpublish') return unpublishRecord(raw, account)
         fail(400, 'Ungültiges Profil.')
       })
       if (action === 'publish') writeJson(response, 200, overviewResponse(record))

@@ -9,6 +9,9 @@ on:
       - 'fanotes/src/writing/**'
       - 'fanotes/src/lib/sync/**'
       - 'fanotes/scripts/check-account-share.mjs'
+      - 'fanotes/scripts/check-username.mjs'
+      - 'fanotes/src/lib/username.ts'
+      - 'fanotes-site/account-*.mjs'
       - 'fanotes/scripts/check-live-collab*.mjs'
       - 'fanotes/scripts/live-collab-harness/**'
       - 'fanotes/scripts/live-ink-harness/**'
@@ -72,6 +75,7 @@ jobs:
       - run: node scripts/check-sync.mjs
       - run: node scripts/check-sync-stress.mjs
       - run: node scripts/check-account-share.mjs
+      - run: node scripts/check-username.mjs
       - run: node scripts/check-live-collab.mjs
       - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-live-collab-ink.mjs

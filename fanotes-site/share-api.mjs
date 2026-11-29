@@ -4,6 +4,7 @@ import { resolve, sep } from 'node:path'
 import { mergeShareNotes, sanitizeSharePersonName } from './share-edit.mjs'
 import { createShareLive, ShareLiveError } from './share-live.mjs'
 import { verifyProfileOwner } from './profile-api.mjs'
+import { accountFromRequest } from './account-identity.mjs'
 
 // Public note links. This store is not vault sync (/api/v1/sync).
 // The link id is the capability: the desktop client uploads the readable
@@ -317,6 +318,7 @@ const storedEditors = (editors) => {
       name,
       ...(account ? { account } : {}),
       ...(entry.verified === true ? { verified: true } : {}),
+      ...(entry.accountVerified === true ? { accountVerified: true } : {}),
       ...(tokens.length ? { tokens } : {}),
     })
     if (people.length >= 80) break
@@ -335,7 +337,7 @@ const presentedToken = (request) => {
 }
 
 /** A name somebody holds: it has an editor token or a verified FaNotes username. */
-const isClaimed = (person) => Boolean(person && (person.verified || person.tokens?.length))
+const isClaimed = (person) => Boolean(person && (person.verified || person.accountVerified || person.tokens?.length))
 
 const holdsToken = (person, token) => Boolean(person && token && person.tokens?.includes(tokenHash(token)))
 
@@ -395,7 +397,7 @@ const requireEditable = (record) => {
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Accept, Content-Type, X-FaNotes-Share, X-FaNotes-Share-Token',
+  'Access-Control-Allow-Headers': 'Accept, Content-Type, Authorization, X-FaNotes-Account, X-FaNotes-Share, X-FaNotes-Share-Token',
   'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
   'Access-Control-Max-Age': '600',
 }
@@ -515,13 +517,27 @@ export const handleShareRequest = async (request, response, url) => {
       const account = sanitizeSharePersonName(body?.account)
       const token = presentedToken(request)
       // A FaNotes username proven by its owner secret: the same person may join from another device.
-      const verified = Boolean(account && account === name && await verifyProfileOwner(account, body?.ownerId))
+      // Signed in to a FaNotes account: the account's username (stored on the account, the same on every device)
+      // proves the name with the sync session alone. The device-secret proof above stays for names claimed before.
+      const sessionAccount = body?.viaAccount === true ? await accountFromRequest(request) : null
+      if (body?.viaAccount === true && !sessionAccount) fail(401, 'Bitte erneut anmelden.')
+      const byAccount = Boolean(sessionAccount?.username && sessionAccount.username === name)
+      if (sessionAccount && !byAccount) fail(403, 'Der Name muss dem Benutzernamen deines Kontos entsprechen.')
+      const byProfile = Boolean(account && account === name && await verifyProfileOwner(account, body?.ownerId))
+      const verified = byAccount || byProfile
       const joined = await withShareLock(id, async () => {
         const record = requireEditable(await readRecord(id))
         const people = storedEditors(record.editors)
         let person = people.find((entry) => entry.name === name)
         const holds = holdsToken(person, token)
-        if (person && isClaimed(person) && !holds && !verified) {
+        // A verified name also holds its other spellings (usernames are unique ignoring case).
+        const sameLetters = !person && !verified && people.find((entry) => (entry.verified || entry.accountVerified) && entry.name.toLowerCase() === name.toLowerCase())
+        if (sameLetters) fail(409, 'Dieser Name wird in dieser Freigabe schon verwendet.', { taken: true })
+        // The two proofs name separate namespaces (public profile names, sync usernames). A name verified by one
+        // of them is not taken over by the other unless the same device holds its token.
+        const proofAllows = !person || (!person.verified && !person.accountVerified && verified)
+          || (person.verified && byProfile) || (person.accountVerified && byAccount)
+        if (person && isClaimed(person) && !holds && !proofAllows) {
           fail(409, 'Dieser Name wird in dieser Freigabe schon verwendet.', { taken: true })
         }
         if (!person) {
@@ -532,9 +548,10 @@ export const handleShareRequest = async (request, response, url) => {
         if (verified) {
           // The username is proven here for the first time: tokens handed out before went to whoever typed the
           // name (it may have been somebody else), so only the one this device presents keeps working.
-          if (person.verified !== true) person.tokens = holds ? [tokenHash(token)] : []
-          person.verified = true
-          person.account = account
+          if (person.verified !== true && person.accountVerified !== true) person.tokens = holds ? [tokenHash(token)] : []
+          if (byProfile) person.verified = true
+          if (byAccount) person.accountVerified = true
+          person.account = byAccount ? sessionAccount.username : account
         }
         // Only clients that edit live ask for a token. An older client's join must not claim the name,
         // or its own name-only POST /edit would be refused afterwards.

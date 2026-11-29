@@ -400,6 +400,23 @@ export function createFetchProfilePort(fetchImpl: typeof fetch = fetch): Profile
   }
 }
 
+/**
+ * A port that proves the signed-in FaNotes account on every write: the sync session goes along as headers and the
+ * body is marked `viaAccount`, so the server accepts the account's username as the public name and lets any device
+ * of the account manage it. Without a session (`headers()` returns null) the request goes out unchanged.
+ */
+export function accountProfilePort(base: ProfilePort, headers: () => Record<string, string> | null): ProfilePort {
+  return {
+    exchange(request) {
+      const auth = request.method === 'PUT' ? headers() : null
+      if (!auth) return base.exchange(request)
+      let body = request.body
+      try { body = JSON.stringify({ ...(JSON.parse(request.body) as Record<string, unknown>), viaAccount: true }) } catch { /* sent as is */ }
+      return base.exchange({ ...request, headers: { ...request.headers, ...auth }, body })
+    },
+  }
+}
+
 const profileHeaders = { Accept: 'application/json', 'Content-Type': 'application/json' }
 
 const readObject = (body: string) => {
