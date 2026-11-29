@@ -14,3 +14,11 @@ export function mergeShareNotes(base: unknown, current: unknown, incoming: unkno
 export function mergeShareText(base: unknown, current: unknown, incoming: unknown): string
 
 export function sanitizeSharePersonName(value: unknown): string
+
+export type ShareTextEdit = { from: number; to: number; insert: string }
+
+export function textEdits(before: string, after: string): ShareTextEdit[]
+
+export function applyTextEdits(text: string, edits: readonly ShareTextEdit[]): string
+
+export function mergeShareTextWithoutBase(shared: string, local: string): string

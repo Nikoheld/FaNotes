@@ -268,3 +268,34 @@ An open shared note (accepted share; the owner always, a recipient read or edit)
 **Several collaborators (rooms).** A note shared with several people is one live room. The owner picks a room id and a random room key, wraps the key under each accepted share's data key (`wrapRoomKey`, associated data `liveroom:<channel>`) and registers the mapping with `PUT /shares/:id/live-room` on every share of the note; a writer who opens a note nobody started may register the first mapping (409 otherwise), and the owner may overwrite it. Everyone posts, fetches and is pushed to through their own share URL, but the buffer is one room (`live-rooms/<room>/live.json`) and presence reaches everyone. Membership is "owner or recipient of an accepted share that maps the room", checked on every message, so a revoke or leave takes effect at once. **Revoking** a share first makes the owner rotate: a new room and key for the remaining shares (`rotateRoomsBefore`), then delete the share. The removed person is pushed nothing, gets 404 on the old room, and could not decrypt later messages anyway. Their open collaborators reconnect to the new room (their file text seeds it). If a recipient leaves on their own, the server stops delivering to them at once, but the key is only rotated the next time the owner revokes someone.
 
 **Limits of the design.** Edits made by the web or Android apps (no live support) reach a live session only through the shared file. Pen indicators show the other person's position as a fraction of the sheet. Ink in very large notes (more than the 8 MiB snapshot limit) falls back to the file sync.
+
+## Live co-editing of link shares ("Gemeinsam")
+
+An editable link share (`https://fanotes.fasrv.ch/share/?id=…`, mode `edit`) is not end-to-end encrypted: the
+share record already holds the readable markdown. Its text is therefore a Yjs document **on the server**
+(`fanotes-site/share-live.mjs`, Yjs vendored as `fanotes-site/vendor/yjs.mjs`), one per shared note:
+
+- Desktop clients (`src/lib/collab/publicShareLive.ts`) keep a `LiveChannel` per bound note without encryption
+  (`keys: null`, `serverCompacts: true`), long-poll `GET /api/v1/share/<id>/live/poll` (25 s, answers within
+  ~30 ms of an edit) and send updates and presence with `POST …/live/send` plus their editor token.
+- Every accepted update is appended to `<id>.live.log` before it is acknowledged; `<id>.live.json` is the
+  compacted state. The text is written back into the share record (revision + 1, history of 4) about 1.5 s
+  after the last keystroke, so the viewer, `GET /session` and older desktop versions keep working. An older
+  client's `POST /edit` is merged into the document the other way round.
+- A share made before live editing is seeded from its record text on first use (new random lineage).
+- The browser page long-polls `GET …/watch` and repaints the text and the people editing.
+- Joining (`POST …/join` with `token: true`) returns an editor token. A name with a token, or a FaNotes username
+  proven with the profile owner secret, cannot be used by somebody else on that share. Older clients that join
+  without asking for a token keep name-only editing for names nobody holds.
+
+On the desktop every bound note keeps its session while the app runs, also when the note is not open: then the
+module writes the file itself. Bindings (share, note path, name, token, basis) are stored per vault in the sync
+state directory, so they survive restarts. `basis` is the text last both in the file and on the server; edits
+made without a session (app closed, offline) are the file's difference to it and are merged three-way when the
+session starts. Shares made by older versions are found in `shareRecent` and joined again on start (no basis:
+every line of both copies is kept). Handwriting and text boxes of a shared note still go through `POST /edit`.
+
+`fanotes://share/<id>` (strictly 32 hex) opens a share in the app: Windows registers the scheme at run time
+(HKCU), the AppImage writes `~/.local/share/applications/fanotes-url-handler.desktop`, the Arch package's
+desktop entry lists the MimeType. Without a FaNotes username the app asks for one first (profile claim,
+unique on the server, no e-mail).

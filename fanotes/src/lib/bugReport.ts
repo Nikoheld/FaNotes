@@ -1,3 +1,5 @@
+import { scrubSendDataLog } from './sendData'
+
 export const BUG_REPORT_WINDOW_MS = 5 * 60 * 1000
 /** Keeps a full 5-minute pen stream under the fasrv/nginx 256 KiB POST cap. */
 export const BUG_REPORT_MAX_EVENTS = 900
@@ -198,6 +200,12 @@ export const bugReportSubmitTarget = (origin = BUG_REPORT_ORIGIN) => {
   return { url: `${BUG_REPORT_ORIGIN}${BUG_REPORT_PATH}`, host: BUG_REPORT_HOST }
 }
 
+/**
+ * Events leave the device scrubbed, like the opt-in diagnostics: a note id (a vault path) becomes a short stable
+ * hash and an error message loses paths, quoted titles, addresses and tokens. The server repeats this.
+ */
+export const scrubBugReportEvents = (events: BugReportEvent[]): BugReportEvent[] => events.map((event) => scrubSendDataLog(event) as BugReportEvent)
+
 export const buildBugReportPayload = (input: {
   description: string
   events: BugReportEvent[]
@@ -207,7 +215,7 @@ export const buildBugReportPayload = (input: {
 }): BugReportPayload => ({
   schemaVersion: 1,
   description: String(input.description || '').trim(),
-  events: pruneBugReportWindow(input.events, input.now ?? Date.now()),
+  events: scrubBugReportEvents(pruneBugReportWindow(input.events, input.now ?? Date.now())),
   version: String(input.version || ''),
   platform: String(input.platform || ''),
   sentAt: input.now ?? Date.now(),
