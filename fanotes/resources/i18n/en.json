@@ -52,6 +52,7 @@
   "· Native Laufzeit ist in diesem Paket nicht enthalten.": "· The native runtime is not included in this package.",
   "· Neu:": "· New:",
   "· OpenVINO installiert, NPU prüfen.": "· OpenVINO installed, check the NPU.",
+  "· Strg+Klick wählt mehrere": "· Ctrl+click selects several",
   "· vollständig lokal": "· fully local",
   "“ als Markdown bearbeiten": "“ Edit as Markdown",
   "“ besitzt einen nicht unterstützten Typ.": "“ has an unsupported type.",

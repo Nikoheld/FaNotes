@@ -295,6 +295,8 @@ export type UpdateBlock = {
 }
 
 export type UpdateState = {
+  /** Set by the desktop main process: false in unpackaged runs without FANOTES_QA_VERSION (no "Was ist neu" card). */
+  whatsNewEnabled?: boolean
   status: UpdateStatus
   supported: boolean
   currentVersion: string
