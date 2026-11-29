@@ -52,12 +52,7 @@ function PageTile({ pdf, number, rot, blank }: { pdf: PDFDocumentProxy; number: 
   }, [near, number, pdf, rot])
   // The host keeps a page-shaped box while the bitmap is released, so the grid does not jump.
   if (number === 0) {
-    const ruling = blank === 'lined'
-      ? 'repeating-linear-gradient(to bottom, transparent 0 12px, #c8d1e0 12px 13px)'
-      : blank === 'grid'
-        ? 'repeating-linear-gradient(to bottom, transparent 0 8px, #d5dbe8 8px 9px), repeating-linear-gradient(to right, transparent 0 8px, #d5dbe8 8px 9px)'
-        : 'none'
-    return <div ref={hostRef} className="pdf-organizer__blank" style={{ width: TILE_WIDTH, height: Math.round(TILE_WIDTH * 1.41), background: '#fff', backgroundImage: ruling }} />
+    return <div ref={hostRef} className={`pdf-organizer__blank is-${blank ?? 'plain'}`} style={{ width: TILE_WIDTH, height: Math.round(TILE_WIDTH * 1.41) }} />
   }
   return <div ref={hostRef} style={{ width: TILE_WIDTH, minHeight: Math.round(TILE_WIDTH * 1.41) }}><canvas ref={canvasRef} style={{ width: TILE_WIDTH, display: 'block' }} /></div>
 }
