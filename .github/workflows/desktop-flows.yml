@@ -20,6 +20,11 @@ on:
       - 'fanotes/scripts/check-office-to-pdf.mjs'
       - 'fanotes/scripts/check-qol-shell.mjs'
       - 'fanotes/scripts/check-bughunt-1.mjs'
+      - 'fanotes/scripts/check-find-bar-desktop.mjs'
+      - 'fanotes/scripts/check-theme-consistency.mjs'
+      - 'fanotes/scripts/theme-consistency-baseline.json'
+      - 'fanotes/src/themeControls.css'
+      - 'fanotes/src/lib/editorFindBar.ts'
       - 'fanotes/scripts/electron-test-stub.cjs'
       - 'fanotes/scripts/lib/desktop-flow.mjs'
       - '.github/workflows/desktop-flows.yml'
@@ -79,3 +84,9 @@ jobs:
         run: npm run check:qol-shell
       - name: Bug hunt 1 regressions (trash undo, export text, ink keys, default menu zoom)
         run: npm run check:bughunt-1-desktop || { echo "::warning::bughunt 1 desktop check failed once; retrying"; npm run check:bughunt-1-desktop; }
+      - name: Find bar unit checks (match label, shortcuts, floating CSS)
+        run: npm run check:editor-find
+      - name: Theme consistency (no new hard-coded colours)
+        run: npm run check:theme-consistency
+      - name: Find and replace in a note (floating bar stays in view, shortcuts, one undo step)
+        run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
