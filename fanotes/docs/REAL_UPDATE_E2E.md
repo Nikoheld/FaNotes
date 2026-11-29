@@ -55,6 +55,10 @@ the updater files (`install.log`, `state.json`, markers).
 
 - Windows 2026.11.4 and older cannot update themselves (the helper never
   started); install the newer Setup manually. The workflow only prints this.
+- Found by this check: the Windows install helper dropped the user's launch
+  switches on "restart to update" (PowerShell 5.1 returns a JSON array as one
+  object). Fixed in the helper; builds up to 2026.11.5 still carry the old helper,
+  so a restart from them starts with default switches (the workflow tolerates it).
 - The updater asks the unauthenticated GitHub API, which allows 60 requests per
   hour and IP. A run that fails with HTTP 403 from `api.github.com` is a shared
   runner rate limit: re-run the failed jobs.

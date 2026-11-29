@@ -168,7 +168,8 @@ function Get-RelaunchArguments {
   if ($LaunchArgs) {
     try {
       $decoded = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($LaunchArgs))
-      foreach ($item in @(ConvertFrom-Json -InputObject $decoded)) { if ($item -is [string] -and $item.StartsWith('--')) { $list += $item } }
+      # Windows PowerShell 5.1 returns a JSON array as ONE object; the ForEach-Object stage unrolls it.
+      foreach ($item in @(ConvertFrom-Json -InputObject $decoded | ForEach-Object { $_ })) { if ($item -is [string] -and $item.StartsWith('--')) { $list += $item } }
     } catch { }
   }
   $list += "--fanotes-updated-from=$FromVersion"
