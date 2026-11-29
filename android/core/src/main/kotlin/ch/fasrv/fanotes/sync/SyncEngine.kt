@@ -133,6 +133,8 @@ class SyncEngineOptions(
     val platform: String = "android",
     val deviceName: () -> String = { "Android tablet" },
     val automatic: () -> Boolean = { true },
+    /** Delay between automatic cycles; tests shorten it. */
+    val autoIntervalMs: Long = AUTO_INTERVAL_MS,
     /** True while the note is dirty, so a remote change waits for the next cycle. */
     val isPathBusy: (String) -> Boolean = { false },
     val excludedPrefixes: () -> List<String> = { emptyList() },
@@ -264,7 +266,7 @@ class SyncEngine(
         scope.launch {
             val retry = memoryPaused || memoryCooling
             if (retry) clearMemoryHold()
-            schedule(if (retry) 0L else AUTO_INTERVAL_MS)
+            schedule(if (retry) 0L else options.autoIntervalMs)
         }
     }
 
@@ -373,6 +375,8 @@ class SyncEngine(
             forgetSession()
         } finally {
             leaving = false
+            // A failed delete keeps the session: the cycle and timer that stopped meanwhile must run again.
+            if (session != null) schedule(options.autoIntervalMs)
         }
         log("info", "Konto und alle Daten auf dem Server gelöscht.")
     }
@@ -392,6 +396,7 @@ class SyncEngine(
             forgetSession()
         } finally {
             leaving = false
+            if (session != null) schedule(options.autoIntervalMs)
         }
         log("info", "Signed out. Notes stay on this device.")
     }
@@ -513,7 +518,7 @@ class SyncEngine(
             if (reason != "timer" || pushed.uploads > 0 || pushed.deletes > 0 || conflicts > 0) {
                 log("info", "Sync finished (${pushed.uploads} uploaded, ${pushed.deletes} deleted${if (conflicts > 0) ", $conflicts conflict(s)" else ""}).")
             }
-            schedule(AUTO_INTERVAL_MS)
+            schedule(options.autoIntervalMs)
         } catch (_: OutOfMemoryError) {
             memoryFailure()
         } catch (_: SyncStopException) {
@@ -525,7 +530,7 @@ class SyncEngine(
             }
             publish(state.value.copy(status = if (session != null) SyncStatus.IDLE else state.value.status, progress = null, error = null, pendingLocal = 0))
             log("info", "Sync stopped.")
-            if (!leaving) schedule(AUTO_INTERVAL_MS)
+            if (!leaving) schedule(options.autoIntervalMs)
         } catch (error: kotlinx.coroutines.CancellationException) {
             // The cycle was stopped (app closed, engine disposed). That is neither a failure nor offline.
             publish(state.value.copy(status = SyncStatus.IDLE, progress = null, error = null))
@@ -1515,7 +1520,7 @@ class SyncEngine(
                 cycleJob = kotlin.coroutines.coroutineContext[Job]
                 try { syncNowOnEngine("timer") } finally { if (cycleJob === kotlin.coroutines.coroutineContext[Job]) cycleJob = null }
             }
-            else if (!disposed) schedule(AUTO_INTERVAL_MS)
+            else if (!disposed) schedule(options.autoIntervalMs)
         }
     }
 
