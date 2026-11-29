@@ -83,7 +83,7 @@ const runCombo = async (language, theme, onboarding = false) => {
   fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
     version: 3,
     vaultPath: vault,
-    settings: { uiLanguage: language, theme, autoCheckUpdates: false, autoDownloadUpdates: false },
+    settings: { uiLanguage: language, theme, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0' },
     onboarding: { version: 1, completed: !onboarding },
   }, null, 2)}\n`, { mode: 0o600 })
 
