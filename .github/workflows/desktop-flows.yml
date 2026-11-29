@@ -26,6 +26,9 @@ on:
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
       - 'fanotes/scripts/check-bughunt-4.mjs'
+      - 'fanotes/scripts/check-hyprland-theme.mjs'
+      - 'fanotes/scripts/check-theme-contrast.cjs'
+      - 'fanotes/scripts/theme-screenshots.mjs'
       - 'fanotes/src/themeControls.css'
       - 'fanotes/src/lib/editorFindBar.ts'
       - 'fanotes/scripts/electron-test-stub.cjs'
@@ -95,6 +98,10 @@ jobs:
         run: npm run check:editor-find
       - name: Theme consistency (no new hard-coded colours)
         run: npm run check:theme-consistency
+      - name: Desktop (Hyprland) scheme (unit tests for every palette source, contrast)
+        run: npm run check:hyprland-theme-unit && npm run check:themes
+      - name: Desktop (Hyprland) scheme in the real app (live switch of Omarchy theme and Lua dotfiles)
+        run: npm run check:hyprland-theme || { echo "::warning::hyprland theme check failed once; retrying"; npm run check:hyprland-theme; }
       - name: Bug hunt 4 regressions (sync vault binding, per-vault lists, PDF rotation, add-on lockdown in a real worker)
         run: FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4 || { echo "::warning::bughunt 4 check failed once; retrying"; FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4; }
       - name: Find and replace in a note (floating bar stays in view, shortcuts, one undo step)

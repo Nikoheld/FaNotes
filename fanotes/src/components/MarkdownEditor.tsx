@@ -15,6 +15,7 @@ import {
   indentWithTab,
 } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
+import { desktopThemeUsable, useDesktopTheme } from '../lib/desktopTheme'
 import { foldKeysForLines, linesForFoldKeys, recallHeadingFolds, rememberHeadingFolds } from '../lib/headingFolds'
 import {
   bracketMatching,
@@ -1773,7 +1774,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   const autocorrectEnabledRef = useRef(autocorrectEnabled)
   autocorrectEnabledRef.current = autocorrectEnabled
   const systemDark = useSystemDarkMode()
-  const resolvedTheme = settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
+  const desktopTheme = useDesktopTheme()
+  const resolvedTheme = settings.theme === 'hyprland'
+    ? (desktopThemeUsable(desktopTheme) ? (desktopTheme.dark ? 'dark' : 'light') : (systemDark ? 'dark' : 'light'))
+    : settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
   const dark = !paperMode && resolvedTheme !== 'light' && resolvedTheme !== 'sepia' && resolvedTheme !== 'snow'
 
   const compartments = useMemo(
