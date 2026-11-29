@@ -45,3 +45,6 @@ Thumbs.db
 /.scratch/
 /android/.kotlin/
 fanotes/dist-writing/
+
+# Local build/test caches
+.fanotes-build-cache/

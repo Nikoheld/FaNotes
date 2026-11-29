@@ -130,7 +130,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
         ])
         if (!alive) return
         setStoryFiles(project.files)
-        const recovery = recoverJournal(path, project)
+        const recovery = recoverJournal(path, project, writerId())
         const doc = makeDoc(recovery.manifest, recovery.scenes)
         const saved = (() => { try { return JSON.parse(localStorage.getItem(`fanotes.writing.caret:${path}`) ?? 'null') as Pos | null } catch { return null } })()
         const next = new WritingController(makeDoc(project.manifest, project.scenes), writerId(), saved ? caret(saved) : undefined)
@@ -908,7 +908,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     const now = Date.now()
     const coalesce = lastPatch.current?.key === key && now - lastPatch.current.at < 1500
     lastPatch.current = { key, at: now }
-    controller.replaceDoc(makeDoc({ ...current.manifest, binder }, current.scenes), !coalesce)
+    controller.replaceDoc(makeDoc({ ...current.manifest, binder }, current.scenes), true, coalesce)
   }
   const moveBinderNode = (id: string, targetId: string, position: DropPosition) => {
     if (!controller) return

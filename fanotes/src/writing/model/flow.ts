@@ -51,8 +51,8 @@ export const visibleParagraphs = (scene: Scene) => scene.paragraphs.filter((para
 export const buildFlow = (manifest: StoryManifest, scenes: Map<string, Scene>): FlowBlock[] => {
   const blocks: FlowBlock[] = []
   const sceneBreak = manifest.page.sceneBreak
-  const walk = (nodes: BinderNode[], chapterId: string | null, chapterTitle: string) => {
-    let scenesInChapter = 0
+  // `count`: scenes placed so far in the chapter; folders inside it share the counter of the level that holds them.
+  const walk = (nodes: BinderNode[], chapterId: string | null, chapterTitle: string, count = { scenes: 0 }) => {
     for (const node of nodes) {
       if (node.exclude) continue
       if (node.kind === 'part' || node.kind === 'chapter') {
@@ -69,16 +69,16 @@ export const buildFlow = (manifest: StoryManifest, scenes: Map<string, Scene>): 
           chapterStart: true,
         })
         walk(node.children ?? [], node.id, node.title)
-        scenesInChapter = 0
+        count.scenes = 0
         continue
       }
       if (node.kind === 'folder') {
-        walk(node.children ?? [], chapterId, chapterTitle)
+        walk(node.children ?? [], chapterId, chapterTitle, count)
         continue
       }
       const scene = scenes.get(node.id)
       if (!scene) continue
-      if (scenesInChapter > 0) {
+      if (count.scenes > 0) {
         blocks.push({
           key: breakKey(scene.id),
           ref: { kind: 'break', sceneId: scene.id },
@@ -92,7 +92,7 @@ export const buildFlow = (manifest: StoryManifest, scenes: Map<string, Scene>): 
           chapterStart: false,
         })
       }
-      scenesInChapter += 1
+      count.scenes += 1
       let first = true
       for (const paragraph of visibleParagraphs(scene)) {
         const previous = blocks[blocks.length - 1]
