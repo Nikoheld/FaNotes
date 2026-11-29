@@ -270,7 +270,8 @@ import { normalizePaperStyle } from './lib/paperStyles'
 import { clampPaperSquareMm, paperSheetPx, paperSquarePx } from './lib/paperSquare'
 import { clampSheetPlacement, measurePaperFrame, placementAround, markFreshSheetImage } from './lib/sheetImage'
 import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, type PaperViewStore } from './lib/paperView'
-import { flushPaperViewMemory, loadPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
+import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
+import { flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
 import { diagnosticLog } from './lib/bugReport'
 import { configureDiagnostics, recordFeature, setDiagnosticsVault } from './lib/diagnosticsClient'
 import { startStallMonitor, trackActivity } from './lib/stallMonitor'
@@ -4369,6 +4370,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const remapWorkspacePaths = useCallback((from: string, to: string) => {
     movedPathsRef.current.delete(to)
     movedPathsRef.current.set(from, { to, at: Date.now() })
+    remapSavedPaperViewMemory(from, to)
+    remapSavedPdfTurns(from, to)
     setSplitPath((current) => (current ? remapPath(current, from, to) ?? current : current))
     const nextHistory = remapNoteHistory(noteHistoryRef.current, from, to)
     noteHistoryRef.current = nextHistory

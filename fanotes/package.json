@@ -324,6 +324,8 @@
     "check:spell-wasm-parity": "node scripts/check-spell-wasm-parity.mjs",
     "check:paper-view-memory": "node scripts/check-paper-view-memory.mjs",
     "check:pdf-camera": "node scripts/check-pdf-camera.mjs",
+    "check:pdf-turn-restart": "node scripts/check-pdf-turn-restart.mjs",
+    "check:pdf-reading-spot": "node scripts/check-pdf-reading-spot.mjs",
     "check:document-open": "node scripts/check-document-open.mjs",
     "check:ink-stable": "node scripts/check-ink-stable.mjs",
     "check:bug-text-shift": "node scripts/check-bug-text-shift.mjs",

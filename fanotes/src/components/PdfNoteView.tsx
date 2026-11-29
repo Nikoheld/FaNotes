@@ -78,6 +78,7 @@ import {
   zoomFactorFromPinchWheel,
 } from '../lib/paperView'
 import { loadPaperViewMemory, recallPaperView } from '../lib/paperViewMemory'
+import { loadPdfTurn, savePdfTurn } from '../lib/pdfTurnMemory'
 import { loadPdfReadingSpot, pdfScrollDeltaForSpot, pdfSpotFromBoxes, savePdfReadingSpot } from '../lib/pdfReadingSpot'
 import { bindHandGestures, pinchFactorFromWheel, shouldTakeSheetZoom } from '../../../src/lib/handGestures'
 import { usePaperView } from './PaperView'
@@ -719,7 +720,7 @@ export function PdfNoteView({
     setToolbarHost((current) => (current === live ? current : live))
   })
   const [pageDraft, setPageDraft] = useState('1')
-  const [rotation, setRotation] = useState(0)
+  const [rotation, setRotation] = useState(() => loadPdfTurn(path))
   const [frame, setFrame] = useState<PdfFrame | null>(() => knownPdfFrame(path, frameMode))
   const legacyFrame = frame === 'legacy'
   // The document is adopted only once the frame is known, so no page is laid out in the wrong frame.
@@ -875,7 +876,8 @@ export function PdfNoteView({
     setOcrRunning(false)
     pdfIdentityRef.current = null
     setSidebar('none')
-    setRotation(0)
+    // The turn the user left this note in; set in this layout effect, before the first paint.
+    setRotation(loadPdfTurn(path))
     setZoomMode('fit-width')
     setScale(1)
     // Decided once the document is in the DOM (see the layout effect below):
@@ -1545,7 +1547,9 @@ export function PdfNoteView({
       onSideLayout?.(null)
       await beforeSideRelayout()
     }
-    setRotation((value) => (value + 90) % 360)
+    const next = (rotation + 90) % 360
+    setRotation(next)
+    savePdfTurn(path, next)
   }
 
   // Every page has a thumbnail. Only the first 80 used to, so pages 81 and on
