@@ -61,7 +61,7 @@ source=(
 noextract=("${_archive}")
 sha256sums=(
   'SKIP'
-  '8eeb96bfe7915338a03cded93f47ef5bb79880953747c9964538e50343f8817a'
+  '271ed63abd115cf66e889f8fc932793c307a3eb604a8d58d983ab878a828df4e'
   '37a77c21f0c1e6e9f5a781ec91a405bf4667a7b3fd7a93c635999d2636fc366d'
   '231edceb1f4fba5805df054ce554285a10532b2ea33370b8f42e53e222a03d09'
 )
@@ -101,6 +101,19 @@ EOF
   chmod 755 "${pkgdir}/usr/bin/fanotes"
   install -Dm644 "${srcdir}/fanotes.desktop" \
     "${pkgdir}/usr/share/applications/fanotes.desktop"
+  # `.fnsearch` search files of FaNotes: plain text for Tracker, Baloo and Recoll (the app writes them, see
+  # "In der Systemsuche anzeigen"). Opening one starts FaNotes, which jumps to the real note.
+  install -Dm644 /dev/stdin "${pkgdir}/usr/share/mime/packages/application-x-fanotes-search.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-fanotes-search">
+    <comment>FaNotes search index</comment>
+    <comment xml:lang="de">FaNotes-Suchindex</comment>
+    <sub-class-of type="text/plain"/>
+    <glob pattern="*.fnsearch"/>
+  </mime-type>
+</mime-info>
+XML
   install -Dm644 "${srcdir}/fanotes.svg" \
     "${pkgdir}/usr/share/icons/hicolor/scalable/apps/fanotes.svg"
   install -Dm644 "${srcdir}/LICENSE" \

@@ -1,0 +1,51 @@
+name: System search
+
+# Windows Search, GNOME Shell, KRunner, rofi and file indexers: the deep-link and sidecar rules, the headless
+# `--search` CLI, the D-Bus search provider and KRunner runner (on a private session bus, including activation
+# from the generated .service files) and, on Windows, the real registry entries of the .fnsearch handler.
+# Pure Node: no Electron download, no build. Never builds or publishes a release.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/electron/os-search*.cjs'
+      - 'fanotes/electron/dbus-lite.cjs'
+      - 'fanotes/electron/protocol-handler.cjs'
+      - 'fanotes/build/installer.nsh'
+      - 'fanotes/scripts/check-os-search-windows.cjs'
+      - 'fanotes/packaging/**'
+      - '.github/workflows/os-search.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends dbus libglib2.0-bin
+      - run: node --test electron/os-search.test.cjs
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      # NSIS entries as text, reg.exe command lines, the default index scope.
+      - run: node --test electron/os-search.test.cjs
+      # Real registry: register, read back through HKEY_CLASSES_ROOT (what Windows Search reads), unregister.
+      - run: node scripts/check-os-search-windows.cjs

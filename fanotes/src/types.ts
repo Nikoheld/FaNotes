@@ -136,6 +136,8 @@ export type AppSettings = {
   mcpWriteAccess: boolean
   mcpHttpEnabled: boolean
   mcpExcludedFolders: string
+  /** Desktop: keep plain-text search files of the notes for Windows Search, GNOME, KRunner, rofi and file indexers. */
+  osSearchEnabled: boolean
   /** Upload the personal handwriting model as its own encrypted file. */
   syncHandwritingModel: boolean
   /** Also synchronise the local note-history folder. */
@@ -326,6 +328,26 @@ export type UpdateState = {
   /** The user chose "install when FaNotes closes" for this session. */
   installOnQuitRequested?: boolean
   background?: BackgroundUpdateInfo | null
+}
+
+export type OsSearchUnit = { kind: string; source: string; page?: number; text: string }
+export type OsSearchPayload = {
+  upserts?: Array<{ path: string; title: string; units: OsSearchUnit[] }>
+  removes?: string[]
+  /** Every document path of the index: sidecars of other paths are deleted. */
+  keep?: string[]
+}
+export type OsSearchSetupResult = { platform: string; files: string[]; scriptsPath: string; hint: string }
+export type OsSearchStatus = {
+  supported: boolean
+  platform: string
+  enabled: boolean
+  folder: string
+  count: number
+  integrated: boolean
+  scriptsPath: string
+  hint: string
+  warning: '' | 'cloud' | 'not-indexed'
 }
 
 export type BackgroundUpdateResult = 'installing' | 'staged' | 'up-to-date' | 'available' | 'metered' | 'busy' | 'blocked' | 'error'
@@ -924,6 +946,12 @@ export type FaNotesApi = {
   onShareOpen?: (callback: (id: string) => void) => () => void
   /** Desktop only: the share id a fanotes://share/<id> link started FaNotes with, once ('' when none). */
   takePendingShareOpen?: () => Promise<string>
+  /** A fanotes://open link or search-index file asked for this note (vault-relative path, already checked by the main process). */
+  onNoteOpen?: (callback: (path: string) => void) => () => void
+  takePendingNoteOpen?: () => Promise<string>
+  syncOsSearch?: (payload: OsSearchPayload) => Promise<{ changed: number; total: number; off?: boolean }>
+  setupOsSearch?: () => Promise<OsSearchSetupResult>
+  getOsSearchStatus?: () => Promise<OsSearchStatus>
   platform: string
 }
 
