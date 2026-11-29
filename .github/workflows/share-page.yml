@@ -16,6 +16,8 @@ on:
       - 'fanotes/public/share/**'
       - 'fanotes/electron/protocol-handler.cjs'
       - 'fanotes/scripts/check-share-page-live.mjs'
+      - 'fanotes/scripts/check-share-pdf-pages.mjs'
+      - 'fanotes/scripts/lib/desktop-flow.mjs'
       - 'fanotes/scripts/check-share-protocol.mjs'
       - '.github/workflows/share-page.yml'
   workflow_dispatch:
@@ -47,3 +49,8 @@ jobs:
           PLAYWRIGHT_CORE: ${{ runner.temp }}/pw/node_modules/playwright-core/index.mjs
           CHROMIUM: /usr/bin/google-chrome
         run: node fanotes/scripts/check-share-page-live.mjs
+      - name: Long PDF in the share page (every page laid out, near ones painted)
+        env:
+          PLAYWRIGHT_CORE: ${{ runner.temp }}/pw/node_modules/playwright-core/index.mjs
+          CHROMIUM: /usr/bin/google-chrome
+        run: node fanotes/scripts/check-share-pdf-pages.mjs

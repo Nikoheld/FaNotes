@@ -603,6 +603,17 @@ class NoteStore(
     fun storeImageWorksheet(fileName: String, bytes: ByteArray, mime: String): StoredWorksheet =
         storeWorksheet(fileName, bytes, mime)
 
+    /**
+     * Attaches a stored worksheet to the note at [path] on disk. Used when the import finished after the user
+     * switched to another note: the result belongs to the note it was started for, never to the one on screen.
+     * Returns the saved note.
+     */
+    fun attachWorksheetOnDisk(path: String, worksheetId: String): OpenNote {
+        val note = readNote(path)
+        val next = ch.fasrv.fanotes.famd.attachWorksheet(note.markdown, worksheetId)
+        return save(note, note.document, next)
+    }
+
     /** Deletes the worksheet JSON and its image or PDF, and nothing else in the vault. */
     fun deleteWorksheet(id: String) {
         val record = worksheetRecordPath(id) ?: return

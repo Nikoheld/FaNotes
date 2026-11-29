@@ -104,6 +104,8 @@ export type FileTreeProps = {
   onOfficeReconvert?: (relativePath: string) => MaybePromise
   onOfficeShowPdf?: (relativePath: string) => MaybePromise
   onDuplicate?: (relativePath: string) => MaybePromise
+  /** Opens the searchable "Verschieben nach …" dialog for these entries. */
+  onMoveTo?: (relativePaths: string[]) => void
   /** Copies a folder with everything in it (desktop only). */
   onDuplicateFolder?: (relativePath: string) => MaybePromise
   onCopyWikiLink?: (relativePath: string) => MaybePromise
@@ -301,6 +303,7 @@ export const FileTree = memo(function FileTree({
   onOfficeReconvert,
   onOfficeShowPdf,
   onDuplicate,
+  onMoveTo,
   onDuplicateFolder,
   onCopyWikiLink,
   onCopyPath,
@@ -1263,6 +1266,7 @@ export const FileTree = memo(function FileTree({
       {selected.size > 1 && (
         <div className="file-tree__selection-bar" role="toolbar" aria-label="Auswahl">
           <span>{uiText(`${selected.size} ausgewählt`, `${selected.size} selected`)}</span>
+          {onMoveTo && <button type="button" onClick={() => onMoveTo([...selected])}><FolderInput aria-hidden="true" size={14} /> Verschieben nach …</button>}
           <button type="button" onClick={() => void requestTrashSelection()}><Trash2 aria-hidden="true" size={14} /> Papierkorb</button>
           <button type="button" aria-label="Auswahl aufheben" title="Auswahl aufheben (Esc)" onClick={clearSelection}><X aria-hidden="true" size={14} /></button>
         </div>
@@ -1471,6 +1475,20 @@ export const FileTree = memo(function FileTree({
               )}
               <span className="file-tree__menu-separator" role="separator" />
             </>
+          )}
+          {onMoveTo && (
+            <button
+              onClick={() => {
+                const path = contextMenu.entry.relativePath
+                setContextMenu(null)
+                onMoveTo(selected.size > 1 && selected.has(path) ? [...selected] : [path])
+              }}
+              role="menuitem"
+              type="button"
+            >
+              <FolderInput aria-hidden="true" size={15} />
+              Verschieben nach …
+            </button>
           )}
           {(onDuplicate || onDuplicateFolder || onCopyWikiLink || onCopyPath) && (
             <>
