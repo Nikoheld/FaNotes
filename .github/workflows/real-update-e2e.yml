@@ -18,8 +18,6 @@ name: Real update e2e
 # updated app starts and stays up for 30 s, and no failedInstall /
 # install-attempt marker is left behind.
 on:
-  push:
-    branches: [ci/real-update-e2e]  # TEMP: first dispatch before the file is on main
   workflow_dispatch:
     inputs:
       from_version:
