@@ -60,7 +60,7 @@ export const createProfile = (prefix, extraSettings = {}) => {
   fs.writeFileSync(path.join(profile.userData, 'config.json'), `${JSON.stringify({
     version: 3,
     vaultPath: profile.vault,
-    settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true, ...extraSettings },
+    settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true, whatsNewSeenVersion: '9999.0.0', ...extraSettings },
     onboarding: { version: 1, completed: true },
   }, null, 2)}\n`, { mode: 0o600 })
   profile.answerDialogs = (answers) => fs.writeFileSync(profile.dialogs, JSON.stringify(answers))
