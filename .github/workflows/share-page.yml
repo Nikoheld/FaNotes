@@ -1,0 +1,45 @@
+name: Share page
+
+# The public share page (fanotes-site/public/share): "In der Desktop-App bearbeiten" launches fanotes://share/<id>
+# and falls back to the install gate, the browser view follows live edits through /watch (and re-reads on older
+# servers), and English visitors get the page chrome translated but never the note. Against a fake share API in
+# headless Chrome; also the strict deep-link parser and the site catalogue stability. Never deploys.
+on:
+  pull_request:
+    paths:
+      - 'fanotes-site/public/share/**'
+      - 'fanotes-site/public/i18n/share.en.json'
+      - 'fanotes-site/public/fanotes-i18n.js'
+      - 'fanotes-site/scripts/check-i18n-stability.mjs'
+      - 'fanotes/public/share/**'
+      - 'fanotes/electron/protocol-handler.cjs'
+      - 'fanotes/scripts/check-share-page-live.mjs'
+      - 'fanotes/scripts/check-share-protocol.mjs'
+      - '.github/workflows/share-page.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  page:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: The app ships the site's share page unchanged
+        run: diff -r fanotes/public/share fanotes-site/public/share
+      - name: playwright-core
+        run: npm install --prefix "$RUNNER_TEMP/pw" --no-save --no-audit --no-fund playwright-core@1.65.0
+      - name: Deep-link parser and AppImage URL handler
+        run: node fanotes/scripts/check-share-protocol.mjs
+      - name: Site catalogues stay stable
+        run: node fanotes-site/scripts/check-i18n-stability.mjs
+      - name: Share page in Chrome
+        env:
+          PLAYWRIGHT_CORE: ${{ runner.temp }}/pw/node_modules/playwright-core/index.mjs
+          CHROMIUM: /usr/bin/google-chrome
+        run: node fanotes/scripts/check-share-page-live.mjs

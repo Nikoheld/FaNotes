@@ -57,6 +57,7 @@ const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry } = require('./fs-retry.cjs')
 const { isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
+const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
 const { defaultPenOnlyForPlatform } = require('./ink-defaults.cjs')
 const officeConvert = require('./office-convert.cjs')
 const officeEngines = require('./office-engines.cjs')
@@ -422,6 +423,7 @@ const IPC = Object.freeze({
   openExternal: 'fanotes:open-external',
   beforeClose: 'fanotes:before-close',
   shareOpen: 'fanotes:share-open',
+  shareOpenPending: 'fanotes:share-open-pending',
   vaultChanged: 'fanotes:vault-changed',
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
@@ -3670,7 +3672,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$)/
+const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -4290,6 +4292,16 @@ function registerIpcHandlers() {
   handle(IPC.diagnosticsPreview, async () => { await ensureBootstrap(); return diagnosticsService()?.preview() ?? null })
   handle(IPC.diagnosticsResetId, async () => diagnosticsService()?.resetInstallId() ?? '')
   handle(IPC.diagnosticsDeleteRemote, async () => diagnosticsService()?.deleteRemote((url) => net.fetch(url, { method: 'DELETE', redirect: 'error', cache: 'no-store', credentials: 'omit' })) ?? false)
+
+  // A link that started FaNotes waits here until the renderer asks, so a late listener does not miss it.
+  handle(IPC.shareOpenPending, (event) => {
+    if (!isTrustedIpcSender(event)) return ''
+    // From now on the renderer listens, so later links are pushed to it directly.
+    shareOpenListening = true
+    const id = pendingShareOpenId
+    pendingShareOpenId = ''
+    return id
+  })
 
   ipcMain.on(IPC.rendererReady, (event) => {
     if (!isTrustedIpcSender(event)) return
@@ -7170,14 +7182,14 @@ async function createWindow() {
 
 let pendingShareOpenId = ''
 
-const shareOpenIdFromArgv = (argv) => {
-  const joined = Array.isArray(argv) ? argv.join(' ') : ''
-  const match = /fanotes:\/\/share\/([a-f0-9]{32})/iu.exec(joined)
-  return match ? match[1].toLowerCase() : ''
-}
+// Only an argument that is exactly fanotes://share/<32 hex> counts (protocol-handler.cjs).
+const shareOpenIdFromArgv = (argv) => shareIdFromArgv(argv)
+
+/** Set once the renderer took the pending link (its listener exists); before that a link waits for it. */
+let shareOpenListening = false
 
 const deliverShareOpen = () => {
-  if (!pendingShareOpenId || !mainWindow || mainWindow.isDestroyed()) return
+  if (!shareOpenListening || !pendingShareOpenId || !mainWindow || mainWindow.isDestroyed()) return
   const id = pendingShareOpenId
   pendingShareOpenId = ''
   mainWindow.webContents.send(IPC.shareOpen, id)
@@ -7234,6 +7246,12 @@ if (!app.requestSingleInstanceLock()) {
     // Dev, portable and --user-data-dir/test runs must not re-point it.
     if (shouldRegisterProtocolClient()) {
       try { app.setAsDefaultProtocolClient('fanotes') } catch { /* the installed package registers the protocol on release */ }
+      // An AppImage has no installed .desktop file for xdg to point at: register a hidden URL handler for it.
+      if (process.platform === 'linux' && process.env.APPIMAGE) {
+        setTimeout(() => {
+          void registerLinuxUrlHandler({ appImagePath: process.env.APPIMAGE, home: os.homedir(), dataHome: process.env.XDG_DATA_HOME })
+        }, 5_000).unref?.()
+      }
     }
     installModelProtocol()
     installSecurityPolicy()

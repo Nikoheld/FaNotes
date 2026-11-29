@@ -6,13 +6,14 @@ GenericName=Markdown Notes
 GenericName[de]=Markdown-Notizen
 Comment=Local Markdown notes with handwriting recognition
 Comment[de]=Lokale Markdown-Notizen mit Handschrifterkennung
-Exec=fanotes --ozone-platform=x11 --ozone-platform-hint=x11
+Exec=fanotes --ozone-platform=x11 --ozone-platform-hint=x11 %U
 TryExec=fanotes
 Icon=fanotes
 Terminal=false
 Categories=Education;Office;Utility;
 Keywords=Markdown;Notes;School;Handwriting;Tablet;Math;
 Keywords[de]=Markdown;Notizen;Schule;Handschrift;Tablet;Mathematik;
+MimeType=x-scheme-handler/fanotes;
 StartupNotify=true
 StartupWMClass=fanotes
 X-GNOME-SingleWindow=true
