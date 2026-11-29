@@ -179,3 +179,9 @@ button.share-choice-link {
   font: 0.95rem/1.4 var(--font-sans);
 }
 .share-presence-label { font-weight: 650; }
+
+/* PDF notes and pictures */
+.share-page.is-pdf { background: #e9e6df; }
+.share-pdf-page { position: absolute; z-index: 0; overflow: hidden; background: #fff; box-shadow: 0 1px 3px rgba(32, 34, 43, .18); }
+.share-pdf-canvas { display: block; width: 100%; height: 100%; }
+.share-image { display: block; max-width: 100%; height: auto; margin: 0 auto; border-radius: 6px; box-shadow: 0 1px 3px rgba(32, 34, 43, .18); }

@@ -143,7 +143,7 @@ export const sanitizeScene = (value: unknown, expectedId?: string): Scene | null
     for (const [cid, entry] of Object.entries(rawComments).slice(0, 5000)) {
       const note = record(entry)
       if (!isId(cid) || !note) continue
-      comments[cid] = { id: cid, author: text(note.author, 80), at: text(note.at, 40), text: text(note.text, 20_000), ...(note.resolved === true ? { resolved: true } : {}) }
+      comments[cid] = { id: cid, author: text(note.author, 80), at: text(note.at, 40), text: text(note.text, 20_000), ...(note.resolved === true ? { resolved: true } : {}), ...(note.deleted === true ? { deleted: true } : {}) }
     }
   }
   if (!paragraphs.some((paragraph) => !paragraph.deleted)) {

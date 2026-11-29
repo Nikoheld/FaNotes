@@ -114,7 +114,9 @@ async function resolveInsideVault(root, notePath, fsp) {
 // ── text ────────────────────────────────────────────────────────────────────
 
 /** Lower case, no diacritics, ß -> ss. */
-const fold = (text) => String(text ?? '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase().replace(/ß/gu, 'ss')
+const foldBase = (text) => String(text ?? '').normalize('NFKD').replace(/\p{M}+/gu, '').toLowerCase().replace(/ß/gu, 'ss')
+/** Like the in-app search (docSearch/text.ts): the "e" of the German digraphs ae/oe/ue is dropped, so "Mueller" finds "Müller". */
+const fold = (text) => foldBase(text).replace(/(?<=[aou])e/gu, '')
 const tokenize = (text) => fold(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean)
 
 const parseExcluded = (value) => {
@@ -137,15 +139,30 @@ const isExcludedPath = (notePath, excluded) => {
 
 const shortHash = (value, length = 8) => crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, length)
 
+const MAX_NAME_BYTES = 150
+
+/** `text` cut at whole characters so that its UTF-8 form has at most `limit` bytes. */
+function cutBytes(text, limit) {
+  let bytes = 0
+  let out = ''
+  for (const char of text) {
+    bytes += Buffer.byteLength(char)
+    if (bytes > limit) break
+    out += char
+  }
+  return out
+}
+
 /** A title that is safe as a file name on Windows and Linux and still readable in the OS search. */
 function readableName(title) {
-  const cleaned = String(title ?? '')
+  const capped = String(title ?? '')
     .normalize('NFC')
     .replace(/[\u0000-\u001f\u007f\\/:*?"<>|]+/gu, ' ')
     .replace(/\s+/gu, ' ')
     .replace(/^[.\s]+|[.\s]+$/gu, '')
-    .slice(0, 80)
-    .trim()
+  const named = Array.from(capped).slice(0, 80).join('')
+  // File systems limit names by bytes (255 on Linux), and a CJK character takes three: cap the title, not the suffixes.
+  const cleaned = cutBytes(named, MAX_NAME_BYTES).replace(/^[.\s]+|[.\s]+$/gu, '')
   return RESERVED_DEVICE.test(cleaned) ? `_${cleaned}` : cleaned || 'Notiz'
 }
 
@@ -154,7 +171,7 @@ const sidecarFileName = (title, notePath) => `${readableName(title)} (${shortHas
 
 const KIND_LABEL = { note: 'Text', ink: 'Handschrift', 'pdf-page': 'PDF', worksheet: 'Arbeitsblatt', annotations: 'Anmerkungen', scene: 'Szene', bible: 'Bibel' }
 
-const oneLine = (text) => String(text ?? '').replace(/[\r\n\t]+/gu, ' ').trim()
+const oneLine = (text) => String(text ?? '').replace(/[\r\n\t\u0085\u2028\u2029]+/gu, ' ').trim()
 
 /**
  * The text of one sidecar. Header lines first (a fixed, parseable block), then the note text in sections.
@@ -273,9 +290,14 @@ function searchEntries(entries, query, limit = 20) {
 function originalOffset(body, target) {
   let folded = 0
   let index = 0
+  let last = ''
   for (const char of body) {
     if (folded >= target) return index
-    folded += fold(char).length
+    for (const piece of foldBase(char)) {
+      if (piece === 'e' && (last === 'a' || last === 'o' || last === 'u')) { last = piece; continue }
+      folded += 1
+      last = piece
+    }
     index += char.length
   }
   return index

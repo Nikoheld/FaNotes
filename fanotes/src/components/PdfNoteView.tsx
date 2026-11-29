@@ -1352,6 +1352,8 @@ export function PdfNoteView({
       find.openBar(undefined, undefined, true)
       return
     }
+    // The thumbnail and outline lists, selects and sliders keep their own arrow / Page / Home / End keys.
+    if (target.closest('.pdf-note-sidebar, select, [role="listbox"], [role="slider"], [role="menu"]')) return
     if (event.key === 'PageDown' || event.key === 'ArrowDown') {
       event.preventDefault()
       scrollToPage(currentPage + 1)

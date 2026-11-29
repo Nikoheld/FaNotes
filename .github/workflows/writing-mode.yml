@@ -21,6 +21,8 @@ on:
       - 'fanotes-site/share-*.mjs'
       - 'fanotes-site/vendor/**'
       - 'fanotes/scripts/check-public-share-live.mjs'
+      - 'fanotes/scripts/check-share-files.mjs'
+      - 'fanotes/src/components/useLiveTextFields.ts'
       - 'fanotes/src/components/useLiveNote.ts'
       - 'fanotes/src/lib/docSearch/**'
       - 'fanotes/src/lib/htmlToMarkdown.ts'
@@ -80,6 +82,7 @@ jobs:
       - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-live-collab-ink.mjs
       - run: node scripts/check-public-share-live.mjs
+      - run: node scripts/check-share-files.mjs
       - run: node scripts/check-doc-search.mjs
       - run: node scripts/check-html-paste.mjs
       - run: node scripts/check-vault-stats.mjs
