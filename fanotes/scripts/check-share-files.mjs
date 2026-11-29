@@ -149,6 +149,19 @@ try {
   const stoppedWithoutKey = await fetch(`${origin}/api/v1/share/${record.id}`, { method: 'DELETE' })
   ok('nobody without the owner key stops the share', stoppedWithoutKey.status === 403)
 
+  // N1-SH1: the record is stored, then the file upload fails (too big, network): the owner key never reaches the
+  // share list, so the share would stay on the server with nobody able to stop it.
+  const failedId = 'c1'.repeat(16)
+  const seen = []
+  const watching = { exchange: async (request) => { const response = await share.createFetchSharePort().exchange(request); seen.push(`${request.method} ${response.status}`); return response } }
+  const failure = await share.publishShare({
+    entries, rootPath: 'Mathe/Blatt.pdf', mode: 'edit', port: watching, origin, vaultId: null, id: failedId,
+    uploadFiles: async () => { throw new Error('Die Datei ist zu groß.') },
+  }).then(() => null, (error) => error)
+  ok('a failed file upload fails the share', failure instanceof Error && failure.message.includes('Die Datei ist zu groß.'), String(failure?.message))
+  const leftover = await fetch(`${origin}/api/v1/share/${failedId}`)
+  ok('a share whose upload failed is not left on the server', leftover.status === 404 || leftover.status === 410, `${leftover.status} ${seen.join(', ')}`)
+
   // ── publicShareLive.ts: a bound PDF note that is not open ───────────────
   const pages = new Map()
   const written = []

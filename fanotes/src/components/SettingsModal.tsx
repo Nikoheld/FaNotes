@@ -1,3 +1,4 @@
+import { settingsSearchTargetAvailable } from '../lib/settingsSearch'
 import {
   Accessibility,
   BarChart3,
@@ -544,10 +545,11 @@ export function SettingsModal({
     if (!terms.length) return []
     return SETTINGS_SEARCH_ITEMS.filter((item) => {
       if (isWeb && item.section === 'senddata') return false
+      if (!settingsSearchTargetAvailable(item.target, Boolean(syncState?.account))) return false
       const haystack = normalizeSearch(`${item.label} ${item.detail} ${item.keywords}`)
       return terms.every((term) => haystack.includes(term))
     })
-  }, [isWeb, searchQuery])
+  }, [isWeb, searchQuery, syncState?.account])
   const openSearchResult = (result: SettingsSearchItem) => {
     setActive(result.section)
     setSearchQuery('')

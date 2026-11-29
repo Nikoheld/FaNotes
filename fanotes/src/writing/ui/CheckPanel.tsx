@@ -52,7 +52,7 @@ export function CheckPanel({ controller, assistant, settings, onSettings, autoco
   const style = settings.style
 
   const apply = (entry: (typeof found)[number], replacement: string) => {
-    controller.apply(commands.replaceInBlockRange(controller.state, entry.block.key, entry.issue.from, entry.issue.to, replacement, 'keep'), 'format')
+    controller.apply(commands.replaceInBlockRange(controller.state, entry.block.key, entry.issue.from, entry.issue.to, replacement, 'keep', entry.text), 'format')
   }
   const ignore = (entry: (typeof found)[number]) => setManifest({ ignored: [...new Set([...(manifest.ignored ?? []), issueSignature(entry.issue, entry.text)])] })
 

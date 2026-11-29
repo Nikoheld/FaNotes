@@ -4310,7 +4310,7 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 }
 @keyframes fanotes-find-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { .fanotes-find { animation: none; } }
-.fanotes-find__row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.fanotes-find__row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .fanotes-find.is-readonly .fanotes-find__replace { display: none; }
 .fanotes-find__field {
   flex: 1 1 140px;
@@ -5276,7 +5276,7 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
   .settings-backdrop { padding: 0; }
   .settings-modal { width: 100vw; height: 100dvh; grid-template-columns: 64px minmax(0, 1fr); }
   .settings-nav { padding: var(--set-3) var(--set-2); }
-  .settings-nav nav button { min-height: 44px; }
+  .settings-nav nav button, .settings-nav .settings-nav-group button { min-height: 44px; height: 44px; }
 }
 @media (max-height: 640px) {
   .settings-modal { height: calc(100dvh - 16px); }
@@ -5452,8 +5452,10 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .share-user-hint { font-size: 12.5px; color: var(--text-muted); margin: 6px 0; }
 .share-user-error { display: flex; align-items: center; gap: 5px; margin: 6px 0; font-size: 12.5px; color: var(--danger, #c0392b); }
 .share-user-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
-.share-user-list li { display: flex; align-items: center; gap: 8px; }
+.share-user-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.share-user-list li > span { min-width: 0; overflow-wrap: anywhere; }
 .share-user-list li small { color: var(--text-muted); margin-right: auto; }
+.share-user-list li button { flex: none; }
 
 /* ---- Polish pass: shared dialog/menu/notice rules (tokens in :root) ------------------------------------------ */
 /* One corner radius for every dialog shell (settings 20, add-on store 20, confirm 18, OneNote 17 before). */

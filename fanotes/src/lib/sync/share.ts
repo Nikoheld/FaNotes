@@ -922,7 +922,17 @@ export async function publishShare(input: {
     throw new Error(`Freigabe wurde nicht angenommen (${response.status}).`)
   }
   const upload = input.uploadFiles ?? (shareFileHooks ? (shared: SharePayload, key: string) => shareFileHooks!.upload(shared, key, origin) : null)
-  if (upload && payload.notes.some((note) => note.file)) await upload(payload, ownerKey)
+  if (upload && payload.notes.some((note) => note.file)) {
+    try {
+      await upload(payload, ownerKey)
+    } catch (error) {
+      // The record is stored but its owner key is only kept after this returns: nobody could stop the share,
+      // and a retry would make a second one. Take it back while the key is at hand.
+      const revoked = await input.port.exchange(buildShareRevoke(payload.id, origin, ownerKey)).then((answer) => answer.status < 400, () => false)
+      const reason = error instanceof Error && error.message ? error.message : 'Die Dateien konnten nicht hochgeladen werden.'
+      throw new Error(revoked ? reason : 'Die Dateien konnten nicht hochgeladen werden und die Freigabe konnte nicht zurückgenommen werden.')
+    }
+  }
   const record: ShareLinkRecord = {
     id: payload.id,
     link: shareViewUrl(payload.id, origin),

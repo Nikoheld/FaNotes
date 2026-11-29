@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
 const root = path.resolve(import.meta.dirname, '..')
-const output = path.join(root, 'dist')
+const output = process.env.FANOTES_PWA_DIST ? path.resolve(process.env.FANOTES_PWA_DIST) : path.join(root, 'dist')
 const runtimeModule = 'ort-wasm-simd-threaded.mjs'
 
 // ONNX Runtime resolves its ESM glue relative to the generated runtime chunk
@@ -55,6 +55,8 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return
   const url = new URL(request.url)
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/download/')) return
+  // Add-on registry and GitHub API proxies change between app releases, and an explicit no-cache request wants fresh data: never answer these from the cache.
+  if (/\\/addons-(?:registry|api)\\//u.test(url.pathname) || request.cache === 'no-cache' || request.cache === 'no-store' || request.cache === 'reload') return
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).then((response) => {
       // Only a good page becomes the offline shell; an error page must never replace it.

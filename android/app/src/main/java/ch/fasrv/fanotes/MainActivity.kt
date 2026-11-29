@@ -25,6 +25,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
@@ -1105,6 +1106,7 @@ fun FaNotesScreen(
                     onOpen = { model.openPath(it) },
                     onSync = { requestSync() },
                     onCreateNote = { createParent = model.defaultCreateFolder(); createNote = true },
+                    onQuickNote = { model.createNoteIn(model.defaultCreateFolder()) },
                     onCreateFolder = { createParent = ""; createFolder = true },
                     onImportPdf = onImportPdf,
                     onImportImage = onImportImage,
@@ -1708,8 +1710,9 @@ private fun collectFolders(nodes: List<VaultNode>): List<String> {
     return found
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun SidebarIconButton(label: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
+private fun SidebarIconButton(label: String, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, longClickLabel: String? = null, icon: @Composable () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -1718,7 +1721,14 @@ private fun SidebarIconButton(label: String, onClick: () -> Unit, icon: @Composa
         Modifier
             .size(LocalTouch.current.sidebarActionDp.dp)
             .hoverable(interaction)
-            .clickable(interactionSource = interaction, indication = null, onClickLabel = label, onClick = onClick),
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClickLabel = label,
+                onLongClickLabel = longClickLabel?.let { ui(it) },
+                onLongClick = onLongClick,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
       Box(
@@ -1894,6 +1904,7 @@ private fun VaultPane(
     onOpen: (String) -> Unit,
     onSync: () -> Unit,
     onCreateNote: () -> Unit,
+    onQuickNote: () -> Unit = {},
     onCreateFolder: () -> Unit,
     onImportPdf: () -> Unit,
     onImportImage: () -> Unit,
@@ -1972,7 +1983,7 @@ private fun VaultPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_GAP_DP.dp),
         ) {
-            SidebarIconButton("Neue Notiz", onCreateNote) {
+            SidebarIconButton("Neue Notiz", onCreateNote, onLongClick = onQuickNote, longClickLabel = "Schnellnotiz ohne Namen") {
                 Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_ICON_DP.dp))
             }
             SidebarIconButton("Neuer Ordner", onCreateFolder) {
@@ -2286,6 +2297,8 @@ private fun NoteRow(
     val actionsOpen = ch.fasrv.fanotes.desk.treeRowShowsActions(rowHovered, node.path == treeFocus)
     val accentHex = "#%06x".format(MaterialTheme.colorScheme.primary.toArgb() and 0xFFFFFF)
     val textHex = "#%06x".format(MaterialTheme.colorScheme.onSurface.toArgb() and 0xFFFFFF)
+    var menu by remember(node.path) { mutableStateOf(false) }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Row(
         Modifier
             .fillMaxWidth()
@@ -2483,6 +2496,7 @@ private fun NoteRow(
                             "scroll", "cancel" -> Unit
                             else -> {
                                 onDragStart(node.path, folder)
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                                 var moved = false
                                 var ended = false
                                 while (true) {
@@ -2497,6 +2511,11 @@ private fun NoteRow(
                                     }
                                 }
                                 if (ended && moved) onDragEnd() else onDragCancel()
+                                // A long press released without dragging opens the row actions (touch has no hover).
+                                if (ended && !moved) {
+                                    onTreeFocus(node.path)
+                                    menu = true
+                                }
                             }
                         }
                     }
@@ -2518,7 +2537,6 @@ private fun NoteRow(
             )
         }
         if (actionsOpen) {
-            var menu by remember(node.path) { mutableStateOf(false) }
             val local = pathIsSyncExcluded(node.path, localFolders)
             Box {
                 Icon(
@@ -3835,6 +3853,7 @@ private fun PageSurface(
                 when (tap) {
                     ch.fasrv.fanotes.input.FingerTapAction.UNDO -> if (model.canUndo) model.undo()
                     ch.fasrv.fanotes.input.FingerTapAction.REDO -> if (model.canRedo) model.redo()
+                    ch.fasrv.fanotes.input.FingerTapAction.RESET_ZOOM -> page.ink.resetZoomGesture()
                     ch.fasrv.fanotes.input.FingerTapAction.NONE -> Unit
                 }
             }

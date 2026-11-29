@@ -42,6 +42,8 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Karteikarte aus Auswahl | `src/App.tsx` | `id: 'flashcard-from-selection'` |
 | Lückenkarte aus Auswahl | `src/App.tsx` | `id: 'flashcard-cloze'` |
 | Duplicate a note (text, ink, links, worksheets) | `src/App.tsx` | `id: 'duplicate-note'` |
+| Move a note or folder to a searched folder (`Verschieben nach …`) | `src/App.tsx` | `id: 'move-note'` |
+| Quick capture to the Inbox note (Ctrl+Shift+N) | `src/App.tsx` | `id: 'quick-capture'` |
 | Duplicate name, wiki link, date stamp, recent notes | `src/lib/noteQoL.ts` | `export const duplicatePreferredStem` |
 | Copy wiki link | `src/App.tsx` | `id: 'copy-wiki-link'` |
 | Insert date | `src/App.tsx` | `id: 'insert-date'` |

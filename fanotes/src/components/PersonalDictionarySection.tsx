@@ -1,6 +1,7 @@
 import { BookA, Download, Upload, X } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { addPersonalWords, onPersonalWordsChanged, personalWords, removePersonalWord } from '../lib/spellingSuggest'
+import { uiText } from '../i18n'
 import { parsePersonalDictionary, serializePersonalDictionary } from '../lib/spellingQuality'
 
 /** Settings card "Wörterbuch": the words the spell checker accepts although no list knows them. */
@@ -24,7 +25,9 @@ export function PersonalDictionarySection() {
     const invalid = entries.filter((entry) => !/^\p{L}[\p{L}\p{M}'’-]*$/u.test(entry) || entry.length < 2 || entry.length > 64)
     const added = addPersonalWords(entries.filter((entry) => !invalid.includes(entry)))
     setDraft('')
-    setStatus(invalid.length ? `${added} hinzugefügt, ${invalid.length} ungültig: ${invalid.slice(0, 3).join(', ')}` : added ? `${added} hinzugefügt.` : 'Schon im Wörterbuch.')
+    setStatus(invalid.length
+      ? uiText(`${added} hinzugefügt, ${invalid.length} ungültig: ${invalid.slice(0, 3).join(', ')}`, `${added} added, ${invalid.length} invalid: ${invalid.slice(0, 3).join(', ')}`)
+      : added ? uiText(`${added} hinzugefügt.`, `${added} added.`) : uiText('Schon im Wörterbuch.', 'Already in the dictionary.'))
   }
 
   const exportWords = () => {
@@ -49,9 +52,9 @@ export function PersonalDictionarySection() {
       } catch {
         list = text.split(/\r?\n/u).map((line) => line.trim()).filter((line) => /^\p{L}[\p{L}\p{M}'’-]*$/u.test(line) && line.length >= 2 && line.length <= 64)
       }
-      if (!list.length) { setStatus('Keine Wörter in der Datei gefunden.'); return }
-      setStatus(`${addPersonalWords(list)} neue Wörter importiert.`)
-    }).catch(() => setStatus('Die Datei konnte nicht gelesen werden.'))
+      if (!list.length) { setStatus(uiText('Keine Wörter in der Datei gefunden.', 'No words found in the file.')); return }
+      { const added = addPersonalWords(list); setStatus(uiText(`${added} neue Wörter importiert.`, `${added} new words imported.`)) }
+    }).catch(() => setStatus(uiText('Die Datei konnte nicht gelesen werden.', 'The file could not be read.')))
   }
 
   return (
@@ -76,7 +79,7 @@ export function PersonalDictionarySection() {
         ? <small className="personal-dictionary__status">Noch keine eigenen Wörter.</small>
         : <ul className="personal-dictionary__list" aria-label="Eigene Wörter">
           {shown.map((word) => (
-            <li key={word}><span>{word}</span><button type="button" className="icon-button" title="Entfernen" aria-label={`${word} entfernen`} onClick={() => { removePersonalWord(word); setStatus(`„${word}“ entfernt.`) }}><X size={13} /></button></li>
+            <li key={word}><span>{word}</span><button type="button" className="icon-button" title="Entfernen" aria-label={`${word} entfernen`} onClick={() => { removePersonalWord(word); setStatus(uiText(`„${word}“ entfernt.`, `"${word}" removed.`)) }}><X size={13} /></button></li>
           ))}
         </ul>}
     </div>
