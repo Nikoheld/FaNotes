@@ -68,9 +68,10 @@ export const createProfile = (prefix, extraSettings = {}) => {
   return profile
 }
 
-export const launch = (profile) => {
+/** `extraArgs` go after the app's own (e.g. a fanotes://share/<id> link, as the desktop entry passes it). */
+export const launch = (profile, extraArgs = []) => {
   const port = 19_300 + Math.floor(Math.random() * 600)
-  const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', electronBinary, '-r', path.join(root, 'scripts', 'electron-test-stub.cjs'), root, `--remote-debugging-port=${port}`, '--no-sandbox'], {
+  const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', electronBinary, '-r', path.join(root, 'scripts', 'electron-test-stub.cjs'), root, `--remote-debugging-port=${port}`, '--no-sandbox', ...extraArgs], {
     env: { ...process.env, HOME: profile.home, XDG_CONFIG_HOME: profile.configHome, XDG_RUNTIME_DIR: profile.runtime, FANOTES_TEST_DIALOGS: profile.dialogs, FANOTES_TEST_DIAG: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
@@ -193,7 +194,7 @@ export const startSite = async (profileBase, preferredPort = Number(process.env.
   const port = await freePort(preferredPort)
   const { spawn: spawnChild } = await import('node:child_process')
   const data = fs.mkdtempSync(path.join(profileBase, 'site-'))
-  const dirs = Object.fromEntries(['sync', 'mcp', 'shares', 'backups', 'analytics'].map((name) => [name, path.join(data, name)]))
+  const dirs = Object.fromEntries(['sync', 'mcp', 'shares', 'backups', 'analytics', 'profiles'].map((name) => [name, path.join(data, name)]))
   Object.values(dirs).forEach((directory) => fs.mkdirSync(directory, { recursive: true }))
   const enrollment = path.join(data, 'enrollment-token')
   fs.writeFileSync(enrollment, randomBytes(36).toString('base64url'), { mode: 0o600 })
@@ -211,6 +212,7 @@ export const startSite = async (profileBase, preferredPort = Number(process.env.
       FANOTES_BACKUP_DIR: dirs.backups,
       FANOTES_BACKUP_ENROLLMENT_TOKEN_PATH: enrollment,
       FANOTES_ANALYTICS_DIR: dirs.analytics,
+      FANOTES_PROFILE_DIR: dirs.profiles,
       FANOTES_SYNC_REGISTER_PER_HOUR: '1000',
     },
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -32,7 +32,8 @@ export type LiveStatus = 'connecting' | 'live' | 'offline' | 'closed'
 
 export type LiveChannelOptions = {
   port: LivePort
-  keys: SyncKeys
+  /** The share key. `null` for an editable link share, whose server holds the readable text anyway (share-live.mjs). */
+  keys: SyncKeys | null
   channel: string
   /** This device's id: the server echoes it back so a device ignores its own messages. */
   deviceId: string
@@ -40,6 +41,11 @@ export type LiveChannelOptions = {
   store?: LiveStore
   /** Wait at most this long for the first catch-up before working from the cache. */
   openTimeoutMs?: number
+  /**
+   * The server keeps the document itself and compacts it (share-live.mjs): no client snapshots, and a
+   * large edit goes out as a normal update instead of a snapshot.
+   */
+  serverCompacts?: boolean
 }
 
 export type LiveOpenResult =
@@ -109,6 +115,8 @@ export class LiveChannel {
 
   get text() { return this.doc.getText('text') }
   get canWrite() { return this.options.canWrite }
+  /** Local edits the server has not acknowledged yet (waiting, in flight, or held while offline). */
+  get hasUnsent() { return this.outbox !== null || this.sending || this.sendScheduled }
 
   onStatus(listener: (status: LiveStatus) => void) {
     this.statusListeners.add(listener)
@@ -301,10 +309,12 @@ export class LiveChannel {
   // ── Crypto ──────────────────────────────────────────────────────────────
 
   private async seal(bytes: Uint8Array, kind: 'u' | 'p' = 'u') {
+    if (!this.options.keys) return toBase64(bytes)
     return toBase64(await encryptBytes(this.options.keys, aad(this.options.channel, kind), bytes))
   }
 
   private async unseal(data: string, kind: 'u' | 'p' = 'u') {
+    if (!this.options.keys) return fromBase64(data)
     return decryptBytes(this.options.keys, aad(this.options.channel, kind), fromBase64(data))
   }
 
@@ -421,7 +431,7 @@ export class LiveChannel {
     const update = this.outbox
     this.outbox = null
     try {
-      if (update.length > SNAPSHOT_INSTEAD_OF_UPDATE_BYTES) {
+      if (update.length > SNAPSHOT_INSTEAD_OF_UPDATE_BYTES && !this.options.serverCompacts) {
         await this.compact(true)
       } else {
         await this.options.port.send({ k: 'u', d: await this.seal(update) })
@@ -435,7 +445,7 @@ export class LiveChannel {
     } catch (error) {
       this.outbox = this.outbox ? Y.mergeUpdates([update, this.outbox]) : update
       const status = statusOf(error)
-      if (status === 413) {
+      if (status === 413 && !this.options.serverCompacts) {
         await this.compact(true).catch(() => this.armRetry())
       } else if (status === 403 || status === 404) {
         // Permission was withdrawn (or the share is gone). The edits stay in the outbox: dropping them would leave
@@ -455,7 +465,7 @@ export class LiveChannel {
   // ── Compaction ──────────────────────────────────────────────────────────
 
   private scheduleCompaction() {
-    if (!this.options.canWrite || this.closed || this.compactTimer) return
+    if (!this.options.canWrite || this.closed || this.compactTimer || this.options.serverCompacts) return
     if (this.uncompactedUpdates < COMPACT_AFTER_UPDATES && this.uncompactedBytes < COMPACT_AFTER_BYTES) return
     this.compactTimer = setTimeout(() => {
       this.compactTimer = null
@@ -551,7 +561,7 @@ export class LiveChannel {
       await this.sendPresence(true).catch(() => undefined)
       this.sending = false
       await this.flush().catch(() => undefined)
-      if (this.uncompactedUpdates > 0 && this.options.canWrite) await this.compact().catch(() => undefined)
+      if (this.uncompactedUpdates > 0 && this.options.canWrite && !this.options.serverCompacts) await this.compact().catch(() => undefined)
     }
     await this.saveNow()
     this.closed = true
