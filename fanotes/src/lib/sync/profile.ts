@@ -10,7 +10,7 @@ export const PROFILE_ORIGIN = `https://${PROFILE_HOST}`
 export const PROFILE_API_PATH = '/api/v1/profile'
 export const PROFILE_VIEW_PATH = '/user/'
 
-const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9]|[-_](?![_-])){1,22}[a-z0-9]$/u
+const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9]|[._-](?![._-])){1,30}[a-z0-9]$/u
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/u
 const OWNER_PATTERN = /^[a-f0-9]{32}$/u
 
