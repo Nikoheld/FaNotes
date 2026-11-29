@@ -1,5 +1,17 @@
 # Änderungsverlauf
 
+## 2026.11.6
+
+- Gemeinsam live schreiben: geteilte Notizen per Link, Änderungen erscheinen sofort bei allen, mit Cursorn und Namen
+- "In der Desktop-App bearbeiten" öffnet FaNotes direkt
+- Word- und PowerPoint-Dateien öffnen sich als PDF-Notiz
+- Suchen und Ersetzen bleibt beim Scrollen sichtbar und passt zum Design
+- Tastenkürzel-Übersicht (Strg+/), Mehrfachauswahl, Angeheftet und Zuletzt geöffnet
+- Gelöschte Notizen zurückholen, Stift-Tasten, zuletzt benutzte Farben
+- Neues Tablet-Layout auf Android mit viel mehr Platz zum Schreiben
+- "Was ist neu"-Karte nach Updates
+- Viele Fehler behoben, unter anderem bei Sync, Kalender, Hausaufgaben, Suche und Add-ons
+
 ## 2026.11.6-beta.2
 
 - Gemeinsam live schreiben: geteilte Notizen per Link, Änderungen erscheinen sofort bei allen, mit Cursorn und Namen
