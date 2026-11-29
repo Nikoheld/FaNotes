@@ -310,7 +310,7 @@ fs.writeFileSync(path.join(vault, 'Zoomprobe.famd'), serializeFamd(noteBody, { .
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, diagnosticsEnabled: false, lastOpenNotePath: 'Zoomprobe.famd', viewZoomMax: 500 },
+  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false, lastOpenNotePath: 'Zoomprobe.famd', viewZoomMax: 500 },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 
