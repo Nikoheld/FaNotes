@@ -52,7 +52,7 @@ const runOnce = () => {
   const board = readFileSync(join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
 
   assert.doesNotMatch(pdfView, /textEnabled=\{!inputDisabled\}/)
-  assert.match(pdfView, /textEnabled\n\s+highlight=/)
+  assert.match(pdfView, /textEnabled\n\s+onTextLayer=/)
   assert.doesNotMatch(pdfView, /textEnabled \? 1 : 0/)
   assert.doesNotMatch(pdfView, /else if \(textHost\) \{\s*textHost\.replaceChildren\(\)/)
   assert.match(pdfView, /textEnabledRef\.current \|\| textHost\.childElementCount > 0/)

@@ -4,7 +4,7 @@ export const TOP_CHROME_SELECTORS = [
   '.tabs-bar',
   '.editor-toolbar',
   '.pdf-note-toolbar',
-  '.pdf-note-search',
+  '.fanotes-find',
   '.subject-book-pdf-toolbar',
   '.subject-book-pane-bar',
   '.split-pane-head',
@@ -17,7 +17,6 @@ export const CHROME_LABEL_SELECTOR = [
   '.pdf-note-identity strong',
   '.pdf-note-identity small',
   '.pdf-note-pager > span',
-  '.pdf-note-search small',
   '.subject-book-pane-bar strong',
   '.split-pane-head strong',
 ].join(', ')
