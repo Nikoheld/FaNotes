@@ -1,5 +1,7 @@
 import {
   Archive,
+  Inbox,
+  FolderInput,
   ClipboardList,
   BarChart3,
   ArrowLeft,
@@ -74,6 +76,9 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo,
 import type { PaletteAction } from './components/CommandPalette'
 import type { DrawingBoardHandle, DrawingSavePayload, InkActivity } from './components/DrawingBoard'
 import { ConfirmDialog } from './components/ConfirmDialog'
+import { MoveToDialog } from './components/MoveToDialog'
+import { QuickCaptureDialog } from './components/QuickCaptureDialog'
+import { appendCapture, formatCaptureEntry, moveTargets, tagCounts } from './lib/organise'
 import { ExternalChangeBanner } from './components/ExternalChangeBanner'
 import { FolderPathDialog } from './components/FolderPathDialog'
 import { FANOTES_DRAG_TYPE, FileTree } from './components/FileTree'
@@ -537,11 +542,12 @@ type TabContextMenuProps = {
   onCopyPath: () => void
   onCopyWikiLink: () => void
   onDuplicate: () => void
+  onMoveTo: () => void
   onReveal: () => void
   onRevealInTree: () => void
 }
 
-function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, canCloseRight, canCloseAll, onClose, onOpenInSplit, onTogglePin, onCloseTab, onCloseOthers, onCloseRight, onCloseAll, onCopyPath, onCopyWikiLink, onDuplicate, onReveal, onRevealInTree }: TabContextMenuProps) {
+function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, canCloseRight, canCloseAll, onClose, onOpenInSplit, onTogglePin, onCloseTab, onCloseOthers, onCloseRight, onCloseAll, onCopyPath, onCopyWikiLink, onDuplicate, onMoveTo, onReveal, onRevealInTree }: TabContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
   const onMenuKeyDown = useMenuKeyboard(menuRef, true, onClose)
   useEffect(() => {
@@ -569,6 +575,7 @@ function TabContextMenu({ menu, title, pinned, inSplit, isWeb, canCloseOthers, c
       <button type="button" role="menuitem" onClick={run(onTogglePin)}>{pinned ? <PinOff aria-hidden="true" size={15} /> : <Pin aria-hidden="true" size={15} />} {pinned ? 'Lösen' : 'Anheften'}</button>
       <span className="file-tree__menu-separator" role="separator" />
       <button type="button" role="menuitem" onClick={run(onDuplicate)}><Files aria-hidden="true" size={15} /> Notiz duplizieren</button>
+      <button type="button" role="menuitem" onClick={run(onMoveTo)}><FolderInput aria-hidden="true" size={15} /> Verschieben nach …</button>
       <button type="button" role="menuitem" onClick={run(onCopyWikiLink)}><Link2 aria-hidden="true" size={15} /> Wiki-Link kopieren</button>
       <button type="button" role="menuitem" onClick={run(onCopyPath)}><Copy aria-hidden="true" size={15} /> Pfad kopieren</button>
       <button type="button" role="menuitem" onClick={run(onRevealInTree)}><FolderTree aria-hidden="true" size={15} /> Im Dateibaum zeigen</button>
@@ -1061,6 +1068,8 @@ export default function App({ startupBootstrap }: AppProps) {
   useModalFocus(shareJoinDialogRef, { active: Boolean(shareJoin), onEscape: () => setShareJoin(null) })
   useModalFocus(shareLinkDialogRef, { active: Boolean(shareLinkDialog) })
   const [folderPathTarget, setFolderPathTarget] = useState<string | null>(null)
+  const [moveToPaths, setMoveToPaths] = useState<string[] | null>(null)
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false)
   const [folderPathInitial, setFolderPathInitial] = useState<string[]>([])
   const [folderPathError, setFolderPathError] = useState<string | null>(null)
   const [folderPathBusy, setFolderPathBusy] = useState(false)
@@ -1487,7 +1496,48 @@ export default function App({ startupBootstrap }: AppProps) {
   const shownSaveState: SaveState = activeHeld ? 'error' : saveState
   const counts = useMemo(() => countEntries(tree), [tree])
   const visibleTree = useMemo(() => filterTreeByTag(tree, tagFilter, new Map(Object.entries(tagIndex))), [tagFilter, tagIndex, tree])
-  const knownTags = useMemo(() => collectVaultTags(Object.values(tagIndex).map((tags) => ({ content: tags.map((tag) => `#${tag}`).join(' ') }))), [tagIndex])
+  // The tag index used to know only notes opened this session, so the sidebar chips and the filter missed most of the
+  // vault. Read the other Markdown notes in the background (small batches, desktop only, capped); open notes stay fresher.
+  const tagScanKey = useMemo(() => {
+    if (!isDesktopShell) return ''
+    return [...filePaths(tree)].filter((path) => /\.md$/iu.test(path)).sort().join('\n')
+  }, [isDesktopShell, tree])
+  const tagIndexRef = useRef(tagIndex)
+  tagIndexRef.current = tagIndex
+  useEffect(() => {
+    if (!tagScanKey) return
+    const session = vaultSessionGenerationRef.current
+    let cancelled = false
+    const todo = tagScanKey.split('\n').filter((path) => !(path in tagIndexRef.current)).slice(0, 3000)
+    void (async () => {
+      for (let start = 0; start < todo.length && !cancelled; start += 16) {
+        const found: Record<string, string[]> = {}
+        await Promise.all(todo.slice(start, start + 16).map(async (path) => {
+          try { found[path] = parseNoteTags(await window.fanotes.readFile(path)) } catch { /* unreadable or gone: skip */ }
+        }))
+        if (cancelled || session !== vaultSessionGenerationRef.current) return
+        setTagIndex((current) => {
+          const next = { ...current }
+          for (const [path, tags] of Object.entries(found)) if (!(path in next)) next[path] = tags
+          return next
+        })
+        await new Promise((resolve) => window.setTimeout(resolve, 30))
+      }
+    })()
+    return () => { cancelled = true }
+  }, [tagScanKey])
+  const liveTagIndex = useMemo(() => {
+    const live = filePaths(tree)
+    return Object.fromEntries(Object.entries(tagIndex).filter(([path]) => live.has(path)))
+  }, [tagIndex, tree])
+  const knownTags = useMemo(() => {
+    const counts = tagCounts(liveTagIndex)
+    const order = new Map(counts.map((item, position) => [item.tag, position]))
+    // Most used tags first; the rest keeps whatever tags the vault index knows.
+    return collectVaultTags(Object.values(liveTagIndex).map((tags) => ({ content: tags.map((tag) => `#${tag}`).join(' ') })))
+      .sort((left, right) => (order.get(left) ?? 1e9) - (order.get(right) ?? 1e9))
+  }, [liveTagIndex])
+  const tagUseCount = useMemo(() => new Map(tagCounts(liveTagIndex).map((item) => [item.tag, item.count])), [liveTagIndex])
   // Whole-text tag parsing waits for a typing pause in huge notes (QA-006).
   const activeTagSource = useSettledValue(activeTab?.content ?? '', activeTab?.content.length ?? 0, activeTab?.path ?? '')
   const inspectorNotes = useMemo(() => tabs.map((tab) => ({ path: tab.path, content: tab.content })), [tabs])
@@ -4326,6 +4376,40 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [openNote, refreshTree, settings.dailyNotesFolder, settings.dateFormat, toast, tree])
 
+  /** Ctrl+Shift+N: appends a to-do line to the root note "Inbox" (created when missing); an open Inbox tab takes it live. */
+  const captureToInbox = useCallback(async (text: string): Promise<boolean> => {
+    const session = vaultSessionGenerationRef.current
+    const entry = formatCaptureEntry(text, new Date())
+    if (!entry) return false
+    try {
+      const inboxPath = 'Inbox.md'
+      let current = latestNoteContent(inboxPath)
+      if (current === null && filePaths(treeRef.current).has(inboxPath)) current = await window.fanotes.readFile(inboxPath)
+      if (current === null) {
+        const created = await window.fanotes.createNote(undefined, 'Inbox')
+        if (session !== vaultSessionGenerationRef.current) return false
+        await window.fanotes.writeFile(created.relativePath, appendCapture('', entry, 'Inbox'))
+        vaultStructureRevisionRef.current += 1
+        await refreshTree()
+      } else if (tabsRef.current.some((tab) => tab.path === inboxPath)) {
+        updateContentFor(inboxPath, appendCapture(current, entry, 'Inbox'))
+      } else {
+        await window.fanotes.writeFile(inboxPath, appendCapture(current, entry, 'Inbox'))
+      }
+      if (session === vaultSessionGenerationRef.current) toast('Zum Posteingang hinzugefügt.', 'success')
+      return true
+    } catch (error) {
+      if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Der Posteingang konnte nicht gespeichert werden.', 'error')
+      return false
+    }
+  }, [latestNoteContent, refreshTree, toast, updateContentFor])
+
+  /** Opens "Verschieben nach …" for entries that can move (flushes nothing itself; moveEntry saves first). */
+  const openMoveTo = useCallback((paths: string[]) => {
+    const list = paths.filter(Boolean)
+    if (list.length) setMoveToPaths(list)
+  }, [])
+
   const openAdjacentDaily = useCallback(async (days: number) => {
     const path = activePathRef.current
     const folder = normalizePath(settingsRef.current.dailyNotesFolder || translateUiText('Tagesnotizen'))
@@ -4595,6 +4679,11 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
   }, [flushDocumentLayers, refreshTree, remapNotePaperPaths, remapPageStats, remapWorkspacePaths, saveContent, toast])
+
+  const moveEntriesTo = useCallback(async (paths: string[], folder: string) => {
+    setMoveToPaths(null)
+    for (const path of paths) await moveEntry(path, folder)
+  }, [moveEntry])
 
   /** The newest trash with a live Undo (toast window): Ctrl+Z outside editable fields runs it. */
   const trashUndoRef = useRef<{ id: number; run: () => void } | null>(null)
@@ -6803,6 +6892,8 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'daily-previous', label: 'Vorherige Tagesnotiz', detail: settings.dailyNotesFolder, group: 'Dateien', keywords: 'gestern tagesnotiz daily previous', icon: <ArrowLeft size={15} />, run: () => { void openAdjacentDaily(-1) } },
     { id: 'daily-next', label: 'Nächste Tagesnotiz', detail: settings.dailyNotesFolder, group: 'Dateien', keywords: 'morgen tagesnotiz daily next', icon: <ArrowRight size={15} />, run: () => { void openAdjacentDaily(1) } },
     { id: 'duplicate-note', label: 'Notiz duplizieren', detail: 'Text, Handschrift und Verlinkungen als neue Notiz', shortcut: 'Alt ⇧ D', group: 'Dateien', keywords: 'duplizieren kopie copy duplicate klonen', icon: <Files size={15} />, run: () => { if (activePath) void duplicateNote(activePath) } },
+    { id: 'move-note', label: 'Notiz verschieben nach …', detail: 'Zielordner suchen und die Notiz dorthin legen', group: 'Dateien', keywords: 'verschieben ordner move file ablegen', icon: <FolderInput size={15} />, run: () => { if (activePath) openMoveTo([activePath]); else toast('Öffne zuerst eine Notiz.', 'info') } },
+    { id: 'quick-capture', label: 'Schnellerfassung in den Posteingang', detail: 'Gedanken als To-do an die Notiz „Inbox“ anhängen', shortcut: 'Ctrl ⇧ N', group: 'Dateien', keywords: 'inbox posteingang capture schnell notiz idee aufgabe', icon: <Inbox size={15} />, run: () => setQuickCaptureOpen(true) },
     { id: 'copy-wiki-link', label: 'Wiki-Link kopieren', detail: '[[Titel]] in die Zwischenablage', group: 'Dateien', keywords: 'wiki link kopieren verweis', icon: <Link2 size={15} />, run: () => { if (activePath) copyWikiLink(activePath) } },
     { id: 'insert-date', label: 'Datum einfügen', detail: 'Setzt das Datumsformat an der Schreibmarke ein', shortcut: 'Ctrl ⇧ D', group: 'Werkzeuge', keywords: 'datum date stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(false) },
     { id: 'insert-date-time', label: 'Datum und Uhrzeit einfügen', detail: 'Datum plus Stunde und Minute', group: 'Werkzeuge', keywords: 'datum uhrzeit date time stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(true) },
@@ -7314,6 +7405,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') { event.preventDefault(); openWorkRequestsOrBugReport() }
       if (mod && event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); openWorksheetImport() }
       if (mod && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); void createNote() }
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') { event.preventDefault(); setQuickCaptureOpen(true) }
       if (mod && event.key === ',') { event.preventDefault(); openSettings() }
       if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current) {
         const target = event.target as HTMLElement | null
@@ -7621,7 +7713,7 @@ export default function App({ startupBootstrap }: AppProps) {
             {knownTags.length > 0 && (
               <div className="tag-filter" aria-label="Nach Schlagwort filtern">
                 {knownTags.map((tag) => (
-                  <button key={tag} type="button" className={tagFilter === tag ? 'is-active' : ''} onClick={() => setTagFilter((current) => current === tag ? null : tag)}>#{tag}</button>
+                  <button key={tag} type="button" className={tagFilter === tag ? 'is-active' : ''} title={uiText(`${tagUseCount.get(tag) ?? 0} Notizen mit #${tag}`, `${tagUseCount.get(tag) ?? 0} notes with #${tag}`)} onClick={() => setTagFilter((current) => current === tag ? null : tag)}>#{tag}<small>{tagUseCount.get(tag) ?? 0}</small></button>
                 ))}
                 {tagFilter && <button type="button" className="tag-filter-clear" onClick={() => setTagFilter(null)}>Filter aus</button>}
               </div>
@@ -7675,6 +7767,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onOfficeReconvert={window.fanotes.importOfficeDocument ? (path) => void reconvertOffice(path) : undefined}
                 onOfficeShowPdf={window.fanotes.importOfficeDocument ? (path) => void showOfficePdf(path) : undefined}
                 onDuplicate={(path) => void duplicateNote(path)}
+                onMoveTo={openMoveTo}
                 onDuplicateFolder={window.fanotes.duplicateFolder ? (path) => void duplicateFolder(path) : undefined}
                 onCopyWikiLink={copyWikiLink}
                 onCopyPath={(path) => { void copyPlainText(path, 'Pfad kopiert.') }}
@@ -7782,6 +7875,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onCopyPath={() => { void copyPlainText(menuTab.path, 'Pfad kopiert.') }}
                 onCopyWikiLink={() => copyWikiLink(menuTab.path)}
                 onDuplicate={() => void duplicateNote(menuTab.path)}
+                onMoveTo={() => openMoveTo([menuTab.path])}
                 onReveal={() => void window.fanotes.revealInFolder(menuTab.path)}
                 onRevealInTree={() => revealInTree(menuTab.path)}
               />
@@ -8385,6 +8479,16 @@ export default function App({ startupBootstrap }: AppProps) {
       </div>
 
       {exportDialog && <Suspense fallback={null}><NoteExportDialog title={exportDialog.title} kind={exportDialog.kind} onExport={runNoteExport} onClose={() => setExportDialog(null)} /></Suspense>}
+
+      {moveToPaths && (
+        <MoveToDialog
+          label={moveToPaths.length === 1 ? stripExtension(fileName(moveToPaths[0])) : uiText(`${moveToPaths.length} Einträge`, `${moveToPaths.length} entries`)}
+          targets={moveTargets(tree, moveToPaths)}
+          onPick={(folder) => void moveEntriesTo(moveToPaths, folder)}
+          onClose={() => setMoveToPaths(null)}
+        />
+      )}
+      {quickCaptureOpen && <QuickCaptureDialog onSave={captureToInbox} onClose={() => setQuickCaptureOpen(false)} />}
 
       {folderPathTarget && (
         <FolderPathDialog
