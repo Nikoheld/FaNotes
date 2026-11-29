@@ -101,7 +101,7 @@ assert.match(pdfView, /applyCameraZoom\(measured\.width, 'fit-width', \{ pageTop
 assert.match(pdfView, /if \(cam \? cam\.recalled : recallPaperView\(loadPaperViewMemory\(\), path\)\) \{/u, 'a remembered camera is never re-fitted')
 assert.match(pdfView, /const derived = pdfZoomModeForZoom\(cameraZoom, fit\)/u, 'wheel/pinch/HUD zoom shows as the toolbar mode')
 assert.match(pdfView, /if \(mode === 'fit-width'\) applyCameraZoom\(fit\.width, 'fit-width'\)/u, 'fit modes follow a viewport resize')
-assert.match(pdfView, /\(loading && !pdf\) \|\| \(pdf && !frameReady\)\) && <div className="pdf-note-status">/u, 'loading placeholder leaves the flow once the document exists')
+assert.match(pdfView, /\{loading && !pdf && <div className="pdf-note-status">/u, 'loading placeholder leaves the flow once the document exists')
 const app = readFileSync(join(here, '../src/App.tsx'), 'utf8')
 assert.match(app, /<PdfNoteView\s+path=\{splitTab\.path\}[^>]*?\sautoFit=\{false\}/u, 'split pane never drives the main camera')
 const paperView = readFileSync(join(here, '../src/components/PaperView.tsx'), 'utf8')

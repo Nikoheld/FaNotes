@@ -722,24 +722,38 @@ export function PdfNoteView({
   const [rotation, setRotation] = useState(0)
   const [frame, setFrame] = useState<PdfFrame | null>(() => knownPdfFrame(path, frameMode))
   const legacyFrame = frame === 'legacy'
-  const frameReady = frame !== null
+  // The document is adopted only once the frame is known, so no page is laid out in the wrong frame.
+  const frameRef = useRef<PdfFrame | null>(frame)
+  frameRef.current = frame
+  const adoptWhenFrameKnownRef = useRef<(() => void) | null>(null)
   const legacyFrameRef = useRef(legacyFrame)
   legacyFrameRef.current = legacyFrame
   useLayoutEffect(() => {
     const known = knownPdfFrame(path, frameMode)
+    frameRef.current = known
     setFrame(known)
     if (known) return undefined
     let alive = true
     void window.fanotes.resolvePdfFrame!(path).then((result) => {
       pdfFrameMemory.set(path, result.frame)
       if (result.marked) pdfFrameStored.add(path)
-      if (alive) setFrame(result.frame)
+      if (!alive) return
+      frameRef.current = result.frame
+      setFrame(result.frame)
+      const adoptNow = adoptWhenFrameKnownRef.current
+      adoptWhenFrameKnownRef.current = null
+      adoptNow?.()
     }).catch(() => {
       // Unknown: the old frame is the one that never moves existing ink.
       pdfFrameMemory.set(path, 'legacy')
-      if (alive) setFrame('legacy')
+      if (!alive) return
+      frameRef.current = 'legacy'
+      setFrame('legacy')
+      const adoptNow = adoptWhenFrameKnownRef.current
+      adoptWhenFrameKnownRef.current = null
+      adoptNow?.()
     })
-    return () => { alive = false }
+    return () => { alive = false; adoptWhenFrameKnownRef.current = null }
   }, [frameMode, path])
   const [zoomMode, setZoomMode] = useState<ZoomMode>('fit-width')
   const [scale, setScale] = useState(1)
@@ -870,7 +884,7 @@ export function PdfNoteView({
     expectedZoomRef.current = null
     setFit(UNMEASURED_FIT)
     // The open document; the ratio is page 1 at rotation 0 (rotation was just reset).
-    const adopt = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, ratio: number | null) => {
+    const adoptNow = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, ratio: number | null) => {
       pdfTaskRef.current = task
       setPdf(loaded)
       setPageCount(loaded.numPages)
@@ -883,6 +897,10 @@ export function PdfNoteView({
       void outlineFromPdf(loaded).then((items) => { if (alive) setOutline(items) }).catch(() => undefined)
       setLoading(false)
       notifyLayout()
+    }
+    const adopt = (loaded: PDFDocumentProxy, task: PDFDocumentLoadingTask, ratio: number | null) => {
+      if (frameRef.current !== null) adoptNow(loaded, task, ratio)
+      else adoptWhenFrameKnownRef.current = () => { if (alive) adoptNow(loaded, task, ratio) }
     }
     const ready = password ? null : takePreparedPdfDocument(path)
     const adoptedAt = performance.now()
@@ -1642,7 +1660,7 @@ export function PdfNoteView({
       {/* Only until the document exists: kept in flow above the pages, the 220px
           placeholder shifts the column (and any camera measured against it)
           when `loading` clears a tick after `pdf` is set. */}
-      {((loading && !pdf) || (pdf && !frameReady)) && <div className="pdf-note-status"><LoaderCircle className="spin" size={20} /> PDF wird vorbereitet …</div>}
+      {loading && !pdf && <div className="pdf-note-status"><LoaderCircle className="spin" size={20} /> PDF wird vorbereitet …</div>}
       {needsPassword && !pdf && (
         <form className="pdf-note-password" onSubmit={(event) => { event.preventDefault(); setPassword(passwordDraft) }}>
           <strong>Dieses PDF ist geschützt</strong>
@@ -1659,7 +1677,7 @@ export function PdfNoteView({
       )}
       {error && <div className="pdf-note-error"><FileText size={22} /><strong>PDF nicht verfügbar</strong><span>{error}</span></div>}
 
-      {!error && pdf && frameReady && (
+      {!error && pdf && (
         <div className="pdf-note-body">
           {sidebar === 'thumbs' && (
             <aside className="pdf-note-sidebar" ref={setThumbRail} aria-label="Miniaturseiten">

@@ -224,7 +224,7 @@ try {
     assert.match(main, /holds \|\| sideExists \? 'legacy' : 'page'/u)
     const view = read('src/components/PdfNoteView.tsx')
     assert.match(read('src/components/SubjectBookPane.tsx'), /frameMode="legacy"/u, 'a subject book keeps the old frame (its ink lives elsewhere)')
-    assert.match(view, /!error && pdf && frameReady/u, 'no page is laid out before the frame is known')
+    assert.match(view, /adoptWhenFrameKnownRef\.current = \(\) =>/u, 'the document is adopted only once the frame is known, so no page is laid out in the wrong frame')
     assert.match(read('src/lib/noteExport/nonTextNote.ts'), /frame: await noteInkFrame\(context\.pdfPath\)/u, 'the export uses the same frame')
   })
 
