@@ -780,6 +780,108 @@ class SyncEngineTest {
     }
 
     @Test
+    fun logoutMidUploadStopsAfterTheFilesInFlightAndSendsNothingMore() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            for (index in 1..30) host.put("Notes/N$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
+            server.beforeRequest = { delay(40) }
+            val sync = launch { engine.syncNow() }
+            val start = server.callCount()
+            withTimeout(10_000) { while (server.callsSince(start).count { it.method == "PUT" } < 4) delay(5) }
+            val putsAtLogout = server.callsSince(start).count { it.method == "PUT" }
+            engine.logout()
+            sync.join()
+            val puts = server.callsSince(start).count { it.method == "PUT" }
+            assertTrue(puts - putsAtLogout <= PUSH_CONCURRENCY, "files in flight only: ${puts - putsAtLogout}")
+            assertTrue(puts < 30, "the logout did not wait for the whole cycle ($puts)")
+            assertEquals(SyncStatus.SIGNED_OUT, engine.state.value.status)
+            val settled = server.callCount()
+            delay(300)
+            assertEquals(settled, server.callCount(), "nothing reaches the server after the logout")
+            assertEquals("POST", server.callsSince(start).last().method, "the logout request is the last one")
+            assertTrue(!engine.state.value.stopping)
+        } finally {
+            server.beforeRequest = null
+            engine.close()
+        }
+    }
+
+    @Test
+    fun logoutMidDownloadKeepsTheCursorSoTheRestIsNotLost() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("a")
+        val engineA = engine(SyncApi(server), hostA, "Tablet")
+        val hostB = MemoryHost("b")
+        val engineB = engine(SyncApi(server), hostB, "Other")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            for (index in 1..20) hostA.put("Notes/N$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
+            engineA.syncNow()
+            engineB.login("ada@example.com", "correct horse")
+            server.beforeRequest = { delay(30) }
+            val start = server.callCount()
+            withTimeout(10_000) { while (server.callsSince(start).count { it.method == "GET" && it.fileId != null } < 3) delay(5) }
+            val getsAtLogout = server.callsSince(start).count { it.method == "GET" && it.fileId != null }
+            engineB.logout()
+            val gets = server.callsSince(start).count { it.method == "GET" && it.fileId != null }
+            assertTrue(gets - getsAtLogout <= 1, "one download in flight at most: ${gets - getsAtLogout}")
+            assertTrue(hostB.files.size < 20, "the pull stopped early (${hostB.files.size})")
+            val settled = server.callCount()
+            delay(300)
+            assertEquals(settled, server.callCount(), "nothing reaches the server after the logout")
+            // Signing in again starts from an empty state and fetches everything: nothing was lost.
+            server.beforeRequest = null
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            for (index in 1..20) assertEquals("Note $index\n", hostB.read("Notes/N$index.md").decodeToString())
+        } finally {
+            server.beforeRequest = null
+            engineB.close()
+            engineA.close()
+        }
+    }
+
+    @Test
+    fun switchingTheVaultMidUploadStopsTheCycleAndTheResumeUploadsEachFileOnce() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        val otherHost = MemoryHost("other")
+        val other = engine(SyncApi(server), otherHost, "Other")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            for (index in 1..30) host.put("Notes/N$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
+            server.beforeRequest = { delay(40) }
+            val start = server.callCount()
+            val sync = launch { engine.syncNow() }
+            withTimeout(10_000) { while (server.callsSince(start).count { it.method == "PUT" } < 4) delay(5) }
+            val putsAtStop = server.callsSince(start).count { it.method == "PUT" }
+            engine.switchVault()
+            val atStop = server.callsSince(start).count { it.method == "PUT" }
+            assertTrue(atStop - putsAtStop <= PUSH_CONCURRENCY, "files in flight only: ${atStop - putsAtStop}")
+            assertTrue(atStop < 30, "the switch did not wait for the whole cycle ($atStop)")
+            sync.join()
+            server.beforeRequest = null
+            // The follow-up cycle resumes from the saved bases.
+            engine.syncNow()
+            engine.syncNow()
+            val calls = server.callsSince(start).filter { it.method == "PUT" }
+            assertEquals(30, calls.map { it.fileId }.toSet().size, "every file reached the server")
+            assertEquals(30, calls.size, "no file was uploaded twice")
+            other.loginAndSettle("ada@example.com", "correct horse")
+            other.syncNow()
+            for (index in 1..30) assertEquals("Note $index\n", otherHost.read("Notes/N$index.md").decodeToString())
+        } finally {
+            server.beforeRequest = null
+            other.close()
+            engine.close()
+        }
+    }
+
+    @Test
     fun startThenPauseNeverPublishesOfflineAndTheCycleCompletes() = runBlocking {
         val server = MemorySyncServer()
         val host = MemoryHost("vault")

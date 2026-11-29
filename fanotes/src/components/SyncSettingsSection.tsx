@@ -219,7 +219,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
           <div id="settings-sync-status" className={`setting-card sync-status-card is-${syncState.status}`}>
             <div className="setting-card-title"><Cloud size={16} /><span>Synchronisierung</span></div>
             <div className="sync-status-hero">
-              <span className="sync-status-icon">{syncState.status === 'syncing' ? <LoaderCircle className="spin" size={20} /> : syncState.status === 'offline' ? <CloudOff size={20} /> : syncState.status === 'error' ? <TriangleAlert size={20} /> : syncState.status === 'paused' ? <Clock size={20} /> : <ShieldCheck size={20} />}</span>
+              <span className="sync-status-icon">{syncState.status === 'syncing' || syncState.status === 'stopping' ? <LoaderCircle className="spin" size={20} /> : syncState.status === 'offline' ? <CloudOff size={20} /> : syncState.status === 'error' ? <TriangleAlert size={20} /> : syncState.status === 'paused' ? <Clock size={20} /> : <ShieldCheck size={20} />}</span>
               <div>
                 <p data-i18n-ignore>{syncState.vaultSync !== false ? `${translateUiText(syncStatusLabel(syncState))} · ${uiText('Zuletzt', 'Last synced')}: ${formatWhen(syncState.lastSyncAt)}` : translateUiText('Cloud-Sync ist aus – das Konto bleibt für Freigaben angemeldet.')}</p>
                 {syncState.error && <p className="sync-status-error">{syncState.error}</p>}
@@ -227,7 +227,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                 {usage && <div className="sync-usage-bar" aria-hidden><span style={{ width: `${usagePercent}%` }} /></div>}
               </div>
               <div className="update-actions">
-                <button type="button" className="primary-button" disabled={syncState.status === 'syncing'} onClick={() => void run('sync', () => engine.syncNow('manual'))}><RefreshCw className={syncState.status === 'syncing' ? 'spin' : ''} size={15} /> Jetzt synchronisieren</button>
+                <button type="button" className="primary-button" disabled={syncState.status === 'syncing' || syncState.status === 'stopping'} onClick={() => void run('sync', () => engine.syncNow('manual'))}><RefreshCw className={syncState.status === 'syncing' ? 'spin' : ''} size={15} /> Jetzt synchronisieren</button>
               </div>
             </div>
             <div className="setting-row">
