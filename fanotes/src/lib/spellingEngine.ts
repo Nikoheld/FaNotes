@@ -1,6 +1,7 @@
 import type { TextLanguage } from '../types'
 import type { SpellingSuggestion } from './spellingSuggest'
 import type { NeuralWordContextSnapshot } from './neuralWordContext'
+import { decideRefinedAutocorrect, digraphAutocorrect, refineSuggestions, umlautVariants } from './spellingQuality'
 import type { SpellingWorkerRequest, SpellingWorkerResponse } from './spellingWorker'
 
 /**
@@ -17,6 +18,8 @@ export type AutocorrectContext = {
   sentenceStart: boolean
   /** The normalised word is a known proper name, which autocorrect never rewrites. */
   properName: boolean
+  /** The same capitalised word stands elsewhere in the note: a name the author uses, never rewritten. */
+  usedElsewhere?: boolean
 }
 
 export type SpellingEngine = {
@@ -120,7 +123,7 @@ const createWorkerEngine = async (
     const transfer = [
       input.bloom.de.bytes.buffer, input.bloom.en.bytes.buffer, input.words.de.bytes.buffer, input.words.en.bytes.buffer,
     ].filter((buffer, index, all) => all.indexOf(buffer) === index)
-    const languages = await call<TextLanguage[]>({ op: 'install', input, personalWords: [...suggest.personalWords()] }, transfer)
+    const languages = await call<TextLanguage[]>({ op: 'install', input, personalWords: suggest.workerUserWords() }, transfer)
     // The French exact list goes to the worker once, the first time a French passage needs it.
     let frenchReady: Promise<boolean> | null = null
     const ensureFrench = (among: TextLanguage[] | null) => {
@@ -128,7 +131,7 @@ const createWorkerEngine = async (
       frenchReady ??= (async () => {
         const list = await spelling.loadFrenchWordList()
         if (!list) return false
-        await call({ op: 'frenchInstall', list: { ...list, bytes: list.bytes.slice() }, personalWords: [...suggest.personalWords()] })
+        await call({ op: 'frenchInstall', list: { ...list, bytes: list.bytes.slice() }, personalWords: suggest.workerUserWords() })
         return true
       })().catch((error) => {
         console.warn('Das französische Wörterbuch konnte nicht geladen werden:', error)
@@ -136,7 +139,7 @@ const createWorkerEngine = async (
       })
       return frenchReady
     }
-    suggest.onPersonalWordsChanged(() => { void call({ op: 'userWords', words: [...suggest.personalWords()] }).catch(() => undefined) })
+    suggest.onPersonalWordsChanged(() => { void call({ op: 'userWords', words: suggest.workerUserWords() }).catch(() => undefined) })
 
     let fallback: Promise<SpellingEngine> | null = null
     // A worker that dies later hands every request to the TypeScript engine.
@@ -184,6 +187,32 @@ const createWorkerEngine = async (
   }
 }
 
+/** How many candidates are asked for before the quality rules re-rank them. */
+const RERANK_POOL = 12
+
+/** The engine plus the rules of `spellingQuality.ts`: the same behaviour for the worker and the TypeScript engine. */
+export const withQualityRules = (engine: SpellingEngine): SpellingEngine => {
+  const isWord = (word: string, language: TextLanguage) => !engine.isMisspelled(word, [language])
+  return {
+    ...engine,
+    suggest: async (word, languages, options = {}) => {
+      const limit = options.limit ?? 6
+      const pool = await engine.suggest(word, languages, { ...options, limit: Math.max(limit, RERANK_POOL) })
+      return refineSuggestions(word, languages ?? engine.languages, pool, { isWord }, limit)
+    },
+    planAutocorrect: async (word, languages, context) => {
+      if (context.usedElsewhere || context.properName) return null
+      const digraph = digraphAutocorrect(word, context, (candidate) => isWord(candidate, 'de'))
+      if (digraph) return digraph
+      // "Woerterbuch" has one right reading; no other candidate may overrule it.
+      if (context.language === 'de' && umlautVariants(word).some((variant) => isWord(variant, 'de'))) return null
+      const pool = await engine.suggest(word, languages, { limit: RERANK_POOL, maxDistance: 1 })
+      const candidates = refineSuggestions(word, languages ?? engine.languages, pool, { isWord, digraphs: false }, 4)
+      return decideRefinedAutocorrect({ typed: word, language: context.language, sentenceStart: context.sentenceStart, candidates })
+    },
+  }
+}
+
 let enginePromise: Promise<SpellingEngine> | null = null
 let loadedEngine: SpellingEngine | null = null
 
@@ -201,6 +230,7 @@ export const loadSpellingEngine = (): Promise<SpellingEngine> => {
       console.warn('Rechtschreib-Worker (wasm) nicht verfügbar, die TypeScript-Variante wird verwendet:', error)
       engine = await createTypeScriptEngine(spelling, suggest)
     }
+    engine = withQualityRules(engine)
     loadedEngine = engine
     return engine
   })().catch((error) => {

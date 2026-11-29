@@ -480,7 +480,7 @@ section('trash', async () => {
 const PASSWORD = 'correct horse battery staple'
 const openSync = async (page) => {
   if (!(await page.locator('.settings-nav').count())) { await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {}); await page.keyboard.press('Control+,'); await page.waitForSelector('.settings-nav', { timeout: 15_000 }) }
-  await page.locator('.settings-nav button', { hasText: 'Konto, Geräte und Verschlüsselung' }).first().click()
+  await page.locator('.settings-nav button[aria-label="Sync"]').first().click()
   await sleep(500)
 }
 const closeSettings = async (page) => {

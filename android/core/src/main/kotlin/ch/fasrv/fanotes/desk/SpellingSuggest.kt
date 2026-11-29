@@ -242,7 +242,9 @@ fun decideAutocorrect(
     val best = nearest[0]
     val runnerUp = nearest.getOrNull(1)
     if (best.score >= 100 + (EDIT_COST["replace"] ?: 3) * 10) return null
-    if (runnerUp != null && runnerUp.score - best.score < 20) return null
+    // A fix keeps the typed first letter (a slip rarely hits it) and clearly beats the second candidate.
+    if (best.word.first().lowercaseChar() != typed.first().lowercaseChar()) return null
+    if (runnerUp != null && runnerUp.score - best.score < 25) return null
     return best
 }
 
@@ -260,14 +262,14 @@ class SpellingLexicon(
     fun loadFrench(): Boolean = dictionaries.frenchWords() != null
 
     override fun hasWord(language: String, normalizedWord: String): Boolean {
-        if (normalizedWord in personal) return true
+        if (normalizedWord in personal || SchoolVocabulary.contains(normalizedWord)) return true
         if (listed(language, normalizedWord)) return true
         return language == "de" && dictionaries.deWords != null &&
             splitsIntoGermanParts(normalizedWord) { part -> dictionaries.deWords.contains(part) }
     }
 
     override fun candidatePenalty(language: String, normalizedWord: String): Int {
-        if (listed(language, normalizedWord) || normalizedWord in personal) return 0
+        if (listed(language, normalizedWord) || normalizedWord in personal || SchoolVocabulary.contains(normalizedWord)) return 0
         val bloom = when (language) {
             "de" -> dictionaries.de
             "fr" -> dictionaries.fr
