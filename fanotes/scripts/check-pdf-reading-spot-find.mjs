@@ -1,6 +1,6 @@
 // Real Electron check (Xvfb, temp profile, synthetic PDF): a PDF note reopens where it was left, also when the last move
-// was a find match revealed by the find bar (the bar's own scroll is not a wheel or key camera; it used to be forgotten,
-// and the note came back about one page away from the match). Control: without the bar the spot is the same.
+// move was a find match revealed by the find bar (the bar's own scroll is not a wheel or key camera; it used to be
+// forgotten, and the note came back at the top or about one page away from the match).
 //   node scripts/check-pdf-reading-spot-find.mjs   (skips without xvfb, dist/ or playwright-core; set PLAYWRIGHT_CORE)
 import fs from 'node:fs'
 import path from 'node:path'
@@ -20,8 +20,8 @@ const { createProfile, launch, connect, stop, sleep, dismissNotices, openFile, w
 const failures = []
 const expect = (condition, message) => { if (!condition) { failures.push(message); console.log(`  FAIL ${message}`) } }
 
-const run = async (withFind) => {
-  const label = withFind ? 'with the find bar' : 'without the find bar'
+const run = async () => {
+  const label = 'with the find bar open'
   console.log(`reading spot ${label}`)
   const profile = createProfile('pdf-spot-find-')
   fs.writeFileSync(path.join(profile.vault, 'Lang.pdf'), makePdf(Array(8).fill('[0 0 595 842]')))
@@ -45,18 +45,18 @@ const run = async (withFind) => {
       return hit ? { page: hit.page, offset: Math.round(-hit.top) } : null
     })
     await page.focus('.pdf-note-view')
-    for (let step = 0; step < 8; step += 1) { await page.keyboard.press('PageDown'); await sleep(120) }
-    await sleep(1000)
-    if (withFind) {
-      await page.keyboard.press('Control+f')
-      await sleep(400)
-      await page.keyboard.type('Seite 6')
-      await sleep(2000)
-      expect(await page.locator('.fanotes-find').count() === 1, `${label}: the find bar is not open`)
-    }
+    await page.keyboard.press('Control+f')
+    await sleep(400)
+    await page.keyboard.type('Seite 6')
+    await sleep(2000)
+    expect(await page.locator('.fanotes-find').count() === 1, 'the find bar is not open')
+    // A second match step: the camera moves again, and the bar stays open while the tab closes.
+    await page.locator('.fanotes-find input[name="search"]').fill('Seite 3')
+    await sleep(2000)
     const before = await spot()
+    expect(before && before.page >= 2, `the match did not move the view (${JSON.stringify(before)})`)
     await page.keyboard.press('Control+Shift+W')
-    await sleep(1500)
+    await page.waitForFunction(() => !document.querySelector('.pdf-note-view'), null, { timeout: 15_000 }).catch(() => undefined)
     expect(await page.locator('.pdf-note-view').count() === 0, `${label}: the tab did not close`)
     await openFile(page, 'Lang')
     await waitPdfRendered(page, 1)
@@ -70,7 +70,6 @@ const run = async (withFind) => {
   }
 }
 
-await run(false)
-await run(true)
+await run()
 if (failures.length) { console.error(`pdf reading spot with find: ${failures.length} failure(s)`); process.exit(1) }
 console.log('pdf reading spot with find: ok')

@@ -23,6 +23,8 @@ on:
       - 'fanotes/scripts/check-bughunt-1.mjs'
       - 'fanotes/scripts/check-find-bar-desktop.mjs'
       - 'fanotes/scripts/check-pdf-reading-spot-find.mjs'
+      - 'fanotes/scripts/check-os-search-e2e.mjs'
+      - 'fanotes/electron/os-search*.cjs'
       - 'fanotes/scripts/check-settings-nav-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
@@ -109,6 +111,8 @@ jobs:
         run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
       - name: PDF reopens where it was left, also after a find match (camera remembered)
         run: npm run check:pdf-reading-spot-find || { echo "::warning::pdf reading spot check failed once; retrying"; npm run check:pdf-reading-spot-find; }
+      - name: System search in the real app (sidecars follow edits, renames and changed excluded folders)
+        run: npm run check:os-search-e2e || { echo "::warning::os search e2e failed once; retrying"; npm run check:os-search-e2e; }
       - name: Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
       - name: Section height handle in keyboard mode (drag, Alt+Arrow, undo, ink stays put)
