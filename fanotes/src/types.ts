@@ -772,7 +772,8 @@ export type FaNotesApi = {
   trashEntry: (relativePath: string) => Promise<string | null | void>
   /** Desktop only: puts back what `trashEntry` returned a token for; resolves to the restored vault paths. */
   restoreTrashed?: (token: string) => Promise<string[]>
-  search: (query: string) => Promise<SearchHit[]>
+  /** `supersede`: a newer call with the same key replaces one still running (that one resolves to `[]`). */
+  search: (query: string, options?: { supersede?: string }) => Promise<SearchHit[]>
   saveDrawing: (payload: { id?: string; title: string; imageData?: string; drawingJson: string; noteRelativePath?: string }) => Promise<DrawingAsset>
   listDrawings: () => Promise<DrawingLibraryItem[]>
   readDrawing: (id: string) => Promise<DrawingLibraryDocument>

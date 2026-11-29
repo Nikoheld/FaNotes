@@ -1,0 +1,136 @@
+// Vault search index contract (electron/vault-search-index.cjs): the hits equal what the former per-query file
+// scan returned, files are read once, changes are picked up incrementally, the saved index restores without
+// reading files, and a newer query from the same caller supersedes an older one.
+// Run from fanotes/: node scripts/check-vault-search-index.cjs
+'use strict'
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const fsp = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const { createVaultSearchIndex } = require('../electron/vault-search-index.cjs')
+const { germanCount, germanIndexOf } = require('../electron/german-search.cjs')
+const { noteSearchExcerpt, createExcerpt } = require('../electron/search-ink.cjs')
+
+const root = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-search-index-'))
+const persistPath = path.join(root, '..', `${path.basename(root)}-index.json.gz`)
+const write = (relative, text, seconds = 1_700_000_000) => {
+  const target = path.join(root, relative)
+  fs.mkdirSync(path.dirname(target), { recursive: true })
+  fs.writeFileSync(target, text)
+  fs.utimesSync(target, seconds, seconds)
+}
+write('a/Straße Übung.md', '# Straße\nDie Strasse und die Übung. Aepfel, Äpfel und Müller.\n')
+write('a/Zeit.md', 'Zeitungsartikel über die Zeit. <!-- fanotes-ink:abc -->\nZeit Zeit Zeit\n')
+write('b/Lang.md', `${'Füllwort '.repeat(5000)}Quarkspeise am Ende.\n`)
+write('b/Leer.md', '')
+for (let index = 0; index < 60; index += 1) write(`c/Notiz ${index}.md`, `Notiz ${index} mit Text über Ableitung und Grenzwert ${index % 3 ? 'Beweis' : 'Lösung'}.\n`)
+
+let reads = 0
+const deps = () => ({
+  root,
+  persistPath,
+  listFiles: async () => {
+    const out = []
+    const walk = async (directory, prefix) => {
+      for (const entry of await fsp.readdir(directory, { withFileTypes: true })) {
+        const absolutePath = path.join(directory, entry.name)
+        const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name
+        if (entry.isDirectory()) await walk(absolutePath, relativePath)
+        else if (entry.name.endsWith('.md')) out.push({ absolutePath, relativePath, info: await fsp.lstat(absolutePath), kind: 'markdown' })
+      }
+    }
+    await walk(root, '')
+    return out
+  },
+  isShadowedFamd: () => false,
+  companionPath: () => null,
+  titleOf: (file) => path.basename(file.relativePath, '.md'),
+  readNote: async (file) => {
+    reads += 1
+    const content = fs.readFileSync(file.absolutePath, 'utf8')
+    const ownerIds = /fanotes-ink:(\w+)/u.exec(content) ? [/fanotes-ink:(\w+)/u.exec(content)[1]] : []
+    return { content, inkTranscript: '', ownerIds }
+  },
+  listPdfSidecars: async () => ({ get: () => undefined }),
+  listDrawings: async () => [],
+  readDrawing: async () => null,
+})
+
+// The former handler, kept here as the reference.
+const reference = (query) => {
+  const needle = query.trim().toLocaleLowerCase('de-DE')
+  const hits = []
+  const walk = (directory, prefix) => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const absolute = path.join(directory, entry.name)
+      const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name
+      if (entry.isDirectory()) { walk(absolute, relativePath); continue }
+      if (!entry.name.endsWith('.md')) continue
+      const content = fs.readFileSync(absolute, 'utf8')
+      const haystack = `${relativePath}\n${content}\n`.toLocaleLowerCase('de-DE')
+      if (germanIndexOf(haystack, needle) < 0) continue
+      hits.push({
+        relativePath,
+        title: path.basename(entry.name, '.md'),
+        excerpt: noteSearchExcerpt({ relativePath, content, transcript: '', needle, queryLength: query.trim().length, excerpt: createExcerpt }),
+        matches: germanCount(haystack, needle),
+        kind: 'note',
+      })
+    }
+  }
+  walk(root, '')
+  return hits.sort((left, right) => right.matches - left.matches || left.title.localeCompare(right.title, 'de')).slice(0, 250)
+}
+
+const run = async () => {
+  const index = createVaultSearchIndex(deps())
+  const queries = ['strasse', 'straße', 'übung', 'uebung', 'aepfel', 'äpfel', 'zeit', 'ableitung grenzwert', 'quark', 'notiz 1', 'ss', 'müller', 'nichtvorhanden', 'e']
+  for (const query of queries) assert.deepEqual(await index.search(query), reference(query), `same hits as the file scan: ${query}`)
+  const firstReads = reads
+  assert.ok(firstReads >= 64, 'every note is read once')
+  for (const query of queries) await index.search(query)
+  assert.equal(reads, firstReads, 'repeated queries read no file')
+
+  // Incremental: change, add, delete.
+  write('c/Notiz 1.md', 'Neuer Text mit Quarkspeise.\n', 1_700_000_100)
+  write('c/Neu.md', 'Brandneue Notiz Quarkspeise.\n')
+  fs.rmSync(path.join(root, 'c/Notiz 2.md'))
+  index.markDirty()
+  const seen = []
+  index.subscribe((change) => seen.push(change))
+  assert.deepEqual(await index.search('quarkspeise'), reference('quarkspeise'))
+  assert.deepEqual(await index.search('notiz 2'), reference('notiz 2'))
+  assert.equal(reads - firstReads, 2, 'only the changed and the new file are read')
+  assert.equal(seen.length, 1)
+  assert.deepEqual([seen[0].added, seen[0].changed, seen[0].removed], [['note:c/Neu.md'], ['note:c/Notiz 1.md'], ['note:c/Notiz 2.md']])
+  assert.ok([...index.documents()].some((doc) => doc.key === 'note:c/Neu.md' && /Brandneue/u.test(doc.text)), 'documents() lists the new note')
+
+  // Saved index: restored without reading any file.
+  await index.flush()
+  assert.ok(fs.existsSync(persistPath), 'index saved')
+  const before = reads
+  const restored = createVaultSearchIndex(deps())
+  await restored.whenReady()
+  assert.equal(restored.stats().loadedFromDisk, true)
+  assert.equal(reads, before, 'restored without reading files')
+  for (const query of queries) assert.deepEqual(await restored.search(query), reference(query), `restored index: ${query}`)
+  // A file changed while the app was closed is read again.
+  write('c/Notiz 3.md', 'Geändert während geschlossen Quarkspeise.\n', 1_700_000_200)
+  const later = createVaultSearchIndex(deps())
+  assert.deepEqual(await later.search('quarkspeise'), reference('quarkspeise'))
+  assert.equal(reads, before + 1)
+
+  // A newer query with the same key replaces the older one.
+  const slow = createVaultSearchIndex(deps())
+  const [older, newer] = await Promise.all([slow.search('zeit', { supersede: 'sidebar' }), slow.search('zeitung', { supersede: 'sidebar' })])
+  assert.deepEqual(older, [])
+  assert.deepEqual(newer, reference('zeitung'))
+  assert.deepEqual(await slow.search('zeit'), reference('zeit'), 'without a key nothing is superseded')
+  for (const handle of [index, restored, later, slow]) handle.dispose()
+}
+
+run().then(() => { console.log('vault search index: ok') }).catch((error) => { console.error(error); process.exitCode = 1 }).finally(() => {
+  fs.rmSync(root, { recursive: true, force: true })
+  fs.rmSync(persistPath, { force: true })
+})

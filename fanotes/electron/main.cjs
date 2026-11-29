@@ -1957,6 +1957,7 @@ function ensureVaultWatch(root) {
     scan: scanRoot,
     watch: fs.watch,
     onChange: (diff) => {
+      vaultSearchIndex?.markDirty()
       const visible = (list) => list.filter((entry) => !vaultWatch.isIgnoredWatchPath(entry))
       const cap = (list) => list.slice(0, 500)
       const lists = [visible(diff.added), visible(diff.removed), visible(diff.changed)]
@@ -1968,6 +1969,9 @@ function ensureVaultWatch(root) {
     },
   })
   vaultWatcher.start()
+  // Build or load the search index after startup work, so the first search needs no file reads.
+  const warm = setTimeout(() => { if (currentVaultPath === root) void getVaultSearchIndex(root).whenReady() }, 2500)
+  warm.unref?.()
 }
 
 function folderLocationMap(vault) {
@@ -3080,6 +3084,130 @@ async function ensurePdfOcrDirectory(root) {
   return cursor
 }
 
+const vaultSearchModule = lazyModule(() => require('./vault-search-index.cjs'))
+let vaultSearchIndex = null
+let vaultSearchIndexRoot = null
+
+/**
+ * The vault search index of `root` (see vault-search-index.cjs for its API). One per vault; the saved copy lives in
+ * the app's own data folder, never inside the vault.
+ */
+function getVaultSearchIndex(root) {
+  if (vaultSearchIndex && vaultSearchIndexRoot === root) return vaultSearchIndex
+  vaultSearchIndex?.dispose()
+  vaultSearchIndexRoot = root
+  const persistPath = path.join(app.getPath('userData'), 'search-index', `${crypto.createHash('sha256').update(root).digest('hex').slice(0, 24)}.json.gz`)
+  vaultSearchIndex = vaultSearchModule.createVaultSearchIndex({
+    root,
+    persistPath,
+    listFiles: async () => {
+      const files = []
+      await collectMarkdownFiles(root, root, files)
+      return files.map((file) => ({ ...file, relativePath: file.relativePath || toRelativePosix(root, file.absolutePath) }))
+    },
+    isShadowedFamd: (relativePath, has) => (
+      path.extname(relativePath).toLocaleLowerCase('en-US') === '.famd' && famdSiblingPaths(relativePath).some((sibling) => has(sibling))
+    ),
+    companionPath: (relativePath) => (path.extname(relativePath).toLocaleLowerCase('en-US') === '.famd' ? null : companionNotePath(relativePath, '.famd')),
+    titleOf: (file) => splitName(path.basename(file.absolutePath)).stem,
+    readNote: (file) => readSearchableNote(file),
+    listPdfSidecars: async () => {
+      const byName = new Map()
+      const directory = path.join(root, INTERNAL_VAULT_DIRECTORY, 'pdf-ocr')
+      let names = []
+      try { names = await fsp.readdir(directory) } catch { /* no OCR text yet */ }
+      await Promise.all(names.map(async (name) => {
+        const info = await fsp.lstat(path.join(directory, name)).catch(() => null)
+        if (info) byName.set(name, `${info.size}:${Math.round(info.mtimeMs)}`)
+      }))
+      return { get: (relativePath) => byName.get(pdfOcrStore.sidecarName(normalizeRelativePath(relativePath).split(path.sep).join('/'))) }
+    },
+    listDrawings: async () => {
+      const { assetsDirectory } = await ensureInternalAssetsDirectory()
+      const entries = await fsp.readdir(assetsDirectory, { withFileTypes: true })
+      const drawings = []
+      await Promise.all(entries.map(async (entry) => {
+        if (!entry.isFile() || path.extname(entry.name).toLocaleLowerCase('en-US') !== '.json') return
+        let id
+        try { id = assertDrawingId(path.basename(entry.name, '.json')) } catch { return }
+        try {
+          const info = await statRegularFileNoFollow(path.join(assetsDirectory, entry.name), MAX_DRAWING_JSON_BYTES)
+          drawings.push({ id, fingerprint: `${info.size}:${Math.round(info.mtimeMs)}`, name: entry.name })
+        } catch { /* unreadable drawings are skipped */ }
+      }))
+      // Same order as the directory listing, so ties rank as before.
+      const position = new Map(entries.map((entry, index) => [entry.name, index]))
+      return drawings.sort((left, right) => position.get(left.name) - position.get(right.name))
+    },
+    readDrawing: async (id) => {
+      try {
+        const { assetsDirectory } = await ensureInternalAssetsDirectory()
+        const dataPath = path.join(assetsDirectory, `${id}.json`)
+        const [dataInfo, drawingJson] = await Promise.all([
+          statRegularFileNoFollow(dataPath, MAX_DRAWING_JSON_BYTES),
+          readRegularFileNoFollow(dataPath, MAX_DRAWING_JSON_BYTES).then((buffer) => buffer.toString('utf8')),
+        ])
+        const document = validateDrawingJson(drawingJson)
+        const metadata = drawingLibraryMetadata(document, id, dataInfo.mtime.toISOString())
+        const transcript = typeof document.searchTranscript === 'string' ? document.searchTranscript.slice(0, 500_000) : ''
+        return { title: metadata.title, dataRelativePath: metadata.dataRelativePath, transcript }
+      } catch {
+        // A malformed or half-written drawing must never break vault search.
+        return null
+      }
+    },
+  })
+  return vaultSearchIndex
+}
+
+/** Text, handwriting transcript and drawing ids of one note or PDF note, as vault search reads them. */
+async function readSearchableNote(file) {
+  const relativePath = file.relativePath
+  const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
+  let content = ''
+  let inkTranscript = ''
+  let ownerInk = null
+  if (file.kind !== 'pdf') {
+    try {
+      const raw = stripBom((await readRegularFileNoFollow(file.absolutePath, noteByteLimit(relativePath))).toString('utf8'))
+      const parsed = parseFamd(raw)
+      content = toLf(parsed.markdown || stripFamdPayload(raw))
+      ownerInk = parsed.payload?.ink ?? null
+      if (typeof parsed.payload?.ink?.searchTranscript === 'string') {
+        inkTranscript = parsed.payload.ink.searchTranscript.slice(0, 500_000)
+      }
+    } catch {
+      return null
+    }
+  }
+  if (extension !== '.famd') {
+    try {
+      const companion = await readOptionalNoteFile(companionNotePath(relativePath, '.famd'))
+      const parsedCompanion = companion ? parseFamd(companion) : null
+      if (file.kind === 'pdf' && parsedCompanion?.markdown) content = parsedCompanion.markdown
+      const ink = parsedCompanion?.payload?.ink
+      if (ink && typeof ink === 'object') ownerInk = ink
+      if (ink && typeof ink.searchTranscript === 'string') {
+        inkTranscript = ink.searchTranscript.slice(0, 500_000)
+      }
+    } catch {
+      // Companion search is optional.
+    }
+  }
+  // Drawings a note embeds, by marker and by its own ink id (the first note that names one owns it).
+  const ownerIds = []
+  const markerId = noteInkMarkerId(content)
+  if (markerId) ownerIds.push(markerId)
+  if (ownerInk && typeof ownerInk === 'object' && typeof ownerInk.id === 'string') {
+    try { ownerIds.push(assertDrawingId(ownerInk.id)) } catch { /* only a library id can be opened from search */ }
+  }
+  if (file.kind === 'pdf') {
+    const ocrText = await readPdfOcrTranscript(relativePath, file.info)
+    if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
+  }
+  return { content, inkTranscript, ownerIds }
+}
+
 async function readPdfOcrTranscript(relativePath, info) {
   if (!info || !Number.isFinite(info.size) || !Number.isFinite(info.mtimeMs)) return ''
   const normalized = normalizeRelativePath(relativePath).split(path.sep).join('/')
@@ -3721,7 +3849,7 @@ function handle(channel, listener) {
   const structural = STRUCTURAL_IPC.test(channel)
   ipcMain.handle(channel, async (event, ...args) => {
     if (!isTrustedIpcSender(event)) throw new Error('Nicht vertrauenswürdiger IPC-Aufruf wurde blockiert.')
-    if (mutating) treeScanCache.bump()
+    if (mutating) { treeScanCache.bump(); vaultSearchIndex?.markDirty() }
     try {
       return await listener(event, ...args)
     } catch (error) {
@@ -3729,6 +3857,7 @@ function handle(channel, listener) {
     } finally {
       if (mutating) {
         treeScanCache.bump()
+        vaultSearchIndex?.markDirty()
         // Do not wait for the next fs.watch hint (missing for new nested folders on some platforms).
         if (structural) vaultWatcher?.nudge()
       }
@@ -5326,135 +5455,15 @@ function registerIpcHandlers() {
     return built.record
   })
 
-  handle(IPC.search, async (_event, rawQuery) => {
-    const { inkAnchorForQuery, noteSearchExcerpt, readableTranscript } = require('./search-ink.cjs')
-    const { germanCount, germanIndexOf } = require('./german-search.cjs')
+  handle(IPC.search, async (_event, rawQuery, options) => {
     await ensureBootstrap()
     if (typeof rawQuery !== 'string') throw new Error('Ungültige Suchanfrage.')
     const query = rawQuery.trim().slice(0, 500)
     if (!query) return []
     const root = await assertCurrentVaultRoot()
-    const markdownFiles = []
-    await collectMarkdownFiles(root, root, markdownFiles)
-    const needle = query.toLocaleLowerCase('de-DE')
-    const hits = []
-    const drawingOwners = new Map()
-
-    for (const file of markdownFiles) {
-      const relativePath = file.relativePath || toRelativePosix(root, file.absolutePath)
-      const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
-      if (extension === '.famd') {
-        const siblings = new Set(famdSiblingPaths(relativePath))
-        if (markdownFiles.some((candidate) => siblings.has(candidate.relativePath || toRelativePosix(root, candidate.absolutePath)))) continue
-      }
-      let content = ''
-      let inkTranscript = ''
-      let ownerInk = null
-      if (file.kind !== 'pdf') {
-        try {
-          const raw = stripBom((await readRegularFileNoFollow(file.absolutePath, noteByteLimit(relativePath))).toString('utf8'))
-          const parsed = parseFamd(raw)
-          content = toLf(parsed.markdown || stripFamdPayload(raw))
-          ownerInk = parsed.payload?.ink ?? null
-          if (typeof parsed.payload?.ink?.searchTranscript === 'string') {
-            inkTranscript = parsed.payload.ink.searchTranscript.slice(0, 500_000)
-          }
-        } catch {
-          continue
-        }
-      }
-      if (extension !== '.famd') {
-        try {
-          const companion = await readOptionalNoteFile(companionNotePath(relativePath, '.famd'))
-          const parsedCompanion = companion ? parseFamd(companion) : null
-          if (file.kind === 'pdf' && parsedCompanion?.markdown) content = parsedCompanion.markdown
-          const ink = parsedCompanion?.payload?.ink
-          if (ink && typeof ink === 'object') ownerInk = ink
-          if (ink && typeof ink.searchTranscript === 'string') {
-            inkTranscript = ink.searchTranscript.slice(0, 500_000)
-          }
-        } catch {
-          // Companion search is optional.
-        }
-      }
-      rememberDrawingOwner(drawingOwners, relativePath, content, ownerInk)
-      let ocrText = ''
-      if (file.kind === 'pdf') {
-        ocrText = await readPdfOcrTranscript(relativePath, file.info)
-        if (ocrText) content = content ? `${content}\n${ocrText}` : ocrText
-      }
-      const haystack = `${relativePath}\n${content}\n${readableTranscript(inkTranscript)}`.toLocaleLowerCase('de-DE')
-      const firstIndex = germanIndexOf(haystack, needle)
-      if (firstIndex < 0) continue
-      const matches = germanCount(haystack, needle)
-      const inkAnchor = inkTranscript ? inkAnchorForQuery(inkTranscript, query) : null
-      hits.push({
-        relativePath,
-        title: splitName(path.basename(file.absolutePath)).stem,
-        excerpt: noteSearchExcerpt({
-          relativePath,
-          content,
-          transcript: inkTranscript,
-          needle,
-          queryLength: query.length,
-          excerpt: createExcerpt,
-        }),
-        matches,
-        kind: 'note',
-        ...(inkAnchor ? { inkAnchor } : {}),
-      })
-    }
-
-    // Handwriting stays an editable drawing. Its background transcript lives
-    // only in the internal JSON sidecar and is never inserted into Markdown.
-    const { assetsDirectory } = await ensureInternalAssetsDirectory()
-    const drawingEntries = await fsp.readdir(assetsDirectory, { withFileTypes: true })
-    for (const entry of drawingEntries) {
-      if (!entry.isFile() || path.extname(entry.name).toLocaleLowerCase('en-US') !== '.json') continue
-      let id
-      try {
-        id = assertDrawingId(path.basename(entry.name, '.json'))
-      } catch {
-        continue
-      }
-
-      try {
-        const dataPath = path.join(assetsDirectory, `${id}.json`)
-        const [dataInfo, drawingJson] = await Promise.all([
-          statRegularFileNoFollow(dataPath, MAX_DRAWING_JSON_BYTES),
-          readRegularFileNoFollow(dataPath, MAX_DRAWING_JSON_BYTES).then((buffer) => buffer.toString('utf8')),
-        ])
-        const document = validateDrawingJson(drawingJson)
-        const metadata = drawingLibraryMetadata(document, id, dataInfo.mtime.toISOString())
-        const transcript = typeof document.searchTranscript === 'string'
-          ? document.searchTranscript.slice(0, 500_000)
-          : ''
-        const searchable = `${metadata.title}\n${readableTranscript(transcript)}`
-        const haystack = searchable.toLocaleLowerCase('de-DE')
-        const firstIndex = germanIndexOf(haystack, needle)
-        if (firstIndex < 0) continue
-        const excerptIndex = germanIndexOf(haystack, needle)
-        const matches = germanCount(haystack, needle)
-        const notePath = drawingOwners.get(id)
-        const inkAnchor = inkAnchorForQuery(transcript, query)
-        hits.push({
-          relativePath: metadata.dataRelativePath,
-          title: metadata.title,
-          excerpt: createExcerpt(searchable, excerptIndex, query.length),
-          matches,
-          kind: 'drawing',
-          drawingId: id,
-          ...(typeof notePath === 'string' ? { notePath } : {}),
-          ...(inkAnchor ? { inkAnchor } : {}),
-        })
-      } catch {
-        // A malformed or half-written drawing must never break vault search.
-      }
-    }
-
-    return hits
-      .sort((left, right) => right.matches - left.matches || left.title.localeCompare(right.title, 'de'))
-      .slice(0, MAX_SEARCH_RESULTS)
+    // A newer query with the same `supersede` key replaces one still running (typing); that one answers [].
+    const supersede = typeof options?.supersede === 'string' ? options.supersede.slice(0, 40) : undefined
+    return getVaultSearchIndex(root).search(query, { supersede })
   })
 
   handle(IPC.saveDrawing, async (_event, payload) => {
