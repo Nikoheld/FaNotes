@@ -555,6 +555,44 @@ try {
     assert.equal(run.index.search('seitenmarke1234')[0].page, 1234 % 20 + 1)
     assert.ok(Number(p(0.95)) < 150, 'p95 query under 150 ms')
   })
+
+  await test('OS search sync: an emptied note loses its sidecar text; deferred documents are sent again', async () => {
+    const { docSearch } = await server.ssrLoadModule('/src/lib/docSearch/service.ts')
+    const timers = []
+    globalThis.window = { setTimeout: (fn, ms) => { timers.push(ms); return timers.length }, clearTimeout: () => undefined, fanotes: {} }
+    const sent = []
+    let deferNext = ['b.md']
+    window.fanotes.syncOsSearch = async (payload) => {
+      sent.push(payload)
+      if (payload.upserts && deferNext.length) { const deferred = deferNext; deferNext = []; return { changed: 0, total: 0, deferred } }
+      return { changed: 1, total: 1 }
+    }
+    const docs = [{ path: 'a.md', title: 'A', fingerprint: 'f1', status: 'indexed', ocrPages: 0, updatedAt: 1 }, { path: 'b.md', title: 'B', fingerprint: 'f1', status: 'indexed', ocrPages: 0, updatedAt: 1 }]
+    const units = { 'a.md': [{ kind: 'note', source: 'text', text: 'alpha' }], 'b.md': [{ kind: 'note', source: 'text', text: 'beta' }] }
+    docSearch.indexer = { index: { listDocs: () => docs, unitsOf: (path) => units[path] ?? [] } }
+    docSearch.latest = { state: 'idle', pending: 0 }
+    docSearch.osEnabled = true
+    await docSearch.runOsSync()
+    assert.ok(timers.includes(3000), 'a deferred document schedules a retry')
+    assert.deepEqual([...docSearch.osSent.keys()], ['a.md'], 'the deferred document is not marked as sent')
+    await docSearch.runOsSync()
+    assert.deepEqual([...docSearch.osSent.keys()].sort(), ['a.md', 'b.md'])
+    // The note is emptied after it was indexed: the empty upsert goes out, so the main process deletes the sidecar.
+    units['a.md'] = []
+    docs[0] = { ...docs[0], fingerprint: 'f2', updatedAt: 2 }
+    sent.length = 0
+    await docSearch.runOsSync()
+    const upsert = sent.flatMap((payload) => payload.upserts ?? []).find((entry) => entry.path === 'a.md')
+    assert.ok(upsert && upsert.units.length === 0, 'the emptied note is sent with no units')
+    // A partial read with no text yet keeps the old sidecar.
+    units['b.md'] = []
+    docs[1] = { ...docs[1], fingerprint: 'f3', status: 'partial', updatedAt: 3 }
+    sent.length = 0
+    await docSearch.runOsSync()
+    assert.ok(!sent.flatMap((payload) => payload.upserts ?? []).some((entry) => entry.path === 'b.md'))
+    docSearch.osEnabled = false
+    delete globalThis.window
+  })
 } finally {
   await server.close()
 }

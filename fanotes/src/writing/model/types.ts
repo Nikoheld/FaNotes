@@ -59,7 +59,15 @@ export type Paragraph = {
 }
 
 export type Footnote = { id: string; runs: Run[] }
-export type Comment = { id: string; author: string; at: string; text: string; resolved?: boolean }
+export type Comment = {
+  id: string
+  author: string
+  at: string
+  text: string
+  resolved?: boolean
+  /** Tombstone: the comment was deleted (kept so a sync merge does not bring it back; never shown). */
+  deleted?: true
+}
 
 export type Scene = {
   format: typeof SCENE_FORMAT

@@ -69,19 +69,21 @@ try {
   // A thrown error carries its message only when it is a known fixed engine shape; everything else is dropped.
   const { safeErrorMessage } = lib
   assert.equal(safeErrorMessage("Cannot read properties of undefined (reading 'length')"), "Cannot read properties of undefined (reading 'length')")
-  assert.equal(safeErrorMessage("Uncaught TypeError: Cannot read properties of null (reading 'x')"), "Cannot read properties of null (reading 'x')")
+  assert.equal(safeErrorMessage("Uncaught TypeError: Cannot read properties of null (reading 'xy')"), "Cannot read properties of null (reading 'xy')")
   assert.equal(safeErrorMessage('foo.bar is not a function'), 'foo.bar is not a function')
   assert.equal(safeErrorMessage('Maximum call stack size exceeded'), 'Maximum call stack size exceeded')
   const leaks = [
     "Cannot read properties of undefined (reading 'Mein Tagebuch Scheidung')",
     "Cannot read properties of undefined (reading '/home/anna/Notizen/Krankheit.md')",
     "Cannot read properties of undefined (reading 'anna@example.com')",
+    "Cannot read properties of undefined (reading 'Schmidt2024')",
+    "Cannot read properties of undefined (reading 'Anna')",
     'Die Notiz Mein Tagebuch konnte nicht gespeichert werden.',
     'Fehler beim Öffnen von Mein Tagebuch in /home/anna/Notizen/Privat/Krankheit.md',
     'ENOENT: no such file or directory, open C:\\Users\\Anna\\Befund.md',
     'Scheidung is not a function and anna@example.com',
     'Mail an anna@example.com fehlgeschlagen',
-    "Cannot read properties of undefined (reading 'x') Scheidung",
+    "Cannot read properties of undefined (reading 'xy') Scheidung",
   ]
   for (const text of leaks) assert.equal(safeErrorMessage(text), '', `free text must not pass: ${text}`)
   for (const text of leaks) {
@@ -201,6 +203,9 @@ try {
   assert.equal(diagnosticLog.snapshot().filter((event) => /ResizeObserver/u.test(event.message ?? '')).length, 0, 'nor kept in the bug-report event log')
   assert.equal(await client.sendLogsNow('hi'), true, 'an explicit click sends even while off')
   assert.equal(fetches, 1)
+  // N1-D3: an error toast reaches the diagnostics log as a hash only, never its text.
+  const appSource = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  assert.match(appSource, /kind === 'error'\) diagnosticLog\.record\(\{ at: Date\.now\(\), kind: 'error', message: `toast-error-\$\{sendDataBodyHash\(message\)\}` \}\)/u)
   console.log('Diagnose-Prüfung bestanden: Bereinigung, Schema, Server-Kompatibilität, Einwilligung und "aus heisst nichts senden".')
 } finally {
   await server.close()
