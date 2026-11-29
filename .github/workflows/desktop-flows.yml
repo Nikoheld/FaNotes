@@ -21,6 +21,7 @@ on:
       - 'fanotes/scripts/check-qol-shell.mjs'
       - 'fanotes/scripts/check-bughunt-1.mjs'
       - 'fanotes/scripts/check-find-bar-desktop.mjs'
+      - 'fanotes/scripts/check-settings-nav-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
       - 'fanotes/scripts/check-bughunt-4.mjs'
@@ -93,3 +94,5 @@ jobs:
         run: FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4 || { echo "::warning::bughunt 4 check failed once; retrying"; FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4; }
       - name: Find and replace in a note (floating bar stays in view, shortcuts, one undo step)
         run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
+      - name: Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)
+        run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
