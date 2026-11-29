@@ -40,8 +40,12 @@ One JSON document, gzipped, `POST https://fanotes.fasrv.ch/api/v1/diagnostics` (
   or the helper type such as GPU), error class from a fixed list, error code such as `ENOENT`, exit reason from a
   fixed list, exit code, up to four frames of the app's own code (`file`, `line`, function name), a 12 digit hash,
   a count and the last time (rounded to the minute).
-- `logs` and `usage.errors` (Fehlerdiagnose): error class, code, up to four bundle lines (`index-AbCd1234.js:10`)
-  and the hash. Never the message.
+- `logs` and `usage.errors` (Fehlerdiagnose): error class, code, up to eight bundle positions
+  (`index-AbCd1234.js:10:5`, file, line, column), the hash and, for thrown errors whose message has one of a few
+  fixed engine shapes (such as `Cannot read properties of undefined (reading 'length')`; the only variable part is
+  a code identifier), that `msg`. Every other message (note titles, paths, e-mail addresses, sentences) is
+  dropped; only class, frames and hash remain. Text that only came from an on-screen notice is never sent. Chromium's "ResizeObserver loop ..." warning is not an
+  error and is ignored everywhere (diagnostics, send data, the bug-report event log).
 - `usage` (Nutzungsstatistik): counters named like `tool.pen`, `view.settings-open`; number of notes and vault
   size, each rounded down to a coarse step.
 - `perf` (Leistungsdaten): startup time (median and maximum of the sessions since the last batch, rounded to
@@ -57,12 +61,14 @@ The in-app "Vorschau" shows the JSON of the next batch.
 
 Note content, titles, file names, folder names, vault paths, OCR text, handwriting/ink, user names, e-mail
 addresses, tokens, keys, IP addresses (the application does not store them; the in-memory rate limiter keeps a
-salted hash of the address that dies with the process), account IDs, exception message text.
+salted hash of the address that dies with the process), account IDs, unscrubbed exception message text.
 
 How this is enforced:
 
-- Exception messages are never part of a report. Reports carry class, code, frames and a hash. The hash is
-  computed from class, code and frame positions, not from the message.
+- A renderer error message leaves the device only when it matches the fixed allow-list `safeErrorMessage`
+  (identical in the client, the main process and the server; a check compares them). The hash is computed from
+  class, code and frames (plus the allow-listed message when there are no frames), never from free text.
+  Main-process exceptions carry no message.
 - Frames are cut down (`scrubStack`): only frames inside the app folder or `app.asar` stay, only the base name
   of the file stays (no directory, so no user name or vault path), function names must be plain identifiers. Node
   internals, add-on and vault scripts, and anything else are dropped.
