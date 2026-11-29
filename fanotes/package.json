@@ -210,6 +210,7 @@
     "check:office-to-pdf": "node scripts/check-office-to-pdf.mjs",
     "check:whats-new": "node --experimental-strip-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-whats-new.mjs",
     "check:whats-new:desktop": "node scripts/check-whats-new-desktop.mjs",
+    "check:night-visual-desktop": "node scripts/check-night-visual-desktop.mjs",
     "check:office-to-pdf-desktop": "cross-env FANOTES_OFFICE_DESKTOP=1 node scripts/check-office-to-pdf.mjs",
     "check:i18n-sorted": "node scripts/sort-i18n.cjs --check",
     "check:os-search": "node --test electron/os-search.test.cjs",
