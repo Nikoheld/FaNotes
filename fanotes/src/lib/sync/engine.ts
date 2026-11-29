@@ -18,7 +18,12 @@ import { canonicalSyncBytes, identitySyncBytes, isFamdSyncPath, noteSyncKind, wi
 
 const syncText = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 /** Sign-in, network, rate-limit and server errors concern every entry, so they end the cycle instead of skipping one file. */
-const cycleWide = (error: unknown) => error instanceof SyncApiError && (error.unauthorized || error.offline || error.status === 429 || error.status >= 500)
+const cycleWide = (error: unknown) => error instanceof SyncStopped || (error instanceof SyncApiError && (error.unauthorized || error.offline || error.status === 429 || error.status >= 500))
+
+/** Thrown at the gates between files once a stop was requested (logout, sync switched off, vault switch, quit). Ends the cycle quietly. */
+class SyncStopped extends Error {
+  constructor() { super('Synchronisierung angehalten.') }
+}
 import { pathIsSyncExcluded, RECOGNITION_MODEL_SYNC_PATH } from './folderSync'
 import { judgeStoryShrink, mergeStoryFile, storyRoleOf } from '../../writing/syncMerge'
 import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, type ConflictGroup, type ConflictKeep } from './conflicts'
@@ -29,7 +34,7 @@ import {
   isValidKdf, newKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
 } from './crypto'
 
-export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused'
+export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
 
 export type SyncConflict = { path: string; copyPath: string; at: string }
 /** A file that is on this device but did not reach the server, with the reason shown in the sync status. */
@@ -362,6 +367,10 @@ export class SyncEngine {
   /** True from account creation until the settings round trip has stored "cloud sync off". */
   private newAccountHold = false
   private disposed = false
+  /** Set by a logout, a switch-off, a vault switch or a quit: a running cycle takes no further file after the one in flight. Cleared when the next cycle starts. */
+  private stopRequested = false
+  /** A logout (or account removal) is running: nothing new starts until the session is gone. */
+  private leaving = false
   private windowListeners: Array<() => void> = []
   private readonly localChangeListeners = new Set<() => void>()
 
@@ -461,10 +470,30 @@ export class SyncEngine {
     }
   }
 
+  /** Throws once a stop was requested. Called before each file, never in the middle of one, so the file in flight finishes and is recorded. */
+  private checkStop() {
+    if (this.stopRequested) throw new SyncStopped()
+  }
+
+  /** Asks the running cycle (if any) to end after its files in flight, and drops everything that would start another one. */
+  private requestStop() {
+    this.stopRequested = true
+    this.queued = false
+    if (this.debounce !== null) window.clearTimeout(this.debounce)
+    this.debounce = null
+    if (this.inFlight && this.snapshot.status === 'syncing') this.setState({ status: 'stopping' })
+  }
+
+  /** Stops the running cycle and resolves when it has ended. Used before anything that replaces the session or the vault. */
+  private async stopAndWait() {
+    this.requestStop()
+    await this.waitIdle()
+  }
+
   /** Called when the app switches to another vault: state is per vault, the account stays. */
   async switchVault() {
     if (!this.host) return
-    await this.waitIdle()
+    await this.stopAndWait()
     this.vaultId = await this.host.vaultId()
     if (this.session) {
       this.state = parseState(await this.host.readState(this.vaultId), this.session.accountId)
@@ -479,6 +508,7 @@ export class SyncEngine {
 
   dispose() {
     this.disposed = true
+    this.requestStop()
     if (this.timer !== null) window.clearTimeout(this.timer)
     if (this.debounce !== null) window.clearTimeout(this.debounce)
     for (const remove of this.windowListeners) remove()
@@ -546,6 +576,7 @@ export class SyncEngine {
     this.newAccountHold = false
     this.setState({ vaultSync: this.vaultSyncOn() })
     if (this.vaultSyncOn()) void this.syncNow('manual')
+    else this.requestStop()
   }
 
   /** The account's own device keys. Only desktop hosts that can protect them offer this. */
@@ -767,7 +798,7 @@ export class SyncEngine {
   }
 
   private async signInWith(secrets: Secrets) {
-    await this.waitIdle()
+    await this.stopAndWait()
     if (this.host && this.vaultId) await this.host.writeState(this.vaultId, null)
     await this.persistSecrets(secrets)
     await this.adoptSecrets(secrets)
@@ -776,10 +807,16 @@ export class SyncEngine {
 
   async logout() {
     this.requireHost()
-    await this.waitIdle()
-    const session = this.session
-    if (session) await this.api.logout(session).catch(() => undefined)
-    await this.forgetSession()
+    // The running cycle ends after the file in flight; no new cycle (timer, queued follow-up, focus) starts meanwhile.
+    this.leaving = true
+    try {
+      await this.stopAndWait()
+      const session = this.session
+      if (session) await this.api.logout(session).catch(() => undefined)
+      await this.forgetSession()
+    } finally {
+      this.leaving = false
+    }
     this.log('info', 'Abgemeldet. Die Notizen bleiben auf diesem Gerät.')
   }
 
@@ -849,7 +886,7 @@ export class SyncEngine {
 
   async deleteAccount(password: string) {
     if (!this.session) throw new Error('Nicht angemeldet.')
-    await this.waitIdle()
+    await this.stopAndWait()
     const { kdf } = await this.api.prelogin(this.loginIdentifier())
     const { authKey } = await deriveFromPassword(await this.accountSecret(password || undefined), kdf)
     const accountId = this.session.accountId
@@ -929,7 +966,7 @@ export class SyncEngine {
 
   /** `resume`: go on with an interrupted cycle even when automatic sync is off (it was started on purpose). */
   private schedule(delay: number, resume = false) {
-    if (this.disposed || !this.session) return
+    if (this.disposed || !this.session || this.leaving) return
     if (this.timer !== null) window.clearTimeout(this.timer)
     this.timer = window.setTimeout(() => {
       this.timer = null
@@ -964,7 +1001,7 @@ export class SyncEngine {
 
   /** Runs one full cycle; concurrent calls coalesce into at most one follow-up cycle. The promise settles when the engine is idle again. */
   syncNow(reason = 'manual'): Promise<void> {
-    if (!this.session || !this.host) return Promise.resolve()
+    if (!this.session || !this.host || this.leaving) return Promise.resolve()
     if (reason === 'manual' || reason === 'online') for (const listener of [...this.syncRequestListeners]) { try { listener() } catch (error) { console.error('[sync] sync-request listener failed', error) } }
     if (reason !== 'resume') {
       const wait = this.pauseRemaining()
@@ -997,6 +1034,7 @@ export class SyncEngine {
     // what comes next (a new 429 sets the pause again). The file listing of an earlier cycle is out of date too.
     this.throttledUntil = 0
     this.scanCache = null
+    this.stopRequested = false
     if (!this.vaultSyncOn()) {
       // Cloud sync is off: the account stays signed in (sharing needs it), but no vault file leaves or enters this device through it.
       this.setState({ status: 'idle', error: null, progress: null, pausedUntil: null, pendingLocal: 0, vaultSync: false })
@@ -1006,11 +1044,14 @@ export class SyncEngine {
     this.setState({ status: 'syncing', error: null, progress: null, pausedUntil: null, vaultSync: true })
     try {
       let conflicts = await this.pull()
+      this.checkStop()
       if (this.needsReconcile && this.options?.reconcile !== false) {
         await this.reconcileWithServer()
         this.needsReconcile = false
       }
+      this.checkStop()
       const pushed = await this.push()
+      this.checkStop()
       if (pushed.conflicts > 0) conflicts += await this.pull()
       this.state.lastSyncAt = new Date(this.options?.now?.() ?? Date.now()).toISOString()
       await this.persistState()
@@ -1019,6 +1060,13 @@ export class SyncEngine {
       this.schedule(AUTO_INTERVAL_MS)
     } catch (error) {
       await this.persistState().catch(() => undefined)
+      if (error instanceof SyncStopped) {
+        // What was done is saved; the rest is picked up by the next cycle from the cursor and the bases.
+        this.setState({ status: this.session ? 'idle' : this.snapshot.status, error: null, progress: null, pendingLocal: 0, vaultSync: this.vaultSyncOn() })
+        this.log('info', 'Synchronisierung angehalten.')
+        if (!this.leaving) this.schedule(AUTO_INTERVAL_MS)
+        return
+      }
       if (error instanceof SyncApiError && error.unauthorized) {
         await this.handleUnauthorized()
         return
@@ -1072,6 +1120,7 @@ export class SyncEngine {
     const pending: SyncRemoteEntry[] = []
     let since = this.state.cursor
     for (let page = 0; page < 200; page += 1) {
+      this.checkStop()
       const changes = await this.api.changes(this.session, since)
       pending.push(...changes.entries)
       since = changes.nextSince
@@ -1090,6 +1139,7 @@ export class SyncEngine {
     let completed = false
     try {
       await runLimited(pending, PULL_CONCURRENCY, async (entry) => {
+        this.checkStop()
         const { result, path, unreadable } = await this.applyRemote(entry, idIndex).catch((error: unknown): RemoteOutcome => {
           // Sign-in and network errors end the cycle. One damaged or undecryptable
           // entry must not keep every local edit on this device from uploading:
@@ -1426,7 +1476,11 @@ export class SyncEngine {
     // file holds exactly the vanished file's bytes, it is the same note under a new name: the old path is deleted
     // on the server after the new one is uploaded, instead of being downloaded again beside it.
     const renames = await this.matchExternalRenames(vanished, changed)
-    for (const path of vanished) if (!renames.has(path)) await this.restoreVanished(path)
+    for (const path of vanished) {
+      if (renames.has(path)) continue
+      this.checkStop()
+      await this.restoreVanished(path)
+    }
     this.setState({ pendingLocal: changed.length + deleted.length, progress: { phase: 'push', done: 0, total: changed.length + deleted.length } })
 
     let uploads = 0
@@ -1446,6 +1500,7 @@ export class SyncEngine {
 
     await runLimited(changed, PUSH_CONCURRENCY, async (entry) => {
       try {
+        this.checkStop()
         const outcome = await this.uploadPath(entry)
         if (outcome === 'uploaded') uploads += 1
         if (outcome === 'conflict') conflicts += 1
@@ -1465,6 +1520,7 @@ export class SyncEngine {
     // happen the old file is put back (nothing is deleted while its content is not safe under the new name).
     for (const [oldPath, newPath] of renames) {
       try {
+        this.checkStop()
         const moved = this.state.files[newPath]
         const old = this.state.files[oldPath]
         if (moved && old && moved.sha256 === old.sha256 && moved.id !== old.id) {
@@ -1479,6 +1535,7 @@ export class SyncEngine {
     }
     for (const path of deleted) {
       try {
+        this.checkStop()
         const outcome = await this.deletePath(path)
         if (outcome === 'deleted') deletes += 1
         if (outcome === 'conflict') conflicts += 1
@@ -1821,6 +1878,7 @@ export class SyncEngine {
     const server = new Map<string, { revision: number; deleted: boolean }>()
     let since = 0
     for (let page = 0; page < 500; page += 1) {
+      this.checkStop()
       const changes = await this.api.changes(this.session, since)
       for (const entry of changes.entries) server.set(entry.id, { revision: entry.revision, deleted: entry.deleted })
       since = changes.nextSince

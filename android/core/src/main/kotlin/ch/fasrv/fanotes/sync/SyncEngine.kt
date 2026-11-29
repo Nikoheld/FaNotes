@@ -77,10 +77,12 @@ data class SyncPublicState(
     val conflicts: List<SyncConflict> = emptyList(),
     val log: List<SyncLogEntry> = emptyList(),
     val info: SyncAccountInfo? = null,
+    /** A logout or vault switch asked the running cycle to stop; it ends after the file in flight. */
+    val stopping: Boolean = false,
 )
 
 /** Desktop `syncStatusLabel` for the account card and the status line. */
-fun syncStatusLabel(state: SyncPublicState): String = when (state.status) {
+fun syncStatusLabel(state: SyncPublicState): String = if (state.stopping && state.status == SyncStatus.SYNCING) "Synchronisierung angehalten …" else when (state.status) {
     SyncStatus.SYNCING -> state.progress?.let { progress ->
         if (progress.total > 0) {
             val verb = when (progress.phase) {
@@ -214,6 +216,10 @@ class SyncEngine(
     private var engineState: EngineState? = null
     private var disposed = false
     private var queued = false
+    /** Set by a logout, account removal or vault switch: the running cycle takes no further file after the one in flight. */
+    @Volatile private var stopRequested = false
+    /** A logout or account removal is under way: nothing new starts until the session is gone. */
+    @Volatile private var leaving = false
     private var timer: Job? = null
     /** The timer job that is inside a sync cycle right now. It is never cancelled from outside. */
     private var cycleJob: Job? = null
@@ -264,6 +270,7 @@ class SyncEngine(
 
     suspend fun switchVault() = onEngine {
         val current = host ?: return@onEngine
+        stopCycleAndWait()
         vaultId = current.vaultId()
         val active = session
         if (active != null) {
@@ -359,20 +366,33 @@ class SyncEngine(
         val active = session ?: throw IllegalStateException("Nicht angemeldet.")
         val kdf = api.prelogin(active.email)
         val authKey = deriveFromPassword(password, kdf).authKey
-        api.deleteAccount(active, authKey)
-        forgetSession()
+        leaving = true
+        try {
+            stopCycleAndWait()
+            api.deleteAccount(active, authKey)
+            forgetSession()
+        } finally {
+            leaving = false
+        }
         log("info", "Konto und alle Daten auf dem Server gelöscht.")
     }
 
     suspend fun logout() = onEngine {
         requireHost()
-        val active = session
-        if (active != null) try {
-            api.logout(active)
-        } catch (_: Exception) {
-            // A failed logout still signs out locally. Notes stay on the device.
+        // The running cycle ends after the file in flight; no new cycle (timer, queued follow-up) starts meanwhile.
+        leaving = true
+        try {
+            stopCycleAndWait()
+            val active = session
+            if (active != null) try {
+                api.logout(active)
+            } catch (_: Exception) {
+                // A failed logout still signs out locally. Notes stay on the device.
+            }
+            forgetSession()
+        } finally {
+            leaving = false
         }
-        forgetSession()
         log("info", "Signed out. Notes stay on this device.")
     }
 
@@ -428,7 +448,24 @@ class SyncEngine(
         publish(state.value.copy(info = info))
     }
 
+    /** Asks the running cycle to end after its file in flight, drops queued follow-ups and waits until it has ended. */
+    private suspend fun stopCycleAndWait() {
+        stopRequested = true
+        queued = false
+        debounce?.cancel()
+        debounce = null
+        if (cycleLock.isLocked) publish(state.value.copy(stopping = true))
+        cycleLock.withLock { }
+        publish(state.value.copy(stopping = false))
+    }
+
+    /** Called before each file, never in the middle of one. */
+    private fun checkStop() {
+        if (stopRequested) throw SyncStopException()
+    }
+
     private suspend fun syncNowOnEngine(reason: String) {
+        if (leaving) return
         if (memoryPaused || memoryCooling) {
             if (reason != "manual" && reason != "phone" && reason != "resume") return
             clearMemoryHold()
@@ -445,7 +482,7 @@ class SyncEngine(
         publish(state.value.copy(status = SyncStatus.SYNCING, error = null))
         cycleLock.withLock {
             var why = reason
-            while (queued && !disposed) {
+            while (queued && !disposed && !leaving) {
                 queued = false
                 val manual = userRequested || isUserReason(why)
                 userRequested = false
@@ -456,12 +493,15 @@ class SyncEngine(
     }
 
     private suspend fun runCycle(reason: String, manual: Boolean = isUserReason(reason)) {
-        if (session == null || host == null || engineState == null || keys == null) return
+        if (session == null || host == null || engineState == null || keys == null || leaving) return
+        stopRequested = false
         phase = "auth"
         publish(state.value.copy(status = SyncStatus.SYNCING, error = null, progress = null))
         try {
             var conflicts = pull()
+            checkStop()
             val pushed = push()
+            checkStop()
             if (pushed.conflicts > 0) conflicts += pull()
             memoryStrikes = 0
             memoryCooling = false
@@ -476,6 +516,16 @@ class SyncEngine(
             schedule(AUTO_INTERVAL_MS)
         } catch (_: OutOfMemoryError) {
             memoryFailure()
+        } catch (_: SyncStopException) {
+            // What was done is saved; the next cycle goes on from the cursor and the bases.
+            try {
+                persistState()
+            } catch (_: Exception) {
+                // The state of the finished files is retried by the next cycle's scan.
+            }
+            publish(state.value.copy(status = if (session != null) SyncStatus.IDLE else state.value.status, progress = null, error = null, pendingLocal = 0))
+            log("info", "Sync stopped.")
+            if (!leaving) schedule(AUTO_INTERVAL_MS)
         } catch (error: kotlinx.coroutines.CancellationException) {
             // The cycle was stopped (app closed, engine disposed). That is neither a failure nor offline.
             publish(state.value.copy(status = SyncStatus.IDLE, progress = null, error = null))
@@ -604,6 +654,7 @@ class SyncEngine(
         var pages = 0
         var more = false
         while (pages < 2000) {
+            checkStop()
             val page = api.changes(active, since)
             pending += page.entries
             since = page.nextSince
@@ -612,6 +663,7 @@ class SyncEngine(
             if (!more) break
         }
         if (more) log("warn", "Sync pull stopped after $pages pages; more changes remain.")
+        val listed = pending.size
         val seen = pending.map { it.id }.toMutableSet()
         for (entry in table.skipped) {
             if (seen.add(entry.id)) pending += entry
@@ -623,7 +675,14 @@ class SyncEngine(
         val written = mutableListOf<String>()
         val removed = mutableListOf<String>()
         var holdCursor = Long.MAX_VALUE
-        pending.forEachIndexed { index, entry ->
+        var stopped = false
+        for ((index, entry) in pending.withIndex()) {
+            if (stopRequested) {
+                // The entries not reached yet keep the cursor back, so the next pull lists them again.
+                for (rest in pending.drop(index).take((listed - index).coerceAtLeast(0))) holdCursor = minOf(holdCursor, rest.revision - 1)
+                stopped = true
+                break
+            }
             val result = applyRemote(entry, idIndex, syncKeys, currentHost, active, table)
             if (result.result == "conflict") conflicts += 1
             if ((result.result == "written" || result.result == "conflict") && result.path != null) written += result.path
@@ -636,6 +695,7 @@ class SyncEngine(
         table.cursor = maxOf(table.cursor, minOf(since, holdCursor))
         persistState()
         if (written.isNotEmpty() || removed.isNotEmpty()) options.onApplied(written, removed)
+        if (stopped) throw SyncStopException()
         return conflicts
     }
 
@@ -906,7 +966,10 @@ class SyncEngine(
         val missing = table.files.keys.filter { acceptsPath(it) && it !in present && !options.isPathBusy(it) }
         val deleted = missing.filter { isPendingDelete(table, it) }
         val vanished = missing.filter { !isPendingDelete(table, it) }
-        for (path in vanished) restoreVanished(path, table, syncKeys, active, currentHost)
+        for (path in vanished) {
+            checkStop()
+            restoreVanished(path, table, syncKeys, active, currentHost)
+        }
         publish(state.value.copy(pendingLocal = changed.size + deleted.size, progress = SyncProgress("push", 0, changed.size + deleted.size)))
         var uploads = 0
         var deletes = 0
@@ -915,6 +978,8 @@ class SyncEngine(
         val total = changed.size + deleted.size
         // Uploads run in parallel (bounded count and byte budget) like desktop; the progress is live.
         runLimited(changed, PUSH_CONCURRENCY, PUSH_BYTE_BUDGET, { it.size }) { entry ->
+            // Once a stop is requested the files still waiting are left alone; the ones in flight finish normally.
+            if (stopRequested) return@runLimited
             try {
                 when (uploadPath(entry, table, syncKeys, active, currentHost)) {
                     "uploaded" -> uploads += 1
@@ -930,7 +995,9 @@ class SyncEngine(
                 publish(state.value.copy(pendingLocal = (total - done).coerceAtLeast(0), progress = SyncProgress("push", done, total)))
             }
         }
+        checkStop()
         for (path in deleted) {
+            checkStop()
             try {
                 when (deletePath(path, table, active)) {
                     "deleted" -> deletes += 1
@@ -945,6 +1012,8 @@ class SyncEngine(
         persistState()
         return PushResult(uploads, deletes, conflicts)
     }
+
+    private class SyncStopException : Exception("Sync stopped.")
 
     private data class PushResult(val uploads: Int, val deletes: Int, val conflicts: Int)
 
