@@ -108,7 +108,7 @@ const paperView = readFileSync(join(here, '../src/components/PaperView.tsx'), 'u
 assert.match(paperView, /zoomTo: \(zoom: number, originClient\?: \{ x: number; y: number \}\) => void/u, 'camera exposes absolute zoom')
 assert.match(paperView, /setRecalled\(remembered !== null\)/u, 'camera reports whether a memory came back')
 const css = readFileSync(join(here, '../src/styles.css'), 'utf8')
-assert.match(css, /\.unified-note-view\.is-pdf-note \.paper-sheet-plane \{\s*background: #edeff3;/u, 'one stage colour around PDF pages')
+assert.match(css, /\.unified-note-view\.is-pdf-note \.paper-sheet-plane \{\s*background: var\(--shell-bg-elevated\);/u, 'one stage colour around PDF pages')
 
 // A PDFium frame read from the pipe 64 KiB at a time used to be concatenated
 // onto everything already buffered, once per read: a 73 MB zoom window took
