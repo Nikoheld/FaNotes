@@ -240,6 +240,8 @@ export const createEditorFindPanel = (view: EditorView): Panel => {
   // container moves under it, so its offset is recomputed from the container's rectangle. It never adds height.
   let pinFrame = 0
   let scrollHost: HTMLElement | null = null
+  // The target the scroll listener was actually attached to (pin() may fill scrollHost later).
+  let scrollTarget: HTMLElement | Window | null = null
   const scrollParent = (): HTMLElement | null => {
     for (let node: HTMLElement | null = view.dom.parentElement; node; node = node.parentElement) {
       const overflow = getComputedStyle(node).overflowY
@@ -274,7 +276,8 @@ export const createEditorFindPanel = (view: EditorView): Panel => {
       searchField.select()
       paintStatus()
       scrollHost = scrollParent()
-      ;(scrollHost ?? window).addEventListener('scroll', onScroll, { passive: true })
+      scrollTarget = scrollHost ?? window
+      scrollTarget.addEventListener('scroll', onScroll, { passive: true })
       window.addEventListener('resize', onScroll, { passive: true })
       pin()
     },
@@ -291,7 +294,8 @@ export const createEditorFindPanel = (view: EditorView): Panel => {
     destroy() {
       if (statusFrame) cancelAnimationFrame(statusFrame)
       if (pinFrame) cancelAnimationFrame(pinFrame)
-      ;(scrollHost ?? window).removeEventListener('scroll', onScroll)
+      scrollTarget?.removeEventListener('scroll', onScroll)
+      scrollTarget = null
       window.removeEventListener('resize', onScroll)
     },
   }

@@ -56,6 +56,7 @@ assert.match(mainSource, /require\('\.\/protocol-handler\.cjs'\)/u)
 assert.match(mainSource, /const shareOpenIdFromArgv = \(argv\) => shareIdFromArgv\(argv\)/u)
 assert.doesNotMatch(mainSource, /argv\.join\(' '\)/u)
 assert.match(mainSource, /handle\(IPC\.shareOpenPending/u)
+assert.match(mainSource, /if \(!appImageLinux\) \{\s*try \{ app\.setAsDefaultProtocolClient\('fanotes'\)/u)
 assert.match(mainSource, /registerLinuxUrlHandler\(\{ appImagePath: process\.env\.APPIMAGE/u)
 const preloadSource = fs.readFileSync(path.join(root, 'electron', 'preload.cjs'), 'utf8')
 assert.match(preloadSource, /takePendingShareOpen: \(\) => invoke\(CHANNELS\.shareOpenPending\)/u)
@@ -98,6 +99,10 @@ try {
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome }), true, 'first registration writes')
     ok(fs.readFileSync(target, 'utf8'), buildUrlHandlerDesktopEntry('/opt/apps/FaNotes.AppImage'), 'written text')
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome }), false, 'same path is not rewritten')
+    // FU2: an unchanged entry still re-asserts the xdg default on every start (something else may have reset it).
+    const calls = []
+    ok(await registerLinuxUrlHandler({ appImagePath: '/opt/apps/FaNotes.AppImage', dataHome, runCommand: async (command, args) => { calls.push([command, ...args].join(' ')) } }), false, 'unchanged entry: not rewritten')
+    ok(calls.join('|'), `xdg-mime default ${HANDLER_NAME} x-scheme-handler/fanotes`, 'unchanged entry: xdg-mime default is re-run, no desktop-database refresh')
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', dataHome }), true, 'moved AppImage rewrites')
     assert.match(fs.readFileSync(target, 'utf8'), /^Exec="\/opt\/new\/FaNotes\.AppImage" /mu)
     ok(await registerLinuxUrlHandler({ appImagePath: '/opt/new/FaNotes.AppImage', home: '' }), false, 'no data home: nothing, no throw')

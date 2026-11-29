@@ -180,6 +180,12 @@ export const annotationsHaveContent = (list) => (
   Array.isArray(list) && list.some((item) => item.kind !== 'terms' || (item.list?.length ?? 0) > 0)
 )
 
+/** True when a payload's text boxes or annotations hold something placed by hand (blank boxes and empty word banks are not). Shared by main and the renderer. */
+export const payloadHoldsPlacedText = (payload) => (
+  (Array.isArray(payload?.textFields) && payload.textFields.some((field) => typeof field?.text === 'string' && field.text.trim().length > 0))
+  || annotationsHaveContent(payload?.annotations)
+)
+
 // ---- geometry -------------------------------------------------------------
 
 /** Interior angle at `vertex` between the rays to `a` and `b`, in degrees (0-180). */

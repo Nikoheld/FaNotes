@@ -9,7 +9,7 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
 const main = read('electron/main.cjs')
 
 // QA-019: only the packaged, installed app may own the fanotes:// handler.
-assert.match(main, /if \(shouldRegisterProtocolClient\(\)\) \{\s*try \{ app\.setAsDefaultProtocolClient\('fanotes'\)/, 'protocol registration must be gated')
+assert.match(main, /if \(shouldRegisterProtocolClient\(\)\) \{[^]*?if \(!appImageLinux\) \{\s*try \{ app\.setAsDefaultProtocolClient\('fanotes'\)/, 'protocol registration must be gated')
 const gate = main.slice(main.indexOf('function shouldRegisterProtocolClient'), main.indexOf('function shouldRegisterProtocolClient') + 700)
 for (const needle of ['app.isPackaged', 'PORTABLE_EXECUTABLE_FILE', '--user-data-dir', 'FANOTES_TEST']) assert.ok(gate.includes(needle), `gate misses ${needle}`)
 assert.equal((main.match(/setAsDefaultProtocolClient\(/g) ?? []).length, 1, 'only one registration site')

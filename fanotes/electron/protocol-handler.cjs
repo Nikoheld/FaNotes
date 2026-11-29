@@ -68,9 +68,9 @@ const run = (command, args) => new Promise((resolve) => {
 
 /**
  * Registers the AppImage as the fanotes:// handler for this user. Writes the entry only when it is
- * missing or points at another AppImage path, then tells xdg about it. Never throws.
+ * missing or points at another AppImage path, and tells xdg to use it on every start. Never throws.
  */
-async function registerLinuxUrlHandler({ appImagePath, home, dataHome } = {}) {
+async function registerLinuxUrlHandler({ appImagePath, home, dataHome, runCommand = run } = {}) {
   try {
     if (!appImagePath || !path.isAbsolute(appImagePath)) return false
     const base = dataHome && path.isAbsolute(dataHome) ? dataHome : path.join(home || '', '.local', 'share')
@@ -79,14 +79,18 @@ async function registerLinuxUrlHandler({ appImagePath, home, dataHome } = {}) {
     const target = path.join(directory, HANDLER_NAME)
     const text = buildUrlHandlerDesktopEntry(appImagePath)
     const existing = await fs.promises.readFile(target, 'utf8').catch(() => '')
-    if (existing && execLine(existing) === execLine(text) && existing.includes(`MimeType=${SCHEME_MIME};`)) return false
-    await fs.promises.mkdir(directory, { recursive: true })
-    const temporary = `${target}.${process.pid}.tmp`
-    await fs.promises.writeFile(temporary, text, { encoding: 'utf8', mode: 0o644 })
-    await fs.promises.rename(temporary, target)
-    await run('xdg-mime', ['default', HANDLER_NAME, SCHEME_MIME])
-    await run('update-desktop-database', [directory])
-    return true
+    const unchanged = Boolean(existing) && execLine(existing) === execLine(text) && existing.includes(`MimeType=${SCHEME_MIME};`)
+    if (!unchanged) {
+      await fs.promises.mkdir(directory, { recursive: true })
+      const temporary = `${target}.${process.pid}.tmp`
+      await fs.promises.writeFile(temporary, text, { encoding: 'utf8', mode: 0o644 })
+      await fs.promises.rename(temporary, target)
+      await runCommand('update-desktop-database', [directory])
+    }
+    // Always re-assert the default: another tool (or Electron's own xdg-settings call in an older build) may
+    // have reset it even though the entry itself is still right.
+    await runCommand('xdg-mime', ['default', HANDLER_NAME, SCHEME_MIME])
+    return !unchanged
   } catch {
     return false
   }

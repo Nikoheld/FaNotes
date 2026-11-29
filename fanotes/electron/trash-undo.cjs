@@ -70,10 +70,11 @@ const exists = async (target) => { try { await fsp.lstat(target); return true } 
  * (and may throw). All or nothing: when any visible entry (the note or its companions) is already
  * taken, nothing is restored and the snapshot stays for a retry (a new note with the same name must
  * never inherit the old ink). Every file is copied to a temporary name and renamed into place, so an
- * interrupted copy never leaves a truncated file. `onRestored(meta, restoredPaths)` runs afterwards.
+ * interrupted copy never leaves a truncated file. `prepare(meta)` runs first (it may return an async rollback that runs when the restore fails);
+ * `onRestored(meta, restoredPaths)` runs afterwards.
  * Returns the restored relative paths.
  */
-async function restore(baseDir, token, locate, onRestored = null, now = Date.now()) {
+async function restore(baseDir, token, locate, onRestored = null, now = Date.now(), prepare = null) {
   if (typeof token !== 'string' || !TOKEN_RE.test(token)) throw new Error('Rückgängig ist nicht mehr möglich.')
   const dir = path.join(baseDir, token)
   let manifest
@@ -85,6 +86,16 @@ async function restore(baseDir, token, locate, onRestored = null, now = Date.now
     }
     manifest = JSON.parse(await fsp.readFile(path.join(dir, 'manifest.json'), 'utf8'))
   } catch { throw new Error('Rückgängig ist nicht mehr möglich.') }
+  const rollbackPrepare = prepare ? await prepare(manifest.meta ?? null) : null
+  try {
+    return await restoreEntries(baseDir, dir, manifest, locate, onRestored)
+  } catch (error) {
+    if (typeof rollbackPrepare === 'function') await Promise.resolve(rollbackPrepare()).catch(() => {})
+    throw error
+  }
+}
+
+async function restoreEntries(baseDir, dir, manifest, locate, onRestored) {
   const plan = []
   for (const entry of manifest.entries ?? []) {
     let destination

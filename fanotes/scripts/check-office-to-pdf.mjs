@@ -321,6 +321,46 @@ printf '%%PDF-1.4\\n%% fake pdf from soffice with padding to look real enough ..
   }
 }
 
+// FX1: the XML reader is linear (a tiny part of unterminated tags used to freeze the main process) and the
+// builtin conversion renders off the main thread.
+{
+  const { parseXml, MAX_XML_CHARS } = require('../electron/office-xml.cjs')
+  for (const hostile of ['<a '.repeat(300_000), '<a x'.repeat(250_000) + '"', '<a ' + 'x'.repeat(900_000) + '>', '<a b="' + '<a '.repeat(300_000), '<!--'.repeat(200_000)]) {
+    const started = Date.now()
+    parseXml(hostile)
+    assert.ok(Date.now() - started < 1500, `hostile XML parsed in linear time (${Date.now() - started} ms)`)
+  }
+  const tree = parseXml('<?xml version="1.0"?><!DOCTYPE x><a x="1" y=\'2&amp;\'><!-- c --><b/><c>t &lt; <![CDATA[<raw>]]> u</c><d  k = "v" >x</d></a>')
+  assert.equal(tree.name, 'a')
+  assert.deepEqual(tree.attrs, { x: '1', y: '2&' })
+  assert.deepEqual(tree.children.map((node) => node.name), ['b', 'c', 'd'])
+  assert.equal(tree.children[1].text, 't < <raw> u')
+  assert.deepEqual(tree.children[2].attrs, { k: 'v' })
+  assert.throws(() => parseXml('x'.repeat(MAX_XML_CHARS + 1)), /zu komplex/u)
+
+  // A hostile docx: tiny on disk, hostile inside. The conversion neither hangs nor blocks this thread.
+  const hostileZip = new JSZip()
+  hostileZip.file('[Content_Types].xml', '<Types/>')
+  hostileZip.file('word/document.xml', '<w:document ' + W + '><w:body>' + '<w:p '.repeat(200_000) + '</w:body></w:document>')
+  const hostileDocx = await hostileZip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  const started = Date.now()
+  const rendered = await convert.renderInWorker(hostileDocx, 'word', 'T')
+  assert.ok(typeof rendered.html === 'string')
+  assert.ok(Date.now() - started < 5000, 'hostile docx rendered quickly')
+  await assert.rejects(convert.renderInWorker(docx, 'powerpoint', 'T'), /presentation\.xml/u)
+  await assert.rejects(convert.renderInWorker(docx, 'word', 'T', 1), /Zeitüberschreitung/u)
+
+  // Cap on the total XML size independent of the ratio.
+  const manyParts = new JSZip()
+  manyParts.file('word/document.xml', '<w:document/>')
+  const filler = Buffer.alloc(33 * 1024 * 1024, 0x20)
+  manyParts.file('customXml/item0.xml', filler, { compression: 'STORE' })
+  manyParts.file('customXml/item1.xml', filler, { compression: 'STORE' })
+  const bigPackage = await manyParts.generateAsync({ type: 'nodebuffer', compression: 'STORE' })
+  assert.throws(() => convert.validateOfficePackage(bigPackage, 'word'), /zu viel XML/u)
+  assert.ok(convert.MAX_XML_TOTAL_BYTES <= 64 * 1024 * 1024)
+}
+
 // famd: the source link round-trips (v1 and v2) and bad values are dropped.
 {
   const source = { path: 'Schule/Bericht äö.docx', size: 1234, mtimeMs: 1_700_000_000_123, engine: 'builtin', convertedAt: '2026-11-27T10:00:00.000Z' }
