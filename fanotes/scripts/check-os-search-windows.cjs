@@ -34,7 +34,7 @@ const classesRoot = (subKey, name = '') => ps(`$k = [Microsoft.Win32.Registry]::
   // The handler GUID must exist as a registered persistent handler on this Windows (it is part of the OS).
   assert.notEqual(classesRoot(`CLSID\\${windows.PLAIN_TEXT_HANDLER}`), 'MISSING', 'plain-text persistent handler exists in this Windows')
   // Explorer resolves the association through the shell: the extension must map to the FaNotes command.
-  const assoc = ps("cmd /c assoc .fnsearch").out
+  const assoc = spawnSync('cmd.exe', ['/d', '/c', 'assoc', '.fnsearch'], { encoding: 'utf8' }).stdout || ''
   assert.match(assoc, /\.fnsearch=FaNotes\.SearchIndex/u)
   assert.equal(await windows.isRegistered(exe), true)
   assert.equal(await windows.isRegistered('C:\\Elsewhere\\Other.exe'), false)

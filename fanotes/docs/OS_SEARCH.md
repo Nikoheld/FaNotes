@@ -35,7 +35,7 @@ Prints title, vault path, snippet and a `fanotes://open/<vault-id>/<note path>` 
 | `applications/fanotes-search.desktop` | only when there is no system `fanotes.desktop` (AppImage): names the GNOME provider |
 | `fanotes/os-search/fanotes-search`, `fanotes-rofi`, `fanotes-search-menu` | terminal, rofi script mode, dmenu style menu |
 
-AppImage: the commands point at the AppImage file. Arch package (`fanotes-bin`): commands point at `/opt/fanotes/fanotes`, links open through `/usr/bin/fanotes`; the package also installs the MIME type system wide.
+AppImage: the commands point at the AppImage file. Arch package (`fanotes-bin`): commands point at `/opt/fanotes/fanotes`, links open through `/usr/bin/fanotes`; the package also installs the MIME type system wide (opening a `.fnsearch` file by double click needs the Settings setup, which registers the handler).
 
 GNOME and KDE need nothing else: type in the overview or in KRunner (log out and in once after the first setup so GNOME Shell and Plasma re-read their provider lists).
 
