@@ -777,6 +777,8 @@ export type FaNotesApi = {
   readFamdInk: (relativePath: string) => Promise<DrawingLibraryDocument | null>
   /** Text of the PDF note's side-page companion (`.fanotes/pdf-side/<pdf>.famd`), null when there is none. Desktop only. */
   readPdfSidePages?: (relativePath: string) => Promise<string | null>
+  /** Ink frame of a PDF note: 'legacy' (pages shown without their own /Rotate) or 'page'. `record` writes the frame into the note when it has none yet. */
+  resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
   writePdfSidePages?: (relativePath: string, source: string) => Promise<boolean>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
   readNotePaperStyle?: (relativePath: string) => Promise<PaperStyle | null>

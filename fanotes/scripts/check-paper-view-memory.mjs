@@ -243,7 +243,7 @@ assert.match(editor, /registerPaperTextAnchorProvider\(host, \{/u, 'editor provi
 const pdfView = readFileSync(join(here, '../src/components/PdfNoteView.tsx'), 'utf8')
 assert.match(pdfView, /if \(cam \? cam\.recalled : recallPaperView\(loadPaperViewMemory\(\), path\)\) \{/u, 'PDF page-into-view and first-open fit yield to the remembered camera')
 assert.match(pdfView, /if \(cameraRef\.current\?\.recalled && cameraModeRef\.current === 'custom'\) return/u, 'a remembered PDF zoom is not reclassified as a fit')
-assert.match(pdfView, /\{loading && !pdf && <div className="pdf-note-status">/u, 'loading placeholder leaves the flow once the document exists (no 220px column jump)')
+assert.match(pdfView, /\(loading && !pdf\) \|\| \(pdf && !frameReady\)\) && <div className="pdf-note-status">/u, 'loading placeholder leaves the flow once the document exists (no 220px column jump)')
 const pkg = JSON.parse(readFileSync(join(here, '../package.json'), 'utf8'))
 const cmView = readFileSync(join(here, '../node_modules/@codemirror/view/package.json'), 'utf8')
 const cmVersion = JSON.parse(cmView).version.split('.').map(Number)

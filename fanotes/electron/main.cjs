@@ -353,6 +353,7 @@ const IPC = Object.freeze({
   readFamdInk: 'fanotes:read-famd-ink',
   readPdfSidePages: 'fanotes:read-pdf-side-pages',
   writePdfSidePages: 'fanotes:write-pdf-side-pages',
+  resolvePdfFrame: 'fanotes:resolve-pdf-frame',
   readNotePageStats: 'fanotes:read-note-page-stats',
   readNotePaperStyle: 'fanotes:read-note-paper-style',
   setNotePaperStyle: 'fanotes:set-note-paper-style',
@@ -5521,6 +5522,31 @@ function registerIpcHandlers() {
       if (error?.code === 'ENOENT') return null
       throw new Error('Die leeren PDF-Seiten konnten nicht gelesen werden.')
     }
+  })
+
+  // Which frame a PDF note's ink lives in (see src/lib/pdfFrame.ts). A note written before the rotation fix has ink
+  // without a marker and stays in the legacy frame; `record` stores the frame in the note once, so it is not
+  // re-guessed after the first stroke of a blank note is saved.
+  handle(IPC.resolvePdfFrame, async (_event, relativePath, record) => {
+    await ensureBootstrap()
+    const notePath = assertPdfSideNotePath(relativePath)
+    const root = await assertCurrentVaultRoot()
+    const famdRelative = companionNotePath(notePath, '.famd')
+    const source = await readOptionalNoteFile(famdRelative).catch(() => null)
+    const payload = source ? parseFamd(source, { unpack: false }).payload : null
+    if (payload?.pdfFrame === 1 || payload?.pdfFrame === 2) return { frame: payload.pdfFrame === 1 ? 'legacy' : 'page', marked: true }
+    let sideExists = false
+    try { sideExists = (await fsp.lstat(pdfSideTarget(root, notePath, true))).isFile() } catch { /* no side pages */ }
+    const holds = Boolean(payload) && (
+      inkHasMarks(payload.ink)
+      || (Array.isArray(payload.textFields) && payload.textFields.some((field) => typeof field?.text === 'string' && field.text.trim()))
+      || (Array.isArray(payload.annotations) && payload.annotations.length > 0)
+    )
+    const frame = record === 'legacy' || record === 'page' ? record : (holds || sideExists ? 'legacy' : 'page')
+    if (record === 'legacy' || record === 'page') {
+      await mutateFamdCompanion(notePath, () => ({ payload: { pdfFrame: record === 'legacy' ? 1 : 2 } }))
+    }
+    return { frame, marked: record === 'legacy' || record === 'page' }
   })
 
   handle(IPC.writePdfSidePages, async (_event, relativePath, source) => {

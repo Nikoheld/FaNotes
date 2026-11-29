@@ -299,6 +299,24 @@ await test('annotated PDF note: a page with /Rotate takes ink in the frame the v
   assert.equal(both, half, '/Rotate 90 + turn 90 == turn 180')
   const plainContent = await contentOf(await exportAnnotatedPdfNote({ original: await build(0), snapshot: { ...snapshotFor(0), paperWidth: 600, paperHeight: 800, pages: [{ page: 1, side: false, left: 0, top: 0, width: 600, height: 800, rotation: 0 }] }, marks: [], loadFont }))
   assert.notEqual(plainContent, ownRotate, 'control: the unrotated page is placed differently')
+
+  // Existing notes (legacy frame): their ink was drawn on the page shown WITHOUT its own /Rotate, a 600 x 800 sheet.
+  // It must land exactly where the same ink lands on an unrotated copy of that page, whatever /Rotate says.
+  const legacySnapshot = (turn) => ({
+    paperWidth: turn % 180 ? 800 : 600,
+    paperHeight: turn % 180 ? 600 : 800,
+    smoothing: 0,
+    strokes: [{ points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.5 }], baseWidth: 2, color: '#000000' }],
+    pages: [{ page: 1, side: false, left: 0, top: 0, width: turn % 180 ? 800 : 600, height: turn % 180 ? 600 : 800, rotation: turn }],
+    fields: [],
+  })
+  for (const rotate of [90, 180, 270]) {
+    for (const turn of [0, 90]) {
+      const legacy = await contentOf(await exportAnnotatedPdfNote({ original: await build(rotate), snapshot: legacySnapshot(turn), marks: [], loadFont, frame: 'legacy' }))
+      const unrotated = await contentOf(await exportAnnotatedPdfNote({ original: await build(0), snapshot: legacySnapshot(turn), marks: [], loadFont }))
+      assert.equal(legacy, unrotated, `legacy frame: /Rotate ${rotate} + turn ${turn} places old ink as on the unrotated page`)
+    }
+  }
 })
 
 await test('docx: zip structure, well-formed XML, one picture page per page, text fields as paragraphs', async () => {

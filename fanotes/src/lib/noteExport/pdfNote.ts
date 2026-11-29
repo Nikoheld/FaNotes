@@ -60,6 +60,8 @@ export type AnnotatedPdfInput = {
   /** Draw the ruling on side pages. */
   paperBackground?: boolean
   title?: string
+  /** The note's ink frame (pdfFrame.ts): 'legacy' places ink as if the page had no /Rotate of its own. Default 'page'. */
+  frame?: 'legacy' | 'page'
 }
 
 const fmt3 = (value: number) => {
@@ -179,7 +181,7 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
     const surface = new PageSurface(doc, page)
     const box = boxes.get(number)
     // The ink is placed in the frame the viewer shows: the page's own /Rotate plus the viewer's turn.
-    const quarter = (((Math.round(((box?.rotation ?? 0) + ownRotation(page)) / 90) % 4) + 4) % 4) * 90
+    const quarter = (((Math.round(((box?.rotation ?? 0) + ownRotation(page, input.frame)) / 90) % 4) + 4) % 4) * 90
 
     // Text marks first: they sit under the ink.
     const pageMarks = marks.filter((mark) => mark.page === number)
@@ -229,7 +231,7 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
       const box = sideBoxes.get(number)!
       const source = pages[number - 1]
       const crop = source.getCropBox()
-      const quarter = (((Math.round(((boxes.get(number)?.rotation ?? box.rotation) + ownRotation(source)) / 90) % 4) + 4) % 4)
+      const quarter = (((Math.round(((boxes.get(number)?.rotation ?? box.rotation) + ownRotation(source, input.frame)) / 90) % 4) + 4) % 4)
       const width = quarter % 2 === 1 ? crop.height : crop.width
       const height = quarter % 2 === 1 ? crop.width : crop.height
       const hasMarks = snapshot.strokes.some((_stroke, index) => {
@@ -262,7 +264,8 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
 export const ENCRYPTED_PDF_EXPORT_MESSAGE = 'Passwortgeschützte PDFs lassen sich nur ohne Anmerkungen exportieren.'
 
 /** The page's own /Rotate in degrees (0, 90, 180 or 270). */
-const ownRotation = (page: { getRotation: () => { angle: number } }) => {
+const ownRotation = (page: { getRotation: () => { angle: number } }, frame: 'legacy' | 'page' = 'page') => {
+  if (frame === 'legacy') return 0
   const angle = page.getRotation().angle
   return Number.isFinite(angle) ? Math.round(angle / 90) * 90 : 0
 }

@@ -155,27 +155,77 @@ try {
     assert.equal(again.unavailable, undefined)
   })
 
-  await test('PD2 one rotation model: page /Rotate counts in the viewer layout, text layer and thumbnails', async () => {
+  await test('PD2 rotation frames: existing ink keeps its place on /Rotate pages, new notes get the page frame', async () => {
     const pdfLib = await import(path.join(root, 'node_modules/pdf-lib/cjs/index.js')).then((module) => module.default ?? module)
     const pdfjs = await import(path.join(root, 'node_modules/pdfjs-dist/legacy/build/pdf.mjs'))
-    const { pdfViewRotation } = await vite.ssrLoadModule('/src/lib/pdfViewRotation.ts')
+    const { pdfViewRotation, pdfiumRotation, pdfHasOwnRotation } = await vite.ssrLoadModule('/src/lib/pdfViewRotation.ts')
     const doc = await pdfLib.PDFDocument.create()
     doc.addPage([600, 800]).setRotation(pdfLib.degrees(90))
     doc.addPage([600, 800])
     const loaded = await pdfjs.getDocument({ data: new Uint8Array(await doc.save()), useSystemFonts: false, verbosity: 0 }).promise
     const rotated = await loaded.getPage(1); const plain = await loaded.getPage(2)
-    assert.equal(rotated.getViewport({ scale: 1, rotation: 0 }).width, 600, 'premise: an explicit rotation replaces /Rotate in pdf.js')
-    assert.equal(rotated.getViewport({ scale: 1 }).width, 800, 'premise: the export raster (no explicit rotation) honours /Rotate')
-    assert.equal(rotated.getViewport({ scale: 1, rotation: pdfViewRotation(rotated, 0) }).width, 800, 'the viewer now matches the export')
-    assert.equal(rotated.getViewport({ scale: 1, rotation: pdfViewRotation(rotated, 90) }).width, 600, '/Rotate 90 plus a viewer turn of 90')
-    assert.equal(plain.getViewport({ scale: 1, rotation: pdfViewRotation(plain, 0) }).width, 600, 'unrotated pages are unchanged')
-    assert.equal(plain.getViewport({ scale: 1, rotation: pdfViewRotation(plain, 90) }).width, 800)
-    assert.equal(pdfViewRotation({ rotate: 270 }, 180), 90)
-    assert.equal(pdfViewRotation({ rotate: 0 }, 0), 0)
-    for (const file of ['src/lib/pdfPagePainter.ts', 'src/lib/pdfPrepare.ts', 'src/components/PdfNoteView.tsx']) {
-      assert.doesNotMatch(read(file), /getViewport\(\{[^}]*rotation: (?:0|rotation|used|usedRotation)\b/u, `${file}: no viewer viewport ignores /Rotate`)
+    const sameMatrix = (a, b, message) => assert.deepEqual(a.transform.map((value) => Math.round(value * 1e6) / 1e6), b.transform.map((value) => Math.round(value * 1e6) / 1e6), message)
+
+    // Before the fix every viewer asked pdf.js for rotation = viewer turn, which drops the page's /Rotate.
+    const before = (turn) => rotated.getViewport({ scale: 1, rotation: turn })
+    assert.equal(before(0).width, 600, 'premise: the old viewer showed the page without its /Rotate')
+    // A note that already has ink (legacy frame): the same viewport as before, so the ink sits on the same content.
+    for (const turn of [0, 90, 180, 270]) {
+      const legacy = rotated.getViewport({ scale: 1, rotation: pdfViewRotation(rotated, turn, true) })
+      sameMatrix(legacy, before(turn), `legacy frame, turn ${turn}: same viewport as the old viewer`)
+      const inkAt = [0.3 * before(turn).width, 0.2 * before(turn).height] // where the user put ink, on screen
+      assert.deepEqual(legacy.convertToPdfPoint(...inkAt).map(Math.round), before(turn).convertToPdfPoint(...inkAt).map(Math.round), `turn ${turn}: the ink still sits on the same spot of the page content`)
     }
-    assert.match(read('src/lib/pdfPagePainter.ts'), /rotation: usedRotation,\n\s+\}\)/u, 'PDFium keeps getting the bare viewer turn (it adds /Rotate itself)')
+    // New notes: the page shows the way it prints, and /Rotate 90 is the same view as a viewer turn of 90.
+    const fresh = rotated.getViewport({ scale: 1, rotation: pdfViewRotation(rotated, 0, false) })
+    assert.equal(fresh.width, 800)
+    sameMatrix(fresh, plain.getViewport({ scale: 1, rotation: 90 }), '/Rotate 90 == viewer turn 90 on an unrotated page')
+    sameMatrix(rotated.getViewport({ scale: 1, rotation: pdfViewRotation(rotated, 90, false) }), plain.getViewport({ scale: 1, rotation: 180 }))
+    // Unrotated pages are the same in both frames.
+    for (const legacy of [true, false]) sameMatrix(plain.getViewport({ scale: 1, rotation: pdfViewRotation(plain, 90, legacy) }), plain.getViewport({ scale: 1, rotation: 90 }))
+    // PDFium adds /Rotate itself: the page frame hands it the bare turn, the legacy frame cancels /Rotate.
+    assert.equal(pdfiumRotation(rotated, 0, false), 0)
+    assert.equal(pdfiumRotation(rotated, 0, true), 270)
+    assert.equal(pdfiumRotation(rotated, 90, true), 0)
+    assert.equal(pdfiumRotation(plain, 90, true), 90)
+    assert.equal(pdfHasOwnRotation([plain]), false); assert.equal(pdfHasOwnRotation([plain, rotated]), true)
+    for (const file of ['src/lib/pdfPagePainter.ts', 'src/lib/pdfPrepare.ts', 'src/components/PdfNoteView.tsx']) {
+      assert.doesNotMatch(read(file), /getViewport\(\{[^}]*rotation: (?:0|rotation|used|usedRotation)\b/u, `${file}: no viewer viewport ignores /Rotate by accident`)
+    }
+  })
+
+  await test('PD2 frame marker: old notes with ink stay legacy, blank notes get the page frame, the marker survives saves', async () => {
+    const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
+    const frame = await vite.ssrLoadModule('/src/lib/pdfFrame.ts')
+    const famdCjs = require('../electron/famd.cjs')
+    const ink = { strokes: [{ points: [{ x: 0.2, y: 0.3 }] }] }
+    const note = (payload, encoding = 'v1') => famd.serializeFamd('', { ...famd.emptyFamdPayload(), ...payload }, encoding)
+    const blank = note({})
+    const withInk = note({ ink })
+    const withFields = note({ textFields: [{ id: 'a', page: 1, left: 1, top: 1, width: 10, fontSize: 12, text: 'hello', color: '#000' }] })
+    assert.equal(frame.pdfNoteFrame(blank), 'page', 'a note nobody wrote on gets the new frame')
+    for (const existing of [withInk, withFields]) assert.equal(frame.pdfNoteFrame(existing), 'legacy', 'a note that holds placed content keeps the old frame')
+    assert.equal(frame.pdfNoteFrame(blank, true), 'legacy', 'side pages in use keep the old frame')
+    for (const encoding of ['v1', 'v2']) {
+      const stamped = frame.writePdfFrameIntoNote(note({ ink }, encoding), 'legacy')
+      assert.equal(frame.pdfFrameMarker(stamped), 1)
+      assert.equal(frame.pdfNoteFrame(stamped), 'legacy')
+      const newer = frame.writePdfFrameIntoNote(note({}, encoding), 'page')
+      assert.equal(frame.pdfFrameMarker(newer), 2)
+      // The first stroke of a note stamped as new does not turn it into an old one.
+      const drawn = famdCjs.composeFamdCompanion(newer, '', ink, 'blank')
+      assert.equal(famdCjs.parseFamd(drawn).payload.pdfFrame, 2, `${encoding}: the main-process save keeps the marker`)
+      assert.equal(frame.pdfNoteFrame(drawn), 'page', `${encoding}: still the new frame with ink in it`)
+      const resaved = famd.serializeFamd('text', famd.parseFamd(drawn).payload, encoding)
+      assert.equal(famd.parseFamd(resaved).payload.pdfFrame, 2, `${encoding}: the renderer save keeps the marker`)
+    }
+    const main = read('electron/main.cjs')
+    assert.match(main, /payload\?\.pdfFrame === 1 \|\| payload\?\.pdfFrame === 2\) return \{ frame: payload\.pdfFrame === 1 \? 'legacy' : 'page', marked: true \}/u, 'the marker wins in the main process')
+    assert.match(main, /holds \|\| sideExists \? 'legacy' : 'page'/u)
+    const view = read('src/components/PdfNoteView.tsx')
+    assert.match(read('src/components/SubjectBookPane.tsx'), /frameMode="legacy"/u, 'a subject book keeps the old frame (its ink lives elsewhere)')
+    assert.match(view, /!error && pdf && frameReady/u, 'no page is laid out before the frame is known')
+    assert.match(read('src/lib/noteExport/nonTextNote.ts'), /frame: await noteInkFrame\(context\.pdfPath\)/u, 'the export uses the same frame')
   })
 
   await test('PD4/PD5 encrypted PDFs: German messages instead of a broken export or pdf-lib English', async () => {
