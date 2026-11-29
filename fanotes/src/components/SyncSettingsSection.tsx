@@ -4,7 +4,7 @@ import { getUiLocale, translateUiText, uiText } from '../i18n'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { failedLabel, syncStatusLabel } from '../lib/sync/status'
 import { userShares } from '../lib/sync/userShares'
-import { deviceUsernameOf } from '../lib/username'
+import { deviceUsernameOf, deviceUsernameProblem } from '../lib/username'
 import type { ProfilePort } from '../lib/sync/profile'
 import type { AppSettings } from '../types'
 import { ProfileSettingsCard } from './ProfileSettingsCard'
@@ -152,12 +152,12 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
           <div className="setting-card-title"><KeyRound size={16} /><span>Konto</span>
             <div className="sync-mode-switch" role="tablist">
               <button type="button" role="tab" aria-selected={mode === 'login'} className={mode === 'login' ? 'is-active' : ''} onClick={() => { setMode('login'); setNotice(null) }}>Anmelden</button>
-              <button type="button" role="tab" aria-selected={mode === 'register'} className={mode === 'register' ? 'is-active' : ''} onClick={() => { setMode('register'); setNotice(null) }}>Konto erstellen</button>
+              <button type="button" role="tab" aria-selected={mode === 'register'} className={mode === 'register' ? 'is-active' : ''} onClick={() => { setMode('register'); setNotice(null); if (!username.trim()) setUsername(deviceName) }}>Konto erstellen</button>
             </div>
           </div>
           <div className="setting-row">
             <div className="setting-copy"><span>Benutzername auf diesem Gerät</span><small>Nur auf diesem Gerät gespeichert. Bei geteilten Notizen gilt er als nicht überprüfter Name. Mit einem Konto gehört der Name zum Konto und ist auf allen Geräten gleich.</small></div>
-            <div className="setting-control"><input data-i18n-ignore type="text" autoComplete="off" spellCheck={false} maxLength={32} aria-label="Benutzername auf diesem Gerät" value={deviceName} placeholder={uiText('z. B. anna.f', 'e.g. anna.f')} onChange={(event) => { update('deviceUsername', event.target.value); if (mode === 'register') setUsername(event.target.value) }} /></div>
+            <div className="setting-control"><input data-i18n-ignore type="text" autoComplete="off" spellCheck={false} maxLength={32} aria-label="Benutzername auf diesem Gerät" value={settings.deviceUsername} placeholder={uiText('z. B. anna.f', 'e.g. anna.f')} onChange={(event) => { update('deviceUsername', event.target.value); if (mode === 'register') setUsername(event.target.value) }} />{settings.deviceUsername.trim() !== '' && deviceUsernameProblem(settings.deviceUsername.trim()) && <small className="sync-form-hint">{deviceUsernameProblem(settings.deviceUsername.trim())}</small>}</div>
           </div>
           <form className="sync-form" onSubmit={(event) => { event.preventDefault(); submitAccount() }}>
             <label><span>{mode === 'register' ? 'Benutzername' : 'Benutzername oder E-Mail-Adresse'}</span><input data-i18n-ignore type="text" autoComplete="username" spellCheck={false} required minLength={3} maxLength={mode === 'register' ? 32 : 254} value={username} placeholder={mode === 'register' ? uiText('z. B. anna.f', 'e.g. anna.f') : uiText('dein Benutzername', 'your username')} onChange={(event) => setUsername(event.target.value)} /></label>
@@ -195,22 +195,12 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
       {!unavailable && signedIn && syncState.account && (
         <>
           <div id="settings-sync-account" className="setting-card">
-            <div className="setting-card-title"><UserRound size={16} /><span>Konto</span></div>
-            <div className="sync-account-hero">
-              <span className="sync-status-icon"><UserRound size={20} /></span>
-              <div>
-                <strong data-i18n-ignore>{syncState.account.username || syncState.account.email}</strong>
-                <p data-i18n-ignore>{syncState.account.username && syncState.account.email ? syncState.account.email : translateUiText(syncState.account.username ? 'FaNotes-Konto' : 'Noch kein Benutzername')}</p>
-              </div>
-              <div className="update-actions">
-                <button type="button" className="secondary-button" disabled={busy !== null} onClick={() => void run('logout', () => engine.logout(), 'Abgemeldet. Die Notizen bleiben auf diesem Gerät.')}><LogOut size={15} /> Abmelden</button>
-              </div>
-            </div>
+            <div className="setting-card-title"><UserRound size={16} /><span>Konto</span><button type="button" className="sync-card-action" disabled={busy !== null} onClick={() => void run('logout', () => engine.logout(), 'Abgemeldet. Die Notizen bleiben auf diesem Gerät.')}><LogOut size={13} /> Abmelden</button></div>
             {deviceKeyAccount && (
               <div className="backup-notice is-error" role="alert"><TriangleAlert size={14} /><span>Ohne Passwort/E-Mail ist dein Konto weg, wenn du dieses Gerät verlierst. Füge ein Passwort hinzu (unten), um dich auf anderen Geräten anzumelden.</span></div>
             )}
             {syncState.account.username
-              ? <div className="setting-row"><div className="setting-copy"><span>Benutzername</span><small>Gehört zu deinem Konto und ist auf allen deinen Geräten gleich. Damit teilen andere Notizen mit dir, er erscheint beim gemeinsamen Schreiben und kann nicht geändert werden.{deviceName && deviceName !== syncState.account.username && <> Ohne Anmeldung gilt auf diesem Gerät: <span data-i18n-ignore>{deviceName}</span>.</>}</small></div><div className="setting-control"><strong data-i18n-ignore>{syncState.account.username}</strong></div></div>
+              ? <div className="setting-row"><div className="setting-copy"><span>Benutzername</span><small>Gehört zu deinem Konto und ist auf allen deinen Geräten gleich. Damit teilen andere Notizen mit dir, er erscheint beim gemeinsamen Schreiben und kann nicht geändert werden.{deviceName && deviceName !== syncState.account.username && <> Ohne Anmeldung gilt auf diesem Gerät: <span data-i18n-ignore>{deviceName}</span>.</>}</small></div><div className="setting-control"><strong className="sync-account-name" data-i18n-ignore>{syncState.account.username}</strong></div></div>
               : <form className="sync-form" onSubmit={(event) => { event.preventDefault(); void run('claim', async () => { await engine.claimUsername(claimName); if (!deviceName) update('deviceUsername', claimName.trim()); setClaimName('') }, 'Benutzername gesetzt. Jetzt kannst du teilen und andere können mit dir teilen.') }}>
                   <label><span>{deviceName ? 'Benutzername für das Konto' : 'Benutzername wählen'}</span><input data-i18n-ignore type="text" autoComplete="off" spellCheck={false} required minLength={3} maxLength={32} value={claimName} placeholder={uiText('z. B. anna.f', 'e.g. anna.f')} onChange={(event) => setClaimName(event.target.value)} /></label>
                   <div className="sync-form-actions"><button type="submit" className="primary-button" disabled={busy !== null || !claimName.trim()}>{busy === 'claim' ? <LoaderCircle className="spin" size={15} /> : <UserPlus size={15} />} Benutzernamen festlegen</button><small>{deviceName ? 'Der Name dieses Geräts wird vorgeschlagen. Ist er vergeben, wähle einen anderen. Danach gehört der Name zum Konto und kann nicht geändert werden.' : 'Ohne Benutzernamen kann niemand direkt mit deinem Konto teilen. Er kann später nicht geändert werden.'}</small></div>
@@ -223,19 +213,6 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
               <label><span>{syncState.account.email ? 'E-Mail-Adresse ändern' : 'E-Mail-Adresse hinzufügen'}</span><input data-i18n-ignore type="email" autoComplete="email" spellCheck={false} required value={addEmail} placeholder="du@example.com" onChange={(event) => setAddEmail(event.target.value)} /></label>
               {!deviceKeyAccount && <label><span>Aktuelles Passwort</span><input data-i18n-ignore type="password" autoComplete="current-password" required value={addEmailPassword} onChange={(event) => setAddEmailPassword(event.target.value)} /></label>}
               <div className="sync-form-actions"><button type="submit" className="secondary-button" disabled={busy !== null || !addEmail.trim() || (!deviceKeyAccount && !addEmailPassword)}>{busy === 'email' ? <LoaderCircle className="spin" size={15} /> : <Mail size={15} />} Speichern</button></div>
-            </form>
-          </div>
-
-          <div id="settings-sync-password" className="setting-card">
-            <div className="setting-card-title"><KeyRound size={16} /><span>{deviceKeyAccount ? 'Passwort hinzufügen' : 'Passwort ändern'}</span></div>
-            <form className="sync-form" onSubmit={(event) => { event.preventDefault(); submitPassword() }}>
-              {!deviceKeyAccount && <label><span>Aktuelles Passwort</span><input data-i18n-ignore type="password" autoComplete="current-password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>}
-              <label><span>Neues Passwort</span><input data-i18n-ignore type="password" autoComplete="new-password" required minLength={10} value={nextPassword} onChange={(event) => setNextPassword(event.target.value)} /></label>
-              <label><span>Neues Passwort wiederholen</span><input data-i18n-ignore type="password" autoComplete="new-password" required value={nextPasswordRepeat} onChange={(event) => setNextPasswordRepeat(event.target.value)} /></label>
-              <div className="sync-form-actions">
-                <button type="submit" className="secondary-button" disabled={busy !== null || (!deviceKeyAccount && !currentPassword) || !nextPassword}>{busy === 'password' ? <LoaderCircle className="spin" size={15} /> : <KeyRound size={15} />} {deviceKeyAccount ? 'Passwort hinzufügen' : 'Passwort ändern'}</button>
-                <small>{deviceKeyAccount ? 'Danach öffnet das Passwort dein Konto auf jedem Gerät; der Gerätschlüssel wird nicht mehr gebraucht.' : 'Der Vault-Schlüssel wird nur neu verpackt – keine Datei muss neu hochgeladen werden.'}</small>
-              </div>
             </form>
           </div>
 
@@ -360,6 +337,19 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
               </div>
             </div>
           )}
+
+          <div id="settings-sync-password" className="setting-card">
+            <div className="setting-card-title"><KeyRound size={16} /><span>{deviceKeyAccount ? 'Passwort hinzufügen' : 'Passwort ändern'}</span></div>
+            <form className="sync-form" onSubmit={(event) => { event.preventDefault(); submitPassword() }}>
+              {!deviceKeyAccount && <label><span>Aktuelles Passwort</span><input data-i18n-ignore type="password" autoComplete="current-password" required value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} /></label>}
+              <label><span>Neues Passwort</span><input data-i18n-ignore type="password" autoComplete="new-password" required minLength={10} value={nextPassword} onChange={(event) => setNextPassword(event.target.value)} /></label>
+              <label><span>Neues Passwort wiederholen</span><input data-i18n-ignore type="password" autoComplete="new-password" required value={nextPasswordRepeat} onChange={(event) => setNextPasswordRepeat(event.target.value)} /></label>
+              <div className="sync-form-actions">
+                <button type="submit" className="secondary-button" disabled={busy !== null || (!deviceKeyAccount && !currentPassword) || !nextPassword}>{busy === 'password' ? <LoaderCircle className="spin" size={15} /> : <KeyRound size={15} />} {deviceKeyAccount ? 'Passwort hinzufügen' : 'Passwort ändern'}</button>
+                <small>{deviceKeyAccount ? 'Danach öffnet das Passwort dein Konto auf jedem Gerät; der Gerätschlüssel wird nicht mehr gebraucht.' : 'Der Vault-Schlüssel wird nur neu verpackt – keine Datei muss neu hochgeladen werden.'}</small>
+              </div>
+            </form>
+          </div>
 
           <div id="settings-sync-delete" className="setting-card">
             <div className="setting-card-title"><Trash2 size={16} /><span>Konto löschen</span></div>

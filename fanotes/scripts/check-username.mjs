@@ -16,6 +16,7 @@ try {
   // Signed out: the device name, nothing else.
   assert.deepEqual(names.resolveUsername(null, {}), { name: '', source: 'none', deviceName: '', canClaim: false })
   assert.deepEqual(names.resolveUsername(null, { deviceUsername: ' fabio.d ' }), { name: 'fabio.d', source: 'device', deviceName: 'fabio.d', canClaim: false })
+  assert.equal(names.resolveUsername(null, { deviceUsername: 'an' }).source, 'none', 'a half-typed name is not a name')
   assert.equal(names.sanitizeDeviceUsername('a\u0000b\n'), 'ab')
   assert.equal(names.sanitizeDeviceUsername('x'.repeat(50)).length, 32)
   assert.deepEqual(names.shareIdentityFor(null, { deviceUsername: 'fabio.d' }), { name: 'fabio.d' }, 'a device name joins unverified')

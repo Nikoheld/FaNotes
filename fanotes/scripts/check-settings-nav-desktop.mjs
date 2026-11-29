@@ -98,7 +98,7 @@ const run = async (theme, coarse = false) => {
     await sleep(500)
     if (!(await page.locator('#settings-editor').count())) fail(`${name}: search result did not open the Editor page`)
     if (shots && !coarse) {
-      await page.locator('.settings-nav nav button[aria-label="Sync"]').first().click()
+      await page.locator('.settings-nav nav button[aria-label="Konto & Sync"]').first().click()
       await page.screenshot({ path: path.join(shots, `settings-nav-${theme}-sync.png`) })
     }
   } catch (error) {

@@ -40,8 +40,9 @@ export const sanitizeDeviceUsername = (raw: unknown): string => {
 
 /** The device-local name; before `deviceUsername` existed it was the name claimed for the public profile. */
 export const deviceUsernameOf = (settings: UsernameSettings): string => {
+  // A half-typed name ("an") is not a name yet: it is neither shown to others nor used to join a share.
   const own = sanitizeDeviceUsername(settings.deviceUsername)
-  if (own) return own
+  if (own && !usernameProblem(own)) return own
   return normalizeProfileName(settings.profileUsername ?? '') ?? ''
 }
 
