@@ -17,16 +17,24 @@ export const collectNotePaths = (
   return paths
 }
 
+/** Files that open as a note in the editor: Markdown, handwriting pages and PDF notes. Pictures, Office files, searches and stories do not. */
+export const isOpenableNotePath = (path: unknown): path is string => typeof path === 'string' && /\.(?:md|markdown|famd|pdf)$/iu.test(path)
+
 /** Prefer the last opened path when it still exists; otherwise the fallback or first tree file. */
 export const chooseRestoredNote = (
   savedPath: string | null | undefined,
   treePaths: string[] | null | undefined,
   fallback?: string | null,
 ) => {
-  const paths = Array.isArray(treePaths) ? treePaths.filter((path) => typeof path === 'string' && path) : []
+  // Only real notes: a picture, an Office file or a search file first in the tree must never be "opened" as a note
+  // (reading it is refused by the main process).
+  const paths = Array.isArray(treePaths) ? treePaths.filter(isOpenableNotePath) : []
   const saved = typeof savedPath === 'string' ? savedPath : ''
   if (saved && paths.includes(saved)) return saved
   const next = typeof fallback === 'string' ? fallback : ''
   if (next && paths.includes(next)) return next
   return paths[0] ?? null
 }
+
+/** Files the main process lets the renderer read and write as text: Markdown and handwriting pages (a PDF note's text lives in its `.famd`). */
+export const isTextNotePath = (path: unknown): path is string => typeof path === 'string' && /\.(?:md|markdown|famd)$/iu.test(path)

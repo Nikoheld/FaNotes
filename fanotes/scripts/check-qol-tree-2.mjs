@@ -24,6 +24,8 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
   assert.match(app, /insertTextAtPoint/u)
   assert.match(app, /inTree\(event\)/u, 'the window picture drop ignores drops on the tree')
   assert.match(app, /multiSelect=\{isDesktopShell\}/u, 'web build has no multi-select')
+  assert.match(app, /touchTreeEntry\(treeRef\.current, path, written\.modifiedAt\)/u, 'a save updates the tree time, so the "geändert" order (folders too) follows')
+  assert.match(read('electron/main.cjs'), /note\.modifiedAt = entry\.modifiedAt/u, 'a companion file counts for its note')
   console.log('qol tree 2: static wiring checks passed')
 }
 
