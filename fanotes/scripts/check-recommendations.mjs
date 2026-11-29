@@ -215,6 +215,15 @@ try {
   assert.match(read('src/components/HomeworkBoard.tsx'), /skipCalendarWrite/)
   assert.match(read('src/components/CalendarView.tsx'), /canWriteCalendar/)
   assert.match(read('src/components/HomeworkBoard.tsx'), /canWriteHomework/)
+  // A failed read of the server's list (offline, 429, 5xx) must not be followed by a publish that wipes API-created tasks (C4).
+  assert.match(read('src/App.tsx'), /if \(!remote\.ok && \(remote\.status === 0 \|\| remote\.status === 429 \|\| remote\.status >= 500\)\) return\n\s+if \(remote\.ok && remote\.payload\)/u)
+  // Quick edits build on the latest requested list, not on the one of the last finished save (C2).
+  {
+    const board = read('src/components/HomeworkBoard.tsx')
+    assert.equal(board.match(/pendingDocumentRef\.current \?\? document/gu)?.length, 3, 'add, update and remove start from the pending list')
+    assert.doesNotMatch(board, /\.\.\.document,\s*version/u)
+    assert.doesNotMatch(board, /tasks: document\.tasks\.(filter|map)/u)
+  }
   assert.match(read('src/components/SearchPanel.tsx'), /Die Suche ist fehlgeschlagen\./)
   assert.match(read('src/App.tsx'), /setSearchFailed\(true\)/)
   assert.equal(read('RELEASE_POLICY.md').includes('macOS disk images'), false)

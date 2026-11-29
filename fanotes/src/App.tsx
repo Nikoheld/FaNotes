@@ -4626,6 +4626,10 @@ export default function App({ startupBootstrap }: AppProps) {
       secret: current.homeworkApiSecret,
       origin,
     }).catch(() => ({ ok: false, status: 0, payload: null }))
+    // The server's list could not be read (offline, rate limited, server error): publishing the local list now would
+    // wipe tasks that were created through the API. 404 and 401 mean there is nothing to read yet (first publish,
+    // or a secret that is being replaced), and publishing is how that gets fixed.
+    if (!remote.ok && (remote.status === 0 || remote.status === 429 || remote.status >= 500)) return
     if (remote.ok && remote.payload) {
       const merged = mergeHomeworkFromRemote(nextDocument, remote.payload.tasks)
       if (JSON.stringify(merged.tasks) !== JSON.stringify(nextDocument.tasks)) {

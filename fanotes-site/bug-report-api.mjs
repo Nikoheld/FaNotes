@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
+import { scrubText } from './diagnostics-api.mjs'
 
 const BUG_REPORT_ROOT = resolve(process.env.FANOTES_BUG_REPORT_DIR || '/var/lib/fanotes-bug-reports')
 export const BUG_REPORT_MAX_DESCRIPTION = 2_000
@@ -44,20 +45,31 @@ const finiteLayout = (value) => (
     : undefined
 )
 
+// Same short hash the app uses (src/lib/sendData.ts): one note's events still group, the path is gone.
+const noteHash = (value) => {
+  let hash = 5381
+  for (let index = 0; index < value.length; index += 1) hash = ((hash << 5) + hash + value.charCodeAt(index)) | 0
+  return (hash >>> 0).toString(16)
+}
+const ALREADY_HASHED = /^n-[0-9a-f]{1,8}$/u
+
+/** Defence in depth: an older app, or another client, may still send raw vault paths and raw messages. */
+export const scrubReportNoteId = (value) => (ALREADY_HASHED.test(value) ? value : `n-${noteHash(value)}`)
+
 const sanitizeEvent = (raw) => {
   if (!raw || typeof raw !== 'object' || !Number.isFinite(raw.at)) return null
   const kind = ['pen', 'note', 'tool', 'error', 'app', 'text'].includes(raw.kind) ? raw.kind : 'app'
   return {
     at: raw.at,
     kind,
-    noteId: typeof raw.noteId === 'string' ? raw.noteId.slice(0, 240) : undefined,
+    noteId: typeof raw.noteId === 'string' && raw.noteId ? scrubReportNoteId(raw.noteId.slice(0, 240)) : undefined,
     x: typeof raw.x === 'number' && Number.isFinite(raw.x) ? raw.x : undefined,
     y: typeof raw.y === 'number' && Number.isFinite(raw.y) ? raw.y : undefined,
     pointerType: typeof raw.pointerType === 'string' ? raw.pointerType.slice(0, 24) : undefined,
     tool: typeof raw.tool === 'string' ? raw.tool.slice(0, 40) : undefined,
     version: typeof raw.version === 'string' ? raw.version.slice(0, 40) : undefined,
     platform: typeof raw.platform === 'string' ? raw.platform.slice(0, 40) : undefined,
-    message: typeof raw.message === 'string' ? raw.message.slice(0, 400) : undefined,
+    message: typeof raw.message === 'string' ? scrubText(raw.message.slice(0, 2_000).replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/u, ''), {}, 160) : undefined,
     pageW: finiteLayout(raw.pageW),
     pageH: finiteLayout(raw.pageH),
     padX: finiteLayout(raw.padX),

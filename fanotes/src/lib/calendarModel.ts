@@ -384,6 +384,25 @@ const instanceStart = (origin: Date, step: number, frequency: RecurrenceFreq) =>
   return addDays(origin, step)
 }
 
+/**
+ * The first series step worth visiting for a range: a series that began long ago must not use up the loop guard
+ * on instances before the range. One step of margin is kept (month lengths, DST), so the result is never too late.
+ */
+const firstStepFor = (origin: Date, frequency: RecurrenceFreq, rangeStart: Date, duration: number) => {
+  if (frequency === 'none') return 0
+  const reference = new Date(rangeStart.getTime() - duration)
+  if (reference.getTime() <= origin.getTime()) return 0
+  let estimate: number
+  if (frequency === 'monthly' || frequency === 'yearly') {
+    const months = (reference.getFullYear() - origin.getFullYear()) * 12 + reference.getMonth() - origin.getMonth()
+    estimate = frequency === 'yearly' ? Math.floor(months / 12) : months
+  } else {
+    const days = Math.floor((reference.getTime() - origin.getTime()) / 86_400_000)
+    estimate = frequency === 'weekly' ? Math.floor(days / 7) : days
+  }
+  return Math.max(0, estimate - 1)
+}
+
 const eventBounds = (event: CalendarEvent) => {
   const start = parseWall(event.start, event.allDay)
   if (!start) return null
@@ -413,12 +432,14 @@ export const expandOccurrences = (
     const until = event.recurrenceUntil ? parseDateKey(event.recurrenceUntil) : null
     const untilEnd = until ? addDays(startOfDay(until), 1) : null
     const skipped = new Set(event.exceptionDates)
-    let step = 0
-    let cursor = bounds.start
+    // All-day events span whole calendar days (a 23 or 25 hour day must not push the end into the next day).
+    const spanDays = event.allDay ? Math.max(1, Math.round(duration / 86_400_000)) : 0
+    let step = firstStepFor(bounds.start, event.recurrence, rangeStart, duration)
+    let cursor = step ? instanceStart(bounds.start, step, event.recurrence) : bounds.start
     let guard = 0
     while (cursor < rangeEnd && guard < 500) {
       if (untilEnd && cursor >= untilEnd) break
-      const end = new Date(cursor.getTime() + duration)
+      const end = event.allDay ? addDays(cursor, spanDays) : new Date(cursor.getTime() + duration)
       const key = `${event.id}@${dateKey(cursor)}`
       if (!skipped.has(dateKey(cursor)) && end > rangeStart && cursor < rangeEnd) {
         occurrences.push({ event, start: new Date(cursor), end, key })
