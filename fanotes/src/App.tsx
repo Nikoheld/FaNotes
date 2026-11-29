@@ -2677,7 +2677,7 @@ export default function App({ startupBootstrap }: AppProps) {
       // The tree's "zuletzt geändert" order follows a save without a rescan (the watcher ignores the open note's own writes).
       if (written?.modifiedAt) {
         const touched = touchTreeEntry(treeRef.current, path, written.modifiedAt)
-        if (touched !== treeRef.current) { treeRef.current = touched; setTree(touched) }
+        if (touched !== treeRef.current) treeSyncRef.current!.patch(touched)
       }
       addonRuntime.emit('note:saved', { path, title: fileName(path).replace(/\.(md|markdown|pdf)$/iu, ''), length: visibleContent.length })
       // Document search re-reads changed notes in the background (debounced).
