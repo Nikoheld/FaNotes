@@ -281,19 +281,33 @@ share record already holds the readable markdown. Its text is therefore a Yjs do
 - Every accepted update is appended to `<id>.live.log` before it is acknowledged; `<id>.live.json` is the
   compacted state. The text is written back into the share record (revision + 1, history of 4) about 1.5 s
   after the last keystroke, so the viewer, `GET /session` and older desktop versions keep working. An older
-  client's `POST /edit` is merged into the document the other way round.
+  client's `POST /edit` is merged into the document the other way round. Every write of the record's notes
+  (materialization, `POST /edit` with or without `liveText`) loads the documents of all notes of the share and
+  moves the live state's `marker` to the record's revision; a record found past the marker is merged three-way
+  against its history entry for the marker, so text typed after it is never reverted.
+- Updates are checked before they touch a document: only the root Y.Text `text` with plain strings, at most
+  `noteChars` per note and `stateBytes` (8 MB) for the encoded state of all notes of a share (tried on a copy
+  near a cap; shrinking is always allowed). A refused update (400/413) changes nothing else: no state is
+  unloaded, the pending materialization stays.
 - A share made before live editing is seeded from its record text on first use (new random lineage).
 - The browser page long-polls `GET …/watch` and repaints the text and the people editing.
 - Joining (`POST …/join` with `token: true`) returns an editor token. A name with a token, or a FaNotes username
   proven with the profile owner secret, cannot be used by somebody else on that share. Older clients that join
-  without asking for a token keep name-only editing for names nobody holds.
+  without asking for a token keep name-only editing for names nobody holds. The first verified join of a name
+  withdraws the tokens handed out for it before (somebody may have typed the name first); a desktop whose token
+  was withdrawn joins again with its verified username.
 
 On the desktop every bound note keeps its session while the app runs, also when the note is not open: then the
 module writes the file itself. Bindings (share, note path, name, token, basis) are stored per vault in the sync
 state directory, so they survive restarts. `basis` is the text last both in the file and on the server; edits
 made without a session (app closed, offline) are the file's difference to it and are merged three-way when the
 session starts. Shares made by older versions are found in `shareRecent` and joined again on start (no basis:
-every line of both copies is kept). Handwriting and text boxes of a shared note still go through `POST /edit`.
+every line of both copies is kept). `shareRecent` is app-wide, so each entry records the vault it was made in
+(`vaultId`, the sync vault id); live uploads and this adoption only use the current vault's entries. Entries
+made before 2026.11.6 belong to the vault where most of the share's notes exist and match its text (from three
+lines on, 80 % of the share's lines); only those notes are bound, and when unsure nothing is. A note moved to
+the trash stops following its share (undo binds it again), so a new note at that path never joins it.
+Handwriting and text boxes of a shared note still go through `POST /edit`.
 
 `fanotes://share/<id>` (strictly 32 hex) opens a share in the app: Windows registers the scheme at run time
 (HKCU), the AppImage writes `~/.local/share/applications/fanotes-url-handler.desktop`, the Arch package's

@@ -6,6 +6,9 @@
 // local note grows to the full dialogue while no session runs, and the next start has to upload it.
 // Also: two devices typing at once (both edits survive, both files end with the merged text), edits made
 // offline on both sides, a file that changes outside the editor, and the owner stopping the share.
+// Pre-release hunt: a vault switch with a binding change still waiting to be stored (FC4), the editor's
+// attachment after its live note closed and opened again (FC6), trash and undo of a bound note (FF1), joining
+// again after a verified join withdrew the device's token (FC5), and which vault a share belongs to (FC3).
 // Usage: node scripts/check-public-share-live.mjs
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -61,9 +64,9 @@ const api = async (method, path, body) => {
 }
 
 /** One desktop: its vault files and its app state, kept across "restarts" (new PublicShareLive instances). */
-const device = (name) => {
+const device = (name, options = {}) => {
   const files = new Map()
-  const state = new Map()
+  const state = options.state ?? new Map()
   const written = []
   const stopped = []
   const host = {
@@ -75,10 +78,13 @@ const device = (name) => {
     origin: () => origin,
     onWritten: (path) => written.push(path),
     onStopped: (binding) => stopped.push(binding.shareId),
+    identity: () => options.identity ?? null,
   }
   let live = null
   return {
+    host,
     files,
+    state,
     written,
     stopped,
     get live() { return live },
@@ -184,6 +190,119 @@ try {
   ok('Anna keeps her note', (anna.files.get(annaPath) ?? '').includes('Frühstück'))
   await anna.quit()
   await owner.quit()
+
+  // ── Pre-release hunt ──────────────────────────────────────────────────
+  const legacyShare = (shareId, path, content, extra = {}) => writeFileSync(join(shareDir, `${shareId}.json`), JSON.stringify({
+    schemaVersion: 1, id: shareId, mode: 'edit', kind: 'note', rootPath: path, title: 'Notiz', notes: [{ path, title: 'Notiz', content }],
+    updatedAt: '2026-11-24T11:11:54.000Z', stopped: false, editors: [], present: [], revision: 3, history: [], ...extra,
+  }))
+  const shareText = async (shareId) => (await api('GET', shareId)).body?.notes?.[0]?.content
+
+  // FC4: a vault switch while a binding change waits to be stored. Both vaults share one state store (as the
+  // app's sync state directory); the next vault's id is slow to come.
+  const vaultShare = 'a1'.repeat(16)
+  legacyShare(vaultShare, 'Mathe/Brüche.md', 'Brüche\n')
+  const sharedState = new Map()
+  const vaultA = device('aaaa', { state: sharedState })
+  const vaultB = device('bbbb', { state: sharedState })
+  const slowB = { ...vaultB.host, vaultId: async () => { await sleep(700); return 'bbbb'.padEnd(16, '0') } }
+  vaultA.files.set('Mathe/Brüche.md', 'Brüche\n')
+  const liveA = await vaultA.start()
+  const tokenA = (await liveA.join(vaultShare, { name: 'vera' })).token
+  await liveA.bind({ shareId: vaultShare, sharePath: 'Mathe/Brüche.md', vaultPath: 'Mathe/Brüche.md', role: 'owner', name: 'vera', token: tokenA, basis: null })
+  liveA.list()[0].basis = 'Brüche\nneu\n'
+  liveA['persist']()
+  await liveA.attach(slowB).catch(() => undefined)
+  await sleep(200)
+  const stored = [...sharedState.values()].map((json) => JSON.parse(json).bindings ?? [])
+  ok('FC4: the vault A bindings are still stored after the switch', stored.some((list) => list.length === 1 && list[0].vaultPath === 'Mathe/Brüche.md'))
+  ok('FC4: the waiting change was stored under vault A', stored.some((list) => list[0]?.basis === 'Brüche\nneu\n'))
+  await liveA.ready()
+  liveA.detach()
+  const liveA2 = await vaultA.start()
+  ok('FC4: vault A comes back with its binding', liveA2.isBound('Mathe/Brüche.md'))
+
+  // FC6: the editor's live note closes and the editor attaches to the next one: when it lets go, the module
+  // writes the file again for the others' typing.
+  const opened = await liveA2.openLive('Mathe/Brüche.md', vaultA.files.get('Mathe/Brüche.md'))
+  await opened.note.close()
+  const reopened = await liveA2.openLive('Mathe/Brüche.md', vaultA.files.get('Mathe/Brüche.md'))
+  ok('FC6: a new live note after the first closed', Boolean(reopened.note) && reopened.note !== opened.note)
+  liveA2.release(reopened.note)
+  const other = device('cccc')
+  const otherLive = await other.start()
+  const otherToken = (await otherLive.join(vaultShare, { name: 'carl' })).token
+  other.files.set('Brüche.md', await shareText(vaultShare) ?? '')
+  await otherLive.bind({ shareId: vaultShare, sharePath: 'Mathe/Brüche.md', vaultPath: 'Brüche.md', role: 'editor', name: 'carl', token: otherToken, basis: other.files.get('Brüche.md') })
+  await until(() => Boolean(otherLive._noteFor('Brüche.md')), 'the second device is live')
+  otherLive._noteFor('Brüche.md').ytext.insert(0, 'Von Carl\n')
+  ok('FC6: the released note\'s file follows the others again', await until(() => vaultA.files.get('Mathe/Brüche.md')?.startsWith('Von Carl\n'), 'the file is written after release'))
+
+  // FF1: the bound note goes to the trash; a new note at the same path does not join the share; undo restores.
+  const before = await shareText(vaultShare)
+  const unbound = await liveA2.unbindUnder('Mathe')
+  ok('FF1: trashing unbinds the note', unbound.length === 1 && !liveA2.isBound('Mathe/Brüche.md'))
+  const trashed = vaultA.files.get('Mathe/Brüche.md')
+  vaultA.files.set('Mathe/Brüche.md', 'Privat: meine Noten\n')
+  await vaultA.quit()
+  const liveA3 = await vaultA.start()
+  await sleep(600)
+  ok('FF1: a new note at the same path is not bound after a restart', !liveA3.isBound('Mathe/Brüche.md'))
+  ok('FF1: and nothing of it reaches the share', !(await shareText(vaultShare) ?? '').includes('Privat') && (await shareText(vaultShare)) === before)
+  vaultA.files.set('Mathe/Brüche.md', trashed)
+  await liveA3.restoreBindings(unbound)
+  ok('FF1: undo binds the note again', liveA3.isBound('Mathe/Brüche.md'))
+  otherLive._noteFor('Brüche.md').ytext.insert(0, 'Wieder da\n')
+  await until(() => vaultA.files.get('Mathe/Brüche.md')?.startsWith('Wieder da\n'), 'the restored note follows the share')
+  await otherLive.persistNow()
+  otherLive.detach()
+
+  // FC5: a verified join of the same username withdraws the token this device got before verifying; with its
+  // verified username the device joins again and its waiting edit goes out.
+  const ownerId = '5e'.repeat(16)
+  mkdirSync(join(scratch, 'profiles', 'names'), { recursive: true })
+  writeFileSync(join(scratch, 'profiles', 'names', 'lena.json'), JSON.stringify({ username: 'lena', ownerId, joinedAt: '2026-11-01T00:00:00.000Z' }))
+  const lenaShare = 'b2'.repeat(16)
+  legacyShare(lenaShare, 'Lena.md', 'Hallo\n')
+  const lena = device('dddd', { identity: { name: 'lena', account: 'lena', ownerId } })
+  lena.files.set('Lena.md', 'Hallo\n')
+  const lenaLive = await lena.start()
+  const unverified = (await lenaLive.join(lenaShare, { name: 'lena' })).token
+  await lenaLive.bind({ shareId: lenaShare, sharePath: 'Lena.md', vaultPath: 'Lena.md', role: 'owner', name: 'lena', token: unverified, basis: 'Hallo\n' })
+  await until(() => Boolean(lenaLive._noteFor('Lena.md')), 'Lena is live')
+  const verifiedJoin = await api('POST', `${lenaShare}/join`, { name: 'lena', account: 'lena', ownerId, token: true })
+  ok('FC5: the verified join is accepted', verifiedJoin.status === 200 && typeof verifiedJoin.body?.token === 'string')
+  lenaLive._noteFor('Lena.md').ytext.insert(0, 'Nach dem Wechsel\n')
+  ok('FC5: the device joins again and its edit reaches the share', await until(async () => (await shareText(lenaShare))?.startsWith('Nach dem Wechsel\n'), 'the edit after joining again', 12_000))
+  ok('FC5: the new token is stored', lenaLive.list()[0].token !== unverified)
+  await lena.quit()
+  await vaultA.quit()
+
+  // FC3: which vault a share belongs to.
+  const shareLib = await vite.ssrLoadModule('/src/lib/sync/share.ts')
+  const dialogue = 'Titel\nZeile eins\nZeile zwei\nZeile drei\nZeile vier\n'
+  ok('FC3: the same text matches', shareLib.sharedTextMatches(dialogue, dialogue))
+  ok('FC3: a copy that grew matches', shareLib.sharedTextMatches(dialogue, `${dialogue}Neu\n`))
+  ok('FC3: another note at that path does not', !shareLib.sharedTextMatches(dialogue, 'Titel\nGanz anders\n'))
+  ok('FC3: a short note matches only when equal', !shareLib.sharedTextMatches('# Mathe\n', '# Mathe\nPrivat\n') && shareLib.sharedTextMatches('# Mathe\n', '# Mathe'))
+  const local = new Map([['Bio/A.md', dialogue], ['Bio/B.md', 'fremd\n']])
+  const folder = { kind: 'folder', notes: [{ path: 'Bio/A.md', content: dialogue }, { path: 'Bio/B.md', content: 'Bio B\nb1\nb2\n' }, { path: 'Bio/C.md', content: 'C\n' }] }
+  const half = await shareLib.matchShareToVault({ payload: folder, rootPath: 'Bio', readLocal: async (path) => local.get(path) ?? null })
+  ok('FC3: one match out of two existing notes is not enough', !half.claim && half.matched.length === 1)
+  local.set('Bio/B.md', 'Bio B\nb1\nb2\nb3\n')
+  const most = await shareLib.matchShareToVault({ payload: folder, rootPath: 'Bio', readLocal: async (path) => local.get(path) ?? null })
+  ok('FC3: the vault with the matching notes claims the share (only those notes)', most.claim && most.matched.map((note) => note.vaultPath).join() === 'Bio/A.md,Bio/B.md')
+  const uploads = []
+  const port = { exchange: async (request) => { uploads.push(JSON.parse(request.body).id); return { status: 200, body: '{}' } } }
+  const directory = { shares: [
+    { id: 'c3'.repeat(16), link: '', title: 'a', rootPath: 'Bio/A.md', mode: 'live', kind: 'note', createdAt: '', stopped: false, vaultId: 'a'.repeat(32) },
+    { id: 'd4'.repeat(16), link: '', title: 'b', rootPath: 'Bio/A.md', mode: 'live', kind: 'note', createdAt: '', stopped: false, vaultId: 'b'.repeat(32) },
+    { id: 'e5'.repeat(16), link: '', title: 'c', rootPath: 'Bio/A.md', mode: 'live', kind: 'note', createdAt: '', stopped: false },
+  ] }
+  const entries = [{ path: 'Bio/A.md', kind: 'file', content: dialogue }]
+  await shareLib.refreshLiveShares({ entries, directory, port, origin, vaultId: 'a'.repeat(32) })
+  ok('FC3: a live upload goes only to the shares of this vault', uploads.join() === 'c3'.repeat(16), uploads.join())
+  ok('FC3: the vault id survives the settings round trip', shareLib.parseShareDirectory(shareLib.serializeShareDirectory(directory)).shares[0].vaultId === 'a'.repeat(32))
 } finally {
   releaseShareLive()
   await vite.close()

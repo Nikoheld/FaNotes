@@ -2510,8 +2510,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 graph.vault.write(path, root.stringify().encodeToByteArray())
                 ch.fasrv.fanotes.desk.SheetImageHistory.Step(id, current, next)
             }
-            // Reload either way: after a failed write it also drops the drag preview.
-            loadBackdrop(note)
+            // A moved picture only changes its own slice: reloading the backdrop would blank (and for a PDF note
+            // re-render) every page. A failed write or an unchanged placement reloads, which also drops the drag preview.
+            val before = backdrop.value.firstOrNull { it.worksheetId == id }?.placement
+            if (step != null && open.value?.path == note.path && ch.fasrv.fanotes.desk.canPatchSheetPlacement(before, step.after)) {
+                backdrop.value = backdrop.value.map { if (it.worksheetId == id) it.copy(placement = step.after, storedAspect = it.storedAspect ?: natural) else it }
+            } else {
+                loadBackdrop(note)
+            }
             if (step == null) return@launch
             if (record) sheetImageHistory().record(step, inkStamp)
             noteChanged()

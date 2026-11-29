@@ -6,6 +6,9 @@ import { FAVICON_TARGET, PUBLIC_LIMIT, clientAddress, createPublicLimiter, isLim
 test('only content-hashed assets are immutable', () => {
   for (const name of ['/assets/screens/note-pen.17a30351.800.webp', '/assets/index-Ab12_x-9.js', '/assets/fonts/newsreader-latin-wght.v5-3-0.woff2']) assert.equal(publicCacheControl(name), 'public, max-age=2592000, immutable', name)
   for (const name of ['/assets/fanotes.svg', '/assets/hero-desk.webp', '/assets/app-overview.webp', '/assets/og/fanotes-og.png']) assert.equal(publicCacheControl(name), 'public, max-age=3600', name)
+  // Sizes, dimensions and dates look like an 8-character hash but are plain names that can change in place.
+  for (const name of ['/assets/fanotes-logo-512.png', '/assets/icon-512x512.png', '/assets/icon-1024x768.png', '/assets/banner-20261128.png', '/assets/kantiplus/assets/hero-1200.webp']) assert.equal(publicCacheControl(name), 'public, max-age=3600', name)
+  for (const name of ['/assets/index-BxQ3k-9a.js', '/assets/vendor-D5a8wd9C.js', '/kantiplus/assets/index-abc12x9z.css']) assert.equal(publicCacheControl(name), 'public, max-age=2592000, immutable', name)
 })
 
 test('sitemap and robots can be cached and pages stay fresh', () => {

@@ -135,4 +135,58 @@ class NoteChromeTest {
         assertEquals(PILL_DP, roundedDp(PILL_DP))
         for (r in 4..60) assertTrue(roundedDp(r) >= r, "never squarer than before at $r")
     }
+
+    @Test
+    fun revealAtTheTopStaysBelowTheRowInsteadOfHalfAScreenLow() {
+        val gap = PAGE_TOP_GAP_DP * 2f
+        val start = pageTopStart(96, gap)
+        assertEquals(start, revealPageTop(0.0, 1600, 3000.0, 1f, 96, gap), "page one / hit on line 1")
+        // A hit far down still centres its line.
+        assertEquals(800f - 1500f, revealPageTop(0.5, 1600, 3000.0, 1f, 96, gap))
+        assertEquals(start, revealPageTop(-3.0, 1600, 3000.0, 1f, 96, gap))
+    }
+
+    @Test
+    fun aRestoredCameraFollowsTheRowThatArrivesLater() {
+        val old = pageTopStart(0, 24f)
+        val new = pageTopStart(96, 24f)
+        // Scrolled by the saved camera: moves down with the row only while it was just restored.
+        assertEquals(old - 500f + 96f, pageTopAfterInset(old - 500f, old, new, followStart = true))
+        assertEquals(old - 500f, pageTopAfterInset(old - 500f, old, new, followStart = false))
+        assertEquals(new, pageTopAfterInset(old, old, new, followStart = false))
+    }
+
+    @Test
+    fun penPillNeverOutgrowsItsSlotAndDocksBelowWhenTheSlotIsTooSmall() {
+        assertEquals(90, penPillWidth(600, 90), "no 120 dp floor over a neighbouring island")
+        assertEquals(600, penPillWidth(600, 900))
+        assertEquals(0, penPillWidth(600, -20))
+        assertFalse(penPillFitsRow(barSlotWidth(900, 400, 300, 12), 264 * 2))
+        assertTrue(penPillFitsRow(barSlotWidth(1600, 400, 300, 12), 264 * 2))
+    }
+
+    @Test
+    fun droppedToolbarKeepsItsSpotAfterTheDrop() {
+        val w = 1280
+        val h = 800
+        val barW = 600
+        val barH = 96
+        val margin = 16
+        val snap = 128
+        for ((x, y) in listOf(margin to margin, 300 to 400, (w - barW - margin) to (h - barH - margin))) {
+            val drop = toolbarDrop(
+                x + 20f, y + 20f, w, h, snap, margin, barW = barW, barH = barH, originX = x.toFloat(), originY = y.toFloat(),
+            )
+            val (ox, oy) = toolbarOrigin(ToolbarPlacement(ToolbarPosition.FLOAT, drop.fx, drop.fy), w, h, barW, barH, margin)
+            assertTrue(kotlin.math.abs(ox - x) <= 1 && kotlin.math.abs(oy - y) <= 1, "($x,$y) -> ($ox,$oy)")
+        }
+    }
+
+    @Test
+    fun placementPatchNeedsAPlacedImageThatReallyMoved() {
+        val a = SheetImagePlacement(0.1, 0.1, 0.4)
+        assertTrue(canPatchSheetPlacement(a, SheetImagePlacement(0.2, 0.1, 0.4)))
+        assertFalse(canPatchSheetPlacement(a, a))
+        assertFalse(canPatchSheetPlacement(null, a))
+    }
 }

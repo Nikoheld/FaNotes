@@ -257,10 +257,10 @@ import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, o
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform } from './defaults'
-import { collectShareNotes, createFetchSharePort, loadShareEntries, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, type ShareTextField } from './lib/sync/share'
+import { assignShareVault, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { claimUsername, createFetchProfilePort, createProfileOwnerId, isProfileOwnerId, normalizeUsername, ProfileRequestError } from './lib/sync/profile'
-import { publicShareLive, ShareNameTakenError, type PublicShareIdentity } from './lib/collab/publicShareLive'
+import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
 import { PaperStylePicker } from './components/PaperStylePicker'
 import { PaperView } from './components/PaperView'
@@ -417,7 +417,8 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
   { label: 'Blatt auf 100 % zurücksetzen', shortcut: 'Ctrl 0', group: 'Ansicht', keywords: 'zoom blatt seite' },
   { label: 'Dialog oder Werkzeug schließen', shortcut: 'Esc', group: 'FaNotes', keywords: 'abbrechen schließen escape' },
 ]
-type TrashedItem = { token: string; pins: string[] }
+/** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
+type TrashedItem = { token: string; pins: string[]; shareBindings: PublicShareBinding[]; session: number }
 type Toast = { id: number; kind: 'success' | 'error' | 'info'; message: string; action?: { label: string; run: () => void } }
 type DrawingSession = NoteOverlaySession<DrawingLibraryDocument>
 const EMPTY_DRAWING_SESSION: DrawingSession = { key: 0, document: null, path: null }
@@ -3217,6 +3218,11 @@ export default function App({ startupBootstrap }: AppProps) {
         syncEngine.notifyLocalChange()
       },
       onStopped: (binding) => publicShareDepsRef.current.toast(uiText(`Die Freigabe von „${fileName(binding.vaultPath)}“ wurde beendet. Die Notiz bleibt bei dir.`, `The share of “${fileName(binding.vaultPath)}” was stopped. You keep the note.`), 'info'),
+      identity: () => {
+        const name = normalizeUsername(settingsRef.current.profileUsername)
+        const ownerId = settingsRef.current.profileOwnerId
+        return name && isProfileOwnerId(ownerId) ? { name, account: name, ownerId } : null
+      },
     })
     return () => { publicShareLive.detach() }
   }, [liveEnabled, bootstrap?.vaultPath])
@@ -4553,7 +4559,10 @@ export default function App({ startupBootstrap }: AppProps) {
       void (async () => {
         try {
           const restored: string[] = []
-          for (const item of undoable) restored.push(...await restoreTrashed(item.token))
+          for (const item of undoable) {
+            restored.push(...await restoreTrashed(item.token))
+            if (item.shareBindings.length && item.session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(item.shareBindings)
+          }
           await refreshTree()
           // The trash dropped the pins of the entries; bring them back for what was restored.
           const back = undoable.flatMap((item) => item.pins).filter((pin) => restored.some((entry) => entry === pin || entry.startsWith(`${pin}/`) || pin.startsWith(`${entry}/`)))
@@ -4591,7 +4600,15 @@ export default function App({ startupBootstrap }: AppProps) {
       mutatingEntryPathsRef.current.add(path)
       setMutatingEntryPaths((current) => current.includes(path) ? current : [...current, path])
       mutationMarked = true
-      const undoToken = await window.fanotes.trashEntry(path)
+      // A trashed note stops following its share (a new note at the same path must not join it); undo restores it.
+      const shareBindings = await publicShareLive.unbindUnder(path).catch(() => [])
+      let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
+      try {
+        undoToken = await window.fanotes.trashEntry(path)
+      } catch (error) {
+        if (shareBindings.length && session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(shareBindings)
+        throw error
+      }
       syncEngine.markDeleted(path)
       if (session !== vaultSessionGenerationRef.current) return
       remapNotePaperPaths(path, null)
@@ -4616,7 +4633,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return remaining[Math.min(Math.max(previousIndex, 0), remaining.length - 1)]?.path ?? null
       })
       await refreshTree()
-      const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', pins }
+      const item: TrashedItem = { token: typeof undoToken === 'string' ? undoToken : '', pins, shareBindings, session }
       if (batch) batch.push(item)
       else showTrashUndo([item])
     } catch (error) {
@@ -4908,34 +4925,60 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [acceptEditableShare])
 
   // Shares made by an older version (no live binding yet, e.g. one stuck since its session ended): the owner's
-  // notes join live again, and what changed locally meanwhile is uploaded.
+  // notes join live again, and what changed locally meanwhile is uploaded. The share list is app-wide, so only
+  // shares of this vault are taken: another vault may hold an unrelated note at the same path. Shares made
+  // before vault ids belong to the vault whose notes match their text (matchShareToVault); unsure means no.
   const adoptedSharesRef = useRef(new Set<string>())
   useEffect(() => {
-    if (!liveEnabled) return undefined
+    if (!liveEnabled || !bootstrap?.vaultPath) return undefined
     const name = normalizeUsername(settings.profileUsername)
     const ownerId = settings.profileOwnerId
-    if (!name || !isProfileOwnerId(ownerId)) return undefined
+    const identity = name && isProfileOwnerId(ownerId) ? { name, account: name, ownerId } : null
     let cancelled = false
     void publicShareLive.ready().then(async () => {
+      const vaultId = await currentShareVaultId().catch(() => null)
+      if (cancelled || !vaultId) return
+      const readLocal = async (path: string) => {
+        const file = await window.fanotes.readFile(path).catch(() => null)
+        return typeof file === 'string' ? stripFamdPayload(file) : null
+      }
+      const claimed: string[] = []
       for (const share of parseShareDirectory(settings.shareRecent).shares) {
-        if (cancelled || share.mode !== 'edit' || share.stopped || publicShareLive.hasShare(share.id) || adoptedSharesRef.current.has(share.id)) continue
-        adoptedSharesRef.current.add(share.id)
+        if (cancelled) break
+        if (share.stopped || (share.mode !== 'edit' && share.mode !== 'live') || (share.vaultId && share.vaultId !== vaultId)) continue
+        // A view-only live share only needs its vault; an editable one also its owner's name.
+        if (share.mode === 'live' ? Boolean(share.vaultId) : !identity || publicShareLive.hasShare(share.id)) continue
+        const key = `${vaultId}\n${share.id}`
+        if (adoptedSharesRef.current.has(key)) continue
+        adoptedSharesRef.current.add(key)
         try {
           const payload = await readShare({ id: share.id, port: createFetchSharePort(), origin: resolveShareOrigin() })
-          if (!payload || payload.mode !== 'edit' || cancelled) continue
-          const { token } = await publicShareLive.join(share.id, { name, account: name, ownerId })
-          for (const note of payload.notes) {
-            const vaultPath = payload.kind === 'note' ? share.rootPath : note.path
-            if (!vaultPath || publicShareLive.isBound(vaultPath)) continue
-            await publicShareLive.bind({ shareId: share.id, sharePath: note.path, vaultPath, role: 'owner', name, token, basis: null })
+          if (!payload || payload.mode !== share.mode || cancelled) continue
+          let notes = payload.notes.map((note) => ({ sharePath: note.path, vaultPath: payload.kind === 'note' ? share.rootPath : note.path }))
+          if (!share.vaultId) {
+            const match = await matchShareToVault({ payload, rootPath: share.rootPath, readLocal })
+            if (!match.claim || cancelled) continue
+            notes = match.matched
           }
+          if (share.mode === 'edit' && identity) {
+            const { token } = await publicShareLive.join(share.id, identity)
+            for (const note of notes) {
+              if (!note.vaultPath || publicShareLive.isBound(note.vaultPath)) continue
+              await publicShareLive.bind({ shareId: share.id, sharePath: note.sharePath, vaultPath: note.vaultPath, role: 'owner', name: identity.name, token, basis: null })
+            }
+          }
+          if (!share.vaultId) claimed.push(share.id)
         } catch (error) {
           console.warn('[share-live] an earlier share could not join live', error instanceof Error ? error.message : error)
         }
       }
+      // Still the same vault: the shares found here are recorded as this vault's.
+      if (claimed.length && await currentShareVaultId().catch(() => null) === vaultId) {
+        applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(assignShareVault(parseShareDirectory(settingsRef.current.shareRecent), claimed, vaultId)) })
+      }
     })
     return () => { cancelled = true }
-  }, [liveEnabled, settings.shareRecent, settings.profileUsername, settings.profileOwnerId])
+  }, [applySettings, bootstrap?.vaultPath, liveEnabled, settings.shareRecent, settings.profileUsername, settings.profileOwnerId])
 
   // Handwriting and text boxes of a live-bound note keep the share's own merge (the text is live).
   useEffect(() => {
