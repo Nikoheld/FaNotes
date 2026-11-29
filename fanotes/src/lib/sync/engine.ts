@@ -413,7 +413,16 @@ export class SyncEngine {
   // ── Lifecycle ───────────────────────────────────────────────────────────
 
   attach(host: SyncHostApi, options: SyncEngineOptions) {
-    this.host = host
+    // Every file operation names the vault this engine is bound to; the desktop host refuses it after a vault switch
+    // so a running cycle can never write vault A's data into vault B (or push B's files against A's state).
+    const id = () => this.vaultId ?? undefined
+    this.host = {
+      ...host,
+      scan: () => host.scan(id()),
+      read: (path) => host.read(path, id()),
+      write: (path, bytes, mtimeMs) => host.write(path, bytes, mtimeMs, id()),
+      remove: (path) => host.remove(path, id()),
+    }
     this.options = options
   }
 

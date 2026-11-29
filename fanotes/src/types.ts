@@ -938,10 +938,11 @@ export type SyncScanEntry = { path: string; size: number; mtimeMs: number; /** S
 export type SyncHostApi = {
   /** Stable id of the current vault so that state is kept per vault. */
   vaultId: () => Promise<string>
-  scan: () => Promise<SyncScanEntry[]>
-  read: (path: string) => Promise<Uint8Array>
-  write: (path: string, bytes: Uint8Array, mtimeMs: number) => Promise<SyncScanEntry>
-  remove: (path: string) => Promise<void>
+  /** The file operations take the vault id the caller started with; the desktop host refuses them once the vault root changed. */
+  scan: (expectedVaultId?: string) => Promise<SyncScanEntry[]>
+  read: (path: string, expectedVaultId?: string) => Promise<Uint8Array>
+  write: (path: string, bytes: Uint8Array, mtimeMs: number, expectedVaultId?: string) => Promise<SyncScanEntry>
+  remove: (path: string, expectedVaultId?: string) => Promise<void>
   readState: (vaultId: string) => Promise<string | null>
   writeState: (vaultId: string, json: string | null) => Promise<void>
   /** `slot` names a separate secret file ('device-keys'); the default slot holds the account session. */
@@ -961,7 +962,7 @@ export type AddonsHostApi = {
   readData: (id: string) => Promise<string | null>
   writeData: (id: string, value: string) => Promise<void>
   /** Outbound https on behalf of an add-on with the "network" permission (Electron only; the web CSP is same-origin). */
-  netFetch?: (url: string, init: { method: string; headers: Record<string, string>; body?: string }) => Promise<{ status: number; statusText: string; headers: Record<string, string>; body: string; url: string }>
+  netFetch?: (url: string, init: { method: string; headers: Record<string, string>; body?: string; allowedHosts?: string[] }) => Promise<{ status: number; statusText: string; headers: Record<string, string>; body: string; url: string }>
 }
 
 declare global {

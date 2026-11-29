@@ -295,19 +295,28 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
     try { return safeStorage.isEncryptionAvailable() } catch { return false }
   }
 
+  const vaultIdOf = (root) => crypto.createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 32)
+  /** A sync cycle is bound to the vault it started in: once the root changed, nothing may be read or written. */
+  const currentRoot = async (expectedVaultId) => {
+    const root = await vaultRoot()
+    if (typeof expectedVaultId === 'string' && expectedVaultId && vaultIdOf(root) !== expectedVaultId) {
+      throw new Error('Der Vault wurde gewechselt. Der Sync-Durchlauf wurde abgebrochen.')
+    }
+    return root
+  }
+
   return {
     async vaultId() {
-      const root = await vaultRoot()
-      return crypto.createHash('sha256').update(path.resolve(root)).digest('hex').slice(0, 32)
+      return vaultIdOf(await vaultRoot())
     },
-    async scan() {
-      const root = await vaultRoot()
+    async scan(expectedVaultId) {
+      const root = await currentRoot(expectedVaultId)
       const out = []
       await scanDirectory(root, [root], '', 0, out, await linkedFolderMap(folderLocations(root)))
       return out
     },
-    async read(relativePath) {
-      const root = await vaultRoot()
+    async read(relativePath, expectedVaultId) {
+      const root = await currentRoot(expectedVaultId)
       const { target } = await locate(root, relativePath)
       const info = await fsp.lstat(target)
       if (!info.isFile()) throw new Error('Die Datei ist keine reguläre Datei.')
@@ -319,18 +328,18 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
         await handle.close()
       }
     },
-    async write(relativePath, bytes, mtimeMs) {
+    async write(relativePath, bytes, mtimeMs, expectedVaultId) {
       if (platform === 'win32' && isWindowsUnsafePath(normalizeRelative(relativePath).join('/'))) throw new Error('Dieser Dateiname ist unter Windows nicht erlaubt.')
       if (!(bytes instanceof Uint8Array)) throw new Error('Der Sync-Inhalt muss binär sein.')
       if (bytes.byteLength > MAX_FILE_BYTES) throw new Error('Die Datei ist zu groß für den Sync.')
-      const root = await vaultRoot()
+      const root = await currentRoot(expectedVaultId)
       const { target, relativePath: normalized } = await locate(root, relativePath, { allowMissing: true })
       await atomicWriteBytes(target, bytes, Number(mtimeMs))
       const info = await fsp.lstat(target)
       return { path: normalized, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) }
     },
-    async remove(relativePath) {
-      const root = await vaultRoot()
+    async remove(relativePath, expectedVaultId) {
+      const root = await currentRoot(expectedVaultId)
       const { target, exists } = await locate(root, relativePath, { allowMissing: true })
       if (!exists) return
       const info = await fsp.lstat(target)
@@ -423,10 +432,10 @@ const SYNC_CHANNELS = Object.freeze({
 
 function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.vaultId, () => host.vaultId())
-  handle(SYNC_CHANNELS.scan, () => host.scan())
-  handle(SYNC_CHANNELS.read, (_event, relativePath) => host.read(relativePath))
-  handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs))
-  handle(SYNC_CHANNELS.remove, (_event, relativePath) => host.remove(relativePath))
+  handle(SYNC_CHANNELS.scan, (_event, expectedVaultId) => host.scan(expectedVaultId))
+  handle(SYNC_CHANNELS.read, (_event, relativePath, expectedVaultId) => host.read(relativePath, expectedVaultId))
+  handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId))
+  handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId) => host.remove(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.readState, (_event, vaultId) => host.readState(vaultId))
   handle(SYNC_CHANNELS.writeState, (_event, vaultId, json) => host.writeState(vaultId, json))
   handle(SYNC_CHANNELS.readSecrets, (_event, slot) => host.readSecrets(slot))
