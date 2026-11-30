@@ -356,6 +356,9 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           return
         }
         canWriteHomework.current = true
+        // A reload (sync merged server tasks) replaces the base: older snapshots would drop those tasks again.
+        historyRef.current = []
+        setUndoCount(0)
         committedDocumentRef.current = loaded.document
         pendingDocumentRef.current = loaded.document
         setDocument(loaded.document)
@@ -365,6 +368,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
         if (isMissingNoteError(loadError)) {
           canWriteHomework.current = true
           const empty: HomeworkDocument = { version: 1, tasks: [] }
+          historyRef.current = []
+          setUndoCount(0)
           committedDocumentRef.current = empty
           pendingDocumentRef.current = empty
           setDocument(empty)

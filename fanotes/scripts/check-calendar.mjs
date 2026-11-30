@@ -111,6 +111,24 @@ const edited = saveOccurrenceEdit(roundTrip, laterKey, {
 })
 assert.equal(edited.events.some((event) => event.title === 'Sprechstunde' && event.recurrence === 'none'), true)
 
+// N1-CA1: the first day of a series detaches like every later one (drag, resize, editor)
+const firstKey = `${lecture.id}@${dateKey(monday)}`
+const firstMoved = moveOccurrence(roundTrip, firstKey, at(monday, 15, 0))
+const firstMaster = firstMoved.events.find((event) => event.id === lecture.id)
+assert.equal(firstMaster.start, lecture.start, 'moving the first lecture leaves the series where it was')
+assert.ok(firstMaster.exceptionDates.includes(dateKey(monday)))
+assert.equal(firstMoved.events.filter((event) => event.title === 'Vorlesung' && event.recurrence === 'none').length, 1)
+assert.equal(firstMoved.events.length, roundTrip.events.length + 1, 'no event lost')
+const firstResized = resizeOccurrence(roundTrip, firstKey, at(monday, 13, 0))
+assert.equal(firstResized.events.find((event) => event.id === lecture.id).end, lecture.end)
+assert.equal(firstResized.events.filter((event) => event.title === 'Vorlesung' && event.recurrence === 'none').length, 1)
+const firstEdited = saveOccurrenceEdit(roundTrip, firstKey, { ...lecture, title: 'Heute anders', start: lecture.start, end: lecture.end })
+assert.equal(firstEdited.events.find((event) => event.id === lecture.id).title, 'Vorlesung', 'a title edit of day one is just that day')
+assert.ok(firstEdited.events.some((event) => event.title === 'Heute anders' && event.recurrence === 'none'))
+const ruleEdited = saveOccurrenceEdit(roundTrip, firstKey, { ...lecture, recurrence: 'daily' })
+assert.equal(ruleEdited.events.find((event) => event.id === lecture.id).recurrence, 'daily', 'changing the repeat rule still edits the series')
+assert.equal(ruleEdited.events.length, roundTrip.events.length)
+
 const skipped = skipOccurrence(roundTrip, `${focus.id}@${dateKey(monday)}`)
 assert.equal(skipped.events.some((event) => event.id === focus.id), false)
 

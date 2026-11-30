@@ -75,6 +75,20 @@ try {
   assert.equal(after.events.length, 0)
   assert.equal(model.parseCalendarMarkdown(model.serializeCalendarMarkdown(withEvent)).events.length, 1, 'the snapshot restores the event')
 
+  // N1-CA6: keep-length is wall-clock length across a DST switch (Europe/Zurich: 2026-03-29 02:00 -> 03:00)
+  if (process.env.TZ === 'Europe/Zurich') {
+    // an evening event spanning the spring switch: 23:00 -> 03:30 is 4.5 clock hours (3.5 real hours)
+    const dst = q.withStartChange({ allDay: false, start: '2026-03-28T23:00', end: '2026-03-29T03:30' }, '2026-04-05T10:00')
+    assert.deepEqual([dst.start, dst.end], ['2026-04-05T10:00', '2026-04-05T14:30'], 'clock length survives the spring switch')
+    const fall = q.withStartChange({ allDay: false, start: '2026-10-24T23:00', end: '2026-10-25T03:00' }, '2026-11-01T10:00')
+    assert.deepEqual([fall.start, fall.end], ['2026-11-01T10:00', '2026-11-01T14:00'], 'clock length survives the autumn switch')
+    const dragged = model.moveOccurrence(
+      model.upsertEvent(doc, { ...event, start: '2026-03-28T23:00', end: '2026-03-29T03:30' }),
+      `${event.id}@2026-03-28`, new Date(2026, 3, 5, 10, 0))
+    const draggedEvent = dragged.events.find((item) => item.id === event.id)
+    assert.deepEqual([draggedEvent.start, draggedEvent.end], ['2026-04-05T10:00', '2026-04-05T14:30'], 'a drag keeps the clock length too')
+  } else console.log('qol night calendar: DST part needs TZ=Europe/Zurich')
+
   // wiring
   const cal = read('src/components/CalendarView.tsx')
   assert.match(cal, /popHistory\(historyRef\.current\)/u)
@@ -84,7 +98,14 @@ try {
   assert.match(cal, /ctrlKey \|\| event\.metaKey/u, 'Ctrl+Enter saves the editor')
   assert.match(cal, /onDoubleClick=/u, 'double click on a month day creates an event')
   assert.match(cal, /readStoredView/u)
+  // N1-CA2/3/4: reload on outside change, keys blocked behind dialogs, mutations from the pending document
+  assert.match(cal, /onDisk !== diskMarkdown\.current/u, 'a save compares with the last known file first')
+  assert.match(cal, /aria-modal="true"/u, 'global keys ignore open dialogs')
+  assert.match(cal, /if \(editor \|\| window\.document\.querySelector/u)
+  assert.doesNotMatch(cal, /persist\((moveOccurrence|resizeOccurrence|saveOccurrenceEdit|skipOccurrence|deleteEvent|duplicateEvent|createCalendar)\(document,/u, 'mutations never start from stale state')
+  assert.match(read('src/App.tsx'), /reloadToken=\{calendarReloadToken\}/u)
   const hw = read('src/components/HomeworkBoard.tsx')
+  assert.match(hw, /historyRef\.current = \[\]\n\s+setUndoCount\(0\)/u, 'a reload clears the homework undo history')
   assert.match(hw, /persistUndoable/u)
   assert.match(hw, /nextDayFor\(task\.dueDate\)/u)
   assert.match(hw, /readChoice\('filter'/u)
