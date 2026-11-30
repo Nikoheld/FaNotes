@@ -24,10 +24,13 @@ const MAX_SIDECAR_CHARS = 1_500_000
 const IS_WINDOWS = process.platform === 'win32'
 
 /** Hidden or internal names, separators and control characters never; Windows-only names (streams, devices, 8.3) on Windows. */
+/** A real 8.3 short-name alias: up to 6 name characters, `~<digits>`, then the extension dot or the end (PROGRA~1, NOTES~2.MD). */
+const SHORT_NAME = /^[^.~]{1,6}~\d+(?:\..*)?$/u
+
 const badSegment = (segment, windows) => (
   !segment || segment === '.' || segment === '..' || segment.startsWith('.')
   || /[\u0000-\u001f\u007f\\/]/u.test(segment)
-  || (windows && (/[:*?"<>|]/u.test(segment) || /[. ]$/u.test(segment) || RESERVED_DEVICE.test(segment) || /~\d/u.test(segment)))
+  || (windows && (/[:*?"<>|]/u.test(segment) || /[. ]$/u.test(segment) || RESERVED_DEVICE.test(segment) || SHORT_NAME.test(segment)))
 )
 
 /** True for a vault-relative note path that is safe to join onto a vault root. */
@@ -95,9 +98,18 @@ const isInside = (root, target) => {
  * The absolute file of a link inside the vault `root`, or null. The note must exist, must not be a link
  * that leaves the vault, and its real path must stay inside the real vault root.
  */
-async function resolveInsideVault(root, notePath, fsp) {
+async function resolveInsideVault(root, notePath, fsp, locate = null) {
   if (typeof root !== 'string' || !path.isAbsolute(root) || !validNotePath(notePath)) return null
   try {
+    // Notes in a linked folder live outside the vault: `locate(logical)` returns `{ target, anchor }` for them. The real
+    // file must stay inside the linked folder (the same guard as for the vault root).
+    const located = locate ? await locate(notePath) : null
+    if (located) {
+      const anchor = await fsp.realpath(located.anchor)
+      const real = await fsp.realpath(located.target)
+      if (!isInside(anchor, real)) return null
+      return (await fsp.stat(real)).isFile() ? real : null
+    }
     const realRoot = await fsp.realpath(root)
     const target = path.join(realRoot, ...notePath.split('/'))
     if (!isInside(realRoot, target)) return null
