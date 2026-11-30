@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { FileDown, X } from 'lucide-react'
 import { useModalFocus } from '../lib/useModalFocus'
+import { noteExportBaseName } from '../lib/simpleLatex'
 import {
   normalizeNoteExportOptions,
   type NoteExportFormat,
@@ -42,6 +43,8 @@ const FORMAT_CHOICES: Array<{ id: NoteExportFormat; label: string; hint: string 
   { id: 'markdown', label: 'Markdown (.md)', hint: 'Der Text der Notiz. Hat sie Bilder, kommen sie in einem ZIP-Ordner daneben.' },
 ]
 
+const FILE_EXTENSION: Record<NoteExportFormat, string> = { pdf: 'pdf', docx: 'docx', latex: 'tex', markdown: 'md' }
+
 const PAGE_SIZES: Array<{ id: NoteExportPageSize; label: string }> = [{ id: 'a4', label: 'A4' }, { id: 'letter', label: 'Letter' }]
 const MARGINS: Array<{ id: NoteExportMargins; label: string }> = [
   { id: 'narrow', label: 'Schmal' },
@@ -69,8 +72,23 @@ export function NoteExportDialog({ title, kind, onExport, onClose }: NoteExportD
   const paged = effective.format === 'pdf' || effective.format === 'docx'
   const current = formats.find((choice) => choice.id === effective.format)
 
+  const runRef = useRef<() => Promise<void>>(async () => undefined)
+  const busyRef = useRef(false)
+  busyRef.current = busy
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Enter') {
+        // Enter starts the export, except where it already means something (buttons, lists, links).
+        if (busyRef.current || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return
+        const target = event.target as HTMLElement | null
+        if (target?.closest('button, select, a, textarea, [role="menu"]')) return
+        if (target && target !== document.body && !dialogRef.current?.contains(target)) return
+        event.preventDefault()
+        event.stopPropagation()
+        void runRef.current()
+        return
+      }
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
@@ -101,6 +119,8 @@ export function NoteExportDialog({ title, kind, onExport, onClose }: NoteExportD
       setBusy(false)
     }
   }
+
+  runRef.current = run
 
   return (
     <div
@@ -146,6 +166,7 @@ export function NoteExportDialog({ title, kind, onExport, onClose }: NoteExportD
               })}
             </div>
             {current && <small className="note-export-dialog__hint">{current.hint}</small>}
+            <small className="note-export-dialog__file" data-i18n-ignore>{`${noteExportBaseName(title)}.${FILE_EXTENSION[effective.format]}`}</small>
           </fieldset>
           <fieldset className="note-export-dialog__group" disabled={busy || !paged}>
             <legend>Seite</legend>
@@ -174,6 +195,12 @@ export function NoteExportDialog({ title, kind, onExport, onClose }: NoteExportD
               <input type="checkbox" checked={effective.pageNumbers} disabled={effective.format !== 'pdf'} onChange={(event) => patch({ pageNumbers: event.target.checked })} />
               Seitenzahlen unten (nur PDF)
             </label>
+            {kind === 'text' && (
+              <label className="note-export-dialog__check">
+                <input type="checkbox" checked={effective.landscape === true} disabled={!paged} onChange={(event) => patch({ landscape: event.target.checked })} />
+                Querformat (PDF und Word)
+              </label>
+            )}
             {kind === 'ink' && (
               <label className="note-export-dialog__check">
                 <input type="checkbox" checked={effective.paperBackground === true} onChange={(event) => patch({ paperBackground: event.target.checked })} />
