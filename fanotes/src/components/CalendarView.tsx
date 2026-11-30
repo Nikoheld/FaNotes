@@ -328,7 +328,8 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
           const created = await window.fanotes.createNote('', CALENDAR_NOTE_TITLE)
           await window.fanotes.writeFile(created.relativePath === CALENDAR_NOTE_PATH ? CALENDAR_NOTE_PATH : created.relativePath, markdown)
         }
-        diskMarkdown.current = markdown
+        // The app may store the text normalised (line endings, BOM): remember the file as a read returns it.
+        diskMarkdown.current = await window.fanotes.readFile(CALENDAR_NOTE_PATH).catch(() => markdown)
         if (generation === persistGeneration.current) {
           committedDocument.current = healed
           setDocument(healed)
@@ -439,7 +440,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
       }
       // The event editor or any other dialog owns the keyboard: n would discard the typed draft, 1-5 and the
       // arrows would change the view behind it, Ctrl+Z would swap the document under it.
-      if (editor || window.document.querySelector('[aria-modal="true"], dialog[open], [role="dialog"], [role="alertdialog"]')) return
+      if (editor || window.document.querySelector('[aria-modal="true"], dialog[open]')) return
       const key = event.key.toLowerCase()
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && key === 'z') {
         if (!historyRef.current.length) return
