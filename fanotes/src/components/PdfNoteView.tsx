@@ -1350,7 +1350,7 @@ export function PdfNoteView({
     if (inputDisabled) return
     const target = event.target as HTMLElement
     if (target.closest('input, textarea')) return
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
       event.preventDefault()
       find.openBar()
       return
@@ -1360,7 +1360,7 @@ export function PdfNoteView({
       pageInputRef.current?.focus()
       return
     }
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'h') {
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'h') {
       event.preventDefault()
       find.openBar(undefined, undefined, true)
       return
