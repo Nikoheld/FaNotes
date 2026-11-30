@@ -62,6 +62,22 @@ Text #übung und mehr.
   assert.ok(tags.includes('physik'))
   assert.ok(tags.includes('übung'))
 
+  // Notes FaNotes writes itself never contribute tags, whatever their JSON or entry texts hold.
+  const { collectVaultTags, isSystemNote, parseNoteTags } = await server.ssrLoadModule('/src/lib/noteTags.ts')
+  const { emptyCalendarDocument, serializeCalendarMarkdown } = await server.ssrLoadModule('/src/lib/calendarModel.ts')
+  const { createHomeworkTask, serializeHomeworkMarkdown } = await server.ssrLoadModule('/src/lib/homeworkStore.ts')
+  const calendar = serializeCalendarMarkdown(emptyCalendarDocument())
+  const homework = serializeHomeworkMarkdown({ version: 1, tasks: [createHomeworkTask({ title: 'Aufgabe #5 lesen', dueDate: '2026-01-05' })] })
+  assert.match(calendar, /"#[0-9a-f]{6}"/iu, 'the calendar store holds colours that look like tags')
+  assert.match(homework, /#5/u)
+  for (const system of [calendar, homework, calendar.replace(/\n/gu, '\r\n')]) {
+    assert.equal(isSystemNote(system), true)
+    assert.deepEqual(parseNoteTags(system), [])
+  }
+  const ordinary = 'Die Marke `<!-- fanotes-homework-v1` steht nur im Satz. #info'
+  assert.equal(isSystemNote(ordinary), false)
+  assert.deepEqual(collectVaultTags([{ content: calendar }, { content: homework }, { content: ordinary }]), ['info'])
+
   const doc = {
     lines: 7,
     line(number) {
