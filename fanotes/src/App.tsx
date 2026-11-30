@@ -7113,7 +7113,7 @@ export default function App({ startupBootstrap }: AppProps) {
     void refreshTree().then(async () => {
       if (result.imported[0]) await openNote(result.imported[0].path)
     }).catch(() => undefined)
-    toast(`${result.imported.length} ${result.imported.length === 1 ? 'OneNote-Seite' : 'OneNote-Seiten'} als normale Notizen importiert.`, 'success')
+    toast(result.imported.length === 1 ? '1 OneNote-Seite als normale Notizen importiert.' : `${result.imported.length} OneNote-Seiten als normale Notizen importiert.`, 'success')
   }, [openNote, refreshTree, toast])
 
   /** Commands contributed by running add-ons; each run is isolated by the runtime and can never throw here. */
