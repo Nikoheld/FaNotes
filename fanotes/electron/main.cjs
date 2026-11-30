@@ -452,6 +452,7 @@ const IPC = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  editCommand: 'fanotes:edit-command',
   captureWindow: 'fanotes:capture-window',
   desktopThemeGet: 'fanotes:desktop-theme-get',
   desktopThemeChanged: 'fanotes:desktop-theme-changed',
@@ -3997,7 +3998,7 @@ function isTrustedRendererNavigation(navigationUrl) {
 // Channels that only read. Every other channel may change the vault structure
 // (create/rename/move/trash, imports, writes that create files, vault or location
 // changes), so it invalidates the watcher's cached tree walk before and after it runs.
-const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|os-search-(sync|setup)$)/
+const READ_ONLY_IPC = /^fanotes:(get-|read-|list-|load-|recognize-|search$|render-|capture-window$|window-fullscreen$|ui-zoom$|ui-zoom$|enhanced-math-(get-state|recognize)$|qwen-vision-(get-state|recognize)$|lm-studio-|ai-|update-(get-state|check)$|open-external$|reveal-in-folder$|before-close$|renderer-ready$|story-(read|list)$|export-note-pdf$|vault-changed$|share-open-pending$|note-open-pending$|os-search-(sync|setup)$|edit-command$)/
 function mutatesVaultStructure(channel) {
   return !READ_ONLY_IPC.test(channel)
 }
@@ -4604,6 +4605,14 @@ function registerIpcHandlers() {
     if (op === 'templates' && (!Array.isArray(value) || JSON.stringify(value).length > 12 * 1024 * 1024)) throw new Error('Training library is too large')
     const root = await assertCurrentVaultRoot()
     return require('./handwriting-learning.cjs').request(root, app.getPath('userData'), op, value)
+  })
+  // The renderer has no clipboard permission (installSecurityPolicy), so the editor's touch menu
+  // asks for the same native edit commands that Ctrl+X, Ctrl+C and Ctrl+V run.
+  handle(IPC.editCommand, (event, command) => {
+    if (command === 'cut') event.sender.cut()
+    else if (command === 'copy') event.sender.copy()
+    else if (command === 'paste') event.sender.paste()
+    else throw new Error('Unbekannter Bearbeitungsbefehl.')
   })
   handle(IPC.bootstrap, async () => {
     const data = await ensureQuickBootstrap()
