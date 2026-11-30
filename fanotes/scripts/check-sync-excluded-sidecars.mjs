@@ -60,6 +60,7 @@ const put = (relative, content) => {
 const pdfBytes = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.alloc(512, 7), Buffer.from('\n%%EOF\n')])
 const name = (path) => `${createHash('sha256').update(path).digest('hex').slice(0, 32)}.json`
 const record = (path) => JSON.stringify({ format: 'fanotes-pdf-ocr-v1', path, pages: [{ page: 1, text: `secret text of ${path}` }] })
+const big = (path) => JSON.stringify({ format: 'fanotes-page-text-v1', path, pages: [{ page: 1, text: 'x'.repeat(1_500_000) }] })
 const SECRET = 'Privat/geheim.pdf'
 const OPEN = 'Offen/frei.pdf'
 const memoryHost = () => {
@@ -100,6 +101,8 @@ try {
     // Orphan: the PDF itself is gone, only the sidecar is left.
     [`.fanotes/pdf-ocr/${name('Privat/weg.pdf')}`, record('Privat/weg.pdf')],
     [`.fanotes/pdf-ocr/${name('kaputt')}`, '{not json'],
+    // Over 1 MiB (the writer allows 4 MiB): classified by its recorded path like any other.
+    [`.fanotes/page-text/${name('Offen/gross.pdf')}`, big('Offen/gross.pdf')], [`.fanotes/page-text/${name('Privat/gross.pdf')}`, big('Privat/gross.pdf')],
   ]
   for (const [path, content] of files) put(path, content)
   const host = makeHost()
@@ -115,6 +118,11 @@ try {
   check('page-text sidecar of an excluded PDF is not uploaded', !present.has(`.fanotes/page-text/${name(SECRET)}`))
   check('orphan sidecar of an excluded PDF is not uploaded', !present.has(`.fanotes/pdf-ocr/${name('Privat/weg.pdf')}`))
   check('unreadable sidecar is held back while folders are excluded', !present.has(`.fanotes/pdf-ocr/${name('kaputt')}`))
+
+  check('a >1 MiB sidecar of a PDF outside excluded folders uploads', present.has(`.fanotes/page-text/${name('Offen/gross.pdf')}`))
+  check('a >1 MiB sidecar of an excluded PDF is not uploaded', !present.has(`.fanotes/page-text/${name('Privat/gross.pdf')}`))
+  check('an unreadable sidecar is listed as failed with a reason', engine.getState().failed.some((entry) => entry.path === `.fanotes/pdf-ocr/${name('kaputt')}` && entry.reason.length > 10))
+  check('a classified big sidecar is not listed as failed', !engine.getState().failed.some((entry) => entry.path.includes(name('Offen/gross.pdf')) || entry.path.includes(name('Privat/gross.pdf'))))
 
   // A sidecar written later (OCR finishes after the exclusion) is blocked too.
   put('Privat/spaet.pdf', pdfBytes); put(`.fanotes/page-text/${name('Privat/spaet.pdf')}`, record('Privat/spaet.pdf'))

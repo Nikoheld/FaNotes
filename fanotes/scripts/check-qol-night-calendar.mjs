@@ -11,6 +11,10 @@ import { createServer } from 'vite'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (file) => readFileSync(join(root, file), 'utf8')
+
+// Undo ownership: the calendar keeps Ctrl+Z to itself; the App trash-undo must not fire alongside it.
+assert.ok(/const onKey = \(event: KeyboardEvent\) => \{\s*if \(event\.defaultPrevented\) return/u.test(read('src/components/CalendarView.tsx')), 'CalendarView key handler must respect defaultPrevented')
+assert.ok(read('src/App.tsx').includes("!isModalOpen() && !window.document.querySelector('section.cal')"), 'App trash undo must skip while the calendar is open')
 const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 try {
   const q = await server.ssrLoadModule('/src/lib/calendarQol.ts')

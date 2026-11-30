@@ -9572,7 +9572,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       closeMathSolverSelection()
       setNotice({
         kind: 'success',
-        text: `${mathSolverActionLabel[action]} lokal berechnet und in deiner persönlichen Handschrift ${placement === 'same-line' ? 'rechts fortgesetzt' : 'darunter weitergeführt'}.`,
+        text: placement === 'same-line'
+          ? `${mathSolverActionLabel[action]} lokal berechnet und in deiner persönlichen Handschrift rechts fortgesetzt.`
+          : `${mathSolverActionLabel[action]} lokal berechnet und in deiner persönlichen Handschrift darunter weitergeführt.`,
       })
     } catch (error) {
       if (runId !== mathSolverRunRef.current) return
@@ -11508,7 +11510,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
           {mode === 'auto' && <div className={`lw-auto-detection ${automaticResult ? 'has-result' : ''}`}>
             <ScanSearch size={16} />
-            <span><strong>{automaticResult ? `Automatisch erkannt: ${activeMode === 'math' ? 'Mathematik' : 'Text'}` : 'Automatische Moduserkennung aktiv'}</strong><small>{automaticResult ? `${automaticResult.confidence}% sicher · erkannt durch ${automaticResult.reason}` : `Bei unklaren Eingaben wird der zuletzt erkannte ${settings.lastRecognitionMode === 'math' ? 'Mathematik-' : 'Text-'}Modus verwendet.`}</small></span>
+            <span><strong>{automaticResult ? `Automatisch erkannt: ${activeMode === 'math' ? 'Mathematik' : 'Text'}` : 'Automatische Moduserkennung aktiv'}</strong><small>{automaticResult ? `${automaticResult.confidence}% sicher · erkannt durch ${automaticResult.reason}` : (settings.lastRecognitionMode === 'math' ? 'Bei unklaren Eingaben wird der zuletzt erkannte Mathematik-Modus verwendet.' : 'Bei unklaren Eingaben wird der zuletzt erkannte Text-Modus verwendet.')}</small></span>
           </div>}
 
           {tokens.length > 0 || correction.trim() ? <>

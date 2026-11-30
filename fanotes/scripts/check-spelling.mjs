@@ -106,6 +106,20 @@ try {
     false,
     'Eine nur zweimal belegte Ergänzungsform darf Rechtschreibung sein, aber keine visuelle OCR-Hypothese verdrängen.',
   )
+  const { insideDisplayMath } = await server.ssrLoadModule('/src/lib/displayMath.ts')
+  const note = ['Text vor', '$$', '\\text{hallo welt}', 'x = 1', '$$', 'Text nach', '\\[', 'a \\text{b}', '\\]', 'ende']
+  const inside = (line, offset = 0) => insideDisplayMath(note, line, offset)
+  assert.equal(inside(0), false)
+  assert.equal(inside(2), true, 'a line inside a multi-line $$ block is math')
+  assert.equal(inside(3, 2), true)
+  assert.equal(inside(5), false, 'text after the closing $$ is prose again')
+  assert.equal(inside(7, 3), true, 'a \\[ ... \\] block is math too')
+  assert.equal(inside(9), false)
+  assert.equal(insideDisplayMath(['a $$ x', 'y $$ z'], 1, 0), true, 'a block opened mid-line')
+  assert.equal(insideDisplayMath(['a $$ x', 'y $$ z'], 1, 5), false, 'closed before the word')
+  assert.equal(insideDisplayMath(['$$x$$', 'prose'], 1, 0), false, 'a one-line $$x$$ closes itself')
+  assert.equal(insideDisplayMath(['```', '$$', '```', 'prose'], 3, 0), false, 'a $$ inside a code fence opens nothing')
+  assert.equal(insideDisplayMath(['cost \\$$5', 'prose'], 1, 0), false, 'an escaped dollar is not a delimiter')
 } finally {
   await server.close()
 }

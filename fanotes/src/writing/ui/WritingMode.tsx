@@ -39,7 +39,9 @@ import { paragraphForQuery, subscribeStoryReveal } from '../reveal'
 import { sanitizeManifest, sanitizeScene } from '../model/sanitize'
 import { mergeableManifest, mergeableScene } from '../syncMerge'
 import { useStoryTools } from './storyTools'
-import { canDrop, findIn, moveNode, moveToTrash, trashedIds, updateNode, TRASH_ID, type DropPosition } from '../model/binder'
+import { canDrop, findIn, moveNode, moveToTrash, trashedIds, updateNode, walkBinder, TRASH_ID, type DropPosition } from '../model/binder'
+import { QuickSwitcher } from './QuickSwitcher'
+import { inheritedSceneMeta, keyboardMove, newNodeIds, stepComment, switchEntries, type SwitchEntry } from './quickTools'
 import { diffScene, restoreSnapshot, type DiffRow, type Snapshot } from '../model/snapshots'
 import { entryNames } from '../model/bible'
 import { PageView, caretPageRect, type Highlight, type PagePointer, type PageTheme, type ViewMode, GAP as GAP_PX } from './PageView'
@@ -71,6 +73,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   const [view, setView] = useState<ViewMode>(() => (localStorage.getItem('fanotes.writing.view') as ViewMode) || 'page')
   const [theme, setTheme] = useState<PageTheme>(() => (localStorage.getItem('fanotes.writing.theme') as PageTheme) || 'paper')
   const [focusMode, setFocusMode] = useState(false)
+  const [quickOpen, setQuickOpen] = useState(false)
   const [binderOpen, setBinderOpen] = useState(true)
   const [inspectorOpen, setInspectorOpen] = useState(false)
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('check')
@@ -567,6 +570,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
         if (lower === 'j') return run(commands.setAlign(st, 'justify'), 'format'), true
         if (lower === 'n' && event.shiftKey) return run(commands.setParagraphStyle(st, 'body'), 'format'), true
         if (lower === 'a') return run(commands.selectAll(st)), true
+        if (lower === 'g' && !event.shiftKey) return setQuickOpen(true), true
         if (lower === 'f') return setFind((value) => ({ ...value, open: true, replace: false })), true
         if (lower === 'h') return setFind((value) => ({ ...value, open: true, replace: true })), true
         if (lower === 's') return void save(), true
@@ -614,6 +618,7 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
           if (focusMode) { setFocusMode(false); return true }
           return false
         case 'F11': setFocusMode((value) => !value); return true
+        case 'F8': stepToComment(event.shiftKey ? -1 : 1); return true
         default: return false
       }
     })()
@@ -1010,9 +1015,37 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     const sceneId = head?.sceneId
     const last = sceneId ? [...st.doc.flow].reverse().find((block) => block.sceneId === sceneId && block.ref.kind === 'para') : undefined
     if (!last) return
+    const before = new Set<string>()
+    walkBinder(st.doc.manifest.binder, (node) => before.add(node.id))
     run(commands.splitScene({ ...st, selection: caret({ block: last.key, offset: blockLength(last) }) }, { titles: titles() }), 'structure')
+    // Scene template: the new scene starts with the point of view, characters, places, label and goal of the one it follows.
+    const from = sceneId ? findIn(st.doc.manifest.binder, sceneId) : null
+    const created = controller.state.doc.manifest.binder && from ? newNodeIds(controller.state.doc.manifest.binder, before) : []
+    const meta = from ? inheritedSceneMeta(from) : {}
+    if (created.length === 1 && Object.keys(meta).length) {
+      controller.replaceDoc(updateBinder(controller.state.doc, (node) => (node.id === created[0] ? { ...node, ...meta } : node)), true, true)
+    }
     refocus()
   }
+  const stepToComment = (direction: -1 | 1) => {
+    if (!controller) return
+    const st = controller.state
+    const found = stepComment(st.doc, st.selection, direction)
+    if (!found) { setNotice(L('Keine offenen Kommentare.', 'No open comments.')); return }
+    const { spot } = found
+    controller.select({ anchor: { block: spot.block, offset: spot.from }, head: { block: spot.block, offset: spot.to } })
+  }
+  const pickQuick = (entry: SwitchEntry) => {
+    setQuickOpen(false)
+    if (!doc) return
+    if (entry.kind === 'scene') { openScene(entry.id); return }
+    setArea('manuscript')
+    const block = doc.flow.find((item) => item.chapterId === entry.id && item.ref.kind === 'para')
+    if (block) window.setTimeout(() => goToBlock(block.key), 0)
+    else setNotice(L(`„${entry.title}“ ist leer oder vom Manuskript ausgeschlossen.`, `“${entry.title}” is empty or excluded from the manuscript.`))
+    refocus()
+  }
+  const quickEntries = useMemo(() => (doc ? switchEntries(doc.manifest.binder) : []), [doc?.manifest.binder])
 
   const openGoals = useCallback(() => setArea('goals'), [])
   const toolbarActions = useStableActions({
@@ -1276,10 +1309,12 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
         )}
       </div>
 
+      {quickOpen && <QuickSwitcher entries={quickEntries} currentId={headBlock?.sceneId ?? null} onPick={pickQuick} onClose={() => { setQuickOpen(false); refocus() }} />}
       {exportOpen && (
         <ExportDialog
           project={{ manifest: doc.manifest, scenes: doc.scenes }}
           currentChapter={(() => { const chapter = headBlock?.chapterId ? findIn(doc.manifest.binder, headBlock.chapterId) : null; return chapter ? { id: chapter.id, title: chapter.title } : null })()}
+          currentScene={(() => { const scene = headBlock?.sceneId ? findIn(doc.manifest.binder, headBlock.sceneId) : null; return scene ? { id: scene.id, title: scene.title } : null })()}
           measurer={measurer ?? undefined}
           hyphenators={hyphenators}
           layout={layout}
@@ -1332,6 +1367,10 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
         minutes={minutes}
         dailyGoal={doc.manifest.goals?.daily ?? null}
         todayWords={tools.todayWords}
+        sceneWords={headSceneId ? sceneWords.get(headSceneId) ?? 0 : null}
+        sceneGoal={headSceneId ? findIn(doc.manifest.binder, headSceneId)?.goal ?? null : null}
+        sessionWords={tools.sessionWords}
+        sessionGoal={doc.manifest.goals?.session ?? null}
         styleLabel={styleName(doc.manifest.styles[currentStyle] ?? doc.manifest.styles.body)}
         saveState={saveState}
         saveError={controller.lastSaveError ?? null}
@@ -1400,7 +1439,7 @@ const Binder = memo(function Binder({ nodes, currentScene, sceneWords, onOpen, o
               onKeyDown={(event) => { if (event.key === 'Enter') (event.target as HTMLInputElement).blur(); if (event.key === 'Escape') setEditing(null) }}
             />
           ) : (
-            <button type="button" className="wm-binder-title" title={node.synopsis ?? node.title} onClick={() => onOpen(node)} onDoubleClick={() => { if (!isTrash) setEditing(node.id) }} data-i18n-ignore>
+            <button type="button" className="wm-binder-title" title={node.synopsis ?? node.title} onClick={() => onOpen(node)} onKeyDown={(event) => { if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return; event.preventDefault(); if (isTrash) return; const to = keyboardMove(nodes, node.id, event.key === 'ArrowUp' ? -1 : 1); if (to) { onMove(node.id, to.targetId, to.position); const id = node.id; window.requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-binder-id="${id}"]`)?.focus()) } }} data-binder-id={node.id} onDoubleClick={() => { if (!isTrash) setEditing(node.id) }} data-i18n-ignore>
               {isTrash ? L('Papierkorb', 'Trash') : node.title || L('(ohne Titel)', '(untitled)')}
             </button>
           )}
@@ -1443,7 +1482,7 @@ const Binder = memo(function Binder({ nodes, currentScene, sceneWords, onOpen, o
         <button type="button" className="wm-icon" title={L('Neues Kapitel', 'New chapter')} onClick={onAddChapter}><Plus size={14} /></button>
       </div>
       <ul>{render(nodes, 0)}</ul>
-      <p className="wm-binder-hint">{L('Ziehen zum Umordnen', 'Drag to reorder')}</p>
+      <p className="wm-binder-hint">{L('Ziehen oder Alt+↑/↓ zum Umordnen · Strg+G: springen', 'Drag or Alt+↑/↓ to reorder · Ctrl+G: jump')}</p>
     </nav>
   )
 })

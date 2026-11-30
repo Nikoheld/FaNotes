@@ -256,7 +256,7 @@ export function LmStudioPanel({
             </div>
 
             <div className="lm-preview-surface">
-              {running ? <div className="lm-processing"><span><LoaderCircle className="spin" size={26} /></span><strong>{selectedModel?.displayName ?? model} arbeitet lokal …</strong><p>Das Modell führt {actions.size} {actions.size === 1 ? 'Aktion' : 'Aktionen'} gemeinsam aus. Größere Modelle können einige Minuten benötigen.</p></div>
+              {running ? <div className="lm-processing"><span><LoaderCircle className="spin" size={26} /></span><strong>{selectedModel?.displayName ?? model} arbeitet lokal …</strong><p>{actions.size === 1 ? 'Das Modell führt 1 Aktion gemeinsam aus.' : `Das Modell führt ${actions.size} Aktionen gemeinsam aus.`} Größere Modelle können einige Minuten benötigen.</p></div>
                 : result ? previewMode === 'rendered' ? <MarkdownPreview content={result.markdown} /> : <textarea className="lm-result-source" value={result.markdown} readOnly spellCheck={false} />
                   : <div className="lm-preview-empty"><span><Sparkles size={27} /></span><strong>Deine Notiz bleibt unverändert</strong><p>LM Studio erstellt zuerst eine Vorschau. Erst „Ergebnis übernehmen“ ersetzt den Inhalt der geöffneten Markdown-Datei.</p>{note && <div><small>Aktuelle Notiz</small><b>{note.relativePath}</b><em>{note.markdown.length.toLocaleString(getUiLocale())} Zeichen</em></div>}</div>}
             </div>

@@ -1,0 +1,43 @@
+{
+  "comment": "Allow-list for check-i18n-catalog. allowWords: single words (lower case) that are brand names or technical terms and stay German. allowStrings: exact strings. allowPatterns: regular expressions for whole strings that are not shown as UI text (prompts for language models, file templates, code samples). skipFiles: files that define the translations themselves. allowLocations: 'path:needle' entries for one-off findings. webOnlyFiles: modules that only run in the web build (the desktop-only scope leaves their messages untranslated). Vendored *.bundle.* files are never scanned. File names the app creates in the vault (Kopie.png, Name (bearbeitet).pdf) stay German on purpose.",
+  "allowWords": [
+    "fanotes",
+    "glyphenwerk",
+    "kanti",
+    "schulnetz"
+  ],
+  "allowStrings": [],
+  "allowPatterns": [
+    "^Bearbeite die folgende Markdown-Notiz mit allen ausgewählten Aktionen",
+    "^Wähle die wichtigen Textstellen\\. Gib nur dieses JSON zurück",
+    "^Führe zusätzlich diesen freien Auftrag aus:",
+    "^<\\?xml version=",
+    "^\\[Desktop Entry\\]",
+    "^// (?:main\\.js|manifest\\.json)",
+    "^Authorization: Bearer ",
+    "^Bild\\.(?:png|jpg)$",
+    "^Das Bild enthält \\d+ handgeschriebene Zeilen",
+    "^Das Bild ist eine einzelne handgeschriebene Zeile",
+    "^Der Streifen oben ist die GlyphenWerk-Buchstabenlegende",
+    "^\\$ErrorActionPreference = 'Stop'",
+    "^Kopie\\.",
+    "\\(bearbeitet\\)\\.pdf$"
+  ],
+  "skipFiles": [
+    "src/i18n.ts",
+    "src/lib/uiTemplates.ts",
+    "src/lib/sync/logText.ts",
+    "src/lib/templateText.ts",
+    "electron/i18n.cjs"
+  ],
+  "allowLocations": [],
+  "webOnlyFiles": [
+    "src/lib/browserApi.ts",
+    "src/lib/browserPreview.ts",
+    "src/lib/browserTrash.ts",
+    "src/lib/aiProviderBrowser.ts",
+    "src/lib/lmStudioBrowser.ts",
+    "src/lib/addons/browserAddonsApi.ts",
+    "src/lib/sync/browserSyncHost.ts"
+  ]
+}

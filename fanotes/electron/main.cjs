@@ -1204,6 +1204,8 @@ function osSearch() {
     userData: app.getPath('userData'),
     documentsDir: (() => { try { return app.getPath('documents') } catch { return path.join(os.homedir(), 'Documents') } })(),
     home: os.homedir(),
+    // Notes in linked folders live outside the vault root (N1-ES2).
+    locate: (vault, logical) => folderLocations.resolveLocated({ vault, logical, map: folderLocationMap(vault), expected: 'file' }).catch(() => null),
     dataHome: process.env.XDG_DATA_HOME,
     command: process.env.APPIMAGE || process.execPath,
     // The Arch package starts the app through a wrapper that sets the display flags.

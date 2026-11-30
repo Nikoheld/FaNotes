@@ -129,6 +129,8 @@ const THROTTLE_MAX_MS = 65_000
 const MAX_LOG = 120
 const MAX_SKIPPED = 1000
 const MAX_FILE_BYTES = 100 * 1024 * 1024
+/** Largest PDF text sidecar read to find the PDF it belongs to (the writer caps them at 4 MiB). */
+const SIDECAR_READ_MAX = 32 * 1024 * 1024
 /**
  * Requests in flight at once. The server allows 1200 requests per minute and account (20 per second), so six
  * uploads at a time stay well inside the budget even on a fast link; a 429 still pauses the cycle.
@@ -572,6 +574,8 @@ export class SyncEngine {
   /** Local-only PDF text sidecars (`.fanotes/pdf-ocr|page-text/<hash>.json`) whose recorded PDF is in a folder kept on this device. Rebuilt on every push. */
   private blockedSidecars = new Set<string>()
   private sidecarPaths = new Map<string, string | null>()
+  /** Why a held-back sidecar could not be classified; listed as failed so it is never dropped silently. */
+  private sidecarProblems = new Map<string, string>()
 
   /**
    * The sidecar name is a hash, so the folder check reads the record's own `path`. The text of a PDF in an excluded
@@ -581,8 +585,10 @@ export class SyncEngine {
   private async refreshBlockedSidecars(scanned: readonly SyncScanEntry[]) {
     const prefixes = this.options?.excludedPrefixes?.() ?? []
     const blocked = new Set<string>()
+    const problems = new Map<string, string>()
     if (!this.host || !prefixes.length) {
       this.blockedSidecars = blocked
+      this.sidecarProblems = problems
       this.sidecarPaths.clear()
       return
     }
@@ -593,19 +599,24 @@ export class SyncEngine {
       let recorded: string | null | undefined = this.sidecarPaths.get(key)
       if (recorded === undefined) {
         recorded = null
-        try {
-          if ((entry.size ?? 0) <= 1024 * 1024) {
+        // The writer allows 4 MiB; read up to SIDECAR_READ_MAX so a large page-text record is still classified.
+        if ((entry.size ?? 0) <= SIDECAR_READ_MAX) {
+          try {
             const parsed = JSON.parse(new TextDecoder().decode(await this.host.read(entry.path)))
             if (parsed && typeof parsed.path === 'string') recorded = parsed.path
-          }
-        } catch { /* unreadable: held back below */ }
+          } catch { /* unreadable: held back and listed below */ }
+        }
       }
       const value: string | null = recorded ?? null
       seen.set(key, value)
-      if (value === null || pathIsSyncExcluded(value, prefixes)) blocked.add(entry.path)
+      if (value === null) {
+        blocked.add(entry.path)
+        problems.set(entry.path, 'Zurückgehalten: Der Textindex dieser PDF-Datei lässt sich nicht lesen, daher ist unklar, ob sie in einem lokalen Ordner liegt.')
+      } else if (pathIsSyncExcluded(value, prefixes)) blocked.add(entry.path)
     }
     this.sidecarPaths = seen
     this.blockedSidecars = blocked
+    this.sidecarProblems = problems
   }
 
   private log(level: SyncLogEntry['level'], text: string) {
@@ -1292,7 +1303,7 @@ export class SyncEngine {
       state.lastSyncAt = new Date(this.options?.now?.() ?? Date.now()).toISOString()
       await this.persistState()
       this.setState({ status: 'idle', progress: null, pendingLocal: 0 })
-      if (reason !== 'timer' || pushed.uploads || pushed.deletes || conflicts) this.log('info', `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht${conflicts ? `, ${conflicts} Konflikt(e)` : ''}).`)
+      if (reason !== 'timer' || pushed.uploads || pushed.deletes || conflicts) this.log('info', conflicts ? `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht, ${conflicts} Konflikt(e)).` : `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht).`)
       this.schedule(AUTO_INTERVAL_MS)
     } catch (error) {
       const replaced = this.session !== session || this.state !== state
@@ -1733,6 +1744,7 @@ export class SyncEngine {
     const consideredDeletes = new Set(this.state.pendingDeletes)
     const changed: SyncScanEntry[] = []
     this.failures.clear()
+    for (const [path, reason] of this.sidecarProblems) this.failures.set(path, reason)
     const ctimes = (this.state.ctimes ??= {})
     for (const entry of entries) {
       if (entry.size > MAX_FILE_BYTES) {
@@ -2270,7 +2282,7 @@ export class SyncEngine {
       delete this.state.files[path]
       reset += 1
     }
-    if (reset) this.log('info', `Abgleich mit dem Server: ${reset} ${reset === 1 ? 'Datei fehlt' : 'Dateien fehlen'} dort und ${reset === 1 ? 'wird' : 'werden'} erneut hochgeladen.`)
+    if (reset) this.log('info', reset === 1 ? 'Abgleich mit dem Server: 1 Datei fehlt dort und wird erneut hochgeladen.' : `Abgleich mit dem Server: ${reset} Dateien fehlen dort und werden erneut hochgeladen.`)
   }
 
   private async settlePendingDeletes(considered: ReadonlySet<string>) {
@@ -2473,7 +2485,8 @@ export class SyncEngine {
       // Cloud sync switched off: nothing leaves this device. The choice is made here only, as ordinary local edits
       // and deletes, and the next cycle once sync is on sends them (against the revisions this device holds, so a
       // newer edit elsewhere is merged or kept beside, never replaced).
-      const online = this.vaultSyncOn()
+      // Without a connection it is the same: the choice is made here, and the next push sends it.
+      const online = this.vaultSyncOn() && this.snapshot.status !== 'offline'
       // A stop asked for before this resolution (sync switched off and on again) belongs to a cycle that has ended.
       if (online && !this.disposed) this.stopRequested = false
       let offline = false
@@ -2579,8 +2592,10 @@ export class SyncEngine {
           await this.handleUnauthorized()
           throw new Error('Die Sync-Anmeldung ist abgelaufen. Melde dich erneut an; der Konflikt bleibt bis dahin bestehen.')
         }
+        // A request cancelled here (vault switch, sign-out) is not a lost connection.
+        if (error instanceof SyncApiError && error.aborted) throw new Error('Das Lösen des Konflikts wurde abgebrochen (Konto oder Tresor gewechselt). Der Konflikt bleibt bestehen; versuche es erneut.')
         offline = error instanceof SyncApiError && error.offline
-        if (offline) throw new Error('Keine Verbindung zum Sync-Server. Der Konflikt bleibt bestehen; löse ihn, sobald du online bist.')
+        if (offline) throw new Error('Keine Verbindung zum Sync-Server. Der Konflikt bleibt bestehen; versuche es noch einmal, sobald die Verbindung wieder steht.')
         throw error
       } finally {
         await this.persistState().catch(() => undefined)

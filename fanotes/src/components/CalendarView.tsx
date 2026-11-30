@@ -445,6 +445,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
       const target = event.target as HTMLElement | null
       if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
       if (event.key === 'Escape' && editor) {

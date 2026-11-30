@@ -99,7 +99,7 @@ function createOsSearch(options) {
   const stores = new Map()
   let applied = ''
 
-  const vaultId = (vaultPath) => require('./vault-exclusions.cjs').vaultKey(vaultPath)
+  const vaultId = (vaultPath) => require('./vault-exclusions.cjs').vaultKey(vaultPath, platform)
   const excludedOf = (settings) => core.parseExcluded([settings?.syncExcludedFolders, settings?.mcpExcludedFolders].filter(Boolean).join('\n'))
   const homeDir = () => options.home || require('node:os').homedir()
 
@@ -123,6 +123,18 @@ function createOsSearch(options) {
   }
   const where = () => place ?? locate()
   const folderOf = (vaultPath) => (where().blocked ? '' : store.vaultFolder(where().root, path.basename(vaultPath) || 'Vault', vaultId(vaultPath)))
+  const sameDir = (a, b) => (platform === 'win32' ? String(a).replace(/\\/gu, '/').toLowerCase() === String(b).replace(/\\/gu, '/').toLowerCase() : a === b)
+  const underRoot = (dir, root) => {
+    const norm = (value) => { const text = String(value).replace(/\\/gu, '/').replace(/\/+$/u, ''); return platform === 'win32' ? text.toLowerCase() : text }
+    return norm(dir).startsWith(`${norm(path.join(root, store.FOLDER_NAME)).replace(/\\/gu, '/')}/`)
+  }
+  /** State entries whose sidecars are not where the current place puts them (an earlier root, or an older id of this vault). */
+  const staleVaultIds = (vaultPath) => {
+    const current = vaultId(vaultPath)
+    const own = new Set(require('./vault-exclusions.cjs').vaultKeys(vaultPath, platform))
+    const root = where().root
+    return Object.entries(store.readState(options.userData).vaults).filter(([id, vault]) => ((root && !underRoot(vault.dir, root)) || (own.has(id) && !sameDir(vault.dir, folderOf(vaultPath)))) && !(id === current && sameDir(vault.dir, folderOf(vaultPath)))).map(([id]) => id)
+  }
   const clearFolder = (dir) => store.createSidecarStore({ dir, vaultId: '0'.repeat(32), vaultName: '' }).clear().catch(() => undefined)
   /** Sidecars an earlier version (or an earlier place) left in a cloud-synced folder go; nothing else is touched. */
   const purgeCloudCopies = async (vaultPath) => {
@@ -131,6 +143,13 @@ function createOsSearch(options) {
     if (vaultPath && options.documentsDir && cloudOf(options.documentsDir)) dirs.add(store.vaultFolder(options.documentsDir, path.basename(vaultPath) || 'Vault', vaultId(vaultPath)))
     for (const vault of Object.values(store.readState(options.userData).vaults)) if (vault.dir !== current && cloudOf(vault.dir)) dirs.add(vault.dir)
     for (const dir of dirs) if (dir !== current) await clearFolder(dir)
+  }
+  /** The place changed (or the vault id did): the sidecar folders at the old place are removed, nothing else. */
+  const purgeRelocated = async (vaultPath) => {
+    const vaults = store.readState(options.userData).vaults
+    for (const id of staleVaultIds(vaultPath)) {
+      if (!sameDir(vaults[id].dir, folderOf(vaultPath))) await clearFolder(vaults[id].dir)
+    }
   }
 
   const storeFor = (vaultPath, settings) => {
@@ -166,7 +185,9 @@ function createOsSearch(options) {
   const writeVaultState = async (vaultPath) => {
     const previous = store.readState(options.userData)
     const id = vaultId(vaultPath)
-    const vaults = { ...previous.vaults, [id]: { name: path.basename(vaultPath) || 'Vault', dir: folderOf(vaultPath), path: vaultPath } }
+    const vaults = { ...previous.vaults }
+    for (const stale of staleVaultIds(vaultPath)) delete vaults[stale]
+    vaults[id] = { name: path.basename(vaultPath) || 'Vault', dir: folderOf(vaultPath), path: vaultPath }
     await store.writeState(options.userData, { enabled: true, current: id, vaults })
   }
 
@@ -212,6 +233,7 @@ function createOsSearch(options) {
     if (applied !== key) {
       applied = key
       await purgeCloudCopies(vaultPath)
+      await purgeRelocated(vaultPath)
       await writeVaultState(vaultPath)
       // Keep the copy of the plain-Node entry current for launcher files from an earlier version.
       if (platform === 'linux' && linux.isInstalled({ home: options.home, dataHome: options.dataHome })) syncRuntime()
@@ -277,8 +299,8 @@ function createOsSearch(options) {
   /** The note path for a link, when the link names the open vault and the note is really inside it. */
   const resolveLink = async (link, vaultPath) => {
     if (!link || !vaultPath) return { error: 'no-vault' }
-    if (link.vaultId !== vaultId(vaultPath)) return { error: 'other-vault' }
-    const real = await core.resolveInsideVault(vaultPath, link.path, fsp)
+    if (!require('./vault-exclusions.cjs').vaultKeys(vaultPath, platform).includes(link.vaultId)) return { error: 'other-vault' }
+    const real = await core.resolveInsideVault(vaultPath, link.path, fsp, options.locate ? (logical) => options.locate(vaultPath, logical) : null)
     return real ? { path: link.path } : { error: 'missing' }
   }
 

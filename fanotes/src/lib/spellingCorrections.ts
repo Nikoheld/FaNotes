@@ -19,6 +19,7 @@ import {
   isAutocorrectDeclined,
   type SpellingSuggestion,
 } from './spellingSuggest'
+import { insideDisplayMath } from './displayMath'
 import type { SpellingEngine } from './spellingEngine'
 import { capitalisationFix, previousWordOf } from './spellingQuality'
 
@@ -171,7 +172,11 @@ const inIgnoredContext = (state: EditorState, from: number, to: number) => {
   }
   const line = state.doc.lineAt(from)
   const ranges = spellingModule?.automaticIgnoredRanges({ from: line.from, text: line.text }) ?? []
-  return ranges.some((range) => from < range.to && to > range.from)
+  if (ranges.some((range) => from < range.to && to > range.from)) return true
+  const lines: string[] = []
+  const iterator = state.doc.iterLines(1, line.number + 1)
+  for (const text of iterator) lines.push(text)
+  return insideDisplayMath(lines, line.number - 1, from - line.from)
 }
 
 const opensSentence = (state: EditorState, from: number) => {
