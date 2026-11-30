@@ -7,6 +7,14 @@ export const SYNC_HOST = 'fanotes.fasrv.ch'
 export const SYNC_ORIGIN = `https://${SYNC_HOST}`
 export const SYNC_API_PATH = '/api/v1/sync'
 const RETRY_DELAY_MS = 400
+/** A request with no answer (headers and body) after this long is aborted. Long enough for the server's key stretching on a slow host. */
+const REQUEST_TIMEOUT_MS = 60_000
+/** Transfers get extra time for their size: a connection slower than this still finishes a 100 MB file in under an hour. */
+const MIN_BYTES_PER_SECOND = 32 * 1024
+
+export type SyncApiOptions = { /** Base timeout of every request (tests shorten it). */ timeoutMs?: number }
+
+type RequestOptions = RequestInit & { session?: SyncSession | null; retry?: boolean; /** Bytes this request sends or is expected to receive; each adds time to the base timeout. */ transferBytes?: number }
 
 export type SyncSession = { accountId: string; deviceId: string; token: string; expiresAt: string; email: string; username?: string | null; credential?: SyncCredential }
 
@@ -55,13 +63,17 @@ export type SyncAccountInfo = {
 export type SyncRejectReason = 'stale' | 'guard'
 
 export class SyncApiError extends Error {
-  constructor(public status: number, message: string, public entry: SyncRemoteEntry | null = null, public reason: SyncRejectReason | null = null, public retryAfterMs: number | null = null) {
+  constructor(public status: number, message: string, public entry: SyncRemoteEntry | null = null, public reason: SyncRejectReason | null = null, public retryAfterMs: number | null = null, public abort: 'aborted' | 'timeout' | null = null) {
     super(message)
     this.name = 'SyncApiError'
   }
   get unauthorized() { return this.status === 401 }
   get conflict() { return this.status === 409 }
   get offline() { return this.status === 0 }
+  /** Cancelled here (a logout or vault switch gave up on it), not refused by the server. */
+  get aborted() { return this.abort === 'aborted' }
+  /** No complete answer in time. Counts as offline. */
+  get timedOut() { return this.abort === 'timeout' }
   /** The server kept its copy because this body looked empty or collapsed. Sending it again cannot succeed. */
   get guarded() { return this.status === 409 && this.reason === 'guard' }
   /** The server's request budget for this account is used up for now (a large first sync). Not a failure: wait and go on. */
@@ -96,12 +108,32 @@ export class SyncApi {
    * modules load, before main.tsx has installed window.fanotes, so an eager lookup would always pick
    * the desktop default and the web build would end up cross-origin.
    */
-  constructor(private readonly origin: string | null = null, private readonly fetchImpl: typeof fetch = (...args) => fetch(...args)) {}
+  constructor(private readonly origin: string | null = null, private readonly fetchImpl: typeof fetch = (...args) => fetch(...args), private readonly options: SyncApiOptions = {}) {}
+
+  private readonly inFlight = new Set<AbortController>()
+
+  /**
+   * Gives up on every request of this client that is still waiting. Each one fails as `aborted`. Safe for every
+   * request: an upload either never reached the server, or it did and the next cycle finds that revision there.
+   */
+  abortInFlight() {
+    for (const controller of [...this.inFlight]) controller.abort()
+  }
 
   private url(path: string) { return `${this.origin ?? resolveSyncOrigin()}${SYNC_API_PATH}${path}` }
 
-  private async request(path: string, init: RequestInit & { session?: SyncSession | null; retry?: boolean } = {}): Promise<Response> {
-    const { session, retry, ...fetchInit } = init
+  private timeoutFor(bytes: number) {
+    const base = this.options.timeoutMs ?? REQUEST_TIMEOUT_MS
+    return base + Math.ceil((Math.max(0, bytes) / MIN_BYTES_PER_SECOND) * 1000)
+  }
+
+  /**
+   * Sends one request and reads its answer with `read`, both under one deadline: a server that accepts the
+   * connection and then stalls (headers or body) can never hold a cycle, and with it a logout or a vault switch,
+   * for good. `extend` gives a download more time once its size is known.
+   */
+  private async exchange<T>(path: string, init: RequestOptions, read: (response: Response, extend: (bytes: number) => void) => Promise<T>): Promise<T> {
+    const { session, retry, transferBytes, ...fetchInit } = init
     const headers = new Headers(fetchInit.headers)
     // The desktop app translates the server's German messages itself, in the language of its own UI. Without this the
     // server follows the system locale and mixes languages (word-level fallback) for messages it has no catalog entry for.
@@ -117,26 +149,70 @@ export class SyncApi {
     // response can never turn into a duplicate account, device or upload.
     const retryable = retry ?? (fetchInit.method ?? 'GET') === 'GET'
     for (let attempt = 0; ; attempt += 1) {
-      let response: Response
-      try {
-        response = await this.fetchImpl(this.url(path), { ...fetchInit, headers, credentials: 'omit', cache: 'no-store' })
-      } catch (error) {
-        const aborted = error instanceof Error && error.name === 'AbortError'
-        if (retryable && !aborted && attempt === 0) {
-          await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
-          continue
-        }
-        throw new SyncApiError(0, aborted ? 'Die Anfrage wurde abgebrochen.' : 'Der Sync-Server ist nicht erreichbar.')
+      const controller = new AbortController()
+      let timedOut = false
+      let timer: ReturnType<typeof setTimeout> | null = null
+      const arm = (ms: number) => {
+        if (timer !== null) clearTimeout(timer)
+        timer = setTimeout(() => { timedOut = true; controller.abort() }, ms)
       }
-      if (!response.ok) throw await parseError(response)
-      return response
+      arm(this.timeoutFor(transferBytes ?? 0))
+      this.inFlight.add(controller)
+      const failure = (error: unknown) => {
+        const aborted = controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')
+        if (timedOut) return new SyncApiError(0, 'Der Sync-Server ist nicht erreichbar.', null, null, null, 'timeout')
+        if (aborted) return new SyncApiError(0, 'Die Anfrage wurde abgebrochen.', null, null, null, 'aborted')
+        return new SyncApiError(0, 'Der Sync-Server ist nicht erreichbar.')
+      }
+      try {
+        let response: Response
+        try {
+          response = await this.fetchImpl(this.url(path), { ...fetchInit, headers, credentials: 'omit', cache: 'no-store', signal: controller.signal })
+        } catch (error) {
+          const aborted = controller.signal.aborted || (error instanceof Error && error.name === 'AbortError')
+          if (retryable && !aborted && attempt === 0) {
+            await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS))
+            continue
+          }
+          throw failure(error)
+        }
+        try {
+          if (!response.ok) throw await parseError(response)
+          return await read(response, (bytes) => arm(this.timeoutFor(bytes)))
+        } catch (error) {
+          if (error instanceof SyncApiError) {
+            // A refusal whose body was cut off by the deadline is still reported as the deadline.
+            if (controller.signal.aborted && error.status !== 0) throw failure(error)
+            throw error
+          }
+          if (controller.signal.aborted) throw failure(error)
+          throw error
+        }
+      } finally {
+        if (timer !== null) clearTimeout(timer)
+        this.inFlight.delete(controller)
+      }
     }
   }
 
-  private async json<T>(path: string, init: RequestInit & { session?: SyncSession | null; retry?: boolean } = {}): Promise<T> {
-    const response = await this.request(path, init)
-    if (response.status === 204) return undefined as T
-    return await response.json() as T
+  private async json<T>(path: string, init: RequestOptions = {}): Promise<T> {
+    return this.exchange(path, init, async (response) => {
+      if (response.status === 204) return undefined as T
+      return await response.json() as T
+    })
+  }
+
+  /** A file download: the body gets extra time for its size (Content-Length) once the headers are in. */
+  private file(path: string, session: SyncSession) {
+    return this.exchange(path, { session }, async (response, extend) => {
+      const revision = Number(response.headers.get('X-FaNotes-Revision'))
+      if (response.status === 204 || response.headers.get('X-FaNotes-Deleted') === '1') return { revision, deleted: true as const }
+      const length = Number(response.headers.get('Content-Length'))
+      if (Number.isFinite(length) && length > 0) extend(length)
+      const meta = response.headers.get('X-FaNotes-Meta') ?? ''
+      const sha256 = response.headers.get('X-FaNotes-Sha256') ?? ''
+      return { revision, meta, sha256, blob: new Uint8Array(await response.arrayBuffer()) }
+    })
   }
 
   private post(_path: string, body: unknown, session?: SyncSession | null) {
@@ -209,16 +285,14 @@ export class SyncApi {
   }
 
   async shareDownload(session: SyncSession, id: string, fileId: string): Promise<{ revision: number; meta: string; sha256: string; blob: Uint8Array } | { revision: number; deleted: true }> {
-    const response = await this.request(`/shares/${id}/files/${fileId}`, { session })
-    const revision = Number(response.headers.get('X-FaNotes-Revision'))
-    if (response.status === 204 || response.headers.get('X-FaNotes-Deleted') === '1') return { revision, deleted: true }
-    return { revision, meta: response.headers.get('X-FaNotes-Meta') ?? '', sha256: response.headers.get('X-FaNotes-Sha256') ?? '', blob: new Uint8Array(await response.arrayBuffer()) }
+    return this.file(`/shares/${id}/files/${fileId}`, session)
   }
 
   async shareUpload(session: SyncSession, id: string, fileId: string, baseRevision: number, meta: string, sha256: string, blob: Uint8Array): Promise<number> {
     const result = await this.json<{ revision: number }>(`/shares/${id}/files/${fileId}`, {
       method: 'PUT',
       session,
+      transferBytes: blob.byteLength,
       headers: { 'Content-Type': 'application/octet-stream', 'If-Match': String(baseRevision), 'X-FaNotes-Meta': meta, 'X-FaNotes-Sha256': sha256 },
       body: blob as BodyInit,
     })
@@ -291,12 +365,7 @@ export class SyncApi {
   }
 
   async download(session: SyncSession, fileId: string): Promise<{ revision: number; meta: string; sha256: string; blob: Uint8Array } | { revision: number; deleted: true }> {
-    const response = await this.request(`/files/${fileId}`, { session })
-    const revision = Number(response.headers.get('X-FaNotes-Revision'))
-    if (response.status === 204 || response.headers.get('X-FaNotes-Deleted') === '1') return { revision, deleted: true }
-    const meta = response.headers.get('X-FaNotes-Meta') ?? ''
-    const sha256 = response.headers.get('X-FaNotes-Sha256') ?? ''
-    return { revision, meta, sha256, blob: new Uint8Array(await response.arrayBuffer()) }
+    return this.file(`/files/${fileId}`, session)
   }
 
   async upload(session: SyncSession, fileId: string, baseRevision: number, meta: string, sha256: string, blob: Uint8Array, flags?: { blank?: boolean; clear?: boolean }): Promise<number> {
@@ -314,6 +383,7 @@ export class SyncApi {
       session,
       headers,
       body: blob as BodyInit,
+      transferBytes: blob.byteLength,
     })
     return result.revision
   }

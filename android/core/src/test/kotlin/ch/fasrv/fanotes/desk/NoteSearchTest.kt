@@ -2,6 +2,7 @@ package ch.fasrv.fanotes.desk
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -98,5 +99,18 @@ class NoteSearchTest {
         assertEquals(0, nextSearchHitIndex(hits, 4, false))
         assertEquals(1, nextSearchHitIndex(hits, 0, false))
         assertEquals(-1, nextSearchHitIndex(emptyList(), 0, true))
+    }
+
+    @Test
+    fun replaceRefusesAHitWhoseTextChanged() {
+        val text = "alpha beta alpha"
+        val hit = searchNoteText(text, "alpha").last()
+        val edited = "XX " + text
+        assertEquals(edited, replaceNoteMatch(edited, hit, "Z"))
+        assertFalse(noteHitStillMatches(edited, hit))
+        assertTrue(noteHitStillMatches(text, hit))
+        assertEquals("alpha beta Z", replaceNoteMatch(text, hit, "Z"))
+        val regexHit = searchNoteText("a1 b2", "[a-z]\\d", options = NoteSearchOptions(regexp = true)).last()
+        assertEquals("a1 b2", replaceNoteMatch("a1 c2", regexHit, "X", regexp = true).replace("c2", "b2"))
     }
 }
