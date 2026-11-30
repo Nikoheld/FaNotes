@@ -187,6 +187,13 @@ const knownPdfFrame = (path: string, mode: 'note' | 'legacy'): PdfFrame | null =
 /** True while the note's ink frame is the legacy one: pages are shown without their own /Rotate (see pdfFrame.ts). */
 const PdfFrameContext = createContext(false)
 
+/** Paints `quotes` onto a rendered text layer in place; true when any run changed. */
+const paintQuoteMarks = (textHost: HTMLElement, quotes: readonly PdfQuoteRef[]) => {
+  // Marked-content wrappers are spans too. Only the leaf runs carry the glyphs.
+  const spans = pdfTextLeafSpans(textHost)
+  return paintPdfMarks(spans, spanRangesForQuotes(spans.map((span) => span.textContent ?? ''), quotes))
+}
+
 function PdfPageCanvas({
   pdf,
   number,
@@ -241,12 +248,6 @@ function PdfPageCanvas({
   const legacyFrameRef = useRef(legacyFrame)
   legacyFrameRef.current = legacyFrame
 
-  const paintMarks = useCallback((textHost: HTMLElement) => {
-    // Marked-content wrappers are spans too. Only the leaf runs carry the glyphs.
-    const spans = pdfTextLeafSpans(textHost)
-    return paintPdfMarks(spans, spanRangesForQuotes(spans.map((span) => span.textContent ?? ''), quotesRef.current))
-  }, [])
-
   // The selectable text layer follows the page box, not the camera: it is
   // rebuilt with the base bitmap and left alone by scroll and zoom.
   const paintTextLayer = useCallback(async (info: PdfBasePaintInfo) => {
@@ -287,7 +288,7 @@ function PdfPageCanvas({
     try {
       await layer.render()
       if (textLayerRef.current !== layer) return
-      paintMarks(textHost)
+      paintQuoteMarks(textHost, quotesRef.current)
       textReadyRef.current = true
       releaseTextSelectionRef.current = bindPdfTextSelection(textHost)
       onTextLayerRef.current?.(number, textHost)
@@ -296,7 +297,7 @@ function PdfPageCanvas({
         console.error(`Textebene der PDF-Seite ${number} konnte nicht aufgebaut werden.`, error)
       }
     }
-  }, [number, paintMarks])
+  }, [number])
 
   useEffect(() => {
     const host = hostRef.current
@@ -347,8 +348,8 @@ function PdfPageCanvas({
     const textHost = textRef.current
     if (!textHost || !textReadyRef.current) return
     // Find in the PDF holds ranges into the runs that just changed.
-    if (paintMarks(textHost)) onTextLayerRef.current?.(number, textHost)
-  }, [number, paintMarks, quotesKey])
+    if (paintQuoteMarks(textHost, quotesRef.current)) onTextLayerRef.current?.(number, textHost)
+  }, [number, quotesKey])
 
   useEffect(() => {
     let alive = true
