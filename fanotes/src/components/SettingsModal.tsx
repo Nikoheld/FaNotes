@@ -606,6 +606,12 @@ export function SettingsModal({
   const resetContext = useMemo(() => ({ settings, defaults, reset: resetKeys }), [settings, defaults, resetKeys])
   const pageChangedKeys = changedSettingKeys(settings, defaults, SETTINGS_PAGE_KEYS[active] ?? [])
   const [pageResetArmed, setPageResetArmed] = useState(false)
+  const [fullResetArmed, setFullResetArmed] = useState(false)
+  useEffect(() => {
+    if (!fullResetArmed) return
+    const timer = window.setTimeout(() => setFullResetArmed(false), 5000)
+    return () => window.clearTimeout(timer)
+  }, [fullResetArmed])
   useEffect(() => { setPageResetArmed(false) }, [active])
   useEffect(() => {
     if (!pageResetArmed) return
@@ -913,7 +919,12 @@ export function SettingsModal({
               </div>
             ))}
           </nav>
-          <button type="button" className="reset-settings" onClick={onResetSettings}><RotateCcw size={15} /> Standard wiederherstellen</button>
+          <button
+            type="button"
+            className={`reset-settings${fullResetArmed ? ' is-armed' : ''}`}
+            title="Setzt alle Einstellungen zurück, außer Sync-Umfang (ausgeschlossene Ordner, Cloud-Sync), Konto und Einwilligungen."
+            onClick={() => { if (fullResetArmed) { setFullResetArmed(false); onResetSettings() } else setFullResetArmed(true) }}
+          ><RotateCcw size={15} /> {fullResetArmed ? 'Wirklich zurücksetzen?' : 'Standard wiederherstellen'}</button>
         </aside>
 
         <div className="settings-content">
