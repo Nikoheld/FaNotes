@@ -23,6 +23,9 @@ import {
   beginPaperZoomGesture,
   keepPaperTextOnCameraMove,
   centrePageInViewportIfFits,
+  PAPER_CENTRED_ATTR,
+  paperSidewaysPanHeld,
+  syncPaperCentreHold,
   clearPaperZoomGestureFrame,
   centredScrollLeftForPage,
   clampPaperScrollerToZoomedSheet,
@@ -489,9 +492,27 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         ?? scroller.querySelector<HTMLElement>('.unified-paper')
       // At 100% the browser's scroll range matches the sheet. A zoomed sheet,
       // and a PDF page narrower than the window, still get one clamp per frame.
-      if (Math.abs(viewRef.current.zoom - 1) < 0.001 && !scroller.classList.contains('is-pdf-note')) return
+      if (!sheetRecentres()) return
       clampPaperScrollerToZoomedSheet(scroller, plane)
-      centrePageInViewportIfFits(scroller, plane)
+      syncPaperCentreHold(scroller, plane, true)
+    }
+    const sheetRecentres = () => (
+      Math.abs(viewRef.current.zoom - 1) >= 0.001 || scroller.classList.contains('is-pdf-note')
+    )
+    // The sideways hold follows the zoom, the window and the page's own size,
+    // so it is in place before the first pan and gone once the page is wider.
+    let centreHoldFrame = 0
+    let centreHoldObserver: ResizeObserver | null = null
+    const scheduleCentreHold = () => {
+      if (centreHoldFrame) return
+      centreHoldFrame = window.requestAnimationFrame(() => {
+        centreHoldFrame = 0
+        // A pinch preview keeps the hold of the zoom it started from.
+        if (zoomGestureActiveRef.current || gesturePlane?.classList.contains('is-zoom-gesture')) return
+        const page = scroller.querySelector<HTMLElement>(PDF_PAGE_COLUMN_SELECTOR)
+        if (page) centreHoldObserver?.observe(page)
+        syncPaperCentreHold(scroller, gesturePlane ?? scroller.querySelector<HTMLElement>('.unified-paper'), sheetRecentres())
+      })
     }
     const clampScroll = () => {
       // A zoom preview does not scroll. Stay-put then writes scroll several
@@ -535,8 +556,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         }
         return
       }
-      const zoomedOrPdf = Math.abs(viewRef.current.zoom - 1) >= 0.001 || scroller.classList.contains('is-pdf-note')
-      if (zoomedOrPdf && !scrollLayoutFrame) scrollLayoutFrame = window.requestAnimationFrame(runScrollLayout)
+      if (sheetRecentres() && !scrollLayoutFrame) scrollLayoutFrame = window.requestAnimationFrame(runScrollLayout)
       keepPaperTextOnCameraMove(
         { note: paperNoteTextOf(scroller), anchorX: scroller.scrollLeft, anchorY: scroller.scrollTop },
         { kind: 'pan', scrollLeft: scroller.scrollLeft, scrollTop: scroller.scrollTop },
@@ -799,6 +819,16 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       columnObserver = new ResizeObserver(pinColumnStayPut)
       columnObserver.observe(scroller)
     }
+    if (typeof ResizeObserver === 'function') {
+      // After the column observer: a resized window is pinned, then centred.
+      centreHoldObserver = new ResizeObserver(scheduleCentreHold)
+      centreHoldObserver.observe(scroller)
+      if (gesturePlane) centreHoldObserver.observe(gesturePlane)
+      const paper = scroller.querySelector<HTMLElement>('.unified-paper')
+      if (paper) centreHoldObserver.observe(paper)
+    }
+    const unsubscribeCentreHold = storeRef.current.subscribe(scheduleCentreHold)
+    scheduleCentreHold()
     const unsubscribeZoom = storeRef.current.subscribe(() => {
       if (!userAdjustedRef.current) return
       userAdjustedRef.current = false
@@ -830,6 +860,10 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       alive = false
       unregisterFlush()
       unsubscribeZoom()
+      unsubscribeCentreHold()
+      centreHoldObserver?.disconnect()
+      if (centreHoldFrame) window.cancelAnimationFrame(centreHoldFrame)
+      scroller.removeAttribute(PAPER_CENTRED_ATTR)
       window.removeEventListener('pagehide', saveNow)
       scroller.removeEventListener('scroll', clampScroll)
       scroller.removeEventListener(PAPER_CAMERA_MOVED_EVENT, cameraMovedOnPurpose)
@@ -1285,6 +1319,10 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       if (flingId) window.cancelAnimationFrame(flingId)
       flingId = 0
     }
+    const sidewaysHeld = () => {
+      const gesture = zoomGestureRef.current
+      return paperSidewaysPanHeld(root, gesture ? gesture.zoom / Math.max(0.01, gesture.baseZoom) : 1)
+    }
     const startFling = () => {
       const now = performance.now()
       // Speed at the last move. On a busy main thread the lift is handled a
@@ -1305,7 +1343,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         vy = step.vy
         const left = root.scrollLeft
         const top = root.scrollTop
-        root.scrollLeft = left - step.dx
+        if (!sidewaysHeld()) root.scrollLeft = left - step.dx
         root.scrollTop = top - step.dy
         // The first frame can carry no time yet; only a step that should have
         // moved and did not is the edge of the sheet.
@@ -1325,7 +1363,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         if (performance.now() - lastPanWheelAtRef.current < 48) return
         userAdjustedRef.current = true
         stopFling()
-        root.scrollLeft -= dx
+        if (!sidewaysHeld()) root.scrollLeft -= dx
         root.scrollTop -= dy
         panX += dx
         panY += dy

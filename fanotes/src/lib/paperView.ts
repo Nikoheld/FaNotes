@@ -617,6 +617,39 @@ export const centrePageInViewportIfFits = (scroller: HTMLElement | null, sheet: 
   return true
 }
 
+/**
+ * Set on the scroller while the sheet fits the window and is held in the
+ * middle. The value is the sheet's width on screen.
+ */
+export const PAPER_CENTRED_ATTR = 'data-page-centred'
+
+/**
+ * Re-centring a sheet after a sideways pan showed one frame off centre and the
+ * next one back, so the page jittered under the fingers. While the sheet is
+ * held the scroller takes no sideways pan at all: the attribute turns the
+ * native horizontal scroll off (styles.css), and finger pans, which write the
+ * scroll offset themselves, ask `paperSidewaysPanHeld`. `centres` is false
+ * for a sheet that is never re-centred (a typed note at 100%).
+ */
+export const syncPaperCentreHold = (scroller: HTMLElement, sheet: HTMLElement | null, centres: boolean) => {
+  const width = centres ? pageBoxToCentre(scroller, sheet)?.getBoundingClientRect().width ?? 0 : 0
+  const held = width > 0 && scroller.clientWidth > 0 && width <= scroller.clientWidth + 1
+  if (!held) {
+    scroller.removeAttribute(PAPER_CENTRED_ATTR)
+    return false
+  }
+  scroller.setAttribute(PAPER_CENTRED_ATTR, String(width))
+  // Nothing else can move it sideways now, so it must not stay off centre.
+  centrePageInViewportIfFits(scroller, sheet)
+  return true
+}
+
+/** `previewScale` is a running pinch: a sheet it grows past the window pans again. */
+export const paperSidewaysPanHeld = (scroller: HTMLElement, previewScale = 1) => {
+  const width = Number(scroller.getAttribute(PAPER_CENTRED_ATTR) ?? 0)
+  return width > 0 && width * previewScale <= scroller.clientWidth + 1
+}
+
 /** Length of the glide that centres a page after a zoom gesture. */
 export const PAPER_CENTRE_GLIDE_MS = 180
 
