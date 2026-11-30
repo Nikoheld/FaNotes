@@ -270,7 +270,6 @@ import {
   overlaySessionForNote,
   type NoteOverlaySession,
 } from './lib/overlayInteract'
-import { installChromeTextSelect } from './lib/chromeTextSelect'
 import { readDocInputMode, writeDocInputMode } from './lib/docInputMode'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
@@ -941,7 +940,6 @@ export default function App({ startupBootstrap }: AppProps) {
       store.write(zoom === view.zoom ? { ...view } : { ...view, zoom })
     }
   }, [settings.viewZoomMax, splitPaperViewStore])
-  useEffect(() => installChromeTextSelect(), [])
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [sidebarVisible, setSidebarVisible] = useState(true)
   const [inspectorVisible, setInspectorVisible] = useState(false)

@@ -12,6 +12,7 @@ on:
       - 'fanotes/electron/main.cjs'
       - 'fanotes/electron/startup-preflight.cjs'
       - 'fanotes/scripts/check-touch-everywhere.mjs'
+      - 'fanotes/scripts/check-ui-text-select.mjs'
       - '.github/workflows/touch.yml'
   workflow_dispatch:
 
@@ -44,3 +45,4 @@ jobs:
           echo "FANOTES_CHROMIUM=$(command -v google-chrome || command -v chromium)" >> "$GITHUB_ENV"
       - run: npx tsc -b
       - run: node scripts/check-touch-everywhere.mjs
+      - run: node scripts/check-ui-text-select.mjs
