@@ -53,6 +53,7 @@ const {
   snapAngle,
   snapToDraftingTools,
   toolExtentMm,
+  twoFingerTurn,
 } = await server.ssrLoadModule('/src/lib/draftingTools.ts')
 
 const W = SOURCE_A4_PX
@@ -167,6 +168,26 @@ try {
   assert.equal(inchTicks.filter((tick) => tick.label).length, 7, 'inch labels 0–6 on a 16 cm edge')
   assert.equal(inchTicks[16].label, '1')
   assert.equal(inchTicks[4].level, 1, 'quarter inch is a mid tick')
+
+  // ---- Two fingers turn the ruler ------------------------------------------------
+  const at = (x, y) => draftingLocalToNorm(x, y, ruler, W, H)
+  const hold = [at(-30, 0), at(30, 0)]
+  const same = twoFingerTurn(ruler, hold, hold, W, H, 1)
+  near(same.x, ruler.x, 1e-9, 'fingers that rest leave the ruler where it is')
+  near(same.y, ruler.y, 1e-9, 'fingers that rest leave the ruler where it is')
+  const crosswise = twoFingerTurn(ruler, hold, [at(0, -30), at(0, 30)], W, H, 1)
+  near(crosswise.rotation, Math.PI / 2, 1e-9, 'the ruler turns as far as the fingers do')
+  near(crosswise.x, ruler.x, 1e-9, 'a turn about the centre does not move it')
+  near(crosswise.y, ruler.y, 1e-9, 'a turn about the centre does not move it')
+  const offCentre = twoFingerTurn(ruler, [at(20, 0), at(60, 0)], [at(40, -20), at(40, 20)], W, H, 0)
+  const underFingers = draftingLocalToNorm(40, 0, offCentre, W, H)
+  near(underFingers.x, at(40, 0).x, 1e-9, 'the point between the fingers stays under them')
+  near(underFingers.y, at(40, 0).y, 1e-9, 'the point between the fingers stays under them')
+  const carried = twoFingerTurn(ruler, hold, [at(-60, 10), at(60, 10)], W, H, 1)
+  near(carried.y, at(0, 10).y, 1e-9, 'the ruler follows the fingers')
+  assert.equal(carried.lengthMm, ruler.lengthMm, 'spreading the fingers does not stretch the ruler')
+  const stepped = twoFingerTurn(ruler, hold, [at(-30, -9), at(30, 9)], W, H, 15)
+  near(stepped.rotation, 15 * Math.PI / 180, 1e-9, 'the angle step applies to a two-finger turn')
 
   // ---- Geodreieck ---------------------------------------------------------------
   const square = defaultSetSquarePose()
@@ -360,6 +381,7 @@ try {
   const guidesSource = readFileSync(new URL('../src/components/DraftingGuides.tsx', import.meta.url), 'utf8')
   assert.match(guidesSource, /if \(mode === 'move' && pose && penWantsEdge\(kind, pose, event\)\) return/u, 'a pen near an edge draws instead of dragging the body')
   assert.match(guidesSource, /beginDrag\('ruler', 'width'/u, 'the ruler has a grip that changes its width')
+  assert.match(guidesSource, /addEventListener\('pointerdown', claimTouch, true\)/u, 'a second finger reaches the ruler before the page pinch')
   // Compass: grips keep a 44 px (22 px radius) touch/pen target, the static print is memoised and
   // dragging only moves/turns it, and the three grips (needle, rotation, lead) and the radius pill exist.
   assert.match(guidesSource, /const COMPASS_HIT_PX = 22\b/u, 'compass grips have a 44 px hit area')

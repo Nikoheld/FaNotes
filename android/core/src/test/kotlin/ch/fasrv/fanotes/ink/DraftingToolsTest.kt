@@ -36,6 +36,29 @@ class DraftingToolsTest {
     }
 
     @Test
+    fun twoFingersTurnTheRulerAroundTheirMidpoint() {
+        val pose = DraftingPose(0.5, 0.5, 0.0)
+        fun at(x: Double, y: Double) = mmToNormPoint(x, y, pose, 900.0, 1273.0)
+        val turned = twoFingerTurn(pose, at(20.0, 0.0), at(60.0, 0.0), at(40.0, -20.0), at(40.0, 20.0), 900.0, 1273.0, 1)
+        assertEquals(kotlin.math.PI / 2, turned.rotation, 1e-9)
+        val held = mmToNormPoint(40.0, 0.0, turned, 900.0, 1273.0)
+        assertEquals(at(40.0, 0.0).x, held.x, 1e-9)
+        assertEquals(at(40.0, 0.0).y, held.y, 1e-9)
+        assertEquals(rulerLength(pose), rulerLength(turned), 1e-9)
+    }
+
+    @Test
+    fun twoRestingFingersLeaveTheRulerAndSpreadingDoesNotStretchIt() {
+        val pose = DraftingPose(0.5, 0.5, 0.0)
+        fun at(x: Double, y: Double) = mmToNormPoint(x, y, pose, 900.0, 1273.0)
+        val spread = twoFingerTurn(pose, at(-30.0, 0.0), at(30.0, 0.0), at(-60.0, 10.0), at(60.0, 10.0), 900.0, 1273.0, 1)
+        assertEquals(pose.x, spread.x, 1e-9)
+        assertEquals(at(0.0, 10.0).y, spread.y, 1e-9)
+        assertEquals(0.0, spread.rotation, 1e-9)
+        assertEquals(pose.lengthMm, spread.lengthMm)
+    }
+
+    @Test
     fun compassCircleStaysRoundAndCloses() {
         val pose = DraftingPose(0.5, 0.5, 0.0, radiusMm = 35.0)
         val pencil = compassPencilPoint(pose, 900.0, 1273.0)

@@ -34,6 +34,7 @@ import ch.fasrv.fanotes.ink.A4_WIDTH_MM
 import ch.fasrv.fanotes.ink.DraftingDisplay
 import ch.fasrv.fanotes.ink.DraftingKind
 import ch.fasrv.fanotes.ink.DraftingPose
+import ch.fasrv.fanotes.ink.DraftingSample
 import ch.fasrv.fanotes.ink.DraftingSnapLock
 import ch.fasrv.fanotes.ink.DraftingToolState
 import ch.fasrv.fanotes.ink.InkDocument
@@ -81,6 +82,7 @@ import ch.fasrv.fanotes.ink.shortestAngleDelta
 import ch.fasrv.fanotes.ink.snapAngle
 import ch.fasrv.fanotes.ink.snapRadiusMm
 import ch.fasrv.fanotes.ink.snapToDraftingTools
+import ch.fasrv.fanotes.ink.twoFingerTurn
 import ch.fasrv.fanotes.input.POST_PEN_IGNORE_MS
 import ch.fasrv.fanotes.input.parseTabletButtonMap
 import ch.fasrv.fanotes.input.pointerButtonFromAndroid
@@ -1043,7 +1045,9 @@ class InkSurfaceView @JvmOverloads constructor(
                         scheduleQuickMenu(ch.fasrv.fanotes.ink.QUICK_MENU_LONG_PRESS_MS)
                     }
                 } else if (guideDrag != null || sheetDrag != null) {
-                    // A tool already owns this gesture. A second finger does not pan it away.
+                    // A tool already owns this gesture. A second finger does not pan it away,
+                    // but on the ruler it joins in and turns it.
+                    if (tool == PointerTool.FINGER && fingerMayNavigate(palm, now)) joinGuideTurn(id, event, index)
                 } else if (fingerMayNavigate(palm, now)) {
                     if (fingers.isEmpty() && (tryBeginGuideDrag(id, event, index) || tryBeginSheetDrag(id, event, index))) {
                         navTap = false
@@ -1156,7 +1160,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 }
                 if (cancelled) eraserHold = 0
                 if (id == tabletPanId || cancelled) tabletPanId = MotionEvent.INVALID_POINTER_ID
-                if (guideDrag?.pointerId == id || cancelled) guideDrag = null
+                if (cancelled) guideDrag = null else liftGuideFinger(id, event)
                 if (sheetDrag?.pointerId == id || cancelled) finishSheetDrag(event, revoked)
                 if (!revoked && fingerTapGestures && tapMaxFingers >= 2 && fingers.size == 1 && fingers.containsKey(id)) {
                     // The last finger of a multi-finger contact lifts now.
@@ -3235,6 +3239,38 @@ class InkSurfaceView @JvmOverloads constructor(
         return true
     }
 
+    /** A second finger anywhere on the sheet: the ruler is too narrow to ask for more. */
+    private fun joinGuideTurn(pointerId: Int, event: MotionEvent, index: Int) {
+        val drag = guideDrag ?: return
+        if (drag.kind != DraftingKind.RULER || drag.second != null) return
+        val first = event.findPointerIndex(drag.pointerId)
+        if (first < 0) return
+        val pose = rulerPose ?: return
+        val (ax, ay) = pageNorm(event.getX(first), event.getY(first))
+        val (bx, by) = pageNorm(event.getX(index), event.getY(index))
+        guideDrag = drag.copy(mode = "turn", grabX = ax, grabY = ay, origin = pose, second = GuideFinger(pointerId, bx, by))
+    }
+
+    /** When one of two fingers lifts, the other carries on moving the ruler from where it is now. */
+    private fun liftGuideFinger(pointerId: Int, event: MotionEvent) {
+        val drag = guideDrag ?: return
+        val second = drag.second
+        if (second == null) {
+            if (drag.pointerId == pointerId) guideDrag = null
+            return
+        }
+        if (pointerId != drag.pointerId && pointerId != second.pointerId) return
+        val stays = if (pointerId == drag.pointerId) second.pointerId else drag.pointerId
+        val index = event.findPointerIndex(stays)
+        val pose = rulerPose
+        guideDrag = if (index < 0 || pose == null) {
+            null
+        } else {
+            val (x, y) = pageNorm(event.getX(index), event.getY(index))
+            drag.copy(pointerId = stays, mode = "move", grabX = x, grabY = y, origin = pose, second = null)
+        }
+    }
+
     private fun hitGuide(x: Double, y: Double): DraftingKind? {
         val sheetWidth = sessionWidth()
         val sheetHeight = sessionHeight()
@@ -3255,7 +3291,23 @@ class InkSurfaceView @JvmOverloads constructor(
         if (index < 0) return
         val (nx, ny) = pageNorm(event.getX(index), event.getY(index))
         val origin = drag.origin
+        val second = drag.second
+        val secondIndex = if (second == null) -1 else event.findPointerIndex(second.pointerId)
+        if (second != null && secondIndex < 0) return
         val next = when (drag.mode) {
+            "turn" -> {
+                val (bx, by) = pageNorm(event.getX(secondIndex), event.getY(secondIndex))
+                twoFingerTurn(
+                    origin,
+                    DraftingSample(drag.grabX, drag.grabY),
+                    DraftingSample(second!!.grabX, second.grabY),
+                    DraftingSample(nx, ny),
+                    DraftingSample(bx, by),
+                    sessionWidth(),
+                    sessionHeight(),
+                    1,
+                )
+            }
             "rotate" -> {
                 val angle = angleToPoint(origin.x, origin.y, nx, ny, sessionWidth(), sessionHeight(), sheetDisplay())
                 origin.copy(rotation = snapAngle(origin.rotation + shortestAngleDelta(drag.startAngle, angle), 1))
@@ -3609,7 +3661,11 @@ private data class GuideDrag(
     val grabY: Double,
     val origin: DraftingPose,
     val startAngle: Double,
+    /** The second finger while two of them turn the ruler. */
+    val second: GuideFinger? = null,
 )
+
+private data class GuideFinger(val pointerId: Int, val grabX: Double, val grabY: Double)
 
 data class BackdropSlice(
     val topPagePx: Float,

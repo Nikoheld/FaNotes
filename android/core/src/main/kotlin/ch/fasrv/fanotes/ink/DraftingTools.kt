@@ -212,6 +212,39 @@ fun sampleCompassCircle(
     return points
 }
 
+/**
+ * Two fingers carry a tool: it turns by as much as the line between them turns
+ * and stays under their midpoint. Spreading the fingers changes nothing. The
+ * fingers took hold of [pose] at [fromA]/[fromB] and are now at [toA]/[toB].
+ */
+fun twoFingerTurn(
+    pose: DraftingPose,
+    fromA: DraftingSample,
+    fromB: DraftingSample,
+    toA: DraftingSample,
+    toB: DraftingSample,
+    sourceWidth: Double,
+    sourceHeight: Double,
+    angleStepDegrees: Int = 0,
+): DraftingPose {
+    fun heading(a: DraftingSample, b: DraftingSample) =
+        atan2(normToMm(b.y - a.y, sourceHeight), normToMm(b.x - a.x, sourceWidth))
+    val rotation = snapAngle(pose.rotation + shortestAngleDelta(heading(fromA, fromB), heading(toA, toB)), angleStepDegrees)
+    // The centre swings around the midpoint by the turn the tool really made (after snapping).
+    val centre = rotateAround(
+        normToMm(pose.x - (fromA.x + fromB.x) / 2, sourceWidth),
+        normToMm(pose.y - (fromA.y + fromB.y) / 2, sourceHeight),
+        0.0,
+        0.0,
+        rotation - pose.rotation,
+    )
+    return pose.copy(
+        x = (toA.x + toB.x) / 2 + mmToNorm(centre.x, sourceWidth),
+        y = (toA.y + toB.y) / 2 + mmToNorm(centre.y, sourceHeight),
+        rotation = rotation,
+    )
+}
+
 fun pointInsideRuler(x: Double, y: Double, pose: DraftingPose, sourceWidth: Double, sourceHeight: Double): Boolean {
     val local = normToLocalMm(x, y, pose, sourceWidth, sourceHeight)
     val half = rulerLength(pose) / 2

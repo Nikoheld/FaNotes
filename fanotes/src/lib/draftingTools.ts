@@ -454,6 +454,43 @@ export const draftingLocalToNorm = (
   }
 }
 
+export type DraftingFingers = readonly [{ x: number; y: number }, { x: number; y: number }]
+
+/**
+ * Two fingers carry a tool: it turns by as much as the line between them turns
+ * and stays under their midpoint. Spreading the fingers changes nothing, the
+ * length and width have their own grips. `from` is where the fingers took hold
+ * of `pose`, `to` where they are now (both in sheet coordinates).
+ */
+export const twoFingerTurn = (
+  pose: DraftingPose,
+  from: DraftingFingers,
+  to: DraftingFingers,
+  sourceWidth: number,
+  sourceHeight: number,
+  angleStep: DraftingAngleStep = 0,
+): DraftingPose => {
+  const heading = ([a, b]: DraftingFingers) => Math.atan2(normToMm(b.y - a.y, sourceHeight), normToMm(b.x - a.x, sourceWidth))
+  const middle = ([a, b]: DraftingFingers) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
+  const rotation = snapAngle(pose.rotation + shortestAngleDelta(heading(from), heading(to)), angleStep)
+  const held = middle(from)
+  const now = middle(to)
+  // The centre swings around the midpoint by the turn the tool really made (after snapping).
+  const centre = rotateAround(
+    normToMm(pose.x - held.x, sourceWidth),
+    normToMm(pose.y - held.y, sourceHeight),
+    0,
+    0,
+    rotation - pose.rotation,
+  )
+  return {
+    ...pose,
+    x: now.x + mmToNorm(centre.x, sourceWidth),
+    y: now.y + mmToNorm(centre.y, sourceHeight),
+    rotation,
+  }
+}
+
 /**
  * Pulls the ruler's bottom edge to `localYMm` in the pose's own millimetres.
  * The top edge stays put and the centre walks with the new width.
