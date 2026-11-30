@@ -17,6 +17,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+// A menu that just closed stays for a short fade as an inert copy (lib/motion.ts): only the open one counts.
+const OPEN_MENU = '.ftb-popover:not(.motion-ghost)'
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
@@ -111,8 +114,8 @@ try {
     const menus = []
     for (const label of own.filter((name) => name === t('Überschrift') || name === t('Mehr'))) {
       await bar.locator(`button[aria-label="${label}"]`).click()
-      await page.locator('.ftb-popover').waitFor()
-      menus.push([label, await page.locator('.ftb-popover').evaluate((node) => [...node.querySelectorAll('button, input')].map((item) => item.getAttribute('aria-label')))])
+      await page.locator(OPEN_MENU).waitFor()
+      menus.push([label, await page.locator(OPEN_MENU).evaluate((node) => [...node.querySelectorAll('button, input')].map((item) => item.getAttribute('aria-label')))])
       // Escape would leave the text box (and drop its toolbar); the menu button toggles it shut.
       await bar.locator(`button[aria-label="${label}"]`).click()
       await page.locator('.ftb-popover').waitFor({ state: 'detached' })
@@ -158,7 +161,7 @@ try {
   const clickBar = async (label) => { await bar.locator(`button[aria-label="${label}"]`).first().click() }
   const clickMenu = async (menu, label) => {
     await bar.locator(`button[aria-label="${t(menu)}"]`).first().click()
-    await page.locator(`.ftb-popover [aria-label="${label}"]`).first().click()
+    await page.locator(`${OPEN_MENU} [aria-label="${label}"]`).first().click()
   }
   // Appends a fresh line "abc", selects it, runs the option and returns what the option added.
   const apply = async (label, run, expected) => {
@@ -194,9 +197,9 @@ try {
   await apply('Tabelle 3x3', () => clickMenu('Mehr', english ? 'Insert table with 3 rows and 3 columns' : 'Tabelle mit 3 Zeilen und 3 Spalten einfügen'), ['| --- |', 'abc'])
   await apply('Formel Bruch', async () => {
     await bar.locator(`button[aria-label="${t('Mehr')}"]`).first().click()
-    await page.locator(`.ftb-popover input[aria-label="${t('Erstes Stück')}"]`).fill('3')
-    await page.locator(`.ftb-popover input[aria-label="${t('Zweites Stück')}"]`).fill('4')
-    await page.locator(`.ftb-popover button[aria-label="${t('Bruch')}"]`).click()
+    await page.locator(`${OPEN_MENU} input[aria-label="${t('Erstes Stück')}"]`).fill('3')
+    await page.locator(`${OPEN_MENU} input[aria-label="${t('Zweites Stück')}"]`).fill('4')
+    await page.locator(`${OPEN_MENU} button[aria-label="${t('Bruch')}"]`).click()
   }, '$\\frac{3}{4}$')
   await apply('Strg+B', () => page.keyboard.press('Control+b'), '**abc**')
   await apply('Strg+I', () => page.keyboard.press('Control+i'), '*abc*')
@@ -229,7 +232,7 @@ try {
   await sleep(700)
   await fits('narrow window')
   await bar.locator(`button[aria-label="${t('Mehr')}"]`).first().click()
-  const popover = await page.locator('.ftb-popover').boundingBox()
+  const popover = await page.locator(OPEN_MENU).boundingBox()
   assert.ok(popover && popover.x >= -1 && popover.x + popover.width <= 761, `narrow window: Mehr menu on screen ${JSON.stringify(popover)}`)
   await bar.locator(`button[aria-label="${t('Mehr')}"]`).first().click()
   await session.send('Emulation.clearDeviceMetricsOverride')

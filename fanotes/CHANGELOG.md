@@ -1,5 +1,24 @@
 # Änderungsverlauf
 
+## 2026.11.7-beta.2
+
+- Text box toolbar check: look only at the open menu
+- Request worker: fix false 'verification failed' after merges
+- Side pages check: run the pen-mode inserts after the exact position checks
+- Split view check: answer the first-run screen until a note is open
+- Check figures, graphs and pen-mode text boxes on a blank side page
+- Let note links sit on blank side pages too
+- Test that Android keeps the side-page flag of a text box
+- Move text boxes onto the blank side pages of a PDF note
+- Keep the PDF text layer painter independent of the mark painting
+- Keep other PDF highlights steady while one is added or removed
+- Stop a centred page jittering when panned sideways
+- Fix Cut, Copy and Paste in the editor's touch selection menu
+- Fix blurry, off-screen and unthemed PDF page thumbnails
+- Ignore the source markers in the text box sub/superscript check
+- Put the caret where a text box was clicked
+- Open PDF notes up to 512 MB instead of failing above 96 MB
+
 ## 2026.11.7-beta.1
 
 - Search: cached main-process index, lazy snippets, perf check (#1528)

@@ -24,7 +24,7 @@ const relative = (rect: DOMRect, paperRect: DOMRect, zoom: number) => ({
 })
 
 /** A text box with a place on this sheet. */
-export type CapturedField = SheetField & { page: number; boxLeft: number; boxTop: number }
+export type CapturedField = SheetField & { page: number; side?: boolean; boxLeft: number; boxTop: number }
 
 export const captureTextFields = (
   paper: HTMLElement,
@@ -51,6 +51,8 @@ export const captureTextFields = (
       bold: field.bold,
       text: field.text,
       page: field.page,
+      // Where the box is painted: a side box shown on its PDF page (no side pages) exports there.
+      ...(element.dataset.side ? { side: true } : {}),
       boxLeft: rect.left,
       boxTop: rect.top,
     })

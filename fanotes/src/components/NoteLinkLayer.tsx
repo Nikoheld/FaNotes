@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { Link2, X } from 'lucide-react'
 import {
@@ -8,6 +8,7 @@ import {
   type NoteLinkRecord,
 } from '../lib/noteLink'
 import { readUsedSheetZoom } from '../lib/paperView'
+import { watchPaperPages } from '../lib/watchPaperPages'
 
 type MarkerLayout = {
   id: string
@@ -20,17 +21,23 @@ type NoteLinkLayerProps = {
   placing: boolean
   selectedId?: string | null
   pdf: boolean
-  onPlace: (point: { page: number; x: number; y: number }) => void
+  /**
+   * PDF notes: whether the blank side pages are shown. False hides the links that sit on them; left out where
+   * side pages do not exist (web), those links show on their PDF page.
+   */
+  sidePages?: boolean
+  onPlace: (point: { page: number; x: number; y: number; side?: boolean }) => void
   onActivate: (link: NoteLinkRecord) => void
   onSelect: (link: NoteLinkRecord) => void
   onRemove?: (link: NoteLinkRecord) => void
 }
 
 export function NoteLinkLayer({
-  links,
+  links: allLinks,
   placing,
   selectedId,
   pdf,
+  sidePages,
   onPlace,
   onActivate,
   onSelect,
@@ -38,6 +45,10 @@ export function NoteLinkLayer({
 }: NoteLinkLayerProps) {
   const layerRef = useRef<HTMLDivElement>(null)
   const [layout, setLayout] = useState<MarkerLayout[]>([])
+  const links = useMemo(
+    () => (pdf && sidePages === false ? allLinks.filter((link) => !link.side) : allLinks),
+    [allLinks, pdf, sidePages],
+  )
 
   const measure = useCallback(() => {
     const layer = layerRef.current
@@ -54,9 +65,14 @@ export function NoteLinkLayer({
       visualWidth: layoutWidth * zoom,
       visualHeight: layoutHeight * zoom,
     }
-    const next = links.map((link) => {
+    const next = links.flatMap((link) => {
+      const sidePage = pdf && link.side && sidePages
+        ? paper?.querySelector<HTMLElement>(`[data-pdf-side-page="${link.page}"]`)
+        : null
+      // The side pages are still being laid out: no place yet.
+      if (pdf && link.side && sidePages && !sidePage) return []
       const page = pdf
-        ? paper?.querySelector<HTMLElement>(`[data-pdf-page="${link.page}"]`)
+        ? sidePage ?? paper?.querySelector<HTMLElement>(`[data-pdf-page="${link.page}"]`)
         : null
       const pageRect = page?.getBoundingClientRect()
       const css = noteLinkMarkerCss(
@@ -77,7 +93,7 @@ export function NoteLinkLayer({
         ? current
         : next
     ))
-  }, [links, pdf])
+  }, [links, pdf, sidePages])
 
   useLayoutEffect(() => {
     measure()
@@ -87,12 +103,10 @@ export function NoteLinkLayer({
     // The observer runs after layout and before paint. Rendering the new
     // positions right there keeps a sheet that just took its page (a note
     // opening) from painting one frame of the old layout.
-    const observer = new ResizeObserver(() => flushSync(measure))
-    observer.observe(paper)
-    paper.querySelectorAll('[data-pdf-page]').forEach((page) => observer.observe(page))
+    const unwatch = watchPaperPages(paper, () => flushSync(measure), measure)
     window.addEventListener('resize', measure)
     return () => {
-      observer.disconnect()
+      unwatch()
       window.removeEventListener('resize', measure)
     }
   }, [measure])
@@ -122,7 +136,7 @@ export function NoteLinkLayer({
           <div
             key={link.id}
             className={`note-link-wrap ${selected ? 'is-selected' : ''}`}
-            style={{ left: position?.left ?? 0, top: position?.top ?? 0 }}
+            style={{ left: position?.left ?? 0, top: position?.top ?? 0, ...(position ? {} : { opacity: 0, pointerEvents: 'none' }) }}
           >
             <button
               type="button"
