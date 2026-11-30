@@ -33,7 +33,9 @@ try {
   assert.equal(formatTextFieldText('H2O', 1, 2, 'subscript').text, 'H<sub>2</sub>O')
   assert.equal(formatTextFieldText('x2', 1, 2, 'superscript').text, 'x<sup>2</sup>')
   const boxHtml = renderToStaticMarkup(createElement(NoteTextFieldMarkdown, { text: 'H<sub>2</sub>O und x<sup>2</sup>', onToggleTask: () => undefined, onOpenLink: () => undefined }))
-  assert.ok(boxHtml.includes('<sub>2</sub>') && boxHtml.includes('<sup>2</sup>'), boxHtml)
+  // Text boxes mark each shown text with its source range (click-to-caret); only the elements matter here.
+  const boxElements = boxHtml.replace(/<span data-md-from="\d+" data-md-to="\d+">([^<]*)<\/span>/g, '$1')
+  assert.ok(boxElements.includes('<sub>2</sub>') && boxElements.includes('<sup>2</sup>'), boxHtml)
   const unsafe = renderToStaticMarkup(createElement(NoteTextFieldMarkdown, { text: '<sub onclick="x">a</sub> <b>b</b>', onToggleTask: () => undefined, onOpenLink: () => undefined }))
   assert.ok(!unsafe.includes('<b>') && !unsafe.includes('<sub onclick'), 'text boxes keep HTML inert')
   const noteHtml = renderToStaticMarkup(createElement(MarkdownPreview, { content: 'H<sub>2</sub>O und x<sup>2</sup>' }))
