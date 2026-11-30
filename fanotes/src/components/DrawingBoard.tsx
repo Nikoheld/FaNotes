@@ -293,6 +293,8 @@ import {
   applyBodyResize,
   minBodyHeightPx,
   planBodyResize,
+  planSectionDrag,
+  planSectionRaise,
   headerStrokeCount,
   insertSection,
   nextSectionTop,
@@ -302,8 +304,8 @@ import {
   planMergeSections,
   sectionsAfterMerge,
   reorderSection,
-  sectionDropIndex,
   sectionMoveLayout,
+  sectionRaiseLimit,
   sectionReorderMark,
   serializeSections,
   sortSections,
@@ -480,6 +482,9 @@ const SHAPE_DWELL_HINT_MS = 260
 const computeInkPixelSize = (layoutWidth: number, layoutHeight: number, viewZoom: number, inlineMode: boolean) => (
   inkOverlayPixelSize(layoutWidth, layoutHeight, viewZoom, inlineMode, window.devicePixelRatio || 1)
 )
+
+/** A section resize, or with `header` a move of that section into the free room above it. */
+type SectionShiftStep = { sectionId: string; deltaPx: number; header?: boolean }
 
 type InkWindow = { y0: number; y1: number }
 type InkVisibleRange = { top: number; bottom: number }
@@ -1882,8 +1887,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const beforeGestureRef = useRef<InkStroke[]>([])
   const gestureChangedRef = useRef(false)
   const undoRef = useRef<InkStroke[][]>([])
-  /** History entries that stand for a section body resize: applying one moves that body's bottom edge by `deltaPx`. */
-  const resizeStepsRef = useRef(new WeakMap<InkStroke[], { sectionId: string; deltaPx: number }>())
+  /** History entries that stand for a section resize or move: applying one moves that body's bottom edge (`header`: that section's own header) by `deltaPx`. */
+  const resizeStepsRef = useRef(new WeakMap<InkStroke[], SectionShiftStep>())
   const redoRef = useRef<InkStroke[][]>([])
   const foreignEraseRef = useRef(foreignErase)
   foreignEraseRef.current = foreignErase
@@ -5800,18 +5805,25 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [afterSectionChange, cloneSectionStroke, commitSections, forEachTrackedStroke, growSheetBy])
 
   /**
-   * Moves the bottom edge of a section body (the next header) by `deltaPx`.
+   * Moves the bottom edge of a section body (the next header) by `deltaPx`, or
+   * with `header` the section's own header into the free room above it (and back).
    * Ink and text above stay on their paper pixel; everything below the edge
    * moves with it, and the sheet grows or shrinks by the same amount. Returns
-   * the px really applied (a shrink stops at the lowest ink of the body).
+   * the px really applied (moving up stops at the ink above).
    */
-  const applyBodyResizeBy = useCallback((id: string, deltaPx: number) => {
-    const section = sectionsRef.current.find((entry) => entry.id === id)
+  const applySectionShift = useCallback(({ sectionId, deltaPx, header }: SectionShiftStep) => {
+    const section = sectionsRef.current.find((entry) => entry.id === sectionId)
     if (!section || activeStrokeRef.current) return 0
     const sheet = sheetPx()
-    const nextTop = nextSectionTop(sectionsRef.current, section)
-    if (nextTop === null) return 0
-    const plan = planBodyResize(strokesRef.current, sectionsRef.current, section, nextTop + deltaPx / sheet.height, sheet, MAX_SOURCE_HEIGHT - sourceHeightRef.current)
+    const edge = header ? section.top.y : nextSectionTop(sectionsRef.current, section)
+    if (edge === null) return 0
+    const target = edge + deltaPx / sheet.height
+    const room = MAX_SOURCE_HEIGHT - sourceHeightRef.current
+    const plan = !header
+      ? planBodyResize(strokesRef.current, sectionsRef.current, section, target, sheet, room)
+      : deltaPx < 0
+        ? planSectionRaise(strokesRef.current, sectionsRef.current, section, target, sheet)
+        : Math.min(deltaPx, room) > 0 ? { deltaPx: Math.min(deltaPx, room), next: section } : null
     if (!plan) return 0
     if (plan.deltaPx > 0) {
       applyBodyResize(plan, sectionsRef.current, growSheetBy(plan.deltaPx), forEachTrackedStroke)
@@ -5824,19 +5836,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return plan.deltaPx
   }, [afterSectionChange, commitSections, forEachTrackedStroke, growSheetBy, setPageExtent, sheetPx])
 
-  /** A resize by the user: one undo step, shared with the pen history. */
-  const resizeSectionBody = useCallback((id: string, deltaPx: number) => {
-    const applied = applyBodyResizeBy(id, deltaPx)
+  /** A resize or move by the user: one undo step, shared with the pen history. */
+  const shiftSectionAsStep = useCallback((step: SectionShiftStep) => {
+    const applied = applySectionShift(step)
     if (!applied) return false
     const entry = snapshotStrokes(strokesRef.current)
-    resizeStepsRef.current.set(entry, { sectionId: id, deltaPx: -applied })
+    resizeStepsRef.current.set(entry, { ...step, deltaPx: -applied })
     undoRef.current.push(entry)
     redoRef.current = []
     updateHistoryState()
     return true
-  }, [applyBodyResizeBy, updateHistoryState])
+  }, [applySectionShift, updateHistoryState])
+  const resizeSectionBody = useCallback((id: string, deltaPx: number) => shiftSectionAsStep({ sectionId: id, deltaPx }), [shiftSectionAsStep])
+  const raiseSection = useCallback((id: string, deltaPx: number) => shiftSectionAsStep({ sectionId: id, deltaPx, header: true }), [shiftSectionAsStep])
 
-  /** Undo for a handle that has focus in keyboard mode: only when the last step was a resize. */
+  /** Undo for a handle that has focus in keyboard mode: only when the last step was a resize or a move into free room. */
   const undoBodyResize = useCallback((redo: boolean) => {
     const stack = redo ? redoRef.current : undoRef.current
     const top = stack[stack.length - 1]
@@ -5987,33 +6001,46 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     event.preventDefault()
     const handle = event.currentTarget
     const originY = event.clientY
+    handle.focus({ preventScroll: true })
     handle.setPointerCapture(event.pointerId)
     let dragging = false
-    const onMove = (ev: PointerEvent) => {
+    // The header keeps its distance from the pointer that grabbed it.
+    const grabbed = pointFromEvent(event.nativeEvent)
+    const grabbedSection = sectionsRef.current.find((entry) => entry.id === id)
+    const grabOffset = grabbed && grabbedSection ? grabbed.y - grabbedSection.top.y : 0
+    // No pen is down during the drag, so the room above is scanned once, not on every pointermove.
+    let limit: number | undefined
+    const dropFor = (ev: PointerEvent) => {
       const point = pointFromEvent(ev)
-      const layout = sectionMoveLayout(strokesRef.current, sectionsRef.current, id, sheetPx())
-      if (!point || !layout) return
+      const section = sectionsRef.current.find((entry) => entry.id === id)
+      if (!point || !section) return null
+      const sheet = sheetPx()
+      limit ??= sectionRaiseLimit(strokesRef.current, sectionsRef.current, section, sheet)
+      const drop = planSectionDrag(strokesRef.current, sectionsRef.current, id, point.y, point.y - grabOffset, sheet, limit)
+      if (!drop) return null
+      if (drop.kind === 'raise') return { ...drop, markY: section.top.y + drop.plan.deltaPx / sheet.height }
+      const layout = sectionMoveLayout(strokesRef.current, sectionsRef.current, id, sheet)
+      return layout ? { ...drop, markY: sectionReorderMark(layout.spans, layout.fromIndex, drop.toIndex) } : null
+    }
+    const onMove = (ev: PointerEvent) => {
       if (!dragging && Math.abs(ev.clientY - originY) < 4) return
       dragging = true
-      const toIndex = sectionDropIndex(layout.spans, layout.fromIndex, point.y)
-      setSectionDropY(sectionReorderMark(layout.spans, layout.fromIndex, toIndex))
+      setSectionDropY(dropFor(ev)?.markY ?? null)
     }
     const onUp = (ev: PointerEvent) => {
       handle.removeEventListener('pointermove', onMove)
       handle.removeEventListener('pointerup', onUp)
       handle.removeEventListener('pointercancel', onUp)
       setSectionDropY(null)
-      if (!dragging) return
-      const point = pointFromEvent(ev)
-      const layout = sectionMoveLayout(strokesRef.current, sectionsRef.current, id, sheetPx())
-      if (!point || !layout) return
-      const toIndex = sectionDropIndex(layout.spans, layout.fromIndex, point.y)
-      if (toIndex !== layout.fromIndex) moveSectionTo(id, toIndex)
+      if (!dragging || ev.type === 'pointercancel') return
+      const drop = dropFor(ev)
+      if (drop?.kind === 'reorder') moveSectionTo(id, drop.toIndex)
+      else if (drop) raiseSection(id, drop.plan.deltaPx)
     }
     handle.addEventListener('pointermove', onMove)
     handle.addEventListener('pointerup', onUp)
     handle.addEventListener('pointercancel', onUp)
-  }, [moveSectionTo, pointFromEvent, sheetPx])
+  }, [moveSectionTo, pointFromEvent, raiseSection, sheetPx])
 
   /**
    * Typed title only. Ink, the page, the note text and the markdown heading stay
@@ -6071,7 +6098,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [bumpRevision, pointFromEvent, setDirty, setSubsectionLeft, setSubsectionWidth])
 
   /** The section bands are memoized (see sectionBands): they call these through the ref, never a stale copy. */
-  const sectionActionsNow = { beginBodyResizeDrag, resizeSectionBody, undoBodyResize, toggleMergePick, toggleSection, beginSectionReorderDrag, moveSectionTo, removeSection, setSectionTitle, beginSubsectionWidthDrag, setSubsectionLeft, setSubsectionWidth, setDirty, bumpRevision }
+  const sectionActionsNow = { beginBodyResizeDrag, resizeSectionBody, raiseSection, undoBodyResize, toggleMergePick, toggleSection, beginSectionReorderDrag, moveSectionTo, removeSection, setSectionTitle, beginSubsectionWidthDrag, setSubsectionLeft, setSubsectionWidth, setDirty, bumpRevision }
   const sectionActions = useRef(sectionActionsNow)
   sectionActions.current = sectionActionsNow
 
@@ -7818,10 +7845,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     const resizeStep = resizeStepsRef.current.get(previous)
     if (resizeStep) {
-      const applied = applyBodyResizeBy(resizeStep.sectionId, resizeStep.deltaPx)
+      const applied = applySectionShift(resizeStep)
       if (!applied) { undoRef.current.push(previous); return }
       const entry = snapshotStrokes(strokesRef.current)
-      resizeStepsRef.current.set(entry, { sectionId: resizeStep.sectionId, deltaPx: -applied })
+      resizeStepsRef.current.set(entry, { ...resizeStep, deltaPx: -applied })
       redoRef.current.push(entry)
       updateHistoryState()
       return
@@ -7853,7 +7880,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setDirty(true)
     updateHistoryState()
     fitPageToInk()
-  }, [applyBodyResizeBy, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, scheduleRedraw, setDirty, updateHistoryState])
+  }, [applySectionShift, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, scheduleRedraw, setDirty, updateHistoryState])
   undoNowRef.current = undo
 
   const redo = useCallback(() => {
@@ -7864,10 +7891,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     const resizeStep = resizeStepsRef.current.get(next)
     if (resizeStep) {
-      const applied = applyBodyResizeBy(resizeStep.sectionId, resizeStep.deltaPx)
+      const applied = applySectionShift(resizeStep)
       if (!applied) { redoRef.current.push(next); return }
       const entry = snapshotStrokes(strokesRef.current)
-      resizeStepsRef.current.set(entry, { sectionId: resizeStep.sectionId, deltaPx: -applied })
+      resizeStepsRef.current.set(entry, { ...resizeStep, deltaPx: -applied })
       undoRef.current.push(entry)
       updateHistoryState()
       return
@@ -7898,7 +7925,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setDirty(true)
     updateHistoryState()
     fitPageToInk()
-  }, [applyBodyResizeBy, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, setDirty, updateHistoryState])
+  }, [applySectionShift, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, fitPageToInk, setDirty, updateHistoryState])
   redoNowRef.current = redo
 
   const clear = useCallback(() => {
@@ -10313,6 +10340,38 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     </>
   )
 
+  // The move grip, shared by the band (pen mode) and the paper portal (keyboard mode).
+  const sectionMoveHandle = (section: InkSection<InkStroke>, isSub: boolean) => (
+    <button
+      type="button"
+      className="lw-ink-section-control lw-ink-section-move"
+      aria-label={isSub ? 'Unterabschnitt verschieben' : 'Abschnitt verschieben'}
+      title="Nach oben oder unten ziehen · Pfeiltasten tauschen die Reihenfolge, Alt+Pfeil hoch rückt nach oben"
+      onPointerDown={(event) => sectionActions.current.beginSectionReorderDrag(section.id, event)}
+      onKeyDown={(event) => {
+        const actions = sectionActions.current
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && /^[zy]$/i.test(event.key)) {
+          const redo = event.key.toLowerCase() === 'y' || event.shiftKey
+          if (actions.undoBodyResize(redo)) { event.preventDefault(); event.stopPropagation() }
+          return
+        }
+        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.altKey) {
+          if (event.key === 'ArrowUp') actions.raiseSection(section.id, event.shiftKey ? -192 : -48)
+          return
+        }
+        const layout = sectionMoveLayout(strokesRef.current, sectionsRef.current, section.id, sheetPx())
+        if (!layout) return
+        const toIndex = layout.fromIndex + (event.key === 'ArrowUp' ? -1 : 1)
+        if (toIndex >= 0 && toIndex < layout.spans.length) actions.moveSectionTo(section.id, toIndex)
+      }}
+    >
+      <GripVertical size={14} />
+    </button>
+  )
+
   // The bottom edge of a section body. Pen mode and keyboard mode share it: the
   // drag moves the next header and what lies below it, never the ink above.
   const sectionHeightHandle = (section: InkSection<InkStroke>, bandLeft: number, bandRight: number) => {
@@ -10366,7 +10425,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           ? section.hidden.strokes.length + section.hidden.sections.reduce((sum, child) => sum + (child.hidden?.strokes.length ?? 0), 0)
           : 0
         const noun = isSub ? 'Unterabschnitt' : 'Abschnitt'
-        const canMove = sections.some((other) => other !== section && other.parentId === section.parentId)
         const mergeIncluded = mergePicking && (section.id === mergeKeeperId || mergePickIds.includes(section.id) || Boolean(mergePlan?.removeIds.includes(section.id)))
         return (
           <Fragment key={section.id}>
@@ -10395,24 +10453,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               >
                 {section.collapsed ? <ChevronRight size={18} /> : <ChevronDown size={18} />}
               </button>
-              {canMove && <button
-                type="button"
-                className="lw-ink-section-control lw-ink-section-move"
-                aria-label={isSub ? 'Unterabschnitt verschieben' : 'Abschnitt verschieben'}
-                title="Ziehen, um die Reihenfolge zu ändern"
-                onPointerDown={(event) => sectionActions.current.beginSectionReorderDrag(section.id, event)}
-                onKeyDown={(event) => {
-                  if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  const layout = sectionMoveLayout(strokesRef.current, sectionsRef.current, section.id, sheetPx())
-                  if (!layout) return
-                  const toIndex = layout.fromIndex + (event.key === 'ArrowUp' ? -1 : 1)
-                  if (toIndex >= 0 && toIndex < layout.spans.length) sectionActions.current.moveSectionTo(section.id, toIndex)
-                }}
-              >
-                <GripVertical size={14} />
-              </button>}
+              {!(inline && !inputActive) && sectionMoveHandle(section, isSub)}
               {!(inline && !inputActive) && sectionTitleField(section, isSub)}
               {section.collapsed && <span className="lw-ink-section-badge" title={`${hiddenCount} Striche`}>Eingeklappt</span>}
               <button
@@ -10488,6 +10529,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 className={`lw-ink-section-title-slot${mergeIncluded ? (section.id === mergeKeeperId ? ' is-merge-keeper' : ' is-merge-picked') : ''}`}
                 style={bandStyle}
               >
+                {sectionMoveHandle(section, section.parentId !== null)}
                 {sectionTitleField(section, section.parentId !== null)}
                 {mergePicking && <button
                   type="button"
@@ -11795,6 +11837,8 @@ const drawingBoardStyles = `
 .lw-ink-section-toggle{position:absolute;left:14px;top:50%;width:30px;height:30px;display:grid;place-items:center;transform:translateY(-50%);border:1px solid rgba(var(--accent-rgb),.36);border-radius:8px;color:var(--accent,#2a6f97);background:rgba(255,255,255,.96);box-shadow:0 2px 8px rgba(0,0,0,.14);cursor:pointer;pointer-events:auto;transition:background .12s ease,transform .12s ease}
 .lw-ink-section-move{position:absolute;left:48px;top:50%;width:22px;height:22px;display:grid;place-items:center;transform:translateY(-50%);padding:0;border:0;border-radius:6px;color:rgba(74,63,176,.72);background:rgba(255,255,255,.92);cursor:grab;pointer-events:auto;touch-action:none}
 .lw-ink-section-move:active{cursor:grabbing}
+.lw-ink-section-titles .lw-ink-section-move{opacity:.55}
+.lw-ink-section-titles .lw-ink-section-move:hover,.lw-ink-section-titles .lw-ink-section-move:focus-visible{opacity:1}
 .lw-ink-section-guide.is-drop{z-index:4}
 .lw-ink-section-toggle:hover{background:#efeafd}
 .lw-ink-section-toggle:active{transform:translateY(-50%) scale(.94)}

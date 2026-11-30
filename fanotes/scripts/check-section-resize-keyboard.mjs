@@ -7,6 +7,10 @@
 // lowest ink of the body. One undo step per resize, shared with the pen
 // history (Ctrl+Z on the focused handle in keyboard mode).
 //
+// The move grip on a section header works in both modes too: dragged into the
+// free room above, the section and everything below it move up (one undo step);
+// dragged further, past the section above, the two swap places.
+//
 // Part 1 is pure (lib/inkSections.ts). Part 2 drives the real app (Electron
 // under Xvfb, keyboard mode) over CDP with a mouse drag on a synthetic note.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core
@@ -29,7 +33,7 @@ const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd
 const server = await createServer({ appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const lib = await server.ssrLoadModule('/src/lib/inkSections.ts')
 await server.close()
-const { SECTION_BODY_MARGIN_PX, SECTION_MIN_BODY_PX, applyBodyResize, minBodyHeightPx, planBodyResize, sectionPoint } = lib
+const { SECTION_BODY_MARGIN_PX, SECTION_MIN_BODY_PX, applyBodyResize, minBodyHeightPx, planBodyResize, planSectionDrag, planSectionRaise, sectionPoint, sectionRaiseLimit } = lib
 
 const SHEET = { width: 1224, height: 2000 }
 const px = (y) => y / SHEET.height
@@ -72,6 +76,38 @@ const stroke = (y0, y1) => ({ points: [{ x: 0.2, y: px(y0) }, { x: 0.3, y: px(y1
   assert.equal(planBodyResize([], [collapsed, band('b', 828, 900)], collapsed, px(900), SHEET), null, 'a collapsed section does not resize')
 }
 console.log('section resize plan: ok')
+{
+  const sections = [band('a', 228, 300), band('b', 828, 900)]
+  const inA = stroke(400, 420)
+  const inB = stroke(1000, 1010)
+  const strokes = [inA, inB]
+  const limit = sectionRaiseLimit(strokes, sections, sections[1], SHEET)
+  const floor = 300 + Math.max(SECTION_MIN_BODY_PX, 420 - 300 + SECTION_BODY_MARGIN_PX)
+  assert.equal(Math.round(limit * SHEET.height), Math.round(floor), 'a header moves up to the ink of the body above plus the margin')
+  assert.equal(sectionRaiseLimit(strokes, sections, sections[0], SHEET), 0, 'the top section can move to the top of an empty page')
+  const note = stroke(40, 100)
+  assert.equal(Math.round(sectionRaiseLimit([note], sections, sections[0], SHEET) * SHEET.height), Math.round(100 + SECTION_BODY_MARGIN_PX), 'it stops below the ink above it')
+  assert.equal(sectionRaiseLimit([stroke(200, 220)], sections, sections[0], SHEET), sections[0].top.y, 'ink right above the header leaves no room and never pushes it down')
+  const folded = [{ ...band('a', 228, 300), collapsed: true }, band('b', 300, 372)]
+  assert.equal(planSectionRaise([], folded, folded[1], 0, SHEET), null, 'no room under a collapsed section')
+  assert.equal(planSectionRaise(strokes, sections, sections[1], px(900), SHEET), null, 'a raise never moves down')
+
+  const drag = (pointerPx, topPx) => planSectionDrag(strokes, sections, 'b', px(pointerPx), px(topPx), SHEET)
+  const room = drag(714, 678)
+  assert.equal(room.kind, 'raise', 'a drop into the free room moves the section there')
+  assert.equal(room.plan.deltaPx, -150)
+  assert.equal(drag(floor - 4, floor - 40).plan.deltaPx, Math.round(floor - 828), 'a small overshoot stops at the limit')
+  assert.deepEqual(drag(260, 224), { kind: 'reorder', toIndex: 0 }, 'a drop onto the section above swaps them')
+  assert.equal(drag(900, 864), null, 'a short drag down changes nothing')
+  assert.deepEqual(planSectionDrag(strokes, sections, 'a', px(1100), px(1064), SHEET), { kind: 'reorder', toIndex: 1 }, 'dragging down still reorders')
+  const tight = [{ ...band('a', 228, 300), collapsed: true }, band('b', 300, 372)]
+  assert.deepEqual(planSectionDrag([], tight, 'b', px(250), px(214), SHEET), { kind: 'reorder', toIndex: 0 }, 'without room, passing the middle of the section above swaps')
+
+  applyBodyResize(room.plan, sections, SHEET, (visit) => strokes.forEach(visit))
+  const at = (point) => Math.round(point.y * SHEET.height)
+  assert.deepEqual([at(inA.points[0]), at(sections[0].top), at(sections[1].top), at(sections[1].bodyTop), at(inB.points[0])], [400, 228, 678, 750, 850], 'the section moves up with its ink; what is above stays')
+}
+console.log('section move up plan: ok')
 
 // ── Part 2: the app ─────────────────────────────────────────────────────────
 const executable = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -274,6 +310,70 @@ try {
   await sleep(600)
   near((await measure()).slots[1], small.slots[1], 3, 'undo restores the shrink')
 
+  // The move grip in keyboard mode: drag a section up.
+  const grip = async (index) => {
+    const target = page.locator('.paper-view .lw-ink-section-titles .lw-ink-section-move').nth(index)
+    await target.evaluate((node) => node.scrollIntoView({ block: 'center' }))
+    await sleep(300)
+    const box = await target.boundingBox()
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  }
+  const dragUp = async (index, distance) => {
+    const from = await grip(index)
+    await page.mouse.move(from.x, from.y)
+    await page.mouse.down()
+    for (let step = 1; step <= 10; step += 1) { await page.mouse.move(from.x, from.y - step * distance / 10); await sleep(30) }
+    await page.mouse.up()
+    await sleep(800)
+  }
+  const grips = await page.evaluate(() => [document.querySelectorAll('.paper-view .lw-ink-section-titles .lw-ink-section-move').length, document.querySelectorAll('.paper-view .lw-ink-section-move').length])
+  expect(grips[0] === 2 && grips[1] === 2, `one move grip per section in keyboard mode (${grips})`)
+  const still = await measure()
+  await shot('keyboard-mode-move-before.png')
+  await dragUp(1, 150)
+  const raised = await measure()
+  near(raised.slots[1] - still.slots[1], -150, 6, 'the dragged section moved up')
+  near(raised.slots[0] - still.slots[0], 0, 1, 'the section above stayed')
+  near(raised.paperHeight - still.paperHeight, -150, 6, 'the sheet shrank by the move')
+  expect(raised.text === before.text, 'the note text is unchanged after the move')
+  await shot('keyboard-mode-move-after.png')
+  const inkRaised = await savedInk((saved) => saved.sourceHeight < aBefore.height - 100)
+  if (!inkRaised) failures.push('the moved section was not saved')
+  else {
+    expect(rel(inkRaised, 0).offset === aBefore.offset, 'ink above the moved section kept its place')
+    near(rel(inkRaised, 1).offset, bBefore.offset, 1, 'ink moved up with its section')
+    near(rel(inkRaised, 1).top - bBefore.top, -150, 6, 'saved: the section moved up')
+  }
+  await page.keyboard.press('Control+z')
+  await sleep(800)
+  near((await measure()).slots[1], still.slots[1], 3, 'undo moves the section back down')
+  await page.keyboard.press('Control+Shift+z')
+  await sleep(800)
+  near((await measure()).slots[1] - still.slots[1], -150, 6, 'redo repeats the move')
+  await page.keyboard.press('Control+z')
+  await sleep(800)
+
+  // The top section has no sibling above: it moves into the empty page.
+  await dragUp(0, 100)
+  near((await measure()).slots[0] - still.slots[0], -100, 6, 'the top section moved up')
+  await page.keyboard.press('Control+z')
+  await sleep(800)
+  near((await measure()).slots[0], still.slots[0], 3, 'undo moves the top section back')
+  await page.focus('.paper-view .lw-ink-section-titles .lw-ink-section-move >> nth=1')
+  await page.keyboard.press('Alt+ArrowUp')
+  await sleep(600)
+  near((await measure()).slots[1] - still.slots[1], -48, 3, 'Alt+ArrowUp on the grip moves the section up')
+  await page.keyboard.press('Control+z')
+  await sleep(600)
+
+  // Dragged past the section above, the two swap.
+  const reach = (await measure()).slots[1] - still.slots[0]
+  await dragUp(1, reach + 20)
+  const swapped = await savedInk((saved) => saved.sections[0]?.title === 'Zwei')
+  expect(Boolean(swapped), 'dragging onto the section above swaps the two')
+  await dragUp(1, reach + 20)
+  expect(Boolean(await savedInk((saved) => saved.sections[0]?.title === 'Eins')), 'and dragging the other one up swaps them back')
+
   // Typing next to the handle still reaches the text.
   await page.click('.paper-view .cm-line >> nth=0', { position: { x: 4, y: 4 } })
   await page.keyboard.type('X')
@@ -286,6 +386,8 @@ try {
   await sleep(1200)
   const pen = await page.evaluate(() => document.querySelectorAll('.paper-view .lw-ink-sections .lw-ink-section-height').length)
   expect(pen === 1, `pen mode shows the height handle too (${pen})`)
+  const penGrips = await page.evaluate(() => document.querySelectorAll('.paper-view .lw-ink-section-move').length)
+  expect(penGrips === 2, `pen mode shows one move grip per section (${penGrips})`)
   expect(!page.isClosed(), 'the page is alive')
 } catch (error) {
   failures.push(String(error?.stack || error))
