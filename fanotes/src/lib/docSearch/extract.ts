@@ -16,7 +16,7 @@ import { letterCount, type RecognizeLine } from './ocrOrientation'
 import { preparePageInWorker } from './ocrPrep'
 import { recognizePageCached, type OcrCacheStore } from './ocrCache'
 import { storySearchUnits } from '../../writing/searchUnits'
-import { buildPageTextRecord, PAGE_TEXT_MAX_DOCUMENT_BYTES, PAGE_TEXT_MAX_PAGE_CHARS, pageTextOf, pageTextRecordMatches, sanitizePageTextRecord, type PageTextPage, type PageTextRecord } from './pageText'
+import { buildPageTextRecord, ocrPageTextMayBeCut, PAGE_TEXT_MAX_DOCUMENT_BYTES, PAGE_TEXT_MAX_PAGE_CHARS, pageTextOf, pageTextRecordMatches, sanitizePageTextRecord, type PageTextPage, type PageTextRecord } from './pageText'
 
 export const OCR_ENGINE_ID = 'fanotes-trocr-v1'
 const NOTE_CHUNK_CHARS = 6000
@@ -262,6 +262,9 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
       const record = sanitizePageTextRecord(await api.readPageText?.(source.path))
       if (pageTextRecordMatches(record, { path: source.path, size, stamp })) shared = record
     } catch { shared = null }
+    // Pages whose whole text is certain: recognised in this run, or marked by the record that was read.
+    const completePages = new Set<number>()
+    for (const page of shared?.pages ?? []) if (page.textComplete) completePages.add(page.page)
     const known = new Map<number, string>()
     try {
       const cache = sanitizePdfOcrCache(await api.readPdfOcr?.(source.path))
@@ -300,6 +303,22 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
         batch = []
         ocrPages = 0
       }
+      const recognizePdfPage = async (pageNumber: number) => {
+        await context.pause()
+        // Lowest render lane: a page the reader is looking at always goes first.
+        const bitmap = await enqueuePdfRender(async () => {
+          const page = await pdf!.getPage(pageNumber)
+          try {
+            // Loaded on the first scanned page: keeps pdf.js and the OCR glue out of startup.
+            const { renderPdfPageForOcr } = await import('../pdfOcrRun')
+            return await renderPdfPageForOcr(page)
+          } finally {
+            page.cleanup?.()
+          }
+        }, 'thumbnail')
+        if (!bitmap) throw new Error('Seite konnte nicht gerendert werden')
+        return ocrBitmap(bitmap, context)
+      }
       for (let pageNumber = Math.max(1, context.resumePage); pageNumber <= pageCount; pageNumber += 1) {
         if (context.shouldStop()) {
           await flush(pageNumber)
@@ -322,9 +341,27 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
         if (collapsedPdfText(text).length >= PDF_OCR_MIN_TEXT) {
           batch.push(...pageUnits({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'text-layer' }, text))
         } else if (sharedPage?.source === 'ocr' || known.has(pageNumber)) {
-          const reused = sharedPage?.source === 'ocr' ? pageTextOf(sharedPage) : known.get(pageNumber) ?? ''
+          let reused = sharedPage?.source === 'ocr' ? pageTextOf(sharedPage) : known.get(pageNumber) ?? ''
+          let confidence = sharedPage?.source === 'ocr' ? sharedPage.confidence : undefined
+          // The sidecar cache keeps 6000 characters and records from before long pages were kept whole have no
+          // `fullText`: a page that ends near the cap may be cut, so it is recognised once more (never replacing text with less).
+          const mayBeCut = sharedPage?.source === 'ocr'
+            ? ocrPageTextMayBeCut(sharedPage)
+            : ocrPageTextMayBeCut({ text: reused }) && !completePages.has(pageNumber)
+          if (letterCount(reused) >= 3 && mayBeCut && ocrBudget > 0) {
+            ocrBudget -= 1
+            ocrPages += 1
+            try {
+              const result = await recognizePdfPage(pageNumber)
+              if (letterCount(result.text) >= 3) {
+                if (result.text.length >= reused.length) { reused = result.text; confidence = result.confidence }
+                completePages.add(pageNumber)
+                newOcr += 1
+              }
+            } catch { /* keep the text that is there; tried again in a later pass */ }
+          } else if (!mayBeCut) completePages.add(pageNumber)
           if (letterCount(reused) >= 3) {
-            batch.push(...pageUnits({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'ocr', ...(sharedPage?.confidence !== undefined ? { confidence: sharedPage.confidence } : {}) }, reused))
+            batch.push(...pageUnits({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'ocr', ...(confidence !== undefined ? { confidence } : {}) }, reused))
           } else context.issue({ kind: 'pdf-page', page: pageNumber, status: 'empty', reason: 'no-letters' })
         } else {
           if (ocrBudget <= 0) {
@@ -334,22 +371,10 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
           ocrBudget -= 1
           ocrPages += 1
           try {
-            await context.pause()
-            // Lowest render lane: a page the reader is looking at always goes first.
-            const bitmap = await enqueuePdfRender(async () => {
-              const page = await pdf!.getPage(pageNumber)
-              try {
-                // Loaded on the first scanned page: keeps pdf.js and the OCR glue out of startup.
-                const { renderPdfPageForOcr } = await import('../pdfOcrRun')
-                return await renderPdfPageForOcr(page)
-              } finally {
-                page.cleanup?.()
-              }
-            }, 'thumbnail')
-            if (!bitmap) throw new Error('Seite konnte nicht gerendert werden')
-            const result = await ocrBitmap(bitmap, context)
+            const result = await recognizePdfPage(pageNumber)
             if (letterCount(result.text) >= 3) {
               batch.push(...pageUnits({ id: unitId(source.path, 'pdf-page', pageNumber), path: source.path, kind: 'pdf-page', page: pageNumber, source: 'ocr', confidence: result.confidence }, result.text))
+              completePages.add(pageNumber)
               newOcr += 1
             } else context.issue({ kind: 'pdf-page', page: pageNumber, status: 'empty', reason: 'no-letters' })
           } catch (error) {
@@ -359,7 +384,7 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
         if (batch.length >= BATCH_PAGES || ocrPages >= 1) await flush(pageNumber + 1)
       }
       await flush(pageCount + 1)
-      await persistSidecars(source.path, size, stamp, pageCount, newOcr > 0 || Boolean(context.previousUnits().some((unit) => unit.source === 'ocr')), known, context)
+      await persistSidecars(source.path, size, stamp, pageCount, newOcr > 0 || Boolean(context.previousUnits().some((unit) => unit.source === 'ocr')), known, completePages, context)
       return { status: 'done', pageCount }
     } finally {
       await destroy?.().catch(() => undefined)
@@ -374,6 +399,7 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
     pageCount: number,
     hasOcr: boolean,
     known: Map<number, string>,
+    completePages: Set<number>,
     context: ExtractContext,
   ) => {
     const all = context.previousUnits().filter((unit) => unit.kind === 'pdf-page' && unit.page)
@@ -395,6 +421,8 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
       status: 'ok',
       text: unit.text,
       ...((wholeText.get(unit.page!) ?? '').length > unit.text.length ? { fullText: wholeText.get(unit.page!) } : {}),
+      // Older records had no way to say "this page just happens to be long": the marker stops a repeated recognition.
+      ...(unit.source === 'ocr' && completePages.has(unit.page!) && (wholeText.get(unit.page!) ?? unit.text).length <= PAGE_TEXT_MAX_PAGE_CHARS && ocrPageTextMayBeCut({ text: wholeText.get(unit.page!) ?? unit.text }) ? { textComplete: true as const } : {}),
       ...(unit.confidence !== undefined ? { confidence: unit.confidence } : {}),
     }))
     const record = buildPageTextRecord({ path, size, stamp, pageCount, producer: deps.producer, ocrEngine: OCR_ENGINE_ID, pages })

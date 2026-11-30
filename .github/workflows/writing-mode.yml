@@ -83,6 +83,7 @@ jobs:
       - run: node scripts/check-sync.mjs
       - run: node scripts/check-sync-stress.mjs
       - run: node scripts/check-sync-conflicts.mjs
+      - run: node scripts/check-sync-excluded-sidecars.mjs
       # Fast seed set of the sync safety fuzz (run SYNC_FUZZ_SEEDS=500 locally for the long one).
       - run: node scripts/check-sync-fuzz.mjs
       - run: node scripts/check-account-share.mjs

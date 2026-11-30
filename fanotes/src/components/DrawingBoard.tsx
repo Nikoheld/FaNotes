@@ -7810,6 +7810,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreignStepsRef.current.set(redoEntry, foreignStep)
       foreignEraseRef.current?.undo(foreignStep)
     }
+    // Ends the nudge burst (the next nudge gets its own undo step) and drops the lasso selection.
+    nudgeBurstRef.current = false
+    window.clearTimeout(nudgeBurstTimerRef.current)
+    setLassoIndexes([])
     strokesRef.current = snapshotStrokes(previous)
     // The step changed the strokes under the selection: its indexes no longer point at the same strokes.
     selectedStrokeIndexesRef.current = []
@@ -7852,6 +7856,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreignStepsRef.current.set(undoEntry, foreignStep)
       foreignEraseRef.current?.redo(foreignStep)
     }
+    // Ends the nudge burst (the next nudge gets its own undo step) and drops the lasso selection.
+    nudgeBurstRef.current = false
+    window.clearTimeout(nudgeBurstTimerRef.current)
+    setLassoIndexes([])
     strokesRef.current = snapshotStrokes(next)
     selectedStrokeIndexesRef.current = []
     selectionOriginRef.current = null
@@ -9630,6 +9638,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setDirty(true)
   }
 
+  /** Switching away from handwriting turns the lasso off: its overlay would swallow the next tool's ink. */
+  const closeLasso = () => { setLassoOn(false); setLassoPoints([]); setLassoIndexes([]) }
+
   const activateWriting = () => {
     restoreUnmovedSelection()
     setSelectionMode(false)
@@ -9643,6 +9654,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const activateDrawing = () => {
+    closeLasso()
     restoreUnmovedSelection()
     setSelectionMode(false)
     setSelectionRect(null)
@@ -9662,6 +9674,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const activateEraser = () => {
+    // Every entry point (toolbar, key, quick menu) remembers what E should return to; the lasso overlay would block erasing.
+    eraserReturnRef.current = tool === 'pen' && inkMode === 'drawing' ? 'drawing' : tool === 'eraser' ? eraserReturnRef.current : 'writing'
+    closeLasso()
     restoreUnmovedSelection()
     setSelectionMode(false)
     setSelectionRect(null)
@@ -9672,6 +9687,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const activateLaser = () => {
+    closeLasso()
     restoreUnmovedSelection()
     setSelectionMode(false)
     setSelectionRect(null)
@@ -9861,7 +9877,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         event.preventDefault()
         // E again returns to whatever was in hand before (pen or brush), not always the plain pen.
         if (tool === 'eraser') { if (eraserReturnRef.current === 'drawing') activateDrawing(); else activateWriting() }
-        else { eraserReturnRef.current = tool === 'pen' && inkMode === 'drawing' ? 'drawing' : 'writing'; activateEraser() }
+        else activateEraser()
         return
       }
       if (toolKey === 'l' && inkMode === 'writing' && tool !== 'eraser' && handwritingCount > 0) {
@@ -10008,8 +10024,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inline])
 
+  const lassoBounds = lassoOn && lassoIndexes.length > 0 ? boundsOfInkIndexes(strokesRef.current, lassoIndexes.filter((index) => index < strokesRef.current.length)) : null
+
   const commitLasso = (action: 'delete' | 'move' | 'copy' | 'recolor', delta?: { dx: number; dy: number }) => {
-    if (!lassoIndexes.length) return
+    // Indexes that no longer exist (the strokes changed under the selection) must not make empty undo steps.
+    const liveIndexes = lassoIndexes.filter((index) => index >= 0 && index < strokesRef.current.length)
+    if (!liveIndexes.length) { if (lassoIndexes.length) setLassoIndexes([]); return }
     // Arrow-key nudges share one undo step per burst, like the select tool.
     if (!(delta && nudgeBurstRef.current)) {
       undoRef.current.push(snapshotStrokes(strokesRef.current))
@@ -10022,7 +10042,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     redoRef.current = []
     const before = strokesRef.current
-    strokesRef.current = applyLasso(before, lassoIndexes, action, {
+    strokesRef.current = applyLasso(before, liveIndexes, action, {
       dx: delta?.dx ?? 0.04,
       dy: delta?.dy ?? 0.04,
       color: penColor,
@@ -10032,7 +10052,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       noteStrokesErased(before.length - strokesRef.current.length)
     }
     // Indexes would point at the wrong strokes after a delete, and a repeated copy should duplicate the copies.
-    setLassoIndexes(lassoSelectionAfter(action, before.length, lassoIndexes))
+    setLassoIndexes(lassoSelectionAfter(action, before.length, liveIndexes))
     setDirty(true)
     bumpInkRevision({ redrawCommitted: true })
     updateHistoryState()
@@ -10825,12 +10845,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           {inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${lassoOn ? 'is-active' : ''}`} aria-pressed={lassoOn} onClick={() => { setLassoOn((value) => !value); setLassoPoints([]); setLassoIndexes([]) }} disabled={!handwritingCount} title="Lasso (L): Striche einrahmen, dann mit Pfeiltasten verschieben, D kopiert, R färbt, Entf löscht">
             <ScanSearch size={14} /> <span className="lw-tool-label">Lasso</span>
           </button>}
-          {lassoOn && lassoIndexes.length > 0 && <>
-            <button type="button" className="lw-draw-subtle" onClick={() => commitLasso('move')}>Verschieben</button>
-            <button type="button" className="lw-draw-subtle" onClick={() => commitLasso('copy')}>Kopieren</button>
-            <button type="button" className="lw-draw-subtle" onClick={() => commitLasso('recolor')}>Färben</button>
-            <button type="button" className="lw-draw-subtle lw-danger" onClick={() => commitLasso('delete')}>Löschen</button>
-          </>}
           {sectionsEnabled && inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${sectionPlacing === 'section' ? 'is-active' : ''}`} aria-pressed={sectionPlacing === 'section'} onClick={() => beginBandPlacement('section')} title="Abschnitt mit Titelzeile einfügen · der Pfeil am Rand klappt den Inhalt ein">
             <ListCollapse size={14} /> <span className="lw-tool-label">Abschnitt</span>
           </button>}
@@ -10838,11 +10852,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             <ListTree size={14} /> <span className="lw-tool-label">Unterabschnitt</span>
           </button>}
           {mergeActions(true)}
-          {selectionPurpose === 'edit' && selectionRect && !selectionMode && <>
-            <button type="button" className="lw-draw-subtle" onClick={copySelectedInk} title="Auswahl duplizieren (D)"><Copy size={14} /> <span className="lw-tool-label">Kopieren</span></button>
-            <button type="button" className="lw-draw-subtle" onClick={recolorSelectedInk} title="Auswahl in der aktuellen Stiftfarbe färben (R)"><Palette size={14} /> <span className="lw-tool-label">Färben</span></button>
-            <button type="button" className="lw-draw-subtle lw-danger" onClick={deleteSelectedInk} title="Auswahl löschen (Entf)"><Trash2 size={14} /> <span className="lw-tool-label">Löschen</span></button>
-          </>}
           {settings.experimentalHandwritingToText && inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${selectionMode && selectionPurpose === 'conversion' ? 'is-active' : ''}`} onClick={beginSelectionRecognition} disabled={!handwritingCount || isRecognizing} title="Einen frei gewählten Bereich von Handschrift in Text oder Mathematik konvertieren">
             <ScanSearch size={15} /> <span className="lw-tool-label">Bereich</span>
           </button>}
@@ -11657,7 +11666,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         onInsert={insertSynthesizedHandwriting}
         onRequestTraining={requestTraining}
       />
-      {lassoOn && inputActive && (
+      {lassoOn && inkMode === 'writing' && tool !== 'eraser' && inputActive && (
         <div
           className="lw-lasso-layer"
           onPointerDown={(event) => {
@@ -11683,9 +11692,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             })
           }}
         >
-          <svg viewBox="0 0 1 1" preserveAspectRatio="none">
-            <polyline points={lassoPoints.map((point) => `${point.x},${point.y}`).join(' ')} />
-          </svg>
+          <div className="lw-lasso-content">
+            <svg viewBox="0 0 1 1" preserveAspectRatio="none">
+              <polyline points={lassoPoints.map((point) => `${point.x},${point.y}`).join(' ')} />
+            </svg>
+            {lassoBounds && (
+              <div className="lw-lasso-selection" style={{ left: `${lassoBounds.x * 100}%`, top: `${lassoBounds.y * 100}%`, width: `${lassoBounds.width * 100}%`, height: `${lassoBounds.height * 100}%` }}>
+                <div className="lw-selection-actions" role="toolbar" aria-label="Lasso-Auswahl bearbeiten" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()}>
+                  <button type="button" onClick={() => commitLasso('move')} title="Auswahl ein Stück verschieben (Pfeiltasten verschieben feiner)" aria-label="Verschieben"><Move size={14} /></button>
+                  <button type="button" onClick={() => commitLasso('copy')} title="Auswahl duplizieren (D)" aria-label="Duplizieren"><Copy size={14} /></button>
+                  <button type="button" onClick={() => commitLasso('recolor')} title="Auswahl in der aktuellen Stiftfarbe färben (R)" aria-label="Färben"><span className="lw-selection-swatch" style={{ background: penColor }} /></button>
+                  <button type="button" className="lw-danger" onClick={() => commitLasso('delete')} title="Auswahl löschen (Entf)" aria-label="Löschen"><Trash2 size={14} /></button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
       {settings.marginTranscript !== false && inputActive && (
@@ -11941,10 +11962,10 @@ const drawingBoardStyles = `
 @media(max-width:640px){.lw-art-studio-tabs>button{height:38px;justify-content:center;padding:0 6px}.lw-art-studio-tabs>button>span small{display:none}.lw-art-studio-body{grid-template-columns:1fr}.lw-art-studio-body>.lw-art-brush-section,.lw-art-studio-body>.lw-art-color-section,.lw-art-studio-body>.lw-art-symbol-section,.lw-art-studio-body>.lw-art-control-section{grid-column:1;grid-row:auto}.lw-art-symbols{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){.lw-drawing-board *{scroll-behavior:auto!important;transition:none!important;animation-duration:.001ms!important}}
 .lw-selection-loop{position:absolute;inset:0;z-index:4;width:100%;height:100%;overflow:visible;pointer-events:none}
-.lw-selection-loop polygon{fill:rgba(42,111,151,.12);stroke:#2a6f97;stroke-width:.004}
+.lw-selection-loop polygon{fill:rgba(42,111,151,.12);stroke:#2a6f97;stroke-width:1.5px;vector-effect:non-scaling-stroke;stroke-dasharray:5 4}
 .lw-lasso-layer{position:absolute;inset:0;z-index:6;touch-action:none}
-.lw-lasso-layer svg{width:100%;height:100%;overflow:visible}
-.lw-lasso-layer polyline{fill:rgba(42,111,151,.12);stroke:#2a6f97;stroke-width:.004}
+.lw-lasso-content{position:absolute;inset:0;pointer-events:none}.lw-drawing-board.is-inline .lw-lasso-content{inset:var(--paper-scroll-room,0px);width:calc(100% - 2 * var(--paper-scroll-room,0px));height:calc(100% - 2 * var(--paper-scroll-room,0px))}.lw-lasso-layer svg{width:100%;height:100%;overflow:visible}
+.lw-lasso-selection{position:absolute;pointer-events:none;border:1px dashed #2a6f97;border-radius:4px}.lw-lasso-layer polyline{fill:rgba(42,111,151,.12);stroke:#2a6f97;stroke-width:1.5px;vector-effect:non-scaling-stroke;stroke-dasharray:5 4}
 .lw-margin-transcript{position:absolute;top:12px;right:12px;z-index:7;width:min(220px,40%);max-height:46%;overflow:auto;padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:color-mix(in srgb,var(--panel) 92%,transparent);font-size:12px}
 .lw-margin-transcript ol{margin:6px 0 0;padding-left:16px}
 .lw-margin-transcript button{border:0;background:transparent;color:inherit;cursor:pointer;padding:0}
