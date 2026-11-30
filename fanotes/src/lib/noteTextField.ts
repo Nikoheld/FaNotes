@@ -332,3 +332,15 @@ export const createSerialJobQueue = (): SerialJobQueue => {
     drained: () => tail,
   }
 }
+
+/**
+ * The box Tab / Shift+Tab moves to from `id`: boxes in reading order (page, then
+ * top to bottom, then left to right), no wrap-around. Null at either end, so the
+ * key keeps its normal meaning there.
+ */
+export const adjacentNoteTextField = (fields: readonly NoteTextField[], id: string, direction: 1 | -1): NoteTextField | null => {
+  const ordered = [...fields].sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x || (a.id < b.id ? -1 : 1))
+  const index = ordered.findIndex((field) => field.id === id)
+  if (index < 0) return null
+  return ordered[index + direction] ?? null
+}

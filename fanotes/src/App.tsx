@@ -950,6 +950,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const [overviewOpen, setOverviewOpen] = useState(false)
   const [homeworkOpen, setHomeworkOpen] = useState(false)
   const [homeworkReloadToken, setHomeworkReloadToken] = useState(0)
+  const [calendarReloadToken, setCalendarReloadToken] = useState(0)
   const [calendarOpen, setCalendarOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -2083,6 +2084,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!window.fanotes?.onVaultChanged) return undefined
     return window.fanotes.onVaultChanged((change) => {
       publicShareLive.filesChanged(change.changed)
+      // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
+      if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current
       const known = new Set(collectTreePaths(treeRef.current))
       const ownRecently = Date.now() - lastOwnTreeRefreshRef.current < 4000
@@ -4802,34 +4805,52 @@ export default function App({ startupBootstrap }: AppProps) {
       else toast(isWeb ? 'Endgültig gelöscht (zu groß für den Papierkorb).' : 'In den Papierkorb verschoben.', 'success')
       return
     }
-    const undoId = ++trashUndoCounter.current
-    let used = false
-    const run = () => {
-      if (used) return
-      used = true
-      if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null
-      void (async () => {
-        try {
+    // `arm` offers one Undo for `list`. When some items fail, the tree is refreshed for the ones that were
+    // restored and a fresh Undo is armed for the rest, so they can be retried.
+    const arm = (list: TrashedItem[], retryMessage?: string) => {
+      const undoId = ++trashUndoCounter.current
+      let used = false
+      const run = () => {
+        if (used) return
+        used = true
+        if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null
+        void (async () => {
           const restored: string[] = []
-          for (const item of undoable) {
-            restored.push(...await restoreTrashed(item.token))
-            if (item.shareBindings.length && item.session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(item.shareBindings)
+          const pending: TrashedItem[] = []
+          const doneItems: TrashedItem[] = []
+          let failure: unknown = null
+          for (const item of list) {
+            try {
+              restored.push(...await restoreTrashed(item.token))
+              doneItems.push(item)
+              if (item.shareBindings.length && item.session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(item.shareBindings)
+            } catch (error) {
+              pending.push(item)
+              failure ??= error
+            }
           }
-          await refreshTree()
-          // The trash dropped the pins of the entries; bring them back for what was restored.
-          const back = undoable.flatMap((item) => item.pins).filter((pin) => restored.some((entry) => entry === pin || entry.startsWith(`${pin}/`) || pin.startsWith(`${entry}/`)))
-          if (back.length) updatePinnedNotes((current) => [...current, ...back.filter((pin) => !current.includes(pin))])
+          try {
+            if (restored.length || doneItems.length) await refreshTree()
+            // The trash dropped the pins of the entries; bring them back for what was restored.
+            const back = doneItems.flatMap((item) => item.pins).filter((pin) => restored.some((entry) => entry === pin || entry.startsWith(`${pin}/`) || pin.startsWith(`${entry}/`)))
+            if (back.length) updatePinnedNotes((current) => [...current, ...back.filter((pin) => !current.includes(pin))])
+          } catch { /* the tree refreshes on the next change */ }
+          if (pending.length) {
+            const message = failure instanceof Error && failure.message ? failure.message : 'Wiederherstellen fehlgeschlagen.'
+            arm(pending, message)
+            return
+          }
           toast('Wiederhergestellt.', 'success')
           const first = restored[0]
           if (first && /\.(md|famd|pdf)$/iu.test(first)) void openNoteRef.current(first)
-        } catch (error) {
-          toast(error instanceof Error ? error.message : 'Wiederherstellen fehlgeschlagen.', 'error')
-        }
-      })()
+        })()
+      }
+      trashUndoRef.current = { id: undoId, run }
+      window.setTimeout(() => { if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null }, UNDO_TOAST_MS)
+      if (retryMessage) toast(retryMessage, 'error', { label: 'Erneut versuchen', run })
+      else toast(list.length === 1 ? 'In den Papierkorb verschoben.' : uiText(`${list.length} Einträge in den Papierkorb verschoben.`, `Moved ${list.length} items to the trash.`), 'success', { label: 'Rückgängig', run })
     }
-    trashUndoRef.current = { id: undoId, run }
-    window.setTimeout(() => { if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null }, UNDO_TOAST_MS)
-    toast(undoable.length === 1 ? 'In den Papierkorb verschoben.' : uiText(`${undoable.length} Einträge in den Papierkorb verschoben.`, `Moved ${undoable.length} items to the trash.`), 'success', { label: 'Rückgängig', run })
+    arm(undoable)
   }, [refreshTree, toast, updatePinnedNotes])
 
   const trashEntry = useCallback(async (path: string, batch?: TrashedItem[]) => {
@@ -7320,6 +7341,7 @@ export default function App({ startupBootstrap }: AppProps) {
     writeCalendar: async (document) => {
       const clean = sanitizeCalendarDocument(document)
       await window.fanotes.writeFile(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(clean))
+      setCalendarReloadToken((value) => value + 1)
       return true
     },
     readHomework: async () => {
@@ -8430,6 +8452,7 @@ export default function App({ startupBootstrap }: AppProps) {
             ) : calendarOpen ? (
               <SafeBoundary name="Kalender" fallbackTitle="Der Kalender ist abgestürzt">
                 <CalendarView
+                  reloadToken={calendarReloadToken}
                   onClose={() => setCalendarOpen(false)}
                   onOpenNote={(path) => openNote(path)}
                   onOpenDaily={(date) => createDailyNote(date)}

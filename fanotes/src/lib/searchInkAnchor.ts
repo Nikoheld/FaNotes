@@ -23,6 +23,33 @@ export const parseTranscriptLine = (line: string): { y: number | null; text: str
   return { y: Math.min(1, Math.max(0, y)), text: match[2].trim() }
 }
 
+/**
+ * A line without a stored position sits between its positioned neighbours:
+ * interpolate by line index between the nearest positioned lines on each side.
+ * With no positioned neighbour at all, spread the lines evenly over the page.
+ */
+export const estimatedLineY = (lines: ReadonlyArray<{ y: number | null }>, index: number): number => {
+  const own = lines[index]?.y
+  if (own !== null && own !== undefined) return own
+  let before = -1
+  for (let at = index - 1; at >= 0; at -= 1) {
+    if (lines[at].y !== null) { before = at; break }
+  }
+  let after = -1
+  for (let at = index + 1; at < lines.length; at += 1) {
+    if (lines[at].y !== null) { after = at; break }
+  }
+  if (before >= 0 && after >= 0) {
+    const from = lines[before].y as number
+    const to = lines[after].y as number
+    return from + (to - from) * ((index - before) / (after - before))
+  }
+  if (before >= 0) return lines[before].y as number
+  if (after >= 0) return lines[after].y as number
+  if (lines.length === 1) return 0.15
+  return index / (lines.length - 1)
+}
+
 /** The page position of the first transcript line that contains `query`. */
 export const inkAnchorForQuery = (transcript: string, query: string): InkSearchAnchor | null => {
   const needle = query.trim().toLocaleLowerCase('de-DE')
@@ -32,10 +59,7 @@ export const inkAnchorForQuery = (transcript: string, query: string): InkSearchA
   const parsed = lines.map(parseTranscriptLine)
   const index = parsed.findIndex((line) => germanIndexOf(line.text.toLocaleLowerCase('de-DE'), needle) >= 0)
   if (index < 0) return null
-  const positioned = parsed[index].y
-  if (positioned !== null) return { y: positioned }
-  if (parsed.length === 1) return { y: 0.15 }
-  return { y: index / (parsed.length - 1) }
+  return { y: estimatedLineY(parsed, index) }
 }
 
 const TRANSCRIPT_POSITION = /^[ \t]*\d+(?:\.\d+)?\t/gmu

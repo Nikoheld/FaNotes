@@ -77,7 +77,21 @@ const stemGroupTaken = (candidateName, occupied) => {
     .some((other) => occupied.has(lowerName(`${stem}${other}`)))
 }
 
+/**
+ * True when renaming or moving a note or PDF called `currentName` to `candidateName` must pick another
+ * name: it would land on a foreign companion, or share its `.famd` with a prose note / PDF of the same
+ * stem that is already there (ink of two documents would mix). `ownNames` is the set of this note's own
+ * companion basenames that sit in the target folder and move along (rename in place); they never block.
+ */
+const entryNameBlocked = (currentName, candidateName, occupied, ownNames = null) => {
+  if (companionNameTaken(currentName, candidateName, occupied, ownNames)) return true
+  if (!ownNames || !ownNames.size) return stemGroupTaken(candidateName, occupied)
+  const others = new Set([...occupied].filter((name) => !ownNames.has(name)))
+  return stemGroupTaken(candidateName, others)
+}
+
 module.exports = {
+  entryNameBlocked,
   stemGroupTaken,
   companionDestinationNames,
   companionNameTaken,
