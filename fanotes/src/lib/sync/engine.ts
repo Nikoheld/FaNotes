@@ -1292,7 +1292,7 @@ export class SyncEngine {
       state.lastSyncAt = new Date(this.options?.now?.() ?? Date.now()).toISOString()
       await this.persistState()
       this.setState({ status: 'idle', progress: null, pendingLocal: 0 })
-      if (reason !== 'timer' || pushed.uploads || pushed.deletes || conflicts) this.log('info', `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht${conflicts ? `, ${conflicts} Konflikt(e)` : ''}).`)
+      if (reason !== 'timer' || pushed.uploads || pushed.deletes || conflicts) this.log('info', conflicts ? `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht, ${conflicts} Konflikt(e)).` : `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht).`)
       this.schedule(AUTO_INTERVAL_MS)
     } catch (error) {
       const replaced = this.session !== session || this.state !== state
@@ -2270,7 +2270,7 @@ export class SyncEngine {
       delete this.state.files[path]
       reset += 1
     }
-    if (reset) this.log('info', `Abgleich mit dem Server: ${reset} ${reset === 1 ? 'Datei fehlt' : 'Dateien fehlen'} dort und ${reset === 1 ? 'wird' : 'werden'} erneut hochgeladen.`)
+    if (reset) this.log('info', reset === 1 ? 'Abgleich mit dem Server: 1 Datei fehlt dort und wird erneut hochgeladen.' : `Abgleich mit dem Server: ${reset} Dateien fehlen dort und werden erneut hochgeladen.`)
   }
 
   private async settlePendingDeletes(considered: ReadonlySet<string>) {
