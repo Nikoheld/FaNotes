@@ -228,6 +228,8 @@ try {
 
   await ben.shares.respond(shareId, true)
   await until(() => ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.md') === 'Geheimer Satz im Heft.', 'accepted share appears as a file')
+  // The files of a share are pulled one after another, so the ink companion can land a moment after the note.
+  await until(() => ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.famd') === '{"ink":"striche"}', 'ink companion appears next to the note')
   assert.equal(ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.famd'), '{"ink":"striche"}')
   // QA-010: the sidebar entry of a shared note opens this file.
   assert.equal(ben.shares.firstNotePath(shareId), 'Mit mir geteilt/Anna_F/Mathe/Mathe.md')

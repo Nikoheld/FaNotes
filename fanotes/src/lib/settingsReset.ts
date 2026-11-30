@@ -37,6 +37,26 @@ export const resetSettingKeys = (settings: AppSettings, defaults: AppSettings, k
   return next as AppSettings
 }
 
+/**
+ * Settings the full "Standard wiederherstellen" never touches: what stays on this device or goes to the cloud (sync
+ * scope, excluded folders, MCP exclusions), the public identity and share history, and every consent / acceptance
+ * flag. Resetting them silently would re-enable vault sync or upload folders the user excluded.
+ */
+export const FULL_RESET_PRESERVED_KEYS: ReadonlyArray<keyof AppSettings> = [
+  'syncAutomatic', 'syncVaultEnabled', 'syncDeviceName', 'syncExcludedFolders', 'syncHandwritingModel', 'syncNoteHistory', 'syncAttachments',
+  'mcpExcludedFolders', 'shareRecent', 'deviceUsername', 'profileOwnerId', 'profileUsername', 'profilePublic',
+  'enhancedMathLicenseAccepted', 'qwenVisionLicenseAccepted', 'experimentalSendData',
+  'diagnosticsEnabled', 'diagnosticsCrashes', 'diagnosticsLogs', 'diagnosticsPerf', 'diagnosticsUsage', 'diagnosticsSettingsVersion', 'diagnosticsNoticeSeen',
+  'channelAutoStableDoneAt', 'whatsNewSeenVersion', 'experimentalHandwritingToTextSeenVersion',
+]
+
+/** The settings after a full reset: defaults everywhere except the preserved privacy / sync-scope keys. */
+export const settingsAfterFullReset = (current: AppSettings, defaults: AppSettings): AppSettings => {
+  const next = { ...defaults } as Record<string, unknown>
+  for (const key of FULL_RESET_PRESERVED_KEYS) if (key in current) next[key] = current[key]
+  return next as AppSettings
+}
+
 /** Short German text for the default value in tooltips; null when it would be too long or not meaningful. */
 export const describeDefault = (value: unknown): string | null => {
   if (typeof value === 'boolean') return value ? 'an' : 'aus'

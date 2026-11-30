@@ -100,6 +100,10 @@ try {
     addHomeworkTask,
     patchHomeworkTask,
     removeHomeworkTask,
+    parseHomeworkMarkdown,
+    serializeHomeworkMarkdown,
+    rememberPublishedHomeworkIds,
+    mergeHomeworkDocuments,
   } = await vite.ssrLoadModule('/src/lib/homeworkStore.ts')
 
   const {
@@ -188,6 +192,26 @@ try {
       [document.tasks[0]],
     )
     assert.equal(afterRemoteDelete.tasks.some((task) => task.id === 'task-fr-2'), false, 'API delete must drop a previously published appointment')
+    // N1-HW1: a local delete of a published task must survive the API sync until the publish confirms it.
+    const published = { version: 1, tasks: document.tasks, publishedIds: document.tasks.map((task) => task.id) }
+    const deletedLocally = removeHomeworkTask(published, 'task-fr-2')
+    assert.ok(deletedLocally.deletedTasks?.some((entry) => entry.id === 'task-fr-2'), 'delete records a tombstone')
+    const afterDeleteSync = mergeHomeworkFromRemote(deletedLocally, document.tasks)
+    assert.equal(afterDeleteSync.tasks.some((task) => task.id === 'task-fr-2'), false, 'deleted published task must not come back')
+    assert.ok(afterDeleteSync.deletedTasks?.some((entry) => entry.id === 'task-fr-2'), 'tombstone stays until publish')
+    const offlineAgain = mergeHomeworkFromRemote(afterDeleteSync, document.tasks)
+    assert.equal(offlineAgain.tasks.some((task) => task.id === 'task-fr-2'), false, 'repeated sync keeps it deleted')
+    const changedLater = document.tasks.map((task) => task.id === 'task-fr-2' ? { ...task, done: true, updatedAt: new Date(Date.now() + 60_000).toISOString() } : task)
+    const keptChanged = mergeHomeworkFromRemote(deletedLocally, changedLater)
+    assert.equal(keptChanged.tasks.some((task) => task.id === 'task-fr-2'), true, 'a task the server changed after the delete is kept')
+    assert.equal(keptChanged.deletedTasks, undefined, 'tombstone dropped when the task is kept')
+    const serverGone = mergeHomeworkFromRemote(deletedLocally, [document.tasks[0]])
+    assert.equal(serverGone.deletedTasks, undefined, 'tombstone dropped once the server no longer lists the task')
+    const roundTrip = parseHomeworkMarkdown(serializeHomeworkMarkdown(deletedLocally))
+    assert.deepEqual(roundTrip.deletedTasks, deletedLocally.deletedTasks, 'tombstones survive the markdown round trip')
+    assert.equal(rememberPublishedHomeworkIds(afterDeleteSync, ['task-math-1']).deletedTasks, undefined, 'a confirmed publish clears tombstones')
+    const fileMerged = mergeHomeworkDocuments(document, deletedLocally)
+    assert.equal(fileMerged.tasks.some((task) => task.id === 'task-fr-2'), false, 'file merge honours the tombstone')
     const localOnly = mergeHomeworkFromRemote(
       { version: 1, tasks: [...document.tasks, { ...document.tasks[0], id: 'local-only', title: 'Nur lokal', updatedAt: '2026-08-16T18:00:00.000Z' }] },
       document.tasks,

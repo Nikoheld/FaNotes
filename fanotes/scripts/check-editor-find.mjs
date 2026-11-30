@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { SearchQuery } from '@codemirror/search'
 import { EditorSelection, EditorState } from '@codemirror/state'
-import { findMatchStatus } from '../src/lib/editorFindBar.ts'
+import { buildFindQuery, findMatchStatus } from '../src/lib/editorFindBar.ts'
 
 const state = (doc, from = 0, to = from) => EditorState.create({
   doc,
@@ -19,6 +19,15 @@ assert.equal(status('alpha beta alpha', 'alpha', { from: 11, to: 16 }), '2 von 2
 assert.equal(status('Alpha', 'alpha'), '1 Treffer')
 assert.equal(status('Alpha', 'alpha', { caseSensitive: true }), 'Keine Treffer')
 assert.equal(findMatchStatus(state('abc'), new SearchQuery({ search: '[', regexp: true })), 'Ungültiger Ausdruck')
+
+const fields = (search, extra = {}) => ({ search, replace: '', caseSensitive: false, wholeWord: false, regexp: false, ...extra })
+const latex = 'x = \\theta + \\text{a} \\\\ y'
+assert.equal(findMatchStatus(state(latex), buildFindQuery(fields('\\theta'))), '1 Treffer', 'plain find keeps backslash sequences literal')
+assert.equal(findMatchStatus(state(latex), buildFindQuery(fields('\\text'))), '1 Treffer')
+assert.equal(findMatchStatus(state(latex), buildFindQuery(fields('\\\\'))), '1 Treffer', 'a double backslash is two characters')
+assert.equal(buildFindQuery(fields('a', { replace: '\\n\\t' })).unquote('\\n'), '\\n')
+assert.equal(findMatchStatus(state('a\tb'), buildFindQuery(fields('\\t', { regexp: true }))), '1 Treffer', 'regex mode still reads \\t as a tab')
+assert.equal(findMatchStatus(state('a\tb'), buildFindQuery(fields('\\t'))), 'Keine Treffer')
 
 const editor = readFileSync(new URL('../src/components/MarkdownEditor.tsx', import.meta.url), 'utf8')
 const bar = readFileSync(new URL('../src/lib/editorFindBar.ts', import.meta.url), 'utf8')

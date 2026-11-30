@@ -124,18 +124,19 @@ export function htmlTableToMarkdown(html: string): string | null {
   const grid = rowElements.map((row) => Array.from(row.children).filter((cell) => /^t[dh]$/iu.test(cell.tagName)))
     .filter((cells) => cells.length > 0)
   if (grid.length === 0) return null
-  const columns = Math.min(20, Math.max(...grid.map((cells) => cells.reduce((sum, cell) => sum + Math.max(1, Number(cell.getAttribute('colspan')) || 1), 0))))
+  const spanOf = (cell: Element) => Math.min(1000, Math.max(1, Number(cell.getAttribute('colspan')) || 1))
+  const columns = Math.max(...grid.map((cells) => cells.reduce((sum, cell) => sum + spanOf(cell), 0)))
   const lines = grid.map((cells) => {
     const values: string[] = []
     for (const cell of cells) {
       values.push(cellMarkdown(cell))
-      for (let extra = 1; extra < (Number(cell.getAttribute('colspan')) || 1); extra += 1) values.push('')
+      for (let extra = 1; extra < spanOf(cell); extra += 1) values.push('')
     }
     while (values.length < columns) values.push('')
     return values.slice(0, columns)
   })
   const [header, ...rows] = lines
-  const align = grid[0].flatMap((cell) => [cellAlign(cell), ...Array.from({ length: Math.max(0, (Number(cell.getAttribute('colspan')) || 1) - 1) }, () => null)])
+  const align = grid[0].flatMap((cell) => [cellAlign(cell), ...Array.from({ length: spanOf(cell) - 1 }, () => null)])
   while (align.length < columns) align.push(null)
   const model: TableModel = { indent: '', header, align: align.slice(0, columns), rows }
   if (rows.length === 0) model.rows.push(Array.from({ length: columns }, () => ''))
