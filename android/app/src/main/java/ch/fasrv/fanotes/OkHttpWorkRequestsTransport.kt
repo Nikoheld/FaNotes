@@ -2,6 +2,7 @@ package ch.fasrv.fanotes
 
 import ch.fasrv.fanotes.desk.WorkRequestsTransport
 import ch.fasrv.fanotes.desk.WorkStreamResult
+import ch.fasrv.fanotes.sync.OkHttpSyncTransport
 import ch.fasrv.fanotes.sync.SyncHttpRequest
 import ch.fasrv.fanotes.sync.SyncHttpResponse
 import ch.fasrv.fanotes.sync.SyncTransport

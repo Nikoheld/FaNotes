@@ -10,6 +10,7 @@ import ch.fasrv.fanotes.vault.DocumentTree
 import ch.fasrv.fanotes.vault.VaultEntry
 import ch.fasrv.fanotes.vault.VaultHead
 import ch.fasrv.fanotes.vault.VaultIo
+import ch.fasrv.fanotes.vault.WriteJournal
 import ch.fasrv.fanotes.vault.normalize
 
 /** User-selected vault. Paths stay the same forward-slash shape the desktop syncs. */
@@ -67,17 +68,83 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
 
     override fun readHead(entry: VaultEntry, maxBytes: Int): VaultHead? = documents.readHead(entry, maxBytes)
 
-    override fun write(path: String, bytes: ByteArray) {
-        val file = locate(normalize(path), create = true) ?: error("Could not create $path")
-        context.contentResolver.openOutputStream(file.uri, "wt")?.use { it.write(bytes) }
-            ?: error("Could not write $path")
+    /**
+     * Writes that SAF cannot make atomic are journaled (see [WriteJournal]). SAF has no rename-over: a temp document
+     * plus replace would mean delete-then-rename, with a moment where the note is gone, a stray temp file in the
+     * user's folder (seen by other apps and cloud clients) and providers that refuse or alter the rename. So the
+     * document is written in place ("wt") from bytes that are complete in memory, its length is checked after the
+     * write, and until that check passed the complete bytes wait in app storage to finish an interrupted write.
+     */
+    private val journal: WriteJournal by lazy {
+        val key = java.security.MessageDigest.getInstance("SHA-256").digest(tree.toString().toByteArray())
+            .joinToString("") { "%02x".format(it) }.take(32)
+        WriteJournal.forDirectory(java.io.File(context.noBackupFilesDir, "vault-writes/$key"))
     }
 
+    override fun write(path: String, bytes: ByteArray) {
+        val normal = normalize(path)
+        val file = locate(normal, create = true) ?: error("Could not create $path")
+        journal.begin(normal, bytes, WriteJournal.Previous(file.length(), file.lastModified()))
+        writeVerified(file.uri, bytes, path)
+        journal.finish(normal)
+    }
+
+    /** Truncates and writes [uri], then checks that the provider holds every byte; one more try before it fails. */
+    private fun writeVerified(uri: Uri, bytes: ByteArray, path: String) {
+        repeat(2) {
+            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                ?: error("Could not write $path")
+            if (writtenLength(uri) == bytes.size.toLong()) return
+        }
+        throw java.io.IOException("Could not write $path completely")
+    }
+
+    private fun writtenLength(uri: Uri): Long {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+            if (descriptor.statSize >= 0) return descriptor.statSize
+        }
+        // A provider that serves a pipe has no size there: count the bytes instead.
+        val input = context.contentResolver.openInputStream(uri) ?: return -1L
+        return input.use {
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val read = it.read(buffer)
+                if (read < 0) break
+                total += read
+            }
+            total
+        }
+    }
+
+    /** Finishes writes that were cut off (the app killed mid-save). Cheap when there are none. */
+    private fun recoverWrites() {
+        if (!journal.hasPending()) return
+        journal.recover(
+            current = { path ->
+                val file = locate(path, create = false)
+                if (file == null || !file.isFile) null else context.contentResolver.openInputStream(file.uri)?.use { it.readBytes() }
+            },
+            stat = { path -> locate(path, create = false)?.takeIf { it.isFile }?.let { WriteJournal.Previous(it.length(), it.lastModified()) } },
+            write = { path, bytes ->
+                val file = locate(path, create = true) ?: error("Could not create $path")
+                writeVerified(file.uri, bytes, path)
+            },
+        )
+    }
+
+    override fun hasUnfinishedWrite(path: String): Boolean = journal.isPending(normalize(path))
+
     override fun delete(path: String) {
-        locate(normalize(path), create = false)?.delete()
+        val normal = normalize(path)
+        recoverWrites()
+        locate(normal, create = false)?.delete()
+        // Deleted on purpose: an unfinished write of it (or of a file in the folder) must not bring it back.
+        if (locate(normal, create = false) == null) journal.forget(normal)
     }
 
     override fun move(from: String, to: String) {
+        recoverWrites()
         val source = locate(normalize(from), create = false) ?: return
         val target = normalize(to)
         val targetName = target.substringAfterLast('/')
@@ -126,7 +193,10 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
     override fun list(directory: VaultEntry): List<VaultEntry> = documents.list(directory)
 
     /** One listing per directory; the root being unreadable is an error, not an empty vault. */
-    override fun walkFiles(): List<VaultEntry> = documents.walkFiles()
+    override fun walkFiles(): List<VaultEntry> {
+        recoverWrites()
+        return documents.walkFiles()
+    }
 
     private fun locate(path: String, create: Boolean): DocumentFile? {
         var current = root

@@ -1266,6 +1266,175 @@ class SyncEngineTest {
         }
     }
 
+    @Test
+    fun aRemoteDeleteOrEditNeverTouchesAFileInAFolderKeptOnThisDevice() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        var excluded = emptyList<String>()
+        val engineA = engine(SyncApi(server), hostA, "Laptop")
+        val engineB = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, excludedPrefixes = { excluded }))
+        engineB.attach(hostB)
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put("Privat/Geheim.md", "nur hier\n".encodeToByteArray(), 1_000)
+            hostA.put("Privat/Tagebuch.md", "Eintrag\n".encodeToByteArray(), 1_000)
+            hostA.put("Offen/Liste.md", "Liste\n".encodeToByteArray(), 1_000)
+            hostA.put("Privat/Alt.md", "alter Name\n".encodeToByteArray(), 1_000)
+            hostA.put("Privat/Hier weg.md", "hier weg\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            assertEquals("nur hier\n", hostB.read("Privat/Geheim.md").decodeToString())
+
+            // The tablet keeps "Privat" on this device only. The laptop then deletes one note and edits the other.
+            excluded = listOf("Privat")
+            engineB.syncNow()
+            // Deleted on the tablet while the folder is local: that stays a local delete.
+            synchronized(hostB.files) { hostB.files.remove("Privat/Hier weg.md") }
+            engineB.markDeleted("Privat/Hier weg.md")
+            // Renamed on the laptop: a new name and a delete of the old one.
+            synchronized(hostA.files) { hostA.files.remove("Privat/Alt.md") }
+            engineA.markDeleted("Privat/Alt.md")
+            hostA.put("Privat/Neu.md", "alter Name\n".encodeToByteArray(), 2_000)
+            synchronized(hostA.files) { hostA.files.remove("Privat/Geheim.md") }
+            engineA.markDeleted("Privat/Geheim.md")
+            hostA.put("Privat/Tagebuch.md", "vom Laptop\n".encodeToByteArray(), 2_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            assertEquals("nur hier\n", hostB.read("Privat/Geheim.md").decodeToString(), "a remote delete leaves a file in an excluded folder alone")
+            assertEquals("Eintrag\n", hostB.read("Privat/Tagebuch.md").decodeToString(), "a remote edit leaves it alone too")
+            assertEquals("alter Name\n", hostB.read("Privat/Alt.md").decodeToString(), "so does a rename")
+            assertTrue(synchronized(hostB.files) { "Privat/Neu.md" !in hostB.files }, "nothing is written into the excluded folder")
+            assertEquals("Liste\n", hostB.read("Offen/Liste.md").decodeToString())
+
+            // Included again: nothing that stayed here is lost, and the deleted note comes back everywhere.
+            excluded = emptyList()
+            engineB.syncNow()
+            engineB.syncNow()
+            assertEquals("nur hier\n", hostB.read("Privat/Geheim.md").decodeToString())
+            val diary = synchronized(hostB.files) { hostB.files.filterKeys { it.startsWith("Privat/Tagebuch") }.values.map { it.first.decodeToString() }.toSet() }
+            assertTrue("Eintrag\n" in diary && "vom Laptop\n" in diary, "both versions of the edited note are kept: $diary")
+            engineA.syncNow()
+            assertEquals("alter Name\n", hostB.read("Privat/Neu.md").decodeToString(), "the folder that syncs again gets what it missed")
+            assertEquals("hier weg\n", hostB.read("Privat/Hier weg.md").decodeToString(), "a note deleted here while the folder was local comes back")
+            engineA.syncNow()
+            assertEquals("nur hier\n", hostA.read("Privat/Geheim.md").decodeToString(), "the copy kept on the tablet is uploaded again")
+            assertEquals("hier weg\n", hostA.read("Privat/Hier weg.md").decodeToString(), "the local delete never reached the laptop")
+            val settled = server.callCount()
+            engineB.syncNow()
+            engineA.syncNow()
+            assertEquals(0, server.callsSince(settled).count { it.fileId != null }, "settled: no further file request")
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aRequestTheServerNeverAnswersEndsTheCycleAsOffline() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = SyncEngine(SyncApi(server, requestTimeoutMs = 200), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { false }))
+        engine.attach(host)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Notes/A.md", "eins\n".encodeToByteArray(), 1_000)
+            server.beforeRequestWith = { request -> if (request.method == "PUT") kotlinx.coroutines.awaitCancellation() }
+            withTimeout(10_000) { engine.syncNow() }
+            assertEquals(SyncStatus.OFFLINE, engine.state.value.status)
+            assertEquals("eins\n", host.read("Notes/A.md").decodeToString(), "the local note is untouched")
+            server.beforeRequestWith = null
+            engine.syncNow()
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            assertEquals(1, server.callCount { it.method == "PUT" && it.status == 200 }, "the next cycle sends it")
+        } finally {
+            server.beforeRequestWith = null
+            engine.close()
+        }
+    }
+
+    @Test
+    fun logoutAndAVaultSwitchStopWaitingForAHungTransfer() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("a")
+        val engineA = engine(SyncApi(server), hostA, "Laptop")
+        val hostB = MemoryHost("b")
+        val engineB = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, stopAbortMs = 200))
+        engineB.attach(hostB)
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            for (index in 1..5) hostA.put("Notes/N$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
+            engineA.syncNow()
+            // A download whose server stops answering, without a deadline in reach (60 s).
+            val hung = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+            server.beforeRequestWith = { request ->
+                if (request.method == "GET" && request.url.contains("/files/")) {
+                    hung.trySend(Unit)
+                    kotlinx.coroutines.awaitCancellation()
+                }
+            }
+            engineB.login("ada@example.com", "correct horse")
+            withTimeout(10_000) { hung.receive() }
+            withTimeout(5_000) { engineB.switchVault() }
+            assertTrue(!engineB.state.value.stopping)
+            assertTrue(engineB.state.value.status != SyncStatus.ERROR && engineB.state.value.status != SyncStatus.OFFLINE, "a stop, not a failure: ${engineB.state.value}")
+            // The cycle the switch scheduled hangs on the same download again; the logout gives up on it too.
+            withTimeout(10_000) { hung.receive() }
+            withTimeout(5_000) { engineB.logout() }
+            assertEquals(SyncStatus.SIGNED_OUT, engineB.state.value.status)
+            assertTrue(hostB.files.isEmpty(), "an aborted download writes nothing")
+            server.beforeRequestWith = null
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            for (index in 1..5) assertEquals("Note $index\n", hostB.read("Notes/N$index.md").decodeToString())
+        } finally {
+            server.beforeRequestWith = null
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aNoteWhoseWriteWasCutOffIsNeitherUploadedNorWrittenOverUntilTheWriteIsCompleted() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Laptop")
+        val engineB = engine(SyncApi(server), hostB, "Tablet")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            val full = "# Notiz\n\nein ganzer Absatz\n".encodeToByteArray()
+            hostA.put("Notiz.md", full, 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            // The tablet's save of a longer version was cut off after a few bytes: small, so the size guard alone
+            // would not catch it.
+            val intended = "# Notiz\n\nein ganzer Absatz\nund noch einer\n".encodeToByteArray()
+            hostB.put("Notiz.md", intended.copyOf(5), 2_000)
+            hostB.unfinished += "Notiz.md"
+            hostA.put("Notiz.md", "# Notiz\n\nvom Laptop\n".encodeToByteArray(), 3_000)
+            engineA.syncNow()
+            val mark = server.callCount()
+            engineB.syncNow()
+            assertEquals(0, server.callsSince(mark).count { it.method == "PUT" || it.method == "DELETE" }, "the short file is not sent")
+            assertEquals(5, hostB.read("Notiz.md").size, "and not written over while the write is unfinished")
+            engineA.syncNow()
+            assertEquals("# Notiz\n\nvom Laptop\n", hostA.read("Notiz.md").decodeToString())
+            // The journal completes the write; then the sync goes on and keeps both versions.
+            hostB.put("Notiz.md", intended, 4_000)
+            hostB.unfinished.clear()
+            engineB.syncNow()
+            engineB.syncNow()
+            val versions = synchronized(hostB.files) { hostB.files.filterKeys { it.startsWith("Notiz") }.values.map { it.first.decodeToString() }.toSet() }
+            assertEquals(setOf(intended.decodeToString(), "# Notiz\n\nvom Laptop\n"), versions)
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
     private fun engine(api: SyncApi, host: MemoryHost, name: String): SyncEngine {
         val engine = SyncEngine(api, SyncEngineOptions(platform = "android", deviceName = { name }, automatic = { true }))
         engine.attach(host)
@@ -1276,6 +1445,8 @@ class SyncEngineTest {
 private class MemoryHost(private val id: String) : SyncHost {
     val files = linkedMapOf<String, Pair<ByteArray, Long>>()
     val reportedSizes = mutableMapOf<String, Long>()
+    /** Paths whose last write was cut off and is not completed yet (SafVault's write journal). */
+    val unfinished: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
     var failWritesWithOom = false
     private var secrets: String? = null
     private var state: String? = null
@@ -1303,6 +1474,7 @@ private class MemoryHost(private val id: String) : SyncHost {
     override suspend fun writeState(vaultId: String, json: String?) { state = json }
     override suspend fun readSecrets() = secrets
     override suspend fun writeSecrets(json: String?) { secrets = json }
+    override fun unfinishedWrite(path: String) = path in unfinished
 }
 
 /**
@@ -1329,6 +1501,8 @@ private class MemorySyncServer : SyncTransport {
     data class Call(val method: String, val fileId: String?, val ifMatch: String?, val status: Int)
 
     fun callCount() = synchronized(this) { calls.size }
+
+    fun callCount(filter: (Call) -> Boolean) = synchronized(this) { calls.count(filter) }
 
     fun callsSince(mark: Int) = synchronized(this) { calls.drop(mark) }
 
