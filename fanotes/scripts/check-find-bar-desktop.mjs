@@ -223,6 +223,12 @@ const runPdf = async (theme) => {
     const before = await scrollTop()
     await page.keyboard.press('Control+f')
     await sleep(500)
+    // The label ends in "+" while the page scan is still running; wait for the scan instead of guessing with a fixed sleep.
+    const settled = async () => {
+      let latest = await bar()
+      for (let attempt = 0; attempt < 40 && latest && /\+$/u.test(latest.count); attempt += 1) { await sleep(250); latest = await bar() }
+      return latest
+    }
     let state = await bar()
     expect(state, `pdf ${theme}: Ctrl+F does not open the find bar`)
     if (!state) return
@@ -233,7 +239,7 @@ const runPdf = async (theme) => {
     expect(Math.abs((await scrollTop()) - before) < 2, `pdf ${theme}: opening the bar scrolled the document`)
     await page.keyboard.type('Mondschein')
     await sleep(1500)
-    state = await bar()
+    state = await settled()
     expect(state.count === '1 von 1', `pdf ${theme}: "Mondschein" label is ${JSON.stringify(state.count)}`)
     let at = await current()
     expect(at && at.page === 3 && at.text === 'Mondschein', `pdf ${theme}: current match is not on page 3 (${JSON.stringify(at)})`)
@@ -241,13 +247,13 @@ const runPdf = async (theme) => {
     // Several matches, the last on the rotated page.
     await page.locator('.fanotes-find input[name="search"]').fill('fuchs')
     await sleep(1500)
-    state = await bar()
+    state = await settled()
     expect(state.count === '1 von 4', `pdf ${theme}: "fuchs" label is ${JSON.stringify(state.count)}`)
     at = await current()
     expect(at && at.page === 1, `pdf ${theme}: first match is on page ${at && at.page}`)
     await page.locator('.fanotes-find input[name="search"]').press('Enter')
     await sleep(1500)
-    state = await bar()
+    state = await settled()
     expect(state.count === '2 von 4', `pdf ${theme}: Enter label is ${JSON.stringify(state.count)}`)
     at = await current()
     expect(at && at.page === 4 && Math.abs(at.dy) < 80, `pdf ${theme}: second match not centred on page 4 (${JSON.stringify(at)})`)
@@ -265,10 +271,12 @@ const runPdf = async (theme) => {
     expect(at && at.fx > 0.44 && at.fx < 0.6 && at.fy > 0.08 && at.fy < 0.34, `pdf ${theme}: the highlight on the rotated page is at the wrong spot (${at && at.fx.toFixed(2)}, ${at && at.fy.toFixed(2)})`)
     expect(at && at.rotated !== 'none' && at.width > 20, `pdf ${theme}: rotated text layer has no transform (${at && at.rotated})`)
     if (shots) await page.screenshot({ path: path.join(shots, `pdf-find-${theme}.png`) })
-    expect((await bar()).count === '4 von 4', `pdf ${theme}: last match label is ${JSON.stringify((await bar()).count)}`)
+    state = await settled()
+    expect(state.count === '4 von 4', `pdf ${theme}: last match label is ${JSON.stringify(state.count)}`)
     await page.locator('.fanotes-find input[name="search"]').press('Shift+Enter')
-    await sleep(2000)
-    expect((await bar()).count === '3 von 4', `pdf ${theme}: Shift+Enter does not go back (${(await bar()).count})`)
+    await sleep(500)
+    state = await settled()
+    expect(state.count === '3 von 4', `pdf ${theme}: Shift+Enter does not go back (${state.count})`)
     // Escape closes the bar, clears the highlights and gives the focus back to the PDF.
     await page.locator('.fanotes-find input[name="search"]').press('Escape')
     await sleep(400)

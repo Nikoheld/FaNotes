@@ -5,13 +5,24 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import zlib from 'node:zlib'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { PDFDocument } from 'pdf-lib'
+
+const appRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
 const server = await createServer({
   appType: 'custom',
   logLevel: 'error',
   optimizeDeps: { noDiscovery: true },
-  server: { middlewareMode: true },
+  server: { middlewareMode: true, hmr: false, ws: false },
+  resolve: {
+    alias: [
+      { find: /^pdfjs-dist$/u, replacement: path.join(appRoot, 'node_modules/pdfjs-dist/legacy/build/pdf.mjs') },
+      { find: /^\.\.\/pdfOcrRun$/u, replacement: path.join(appRoot, 'scripts/fixtures/doc-search/pdf-ocr-run-stub.mjs') },
+    ],
+  },
 })
 
 const results = []
@@ -290,6 +301,110 @@ try {
     const built = host.buildForWrite({ ...record, format: 'fanotes-page-text-v1' }, { path: 'Lang.pdf', size: 5 })
     assert.equal(built.record.pages[0].fullText, long)
     assert.equal(host.sanitize(bad).pages[0].fullText, undefined)
+  })
+
+  await test('PDF extraction: long OCR pages keep their whole text on reuse; a page cut at the cap is recognised once more', async () => {
+    const { createBrowserExtractor } = await server.ssrLoadModule('/src/lib/docSearch/extract.ts')
+    const doc = await PDFDocument.create()
+    for (let page = 0; page < 7; page += 1) doc.addPage([200, 200])
+    const bytes = new Uint8Array(await doc.save())
+    const { pdfByteStamp } = await server.ssrLoadModule('/src/lib/pdfOcr.ts')
+    const stamp = pdfByteStamp(bytes)
+    const words = (count, tag) => Array.from({ length: count }, (_, index) => `${tag}${index}`).join(' ')
+    const fullLong = `${words(1500, 'lang')} Schlusswort`
+    const cut = words(900, 'kante').slice(0, 5950)
+    const longer = `${words(2200, 'neu')} Endmarke`
+    const sharedPages = [
+      { page: 1, source: 'ocr', status: 'ok', text: fullLong.slice(0, 6000), fullText: fullLong },
+      { page: 2, source: 'ocr', status: 'ok', text: cut },
+      { page: 3, source: 'ocr', status: 'ok', text: cut, textComplete: true },
+      { page: 4, source: 'ocr', status: 'ok', text: 'Kurze Seite mit Text' },
+    ]
+    const record = { format: 'fanotes-page-text-v1', path: 'Buch.pdf', size: bytes.byteLength, stamp, pageCount: 7, producer: 'test', createdAt: '2026-11-30T00:00:00.000Z', pages: sharedPages }
+    const sidecar = { format: 'fanotes-pdf-ocr-v1', path: 'Buch.pdf', size: bytes.byteLength, mtimeMs: 1, stamp, pages: [{ page: 5, text: cut }, { page: 6, text: 'Kurze Seite sechs' }, { page: 7, text: 'Kurze Seite sieben' }] }
+    const run = async ({ budget, ocrText, shared = record, cache = sidecar }) => {
+      const written = []
+      const api = {
+        platform: 'linux',
+        getTree: async () => [],
+        readFile: async () => { throw new Error('none') },
+        readAssetBytes: async () => bytes.slice(),
+        readWorksheet: async () => null,
+        readFamdInk: async () => null,
+        readPdfOcr: async () => cache,
+        writePdfOcr: async (value) => { written.push(['ocr', value]) },
+        readPageText: async () => shared,
+        writePageText: async (value) => { written.push(['text', value]); return value },
+      }
+      const previous = { window: globalThis.window, document: globalThis.document }
+      globalThis.window = { fanotes: api, setTimeout, clearTimeout }
+      globalThis.document = { baseURI: `file://${path.join(appRoot, 'node_modules/pdfjs-dist/')}/` }
+      try {
+        const extractor = createBrowserExtractor({
+          api,
+          recognize: async () => '',
+          producer: 'test',
+          engine: 'test-engine',
+          cache: async () => ({ getPage: async () => (ocrText ? { text: ocrText, confidence: 0.9, lines: 1 } : undefined), putPage: async () => undefined, getLine: async () => undefined, putLine: async () => undefined }),
+        })
+        const units = []
+        let ocrPages = 0
+        const issues = []
+        const outcome = await extractor.extract({ path: 'Buch.pdf', title: 'Buch', kind: 'pdf' }, {
+          resumePage: 1,
+          ocrBudget: budget,
+          shouldStop: () => false,
+          pause: async () => undefined,
+          previousUnits: () => units,
+          commit: async (batch, progress) => { units.push(...batch); ocrPages += progress?.ocrPages ?? 0 },
+          issue: (issue) => issues.push(issue),
+        })
+        return { outcome, units, ocrPages, issues, written }
+      } finally {
+        globalThis.window = previous.window
+        globalThis.document = previous.document
+      }
+    }
+    const wholeOf = (units, page) => units.filter((unit) => unit.page === page).map((unit) => unit.text).join('')
+    const pageOf = (written, page) => written.find(([kind]) => kind === 'text')[1].pages.find((entry) => entry.page === page)
+
+    // Recognition finds more text than the cut copy: the page gets all of it, marked complete, and nothing was lost.
+    const fresh = await run({ budget: 10, ocrText: longer })
+    assert.equal(fresh.outcome.status, 'done')
+    assert.equal(fresh.ocrPages, 2, 'only the two pages that may be cut are recognised again (2: record without fullText, 5: sidecar copy)')
+    assert.equal(wholeOf(fresh.units, 1), fullLong, 'a page with fullText is indexed whole, without OCR')
+    assert.equal(wholeOf(fresh.units, 2), longer)
+    assert.equal(wholeOf(fresh.units, 3), cut, 'textComplete pages are trusted')
+    assert.equal(wholeOf(fresh.units, 5), longer)
+    assert.equal(wholeOf(fresh.units, 4), 'Kurze Seite mit Text')
+    assert.equal(pageOf(fresh.written, 1).fullText, fullLong, 'the reuse path writes fullText')
+    assert.equal(pageOf(fresh.written, 2).fullText, longer)
+    assert.equal(pageOf(fresh.written, 3).textComplete, true)
+    assert.equal(pageOf(fresh.written, 4).textComplete, undefined, 'short pages need no marker')
+    const sidecarWrite = fresh.written.find(([kind]) => kind === 'ocr')[1]
+    assert.ok(sidecarWrite.pages.every((entry) => entry.text.length <= 6000), 'the sidecar keeps its 6000 character cap')
+
+    // Recognition returns a page that really is near the cap: it is marked, so the next pass does not repeat it.
+    const exact = await run({ budget: 10, ocrText: cut })
+    assert.equal(wholeOf(exact.units, 2), cut)
+    assert.equal(pageOf(exact.written, 2).textComplete, true)
+    const again = await run({ budget: 10, ocrText: cut, shared: exact.written.find(([kind]) => kind === 'text')[1] })
+    assert.equal(again.ocrPages, 0, 'every re-read page carries the marker now: nothing is recognised twice')
+
+    // No OCR budget (busy machine): the old text stays, the pass still finishes, nothing is dropped.
+    const idle = await run({ budget: 0, ocrText: longer })
+    assert.equal(idle.outcome.status, 'done')
+    assert.equal(idle.ocrPages, 0)
+    assert.equal(wholeOf(idle.units, 2), cut)
+    assert.equal(wholeOf(idle.units, 5), cut)
+    assert.equal(pageOf(idle.written, 2).textComplete, undefined, 'not marked complete when it was not re-read')
+    assert.equal(pageOf(idle.written, 2).fullText, undefined)
+
+    // Recognition fails or finds less: the old text is kept and the page stays unmarked.
+    const failed = await run({ budget: 10, ocrText: '' })
+    assert.equal(wholeOf(failed.units, 2), cut)
+    const shorter = await run({ budget: 10, ocrText: 'Viel weniger Text hier' })
+    assert.equal(wholeOf(shorter.units, 2), cut, 'never replaced by a shorter reading')
   })
 
   await test('OCR orientation: upright, 90°, 180° and 270° scans are turned back before recognition', async () => {
@@ -649,6 +764,36 @@ try {
     docSearch.osEnabled = false
     delete globalThis.window
   })
+  await test('OS search sync: a note deleted after an exclusion change still loses its sidecar', async () => {
+    const { docSearch } = await server.ssrLoadModule('/src/lib/docSearch/service.ts')
+    globalThis.window = { setTimeout: () => 1, clearTimeout: () => undefined, fanotes: {} }
+    const sent = []
+    window.fanotes.syncOsSearch = async (payload) => { sent.push(payload); return { changed: 0, total: 0 } }
+    const docs = [{ path: 'a.md', title: 'A', fingerprint: 'f1', status: 'indexed', ocrPages: 0, updatedAt: 1 }, { path: 'b.md', title: 'B', fingerprint: 'f1', status: 'indexed', ocrPages: 0, updatedAt: 1 }]
+    docSearch.indexer = { index: { listDocs: () => docs, unitsOf: () => [{ kind: 'note', source: 'text', text: 'x' }] } }
+    docSearch.latest = { state: 'idle', pending: 0 }
+    docSearch.osEnabled = true
+    docSearch.osExclusions = ''
+    docSearch.osSent.clear()
+    docSearch.osPruned = false
+    await docSearch.runOsSync()
+    assert.equal(docSearch.osPruned, true)
+    docSearch.setOsExclusions('Privat')
+    docs.splice(1, 1)
+    sent.length = 0
+    await docSearch.runOsSync()
+    const keep = sent.find((payload) => payload.keep)?.keep
+    assert.deepEqual(keep, ['a.md'], 'the keep list goes out so the main process drops the deleted note\'s sidecar')
+    docSearch.osEnabled = false
+    delete globalThis.window
+  })
+  await test('PDF find: the previous note\'s companion hits are cleared and a late read of another note is dropped', async () => {
+    const { readFileSync } = await import('node:fs')
+    const source = readFileSync(new URL('../src/components/usePdfFind.ts', import.meta.url), 'utf8')
+    assert.match(source, /companionRef\.current = \{ annotations: \[\], transcriptLines: \[\] \}\n\s+void readCompanionFind\(companionPath\)/u, 'reset before the read starts')
+    assert.match(source, /if \(optionsRef\.current\.path !== companionPath\) return/u, 'a read for another path is dropped')
+    assert.match(source, /companionRef\.current = \{ annotations: \[\], transcriptLines: \[\] \}\n\s+if \(openRef\.current\) close\(false\)/u, 'reset when the document changes')
+  })
 } finally {
   await server.close()
 }
@@ -656,7 +801,7 @@ try {
 let failed = 0
 for (const [name, ok, error] of results) {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}`)
-  if (!ok) { failed += 1; console.log('      ', error?.stack?.split('\n').slice(0, 4).join('\n       ')) }
+  if (!ok) { failed += 1; console.log('      ', error?.stack?.split('\n').slice(0, 9).join('\n       ')) }
 }
 console.log(`${results.length - failed}/${results.length} passed`)
 if (failed) process.exitCode = 1

@@ -1,3 +1,5 @@
+import { CALENDAR_NOTE_PATH } from '../calendarModel'
+import { HOMEWORK_NOTE_PATH } from '../homeworkStore'
 import { normaliseAddonBlocks, type AddonBlock } from './blocks'
 import {
   ADDON_MAIN_FILE,
@@ -176,6 +178,21 @@ const asPath = (value: unknown) => {
   const path = value.trim().replace(/\\/gu, '/').replace(/^\/+/u, '')
   if (path.length > 1024 || path.split('/').some((part) => part === '..' || part === '')) throw new AddonApiError('E_ARGS', `Ungültiger Pfad: ${value}`)
   return path
+}
+
+/**
+ * The calendar and homework stores are ordinary notes in the vault root, so the
+ * generic notes API would bypass calendar:* / homework:*. Compare on a
+ * normalised path: case-insensitive, "." segments dropped, and trailing dots or
+ * spaces removed (Windows resolves "Kalender.md." to the same file).
+ */
+const protectedStoreOf = (path: string): 'calendar' | 'homework' | null => {
+  const parts = path.replace(/\\/gu, '/').split('/').filter((part) => part !== '' && part !== '.')
+  if (parts.length !== 1) return null
+  const name = parts[0].normalize('NFC').replace(/[. ]+$/u, '').toLowerCase()
+  if (name === CALENDAR_NOTE_PATH.toLowerCase()) return 'calendar'
+  if (name === HOMEWORK_NOTE_PATH.toLowerCase()) return 'homework'
+  return null
 }
 
 const asText = (value: unknown, max: number, what: string) => {
@@ -591,6 +608,19 @@ export class AddonRuntime {
     }
   }
 
+  private storePathDenied(instance: Instance, path: string, mode: 'read' | 'write') {
+    const store = protectedStoreOf(path)
+    return store !== null && !instance.record.manifest.permissions.includes(`${store}:${mode}` as AddonPermission)
+  }
+
+  private guardStorePath(instance: Instance, path: string, mode: 'read' | 'write') {
+    if (this.storePathDenied(instance, path, mode)) {
+      const store = protectedStoreOf(path)
+      throw new AddonApiError('E_PERMISSION', `"${path}" ist der ${store === 'calendar' ? 'Kalender' : 'Hausaufgaben'}-Speicher und braucht die Berechtigung "${store}:${mode}".`)
+    }
+    return path
+  }
+
   private bridgeOrThrow() {
     if (!this.bridge) throw new AddonApiError('E_HOST', 'FaNotes ist noch nicht bereit.')
     return this.bridge
@@ -610,18 +640,20 @@ export class AddonRuntime {
       case 'notes.tree':
         return bridge.notes.tree()
       case 'notes.read':
-        return bridge.notes.read(asPath(args[0]))
+        return bridge.notes.read(this.guardStorePath(instance, asPath(args[0]), 'read'))
       case 'notes.exists':
         return bridge.notes.exists(asPath(args[0]))
-      case 'notes.search':
-        return bridge.notes.search(asText(args[0], 500, 'Suchbegriff'))
+      case 'notes.search': {
+        const hits = await bridge.notes.search(asText(args[0], 500, 'Suchbegriff'))
+        return Array.isArray(hits) ? hits.filter((hit) => !this.storePathDenied(instance, String((hit as { path?: unknown } | null)?.path ?? ''), 'read')) : hits
+      }
       case 'notes.active':
         return bridge.notes.active()
       case 'notes.write':
-        await bridge.notes.write(asPath(args[0]), asText(args[1], ADDON_LIMITS.maxNoteBytes, 'Inhalt'))
+        await bridge.notes.write(this.guardStorePath(instance, asPath(args[0]), 'write'), asText(args[1], ADDON_LIMITS.maxNoteBytes, 'Inhalt'))
         return true
       case 'notes.append': {
-        const path = asPath(args[0])
+        const path = this.guardStorePath(instance, this.guardStorePath(instance, asPath(args[0]), 'read'), 'write')
         const addition = asText(args[1], ADDON_LIMITS.maxNoteBytes, 'Inhalt')
         const current = await bridge.notes.read(path)
         if (current.length + addition.length > ADDON_LIMITS.maxNoteBytes) throw new AddonApiError('E_TOO_LARGE', 'Die Notiz würde zu groß werden.')
@@ -640,11 +672,11 @@ export class AddonRuntime {
       case 'vault.createFolder':
         return bridge.vault.createFolder(asOptionalText(args[0], 1024), asOptionalText(args[1], 200))
       case 'vault.rename':
-        return bridge.vault.rename(asPath(args[0]), asText(args[1], 200, 'Name'))
+        return bridge.vault.rename(this.guardStorePath(instance, asPath(args[0]), 'write'), asText(args[1], 200, 'Name'))
       case 'vault.move':
-        return bridge.vault.move(asPath(args[0]), asOptionalText(args[1], 1024))
+        return bridge.vault.move(this.guardStorePath(instance, asPath(args[0]), 'write'), asOptionalText(args[1], 1024))
       case 'vault.trash':
-        await bridge.vault.trash(asPath(args[0]))
+        await bridge.vault.trash(this.guardStorePath(instance, asPath(args[0]), 'write'))
         return true
       case 'editor.getText':
         return bridge.editor.getText()
@@ -922,13 +954,22 @@ export class AddonRuntime {
   private async saveStorage(instance: Instance, next: Record<string, unknown>) {
     if (!this.port) throw new AddonApiError('E_HOST', 'Kein Speicher verfügbar.')
     const serialized = JSON.stringify(next)
-    if (serialized.length > ADDON_LIMITS.maxStorageBytes) throw new AddonApiError('E_TOO_LARGE', 'Der Add-on-Speicher ist auf 1 MB begrenzt.')
-    instance.storageCache = next
+    // The cap is in UTF-8 bytes, the same unit the main process enforces (MAX_DATA_BYTES in electron/addons.cjs).
+    if (new TextEncoder().encode(serialized).length > ADDON_LIMITS.maxStorageBytes) throw new AddonApiError('E_TOO_LARGE', 'Der Add-on-Speicher ist auf 1 MB begrenzt.')
     const port = this.port
-    instance.storageWrite = instance.storageWrite.then(() => port.writeData(instance.id, serialized)).catch((error) => {
-      this.log(instance.id, 'error', `Speicher konnte nicht geschrieben werden: ${error instanceof Error ? error.message : String(error)}`)
-    })
-    await instance.storageWrite
+    const write = instance.storageWrite.then(() => port.writeData(instance.id, serialized))
+    instance.storageWrite = write.then(() => undefined, () => undefined)
+    try {
+      await write
+    } catch (error) {
+      // A rejected write must reject the call; the cache never keeps a value that did not reach the disk.
+      const message = error instanceof Error ? error.message : String(error)
+      this.log(instance.id, 'error', `Speicher konnte nicht geschrieben werden: ${message}`)
+      instance.storageCache = null
+      instance.storageLoad = null
+      throw new AddonApiError('E_HOST', `Add-on-Speicher konnte nicht geschrieben werden: ${message}`)
+    }
+    instance.storageCache = next
   }
 
   /** Runs a command an add-on registered. Never throws; failures land in the log and a toast. */

@@ -53,6 +53,7 @@ const sanitize = (value) => {
     if (typeof page.text !== 'string' || page.text.length > MAX_PAGE_CHARS) return null
     // Additive `fullText` (the whole page when longer than `text`); malformed values are dropped, not fatal.
     const fullText = typeof page.fullText === 'string' && page.fullText.length > page.text.length && page.fullText.length <= MAX_FULL_CHARS && page.fullText.startsWith(page.text) ? page.fullText : undefined
+    const textComplete = page.textComplete === true ? true : undefined
     if (page.confidence !== undefined && !(typeof page.confidence === 'number' && page.confidence >= 0 && page.confidence <= 1)) return null
     if (page.rotation !== undefined && !ROTATIONS.has(page.rotation)) return null
     if (page.reason !== undefined && (typeof page.reason !== 'string' || page.reason.length > 120)) return null
@@ -62,6 +63,7 @@ const sanitize = (value) => {
       status: page.status,
       text: page.text,
       ...(fullText !== undefined ? { fullText } : {}),
+      ...(textComplete ? { textComplete } : {}),
       ...(page.confidence !== undefined ? { confidence: page.confidence } : {}),
       ...(page.rotation !== undefined ? { rotation: page.rotation } : {}),
       ...(page.reason !== undefined ? { reason: page.reason } : {}),
