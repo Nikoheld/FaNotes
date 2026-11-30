@@ -97,14 +97,24 @@ const cardIdFor = (front: string, used: Set<string>) => {
   return id.slice(0, 80)
 }
 
+/** Cheap text check (no parsing): whether a note can hold question, term or plate cards. */
+export const hasStudyCards = (markdown: string): boolean => (
+  markdown.includes('Lernfragen') || markdown.includes('fanotes-cards') || markdown.includes('fanotes-term') || markdown.includes('fanotes-plate')
+)
+
 /** Questions in the note, merged with a schedule already stored beside them. */
 export const cardsFromMarkdown = (markdown: string, now = new Date()): FlashCard[] => {
   const stored = parseStoredCards(markdown)
-  const byFront = new Map(stored.map((card) => [card.front, card]))
+  // Duplicate fronts are matched by occurrence order, so each keeps its own id and schedule.
+  const byFront = new Map<string, FlashCard[]>()
+  for (const card of stored) byFront.set(card.front, [...(byFront.get(card.front) ?? []), card])
+  const seenFront = new Map<string, number>()
   const used = new Set(stored.map((card) => card.id))
   const due = dayKey(now)
   const questions = questionBlocks(markdown).map((question): FlashCard => {
-    const existing = byFront.get(question.front)
+    const occurrence = seenFront.get(question.front) ?? 0
+    seenFront.set(question.front, occurrence + 1)
+    const existing = byFront.get(question.front)?.[occurrence]
     if (existing) return { ...existing, back: question.back || existing.back }
     return {
       id: cardIdFor(question.front, used),
@@ -225,8 +235,12 @@ export const splitTermDefinition = (selection: string): { front: string; back: s
 }
 
 /** A fill-in-the-blank card: the sentence around `selection` with the selection hidden; the answer shows it. */
-export const clozeFromSelection = (text: string, from: number, to: number): { front: string; back: string } | null => {
-  const picked = text.slice(from, to).trim()
+export const clozeFromSelection = (text: string, fromRaw: number, toRaw: number): { front: string; back: string } | null => {
+  const rawPicked = text.slice(fromRaw, toRaw)
+  // Spaces at the selection edges stay in the sentence: narrow the range to the picked words.
+  const from = fromRaw + (rawPicked.length - rawPicked.trimStart().length)
+  const to = Math.max(from, toRaw - (rawPicked.length - rawPicked.trimEnd().length))
+  const picked = text.slice(from, to)
   if (!picked || picked.length > 200 || /\n/u.test(picked)) return null
   const lineStart = text.lastIndexOf('\n', from - 1) + 1
   const lineEndRaw = text.indexOf('\n', to)
