@@ -30,7 +30,13 @@ const {
   pdfZoomModeForZoom,
   pdfZoomStep,
 } = await server.ssrLoadModule('/src/lib/pdfCamera.ts')
-const { PDF_PAGE_COLUMN_SELECTOR, centredScrollLeftForPage } = await server.ssrLoadModule('/src/lib/paperView.ts')
+const {
+  PAPER_CENTRED_ATTR,
+  PDF_PAGE_COLUMN_SELECTOR,
+  centredScrollLeftForPage,
+  paperSidewaysPanHeld,
+  syncPaperCentreHold,
+} = await server.ssrLoadModule('/src/lib/paperView.ts')
 
 // --- fit factors --------------------------------------------------------------
 // 1600px window: 1252px scroller, 820px page column (900px paper − 2 × 18px + border).
@@ -87,13 +93,45 @@ const widePlaneStays = centredScrollLeftForPage(
 )
 assert.equal(widePlaneStays, 240, 'a page wider than the window keeps its pan')
 
+// --- a held sheet takes no sideways pan ---------------------------------------
+{
+  const attributes = new Map()
+  let pageWidth = 574
+  const column = { getBoundingClientRect: () => ({ left: 400 - scroller.scrollLeft + 200, width: pageWidth }) }
+  const scroller = {
+    clientWidth: 1190,
+    scrollLeft: 200,
+    getBoundingClientRect: () => ({ left: 0 }),
+    querySelector: () => column,
+    getAttribute: (name) => attributes.get(name) ?? null,
+    setAttribute: (name, value) => attributes.set(name, value),
+    removeAttribute: (name) => attributes.delete(name),
+  }
+  assert.equal(paperSidewaysPanHeld(scroller), false, 'nothing is held before the sheet is measured')
+  assert.equal(syncPaperCentreHold(scroller, null, true), true)
+  assert.equal(attributes.get(PAPER_CENTRED_ATTR), '574')
+  assert.equal(scroller.scrollLeft, 292, 'a sheet that gets held is centred')
+  assert.equal(paperSidewaysPanHeld(scroller), true)
+  assert.equal(paperSidewaysPanHeld(scroller, 2), true, 'a pinch that keeps the sheet inside the window')
+  assert.equal(paperSidewaysPanHeld(scroller, 2.2), false, 'a pinch past the window pans again')
+  assert.equal(syncPaperCentreHold(scroller, null, false), false, 'a typed note at 100% pans freely')
+  assert.equal(attributes.has(PAPER_CENTRED_ATTR), false)
+  syncPaperCentreHold(scroller, null, true)
+  pageWidth = 1600
+  assert.equal(syncPaperCentreHold(scroller, null, true), false, 'a page wider than the window pans')
+  assert.equal(paperSidewaysPanHeld(scroller), false)
+}
+
 // --- wiring ------------------------------------------------------------------
 const here = dirname(fileURLToPath(import.meta.url))
 const pdfView = readFileSync(join(here, '../src/components/PdfNoteView.tsx'), 'utf8')
 const paperViewSource = readFileSync(join(here, '../src/lib/paperView.ts'), 'utf8')
 const paperViewUi = readFileSync(join(here, '../src/components/PaperView.tsx'), 'utf8')
 assert.match(paperViewSource, /PDF_PAGE_COLUMN_SELECTOR/, 'zoom centres the PDF page column, not the wide plane')
-assert.match(paperViewUi, /centrePageInViewportIfFits\(scroller, plane\)/, 'a pan while the sheet fits the window recentres it')
+assert.match(paperViewUi, /syncPaperCentreHold\(scroller, plane, true\)/, 'a scroll while the sheet fits the window keeps it centred')
+assert.match(paperViewUi, /if \(!sidewaysHeld\(\)\) root\.scrollLeft -= dx/u, 'two fingers do not pan a held sheet sideways')
+assert.match(paperViewUi, /if \(!sidewaysHeld\(\)\) root\.scrollLeft = left - step\.dx/u, 'nor does the coast after them')
+assert.match(readFileSync(join(here, '../src/components/DrawingBoard.tsx'), 'utf8'), /if \(dx && !paperSidewaysPanHeld\(scroller\)\) scroller\.scrollLeft -= dx/u, 'nor one finger in pen mode')
 assert.match(pdfView, /const camera = usePaperView\(\)/u, 'the PDF view reads the sheet camera')
 assert.match(pdfView, /style=\{\{ width: cameraHosted \? '100%' : `\$\{Math\.round\(appliedScale \* 100\)\}%` \}\}/u, 'camera-hosted column keeps its layout width (ink is 0–1 of the paper)')
 assert.match(pdfView, /if \(cam && autoFit\) \{/u, 'first open fits the column')
@@ -108,6 +146,7 @@ const paperView = readFileSync(join(here, '../src/components/PaperView.tsx'), 'u
 assert.match(paperView, /zoomTo: \(zoom: number, originClient\?: \{ x: number; y: number \}\) => void/u, 'camera exposes absolute zoom')
 assert.match(paperView, /setRecalled\(remembered !== null\)/u, 'camera reports whether a memory came back')
 const css = readFileSync(join(here, '../src/styles.css'), 'utf8')
+assert.match(css, /\.paper-view\.unified-note-view\[data-page-centred\] \{ overflow-x: hidden; \}/u, 'the wheel and native touch do not pan a held sheet sideways')
 assert.match(css, /\.unified-note-view\.is-pdf-note \.paper-sheet-plane \{\s*background: var\(--shell-bg-elevated\);/u, 'one stage colour around PDF pages')
 
 // A PDFium frame read from the pipe 64 KiB at a time used to be concatenated
