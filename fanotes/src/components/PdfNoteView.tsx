@@ -49,7 +49,7 @@ import { createPdfPagePainter, type PdfBasePaintInfo, type PdfPagePainter } from
 import { pdfHasOwnRotation, pdfViewRotation } from '../lib/pdfViewRotation'
 import type { PdfFrame } from '../lib/pdfFrame'
 import { spanRangesForQuotes, type PdfQuoteRef } from '../lib/pdfTextMarks'
-import { markedSpansInSelection, markSpanRange, pdfTextLeafSpans, type ErasedPdfMarkSpans } from '../lib/pdfMarkErase'
+import { markedSpansInSelection, paintPdfMarks, pdfTextLeafSpans, type ErasedPdfMarkSpans } from '../lib/pdfMarkErase'
 import { bindPdfTextSelection, releasePdfTextSelection } from '../lib/pdfTextSelection'
 import {
   PDF_FIT_GUTTER,
@@ -187,6 +187,13 @@ const knownPdfFrame = (path: string, mode: 'note' | 'legacy'): PdfFrame | null =
 /** True while the note's ink frame is the legacy one: pages are shown without their own /Rotate (see pdfFrame.ts). */
 const PdfFrameContext = createContext(false)
 
+/** Paints `quotes` onto a rendered text layer in place; true when any run changed. */
+const paintQuoteMarks = (textHost: HTMLElement, quotes: readonly PdfQuoteRef[]) => {
+  // Marked-content wrappers are spans too. Only the leaf runs carry the glyphs.
+  const spans = pdfTextLeafSpans(textHost)
+  return paintPdfMarks(spans, spanRangesForQuotes(spans.map((span) => span.textContent ?? ''), quotes))
+}
+
 function PdfPageCanvas({
   pdf,
   number,
@@ -218,6 +225,8 @@ function PdfPageCanvas({
   const detailBRef = useRef<HTMLCanvasElement>(null)
   const textRef = useRef<HTMLDivElement>(null)
   const textLayerRef = useRef<TextLayer | null>(null)
+  /** The text layer is fully rendered, so its highlights can be changed in place. */
+  const textReadyRef = useRef(false)
   const releaseTextSelectionRef = useRef<(() => void) | null>(null)
   const painterRef = useRef<PdfPagePainter | null>(null)
   const onReadyRef = useRef(onReady)
@@ -251,6 +260,7 @@ function PdfPageCanvas({
     releaseTextSelectionRef.current?.()
     releaseTextSelectionRef.current = null
     releasePdfTextSelection(textHost)
+    textReadyRef.current = false
     textHost.replaceChildren()
     const overlayScale = applyPdfTextOverlayScale(textHost, cssWidth, naturalWidth)
     const viewport = page.getViewport({ scale: overlayScale, rotation: pdfViewRotation(page, used, info.legacyFrame) })
@@ -278,13 +288,8 @@ function PdfPageCanvas({
     try {
       await layer.render()
       if (textLayerRef.current !== layer) return
-      // Marked-content wrappers are spans too. Only the leaf runs carry the glyphs.
-      const spans = pdfTextLeafSpans(textHost)
-      const marked = spanRangesForQuotes(spans.map((span) => span.textContent ?? ''), quotesRef.current)
-      spans.forEach((span, index) => {
-        const range = marked.get(index)
-        if (range) markSpanRange(span, range.from, range.to)
-      })
+      paintQuoteMarks(textHost, quotesRef.current)
+      textReadyRef.current = true
       releaseTextSelectionRef.current = bindPdfTextSelection(textHost)
       onTextLayerRef.current?.(number, textHost)
     } catch (error: unknown) {
@@ -323,6 +328,7 @@ function PdfPageCanvas({
       painter.dispose()
       try { textLayerRef.current?.cancel() } catch { /* ignore */ }
       textLayerRef.current = null
+      textReadyRef.current = false
       releaseTextSelectionRef.current?.()
       releaseTextSelectionRef.current = null
     }
@@ -335,13 +341,15 @@ function PdfPageCanvas({
     void paintTextLayer(info)
   }, [paintTextLayer, textEnabled])
 
-  // Marks arrive after the bitmap. Rebuild the text layer only, not the painter.
+  // Marks changed: repaint them on the standing text layer. A layer still being
+  // rendered picks up the latest marks itself.
   const quotesKey = quotes.map((entry) => `${entry.nth ?? ''}\u0002${entry.quote}`).join('\u0001')
   useEffect(() => {
-    const info = lastBaseRef.current
-    if (!textEnabledRef.current || !info) return
-    void paintTextLayer(info)
-  }, [paintTextLayer, quotesKey])
+    const textHost = textRef.current
+    if (!textHost || !textReadyRef.current) return
+    // Find in the PDF holds ranges into the runs that just changed.
+    if (paintQuoteMarks(textHost, quotesRef.current)) onTextLayerRef.current?.(number, textHost)
+  }, [number, quotesKey])
 
   useEffect(() => {
     let alive = true
@@ -1503,6 +1511,8 @@ export function PdfNoteView({
     const quote = window.getSelection()?.toString().replace(/\s+/gu, ' ').trim() ?? ''
     if (quote.length < 2) return
     onMarkSelection?.(quote, currentPage)
+    // The blue selection would cover the new highlight.
+    window.getSelection()?.removeAllRanges()
   }
   markSelectionRef.current = markSelection
   zoomKeyRef.current = (action) => { if (action === 'in') zoomIn(); else if (action === 'out') zoomOut(); else fitWidth() }

@@ -41,6 +41,41 @@ export const markSpanRange = (span: HTMLElement, from: number, to: number) => {
   span.classList.add('pdf-anchored-mark-partial')
 }
 
+/** The range each leaf span paints now, so new marks leave the unchanged runs alone. */
+const paintedSpanRanges = new WeakMap<HTMLElement, string>()
+
+const clearSpanMark = (span: HTMLElement) => {
+  span.classList.remove(PDF_MARK_SPAN_CLASS, 'pdf-anchored-mark-partial')
+  const part = span.querySelector(`.${PDF_MARK_PART_CLASS}`)
+  if (!part) return
+  part.replaceWith(...part.childNodes)
+  // Back to one text node: the next range is set on it, and find reads it whole.
+  span.normalize()
+}
+
+/**
+ * Brings the highlights of a built text layer to `ranges` (per leaf span index,
+ * see `spanRangesForQuotes`) in place. Rebuilding the layer instead would blank
+ * every highlight of the page until pdf.js has rendered it again.
+ * True when any run changed.
+ */
+export const paintPdfMarks = (
+  leaves: readonly HTMLElement[],
+  ranges: ReadonlyMap<number, { from: number; to: number }>,
+) => {
+  let changed = false
+  leaves.forEach((span, index) => {
+    const range = ranges.get(index)
+    const key = range ? `${range.from}:${range.to}` : ''
+    if ((paintedSpanRanges.get(span) ?? '') === key) return
+    changed = true
+    clearSpanMark(span)
+    if (range) markSpanRange(span, range.from, range.to)
+    paintedSpanRanges.set(span, key)
+  })
+  return changed
+}
+
 const pointToRect = (x: number, y: number, rect: ClientRect) => {
   const dx = Math.max(rect.left - x, 0, x - rect.right)
   const dy = Math.max(rect.top - y, 0, y - rect.bottom)
