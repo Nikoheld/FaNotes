@@ -3,6 +3,8 @@ import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { accountFromRequest } from './account-identity.mjs'
+import { RESERVED_USERNAMES } from './reserved-usernames.mjs'
+import { syncAccountGone } from './sync-api.mjs'
 
 // Public usernames and the activity overview. Not vault sync (/api/v1/sync)
 // and not a note share (/api/v1/share). The record is a name, the claim time,
@@ -18,12 +20,6 @@ const MAX_ACTIVE_DAYS = 1500
 const THEME_IDS = new Set(['dark', 'light', 'midnight', 'forest', 'aurora', 'sepia'])
 const HEX_COLOR = /^#[0-9a-f]{6}$/iu
 
-const RESERVED_USERNAMES = new Set([
-  'about', 'admin', 'api', 'assets', 'css', 'download', 'fanotes', 'favicon',
-  'help', 'index', 'js', 'login', 'me', 'notes', 'null', 'profile', 'public',
-  'robots', 'root', 'settings', 'share', 'static', 'support', 'undefined',
-  'user', 'users', 'viewer', 'www',
-])
 
 const rateWindows = new Map()
 let profileTail = Promise.resolve()
@@ -125,18 +121,68 @@ const readJsonBody = async (request) => {
   }
 }
 
+// Names that became reserved after someone already held a profile under them (the shared list is longer than
+// the one this server used to have). Such a profile keeps working; nobody can newly claim the name.
+const legacyReserved = new Set()
+const noteLegacyName = async (raw) => {
+  if (typeof raw !== 'string') return
+  const name = raw.trim().toLowerCase()
+  if (!RESERVED_USERNAMES.has(name) || legacyReserved.has(name) || !USERNAME_PATTERN.test(name)) return
+  if (await readRecord(name)) legacyReserved.add(name)
+}
+
 export const normalizeUsername = (raw) => {
   if (typeof raw !== 'string') return null
   const name = raw.trim().toLowerCase()
-  if (!USERNAME_PATTERN.test(name) || RESERVED_USERNAMES.has(name)) return null
+  if (!USERNAME_PATTERN.test(name) || (RESERVED_USERNAMES.has(name) && !legacyReserved.has(name))) return null
   return name
 }
+
+const removeRecordFiles = async (username, record) => {
+  if (typeof record?.ownerId === 'string' && OWNER_PATTERN.test(record.ownerId) && await readOwnerName(record.ownerId) === username) {
+    await fs.rm(ownerPath(record.ownerId), { force: true })
+  }
+  await fs.rm(namePath(username), { force: true })
+}
+
+/** Account deletion: the account's profile record goes (public page, username claim and owner link with it). */
+export const removeAccountProfile = (accountId) => withProfileLock(async () => {
+  if (!OWNER_PATTERN.test(String(accountId || ''))) return
+  let names = []
+  try { names = await fs.readdir(namesDir()) } catch { return }
+  for (const file of names) {
+    if (!file.endsWith('.json')) continue
+    const username = file.slice(0, -'.json'.length)
+    if (!USERNAME_PATTERN.test(username)) continue
+    const record = await readRecord(username)
+    if (record?.accountId === accountId) await removeRecordFiles(username, record)
+  }
+})
+
+/** Startup heal: profiles and claims of accounts that were deleted before the hook removed them. */
+export const sweepOrphanProfiles = () => withProfileLock(async () => {
+  let names = []
+  try { names = await fs.readdir(namesDir()) } catch { return 0 }
+  let removed = 0
+  for (const file of names) {
+    if (!file.endsWith('.json')) continue
+    const username = file.slice(0, -'.json'.length)
+    if (!USERNAME_PATTERN.test(username)) continue
+    const record = await readRecord(username)
+    if (OWNER_PATTERN.test(String(record?.accountId || '')) && await syncAccountGone(record.accountId)) {
+      await removeRecordFiles(username, record)
+      removed += 1
+    }
+  }
+  return removed
+})
 
 /**
  * True when `ownerId` is the secret that claimed `username` (the profile's owner). Lets other parts of the
  * site (an editable share's editor list) trust a username without an account or e-mail.
  */
 export const verifyProfileOwner = async (username, ownerId) => {
+  await noteLegacyName(username)
   const name = normalizeUsername(username)
   if (!name || typeof ownerId !== 'string' || !OWNER_PATTERN.test(ownerId)) return false
   const record = await readRecord(name)
@@ -266,6 +312,11 @@ const isReleasableClaim = (record) => !record.accountId && record.public !== tru
 const claimRecord = async (raw, account = null) => {
   const { ownerId, username } = requireOwner(raw)
   let existing = await readRecord(username)
+  // A claim whose account was deleted (before deletion removed profiles) belongs to nobody: free the name.
+  if (existing && existing.accountId && existing.accountId !== account?.id && existing.ownerId !== ownerId && await syncAccountGone(existing.accountId)) {
+    await removeRecordFiles(username, existing)
+    existing = null
+  }
   if (existing && !ownsRecord(existing, ownerId, account)) {
     // An account's username wins over a bare device claim that never published anything (a pre-claimed name).
     // A published profile, or one linked to another account, is kept: that needs its secret.
@@ -388,11 +439,12 @@ const writeJson = (response, status, value, extraHeaders = {}) => {
   response.end(body)
 }
 
-const usernameFromGet = (pathname) => {
+const usernameFromGet = async (pathname) => {
   const match = /^\/api\/v1\/profile\/([^/]+)$/u.exec(pathname)
   if (!match) return ''
   let decoded = match[1]
   try { decoded = decodeURIComponent(match[1]) } catch { return '' }
+  await noteLegacyName(decoded)
   return normalizeUsername(decoded) || ''
 }
 
@@ -442,6 +494,7 @@ export const handleProfileRequest = async (request, response, url) => {
     if (request.method === 'PUT' && pathname === '/api/v1/profile') {
       rateLimit(`profile-put:${clientAddress(request)}`, 60, 60_000)
       const raw = await readJsonBody(request)
+      await noteLegacyName(raw?.username)
       const action = raw?.action
       const account = raw?.viaAccount === true ? requireAccount(raw, await accountFromRequest(request), normalizeUsername(raw.username)) : null
       const record = await withProfileLock(async () => {
@@ -458,7 +511,7 @@ export const handleProfileRequest = async (request, response, url) => {
 
     if ((request.method === 'GET' || request.method === 'HEAD') && pathname.startsWith('/api/v1/profile/')) {
       rateLimit(`profile-get:${clientAddress(request)}`, 120, 60_000)
-      const username = usernameFromGet(pathname)
+      const username = await usernameFromGet(pathname)
       if (!username) {
         writeJson(response, 404, { public: false })
         return true
