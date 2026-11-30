@@ -31,7 +31,7 @@ try {
   assert.match(read('src/App.tsx'), /settingsAfterFullReset\(previous/u)
   console.log('ok   SU1 two-step confirm')
 
-  assert.match(read('src/App.tsx'), /syncState\.vaultSync === false \? 'Cloud-Sync aus' : 'Synchron'/u)
+  assert.match(read('src/App.tsx'), /syncState\.status === 'idle' && syncState\.vaultSync === false \? 'Cloud-Sync aus' : syncState\.status === 'paused' \? 'Sync pausiert' : 'Synchron'/u)
   console.log('ok   SU3 chip says Cloud-Sync aus')
 
   const page = read('src/components/SyncConflictsPage.tsx')
