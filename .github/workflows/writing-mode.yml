@@ -36,6 +36,12 @@ on:
       - 'fanotes/scripts/check-html-paste.mjs'
       - 'fanotes/scripts/check-vault-stats.mjs'
       - 'fanotes/scripts/check-search-excerpt.mjs'
+      - 'fanotes/scripts/check-transcript-update.mjs'
+      - 'fanotes/src/lib/transcriptUpdate.ts'
+      - 'fanotes/src/lib/marginTranscript.ts'
+      - 'fanotes/src/lib/searchInkAnchor.ts'
+      - 'fanotes/src/lib/mathInkSelection.ts'
+      - 'fanotes/electron/search-ink.cjs'
       - 'fanotes/scripts/check-writing*.mjs'
       - 'fanotes/scripts/check-bughunt-3-app*.mjs'
       - 'fanotes/scripts/check-pwa-sw.mjs'
@@ -99,6 +105,7 @@ jobs:
       - run: node scripts/check-html-paste.mjs
       - run: node scripts/check-vault-stats.mjs
       - run: node scripts/check-search-excerpt.mjs
+      - run: node scripts/check-transcript-update.mjs
 
   kotlin:
     runs-on: ubuntu-24.04

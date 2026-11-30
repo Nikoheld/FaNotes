@@ -37,10 +37,20 @@ const gap = (firstStart: number, firstEnd: number, secondStart: number, secondEn
 const boundsFor = (stroke: Stroke, width: number, height: number): PixelBounds | null => {
   if (!stroke.points.length) return null
   const padding = Math.max(1, stroke.baseWidth / 2)
-  const left = Math.min(...stroke.points.map((point) => point.x * width)) - padding
-  const right = Math.max(...stroke.points.map((point) => point.x * width)) + padding
-  const top = Math.min(...stroke.points.map((point) => point.y * height)) - padding
-  const bottom = Math.max(...stroke.points.map((point) => point.y * height)) + padding
+  let minX = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  for (const point of stroke.points) {
+    if (point.x < minX) minX = point.x
+    if (point.x > maxX) maxX = point.x
+    if (point.y < minY) minY = point.y
+    if (point.y > maxY) maxY = point.y
+  }
+  const left = minX * width - padding
+  const right = maxX * width + padding
+  const top = minY * height - padding
+  const bottom = maxY * height + padding
   return {
     left,
     right,

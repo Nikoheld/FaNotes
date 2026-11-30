@@ -18,6 +18,7 @@ import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { scrubText } from './diagnostics-api.mjs'
 import { authenticateSyncRequest } from './sync-api.mjs'
+import { publicFailure } from './public-error.mjs'
 
 export const REQUESTS_MAX_BODY_BYTES = 3_600_000
 export const REQUESTS_MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024
@@ -333,7 +334,7 @@ export const createWorkRequestsHandler = (store, options = {}) => {
   // Returns the account id, or null when the session is valid but the account is no owner.
   const ownerAccount = async (request) => {
     let auth
-    try { auth = await authenticate(request) } catch (error) { fail(Number(error?.status) || 401, error?.message || 'Bitte erneut anmelden.') }
+    try { auth = await authenticate(request) } catch (error) { const failure = publicFailure(error, 'work-requests'); fail(failure.status, failure.message) }
     const id = auth?.account?.id
     return typeof id === 'string' && owners().has(id) ? id : null
   }
@@ -518,7 +519,8 @@ export const createWorkRequestsHandler = (store, options = {}) => {
       } else fail(404, 'Nicht gefunden.')
     } catch (error) {
       if (response.headersSent) { response.end(); return true }
-      writeJson(response, Number(error?.status) || 400, { error: error?.message || 'Ungültige Anfrage.' })
+      const failure = publicFailure(error, 'work-requests')
+      writeJson(response, failure.status, { error: failure.message })
     }
     return true
   }

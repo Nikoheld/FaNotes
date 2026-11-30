@@ -2355,7 +2355,11 @@ html.is-suppress-chrome-select :is(.ribbon, .tabs-bar, .editor-toolbar, .pdf-not
   gap: 6px;
 }
 .pdf-note-zoom button { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.pdf-note-zoom button[title="Zoom zurücksetzen"] { min-width: 52px; }
+.pdf-note-zoom button.pdf-zoom-button { min-width: 52px; }
+.pdf-zoom-menu { position: fixed; z-index: 3000; display: grid; min-width: 84px; padding: 4px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--panel-strong); box-shadow: var(--shadow); color: var(--text); }
+.pdf-zoom-menu button { height: 26px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 12px; text-align: left; font-variant-numeric: tabular-nums; cursor: pointer; }
+.pdf-zoom-menu button:hover { background: var(--panel-hover); }
+.pdf-zoom-menu button.is-active { color: var(--accent); font-weight: 600; }
 .pdf-note-identity { flex: 1 1 160px; }
 .pdf-note-identity svg { flex: none; color: var(--paper-accent-readable); }
 .pdf-note-identity strong { overflow: hidden; max-width: 220px; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }

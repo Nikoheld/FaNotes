@@ -943,6 +943,8 @@
   var live = null
   var WATCH_RETRY_MIN_MS = 1000
   var WATCH_RETRY_MAX_MS = 30000
+  // The server answers a watch within about 25 s; a request that is silent for longer is dead (half-open link).
+  var WATCH_TIMEOUT_MS = 45000
   var FALLBACK_POLL_MS = 5000
 
   function revisionOf(body) {
@@ -991,7 +993,9 @@
       ? '/api/v1/share/' + id
       : '/api/v1/share/' + id + '/watch?rev=' + live.payload.revision
     live.inFlight = true
-    fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' })
+    var controller = typeof AbortController === 'function' ? new AbortController() : null
+    var cutoff = controller ? window.setTimeout(function () { controller.abort() }, WATCH_TIMEOUT_MS) : 0
+    fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store', signal: controller ? controller.signal : undefined })
       .then(function (response) {
         if (response.status === 410) return { stopped: true }
         if (!live.fallback && (response.status === 404 || response.status === 405 || response.status === 400)) {
@@ -1003,6 +1007,7 @@
         return response.json()
       })
       .then(function (body) {
+        window.clearTimeout(cutoff)
         live.inFlight = false
         if (!live || live.stopped) return
         if (body && body.retryNow) { scheduleWatch(0); return }
@@ -1037,6 +1042,7 @@
         scheduleWatch(live.fallback ? FALLBACK_POLL_MS : 0)
       })
       .catch(function () {
+        window.clearTimeout(cutoff)
         if (!live) return
         live.inFlight = false
         scheduleWatch(live.retry)
@@ -1070,7 +1076,9 @@
   }
   var params = new URLSearchParams(location.search)
   var inline = params.get('payload')
-  if (inline) {
+  // ?payload= is a test hook: on a real origin it would let a link render any content on a trusted page.
+  var localHost = /^(localhost|127\.0\.0\.1|\[::1\])$/u.test(location.hostname)
+  if (inline && localHost) {
     try { showPayload(JSON.parse(decodeURIComponent(inline))); return } catch (error) { /* fetch the id */ }
   }
   var id = params.get('id') || ''
