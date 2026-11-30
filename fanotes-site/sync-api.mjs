@@ -28,6 +28,7 @@ import { dirname, resolve, sep } from 'node:path'
 import { languageForRequest, localizeText } from './i18n.mjs'
 import { hashFile, inspectSyncAccount } from './sync-integrity.mjs'
 import { handleUserShareRoute, removeAccountShares } from './user-shares.mjs'
+import { RESERVED_USERNAMES } from './reserved-usernames.mjs'
 
 const syncRoot = () => resolve(process.env.FANOTES_SYNC_DIR || '/var/lib/fanotes-sync')
 let onAccountDeleted = async () => {}
@@ -44,6 +45,17 @@ export const syncAccountExists = async (accountId) => {
     return stat.isFile()
   } catch {
     return false
+  }
+}
+/** True only when the accounts directory is readable and this account's record is definitely absent (never on a transient fault). */
+export const syncAccountGone = async (accountId) => {
+  if (!ACCOUNT_ID_PATTERN.test(String(accountId || ''))) return false
+  try {
+    if (!(await fs.stat(safeJoin(syncRoot(), 'accounts'))).isDirectory()) return false
+    await fs.stat(safeJoin(syncRoot(), 'accounts', accountId, 'account.json'))
+    return false
+  } catch (error) {
+    return error?.code === 'ENOENT' && await fs.stat(safeJoin(syncRoot(), 'accounts')).then((stat) => stat.isDirectory(), () => false)
   }
 }
 const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch'
@@ -178,14 +190,14 @@ const normalizeEmail = (raw) => {
 }
 
 const USERNAME_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{1,30})[A-Za-z0-9]$/u
-const RESERVED_USERNAMES = new Set(['admin', 'administrator', 'root', 'fanotes', 'support', 'system', 'staff', 'team', 'help', 'null', 'undefined', 'api', 'www', 'security', 'abuse', 'postmaster', 'webmaster', 'kanti', 'moderator', 'owner'])
 
 /** A FaNotes username: 3 to 32 ASCII letters, digits and . _ - (no doubled separators). Unique ignoring case; `key` is the lowercase form. */
-export const parseUsername = (raw) => {
+export const parseUsername = (raw, { allowReserved = false } = {}) => {
   const display = String(raw ?? '').trim().normalize('NFKC')
   if (!USERNAME_PATTERN.test(display) || /[._-]{2}/u.test(display)) fail(400, 'Der Benutzername braucht 3 bis 32 Zeichen: Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich.')
   const key = display.toLowerCase()
-  if (RESERVED_USERNAMES.has(key)) fail(400, 'Dieser Benutzername ist nicht verfügbar.')
+  // A reserved name cannot be taken any more, but an account that already holds it must still find itself (login, lookups).
+  if (!allowReserved && RESERVED_USERNAMES.has(key)) fail(400, 'Dieser Benutzername ist nicht verfügbar.')
   return { display, key }
 }
 
@@ -201,7 +213,7 @@ const parseIdentifier = (body) => {
   const email = typeof body.email === 'string' && body.email.trim() ? body.email : identifier.includes('@') ? identifier : ''
   if (email) return { kind: 'email', value: normalizeEmail(email) }
   const username = typeof body.username === 'string' && body.username.trim() ? body.username : identifier
-  return { kind: 'username', value: parseUsername(username).key }
+  return { kind: 'username', value: parseUsername(username, { allowReserved: true }).key }
 }
 
 const parseAuthKey = (raw) => {
@@ -1991,7 +2003,17 @@ const handlePutFile = async (request, response, auth, fileId) => {
   const meta = parseMeta(request)
   const declaredSha = request.headers['x-fanotes-sha256']
   if (typeof declaredSha !== 'string' || !FILE_ID_PATTERN.test(declaredSha)) fail(400, 'Die Prüfsumme der Datei fehlt.')
-  const incoming = await spoolUpload(safeJoin(accountDirectory(auth.account.id), 'incoming'), request, MAX_BLOB_BYTES)
+  let incoming
+  try {
+    incoming = await spoolUpload(safeJoin(accountDirectory(auth.account.id), 'incoming'), request, MAX_BLOB_BYTES)
+  } catch (error) {
+    // The account was deleted while the body arrived: the spool had nowhere to go. Say so, and leave no directory behind.
+    if (await syncAccountGone(auth.account.id)) {
+      await removeOrphanAccountDirectory(auth.account.id)
+      fail(401, 'Bitte erneut anmelden.')
+    }
+    throw error
+  }
   let committed = false
   try {
     if (incoming.size < 28) fail(400, 'Der verschlüsselte Inhalt ist zu kurz.')
@@ -1999,6 +2021,8 @@ const handlePutFile = async (request, response, auth, fileId) => {
     const blank = headerFlag(request.headers['x-fanotes-blank'])
     const clear = request.headers['x-fanotes-clear'] === '1'
     await withAccountLock(auth.account.id, async () => {
+    // The upload was spooled before this lock. A delete may have run in between: never write into (or recreate) that account.
+    if (!await loadAccountById(auth.account.id)) fail(401, 'Bitte erneut anmelden.')
     const table = await loadTable(auth.account.id)
     let current = table.entries.get(fileId)
     const settled = await settleDivergentLiveBlob(auth.account.id, table, fileId, current, {
@@ -2070,11 +2094,26 @@ const handlePutFile = async (request, response, auth, fileId) => {
   })
   } finally {
     if (!committed) {
-      await fs.rm(incoming.path, { force: true })
-      // The spool was not stored as the note. Dropping the name has to be
-      // durable, or a crash brings that file back.
-      await syncDirectory(dirname(incoming.path))
+      try {
+        await fs.rm(incoming.path, { force: true })
+        // The spool was not stored as the note. Dropping the name has to be
+        // durable, or a crash brings that file back.
+        await syncDirectory(dirname(incoming.path))
+      } catch (error) {
+        // A deleted account's directory is already gone; anything else is a real fault.
+        if (!await syncAccountGone(auth.account.id)) throw error
+      }
+      await removeOrphanAccountDirectory(auth.account.id)
     }
+  }
+}
+
+/** What a deleted account's racing upload leaves behind (accounts/<id>/incoming and the like) holds no account record: remove it. */
+const removeOrphanAccountDirectory = async (accountId) => {
+  try {
+    if (await syncAccountGone(accountId)) await fs.rm(accountDirectory(accountId), { recursive: true, force: true })
+  } catch (error) {
+    console.warn('Sync orphan account directory cleanup failed:', error?.code ?? 'unknown')
   }
 }
 
@@ -2833,7 +2872,7 @@ export const handleSyncRequest = async (request, response, url) => {
           sendJson: (status, body, extra) => sendJson(request, response, status, body, extra),
           baseHeaders: () => baseHeaders(request),
           loadAccountById,
-          loadAccountByUsername: async (name) => { try { return await loadAccountByUsername(parseUsername(name).key) } catch { return null } },
+          loadAccountByUsername: async (name) => { try { return await loadAccountByUsername(parseUsername(name, { allowReserved: true }).key) } catch { return null } },
           syncRoot,
           safeJoin,
           atomicWrite,
