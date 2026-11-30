@@ -1845,31 +1845,60 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun moveEntry(path: String, destFolder: String) {
+        viewModelScope.launch { moveEntryNow(path, destFolder) }
+    }
+
+    private suspend fun moveEntryNow(path: String, destFolder: String): Boolean {
+        if (open.value?.path?.let { isSelfOrInside(it, path) } == true) saveNow()
+        val next = try {
+            withContext(Dispatchers.IO) { graph.store.moveEntry(path, destFolder) }
+        } catch (error: Exception) {
+            message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Verschieben ist fehlgeschlagen.")
+            return false
+        }
+        if (next != path) {
+            graph.engine.markDeleted(path)
+            moveReferences(path, next)
+        }
+        loadTree()
+        return true
+    }
+
+    /** Moves every picked entry (notes inside a picked folder travel with it) one after the other. */
+    fun moveEntries(paths: Collection<String>, destFolder: String) {
+        val roots = ch.fasrv.fanotes.desk.treeSelectionRoots(paths.toSet())
+            .filter { ch.fasrv.fanotes.desk.bulkMoveNeeded(it, destFolder) && !isSelfOrInside(destFolder, it) }
+        if (roots.isEmpty()) return
         viewModelScope.launch {
-            if (open.value?.path?.let { isSelfOrInside(it, path) } == true) saveNow()
-            val next = try {
-                withContext(Dispatchers.IO) { graph.store.moveEntry(path, destFolder) }
-            } catch (error: Exception) {
-                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Verschieben ist fehlgeschlagen.")
-                return@launch
+            var moved = 0
+            for (path in roots) if (moveEntryNow(path, destFolder)) moved += 1 else break
+            if (moved > 0) {
+                if (destFolder.isNotEmpty()) {
+                    val opened = toggleExpandedFolder(expandedFolders.value, destFolder, forceOpen = true)
+                    if (opened != expandedFolders.value) {
+                        expandedFolders.value = opened
+                        persistExpandedFolders()
+                    }
+                }
+                message.value = ch.fasrv.fanotes.desk.bulkMoveNotice(moved)
             }
-            if (next != path) {
-                graph.engine.markDeleted(path)
-                moveReferences(path, next)
-            }
-            loadTree()
         }
     }
 
     fun delete(path: String) {
-        viewModelScope.launch {
+        viewModelScope.launch { trashNow(path, announce = true) }
+    }
+
+    /** Moves one entry to the trash; false when saving or trashing failed (a message is set). */
+    private suspend fun trashNow(path: String, announce: Boolean): Boolean {
+        run {
             if (open.value?.path?.let { isSelfOrInside(it, path) } == true) {
                 try {
                     saveNow()
                 } catch (error: Exception) {
                     undoTrash.value = null
                     message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Verschieben abgebrochen: die letzten Änderungen konnten nicht gespeichert werden.")
-                    return@launch
+                    return false
                 }
             }
             if (splitPath.value?.let { isSelfOrInside(it, path) } == true) {
@@ -1878,7 +1907,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (error: Exception) {
                     undoTrash.value = null
                     message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Verschieben abgebrochen: die letzten Änderungen konnten nicht gespeichert werden.")
-                    return@launch
+                    return false
                 }
             }
             val item = try {
@@ -1888,7 +1917,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             } catch (error: Exception) {
                 undoTrash.value = null
                 message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, "Der Eintrag konnte nicht in den Papierkorb verschoben werden.")
-                return@launch
+                return false
             }
             graph.engine.markDeleted(path)
             detachTrashed(path)
@@ -1906,9 +1935,34 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             graph.engine.notifyLocalChange()
             persistWorkspace()
             if (trashOpen.value) trashItems.value = withContext(Dispatchers.IO) { graph.store.listTrash() }
-            undoTrash.value = item
-            message.value = ch.fasrv.fanotes.vault.TRASH_NOTICE
+            if (announce) {
+                undoTrash.value = item
+                message.value = ch.fasrv.fanotes.vault.TRASH_NOTICE
+            }
         }
+        return true
+    }
+
+    /** Trashes every picked entry. One notice for the batch; the trash dialog restores them. */
+    fun deleteEntries(paths: Collection<String>) {
+        val roots = ch.fasrv.fanotes.desk.treeSelectionRoots(paths.toSet())
+        if (roots.isEmpty()) return
+        viewModelScope.launch {
+            var done = 0
+            for (path in roots) if (trashNow(path, announce = false)) done += 1 else break
+            if (done > 0) {
+                undoTrash.value = null
+                message.value = ch.fasrv.fanotes.desk.bulkTrashNotice(done)
+            }
+        }
+    }
+
+    fun askDeleteEntries(paths: Collection<String>) {
+        val roots = ch.fasrv.fanotes.desk.treeSelectionRoots(paths.toSet())
+        if (roots.isEmpty()) return
+        askConfirm(
+            ch.fasrv.fanotes.desk.PendingConfirm("In den Papierkorb", ch.fasrv.fanotes.desk.bulkDeleteMessage(roots.size), "Verschieben"),
+        ) { deleteEntries(roots) }
     }
 
     private fun detachTrashed(path: String) {

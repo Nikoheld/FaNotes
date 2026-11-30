@@ -13,6 +13,8 @@ export type ExportDialogProps = {
   project: StorySource
   /** The chapter (or part) at the caret, for "current chapter". */
   currentChapter?: { id: string; title: string } | null
+  /** The scene at the caret, for "current scene". */
+  currentScene?: { id: string; title: string } | null
   /** The editor's measurer, hyphenators and layout, so the PDF matches the screen exactly. */
   measurer?: TextMeasurer
   hyphenators?: Partial<Record<string, Hyphenator | null>>
@@ -42,8 +44,8 @@ const FORMATS: Array<{ id: ExportFormat; label: string; hint: () => string }> = 
 ]
 
 export function ExportDialog(props: ExportDialogProps) {
-  const [format, setFormat] = useState<ExportFormat>('pdf')
-  const [scope, setScope] = useState<'book' | 'chapter'>('book')
+  const [format, setFormat] = useState<ExportFormat>(() => { try { const saved = localStorage.getItem('fanotes.writing.exportFormat'); return FORMATS.some((entry) => entry.id === saved) ? saved as ExportFormat : 'pdf' } catch { return 'pdf' } })
+  const [chosenScope, setScope] = useState<'book' | 'chapter' | 'scene'>(() => { try { const saved = localStorage.getItem('fanotes.writing.exportScope'); return saved === 'chapter' || saved === 'scene' ? saved : 'book' } catch { return 'book' } })
   const [notes, setNotes] = useState<NotesPlacement>('footnotes')
   const [sceneTitles, setSceneTitles] = useState(false)
   const [comments, setComments] = useState(true)
@@ -52,6 +54,8 @@ export function ExportDialog(props: ExportDialogProps) {
   const [error, setError] = useState('')
   const abort = useRef<AbortController | null>(null)
   const busy = progress !== null
+  // A remembered scope that does not exist here (no chapter at the caret) falls back to the whole book.
+  const scope = chosenScope === 'scene' && !props.currentScene ? 'book' : chosenScope === 'chapter' && !props.currentChapter ? 'book' : chosenScope
   const run = async () => {
     setError('')
     setProgress(0)
@@ -59,8 +63,9 @@ export function ExportDialog(props: ExportDialogProps) {
     abort.current = controller
     try {
       const result = await exportStory(props.project, format, {
-        scope,
+        scope: scope === 'book' ? 'book' : 'chapter',
         ...(scope === 'chapter' && props.currentChapter ? { chapterId: props.currentChapter.id } : {}),
+        ...(scope === 'scene' && props.currentScene ? { chapterId: props.currentScene.id } : {}),
         notes,
         sceneTitles,
         comments,
@@ -72,6 +77,7 @@ export function ExportDialog(props: ExportDialogProps) {
         onProgress: setProgress,
       })
       await (props.onSave ?? downloadExport)(result)
+      try { localStorage.setItem('fanotes.writing.exportFormat', format); localStorage.setItem('fanotes.writing.exportScope', scope) } catch { /* private mode */ }
       props.onClose()
     } catch (failure) {
       if (!(failure instanceof ExportCancelled)) setError(failure instanceof Error ? failure.message : String(failure))
@@ -113,9 +119,10 @@ export function ExportDialog(props: ExportDialogProps) {
         <p className="wm-export-hint">{current.hint()}</p>
         <div className="wm-export-options">
           <label className="wm-export-field">{L('Umfang', 'Scope')}
-            <select value={scope} disabled={busy} onChange={(event) => setScope(event.target.value as 'book' | 'chapter')}>
+            <select value={scope} disabled={busy} onChange={(event) => setScope(event.target.value as 'book' | 'chapter' | 'scene')}>
               <option value="book">{L('Ganzes Buch', 'Whole book')}</option>
               <option value="chapter" disabled={!props.currentChapter}>{props.currentChapter ? `${L('Aktuelles Kapitel', 'Current chapter')}: ${props.currentChapter.title}` : L('Aktuelles Kapitel', 'Current chapter')}</option>
+              <option value="scene" disabled={!props.currentScene}>{props.currentScene ? `${L('Aktuelle Szene', 'Current scene')}: ${props.currentScene.title}` : L('Aktuelle Szene', 'Current scene')}</option>
             </select>
           </label>
           {format !== 'txt' && (

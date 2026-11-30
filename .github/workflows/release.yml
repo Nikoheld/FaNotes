@@ -30,8 +30,33 @@ env:
   CI: 'true'
 
 jobs:
+  card-gate:
+    # A stable tag pushed directly bypasses version.yml, so repeat its "Was ist neu" card check before anything is built.
+    name: Check the "Was ist neu" card
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Check the cards (no drafts, card present for a stable version)
+        working-directory: fanotes
+        env:
+          # Calls pass the version; tag pushes use the tag name. Other runs (manual dispatch from a branch) have neither.
+          RELEASE_VERSION: ${{ inputs.version || (github.ref_type == 'tag' && github.ref_name) || '' }}
+        run: |
+          node --experimental-strip-types scripts/check-whats-new.mjs --release
+          RELEASE_VERSION="${RELEASE_VERSION#v}"
+          # Same rule as version.yml: only a version without a suffix (no beta/alpha/nightly) is a stable release.
+          if [ -n "$RELEASE_VERSION" ] && ! printf '%s' "$RELEASE_VERSION" | grep -q -- '-'; then
+            test -f "resources/whats-new/$RELEASE_VERSION.json" || { echo "Missing resources/whats-new/$RELEASE_VERSION.json for a stable release"; exit 1; }
+          fi
+
   platform-plan:
     name: Select platform builds
+    needs: card-gate
     runs-on: ubuntu-24.04
     outputs:
       linux: ${{ steps.plan.outputs.linux }}

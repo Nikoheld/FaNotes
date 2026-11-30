@@ -9105,41 +9105,60 @@ fun PdfSearchBar(model: FaNotesViewModel) {
     androidx.compose.runtime.LaunchedEffect(focusToken) {
         if (focusToken > 0) runCatching { searchFocus.requestFocus() }
     }
+    var excerptsOpen by remember { mutableStateOf(false) }
     val status = when {
         busy -> "Sucht …"
         query.trim().isEmpty() -> ""
         hits.isEmpty() -> "Keine Treffer"
         else -> "${index + 1} / ${hits.size}"
     }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
+    // One slim row like the note find bar; the hit list opens on demand so the page keeps its height.
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().height(44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            FindField(
                 query,
                 { model.updatePdfSearch(it) },
-                modifier = Modifier.weight(1f).focusRequester(searchFocus),
-                singleLine = true,
-                label = { Text(ui("Im PDF suchen …")) },
+                "Im PDF suchen …",
+                modifier = Modifier.weight(1f).focusRequester(searchFocus).onPreviewKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown && event.key == Key.Escape) {
+                        if (query.isNotEmpty()) model.updatePdfSearch("") else model.openEditorMenu(null)
+                        true
+                    } else if (event.type == KeyEventType.KeyDown && (event.key == Key.Enter || event.key == Key.NumPadEnter) && hits.isNotEmpty()) {
+                        model.stepPdfSearch(if (event.isShiftPressed) -1 else 1)
+                        true
+                    } else {
+                        false
+                    }
+                },
+                onAction = { if (hits.isNotEmpty()) model.stepPdfSearch(1) },
             )
-            if (status.isNotEmpty()) {
-                Text(ui(status), fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+            if (status.isNotEmpty()) Text(ui(status), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp))
+            FindIcon(Icons.Filled.KeyboardArrowUp, "Vorheriger Treffer", enabled = hits.isNotEmpty()) { model.stepPdfSearch(-1) }
+            FindIcon(Icons.Filled.KeyboardArrowDown, "Nächster Treffer", enabled = hits.isNotEmpty()) { model.stepPdfSearch(1) }
+            FindIcon(Icons.AutoMirrored.Filled.List, "Treffer anzeigen", enabled = hits.isNotEmpty(), on = excerptsOpen) { excerptsOpen = !excerptsOpen }
+            FindIcon(Icons.Filled.Close, "Schließen") {
+                model.updatePdfSearch("")
+                model.openEditorMenu(null)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { model.stepPdfSearch(-1) }, enabled = hits.isNotEmpty()) { Text(ui("Vorheriger Treffer")) }
-            TextButton(onClick = { model.stepPdfSearch(1) }, enabled = hits.isNotEmpty()) { Text(ui("Nächster Treffer")) }
-        }
-        val windowStart = (index - 2).coerceAtLeast(0)
-        hits.drop(windowStart).take(6).forEachIndexed { offset, hit ->
-            val hitIndex = windowStart + offset
-            val selected = hitIndex == index
-            Text(
-                "S. ${hit.page}  ${hit.excerpt}",
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                modifier = Modifier.fillMaxWidth().clickable { model.showPdfSearchHit(hitIndex) }.padding(vertical = 2.dp),
-            )
+        if (excerptsOpen && hits.isNotEmpty()) {
+            val windowStart = (index - 2).coerceAtLeast(0)
+            hits.drop(windowStart).take(6).forEachIndexed { offset, hit ->
+                val hitIndex = windowStart + offset
+                val selected = hitIndex == index
+                Text(
+                    "S. ${hit.page}  ${hit.excerpt}",
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth().clickable { model.showPdfSearchHit(hitIndex) }.padding(vertical = 2.dp),
+                )
+            }
         }
     }
 }
