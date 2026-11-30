@@ -5,7 +5,7 @@ export type NoteFacts = {
   words: number
   ink: boolean
   /** `dueDays` (ISO days) lets the aggregate recount "due" after midnight without re-reading the note. */
-  cards: { total: number; due: number; dueDays?: string[]; reviewed: number; reps: number; lapses: number } | null
+  cards: { total: number; due: number; dueDays?: string[]; reviewed: number; reps: number; lapses: number; correct?: number; answered?: number } | null
   stats: { dwellMs: number; wordsTyped: number; strokes: number; penMs: number; activeDays: string[]; dwellByWeekday: number[] } | null
 }
 export type StatsSubject = { name: string; color: string | null; count: number; bytes: number; words: number; dwellMs: number; kinds: Record<StatsKind, number> }
@@ -21,7 +21,7 @@ export type VaultStats = {
   activity: { cells: HeatCell[]; weeks: Array<{ start: string; edited: number; created: number }>; streak: { current: number; longest: number; activeDays: number }; total: number }
   writing: { wordsInNotes: number; wordsTyped: number; storyWords: number; strokes: number; penMs: number }
   time: { dwellMs: number; byWeekday: number[]; notesMeasured: number; bySubject: Array<{ name: string; color: string | null; dwellMs: number }> }
-  cards: { total: number; due: number; reviewed: number; reps: number; lapses: number; notes: number; retention: number | null }
+  cards: { total: number; due: number; reviewed: number; reps: number; lapses: number; correct: number; answered: number; notes: number; retention: number | null }
   school: null | {
     done: number; open: number; overdue: number
     bySubject: Array<{ name: string; done: number; open: number; overdue: number }>
@@ -33,7 +33,7 @@ export function dayKey(date: Date): string
 export function countWords(markdown: string): number
 export function noteKindOf(entry: { extension?: string }, hasInk?: boolean): StatsKind
 export function flattenVault(tree: unknown[]): { files: Array<Record<string, unknown>>; folders: number }
-export function summarizeCards(cards: Array<{ due: string; reps: number; lapses: number }>, today: string): NoteFacts['cards']
+export function summarizeCards(cards: Array<{ due: string; reps: number; lapses: number; correct?: number; answered?: number }>, today: string): NoteFacts['cards']
 export function streaks(activeDays: Iterable<string>, today: Date): { current: number; longest: number; activeDays: number }
 export function aggregateVault(input: {
   tree: unknown[]

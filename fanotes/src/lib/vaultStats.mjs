@@ -76,6 +76,8 @@ export const summarizeCards = (cards, today) => {
   let reps = 0
   let lapses = 0
   let reviewed = 0
+  let correct = 0
+  let answered = 0
   for (const card of cards) {
     if (card.due <= today) due += 1
     if (typeof card.due === 'string') dueDays.push(card.due)
@@ -83,9 +85,14 @@ export const summarizeCards = (cards, today) => {
     if (card.reps > 0 || card.lapses > 0) reviewed += 1
     reps += Math.max(0, card.reps || 0)
     lapses += Math.max(0, card.lapses || 0)
+    // Lifetime counters when the card has consistent ones, else the legacy reps / lapses figures.
+    const lifetime = Number.isFinite(card.correct) && Number.isFinite(card.answered)
+      && card.correct >= 0 && card.correct <= card.answered && card.answered - card.correct >= Math.max(0, card.lapses || 0)
+    correct += lifetime ? card.correct : Math.max(0, card.reps || 0)
+    answered += lifetime ? card.answered : Math.max(0, card.reps || 0) + Math.max(0, card.lapses || 0)
   }
   // dueDays lets the aggregate recount "due" for a later day without re-reading the note.
-  return { total: cards.length, due, dueDays, reviewed, reps, lapses }
+  return { total: cards.length, due, dueDays, reviewed, reps, lapses, correct, answered }
 }
 
 const level = (count, max) => (count <= 0 ? 0 : max <= 1 ? 4 : Math.min(4, 1 + Math.floor(((count - 1) / max) * 4)))
@@ -140,7 +147,7 @@ export const aggregateVault = (input) => {
   }
   const writing = { wordsInNotes: 0, wordsTyped: 0, storyWords: 0, strokes: 0, penMs: 0 }
   const time = { dwellMs: 0, byWeekday: [0, 0, 0, 0, 0, 0, 0], bySubject: new Map(), notesMeasured: 0 }
-  const cards = { total: 0, due: 0, reviewed: 0, reps: 0, lapses: 0, notes: 0 }
+  const cards = { total: 0, due: 0, reviewed: 0, reps: 0, lapses: 0, correct: 0, answered: 0, notes: 0 }
   const sized = []
 
   for (const file of files) {
@@ -162,7 +169,11 @@ export const aggregateVault = (input) => {
       subject.words += fact.words || 0
       if (fact.cards) {
         cards.total += fact.cards.total; cards.due += Array.isArray(fact.cards.dueDays) ? countDueOn(fact.cards.dueDays, today) : fact.cards.due; cards.reviewed += fact.cards.reviewed
-        cards.reps += fact.cards.reps; cards.lapses += fact.cards.lapses; cards.notes += 1
+        cards.reps += fact.cards.reps; cards.lapses += fact.cards.lapses
+        // Facts cached by an older version lack the lifetime counters.
+        cards.correct += Number.isFinite(fact.cards.answered) ? fact.cards.correct : fact.cards.reps
+        cards.answered += Number.isFinite(fact.cards.answered) ? fact.cards.answered : fact.cards.reps + fact.cards.lapses
+        cards.notes += 1
       }
       const stats = fact.stats
       if (stats) {
@@ -262,7 +273,7 @@ export const aggregateVault = (input) => {
     activity: { cells, weeks, streak: streaks(activeDays, now), total: cells.reduce((sum, cell) => sum + cell.count, 0) },
     writing,
     time: { dwellMs: time.dwellMs, byWeekday: time.byWeekday, notesMeasured: time.notesMeasured, bySubject: subjectRows.filter((row) => row.dwellMs > 0).sort((a, b) => b.dwellMs - a.dwellMs).slice(0, 6).map((row) => ({ name: row.name, color: row.color, dwellMs: row.dwellMs })) },
-    cards: { ...cards, retention: cards.reps + cards.lapses > 0 ? cards.reps / (cards.reps + cards.lapses) : null },
+    cards: { ...cards, retention: cards.answered > 0 ? Math.min(1, cards.correct / cards.answered) : null },
     school,
   }
 }
