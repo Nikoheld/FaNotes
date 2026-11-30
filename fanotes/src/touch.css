@@ -63,7 +63,7 @@ html.is-touch-dragging, html.is-touch-dragging * { user-select: none; -webkit-us
 
 /* Finger text selection in the Markdown editor (lib/cmTouchSelection.ts). */
 .cm-touch-handle { position: fixed; z-index: 1300; width: 44px; height: 44px; display: grid; place-items: start center; touch-action: none; user-select: none; -webkit-user-select: none; }
-.cm-touch-handle[hidden], .cm-touch-menu[hidden] { display: none; }
+.cm-touch-handle[hidden], .cm-touch-menu[hidden], .cm-touch-menu button[hidden] { display: none; }
 .cm-touch-handle span { width: 14px; height: 14px; margin-top: 2px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); background: var(--accent); box-shadow: 0 1px 4px rgba(0, 0, 0, .3); }
 .cm-touch-menu { position: fixed; z-index: 1300; display: flex; gap: 2px; padding: 4px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--panel-strong, var(--panel)); box-shadow: var(--shadow); user-select: none; -webkit-user-select: none; }
 .cm-touch-menu button { min-height: 40px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font: 500 13px var(--ui-font, system-ui); touch-action: manipulation; }

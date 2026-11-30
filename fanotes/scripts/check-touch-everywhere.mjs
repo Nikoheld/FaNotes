@@ -30,6 +30,9 @@ assert.ok(!/-webkit-app-region/u.test(read('src/styles.css')), 'drag regions swa
 const entry = read('src/main.tsx')
 assert.ok(entry.includes("import './touch.css'") && entry.includes('installTouchInput()'), 'main.tsx installs the touch layer')
 assert.ok(read('src/components/MarkdownEditor.tsx').includes('touchSelection,'), 'the editor has finger selection')
+// The page has no clipboard permission, so the touch menu needs the main process for Cut, Copy and Paste.
+assert.ok(read('electron/preload.cjs').includes('editCommand: (command) => invoke(CHANNELS.editCommand, command)'), 'preload exposes editCommand')
+for (const command of ['cut', 'copy', 'paste']) assert.ok(main.includes(`event.sender.${command}()`), `main.cjs runs the native ${command} command`)
 
 // ---- Part 2: browser --------------------------------------------------------
 const chromium = process.env.FANOTES_CHROMIUM ?? '/usr/bin/chromium'
@@ -219,6 +222,43 @@ try {
   for (let i = 1; i <= 8; i += 1) { await touch('touchMove', line.x + i * 15, line.y); await page.waitForTimeout(16) }
   await touch('touchEnd'); await settle()
   assert.ok((await page.evaluate(() => String(getSelection()))).length > word.length, 'long press then drag extends the selection')
+
+  // Desktop app: Cut, Copy and Paste run the native edit commands (the preview has none, so one is stubbed here).
+  await page.evaluate(() => { window.__edits = []; window.fanotes.editCommand = async (command) => { window.__edits.push(command) } })
+  // The middle of the longest word that is on screen now (the live preview moves text around the caret).
+  const wordPoint = () => page.evaluate(() => {
+    for (const el of document.querySelectorAll('.cm-line')) {
+      if (el.getBoundingClientRect().top <= 160) continue
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const match = /\p{L}{5,}/u.exec(node.data)
+        if (!match) continue
+        const range = document.createRange()
+        range.setStart(node, match.index + 2); range.setEnd(node, match.index + 3)
+        const r = range.getBoundingClientRect()
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+      }
+    }
+    return null
+  })
+  const blank = await page.evaluate(() => {
+    const el = [...document.querySelectorAll('.cm-line')].find((l) => l.getBoundingClientRect().top > 160 && !l.innerText.trim())
+    const r = el.getBoundingClientRect()
+    return { x: r.left + 20, y: r.top + r.height / 2 }
+  })
+  for (const action of ['cut', 'copy', 'paste']) {
+    await T.tap(blank.x, blank.y); await settle()
+    const at = await wordPoint()
+    await T.press(at.x, at.y); await settle()
+    // The first word is in a heading: selecting it shows "###" and moves the text under the finger.
+    assert.match(await page.evaluate(() => String(getSelection())), /^\p{L}{5,}$/u, 'the word stays selected after the finger lifts')
+    await T.tapOn(`.cm-touch-menu button[data-action="${action}"]`); await settle()
+    assert.equal(await page.locator('.cm-touch-menu').isVisible(), false, `the menu closes after ${action}`)
+  }
+  assert.deepEqual(await page.evaluate(() => window.__edits), ['cut', 'copy', 'paste'], 'the touch menu uses the native edit commands')
+  await T.press(blank.x, blank.y); await settle()
+  assert.deepEqual(await page.locator('.cm-touch-menu button:visible').evaluateAll((buttons) => buttons.map((b) => b.dataset.action)), ['paste', 'all'], 'without a selection only Paste and Select all show')
+  await page.evaluate(() => { delete window.fanotes.editCommand })
 
   // Ink: a finger draws (draw mode), the pen draws, a resting palm is rejected.
   await T.tap(line.x, line.y + 100); await T.tapOn('button[aria-label="Pen"]'); await settle(800)

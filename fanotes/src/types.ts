@@ -952,6 +952,8 @@ export type FaNotesApi = {
   confirmClose: () => void
   cancelClose: () => void
   requestClose: () => void
+  /** Desktop only: run a native edit command on the focused text, like Ctrl+X, Ctrl+C or Ctrl+V. */
+  editCommand?: (command: 'cut' | 'copy' | 'paste') => Promise<void>
   /** Desktop only: step the whole interface zoom (remembered across restarts). Resolves to the new factor. */
   uiZoom?: (action: 'in' | 'out' | 'reset') => Promise<number>
   onSheetZoom?: (callback: (direction: 'in' | 'out') => void) => () => void
