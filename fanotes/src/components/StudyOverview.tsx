@@ -1,7 +1,7 @@
 import { BarChart3, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { readPageStatsFromNote } from '../lib/famd'
-import { cardsFromMarkdown, dueCards } from '../lib/flashcards'
+import { cardsFromMarkdown, dueCards, hasStudyCards } from '../lib/flashcards'
 import { aggregateStudy, formatStudyDuration, type StudyOverview as StudyOverviewModel } from '../lib/studyOverview'
 import type { VaultEntry } from '../types'
 
@@ -37,7 +37,7 @@ export function StudyOverview({
       for (const path of paths) {
         try {
           const content = await window.fanotes.readFile(path)
-          const hasCards = content.includes('Lernfragen') || content.includes('fanotes-cards')
+          const hasCards = hasStudyCards(content)
           const cards = hasCards ? cardsFromMarkdown(content) : []
           notes.push({ path, stats: readPageStatsFromNote(content), cards: { due: dueCards(cards).length, total: cards.length } })
         } catch {

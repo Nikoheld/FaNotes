@@ -77,6 +77,10 @@ jobs:
         run: npm run check:spelling-languages-desktop || { echo "::warning::spelling languages check failed once; retrying"; npm run check:spelling-languages-desktop; }
       - name: Spelling quality (Swiss text, autocorrect, Backspace undo) while typing
         run: npm run check:spelling-quality-desktop || { echo "::warning::spelling quality check failed once; retrying"; npm run check:spelling-quality-desktop; }
+      - name: Pen shortcuts and lasso bookkeeping (QoL night)
+        run: npm run check:qol-night-pen-3
+      - name: Pen shortcuts and lasso in the real app (QoL night)
+        run: npm run check:qol-night-pen-3-electron || { echo "::warning::pen shortcuts check failed once; retrying"; npm run check:qol-night-pen-3-electron; }
       - name: Share presence avatars
         run: npm run check:share-presence
       - name: Note export (unit)

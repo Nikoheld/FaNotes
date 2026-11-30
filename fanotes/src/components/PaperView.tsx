@@ -552,6 +552,9 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
     // this the note remembers the last wheel or key camera and a reopen lands on another page.
     const cameraMovedOnPurpose = () => {
       claimUserCamera()
+      // Measured now, not only when the debounced save fires: a tab closed within that delay leaves the unmount path
+      // with the camera measured before this move, and the note reopens at the old spot.
+      measureEntry()
       scheduleSave()
     }
     scroller.addEventListener(PAPER_CAMERA_MOVED_EVENT, cameraMovedOnPurpose)

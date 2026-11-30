@@ -35,7 +35,7 @@ export const fileErrorCode = (error: unknown): string | null => {
 }
 
 /** A path or an errno that must never reach the user. */
-const TECHNICAL = /[A-Za-z]:\\|(?:^|[\s"'“„(])\/[\w.-]+\/|\bE[A-Z]{3,}\b|\.tmp\b|\bat\s+\S+\s+\(|\bnode:|\.(?:cjs|mjs|js|tsx?):\d+/u
+const TECHNICAL = /[A-Za-z]:\\|(?:^|[\s"'“„(])[A-Za-z]:\/|(?:^|[\s"'“„(])\/[\w.-]+|\bE[A-Z]{3,}\b|\.tmp\b|\bat\s+\S+\s+\(|\bnode:|\.(?:cjs|mjs|js|tsx?):\d+/u
 /** Typical English runtime texts ("Failed to fetch", "TypeError: ...", "Unexpected token"). */
 const ENGLISH_RUNTIME = /^(?:[A-Za-z]*Error\b|Failed to\b|Unexpected\b|Cannot\b|Network\b|Load failed|fetch failed|undefined\b|null\b|Request\b|Invalid\b|The \w+)|\b(?:is not a function|is not defined|of undefined|of null|is not iterable|not a valid|ECONN\w*|timed out)\b/u
 /** Words and letters that only the app's own German texts contain. */
@@ -65,7 +65,7 @@ export const sanitizeToastMessage = (message: string): string => {
   if (IPC_PREFIX.test(message) || CODE_PATTERN.test(message) || ENGLISH_RUNTIME.test(message.trim()) || (TECHNICAL.test(message) && !GERMAN.test(message))) {
     return friendlyFileError(message, 'Die Aktion ist fehlgeschlagen.')
   }
-  return message.replace(/(?<![\w.])(?:[A-Za-z]:\\|\/)(?:[^\\/\s“”„"']+[\\/])+([^\\/\s“”„"'.,;:]+)/gu, '$1')
+  return message.replace(/(?<![\w.])(?:[A-Za-z]:[\\/]|\/)(?:[^\\/\s“”„"']+[\\/])*([^\\/\s“”„"'.,;:]+)/gu, '$1')
 }
 
 /**
