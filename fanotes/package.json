@@ -231,6 +231,7 @@
     "check:qol-tree-2": "node scripts/check-qol-tree-2.mjs",
     "check:qol-tree-2-desktop": "cross-env FANOTES_QOL_TREE_DESKTOP=1 node scripts/check-qol-tree-2.mjs",
     "check:office-to-pdf": "node scripts/check-office-to-pdf.mjs",
+    "check:image-pdf": "node --experimental-strip-types scripts/check-image-pdf.mjs",
     "check:whats-new": "node --experimental-strip-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-whats-new.mjs",
     "check:startup-errors": "node --experimental-strip-types --disable-warning=ExperimentalWarning --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/check-startup-errors.mjs",
     "check:whats-new:desktop": "node scripts/check-whats-new-desktop.mjs",

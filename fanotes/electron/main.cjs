@@ -80,7 +80,7 @@ const hyprlandTheme = require('./hyprland-theme.cjs')
 const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
-const { parseOfficeSource, officeSourceMatches, retargetOfficeSource } = require('./officeSource.mjs')
+const { parseOfficeSource, officeSourceMatches, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
 const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
 const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitize.cjs')
@@ -6358,8 +6358,12 @@ function registerIpcHandlers() {
     throw new Error('Es konnte kein eindeutiger PDF-Name erzeugt werden.')
   }
 
-  // ---- Word / PowerPoint files shown in the tree: converted to an ordinary PDF note on first open ----
+  // ---- Word / PowerPoint files and pictures shown in the tree: converted to an ordinary PDF note on first open ----
   const officeJobs = new Map()
+
+  /** What a tree file is turned into a PDF note as, or null. */
+  const documentKindOf = (relativePath) => officeEngines.officeKindOf(relativePath)
+    ?? (isImageSourcePath(relativePath) ? { kind: 'image', nameSuffix: localizeText('Bild', currentUiLanguage()) } : null)
 
   /** `Name.pdf`, `Name (Word).pdf`, `Name (Word 2).pdf` ... in the order they are taken. */
   const officePdfName = (stem, format, index) => (
@@ -6422,10 +6426,10 @@ function registerIpcHandlers() {
     return best
   }
 
-  /** The Office file (or a folder around it) was renamed or moved: the PDFs converted from it follow the new path. */
+  /** The source file (or a folder around it) was renamed or moved: the PDFs converted from it follow the new path. */
   async function retargetOfficeLinks(oldPath, nextPath, isDirectory) {
     try {
-      const format = officeEngines.officeKindOf(oldPath)
+      const format = documentKindOf(oldPath)
       if (isDirectory || !format) return
       const linked = await findLinkedOfficePdf(oldPath, format)
       if (!linked) return
@@ -6487,8 +6491,8 @@ function registerIpcHandlers() {
     const writeContext = { vaultPath: currentVaultPath, vaultGeneration: currentVaultGeneration }
     if (typeof rawPath !== 'string') throw new Error('Ungültiger Pfad.')
     const relativePath = normalizeRelativePath(rawPath).split(path.sep).join('/')
-    const format = officeEngines.officeKindOf(relativePath)
-    if (!format) throw new Error('Nur Word-Dokumente (.docx) und PowerPoint-Präsentationen (.pptx) können umgewandelt werden.')
+    const format = documentKindOf(relativePath)
+    if (!format) throw new Error('Nur Bilder, Word-Dokumente (.docx) und PowerPoint-Präsentationen (.pptx) können umgewandelt werden.')
     if (officeEngines.isOfficeTempName(relativePath)) throw new Error('Das ist eine temporäre Office-Datei und kein Dokument.')
     const { target } = await resolveVaultPath(relativePath, { expected: 'file' })
     const info = await fsp.lstat(target)
@@ -6499,16 +6503,24 @@ function registerIpcHandlers() {
     if (linked && options.reconvert !== true) {
       return { pdfPath: linked.pdfPath, created: false, changed: officeSourceChanged(linked.source, info), engine: linked.source.engine, fallback: linked.source.engine === 'builtin' }
     }
-    // The owner's file is only ever read: the conversion works on a private copy in a temp folder.
-    const bytes = await readRegularFileNoFollow(target, officeConvert.MAX_OFFICE_BYTES)
-    const converted = await officeConvert.convertOfficeToPdf({
-      bytes,
-      kind: format.kind,
-      title: splitName(path.basename(relativePath)).stem,
-      scratchDir: app.getPath('temp'),
-      printHtmlToPdf: (html) => printOfficeHtmlToPdf(html),
-      onEngineFailure: (engine, error) => console.warn(`FaNotes: Office-Umwandlung (${engine}) fehlgeschlagen:`, error?.message ?? error),
-    })
+    let converted
+    if (format.kind === 'image') {
+      // The renderer draws the picture into a PDF (it has the browser's image decoders); it is checked like any import.
+      const pdf = coerceWorksheetBytes(options.pdf, MAX_PDF_FILE_BYTES)
+      if (!pdf.length) throw new Error('Das PDF ist leer.')
+      converted = { pdf, engine: 'image', fallback: false }
+    } else {
+      // The owner's file is only ever read: the conversion works on a private copy in a temp folder.
+      const bytes = await readRegularFileNoFollow(target, officeConvert.MAX_OFFICE_BYTES)
+      converted = await officeConvert.convertOfficeToPdf({
+        bytes,
+        kind: format.kind,
+        title: splitName(path.basename(relativePath)).stem,
+        scratchDir: app.getPath('temp'),
+        printHtmlToPdf: (html) => printOfficeHtmlToPdf(html),
+        onEngineFailure: (engine, error) => console.warn(`FaNotes: Office-Umwandlung (${engine}) fehlgeschlagen:`, error?.message ?? error),
+      })
+    }
     validateWorksheetBytes(converted.pdf, '.pdf')
     const entry = await writeOfficePdf(relativePath, format, converted.pdf, writeContext)
     assertVaultWriteContext(writeContext.vaultPath, writeContext.vaultGeneration)
@@ -6538,7 +6550,7 @@ function registerIpcHandlers() {
     // A second open that joins a running conversion did not create anything itself (no second "converted" toast).
     const running = !reconvert && !lookupOnly && officeJobs.get(key)
     if (running) return running.then((result) => (result && result.created ? { ...result, created: false } : result))
-    const job = importOfficeDocument(rawPath, { reconvert, lookupOnly })
+    const job = importOfficeDocument(rawPath, { reconvert, lookupOnly, pdf: options?.pdf })
     if (lookupOnly) return job
     officeJobs.set(key, job)
     try {

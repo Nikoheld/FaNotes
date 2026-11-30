@@ -3,7 +3,7 @@ import { FileWarning, Info, RefreshCw, X } from 'lucide-react'
 import type { OfficeSourceStatus } from '../types'
 
 type Props = {
-  /** The open PDF note. The notice only appears when it was converted from a Word/PowerPoint file. */
+  /** The open PDF note. The notice only appears when it was converted from a Word/PowerPoint file or a picture. */
   path: string
   onReconvert: (sourcePath: string) => void
 }
@@ -13,7 +13,7 @@ const readDismissed = (path: string) => {
   try { return window.localStorage.getItem(hintKey(path)) === '1' } catch { return false }
 }
 
-/** Small, non-blocking notice above a PDF note that came from an Office file. */
+/** Small, non-blocking notice above a PDF note that came from an Office file or a picture. */
 export function OfficeSourceNotice({ path, onReconvert }: Props) {
   const [status, setStatus] = useState<OfficeSourceStatus | null>(null)
   const [hintHidden, setHintHidden] = useState(() => readDismissed(path))
