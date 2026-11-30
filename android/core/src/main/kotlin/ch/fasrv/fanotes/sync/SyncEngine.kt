@@ -35,6 +35,13 @@ import kotlin.math.roundToInt
 const val AUTO_INTERVAL_MS = 60_000L
 const val LOCAL_DEBOUNCE_MS = 2_500L
 const val OFFLINE_RETRY_MS = 30_000L
+
+/**
+ * A logout or vault switch first lets the file in flight finish. A transfer that is still running after this long
+ * (a hung server, a large file on a slow line) is given up, so the user is not kept waiting. That is safe: an aborted
+ * upload is sent again by the next cycle, an aborted download writes nothing. Desktop `STOP_ABORT_MS` (engine.ts).
+ */
+const val STOP_ABORT_MS = 3_000L
 /** Automatic cycles hide transient failures until this many in a row, or until [TRANSIENT_VISIBLE_AFTER_MS] of failing. */
 const val TRANSIENT_VISIBLE_FAILURES = 3
 const val TRANSIENT_VISIBLE_AFTER_MS = 120_000L
@@ -127,6 +134,12 @@ interface SyncHost {
     suspend fun writeState(vaultId: String, json: String?)
     suspend fun readSecrets(): String?
     suspend fun writeSecrets(json: String?)
+
+    /**
+     * A write of this file was cut off and is not completed yet, so it may be short (`VaultIo.hasUnfinishedWrite`).
+     * It is treated like a note open in the editor: not uploaded, not deleted on the server, not written over.
+     */
+    fun unfinishedWrite(path: String): Boolean = false
 }
 
 class SyncEngineOptions(
@@ -148,6 +161,8 @@ class SyncEngineOptions(
     val now: () -> Long = { System.currentTimeMillis() },
     /** Delays before the quick retries of an automatic cycle that hit a transient failure. */
     val retryBackoffMs: List<Long> = TRANSIENT_RETRY_BACKOFF_MS,
+    /** How long a logout or vault switch waits for the requests in flight before it gives up on them; tests shorten it. */
+    val stopAbortMs: Long = STOP_ABORT_MS,
 )
 
 private data class LocalBase(
@@ -168,6 +183,8 @@ private data class EngineState(
     var conflicts: MutableList<SyncConflict>,
     val pendingDeletes: MutableList<String> = mutableListOf(),
     val skipped: MutableList<SyncRemoteEntry> = mutableListOf(),
+    /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Null: none (or an older build). */
+    var excluded: List<String>? = null,
 )
 
 private data class Secrets(
@@ -388,10 +405,16 @@ class SyncEngine(
         try {
             stopCycleAndWait()
             val active = session
-            if (active != null) try {
-                api.logout(active)
-            } catch (_: Exception) {
-                // A failed logout still signs out locally. Notes stay on the device.
+            if (active != null) {
+                // The server ends the session; a server that does not answer does not keep this device signed in.
+                val abort = scope.launch { delay(options.stopAbortMs); api.abortInFlight() }
+                try {
+                    api.logout(active)
+                } catch (_: Exception) {
+                    // A failed logout still signs out locally. Notes stay on the device.
+                } finally {
+                    abort.cancel()
+                }
             }
             forgetSession()
         } finally {
@@ -459,8 +482,24 @@ class SyncEngine(
         queued = false
         debounce?.cancel()
         debounce = null
-        if (cycleLock.isLocked) publish(state.value.copy(stopping = true))
-        cycleLock.withLock { }
+        // The file in flight may finish; a request that hangs past [SyncEngineOptions.stopAbortMs] is given up and
+        // the cycle ends as stopped. Repeated, so a request that started just after one abort cannot hold the stop.
+        val abort = if (cycleLock.isLocked) {
+            publish(state.value.copy(stopping = true))
+            scope.launch {
+                while (true) {
+                    delay(options.stopAbortMs)
+                    api.abortInFlight()
+                }
+            }
+        } else {
+            null
+        }
+        try {
+            cycleLock.withLock { }
+        } finally {
+            abort?.cancel()
+        }
         publish(state.value.copy(stopping = false))
     }
 
@@ -522,20 +561,17 @@ class SyncEngine(
         } catch (_: OutOfMemoryError) {
             memoryFailure()
         } catch (_: SyncStopException) {
-            // What was done is saved; the next cycle goes on from the cursor and the bases.
-            try {
-                persistState()
-            } catch (_: Exception) {
-                // The state of the finished files is retried by the next cycle's scan.
-            }
-            publish(state.value.copy(status = if (session != null) SyncStatus.IDLE else state.value.status, progress = null, error = null, pendingLocal = 0))
-            log("info", "Sync stopped.")
-            if (!leaving) schedule(options.autoIntervalMs)
+            endStopped()
         } catch (error: kotlinx.coroutines.CancellationException) {
             // The cycle was stopped (app closed, engine disposed). That is neither a failure nor offline.
             publish(state.value.copy(status = SyncStatus.IDLE, progress = null, error = null))
             throw error
         } catch (error: Exception) {
+            if (stopRequested && error is SyncApiError && error.aborted) {
+                // A request given up because a stop was asked for (logout, vault switch) is part of that stop.
+                endStopped()
+                return
+            }
             if (error is SyncDocumentLimitException || error is JsonLimitException) {
                 // A single oversized file is skipped at the file boundary. What
                 // reaches here is a process-wide failure. The first spikes retry;
@@ -555,6 +591,18 @@ class SyncEngine(
             }
             handleCycleFailure(error, reason, manual)
         }
+    }
+
+    private suspend fun endStopped() {
+        // What was done is saved; the next cycle goes on from the cursor and the bases.
+        try {
+            persistState()
+        } catch (_: Exception) {
+            // The state of the finished files is retried by the next cycle's scan.
+        }
+        publish(state.value.copy(status = if (session != null) SyncStatus.IDLE else state.value.status, progress = null, error = null, pendingLocal = 0))
+        log("info", "Sync stopped.")
+        if (!leaving) schedule(options.autoIntervalMs)
     }
 
     /**
@@ -654,6 +702,7 @@ class SyncEngine(
         val currentHost = host ?: return 0
         val table = engineState ?: return 0
         val syncKeys = keys ?: return 0
+        followExcludedFolders(table)
         val pending = mutableListOf<SyncRemoteEntry>()
         var since = table.cursor
         var pages = 0
@@ -705,6 +754,23 @@ class SyncEngine(
     }
 
     private data class ApplyResult(val result: String, val path: String?)
+
+    /**
+     * A folder kept on this device ("Nur auf diesem Gerät") leaves the tracked table, so no server event (a delete,
+     * a rename, an edit elsewhere) can act on its files through an old base. The files stay as they are. Once the
+     * folder syncs again each one is uploaded without a base: the server answers with its copy, an equal file adopts
+     * it, a different one keeps both (conflict copy), a tombstone is recreated. Nothing is lost on either side.
+     * Desktop: `followExcludedFolders` in engine.ts.
+     */
+    private fun followExcludedFolders(table: EngineState) {
+        val prefixes = options.excludedPrefixes().toList()
+        // A folder that syncs again gets the server's notes it missed meanwhile (also ones deleted here while it was
+        // kept local): one pull from the start. Notes tracked elsewhere are at their revision already and stay as they are.
+        if (table.excluded.orEmpty().any { !pathIsSyncExcluded(it, prefixes) }) table.cursor = 0
+        table.excluded = prefixes.ifEmpty { null }
+        if (prefixes.isEmpty()) return
+        table.files.keys.removeAll { pathIsSyncExcluded(it, prefixes) }
+    }
 
     private suspend fun applyRemote(
         entry: SyncRemoteEntry,
@@ -769,7 +835,14 @@ class SyncEngine(
             if (knownPath == null) return ApplyResult("noop", null)
             val base = table.files[knownPath] ?: return ApplyResult("noop", knownPath)
             if (!rejected && entry.revision <= base.revision) return ApplyResult("noop", knownPath)
-            if (options.isPathBusy(knownPath)) return ApplyResult("deferred", knownPath)
+            if (!acceptsPath(knownPath)) {
+                // Kept on this device only (an excluded folder, a setting that is off): a delete from elsewhere never
+                // removes it. The base goes, so the file stays here untracked and is uploaded again once it syncs again.
+                table.files.remove(knownPath)
+                idIndex.remove(entry.id)
+                return ApplyResult("noop", knownPath)
+            }
+            if (pathBusy(knownPath)) return ApplyResult("deferred", knownPath)
             val local = localSnapshot(knownPath, currentHost)
             if (local == null) {
                 table.files.remove(knownPath)
@@ -801,7 +874,7 @@ class SyncEngine(
         requireSyncDocumentBudget(path, meta.size)
         val base = table.files[path]
         if (!rejected && base != null && base.id == entry.id && entry.revision <= base.revision) return ApplyResult("noop", path)
-        if (options.isPathBusy(path)) return ApplyResult("deferred", path)
+        if (pathBusy(path)) return ApplyResult("deferred", path)
         val local = localSnapshot(path, currentHost)
         // Match the server hash only. A stored identity means the local file still
         // matches the previous revision, which is when a newer remote edit must be applied.
@@ -828,7 +901,7 @@ class SyncEngine(
         var result = "written"
         phase = "download"
         val response = try {
-            api.download(active, entry.id)
+            api.download(active, entry.id, entry.size)
         } catch (error: SyncDocumentLimitException) {
             // The download does not fit this device's memory now. Named in the log and retried on every sync.
             throw RemoteEntryUnusable("size", path)
@@ -860,7 +933,7 @@ class SyncEngine(
                 if (remoteKind == NoteSyncKind.UNREADABLE) throw RemoteEntryUnusable("unreadable", path)
                 // The download took a while: an editor may have started on this file meanwhile (writing mode).
                 // Nothing below writes before this point.
-                if (options.isPathBusy(path)) return ApplyResult("deferred", path)
+                if (pathBusy(path)) return ApplyResult("deferred", path)
                 val body = if (local != null && isFamdSyncPath(path)) withLocalPageStats(plain, local.bytes, path) else plain
                 // Finish all fallible document transforms before replacing the last good file.
                 val storedIdentity = if (body === plain) plainIdentity else remoteIdentity(path, body, "stored")
@@ -964,11 +1037,11 @@ class SyncEngine(
         // Deletes the user asked for before this scan. One marked while the push runs waits for the next cycle.
         val consideredDeletes = table.pendingDeletes.toSet()
         val changed = entries.filter { entry ->
-            if (entry.size > MAX_FILE_BYTES || options.isPathBusy(entry.path)) return@filter false
+            if (entry.size > MAX_FILE_BYTES || pathBusy(entry.path)) return@filter false
             val base = table.files[entry.path]
             base == null || base.size != entry.size || base.mtimeMs != entry.mtimeMs || entry.mtimeMs == 0L || base.sha256.isEmpty()
         }
-        val missing = table.files.keys.filter { acceptsPath(it) && it !in present && !options.isPathBusy(it) }
+        val missing = table.files.keys.filter { acceptsPath(it) && it !in present && !pathBusy(it) }
         val deleted = missing.filter { isPendingDelete(table, it) }
         val vanished = missing.filter { !isPendingDelete(table, it) }
         for (path in vanished) {
@@ -1059,7 +1132,7 @@ class SyncEngine(
     private suspend fun checkStoryUpload(entry: SyncScanEntry, base: LocalBase, raw: ByteArray, syncKeys: SyncKeys, active: SyncSession): StoryCheck {
         val cached = storyBases[entry.path]
         val server = if (cached != null && cached.first == base.revision) cached.second else {
-            val download = when (val response = api.download(active, base.id)) {
+            val download = when (val response = api.download(active, base.id, base.size)) {
                 is DownloadResult.Deleted -> return StoryCheck.Stale
                 is DownloadResult.Blob -> response
             }
@@ -1079,7 +1152,7 @@ class SyncEngine(
 
     /** Writes a merged story file here and uploads it once. A file the editor holds waits for the next cycle. */
     private suspend fun rewriteStory(entry: SyncScanEntry, bytes: ByteArray, depth: Int, table: EngineState, syncKeys: SyncKeys, active: SyncSession, currentHost: SyncHost): String {
-        if (options.isPathBusy(entry.path)) return "skipped"
+        if (pathBusy(entry.path)) return "skipped"
         val stat = currentHost.write(entry.path, bytes, options.now())
         options.onApplied(listOf(entry.path), emptyList())
         if (depth > 0) return "conflict"
@@ -1264,7 +1337,7 @@ class SyncEngine(
         currentHost: SyncHost,
         refused: Boolean = false,
     ): String {
-        val download = when (val response = api.download(active, base.id)) {
+        val download = when (val response = api.download(active, base.id, base.size)) {
             is DownloadResult.Deleted -> return "conflict"
             is DownloadResult.Blob -> response
         }
@@ -1275,7 +1348,7 @@ class SyncEngine(
             table.files[entry.path] = base.copy(size = entry.size, mtimeMs = entry.mtimeMs, contentSha256 = identity, blank = true)
             return "skipped"
         }
-        if (options.isPathBusy(entry.path)) return "skipped"
+        if (pathBusy(entry.path)) return "skipped"
         val at = java.time.Instant.ofEpochMilli(options.now())
         val copyPath = freeConflictCopyPath(entry.path, at, currentHost)
         currentHost.write(copyPath, localBytes, at.toEpochMilli())
@@ -1339,12 +1412,12 @@ class SyncEngine(
         // not gone, and writing the server copy over it could lose a newer local edit.
         if (stillReadable(path, currentHost)) return
         try {
-            when (val download = api.download(active, base.id)) {
+            when (val download = api.download(active, base.id, base.size)) {
                 is DownloadResult.Deleted -> table.files.remove(path)
                 is DownloadResult.Blob -> {
                     if (sha256Hex(download.bytes) != download.sha256) return
                     val plain = decryptBytes(syncKeys, base.id, download.bytes)
-                    if (options.isPathBusy(path)) return
+                    if (pathBusy(path)) return
                     val stat = currentHost.write(path, plain, options.now())
                     val identity = identitySyncBytes(path, plain)?.let { sha256Hex(it) }.orEmpty()
                     table.files[path] = base.copy(
@@ -1439,6 +1512,9 @@ class SyncEngine(
     }
 
     private data class Snapshot(val bytes: ByteArray, val sha256: String, val rawSha256: String, val identity: String, val kind: NoteSyncKind)
+
+    /** Open in the editor with unsaved edits, or a write of it was cut off: nothing may act on it now. */
+    private fun pathBusy(path: String) = options.isPathBusy(path) || host?.unfinishedWrite(path) == true
 
     private fun acceptsPath(path: String) = isSyncablePath(
         path,
@@ -1628,6 +1704,7 @@ private fun encodeState(state: EngineState): String {
         "files" to files,
         "conflicts" to conflicts,
         "pendingDeletes" to JsonValue.Arr(state.pendingDeletes.map { jsonString(it) }.toMutableList()),
+        "excluded" to (state.excluded?.let { list -> JsonValue.Arr(list.map { jsonString(it) }.toMutableList()) } ?: ch.fasrv.fanotes.json.jsonNull()),
         "skipped" to JsonValue.Arr(state.skipped.map { entry ->
             jsonObject(
                 "id" to jsonString(entry.id),
@@ -1692,6 +1769,9 @@ private fun parseState(raw: String?, accountId: String): EngineState {
                 obj.string("deviceId"),
             )
         }.takeLast(200).toMutableList()
+        val excluded = parsed.array("excluded")?.items?.mapNotNull { item ->
+            (item as? JsonValue.Str)?.value?.takeIf { it.isNotEmpty() && it.length <= 1024 }
+        }?.take(500)
         EngineState(
             accountId,
             parsed.double("cursor")?.toLong()?.coerceAtLeast(0) ?: 0L,
@@ -1700,6 +1780,7 @@ private fun parseState(raw: String?, accountId: String): EngineState {
             conflicts,
             pendingDeletes,
             skipped,
+            excluded,
         )
     } catch (_: Exception) {
         EngineState(accountId, 0, null, linkedMapOf(), mutableListOf())

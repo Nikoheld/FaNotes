@@ -42,7 +42,7 @@ const contextFromConfigFile = (userData) => {
     enabled: settings.mcpEnabled === true && Boolean(vaultPath),
     writeAccess: settings.mcpWriteAccess === true,
     vaultPath,
-    excludedFolders: normalizeExcluded(typeof settings.mcpExcludedFolders === 'string' ? settings.mcpExcludedFolders : ''),
+    excludedFolders: normalizeExcluded(typeof settings.mcpExcludedFolders === 'string' ? settings.mcpExcludedFolders : '', vaultPath),
     httpEnabled: settings.mcpHttpEnabled === true,
   }
 }

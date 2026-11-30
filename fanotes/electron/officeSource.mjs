@@ -14,3 +14,25 @@ export function parseOfficeSource(value) {
   const convertedAt = typeof value.convertedAt === 'string' && Number.isFinite(Date.parse(value.convertedAt)) ? new Date(value.convertedAt).toISOString() : undefined
   return { path: source, size: Math.round(size), mtimeMs: Math.round(mtimeMs), engine, ...(convertedAt ? { convertedAt } : {}) }
 }
+
+const posixBase = (value) => value.slice(value.lastIndexOf('/') + 1)
+
+/**
+ * Does a PDF's recorded source belong to this Office file? An exact path match always does. A renamed or
+ * moved parent folder leaves the recorded folder part stale: the same file name then still matches when the
+ * recorded file is gone (`recordedExists` false), so the PDF is found again instead of converted twice.
+ */
+export function officeSourceMatches(source, relativePath, recordedExists) {
+  if (!source || typeof relativePath !== 'string') return false
+  if (source.path === relativePath) return true
+  if (recordedExists) return false
+  return posixBase(source.path).toLocaleLowerCase('en-US') === posixBase(relativePath).toLocaleLowerCase('en-US')
+}
+
+/** The recorded source after the Office file (or one of its folders) went from `oldPath` to `nextPath`; null: unchanged. */
+export function retargetOfficeSource(source, oldPath, nextPath) {
+  if (!source || typeof oldPath !== 'string' || typeof nextPath !== 'string' || oldPath === nextPath) return null
+  if (source.path === oldPath) return { ...source, path: nextPath }
+  if (source.path.startsWith(`${oldPath}/`)) return { ...source, path: `${nextPath}${source.path.slice(oldPath.length)}` }
+  return null
+}

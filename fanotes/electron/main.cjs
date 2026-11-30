@@ -80,7 +80,7 @@ const hyprlandTheme = require('./hyprland-theme.cjs')
 const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
-const { parseOfficeSource } = require('./officeSource.mjs')
+const { parseOfficeSource, officeSourceMatches, retargetOfficeSource } = require('./officeSource.mjs')
 const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
 const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitize.cjs')
@@ -2768,7 +2768,7 @@ async function trashSidecarUndoItems(root, relativePath, isDirectory) {
     const { listSidecars } = require('./entry-sidecars.cjs')
     for (const [directory, store] of [['pdf-ocr', pdfOcrStore], [pageTextStore.DIRECTORY, pageTextStore]]) {
       try {
-        for (const sidecar of await listSidecars(root, directory, store, relativePath)) {
+        for (const sidecar of await listSidecars(root, directory, store, relativePath, { exact: !isDirectory })) {
           items.push({ relativePath: `${INTERNAL_VAULT_DIRECTORY}/${directory}/${sidecar.name}`, absolutePath: sidecar.file, internal: true })
         }
       } catch (error) {
@@ -5218,6 +5218,7 @@ function registerIpcHandlers() {
       const oldRelativePath = logicalIdentity(root, target)
       const nextRelativePath = logicalIdentity(root, destination)
       await relocateNoteCompanions(root, oldRelativePath, nextRelativePath, path.dirname(destination))
+      if (info.isFile()) await retargetOfficeLinks(oldRelativePath, nextRelativePath, false)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
       await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
       if (info.isDirectory()) {
@@ -5373,6 +5374,7 @@ function registerIpcHandlers() {
       const nextRelativePath = logicalIdentity(root, destination)
 
       await relocateNoteCompanions(root, oldRelativePath, nextRelativePath, destDir)
+      if (info.isFile()) await retargetOfficeLinks(oldRelativePath, nextRelativePath, false)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
       await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
       if (info.isDirectory()) {
@@ -6379,7 +6381,55 @@ function registerIpcHandlers() {
       if (!source || source.path !== relativePath) continue
       if (!best || (source.convertedAt ?? '') >= (best.source.convertedAt ?? '')) best = { pdfPath: candidate, source }
     }
+    if (best) return best
+    // A renamed PDF (or one under a renamed folder) is no longer found by name: look for it by its recorded source.
+    let names = []
+    try {
+      const { target } = await resolveVaultPath(folder, { allowRoot: true, expected: 'directory', asContent: true })
+      names = await fsp.readdir(target)
+    } catch { names = [] }
+    const recordedExists = new Map()
+    for (const name of names) {
+      if (!isPdfNoteExtension(path.extname(name).toLocaleLowerCase('en-US'))) continue
+      const candidate = folder ? `${folder}/${name}` : name
+      const source = await readOfficeSourceOf(candidate)
+      if (!source) continue
+      if (!recordedExists.has(source.path)) {
+        let exists = false
+        try {
+          const { target } = await resolveVaultPath(source.path, { allowMissing: true, expected: 'file' })
+          exists = (await fsp.lstat(target)).isFile()
+        } catch { exists = false }
+        recordedExists.set(source.path, exists)
+      }
+      if (!officeSourceMatches(source, relativePath, recordedExists.get(source.path))) continue
+      if (!best || (source.convertedAt ?? '') >= (best.source.convertedAt ?? '')) best = { pdfPath: candidate, source }
+    }
     return best
+  }
+
+  /** The Office file (or a folder around it) was renamed or moved: the PDFs converted from it follow the new path. */
+  async function retargetOfficeLinks(oldPath, nextPath, isDirectory) {
+    try {
+      const format = officeEngines.officeKindOf(oldPath)
+      if (isDirectory || !format) return
+      const linked = await findLinkedOfficePdf(oldPath, format)
+      if (!linked) return
+      const next = retargetOfficeSource(linked.source, linked.source.path, nextPath)
+      if (next) await mutateFamdCompanion(linked.pdfPath, () => ({ payload: { officeSource: next } }))
+    } catch (error) {
+      console.warn('FaNotes: Office-Verknüpfung konnte nicht nachgeführt werden:', error?.message ?? error)
+    }
+  }
+
+  /** Removes a PDF note this conversion just wrote when its link could not be stored (no unlinked leftover). */
+  async function discardOfficePdf(pdfRelativePath) {
+    for (const rel of [pdfRelativePath, companionNotePath(pdfRelativePath, '.famd')]) {
+      try {
+        const { target } = await resolveVaultPath(rel, { allowMissing: true, expected: 'file' })
+        await queueFileWrite(target, () => fsp.rm(target, { force: true }))
+      } catch { /* best effort */ }
+    }
   }
 
   async function writeOfficePdf(relativePath, format, pdf, context = { vaultPath: currentVaultPath, vaultGeneration: currentVaultGeneration }) {
@@ -6404,7 +6454,12 @@ function registerIpcHandlers() {
         assertVaultWriteContext(context.vaultPath, context.vaultGeneration)
         const info = await fsp.lstat(absolutePath)
         const entry = folderLocations.assignLogical(entryFromStat(root, absolutePath, info), folder, candidate)
-        await writeFamdCompanion(entry.relativePath, '')
+        try {
+          await writeFamdCompanion(entry.relativePath, '')
+        } catch (companionError) {
+          await discardOfficePdf(entry.relativePath)
+          throw companionError
+        }
         return entry
       } catch (error) {
         if (error?.code !== 'EEXIST') throw error
@@ -6444,7 +6499,17 @@ function registerIpcHandlers() {
     const entry = await writeOfficePdf(relativePath, format, converted.pdf, writeContext)
     assertVaultWriteContext(writeContext.vaultPath, writeContext.vaultGeneration)
     const source = { path: relativePath, size: info.size, mtimeMs: Math.round(info.mtimeMs), engine: converted.engine, convertedAt: new Date().toISOString() }
-    await mutateFamdCompanion(entry.relativePath, () => ({ payload: { officeSource: source } }))
+    try {
+      try {
+        await mutateFamdCompanion(entry.relativePath, () => ({ payload: { officeSource: source } }))
+      } catch {
+        // One retry; if the link still cannot be stored the new PDF goes away again, so a retry does not duplicate it.
+        await mutateFamdCompanion(entry.relativePath, () => ({ payload: { officeSource: source } }))
+      }
+    } catch (error) {
+      await discardOfficePdf(entry.relativePath)
+      throw error
+    }
     if (linked) {
       // The earlier conversion keeps its ink; it just stops being what the Office file opens.
       await mutateFamdCompanion(linked.pdfPath, () => ({ payload: { officeSource: undefined } })).catch(() => {})

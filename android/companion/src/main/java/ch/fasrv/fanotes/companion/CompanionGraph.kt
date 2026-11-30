@@ -104,6 +104,7 @@ import ch.fasrv.fanotes.schulnetz.parseHiddenLessons
 import ch.fasrv.fanotes.schulnetz.serializeDeskPrefs
 import ch.fasrv.fanotes.schulnetz.serializeGradeBook
 import ch.fasrv.fanotes.schulnetz.serializeHiddenLessons
+import ch.fasrv.fanotes.sync.OkHttpSyncTransport
 import ch.fasrv.fanotes.sync.SyncApi
 import ch.fasrv.fanotes.sync.SyncEngine
 import ch.fasrv.fanotes.sync.SyncEngineOptions
@@ -232,7 +233,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     private val stateDir = File(context.filesDir, "sync-state").apply { mkdirs() }
 
     val engine: SyncEngine = SyncEngine(
-        SyncApi(OkHttpSyncTransport()),
+        // Kanti+ sends its own UI language, so the server's messages match the app (unless a request sets one).
+        SyncApi(OkHttpSyncTransport(defaultHeaders = { mapOf("Accept-Language" to AppLanguage.acceptLanguage()) })),
         SyncEngineOptions(
             platform = "android-phone",
             deviceName = { prefs.getString("device-name", null)?.ifBlank { null } ?: "Kanti+" },

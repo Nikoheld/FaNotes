@@ -1,0 +1,84 @@
+package ch.fasrv.fanotes.sync
+
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * The sync transport of both Android apps (FaNotes and Kanti+). The whole exchange has a deadline in [SyncApi]
+ * (60 s plus 1 s per 32 KiB, as on desktop); these timeouts only bound each connect, read and write step.
+ *
+ * [defaultHeaders] are added unless the request sets the same header itself (Kanti+ sends its UI language).
+ */
+class OkHttpSyncTransport(
+    private val client: OkHttpClient = defaultSyncHttpClient(),
+    private val defaultHeaders: () -> Map<String, String> = { emptyMap() },
+) : SyncTransport {
+    override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(buildSyncRequest(request, defaultHeaders()))
+        continuation.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                // Every outcome resumes the caller. A body that fails half way (a reset connection, a cancelled call,
+                // the memory budget) must not leave the cycle, and with it a logout, waiting for good, and must
+                // never kill OkHttp's callback thread.
+                val result = try {
+                    Result.success(readSyncResponse(response))
+                } catch (error: OutOfMemoryError) {
+                    Result.failure(error)
+                } catch (error: Exception) {
+                    Result.failure(error)
+                }
+                if (!continuation.isActive) return
+                result.fold({ continuation.resume(it) }, { continuation.resumeWithException(it) })
+            }
+        })
+    }
+}
+
+fun defaultSyncHttpClient(): OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(20, TimeUnit.SECONDS)
+    .readTimeout(60, TimeUnit.SECONDS)
+    .writeTimeout(60, TimeUnit.SECONDS)
+    .build()
+
+private val OCTET_STREAM = "application/octet-stream".toMediaType()
+
+/**
+ * Only GET and HEAD go without a body. DELETE carries one: account deletion sends the `authKey` in it, and the
+ * server refuses the request without it (desktop fetch sends it the same way).
+ */
+internal fun buildSyncRequest(request: SyncHttpRequest, defaultHeaders: Map<String, String> = emptyMap()): Request {
+    val body = when (request.method) {
+        "GET", "HEAD" -> null
+        else -> (request.body ?: ByteArray(0)).toRequestBody(OCTET_STREAM)
+    }
+    val builder = Request.Builder().url(request.url).method(request.method, body)
+    request.headers.forEach { (name, value) -> builder.header(name, value) }
+    for ((name, value) in defaultHeaders) {
+        if (request.headers.keys.none { it.equals(name, ignoreCase = true) }) builder.header(name, value)
+    }
+    return builder.build()
+}
+
+/** Status, headers and the body read under the sync memory budget ([readSyncResponseBody]). Closes the response. */
+internal fun readSyncResponse(response: Response): SyncHttpResponse = response.use {
+    val headers = linkedMapOf<String, String>()
+    for (index in 0 until it.headers.size) headers[it.headers.name(index)] = it.headers.value(index)
+    val body = it.body
+    val bytes = if (body == null) ByteArray(0) else readSyncResponseBody(body.byteStream(), body.contentLength())
+    SyncHttpResponse(it.code, headers, bytes)
+}

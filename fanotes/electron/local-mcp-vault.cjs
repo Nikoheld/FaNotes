@@ -21,6 +21,8 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const { germanIndexOf } = require('./german-search.cjs')
 const { renameWithRetry } = require('./fs-retry.cjs')
+const { stemGroupTaken } = require('./note-companions.cjs')
+const { foldPath, folderExistsIn, parseExclusionList } = require('./exclusion-list.cjs')
 
 const MAX_FILE_BYTES = 8 * 1024 * 1024
 const MAX_WALK_ENTRIES = 30_000
@@ -434,15 +436,8 @@ const titleOf = (rel, markdown) => {
   return (rel.split('/').pop() ?? rel).replace(/\.(md|markdown|famd|pdf|story)$/iu, '')
 }
 
-const normalizeExcluded = (value) => {
-  const list = Array.isArray(value) ? value : String(value ?? '').split(/[\n\r,;]+/u)
-  const out = []
-  for (const entry of list) {
-    const clean = String(entry).trim().replaceAll('\\', '/').replace(/^\/+|\/+$/gu, '')
-    if (clean && !clean.includes('\0') && !clean.split('/').some((segment) => segment === '..' || segment === '.')) out.push(clean.toLowerCase())
-  }
-  return out
-}
+/** `root` (the vault folder) lets a line such as "Latein, Griechisch" count as one folder when that folder exists. */
+const normalizeExcluded = (value, root = '') => parseExclusionList(value, { folderExists: folderExistsIn(root) })
 
 /** Names that Windows resolves to something else (streams, devices, 8.3 aliases, trailing dot/space). */
 const badSegment = (segment) => (
@@ -452,7 +447,7 @@ const badSegment = (segment) => (
 
 const createVault = ({ root, excluded = [], now = () => new Date() }) => {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw new McpError('The vault path is not set.', 'unavailable')
-  const excludedList = normalizeExcluded(excluded)
+  const excludedList = normalizeExcluded(excluded, root)
   const cache = new Map()
   let cacheBytes = 0
   const cacheDrop = (key) => { const hit = cache.get(key); if (hit) { cacheBytes -= hit.size; cache.delete(key) } }
@@ -471,7 +466,7 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
   }
 
   const isExcluded = (rel) => {
-    const lower = rel.toLowerCase()
+    const lower = foldPath(rel)
     return excludedList.some((entry) => lower === entry || lower.startsWith(`${entry}/`))
   }
 
@@ -1075,6 +1070,11 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
       if (!info) await fsp.mkdir(cursor, { mode: 0o755 }).catch((error) => { if (error?.code !== 'EEXIST') throw error })
       const stat = await fsp.lstat(cursor)
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new McpError('That path is not allowed.')
+    }
+    // Same rule as the app: a prose note must not share its stem with a handwriting note or PDF (they share one .famd).
+    const names = await fsp.readdir(cursor).catch(() => [])
+    if (stemGroupTaken(segments[segments.length - 1].normalize('NFC').toLowerCase(), new Set(names.map((name) => name.normalize('NFC').toLowerCase())))) {
+      throw new McpError('A handwriting note, PDF or note with the same name already exists in that folder.', 'conflict')
     }
     await publishNew(path.join(rootReal, ...segments), content.endsWith('\n') ? content : `${content}\n`)
     cacheDrop(rel)

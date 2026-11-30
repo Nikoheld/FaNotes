@@ -10,6 +10,7 @@ const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasr
 const ENROLLMENT_TOKEN_PATH = resolve(process.env.FANOTES_BACKUP_ENROLLMENT_TOKEN_PATH || credentialOr('backup-enrollment-token', '/etc/fanotes/backup-enrollment-token'))
 const CREDENTIAL_FILE = 'credential.json'
 const SNAPSHOT_FILE = 'snapshot.json'
+const PREVIOUS_SNAPSHOT_FILE = 'snapshot.prev.json'
 const ASSET_DIR = 'assets'
 const INCOMING_DIR = '.incoming'
 const MAX_VAULTS = 200
@@ -103,6 +104,7 @@ const safeJoin = (root, ...segments) => {
 const vaultPath = (id) => safeJoin(BACKUP_ROOT, id)
 const credentialPath = (id) => safeJoin(vaultPath(id), CREDENTIAL_FILE)
 const snapshotPath = (id) => safeJoin(vaultPath(id), SNAPSHOT_FILE)
+const previousSnapshotPath = (id) => safeJoin(vaultPath(id), PREVIOUS_SNAPSHOT_FILE)
 const assetPath = (id, digest) => safeJoin(vaultPath(id), ASSET_DIR, digest)
 
 const atomicJson = async (path, value) => {
@@ -316,14 +318,15 @@ const directoryBytes = async (root) => {
   return total
 }
 
-const assertStorageCapacity = async (vaultId, extraBytes) => {
+// `reclaimBytes`: stored files this save is about to delete (assets the new snapshot no longer references).
+const assertStorageCapacity = async (vaultId, extraBytes, reclaimBytes = 0) => {
   const [vaultBytes, serverBytes, filesystem] = await Promise.all([
     directoryBytes(vaultPath(vaultId)),
     directoryBytes(BACKUP_ROOT),
     fs.statfs(BACKUP_ROOT),
   ])
-  if (vaultBytes + extraBytes > MAX_VAULT_BYTES) fail(413, 'Dieses Backup überschreitet das Limit von 512 MB.')
-  if (serverBytes + extraBytes > MAX_SERVER_BYTES || filesystem.bavail * filesystem.bsize - extraBytes < MIN_FREE_BYTES) {
+  if (vaultBytes - reclaimBytes + extraBytes > MAX_VAULT_BYTES) fail(413, 'Dieses Backup überschreitet das Limit von 512 MB.')
+  if (serverBytes - reclaimBytes + extraBytes > MAX_SERVER_BYTES || filesystem.bavail * filesystem.bsize + reclaimBytes - extraBytes < MIN_FREE_BYTES) {
     fail(507, 'Auf dem Backup-Server ist momentan nicht genügend sicher reservierbarer Speicher frei.')
   }
 }
@@ -548,17 +551,49 @@ const uploadAsset = async (request, response, auth, expectedRawDigest) => withVa
   }
 })
 
+const readStoredSnapshot = async (id) => {
+  const stats = await fs.stat(snapshotPath(id)).catch(() => null)
+  if (!stats?.isFile()) return { exists: false, empty: true, size: 0 }
+  try {
+    const stored = JSON.parse(await fs.readFile(snapshotPath(id), 'utf8'))
+    const count = (key) => (Array.isArray(stored?.[key]) ? stored[key].length : 0)
+    return { exists: true, empty: !(count('files') + count('folders') + count('assets') + count('drawings') + count('worksheets')), size: stats.size }
+  } catch {
+    // Unreadable: treat as holding data, so it is kept as the previous version and an empty save cannot hide it.
+    return { exists: true, empty: false, size: stats.size }
+  }
+}
+
 const saveSnapshot = async (request, response, auth) => withVaultLock(auth.id, async () => {
   const contentType = typeof request.headers['content-type'] === 'string' ? request.headers['content-type'].split(';', 1)[0].trim() : ''
   if (contentType !== 'application/json') fail(415, 'Backup-Metadaten müssen als JSON übertragen werden.')
   const raw = await readJsonBody(request, MAX_SNAPSHOT_BYTES)
   const snapshot = await validateSnapshot(auth.id, raw)
   const encodedBytes = Buffer.byteLength(JSON.stringify(snapshot))
-  await assertStorageCapacity(auth.id, encodedBytes)
-  await atomicJson(snapshotPath(auth.id), snapshot)
+  const isEmpty = !snapshot.files.length && !snapshot.folders.length && !snapshot.assets.length && !snapshot.drawings.length && !snapshot.worksheets.length
+  const current = await readStoredSnapshot(auth.id)
+  // An empty snapshot (a vault that failed to load, say) never replaces a backup that holds data, unless the client says so.
+  if (isEmpty && current.exists && !current.empty && raw.allowEmpty !== true) {
+    fail(409, 'Das neue Backup ist leer, das gespeicherte Backup enthält aber Daten. Es wurde nichts überschrieben.')
+  }
+  // Assets the new snapshot does not reference are deleted below, so they do not count against the cap.
   const keep = new Set(snapshot.assets.map((asset) => asset.digest))
   const storedAssets = await fs.readdir(safeJoin(vaultPath(auth.id), ASSET_DIR), { withFileTypes: true })
-  await Promise.all(storedAssets.filter((entry) => entry.isFile() && SHA256_PATTERN.test(entry.name) && !keep.has(entry.name)).map((entry) => fs.rm(assetPath(auth.id, entry.name), { force: true })))
+  const stale = storedAssets.filter((entry) => entry.isFile() && SHA256_PATTERN.test(entry.name) && !keep.has(entry.name))
+  let reclaimBytes = 0
+  for (const entry of stale) reclaimBytes += (await fs.stat(assetPath(auth.id, entry.name)).catch(() => null))?.size ?? 0
+  // The current snapshot file is kept as the previous version, so it stays on disk next to the new one.
+  const previousBytes = (await fs.stat(previousSnapshotPath(auth.id)).catch(() => null))?.size ?? 0
+  const rotatedBytes = current.exists && !current.empty ? Math.max(0, current.size - previousBytes) : 0
+  await assertStorageCapacity(auth.id, encodedBytes + rotatedBytes, reclaimBytes)
+  // Keep the last non-empty snapshot as the second version. Copy, then rename: snapshot.json is never missing.
+  if (current.exists && !current.empty) {
+    const temporary = `${previousSnapshotPath(auth.id)}.${randomBytes(12).toString('hex')}.tmp`
+    await fs.copyFile(snapshotPath(auth.id), temporary)
+    await fs.rename(temporary, previousSnapshotPath(auth.id))
+  }
+  await atomicJson(snapshotPath(auth.id), snapshot)
+  await Promise.all(stale.map((entry) => fs.rm(assetPath(auth.id, entry.name), { force: true })))
   const credential = { ...auth.credential, lastBackupAt: snapshot.createdAt }
   await atomicJson(credentialPath(auth.id), credential)
   writeJson(response, 200, { savedAt: snapshot.createdAt, sizeBytes: await directoryBytes(vaultPath(auth.id)), counts: { notes: snapshot.files.length, folders: snapshot.folders.length, drawings: snapshot.drawings.length, worksheets: snapshot.worksheets.length, assets: snapshot.assets.length } })
