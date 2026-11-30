@@ -30,6 +30,7 @@ import {
   Columns2,
   Copy,
   File,
+  FileDown,
   Files,
   FileText,
   FileType2,
@@ -108,6 +109,8 @@ export type FileTreeProps = {
   onMoveTo?: (relativePaths: string[]) => void
   /** Copies a folder with everything in it (desktop only). */
   onDuplicateFolder?: (relativePath: string) => MaybePromise
+  /** Saves every text note of this folder as Markdown files in one ZIP. */
+  onExportFolder?: (relativePath: string) => MaybePromise
   onCopyWikiLink?: (relativePath: string) => MaybePromise
   onCopyPath?: (relativePath: string) => MaybePromise
   /** Upload this note, or every note in this folder, as a frozen copy, a live link, or an editable share. */
@@ -307,6 +310,7 @@ export const FileTree = memo(function FileTree({
   onDuplicateFolder,
   onCopyWikiLink,
   onCopyPath,
+  onExportFolder,
   onShare,
   onShareWithUser,
   confirmTrash,
@@ -1534,6 +1538,20 @@ export const FileTree = memo(function FileTree({
                 >
                   <Files aria-hidden="true" size={15} />
                   Ordner duplizieren
+                </button>
+              )}
+              {contextMenu.entry.kind === 'folder' && onExportFolder && (
+                <button
+                  onClick={() => {
+                    const path = contextMenu.entry.relativePath
+                    setContextMenu(null)
+                    void Promise.resolve(onExportFolder(path))
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <FileDown aria-hidden="true" size={15} />
+                  Ordner als ZIP exportieren
                 </button>
               )}
               {contextMenu.entry.kind === 'file' && onCopyWikiLink && !officeKindOf(contextMenu.entry) && (

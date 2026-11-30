@@ -71,7 +71,7 @@ try {
   const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
   const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
   const syncMerge = await vite.ssrLoadModule('/src/writing/syncMerge.ts')
-  const { stampEdits, mergeManifests } = await vite.ssrLoadModule('/src/writing/model/merge.ts')
+  const { stampEdits, mergeManifests, withRemovalTombstones } = await vite.ssrLoadModule('/src/writing/model/merge.ts')
   const { storySearchUnits } = await vite.ssrLoadModule('/src/writing/searchUnits.ts')
   const { DocIndex } = await vite.ssrLoadModule('/src/lib/docSearch/docIndex.ts')
   const { listSearchDocuments } = await vite.ssrLoadModule('/src/lib/docSearch/extract.ts')
@@ -95,7 +95,7 @@ try {
       assert.equal(JSON.stringify(JSON.parse(decoder.decode(swapped.bytes))), JSON.stringify(entry.expected), `${entry.name}: same bytes from either side`)
     }
     const texts = (scene) => scene.paragraphs.filter((paragraph) => !paragraph.deleted).map((paragraph) => paragraph.runs.map((run) => run.text).join(''))
-    const [different, same, editDelete, reorder, notes, manifest, deletedEdited] = stored
+    const [different, same, editDelete, reorder, notes, manifest, deletedEdited, commentTombs, binderTombs] = stored
     assert.deepEqual(texts(different.expected), ['Es war einmal ein großes Mädchen.', 'Sie aß gern Süßes.', 'Ende gut, alles gut.', 'Nachwort.'])
     assert.ok(texts(same.expected).includes('Sie aß gern Schokolade.') && texts(same.expected).includes('Sie aß gern Äpfel und Süßes.'), 'both versions of one paragraph are kept')
     assert.equal(same.expected.paragraphs.filter((paragraph) => paragraph.conflictOf === 'para000002').length, 1)
@@ -112,6 +112,11 @@ try {
     assert.deepEqual(m.ignored, ['spelling:Grüße'])
     assert.deepEqual(m.futureField, { keep: true }, 'unknown fields survive the merge')
     assert.deepEqual(deletedEdited.expected.binder[0].children.map((node) => node.title), ['Anfang (überarbeitet)'], 'a node deleted on one side and edited on the other is kept')
+    const comment = (id) => commentTombs.expected.comments[id]
+    assert.ok(comment('cm00000001').deleted && comment('cm00000003').deleted && comment('cm00000004').deleted, 'a tombstone removes an unchanged comment (or any version, for an empty-text one)')
+    assert.ok(!comment('cm00000002').deleted && comment('cm00000002').text === 'Alt (überarbeitet)', 'a comment edited after its deletion is kept')
+    assert.deepEqual(binderTombs.expected.binder[0].children.map((node) => node.title), ['Anfang', 'Schluss (neu geschrieben)', 'Zurück'], 'a binder tombstone removes only a node unchanged since (a changed or restored one stays)')
+    assert.deepEqual(Object.keys(binderTombs.expected.removed), ['scene000002', 'scene000003', 'scene000004'])
     assert.equal(mergeManifests(m, m).changedFromLeft, false)
   })
 
@@ -200,6 +205,21 @@ try {
     for (const device of list) assert.ok(device.host.text(SCENE), `${device.name} has the scene`)
   }
 
+  await check('deleting a binder node leaves a tombstone; an unchanged copy elsewhere goes, a changed or restored one stays', () => {
+    const node = (id, title) => ({ id, kind: 'scene', title })
+    const manifestOf = (updatedAt, ...children) => ({ format: 'fanotes-story-v1', id: 'story000001', title: 'R', language: 'de', page: {}, styles: {}, binder: [{ id: 'chap000001', kind: 'chapter', title: 'K', children }], createdAt: '2026-11-01T00:00:00.000Z', updatedAt })
+    const before = manifestOf('2026-11-10T00:00:00.000Z', node('scene000001', 'A'), node('scene000002', 'B'))
+    const after = withRemovalTombstones(before, manifestOf('2026-11-12T00:00:00.000Z', node('scene000001', 'A')))
+    assert.equal(after.removed.scene000002.title, 'B')
+    assert.equal(mergeManifests(after, before).manifest.binder[0].children.length, 1, 'the unchanged copy is gone, either way round')
+    assert.equal(mergeManifests(before, after).manifest.binder[0].children.length, 1)
+    const edited = manifestOf('2026-11-11T00:00:00.000Z', node('scene000001', 'A'), node('scene000002', 'B (edited)'))
+    assert.equal(mergeManifests(after, edited).manifest.binder[0].children.length, 2, 'a node changed since is kept')
+    const restored = withRemovalTombstones(after, { ...manifestOf('2026-11-13T00:00:00.000Z', node('scene000001', 'A'), node('scene000002', 'B')), removed: after.removed })
+    assert.equal(restored.removed.scene000002.back, true)
+    assert.equal(mergeManifests(restored, after).manifest.binder[0].children.length, 2, 'a restored node is not deleted again by the old tombstone')
+    assert.equal(JSON.stringify(mergeManifests(after, before).manifest), JSON.stringify(mergeManifests(before, after).manifest))
+  })
   await check('three devices edit one scene at the same time: every edit is kept, no conflict copy', async () => {
     const list = await devices('Laptop', 'Tablet', 'Phone')
     const [A, B, C] = list

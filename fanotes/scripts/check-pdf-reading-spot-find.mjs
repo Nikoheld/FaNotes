@@ -15,7 +15,7 @@ if (!spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout
 if (!fs.existsSync(path.join(appRoot, 'dist', 'index.html'))) skip('no dist/ (run vite build)')
 let flow
 try { flow = await import('./lib/desktop-flow.mjs') } catch { skip('no playwright-core; set PLAYWRIGHT_CORE') }
-const { createProfile, launch, connect, stop, sleep, dismissNotices, openFile, waitPdfRendered, makePdf } = flow
+const { createProfile, launch, connect, stop, sleep, until, dismissNotices, openFile, waitPdfRendered, makePdf } = flow
 
 const failures = []
 const expect = (condition, message) => { if (!condition) { failures.push(message); console.log(`  FAIL ${message}`) } }
@@ -48,20 +48,37 @@ const run = async () => {
     await page.keyboard.press('Control+f')
     await sleep(400)
     await page.keyboard.type('Seite 6')
-    await sleep(2000)
     expect(await page.locator('.fanotes-find').count() === 1, 'the find bar is not open')
+    // Wait for the camera to reach the match instead of a fixed pause: on a cold start the text extraction and the
+    // first layout take a varying time, and a tab closed before the match was revealed proves nothing.
+    await until(async () => ((await spot())?.page ?? 0) >= 5, 'the first match was not revealed', 30_000)
     // A second match step: the camera moves again, and the bar stays open while the tab closes.
     await page.locator('.fanotes-find input[name="search"]').fill('Seite 3')
-    await sleep(2000)
-    const before = await spot()
+    await until(async () => { const now = await spot(); return now && now.page >= 2 && now.page <= 3 }, 'the second match was not revealed', 30_000)
+    // The camera stands still: two equal readings a beat apart.
+    let before = await spot()
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await sleep(300)
+      const next = await spot()
+      const still = before && next && before.page === next.page && Math.abs(before.offset - next.offset) < 2
+      before = next
+      if (still) break
+    }
     expect(before && before.page >= 2, `the match did not move the view (${JSON.stringify(before)})`)
     await page.keyboard.press('Control+Shift+W')
     await page.waitForFunction(() => !document.querySelector('.pdf-note-view'), null, { timeout: 15_000 }).catch(() => undefined)
     expect(await page.locator('.pdf-note-view').count() === 0, `${label}: the tab did not close`)
     await openFile(page, 'Lang')
     await waitPdfRendered(page, 1)
-    await sleep(2500)
-    const after = await spot()
+    // The remembered camera is re-applied while the pages lay out: wait until it has landed (bounded), then judge it.
+    let after = await spot()
+    const landed = (value) => value && before && value.page === before.page && Math.abs(value.offset - before.offset) < 40
+    for (let attempt = 0; attempt < 50 && !landed(after); attempt += 1) {
+      await sleep(300)
+      after = await spot()
+    }
+    await sleep(700)
+    after = await spot()
     console.log(`  before ${JSON.stringify(before)} after ${JSON.stringify(after)}`)
     expect(before && after && before.page === after.page && Math.abs(before.offset - after.offset) < 40, `${label}: reopened at ${JSON.stringify(after)}, left at ${JSON.stringify(before)}`)
   } finally {

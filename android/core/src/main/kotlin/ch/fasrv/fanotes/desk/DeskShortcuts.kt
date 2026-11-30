@@ -14,6 +14,7 @@ fun deskShortcut(ctrl: Boolean, shift: Boolean, alt: Boolean, meta: Boolean, key
     if (mod && !shift && !alt && key == "o") return "quick-open"
     if (mod && !alt && key == "\\") return if (shift) "split-swap" else "split"
     if (mod && !shift && !alt && key == "w") return "close-tab"
+    if (mod && shift && !alt && key == "w") return "close-all-tabs"
     if (mod && !shift && !alt && key == "s") return "save"
     if (mod && !shift && !alt && key == "p") return "palette"
     if (mod && shift && !alt && key == "f") return "vault-search"

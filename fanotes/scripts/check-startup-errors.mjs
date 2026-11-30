@@ -30,6 +30,15 @@ test('German text that names a path or errno is replaced', () => {
   assert.equal(friendlyFileError(new Error('Der Standard-Vault kann nicht unter /home/x/Dokumente/FaNotes angelegt werden.'), 'F'), 'F')
   assert.equal(friendlyFileError(new Error('Der Ordner C:\\Users\\x\\Docs ist nicht lesbar.'), 'F'), 'F')
 })
+test('forward-slash Windows paths and single-segment absolute paths give way to the fallback', () => {
+  assert.equal(friendlyFileError(new Error('Die Notiz C:/Mathe.md konnte nicht gelesen werden.'), 'F'), 'F')
+  assert.equal(friendlyFileError(new Error('Die Datei /notes.md ist nicht lesbar.'), 'F'), 'F')
+  assert.equal(friendlyFileError(new Error('Die Datei „/notes.md“ ist nicht lesbar.'), 'F'), 'F')
+  assert.equal(friendlyFileError(new Error('Das Laufwerk D:/ ist nicht bereit.'), 'F'), 'F')
+  assert.equal(friendlyFileError(new Error('Ordner und Dateien, z. B. Mathe/Algebra, sind gemeint.'), 'F'), 'Ordner und Dateien, z. B. Mathe/Algebra, sind gemeint.')
+  assert.equal(friendlyFileError(new Error('Der Wert 1/2 ist ungültig.'), 'F'), 'Der Wert 1/2 ist ungültig.')
+  assert.equal(sanitizeToastMessage('Die Notiz C:/Mathe.md fehlt.'), 'Die Notiz Mathe.md fehlt.')
+})
 test('every errno gets a German sentence without technical text', () => {
   for (const code of ['EPERM', 'EACCES', 'EBUSY', 'ENOENT', 'ENOSPC', 'ENOTDIR', 'EISDIR', 'EEXIST', 'EROFS', 'EMFILE', 'ENAMETOOLONG', 'ENOTEMPTY', 'EXDEV', 'EIO', 'ETIMEDOUT', 'ENETUNREACH', 'ECONNREFUSED']) {
     const message = friendlyFileError(ipc(`${code}: x, open '/home/u/vault/a.md'`), 'fallback')

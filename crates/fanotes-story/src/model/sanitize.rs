@@ -305,6 +305,7 @@ pub fn sanitize_scene(
                     at: text(note.get("at"), 40),
                     text: text(note.get("text"), 20_000),
                     resolved: note.get("resolved").is_some_and(JsValue::is_true),
+                    deleted: note.get("deleted").is_some_and(JsValue::is_true),
                 },
             );
         }
