@@ -18,8 +18,10 @@ const server = await createServer({
 
 const { INK_TOOLBAR_SLOT_ID, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot } = await server.ssrLoadModule('/src/lib/pdfInkHit.ts')
 const {
+  PDF_THUMBNAIL_CSS_WIDTH,
   PDF_THUMBNAIL_ROOT_MARGIN,
   enqueuePdfRender,
+  pdfThumbnailRenderScale,
   pdfThumbnailRailScrollTop,
 } = await server.ssrLoadModule('/src/lib/pdfDocument.ts')
 
@@ -77,6 +79,24 @@ const checkThumbnailRail = () => {
   assert.equal(pdfThumbnailRailScrollTop(0, 600, Number.NaN, 130), null)
 }
 
+/**
+ * The rail docks outside the zoomed sheet (it scaled and scrolled away with the
+ * page), paints above 1x (it was blocky) and takes the app theme's colours.
+ */
+const checkRailChrome = () => {
+  assert.equal(pdfThumbnailRenderScale(1), 2)
+  assert.equal(pdfThumbnailRenderScale(2.5), 2.5)
+  assert.equal(pdfThumbnailRenderScale(4), 3)
+  assert.equal(pdfThumbnailRenderScale(Number.NaN), 2)
+  assert.match(pdfSource, /scale: \(cssWidth \* renderScale\) \//, 'thumbnails paint at the render scale')
+  assert.match(pdfSource, /createPortal\(rail, railDock\.host\)/, 'under the sheet camera the rail leaves the zoomed paper')
+  assert.match(css, new RegExp(`\\.pdf-note-thumb canvas \\{ width: ${PDF_THUMBNAIL_CSS_WIDTH}px;`))
+  assert.match(css, /\.paper-view\[data-pdf-rail\] \{[^}]*margin-left: var\(--pdf-rail-width\)/, 'the sheet makes room for the rail')
+  const rail = css.slice(css.indexOf('\n.pdf-note-sidebar {'), css.indexOf('\n.pdf-note-status,'))
+  assert.match(rail, /background: var\(--panel\)/)
+  assert.doesNotMatch(rail.replace(/background: #fff; box-shadow/, ''), /#[0-9a-f]{3,8}\b|rgba?\(/i, 'only the page itself has a fixed colour')
+}
+
 const runOnce = () => {
   assert.equal(PDF_TOOLBAR_SLOT_ID, 'fanotes-pdf-toolbar-slot')
   assert.equal(INK_TOOLBAR_SLOT_ID, 'fanotes-ink-toolbar-slot')
@@ -111,6 +131,7 @@ const runOnce = () => {
 try {
   await checkRenderLanes()
   checkThumbnailRail()
+  checkRailChrome()
   runOnce()
   runOnce()
   console.log(JSON.stringify({
