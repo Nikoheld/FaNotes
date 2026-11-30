@@ -3179,6 +3179,7 @@ html.is-suppress-chrome-select :is(.ribbon, .tabs-bar, .editor-toolbar, .pdf-not
 .settings-page-reset { height: 28px; margin: 0 8px 0 auto; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted); background: transparent; font: 12px/1 var(--ui-font); cursor: pointer; white-space: nowrap; }
 .settings-page-reset:hover { color: var(--text); background: var(--panel-hover); }
 .settings-page-reset.is-armed { color: var(--accent-readable); border-color: var(--accent); }
+.reset-settings.is-armed { color: var(--accent-readable); border-color: var(--accent); }
 .settings-nav nav button > .settings-nav-changed { flex: none; width: 6px; height: 6px; margin-left: auto; border-radius: 50%; background: var(--accent); }
 .settings-nav nav button > .settings-nav-changed + svg:last-child { margin-left: 0; }
 .setting-control .settings-feature-badge { margin: 0 10px 0 0; }
