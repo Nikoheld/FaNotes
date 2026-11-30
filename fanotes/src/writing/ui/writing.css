@@ -360,3 +360,18 @@
 .wm-card { grid-template-columns: minmax(0, 1fr); }
 @media (pointer: coarse) { .wm-assist-keys { display: none; } }
 .wm-tabs { gap: 1px; padding: 6px 4px; } .wm-tabs .wm-icon { min-width: 26px; height: 28px; padding: 0; }
+
+/* Quick scene switcher */
+.wm-quick-backdrop { position: fixed; inset: 0; z-index: 60; display: flex; justify-content: center; align-items: flex-start; padding-top: 11vh; background: rgba(0, 0, 0, .25); }
+.wm-quick { width: min(440px, calc(100vw - 32px)); display: grid; gap: 4px; padding: 6px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--panel-strong); box-shadow: var(--shadow); }
+.wm-quick input { height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--text); background: var(--panel); font: inherit; font-size: 14px; }
+.wm-quick input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.wm-quick ul { margin: 0; padding: 0; list-style: none; max-height: min(320px, 50vh); overflow: auto; }
+.wm-quick li { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 5px 10px; border-radius: 6px; font-size: 13.5px; cursor: pointer; }
+.wm-quick li > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-quick li small { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 11.5px; }
+.wm-quick li[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.wm-quick li.is-current > span { font-weight: 650; }
+.wm-quick li.is-excluded { opacity: .6; }
+.wm-quick .wm-quick-empty { color: var(--text-muted); cursor: default; }
+.wm-status-goal.is-done { color: var(--accent); font-weight: 600; }
