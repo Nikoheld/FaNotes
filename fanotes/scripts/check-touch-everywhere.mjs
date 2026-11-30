@@ -76,6 +76,15 @@ try {
       for (let i = 1; i <= steps; i += 1) { await touch('touchMove', x1 + ((x2 - x1) * i) / steps, y1 + ((y2 - y1) * i) / steps); await page.waitForTimeout(16) }
       await touch('touchEnd')
     },
+    // One finger through several corners without lifting.
+    async trace(corners, steps = 8) {
+      await touch('touchStart', ...corners[0])
+      for (let c = 1; c < corners.length; c += 1) {
+        const [[x1, y1], [x2, y2]] = [corners[c - 1], corners[c]]
+        for (let i = 1; i <= steps; i += 1) { await touch('touchMove', x1 + ((x2 - x1) * i) / steps, y1 + ((y2 - y1) * i) / steps); await page.waitForTimeout(16) }
+      }
+      await touch('touchEnd')
+    },
     async center(selector) {
       const locator = page.locator(selector).first()
       await locator.scrollIntoViewIfNeeded()
@@ -332,21 +341,49 @@ try {
   await T.tapOn('button[title^="Show the ruler"]'); await settle(400)
   assert.equal(await body.count(), 0, 'the ruler is hidden again')
 
-  // Ink selection: finger lasso, move, and scale handle.
+  // Ink selection: finger lasso, move, and the four corner handles.
+  // What the page saw, printed when no selection appears.
+  await page.evaluate(() => {
+    window.__inkLog = []
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click']) {
+      window.addEventListener(type, (e) => window.__inkLog.push(`${Math.round(e.timeStamp)} ${type} ${e.pointerType} ${e.pointerId} ${Math.round(e.clientX)},${Math.round(e.clientY)} ${String(e.target.getAttribute?.('title') ?? e.target.getAttribute?.('class')).slice(0, 40)}`), true)
+    }
+  })
+  const inkState = () => page.evaluate(() => JSON.stringify({
+    frameButtons: [...document.querySelectorAll('button[title^="Frame handwriting"]')].map((b) => `${b.getAttribute('aria-pressed')} disabled=${b.disabled}`),
+    canvas: document.querySelector('canvas.lw-tablet-canvas-live')?.getAttribute('aria-label'),
+    canvasBox: document.querySelector('canvas.lw-tablet-canvas-live')?.getBoundingClientRect(),
+    loop: document.querySelector('.lw-selection-loop polygon')?.getAttribute('points')?.slice(0, 200) ?? null,
+    notice: document.querySelector('.lw-draw-notice')?.textContent ?? null,
+    events: window.__inkLog,
+  }))
   await T.tapOn('button[title^="Frame handwriting"]'); await settle()
-  await T.drag(canvas.x - 260, canvas.y - 220, canvas.x + 160, canvas.y - 20, { steps: 15 }); await settle(600)
+  const afterTap = await inkState()
+  // A real loop around both strokes: a straight line only clipped one end of a stroke and missed it on slow runners.
+  const [left, top, right, bottom] = [canvas.x - 260, canvas.y - 220, canvas.x + 160, canvas.y - 20]
+  await T.trace([[left, top], [right, top], [right, bottom], [left, bottom], [left, top]]); await settle(600)
   const rect = () => page.locator('.lw-selection-rect').first().boundingBox()
+  const framed = await page.locator('.lw-selection-rect').count()
+  if (!framed) console.log('no selection', JSON.stringify(pageErrors), '\nbefore the loop', afterTap, '\nafter the loop', await inkState(), '\ncanvas at the start', JSON.stringify(canvas))
   const r0 = await rect()
   assert.ok(r0 && r0.width > 20, 'a finger can frame ink')
   await T.drag(r0.x + r0.width / 2, r0.y + r0.height / 2, r0.x + r0.width / 2 + 60, r0.y + r0.height / 2 + 40, { steps: 10 }); await settle(500)
   const r1 = await rect()
   assert.ok(r1.x > r0.x + 30, 'a finger moves the selected ink')
-  const grip = await T.center('.lw-selection-scale')
-  const touchArea = await hitSize('.lw-selection-scale')
-  assert.ok(touchArea.w >= 40, `the scale handle has a ${touchArea.w}px touch area`)
-  await T.drag(grip.x + 8, grip.y + 8, grip.x + 70, grip.y + 50, { steps: 10 }); await settle(500)
-  const r2 = await rect()
-  assert.ok(r2.width > r1.width + 20, 'a finger resizes the selected ink')
+  // Every corner stretches the box on both axes while the opposite corner stays put.
+  for (const [corner, sx, sy] of [['se', 1, 1], ['nw', -1, -1], ['ne', 1, -1], ['sw', -1, 1]]) {
+    const handle = `.lw-selection-scale.is-${corner}`
+    const touchArea = await hitSize(handle)
+    assert.ok(touchArea.w >= 40 && touchArea.h >= 40, `the ${corner} handle has a ${touchArea.w}x${touchArea.h}px touch area`)
+    const before = await rect()
+    const grip = await T.center(handle)
+    await T.drag(grip.x, grip.y, grip.x + sx * 40, grip.y + sy * 24, { steps: 10 }); await settle(500)
+    const after = await rect()
+    assert.ok(after.width > before.width + 20 && after.height > before.height + 10, `a finger stretches the selected ink from ${corner}: ${JSON.stringify({ before, after })}`)
+    const fixedX = (box) => (sx > 0 ? box.x : box.x + box.width)
+    const fixedY = (box) => (sy > 0 ? box.y : box.y + box.height)
+    assert.ok(Math.abs(fixedX(after) - fixedX(before)) < 3 && Math.abs(fixedY(after) - fixedY(before)) < 3, `the corner opposite ${corner} stays put`)
+  }
 
   // Settings: open by tap, toggle and slider by finger (track and padding).
   await T.tap(300, 700); await T.tapOn('button[aria-label="Open Settings"]'); await settle(800)

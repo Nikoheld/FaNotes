@@ -277,26 +277,82 @@ export const moveInkSelection = <T extends EditableStroke>(
   ))
 }
 
-/** Scales selected points away from the anchor. Unselected strokes stay the same objects. */
-export const scaleInkSelection = <T extends EditableStroke>(
+export type InkSelectCorner = 'nw' | 'ne' | 'sw' | 'se'
+
+export const INK_SELECT_CORNERS: readonly InkSelectCorner[] = ['nw', 'ne', 'sw', 'se']
+
+/** A side is never dragged below this length (page units), so the box cannot collapse or flip. */
+const MIN_STRETCH_SIDE = 0.012
+
+/** Both factors this close together count as a drag along the diagonal and keep the proportions. */
+const PROPORTION_SNAP = 0.06
+
+/**
+ * The box after `corner` was dragged by (dx, dy). The opposite corner stays put.
+ * Width and height follow the pointer on their own, unless `keepProportions` is set
+ * or both grow almost equally. A side only grows up to the page edge.
+ */
+export const stretchInkRect = (
+  origin: InkSelectRect,
+  corner: InkSelectCorner,
+  dx: number,
+  dy: number,
+  keepProportions = false,
+): InkSelectRect => {
+  if (origin.width <= 0 || origin.height <= 0) return origin
+  const west = corner === 'nw' || corner === 'sw'
+  const north = corner === 'nw' || corner === 'ne'
+  const anchorX = west ? origin.x + origin.width : origin.x
+  const anchorY = north ? origin.y + origin.height : origin.y
+  const minX = Math.min(1, MIN_STRETCH_SIDE / origin.width)
+  const minY = Math.min(1, MIN_STRETCH_SIDE / origin.height)
+  // The padded box may already reach past the edge: keeping its size is always allowed.
+  const maxX = Math.max(1, (west ? anchorX : 1 - anchorX) / origin.width)
+  const maxY = Math.max(1, (north ? anchorY : 8 - anchorY) / origin.height)
+  let scaleX = clampRange((origin.width + (west ? -dx : dx)) / origin.width, minX, maxX)
+  let scaleY = clampRange((origin.height + (north ? -dy : dy)) / origin.height, minY, maxY)
+  if (keepProportions || Math.abs(scaleX - scaleY) <= PROPORTION_SNAP * Math.max(scaleX, scaleY)) {
+    const scale = clampRange((scaleX + scaleY) / 2, Math.max(minX, minY), Math.min(maxX, maxY))
+    scaleX = scale
+    scaleY = scale
+  }
+  const width = origin.width * scaleX
+  const height = origin.height * scaleY
+  return {
+    x: west ? anchorX - width : anchorX,
+    y: north ? anchorY - height : anchorY,
+    width,
+    height,
+  }
+}
+
+/**
+ * Maps the selected strokes of `base` (the ink as the drag found it) from one box onto another.
+ * Starting from `base` every time means dragging back restores the ink exactly.
+ * Unselected strokes stay the same objects.
+ */
+export const stretchInkSelection = <T extends EditableStroke>(
   strokes: readonly T[],
+  base: readonly T[],
   indexes: readonly number[],
-  anchor: EditablePoint,
-  factor: number,
+  from: InkSelectRect,
+  to: InkSelectRect,
 ): T[] => {
   const selected = new Set(indexes)
-  return strokes.map((stroke, index) => (
-    selected.has(index)
-      ? {
-        ...stroke,
-        points: stroke.points.map((point) => movedPoint(
-          point,
-          anchor.x + (point.x - anchor.x) * factor,
-          anchor.y + (point.y - anchor.y) * factor,
-        )),
-      }
-      : stroke
-  ))
+  const scaleX = from.width > 0 ? to.width / from.width : 1
+  const scaleY = from.height > 0 ? to.height / from.height : 1
+  return strokes.map((stroke, index) => {
+    const source = base[index]
+    if (!selected.has(index) || !source) return stroke
+    return {
+      ...source,
+      points: source.points.map((point) => movedPoint(
+        point,
+        to.x + (point.x - from.x) * scaleX,
+        to.y + (point.y - from.y) * scaleY,
+      )),
+    }
+  })
 }
 
 /**
