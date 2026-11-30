@@ -106,7 +106,7 @@ export function CommandPalette({ actions, mode = 'commands', rankNotes, activePa
           <button type="button" onClick={onClose} aria-label="Schließen"><X size={16} /></button>
         </div>
         <div className="palette-results" ref={listRef}>
-          {!rows.length && <div className="palette-empty">{noteMode ? 'Keine passende Notiz' : shortcutMode ? 'Kein passendes Tastenkürzel' : 'Kein passender Befehl'}</div>}
+          {!rows.length && <div className="palette-empty">{noteMode ? 'Keine passende Notiz' : shortcutMode ? 'Kein passendes Tastenkürzel' : 'Kein passender Befehl'}{!noteMode && !shortcutMode && <small>Probiere ein kürzeres Stichwort oder suche nach dem Notiznamen.</small>}</div>}
           {rows.map((row, index) => {
             const previousGroup = rows[index - 1]?.group
             return (
