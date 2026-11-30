@@ -3061,6 +3061,14 @@ private fun SplitPane(
                 }
                 view.showMarkdown = visible.isNotBlank() && !typing
                 view.onToggleSection = { model.toggleSplitSection(it) }
+                view.onFingerTap = { tap ->
+                    when (tap) {
+                        ch.fasrv.fanotes.input.FingerTapAction.UNDO -> if (model.splitSession.canUndo && model.splitSession.undo()) model.splitChanged()
+                        ch.fasrv.fanotes.input.FingerTapAction.REDO -> if (model.splitSession.canRedo && model.splitSession.redo()) model.splitChanged()
+                        ch.fasrv.fanotes.input.FingerTapAction.RESET_ZOOM -> view.resetZoomGesture()
+                        ch.fasrv.fanotes.input.FingerTapAction.NONE -> Unit
+                    }
+                }
                 view.inkTool = tool
                 view.style = style
                 view.fingerDraws = finger
