@@ -6824,6 +6824,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [collectWorksheetExports])
 
   const [exportDialog, setExportDialog] = useState<{ kind: NoteExportKind; title: string } | null>(null)
+  const exportOpenRef = useRef(false)
+  exportOpenRef.current = exportDialog !== null
   const openExportDialog = useCallback(() => {
     const current = readExportNote()
     if (!current) {
@@ -6882,6 +6884,32 @@ export default function App({ startupBootstrap }: AppProps) {
       throw error
     }
   }, [collectWorksheetExports, exportDialog?.kind, exportNonTextNote, readExportNote, toast])
+
+  /** Folder context menu: every text note below the folder as Markdown files in one ZIP (handwriting notes are skipped). */
+  const exportFolderZip = useCallback(async (folderPath: string) => {
+    try {
+      const { collectFolderNotePaths, buildFolderZip } = await import('./lib/noteExport/folderExport')
+      const paths = collectFolderNotePaths(treeRef.current, folderPath)
+      const notes: Array<{ path: string; content: string }> = []
+      let skipped = 0
+      for (const path of paths) {
+        const content = await window.fanotes.readFile(path).catch(() => null)
+        if (content == null || noteInkId(content)) { skipped += 1; continue }
+        notes.push({ path, content })
+      }
+      if (!notes.length) { toast('In diesem Ordner gibt es keine Textnotizen zum Exportieren.', 'info'); return }
+      const bytes = await buildFolderZip(notes, folderPath)
+      const copy = new Uint8Array(bytes.byteLength)
+      copy.set(bytes)
+      const name = noteExportBaseName(folderPath.split('/').pop() || 'FaNotes')
+      saveExportFile(`${name}.zip`, new Blob([copy], { type: 'application/zip' }))
+      toast(skipped
+        ? uiText(`${notes.length} Notizen als ZIP exportiert, ${skipped} Handschrift-Notizen übersprungen.`, `Exported ${notes.length} notes as ZIP, skipped ${skipped} handwriting notes.`)
+        : uiText(`${notes.length} Notizen als ZIP exportiert.`, `Exported ${notes.length} notes as ZIP.`), 'success')
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Der Ordner-Export ist fehlgeschlagen.', 'error')
+    }
+  }, [toast])
 
   const insertSimpleLatex = useCallback((button: SimpleLatexButton, operands: SimpleLatexOperands) => {
     if (!activePathRef.current || drawingOpen || overviewOpen || homeworkOpen || calendarOpen || glyphenWerkOpen) {
@@ -7090,7 +7118,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'insert-date', label: 'Datum einfügen', detail: 'Setzt das Datumsformat an der Schreibmarke ein', shortcut: 'Ctrl ⇧ D', group: 'Werkzeuge', keywords: 'datum date stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(false) },
     { id: 'insert-date-time', label: 'Datum und Uhrzeit einfügen', detail: 'Datum plus Stunde und Minute', group: 'Werkzeuge', keywords: 'datum uhrzeit date time stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(true) },
     { id: 'toggle-task', label: 'Aufgabe umschalten', detail: 'Die Aufgabe der aktuellen Zeile umschalten', shortcut: 'Ctrl Enter', group: 'Schreiben', keywords: 'aufgabe checkbox todo erledigt task', icon: <ListChecks size={15} />, run: toggleTask },
-    { id: 'export-note', label: 'Notiz exportieren …', detail: 'PDF, Word, LaTeX oder Markdown', group: 'Dateien', keywords: 'pdf export drucken print formel word docx latex tex markdown md', icon: <FileDown size={15} />, run: () => openExportDialog() },
+    { id: 'export-note', label: 'Notiz exportieren …', detail: 'PDF, Word, LaTeX oder Markdown', shortcut: 'Ctrl ⇧ X', group: 'Dateien', keywords: 'pdf export drucken print formel word docx latex tex markdown md', icon: <FileDown size={15} />, run: () => openExportDialog() },
     { id: 'history', label: 'Versionsverlauf', detail: 'Frühere Stände dieser Notiz ansehen und wiederherstellen', group: 'Dateien', keywords: 'history version wiederherstellen', icon: <History size={15} />, run: () => void openHistory() },
     { id: 'quick-open', label: 'Notiz öffnen …', detail: 'Schnell zu einer Notiz springen', shortcut: 'Ctrl O', group: 'Navigation', keywords: 'quick open switcher wechseln springen', icon: <Files size={15} />, run: () => { setPaletteMode('notes'); setPaletteOpen(true) } },
     { id: 'nav-back', label: 'Zurück', detail: 'Zur zuvor geöffneten Notiz', shortcut: 'Alt ←', group: 'Navigation', keywords: 'zurück verlauf history', icon: <ArrowLeft size={15} />, run: () => void navigateHistory(-1) },
@@ -7614,6 +7642,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (mod && !event.altKey && event.key === '/') { event.preventDefault(); setPaletteMode('shortcuts'); setPaletteOpen(true) }
       if (mod && event.shiftKey && event.key.toLowerCase() === 'e') { event.preventDefault(); toggleFocusMode() }
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'x') { event.preventDefault(); if (!exportOpenRef.current && !isModalOpen()) openExportDialog() }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd') {
         const target = event.target as HTMLElement | null
         if (target?.closest('textarea, input, [contenteditable="true"]') && !target.closest('.cm-editor, .markdown-editor')) return
@@ -7669,7 +7698,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openGlyphenWerk, openLmStudio, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openLmStudio, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -7965,6 +7994,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onDuplicate={(path) => void duplicateNote(path)}
                 onMoveTo={openMoveTo}
                 onDuplicateFolder={window.fanotes.duplicateFolder ? (path) => void duplicateFolder(path) : undefined}
+                onExportFolder={isWeb ? undefined : exportFolderZip}
                 onCopyWikiLink={copyWikiLink}
                 onCopyPath={(path) => { void copyPlainText(path, 'Pfad kopiert.') }}
                 onShare={shareVaultEntry}

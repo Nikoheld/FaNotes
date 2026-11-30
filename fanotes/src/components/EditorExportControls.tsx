@@ -11,6 +11,7 @@ export function EditorExportControls({ disabled = false, onExport }: EditorExpor
     <button type="button" role="menuitem" aria-label="Exportieren …" disabled={disabled} onClick={onExport}>
       <span><FileDown aria-hidden="true" size={15} /></span>
       <span><strong>Exportieren …</strong><small>PDF, Word, LaTeX oder Markdown</small></span>
+      <kbd>⌃⇧X</kbd>
     </button>
   )
 }
