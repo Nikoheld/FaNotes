@@ -341,7 +341,7 @@ import { SafeBoundary } from './components/SafeBoundary'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
 import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
-import { applyNoteTags, collectVaultTags, filterTreeByTag, parseNoteTags } from './lib/noteTags'
+import { applyNoteTags, collectVaultTags, filterTreeByTag, isSystemNote, parseNoteTags } from './lib/noteTags'
 import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
@@ -8337,7 +8337,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   onChange={(style) => { if (activeTab) void applyNotePaper(activeTab.path, style) }}
                 />
               )}
-              {activeTab && (
+              {activeTab && !isSystemNote(activeTagSource) && (
                 <div className="note-tags-menu" ref={tagMenuRef}>
                   <button type="button" className={`toolbar-button ${tagMenuOpen ? 'active' : ''}`} aria-expanded={tagMenuOpen} title="Schlagwörter" onClick={() => setTagMenuOpen((open) => !open)}><Tag aria-hidden="true" size={14} /><span className="sr-only">Schlagwörter</span>{activeTags.length > 0 && <span>{activeTags.length}</span>}</button>
                   {tagMenuOpen && (

@@ -27,10 +27,16 @@ export const parseHashtags = (content: string): string[] => {
   return uniqueTags([...body.matchAll(HASHTAG)].map((match) => match[1]))
 }
 
-export const parseNoteTags = (content: string): string[] => uniqueTags([
+// The block that marks a note FaNotes writes itself (Hausaufgaben.md, Kalender.md, and copies of them). Its
+// JSON holds colours ("#c4554d") and entry texts, which are not the owner's tags.
+const SYSTEM_NOTE_MARKER = /^<!-- fanotes-(?:homework|calendar)-v1\b/mu
+
+export const isSystemNote = (content: string): boolean => SYSTEM_NOTE_MARKER.test(content)
+
+export const parseNoteTags = (content: string): string[] => (isSystemNote(content) ? [] : uniqueTags([
   ...parseDeclaredTags(content),
   ...parseHashtags(content),
-])
+]))
 
 export const applyNoteTags = (content: string, tags: string[]): string => {
   const next = uniqueTags(tags)
