@@ -64,8 +64,6 @@ try {
   assert.equal(lasso.pointInPolygon(touchClose.points[1], rightEdgeCloses), false)
   assert.deepEqual(lasso.strokesTouchingLasso([touchClose, missClose], rightEdgeCloses), [0])
 
-  const anchor = { x: 0.5, y: 0.4 }
-  const factor = 1.1
   const dx = 0.02
   const dy = 0.01
 
@@ -81,18 +79,45 @@ try {
   }
   assert.deepEqual(remember(undoMove), beforeMove)
 
+  const box = { x: 0.2, y: 0.3, width: 0.4, height: 0.2 }
+  const nearRect = (actual, expected, message) => {
+    for (const key of ['x', 'y', 'width', 'height']) assert.ok(near(actual[key], expected[key]), `${message}: ${key} ${actual[key]} != ${expected[key]}`)
+  }
+  // Every corner follows the pointer on both axes; the opposite corner stays where it was.
+  for (const [corner, dx, dy, expected] of [
+    ['se', 0.2, 0.02, { x: 0.2, y: 0.3, width: 0.6, height: 0.22 }],
+    ['sw', -0.1, 0.1, { x: 0.1, y: 0.3, width: 0.5, height: 0.3 }],
+    ['ne', 0.1, -0.2, { x: 0.2, y: 0.1, width: 0.5, height: 0.4 }],
+    ['nw', 0.1, 0.02, { x: 0.3, y: 0.32, width: 0.3, height: 0.18 }],
+  ]) nearRect(select.stretchInkRect(box, corner, dx, dy), expected, corner)
+  nearRect(select.stretchInkRect(box, 'se', 0.2, 0, true), { x: 0.2, y: 0.3, width: 0.5, height: 0.25 }, 'Shift keeps the proportions')
+  nearRect(select.stretchInkRect(box, 'nw', -0.1, -0.052), { x: 0.098, y: 0.249, width: 0.502, height: 0.251 }, 'a diagonal drag snaps to the proportions')
+  const collapsed = select.stretchInkRect(box, 'se', -5, -5)
+  nearRect(collapsed, { x: 0.2, y: 0.3, width: 0.012, height: 0.012 }, 'the box does not collapse')
+  const flattened = select.stretchInkRect(box, 'nw', 5, 0)
+  nearRect(flattened, { x: 0.588, y: 0.3, width: 0.012, height: 0.2 }, 'a corner never flips past its opposite')
+  nearRect(select.stretchInkRect(box, 'se', 5, 0), { x: 0.2, y: 0.3, width: 0.8, height: 0.2 }, 'the right page edge limits the width')
+  nearRect(select.stretchInkRect(box, 'nw', 0, -5), { x: 0.2, y: 0, width: 0.4, height: 0.5 }, 'the top page edge limits the height')
+
   const beforeScale = remember(strokes)
   const undoScale = select.inkEditUndoSnapshot(strokes)
-  const scaled = select.scaleInkSelection(strokes, indexes, anchor, factor)
+  const target = select.stretchInkRect(box, 'nw', -0.1, 0.05)
+  const scaled = select.stretchInkSelection(strokes, undoScale, indexes, box, target)
   assert.equal(scaled[3], outside)
   for (const index of indexes) {
     for (let point = 0; point < strokes[index].points.length; point += 1) {
       const from = strokes[index].points[point]
       const to = scaled[index].points[point]
-      const before = Math.hypot(from.x - anchor.x, from.y - anchor.y)
-      const after = Math.hypot(to.x - anchor.x, to.y - anchor.y)
-      assert.ok(before > 1e-6)
-      assert.ok(near(after, before * factor))
+      assert.ok(near(to.x, Math.max(0, target.x + (from.x - box.x) * target.width / box.width)))
+      assert.ok(near(to.y, target.y + (from.y - box.y) * target.height / box.height))
+    }
+  }
+  // The next frame of the same drag starts from the untouched ink, so nothing adds up.
+  const back = select.stretchInkSelection(scaled, undoScale, indexes, box, box)
+  for (const index of indexes) {
+    for (let point = 0; point < strokes[index].points.length; point += 1) {
+      assert.ok(near(back[index].points[point].x, strokes[index].points[point].x))
+      assert.ok(near(back[index].points[point].y, strokes[index].points[point].y))
     }
   }
   assert.deepEqual(remember(undoScale), beforeScale)
@@ -115,17 +140,19 @@ try {
   assert.match(board, /selectionPurpose === 'edit'/)
   assert.match(board, /const selection = selectionBetween\(start, finalPoint/)
   assert.doesNotMatch(board, /takeInkSelection/)
-  assert.match(board, /data-handle="scale"/)
+  assert.match(board, /INK_SELECT_CORNERS\.map\(\(corner\) => \(\s*<i key=\{corner\} data-handle="scale" data-corner=\{corner\}/)
+  assert.deepEqual([...select.INK_SELECT_CORNERS].sort(), ['ne', 'nw', 'se', 'sw'])
   assert.match(board, /copySelectedInk/)
   assert.match(board, /Auswahl duplizieren/)
-  const drag = board.slice(board.indexOf('if (!drag.committed &&'), board.indexOf('onPointerUp={() => { inkDragRef.current = null'))
+  const drag = board.slice(board.indexOf('if (!drag.committed &&'), board.indexOf('onPointerUp={() => { flushInkMove(); inkDragRef.current = null'))
   assert.equal((drag.match(/undoRef\.current\.push/g) ?? []).length, 1)
   assert.match(drag, /inkEditUndoSnapshot\(strokesRef\.current\)/)
   // Moves are batched per frame: the drag handler queues dx/dy and flushInkMove commits them.
   assert.match(drag, /inkMovePendingRef\.current/)
   const flushMove = board.slice(board.indexOf('const flushInkMove = useCallback'), board.indexOf('const beginInkEdit = useCallback'))
   assert.match(flushMove, /commitTransformedInk\(moveInkSelection\(strokesRef\.current, selectedStrokeIndexesRef\.current, dx, dy\)\)/)
-  assert.match(drag, /scaleInkSelection\(/)
+  assert.match(drag, /drag\.target = stretchInkRect\(drag\.origin, drag\.corner, dx, dy, event\.shiftKey\)/)
+  assert.match(flushMove, /stretchInkSelection\(strokesRef\.current, drag\.base, selectedStrokeIndexesRef\.current, drag\.origin, next\)/)
   const copyFn = board.slice(board.indexOf('const copySelectedInk'), board.indexOf('const deleteSelectedInk'))
   assert.equal((copyFn.match(/undoRef\.current\.push/g) ?? []).length, 1)
   assert.match(copyFn, /inkEditUndoSnapshot\(strokesRef\.current\)/)
@@ -134,7 +161,7 @@ try {
   console.log(JSON.stringify({
     indexes,
     moved: moved[0].points[0],
-    scaledDistance: Math.hypot(scaled[0].points[0].x - anchor.x, scaled[0].points[0].y - anchor.y),
+    stretched: scaled[0].points[0],
     copies: copied.strokes.length,
   }))
   console.log('select-lasso ok')

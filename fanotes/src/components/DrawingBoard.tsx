@@ -174,7 +174,7 @@ import {
 } from '../lib/inkNotice'
 import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from '../lib/bugReport'
 import { recordPenLatency } from '../lib/diagnosticsClient'
-import { boundsOfInkIndexes, copyInkSelection, inkEditUndoSnapshot, moveInkSelection, scaleInkSelection } from '../lib/inkSelect'
+import { boundsOfInkIndexes, copyInkSelection, INK_SELECT_CORNERS, inkEditUndoSnapshot, moveInkSelection, stretchInkRect, stretchInkSelection, type InkSelectCorner } from '../lib/inkSelect'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
 import { drawingDocumentJson, warmStrokeJsonWhenIdle } from '../lib/drawingJson'
 import { applyStrokeErase, applyToolErase, type EraserMode } from '../lib/toolErase'
@@ -2175,7 +2175,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return () => observer.disconnect()
   }, [inline, inputActive])
   const selectedStrokeIndexesRef = useRef<number[]>([])
-  const inkDragRef = useRef<{ kind: 'move' | 'scale'; startX: number; startY: number; origin: SelectionRect; committed: boolean } | null>(null)
+  const inkDragRef = useRef<{
+    kind: 'move' | 'scale'
+    startX: number
+    startY: number
+    origin: SelectionRect
+    committed: boolean
+    /** Stretching only: the dragged corner, the ink as the drag found it, and the box still to be applied. */
+    corner: InkSelectCorner
+    base: InkStroke[]
+    target: SelectionRect | null
+  } | null>(null)
   const selectionOriginRef = useRef<InkStroke[] | null>(null)
   const nudgeBurstRef = useRef(false)
   const nudgeBurstTimerRef = useRef(0)
@@ -8860,7 +8870,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const { dx, dy } = inkMovePendingRef.current
     inkMovePendingRef.current = { dx: 0, dy: 0 }
     const drag = inkDragRef.current
-    if (!drag || drag.kind !== 'move' || (dx === 0 && dy === 0)) return
+    if (!drag) return
+    if (drag.kind === 'scale') {
+      const next = drag.target
+      if (!next) return
+      drag.target = null
+      commitTransformedInk(stretchInkSelection(strokesRef.current, drag.base, selectedStrokeIndexesRef.current, drag.origin, next))
+      setSelectionRect(next)
+      return
+    }
+    if (dx === 0 && dy === 0) return
     commitTransformedInk(moveInkSelection(strokesRef.current, selectedStrokeIndexesRef.current, dx, dy))
     drag.origin = { ...drag.origin, x: drag.origin.x + dx, y: drag.origin.y + dy }
     setSelectionRect({ ...drag.origin, x: clamp(drag.origin.x), y: clamp(drag.origin.y, 0, 8) })
@@ -11311,12 +11330,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 event.currentTarget.setPointerCapture(event.pointerId)
                 const point = pointFromEvent(event.nativeEvent)
                 if (!point) return
+                const handle = (event.target as HTMLElement).dataset
                 inkDragRef.current = {
-                  kind: (event.target as HTMLElement).dataset.handle === 'scale' ? 'scale' : 'move',
+                  kind: handle.handle === 'scale' ? 'scale' : 'move',
                   startX: point.x,
                   startY: point.y,
                   origin: selectionRect,
                   committed: false,
+                  corner: (handle.corner as InkSelectCorner | undefined) ?? 'se',
+                  base: strokesRef.current.slice(),
+                  target: null,
                 }
               }}
               onPointerMove={(event) => {
@@ -11350,29 +11373,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   }
                   return
                 }
-                const originX = drag.origin.x
-                const originY = drag.origin.y
-                const scaleX = drag.origin.width > 0.001 ? Math.max(0.2, (drag.origin.width + dx) / drag.origin.width) : 1
-                const scaleY = drag.origin.height > 0.001 ? Math.max(0.2, (drag.origin.height + dy) / drag.origin.height) : 1
-                const scale = (scaleX + scaleY) / 2
-                commitTransformedInk(scaleInkSelection(
-                  strokesRef.current,
-                  selectedStrokeIndexesRef.current,
-                  { x: originX, y: originY },
-                  scale,
-                ))
-                setSelectionRect({
-                  x: originX,
-                  y: originY,
-                  width: Math.max(0.02, drag.origin.width * scale),
-                  height: Math.max(0.02, drag.origin.height * scale),
-                })
-                inkDragRef.current = { ...drag, startX: x, startY: y, origin: {
-                  x: originX,
-                  y: originY,
-                  width: Math.max(0.02, drag.origin.width * scale),
-                  height: Math.max(0.02, drag.origin.height * scale),
-                } }
+                if (!drag.committed) return
+                drag.target = stretchInkRect(drag.origin, drag.corner, dx, dy, event.shiftKey)
+                if (inkMoveFrameRef.current === null) {
+                  inkMoveFrameRef.current = requestAnimationFrame(flushInkMove)
+                }
               }}
               onPointerUp={() => { flushInkMove(); inkDragRef.current = null; fitPageToInk() }}
               onPointerCancel={() => { flushInkMove(); inkDragRef.current = null; fitPageToInk() }}
@@ -11380,7 +11385,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               <span>{selectionMode
                 ? selectionPurpose === 'math-correction' ? 'Rechenweg auswählen' : selectionPurpose === 'edit' ? 'Handschrift einrahmen' : 'Auswählen'
                 : selectionPurpose === 'edit' ? 'Ziehen zum Verschieben' : 'Wird konvertiert'}</span>
-              {selectionPurpose === 'edit' && !selectionMode && <i data-handle="scale" className="lw-selection-scale" />}
+              {selectionPurpose === 'edit' && !selectionMode && INK_SELECT_CORNERS.map((corner) => (
+                <i key={corner} data-handle="scale" data-corner={corner} className={`lw-selection-scale is-${corner}`} title="Ecke ziehen zum Strecken · Umschalt behält das Seitenverhältnis" />
+              ))}
               {selectionPurpose === 'edit' && !selectionMode && (
                 <div className="lw-selection-actions" role="toolbar" aria-label="Auswahl bearbeiten" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()}>
                   <button type="button" onClick={copySelectedInk} title="Auswahl duplizieren (D)" aria-label="Duplizieren"><Copy size={14} /></button>
@@ -11958,7 +11965,7 @@ const drawingBoardStyles = `
 .lw-drafting-panel .lw-draw-subtle{height:26px;padding:0 9px;font-size: 12px}
 .lw-drafting-direction-icon{display:grid;place-items:center;color:var(--text-muted,#9999a7)}
 .lw-drafting-panel-foot{color:var(--text-muted,#8b8b99);font-size: 12px;line-height:1.4}
-.lw-drawing-board.is-inline:not(.is-input-active) .lw-drafting-panel{display:none!important}.lw-tablet-canvas-committed{z-index:1;pointer-events:none}.lw-tablet-canvas-live{z-index:2;pointer-events:auto}.lw-canvas-surface.tool-pen,.lw-canvas-surface.tool-art,.lw-canvas-surface.tool-laser,.lw-tablet-canvas.tool-pen,.lw-tablet-canvas.tool-art,.lw-tablet-canvas.tool-laser{cursor:none}.lw-pen-pointer{position:fixed;left:0;top:0;z-index:2147483000;width:24px;height:24px;pointer-events:none;opacity:0;overflow:visible;will-change:transform}.lw-pen-pointer svg{display:block;width:24px;height:24px;overflow:visible}.lw-tablet-canvas.tool-select,.lw-canvas-surface.tool-select{cursor:crosshair}.lw-tablet-canvas.tool-eraser,.lw-canvas-surface.tool-eraser{cursor:cell}.lw-tablet-canvas:focus-visible{box-shadow:inset 0 0 0 2px var(--draw-accent)}.lw-selection-hint{position:absolute;z-index:3;top:18px;left:50%;display:flex;align-items:center;gap:7px;padding:8px 11px;transform:translateX(-50%);border:1px solid rgba(var(--accent-rgb),.32);border-radius:9px;color:#28233d;background:rgba(255,255,255,.92);box-shadow:0 8px 24px rgba(0,0,0,.18);font:700 12px/1.2 var(--ui-font,system-ui);pointer-events:none;white-space:nowrap}.lw-selection-rect{position:absolute;z-index:3;min-width:2px;min-height:2px;border:2px dashed var(--accent,#2a6f97);background:rgba(var(--accent-rgb),.1);box-shadow:0 0 0 9999px rgba(0,0,0,.08);pointer-events:none}.lw-selection-rect.is-editable{pointer-events:auto;cursor:grab;touch-action:none;border-radius:10px;box-shadow:0 0 0 1px rgba(255,255,255,.55),0 6px 22px rgba(var(--accent-rgb),.22);transition:box-shadow .15s}.lw-selection-rect.is-editable:active{cursor:grabbing;box-shadow:0 0 0 1px rgba(255,255,255,.6),0 12px 32px rgba(var(--accent-rgb),.32)}.lw-page-overlay{position:absolute;inset:0;z-index:4;pointer-events:none}.lw-drawing-board.is-inline .lw-page-overlay{inset:var(--paper-scroll-room,0px);width:calc(100% - 2 * var(--paper-scroll-room,0px));height:calc(100% - 2 * var(--paper-scroll-room,0px))}.lw-selection-scale{position:absolute;right:-11px;bottom:-11px;width:22px;height:22px;border-radius:50%;border:3px solid #fff;background:var(--accent,#2a6f97);box-shadow:0 2px 8px rgba(0,0,0,.3);cursor:nwse-resize;touch-action:none}.lw-selection-rect.is-selected{border-style:solid;border-width:1.5px;background:rgba(var(--accent-rgb),.06)}.lw-selection-rect span{position:absolute;bottom:calc(100% + 5px);left:-2px;padding:3px 7px;border-radius:6px;color:#fff;background:var(--accent,#2a6f97);font:700 12px/1.3 var(--ui-font,system-ui);white-space:nowrap}.lw-canvas-meta{display:flex;align-items:center;justify-content:space-between;padding:7px 3px 0;color:var(--text-muted,#9292a0);font-size: 12px}.lw-canvas-meta span{display:flex;align-items:center;gap:6px}.lw-pressure-dot{width:6px;height:6px;border-radius:50%;background:#4bd7a4;box-shadow:0 0 7px #4bd7a4}
+.lw-drawing-board.is-inline:not(.is-input-active) .lw-drafting-panel{display:none!important}.lw-tablet-canvas-committed{z-index:1;pointer-events:none}.lw-tablet-canvas-live{z-index:2;pointer-events:auto}.lw-canvas-surface.tool-pen,.lw-canvas-surface.tool-art,.lw-canvas-surface.tool-laser,.lw-tablet-canvas.tool-pen,.lw-tablet-canvas.tool-art,.lw-tablet-canvas.tool-laser{cursor:none}.lw-pen-pointer{position:fixed;left:0;top:0;z-index:2147483000;width:24px;height:24px;pointer-events:none;opacity:0;overflow:visible;will-change:transform}.lw-pen-pointer svg{display:block;width:24px;height:24px;overflow:visible}.lw-tablet-canvas.tool-select,.lw-canvas-surface.tool-select{cursor:crosshair}.lw-tablet-canvas.tool-eraser,.lw-canvas-surface.tool-eraser{cursor:cell}.lw-tablet-canvas:focus-visible{box-shadow:inset 0 0 0 2px var(--draw-accent)}.lw-selection-hint{position:absolute;z-index:3;top:18px;left:50%;display:flex;align-items:center;gap:7px;padding:8px 11px;transform:translateX(-50%);border:1px solid rgba(var(--accent-rgb),.32);border-radius:9px;color:#28233d;background:rgba(255,255,255,.92);box-shadow:0 8px 24px rgba(0,0,0,.18);font:700 12px/1.2 var(--ui-font,system-ui);pointer-events:none;white-space:nowrap}.lw-selection-rect{position:absolute;z-index:3;min-width:2px;min-height:2px;border:2px dashed var(--accent,#2a6f97);background:rgba(var(--accent-rgb),.1);box-shadow:0 0 0 9999px rgba(0,0,0,.08);pointer-events:none}.lw-selection-rect.is-editable{pointer-events:auto;cursor:grab;touch-action:none;user-select:none;border-radius:10px;box-shadow:0 0 0 1px rgba(255,255,255,.55),0 6px 22px rgba(var(--accent-rgb),.22);transition:box-shadow .15s}.lw-selection-rect.is-editable:active{cursor:grabbing;box-shadow:0 0 0 1px rgba(255,255,255,.6),0 12px 32px rgba(var(--accent-rgb),.32)}.lw-page-overlay{position:absolute;inset:0;z-index:4;pointer-events:none}.lw-drawing-board.is-inline .lw-page-overlay{inset:var(--paper-scroll-room,0px);width:calc(100% - 2 * var(--paper-scroll-room,0px));height:calc(100% - 2 * var(--paper-scroll-room,0px))}.lw-selection-scale{position:absolute;width:22px;height:22px;border-radius:50%;border:3px solid #fff;background:var(--accent,#2a6f97);box-shadow:0 2px 8px rgba(0,0,0,.3);touch-action:none}.lw-selection-scale.is-nw{left:min(-11px,calc(50% - 28px));top:min(-11px,calc(50% - 28px));cursor:nwse-resize}.lw-selection-scale.is-ne{right:min(-11px,calc(50% - 28px));top:min(-11px,calc(50% - 28px));cursor:nesw-resize}.lw-selection-scale.is-sw{left:min(-11px,calc(50% - 28px));bottom:min(-11px,calc(50% - 28px));cursor:nesw-resize}.lw-selection-scale.is-se{right:min(-11px,calc(50% - 28px));bottom:min(-11px,calc(50% - 28px));cursor:nwse-resize}.lw-selection-rect.is-selected{border-style:solid;border-width:1.5px;background:rgba(var(--accent-rgb),.06)}.lw-selection-rect>span{position:absolute;bottom:calc(100% + 5px);left:-2px;padding:3px 7px;border-radius:6px;color:#fff;background:var(--accent,#2a6f97);font:700 12px/1.3 var(--ui-font,system-ui);white-space:nowrap}.lw-selection-rect.is-editable>span{bottom:max(calc(100% + 14px),calc(50% + 33px))}.lw-selection-rect .lw-selection-actions{top:max(calc(100% + 16px),calc(50% + 33px))}.lw-canvas-meta{display:flex;align-items:center;justify-content:space-between;padding:7px 3px 0;color:var(--text-muted,#9292a0);font-size: 12px}.lw-canvas-meta span{display:flex;align-items:center;gap:6px}.lw-pressure-dot{width:6px;height:6px;border-radius:50%;background:#4bd7a4;box-shadow:0 0 7px #4bd7a4}
 .lw-selection-hint.is-correction{border-color:rgba(30,142,115,.42);color:#153b32;background:rgba(242,255,250,.95)}.lw-math-correction-scope{position:absolute;z-index:3;border:1px dashed rgba(60,95,178,.5);border-radius:7px;background:rgba(67,102,190,.025);pointer-events:none}.lw-math-step-mark{position:absolute;z-index:4;min-width:5px;min-height:5px;border:2px solid rgba(91,106,151,.5);border-radius:6px;background:rgba(91,106,151,.04);pointer-events:none;transition:border-color .22s,background .22s,box-shadow .22s}.lw-math-step-mark>span{position:absolute;top:-8px;left:-8px;display:grid;width:17px;height:17px;place-items:center;border-radius:50%;color:#fff;background:#667091;font:800 12px/1 var(--ui-font,system-ui);box-shadow:0 3px 8px rgba(0,0,0,.2)}.lw-math-step-mark.is-start{border-color:var(--accent,#2a6f97);background:rgba(var(--accent-rgb),.06)}.lw-math-step-mark.is-start>span{background:var(--accent,#2a6f97)}.lw-math-step-mark.is-correct{border-color:#249671;background:rgba(36,150,113,.07);box-shadow:0 0 0 3px rgba(36,150,113,.09)}.lw-math-step-mark.is-correct>span{background:#208963}.lw-math-step-mark.is-incorrect,.lw-math-step-mark.is-unreadable{border-color:#dc3f59;background:rgba(220,63,89,.09);box-shadow:0 0 0 3px rgba(220,63,89,.12)}.lw-math-step-mark.is-incorrect>span,.lw-math-step-mark.is-unreadable>span{background:#c9354e}.lw-math-step-mark.is-uncertain{border-color:#d18b25;background:rgba(209,139,37,.09)}.lw-math-step-mark.is-uncertain>span{background:#b87518}.lw-math-error-spot{position:absolute;z-index:7;min-width:12px;min-height:12px;border:3px solid #df304d;border-radius:7px;background:rgba(238,45,75,.14);box-shadow:0 0 0 4px rgba(238,45,75,.12),0 0 25px rgba(222,39,69,.3);pointer-events:none;animation:lw-error-pulse 1.35s ease-in-out infinite}.lw-math-error-spot.is-uncertain,.lw-math-error-spot.is-unreadable{border-color:#d38b20;background:rgba(230,151,33,.12);box-shadow:0 0 0 4px rgba(230,151,33,.12)}.lw-math-error-spot>span{position:absolute;bottom:calc(100% + 5px);left:-3px;padding:3px 7px;border-radius:6px;color:#fff;background:#d9304b;font:800 12px/1.2 var(--ui-font,system-ui);white-space:nowrap}.lw-math-error-spot.is-uncertain>span,.lw-math-error-spot.is-unreadable>span{background:#b87518}@keyframes lw-error-pulse{50%{box-shadow:0 0 0 7px rgba(238,45,75,.05),0 0 30px rgba(222,39,69,.34)}}
 .lw-math-selection{position:absolute;z-index:4;min-width:5px;min-height:5px;border:2px solid #7259e8;border-radius:5px;background:rgba(114,89,232,.07);box-shadow:0 0 0 3px rgba(114,89,232,.13),0 0 24px rgba(90,67,194,.16);pointer-events:none}.lw-math-selection>span{position:absolute;bottom:calc(100% + 5px);left:-2px;display:flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;color:#fff;background:#654dd4;font:700 12px/1.3 var(--ui-font,system-ui);white-space:nowrap}
 .lw-conversion-panel{display:flex;min-width:0;min-height:0;flex-direction:column;gap:12px;overflow:auto;padding:14px;border:1px solid color-mix(in srgb,var(--draw-accent) 22%,var(--draw-border));border-radius:12px;background:linear-gradient(155deg,color-mix(in srgb,var(--background-secondary,#19191f) 94%,var(--draw-accent) 6%),var(--background-secondary,#17171d));box-shadow:0 20px 55px rgba(0,0,0,.18)}.lw-conversion-head{gap:9px}.lw-conversion-head>div:nth-child(2){display:flex;min-width:0;flex:1;flex-direction:column}.lw-spark{width:30px;height:30px;flex:0 0 auto;border-radius:9px}.lw-mode-switch{display:grid;grid-template-columns:1.25fr .8fr 1fr;padding:3px;border-radius:10px;background:color-mix(in srgb,var(--background,#191919) 65%,transparent)}.lw-mode-switch button{height:31px;padding:0 6px;font-size: 12px}.lw-auto-detection{display:flex;align-items:center;gap:9px;padding:9px 10px;border:1px dashed color-mix(in srgb,var(--draw-accent) 32%,var(--draw-border));border-radius:10px;color:var(--text-muted,#999);background:color-mix(in srgb,var(--draw-accent) 6%,transparent)}.lw-auto-detection.has-result{border-style:solid;color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 11%,transparent)}.lw-auto-detection>svg{flex:0 0 auto;color:var(--draw-accent)}.lw-auto-detection span,.lw-auto-detection strong,.lw-auto-detection small{display:block}.lw-auto-detection strong{font-size: 12px}.lw-auto-detection small{margin-top:2px;color:var(--text-muted,#999);font-size: 12px;line-height:1.35}.lw-confidence-row{gap:8px;font-size: 12px;color:var(--text-muted,#999)}.lw-confidence-row>div{height:5px;flex:1;overflow:hidden;border-radius:9px;background:color-mix(in srgb,var(--text,#fff) 8%,transparent)}.lw-confidence-row i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#ffb453,#60d7a9);transition:width .3s ease}.lw-confidence-row strong{width:34px;text-align:right;color:var(--text,#fff);font-variant-numeric:tabular-nums}

@@ -285,7 +285,7 @@ try {
   await T.press(canvas.x + 200, canvas.y + 300, 700); await settle()
   assert.equal(await page.locator('.file-tree__context-menu').count(), 0, 'no menu from a long press on the page')
 
-  // Ink selection: finger lasso, move, and scale handle.
+  // Ink selection: finger lasso, move, and the four corner handles.
   await T.tapOn('button[title^="Frame handwriting"]'); await settle()
   await T.drag(canvas.x - 260, canvas.y - 220, canvas.x + 160, canvas.y - 20, { steps: 15 }); await settle(600)
   const rect = () => page.locator('.lw-selection-rect').first().boundingBox()
@@ -294,12 +294,20 @@ try {
   await T.drag(r0.x + r0.width / 2, r0.y + r0.height / 2, r0.x + r0.width / 2 + 60, r0.y + r0.height / 2 + 40, { steps: 10 }); await settle(500)
   const r1 = await rect()
   assert.ok(r1.x > r0.x + 30, 'a finger moves the selected ink')
-  const grip = await T.center('.lw-selection-scale')
-  const touchArea = await hitSize('.lw-selection-scale')
-  assert.ok(touchArea.w >= 40, `the scale handle has a ${touchArea.w}px touch area`)
-  await T.drag(grip.x + 8, grip.y + 8, grip.x + 70, grip.y + 50, { steps: 10 }); await settle(500)
-  const r2 = await rect()
-  assert.ok(r2.width > r1.width + 20, 'a finger resizes the selected ink')
+  // Every corner stretches the box on both axes while the opposite corner stays put.
+  for (const [corner, sx, sy] of [['se', 1, 1], ['nw', -1, -1], ['ne', 1, -1], ['sw', -1, 1]]) {
+    const handle = `.lw-selection-scale.is-${corner}`
+    const touchArea = await hitSize(handle)
+    assert.ok(touchArea.w >= 40 && touchArea.h >= 40, `the ${corner} handle has a ${touchArea.w}x${touchArea.h}px touch area`)
+    const before = await rect()
+    const grip = await T.center(handle)
+    await T.drag(grip.x, grip.y, grip.x + sx * 40, grip.y + sy * 24, { steps: 10 }); await settle(500)
+    const after = await rect()
+    assert.ok(after.width > before.width + 20 && after.height > before.height + 10, `a finger stretches the selected ink from ${corner}: ${JSON.stringify({ before, after })}`)
+    const fixedX = (box) => (sx > 0 ? box.x : box.x + box.width)
+    const fixedY = (box) => (sy > 0 ? box.y : box.y + box.height)
+    assert.ok(Math.abs(fixedX(after) - fixedX(before)) < 3 && Math.abs(fixedY(after) - fixedY(before)) < 3, `the corner opposite ${corner} stays put`)
+  }
 
   // Settings: open by tap, toggle and slider by finger (track and padding).
   await T.tap(300, 700); await T.tapOn('button[aria-label="Open Settings"]'); await settle(800)

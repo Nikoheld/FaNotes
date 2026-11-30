@@ -54,8 +54,18 @@ html.is-touch-dragging, html.is-touch-dragging * { user-select: none; -webkit-us
 :where(html.has-touch-screen, html.is-touch-input) .ribbon button.active::before { content: ''; }
 /* Calendar event resize grip: 6 px strip, 28 px touch area. */
 :where(html.has-touch-screen, html.is-touch-input) .cal-resize::after { content: ''; position: absolute; inset: -10px 0; }
-/* Ink selection scale handle: 22 px dot, 50 px touch area. */
-:where(html.has-touch-screen, html.is-touch-input) .lw-selection-scale::after { content: ''; position: absolute; inset: -14px; }
+/* Ink selection corner handles: 22 px dot, 40 px touch area. */
+:where(html.has-touch-screen, html.is-touch-input) .lw-selection-scale::after { content: ''; position: absolute; }
+/* The enlarged hit area reaches mostly outwards, so a finger can still grab the selection between the four handles. */
+:where(html.has-touch-screen, html.is-touch-input) .lw-selection-rect .lw-selection-scale.is-nw { left: min(-11px, calc(50% - 40px)); top: min(-11px, calc(50% - 40px)); }
+:where(html.has-touch-screen, html.is-touch-input) .lw-selection-rect .lw-selection-scale.is-ne { right: min(-11px, calc(50% - 40px)); top: min(-11px, calc(50% - 40px)); }
+:where(html.has-touch-screen, html.is-touch-input) .lw-selection-rect .lw-selection-scale.is-sw { left: min(-11px, calc(50% - 40px)); bottom: min(-11px, calc(50% - 40px)); }
+:where(html.has-touch-screen, html.is-touch-input) .lw-selection-rect .lw-selection-scale.is-se { right: min(-11px, calc(50% - 40px)); bottom: min(-11px, calc(50% - 40px)); }
+:where(html.has-touch-screen, html.is-touch-input) .lw-selection-scale.is-nw::after { inset: -17px -7px -7px -17px; }
+:where(html.has-touch-screen, html.is-touch-input) .lw-selection-scale.is-ne::after { inset: -17px -17px -7px -7px; }
+:where(html.has-touch-screen, html.is-touch-input) .lw-selection-scale.is-sw::after { inset: -7px -7px -17px -17px; }
+:where(html.has-touch-screen, html.is-touch-input) .lw-selection-scale.is-se::after { inset: -7px -17px -17px -7px; }
+:where(html.has-touch-screen, html.is-touch-input) .lw-selection-rect.is-editable .lw-selection-actions { top: max(calc(100% + 30px), calc(50% + 58px)); }
 /* A slider keeps its look; the padding only makes the touch area taller. */
 :where(html.has-touch-screen, html.is-touch-input) input[type="range"] { box-sizing: content-box; padding-block: 12px; margin-block: -12px; touch-action: none; }
 /* Row actions that only show on hover must not catch a tap while they are invisible. */

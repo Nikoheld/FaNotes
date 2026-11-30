@@ -2448,6 +2448,7 @@
   "Echte Dateien": "Real files",
   "echte Doppel- und Dreifachintegrale erhalten eine eigene Mehrstrichprüfung: Nur mehrere hohe, gekrümmte Integralzüge werden entsprechend bevorzugt, während parallele Geraden oder ein T mit Querstrich ausgeschlossen werden": "genuine double and triple integrals now use a dedicated multi-stroke check: only multiple tall curved integral strokes receive the corresponding preference, while parallel straight lines or a T with a crossbar are excluded",
   "Echte Markdown-Dateien im selbst gewählten Vault": "Real Markdown files in your own chosen vault",
+  "Ecke ziehen zum Strecken · Umschalt behält das Seitenverhältnis": "Drag a corner to stretch · Shift keeps the proportions",
   "Ecken": "Corners",
   "Eckige Klammer links": "Left square bracket",
   "Eckige Klammer rechts": "Right square bracket",
