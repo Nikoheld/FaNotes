@@ -91,6 +91,12 @@ interface VaultIo {
     fun isReadOnly(path: String): Boolean = false
 
     /**
+     * A write of this file was cut off and is not completed yet (see [WriteJournal]): the file may be short. The
+     * sync neither uploads it nor writes over it meanwhile. A vault with atomic writes never has one.
+     */
+    fun hasUnfinishedWrite(path: String): Boolean = false
+
+    /**
      * The children of a directory entry that [list] returned. A provider that addresses documents by
      * id (SAF) uses the entry's [VaultEntry.handle] and skips the path lookup; the default reads the path.
      */

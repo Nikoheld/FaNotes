@@ -74,7 +74,7 @@ export type SyncPublicState = {
 type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean }
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }> }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[] }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 type RemoteOutcome = { result: 'written' | 'removed' | 'conflict' | 'skipped' | 'deferred' | 'noop'; path: string | null; unreadable?: true; /** Both sides' edits were merged into the file here; the merge still has to be uploaded. */ merged?: true }
 type Secrets = { v: 1; accountId: string; deviceId: string; token: string; expiresAt: string; email: string; vaultSecret: string; username?: string | null; credential?: SyncCredential }
@@ -276,6 +276,7 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       pendingDeletes: Array.isArray(parsed.pendingDeletes) ? parsed.pendingDeletes.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(-500) : [],
       skipped: Array.isArray(parsed.skipped) ? parsed.skipped.filter((item): item is SkippedEntry => Boolean(item) && typeof item.id === 'string' && typeof item.revision === 'number').slice(-MAX_SKIPPED) : [],
       pendingRenames: Array.isArray(parsed.pendingRenames) ? parsed.pendingRenames.filter((item): item is { from: string; to: string; sent?: true } => Boolean(item) && typeof item.from === 'string' && typeof item.to === 'string' && item.from !== item.to && isSyncablePath(item.from, PERSISTED_SYNC_PATHS) && isSyncablePath(item.to, PERSISTED_SYNC_PATHS)).map((item) => ({ from: item.from, to: item.to, ...(item.sent === true ? { sent: true as const } : {}) })).slice(-500) : [],
+      ...(Array.isArray(parsed.excluded) ? { excluded: parsed.excluded.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(0, 500) } : {}),
     }
   } catch {
     return emptyState(accountId)
@@ -1357,6 +1358,7 @@ export class SyncEngine {
 
   private async pull(): Promise<number> {
     if (!this.session || !this.host || !this.state || !this.keys) return 0
+    this.followExcludedFolders()
     let conflicts = 0
     const written: string[] = []
     const removed: string[] = []
@@ -1431,6 +1433,29 @@ export class SyncEngine {
     return conflicts
   }
 
+  /**
+   * A folder kept on this device ("Nur auf diesem Gerät") leaves the tracked table, so no server event (a delete, a
+   * rename, an edit elsewhere) can act on its files through an old base. The files stay as they are. Once the folder
+   * syncs again each one is uploaded without a base: the server answers with its copy, an equal file adopts it, a
+   * different one keeps both (conflict copy), a tombstone is recreated. Nothing is lost on either side.
+   */
+  private followExcludedFolders() {
+    if (!this.state) return
+    const prefixes = [...(this.options?.excludedPrefixes?.() ?? [])]
+    // A folder that syncs again gets the server's notes it missed meanwhile (also ones deleted here while it was
+    // kept local): one pull from the start. Notes tracked elsewhere are at their revision already and stay as they are.
+    if (this.state.excluded?.some((prefix) => !pathIsSyncExcluded(prefix, prefixes))) this.state.cursor = 0
+    if (prefixes.length) this.state.excluded = prefixes
+    else delete this.state.excluded
+    if (!prefixes.length) return
+    for (const [path, base] of Object.entries(this.state.files)) {
+      if (!pathIsSyncExcluded(path, prefixes)) continue
+      delete this.state.files[path]
+      if (this.state.ctimes) delete this.state.ctimes[path]
+      this.dropBase(base.id)
+    }
+  }
+
   private async applyRemote(entry: SyncRemoteEntry, idIndex: Map<string, string>): Promise<RemoteOutcome> {
     if (!this.session || !this.host || !this.state || !this.keys) return { result: 'skipped', path: null }
     const knownPath = idIndex.get(entry.id) ?? null
@@ -1439,6 +1464,14 @@ export class SyncEngine {
       if (!knownPath) return { result: 'noop', path: null }
       const base = this.state.files[knownPath]
       if (!base || entry.revision <= base.revision) return { result: 'noop', path: knownPath }
+      if (!this.acceptsPath(knownPath)) {
+        // Kept on this device only (an excluded folder, a setting that is off): a delete from elsewhere never
+        // removes it. The base goes, so the file stays here untracked and is uploaded again once it syncs again.
+        delete this.state.files[knownPath]
+        this.dropBase(entry.id)
+        idIndex.delete(entry.id)
+        return { result: 'noop', path: knownPath }
+      }
       if (this.options?.isPathBusy?.(knownPath)) return { result: 'deferred', path: knownPath }
       const local = await this.localSnapshot(knownPath)
       if (!local && (await this.presentHere(knownPath))) return this.unreadableHere(knownPath)

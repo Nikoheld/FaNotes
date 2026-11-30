@@ -11,6 +11,9 @@
 //      revision of the same file, and a cycle sends at most a small bounded number of requests per changed file.
 //   4. Quiet: once settled, more cycles send nothing; app-internal writes (statistics, timestamps, identical
 //      rewrites) on every device send nothing either.
+//   5. A folder kept on one device only ("Nur auf diesem Gerät", toggled at random): while it is excluded there the
+//      engine never writes or removes a file in it on that device, whatever the other devices do. Once it syncs
+//      again, invariants 1, 2 and 4 hold as before (what was deleted or renamed elsewhere meanwhile may come back).
 //
 //   node scripts/check-sync-fuzz.mjs                 fast seed set (CI)
 //   SYNC_FUZZ_SEEDS=500 node scripts/check-sync-fuzz.mjs           500 seeds from 1
@@ -101,6 +104,8 @@ const runSeed = async (seed) => {
   const touch = (path, device) => { if (currentStep < 0) return; const list = touches.get(path) ?? []; list.push({ device: device.name, step: currentStep }); touches.set(path, list) }
   const renamedAway = new Map()
   const violations = []
+  const LOCAL_FOLDER = 'Deutsch'
+  let everExcluded = false
   const makeFetch = (device) => async (input, init = {}) => {
     const method = init.method ?? 'GET'
     const url = String(input)
@@ -141,13 +146,16 @@ const runSeed = async (seed) => {
     const files = new Map()
     const store = { state: new Map(), secrets: new Map() }
     let clock = 1_700_000_000_000 + index * 3_600_000 * (chance(0.5) ? 1 : -1) * Math.floor(random() * 30)
-    const device = { name: `D${index}`, files, store, busy: new Set(), offline: false, puts: 0, refused: 0, cycleRequests: 0, duringUpload: null }
+    const device = { name: `D${index}`, files, store, busy: new Set(), offline: false, puts: 0, refused: 0, cycleRequests: 0, duringUpload: null, excluded: [] }
+    const guardExcluded = (action, path) => {
+      if (device.excluded.some((prefix) => path === prefix || path.startsWith(`${prefix}/`))) violations.push(`seed ${seed}: ${device.name}'s engine ${action} ${path} in a folder kept on this device`)
+    }
     device.host = {
       async vaultId() { return `vault-fuzz-${seed}-${index}` },
       async scan() { return [...files.entries()].map(([path, file]) => ({ path, size: file.bytes.byteLength, mtimeMs: file.mtimeMs })) },
       async read(path) { const file = files.get(path); if (!file) throw new Error('ENOENT'); return file.bytes },
-      async write(path, bytes, mtimeMs) { clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
-      async remove(path) { files.delete(path) },
+      async write(path, bytes, mtimeMs) { guardExcluded('wrote', path); clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
+      async remove(path) { guardExcluded('removed', path); files.delete(path) },
       async readState(vault) { return store.state.get(vault) ?? null },
       async writeState(vault, json) { if (json === null) store.state.delete(vault); else store.state.set(vault, json) },
       async readSecrets(slot = 'account') { return store.secrets.get(slot) ?? null },
@@ -160,7 +168,7 @@ const runSeed = async (seed) => {
       platform: 'linux', deviceName: () => device.name, automatic: () => false,
       // Most devices are desktops that keep merge bases; a third device may be an older build without them.
       mergeBases: index < 2 || chance(0.5),
-      isPathBusy: (path) => device.busy.has(path), excludedPrefixes: () => [], onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined,
+      isPathBusy: (path) => device.busy.has(path), excludedPrefixes: () => device.excluded, onApplied: () => undefined, onConflict: () => undefined, onSignedOut: () => undefined,
     })
     devices.push(device)
   }
@@ -312,6 +320,12 @@ const runSeed = async (seed) => {
       note(`${device.name} syncs while a save lands mid-cycle`)
       await sync(device)
       device.duringUpload = null
+    } else if (roll < 0.86) {
+      // The user keeps a folder on this device only, or lets it sync again.
+      device.excluded = device.excluded.length ? [] : [LOCAL_FOLDER]
+      if (device.excluded.length) everExcluded = true
+      note(`${device.name} ${device.excluded.length ? 'keeps' : 'syncs again'} ${LOCAL_FOLDER}/`)
+      await sync(device)
     } else {
       note(`${device.name} syncs`)
       await sync(device)
@@ -320,7 +334,7 @@ const runSeed = async (seed) => {
 
   currentStep = -1
   // ── Settle: everyone online, nothing open ──
-  for (const device of devices) { device.offline = false; device.busy.clear() }
+  for (const device of devices) { device.offline = false; device.busy.clear(); device.excluded = [] }
   let quiet = false
   for (let round = 0; round < 10 && !quiet; round += 1) {
     const before = devices.reduce((sum, device) => sum + device.puts, 0)
@@ -355,6 +369,8 @@ const runSeed = async (seed) => {
   for (const [path, { device: renamer, step, external, target }] of renamedAway) {
     const others = (touches.get(path) ?? []).filter((item) => item.device !== renamer || item.step > step)
     if (others.length) continue
+    // A device that kept the folder local still has the old name and gives it back once the folder syncs again.
+    if (everExcluded && path.startsWith(`${LOCAL_FOLDER}/`)) continue
     // Outside the app a rename is only recognised by identical bytes. Once the new file was written again before
     // that, the engine cannot prove it is the same note and puts the old name back rather than deleting it.
     if (external && (touches.get(target) ?? []).some((item) => item.step > step)) continue

@@ -2,6 +2,11 @@ package ch.fasrv.fanotes.sync
 
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withTimeoutOrNull
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.ZoneId
@@ -10,6 +15,16 @@ import java.util.Locale
 
 const val SYNC_ORIGIN = "https://fanotes.fasrv.ch"
 const val SYNC_API_PATH = "/api/v1/sync"
+
+/** A request with no complete answer (headers and body) after this long is given up. Desktop `REQUEST_TIMEOUT_MS` (api.ts). */
+const val SYNC_REQUEST_TIMEOUT_MS = 60_000L
+
+/** Transfers get extra time for their size: a connection slower than this still finishes a 100 MB file in under an hour. */
+const val SYNC_MIN_BYTES_PER_SECOND = 32L * 1024
+
+/** The deadline of one request that sends or receives [bytes]: [baseMs] plus one second per 32 KiB, as on desktop. */
+fun syncRequestTimeoutMs(bytes: Long, baseMs: Long = SYNC_REQUEST_TIMEOUT_MS): Long =
+    baseMs + (bytes.coerceAtLeast(0) * 1000 + SYNC_MIN_BYTES_PER_SECOND - 1) / SYNC_MIN_BYTES_PER_SECOND
 
 data class SyncSession(val accountId: String, val deviceId: String, val token: String, val expiresAt: String, val email: String)
 
@@ -81,10 +96,18 @@ class SyncApiError(
     val reason: String? = null,
     /** The server's `Retry-After` in milliseconds, capped at [RETRY_AFTER_CAP_MS]. Null when absent. */
     val retryAfterMs: Long? = null,
+    /** `aborted` (given up here: a logout or vault switch stopped waiting) or `timeout` (no complete answer in time). */
+    val abort: String? = null,
 ) : Exception(message) {
     val unauthorized get() = status == 401
     val conflict get() = status == 409
     val offline get() = status == 0
+
+    /** Cancelled here (a logout or vault switch gave up on it), not refused by the server. */
+    val aborted get() = abort == "aborted"
+
+    /** No complete answer in time. Counts as offline. */
+    val timedOut get() = abort == "timeout"
 
     /** A failure that a later attempt can fix: no connection, timeout, rate limit, or a server or edge 5xx. */
     val transient get() = status == 0 || status == 408 || status == 425 || status == 429 || status in 500..599
@@ -109,7 +132,20 @@ fun interface SyncTransport {
 class SyncApi(
     private val transport: SyncTransport,
     private val origin: String = SYNC_ORIGIN,
+    /** Base deadline of every request (tests shorten it); see [syncRequestTimeoutMs]. */
+    private val requestTimeoutMs: Long = SYNC_REQUEST_TIMEOUT_MS,
 ) {
+    private val inFlight: MutableSet<CompletableDeferred<Unit>> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * Gives up on every request of this client that is still waiting; each fails as [SyncApiError.aborted]. Safe for
+     * every request: an upload either never reached the server, or it did and the next cycle finds that revision
+     * there; an aborted download writes nothing. Desktop `abortInFlight` (api.ts).
+     */
+    fun abortInFlight() {
+        for (gate in inFlight.toList()) gate.complete(Unit)
+    }
+
     suspend fun prelogin(email: String): SyncKdf {
         val json = post("/prelogin", """{"email":${ch.fasrv.fanotes.json.escapeJson(email)}}""", retry = true)
         val kdf = (json as JsonValue.Obj).obj("kdf") ?: throw SyncApiError(500, "The server sent no key parameters.")
@@ -206,8 +242,9 @@ class SyncApi(
         )
     }
 
-    suspend fun download(session: SyncSession, fileId: String): DownloadResult {
-        val response = raw("GET", "/files/$fileId", session)
+    /** [expectedBytes]: the size the change list gave for this file, so a large download gets time for its size. */
+    suspend fun download(session: SyncSession, fileId: String, expectedBytes: Long = 0L): DownloadResult {
+        val response = raw("GET", "/files/$fileId", session, transferBytes = expectedBytes)
         val headers = response.headers
         val revision = header(headers, "x-fanotes-revision")?.toLongOrNull() ?: 0L
         if (response.status == 204 || header(headers, "x-fanotes-deleted") == "1") return DownloadResult.Deleted(revision)
@@ -271,6 +308,8 @@ class SyncApi(
         body: ByteArray? = null,
         headers: Map<String, String> = emptyMap(),
         retry: Boolean = method == "GET",
+        /** Bytes this request is expected to receive; the body it sends is counted on top. */
+        transferBytes: Long = 0L,
     ): SyncHttpResponse {
         val all = headers.toMutableMap()
         if (session != null) {
@@ -278,11 +317,12 @@ class SyncApi(
             all["X-FaNotes-Account"] = session.accountId
         }
         val request = SyncHttpRequest(method, "$origin$SYNC_API_PATH$path", all, body)
+        val timeoutMs = syncRequestTimeoutMs(transferBytes.coerceAtLeast(0) + (body?.size ?: 0), requestTimeoutMs)
         var last: Exception? = null
         val attempts = if (retry) 2 else 1
         for (attempt in 0 until attempts) {
             try {
-                val response = transport.execute(request)
+                val response = exchange(request, timeoutMs)
                 if (response.status in 200..299) return response
                 throw parseError(response)
             } catch (error: ch.fasrv.fanotes.famd.SyncDocumentLimitException) {
@@ -297,6 +337,32 @@ class SyncApi(
             }
         }
         throw SyncApiError(0, "The sync server is unreachable.", null).also { it.initCause(last) }
+    }
+
+    /**
+     * One request under one deadline for the headers and the whole body: a server that accepts the connection and
+     * then stalls can never hold a cycle, and with it a logout or a vault switch, for good. Neither a timeout nor an
+     * abort is retried. Cancelling the call cancels the transport's request (OkHttp `Call.cancel`).
+     */
+    private suspend fun exchange(request: SyncHttpRequest, timeoutMs: Long): SyncHttpResponse {
+        val gate = CompletableDeferred<Unit>()
+        inFlight += gate
+        try {
+            val response = withTimeoutOrNull(timeoutMs) {
+                coroutineScope {
+                    val call = async { transport.execute(request) }
+                    select<SyncHttpResponse?> {
+                        call.onAwait { it }
+                        gate.onAwait { null }
+                    }.also { if (it == null) call.cancel() }
+                }
+            }
+            if (response != null) return response
+            if (gate.isCompleted) throw SyncApiError(0, "The request was cancelled.", abort = "aborted")
+            throw SyncApiError(0, "The sync server is unreachable.", abort = "timeout")
+        } finally {
+            inFlight -= gate
+        }
     }
 }
 

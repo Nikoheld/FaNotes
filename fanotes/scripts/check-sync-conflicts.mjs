@@ -223,7 +223,7 @@ const makeDevice = (id, name, { mergeBases = true, vaultSync, apiOptions } = {})
     return response
   }
   device.engine = new SyncEngine(new SyncApi(ORIGIN, fetchImpl, apiOptions))
-  device.engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases, ...(vaultSync ? { vaultSync } : {}), isPathBusy: (path) => device.busy.has(path), excludedPrefixes: () => [], onApplied: () => undefined, onConflict: (conflict) => device.conflicts.push(conflict), onSignedOut: () => undefined })
+  device.engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases, ...(vaultSync ? { vaultSync } : {}), isPathBusy: (path) => device.busy.has(path), excludedPrefixes: () => device.excluded ?? [], onApplied: () => undefined, onConflict: (conflict) => device.conflicts.push(conflict), onSignedOut: () => undefined })
   device.put = (path, text) => { clock += 1000; files.set(path, { bytes: encoder.encode(text), mtimeMs: clock }) }
   device.text = (path) => (files.has(path) ? decoder.decode(files.get(path).bytes) : null)
   device.sync = async () => { await device.engine.syncNow('manual'); await device.engine.flushMergeBases(); const state = device.engine.getState(); assert.equal(state.status, 'idle', `${name}: ${state.error}`); return state }
@@ -656,6 +656,57 @@ await check('N1-Y9: merge bases are deleted on logout and account deletion, also
   await c.engine.deleteAccount(PASSWORD)
   await sleep(600)
   assert.equal(bases(c), 0, 'no merge base after the account was deleted')
+})
+
+await check('N1-AS3: a remote delete, rename or edit never touches a file in a folder kept on this device', async () => {
+  const [a, b] = await world(['Linux', 'Tablet'])
+  a.put('Privat/Geheim.md', '# Geheim\n\nnur hier\n')
+  a.put('Privat/Alt.md', '# Alt\n\nInhalt\n')
+  a.put('Privat/Tagebuch.md', '# Tagebuch\n\nEintrag\n')
+  a.put('Offen/Liste.md', '# Liste\n')
+  a.put('Privat/Hier weg.md', '# Hier weg\n')
+  await a.sync()
+  await b.sync()
+  assert.equal(b.text('Privat/Geheim.md'), '# Geheim\n\nnur hier\n')
+  // "Nur auf diesem Gerät" on the tablet; the laptop then deletes one note, renames one and edits the third.
+  b.excluded = ['Privat']
+  await b.sync()
+  // Deleted on the tablet while the folder is local: that stays a local delete.
+  b.files.delete('Privat/Hier weg.md')
+  b.engine.markDeleted('Privat/Hier weg.md')
+  a.files.delete('Privat/Geheim.md')
+  a.engine.markDeleted('Privat/Geheim.md')
+  a.files.set('Privat/Neu.md', a.files.get('Privat/Alt.md'))
+  a.files.delete('Privat/Alt.md')
+  a.put('Privat/Tagebuch.md', '# Tagebuch\n\nvom Laptop\n')
+  await a.sync()
+  await a.sync()
+  await b.sync()
+  assert.equal(b.text('Privat/Geheim.md'), '# Geheim\n\nnur hier\n', 'a remote delete leaves a file in an excluded folder alone')
+  assert.equal(b.text('Privat/Alt.md'), '# Alt\n\nInhalt\n', 'so does a rename')
+  assert.equal(b.text('Privat/Tagebuch.md'), '# Tagebuch\n\nEintrag\n', 'and an edit')
+  assert.equal(b.text('Privat/Neu.md'), null, 'nothing is written into the excluded folder')
+  assert.equal(b.text('Offen/Liste.md'), '# Liste\n')
+  const state = JSON.parse(b.store.state.get(`vault-conflicts-${accounts}-1`))
+  assert.ok(!Object.keys(state.files ?? {}).some((path) => path.startsWith('Privat/')), 'excluded paths leave the tracked table')
+  // Included again: everything kept here is still here, the edit is kept beside it, and the kept notes upload again.
+  b.excluded = []
+  await b.sync()
+  await b.sync()
+  assert.equal(b.text('Privat/Geheim.md'), '# Geheim\n\nnur hier\n')
+  assert.equal(b.text('Privat/Alt.md'), '# Alt\n\nInhalt\n')
+  const diary = [...b.files.keys()].filter((path) => path.startsWith('Privat/Tagebuch')).map((path) => b.text(path))
+  assert.ok(diary.includes('# Tagebuch\n\nEintrag\n') && diary.includes('# Tagebuch\n\nvom Laptop\n'), `both versions of the edited note are kept: ${JSON.stringify(diary)}`)
+  assert.equal(b.text('Privat/Neu.md'), '# Alt\n\nInhalt\n', 'the folder that syncs again gets what it missed')
+  assert.equal(b.text('Privat/Hier weg.md'), '# Hier weg\n', 'a note deleted here while the folder was local comes back from the server')
+  await a.sync()
+  assert.equal(a.text('Privat/Geheim.md'), '# Geheim\n\nnur hier\n', 'the copy kept on the tablet reaches the laptop again')
+  assert.equal(a.text('Privat/Neu.md'), '# Alt\n\nInhalt\n')
+  assert.equal(a.text('Privat/Hier weg.md'), '# Hier weg\n', 'the local delete never reached the laptop')
+  const mark = log.length
+  await b.sync()
+  await a.sync()
+  assert.equal(since(mark, (item) => item.file), 0, 'settled: no further file request')
 })
 
 console.log(`check-sync-conflicts: ok (${passed} checks)`)
