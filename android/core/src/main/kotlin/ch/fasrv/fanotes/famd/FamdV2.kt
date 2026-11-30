@@ -115,6 +115,8 @@ fun encodeV2Document(body: String, payload: JsonValue.Obj): String {
     copyArray(payload, stored, "textFields")
     copyArray(payload, stored, "textFieldTombstones")
     copyArray(payload, stored, "annotations")
+    // Keys of other clients (pdfFrame, officeSource, newer ones) are carried through as they are.
+    for ((key, value) in payload.fields) if (key !in OWNED_PAYLOAD_KEYS) stored.put(key, value)
     val json = stored.stringify()
     val header = "<!-- fanotes-famd:v2 chars=${json.length} crc=${crcHex(json)} -->\n"
     return if (body.isEmpty()) "$header$json\n" else "$body\n\n$header$json\n"

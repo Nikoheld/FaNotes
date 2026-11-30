@@ -1552,12 +1552,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         updateMarkdown(writePdfMarks(markdown.value, readPdfMarks(markdown.value).filter { it.id != id }))
     }
 
-    fun correctTranscriptWord(from: String, to: String) {
+    fun correctTranscriptWord(from: String, to: String, lineIndex: Int? = null) {
         val replacement = to.trim()
         if (from.isBlank() || replacement.isEmpty() || from == replacement) return
         val document = session.document
         val transcript = document.extras.string("searchTranscript") ?: return
-        val next = replaceTranscriptWord(transcript, from, replacement)
+        val next = replaceTranscriptWord(transcript, from, replacement, lineIndex)
         if (next == transcript) return
         val extras = document.extras.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj
         extras.put("searchTranscript", ch.fasrv.fanotes.json.jsonString(next))
