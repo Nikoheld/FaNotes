@@ -8502,6 +8502,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           onToggleSidePages={pdfSide.available ? () => { void pdfSide.toggle() } : undefined}
                           onSideLayout={pdfSide.onSideLayout}
                           beforeSideRelayout={pdfSide.beforeSideRelayout}
+                          canSideRelayout={pdfSide.canSideRelayout}
                           sidePaper={activePaper}
                           sidePaperMm={clampPaperSquareMm(settings.paperSquareMm)}
                           textFields={noteTextFields}

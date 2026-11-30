@@ -111,13 +111,31 @@ export function usePdfSidePages(options: {
   const boardMountedRef = useRef(false)
   boardMountedRef.current = board !== null
 
-  /** Saves the open board, takes it down and reads the PDF ink and the side companion again. */
-  const reload = useCallback(async (path: string) => {
-    const token = ++loadTokenRef.current
-    if (boardMountedRef.current) {
-      try { await optionsRef.current.flushBoard() } catch { /* the board reports its own save errors */ }
+  /** Saves the open board. False when that failed: the strokes are still only on the board, so it must stay. */
+  const flushOpenBoard = useCallback(async (): Promise<boolean> => {
+    if (!boardMountedRef.current) return true
+    try {
+      await optionsRef.current.flushBoard()
+      return true
+    } catch (error) {
+      optionsRef.current.onError(error instanceof Error && error.message ? error.message : 'Die Handschrift konnte nicht gespeichert werden.')
+      return false
     }
-    if (token !== loadTokenRef.current) return
+  }, [])
+
+  /**
+   * Saves the open board, takes it down and reads the PDF ink and the side companion again.
+   * With `strict` a failed save keeps the board (and its strokes) and returns false.
+   */
+  const reload = useCallback(async (path: string, strict = false): Promise<boolean> => {
+    const token = ++loadTokenRef.current
+    const saved = await flushOpenBoard()
+    if (!saved && strict) {
+      // Keep the board; a newer reload (if any) owns the token.
+      if (token === loadTokenRef.current) loadTokenRef.current += 1
+      return false
+    }
+    if (token !== loadTokenRef.current) return true
     contextRef.current = null
     setBoard(null)
     setSource(null)
@@ -126,13 +144,14 @@ export function usePdfSidePages(options: {
         optionsRef.current.readPdfInk(path),
         window.fanotes.readPdfSidePages!(path),
       ])
-      if (token !== loadTokenRef.current) return
+      if (token !== loadTokenRef.current) return true
       setSource({ path, pdfDocument, pdfDrawing: parseDrawing(pdfDocument), store: parsePdfSidePages(text), fileExists: text !== null })
     } catch (error) {
-      if (token !== loadTokenRef.current) return
+      if (token !== loadTokenRef.current) return true
       optionsRef.current.onError(error instanceof Error ? error.message : 'Die leeren Seiten konnten nicht geladen werden.')
     }
-  }, [])
+    return true
+  }, [flushOpenBoard])
 
   useEffect(() => {
     if (!shown || !activePath) {
@@ -209,7 +228,8 @@ export function usePdfSidePages(options: {
   const toggle = useCallback(async () => {
     const path = optionsRef.current.activePath
     if (!available || !path || !optionsRef.current.isPdfActive) return
-    try { await optionsRef.current.flushBoard() } catch { /* reported by the board */ }
+    // A failed save keeps the board and its strokes: no toggle until it works.
+    if (!(await flushOpenBoard())) return
     const turningOff = Boolean(memory[path])
     loadTokenRef.current += 1
     contextRef.current = null
@@ -224,18 +244,21 @@ export function usePdfSidePages(options: {
     })
     // The plain board opens the PDF ink as the side board last saved it.
     if (turningOff) optionsRef.current.reloadNoteInk(path)
-  }, [available, memory])
+  }, [available, flushOpenBoard, memory])
 
   const onSideLayout = useCallback((handle: PdfSideLayoutHandle | null) => {
     setLayoutHandle((current) => (current?.epoch === handle?.epoch && current?.path === handle?.path ? current : handle))
   }, [])
 
   /** Rotation re-lays the pages out: save and take the board down first, then read again. */
-  const beforeSideRelayout = useCallback(async () => {
+  const beforeSideRelayout = useCallback(async (): Promise<boolean> => {
     const path = optionsRef.current.activePath
-    if (!path) return
-    await reload(path)
+    if (!path) return true
+    return reload(path, true)
   }, [reload])
+
+  /** Saves the open board before a re-layout; false (error shown) keeps the board as it is. */
+  const canSideRelayout = useCallback(() => flushOpenBoard(), [flushOpenBoard])
 
   return {
     available,
@@ -246,5 +269,6 @@ export function usePdfSidePages(options: {
     toggle,
     onSideLayout,
     beforeSideRelayout,
+    canSideRelayout,
   }
 }

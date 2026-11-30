@@ -214,6 +214,31 @@ for (const rotation of [0, 90, 180, 270]) {
   assert.equal(side.pdfSidePagesHaveInk(split.store), false)
 }
 
+// 6. A PDF that got shorter (sync) keeps the side ink of its missing pages through saves.
+{
+  const entry = (page) => ({ page, width: 595, height: 842, ink: { schemaVersion: 1, paperStyle: 'blank', sourceWidth: 820, sourceHeight: 1160, strokes: [stroke([[0.2, 0.3], [0.4, 0.5]])] } })
+  const store = { schemaVersion: 1, kind: side.PDF_SIDE_PAGES_KIND, pdf: 'Bio/Blatt.pdf', updatedAt: '2026-11-20T10:00:00.000Z', ink: [entry(2), entry(7)] }
+  const merged = side.mergePdfSideInk(pdfDrawing, store, layout, { title: 'x' })
+  assert.deepEqual(merged.keptEntries.map((e) => e.page), [7], 'page 7 is not in a 3-page layout')
+  const split = side.splitPdfSideInk(merged.drawing, layout, merged, 'Bio/Blatt.pdf')
+  assert.deepEqual(split.store.ink.map((e) => e.page), [2, 7], 'page 7 survives the save, sorted')
+  assert.deepEqual(split.store.ink[1], store.ink[1], 'untouched')
+  // Only orphans left: the store still has entries, so the file is not dropped.
+  const onlyOrphan = side.mergePdfSideInk(pdfDrawing, { ...store, ink: [entry(7)] }, layout, { title: 'x' })
+  const empty = side.splitPdfSideInk(onlyOrphan.drawing, layout, onlyOrphan, 'Bio/Blatt.pdf')
+  assert.equal(empty.store.ink.length, 1)
+}
+
+// 7. A failed flush keeps the board: neither the toggle nor the turn clears strokes that are not saved.
+{
+  const hook = fs.readFileSync(path.join(root, 'src/components/usePdfSidePages.ts'), 'utf8')
+  assert.ok(!/flushBoard\(\) \} catch \{\s*\/\*/u.test(hook), 'no swallowed flushBoard failure')
+  assert.match(hook, /if \(!\(await flushOpenBoard\(\)\)\) return/u, 'toggle stops when the save failed')
+  assert.match(hook, /return reload\(path, true\)/u, 'the turn re-layout is strict')
+  const view = fs.readFileSync(path.join(root, 'src/components/PdfNoteView.tsx'), 'utf8')
+  assert.match(view, /if \(!\(await beforeSideRelayout\(\)\)\) return/u, 'the turn waits for a saved board')
+}
+
 console.log('pdf side pages: format, famd round trip, legacy readers and frame checks passed')
 
 // ---- Part 2: the desktop app ------------------------------------------------
