@@ -247,6 +247,26 @@ test('contrast: every derived palette reaches WCAG AA, including hostile palette
   }
 })
 
+test('panel colour: a source surface is used only when clearly distinct from the background (both probe cases)', () => {
+  const c = (value) => theme.parseColor(value)
+  const base = { background: c('#1a1b26'), foreground: c('#a9b1d6'), accent: c('#7aa2f7') }
+  // Probe 1: the surface equals the background, so a panel from it would vanish: the derived mix is used.
+  const same = theme.deriveTokens({ ...base, surface: c('#1a1b26') }).vars
+  assert.notEqual(same['--panel'], same['--bg'], 'identical surface must not become the panel')
+  assert.equal(same['--panel'], theme.deriveTokens(base).vars['--panel'], 'identical surface falls back to the derived mix')
+  assertAA(same, 'surface equals background')
+  // Probe 2: a clearly distinct surface is taken over as is.
+  const distinct = theme.deriveTokens({ ...base, surface: c('#2a2e45') }).vars
+  assert.equal(distinct['--panel'], '#2a2e45', 'distinct surface is used')
+  assertAA(distinct, 'distinct surface')
+  // Light palettes behave the same way.
+  const light = { background: c('#faf4ed'), foreground: c('#575279'), accent: c('#b4637a') }
+  const lightSame = theme.deriveTokens({ ...light, surface: c('#faf4ed') }).vars
+  assert.notEqual(lightSame['--panel'], lightSame['--bg'])
+  assertAA(lightSame, 'light surface equals background')
+  assertAA(theme.deriveTokens({ ...light, surface: c('#e4dccf') }).vars, 'light distinct surface')
+})
+
 test('mapping: light or dark comes from the background luminance, rounding is clamped, no accent pass-through of garbage', () => {
   const c = (value) => theme.parseColor(value)
   assert.equal(theme.deriveTokens({ background: c('#fdf6e3') }).dark, false)

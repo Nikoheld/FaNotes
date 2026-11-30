@@ -4055,7 +4055,8 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .theme-light .sidebar-search, .theme-sepia .sidebar-search, .theme-snow .sidebar-search, .theme-hyprland-light .sidebar-search { background: transparent; }
 .theme-light .sidebar-search:hover, .theme-light .sidebar-search:focus-within,
 .theme-sepia .sidebar-search:hover, .theme-sepia .sidebar-search:focus-within,
-.theme-snow .sidebar-search:hover, .theme-snow .sidebar-search:focus-within { background: var(--panel-hover); }
+.theme-snow .sidebar-search:hover, .theme-snow .sidebar-search:focus-within,
+.theme-hyprland-light .sidebar-search:hover, .theme-hyprland-light .sidebar-search:focus-within { background: var(--panel-hover); }
 .sidebar-search input { font-size: 13px; }
 .sidebar-footer { min-height: 34px; font-size: 12px; }
 .file-tree { font-size: 14px; }
