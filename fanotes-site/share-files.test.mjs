@@ -389,3 +389,31 @@ test('compatibility: a markdown share like f57a and an ink share made by an olde
   assert.deepEqual(colors, ['#1d4ed8', '#dc2626'], 'strokeB was adopted, strokeA not doubled')
   await until(async () => (await stored(inkId)).notes[0].ink.strokes.length === 2, 'record keeps both')
 })
+
+test('N1-SV4: an upload that meets a stop is refused, leaves no directory and logs no share id', async () => {
+  const id = newId()
+  const { put, bytes, hash } = await sharePdf(id)
+  assert.ok(put.status < 300)
+  const logged = []
+  const original = console.error
+  console.error = (...args) => { logged.push(args.map(String).join(' ')); }
+  try {
+    const half = Math.floor(bytes.length / 2)
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    const body = new ReadableStream({
+      async start(controller) { controller.enqueue(bytes.subarray(0, half)); await gate; controller.enqueue(bytes.subarray(half)); controller.close() },
+    })
+    const upload = fetch(`${origin}/api/v1/share/${id}/files/${hash}`, { method: 'PUT', headers: { 'Content-Type': 'application/pdf', 'X-FaNotes-Share-Owner': OWNER }, body, duplex: 'half' })
+    await sleep(200)
+    assert.equal((await api('DELETE', id, undefined, { 'X-FaNotes-Share-Owner': OWNER })).status, 200)
+    release()
+    const answer = await upload
+    assert.equal(answer.status, 410)
+    await answer.text()
+  } finally {
+    console.error = original
+  }
+  assert.ok(!existsSync(join(shareDir, `${id}.files`)), 'no files directory for a stopped share')
+  assert.ok(!logged.join('\n').includes(id), `the log names the share: ${logged.join(' | ')}`)
+})

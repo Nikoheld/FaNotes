@@ -272,6 +272,33 @@ assert.ok(!engines.isOfficeTempName('Ordner/Bericht.docx'))
   assert.equal(engines.findSoffice({ platform: 'linux', env: { PATH: '/a', FANOTES_SOFFICE: '/opt/my/soffice' }, exists: exists(['/opt/my/soffice']) }), '/opt/my/soffice')
 }
 
+// N1-ES3: a package with external relationships never goes to Office (COM); the built-in renderer reads none.
+{
+  const withRel = async (relXml) => {
+    const zip = await JSZip.loadAsync(docx)
+    zip.file('word/_rels/document.xml.rels', relXml)
+    return zip.generateAsync({ type: 'nodebuffer' })
+  }
+  const head = '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+  const ext = (type, target) => `${head}<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${type}" Target="${target}" TargetMode="External"/></Relationships>`
+  assert.equal(convert.hasExternalRelationships(readZip(docx)), false)
+  assert.equal(convert.hasExternalRelationships(readZip(await withRel(ext('hyperlink', 'https://example.org/')))), false, 'a plain hyperlink is not loaded')
+  for (const [type, target] of [['oleObject', 'file://attacker/share/x.bin'], ['attachedTemplate', 'file:///\\\\attacker\\share\\t.dotm'], ['image', 'https://example.org/p.png'], ['externalLink', '//attacker/x']]) {
+    assert.equal(convert.hasExternalRelationships(readZip(await withRel(ext(type, target)))), true, type)
+  }
+  assert.equal(convert.hasExternalRelationships(readZip(await withRel(ext('image', 'x').replace('TargetMode="External"', "targetmode = 'External'")))), true)
+  const attempted = async (bytes) => {
+    const tried = []
+    await convert.convertOfficeToPdf({ bytes, kind: 'word', title: 'T', scratchDir: temporary, soffice: null, env: {}, platform: 'win32', printHtmlToPdf: async () => Buffer.alloc(0), onEngineFailure: (engine) => tried.push(engine) }).catch(() => {})
+    return tried
+  }
+  convert.resetUnavailableEngines()
+  assert.deepEqual(await attempted(await withRel(ext('oleObject', 'file://attacker/share/x.bin'))), ['builtin'])
+  convert.resetUnavailableEngines()
+  assert.deepEqual(await attempted(docx), ['com', 'builtin'])
+  convert.resetUnavailableEngines()
+}
+
 // COM command building: paths travel in the environment, never inside the script text.
 {
   const nasty = String.raw`C:\Users\Zoë Müller\Mathe "Klasse" 5a's $(calc) ;.docx`
