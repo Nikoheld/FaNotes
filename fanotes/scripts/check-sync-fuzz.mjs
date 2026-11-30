@@ -183,6 +183,7 @@ const runSeed = async (seed) => {
 
   const sync = async (device) => {
     device.cycleRequests = 0
+    const stopping = device.stopAfterPut
     const changedBefore = [...device.files.keys()].length
     await device.engine.syncNow('manual')
     assert.deepEqual(violations, [], violations[0])
@@ -190,6 +191,8 @@ const runSeed = async (seed) => {
     if (!device.offline) assert.ok(['idle'].includes(state.status), `seed ${seed}: ${device.name} ends idle (${state.status}: ${state.error})`)
     // A cycle lists changes, may reconcile, uploads/downloads each file at most a few times.
     assert.ok(device.cycleRequests <= 12 + changedBefore * 6, `seed ${seed}: ${device.name} sent ${device.cycleRequests} requests in one cycle for ${changedBefore} files`)
+    // A whole cycle that reached the server: what this device wrote before it is on the server now.
+    if (!device.offline && !stopping) device.syncedAt = currentStep
   }
   const userEdit = (device, path) => {
     const text = device.text(path)
@@ -281,6 +284,8 @@ const runSeed = async (seed) => {
       device.files.delete(path)
       device.engine.markDeleted(path)
       device.busy.delete(path)
+      // A delete changes the file too: a rename outside the app whose new name is deleted before a sync cannot be seen.
+      touch(path, device)
       note(`${device.name} deletes ${path}`)
     } else if (roll < 0.55 && path) {
       const target = path.replace(/(\.[a-z]+)$/u, ` umbenannt ${step}$1`)
@@ -293,7 +298,9 @@ const runSeed = async (seed) => {
       device.busy.delete(path)
       touch(path, device)
       touch(target, device)
-      renamedAway.set(path, { device: device.name, step, external, target })
+      // Edited here since this device last synced: outside the app, the rename cannot be proven from the bytes.
+      const unsent = (touches.get(path) ?? []).some((item) => item.device === device.name && item.step >= (device.syncedAt ?? -1) && item.step < step)
+      renamedAway.set(path, { device: device.name, step, external, target, unsent })
       note(`${device.name} renames ${path} -> ${target}${external ? ' (outside the app)' : ''}`)
     } else if (roll < 0.63 && path) {
       if (device.busy.has(path)) device.busy.delete(path)
@@ -366,7 +373,7 @@ const runSeed = async (seed) => {
     assert.deepEqual(lost, [], `seed ${seed}: nothing is lost on ${device.name}`)
   }
   // 1b. A note renamed away by one device that no other device wrote meanwhile is gone everywhere (no duplicate).
-  for (const [path, { device: renamer, step, external, target }] of renamedAway) {
+  for (const [path, { device: renamer, step, external, target, unsent }] of renamedAway) {
     const others = (touches.get(path) ?? []).filter((item) => item.device !== renamer || item.step > step)
     if (others.length) continue
     // A device that kept the folder local still has the old name and gives it back once the folder syncs again.
@@ -374,6 +381,8 @@ const runSeed = async (seed) => {
     // Outside the app a rename is only recognised by identical bytes. Once the new file was written again before
     // that, the engine cannot prove it is the same note and puts the old name back rather than deleting it.
     if (external && (touches.get(target) ?? []).some((item) => item.step > step)) continue
+    // The same when the old name held edits that never reached the server: the engine keeps both names.
+    if (external && unsent) continue
     for (const device of devices) {
       if (device.files.has(path)) silence(trace.join('\n'), '\n', dumpAll())
       assert.ok(!device.files.has(path), `seed ${seed}: ${path}, renamed away by ${renamer}, is gone from ${device.name}`)
