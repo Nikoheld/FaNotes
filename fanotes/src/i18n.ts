@@ -509,6 +509,12 @@ function translateDerived(source: string, catalog: EnglishCatalog): string | nul
     const count = Number(customizationOptions[1])
     return `Customization · ${count} ${count === 1 ? 'option' : 'options'}`
   }
+  const changedCount = /^(\d+) geändert$/u.exec(source)
+  if (changedCount) return `${changedCount[1]} changed`
+  const resetCount = /^(\d+) zurücksetzen\?$/u.exec(source)
+  if (resetCount) return `Reset ${resetCount[1]}?`
+  const defaultReset = /^Auf Standard zurücksetzen \((.+)\)$/u.exec(source)
+  if (defaultReset) return `Reset to default (${defaultReset[1] === 'an' ? 'on' : defaultReset[1] === 'aus' ? 'off' : defaultReset[1] === 'leer' ? 'empty' : defaultReset[1]})`
   const bookNamed = /^Buch (.+)$/u.exec(source)
   if (bookNamed) return `Book ${bookNamed[1]}`
   const pdfPageNamed = /^PDF-Seite (\d+)$/u.exec(source)

@@ -1,5 +1,7 @@
-import { Share2 } from 'lucide-react'
-import { useEffect } from 'react'
+import { Check, Copy, Share2, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { copyText } from '../lib/copyText'
+import { removeStoppedShare, shareAgeLabel, shareItemLabel, shareModeHint } from '../lib/sync/shareUx'
 import { editorNames } from '../lib/sync/shareEdit'
 import {
   listRecentShares,
@@ -45,6 +47,32 @@ export function ShareSettingsPage({
   origin?: string
 }) {
   const shares = listRecentShares(directory)
+  // One link copied at a time shows "Kopiert"; a stop needs a second click within a few seconds (it cannot be undone).
+  const [copiedId, setCopiedId] = useState('')
+  const [confirmStopId, setConfirmStopId] = useState('')
+  const [problem, setProblem] = useState('')
+  const timers = useRef<number[]>([])
+  useEffect(() => () => { timers.current.forEach((timer) => window.clearTimeout(timer)) }, [])
+  const later = (action: () => void, ms: number) => { timers.current.push(window.setTimeout(action, ms)) }
+  const copy = async (id: string, link: string) => {
+    const ok = await copyText(link)
+    setProblem(ok ? '' : 'Kopieren wurde vom Browser blockiert.')
+    if (!ok) return
+    setCopiedId(id)
+    later(() => setCopiedId((current) => (current === id ? '' : current)), 2200)
+  }
+  const stop = (id: string) => {
+    if (confirmStopId !== id) {
+      setConfirmStopId(id)
+      later(() => setConfirmStopId((current) => (current === id ? '' : current)), 4000)
+      return
+    }
+    setConfirmStopId('')
+    setProblem('')
+    void shareStopControl({ id, port, directory, origin }).then(onDirectory, (error) => {
+      setProblem(error instanceof Error ? error.message : 'Die Freigabe konnte nicht beendet werden.')
+    })
+  }
   useEffect(() => {
     const pending = shares.filter((item) => item.mode === 'edit' && !item.stopped)
     if (!pending.length) return
@@ -79,6 +107,7 @@ export function ShareSettingsPage({
             <small>Eine Kopie bleibt so, wie sie hochgeladen wurde.</small>
             <small>Eine Live-Freigabe zeigt spätere Änderungen.</small>
             <small>Eine gemeinsame Freigabe kann gleichzeitig bearbeitet werden.</small>
+            <small className="share-mode-hint">{shareModeHint(mode)}</small>
             <small>Der private Vault-Sync bleibt verschlüsselt und ist kein öffentlicher Link.</small>
           </div>
           <div className="setting-control">
@@ -113,6 +142,11 @@ export function ShareSettingsPage({
           <div className="setting-control share-publish-control">
             <button type="button" className="primary-button" disabled={!selectedPath || publishing} onClick={onPublish}>Link erstellen</button>
             {lastLink && <input data-i18n-ignore readOnly value={lastLink} aria-label="Freigabe-Link" onFocus={(event) => event.currentTarget.select()} />}
+            {lastLink && (
+              <button type="button" className="secondary-button" data-share-copy="last" onClick={() => { void copy('last', lastLink) }}>
+                {copiedId === 'last' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />} {copiedId === 'last' ? 'Kopiert' : 'Kopieren'}
+              </button>
+            )}
           </div>
         </div>
         {notice && <p className="share-notice" role="status">{notice}</p>}
@@ -120,27 +154,52 @@ export function ShareSettingsPage({
       <div id="settings-share-recent" className="setting-card">
         <div className="setting-card-title"><Share2 size={16} /><span>Letzte Freigaben</span></div>
         {shares.length === 0 && <p className="share-empty">Keine Freigabe</p>}
+        {problem && <p className="share-notice" role="alert">{problem}</p>}
         <ul className="share-recent-list">
           {shares.map((item) => (
-            <li key={item.id}>
+            <li key={item.id} data-share-id={item.id}>
               <span>
-                <b>{item.title}</b>
-                <small>{item.mode === 'live' ? 'Live' : item.mode === 'edit' ? 'Gemeinsam' : 'Kopie'} · {item.kind === 'folder' ? 'Ordner' : 'Notiz'}{item.stopped ? ' · Beendet' : ''}</small>
+                <b data-i18n-ignore>{item.title}</b>
+                <small>{item.mode === 'live' ? 'Live' : item.mode === 'edit' ? 'Gemeinsam' : 'Kopie'} · {shareItemLabel(item)}{item.stopped ? ' · Beendet' : ''} · <span data-i18n-ignore>{shareAgeLabel(item.createdAt)}</span></small>
                 {item.mode === 'edit' && item.editors && item.editors.length > 0 && (
                   <small><span>Personen, die bearbeiten können</span>: <span data-i18n-ignore>{item.editors.join(', ')}</span></small>
                 )}
                 {!item.stopped && <small className="share-link" data-i18n-ignore>{item.link}</small>}
               </span>
-              {!item.stopped && (
-                <button
-                  type="button"
-                  className="secondary-button share-stop"
-                  data-share-stop={item.id}
-                  onClick={() => { void shareStopControl({ id: item.id, port, directory, origin }).then(onDirectory) }}
-                >
-                  Beenden
-                </button>
-              )}
+              <span className="share-recent-actions">
+                {!item.stopped && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    data-share-copy={item.id}
+                    onClick={() => { void copy(item.id, item.link) }}
+                  >
+                    {copiedId === item.id ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />} {copiedId === item.id ? 'Kopiert' : 'Link kopieren'}
+                  </button>
+                )}
+                {!item.stopped && (
+                  <button
+                    type="button"
+                    className={`secondary-button share-stop${confirmStopId === item.id ? ' is-confirming' : ''}`}
+                    data-share-stop={item.id}
+                    onClick={() => stop(item.id)}
+                  >
+                    {confirmStopId === item.id ? 'Wirklich beenden?' : 'Beenden'}
+                  </button>
+                )}
+                {item.stopped && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    data-share-remove={item.id}
+                    aria-label="Aus der Liste entfernen"
+                    title="Aus der Liste entfernen"
+                    onClick={() => onDirectory(removeStoppedShare(directory, item.id))}
+                  >
+                    <Trash2 size={14} aria-hidden="true" />
+                  </button>
+                )}
+              </span>
             </li>
           ))}
         </ul>
