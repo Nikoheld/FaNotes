@@ -266,7 +266,7 @@ test('completing a removed upload records the blob already in the live slot', as
   assert.deepEqual((await call('GET', `/api/v1/sync/files/${id}`, { token, accountId })).body, next)
 })
 
-test('a complete does not replace a newer live blob the log has not recorded', async () => {
+test('a complete from the same base keeps the unrecorded newer live blob in the archive', async () => {
   const id = randomBytes(32).toString('hex')
   const original = randomBytes(5000)
   const created = await putFile(id, original, 0)
@@ -281,13 +281,16 @@ test('a complete does not replace a newer live blob the log has not recorded', a
   mkdirSync(archive, { recursive: true })
   writeFileSync(join(archive, String(revision)), original)
   writeFileSync(blobPath, newer)
-  const blocked = await finishUpload(id, upload.uploadId, other, revision)
-  assert.equal(blocked.status, 409, blocked.body.toString('utf8'))
-  assert.equal(JSON.parse(blocked.body.toString('utf8')).reason, 'stale')
-  assert.deepEqual(readFileSync(blobPath), newer)
+  // The newer body has no metadata a device could use: the complete from the revision every device has
+  // replaces it, after it is archived (and kept for good under held/).
+  const accepted = await finishUpload(id, upload.uploadId, other, revision)
+  assert.equal(accepted.status, 200, accepted.body.toString('utf8'))
+  assert.deepEqual(readFileSync(blobPath), other)
   assert.deepEqual(readFileSync(join(archive, String(revision))), original)
-  assert.deepEqual((await call('GET', `/api/v1/sync/files/${id}`, { token, accountId })).body, newer)
-  assert.equal((await call('GET', `/api/v1/sync/files/${id}/uploads/${upload.uploadId}`, { token, accountId })).status, 200)
+  assert.ok(readdirSync(archive).some((name) => readFileSync(join(archive, name)).equals(newer)), 'the unrecorded body is in the archive')
+  const held = join(dataDirectory, 'accounts', accountId, 'held', id)
+  assert.ok(readdirSync(held).some((name) => readFileSync(join(held, name)).equals(newer)), 'and kept under held/')
+  assert.deepEqual((await call('GET', `/api/v1/sync/files/${id}`, { token, accountId })).body, other)
 })
 
 test('a complete does not replace a resurrection the log has not recorded', async () => {

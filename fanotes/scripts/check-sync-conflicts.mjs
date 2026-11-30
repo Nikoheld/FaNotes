@@ -183,7 +183,7 @@ await check('ink: duplicates, other payload parts changed on both sides, or no p
 
 // ── Engine against the server ───────────────────────────────────────────
 const log = []
-const makeDevice = (id, name, { mergeBases = true } = {}) => {
+const makeDevice = (id, name, { mergeBases = true, vaultSync, apiOptions } = {}) => {
   const files = new Map()
   let clock = 1_700_000_000_000
   const store = { state: new Map(), secrets: new Map() }
@@ -195,20 +195,35 @@ const makeDevice = (id, name, { mergeBases = true } = {}) => {
     async write(path, bytes, mtimeMs) { clock += 1000; files.set(path, { bytes: new Uint8Array(bytes), mtimeMs: mtimeMs || clock }); return { path, size: bytes.byteLength, mtimeMs: files.get(path).mtimeMs } },
     async remove(path) { files.delete(path) },
     async readState(vault) { if (device.slowState?.(vault)) await new Promise((resolve) => setTimeout(resolve, 400)); return store.state.get(vault) ?? null },
-    async writeState(vault, json) { if (json === null) store.state.delete(vault); else store.state.set(vault, json) },
+    async writeState(vault, json) {
+      // A slow disk under the merge-base writer: the write lands after the caller moved on.
+      if (device.slowBases && typeof json === 'string' && json.includes('"kind":"merge-base"')) await new Promise((resolve) => setTimeout(resolve, 150))
+      if (json === null) store.state.delete(vault); else store.state.set(vault, json)
+    },
     async readSecrets(slot = 'account') { return store.secrets.get(slot) ?? null },
     async writeSecrets(json, slot = 'account') { if (json === null) store.secrets.delete(slot); else store.secrets.set(slot, json) },
   }
   const fetchImpl = async (input, init = {}) => {
-    const response = await nodeFetch(input, init)
     const url = String(input)
+    // A server that accepts the connection and never answers. Only an abort ends the request.
+    if (device.hang?.(url, init)) {
+      log.push({ device: name, method: init.method ?? 'GET', file: /\/sync\/files\/[a-f0-9]{64}$/u.test(url), status: 'hung' })
+      return new Promise((_resolve, reject) => {
+        const abort = () => reject(Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' }))
+        if (init.signal?.aborted) abort()
+        init.signal?.addEventListener('abort', abort)
+      })
+    }
+    if (device.expired?.(url, init)) return new Response(JSON.stringify({ error: 'Die Anmeldung ist abgelaufen.' }), { status: 401, headers: { 'Content-Type': 'application/json' } })
+    if (device.slowPut && (init.method ?? 'GET') === 'PUT') await new Promise((resolve) => setTimeout(resolve, device.slowPut))
+    const response = await nodeFetch(input, init)
     log.push({ device: name, method: init.method ?? 'GET', file: /\/sync\/files\/[a-f0-9]{64}$/u.test(url), status: response.status })
     // A stop (sign-out, sync switched off, quit) that arrives right after an upload landed.
     if ((init.method ?? 'GET') === 'PUT' && device.stopAfterPut) { device.stopAfterPut = false; device.engine.requestStop() }
     return response
   }
-  device.engine = new SyncEngine(new SyncApi(ORIGIN, fetchImpl))
-  device.engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases, isPathBusy: (path) => device.busy.has(path), excludedPrefixes: () => [], onApplied: () => undefined, onConflict: (conflict) => device.conflicts.push(conflict), onSignedOut: () => undefined })
+  device.engine = new SyncEngine(new SyncApi(ORIGIN, fetchImpl, apiOptions))
+  device.engine.attach(host, { platform: 'linux', deviceName: () => name, automatic: () => false, mergeBases, ...(vaultSync ? { vaultSync } : {}), isPathBusy: (path) => device.busy.has(path), excludedPrefixes: () => [], onApplied: () => undefined, onConflict: (conflict) => device.conflicts.push(conflict), onSignedOut: () => undefined })
   device.put = (path, text) => { clock += 1000; files.set(path, { bytes: encoder.encode(text), mtimeMs: clock }) }
   device.text = (path) => (files.has(path) ? decoder.decode(files.get(path).bytes) : null)
   device.sync = async () => { await device.engine.syncNow('manual'); await device.engine.flushMergeBases(); const state = device.engine.getState(); assert.equal(state.status, 'idle', `${name}: ${state.error}`); return state }
@@ -469,6 +484,178 @@ await check('a base stored by this device is encrypted (no note text in the stat
   const stored = [...a.store.state.values()].join('\n')
   assert.ok(stored.includes('"kind":"merge-base"'), 'a merge base was stored')
   assert.ok(!stored.includes('GEHEIMER-INHALT-123'), 'the base is ciphertext')
+})
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+const within = (promise, ms) => Promise.race([promise.then(() => 'done'), sleep(ms).then(() => 'hung')])
+const everything = (device) => [...device.files.values()].map((file) => decoder.decode(file.bytes)).join('\n')
+const conflictsModule = await vite.ssrLoadModule('/src/lib/sync/conflicts.ts')
+const fingerprints = async (device, group) => Object.fromEntries(await Promise.all(group.pairs.flatMap((pair) => [pair.path, pair.copyPath]).map(async (path) => [path, await conflictsModule.conflictFingerprint(path, device.files.get(path)?.bytes ?? null)])))
+
+await check('N1-Y4: a server crash between the live note and its log line does not leave the devices waiting', async () => {
+  const [a, b] = await world(['Linux', 'Tablet'])
+  a.put('Absturz.md', '# Absturz\n\neins\n')
+  await a.sync()
+  await b.sync()
+  // Linux's upload reaches the live slot, then the change log is not written (the server stops at that point).
+  a.put('Absturz.md', '# Absturz\n\neins\nvom Laptop\n')
+  process.env.FANOTES_SYNC_APPEND_FAIL = '1'
+  try {
+    await a.engine.syncNow('manual')
+  } finally {
+    delete process.env.FANOTES_SYNC_APPEND_FAIL
+  }
+  assert.equal(a.engine.getState().status, 'error', 'the crashed upload failed on Linux')
+  // Both devices edit again before Linux is back: nobody can send the crashed bytes with their metadata any more.
+  a.put('Absturz.md', '# Absturz\n\neins\nvom Laptop\nnoch mehr\n')
+  b.put('Absturz.md', '# Absturz\n\nvom Tablet\neins\n')
+  for (let round = 0; round < 3; round += 1) {
+    await b.sync()
+    await a.sync()
+  }
+  for (const device of [a, b]) {
+    assert.ok(everything(device).includes('noch mehr') && everything(device).includes('vom Tablet'), `${device.name} has both edits: ${JSON.stringify(everything(device))}`)
+    assert.equal(device.engine.getState().failed.length, 0, `${device.name} waits on nothing: ${JSON.stringify(device.engine.getState().failed)}`)
+  }
+  assert.equal(a.text('Absturz.md'), b.text('Absturz.md'), 'both devices converge')
+})
+
+await check('N1-Y5: a request the server never answers ends the cycle as offline', async () => {
+  const [a] = await world(['Linux'], [{ apiOptions: { timeoutMs: 2000 } }])
+  a.put('Notiz.md', '# Notiz\n')
+  await a.sync()
+  a.hang = (url) => url.includes('/changes')
+  const outcome = await within(a.engine.syncNow('manual'), 8000)
+  assert.equal(outcome, 'done', 'the cycle ended')
+  assert.equal(a.engine.getState().status, 'offline', `${a.engine.getState().status}: ${a.engine.getState().error}`)
+  a.hang = null
+  await a.sync()
+})
+
+await check('N1-Y5: logout and a vault switch do not wait for a hung upload for good', async () => {
+  const [a] = await world(['Linux'])
+  a.put('Notiz.md', '# Notiz\n')
+  await a.sync()
+  a.put('Notiz.md', '# Notiz\n\nneu\n')
+  a.hang = (url, init) => (init.method ?? 'GET') === 'PUT'
+  const first = log.length
+  const running = a.engine.syncNow('manual')
+  for (let wait = 0; wait < 300 && !log.slice(first).some((item) => item.device === a.name && item.status === 'hung'); wait += 1) await sleep(10)
+  assert.ok(log.slice(first).some((item) => item.device === a.name && item.status === 'hung'), 'an upload hangs')
+  const started = Date.now()
+  assert.equal(await within(a.engine.switchVault(), 8000), 'done', 'the vault switch finished')
+  assert.ok(Date.now() - started < 8000)
+  assert.equal(await within(running, 1000), 'done', 'the cycle ended')
+  // Again with a logout.
+  a.put('Notiz.md', '# Notiz\n\nnoch neuer\n')
+  const mark = log.length
+  const again = a.engine.syncNow('manual')
+  for (let wait = 0; wait < 300 && !log.slice(mark).some((item) => item.device === a.name && item.status === 'hung'); wait += 1) await sleep(10)
+  assert.ok(log.slice(mark).some((item) => item.device === a.name && item.status === 'hung'), 'an upload hangs again')
+  assert.equal(await within(a.engine.logout(), 8000), 'done', 'the logout finished')
+  assert.equal(a.engine.getState().status, 'signed-out')
+  assert.equal(await within(again, 1000), 'done', 'the cycle ended')
+  a.hang = null
+})
+
+await check('N1-Y6: a conflict resolved while cloud sync is off sends nothing and is uploaded once sync is on', async () => {
+  for (const [after, keep] of [['switch-off', 'copy'], ['idle cycle', 'copy'], ['switch-off', 'both'], ['idle cycle', 'original']]) {
+    const flags = { sync: true }
+    const [a, b] = await world(['Linux', 'Tablet'], [{ vaultSync: () => flags.sync }])
+    a.put('Konflikt.md', '# K\n\neins\n')
+    await a.sync()
+    await b.sync()
+    a.put('Konflikt.md', '# K\n\nLinux\n')
+    b.put('Konflikt.md', '# K\n\nTablet\n')
+    await b.sync()
+    await a.sync()
+    assert.equal(a.copies().length, 1, 'Linux has a conflict copy')
+    const copyPath = a.copies()[0]
+    assert.equal(a.text(copyPath), '# K\n\nLinux\n')
+    flags.sync = false
+    a.engine.vaultSyncChanged()
+    // Right after the switch-off (a stop is still requested), or after an idle cycle while off (none is).
+    if (after === 'idle cycle') await a.sync()
+    const [group] = await a.engine.listConflicts()
+    const mark = log.length
+    const result = await a.engine.resolveConflict(group, keep, await fingerprints(a, group))
+    assert.equal(result.status, 'resolved', `${after}/${keep}: ${result.message}`)
+    assert.equal(log.length, mark, `${after}/${keep}: no request while cloud sync is off`)
+    assert.equal(a.copies().length, 0, `${after}/${keep}: the copy is gone here`)
+    const expected = keep === 'copy'
+      ? { 'Konflikt.md': '# K\n\nLinux\n' }
+      : keep === 'original'
+        ? { 'Konflikt.md': '# K\n\nTablet\n' }
+        : { 'Konflikt.md': '# K\n\nTablet\n', [[...a.files.keys()].find((path) => path.includes('Fassung'))]: '# K\n\nLinux\n' }
+    flags.sync = true
+    a.engine.vaultSyncChanged()
+    await a.sync()
+    await b.sync()
+    await a.sync()
+    for (const device of [a, b]) {
+      assert.deepEqual(Object.fromEntries([...device.files.keys()].sort().map((path) => [path, device.text(path)])), expected, `${after}/${keep}: ${device.name} has the chosen result`)
+    }
+  }
+})
+
+await check('N1-Y7: a note renamed outside the app and edited after the rename was recorded is not put back', async () => {
+  const [a, b] = await world(['Linux', 'Tablet'])
+  a.put('Alt.md', '# Notiz\n\nInhalt\n')
+  await a.sync()
+  await b.sync()
+  a.files.set('Neu.md', a.files.get('Alt.md'))
+  a.files.delete('Alt.md')
+  a.stopAfterPut = true
+  await a.engine.syncNow('manual')
+  // Edited under the new name before the old one was deleted on the server.
+  a.put('Neu.md', '# Notiz\n\nInhalt\nmehr\n')
+  await a.sync()
+  await b.sync()
+  await a.sync()
+  for (const device of [a, b]) {
+    assert.deepEqual([...device.files.keys()].sort(), ['Neu.md'], `${device.name} holds the note once, under its new name`)
+    assert.equal(device.text('Neu.md'), '# Notiz\n\nInhalt\nmehr\n')
+  }
+})
+
+await check('N1-Y8: a sign-in that expires during a cycle ends signed out, without a null-state error', async () => {
+  const [a] = await world(['Linux'])
+  for (let index = 0; index < 12; index += 1) a.put(`Viele/Notiz ${index}.md`, `# ${index}\n`)
+  a.slowPut = 40
+  const running = a.engine.syncNow('manual')
+  for (let wait = 0; wait < 300 && !log.some((item) => item.device === a.name && item.method === 'PUT'); wait += 1) await sleep(10)
+  a.expired = (url) => url.endsWith('/account')
+  await a.engine.refreshAccount().catch(() => undefined)
+  await running
+  const state = a.engine.getState()
+  assert.equal(state.status, 'signed-out', `${state.status}: ${state.error}`)
+  assert.ok(!/null|undefined|Cannot/u.test(state.error ?? ''), `the reason is the expired sign-in: ${state.error}`)
+  a.slowPut = 0
+  a.expired = null
+})
+
+await check('N1-Y9: merge bases are deleted on logout and account deletion, also when the writer is still busy', async () => {
+  const bases = (device) => [...device.store.state.values()].filter((value) => value.includes('"kind":"merge-base"')).length
+  const [a] = await world(['Linux'])
+  a.put('Basis.md', '# Basis\n\neins\n')
+  await a.sync()
+  assert.ok(bases(a) > 0, 'a merge base was stored')
+  a.slowBases = true
+  for (let index = 0; index < 5; index += 1) a.put(`Langsam ${index}.md`, `# ${index}\n`)
+  await a.engine.syncNow('manual')
+  await a.engine.logout()
+  await sleep(1200)
+  assert.equal(bases(a), 0, 'no merge base after the logout')
+  const [c] = await world(['Linux'])
+  c.put('Basis.md', '# Basis\n\neins\n')
+  await c.sync()
+  assert.ok(bases(c) > 0)
+  c.slowBases = true
+  c.put('Basis.md', '# Basis\n\nzwei\n')
+  await c.engine.syncNow('manual')
+  await c.engine.deleteAccount(PASSWORD)
+  await sleep(600)
+  assert.equal(bases(c), 0, 'no merge base after the account was deleted')
 })
 
 console.log(`check-sync-conflicts: ok (${passed} checks)`)

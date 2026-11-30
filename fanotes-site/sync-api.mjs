@@ -18,6 +18,8 @@
 //   accounts/<id>/revisions/<fileId>/ -> the last 8 blobs, and the largest
 //     older blob, so a shrink or a bad overwrite can be restored
 //   accounts/<id>/quarantine/<fileId>/ -> rejected empty or truncated uploads
+//   accounts/<id>/held/<fileId>/<revision> -> a body no row could describe
+//     (see releaseHeldRow), kept for good once another note replaces it
 //   accounts/<id>/partials/<uploadId>/ -> a resumable upload (meta.json, body.bin)
 //     that is not a live note until its size and checksum match
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
@@ -1246,9 +1248,16 @@ export const changesSince = (entries, since, tableRevision) => {
 }
 
 const handleChanges = async (request, response, auth, url) => {
-  const table = await loadTable(auth.account.id)
   const since = Number(url.searchParams.get('since') || 0)
   if (!Number.isInteger(since) || since < 0) fail(400, 'Der Parameter „since“ muss eine Revisionsnummer sein.')
+  // Every device reads this feed on every cycle, older builds included: a held
+  // row nobody claimed is released here (see releaseHeldRow).
+  try {
+    await releaseExpiredHeldRows(auth.account.id)
+  } catch (error) {
+    console.warn('Sync held row release failed:', error?.code ?? error?.message ?? 'unknown')
+  }
+  const table = await loadTable(auth.account.id)
   const page = changesSince(table.entries.values(), since, table.revision)
   sendJson(request, response, 200, {
     revision: table.revision,
@@ -1588,12 +1597,38 @@ const unarchivedBytes = async (accountId, fileId, current, nextSize) => {
   return simulated.reduce((sum, file) => sum + (keep.has(file.name) ? file.size : 0), 0) - before
 }
 
+/**
+ * A held body has no metadata, so no device may ever have it, and the revision
+ * archive drops it after eight more versions. Before anything replaces it, a
+ * copy goes to held/, which nothing prunes. Only a live file that is exactly
+ * the held body is copied.
+ */
+const keepHeldBody = async (accountId, fileId, held, blobPath) => {
+  const size = Number(held.size) || 0
+  const directory = safeJoin(accountDirectory(accountId), 'held', fileId)
+  const dest = safeJoin(directory, String(Number(held.revision) || 0))
+  const existing = await fs.lstat(dest).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+  if (existing?.isFile() && existing.size === size && await hashFile(dest) === held.sha256) return
+  const live = await fs.lstat(blobPath).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+  if (!live?.isFile() || live.size !== size || await hashFile(blobPath) !== held.sha256) return
+  const created = await fs.lstat(directory).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+  await fs.mkdir(directory, { recursive: true, mode: 0o700 })
+  if (!created) {
+    // Link the new directories before the body is copied into them.
+    await syncDirectory(dirname(dirname(directory)))
+    await syncDirectory(dirname(directory))
+  }
+  if (existing) await fs.rm(dest, { force: true })
+  await copyDurable(blobPath, dest)
+}
+
 /** Copy the live blob aside before it is replaced. Returns the byte delta of the archive. */
 const retainPreviousBlob = async (accountId, fileId, current, nextSize, move) => {
   if (!current || current.deleted) return 0
   const blobPath = safeJoin(accountDirectory(accountId), 'blobs', fileId)
   const stat = await fs.lstat(blobPath).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
   if (!stat?.isFile()) return 0
+  if (current.metaHeld === true) await keepHeldBody(accountId, fileId, current, blobPath)
   // Name the slot from the table's size, not the live file. After a crash the
   // live file can already be the newer body, and the archived name must stay
   // the one written on the first attempt.
@@ -1732,6 +1767,16 @@ const settleDivergentLiveBlob = async (accountId, table, fileId, current, incomi
   const liveSha = await hashFile(blobPath)
   if (stat.size === currentSize && liveSha === current.sha256) return null
   const matchesRequest = Boolean(incoming) && incoming.size === stat.size && incoming.sha256 === liveSha
+  // A release of a held row can stop after the previous note was copied back
+  // into the live slot. Finish it; recording that copy as one more held body
+  // would bury the previous note under copied metadata again.
+  if (current.metaHeld === true && !matchesRequest) {
+    const previous = await heldPrevious(accountId, fileId, current)
+    if (previous?.name && previous.size === stat.size && previous.sha256 === liveSha) {
+      const released = await releaseHeldRow(accountId, table, fileId, current)
+      if (released) return { matchesRequest: false, entry: released }
+    }
+  }
   const entry = {
     id: fileId,
     revision: table.revision + 1,
@@ -1743,7 +1788,13 @@ const settleDivergentLiveBlob = async (accountId, table, fileId, current, incomi
     deviceId: matchesRequest ? incoming.deviceId : current.deviceId,
   }
   // Metadata copied from the previous note does not describe this body.
-  if (!matchesRequest) entry.metaHeld = true
+  if (!matchesRequest) {
+    entry.metaHeld = true
+    // The note every device still has, so a write from it can replace this
+    // body and a release can put it back (see releaseHeldRow).
+    const from = current.metaHeld === true ? await heldPrevious(accountId, fileId, current) : { revision: Number(current.revision) || 0, size: currentSize, sha256: current.sha256 }
+    if (from && validHeldFrom(from)) entry.heldFrom = { revision: from.revision, size: from.size, sha256: from.sha256 }
+  }
   await recordLiveBlob(accountId, table, entry)
   return { matchesRequest, entry }
 }
@@ -1756,6 +1807,183 @@ const liveBlobMatches = async (accountId, fileId, current, size, sha) => {
   if (!current || current.deleted || current.sha256 !== sha || (Number(current.size) || 0) !== size) return false
   const info = await fs.lstat(safeJoin(accountDirectory(accountId), 'blobs', fileId)).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
   return Boolean(info?.isFile() && info.size === size)
+}
+
+// ── Held metadata ───────────────────────────────────────────────────────────
+// A crash, or a failed log write, between placeDurable and appendChange leaves
+// a body in the live slot that no row describes. settleDivergentLiveBlob
+// records it with the previous row's metadata copied and `metaHeld` set, and
+// the feed hides that metadata: it names the previous note, not this body.
+// Only the writer's retry with exactly these bytes can name it. When that retry
+// never comes (the writer edited the note again, or is gone), every device
+// waited on that revision for good. Two rules end the wait; neither drops a byte:
+// - A write based on the revision the held body displaced (the one every device
+//   still has) replaces it. The held body is archived first under its own
+//   revision, like any replaced note.
+// - A held row older than the grace period gives way to the previous note,
+//   put back as a new revision with its own metadata. The held body is archived
+//   first. Its writer still has it locally and uploads it again on top.
+// Older clients need no change: they see an ordinary new revision.
+
+const heldGraceMs = () => {
+  const value = Number(process.env.FANOTES_SYNC_HELD_GRACE_MS)
+  return process.env.FANOTES_SYNC_HELD_GRACE_MS !== undefined && Number.isFinite(value) && value >= 0 ? value : 15 * 60 * 1000
+}
+
+const validHeldFrom = (value) => Boolean(value)
+  && Number.isInteger(value.revision) && value.revision >= 0
+  && Number.isInteger(value.size) && value.size >= EMPTY_CIPHERTEXT_BYTES
+  && typeof value.sha256 === 'string' && FILE_ID_PATTERN.test(value.sha256)
+
+// The newest logged row of this file before `before` that describes its own
+// body. Held rows are skipped (their predecessor is what they displaced); a
+// delete ends the search, there is no body to go back to.
+const loggedPrevious = async (accountId, fileId, before) => {
+  let text = ''
+  try {
+    text = await fs.readFile(safeJoin(accountDirectory(accountId), 'changes.jsonl'), 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+  const lines = text.split('\n')
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    if (!lines[index]) continue
+    let entry
+    try { entry = JSON.parse(lines[index]) } catch { continue }
+    if (!entry || entry.id !== fileId || !(Number(entry.revision) < before)) continue
+    if (entry.deleted) return null
+    if (entry.metaHeld === true) {
+      if (validHeldFrom(entry.heldFrom)) return entry.heldFrom
+      continue
+    }
+    const found = { revision: Number(entry.revision), size: Number(entry.size), sha256: entry.sha256 }
+    return validHeldFrom(found) ? found : null
+  }
+  return null
+}
+
+const archivedCopyName = async (accountId, fileId, revision, size, sha) => {
+  const directory = revisionsDirectory(accountId, fileId)
+  for (const file of await listRevisionFiles(directory)) {
+    if (file.revision !== revision || file.size !== size) continue
+    if (await hashFile(safeJoin(directory, file.name)) === sha) return file.name
+  }
+  return null
+}
+
+/**
+ * The note a held row displaced: `{ revision, size, sha256, name }`, where
+ * `name` is its archived copy (null when that copy is not there). The record
+ * written with the row comes first, then the change log. A row from an older
+ * server after a compaction has neither; then it is the newest archived
+ * revision before the held one, which is the copy the crashed write archived
+ * before it replaced the live slot. Null when nothing is known.
+ */
+const heldPrevious = async (accountId, fileId, held) => {
+  const heldRevision = Number(held.revision) || 0
+  const identity = validHeldFrom(held.heldFrom) ? held.heldFrom : await loggedPrevious(accountId, fileId, heldRevision)
+  if (identity) return { ...identity, name: await archivedCopyName(accountId, fileId, identity.revision, identity.size, identity.sha256) }
+  const directory = revisionsDirectory(accountId, fileId)
+  const older = (await listRevisionFiles(directory)).filter((file) => file.revision < heldRevision)
+  if (!older.length) return null
+  const newest = older.reduce((max, file) => Math.max(max, file.revision), 0)
+  const file = archivedRevisionFile(older, newest)
+  if (!file || file.size < EMPTY_CIPHERTEXT_BYTES) return null
+  return { revision: newest, size: file.size, sha256: await hashFile(safeJoin(directory, file.name)), name: file.name }
+}
+
+/**
+ * The row and base a write is judged by. A write from the revision a held body
+ * displaced counts as based on the held row: that body is archived (and kept
+ * under held/) before it is replaced. The shrink guard compares with the note
+ * that writer had, not with a body it never saw. Everything else is unchanged.
+ */
+const heldAwareJudgement = async (accountId, fileId, current, base) => {
+  if (current?.metaHeld !== true || current.deleted || base === current.revision) return { current, base }
+  const previous = await heldPrevious(accountId, fileId, current)
+  if (!previous || previous.revision !== base) return { current, base }
+  return { current: { ...current, size: previous.size }, base: current.revision }
+}
+
+/** The base revision a write may name to replace this held body, or null. */
+const heldBaseRevision = async (accountId, fileId, current) => {
+  if (!current || current.deleted || current.metaHeld !== true) return null
+  const previous = await heldPrevious(accountId, fileId, current)
+  return previous ? previous.revision : null
+}
+
+/**
+ * Puts the note a held row displaced back as a new revision with its own
+ * metadata. The held body is archived under its revision first and the live
+ * slot is only replaced once that copy is durable; a slot that holds neither
+ * body is left alone. Returns the new entry, or null when nothing changed.
+ */
+const releaseHeldRow = async (accountId, table, fileId, held) => {
+  if (!held || held.deleted || held.metaHeld !== true || typeof held.meta !== 'string' || !held.meta) return null
+  const previous = await heldPrevious(accountId, fileId, held)
+  if (!previous?.name) return null
+  const heldSize = Number(held.size) || 0
+  const blobPath = safeJoin(accountDirectory(accountId), 'blobs', fileId)
+  const live = await fs.lstat(blobPath).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+  if (!live?.isFile()) return null
+  const liveSha = await hashFile(blobPath)
+  const liveIsHeld = live.size === heldSize && liveSha === held.sha256
+  const liveIsPrevious = live.size === previous.size && liveSha === previous.sha256
+  if (!liveIsHeld && !liveIsPrevious) return null
+  // Same bytes on both sides: nothing to archive or copy, only the metadata is wrong.
+  const same = liveIsHeld && liveIsPrevious
+  if (liveIsHeld && !same) {
+    table.historyBytes = (table.historyBytes || 0) + await retainPreviousBlob(accountId, fileId, held, previous.size, false)
+  }
+  // The held body has to be in the archive before the live slot changes, and
+  // also when an earlier release already put the previous note back.
+  if (!same && !await archivedCopyName(accountId, fileId, Number(held.revision) || 0, heldSize, held.sha256)) return null
+  if (!liveIsPrevious) {
+    await ensureBlobDirectory(accountId)
+    await copyDurable(safeJoin(revisionsDirectory(accountId, fileId), previous.name), blobPath)
+  }
+  const entry = { id: fileId, revision: table.revision + 1, deleted: false, size: previous.size, sha256: previous.sha256, meta: held.meta, updatedAt: nowIso(), deviceId: held.deviceId ?? null }
+  await recordLiveBlob(accountId, table, entry)
+  return entry
+}
+
+// One failed release is not tried again on every changes read.
+const releaseAttempts = new Map()
+const MAX_RELEASE_ATTEMPTS = 2000
+
+/** Releases the held rows of this account that are older than the grace period. Never fails the caller. */
+const releaseExpiredHeldRows = async (accountId) => {
+  const table = await loadTable(accountId)
+  const now = Date.now()
+  const grace = heldGraceMs()
+  const due = []
+  for (const entry of table.entries.values()) {
+    if (entry.metaHeld !== true || entry.deleted) continue
+    if (Date.parse(entry.updatedAt) > now - grace) continue
+    const key = `${accountId}:${entry.id}:${entry.revision}`
+    if (now - (releaseAttempts.get(key) ?? -Infinity) < Math.max(grace, 60_000)) continue
+    due.push({ id: entry.id, revision: entry.revision, key })
+  }
+  if (!due.length) return
+  await withAccountLock(accountId, async () => {
+    const locked = await loadTable(accountId)
+    for (const { id, revision, key } of due) {
+      const current = locked.entries.get(id)
+      if (!current || current.metaHeld !== true || current.revision !== revision) continue
+      try {
+        const released = await releaseHeldRow(accountId, locked, id, current)
+        if (released) {
+          releaseAttempts.delete(key)
+          continue
+        }
+      } catch (error) {
+        console.warn('Sync held row release failed:', error?.code ?? error?.message ?? 'unknown')
+      }
+      if (releaseAttempts.size >= MAX_RELEASE_ATTEMPTS) releaseAttempts.delete(releaseAttempts.keys().next().value)
+      releaseAttempts.set(key, Date.now())
+    }
+  })
 }
 
 const handlePutFile = async (request, response, auth, fileId) => {
@@ -1772,7 +2000,7 @@ const handlePutFile = async (request, response, auth, fileId) => {
     const clear = request.headers['x-fanotes-clear'] === '1'
     await withAccountLock(auth.account.id, async () => {
     const table = await loadTable(auth.account.id)
-    const current = table.entries.get(fileId)
+    let current = table.entries.get(fileId)
     const settled = await settleDivergentLiveBlob(auth.account.id, table, fileId, current, {
       size: incoming.size,
       sha256: declaredSha,
@@ -1783,8 +2011,14 @@ const handlePutFile = async (request, response, auth, fileId) => {
       sendJson(request, response, 200, { revision: settled.entry.revision, tableRevision: table.revision }, { ETag: `"${settled.entry.revision}"` })
       return
     }
-    if (settled?.entry) return conflict(request, response, settled.entry)
     if (settled?.preserved) return preservedConflict(request, response, fileId, current)
+    if (settled?.entry) {
+      // The body found in the live slot was just recorded. A write from the
+      // revision it displaced replaces it below; anything else is stale.
+      const held = table.entries.get(fileId)
+      if (held !== settled.entry || await heldBaseRevision(auth.account.id, fileId, held) !== base) return conflict(request, response, settled.entry)
+      current = held
+    }
     // A tombstone's live size is zero. The blob that was deleted is the newest
     // file in the revision archive; a short or empty upload must not become the
     // live note in its place. A device that still has the note puts that copy
@@ -1792,7 +2026,8 @@ const handlePutFile = async (request, response, auth, fileId) => {
     const archivedSize = current?.deleted
       ? newestArchivedBytes(await listRevisionFiles(revisionsDirectory(auth.account.id, fileId)))
       : 0
-    const decision = decisionForHeldMeta(evaluateSyncWrite({ current: current ?? null, base, nextSize: incoming.size, blank, clear, archivedSize }), current, incoming.size, declaredSha, blank, clear)
+    const judged = await heldAwareJudgement(auth.account.id, fileId, current, base)
+    const decision = decisionForHeldMeta(evaluateSyncWrite({ current: judged.current ?? null, base: judged.base, nextSize: incoming.size, blank, clear, archivedSize }), current, incoming.size, declaredSha, blank, clear)
     if (decision === 'stale') return conflict(request, response, current ?? { id: fileId, revision: 0, deleted: true, updatedAt: null, deviceId: null })
     if (decision === 'guard') {
       committed = await moveToQuarantine(auth.account.id, fileId, base, incoming.path)
@@ -2365,7 +2600,7 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
     const blank = meta.blank === true || meta.blank === false ? meta.blank : requestBlank
     const clear = meta.clear === true
     const table = await loadTable(auth.account.id)
-    const current = table.entries.get(fileId)
+    let current = table.entries.get(fileId)
     const settled = await settleDivergentLiveBlob(auth.account.id, table, fileId, current, {
       size: Number(meta.size) || 0,
       sha256: declaredSha,
@@ -2377,12 +2612,18 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
       sendJson(request, response, 200, { revision: settled.entry.revision, tableRevision: table.revision, uploadId }, { ETag: `"${settled.entry.revision}"` })
       return
     }
-    if (settled?.entry) return conflict(request, response, settled.entry)
     if (settled?.preserved) return preservedConflict(request, response, fileId, current)
+    if (settled?.entry) {
+      // As in handlePutFile: a write from the revision the held body displaced replaces it.
+      const held = table.entries.get(fileId)
+      if (held !== settled.entry || await heldBaseRevision(auth.account.id, fileId, held) !== base) return conflict(request, response, settled.entry)
+      current = held
+    }
     const archivedSize = current?.deleted
       ? newestArchivedBytes(await listRevisionFiles(revisionsDirectory(auth.account.id, fileId)))
       : 0
-    const decision = decisionForHeldMeta(evaluateSyncWrite({ current: current ?? null, base, nextSize: meta.size, blank, clear, archivedSize }), current, Number(meta.size) || 0, declaredSha, blank, clear)
+    const judged = await heldAwareJudgement(auth.account.id, fileId, current, base)
+    const decision = decisionForHeldMeta(evaluateSyncWrite({ current: judged.current ?? null, base: judged.base, nextSize: meta.size, blank, clear, archivedSize }), current, Number(meta.size) || 0, declaredSha, blank, clear)
     if (decision === 'stale') return conflict(request, response, current ?? { id: fileId, revision: 0, deleted: true, updatedAt: null, deviceId: null })
     if (decision === 'guard') {
       // The live blob stays. Drop the partial only after the rejected body is
