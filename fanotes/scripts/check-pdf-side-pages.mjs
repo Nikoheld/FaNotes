@@ -636,6 +636,35 @@ try {
   const linkPage = await page.locator('[data-pdf-side-page="1"]').boundingBox()
   ok('its marker is painted there', Boolean(marker && linkPage && marker.x + marker.width / 2 > linkPage.x && marker.x < linkPage.x + linkPage.width), JSON.stringify([marker, linkPage]))
 
+  // With the pen on, the side page takes everything a page takes: figures, graphs and typed text boxes.
+  {
+    await penOn()
+    const strokesOn = (number) => sideInk()?.ink.find((item) => item.page === number)?.ink.strokes ?? []
+    const before = strokesOn(3).length
+    await page.locator('.lw-draw-toolbar button[title^="Figurenbibliothek"]').first().click()
+    await settle(500)
+    const figureAt = await sidePoint(3, 0.3, 0.6)
+    await page.mouse.click(figureAt.x, figureAt.y)
+    ok('a figure is stamped on the side page', await waitFor(() => strokesOn(3).some((item) => item.figureId), 10_000), JSON.stringify([before, strokesOn(3).length]))
+    await page.locator('.lw-draw-toolbar button[aria-label="Funktionsgraph einfügen"]').first().click()
+    await settle(800)
+    const graphAt = await sidePoint(3, 0.3, 0.85)
+    await page.mouse.click(graphAt.x, graphAt.y)
+    ok('a function graph is placed on the side page', await waitFor(() => strokesOn(3).some((item) => item.graphExpression), 10_000), JSON.stringify([before, strokesOn(3).length]))
+    await page.locator('button[aria-label="Funktionsgraph schließen"]').click()
+    await settle(500)
+    const countBefore = fieldsOnDisk().length
+    await page.locator('button[aria-label="Textfeld einfügen"]').first().click()
+    const textAt = await sidePoint(3, 0.2, 0.1)
+    await page.mouse.click(textAt.x, textAt.y)
+    await settle(500)
+    await page.keyboard.type('mit Stift')
+    ok('a text box is inserted on the side page while the pen is on', await waitFor(() => fieldsOnDisk().length === countBefore + 1 && fieldsOnDisk().some((field) => field.text === 'mit Stift' && field.side === true && field.page === 3)), JSON.stringify(fieldsOnDisk().map((field) => [field.text, field.page, field.side])))
+    await page.keyboard.press('Escape')
+    await settle(500)
+    await keyboardOn()
+  }
+
   // 5. Toggle off keeps everything; toggle on shows it again at the same spot.
   const entriesBefore = JSON.stringify(sideInk()?.ink.map((item) => [item.page, item.ink.strokes.length]))
   await toggleButton().click()
