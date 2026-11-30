@@ -9,6 +9,7 @@ import { gunzip } from 'node:zlib'
 import { promisify } from 'node:util'
 import { isIP } from 'node:net'
 import { join, resolve } from 'node:path'
+import { publicFailure } from './public-error.mjs'
 
 export const DIAGNOSTICS_MAX_BODY_BYTES = 64 * 1024
 /** A gzip body may inflate to at most this much (bomb guard). */
@@ -391,7 +392,8 @@ export const createDiagnosticsHandler = (store) => {
         writeJson(response, 405, { error: 'Nicht erlaubt.' })
       }
     } catch (error) {
-      writeJson(response, Number(error?.status) || 400, { error: error?.message || 'Ungültige Anfrage.' })
+      const failure = publicFailure(error, 'diagnostics')
+      writeJson(response, failure.status, { error: failure.message })
     }
     return true
   }

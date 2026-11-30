@@ -17,6 +17,7 @@ import {
   noteTextFieldPointFromRects,
   type NoteTextField,
   type NoteTextFieldPageRect,
+  adjacentNoteTextField,
 } from '../lib/noteTextField'
 import { readUsedSheetZoom } from '../lib/paperView'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
@@ -549,6 +550,19 @@ export function NoteTextFieldLayer({
       event.stopPropagation()
       finish(event.currentTarget)
       return
+    }
+    // Worksheets: Tab / Shift+Tab walks through the answer boxes in reading order. Before the first
+    // and after the last box Tab keeps its normal meaning.
+    if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const next = adjacentNoteTextField(fields, field.id, event.shiftKey ? -1 : 1)
+      const area = next ? layerRef.current?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(next.id)}"]`) : null
+      if (area) {
+        event.preventDefault()
+        event.stopPropagation()
+        area.focus()
+        area.select()
+        return
+      }
     }
     // Same shortcuts as the note editor (Strg+B / I / K): they write markdown around the selection.
     const shortcut = mod && !event.shiftKey ? ({ b: 'bold', i: 'italic', k: 'link' } as const)[event.key.toLowerCase() as 'b' | 'i' | 'k'] : undefined
