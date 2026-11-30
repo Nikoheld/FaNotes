@@ -16,7 +16,7 @@ const cloud = require('./cloud-folders.cjs')
 
 /** Files the plain-Node entry needs (copied to `<userData>/os-search/runtime`). */
 const RUNTIME_FILES = [
-  'os-search-entry.cjs', 'os-search-cli.cjs', 'os-search-core.cjs', 'os-search-store.cjs', 'os-search-service.cjs', 'dbus-lite.cjs',
+  'os-search-entry.cjs', 'os-search-cli.cjs', 'os-search-core.cjs', 'os-search-store.cjs', 'os-search-service.cjs', 'dbus-lite.cjs', 'exclusion-list.cjs',
 ]
 const UNIT_KINDS = new Set(['note', 'ink', 'pdf-page', 'worksheet', 'annotations', 'scene', 'bible'])
 const MAX_UPSERTS = 100
