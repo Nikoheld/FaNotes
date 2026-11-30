@@ -43,7 +43,7 @@ try {
 
   // Wiring in the view and the layer.
   const view = readFileSync(join(root, 'src/components/PdfNoteView.tsx'), 'utf8')
-  for (const needle of ["event.key === 'ArrowLeft'", "event.key === ' '", "event.key === '0'", "aria-label=\"Zoomstufe\"", 'markSelectionRef.current()', 'recordPdfJump']) {
+  for (const needle of ["event.key === 'ArrowLeft'", "event.key === ' '", "event.key === '0'", "pdf-zoom-button", 'markSelectionRef.current()', 'recordPdfJump']) {
     assert.ok(view.includes(needle), `PdfNoteView lost: ${needle}`)
   }
   const layer = readFileSync(join(root, 'src/components/NoteTextFieldLayer.tsx'), 'utf8')

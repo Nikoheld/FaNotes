@@ -34,7 +34,7 @@ try {
     for (let i = 0; i < 40; i += 1) { if (await pageField() === String(expected)) return; await sleep(150) }
     assert.equal(await pageField(), String(expected), what)
   }
-  const zoomButton = page.locator('button[aria-label="Zoomstufe"]')
+  const zoomButton = page.locator('button.pdf-zoom-button')
 
   // Zoom menu: opens, lists presets, applies 150 %, closes on Escape.
   await zoomButton.click()

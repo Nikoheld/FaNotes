@@ -1474,7 +1474,7 @@ export function PdfNoteView({
   useEffect(() => {
     if (!zoomMenu) return undefined
     const close = (event: Event) => {
-      if (event.target instanceof Element && event.target.closest('.pdf-zoom-menu, [aria-label="Zoomstufe"]')) return
+      if (event.target instanceof Element && event.target.closest('.pdf-zoom-menu, .pdf-zoom-button')) return
       setZoomMenu(null)
     }
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setZoomMenu(null) }
@@ -1650,9 +1650,8 @@ export function PdfNoteView({
           <button type="button" aria-label="Verkleinern" disabled={!pdf || zoomOutDisabled} onClick={zoomOut}><ZoomOut size={14} /></button>
           <button
             type="button"
-            className={zoomMenu ? 'is-active' : ''}
+            className={zoomMenu ? 'pdf-zoom-button is-active' : 'pdf-zoom-button'}
             title="Zoomstufe wählen (Strg+0: an Breite anpassen)"
-            aria-label="Zoomstufe"
             aria-haspopup="menu"
             aria-expanded={zoomMenu !== null}
             disabled={!pdf}
