@@ -6773,14 +6773,19 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [activePath, toast, updateContent])
 
-  const readExportNote = useCallback(() => {
-    const path = activePathRef.current
+  /** The note's latest text and title: the active note from the editor, any other open note from its pending edits. */
+  const readExportNote = useCallback((pinnedPath?: string) => {
+    const path = pinnedPath ?? activePathRef.current
     if (!path) return null
-    editorRef.current?.flushChanges()
     const tab = tabsRef.current.find((item) => item.path === path)
+    if (path !== activePathRef.current) {
+      if (!tab) return null
+      return { note: noteContentFlushed(path), title: tab.title || 'FaNotes' }
+    }
+    editorRef.current?.flushChanges()
     const note = editorRef.current?.getText() ?? pendingWrites.current.get(path) ?? tab?.content ?? ''
     return { note, title: tab?.title || 'FaNotes' }
-  }, [])
+  }, [noteContentFlushed])
 
   /**
    * The note's pictures and PDF worksheets as export pictures (marks painted in). Layers save first, so a text box
@@ -6807,9 +6812,10 @@ export default function App({ startupBootstrap }: AppProps) {
     format: 'pdf' | 'docx',
     options: NoteExportOptions,
     current: { note: string; title: string },
+    notePath: string,
   ): Promise<{ filename: string; blob: Blob; message: string } | null> => {
     const { exportNonTextNoteBytes } = await import('./lib/noteExport/nonTextNote')
-    const pdfPath = activePathRef.current ?? undefined
+    const pdfPath = notePath || undefined
     // A handwriting note is the sheet on screen, with every section open.
     const folds = kind === 'ink' ? editorRef.current?.captureFolds() ?? [] : null
     try {
@@ -6837,7 +6843,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [collectWorksheetExports])
 
-  const [exportDialog, setExportDialog] = useState<{ kind: NoteExportKind; title: string } | null>(null)
+  const [exportDialog, setExportDialog] = useState<{ kind: NoteExportKind; title: string; path: string } | null>(null)
   const exportOpenRef = useRef(false)
   exportOpenRef.current = exportDialog !== null
   const openExportDialog = useCallback(() => {
@@ -6848,21 +6854,24 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     const pdfPath = activePathRef.current
     const kind: NoteExportKind = pdfPath && isPdfNotePath(pdfPath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
-    setExportDialog({ kind, title: current.title })
+    setExportDialog({ kind, title: current.title, path: pdfPath ?? '' })
   }, [readExportNote, toast])
 
   const runNoteExport = useCallback(async (options: NoteExportOptions, signal: AbortSignal) => {
-    const current = readExportNote()
+    // The note the dialog was opened for, not whichever note is active now.
+    const notePath = exportDialog?.path ?? activePathRef.current ?? ''
+    const current = readExportNote(notePath)
     if (!current) throw new Error('Öffne eine Notiz im Editor, um sie zu exportieren.')
-    const notePath = activePathRef.current ?? ''
     const kind = exportDialog?.kind ?? 'text'
+    const stillActive = notePath === activePathRef.current
+    if (kind !== 'text' && !stillActive) throw new Error('Die Notiz ist nicht mehr geöffnet. Öffne sie und exportiere erneut.')
     try {
       let file: { filename: string; blob: Blob }
       let message = 'Export gespeichert.'
       if (kind === 'text') {
         // Loaded on first use: Markdown, KaTeX, OOXML and JSZip stay off the startup path.
         const { exportTextNote, createVaultImageResolver } = await import('./lib/noteExport')
-        const sheetItems = options.format === 'pdf' || options.format === 'docx' ? await collectWorksheetExports() : []
+        const sheetItems = stillActive && (options.format === 'pdf' || options.format === 'docx') ? await collectWorksheetExports() : []
         let markdown = current.note
         let resolveImage = createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath))
         if (sheetItems.length) {
@@ -6884,7 +6893,7 @@ export default function App({ startupBootstrap }: AppProps) {
         }, options)
         message = options.format === 'pdf' ? 'PDF gespeichert.' : options.format === 'docx' ? 'Word-Dokument gespeichert.' : options.format === 'latex' ? 'LaTeX-Code exportiert.' : 'Markdown exportiert.'
       } else {
-        const result = await exportNonTextNote(kind, options.format === 'docx' ? 'docx' : 'pdf', options, current)
+        const result = await exportNonTextNote(kind, options.format === 'docx' ? 'docx' : 'pdf', options, current, notePath)
         if (!result) throw new Error('Der Export ist fehlgeschlagen.')
         file = result
         message = result.message
@@ -6897,33 +6906,46 @@ export default function App({ startupBootstrap }: AppProps) {
       if (signal.aborted) throw new DOMException('Der Export wurde abgebrochen.', 'AbortError')
       throw error
     }
-  }, [collectWorksheetExports, exportDialog?.kind, exportNonTextNote, readExportNote, toast])
+  }, [collectWorksheetExports, exportDialog?.kind, exportDialog?.path, exportNonTextNote, readExportNote, toast])
 
-  /** Folder context menu: every text note below the folder as Markdown files in one ZIP (handwriting notes are skipped). */
+  /**
+   * Folder context menu: every note below the folder in one ZIP. Text notes are Markdown files (with the pictures they
+   * link to, and with unsaved edits), PDF notes their original PDF; handwriting notes cannot be rendered here and are
+   * named in the message.
+   */
   const exportFolderZip = useCallback(async (folderPath: string) => {
     try {
-      const { collectFolderNotePaths, buildFolderZip } = await import('./lib/noteExport/folderExport')
+      const { collectFolderNotePaths, buildFolderZip, isFolderPdfPath } = await import('./lib/noteExport/folderExport')
+      const { createVaultImageResolver } = await import('./lib/noteExport')
       const paths = collectFolderNotePaths(treeRef.current, folderPath)
-      const notes: Array<{ path: string; content: string }> = []
-      let skipped = 0
+      const notes: Array<{ path: string; content: string } | { path: string; bytes: Uint8Array }> = []
+      const skipped: string[] = []
       for (const path of paths) {
-        const content = await window.fanotes.readFile(path).catch(() => null)
-        if (content == null || noteInkId(content)) { skipped += 1; continue }
+        if (isFolderPdfPath(path)) {
+          const bytes = await window.fanotes.readAssetBytes(path).then((raw) => (raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayLike<number>)), () => null)
+          if (bytes?.byteLength) notes.push({ path, bytes }); else skipped.push(path)
+          continue
+        }
+        // An open note comes from its pending edits, not from the file on disk.
+        const open = tabsRef.current.some((tab) => tab.path === path) ? noteContentFlushed(path) : null
+        const content = open ?? await window.fanotes.readFile(path).catch(() => null)
+        if (content == null || noteInkId(content)) { skipped.push(path); continue }
         notes.push({ path, content })
       }
-      if (!notes.length) { toast('In diesem Ordner gibt es keine Textnotizen zum Exportieren.', 'info'); return }
-      const bytes = await buildFolderZip(notes, folderPath)
+      if (!notes.length) { toast('In diesem Ordner gibt es keine Notizen zum Exportieren.', 'info'); return }
+      const bytes = await buildFolderZip(notes, folderPath, (notePath) => createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath)))
       const copy = new Uint8Array(bytes.byteLength)
       copy.set(bytes)
       const name = noteExportBaseName(folderPath.split('/').pop() || 'FaNotes')
       saveExportFile(`${name}.zip`, new Blob([copy], { type: 'application/zip' }))
-      toast(skipped
-        ? uiText(`${notes.length} Notizen als ZIP exportiert, ${skipped} Handschrift-Notizen übersprungen.`, `Exported ${notes.length} notes as ZIP, skipped ${skipped} handwriting notes.`)
+      const listed = skipped.slice(0, 3).map((path) => path.split('/').pop() ?? path).join(', ') + (skipped.length > 3 ? ', ...' : '')
+      toast(skipped.length
+        ? uiText(`${notes.length} Notizen als ZIP exportiert. Übersprungen (Handschrift oder nicht lesbar): ${listed}`, `Exported ${notes.length} notes as ZIP. Skipped (handwriting or unreadable): ${listed}`)
         : uiText(`${notes.length} Notizen als ZIP exportiert.`, `Exported ${notes.length} notes as ZIP.`), 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Der Ordner-Export ist fehlgeschlagen.', 'error')
     }
-  }, [toast])
+  }, [noteContentFlushed, toast])
 
   const insertSimpleLatex = useCallback((button: SimpleLatexButton, operands: SimpleLatexOperands) => {
     if (!activePathRef.current || drawingOpen || overviewOpen || homeworkOpen || calendarOpen || glyphenWerkOpen) {
@@ -7582,13 +7604,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const handler = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
       if (whatsNewOpenRef.current && mod && event.key.toLowerCase() !== 'q') return
-      if (mod && event.key === 'Tab') { event.preventDefault(); cycleTabs(event.shiftKey ? -1 : 1); return }
+      // The export dialog is pinned to its note: no tab or history switch while it is open.
+      if (mod && event.key === 'Tab') { event.preventDefault(); if (!exportOpenRef.current) cycleTabs(event.shiftKey ? -1 : 1); return }
       if (event.altKey && !mod && !event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
         const target = event.target as HTMLElement | null
         // Alt+←/→ inside a text field is word navigation on macOS; the history takes it everywhere else.
         if (target?.closest('textarea, input, [contenteditable="true"], .cm-editor') && window.fanotes.platform === 'darwin') return
         event.preventDefault()
-        void navigateHistory(event.key === 'ArrowLeft' ? -1 : 1)
+        if (!exportOpenRef.current) void navigateHistory(event.key === 'ArrowLeft' ? -1 : 1)
         return
       }
       if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) {
@@ -7704,7 +7727,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const mouseNav = (event: MouseEvent) => {
       if (event.button !== 3 && event.button !== 4) return
       event.preventDefault()
-      void navigateHistory(event.button === 3 ? -1 : 1)
+      if (!exportOpenRef.current) void navigateHistory(event.button === 3 ? -1 : 1)
     }
     window.addEventListener('keydown', handler)
     window.addEventListener('mouseup', mouseNav)
