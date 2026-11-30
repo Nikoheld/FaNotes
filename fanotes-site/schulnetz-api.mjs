@@ -1895,14 +1895,21 @@ export const createSchulnetzRuntime = (options = {}) => {
       const webSession = /^\/web-sessions\/([a-f0-9]{16})$/u.exec(route)
       if (web && webSession && method === 'DELETE') { send(response, 200, { removed: await web.revoke(accountId, webSession[1]) }); return true }
       // Other classes' and rooms' timetables: only for identities linked to the Alte Kanti (/aksa).
-      const timetableMatch = /^\/timetables(?:\/(class|room)\/([^/]+))?$/u.exec(route)
+      const timetableMatch = /^\/timetables(?:\/(class|room)\/([^/]+)|\/(rooms))?$/u.exec(route)
       if (timetableMatch && method === 'GET') {
         const link = await readLink(accountId)
-        const [, kind, rawName] = timetableMatch
+        const [, kindOf, rawName, all] = timetableMatch
+        const kind = kindOf || all || ''
         // Asking whether there is anything is an answer, not an error; files stay 404 for everyone else.
         if ((!timetables || !isAksaBase(link?.baseUrl)) && !kind) { send(response, 200, { available: false }); return true }
         if (!timetables || !isAksaBase(link?.baseUrl)) fail(404, 'Diesen Endpunkt gibt es nicht.')
         if (!kind) { send(response, 200, await timetables.summary()); return true }
+        if (kind === 'rooms') {
+          const found = await timetables.allRooms()
+          if (!found) fail(404, 'Diese Räume gibt es nicht.')
+          send(response, 200, found)
+          return true
+        }
         let name = ''
         try { name = decodeURIComponent(rawName) } catch { fail(404, 'Diesen Stundenplan gibt es nicht.') }
         if (kind === 'class') {

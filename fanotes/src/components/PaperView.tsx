@@ -72,6 +72,7 @@ import {
   paperViewMemoryKey,
   recallPaperViewForWidth,
   registerPaperViewMemoryFlush,
+  PAPER_CAMERA_MOVED_EVENT,
   rememberPaperView,
   savePaperViewMemory,
   scaledPaperCentre,
@@ -547,6 +548,13 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       scheduleSave()
     }
     scroller.addEventListener('scroll', clampScroll, { passive: true })
+    // A find match revealed by the PDF find bar: the camera the user is looking at now, not a layout scroll. Without
+    // this the note remembers the last wheel or key camera and a reopen lands on another page.
+    const cameraMovedOnPurpose = () => {
+      claimUserCamera()
+      scheduleSave()
+    }
+    scroller.addEventListener(PAPER_CAMERA_MOVED_EVENT, cameraMovedOnPurpose)
     // The user takes the camera over with any input — also outside the
     // scroller: an outline jump or a search hit right after opening must not be
     // undone as a "foreign" scroll. The listeners attach after the pointerdown
@@ -821,6 +829,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       unsubscribeZoom()
       window.removeEventListener('pagehide', saveNow)
       scroller.removeEventListener('scroll', clampScroll)
+      scroller.removeEventListener(PAPER_CAMERA_MOVED_EVENT, cameraMovedOnPurpose)
       scroller.removeEventListener('wheel', markWheel)
       window.removeEventListener('click', markClick, true)
       window.removeEventListener('pointerdown', markInteraction, true)

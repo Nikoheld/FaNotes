@@ -2,6 +2,7 @@
 // week and the coming weeks always have lessons. Nothing here is read from or sent to anywhere.
 import { addDays, weekMonday } from '@shared/schulnetz-logic'
 import type { AgendaEvent, GradeTrack, SchoolGrade, Snapshot } from '../types'
+import type { RoomOccupancy } from './freeRooms'
 import type { MensaDay, MensaFeed } from './mensa'
 
 export const DEMO_ID_PREFIX = 'demo-'
@@ -243,4 +244,24 @@ export const demoMensa = (today: string, now = new Date(`${today}T06:00:00Z`)): 
     return { date, weekday: '', closed: false, note: '', menus: [{ name, description, label, price: 12.5, studentPrice: 10.5 }, { name: 'Salatbuffet', description: '', label: 'Salat', price: 9, studentPrice: 7.5 }] }
   }))
   return { fetchedAt: now.toISOString(), stale: false, day: null, days }
+}
+
+/** Synthetic occupancy of a few rooms for the demo, so the free-room finder has something to show (no server in the demo). */
+export const demoOccupancy = (): RoomOccupancy => {
+  const starts = ['07:45', '08:35', '09:30', '10:30', '11:25', '13:05', '14:00']
+  const end = (start: string) => { const [h, m] = start.split(':').map(Number); const total = h * 60 + m + 45; return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}` }
+  const rooms: [string, string, string, number][] = [
+    ['A101', 'Deutsch', 'Lehrperson A', 3], ['A102', 'Mathematik', 'Lehrperson B', 4], ['A201', 'Englisch', 'Lehrperson C', 2], ['A202', 'Geschichte', 'Lehrperson D', 5],
+    ['N301', 'Biologie', 'Lehrperson E', 3], ['N305', 'Chemie', 'Lehrperson F', 2], ['N310', 'Physik', 'Lehrperson G', 3], ['G020', 'Französisch', 'Lehrperson H', 4],
+    ['M001', 'Musik', 'Lehrperson L', 1], ['Halle 1', 'Sport', 'Lehrperson M', 2],
+  ]
+  return {
+    uploadedAt: '2026-08-10T06:00:00.000Z',
+    semester: 'SJ 2026-27',
+    rooms: rooms.map(([room, subject, teacher, density], roomIndex) => ({
+      room,
+      lessons: [1, 2, 3, 4, 5].flatMap((day) => starts.flatMap((start, slot) => ((day * 3 + slot * 2 + roomIndex * 5) % 7 < density + 1
+        ? [{ day, start, end: end(start), class: `G26${'ABCD'[(roomIndex + slot) % 4]}`, subject, teacher }] : []))),
+    })),
+  }
 }

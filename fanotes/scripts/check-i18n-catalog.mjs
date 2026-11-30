@@ -79,6 +79,26 @@ const harvest = () => {
   )).sort((left, right) => left.localeCompare(right, 'de'))
 }
 
+// Toasts built from a template literal ("Vault „${name}“ geöffnet.") are invisible to the literal harvest above:
+// the placeholder text is substituted with a neutral sample and the result must still translate in full.
+const SAMPLE = 'Alpha'
+// Version and count placeholders need a value of that shape, because the app's patterns only accept those.
+const sampleFor = (expression) => (/version|latest|\.to\b/iu.test(expression) ? '2026.11.6' : /count|length|\.size/iu.test(expression) ? '3' : SAMPLE)
+const harvestTemplateToasts = () => {
+  const found = new Map()
+  const pattern = /(?:toast|syncDepsRef\.current\.toast|showErrorBox)\(\s*`((?:[^`\\]|\\.)*)`/gu
+  for (const relative of CHROME_FILES) {
+    const text = readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8')
+    for (const match of text.matchAll(pattern)) {
+      const template = match[1]
+      if (!template.includes('${')) continue
+      const sample = template.replace(/\$\{((?:[^{}]|\{[^{}]*\})*)\}/gu, (_all, expression) => sampleFor(expression)).replace(/\\(.)/gu, '$1')
+      if (GERMAN_HINT.test(sample.replaceAll(SAMPLE, ''))) found.set(sample, `${relative}: ${template.slice(0, 70)}`)
+    }
+  }
+  return found
+}
+
 const installDom = () => {
   const storage = new Map([['fanotes.uiLanguage', 'en']])
   const localStorage = {
@@ -260,8 +280,13 @@ const runOnce = async () => {
     if (GERMAN_LEFTOVER.test(rendered)) leftovers.push({ path: 'renderer', source, rendered })
     if (GERMAN_LEFTOVER.test(main)) leftovers.push({ path: 'main', source, rendered: main })
   }
+  for (const [sample, origin] of harvestTemplateToasts()) {
+    // Renderer toasts are translated by the renderer, dialogs of the main process by the main-process catalog.
+    const rendered = origin.startsWith('electron/') ? localizeText(sample, 'en') : i18n.translateUiText(sample)
+    if (rendered === sample || GERMAN_LEFTOVER.test(rendered.replaceAll(SAMPLE, ''))) leftovers.push({ path: 'template toast', source: origin, rendered })
+  }
   if (leftovers.length) {
-    throw new Error(`Unmapped German chrome (${leftovers.length}): ${JSON.stringify(leftovers.slice(0, 12))}`)
+    throw new Error(`Unmapped German chrome (${leftovers.length}): ${JSON.stringify(leftovers.slice(0, 40))}`)
   }
   return { harvested: harvested.length, leftovers: 0 }
 }

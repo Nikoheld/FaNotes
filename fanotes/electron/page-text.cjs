@@ -10,6 +10,7 @@ const FORMAT = 'fanotes-page-text-v1'
 const DIRECTORY = 'page-text'
 const MAX_PAGES = 2000
 const MAX_PAGE_CHARS = 6000
+const MAX_FULL_CHARS = 120_000
 const MAX_BYTES = 4 * 1024 * 1024
 const MAX_DOCUMENT_BYTES = 96 * 1024 * 1024
 const STAMP = /^[a-f0-9]{8}$/u
@@ -50,6 +51,8 @@ const sanitize = (value) => {
     seen.add(page.page)
     if (!SOURCES.has(page.source) || !STATUSES.has(page.status)) return null
     if (typeof page.text !== 'string' || page.text.length > MAX_PAGE_CHARS) return null
+    // Additive `fullText` (the whole page when longer than `text`); malformed values are dropped, not fatal.
+    const fullText = typeof page.fullText === 'string' && page.fullText.length > page.text.length && page.fullText.length <= MAX_FULL_CHARS && page.fullText.startsWith(page.text) ? page.fullText : undefined
     if (page.confidence !== undefined && !(typeof page.confidence === 'number' && page.confidence >= 0 && page.confidence <= 1)) return null
     if (page.rotation !== undefined && !ROTATIONS.has(page.rotation)) return null
     if (page.reason !== undefined && (typeof page.reason !== 'string' || page.reason.length > 120)) return null
@@ -58,6 +61,7 @@ const sanitize = (value) => {
       source: page.source,
       status: page.status,
       text: page.text,
+      ...(fullText !== undefined ? { fullText } : {}),
       ...(page.confidence !== undefined ? { confidence: page.confidence } : {}),
       ...(page.rotation !== undefined ? { rotation: page.rotation } : {}),
       ...(page.reason !== undefined ? { reason: page.reason } : {}),

@@ -113,6 +113,7 @@ class DocSearchService {
   private osEnabled = false
   private osSent = new Map<string, string>()
   private osPruned = false
+  private osExclusions = ''
   private osBusy = false
   private osTimer: number | null = null
 
@@ -194,6 +195,19 @@ class DocSearchService {
     this.osSent.clear()
     this.osPruned = false
     if (enabled) this.scheduleOsSync(1500)
+  }
+
+  /**
+   * The folders kept out of the system search changed (sync-excluded + AI-excluded settings). The main process drops the
+   * sidecars of newly excluded folders itself, but notes of a folder that is no longer excluded were counted as sent:
+   * forget what was sent so the next pass writes them again.
+   */
+  setOsExclusions(key: string) {
+    if (key === this.osExclusions) return
+    this.osExclusions = key
+    if (!this.osEnabled) return
+    this.osSent.clear()
+    this.scheduleOsSync(1500)
   }
 
   private scheduleOsSync(delay: number) {

@@ -31,3 +31,13 @@ class FingerTapSettingTest {
         assertEquals("off", penOnlyToggledValue("on"))
     }
 }
+
+class SwipeNoteAllowedTest {
+    @Test
+    fun onlySingleFingerGesturesMaySwipe() {
+        assertEquals(true, swipeNoteAllowed(0))
+        assertEquals(true, swipeNoteAllowed(1))
+        assertEquals(false, swipeNoteAllowed(2))
+        assertEquals(false, swipeNoteAllowed(3))
+    }
+}

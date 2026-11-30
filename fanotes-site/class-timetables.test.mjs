@@ -174,6 +174,14 @@ test('ingest stores a version, switches the pointer, keeps three versions and re
     assert.equal(await store.room('Nowhere'), null)
     assert.equal(await store.room('../x'), null)
     assert.equal(await store.room('__proto__'), null)
+    // All rooms in one response: same data as the per-room routes, compact lesson keys.
+    const all = await store.allRooms()
+    assert.deepEqual(Object.keys(all), ['uploadedAt', 'semester', 'rooms'])
+    assert.equal(all.rooms.length, 14)
+    assert.deepEqual(all.rooms.map((r) => r.room), summary.rooms)
+    const telli = all.rooms.find((r) => r.room === 'Telli')
+    assert.deepEqual(telli.lessons, (await store.room('Telli')).entries.map(({ day, start, end, class: c, subject, teacher }) => ({ day, start, end, class: c, subject, teacher })))
+    assert.deepEqual(Object.keys(telli.lessons[0]), ['day', 'start', 'end', 'class', 'subject', 'teacher'])
 
     for (let n = 0; n < 4; n += 1) await store.ingest(PDF)
     const versions = (await readdir(store.root)).filter((name) => /^\d{8}T/u.test(name))
@@ -519,12 +527,16 @@ test('timetables are served only to Alte Kanti identities, in the app and in the
     assert.ok(room.entries.length > 1)
     assert.equal((await aksa.call('/timetables/room/..%2Fx')).status, 404)
     assert.equal((await aksa.call('/timetables/room/Unknown')).status, 404)
+    const everyRoom = await (await aksa.call('/timetables/rooms')).json()
+    assert.equal(everyRoom.rooms.length, summary.rooms.length)
+    assert.equal(everyRoom.uploadedAt, summary.uploadedAt)
+    assert.deepEqual(everyRoom.rooms.find((r) => r.room === 'Telli').lessons.length, room.entries.length)
 
     // Another school: the summary says "nothing here" (no error for the page), the files stay 404.
     const otherSummary = await other.call('/timetables')
     assert.equal(otherSummary.status, 200)
     assert.deepEqual(await otherSummary.json(), { available: false })
-    for (const path of ['/timetables/class/G26D.pdf', '/timetables/class/G26D', '/timetables/room/Telli']) assert.equal((await other.call(path)).status, 404, path)
+    for (const path of ['/timetables/class/G26D.pdf', '/timetables/class/G26D', '/timetables/room/Telli', '/timetables/rooms']) assert.equal((await other.call(path)).status, 404, path)
 
     const browser = await pairedBrowser(env.base, aksa)
     const web = await (await browser.call('GET', `/connections/${browser.id}/timetables`)).json()
@@ -538,6 +550,8 @@ test('timetables are served only to Alte Kanti identities, in the app and in the
     assert.equal((await browser.call('GET', `/connections/${browser.id}/timetables/class/G26Z`)).status, 404)
     assert.equal((await (await browser.call('GET', `/connections/${browser.id}/timetables/room/Wed_A`)).json()).room, 'Wed_A')
     assert.equal((await browser.call('GET', `/connections/${browser.id}/timetables/room/..%2Fx`)).status, 404)
+    const webRooms = await (await browser.call('GET', `/connections/${browser.id}/timetables/rooms`)).json()
+    assert.deepEqual(webRooms, everyRoom)
 
     const otherBrowser = await pairedBrowser(env.base, other)
     const otherWeb = await otherBrowser.call('GET', `/connections/${otherBrowser.id}/timetables`)
@@ -605,12 +619,14 @@ test('a timetable read is logged without the class code or the room name', async
     assert.deepEqual(await store.summary(), { available: false })
     assert.equal(await store.classWeek('G26D'), null)
     assert.equal(await store.room('Telli'), null)
-    assert.equal(lines.length, 3)
+    assert.equal(await store.allRooms(), null)
+    assert.equal(lines.length, 4)
     const rows = lines.map((line) => JSON.parse(line))
     assert.deepEqual(rows.map((row) => [row.method, row.route, row.status, row.level]), [
       ['GET', '/timetables', 200, 'info'],
       ['GET', '/timetables/class', 404, 'warn'],
       ['GET', '/timetables/room', 404, 'warn'],
+      ['GET', '/timetables/rooms', 404, 'warn'],
     ])
     assert.equal(rows.every((row) => row.service === 'class-timetables' && typeof row.ms === 'number' && row.requestId), true)
     const text = lines.join('\n')
