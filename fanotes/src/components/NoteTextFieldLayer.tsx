@@ -65,6 +65,8 @@ type NoteTextFieldLayerProps = {
   /** Boxes moved along with the sheet (not by the owner): same page position, new fractions. */
   onRemap?: (fields: readonly NoteTextField[]) => void
   onSelectedChange?: (id: string | null) => void
+  /** Opens web, note and PDF page links; without it only web addresses open. */
+  onOpenLink?: (href: string) => void
 }
 
 type Gesture =
@@ -232,6 +234,7 @@ export function NoteTextFieldLayer({
   onFocusHandled,
   onRemap,
   onSelectedChange,
+  onOpenLink,
 }: NoteTextFieldLayerProps) {
   const layerRef = useRef<HTMLDivElement>(null)
   const gestureRef = useRef<Gesture | null>(null)
@@ -275,8 +278,11 @@ export function NoteTextFieldLayer({
     onFinishRef.current?.()
   }, [])
 
+  const onOpenLinkRef = useRef(onOpenLink)
+  onOpenLinkRef.current = onOpenLink
   const openLink = useCallback((href: string) => {
-    void window.fanotes.openExternal(href).catch(() => {})
+    if (onOpenLinkRef.current) onOpenLinkRef.current(href)
+    else void window.fanotes.openExternal(href).catch(() => {})
   }, [])
 
   // A click on the rendered text opens the box for typing, caret where it was clicked.
@@ -689,6 +695,7 @@ export function NoteTextFieldLayer({
                   text={field.text}
                   onToggleTask={(line) => toggleTask(field.id, line)}
                   onOpenLink={openLink}
+                  vaultLinks={Boolean(onOpenLink)}
                 />
               </div>
             )}

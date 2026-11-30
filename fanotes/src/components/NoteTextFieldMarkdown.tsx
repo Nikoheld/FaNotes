@@ -8,10 +8,12 @@ import type { Element as HastElement, ElementContent } from 'hast'
 import { Check } from 'lucide-react'
 import { translateUiText } from '../i18n'
 import {
+  noteTextVaultLink,
   openableNoteTextLink,
   remarkNoteTextDialect,
   remarkNoteTextScripts,
   remarkNoteTextSoftBreaks,
+  remarkNoteTextWikiLinks,
 } from '../lib/noteTextMarkdown'
 import { rehypeNoteTextSource } from '../lib/noteTextCaret'
 
@@ -20,10 +22,13 @@ type NoteTextFieldMarkdownProps = {
   /** Flip the task on a 1-based source line. */
   onToggleTask: (line: number) => void
   onOpenLink: (href: string) => void
+  /** The host opens links to notes and PDF pages (`[[…]]`, relative links) too. */
+  vaultLinks?: boolean
 }
 
 const REHYPE_PLUGINS = [rehypeNoteTextSource, rehypeKatex]
 const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkNoteTextDialect, remarkNoteTextScripts, remarkNoteTextSoftBreaks]
+const VAULT_LINK_REMARK_PLUGINS = [remarkGfm, remarkMath, remarkNoteTextDialect, remarkNoteTextWikiLinks, remarkNoteTextScripts, remarkNoteTextSoftBreaks]
 
 const isElement = (node: ElementContent | undefined): node is HastElement => node?.type === 'element'
 
@@ -42,18 +47,26 @@ const taskCheckbox = (item: HastElement | undefined): HastElement | null => {
   return null
 }
 
+const readableTarget = (target: string) => {
+  try {
+    return /^(?:https?|mailto):/iu.test(target) ? target : decodeURIComponent(target)
+  } catch {
+    return target
+  }
+}
+
 const keepFromSheet = (event: ReactPointerEvent<HTMLElement>) => {
   event.stopPropagation()
 }
 
-function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink }: NoteTextFieldMarkdownProps) {
+function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink, vaultLinks = false }: NoteTextFieldMarkdownProps) {
   const components: Components = {
     a: ({ href, children }) => {
-      const target = openableNoteTextLink(href)
+      const target = openableNoteTextLink(href) ?? (vaultLinks ? noteTextVaultLink(href) : null)
       return (
         <a
           href={target ?? undefined}
-          title={target ?? undefined}
+          title={target ? readableTarget(target) : undefined}
           rel="noreferrer noopener"
           onPointerDown={keepFromSheet}
           onMouseDown={(event) => { if (target) event.preventDefault() }}
@@ -108,11 +121,11 @@ function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink }: NoteTextF
     ),
   }
   return (
-    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={components} skipHtml>
+    <ReactMarkdown remarkPlugins={vaultLinks ? VAULT_LINK_REMARK_PLUGINS : REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={components} skipHtml>
       {text}
     </ReactMarkdown>
   )
 }
 
 /** Re-parses only when the text changes; callers pass callbacks that read current state. */
-export const NoteTextFieldMarkdown = memo(NoteTextFieldMarkdownView, (before, after) => before.text === after.text)
+export const NoteTextFieldMarkdown = memo(NoteTextFieldMarkdownView, (before, after) => before.text === after.text && before.vaultLinks === after.vaultLinks)

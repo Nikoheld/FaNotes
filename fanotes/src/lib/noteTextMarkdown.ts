@@ -1,4 +1,5 @@
 import type { Root as MdRoot, Nodes as MdNodes, PhrasingContent, Text as MdText } from 'mdast'
+import { parseHyperlink, WIKI_LINK_PATTERN, wikiLinkHref, wikiLinkLabel } from './hyperlinks'
 import { alignNoteText } from './noteTextCaret'
 
 /**
@@ -103,6 +104,39 @@ export function remarkNoteTextSoftBreaks() {
   return (tree: MdRoot, file: { value?: unknown }) => splitSoftBreaks(tree, String(file.value ?? ''))
 }
 
+const splitWikiLinks = (node: MdNodes, source: string) => {
+  if (!('children' in node) || node.type === 'link' || node.type === 'linkReference') return
+  const next: MdNodes[] = []
+  let changed = false
+  for (const child of node.children as MdNodes[]) {
+    if (child.type === 'text' && child.value.includes('[[')) {
+      const value = child.value
+      const slice = textSlicer(child, source)
+      let last = 0
+      for (const match of value.matchAll(WIKI_LINK_PATTERN)) {
+        changed = true
+        const at = match.index ?? 0
+        if (at > last) next.push(slice(last, at))
+        const label = wikiLinkLabel(match[1] ?? '', match[2])
+        const from = value.indexOf(label, at + (match[2] ? 3 + (match[1]?.length ?? 0) : 2))
+        next.push({ type: 'link', url: wikiLinkHref(match[1] ?? ''), children: [slice(from, from + label.length)] })
+        last = at + match[0].length
+      }
+      if (last === 0) next.push(child)
+      else if (last < value.length) next.push(slice(last, value.length))
+      continue
+    }
+    splitWikiLinks(child, source)
+    next.push(child)
+  }
+  if (changed) (node as { children: PhrasingContent[] }).children = next as PhrasingContent[]
+}
+
+/** remark plugin: `[[Note]]` and `[[Script.pdf#page=3|label]]` become links. */
+export function remarkNoteTextWikiLinks() {
+  return (tree: MdRoot, file: { value?: unknown }) => splitWikiLinks(tree, String(file.value ?? ''))
+}
+
 const TASK_MARKER = /^(\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[)([ xX])(\])/u
 
 /**
@@ -120,6 +154,12 @@ export function toggleNoteTextTask(text: string, line: number): string {
   const mark = match[2] === ' ' ? 'x' : ' '
   lines[index] = `${match[1]}${mark}${match[3]}${source.slice(match[0].length)}`
   return lines.join('\n')
+}
+
+/** A link to a note, PDF page or heading; footnote jumps inside the box are not one. */
+export function noteTextVaultLink(href: string | null | undefined): string | null {
+  if (!href || href.startsWith('#user-content-') || parseHyperlink(href)?.kind !== 'note') return null
+  return href
 }
 
 /** Only web and mail links leave the app; anything else stays inert. */

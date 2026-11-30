@@ -1,0 +1,219 @@
+/**
+ * Hyperlinks in notes: web addresses and links to other notes, optionally to
+ * one page of a PDF note (`[[Skript.pdf#page=12]]`, `[[Skript#S. 12|Text]]`,
+ * `[Text](Mathe/Skript.pdf#page=12)`) or to a heading (`[[Algebra#Gruppen]]`).
+ * Pure helpers without DOM or vault access.
+ */
+
+export type Hyperlink =
+  | { kind: 'external'; url: string }
+  /** `target` is empty for a link inside the open note (`#page=3`, `#Heading`). */
+  | { kind: 'note'; target: string; anchor: string }
+
+export type HyperlinkAt = { href: string; from: number; to: number }
+
+type LinkEntry = { relativePath: string; kind: 'file' | 'folder'; children?: LinkEntry[] }
+
+const LINKABLE_FILE = /\.(md|markdown|pdf|docx|pptx|story)$/iu
+const NOTE_EXTENSION = /\.(md|markdown|famd|pdf)$/iu
+const MAX_HREF = 2048
+const MAX_PAGE = 100_000
+
+const decode = (value: string) => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+const slashPath = (value: string) => value.replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')
+const fold = (value: string) => value.normalize('NFC').toLocaleLowerCase('de-DE')
+
+/** What a link points at; null for anything that must not be opened (`file:`, `javascript:` …). */
+export const parseHyperlink = (href: string | null | undefined): Hyperlink | null => {
+  if (typeof href !== 'string') return null
+  let value = href.trim()
+  if (value.startsWith('<') && value.endsWith('>')) value = value.slice(1, -1).trim()
+  if (!value || value.length > MAX_HREF || value.startsWith('//')) return null
+  if (/^www\.[^\s/]+\.[^\s]+$/iu.test(value)) value = `https://${value}`
+  const scheme = /^([a-z][a-z\d+.-]+):/iu.exec(value)?.[1]?.toLowerCase()
+  // A colon in a note title (`Kapitel: 3`) is not a scheme; every real one has no space after it.
+  if (scheme && !/^[a-z][a-z\d+.-]+:\s/iu.test(value)) {
+    if (scheme !== 'http' && scheme !== 'https' && scheme !== 'mailto') return null
+    try {
+      return { kind: 'external', url: new URL(value).href }
+    } catch {
+      return null
+    }
+  }
+  const hash = value.indexOf('#')
+  const target = slashPath(decode(hash < 0 ? value : value.slice(0, hash)).trim())
+  const anchor = decode(hash < 0 ? '' : value.slice(hash + 1)).trim()
+  if ((!target && !anchor) || target.includes('\0')) return null
+  return { kind: 'note', target, anchor }
+}
+
+/**
+ * The page an anchor names: `page=12` (as in PDF addresses, further parameters
+ * allowed), `12`, `Seite 12`, `S. 12`, `p. 12`. Null for a heading.
+ */
+export const pageFromAnchor = (anchor: string): number | null => {
+  const match = /^(?:(?:page|seite)\s*[=:]?\s*|(?:s|p|pg)(?:\.\s*|\s*=\s*|\s+))?(\d{1,6})(?:&.*)?$/iu.exec(anchor.trim())
+  const page = match ? Number(match[1]) : 0
+  return page >= 1 && page <= MAX_PAGE ? page : null
+}
+
+const linkableFiles = (entries: readonly LinkEntry[], into: string[] = []) => {
+  for (const entry of entries) {
+    if (entry.kind === 'folder') linkableFiles(entry.children ?? [], into)
+    else if (LINKABLE_FILE.test(entry.relativePath)) into.push(entry.relativePath)
+  }
+  return into
+}
+
+/** `base/../x` resolved inside the vault; null when it would leave it. */
+const joinInVault = (base: string, relative: string): string | null => {
+  const parts = base.split('/').filter(Boolean)
+  for (const part of relative.split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (!parts.length) return null
+      parts.pop()
+    } else parts.push(part)
+  }
+  return parts.join('/')
+}
+
+/**
+ * The vault file a note link means. In order: the path from the vault root, the
+ * path from the linking note's folder, then (without a folder in the link) the
+ * file name anywhere, the linking note's folder first. The extension may be left
+ * out; a link with a page then prefers the PDF over a text note of the same name.
+ */
+export const resolveNoteLinkPath = (
+  target: string,
+  anchor: string,
+  sourcePath: string,
+  tree: readonly LinkEntry[],
+): string | null => {
+  const wanted = slashPath(target.trim())
+  if (!wanted) return sourcePath || null
+  const files = linkableFiles(tree)
+  const folded = new Map<string, string>()
+  for (const path of files) if (!folded.has(fold(path))) folded.set(fold(path), path)
+  const hasExtension = LINKABLE_FILE.test(wanted)
+  const order = pageFromAnchor(anchor) === null ? ['.md', '.markdown', '.pdf'] : ['.pdf', '.md', '.markdown']
+  const names = hasExtension ? [wanted] : [...order.map((extension) => `${wanted}${extension}`), `${wanted}.story`]
+  const parent = sourcePath.split('/').slice(0, -1).join('/')
+  const relative = wanted.startsWith('.')
+  for (const base of relative ? [parent] : ['', parent]) {
+    for (const name of names) {
+      const joined = joinInVault(base, name)
+      if (joined === null) continue
+      const found = files.includes(joined) ? joined : folded.get(fold(joined))
+      if (found) return found
+    }
+  }
+  if (wanted.includes('/')) return null
+  const depth = (path: string) => path.split('/').length
+  for (const name of names) {
+    const matches = files
+      .filter((path) => fold(path.split('/').pop() ?? '') === fold(name))
+      .sort((left, right) => depth(left) - depth(right) || left.localeCompare(right, 'de'))
+    if (matches.length) return matches.find((path) => path.startsWith(`${parent}/`)) ?? matches[0]
+  }
+  return null
+}
+
+const HEADING = /^\s{0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/u
+
+const headingKey = (value: string) => fold(value).replace(/[^\p{L}\p{N}]+/gu, '')
+
+/** 1-based line of the heading an anchor names; headings inside code fences do not count. */
+export const headingLineForAnchor = (markdown: string, anchor: string): number | null => {
+  const wanted = headingKey(anchor.replace(/^user-content-/u, ''))
+  if (!wanted) return null
+  let fence = ''
+  const lines = markdown.split('\n')
+  for (let index = 0; index < lines.length; index += 1) {
+    const marker = /^\s*(```+|~~~+)/u.exec(lines[index])?.[1]
+    if (marker) {
+      if (!fence) fence = marker[0]
+      else if (marker[0] === fence) fence = ''
+      continue
+    }
+    if (fence) continue
+    const heading = HEADING.exec(lines[index])?.[1]
+    if (heading && headingKey(heading) === wanted) return index + 1
+  }
+  return null
+}
+
+const encodeHrefPart = (value: string) => encodeURIComponent(value)
+  .replace(/[()'*]/gu, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
+
+/** A Markdown link destination for a `[[target#anchor]]` body: survives spaces, colons and brackets. */
+export const wikiLinkHref = (body: string) => {
+  const hash = body.indexOf('#')
+  const target = (hash < 0 ? body : body.slice(0, hash)).trim()
+  const anchor = hash < 0 ? '' : body.slice(hash + 1).trim()
+  const path = target.split('/').map(encodeHrefPart).join('/')
+  return `${path}${hash < 0 ? '' : `#${encodeHrefPart(anchor)}`}`
+}
+
+export const WIKI_LINK_PATTERN = /\[\[([^[\]\n|]+)(?:\|([^[\]\n]+))?\]\]/gu
+
+/** What a wiki link shows without its own label. */
+export const wikiLinkLabel = (target: string, label?: string) => label?.trim() || target.trim()
+
+const BARE_URL = /\b(?:https?:\/\/|www\.)[^\s<>"'`|]+/giu
+
+/** A bare address without the punctuation that ends the sentence around it. */
+export const trimBareUrl = (url: string) => {
+  let value = url.replace(/[.,;:!?*_~\]}]+$/u, '')
+  while (value.endsWith(')') && value.split('(').length < value.split(')').length) {
+    value = value.slice(0, -1).replace(/[.,;:!?*_~\]}]+$/u, '')
+  }
+  return value
+}
+
+/** Bare web addresses of one line with their offsets. */
+export const bareUrlsIn = (text: string): HyperlinkAt[] => (
+  [...text.matchAll(BARE_URL)].flatMap((match) => {
+    const href = trimBareUrl(match[0])
+    return /^(?:https?:\/\/|www\.)./iu.test(href) ? [{ href, from: match.index, to: match.index + href.length }] : []
+  })
+)
+
+// The destination may hold one level of brackets, as many web addresses do.
+const MARKDOWN_LINK = /(!?)\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\]\(\s*(<[^<>\n]*>|(?:[^()\s]|\([^()\s]*\))*(?:\s+(?:[^()\s"']|\([^()\s]*\))+)*)(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/gu
+
+/** The link of one source line that covers `offset`, in any of the four notations; null elsewhere and in inline code. */
+export const hyperlinkAt = (line: string, offset: number): HyperlinkAt | null => {
+  const covers = (from: number, to: number) => offset >= from && offset < to
+  for (const match of line.matchAll(/(`+)[^`\n]+?\1/gu)) {
+    if (covers(match.index, match.index + match[0].length)) return null
+  }
+  for (const match of line.matchAll(WIKI_LINK_PATTERN)) {
+    const to = match.index + match[0].length
+    if (covers(match.index, to)) return { href: wikiLinkHref(match[1]), from: match.index, to }
+  }
+  for (const match of line.matchAll(MARKDOWN_LINK)) {
+    const to = match.index + match[0].length
+    if (covers(match.index, to)) return match[1] ? null : { href: match[3], from: match.index, to }
+  }
+  return bareUrlsIn(line).find((url) => covers(url.from, url.to)) ?? null
+}
+
+/**
+ * The link "copy link to this page" writes. The full vault path keeps it
+ * unambiguous; characters a wiki link cannot hold switch to a Markdown link.
+ */
+export const pdfPageLinkMarkdown = (relativePath: string, page: number, pageWord = 'S.') => {
+  const title = (relativePath.split('/').pop() ?? relativePath).replace(NOTE_EXTENSION, '')
+  const label = `${title.replace(/[[\]|]/gu, ' ').replace(/\s+/gu, ' ').trim() || 'PDF'}, ${pageWord} ${page}`
+  if (!/[[\]|#]/u.test(relativePath)) return `[[${relativePath}#page=${page}|${label}]]`
+  const destination = relativePath.split('/').map(encodeHrefPart).join('/')
+  return `[${label}](${destination}#page=${page})`
+}
