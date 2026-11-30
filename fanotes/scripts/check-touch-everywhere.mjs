@@ -391,7 +391,7 @@ try {
   const wasOn = await toggle.evaluate((node) => node.classList.contains('is-on'))
   await T.tapOn('.settings-modal button.toggle'); await settle()
   assert.notEqual(await toggle.evaluate((node) => node.classList.contains('is-on')), wasOn, 'a tap flips a settings toggle')
-  // Static text: a long press selects a word so it can be copied.
+  // Interface text is not selectable: a long press on a settings label selects nothing.
   const copy = await page.evaluate(() => {
     const walker = document.createTreeWalker(document.querySelector('.settings-modal'), NodeFilter.SHOW_TEXT)
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -405,9 +405,10 @@ try {
     }
     return null
   })
-  assert.ok(copy, 'settings has static text to select')
+  assert.ok(copy, 'settings has static text')
+  await page.evaluate(() => getSelection().removeAllRanges())
   await T.press(copy.x, copy.y); await settle()
-  assert.ok((await page.evaluate(() => String(getSelection()).trim())).length > 1, 'a long press selects a word of static text')
+  assert.equal(await page.evaluate(() => String(getSelection()).trim()), '', 'a long press on interface text selects nothing')
   const section = await page.locator('.settings-modal button:has-text("Accessibility")').first().boundingBox()
   await T.tap(section.x + section.width / 2, section.y + section.height / 2); await settle(500)
   const slider = page.locator('.settings-modal input[type=range]').first()
