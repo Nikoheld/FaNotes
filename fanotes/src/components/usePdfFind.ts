@@ -472,7 +472,12 @@ export function usePdfFind(options: Options) {
     barRef.current.setQuery(queryRef.current)
     barRef.current.focus(replace)
     setOpen(true)
-    void readCompanionFind(optionsRef.current.path).then((companion) => {
+    // The previous note's callouts and transcript must not show up as hits of this one while this one is read,
+    // and a read that finishes after the note changed is dropped.
+    const companionPath = optionsRef.current.path
+    companionRef.current = { annotations: [], transcriptLines: [] }
+    void readCompanionFind(companionPath).then((companion) => {
+      if (optionsRef.current.path !== companionPath) return
       companionRef.current = companion
       if (barRef.current && queryRef.current.search) void scan()
     })
@@ -505,7 +510,10 @@ export function usePdfFind(options: Options) {
   }, [options.rotation, paint])
 
   // A different document closes the bar.
-  useEffect(() => () => { if (openRef.current) close(false) }, [options.path, close])
+  useEffect(() => () => {
+    companionRef.current = { annotations: [], transcriptLines: [] }
+    if (openRef.current) close(false)
+  }, [options.path, close])
 
   return { open, openBar, close, registerTextLayer }
 }

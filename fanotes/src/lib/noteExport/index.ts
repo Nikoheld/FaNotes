@@ -22,7 +22,7 @@ const abortIfNeeded = (signal?: AbortSignal) => {
 }
 
 type FanotesPdfApi = {
-  renderNoteHtmlToPdf?: (payload: { id: string; html: string; title: string; pageSize: 'A4' | 'Letter'; margins: { top: number; bottom: number; left: number; right: number }; pageNumbers: boolean }) => Promise<Uint8Array>
+  renderNoteHtmlToPdf?: (payload: { id: string; html: string; title: string; pageSize: 'A4' | 'Letter'; landscape?: boolean; margins: { top: number; bottom: number; left: number; right: number }; pageNumbers: boolean }) => Promise<Uint8Array>
   cancelNoteHtmlToPdf?: (id: string) => Promise<void>
 }
 
@@ -39,7 +39,7 @@ async function exportPdf(input: NoteExportInput, options: NoteExportOptions): Pr
   const cancel = () => { void api.cancelNoteHtmlToPdf?.(id) }
   input.signal?.addEventListener('abort', cancel, { once: true })
   try {
-    const bytes = await api.renderNoteHtmlToPdf({ id, html, title: input.title, pageSize: settings.pageSize, margins: settings.margins, pageNumbers: settings.pageNumbers })
+    const bytes = await api.renderNoteHtmlToPdf({ id, html, title: input.title, pageSize: settings.pageSize, landscape: settings.landscape, margins: settings.margins, pageNumbers: settings.pageNumbers })
     abortIfNeeded(input.signal)
     return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes as ArrayLike<number>)
   } finally {

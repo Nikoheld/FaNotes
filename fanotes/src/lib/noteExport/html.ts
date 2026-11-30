@@ -155,8 +155,9 @@ export function printSettings(options: NoteExportOptions) {
   const size = PAGE_SIZES_MM[options.pageSize]
   return {
     pageSize: options.pageSize === 'letter' ? 'Letter' as const : 'A4' as const,
-    widthMm: size.width,
-    heightMm: size.height,
+    widthMm: options.landscape ? size.height : size.width,
+    heightMm: options.landscape ? size.width : size.height,
+    landscape: options.landscape === true,
     margins: {
       top: margin,
       left: margin,
