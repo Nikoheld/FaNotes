@@ -1775,6 +1775,8 @@ html.is-suppress-chrome-select :is(.ribbon, .tabs-bar, .editor-toolbar, .pdf-not
   background: var(--shell-bg-elevated);
 }
 .paper-view { position: relative; }
+/* A sheet held in the middle of the window does not pan sideways (paperView.ts). */
+.paper-view.unified-note-view[data-page-centred] { overflow-x: hidden; }
 .paper-view[data-camera-restoring] { visibility: hidden; }
 /* Under CSS zoom a percentage resolves against the scroller *in zoomed units*
    (100% at 200% = half the viewport). With a bare 100% the sheet re-flowed

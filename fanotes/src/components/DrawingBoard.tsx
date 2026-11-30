@@ -102,6 +102,7 @@ import {
   resolvePaperZoomScroller,
   zoomFactorFromWheel,
   zoomStepFromSpeed,
+  paperSidewaysPanHeld,
 } from '../lib/paperView'
 import { PaperZoomPercent, usePaperViewController } from './PaperView'
 import { getHandwritingTrainingSampleCount } from '../lib/handwritingDbSummary'
@@ -6094,7 +6095,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (scroller) {
       const left = scroller.scrollLeft
       const top = scroller.scrollTop
-      if (dx) scroller.scrollLeft -= dx
+      if (dx && !paperSidewaysPanHeld(scroller)) scroller.scrollLeft -= dx
       if (dy) scroller.scrollTop -= dy
       return { x: scroller.scrollLeft !== left, y: scroller.scrollTop !== top }
     }
