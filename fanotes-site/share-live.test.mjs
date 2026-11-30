@@ -22,6 +22,7 @@ process.env.FANOTES_SHARE_LIVE_WAIT_MS = '1500'
 process.env.FANOTES_SHARE_LIVE_NOTE_CHARS = '20000'
 process.env.FANOTES_SHARE_LIVE_COMPACT_LINES = '5'
 process.env.FANOTES_SHARE_LIVE_STATE_BYTES = '60000'
+process.env.FANOTES_SHARE_LIVE_WAITERS = '3'
 
 const { handleShareRequest, releaseShareLive } = await import('./share-api.mjs')
 
@@ -452,4 +453,58 @@ test('FC5: a verified join takes the name back from whoever joined with it befor
   assert.equal((await second.send((ytext) => ytext.insert(0, 'b'))).status, 200)
   // The squatter cannot take the name again.
   assert.equal((await api('POST', `${id}/join`, { name: 'mia', token: true }, { 'X-FaNotes-Share-Token': squatter.token })).status, 409)
+})
+
+// ── Night hunt 1, share viewer (N1-SV1, N1-SV2) ────────────────────────────
+
+test('N1-SV1: a device id belongs to the editor who first sent with it, and other devices never see it raw', async () => {
+  const id = newId()
+  writeLegacy(id)
+  const fabio = await client(id, 'fabio')
+  const anna = await client(id, 'anna')
+  assert.equal((await fabio.send((ytext) => ytext.insert(ytext.length, 'F1\n'))).status, 200)
+  // Anna sends with Fabio's device id: refused, so Fabio's poll cannot be blinded.
+  const update = (() => { const doc = new Y.Doc(); doc.getText('text').insert(0, 'evil'); return Y.encodeStateAsUpdate(doc) })()
+  const spoof = await api('POST', `${id}/live/send`, { c: PATH, k: 'u', d: b64(update), f: fabio.f }, { 'X-FaNotes-Share-Token': anna.token })
+  assert.equal(spoof.status, 403)
+  // A presence "left" under Fabio's id cannot remove him either.
+  const left = b64(Buffer.from(JSON.stringify({ c: 7, s: null })))
+  assert.equal((await api('POST', `${id}/live/send`, { c: PATH, k: 'p', d: left, f: fabio.f }, { 'X-FaNotes-Share-Token': anna.token })).status, 403)
+  // Anna's honest update still reaches Fabio, and the id in events is not Fabio's or Anna's raw id.
+  assert.equal((await anna.send((ytext) => ytext.insert(ytext.length, 'A1\n'))).status, 200)
+  const seen = await fabio.poll()
+  assert.equal(seen.body.events.filter((event) => event.k === 'u').length, 1)
+  for (const event of seen.body.events) assert.notEqual(event.f, anna.f, 'raw device ids are not handed out')
+  assert.ok(fabio.text().includes('A1'))
+  // The same editor may use the same id again (a restart of the app keeps the name and id).
+  assert.equal((await fabio.send((ytext) => ytext.insert(ytext.length, 'F2\n'))).status, 200)
+})
+
+test('N1-SV2: a poll over the waiter cap waits like a normal long poll instead of answering at once', async () => {
+  const id = newId()
+  writeLegacy(id)
+  const fabio = await client(id, 'fabio')
+  const base = await api('GET', `${id}/live/state?c=${encodeURIComponent(PATH)}&since=0`)
+  const url = `${origin}/api/v1/share/${id}/live/poll?since=${base.body.seq}&p=0&f=`
+  const open = [1, 2, 3].map((n) => fetch(`${url}w${n}`))
+  await sleep(150)
+  const started = Date.now()
+  const extra = await fetch(`${url}w4`)
+  assert.equal(extra.status, 200)
+  assert.ok(Date.now() - started >= 1000, `the extra poll answered after ${Date.now() - started} ms`)
+  await Promise.all(open)
+  void fabio
+})
+
+test('N1-SV3/SV5: the share page times its watch out and honours ?payload= only on localhost (source check)', async () => {
+  const { readFileSync } = await import('node:fs')
+  const page = readFileSync(new URL('./public/share/share.js', import.meta.url), 'utf8')
+  const watch = page.slice(page.indexOf('function watchOnce'), page.indexOf('function watchShare'))
+  assert.match(watch, /new AbortController\(\)/u)
+  assert.match(watch, /signal: controller \? controller\.signal/u)
+  assert.match(watch, /WATCH_TIMEOUT_MS/u)
+  assert.match(page, /var localHost = \/\^\(localhost\|127\\\.0\\\.0\\\.1\|\\\[::1\\\]\)\$\/u\.test\(location\.hostname\)/u)
+  assert.match(page, /if \(inline && localHost\)/u)
+  const { readFileSync: read } = await import('node:fs')
+  assert.equal(read(new URL('../fanotes/public/share/share.js', import.meta.url), 'utf8'), page, 'the app ships the same viewer script')
 })
