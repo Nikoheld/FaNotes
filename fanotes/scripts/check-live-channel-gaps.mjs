@@ -47,6 +47,82 @@ try {
   assert.ok(live.text.toString().includes('from peer'), `the peer's update was skipped: ${JSON.stringify(live.text.toString())}`)
   await live.close()
 
+  // N1-CO1: close() during an in-flight send that then fails must keep the update as pending.
+  {
+    let saved = null
+    const store = { async load() { return null }, async save(value) { saved = value } }
+    let release
+    let failNext = false
+    const slow = {
+      ...port,
+      send(body) {
+        if (body.k === 'u' && failNext) {
+          return new Promise((_, reject) => { release = () => reject(Object.assign(new Error('network'), { status: 500 })) })
+        }
+        return port.send(body)
+      },
+    }
+    const ch = new LiveChannel({ port: slow, keys, channel: 'co1', deviceId: 'c', canWrite: true, store })
+    assert.equal((await ch.open('base', false)).ok, true)
+    failNext = true
+    ch.text.insert(4, '!')
+    const flushing = ch.flush()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const closing = ch.close()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    release()
+    await flushing
+    await closing
+    assert.ok(saved && saved.pending, 'N1-CO1: the in-flight update was not saved as pending')
+    const probe = new Y.Doc()
+    Y.applyUpdate(probe, saved.state)
+    Y.applyUpdate(probe, saved.pending)
+    assert.equal(probe.getText('text').toString(), 'base!')
+  }
+
+  // N1-CO2: a lost first-writer race rebuilds the document; the joiner's presence must survive it.
+  {
+    const raceServer = { seq: 0, snap: null, updates: [] }
+    const posted = []
+    const racePort = {
+      async send(body) {
+        if (body.k === 'p') { posted.push(body); return { q: raceServer.seq, seq: raceServer.seq } }
+        if (body.k === 'i') {
+          if (raceServer.snap) throw Object.assign(new Error('exists'), { status: 409 })
+          raceServer.seq += 1; raceServer.snap = { q: raceServer.seq, d: body.d }; return { q: raceServer.seq, seq: raceServer.seq }
+        }
+        raceServer.seq += 1; raceServer.updates.push({ q: raceServer.seq, d: body.d }); return { q: raceServer.seq, seq: raceServer.seq }
+      },
+      async fetch(since) {
+        // The first fetch sees an empty server; the rival then wins before we initialise.
+        if (!racePort.raced) {
+          racePort.raced = true
+          const rival = new Y.Doc(); rival.getText('text').insert(0, 'theirs')
+          raceServer.seq += 1
+          raceServer.snap = { q: raceServer.seq, d: crypto.toBase64(await crypto.encryptBytes(keys, 'live:race:u', Y.encodeStateAsUpdate(rival))) }
+          return { seq: 0, snapshot: null, updates: [] }
+        }
+        return { seq: raceServer.seq, snapshot: raceServer.snap && raceServer.snap.q > since ? raceServer.snap : null, updates: raceServer.updates.filter((item) => item.q > since) }
+      },
+    }
+    const ch = new LiveChannel({ port: racePort, keys, channel: 'race', deviceId: 'r', canWrite: true })
+    const user = { name: 'joiner', color: '#000', colorLight: '#0003' }
+    let changes = 0
+    ch.awareness.on('change', () => { changes += 1 })
+    ch.awareness.setLocalState({ user, cursor: null, pen: null })
+    const oldId = ch.doc.clientID
+    const result = await ch.open('mine', false)
+    assert.equal(result.ok, true)
+    assert.equal(ch.text.toString(), 'theirs', 'the rival session was joined')
+    assert.notEqual(ch.doc.clientID, oldId, 'the race did not rebuild the document (test setup)')
+    assert.equal(ch.awareness.getLocalState()?.user?.name, 'joiner', 'N1-CO2: the local presence was lost')
+    assert.ok(ch.awareness.getStates().has(ch.doc.clientID), 'the state is not keyed by the new client id')
+    assert.ok(changes >= 2, 'listeners attached before the rebuild still fire')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    assert.ok(posted.length >= 1, 'N1-CO2: no presence was posted after open')
+    await ch.close()
+  }
+
   // Closing the channel itself (the room key rotated, the share ended, access withdrawn) must reach the
   // note's close listeners: they release the sync guard of the file and let the editor join again.
   const { openLiveNote } = await vite.ssrLoadModule('/src/lib/collab/liveNotes.ts')

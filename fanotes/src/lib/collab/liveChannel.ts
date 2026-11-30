@@ -91,6 +91,8 @@ export class LiveChannel {
   private uncompactedUpdates = 0
   private uncompactedBytes = 0
   private outbox: Uint8Array | null = null
+  /** The update a send (or snapshot) has taken out of the outbox and the server has not acknowledged yet. */
+  private inFlight: Uint8Array | null = null
   private sending = false
   private sendScheduled = false
   private retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -149,7 +151,9 @@ export class LiveChannel {
       this.scheduleSend()
       this.scheduleSave()
     })
-    this.awareness = new LiveAwareness(this.doc, () => this.queuePresence())
+    // A rebuilt document gets a new client id; the caller's presence state and listeners must survive it.
+    if (this.awareness) this.awareness.rebind(this.doc)
+    else this.awareness = new LiveAwareness(this.doc, () => this.queuePresence())
   }
 
   // ── Opening ─────────────────────────────────────────────────────────────
@@ -204,6 +208,7 @@ export class LiveChannel {
       return { ok: false, reason: 'idle' }
     }
     let diverged: string | null = null
+    let rebuilt = false
     const noHistory = Y.encodeStateVector(this.doc).length <= 1
     if (noHistory) {
       if (localText) this.doc.transact(() => { this.text.insert(0, localText) }, SEED_ORIGIN)
@@ -212,6 +217,7 @@ export class LiveChannel {
         if (settled === 'lost') {
           // Somebody else started the session first. Join theirs from a clean document.
           this.build()
+          rebuilt = true
           await this.fetchState(0)
           if (localModified && localText && this.text.toString() !== localText) diverged = localText
         }
@@ -238,15 +244,17 @@ export class LiveChannel {
     if (diverged !== null && localText === this.text.toString()) diverged = null
     if (online && this.hadCache && this.serverEmptyAtOpen && this.options.canWrite) await this.initServer()
 
-    this.afterOpen(online)
+    this.afterOpen(online, rebuilt)
     return { ok: true, text: this.text.toString(), diverged }
   }
 
-  private afterOpen(online: boolean) {
+  private afterOpen(online: boolean, rebuilt = false) {
     if (this.closed) return
     this.setStatus(online ? 'live' : 'offline')
     if (online) {
       if (this.outbox) this.scheduleSend()
+      // The document was rebuilt under a new client id: the others know nothing of the new id yet.
+      if (rebuilt) this.queuePresence()
     } else {
       this.armRetry()
     }
@@ -430,6 +438,7 @@ export class LiveChannel {
     this.sending = true
     const update = this.outbox
     this.outbox = null
+    this.inFlight = update
     try {
       if (update.length > SNAPSHOT_INSTEAD_OF_UPDATE_BYTES && !this.options.serverCompacts) {
         await this.compact(true)
@@ -457,6 +466,7 @@ export class LiveChannel {
         this.armRetry()
       }
     } finally {
+      if (this.inFlight === update) this.inFlight = null
       this.sending = false
       if (this.outbox && !this.retryTimer) this.scheduleSend()
     }
@@ -489,6 +499,7 @@ export class LiveChannel {
     const state = Y.encodeStateAsUpdate(this.doc)
     const taken = this.outbox
     this.outbox = null
+    if (taken) this.inFlight = this.inFlight ? Y.mergeUpdates([this.inFlight, taken]) : taken
     try {
       const sent = await this.options.port.send({ k: 's', d: await this.seal(state), upTo })
       this.compactedTo = sent.stale ? this.compactedTo : upTo
@@ -497,6 +508,8 @@ export class LiveChannel {
     } catch (error) {
       if (taken) this.outbox = this.outbox ? Y.mergeUpdates([taken, this.outbox]) : taken
       throw error
+    } finally {
+      if (!this.sending) this.inFlight = null
     }
   }
 
@@ -549,7 +562,9 @@ export class LiveChannel {
   private async saveNow() {
     const store = this.options.store
     if (!store) return
-    await store.save({ state: Y.encodeStateAsUpdate(this.doc), pending: this.outbox, seq: this.lastSeq }).catch(() => undefined)
+    // Unacknowledged edits are saved too: an in-flight send may still fail, and a reopen must resend them.
+    const pending = this.inFlight && this.outbox ? Y.mergeUpdates([this.inFlight, this.outbox]) : this.inFlight ?? this.outbox
+    await store.save({ state: Y.encodeStateAsUpdate(this.doc), pending, seq: this.lastSeq }).catch(() => undefined)
   }
 
   // ── Closing ─────────────────────────────────────────────────────────────
