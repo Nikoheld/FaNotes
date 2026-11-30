@@ -48,6 +48,29 @@ class ShapeSnapTest {
     }
 
     @Test
+    fun aHandDrawnCircleSnapsDespiteUnevenSpeedAndAnOvershoot() {
+        // The pen eases in and out of the ring and runs 60 degrees past its start.
+        val points = (0..60).map { index ->
+            val eased = (1 - cos(Math.PI * index / 60)) / 2
+            val angle = eased * Math.toRadians(420.0)
+            StrokePoint(
+                (500 + cos(angle) * 90) / 1000.0,
+                (400 + sin(angle) * 90) / 800.0,
+                index.toDouble(),
+                0.5,
+                0.0,
+                0.0,
+                "pen",
+            )
+        }
+        val circle = snapStrokeToShape(points, 1000.0, 800.0, 50)
+        assertEquals("circle", circle?.kind)
+        val xs = circle!!.points.map { it.x * 1000 }
+        assertEquals(410.0, xs.min(), 1.0)
+        assertEquals(590.0, xs.max(), 1.0)
+    }
+
+    @Test
     fun aHoldHintsBeforeItSnapsAndAMoveRestartsTheClock() {
         val profile = shapeSnapProfile(50)
         assertEquals(700, profile.dwellMs)

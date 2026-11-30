@@ -120,7 +120,13 @@ class ReaderUiTest {
         assertTrue(editor.note?.inkTooLarge == true)
         assertTrue(editor.readOnly)
         rule.setContent { CompanionTheme(themeId = "system", systemDark = false) { Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) { NoteEditorScreen(model) } } }
-        settle { runCatching { rule.onNodeWithText("Handwriting too large for this phone").assertExists() }.isSuccess }
+        // The text is laid out on a background thread and can appear after the banner.
+        settle {
+            runCatching {
+                rule.onNodeWithText("Handwriting too large for this phone").assertExists()
+                rule.onNodeWithText("Text bleibt sichtbar.").assertExists()
+            }.isSuccess
+        }
         rule.onNodeWithText("Handwriting too large for this phone").assertExists()
         rule.onNodeWithText("Text bleibt sichtbar.").assertExists()
         rule.onNodeWithText("Text").assertDoesNotExist()
