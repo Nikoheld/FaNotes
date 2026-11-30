@@ -41,6 +41,7 @@ on:
       - 'fanotes/electron/famd*'
       - 'fanotes/src/components/FormattingToolbar.tsx'
       - 'fanotes/src/components/NoteTextFieldMarkdown.tsx'
+      - 'fanotes/src/lib/noteTextCaret.ts'
       - 'fanotes/src/lib/noteTextFieldFormat.ts'
       - 'fanotes/scripts/check-famd-open-stable.mjs'
       - 'fanotes/scripts/check-ink-open-flicker.mjs'

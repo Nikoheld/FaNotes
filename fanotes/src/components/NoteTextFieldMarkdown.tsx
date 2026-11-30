@@ -13,6 +13,7 @@ import {
   remarkNoteTextScripts,
   remarkNoteTextSoftBreaks,
 } from '../lib/noteTextMarkdown'
+import { rehypeNoteTextSource } from '../lib/noteTextCaret'
 
 type NoteTextFieldMarkdownProps = {
   text: string
@@ -21,7 +22,7 @@ type NoteTextFieldMarkdownProps = {
   onOpenLink: (href: string) => void
 }
 
-const REHYPE_PLUGINS = [rehypeKatex]
+const REHYPE_PLUGINS = [rehypeNoteTextSource, rehypeKatex]
 const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkNoteTextDialect, remarkNoteTextScripts, remarkNoteTextSoftBreaks]
 
 const isElement = (node: ElementContent | undefined): node is HastElement => node?.type === 'element'
@@ -102,7 +103,9 @@ function NoteTextFieldMarkdownView({ text, onToggleTask, onOpenLink }: NoteTextF
       )
     },
     // Text boxes never load pictures: a remote image would also blank the canvas export.
-    img: ({ alt }) => <span className="note-text-md-image">{alt || ''}</span>,
+    img: ({ node, alt }) => (
+      <span className="note-text-md-image" data-md-from={node?.position?.start.offset} data-md-to={node?.position?.end.offset}>{alt || ''}</span>
+    ),
   }
   return (
     <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={components} skipHtml>
