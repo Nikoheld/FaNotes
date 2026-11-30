@@ -61,6 +61,7 @@ import {
   type PdfZoomMode,
 } from '../lib/pdfCamera'
 import { pdfPageScrollIntoViewBlock } from '../lib/pdfOpenCamera'
+import { EMPTY_PDF_JUMP_HISTORY, pdfZoomPresetsWithin, recordPdfJump, stepPdfJumpBack, stepPdfJumpForward, type PdfJumpHistory } from '../lib/pdfNavigation'
 import { claimPreparingPdfDocument, returnPreparedPdfDocument, takePreparedPdfDocument } from '../lib/pdfPrepare'
 import { PDF_INKING_CLASS, PDF_TOOLBAR_SLOT_ID } from '../lib/pdfInkHit'
 import { pageNeedsLocalOcr, pdfByteStamp } from '../lib/pdfOcr'
@@ -810,6 +811,10 @@ export function PdfNoteView({
   /** Zoom this view asked the camera for; anything else is the user's own zoom. */
   const expectedZoomRef = useRef<number | null>(null)
   const currentPageRef = useRef(1)
+  const jumpHistoryRef = useRef<PdfJumpHistory>(EMPTY_PDF_JUMP_HISTORY)
+  const markSelectionRef = useRef<() => void>(() => {})
+  const zoomKeyRef = useRef<(action: 'in' | 'out' | 'reset') => void>(() => {})
+  const [zoomMenu, setZoomMenu] = useState<{ left: number; top: number } | null>(null)
 
   const measureFit = useCallback((): FitZoom | null => {
     const pages = pagesRef.current
@@ -1185,8 +1190,9 @@ export function PdfNoteView({
     else if (mode === 'fit-page') applyCameraZoom(fit.page, 'fit-page')
   }, [applyCameraZoom, cameraHosted, fit, pdf])
 
-  const scrollToPage = useCallback((page: number) => {
+  const scrollToPage = useCallback((page: number, options: { history?: boolean } = {}) => {
     const target = Math.max(1, Math.min(pageCount || 1, Math.round(page)))
+    if (options.history !== false) jumpHistoryRef.current = recordPdfJump(jumpHistoryRef.current, currentPageRef.current, target)
     const node = pagesRef.current?.querySelector(`[data-pdf-page="${target}"]`)
     node?.scrollIntoView({ block: pdfPageScrollIntoViewBlock('center'), behavior: 'smooth' })
     setCurrentPage(target)
@@ -1287,7 +1293,11 @@ export function PdfNoteView({
     rotation,
     fields: findFields,
     onReplaceField: onReplaceTextField,
-    onPage: (page) => { setCurrentPage(page); setPageDraft(String(page)) },
+    onPage: (page) => {
+      jumpHistoryRef.current = recordPdfJump(jumpHistoryRef.current, currentPageRef.current, page)
+      setCurrentPage(page)
+      setPageDraft(String(page))
+    },
   })
 
   useEffect(() => subscribePdfReveal(path, (request) => {
@@ -1352,9 +1362,38 @@ export function PdfNoteView({
       find.openBar(undefined, undefined, true)
       return
     }
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'h') {
+      event.preventDefault()
+      markSelectionRef.current()
+      return
+    }
+    if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      // Back / forward through page jumps (outline, thumbnail, go to page, search result).
+      const step = event.key === 'ArrowLeft' ? stepPdfJumpBack : stepPdfJumpForward
+      const moved = step(jumpHistoryRef.current, currentPageRef.current)
+      event.preventDefault()
+      if (moved) {
+        jumpHistoryRef.current = moved.history
+        scrollToPage(moved.page, { history: false })
+      }
+      return
+    }
+    if (!cameraHosted && (event.ctrlKey || event.metaKey) && !event.altKey) {
+      const zoomKey = event.key === '=' || event.key === '+' ? 'in' : event.key === '-' || event.key === '_' ? 'out' : event.key === '0' ? 'reset' : null
+      if (zoomKey) {
+        event.preventDefault()
+        zoomKeyRef.current(zoomKey)
+        return
+      }
+    }
     // The thumbnail and outline lists, selects and sliders keep their own arrow / Page / Home / End keys.
     if (target.closest('.pdf-note-sidebar, select, [role="listbox"], [role="slider"], [role="menu"]')) return
-    if (event.key === 'PageDown' || event.key === 'ArrowDown') {
+    // Space pages down, Shift+Space up, as in every PDF viewer. Buttons keep Space for their own click.
+    const spacePage = event.key === ' ' && !event.ctrlKey && !event.metaKey && !event.altKey && !target.closest('button, a, summary, [role="button"]')
+    if (spacePage) {
+      event.preventDefault()
+      scrollToPage(currentPage + (event.shiftKey ? -1 : 1))
+    } else if (event.key === 'PageDown' || event.key === 'ArrowDown') {
       event.preventDefault()
       scrollToPage(currentPage + 1)
     } else if (event.key === 'PageUp' || event.key === 'ArrowUp') {
@@ -1367,7 +1406,7 @@ export function PdfNoteView({
       event.preventDefault()
       scrollToPage(pageCount)
     }
-  }, [currentPage, find, inputDisabled, pageCount, scrollToPage])
+  }, [cameraHosted, currentPage, find, inputDisabled, pageCount, scrollToPage])
 
   const renderOutline = (items: OutlineItem[], depth = 0) => items.map((item, index) => (
     <li key={`${depth}-${index}-${item.title}`}>
@@ -1431,6 +1470,42 @@ export function PdfNoteView({
       return
     }
     setZoomMode('fit-page')
+  }
+  useEffect(() => {
+    if (!zoomMenu) return undefined
+    const close = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('.pdf-zoom-menu, [aria-label="Zoomstufe"]')) return
+      setZoomMenu(null)
+    }
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setZoomMenu(null) }
+    window.addEventListener('pointerdown', close, true)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('pointerdown', close, true)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', close)
+    }
+  }, [zoomMenu])
+  const markSelection = () => {
+    const marked = onUnmarkSpans ? markedSpansInSelection(window.getSelection()) : null
+    if (marked) {
+      onUnmarkSpans?.(marked)
+      window.getSelection()?.removeAllRanges()
+      return
+    }
+    const quote = window.getSelection()?.toString().replace(/\s+/gu, ' ').trim() ?? ''
+    if (quote.length < 2) return
+    onMarkSelection?.(quote, currentPage)
+  }
+  markSelectionRef.current = markSelection
+  zoomKeyRef.current = (action) => { if (action === 'in') zoomIn(); else if (action === 'out') zoomOut(); else fitWidth() }
+  const zoomPresets = pdfZoomPresetsWithin(cameraHosted ? VIEW_ZOOM_MIN : MIN_SCALE, cameraHosted ? readSharedZoomMax() : MAX_SCALE)
+  const currentZoomValue = cameraHosted ? cameraZoom : appliedScale
+  const applyZoomPreset = (value: number) => {
+    setZoomMenu(null)
+    if (cameraHosted) applyCameraZoom(value, 'custom')
+    else changeScale(value)
   }
   // Side pages: every page's box in points, read once per document, so each
   // pair has its exact height before the ink board measures it.
@@ -1552,14 +1627,14 @@ export function PdfNoteView({
           {ocrRunning ? <small>Text wird erkannt …</small> : null}
         </span>
         <span className="pdf-note-pager">
-          <button type="button" aria-label="Vorherige Seite" disabled={!pdf || currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)}><ChevronUp size={14} /></button>
+          <button type="button" aria-label="Vorherige Seite" title="Vorherige Seite (Bild auf)" disabled={!pdf || currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)}><ChevronUp size={14} /></button>
           <form onSubmit={(event) => { event.preventDefault(); scrollToPage(Number(pageDraft) || 1); pageInputRef.current?.blur(); viewRef.current?.focus() }}>
             <input
               value={pageDraft}
               onChange={(event) => setPageDraft(event.target.value.replace(/[^\d]/gu, ''))}
               ref={pageInputRef}
               aria-label="Seitennummer"
-              title="Gehe zu Seite (Strg+G)"
+              title="Gehe zu Seite (Strg+G). Alt+Pfeil links: zurück zur vorigen Stelle"
               onFocus={(event) => event.currentTarget.select()}
               onBlur={() => window.setTimeout(() => setPageDraft(String(currentPageRef.current)), 0)}
               onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); event.currentTarget.blur(); viewRef.current?.focus() } }}
@@ -1567,23 +1642,25 @@ export function PdfNoteView({
               disabled={!pdf}
             />
           </form>
-          <button type="button" aria-label="Auswahl markieren" title="Markiert die ausgewählte PDF-Textstelle und macht sie suchbar. Auf einer Markierung entfernt es sie wieder." onClick={() => {
-            const marked = onUnmarkSpans ? markedSpansInSelection(window.getSelection()) : null
-            if (marked) {
-              onUnmarkSpans?.(marked)
-              window.getSelection()?.removeAllRanges()
-              return
-            }
-            const quote = window.getSelection()?.toString().replace(/\s+/gu, ' ').trim() ?? ''
-            if (quote.length < 2) return
-            onMarkSelection?.(quote, currentPage)
-          }}><Highlighter size={14} /></button>
+          <button type="button" aria-label="Auswahl markieren" title="Markiert die ausgewählte PDF-Textstelle und macht sie suchbar. Auf einer Markierung entfernt es sie wieder (Strg+Umschalt+H)." onClick={markSelection}><Highlighter size={14} /></button>
           <span>/ {pageCount || '…'}</span>
-          <button type="button" aria-label="Nächste Seite" disabled={!pdf || currentPage >= pageCount} onClick={() => scrollToPage(currentPage + 1)}><ChevronDown size={14} /></button>
+          <button type="button" aria-label="Nächste Seite" title="Nächste Seite (Bild ab, Leertaste)" disabled={!pdf || currentPage >= pageCount} onClick={() => scrollToPage(currentPage + 1)}><ChevronDown size={14} /></button>
         </span>
         <span className="pdf-note-zoom">
           <button type="button" aria-label="Verkleinern" disabled={!pdf || zoomOutDisabled} onClick={zoomOut}><ZoomOut size={14} /></button>
-          <button type="button" className={shownMode === 'custom' ? 'is-active' : ''} title="Zoom zurücksetzen" aria-label="Zoom zurücksetzen" disabled={!pdf} onClick={fitWidth}><RotateCcw size={14} /></button>
+          <button
+            type="button"
+            className={zoomMenu ? 'is-active' : ''}
+            title="Zoomstufe wählen (Strg+0: an Breite anpassen)"
+            aria-label="Zoomstufe"
+            aria-haspopup="menu"
+            aria-expanded={zoomMenu !== null}
+            disabled={!pdf}
+            onClick={(event) => {
+              const box = event.currentTarget.getBoundingClientRect()
+              setZoomMenu((open) => open ? null : { left: Math.max(4, Math.min(window.innerWidth - 100, box.left)), top: box.bottom + 4 })
+            }}
+          >{zoomLabel}</button>
           <button type="button" aria-label="Vergrößern" disabled={!pdf || zoomInDisabled} onClick={zoomIn}><ZoomIn size={14} /></button>
           <button type="button" className={shownMode === 'fit-width' ? 'is-active' : ''} title="An Breite anpassen" aria-label="An Breite anpassen" disabled={!pdf} onClick={fitWidth}><MoveHorizontal size={14} /></button>
           <button type="button" className={shownMode === 'fit-page' ? 'is-active' : ''} title="Ganze Seite" aria-label="Ganze Seite" disabled={!pdf} onClick={fitPage}><Maximize2 size={14} /></button>
@@ -1601,6 +1678,17 @@ export function PdfNoteView({
           ) : null}
         </span>
       </header>
+
+      {zoomMenu ? createPortal(
+        <div className="pdf-zoom-menu" role="menu" aria-label="Zoomstufe" style={{ left: zoomMenu.left, top: zoomMenu.top }} onPointerDown={(event) => event.stopPropagation()}>
+          <button type="button" role="menuitem" className={shownMode === 'fit-width' ? 'is-active' : ''} onClick={() => { setZoomMenu(null); fitWidth() }}>Breite</button>
+          <button type="button" role="menuitem" className={shownMode === 'fit-page' ? 'is-active' : ''} onClick={() => { setZoomMenu(null); fitPage() }}>Seite</button>
+          {zoomPresets.map((value) => (
+            <button key={value} type="button" role="menuitem" className={shownMode === 'custom' && Math.abs(currentZoomValue - value) < 0.005 ? 'is-active' : ''} onClick={() => applyZoomPreset(value)}>{Math.round(value * 100)} %</button>
+          ))}
+        </div>,
+        document.body,
+      ) : null}
 
       {organizerOpen && pdf && onPagesOrganized ? (
         <PdfPageOrganizer pdf={pdf} path={path} title={title} currentPage={currentPage} onClose={() => setOrganizerOpen(false)} onCreated={(created) => { setOrganizerOpen(false); onPagesOrganized(created) }} />

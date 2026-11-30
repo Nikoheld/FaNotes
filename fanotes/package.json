@@ -46,6 +46,8 @@
     "check:dialog-shell": "node scripts/check-dialog-shell-desktop.mjs",
     "check:settings-nav": "node scripts/check-settings-nav-desktop.mjs",
     "check:editor-find": "node --experimental-strip-types scripts/check-editor-find.mjs",
+    "check:qol-night-pdf-desktop": "node scripts/check-qol-night-pdf-desktop.mjs",
+    "check:qol-night-pdf": "node scripts/check-qol-night-pdf.mjs",
     "check:pdf-find": "node --experimental-strip-types scripts/check-pdf-find.mjs",
     "check:find-bar": "node scripts/check-find-bar-desktop.mjs",
     "check:pdf-reading-spot-find": "node scripts/check-pdf-reading-spot-find.mjs",
