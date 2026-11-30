@@ -1,7 +1,7 @@
 // Holds the editor state, the undo history and what is saved. The UI calls
 // `apply` with the result of a command; saving writes only scenes that changed
 // since the last save, after stamping this writer's edits for the merge.
-import { mergeManifests, retireScene, stampEdits } from '../model/merge'
+import { mergeManifests, retireScene, stampEdits, withRemovalTombstones } from '../model/merge'
 import { mergeSceneVersions } from '../syncMerge'
 import type { Scene, StoryManifest } from '../model/types'
 import { clampPos, makeDoc, samePos, type Doc, type Selection } from './doc'
@@ -209,10 +209,13 @@ export class WritingController {
             merged = true
           }
         }
+        // Deleted binder nodes leave a tombstone, so another device's copy of an unchanged node does not bring them back.
+        if (manifest) manifest = withRemovalTombstones(this.savedManifest, manifest)
         if (manifest && storage.readManifest) {
           const disk = await storage.readManifest()
           if (disk && disk.id === manifest.id && !sameManifest(disk, this.savedManifest)) {
             manifest = { ...mergeManifests(manifest, disk).manifest, updatedAt: manifest.updatedAt }
+            manifest = withRemovalTombstones(this.savedManifest, manifest)
             merged = true
           }
         }

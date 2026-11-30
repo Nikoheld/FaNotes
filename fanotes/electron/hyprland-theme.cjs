@@ -816,7 +816,9 @@ function deriveTokens(palette, darkHint = true, lightHint = null) {
   const pole = dark ? WHITE : BLACK
   const surfacesOf = (background) => {
     const elevated = mix(background, pole, dark ? 0.035 : 0.03)
-    const panelColor = palette.surface && contrast(palette.surface, background) < 2.2 ? palette.surface : mix(background, pole, dark ? 0.05 : 0.04)
+    // The source surface only helps when it is clearly distinct from the background (a panel identical to it would
+    // vanish) yet not so far off that it fights the text; otherwise the derived mix is used.
+    const panelColor = palette.surface && contrast(palette.surface, background) >= 1.08 && contrast(palette.surface, background) < 3 ? palette.surface : mix(background, pole, dark ? 0.05 : 0.04)
     return [background, elevated, panelColor, mix(background, pole, dark ? 0.11 : 0.09), mix(background, pole, dark ? 0.16 : 0.13), mix(background, pole, dark ? 0.21 : 0.18)]
   }
   // A mid-tone background cannot hold AA text on its hover/active shades: nudge it away from the text pole.

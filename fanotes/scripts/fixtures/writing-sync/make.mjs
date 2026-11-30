@@ -35,5 +35,25 @@ const cases = [
   { name: 'manifest: node deleted on newer side and edited on older side is kept', path: 'Roman.story/story.json',
     left: manifest({ updatedAt: '2026-11-12T10:00:00.000Z', binder: [{ id: 'chap000001', kind: 'chapter', title: 'Kapitel 1', children: [] }] }),
     right: manifest({ updatedAt: '2026-11-11T10:00:00.000Z', binder: [{ id: 'chap000001', kind: 'chapter', title: 'Kapitel 1', children: [{ id: 'scene000001', kind: 'scene', title: 'Anfang (überarbeitet)' }] }] }) },
+  { name: 'comment tombstone removes only an unchanged comment', path: 'Roman.story/scenes/scene000001.json',
+    left: scene(base, { comments: {
+      cm00000001: { id: 'cm00000001', author: 'Fabio', at: '2026-11-15', text: 'Gut', deleted: true },
+      cm00000002: { id: 'cm00000002', author: 'Fabio', at: '2026-11-15', text: 'Alt', deleted: true },
+      cm00000003: { id: 'cm00000003', author: 'Fabio', at: '2026-11-15', text: 'Drei' },
+      cm00000004: { id: 'cm00000004', author: 'Fabio', at: '2026-11-15', text: '', deleted: true } } }),
+    right: scene(base, { comments: {
+      cm00000001: { id: 'cm00000001', author: 'Fabio', at: '2026-11-15', text: 'Gut' },
+      cm00000002: { id: 'cm00000002', author: 'Fabio', at: '2026-11-15', text: 'Alt (überarbeitet)' },
+      cm00000003: { id: 'cm00000003', author: 'Fabio', at: '2026-11-15', text: 'Drei', deleted: true },
+      cm00000004: { id: 'cm00000004', author: 'Fabio', at: '2026-11-15', text: 'Vier' } } }) },
+  { name: 'manifest: binder tombstone removes only an unchanged node', path: 'Roman.story/story.json',
+    left: manifest({ updatedAt: '2026-11-12T10:00:00.000Z', binder: [{ id: 'chap000001', kind: 'chapter', title: 'Kapitel 1', children: [{ id: 'scene000001', kind: 'scene', title: 'Anfang' }] }],
+      removed: {
+        scene000002: { at: '2026-11-12T10:00:00.000Z', fp: '0k36zuz', title: 'Mitte' },
+        scene000003: { at: '2026-11-12T10:00:00.000Z', fp: '0v9inow', title: 'Schluss' },
+        scene000004: { at: '2026-11-12T10:00:00.000Z', fp: '1omsr5z', title: 'Zurück', back: true } } }),
+    right: manifest({ updatedAt: '2026-11-11T10:00:00.000Z', binder: [{ id: 'chap000001', kind: 'chapter', title: 'Kapitel 1', children: [
+      { id: 'scene000001', kind: 'scene', title: 'Anfang' }, { id: 'scene000002', kind: 'scene', title: 'Mitte' },
+      { id: 'scene000003', kind: 'scene', title: 'Schluss (neu geschrieben)' }, { id: 'scene000004', kind: 'scene', title: 'Zurück' }] }] }) },
 ]
 export default cases
