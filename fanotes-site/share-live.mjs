@@ -32,7 +32,7 @@
 // A record without live state (every share made before this) is migrated on first use: each note's
 // document is seeded from the record's text under a new random `lineage`. Clients key their local
 // cache by the lineage, so a lost or reseeded state never merges with a cache of an older one.
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import * as Y from './vendor/yjs.mjs'
 import { mergeShareText, textEdits } from './share-edit.mjs'
@@ -491,6 +491,10 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
       pseq: 0,
       presence: [],
       present: new Map(),
+      // device id -> name of the editor who first sent with it; salt hides the ids from the other devices.
+      devices: new Map(),
+      salt: randomBytes(8).toString('hex'),
+      overflow: 0,
       waiters: new Set(),
       watchers: new Set(),
       logLines: 0,
@@ -811,17 +815,32 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
 
   // ── Waiting clients ─────────────────────────────────────────────────────
 
+  /** What other devices see of a device id: the clients only compare it with their own, so a salted hash serves. */
+  const opaqueDevice = (state, f) => (f ? createHash('sha256').update(`${state.salt}:${f}`).digest('hex').slice(0, 16) : f)
+
+  /** A device id is bound to the first editor who sends with it; another editor cannot reuse it. Caller holds the lock. */
+  const bindDevice = (state, clientId, editor) => {
+    const owner = state.devices.get(clientId)
+    if (owner !== undefined && owner !== editor.name) fail(403, 'Diese Geräte-Kennung gehört zu einer anderen Person.')
+    if (owner === undefined) {
+      state.devices.set(clientId, editor.name)
+      // A share has few devices; a flood of new ids drops the oldest binding rather than growing without bound.
+      if (state.devices.size > 2048) state.devices.delete(state.devices.keys().next().value)
+    }
+  }
+
   const eventsFor = (state, since, pseq, clientId) => {
     const at = now()
     const updates = []
     for (const item of state.buffer) {
       if (item.q <= since || (clientId && item.f === clientId)) continue
-      updates.push(item.big ? { c: item.c, k: 'u', q: item.q, f: item.f, big: true } : { c: item.c, k: 'u', q: item.q, f: item.f, d: item.d })
+      const f = opaqueDevice(state, item.f)
+      updates.push(item.big ? { c: item.c, k: 'u', q: item.q, f, big: true } : { c: item.c, k: 'u', q: item.q, f, d: item.d })
     }
     const presence = []
     for (const item of state.presence) {
       if (item.pq <= pseq || at - item.at > PRESENCE_MS || (clientId && item.f === clientId)) continue
-      presence.push({ c: item.c, k: 'p', f: item.f, d: item.d })
+      presence.push({ c: item.c, k: 'p', f: opaqueDevice(state, item.f), d: item.d })
     }
     const oldest = state.buffer.length ? state.buffer[0].q : state.seq + 1
     // The client missed updates the buffer no longer holds: it catches up per note with a snapshot.
@@ -861,10 +880,22 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     return names
   }
 
-  const wait = (state, set, ready, body, signal) => new Promise((resolve) => {
+  const wait = (state, set, ready, body, signal) => new Promise((resolve, reject) => {
     if (set.size >= limits.waitersPerShare) {
-      // Too many open polls on this share: answer now, the client asks again.
-      resolve(body())
+      // Too many open polls on this share: this one is held for a normal long poll's time without a waiter
+      // slot, then answered, so an honest client does not spin. Far too many of them are refused (429).
+      if (state.overflow >= limits.waitersPerShare * 4) { reject(new ShareLiveError(429, 'Zu viele offene Abfragen.')); return }
+      state.overflow += 1
+      let held = false
+      const release = () => {
+        if (held) return
+        held = true
+        clearTimeout(hold)
+        state.overflow -= 1
+        resolve(body())
+      }
+      const hold = unref(setTimeout(release, limits.waitMs))
+      signal?.addEventListener('abort', release, { once: true })
       return
     }
     let done = false
@@ -1105,6 +1136,7 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
         if (!notePaths(record).includes(path)) fail(404, 'Diese Notiz ist nicht in der Freigabe.')
         const state = await load(id)
         touch(state)
+        bindDevice(state, clientId, editor)
         if (kind === 'u') {
           const update = fromBase64(data, limits.updateBytes)
           await docFor(state, record, path)
