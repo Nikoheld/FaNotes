@@ -21,6 +21,7 @@ import {
 } from '../lib/noteTextField'
 import { readUsedSheetZoom } from '../lib/paperView'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
+import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
 import { NoteTextFieldMarkdown } from './NoteTextFieldMarkdown'
 
 type FieldLayout = {
@@ -261,14 +262,15 @@ export function NoteTextFieldLayer({
     void window.fanotes.openExternal(href).catch(() => {})
   }, [])
 
-  // A click on the rendered text opens the box for typing, caret at the end.
-  const startEditing = useCallback((id: string) => {
+  // A click on the rendered text opens the box for typing, caret where it was clicked.
+  const startEditing = useCallback((id: string, view: HTMLElement, x: number, y: number) => {
     const node = layerRef.current?.querySelector<HTMLTextAreaElement>(`[data-note-text-field="${CSS.escape(id)}"]`)
     setSelectedId(id)
     if (!node) return
     node.focus({ preventScroll: true })
-    const end = node.value.length
-    node.setSelectionRange(end, end)
+    // Measured now: the rendering is still on screen until React shows the textarea.
+    const caret = noteTextCaretFromPoint(view, node.value, x, y) ?? node.value.length
+    node.setSelectionRange(caret, caret)
   }, [])
 
   const measure = useCallback(() => {
@@ -666,7 +668,7 @@ export function NoteTextFieldLayer({
                   fontWeight: field.bold ? 700 : 400,
                 }}
                 onPointerDown={(event) => event.stopPropagation()}
-                onClick={() => startEditing(field.id)}
+                onClick={(event) => startEditing(field.id, event.currentTarget, event.clientX, event.clientY)}
               >
                 <NoteTextFieldMarkdown
                   text={field.text}

@@ -2615,17 +2615,35 @@ html.is-suppress-chrome-select :is(.ribbon, .tabs-bar, .editor-toolbar, .pdf-not
 .pdf-note-sidebar {
   position: sticky;
   top: 62px;
+  box-sizing: border-box;
   flex: none;
-  width: 96px;
+  width: 148px;
   max-height: calc(100vh - 180px);
   overflow: auto;
-  padding: 6px 4px;
-  border: 1px solid rgba(40,43,56,.12);
+  padding: 8px;
+  border: 1px solid var(--border);
   border-radius: 10px;
-  background: rgba(255,255,255,.88);
+  color: var(--text);
+  background: var(--panel);
+  font-family: var(--ui-font);
 }
-.pdf-note-outline { width: 168px; }
+.pdf-note-outline { width: 220px; }
+/* Sheet camera: the rail is a column of the pane, outside the zoomed paper.
+   Three classes so the split view's `> *` background does not repaint it. */
+.editor-split > .pdf-note-sidebar.is-docked,
+.split-pane > .pdf-note-sidebar.is-docked {
+  position: absolute;
+  z-index: 4;
+  max-height: none;
+  border-width: 0 1px 0 0;
+  border-radius: 0;
+  background: var(--panel);
+  overscroll-behavior: contain;
+}
+.paper-view[data-pdf-rail] { --pdf-rail-width: 148px; width: calc(100% - var(--pdf-rail-width)); margin-left: var(--pdf-rail-width); }
+.paper-view[data-pdf-rail="outline"] { --pdf-rail-width: 220px; }
 .pdf-note-outline ul { margin: 0; padding: 0 0 0 8px; list-style: none; }
+.pdf-note-outline > ul { padding-left: 0; }
 .pdf-note-outline button {
   width: 100%;
   display: flex;
@@ -2636,30 +2654,33 @@ html.is-suppress-chrome-select :is(.ribbon, .tabs-bar, .editor-toolbar, .pdf-not
   padding: 4px 6px;
   border: 0;
   border-radius: 6px;
-  color: #2c2f3a;
+  color: var(--text);
   background: transparent;
   text-align: left;
   cursor: pointer;
   font-size: 12px;
 }
-.pdf-note-outline button:hover { background: #eef0f5; }
-.pdf-note-outline small { color: #7a7e8b; }
+.pdf-note-outline button:hover:not(:disabled) { background: var(--panel-hover); }
+.pdf-note-outline small, .pdf-note-outline p { color: var(--text-muted); font-size: 12px; }
 .pdf-note-thumb {
   width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 4px;
-  margin: 0 0 8px;
-  padding: 4px;
+  margin: 0 0 6px;
+  padding: 6px 4px 4px;
   border: 1px solid transparent;
   border-radius: 8px;
+  color: var(--text-muted);
   background: transparent;
   cursor: pointer;
 }
-.pdf-note-thumb canvas { width: 76px; height: auto; border: 1px solid rgba(40,43,56,.14); background: #fff; }
-.pdf-note-thumb small { color: #6a6e7a; font-size: 12px; }
-.pdf-note-thumb.is-active { border-color: color-mix(in srgb, var(--paper-accent-readable) 55%, transparent); background: color-mix(in srgb, var(--paper-accent-readable) 10%, #fff); }
+.pdf-note-thumb:hover { background: var(--panel-hover); }
+.pdf-note-thumb canvas { width: 112px; height: auto; border-radius: 2px; background: #fff; box-shadow: 0 0 0 1px var(--border-strong); }
+.pdf-note-thumb small { font-size: 12px; font-variant-numeric: tabular-nums; }
+.pdf-note-thumb.is-active { color: var(--text); background: var(--panel-active); }
+.pdf-note-thumb.is-active canvas { box-shadow: 0 0 0 2px var(--accent); }
 .pdf-note-status,
 .pdf-note-error,
 .pdf-note-password {
@@ -2711,7 +2732,7 @@ html.is-suppress-chrome-select :is(.ribbon, .tabs-bar, .editor-toolbar, .pdf-not
   .unified-paper .markdown-editor .cm-content { padding: var(--paper-text-pad-y) var(--paper-text-pad-x) var(--paper-write-slack); }
   .worksheet-layer { width: min(calc(100% - 16px), 900px); max-width: 900px; margin: 0 8px 26px; }
   .pdf-note-toolbar, .pdf-note-body { width: min(calc(100% - 12px), 900px); }
-  .pdf-note-sidebar { display: none; }
+  .pdf-note-sidebar:not(.is-docked) { display: none; }
 }
 .editor-pane { min-width: 0; min-height: 0; flex: 1; position: relative; overflow: hidden; }
 .editor-placeholder { margin: auto; text-align: center; color: var(--text-muted); max-width: 390px; padding: 30px; }

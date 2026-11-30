@@ -204,12 +204,20 @@ export const enqueuePdfRender = <T,>(job: () => Promise<T>, lane: PdfRenderLane 
 )
 
 /** CSS width of a sidebar thumbnail canvas. */
-export const PDF_THUMBNAIL_CSS_WIDTH = 76
+export const PDF_THUMBNAIL_CSS_WIDTH = 112
+
+/**
+ * Bitmap pixels per CSS pixel of a thumbnail. Never below 2: a page scaled to
+ * 112 px at 1x is blocky. Capped at 3 to bound the memory of the rail.
+ */
+export const pdfThumbnailRenderScale = (devicePixelRatio: number) => (
+  Math.min(3, Math.max(2, Number(devicePixelRatio) || 1))
+)
 
 /**
  * A thumbnail paints once it is this close to the rail's view and lets its
- * bitmap go once it is farther. Every page has a thumbnail; at DPR 2 one is
- * about 130 kB, so 2,000 painted at once would hold about 260 MB.
+ * bitmap go once it is farther. Every page has a thumbnail; at 2x one is
+ * about 280 kB, so 2,000 painted at once would hold about 570 MB.
  */
 export const PDF_THUMBNAIL_ROOT_MARGIN = '480px 0px'
 

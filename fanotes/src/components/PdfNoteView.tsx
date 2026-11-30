@@ -37,6 +37,7 @@ import {
   DEFAULT_PDF_PAGE_RATIO,
   PDF_THUMBNAIL_CSS_WIDTH,
   PDF_THUMBNAIL_ROOT_MARGIN,
+  pdfThumbnailRenderScale,
   applyPdfTextOverlayScale,
   enqueuePdfRender,
   pdfThumbnailRailScrollTop,
@@ -616,7 +617,8 @@ const Thumbnail = memo(function Thumbnail({
       paintedRef.current = ''
       return
     }
-    const key = `${rotation}:${legacyFrame ? 1 : 2}`
+    const renderScale = pdfThumbnailRenderScale(window.devicePixelRatio)
+    const key = `${rotation}:${legacyFrame ? 1 : 2}:${renderScale}`
     if (paintedRef.current === key) return
     let alive = true
     let page: PDFPageProxy | null = null
@@ -631,7 +633,7 @@ const Thumbnail = memo(function Thumbnail({
       const base = page.getViewport({ scale: 1, rotation: effectiveRotation })
       const cssWidth = PDF_THUMBNAIL_CSS_WIDTH
       const cssHeight = thumbnailCssHeight(base.width, base.height)
-      const viewport = page.getViewport({ scale: cssWidth / Math.max(1, base.width), rotation: effectiveRotation })
+      const viewport = page.getViewport({ scale: (cssWidth * renderScale) / Math.max(1, base.width), rotation: effectiveRotation })
       const canvas = canvasRef.current
       if (!canvas) return
       canvas.width = Math.round(viewport.width)
@@ -1622,6 +1624,61 @@ export function PdfNoteView({
     if (next != null) thumbRail.scrollTop = next
   }, [currentPage, sidebar, thumbRail])
 
+  // Inside the sheet camera the rail docks beside the scroller, not on the
+  // paper: there it zoomed with the page (blurry, pushed out of the window),
+  // took the white sheet's colours and narrowed the page column under the ink.
+  const [railDock, setRailDock] = useState<{ host: HTMLElement; left: number; top: number; height: number } | null>(null)
+  const railDocked = cameraHosted && sidebar !== 'none' && pdf !== null && !error
+  useLayoutEffect(() => {
+    if (!railDocked) return undefined
+    const scroller = resolvePaperZoomScroller(viewRef.current)
+    const host = scroller?.parentElement
+    if (!scroller || !host) return undefined
+    // CSS makes room for the rail by this attribute.
+    scroller.dataset.pdfRail = sidebar
+    const measure = () => {
+      const left = scroller.offsetLeft - (parseFloat(window.getComputedStyle(scroller).marginLeft) || 0)
+      const top = scroller.offsetTop
+      const height = scroller.offsetHeight
+      setRailDock((current) => (
+        current && current.host === host && current.left === left && current.top === top && current.height === height
+          ? current
+          : { host, left, top, height }
+      ))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(scroller)
+    observer.observe(host)
+    return () => {
+      observer.disconnect()
+      delete scroller.dataset.pdfRail
+      setRailDock(null)
+    }
+  }, [railDocked, sidebar])
+  const dockStyle = railDock ? { left: railDock.left, top: railDock.top, height: railDock.height } : undefined
+  const dockClass = cameraHosted ? 'is-docked' : ''
+  const rail = !pdf || sidebar === 'none' ? null : sidebar === 'thumbs' ? (
+    <aside className={`pdf-note-sidebar ${dockClass}`} style={dockStyle} ref={setThumbRail} aria-label="Miniaturseiten">
+      {thumbs.map((page) => (
+        <Thumbnail
+          key={page}
+          pdf={pdf}
+          number={page}
+          rotation={rotation}
+          active={page === currentPage}
+          ratio={pageRatio}
+          watch={thumbWatch?.watch ?? null}
+          onOpen={scrollToPage}
+        />
+      ))}
+    </aside>
+  ) : (
+    <aside className={`pdf-note-sidebar pdf-note-outline ${dockClass}`} style={dockStyle} aria-label="PDF-Gliederung">
+      {outline.length ? <ul>{renderOutline(outline)}</ul> : <p>Keine Gliederung vorhanden.</p>}
+    </aside>
+  )
+
   const chrome = (
     <>
       <header className="pdf-note-toolbar">
@@ -1733,27 +1790,7 @@ export function PdfNoteView({
 
       {!error && pdf && (
         <div className="pdf-note-body">
-          {sidebar === 'thumbs' && (
-            <aside className="pdf-note-sidebar" ref={setThumbRail} aria-label="Miniaturseiten">
-              {thumbs.map((page) => (
-                <Thumbnail
-                  key={page}
-                  pdf={pdf}
-                  number={page}
-                  rotation={rotation}
-                  active={page === currentPage}
-                  ratio={pageRatio}
-                  watch={thumbWatch?.watch ?? null}
-                  onOpen={scrollToPage}
-                />
-              ))}
-            </aside>
-          )}
-          {sidebar === 'outline' && (
-            <aside className="pdf-note-sidebar pdf-note-outline" aria-label="PDF-Gliederung">
-              {outline.length ? <ul>{renderOutline(outline)}</ul> : <p>Keine Gliederung vorhanden.</p>}
-            </aside>
-          )}
+          {cameraHosted ? (railDock ? createPortal(rail, railDock.host) : null) : rail}
           <div
             className="pdf-note-pages"
             ref={pagesRef}

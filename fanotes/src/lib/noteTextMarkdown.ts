@@ -1,4 +1,5 @@
-import type { Root as MdRoot, Nodes as MdNodes, PhrasingContent } from 'mdast'
+import type { Root as MdRoot, Nodes as MdNodes, PhrasingContent, Text as MdText } from 'mdast'
+import { alignNoteText } from './noteTextCaret'
 
 /**
  * Markdown for keyboard text boxes on notes and PDFs.
@@ -22,27 +23,48 @@ export function remarkNoteTextDialect(this: unknown) {
 
 const SCRIPT_TAG = /<(sub|sup)>([^<\n]+)<\/\1>/gu
 
-const splitScripts = (node: MdNodes) => {
+/** Cuts pieces out of a text node; each keeps its own source position (for click-to-caret). */
+const textSlicer = (node: MdText, source: string) => {
+  const from = node.position?.start.offset
+  const to = node.position?.end.offset
+  const ranges = from === undefined || to === undefined ? null : alignNoteText(source, from, to, node.value)
+  return (start: number, end: number): MdText => {
+    const piece: MdText = { type: 'text', value: node.value.slice(start, end) }
+    const first = ranges?.[start]
+    const last = ranges?.[end - 1]
+    if (node.position && first && last) {
+      piece.position = {
+        start: { ...node.position.start, offset: first[0] },
+        end: { ...node.position.end, offset: last[1] },
+      }
+    }
+    return piece
+  }
+}
+
+const splitScripts = (node: MdNodes, source: string) => {
   if (!('children' in node)) return
   const next: MdNodes[] = []
   let changed = false
   for (const child of node.children as MdNodes[]) {
     if (child.type === 'text' && child.value.includes('<s')) {
       const value = child.value
+      const slice = textSlicer(child, source)
       let last = 0
       for (const match of value.matchAll(SCRIPT_TAG)) {
         changed = true
         const at = match.index ?? 0
-        if (at > last) next.push({ type: 'text', value: value.slice(last, at) })
+        if (at > last) next.push(slice(last, at))
         // An emphasis node rendered as <sub>/<sup>: HTML itself stays inert in text boxes.
-        next.push({ type: 'emphasis', data: { hName: match[1] }, children: [{ type: 'text', value: match[2] ?? '' }] } as MdNodes)
+        const inner = at + (match[1]?.length ?? 0) + 2
+        next.push({ type: 'emphasis', data: { hName: match[1] }, children: [slice(inner, inner + (match[2]?.length ?? 0))] } as MdNodes)
         last = at + match[0].length
       }
       if (last === 0) next.push(child)
-      else if (last < value.length) next.push({ type: 'text', value: value.slice(last) })
+      else if (last < value.length) next.push(slice(last, value.length))
       continue
     }
-    splitScripts(child)
+    splitScripts(child, source)
     next.push(child)
   }
   if (changed) (node as { children: PhrasingContent[] }).children = next as PhrasingContent[]
@@ -50,23 +72,27 @@ const splitScripts = (node: MdNodes) => {
 
 /** remark plugin: `<sub>x</sub>` and `<sup>x</sup>` (what the toolbar writes) show as sub/superscript. */
 export function remarkNoteTextScripts() {
-  return (tree: MdRoot) => splitScripts(tree)
+  return (tree: MdRoot, file: { value?: unknown }) => splitScripts(tree, String(file.value ?? ''))
 }
 
-const splitSoftBreaks = (node: MdNodes) => {
+const splitSoftBreaks = (node: MdNodes, source: string) => {
   if (!('children' in node)) return
   const next: MdNodes[] = []
   let changed = false
   for (const child of node.children as MdNodes[]) {
     if (child.type === 'text' && child.value.includes('\n')) {
       changed = true
-      child.value.split(/\r?\n/u).forEach((part, index) => {
-        if (index > 0) next.push({ type: 'break' })
-        if (part) next.push({ type: 'text', value: part })
+      const slice = textSlicer(child, source)
+      let start = 0
+      child.value.split(/(\r?\n)/u).forEach((part, index) => {
+        // Odd entries are the line breaks themselves.
+        if (index % 2) next.push({ type: 'break' })
+        else if (part) next.push(slice(start, start + part.length))
+        start += part.length
       })
       continue
     }
-    splitSoftBreaks(child)
+    splitSoftBreaks(child, source)
     next.push(child)
   }
   if (changed) (node as { children: PhrasingContent[] }).children = next as PhrasingContent[]
@@ -74,7 +100,7 @@ const splitSoftBreaks = (node: MdNodes) => {
 
 /** remark plugin: every typed line break is shown, like in the editor. */
 export function remarkNoteTextSoftBreaks() {
-  return (tree: MdRoot) => splitSoftBreaks(tree)
+  return (tree: MdRoot, file: { value?: unknown }) => splitSoftBreaks(tree, String(file.value ?? ''))
 }
 
 const TASK_MARKER = /^(\s*(?:>\s*)*(?:[-*+]|\d{1,9}[.)])\s+\[)([ xX])(\])/u
