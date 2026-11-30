@@ -21,6 +21,12 @@ export const MAX_PDF_PIXELS = 48_000_000
  * whole sheet on every scroll.
  */
 export const PDF_FULL_PAGE_PIXEL_BUDGET = 8_000_000
+/**
+ * A zoomed (detail) bitmap above this covers only the window around the
+ * viewport. Every mounted page has its own, so full pages at high zoom held
+ * hundreds of megabytes of pixels and made zooming and scrolling stall.
+ */
+export const PDF_FULL_DETAIL_PIXEL_BUDGET = 16_000_000
 /** Match sheet zoom through 600% so 500% is not a 3× bitmap stretched by CSS. */
 export const MAX_PDF_VIEW_QUALITY_ZOOM = 6
 
@@ -493,7 +499,9 @@ export const planPdfPagePaint = (input: PdfPaintPlanInput, current: PdfPaintStat
     return { base, detail: 'keep' }
   }
   const padded = windowInput ? visiblePageCssWindow(windowInput) : null
+  const zoomScale = pdfPaintDeviceScale(dpr, viewZoom)
   const box = paintBoxForPage(cssWidth, cssHeight, {
+    confineToVisible: cssWidth * zoomScale * cssHeight * zoomScale > PDF_FULL_DETAIL_PIXEL_BUDGET,
     dpr,
     viewZoom,
     visibleLeft: padded?.left,
