@@ -111,7 +111,9 @@ type PdfNoteViewProps = {
   /** Desktop only: shows "Seiten verwalten"; called with the path of the new PDF note once saved. */
   onPagesOrganized?: (relativePath: string) => void
   /** Called before a re-layout of the pairs (rotation), so the ink can be saved first. */
-  beforeSideRelayout?: () => Promise<void>
+  beforeSideRelayout?: () => Promise<boolean>
+  /** Saves the side board first; false (error shown) blocks the turn. */
+  canSideRelayout?: () => Promise<boolean>
   /** Paper style of the side pages (the note's own, else the settings'). */
   sidePaper?: PaperStyle
   /** Custom square size in mm for squares/grid; 0 keeps the built-in size. */
@@ -711,6 +713,7 @@ export function PdfNoteView({
   onPagesOrganized,
   onSideLayout,
   beforeSideRelayout,
+  canSideRelayout,
   sidePaper = 'blank',
   sidePaperMm = 0,
   frameMode = 'note',
@@ -1518,8 +1521,9 @@ export function PdfNoteView({
   const [organizerOpen, setOrganizerOpen] = useState(false)
   const rotatePages = async () => {
     if (sideActive && beforeSideRelayout) {
+      if (canSideRelayout && !(await canSideRelayout())) return
       onSideLayout?.(null)
-      await beforeSideRelayout()
+      if (!(await beforeSideRelayout())) return
     }
     const next = (rotation + 90) % 360
     setRotation(next)

@@ -288,6 +288,33 @@ export const tabsToClose = <T extends TabLike>(tabs: T[], anchor: string, scope:
     .map((tab) => tab.path)
 }
 
+/**
+ * Which note takes over when the active tab closes. The neighbour is skipped
+ * when it is the split note (the same note must never fill both panes); the
+ * split note itself takes over only when it is the last one left, and the
+ * split then closes.
+ */
+export const closeTabSuccessor = (
+  paths: string[],
+  closing: string,
+  split: string | null,
+): { active: string | null; split: string | null } => {
+  const index = paths.indexOf(closing)
+  const remaining = paths.filter((path) => path !== closing)
+  const keptSplit = split && split !== closing && remaining.includes(split) ? split : null
+  const candidates = remaining.filter((path) => path !== keptSplit)
+  if (!candidates.length) return { active: keptSplit, split: null }
+  // The tab that slides into the closed slot, else the previous one.
+  const slot = Math.min(Math.max(index, 0), remaining.length - 1)
+  const ordered = [...remaining.slice(slot), ...remaining.slice(0, slot).reverse()]
+  return { active: ordered.find((path) => path !== keptSplit) ?? candidates[0], split: keptSplit }
+}
+
+/** The note a vault opens with: its remembered workspace's active note beats the global last-open path. */
+export const preferredVaultNote = (memory: Pick<WorkspaceMemory, 'active'> | null | undefined, lastOpenNotePath: string | null | undefined) => (
+  memory?.active ?? lastOpenNotePath
+)
+
 export const CLOSED_TABS_LIMIT = 20
 
 export const rememberClosedTab = (stack: string[], path: string): string[] => (
