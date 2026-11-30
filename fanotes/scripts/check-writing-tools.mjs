@@ -119,6 +119,37 @@ try {
     assert.deepEqual(rows[0].pieces.filter((piece) => piece.kind !== 'same').map((piece) => `${piece.kind}:${piece.text}`), ['added:altes '])
   })
 
+  await test('N1-WR2: text synced in from another device is not counted as written here', () => {
+    const day = (iso) => new Date(`${iso}T12:00:00`)
+    let file = progress.recordProgress(null, 'laptop01', 1000, day('2026-11-20'))
+    file = progress.recordProgress(file, 'laptop01', 1300, day('2026-11-20'))
+    assert.equal(file.days['2026-11-20'].words, 300)
+    // A sync merge brings in 500 words written on the tablet: the total jumps, the baseline moves with it.
+    file = progress.rebaseProgress(file, 500, day('2026-11-20'))
+    file = progress.recordProgress(file, 'laptop01', 1800, day('2026-11-20'))
+    assert.equal(file.days['2026-11-20'].words, 300, 'still only the 300 typed on this device')
+    file = progress.recordProgress(file, 'laptop01', 1850, day('2026-11-20'))
+    assert.equal(file.days['2026-11-20'].words, 350)
+    assert.deepEqual(Object.keys(file.days['2026-11-20']).sort(), ['start', 'words'], 'file format unchanged')
+    assert.equal(progress.rebaseProgress(file, 0), file)
+    assert.equal(progress.rebaseProgress(null, 5), null)
+  })
+
+  await test('N1-WR4: restoring a snapshot drops comment records whose marks are gone (the snapshot keeps them)', () => {
+    const withMark = (id) => ({ id: 'para01', key: 'a0', v: { dev1: 1 }, style: 'body', runs: [{ text: 'Text', ...(id ? { m: { cm: id } } : {}) }] })
+    const record = (id) => ({ id, author: 'a', at: 'x', text: `note ${id}` })
+    const old = { format: 'fanotes-story-scene-v1', id: 'scene21', paragraphs: [withMark('comm00000001')], comments: { comm00000001: record('comm00000001') } }
+    const snapshot = snapshots.makeSnapshot(old, 'A', 'laptop01', 'manual', '', new Date('2026-11-15T10:00:00Z'))
+    // Later: the marked text was rewritten without the mark, and a second comment marks the new text.
+    const current = { ...old, paragraphs: [withMark('comm00000002')], comments: { comm00000001: record('comm00000001'), comm00000002: record('comm00000002'), comm00000003: record('comm00000003') } }
+    const restored = snapshots.restoreSnapshot(current, snapshot, new Set(['comm00000003']))
+    const live = Object.values(restored.comments).filter((comment) => !comment.deleted).map((comment) => comment.id)
+    assert.deepEqual(live, ['comm00000001', 'comm00000003'], 'the restored mark keeps its comment, one marked in another scene stays, the mark-less one is hidden')
+    assert.equal(restored.comments.comm00000002.deleted, true)
+    assert.equal(snapshot.comments.comm00000001.text, 'note comm00000001', 'the snapshot itself is untouched')
+    assert.equal(restored.paragraphs.map((paragraph) => paragraph.runs[0].text).join(), 'Text', 'no text lost')
+  })
+
   await test('snapshots: restore = edits of the current scene; a device that edited meanwhile merges cleanly', () => {
     const base = { format: 'fanotes-story-scene-v1', id: 'scene11', paragraphs: [para('para01', 'a0', 'Eins.'), para('para02', 'a1', 'Zwei.'), para('para03', 'a2', 'Drei.')] }
     const snapshot = snapshots.makeSnapshot(base, 'A', 'laptop01', 'manual', 'vor dem Umbau', new Date('2026-11-15T10:00:00Z'))
