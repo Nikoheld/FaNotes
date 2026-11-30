@@ -315,9 +315,10 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
 
   const blocked = !signedIn
     ? L('Melde dich unter „Sync“ an, um Konflikte zu lösen. Bis dahin bleiben beide Fassungen erhalten.', 'Sign in under “Sync” to resolve conflicts. Until then both versions are kept.')
-    : !online
-      ? L('Offline. Konflikte lassen sich lösen, sobald die Verbindung zurück ist; die Entscheidung wird sofort hochgeladen.', 'Offline. Conflicts can be resolved once the connection is back; the decision is uploaded right away.')
-      : null
+    : null
+  const offlineNote = signedIn && !online
+    ? L('Offline. Du kannst den Konflikt trotzdem lösen; die Entscheidung wird hochgeladen, sobald wieder eine Verbindung besteht.', 'Offline. You can still resolve the conflict; the decision is uploaded as soon as a connection is available.')
+    : null
 
   if (!selected || !loaded) {
     return (
@@ -330,7 +331,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
             'Two devices changed the same file before they could sync. No version is lost: one keeps the name, the other is kept next to it as a “Konflikt” copy. Compare them and choose which one applies; your choice is uploaded and applied on all devices.',
           )}</p>
         </div>
-        {blocked && <div className="conflict-notice is-info"><CloudOff size={15} /><span>{blocked}</span></div>}
+        {(blocked || offlineNote) && <div className="conflict-notice is-info"><CloudOff size={15} /><span>{blocked ?? offlineNote}</span></div>}
         <div className="setting-card">
           <div className="setting-card-title">
             <TriangleAlert size={16} />
@@ -403,7 +404,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
         </div>
       </div>
       {noticeBanner}
-      {blocked && <div className="conflict-notice is-info"><CloudOff size={15} /><span>{blocked}</span></div>}
+      {(blocked || offlineNote) && <div className="conflict-notice is-info"><CloudOff size={15} /><span>{blocked ?? offlineNote}</span></div>}
       <div className="conflict-toolbar">
         <label className="conflict-toggle">
           <input type="checkbox" checked={highlight} onChange={(event) => setHighlight(event.target.checked)} />
@@ -442,7 +443,7 @@ export function SyncConflictsPage({ engine, syncState }: { engine: SyncEngine; s
       </div>
       {confirm && (
         <div ref={confirmRef} className="conflict-confirm" role="alertdialog" aria-label={L('Entscheidung bestätigen', 'Confirm your choice')} onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { event.stopPropagation(); setConfirm(null) } }}>
-          <p>{confirmText}</p>
+          <p>{confirmText}{offlineNote ? ` ${L('Offline: Die Änderung wird hochgeladen, sobald wieder eine Verbindung besteht.', 'Offline: the change is uploaded as soon as a connection is available.')}` : ''}</p>
           <div>
             <button type="button" className="secondary-button" onClick={() => setConfirm(null)} disabled={busy}>{L('Abbrechen', 'Cancel')}</button>
             <button type="button" className="primary-button" onClick={() => void resolve(confirm)} disabled={busy}>

@@ -84,12 +84,14 @@ jobs:
       - run: node scripts/check-pwa-sw.mjs
       - run: node scripts/check-writing-assist.mjs
       - run: node scripts/check-writing-tools.mjs
+      - run: node scripts/check-qol-night-writing.mjs
       - run: node scripts/check-writing-export.mjs
       - run: node scripts/check-writing-sync.mjs
       - run: node scripts/check-sync.mjs
       - run: node scripts/check-sync-stress.mjs
       - run: node scripts/check-sync-conflicts.mjs
       - run: node scripts/check-sync-excluded-sidecars.mjs
+      - run: node scripts/check-night-sync-ui-2.mjs
       # Fast seed set of the sync safety fuzz (run SYNC_FUZZ_SEEDS=500 locally for the long one).
       - run: node scripts/check-sync-fuzz.mjs
       - run: node scripts/check-account-share.mjs
