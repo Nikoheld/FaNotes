@@ -113,6 +113,17 @@ export const addDays = (date: Date, days: number) => {
 
 export const addMinutes = (date: Date, minutes: number) => new Date(date.getTime() + minutes * 60_000)
 
+/** Minutes between two instants as the wall clock shows them: a DST switch in between does not count. */
+export const wallMinutesBetween = (from: Date, to: Date) => Math.round((
+  Date.UTC(to.getFullYear(), to.getMonth(), to.getDate(), to.getHours(), to.getMinutes())
+  - Date.UTC(from.getFullYear(), from.getMonth(), from.getDate(), from.getHours(), from.getMinutes())
+) / 60_000)
+
+/** Adds minutes on the wall clock, so a 90 minute lesson stays 90 minutes on the clock across a DST switch. */
+export const addWallMinutes = (date: Date, minutes: number) => (
+  new Date(date.getFullYear(), date.getMonth(), date.getDate(), date.getHours(), date.getMinutes() + minutes)
+)
+
 export const startOfWeek = (date: Date) => {
   const day = startOfDay(date)
   const offset = (day.getDay() + 6) % 7
@@ -656,15 +667,56 @@ const findOccurrence = (document: CalendarDocument, key: string, around: Date) =
     .find((occurrence) => occurrence.key === key) ?? null
 }
 
-export const moveOccurrence = (document: CalendarDocument, key: string, nextStart: Date): CalendarDocument => {
+/** Which part of a repeating event an edit, move or resize changes. */
+export type OccurrenceScope = 'one' | 'series'
+
+const DAY_MS_MODEL = 86_400_000
+
+/**
+ * Applies a new span of one occurrence to the whole series: the master start moves by the same amount
+ * (wall clock for timed events, days for all-day ones) and keeps the new length. Exceptions stay.
+ * `nextStart` and `nextEnd` use the master's own format (all-day: inclusive date keys).
+ */
+const seriesSpan = (master: CalendarEvent, occurrence: CalendarOccurrence, nextStart: string, nextEnd: string) => {
+  const masterStart = parseWall(master.start, master.allDay)
+  if (!masterStart) return null
+  if (master.allDay) {
+    const from = parseDateKey(dateKey(occurrence.start))
+    const to = parseDateKey(nextStart.slice(0, 10))
+    const last = parseDateKey(nextEnd.slice(0, 10))
+    if (!from || !to || !last) return null
+    const shift = Math.round((to.getTime() - from.getTime()) / DAY_MS_MODEL)
+    const span = Math.max(0, Math.round((last.getTime() - to.getTime()) / DAY_MS_MODEL))
+    const start = addDays(startOfDay(masterStart), shift)
+    return { start: dateKey(start), end: dateKey(addDays(start, span)) }
+  }
+  const from = occurrence.start
+  const to = parseWall(nextStart)
+  const end = parseWall(nextEnd)
+  if (!to || !end) return null
+  const start = addWallMinutes(masterStart, wallMinutesBetween(from, to))
+  return { start: wallKey(start), end: wallKey(addWallMinutes(start, Math.max(0, wallMinutesBetween(to, end)))) }
+}
+
+export const moveOccurrence = (document: CalendarDocument, key: string, nextStart: Date, scope: OccurrenceScope = 'one'): CalendarDocument => {
   const occurrence = findOccurrence(document, key, nextStart)
   if (!occurrence) return document
   const delta = nextStart.getTime() - occurrence.start.getTime()
   if (!delta) return document
-  const masterDay = dateKey(parseWall(occurrence.event.start, occurrence.event.allDay) ?? occurrence.start)
   const instanceDay = key.split('@')[1]
-  const nextEnd = new Date(occurrence.end.getTime() + delta)
-  if (occurrence.event.recurrence === 'none' || (masterDay === instanceDay && !hasDayList(occurrence.event))) {
+  const nextEnd = occurrence.event.allDay
+    ? new Date(occurrence.end.getTime() + delta)
+    : addWallMinutes(nextStart, wallMinutesBetween(occurrence.start, occurrence.end))
+  if (scope === 'series' && occurrence.event.recurrence !== 'none') {
+    const span = seriesSpan(
+      occurrence.event, occurrence,
+      occurrence.event.allDay ? dateKey(nextStart) : wallKey(nextStart),
+      occurrence.event.allDay ? dateKey(addDays(startOfDay(nextEnd), -1)) : wallKey(nextEnd),
+    )
+    return span ? replaceEvent(document, { ...occurrence.event, ...span }) : document
+  }
+  // The first day of a series detaches like every later one; only a single event is rewritten in place.
+  if (occurrence.event.recurrence === 'none') {
     return replaceEvent(document, {
       ...occurrence.event,
       start: occurrence.event.allDay ? dateKey(nextStart) : wallKey(nextStart),
@@ -687,13 +739,20 @@ export const moveOccurrence = (document: CalendarDocument, key: string, nextStar
   }), detached)
 }
 
-export const resizeOccurrence = (document: CalendarDocument, key: string, nextEnd: Date): CalendarDocument => {
+export const resizeOccurrence = (document: CalendarDocument, key: string, nextEnd: Date, scope: OccurrenceScope = 'one'): CalendarDocument => {
   const occurrence = findOccurrence(document, key, nextEnd)
   if (!occurrence) return document
   if (nextEnd.getTime() <= occurrence.start.getTime()) return document
-  const masterDay = dateKey(parseWall(occurrence.event.start, occurrence.event.allDay) ?? occurrence.start)
   const instanceDay = key.split('@')[1]
-  if (occurrence.event.recurrence === 'none' || (masterDay === instanceDay && !hasDayList(occurrence.event))) {
+  if (scope === 'series' && occurrence.event.recurrence !== 'none') {
+    const span = seriesSpan(
+      occurrence.event, occurrence,
+      occurrence.event.allDay ? dateKey(occurrence.start) : wallKey(occurrence.start),
+      occurrence.event.allDay ? dateKey(addDays(startOfDay(nextEnd), -1)) : wallKey(nextEnd),
+    )
+    return span ? replaceEvent(document, { ...occurrence.event, ...span }) : document
+  }
+  if (occurrence.event.recurrence === 'none') {
     return replaceEvent(document, {
       ...occurrence.event,
       end: occurrence.event.allDay ? dateKey(addDays(startOfDay(nextEnd), -1)) : wallKey(nextEnd),
@@ -796,11 +855,16 @@ export const calendarById = (document: CalendarDocument, id: string) => (
   document.calendars.find((calendar) => calendar.id === id) ?? document.calendars[0]
 )
 
+const recurrenceRuleKey = (event: CalendarEvent) => JSON.stringify([
+  event.recurrence, event.recurrenceInterval ?? null, event.recurrenceDays ?? null, event.recurrenceMonthDays ?? null, event.recurrenceUntil ?? null,
+])
+
 /** Writes a popover edit. A later repeat instance becomes its own event; the series skips that day. */
 export const saveOccurrenceEdit = (
   document: CalendarDocument,
   key: string | null,
   next: CalendarEvent,
+  scope: OccurrenceScope = 'one',
 ): CalendarDocument => {
   if (!key) return upsertEvent(document, next)
   const [eventId, day] = key.split('@')
@@ -808,7 +872,16 @@ export const saveOccurrenceEdit = (
   if (!master || !day) return upsertEvent(document, next)
   const masterStart = parseWall(master.start, master.allDay)
   const masterDay = masterStart ? dateKey(masterStart) : day
-  if (master.recurrence === 'none' || (masterDay === day && !hasDayList(master))) {
+  // The first day of a series detaches like every later one. Changing the repeat rule itself is the one way to
+  // edit the series, so that (and only that) is written to the master.
+  const ruleChanged = recurrenceRuleKey(master) !== recurrenceRuleKey(next)
+  if (scope === 'series' && master.recurrence !== 'none') {
+    const occurrence = findOccurrence(document, key, parseDateKey(day) ?? new Date())
+    const span = occurrence ? seriesSpan(master, occurrence, next.start, next.end) : null
+    if (!span) return document
+    return upsertEvent(document, { ...next, ...span, id: master.id, exceptionDates: master.exceptionDates })
+  }
+  if (master.recurrence === 'none' || (masterDay === day && !hasDayList(master) && ruleChanged)) {
     return upsertEvent(document, { ...next, id: master.id, exceptionDates: master.recurrence === 'none' ? [] : next.exceptionDates })
   }
   const skipped = replaceEvent(document, {

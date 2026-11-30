@@ -950,6 +950,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const [overviewOpen, setOverviewOpen] = useState(false)
   const [homeworkOpen, setHomeworkOpen] = useState(false)
   const [homeworkReloadToken, setHomeworkReloadToken] = useState(0)
+  const [calendarReloadToken, setCalendarReloadToken] = useState(0)
   const [calendarOpen, setCalendarOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -2083,6 +2084,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!window.fanotes?.onVaultChanged) return undefined
     return window.fanotes.onVaultChanged((change) => {
       publicShareLive.filesChanged(change.changed)
+      // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
+      if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current
       const known = new Set(collectTreePaths(treeRef.current))
       const ownRecently = Date.now() - lastOwnTreeRefreshRef.current < 4000
@@ -7320,6 +7323,7 @@ export default function App({ startupBootstrap }: AppProps) {
     writeCalendar: async (document) => {
       const clean = sanitizeCalendarDocument(document)
       await window.fanotes.writeFile(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(clean))
+      setCalendarReloadToken((value) => value + 1)
       return true
     },
     readHomework: async () => {
@@ -8430,6 +8434,7 @@ export default function App({ startupBootstrap }: AppProps) {
             ) : calendarOpen ? (
               <SafeBoundary name="Kalender" fallbackTitle="Der Kalender ist abgestürzt">
                 <CalendarView
+                  reloadToken={calendarReloadToken}
                   onClose={() => setCalendarOpen(false)}
                   onOpenNote={(path) => openNote(path)}
                   onOpenDaily={(date) => createDailyNote(date)}
