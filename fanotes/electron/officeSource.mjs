@@ -1,12 +1,16 @@
-// The Office file (.docx/.pptx) a PDF note was converted from, stored in the
-// note's `.famd`. Older versions drop the key on save; the PDF then simply
-// loses its link to the original and opens as an ordinary PDF note.
-const ENGINES = new Set(['word', 'powerpoint', 'libreoffice', 'builtin'])
+// The Office file (.docx/.pptx) or picture a PDF note was converted from,
+// stored in the note's `.famd`. Older versions drop the key on save; the PDF
+// then simply loses its link to the original and opens as an ordinary PDF note.
+const ENGINES = new Set(['word', 'powerpoint', 'libreoffice', 'builtin', 'image'])
+const IMAGE_SOURCE = /\.(png|jpe?g|gif|webp|svg)$/iu
+
+/** Pictures the tree lists; opening one makes a PDF note of it. */
+export const isImageSourcePath = (value) => typeof value === 'string' && IMAGE_SOURCE.test(value)
 
 export function parseOfficeSource(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const source = typeof value.path === 'string' ? value.path.trim() : ''
-  if (!source || source.length > 1024 || /[\0]/u.test(source) || !/\.(docx|pptx)$/iu.test(source)) return null
+  if (!source || source.length > 1024 || /[\0]/u.test(source) || !(/\.(docx|pptx)$/iu.test(source) || isImageSourcePath(source))) return null
   const size = Number(value.size)
   const mtimeMs = Number(value.mtimeMs)
   if (!Number.isFinite(size) || size < 0 || !Number.isFinite(mtimeMs) || mtimeMs < 0) return null

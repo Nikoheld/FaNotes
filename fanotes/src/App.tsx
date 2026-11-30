@@ -95,7 +95,7 @@ import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { clipboardImageFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
 import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
-import { officeKindOfPath } from './lib/officeFiles'
+import { isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
 import { OfficeSourceNotice } from './components/OfficeSourceNotice'
 import { SidebarQuickAccess } from './components/SidebarQuickAccess'
 import { appendQuestionCard, cardsFromMarkdown, clozeFromSelection, dueCards, hasStudyCards, splitTermDefinition } from './lib/flashcards'
@@ -2378,8 +2378,10 @@ export default function App({ startupBootstrap }: AppProps) {
       setWritingPath(path)
       return true
     }
-    if (officeKindOfPath(path)) {
-      // Word/PowerPoint: converted to a PDF note next to it (or the earlier conversion), which opens instead.
+    // The web build cannot convert anything: a picture there stays a file that does not open.
+    const picture = isImageDocumentPath(path) && Boolean(window.fanotes.importOfficeDocument)
+    if (picture || officeKindOfPath(path)) {
+      // Word/PowerPoint/pictures: converted to a PDF note next to it (or the earlier conversion), which opens instead.
       const convert = window.fanotes.importOfficeDocument
       if (!convert) {
         toast('Word- und PowerPoint-Dateien lassen sich nur in der Desktop-App öffnen.', 'info')
@@ -2393,8 +2395,10 @@ export default function App({ startupBootstrap }: AppProps) {
       officeBusyRef.current = path
       setOfficeBusy({ path, reconvert: false })
       try {
-        const result = await convert(path)
-        if (officeSession !== vaultSessionGenerationRef.current) return false
+        const result = picture
+          ? await (await import('./lib/imagePdf')).importImageDocument(window.fanotes, path, () => officeSession === vaultSessionGenerationRef.current)
+          : await convert(path)
+        if (!result || officeSession !== vaultSessionGenerationRef.current) return false
         if (result.created) {
           vaultStructureRevisionRef.current += 1
           try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach der Umwandlung nicht aktualisiert werden:', error) }
@@ -2486,8 +2490,10 @@ export default function App({ startupBootstrap }: AppProps) {
     officeBusyRef.current = sourcePath
     setOfficeBusy({ path: sourcePath, reconvert: true })
     try {
-      const result = await convert(sourcePath, { reconvert: true })
-      if (session !== vaultSessionGenerationRef.current) return
+      const result = isImageDocumentPath(sourcePath)
+        ? await (await import('./lib/imagePdf')).importImageDocument(window.fanotes, sourcePath, () => session === vaultSessionGenerationRef.current, { reconvert: true })
+        : await convert(sourcePath, { reconvert: true })
+      if (!result || session !== vaultSessionGenerationRef.current) return
       vaultStructureRevisionRef.current += 1
       try { await refreshTree() } catch (error) { console.warn('FaNotes-Dateibaum konnte nach der Umwandlung nicht aktualisiert werden:', error) }
       await openNote(result.pdfPath)
@@ -2507,7 +2513,7 @@ export default function App({ startupBootstrap }: AppProps) {
     window.requestAnimationFrame(() => setRevealPath(path))
   }, [])
 
-  /** Context menu of a .docx/.pptx: jump to the PDF note made from it without converting anything. */
+  /** Context menu of a .docx/.pptx or picture: jump to the PDF note made from it without converting anything. */
   const showOfficePdf = useCallback(async (sourcePath: string) => {
     const lookup = window.fanotes.importOfficeDocument
     if (!lookup) return
@@ -9055,7 +9061,7 @@ export default function App({ startupBootstrap }: AppProps) {
       {officeBusy && (
         <div className="office-busy" role="status" aria-live="polite">
           <LoaderCircle className="spin" size={16} aria-hidden="true" />
-          <span>{officeBusy.reconvert ? 'Original wird neu umgewandelt …' : 'Dokument wird in ein PDF umgewandelt …'}</span>
+          <span>{officeBusy.reconvert ? 'Original wird neu umgewandelt …' : isImageDocumentPath(officeBusy.path) ? 'Bild wird geöffnet …' : 'Dokument wird in ein PDF umgewandelt …'}</span>
         </div>
       )}
       {!isWeb && isPdfActive && activeTab && window.fanotes.readOfficeSource && <OfficeSourceNotice path={activeTab.path} onReconvert={(source) => void reconvertOffice(source)} />}

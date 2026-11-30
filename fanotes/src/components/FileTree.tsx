@@ -14,7 +14,7 @@ import {
   type ReactNode,
 } from 'react'
 import { colorSwatchName } from '../lib/colorNames'
-import { officeKindOfPath } from '../lib/officeFiles'
+import { isImageDocumentPath, officeKindOfPath } from '../lib/officeFiles'
 import { useMenuKeyboard } from '../lib/useMenuKeyboard'
 import { uiText } from '../i18n'
 import {
@@ -33,6 +33,7 @@ import {
   FileDown,
   Files,
   FileText,
+  FileImage,
   FileType2,
   Folder,
   FolderInput,
@@ -204,6 +205,11 @@ function isStoryEntry(entry: VaultEntry) {
 /** Word/PowerPoint file (desktop): opening it converts it to a PDF note. */
 function officeKindOf(entry: VaultEntry) {
   return entry.kind === 'file' ? officeKindOfPath(entry.name) : null
+}
+
+/** A picture: on the desktop, opening it makes a PDF note of it. */
+function isImageEntry(entry: VaultEntry) {
+  return entry.kind === 'file' && isImageDocumentPath(entry.name)
 }
 
 function isPdfEntry(entry: VaultEntry) {
@@ -1097,6 +1103,8 @@ export const FileTree = memo(function FileTree({
                     <Presentation className="file-tree__office is-powerpoint" size={16} />
                   ) : isPdfEntry(entry) ? (
                     <File size={16} />
+                  ) : isImageEntry(entry) ? (
+                    <FileImage size={16} />
                   ) : isStoryEntry(entry) ? (
                     <BookOpen size={16} />
                   ) : (
@@ -1322,8 +1330,8 @@ export const FileTree = memo(function FileTree({
             : { left: contextMenu.x, top: contextMenu.y, visibility: 'hidden' }}
         >
           <div className="file-tree__menu-head">
-            <span style={contextMenu.entry.color ? { '--folder-color': contextMenu.entry.color } as CSSProperties : undefined}>{contextMenu.entry.kind === 'folder' ? <FolderOpen size={16} /> : officeKindOf(contextMenu.entry) === 'word' ? <FileType2 size={16} /> : officeKindOf(contextMenu.entry) === 'powerpoint' ? <Presentation size={16} /> : isPdfEntry(contextMenu.entry) ? <File size={16} /> : isStoryEntry(contextMenu.entry) ? <BookOpen size={16} /> : <FileText size={16} />}</span>
-            <div><small>{contextMenu.entry.kind === 'folder' ? 'Ordner' : officeKindOf(contextMenu.entry) === 'word' ? 'Word-Dokument' : officeKindOf(contextMenu.entry) === 'powerpoint' ? 'PowerPoint-Präsentation' : isPdfEntry(contextMenu.entry) ? 'PDF-Notiz' : isStoryEntry(contextMenu.entry) ? 'Geschichte' : 'Notiz'}</small><strong>{displayName(contextMenu.entry)}</strong></div>
+            <span style={contextMenu.entry.color ? { '--folder-color': contextMenu.entry.color } as CSSProperties : undefined}>{contextMenu.entry.kind === 'folder' ? <FolderOpen size={16} /> : officeKindOf(contextMenu.entry) === 'word' ? <FileType2 size={16} /> : officeKindOf(contextMenu.entry) === 'powerpoint' ? <Presentation size={16} /> : isPdfEntry(contextMenu.entry) ? <File size={16} /> : isImageEntry(contextMenu.entry) ? <FileImage size={16} /> : isStoryEntry(contextMenu.entry) ? <BookOpen size={16} /> : <FileText size={16} />}</span>
+            <div><small>{contextMenu.entry.kind === 'folder' ? 'Ordner' : officeKindOf(contextMenu.entry) === 'word' ? 'Word-Dokument' : officeKindOf(contextMenu.entry) === 'powerpoint' ? 'PowerPoint-Präsentation' : isPdfEntry(contextMenu.entry) ? 'PDF-Notiz' : isImageEntry(contextMenu.entry) ? 'Bild' : isStoryEntry(contextMenu.entry) ? 'Geschichte' : 'Notiz'}</small><strong>{displayName(contextMenu.entry)}</strong></div>
           </div>
           {contextMenu.entry.kind === 'folder' && (
             <>
@@ -1447,7 +1455,7 @@ export const FileTree = memo(function FileTree({
               <span className="file-tree__menu-separator" role="separator" />
             </>
           )}
-          {contextMenu.entry.kind === 'file' && onTogglePin && !officeKindOf(contextMenu.entry) && (
+          {contextMenu.entry.kind === 'file' && onTogglePin && !officeKindOf(contextMenu.entry) && !(onOfficeShowPdf && isImageEntry(contextMenu.entry)) && (
             <button
               onClick={() => {
                 const path = contextMenu.entry.relativePath
@@ -1461,7 +1469,7 @@ export const FileTree = memo(function FileTree({
               {pinnedPaths?.has(contextMenu.entry.relativePath) ? 'Von der Leiste lösen' : 'An die Leiste anheften'}
             </button>
           )}
-          {contextMenu.entry.kind === 'file' && officeKindOf(contextMenu.entry) && (onOfficeReconvert || onOfficeShowPdf) && (
+          {contextMenu.entry.kind === 'file' && (officeKindOf(contextMenu.entry) || isImageEntry(contextMenu.entry)) && (onOfficeReconvert || onOfficeShowPdf) && (
             <>
               <span className="file-tree__menu-label">PDF-Notiz</span>
               {onOfficeShowPdf && (

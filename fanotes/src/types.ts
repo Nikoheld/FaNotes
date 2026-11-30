@@ -6,7 +6,7 @@ import type { NoteTextFieldOps } from '../electron/noteTextFieldMerge.mjs'
 import type { NoteAnnotation } from '../electron/noteAnnotation.mjs'
 import type { SubjectBookRecord } from './lib/subjectBook'
 
-export type OfficeImportResult = { pdfPath: string; created: boolean; changed: boolean; engine: 'word' | 'powerpoint' | 'libreoffice' | 'builtin'; fallback: boolean }
+export type OfficeImportResult = { pdfPath: string; created: boolean; changed: boolean; engine: 'word' | 'powerpoint' | 'libreoffice' | 'builtin' | 'image'; fallback: boolean }
 export type OfficeSourceStatus = { sourcePath: string; engine: OfficeImportResult['engine']; fallback: boolean; missing: boolean; changed: boolean }
 
 export type VaultEntry = {
@@ -862,7 +862,8 @@ export type FaNotesApi = {
   importWorksheetFromData?: (payload: { name: string; mimeType: string; bytes: Uint8Array }) => Promise<WorksheetDocument>
   importPdfNote: (parentPath?: string) => Promise<CreateResult | null>
   /** Desktop only: Word/PowerPoint file in the vault -> PDF note next to it (reuses an earlier conversion). `lookupOnly` never converts and resolves null when there is no PDF note yet. */
-  importOfficeDocument?: (relativePath: string, options?: { reconvert?: boolean; lookupOnly?: boolean }) => Promise<OfficeImportResult>
+  /** Word, PowerPoint and picture files. For a picture the renderer builds the PDF and passes it as `pdf`. */
+  importOfficeDocument?: (relativePath: string, options?: { reconvert?: boolean; lookupOnly?: boolean; pdf?: Uint8Array }) => Promise<OfficeImportResult>
   readOfficeSource?: (pdfRelativePath: string) => Promise<OfficeSourceStatus | null>
   /** Saves edited PDF bytes (page subset / new order) as a new PDF note. Desktop only. */
   importDroppedFile?: (payload: { name: string; bytes: Uint8Array; parentPath?: string }) => Promise<{ relativePath: string; kind: 'pdf' | 'note' | 'office' }>
