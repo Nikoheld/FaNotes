@@ -207,6 +207,8 @@
     "i18n:sort": "node scripts/sort-i18n.cjs",
     "check:fast": "node scripts/run-fast-checks.mjs",
     "check:qol-shell": "node scripts/check-qol-shell.mjs",
+    "check:qol-night-export": "node scripts/check-qol-night-export.mjs",
+    "check:qol-night-export-desktop": "cross-env FANOTES_QOL_EXPORT_DESKTOP=1 node scripts/check-qol-night-export-desktop.mjs",
     "check:qol-night-organisation": "node scripts/check-qol-night-organisation.mjs",
     "check:qol-night-organisation-desktop": "cross-env FANOTES_QOL_ORG_DESKTOP=1 node scripts/check-qol-night-organisation.mjs",
     "check:qol-close-all": "node scripts/check-qol-close-all.mjs",
