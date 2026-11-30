@@ -328,7 +328,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     refreshTree()
                     val current = open.value ?: return@launch
                     val famd = if (current.path.endsWith(".famd")) current.path else companionPath(current.path, ".famd")
-                    if (!dirty && (current.path in written || famd in written)) openPath(current.path, force = true)
+                    if (!dirty && (current.path in written || famd in written)) openPath(current.path, force = true, replacesChangedFile = true)
                 }
             }
         }
@@ -523,7 +523,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private var openGeneration = 0
 
-    fun openPath(path: String, force: Boolean = false, fromHistory: NoteTrail? = null, headingAnchor: String? = null) {
+    /**
+     * [force] reloads even when the note is already open. [replacesChangedFile] is set only by reloads that follow an
+     * external change of the file (sync, conflict resolution, a move): they must not save the editor state first.
+     */
+    fun openPath(path: String, force: Boolean = false, fromHistory: NoteTrail? = null, headingAnchor: String? = null, replacesChangedFile: Boolean = false) {
         if (ch.fasrv.fanotes.vault.StoryFiles.isStoryFolder(path)) {
             openStory(path)
             return
@@ -538,7 +542,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 // A reload of the same note (sync, history) keeps the timer; moving to another note stops it.
                 if (open.value?.path != path) stopStudyTimer()
-                if (!force) saveNow()
+                if (ch.fasrv.fanotes.desk.savesBeforeOpen(replacesChangedFile)) saveNow()
                 val note = withContext(Dispatchers.IO) { graph.store.readNote(path) }
                 if (generation != openGeneration) return@launch
                 noteTextFieldBase = path to ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
@@ -1606,13 +1610,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         val written = graph.store.save(note, document, text, textFieldBase = base)
                         written to listNoteHistory(graph.vault, historyPathFor(written))
                     }
-                    if (revision != editRevision) continue
                     // A forced open may have replaced the note while this one was written: the file is saved, but the
-                    // editor now shows another note and must keep its own state.
+                    // editor now shows another note and must keep its own state. This check comes before the revision
+                    // check, otherwise the loop would continue with the other note's editor state.
                     if (open.value?.path != note.path) {
                         graph.engine.notifyLocalChange()
                         return
                     }
+                    if (revision != editRevision) continue
                     open.value = saved.first
                     adoptSavedTextFields(saved.first)
                     noteHistory.value = saved.second
@@ -2103,7 +2108,22 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun attachStoredWorksheet(startedFor: OpenNote, stored: ch.fasrv.fanotes.vault.NoteStore.StoredWorksheet, done: String) {
         val current = open.value
-        if (current != null && ch.fasrv.fanotes.desk.noteEditRoute(current.path, startedFor.path) == ch.fasrv.fanotes.desk.NoteEditRoute.OPEN_NOTE) {
+        val route = ch.fasrv.fanotes.desk.noteEditRoute(current?.path, startedFor.path, splitPath = splitPath.value)
+        if (route == ch.fasrv.fanotes.desk.NoteEditRoute.SPLIT_NOTE) {
+            val held = splitNote
+            if (held != null && held.path == startedFor.path) {
+                val next = ch.fasrv.fanotes.famd.attachWorksheet(splitMarkdown.value, stored.id)
+                splitMarkdown.value = next
+                val updated = held.copy(markdown = next, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(next))
+                splitNote = updated
+                refreshSplitBackdrop(updated)
+                splitChanged()
+                message.value = done
+                graph.engine.notifyLocalChange()
+                return
+            }
+        }
+        if (current != null && route == ch.fasrv.fanotes.desk.NoteEditRoute.OPEN_NOTE) {
             val next = ch.fasrv.fanotes.famd.attachWorksheet(markdown.value, stored.id)
             markdown.value = next
             val updated = current.copy(markdown = next, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(next))
@@ -2579,6 +2599,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 open.value = updated
                 // Mark the note and detach before the IO suspends, so a note switch cannot separate them.
                 noteChanged()
+                // The reference leaves the file before the sheet does, so no switch or crash keeps a dangling reference.
+                saveNow()
                 withContext(Dispatchers.IO) { graph.store.deleteWorksheet(id) }
                 if (open.value?.path == updated.path) {
                     loadBackdrop(open.value ?: updated)
@@ -4326,7 +4348,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val current = open.value?.path
         if (current != null) {
             val moved = remapPath(current, from, to)
-            if (moved != null) openPath(moved, force = true)
+            if (moved != null) openPath(moved, force = true, replacesChangedFile = true)
         }
         splitPath.value?.let { split ->
             remapPath(split, from, to)?.let { moved -> if (moved != split) loadSplit(moved) }
@@ -4789,7 +4811,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val famd = current?.let { path ->
                 if (path.endsWith(".famd", ignoreCase = true)) path else companionPath(path, ".famd")
             }
-            if (!dirty && current != null && famd != null && famd in outcome.second) openPath(current, force = true)
+            if (!dirty && current != null && famd != null && famd in outcome.second) openPath(current, force = true, replacesChangedFile = true)
         }
     }
 
@@ -5546,7 +5568,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 graph.engine.dismissConflict(conflict.copyPath)
                 graph.engine.notifyLocalChange()
                 refreshTree()
-                if (open.value?.path == conflict.path) openPath(conflict.path, force = true)
+                if (open.value?.path == conflict.path) openPath(conflict.path, force = true, replacesChangedFile = true)
             }
             message.value = messageText
         }

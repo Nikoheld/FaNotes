@@ -128,6 +128,30 @@ try {
   assert.equal(study.cardsDue, 3)
   assert.equal(study.cardsTotal, 6)
   assert.equal(study.subjects.find((row) => row.subject === 'Bio').cardsDue, 3)
+  // Night study 2: cloze spacing, term/plate cards in the stats gate, duplicate fronts keep their own schedules.
+  const spaced = 'Der Hund bellt laut.'
+  const hs = spaced.indexOf(' Hund ')
+  const padded = lib.clozeFromSelection(spaced, hs, hs + ' Hund '.length)
+  assert.equal(padded.front, 'Der […] bellt laut.', 'a selection with surrounding spaces keeps the gap spaced')
+  assert.equal(padded.back, 'Der Hund bellt laut.')
+  const tailSpace = lib.clozeFromSelection('Die Katze sitzt', 4, 'Die Katze '.length)
+  assert.equal(tailSpace.front, 'Die […] sitzt')
+  assert.equal(lib.hasStudyCards('# x'), false)
+  assert.equal(lib.hasStudyCards('## Lernfragen'), true)
+  assert.equal(lib.hasStudyCards('<!-- fanotes-cards-v1\n{}\n-->'), true)
+  const termNote = '```fanotes-term\n{"v":1,"terms":[{"id":"t1","term":"ATP","definition":"Energie"}]}\n```\n'
+  assert.equal(lib.hasStudyCards(termNote), true, 'a term block counts as study cards')
+  assert.equal(lib.hasStudyCards('```fanotes-plate\n{}\n```'), true)
+  assert.equal(lib.cardsFromMarkdown(termNote, now).length, 1)
+  const dup = '## Lernfragen\n\n<details><summary>Was?</summary>Eins</details>\n<details><summary>Was?</summary>Zwei</details>\n'
+  const dupCards = lib.cardsFromMarkdown(dup, now)
+  assert.equal(new Set(dupCards.map((c) => c.id)).size, 2, 'duplicate fronts get distinct ids')
+  const dupReviewed = lib.applyReview(dup, dupCards[1].id, 'good', now)
+  const dupAgain = lib.cardsFromMarkdown(dupReviewed, now)
+  assert.equal(new Set(dupAgain.map((c) => c.id)).size, 2, 'duplicate fronts keep distinct ids after a review')
+  assert.deepEqual(dupAgain.map((c) => c.reps), [0, 1], 'the schedule stays on the second duplicate')
+  assert.deepEqual(dupAgain.map((c) => c.back), ['Eins', 'Zwei'])
+  assert.deepEqual(dupAgain.map((c) => c.id), dupCards.map((c) => c.id), 'ids of existing duplicates do not change')
   console.log('flashcards ok')
 } finally {
   await server.close()
