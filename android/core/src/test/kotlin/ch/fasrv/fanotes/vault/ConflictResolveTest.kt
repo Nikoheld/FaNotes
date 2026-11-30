@@ -41,4 +41,28 @@ class ConflictResolveTest {
         assertTrue(io.exists("B (Konflikt Tab 2026-11-22 10-00).png"))
         assertContentEquals(byteArrayOf(1), io.read("B.png"))
     }
+
+    @Test
+    fun pendingEditsSurviveChoosingTheServerVersion() {
+        val io = vault()
+        io.write("A.md", "Server\n".encodeToByteArray())
+        io.write("A (Konflikt Tab 2026-11-22 10-00).md", "Lokal\n".encodeToByteArray())
+        val kept = resolveConflictKeepingPending(
+            io, "A.md", "A (Konflikt Tab 2026-11-22 10-00).md", "remote",
+            "Server\nneu getippt\n", java.time.Instant.parse("2026-11-22T10:05:00Z"), "Tab",
+        )
+        assertEquals("Server\n", io.read("A.md")!!.decodeToString())
+        assertFalse(io.exists("A (Konflikt Tab 2026-11-22 10-00).md"))
+        assertEquals("Server\nneu getippt\n", io.read(kept!!)!!.decodeToString())
+    }
+
+    @Test
+    fun noCopyIsWrittenWhenThereAreNoPendingEdits() {
+        val io = vault()
+        io.write("A.md", "Server\n".encodeToByteArray())
+        io.write("A (Konflikt Tab 2026-11-22 10-00).md", "Lokal\n".encodeToByteArray())
+        val at = java.time.Instant.parse("2026-11-22T10:05:00Z")
+        assertEquals(null, resolveConflictKeepingPending(io, "A.md", "A (Konflikt Tab 2026-11-22 10-00).md", "local", "Server\n", at, "Tab"))
+        assertEquals("Lokal\n", io.read("A.md")!!.decodeToString())
+    }
 }

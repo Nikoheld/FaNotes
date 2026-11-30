@@ -1169,9 +1169,18 @@ export const FileTree = memo(function FileTree({
                 <button
                   type="button"
                   className="file-tree__empty-subfolder"
+                  title="Unterordner anlegen"
                   onClick={(event) => createInFolder(entry, 'folder', event)}
                 >
-                  Unterordner anlegen
+                  + Ordner
+                </button>
+                <button
+                  type="button"
+                  className="file-tree__empty-subfolder"
+                  title="Notiz anlegen"
+                  onClick={(event) => createInFolder(entry, 'note', event)}
+                >
+                  + Notiz
                 </button>
               </li>
             )}
@@ -1291,6 +1300,12 @@ export const FileTree = memo(function FileTree({
               Erste Notiz erstellen
             </button>
           )}
+          {showRootActions && (
+            <button type="button" className="is-quiet" onClick={() => void Promise.resolve(onCreateFolder())}>
+              Ordner anlegen
+            </button>
+          )}
+          {showRootActions && <small className="file-tree__empty-hint">Strg+N neue Notiz · Strg+P Befehle · Dateien hierher ziehen</small>}
         </div>
       )}
 
