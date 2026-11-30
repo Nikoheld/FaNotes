@@ -5362,6 +5362,7 @@
   "Transparente Ebenen und weiche Unschärfe.": "Transparent layers and soft blur.",
   "transparenz blur unschärfe glass": "transparency blur blur glass",
   "Treffer": "Hit",
+  "Treffer anzeigen": "Show hits",
   "Trennlinie": "Divider line",
   "trifft zu": "applies",
   "TrOCR dekodiert lokal mit einem begrenzten Beam von zwei Pfaden, lädt Modell und WASM erst bei einer tatsächlichen Konvertierung und gibt Speicher nach Inaktivität wieder frei; Web-App und Desktop senden dabei keine Handschrift an einen Erkennungsdienst": "TrOCR decodes locally with a bounded two-path beam, loads the model and WASM only when a conversion is actually requested, and releases memory after inactivity; neither the web app nor the desktop app sends handwriting to a recognition service",
