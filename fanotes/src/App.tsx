@@ -187,6 +187,9 @@ import {
   rankSwitcherNotes,
   remapNoteHistory,
   remapPath,
+  remapPathKeys,
+  dropPathKeys,
+  pinsAfterExternalRemoval,
   CLOSED_TABS_LIMIT,
   closeTabSuccessor,
   preferredVaultNote,
@@ -2106,6 +2109,37 @@ export default function App({ startupBootstrap }: AppProps) {
         const nextTree = sync.accept(ticket, fetchedTree) ? fetchedTree : treeRef.current
         syncEngine.notifyLocalChange()
         const present = new Set(collectTreePaths(nextTree))
+        // Files that went away outside the app: their pins and tags go too, or a new note at the same path would inherit them.
+        const openPaths = new Set(tabsRef.current.map((tab) => tab.path))
+        const gone = (entryPath: string) => !present.has(entryPath) && !openPaths.has(entryPath) &&
+          (change.truncated || change.removed.some((removedPath) => entryPath === removedPath || entryPath.startsWith(`${removedPath}/`)))
+        if (pinnedNotesRef.current.some(gone)) {
+          updatePinnedNotes((current) => pinsAfterExternalRemoval(current, change.removed, present, openPaths, change.truncated))
+        }
+        if (Object.keys(tagIndexRef.current).some(gone)) {
+          setTagIndex((current) => {
+            const keep = Object.entries(current).filter(([entryPath]) => !gone(entryPath))
+            return keep.length === Object.keys(current).length ? current : Object.fromEntries(keep)
+          })
+        }
+        // Indexed notes that changed on disk (sync, another window): read them again; open tabs index their own text.
+        if (!change.truncated) {
+          const stale = change.changed.filter((entryPath) => entryPath in tagIndexRef.current && !openPaths.has(entryPath) && present.has(entryPath)).slice(0, 40)
+          if (stale.length) {
+            void Promise.all(stale.map(async (entryPath) => {
+              try { return [entryPath, parseNoteTags(await window.fanotes.readFile(entryPath))] as const } catch { return null }
+            })).then((results) => {
+              if (session !== vaultSessionGenerationRef.current) return
+              const fresh = results.filter((item): item is readonly [string, string[]] => item !== null)
+              if (!fresh.length) return
+              setTagIndex((current) => {
+                const next = { ...current }
+                for (const [entryPath, tags] of fresh) if (entryPath in next && !tabsRef.current.some((tab) => tab.path === entryPath)) next[entryPath] = tags
+                return next
+              })
+            })
+          }
+        }
         // A truncated change list must not silently drop entries: derive arrivals from the full tree.
         const addedPaths = change.truncated ? [...present] : change.added
         const arrived = addedPaths.filter((entryPath) => !known.has(entryPath) && present.has(entryPath) && !tabsRef.current.some((tab) => tab.path === entryPath))
@@ -2135,7 +2169,7 @@ export default function App({ startupBootstrap }: AppProps) {
         }
       }).catch(() => undefined)
     })
-  }, [toast])
+  }, [toast, updatePinnedNotes])
 
   // Opening a note in either pane clears its mark.
   useEffect(() => {
@@ -4448,12 +4482,12 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [refreshTree, toast])
 
-  const createDailyNote = useCallback(async (when?: Date) => {
+  const createDailyNoteNow = useCallback(async (when?: Date) => {
     const session = vaultSessionGenerationRef.current
     vaultStructureRevisionRef.current += 1
     try {
       const segments = normalizePath(settings.dailyNotesFolder || translateUiText('Tagesnotizen')).split('/').filter(Boolean)
-      const known = folderPaths(tree)
+      const known = folderPaths(treeRef.current)
       let folder = ''
       for (const segment of segments) {
         const candidate = folder ? `${folder}/${segment}` : segment
@@ -4467,7 +4501,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       const title = formatDate(settings.dateFormat || 'YYYY-MM-DD', when ?? new Date())
       const expectedPath = folder ? `${folder}/${title}.md` : `${title}.md`
-      if (filePaths(tree).has(expectedPath)) {
+      if (filePaths(treeRef.current).has(expectedPath)) {
         await openNote(expectedPath)
         if (session !== vaultSessionGenerationRef.current) return
         toast(`Tagesnotiz ${title} geöffnet.`, 'info')
@@ -4483,7 +4517,14 @@ export default function App({ startupBootstrap }: AppProps) {
     } catch (error) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Tagesnotiz konnte nicht erstellt werden.', 'error')
     }
-  }, [openNote, refreshTree, settings.dailyNotesFolder, settings.dateFormat, toast, tree])
+  }, [openNote, refreshTree, settings.dailyNotesFolder, settings.dateFormat, toast])
+  // Calls run one after the other, and each reads the newest tree: a double click opens the note the first call created.
+  const dailyNoteQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const createDailyNote = useCallback((when?: Date): Promise<void> => {
+    const run = dailyNoteQueueRef.current.then(() => createDailyNoteNow(when))
+    dailyNoteQueueRef.current = run.catch(() => undefined)
+    return run
+  }, [createDailyNoteNow])
 
   /** Ctrl+Shift+N: appends a to-do line to the root note "Inbox" (created when missing); an open Inbox tab takes it live. */
   const captureToInbox = useCallback(async (text: string): Promise<boolean> => {
@@ -4492,7 +4533,9 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!entry) return false
     try {
       const inboxPath = 'Inbox.md'
-      let current = latestNoteContent(inboxPath)
+      // An open Inbox hands its changes over in coalesced batches: flush the editor first so the last keystrokes are not overwritten.
+      const inboxOpen = tabsRef.current.some((tab) => tab.path === inboxPath)
+      let current = inboxOpen ? noteContentFlushed(inboxPath) : latestNoteContent(inboxPath)
       if (current === null && filePaths(treeRef.current).has(inboxPath)) current = await window.fanotes.readFile(inboxPath)
       if (current === null) {
         const created = await window.fanotes.createNote(undefined, 'Inbox')
@@ -4500,7 +4543,7 @@ export default function App({ startupBootstrap }: AppProps) {
         await window.fanotes.writeFile(created.relativePath, appendCapture('', entry, 'Inbox'))
         vaultStructureRevisionRef.current += 1
         await refreshTree()
-      } else if (tabsRef.current.some((tab) => tab.path === inboxPath)) {
+      } else if (inboxOpen) {
         updateContentFor(inboxPath, appendCapture(current, entry, 'Inbox'))
       } else {
         await window.fanotes.writeFile(inboxPath, appendCapture(current, entry, 'Inbox'))
@@ -4511,7 +4554,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Der Posteingang konnte nicht gespeichert werden.', 'error')
       return false
     }
-  }, [latestNoteContent, refreshTree, toast, updateContentFor])
+  }, [latestNoteContent, noteContentFlushed, refreshTree, toast, updateContentFor])
 
   /** Opens "Verschieben nach …" for entries that can move (flushes nothing itself; moveEntry saves first). */
   const openMoveTo = useCallback((paths: string[]) => {
@@ -4588,6 +4631,11 @@ export default function App({ startupBootstrap }: AppProps) {
     setNoteHistory(nextHistory)
     closedTabsRef.current = closedTabsRef.current.map((path) => remapPath(path, from, to) ?? path)
     updatePinnedNotes((current) => current.map((path) => remapPath(path, from, to) ?? path))
+    // The tag index follows the file; otherwise the old tags would stay behind and a new note at the old path would inherit them.
+    for (const [timerPath, timer] of [...tagIndexTimers.current]) {
+      if (timerPath === from || timerPath.startsWith(`${from}/`)) { window.clearTimeout(timer); tagIndexTimers.current.delete(timerPath) }
+    }
+    setTagIndex((current) => remapPathKeys(current, from, to))
   }, [updatePinnedNotes])
 
   const forgetWorkspacePaths = useCallback((path: string) => {
@@ -4598,6 +4646,10 @@ export default function App({ startupBootstrap }: AppProps) {
     closedTabsRef.current = closedTabsRef.current.filter((entry) => entry !== path && !entry.startsWith(`${path}/`))
     // A pin must not outlive its note: a new note with the same path would otherwise show up pinned.
     updatePinnedNotes((current) => current.filter((entry) => entry !== path && !entry.startsWith(`${path}/`)))
+    for (const [timerPath, timer] of [...tagIndexTimers.current]) {
+      if (timerPath === path || timerPath.startsWith(`${path}/`)) { window.clearTimeout(timer); tagIndexTimers.current.delete(timerPath) }
+    }
+    setTagIndex((current) => dropPathKeys(current, path))
   }, [updatePinnedNotes])
 
   const renameEntry = useCallback(async (path: string, nextName: string) => {
