@@ -108,7 +108,7 @@ export function StudyOverview({
           <section className="study-panel">
             <h3>Fächer</h3>
             <div className="study-subjects">
-              {overview.subjects.length === 0 && <p>Noch keine Seitenstatistik.</p>}
+              {overview.subjects.length === 0 && <p>Noch keine Seitenstatistik. Öffne eine Notiz in einem Fach, dann erscheint hier die Lernzeit.</p>}
               {overview.subjects.map((row) => (
                 <div key={row.subject}>
                   <b>{row.subject}</b>
