@@ -82,7 +82,9 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
@@ -125,6 +127,7 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -790,6 +793,7 @@ fun FaNotesScreen(
             "tab-next" -> model.cycleTabs(1)
             "tab-prev" -> model.cycleTabs(-1)
             "close-tab" -> model.closeCurrentTab()
+            "close-all-tabs" -> model.closeTabs("all")
             "palette" -> model.showPalette(notes = false)
             "back" -> dispatchCommandPlatform(context, model, model.performDesktopCommand("nav-back"), onImportPdf, onImportSheet, onExportPdf, onDownload, ::revealOpenNote)
             "forward" -> dispatchCommandPlatform(context, model, model.performDesktopCommand("nav-forward"), onImportPdf, onImportSheet, onExportPdf, onDownload, ::revealOpenNote)
@@ -1087,11 +1091,18 @@ fun FaNotesScreen(
         androidx.activity.compose.BackHandler(enabled = drawerShown || panels.inspectorOverlay) {
             if (drawerShown) model.setDrawerOpen(false) else model.toggleInspector()
         }
+        val treeSortMode = ch.fasrv.fanotes.vault.treeSortMode(desk["tree-sort"])
         val sidebarPane: @Composable (Modifier) -> Unit = { paneModifier ->
                 CompositionLocalProvider(LocalNewPaths provides ch.fasrv.fanotes.vault.withParentFolders(newPaths)) {
                 VaultPane(
                     modifier = paneModifier,
-                    tree = filterVaultByTag(tree, tagFilter, tagIndex),
+                    tree = remember(tree, tagFilter, tagIndex, treeSortMode) {
+                        ch.fasrv.fanotes.vault.sortVaultTree(filterVaultByTag(tree, tagFilter, tagIndex), treeSortMode)
+                    },
+                    treeSort = treeSortMode,
+                    onToggleTreeSort = {
+                        model.updateDesk("tree-sort", if (treeSortMode == ch.fasrv.fanotes.vault.TREE_SORT_MODIFIED) "name" else ch.fasrv.fanotes.vault.TREE_SORT_MODIFIED)
+                    },
                     tags = collectVaultTags(tagIndex.values.map { noteTags -> noteTags.joinToString(" ") { "#$it" } }),
                     tagFilter = tagFilter,
                     onToggleTag = { model.toggleTagFilter(it) },
@@ -1941,6 +1952,8 @@ private fun VaultPane(
     rowHeightDp: Int? = null,
     radiusDp: Int = 10,
     onCollapse: () -> Unit = {},
+    treeSort: String = "name",
+    onToggleTreeSort: () -> Unit = {},
 ) {
     Column(modifier.background(MaterialTheme.colorScheme.surface)) {
         Row(
@@ -1970,6 +1983,17 @@ private fun VaultPane(
                 letterSpacing = ch.fasrv.fanotes.desk.SIDEBAR_VAULT_TRACKING.em,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_GAP_DP.dp)) {
+                val byRecency = treeSort == ch.fasrv.fanotes.vault.TREE_SORT_MODIFIED
+                SidebarIconButton(
+                    ui(if (byRecency) "Sortierung: zuletzt geändert zuerst. Klicken für Name (A–Z)." else "Sortierung: Name (A–Z). Klicken für zuletzt geändert zuerst."),
+                    onToggleTreeSort,
+                ) {
+                    Icon(
+                        if (byRecency) Icons.Filled.Schedule else Icons.Filled.SortByAlpha,
+                        contentDescription = null,
+                        modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_ICON_DP.dp),
+                    )
+                }
                 SidebarIconButton("Seitenleiste einklappen", onCollapse) {
                     Icon(Icons.Filled.Menu, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_ICON_DP.dp))
                 }
@@ -2075,6 +2099,12 @@ private fun VaultPane(
                 .focusable()
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (renamingPath == null && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && Character.isLetterOrDigit(event.utf16CodePoint)) {
+                        // Type-ahead: a letter jumps to the next visible row that starts with it.
+                        val hit = ch.fasrv.fanotes.desk.treeTypeAhead(tree.map { it.toTreeKey() }, expanded, treeFocus, event.utf16CodePoint.toChar())
+                        if (hit != null) treeFocus = hit
+                        return@onPreviewKeyEvent hit != null
+                    }
                     val command = when (event.key) {
                         Key.DirectionDown -> "down"
                         Key.DirectionUp -> "up"
@@ -3346,7 +3376,7 @@ private fun NotePage(
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (ch.fasrv.fanotes.desk.editorMenuHasHeader(editorMenu, noteKind == NoteKind.PDF)) Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         ch.fasrv.fanotes.desk.ChromeText.ui(
                             when (editorMenu) {

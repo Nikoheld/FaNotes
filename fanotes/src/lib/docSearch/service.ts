@@ -207,6 +207,8 @@ class DocSearchService {
     this.osExclusions = key
     if (!this.osEnabled) return
     this.osSent.clear()
+    // osSent no longer knows what was written, so a note deleted from now on is only found by a full prune.
+    this.osPruned = false
     this.scheduleOsSync(1500)
   }
 

@@ -4185,7 +4185,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun closeTabs(scope: String, anchor: String? = open.value?.path) {
-        val path = anchor ?: return
+        // "all" needs no anchor: every tab that is not pinned goes, and the closed set can be reopened one by one.
+        val path = anchor?.takeIf { it in openTabs.value } ?: (if (scope == "all") openTabs.value.firstOrNull() else null) ?: return
         if (path !in openTabs.value) return
         val tabs = openTabs.value.map { DeskTab(it, it in pinnedTabs.value) }
         tabsToClose(tabs, path, scope).forEach { closeTab(it) }

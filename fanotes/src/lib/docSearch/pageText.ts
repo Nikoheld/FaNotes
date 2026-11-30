@@ -15,6 +15,11 @@ export const PAGE_TEXT_MAX_PAGES = 2000
 export const PAGE_TEXT_MAX_PAGE_CHARS = 6000
 /** Longest `fullText` of one page (additive field; older readers ignore it and use `text`, the first 6000 characters). */
 export const PAGE_TEXT_MAX_FULL_CHARS = 120_000
+/**
+ * An OCR page whose first chunk is at least this long may have been cut at the 6000 character cap (chunks end at a
+ * line or word break, never earlier than 60% of the cap). Without `fullText` or `textComplete` such a page is not trusted.
+ */
+export const PAGE_TEXT_NEAR_CAP_CHARS = Math.floor(PAGE_TEXT_MAX_PAGE_CHARS * 0.6)
 export const PAGE_TEXT_MAX_BYTES = 4 * 1024 * 1024
 export const PAGE_TEXT_MAX_DOCUMENT_BYTES = 96 * 1024 * 1024
 
@@ -42,6 +47,8 @@ export type PageTextPage = {
   text: string
   /** The whole page text, only present when it is longer than `text`. Additive: older readers ignore it. */
   fullText?: string
+  /** True when `text` (or `fullText`) is the whole page, so a reader must not run OCR again for a page that ends near the 6000 character cap. Additive. */
+  textComplete?: boolean
   /** 0–1 engine confidence for OCR pages, when the engine reports one. */
   confidence?: number
   /** Clockwise degrees the page image was turned before OCR (0, 90, 180, 270). */
@@ -108,6 +115,7 @@ export const sanitizePageTextRecord = (value: unknown): PageTextRecord | null =>
     if (typeof page.text !== 'string' || page.text.length > PAGE_TEXT_MAX_PAGE_CHARS) return null
     // A malformed `fullText` is dropped (the page keeps its `text`) instead of rejecting the whole record.
     const fullText = typeof page.fullText === 'string' && page.fullText.length > page.text.length && page.fullText.length <= PAGE_TEXT_MAX_FULL_CHARS && page.fullText.startsWith(page.text) ? page.fullText : undefined
+    const textComplete = page.textComplete === true ? true : undefined
     if (page.confidence !== undefined && (typeof page.confidence !== 'number' || !(page.confidence >= 0 && page.confidence <= 1))) return null
     if (page.rotation !== undefined && !ROTATIONS.has(page.rotation as number)) return null
     if (page.reason !== undefined && (typeof page.reason !== 'string' || page.reason.length > 120)) return null
@@ -117,6 +125,7 @@ export const sanitizePageTextRecord = (value: unknown): PageTextRecord | null =>
       status: page.status as PageTextStatus,
       text: page.text,
       ...(fullText !== undefined ? { fullText } : {}),
+      ...(textComplete ? { textComplete } : {}),
       ...(page.confidence !== undefined ? { confidence: page.confidence as number } : {}),
       ...(page.rotation !== undefined ? { rotation: page.rotation as PageTextPage['rotation'] } : {}),
       ...(page.reason !== undefined ? { reason: page.reason as string } : {}),
@@ -198,3 +207,11 @@ export const buildPageTextRecord = (input: {
 
 /** The most complete text a record holds for a page. */
 export const pageTextOf = (page: Pick<PageTextPage, 'text' | 'fullText'>) => page.fullText ?? page.text
+
+/**
+ * True when a reader cannot know it holds the whole text of an OCR page: the text ends near the cap and the record
+ * carries neither `fullText` nor `textComplete` (written before long pages were kept whole). Such a page is recognised once more.
+ */
+export const ocrPageTextMayBeCut = (page: Pick<PageTextPage, 'text' | 'fullText' | 'textComplete'> | { text: string; fullText?: undefined; textComplete?: undefined }) => (
+  page.fullText === undefined && page.textComplete !== true && page.text.length >= PAGE_TEXT_NEAR_CAP_CHARS
+)
