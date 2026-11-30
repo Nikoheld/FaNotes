@@ -36,7 +36,10 @@ assert.equal(md.openableNoteTextLink('file:///etc/passwd'), null)
 assert.equal(md.openableNoteTextLink('Notiz.md'), null)
 
 const { NoteTextFieldMarkdown } = await server.ssrLoadModule('/src/components/NoteTextFieldMarkdown.tsx')
-const render = (text) => renderToStaticMarkup(createElement(NoteTextFieldMarkdown, { text, onToggleTask: () => {}, onOpenLink: () => {} }))
+const renderRaw = (text) => renderToStaticMarkup(createElement(NoteTextFieldMarkdown, { text, onToggleTask: () => {}, onOpenLink: () => {} }))
+// The source markers for click-to-caret are checked on their own below.
+const MARKER = /<span data-md-from="(\d+)" data-md-to="(\d+)">([^<]*)<\/span>/gu
+const render = (text) => renderRaw(text).replace(MARKER, '$3')
 
 const html = render([
   '# Titel',
@@ -71,6 +74,40 @@ assert.match(legacy, /&lt;b&gt;nicht fett&lt;\/b&gt; &amp; 3 &lt; 4/u, 'raw HTML
 const unsafe = render('[x](javascript:alert(1)) ![bild](https://example.org/a.png)')
 assert.doesNotMatch(unsafe, /javascript:/u)
 assert.doesNotMatch(unsafe, /<img/u, 'text boxes never load images')
+
+// Click-to-caret: every shown piece of text knows its place in the source.
+const caret = await server.ssrLoadModule('/src/lib/noteTextCaret.ts')
+/** Source caret for a click in front of `needle[at]`, in the shown piece that holds `needle`. */
+const caretIn = (source, needle, at) => {
+  for (const [, from, to, shown] of renderRaw(source).matchAll(MARKER)) {
+    const text = shown.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
+    const index = text.indexOf(needle)
+    if (index >= 0) return caret.noteTextSourceCaret(source, Number(from), Number(to), text, index + at)
+  }
+  assert.fail(`not shown: ${needle}`)
+}
+const expectCaret = (source, needle, at, before) => {
+  const expected = source.indexOf(before)
+  assert.ok(expected >= 0, before)
+  assert.equal(caretIn(source, needle, at), expected, `caret for ${needle}+${at} in ${JSON.stringify(source)}`)
+}
+expectCaret('Erste Zeile\nZweite Zeile', 'Zweite', 3, 'ite Z')
+expectCaret('Erste Zeile\nZweite Zeile', 'Zweite', 0, 'Zweite')
+expectCaret('# Titel\n\nEin **fettes** Wort', 'fettes', 2, 'ttes')
+expectCaret('- [ ] offen\n- [x] erledigt', 'erledigt', 2, 'ledigt')
+// neither a link address nor an entity name may catch the letters that follow it
+assert.equal(caretIn('Ein [Link](https://example.org/Wort) Wort', ' Wort', 3), 'Ein [Link](https://example.org/Wort) Wo'.length)
+expectCaret('a\\*b und mehr', 'mehr', 1, 'ehr')
+expectCaret('a &lt; b <c> Ende', 'Ende', 2, 'de')
+assert.equal(caretIn('x &amp; amp', ' amp', 2), 'x &amp; a'.length)
+expectCaret('> eins\n> zwei', 'zwei', 0, 'zwei')
+expectCaret('H<sub>2</sub>O ist nass', 'nass', 1, 'ass')
+expectCaret('H<sub>23</sub>O', '23', 1, '3</sub>')
+expectCaret('Text `code hier` Ende', 'code hier', 5, 'hier')
+expectCaret('```js\njs = 1\nzwei\n```', 'zwei', 2, 'ei\n')
+expectCaret('> ```\n> eins\n> zwei\n> ```', 'zwei', 0, 'zwei')
+assert.match(renderRaw('davor $x^2$ danach'), /<span data-md-from="6" data-md-to="11" data-md-math=""><span class="katex">/u, 'a formula keeps its source range')
+assert.match(renderRaw('$$\nx^2\n$$'), /<div data-md-from="0" data-md-to="9" data-md-math="">/u)
 console.log('text box markdown logic ok')
 
 // ---- Part 2: browser -----------------------------------------------------
@@ -222,8 +259,85 @@ try {
   assert.equal(exported.bullet, 'disc')
   assert.equal(exported.task, 'none')
 
-  // a reload keeps the Markdown and shows it rendered
+  // a click puts the caret where the text was clicked, not at the end
+  const clickable = [
+    '# Grosser Titel',
+    'Ein **fettes** Wort und noch einiges mehr',
+    'Zweite Zeile mit [Link](https://example.org) dahinter',
+    '',
+    '- [x] Aufgabe',
+    '',
+    '$x^2 + y^2$',
+    '',
+    'Schluss',
+  ].join('\n')
+  await page.locator('textarea[data-note-text-field]').fill(clickable)
   await page.keyboard.press('Escape')
+  await settle()
+  /** Viewport point in front of `needle[at]` in the rendered box. */
+  const pointOf = (needle, at) => page.evaluate(([needle, at]) => {
+    const view = document.querySelector('.note-text-field-render')
+    const walker = document.createTreeWalker(view, NodeFilter.SHOW_TEXT)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const index = node.textContent.indexOf(needle)
+      if (index < 0) continue
+      const range = document.createRange()
+      range.setStart(node, index + at)
+      range.setEnd(node, index + at + 1)
+      const rect = range.getBoundingClientRect()
+      return { x: rect.left + 1, y: rect.top + rect.height / 2 }
+    }
+    return null
+  }, [needle, at])
+  const clickCaret = async (point) => {
+    assert.ok(point, 'the clicked text is shown')
+    await page.mouse.click(point.x, point.y)
+    await settle()
+    const result = await page.evaluate(() => {
+      const area = document.querySelector('textarea[data-note-text-field]')
+      return { focused: document.activeElement === area, start: area.selectionStart, end: area.selectionEnd }
+    })
+    assert.equal(result.focused, true, 'the click opens the editor')
+    assert.equal(result.start, result.end, 'a plain caret, nothing selected')
+    await page.keyboard.press('Escape')
+    await settle()
+    return result.start
+  }
+  const checkClicks = async (label) => {
+    for (const [needle, at, before] of [
+      ['Grosser Titel', 8, 'Titel'],
+      ['fettes', 3, 'tes**'],
+      ['einiges', 0, 'einiges'],
+      ['Zweite', 2, 'eite'],
+      ['dahinter', 5, 'ter\n'],
+      ['Aufgabe', 3, 'gabe'],
+      ['Schluss', 4, 'uss'],
+    ]) {
+      assert.equal(await clickCaret(await pointOf(needle, at)), clickable.indexOf(before), `${label}: caret in ${needle}`)
+    }
+  }
+  await checkClicks('100 %')
+  // beside the end of a line: the caret goes to the end of that line
+  const lineEnd = await pointOf('Aufgabe', 6)
+  const box = await page.locator('.note-text-field-render').boundingBox()
+  assert.equal(await clickCaret({ x: box.x + box.width - 24, y: lineEnd.y }), clickable.indexOf('Aufgabe') + 'Aufgabe'.length, 'blank space right of a line')
+  const formula = await page.locator('.note-text-field-render .katex-html').boundingBox()
+  assert.equal(await clickCaret({ x: formula.x + 2, y: formula.y + formula.height / 2 }), clickable.indexOf('$x'), 'left half of a formula')
+  assert.equal(await clickCaret({ x: formula.x + formula.width - 2, y: formula.y + formula.height / 2 }), clickable.indexOf('2$') + 2, 'right half of a formula')
+  // zoomed sheet
+  const widthBefore = box.width
+  await page.mouse.move(box.x + 20, box.y + 20)
+  await page.keyboard.down('Control')
+  await page.mouse.wheel(0, -240)
+  await page.keyboard.up('Control')
+  await settle(1500)
+  const zoomed = await page.locator('.note-text-field-render').boundingBox()
+  assert.ok(zoomed.width > widthBefore * 1.05, `the sheet zoomed in (${widthBefore} -> ${zoomed.width})`)
+  await page.locator('.note-text-field-render').scrollIntoViewIfNeeded()
+  await settle()
+  await checkClicks('zoomed')
+
+  // a reload keeps the Markdown and shows it rendered
   await settle(1500)
   await page.reload({ waitUntil: 'domcontentloaded' })
   await page.waitForSelector('.file-tree__entry-button', { timeout: 90_000 })
