@@ -7810,12 +7810,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreignStepsRef.current.set(redoEntry, foreignStep)
       foreignEraseRef.current?.undo(foreignStep)
     }
-    strokesRef.current = snapshotStrokes(previous)
-    // The step changed the strokes under the selection: its indexes no longer point at the same strokes.
-    selectedStrokeIndexesRef.current = []
+    // Ends the nudge burst (the next nudge gets its own undo step) and drops the lasso selection.
     nudgeBurstRef.current = false
     window.clearTimeout(nudgeBurstTimerRef.current)
     setLassoIndexes([])
+    strokesRef.current = snapshotStrokes(previous)
+    // The step changed the strokes under the selection: its indexes no longer point at the same strokes.
+    selectedStrokeIndexesRef.current = []
     selectionOriginRef.current = null
     selectionMovedRef.current = false
     setSelectionRect(null)
@@ -7855,11 +7856,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreignStepsRef.current.set(undoEntry, foreignStep)
       foreignEraseRef.current?.redo(foreignStep)
     }
-    strokesRef.current = snapshotStrokes(next)
-    selectedStrokeIndexesRef.current = []
+    // Ends the nudge burst (the next nudge gets its own undo step) and drops the lasso selection.
     nudgeBurstRef.current = false
     window.clearTimeout(nudgeBurstTimerRef.current)
     setLassoIndexes([])
+    strokesRef.current = snapshotStrokes(next)
+    selectedStrokeIndexesRef.current = []
     selectionOriginRef.current = null
     selectionMovedRef.current = false
     setSelectionRect(null)
