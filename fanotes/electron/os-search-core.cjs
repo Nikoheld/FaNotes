@@ -8,6 +8,7 @@
 
 const crypto = require('node:crypto')
 const path = require('node:path')
+const { foldPath, parseExclusionList } = require('./exclusion-list.cjs')
 
 const SIDECAR_EXTENSION = '.fnsearch'
 const SIDECAR_MAGIC = 'FaNotes search sidecar v1'
@@ -131,19 +132,11 @@ const foldBase = (text) => String(text ?? '').normalize('NFKD').replace(/\p{M}+/
 const fold = (text) => foldBase(text).replace(/(?<=[aou])e/gu, '')
 const tokenize = (text) => fold(text).split(/[^\p{L}\p{N}]+/u).filter(Boolean)
 
-const parseExcluded = (value) => {
-  const list = Array.isArray(value) ? value : String(value ?? '').split(/[\n\r,;]+/u)
-  const out = []
-  for (const entry of list) {
-    const clean = String(entry).trim().replaceAll('\\', '/').replace(/^\/+|\/+$/gu, '')
-    if (clean && !clean.includes('\0') && !clean.split('/').some((segment) => segment === '..' || segment === '.')) out.push(clean.toLowerCase())
-  }
-  return out
-}
+const parseExcluded = (value, options) => parseExclusionList(value, options)
 
 /** `excluded` is the output of parseExcluded. */
 const isExcludedPath = (notePath, excluded) => {
-  const lower = String(notePath).toLowerCase()
+  const lower = foldPath(notePath)
   return excluded.some((entry) => lower === entry || lower.startsWith(`${entry}/`))
 }
 

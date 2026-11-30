@@ -48,6 +48,9 @@ try {
   assert.equal(folders.pathIsSyncExcluded('Physik/Buch/1.pdf', ['Physik/Buch']), true)
   assert.equal(folders.pathIsSyncExcluded('Physik/Notiz.md', ['Physik/Buch']), false)
   assert.equal(folders.toggleSyncPrefix('Physik/Buch', 'Physik/Buch'), '')
+  assert.deepEqual(folders.syncPrefixesFromSetting('Latein, Griechisch\nPhysik'), ['Latein, Griechisch', 'Latein', 'Griechisch', 'Physik'])
+  assert.equal(folders.pathIsSyncExcluded('U\u0308nter/a.md', ['\u00dcnter']), true)
+  assert.equal(folders.toggleSyncPrefix('Latein, Griechisch', 'Physik'), 'Latein, Griechisch\nPhysik')
 
   const engine = await load('/src/lib/sync/engine.ts')
   assert.equal(engine.isSyncablePath('.fanotes/recognition-model.json'), false)

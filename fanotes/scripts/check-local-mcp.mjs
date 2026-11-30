@@ -31,7 +31,7 @@ await vite.close()
 const famd = require('../electron/famd.cjs')
 const { createLocalMcpServer } = require('../electron/local-mcp.cjs')
 const { contextFromConfigFile, createHttpTransport, loadTokenStore, regenerateToken } = require('../electron/local-mcp-transport.cjs')
-const { createVault } = require('../electron/local-mcp-vault.cjs')
+const { createVault, normalizeExcluded } = require('../electron/local-mcp-vault.cjs')
 const { createLocalMcpHost, syncMcpRuntime } = require('../electron/local-mcp-host.cjs')
 const net = require('node:net')
 
@@ -729,6 +729,39 @@ try {
     for (let index = 0; index < 25; index += 1) last = (await httpPost(port, { body: rpc('ping'), headers: { Authorization: 'Bearer nope' } })).status
     assert.equal(last, 429)
     assert.equal((await httpPost(port, { body: rpc('ping'), headers: auth() })).status, 200, 'a valid token is never throttled')
+  })
+  await check('regression: exclusion lines, NFC names, stem companions and the token hint', async () => {
+    const root = join(base, 'excl-vault')
+    const fromRoot = (excluded) => createVault({ root, excluded })
+    for (const folder of ['Latein, Griechisch', 'Latein', 'Griechisch', 'Privat', 'Ünter', 'Neu']) mkdirSync(join(root, folder), { recursive: true })
+    for (const folder of ['Latein, Griechisch', 'Latein', 'Griechisch', 'Privat']) writeFileSync(join(root, folder, 'x.md'), '# x\n')
+    // MC1: an existing folder with a comma in its name is ONE folder; Latein and Griechisch stay visible.
+    const paths = async (vaultForTest) => (await vaultForTest.listNotes({})).notes.map((note) => note.path).sort()
+    assert.deepEqual(await paths(fromRoot('Latein, Griechisch')), ['Griechisch/x.md', 'Latein/x.md', 'Privat/x.md'])
+    // Without such a folder the line is split as before (and also excluded whole).
+    assert.deepEqual(await paths(fromRoot('Latein; Privat')), ['Griechisch/x.md', 'Latein, Griechisch/x.md'])
+    assert.deepEqual(normalizeExcluded('A, B\nC', root), ['a, b', 'a', 'b', 'c'])
+    // MC2: NFD and NFC spellings match each other on both sides.
+    const nfd = 'U\u0308nter'
+    assert.deepEqual(normalizeExcluded(nfd), ['\u00fcnter'])
+    const nfcVault = fromRoot(nfd)
+    await assert.rejects(nfcVault.noteContent('\u00dcnter/a.md'), /not found/u)
+    // MC3: create_note refuses next to a same-stem handwriting note or PDF.
+    const writer = fromRoot('')
+    writeFileSync(join(root, 'Neu', 'Zeichnung.famd'), '{}')
+    writeFileSync(join(root, 'Neu', 'Skript.pdf'), '%PDF')
+    for (const name of ['Neu/Zeichnung.md', 'Neu/zeichnung.markdown', 'Neu/Skript.md']) {
+      await assert.rejects(writer.createNote({ path: name, content: 'x' }), (error) => error.code === 'conflict', name)
+      assert.ok(!existsSync(join(root, name)))
+    }
+    assert.equal((await writer.createNote({ path: 'Neu/Frei.md', content: 'x' })).created, true)
+    // MC4: the token hint carries the prefix and the length only.
+    const hostForHint = createLocalMcpHost({ userData: join(base, 'hint-data'), getState: () => ({ settings: SETTINGS, vaultPath: vault }) })
+    const info = await hostForHint.info()
+    const token = loadTokenStore(join(base, 'hint-data')).token
+    assert.ok(token && info.httpTokenHint.startsWith('fnmcp_'), info.httpTokenHint)
+    assert.ok(!info.httpTokenHint.includes(token.slice(-4)), 'no token characters beyond the fixed prefix')
+    assert.match(info.httpTokenHint, /\(\d+\)$/u)
   })
 } finally {
   await transport.close()

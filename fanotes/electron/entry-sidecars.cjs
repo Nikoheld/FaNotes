@@ -8,14 +8,17 @@ const path = require('node:path')
 
 const NAME = /^[a-f0-9]{32}\.json$/u
 
-/** `[{ file, name, record }]` for every sidecar whose path is `fromPath` or below it. */
-async function listSidecars(root, directoryName, store, fromPath) {
+/**
+ * `[{ file, name, record }]` for every sidecar whose path is `fromPath` or below it. With `{ exact: true }`
+ * (a single file) only the sidecar named by `store.sidecarName(fromPath)` is read instead of the whole directory.
+ */
+async function listSidecars(root, directoryName, store, fromPath, { exact = false } = {}) {
   const directory = path.join(root, '.fanotes', directoryName)
   let names
   try {
     const info = await fsp.lstat(directory)
     if (!info.isDirectory() || info.isSymbolicLink()) return []
-    names = await fsp.readdir(directory)
+    names = exact ? [store.sidecarName(fromPath)] : await fsp.readdir(directory)
   } catch {
     return []
   }
@@ -28,7 +31,7 @@ async function listSidecars(root, directoryName, store, fromPath) {
       if (!info.isFile() || info.isSymbolicLink() || info.size > store.MAX_BYTES) continue
       const record = store.sanitize(JSON.parse(await fsp.readFile(file, 'utf8')))
       if (!record) continue
-      if (record.path !== fromPath && !record.path.startsWith(`${fromPath}/`)) continue
+      if (record.path !== fromPath && (exact || !record.path.startsWith(`${fromPath}/`))) continue
       found.push({ file, name, record })
     } catch { /* unreadable sidecars are skipped */ }
   }

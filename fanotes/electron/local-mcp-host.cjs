@@ -16,7 +16,7 @@ const { normalizeExcluded } = require('./local-mcp-vault.cjs')
 // user data, where a client can point at it (and the path survives updates of the AppImage).
 const MCP_RUNTIME_FILES = [
   'fanotes-mcp.cjs', 'local-mcp.cjs', 'local-mcp-transport.cjs', 'local-mcp-vault.cjs', 'local-mcp-host.cjs',
-  'german-search.cjs', 'fs-retry.cjs', 'famd.cjs', 'famdV2.mjs', 'famdPack.mjs', 'noteAnnotation.mjs',
+  'german-search.cjs', 'fs-retry.cjs', 'exclusion-list.cjs', 'note-companions.cjs', 'famd.cjs', 'famdV2.mjs', 'famdPack.mjs', 'noteAnnotation.mjs', 'officeSource.mjs',
 ]
 
 /** Copies the stdio server files to `<userData>/mcp`; returns the entry path, or '' when that failed. */
@@ -47,7 +47,7 @@ const createLocalMcpHost = ({ userData, getState, packaged = false, execPath = p
         enabled: state.settings.mcpEnabled === true && Boolean(state.vaultPath),
         writeAccess: state.settings.mcpWriteAccess === true,
         vaultPath: state.vaultPath ?? '',
-        excludedFolders: normalizeExcluded(state.settings.mcpExcludedFolders),
+        excludedFolders: normalizeExcluded(state.settings.mcpExcludedFolders, state.vaultPath),
       }
     },
   })
@@ -103,7 +103,7 @@ const createLocalMcpHost = ({ userData, getState, packaged = false, execPath = p
       httpRunning: running !== null,
       httpUrl: `http://127.0.0.1:${running ?? store.port}/mcp`,
       // The token itself never leaves the main process through info(); see revealToken().
-      httpTokenHint: store.token ? `${store.token.slice(0, 6)}…${store.token.slice(-4)}` : '',
+      httpTokenHint: store.token ? `${store.token.slice(0, 6)}… (${store.token.length})` : '',
       httpError: lastError,
       stdio: {
         packaged,

@@ -8,28 +8,37 @@ const cleanPrefix = (value: string) => value
   .replace(/\/+$/u, '')
   .trim()
 
-/** Newline- or comma-separated vault folders, such as `Physik/Buch`. */
+const validPrefix = (prefix: string) => Boolean(prefix) && prefix.length <= 480 && !prefix.split('/').some((segment) => !segment || segment === '.' || segment === '..')
+
+/**
+ * One vault folder per line, such as `Physik/Buch`. Older versions also split on commas, so a line with a comma
+ * is ambiguous ("Latein, Griechisch" may be one folder or two): it is kept local as a whole AND split, so a
+ * folder the user meant to keep on this device never syncs by accident.
+ */
 export const syncPrefixesFromSetting = (value: unknown): string[] => {
   if (typeof value !== 'string') return []
   const seen = new Set<string>()
-  for (const part of value.split(/[\n,]/u)) {
-    const prefix = cleanPrefix(part)
-    if (!prefix || prefix.length > 480 || prefix.split('/').some((segment) => !segment || segment === '.' || segment === '..')) continue
-    seen.add(prefix)
+  const add = (raw: string) => {
+    const prefix = cleanPrefix(raw).normalize('NFC')
+    if (validPrefix(prefix)) seen.add(prefix)
+  }
+  for (const line of value.split(/[\n\r]+/u)) {
+    add(line)
+    if (line.includes(',')) for (const part of line.split(',')) add(part)
   }
   return [...seen].slice(0, 80)
 }
 
 export const pathIsSyncExcluded = (path: string, prefixes: readonly string[]) => {
-  const normalized = path.replace(/\\/gu, '/')
+  const normalized = path.replace(/\\/gu, '/').normalize('NFC')
   return prefixes.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`))
 }
 
+/** Adds or removes one folder line; the other lines stay as the user typed them. */
 export const toggleSyncPrefix = (value: string, folder: string) => {
-  const prefixes = syncPrefixesFromSetting(value)
-  const next = cleanPrefix(folder)
-  if (!next) return prefixes.join('\n')
-  const without = prefixes.filter((prefix) => prefix !== next)
-  const list = without.length === prefixes.length ? [...without, next] : without
-  return list.join('\n')
+  const next = cleanPrefix(folder).normalize('NFC')
+  const lines = String(value ?? '').split(/[\n\r]+/u).filter((line) => cleanPrefix(line))
+  if (!next) return lines.join('\n')
+  const without = lines.filter((line) => cleanPrefix(line).normalize('NFC') !== next)
+  return (without.length === lines.length ? [...without, next] : without).join('\n')
 }

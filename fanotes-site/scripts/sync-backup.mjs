@@ -1,11 +1,13 @@
 // Copy the FaNotes sync store without reading the notes. The blobs are already
 // ciphertext. A backup is a directory of those bytes, and rotation never deletes
 // the newest copy. Restore refuses to write onto the live store.
-import { cp, mkdir, readdir, rm, stat } from 'node:fs/promises'
+import { cp, mkdir, readdir, rename, rm, stat } from 'node:fs/promises'
 import { resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const STAMP = /^\d{8}T\d{6}Z$/u
+// A copy in progress. Never counted by retention or the backup status (STAMP does not match it).
+const PARTIAL = /^\d{8}T\d{6}Z\.partial$/u
 
 export const backupStamp = (date = new Date()) => date.toISOString().replace(/[-:]/gu, '').replace(/\.\d{3}Z$/u, 'Z')
 
@@ -19,6 +21,13 @@ export const listBackups = async (dest) => {
   let names = []
   try { names = await readdir(dest) } catch (error) { if (error?.code === 'ENOENT') return []; throw error }
   return names.filter((name) => STAMP.test(name)).sort()
+}
+
+/** Interrupted copies left behind by earlier runs. */
+export const listPartials = async (dest) => {
+  let names = []
+  try { names = await readdir(dest) } catch (error) { if (error?.code === 'ENOENT') return []; throw error }
+  return names.filter((name) => PARTIAL.test(name)).sort()
 }
 
 /** Filesystem errors include absolute paths. Callers log the message, so the path stays out of it. */
@@ -66,7 +75,17 @@ export const runBackup = async ({ source, dest, keep = 7, dryRun = false, now = 
   if (!dryRun) {
     await hidePath(async () => {
       await mkdir(into, { recursive: true, mode: 0o700 })
-      await cp(from, resolve(into, stamp), { recursive: true, verbatimSymlinks: false })
+      for (const name of await listPartials(into)) await rm(resolve(into, name), { recursive: true, force: true })
+      // Copy under a name no reader counts as a backup, and only a finished copy gets its stamp.
+      const partial = resolve(into, `${stamp}.partial`)
+      try {
+        await cp(from, partial, { recursive: true, verbatimSymlinks: false })
+        if (existing.includes(stamp)) await rm(resolve(into, stamp), { recursive: true, force: true })
+        await rename(partial, resolve(into, stamp))
+      } catch (error) {
+        await rm(partial, { recursive: true, force: true }).catch(() => {})
+        throw error
+      }
       for (const name of remove) await rm(resolve(into, name), { recursive: true, force: true })
     }, 'Sicherung unvollständig')
   }
