@@ -45,6 +45,29 @@ function validateOfficePackage(bytes, kind) {
   return zip
 }
 
+/**
+ * True when any relationship part points outside the package (a UNC path, URL or file: oleObject, linked image,
+ * attached template, external workbook, sub-document, ...). Word/PowerPoint would follow those on open, which leaks
+ * the NTLM hash to a UNC server or makes network requests, so such packages never go to COM. Plain hyperlinks are
+ * only clicked, never loaded, and do not count. An unreadable part counts as external.
+ */
+function hasExternalRelationships(zip) {
+  try {
+    for (const name of zip.names()) {
+      if (!/\.rels$/iu.test(name)) continue
+      const xml = zip.readText(name) ?? ''
+      for (const tag of xml.match(/<(?:\w+:)?Relationship\b[^>]*>/giu) ?? []) {
+        if (!/\bTargetMode\s*=\s*["']External["']/iu.test(tag)) continue
+        if (/\bType\s*=\s*["'][^"']*\/hyperlink["']/iu.test(tag)) continue
+        return true
+      }
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
 /** Renders the package to print HTML in a worker thread (never on the main thread); killed after the timeout. */
 function renderInWorker(bytes, kind, title, timeoutMs = RENDER_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
@@ -68,14 +91,15 @@ function renderInWorker(bytes, kind, title, timeoutMs = RENDER_TIMEOUT_MS) {
 }
 
 async function convertOfficeToPdf({ bytes, kind, title = 'Dokument', scratchDir, printHtmlToPdf, platform = process.platform, env = process.env, soffice, timeoutMs, renderTimeoutMs, onEngineFailure = () => {} }) {
-  validateOfficePackage(bytes, kind)
+  const zip = validateOfficePackage(bytes, kind)
   const extension = kind === 'word' ? '.docx' : '.pptx'
   const plan = engines.planEngines({
     kind,
     platform,
     env,
     soffice: soffice === undefined ? engines.findSoffice({ platform, env }) : soffice,
-    disabled: unavailable,
+    // Office itself (COM) must not open a package that references outside resources; the built-in renderer reads none.
+    disabled: hasExternalRelationships(zip) ? new Set([...unavailable, 'com']) : unavailable,
   })
   const workDir = await fsp.mkdtemp(path.join(scratchDir, 'office-'))
   try {
@@ -121,4 +145,4 @@ async function convertOfficeToPdf({ bytes, kind, title = 'Dokument', scratchDir,
   }
 }
 
-module.exports = { convertOfficeToPdf, validateOfficePackage, OfficeConvertError, MAX_OFFICE_BYTES, MAX_XML_TOTAL_BYTES, renderInWorker, resetUnavailableEngines: () => unavailable.clear() }
+module.exports = { convertOfficeToPdf, hasExternalRelationships, validateOfficePackage, OfficeConvertError, MAX_OFFICE_BYTES, MAX_XML_TOTAL_BYTES, renderInWorker, resetUnavailableEngines: () => unavailable.clear() }

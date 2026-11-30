@@ -10,15 +10,16 @@ export const PROFILE_ORIGIN = `https://${PROFILE_HOST}`
 export const PROFILE_API_PATH = '/api/v1/profile'
 export const PROFILE_VIEW_PATH = '/user/'
 
-const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9]|[-_](?![_-])){1,22}[a-z0-9]$/u
+const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9]|[._-](?![._-])){1,30}[a-z0-9]$/u
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/u
 const OWNER_PATTERN = /^[a-f0-9]{32}$/u
 
+// Mirrors fanotes-site/reserved-usernames.mjs (the server's one list): keep them equal.
 const RESERVED_USERNAMES = new Set([
-  'about', 'admin', 'api', 'assets', 'css', 'download', 'fanotes', 'favicon',
-  'help', 'index', 'js', 'login', 'me', 'notes', 'null', 'profile', 'public',
-  'robots', 'root', 'settings', 'share', 'static', 'support', 'undefined',
-  'user', 'users', 'viewer', 'www',
+  'about', 'abuse', 'admin', 'administrator', 'api', 'assets', 'css', 'download', 'fanotes', 'favicon',
+  'help', 'index', 'js', 'kanti', 'login', 'me', 'moderator', 'notes', 'null', 'owner', 'postmaster',
+  'profile', 'public', 'robots', 'root', 'security', 'settings', 'share', 'staff', 'static', 'support',
+  'system', 'team', 'undefined', 'user', 'users', 'viewer', 'webmaster', 'www',
 ])
 
 export type ProfileVaultNode = {
@@ -396,6 +397,23 @@ export function createFetchProfilePort(fetchImpl: typeof fetch = fetch): Profile
         throw new ProfileRequestError(0, aborted ? 'Die Profil-Anfrage wurde abgebrochen.' : 'Der Profil-Server ist nicht erreichbar.')
       }
       return { status: response.status, body: await response.text() }
+    },
+  }
+}
+
+/**
+ * A port that proves the signed-in FaNotes account on every write: the sync session goes along as headers and the
+ * body is marked `viaAccount`, so the server accepts the account's username as the public name and lets any device
+ * of the account manage it. Without a session (`headers()` returns null) the request goes out unchanged.
+ */
+export function accountProfilePort(base: ProfilePort, headers: () => Record<string, string> | null): ProfilePort {
+  return {
+    exchange(request) {
+      const auth = request.method === 'PUT' ? headers() : null
+      if (!auth) return base.exchange(request)
+      let body = request.body
+      try { body = JSON.stringify({ ...(JSON.parse(request.body) as Record<string, unknown>), viaAccount: true }) } catch { /* sent as is */ }
+      return base.exchange({ ...request, headers: { ...request.headers, ...auth }, body })
     },
   }
 }

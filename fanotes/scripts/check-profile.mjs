@@ -641,18 +641,22 @@ try {
   const initialSectionLabel = (markup) => markup.match(/<h2>([^<]+)<\/h2>/u)?.[1] ?? 'settings'
   const html = renderSettingsPage('profile')
   const nav = html.slice(html.indexOf('aria-label="Einstellungsbereiche"'), html.indexOf('reset-settings'))
-  const groups = [...nav.matchAll(/<div class="settings-nav-group"><small>([^<]+)<\/small>/gu)].map((match) => match[1].replaceAll('&amp;', '&'))
+  const groups = [...nav.matchAll(/<div class="settings-nav-group" role="group" aria-label="([^"]+)">/gu)].map((match) => match[1].replaceAll('&amp;', '&'))
   const sections = [...nav.matchAll(/<span><b>[^<]+<\/b>/gu)].length
   const placeholder = html.match(/placeholder="([^"]+)"/u)?.[1] ?? ''
-  assert.deepEqual(groups, ['Aussehen & Schreiben', 'Bedienung', 'Stift & Arbeitsbereich', 'Dateien & Vault', 'Sync', 'Profil', 'Teilen', 'Add-ons', 'Updates', 'Experimentell', 'Erweitert'])
-  assert.equal(groups.includes('FaNotes & System'), false)
-  assert.equal(sections, 12)
+  assert.deepEqual(groups, ['Schreiben & Arbeitsbereich', 'Sync & Verbindungen', 'Konto & Daten', 'App'])
+  assert.doesNotMatch(nav, /<small>/u, 'no visible category headers or subtitles in the nav')
+  assert.equal(sections, 15, 'Sync and Profil are one page')
+  assert.doesNotMatch(nav, /<b>Profil<\/b>/u)
+  assert.match(nav, /<b>Konto &amp; Sync<\/b>/u)
   assert.equal(placeholder, 'Einstellungen suchen')
+  // The old name "profile" still opens the one page; the public overview is one card of it.
   assert.match(html, /id="settings-profile"/u)
   assert.match(html, /aria-label="Die öffentliche Aktivitätsübersicht zeigen"/u)
   assert.match(html, /aria-checked="true"/u)
-  assert.match(html, /Benutzername festlegen/u)
-  assert.doesNotMatch(html, /id="settings-sync-account"/u)
+  assert.match(html, /\/user\/feldnotiz/u)
+  assert.doesNotMatch(html, /Benutzername festlegen/u, 'the public name is the account username, not a second field')
+  assert.doesNotMatch(html, /Öffentlicher Benutzername/u)
   assert.doesNotMatch(html, /Ende-zu-Ende verschlüsselt/u)
   assert.equal(optionRows(html), 3)
   const drawingHtml = renderSettingsPage('drawing')

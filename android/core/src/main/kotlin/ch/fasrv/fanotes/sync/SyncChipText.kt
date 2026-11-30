@@ -7,6 +7,7 @@ package ch.fasrv.fanotes.sync
  */
 fun syncChipText(state: SyncPublicState, t: (String) -> String): String {
     val waiting = if (state.pendingLocal > 0) " · ${t("Wartet")} ${state.pendingLocal}" else ""
+    if (state.status == SyncStatus.SYNCING && state.stopping) return t("Sync angehalten …")
     if (state.status == SyncStatus.SYNCING) {
         val progress = state.progress
         if (progress != null && progress.total > 0) {

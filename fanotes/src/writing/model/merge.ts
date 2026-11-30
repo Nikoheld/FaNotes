@@ -9,7 +9,7 @@
 //   - present on one side only → kept (a new paragraph or a tombstone).
 // The result is the same whichever side is "local", so two devices that merge
 // each other's versions converge, and no text is ever dropped.
-import { SCENE_FORMAT, type Paragraph, type Scene, type StoryManifest } from './types'
+import { SCENE_FORMAT, type BinderNode, type Comment, type NodeTombstone, type Paragraph, type Scene, type StoryManifest } from './types'
 
 type Order = 'equal' | 'left' | 'right' | 'concurrent'
 
@@ -98,7 +98,11 @@ export const mergeScenes = (left: Scene, right: Scene): SceneMerge => {
   }
   merged.sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : x.id.localeCompare(y.id)))
   const footnotes = { ...(right.footnotes ?? {}), ...(left.footnotes ?? {}) }
-  const comments = { ...(right.comments ?? {}), ...(left.comments ?? {}) }
+  const comments: Record<string, Comment> = { ...(right.comments ?? {}), ...(left.comments ?? {}) }
+  for (const [id, mine] of Object.entries(left.comments ?? {})) {
+    const theirs = right.comments?.[id]
+    if (theirs) comments[id] = mergeCommentRecord(mine, theirs, (a) => a)
+  }
   const scene: Scene = {
     format: SCENE_FORMAT,
     id: left.id,
@@ -140,6 +144,124 @@ export const stampEdits = (current: Scene, saved: Scene | null, writer: string):
   if (!changed) return current
   paragraphs.sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : x.id.localeCompare(y.id)))
   return { ...current, paragraphs }
+}
+
+/**
+ * A scene that left the document (an undone split): the same file with a
+ * tombstone for every paragraph, so its text is not adopted a second time
+ * as a stray scene. A paragraph another device edited meanwhile wins on merge.
+ */
+export const retireScene = (saved: Scene, writer: string): Scene => ({
+  format: SCENE_FORMAT,
+  id: saved.id,
+  paragraphs: saved.paragraphs.map((paragraph) => (paragraph.deleted
+    ? paragraph
+    : { id: paragraph.id, key: paragraph.key, style: paragraph.style, runs: [], deleted: true, v: { ...paragraph.v, [writer]: (paragraph.v[writer] ?? 0) + 1 } })),
+})
+
+
+// ── Comment tombstones ─────────────────────────────────────────────────────
+
+/**
+ * A deleted comment stays in the scene as a tombstone that keeps the text it had
+ * (`deleted: true`; an older tombstone with empty text counts as "any version").
+ * The tombstone removes a live copy only when that copy is unchanged since the
+ * deletion; a comment the other device edited afterwards is kept.
+ */
+export const commentRemoved = (live: Comment, tombstone: Comment) => (
+  tombstone.text === '' || (live.text === tombstone.text && live.author === tombstone.author && live.at === tombstone.at)
+)
+
+/** Two records of one comment id. `pick` decides between two live ones (and two tombstones, by larger JSON). */
+export const mergeCommentRecord = (a: Comment, b: Comment, pick: (a: Comment, b: Comment) => Comment): Comment => {
+  if (Boolean(a.deleted) !== Boolean(b.deleted)) {
+    const [live, tombstone] = a.deleted ? [b, a] : [a, b]
+    return commentRemoved(live, tombstone) ? tombstone : live
+  }
+  if (a.deleted) return JSON.stringify(a) >= JSON.stringify(b) ? a : b
+  return pick(a, b)
+}
+
+// ── Binder tombstones ──────────────────────────────────────────────────────
+
+const canonical = (value: unknown): string => {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().filter((key) => (value as Record<string, unknown>)[key] !== undefined).map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`).join(',')}}`
+  }
+  return JSON.stringify(value) ?? 'null'
+}
+
+/** What a binder node looked like (without its children), to tell later whether it was changed. */
+export const nodeFingerprint = (node: BinderNode) => {
+  const { children: _children, ...own } = node
+  return shortHash(canonical(own))
+}
+
+const flatNodes = (nodes: readonly BinderNode[], into = new Map<string, BinderNode>()) => {
+  for (const node of nodes) {
+    into.set(node.id, node)
+    if (node.children) flatNodes(node.children, into)
+  }
+  return into
+}
+
+const isTombstoneRecord = (value: unknown): value is NodeTombstone => (
+  Boolean(value) && typeof value === 'object' && typeof (value as NodeTombstone).at === 'string' && typeof (value as NodeTombstone).fp === 'string'
+)
+
+/**
+ * The manifest to save: `next` plus a tombstone for every binder node `previous` had and `next`
+ * no longer has, and a `back` mark where a tombstoned node is in the binder again. Another device
+ * merging this manifest removes such a node only if it is unchanged since (same fingerprint).
+ */
+export const withRemovalTombstones = (previous: StoryManifest | null, next: StoryManifest): StoryManifest => {
+  const nextNodes = flatNodes(next.binder)
+  const removed: Record<string, NodeTombstone> = { ...(next.removed ?? {}) }
+  let changed = false
+  if (previous) {
+    for (const [id, node] of flatNodes(previous.binder)) {
+      if (nextNodes.has(id)) continue
+      const known = removed[id]
+      if (known && !known.back && known.fp === nodeFingerprint(node)) continue
+      removed[id] = { at: next.updatedAt, fp: nodeFingerprint(node), ...(node.title ? { title: node.title } : {}) }
+      changed = true
+    }
+  }
+  for (const [id, mark] of Object.entries(removed)) {
+    if (nextNodes.has(id) && !mark.back) {
+      removed[id] = { ...mark, at: next.updatedAt, back: true }
+      changed = true
+    }
+  }
+  return changed ? { ...next, removed } : next
+}
+
+const mergeRemoved = (newer: unknown, older: unknown): Record<string, NodeTombstone> | undefined => {
+  const out: Record<string, NodeTombstone> = {}
+  for (const source of [older, newer]) {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) continue
+    for (const [id, value] of Object.entries(source)) {
+      if (!isTombstoneRecord(value)) continue
+      const current = out[id]
+      if (!current || value.at > current.at || (value.at === current.at && JSON.stringify(value) > JSON.stringify(current))) out[id] = value
+    }
+  }
+  const ids = Object.keys(out).sort()
+  return ids.length ? Object.fromEntries(ids.map((id) => [id, out[id]])) : undefined
+}
+
+/** Drops the nodes a tombstone covers (unchanged since the deletion); their surviving children move up. */
+const applyRemoved = (nodes: readonly BinderNode[], removed: Record<string, NodeTombstone> | undefined): BinderNode[] => {
+  if (!removed) return [...nodes]
+  const out: BinderNode[] = []
+  for (const node of nodes) {
+    const children = node.children ? applyRemoved(node.children, removed) : undefined
+    const mark = removed[node.id]
+    if (mark && !mark.back && mark.fp === nodeFingerprint(node)) out.push(...(children ?? []))
+    else out.push(children ? { ...node, children } : node)
+  }
+  return out
 }
 
 // ── Manifest merge ─────────────────────────────────────────────────────────
@@ -235,7 +357,10 @@ export const mergeManifests = (left: StoryManifest, right: StoryManifest): Manif
   merged.createdAt = older.createdAt && older.createdAt < newer.createdAt ? older.createdAt : newer.createdAt
   merged.updatedAt = newer.updatedAt
   if (newer.styles || older.styles) merged.styles = { ...(older.styles ?? {}), ...(newer.styles ?? {}) }
-  merged.binder = mergeBinders((newer.binder ?? []) as unknown as BinderRecord[], (older.binder ?? []) as unknown as BinderRecord[]) as unknown as StoryManifest['binder']
+  const removed = mergeRemoved(newer.removed, older.removed)
+  if (removed) merged.removed = removed
+  else delete merged.removed
+  merged.binder = applyRemoved(mergeBinders((newer.binder ?? []) as unknown as BinderRecord[], (older.binder ?? []) as unknown as BinderRecord[]) as unknown as BinderNode[], removed)
   const dictionary = unionList(newer.dictionary, older.dictionary)
   if (dictionary) merged.dictionary = dictionary
   const ignored = unionList(newer.ignored, older.ignored)

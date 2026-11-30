@@ -480,7 +480,7 @@ section('trash', async () => {
 const PASSWORD = 'correct horse battery staple'
 const openSync = async (page) => {
   if (!(await page.locator('.settings-nav').count())) { await page.locator('.file-tree').first().click({ position: { x: 5, y: 5 }, force: true }).catch(() => {}); await page.keyboard.press('Control+,'); await page.waitForSelector('.settings-nav', { timeout: 15_000 }) }
-  await page.locator('.settings-nav button', { hasText: 'Konto, Geräte und Verschlüsselung' }).first().click()
+  await page.locator('.settings-nav button[aria-label="Konto & Sync"]').first().click()
   await sleep(500)
 }
 const closeSettings = async (page) => {
@@ -497,7 +497,7 @@ const accountForm = (page, mode, name, password, repeat = password) => (async ()
   await form.locator('button[type=submit]').click()
 })()
 const syncNotice = (page) => page.locator('.backup-notice').first().innerText().catch(() => '')
-const signedInAs = (page) => page.locator('.sync-status-card strong').first().innerText().catch(() => null)
+const signedInAs = (page) => page.locator('#settings-sync-account .sync-account-name').first().innerText().catch(() => null)
 /** Every file below `directory` that contains `needle` (as UTF-8 text). */
 const filesContaining = (directory, needle) => {
   const hits = []

@@ -69,6 +69,31 @@ void (async () => {
     await disposeSession(session)
     await fsp.rm(vault, { recursive: true, force: true })
   }
+  // IM2: an ink page with more text blocks than positioned fields keeps all text; the overflow lands in the .md body.
+  const many = Array.from({ length: 200 }, (_, index) => container(40, 100 + index * 60, 300, paragraph(`Textblock-${String(index).padStart(3, '0')}`)))
+  const manyHtml = withExtras('Viele', [...many, inkSvg({ left: 0, top: 0, width: 600, height: 13000, paths: [inkPath('M 50 110 L 90 118', { width: 2 })] })].join(''))
+  const fewHtml = withExtras('Wenige', [...many.slice(0, 5), inkSvg({ left: 0, top: 0, width: 600, height: 600, paths: [inkPath('M 50 110 L 90 118', { width: 2 })] })].join(''))
+  const bigSession = await makeSession([{ title: 'Viele', section: ['S'], html: manyHtml }, { title: 'Wenige', section: ['S'], html: fewHtml }])
+  const bigVault = tempVault()
+  try {
+    const result = await importOneNotePages({ session: bigSession, pageIds: ['p0', 'p1'], destination: { physical: bigVault, logical: '' }, vaultRoot: bigVault })
+    assert.equal(result.failed.length, 0, JSON.stringify(result.failed))
+    const famd = parseFamd(await fsp.readFile(path.join(bigVault, 'S', 'Viele.famd'), 'utf8'))
+    const fieldTexts = famd.payload.textFields.map((field) => field.text)
+    const markdown = await fsp.readFile(path.join(bigVault, 'S', 'Viele.md'), 'utf8')
+    for (let index = 0; index < 200; index += 1) {
+      const text = `Textblock-${String(index).padStart(3, '0')}`
+      assert.ok(fieldTexts.some((item) => item.includes(text)) || markdown.includes(text), `${text} is kept in a field or in the note body`)
+    }
+    const overflowCount = 200 - fieldTexts.filter((item) => item.startsWith('Textblock-')).length
+    assert.ok(overflowCount > 0, 'some blocks did not fit into fields')
+    assert.ok(result.warnings.some((warning) => warning.includes('Viele') && warning.includes(`${overflowCount} Textabschnitt`) && !warning.includes('Suche')), `accurate warning: ${JSON.stringify(result.warnings)}`)
+    assert.ok(!result.warnings.some((warning) => warning.includes('Wenige')), 'no warning when everything fits')
+    assert.equal(await fsp.readFile(path.join(bigVault, 'S', 'Wenige.md'), 'utf8'), '# Wenige\n')
+  } finally {
+    await disposeSession(bigSession)
+    await fsp.rm(bigVault, { recursive: true, force: true })
+  }
   console.log('OneNote-Layout geprüft: Textblöcke, Bild und Tinte teilen einen Koordinatenraum, Seitengröße und fließende Seiten ohne Tinte.')
 })().catch((error) => {
   console.error(error instanceof Error ? error.stack : String(error))

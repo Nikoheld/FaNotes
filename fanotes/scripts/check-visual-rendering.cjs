@@ -344,11 +344,12 @@ void (async () => {
       throw new Error(`Das Einstellungsfenster liegt ausserhalb des sichtbaren Bereichs: ${JSON.stringify(settingsLayout)}`)
     }
     const settingsNavigation = await cdp.evaluate(`(() => ({
-      groups: [...document.querySelectorAll('.settings-nav-group > small')].map((node) => node.textContent.trim()),
+      groups: [...document.querySelectorAll('.settings-nav-group')].map((node) => node.getAttribute('aria-label')),
+      headers: document.querySelectorAll('.settings-nav-group > small, .settings-nav-group button small').length,
       sections: document.querySelectorAll('.settings-nav-group > button').length,
       searchPlaceholder: document.querySelector('.settings-search input')?.placeholder,
     }))()`)
-    if (settingsNavigation.groups.join('|') !== 'Aussehen & Schreiben|Bedienung|Stift & Arbeitsbereich|Dateien & Vault|Sync|Profil|Teilen|Add-ons|Updates|Experimentell|Erweitert' || settingsNavigation.groups.includes('FaNotes & System') || settingsNavigation.sections !== 12 || settingsNavigation.searchPlaceholder !== 'Einstellungen suchen') {
+    if (settingsNavigation.groups.join('|') !== 'Schreiben & Arbeitsbereich|Sync & Verbindungen|Konto & Daten|App' || settingsNavigation.headers !== 0 || settingsNavigation.sections !== 12 || settingsNavigation.searchPlaceholder !== 'Einstellungen suchen') {
       throw new Error(`Die neue Einstellungsnavigation ist unvollständig: ${JSON.stringify(settingsNavigation)}`)
     }
     await capture(cdp, 'settings')

@@ -12,6 +12,12 @@ export type FlashCard = {
   due: string
   reps: number
   lapses: number
+  /**
+   * Lifetime counters for the retention figure (`reps` resets on Again, so it cannot give one). Optional: cards written
+   * by older versions or Android lack them and fall back to `reps` / `lapses`.
+   */
+  correct?: number
+  answered?: number
   /** Picture on the front (identification sheets). Derived from the note's study block, never stored with the schedule. */
   frontImage?: string
 }
@@ -29,7 +35,9 @@ const dayKey = (date: Date) => {
 /** The calendar day `days` ahead. A 24-hour step lands on the same day, or skips one, when the clocks change. */
 const dayAfter = (now: Date, days: number) => dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + days))
 
-const clean = (value: string) => value.replace(/\s+/gu, ' ').trim().slice(0, 600)
+const unescapeHtml = (value: string) => value.replace(/&lt;/gu, '<').replace(/&gt;/gu, '>')
+
+const clean = (value: string) => unescapeHtml(value.replace(/\s+/gu, ' ').trim()).slice(0, 600)
 
 const questionBlocks = (markdown: string) => {
   const section = markdown.split(/^##\s+Lernfragen\s*$/imu)[1] ?? ''
@@ -70,6 +78,9 @@ export const parseStoredCards = (markdown: string): FlashCard[] => {
         due: typeof card.due === 'string' ? card.due : dayKey(new Date()),
         reps: typeof card.reps === 'number' ? card.reps : 0,
         lapses: typeof card.lapses === 'number' ? card.lapses : 0,
+        ...(typeof card.answered === 'number' && card.answered >= 0 && typeof card.correct === 'number' && card.correct >= 0 && card.correct <= card.answered
+          ? { correct: card.correct, answered: card.answered }
+          : {}),
       }]
     }).slice(0, 400)
   } catch {
@@ -95,14 +106,24 @@ const cardIdFor = (front: string, used: Set<string>) => {
   return id.slice(0, 80)
 }
 
+/** Cheap text check (no parsing): whether a note can hold question, term or plate cards. */
+export const hasStudyCards = (markdown: string): boolean => (
+  markdown.includes('Lernfragen') || markdown.includes('fanotes-cards') || markdown.includes('fanotes-term') || markdown.includes('fanotes-plate')
+)
+
 /** Questions in the note, merged with a schedule already stored beside them. */
 export const cardsFromMarkdown = (markdown: string, now = new Date()): FlashCard[] => {
   const stored = parseStoredCards(markdown)
-  const byFront = new Map(stored.map((card) => [card.front, card]))
+  // Duplicate fronts are matched by occurrence order, so each keeps its own id and schedule.
+  const byFront = new Map<string, FlashCard[]>()
+  for (const card of stored) byFront.set(card.front, [...(byFront.get(card.front) ?? []), card])
+  const seenFront = new Map<string, number>()
   const used = new Set(stored.map((card) => card.id))
   const due = dayKey(now)
   const questions = questionBlocks(markdown).map((question): FlashCard => {
-    const existing = byFront.get(question.front)
+    const occurrence = seenFront.get(question.front) ?? 0
+    seenFront.set(question.front, occurrence + 1)
+    const existing = byFront.get(question.front)?.[occurrence]
     if (existing) return { ...existing, back: question.back || existing.back }
     return {
       id: cardIdFor(question.front, used),
@@ -153,8 +174,25 @@ export const reviewQueue = (due: readonly FlashCard[], later: readonly string[])
   return waiting
 }
 
+/**
+ * Correct vs total answers of a card. Uses the lifetime counters when they are consistent with `lapses` (a client
+ * that does not know them, like Android, leaves them stale), otherwise the legacy `reps` / `lapses` figures.
+ */
+export const retentionCounts = (card: Pick<FlashCard, 'reps' | 'lapses' | 'correct' | 'answered'>): { correct: number; answered: number } => {
+  const { correct, answered } = card
+  if (typeof correct === 'number' && typeof answered === 'number' && correct >= 0 && correct <= answered && answered - correct >= card.lapses) {
+    return { correct, answered }
+  }
+  const reps = Math.max(0, card.reps || 0)
+  return { correct: reps, answered: reps + Math.max(0, card.lapses || 0) }
+}
+
 export const reviewCard = (card: FlashCard, grade: FlashGrade, now = new Date()): FlashCard => {
   const next = { ...card, reps: card.reps + 1 }
+  // Counters start from the legacy figures so a first review of an old card keeps its history.
+  const history = retentionCounts(card)
+  next.answered = history.answered + 1
+  next.correct = history.correct + (grade === 'again' ? 0 : 1)
   if (grade === 'again') {
     next.lapses += 1
     next.reps = 0
@@ -185,3 +223,88 @@ export const applyReview = (markdown: string, cardId: string, grade: FlashGrade,
   const cards = cardsFromMarkdown(markdown, now).map((card) => card.id === cardId ? reviewCard(card, grade, now) : card)
   return embedCards(markdown, cards)
 }
+
+const escapeHtml = (value: string) => value.replace(/</gu, '&lt;').replace(/>/gu, '&gt;')
+
+/** Adds one question card to the note's "Lernfragen" section (created above the stored schedule when missing). */
+export const appendQuestionCard = (markdown: string, front: string, back: string): string => {
+  const question = clean(front)
+  const answer = clean(back)
+  if (!question || !answer) return markdown
+  const entry = `<details><summary>${escapeHtml(question)}</summary>${escapeHtml(answer)}</details>\n`
+  const heading = /^##\s+Lernfragen[ \t]*$/imu.exec(markdown)
+  if (heading) {
+    const bodyStart = heading.index + heading[0].length
+    const next = /^##\s+/mu.exec(markdown.slice(bodyStart))
+    const marker = markdown.indexOf(MARKER_START, bodyStart)
+    const limits = [next ? bodyStart + next.index : -1, marker].filter((value) => value >= 0)
+    const end = limits.length ? Math.min(...limits) : markdown.length
+    const head = markdown.slice(0, end).replace(/\s*$/u, '')
+    const tail = markdown.slice(end)
+    return `${head}\n\n${entry}${tail ? `\n${tail.replace(/^\s*/u, '')}` : ''}`
+  }
+  const existing = locateEmbeddedJsonComment(markdown, MARKER_START)
+  const cut = existing ? existing.start : markdown.length
+  const head = markdown.slice(0, cut).replace(/\s*$/u, '')
+  const tail = markdown.slice(cut)
+  return `${head}${head ? '\n\n' : ''}## Lernfragen\n\n${entry}${tail ? `\n${tail.replace(/^\s*/u, '')}` : ''}`
+}
+
+/** "Term: definition", "Term – definition" or "Term = definition" in one selection becomes a question and an answer. */
+export const splitTermDefinition = (selection: string): { front: string; back: string } | null => {
+  const text = selection.replace(/\s+/gu, ' ').trim()
+  const match = /^(.{1,200}?)\s*(?::|\s[–—-]\s|\s=\s)\s*(.{2,})$/u.exec(text)
+  if (!match) return null
+  const front = (match[1] ?? '').replace(/[*_`]+/gu, '').trim()
+  const back = (match[2] ?? '').trim()
+  return front && back ? { front, back } : null
+}
+
+/** A fill-in-the-blank card: the sentence around `selection` with the selection hidden; the answer shows it. */
+export const clozeFromSelection = (text: string, fromRaw: number, toRaw: number): { front: string; back: string } | null => {
+  const rawPicked = text.slice(fromRaw, toRaw)
+  // Spaces at the selection edges stay in the sentence: narrow the range to the picked words.
+  const from = fromRaw + (rawPicked.length - rawPicked.trimStart().length)
+  const to = Math.max(from, toRaw - (rawPicked.length - rawPicked.trimEnd().length))
+  const picked = text.slice(from, to)
+  if (!picked || picked.length > 200 || /\n/u.test(picked)) return null
+  const lineStart = text.lastIndexOf('\n', from - 1) + 1
+  const lineEndRaw = text.indexOf('\n', to)
+  const lineEnd = lineEndRaw < 0 ? text.length : lineEndRaw
+  const line = text.slice(lineStart, lineEnd)
+  const offset = from - lineStart
+  // Prefer the sentence over the whole line.
+  const before = line.slice(0, offset)
+  const after = line.slice(offset + (to - from))
+  const sentenceStart = Math.max(before.lastIndexOf('. '), before.lastIndexOf('! '), before.lastIndexOf('? ')) + 1
+  const afterEnd = after.search(/[.!?](\s|$)/u)
+  const prefix = before.slice(sentenceStart).replace(/^\s+/u, '').replace(/^(?:[-*+>]|\d+\.)\s+/u, '')
+  const suffix = afterEnd >= 0 ? after.slice(0, afterEnd + 1) : after
+  const strip = (value: string) => value.replace(/[*_`]+/gu, '')
+  const gapped = `${strip(prefix)}[…]${strip(suffix)}`.replace(/\s+/gu, ' ').trim()
+  const answered = `${strip(prefix)}${picked.replace(/[*_`]+/gu, '')}${strip(suffix)}`.replace(/\s+/gu, ' ').trim()
+  if (gapped.length < 8) return null
+  return { front: gapped, back: answered }
+}
+
+/** Tab-separated deck (front, back), importable by Anki ("Fields separated by tabs"). */
+export const cardsToTsv = (cards: ReadonlyArray<Pick<FlashCard, 'front' | 'back'>>): string => (
+  `${cards.map((card) => `${card.front.replace(/[\t\r\n]+/gu, ' ')}\t${card.back.replace(/[\t\r\n]+/gu, ' ')}`).join('\n')}\n`
+)
+
+/** Rows of a TSV or semicolon CSV deck; Anki "#" header lines and rows without both fields are skipped. */
+export const parseCardsTsv = (text: string): Array<{ front: string; back: string }> => {
+  const lines = text.replace(/^﻿/u, '').split(/\r?\n/u).filter((line) => line.trim() && !line.startsWith('#'))
+  const delimiter = lines.some((line) => line.includes('\t')) ? '\t' : ';'
+  const cards: Array<{ front: string; back: string }> = []
+  for (const line of lines) {
+    const cells = line.split(delimiter).map((cell) => cell.trim().replace(/^"(.*)"$/u, '$1'))
+    const front = clean((cells[0] ?? '').replace(/<[^>]+>/gu, ' '))
+    const back = clean((cells[1] ?? '').replace(/<br\s*\/?>/giu, ' ').replace(/<[^>]+>/gu, ' '))
+    if (front && back) cards.push({ front, back })
+  }
+  return cards.slice(0, 400)
+}
+
+/** How long a card would rest after each answer, for the buttons. */
+export const gradePreviewDays = (card: FlashCard, grade: FlashGrade, now = new Date()) => reviewCard(card, grade, now).intervalDays

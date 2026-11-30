@@ -127,6 +127,8 @@ FaNotes clients can reuse it instead of running OCR again. **Version 1, owned by
 | `pages[].source` | `text-layer` (the PDF's own text) or `ocr` |
 | `pages[].status` | `ok`, `empty` (OCR found no letters), `failed`, `skipped`; v1 writers only emit `ok` |
 | `pages[].text` | ≤ 6,000 chars, original spelling (not folded), line ends kept |
+| `pages[].fullText` | optional, additive: the whole page text when it is longer than 6,000 chars (≤ 120,000 chars; `text` is then its first 6,000 chars). Readers that do not know the field use `text`; a malformed value is dropped, never fatal |
+| `pages[].textComplete` | optional, additive: `true` when `text`/`fullText` is the whole page. A reader that finds an `ocr` page of at least 3,600 chars with neither `fullText` nor `textComplete` (written before long pages were kept whole) may have a cut text and recognises it once more. Older readers ignore it |
 | `pages[].confidence` | optional, 0–1; for TrOCR an *estimate* (share of word-like tokens), not an engine score |
 | `pages[].rotation` | optional, 0/90/180/270 |
 | `pages[].reason` | optional, ≤ 120 chars |

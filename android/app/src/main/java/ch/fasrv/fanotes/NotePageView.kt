@@ -1485,6 +1485,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         handle.minHeight = dp(ch.fasrv.fanotes.desk.TOUCH_TARGET_DP)
         addView(handle, LayoutParams(dp(132), dp(ch.fasrv.fanotes.desk.TOUCH_TARGET_DP), Gravity.TOP or Gravity.START))
         ink.onPaperImages = { paintLivePreview() }
+        ink.onHistoryRequest = { redo -> if (redo) onRedo() else onUndo() }
         ink.onCamera = { _, _, _ ->
             placeEditor()
             placeWorksheetField()

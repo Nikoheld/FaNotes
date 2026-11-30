@@ -1,6 +1,7 @@
 import { BarChart3, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { readPageStatsFromNote } from '../lib/famd'
+import { cardsFromMarkdown, dueCards, hasStudyCards } from '../lib/flashcards'
 import { aggregateStudy, formatStudyDuration, type StudyOverview as StudyOverviewModel } from '../lib/studyOverview'
 import type { VaultEntry } from '../types'
 
@@ -36,7 +37,9 @@ export function StudyOverview({
       for (const path of paths) {
         try {
           const content = await window.fanotes.readFile(path)
-          notes.push({ path, stats: readPageStatsFromNote(content) })
+          const hasCards = hasStudyCards(content)
+          const cards = hasCards ? cardsFromMarkdown(content) : []
+          notes.push({ path, stats: readPageStatsFromNote(content), cards: { due: dueCards(cards).length, total: cards.length } })
         } catch {
           /* a missing companion must not hide the other notes */
         }
@@ -59,7 +62,7 @@ export function StudyOverview({
         .study-overview header div{display:flex;align-items:center;gap:10px}
         .study-overview h2{margin:0;font-size:18px}
         .study-overview header p{margin:2px 0 0;color:var(--text-muted);font-size:12px}
-        .study-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;padding:8px 22px}
+        .study-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;padding:8px 22px}
         .study-grid article,.study-panel{border:1px solid var(--border);border-radius:14px;background:var(--panel);padding:12px 14px}
         .study-grid strong{display:block;font-size:18px}
         .study-grid span,.study-panel h3{color:var(--text-muted);font-size:12px}
@@ -68,7 +71,7 @@ export function StudyOverview({
         .study-week i{display:block;border-radius:7px 7px 3px 3px;background:var(--accent)}
         .study-week b{display:block;margin-top:4px;color:var(--text-muted);font-size:10px;text-align:center}
         .study-subjects{display:grid;gap:8px}
-        .study-subjects div{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(3,minmax(0,.7fr));gap:8px;font-size:13px}
+        .study-subjects div{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(4,minmax(0,.7fr));gap:8px;font-size:13px}
         @media(max-width:800px){.study-grid,.study-body{grid-template-columns:1fr}.study-subjects div{grid-template-columns:1fr 1fr}}
       `}</style>
       <header>
@@ -88,6 +91,7 @@ export function StudyOverview({
           <article><span>Tippen</span><strong>{formatStudyDuration(overview.typingMs)}</strong></article>
           <article><span>Handschrift</span><strong>{formatStudyDuration(overview.inkMs)}</strong></article>
           <article><span>Tinte</span><strong>{Math.round(overview.inkMm)} mm</strong></article>
+          {overview.cardsTotal > 0 && <article><span>Karten fällig</span><strong>{overview.cardsDue} / {overview.cardsTotal}</strong></article>}
         </div>
         <div className="study-body">
           <section className="study-panel">
@@ -96,7 +100,7 @@ export function StudyOverview({
               {overview.dwellByWeekday.map((value, index) => (
                 <div key={WEEKDAYS[index]}>
                   <i style={{ height: `${Math.max(4, Math.round((value / peak) * 96))}px` }} />
-                  <b>{WEEKDAYS[index]}</b>
+                  <b style={index === new Date().getDay() ? { color: 'var(--text)', fontWeight: 700 } : undefined}>{WEEKDAYS[index]}</b>
                 </div>
               ))}
             </div>
@@ -104,13 +108,14 @@ export function StudyOverview({
           <section className="study-panel">
             <h3>Fächer</h3>
             <div className="study-subjects">
-              {overview.subjects.length === 0 && <p>Noch keine Seitenstatistik.</p>}
+              {overview.subjects.length === 0 && <p>Noch keine Seitenstatistik. Öffne eine Notiz in einem Fach, dann erscheint hier die Lernzeit.</p>}
               {overview.subjects.map((row) => (
                 <div key={row.subject}>
                   <b>{row.subject}</b>
                   <span>{formatStudyDuration(row.dwellMs)}</span>
                   <span>{formatStudyDuration(row.typingMs)} Tippen</span>
                   <span>{formatStudyDuration(row.inkMs)} Stift</span>
+                  {row.cardsTotal > 0 && <span>{row.cardsDue} / {row.cardsTotal} Karten fällig</span>}
                 </div>
               ))}
             </div>

@@ -15,6 +15,17 @@ const test = (name, fn) => { try { fn() } catch (error) { failures.push(`${name}
 // ---- show rules -------------------------------------------------------------------------------------------------
 const cards = ['2026.11.6', '2026.11.8']
 const decide = (currentVersion, lastSeen, extra = {}) => decideWhatsNew({ currentVersion, lastSeen, onboardingRequired: false, cardVersions: cards, ...extra })
+test('a disabled gate (unpackaged run) neither shows nor records', () => assert.deepEqual(decide('2026.11.6', '2026.11.5', { enabled: false }), { action: 'none' }))
+test('global shortcuts are blocked while the card is open (it sits above every other surface)', () => {
+  const app = fs.readFileSync(path.join(root, 'src', 'App.tsx'), 'utf8')
+  assert.match(app, /whatsNewOpenRef\.current = Boolean\(whatsNew\.openVersion\)/u)
+  assert.match(app, /if \(whatsNewOpenRef\.current && mod && event\.key\.toLowerCase\(\) !== 'q'\) return/u)
+})
+test('the main process gates the card on packaged builds or FANOTES_QA_VERSION', () => {
+  const main = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')
+  assert.match(main, /app\.isPackaged \|\| Boolean\(process\.env\.FANOTES_QA_VERSION\)/u)
+  assert.match(main, /whatsNewEnabled: whatsNewEnabled\(\)/u)
+})
 test('new stable with a card shows once', () => assert.deepEqual(decide('2026.11.6', '2026.11.5'), { action: 'show', cardVersion: '2026.11.6', markSeen: '2026.11.6' }))
 test('upgrade from a build that never recorded a version shows', () => assert.equal(decide('2026.11.6', '').action, 'show'))
 test('same version does not show again', () => assert.equal(decide('2026.11.6', '2026.11.6').action, 'none'))
@@ -46,6 +57,10 @@ test('manual open picks the card for this version or the newest older one', () =
 // ---- validator catches broken cards ----------------------------------------------------------------------------
 const good = { version: '2026.11.6', title: 'T', intro: 'I', highlights: [{ icon: 'sparkles', title: 'A', text: 'B' }] }
 test('validator accepts a minimal card', () => assert.deepEqual(validateCard(good, '2026.11.6'), []))
+test('validator rejects a card without any desktop highlight', () => {
+  assert.ok(validateCard({ ...good, highlights: [{ ...good.highlights[0], platforms: ['android'] }] }, '2026.11.6').some((e) => e.includes('desktop')))
+  assert.deepEqual(validateCard({ ...good, highlights: [{ ...good.highlights[0], platforms: ['android'] }, { ...good.highlights[0], platforms: ['desktop', 'android'] }] }, '2026.11.6'), [])
+})
 test('validator rejects a bad icon', () => assert.ok(validateCard({ ...good, highlights: [{ ...good.highlights[0], icon: 'nope' }] }, '2026.11.6').length))
 test('validator rejects a version that differs from the file name', () => assert.ok(validateCard(good, '2026.11.7').length))
 test('validator rejects empty highlights and unknown fields', () => { assert.ok(validateCard({ ...good, highlights: [] }, '2026.11.6').length); assert.ok(validateCard({ ...good, extra: 1 }, '2026.11.6').length) })

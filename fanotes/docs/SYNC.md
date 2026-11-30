@@ -16,7 +16,7 @@ guarantees and where the code lives. User-facing surfaces are listed in `USER_SU
 | Host (desktop) | `electron/sync.cjs` + `preload.cjs` | Raw vault file access and `safeStorage`-encrypted secrets over IPC. |
 | Host (web) | `src/lib/sync/browserSyncHost.ts` | Maps IndexedDB stores to a virtual file tree; secrets and state live in the `meta` store. |
 | Host (Android) | `android/` | Native tablet client. Same account, crypto, and `/api/v1/sync` routes. The device platform token is `android`. |
-| UI | `src/components/SyncSettingsSection.tsx`, `src/App.tsx` | Settings → Sync, status-bar item, palette commands, remote-change application. |
+| UI | `src/components/SyncSettingsSection.tsx`, `src/App.tsx` | Settings → Konto & Sync, status-bar item, palette commands, remote-change application. |
 | Shares | `fanotes-site/user-shares.mjs`, `src/lib/sync/userShares.ts` | End-to-end encrypted shares to a username and the push channel (see "Accounts without e-mail" and "Shares between users"). |
 | Check | `scripts/check-sync-all-notes.mjs` (`npm run check:sync-all-notes`): a synthetic vault (nested, linked, Unicode, long names, side pages, closed-app changes, failures, reconciliation, scopes). `scripts/check-sync.mjs` (`npm run check:sync`) | Crypto unit tests, path rules, transport retry, and a three-device end-to-end run against the real server module. |
 | Live co-editing | `fanotes-site/live-relay.mjs`, `src/lib/collab/` | Real-time text (Yjs), ink and presence for shared notes (see "Live co-editing"). |
@@ -101,7 +101,7 @@ Limits: 100 MB per file, 4 GB and 50 000 files per account, 20 devices, sessions
 The engine runs a cycle right after sign-in, 2.5 s after a local change is reported
 (`syncEngine.notifyLocalChange()` from save and tree refresh), every 60 s while automatic
 sync is on, when the window regains focus or comes back online, and on demand
-(palette → "Jetzt synchronisieren", or the button in Settings → Sync).
+(palette → "Jetzt synchronisieren", or the button in Settings → Konto & Sync).
 
 1. **Pull.** Fetch `/changes` from the stored cursor. For each entry: look the id up in the
    local table; if unknown, download the blob to learn the path from its metadata. A remote
@@ -115,10 +115,10 @@ sync is on, when the window regains focus or comes back online, and on demand
    the last known state; hash the changed files.
 3. **Push.** Upload changed files with `If-Match` on the revision the device last saw;
    delete remotely what disappeared locally. A 409 means someone else changed the same file
-   in the meantime: the server's version wins the original path, the local bytes are kept
-   as a conflict copy, and both end up on every device.
+   in the meantime. The 409 carries the server's current entry (revision, hash, metadata), and
+   the device settles it right there, once (see "Conflicts" below).
 
-**Scope.** Settings → Sync → "Anhänge synchronisieren" (default on). Off, only notes travel: `.md`,
+**Scope.** Settings → Konto & Sync → "Anhänge synchronisieren" (default on). Off, only notes travel: `.md`,
 `.markdown`, `.famd`, PDFs, writing projects (`*.story`) and everything under `.fanotes/` (companions,
 `pdf-side` pages, metadata). Images and other files are attachments. Linked folders (folder locations)
 take part: the desktop host walks their real folders and maps files back to the logical path; a file that
@@ -127,7 +127,7 @@ trash, caches, temp and lock files.
 
 **Failures are never silent.** A file that cannot upload (above 100 MB, unreadable or damaged, refused by
 the server, account storage full) is listed in `failed` with its reason: the status line reads "3 Dateien
-nicht hochgeladen", Settings → Sync lists each file with a retry button. One refused file does not stop the
+nicht hochgeladen", Settings → Konto & Sync lists each file with a retry button. One refused file does not stop the
 files after it; sign-in, network and server-wide errors still end the cycle.
 
 **Reconciliation.** On start, after sign-in and after a connection came back (offline error or the `online`
@@ -143,7 +143,61 @@ other than `.fanotes/`, editor lock files (`.~lock.*`, `~$*`, `*.tmp`), `.DS_Sto
 `Thumbs.db`, `desktop.ini`, and anything above 100 MB (reported in the log).
 
 Conflict copies are named `<name> (Konflikt <device> <YYYY-MM-DD HH-MM>).<ext>` next to the
-original and are listed in Settings → Sync until dismissed.
+original and are listed in Settings → Konto & Sync until dismissed.
+
+## Conflicts
+
+A change from another device meets a local change of the same file either in the pull or as a 409 on
+upload. Both take the same path (`applyRemote`), in this order:
+
+1. **Same note.** Equal canonical bytes, equal identity (page statistics and timestamps left out), or the
+   same text apart from line endings and a byte-order mark: the server version is taken, no copy.
+2. **Automatic merge** (desktop, `src/lib/sync/autoMerge.ts`), only when it is provably lossless:
+   - Markdown and the prose of a `.famd`: three-way line merge against the version both devices last had
+     in common. Accepted only when the two sides' changes are separated by at least one unchanged line
+     (identical changes count once). The result is checked by projection: undoing one side's hunks must
+     give back the other side exactly, and the other way round.
+   - Ink: strokes have no id in the file, so a stroke's identity is its exact content. The result is the
+     local strokes minus those the other side erased, plus those it added. Every other payload part must be
+     changed on one side only (or identically on both); duplicate strokes or anything else changed on both
+     sides is not merged.
+   The merge is written here, uploaded in the same cycle with the remote revision as base, and logged
+   ("... wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.").
+3. **Conflict copy** as before, whenever 1 and 2 do not apply. Nothing is ever dropped.
+
+The common version (the *merge base*) is kept per note by the desktop (`mergeBases`): the exact
+ciphertext the server holds for the revision this device last synced, encrypted with the vault's data
+key, in its own slot of the sync state store (`state-<sha256(account, vault, file id)>.json` in the sync
+directory; JSON `{ v: 1, kind: 'merge-base', id, revision, sha256, blob }`). It is written best effort
+behind the cycle, only for `.md`/`.markdown`/`.famd` up to 8 MB, and used only when revision and hash match
+the manifest. A device without it (an older build, the web app, a fresh sign-in) keeps the conflict copy.
+The manifest format is unchanged.
+
+**A 409 is settled once.** When the newer revision cannot be applied now (the note is open with unsaved
+work, the pen mode holds the `.famd`, the server copy cannot be read here), it waits on the retry list,
+and the file is not uploaded again until the pull has applied it: an upload from the old base can only
+be refused again. Up to 2026.11.6 every cycle sent that upload again and got another 409 (the "409
+storm": 93 % of all uploads of one account were refused for weeks). A server that is behind the device's
+record (restored backup) makes the device compare its file as new; a note deleted elsewhere and heavily
+shortened here stays on this device instead of being retried every cycle. A held upload is quiet while the newer revision only waits for the note to be closed;
+when that revision cannot be used on this device (damaged, cannot be decrypted) the file is listed as not uploaded,
+with the reason. An external rename (vanished file + same bytes under a new name) is recorded in the state
+(`pendingRenames`, ignored by older versions) before the new name is uploaded, so a stop between the upload and the
+delete of the old name finishes the rename on the next cycle instead of putting the old name back. No cycle starts
+while a vault switch or a sign-in replaces the state.
+
+**Server log.** Every refused upload or delete is logged with `reason` (`stale`/`guard`), `base` (the
+`If-Match` revision), `current` (the server revision) and `fileKey` = first 16 hex of
+`sha256("fanotes-sync-conflict\n" + account + "\n" + fileId)`: no file id in the log, but the operator can
+match a key against the account's own file table. The tenth, hundredth, ... refusal of one file within an
+hour adds a `sync-conflict-repeat` warning line. `journalctl -u fanotes-site | grep sync-conflict-repeat`
+shows a loop at a glance; the same `fileKey@base` repeating is a client that does not settle its 409.
+
+Checks: `npm run check:sync-conflicts` (merge rules, the storm, line endings, statistics, a server behind
+the device), `npm run check:sync-fuzz` (random interleavings across 2-3 devices: no edit is lost, the vaults
+converge, no second 409 from the same base, nothing uploaded for app-internal writes; `SYNC_FUZZ_SEEDS=500`
+for a long run), `scripts/check-sync-storm-desktop.mjs` (the storm in the real desktop app under Xvfb, counted
+from the local server's log), `fanotes-site/sync-conflict-log.test.mjs`.
 
 ## Failure behaviour
 
@@ -192,10 +246,38 @@ exclusive hard link like the e-mail index). E-mail and password are optional.
   later** uses `POST /email`. An e-mail never allows a password reset: only the password (or device key)
   opens the vault secret, so the data cannot be recovered without it.
 - Existing accounts are unchanged: they keep e-mail sign-in and have `username: null` until the user
-  claims one in Settings → Sync, which also creates their sharing key.
+  claims one in Settings → Konto & Sync, which also creates their sharing key.
 - **Cloud sync is off for new accounts** (`syncVaultEnabled`, default `true` only for settings that
   already existed). The account stays signed in for sharing; the engine skips pull, scan and push until
   the user turns the switch on. Existing users' setting is not changed.
+
+## One username per person
+
+Settings → Konto & Sync is one page (Konto, Synchronisierung, Geräte, Teilen & Profil); the old "Profil" page is
+gone and `initialSection: 'profile'` opens the new one. `src/lib/username.ts` holds the rules:
+
+- **Signed in:** the username is the account's (`sync-api`, `usernames/<sha256(lowercase name)>`, unique, cannot be
+  changed, the same on every device after sign-in). It names the person for user shares, in presence and as the
+  verified name on link shares and live editing.
+- **Not signed in:** the username is `deviceUsername` in the local settings only ("nur auf diesem Gerät"). It joins
+  link shares as an unverified name (an editor token still protects it on that share).
+- **Account without a username** (older accounts): the device name is offered first. `POST /username` claims it if
+  free, otherwise the person picks another. An account that has one keeps it; the device name stays as the fallback.
+- **Sign out** returns to the device name. Nothing is deleted on either side.
+- **Names from before.** `profileUsername` + `profileOwnerId` (the profile secret, `profile-api.mjs`, a separate
+  namespace of lowercase names up to 24 characters) keep working: as the device name while signed out, as proof
+  for link-share joins (`legacyIdentity`), and for the bindings that already exist (they keep their name and
+  token; a withdrawn token is renewed with the proof that matches the binding's name).
+
+Server (all additive, nothing is rewritten):
+
+| Where | What |
+|---|---|
+| `POST /api/v1/share/<id>/join` | `viaAccount: true` plus the sync session headers proves the account's username. The editor entry gets `accountVerified`. A name verified by the profile secret is not taken over by an account of the same spelling (and the reverse) unless the device holds the editor token. |
+| `PUT /api/v1/profile` | `viaAccount: true` plus the sync session: the public name must equal the account's username (when it fits the page's rules). The record gets `accountId`, so any device of the account may publish and unpublish. A record made with a device secret is linked when its owner presents the old secret and the matching account. |
+| `fanotes-site/account-identity.mjs` | Reads the account of a request through `authenticateSyncRequest`. |
+
+Tests: `fanotes-site/account-username.test.mjs`, `scripts/check-username.mjs`.
 
 ## Shares between users
 
@@ -309,7 +391,52 @@ lines on, 80 % of the share's lines); only those notes are bound, and when unsur
 the trash stops following its share (undo binds it again), so a new note at that path never joins it.
 Handwriting and text boxes of a shared note still go through `POST /edit`.
 
+### PDFs, handwriting and pictures in link shares
+
+A link share holds every kind of note: markdown (with ink), PDF notes (also Word and PowerPoint files, shared as
+the PDF note they are converted to), handwriting-only `.famd` pages and pictures, alone or mixed in a folder.
+
+- **What a note is.** A record note may carry `type` (`pdf`, `handwriting`, `image`; missing is markdown),
+  `file` `{ hash, mime, size, name }`, `sheet` (the handwriting page's geometry without strokes: `sourceWidth`,
+  `sourceHeight`, origin, and for a PDF its ink frame `pdfFrame`) and `pages`. A PDF note's text is the body of
+  its `.famd` (with the text marks), so the marks are live like any text.
+- **Files** (`fanotes-site/share-files.mjs`). `PUT /api/v1/share/<id>/files/<sha256>` uploads the bytes once (the
+  desktop asks with `HEAD` first); the server checks the hash, the type the note names (PDF, PNG, JPEG, WebP, GIF,
+  by their first bytes) and the caps: `FANOTES_SHARE_FILE_BYTES` (96 MB, the app's PDF cap) and
+  `FANOTES_SHARE_FILES_BYTES` per share (512 MB). Files live in `<share dir>/<id>.files/<hash>` (0600), are swept
+  when no note names them and deleted with the share. `GET` serves a file to anyone holding the link (that is the
+  membership of a link share, view or edit) only while a note of the share names it, as an attachment with its fixed
+  type, `nosniff` and a sandbox policy. Editors cannot change the bytes; the owner replaces a file by sharing again.
+- **Owner key.** A share made by this version is created with `X-FaNotes-Share-Owner` (32 random bytes, kept in
+  `shareRecent` as `ownerKey`); from then on `PUT`, `DELETE` and file uploads need it. Shares made before keep
+  working without one, and cannot hold files.
+- **Live ink** (`share-live.mjs`). Besides `text`, a note's Yjs document holds `strokes` (stroke id -> `{ j, o }`,
+  liveInk.ts), `dead`, `fields` (text box id -> JSON, liveFields.ts), `fdead` and `meta` (`w`, `h`: the page the
+  0-1 strokes refer to; `pages`: where the PDF pages sit, for the browser). The server checks every struct of an
+  update against that shape (it resolves where an overwrite or an insert lands), refuses anything else with 400 and
+  caps strokes (20 000), points per stroke and per note, text boxes, and the share's state (32 MB). A refused update
+  changes nothing. Answers carry `ink: 1`; desktops bind the board to the document only then. Strokes go out on
+  pen-up, the pen position with the name as presence; undo stays per person (DrawingBoard keeps the others' strokes
+  in its undo snapshots).
+- **Older clients.** The record's `ink` and `textFields` are written from the document (same 1.5 s debounce as the
+  text). An older client's `POST /edit` is diffed against the record it replaced: added strokes and boxes join the
+  document, removed ones are erased there. The first desktop that brings a page to the document adopts the record's
+  strokes it has no copy of. The whole-page merge of shareEdit.ts stays off for a note whose server keeps ink live.
+- **The owner's files.** While a bound note is not open, publicShareLive.ts merges its page itself
+  (`readPage`/`writePage`, sharedNotePage.ts): the others' strokes and boxes go into the `.famd`, strokes drawn
+  while no session ran join the share, and strokes erased then (in `inkBasis`, the content ids last both in the file
+  and the share, but gone from the file) are erased in the share. A stroke drawn live and read back from a file is
+  matched by content, so it is never doubled, and an erase also marks its content id dead.
+- **Joiners.** A PDF note is created from the downloaded bytes (`createPdfNoteFromBytes`) with the owner's ink frame,
+  a picture becomes a note holding it as a worksheet, a handwriting page a `.famd`. Their page starts empty and
+  fills from the document.
+- **The browser** paints PDFs with pdf.js (vendored at `fanotes-site/public/vendor/pdfjs/`, the app's version,
+  `scripts/vendor-pdfjs.mjs --check`), at the page boxes a desktop reported, with the ink and text boxes from the
+  live document (`/watch`), and shows pictures; it is view-only ("In der Desktop-App bearbeiten" edits).
+- **Not live.** Blank PDF side pages stay local (the board is not bound while they are shown: their merged page
+  would move every stroke), study annotations, worksheet pictures inside markdown notes, the web and Android apps.
+
 `fanotes://share/<id>` (strictly 32 hex) opens a share in the app: Windows registers the scheme at run time
 (HKCU), the AppImage writes `~/.local/share/applications/fanotes-url-handler.desktop`, the Arch package's
-desktop entry lists the MimeType. Without a FaNotes username the app asks for one first (profile claim,
-unique on the server, no e-mail).
+desktop entry lists the MimeType. Without a username the app asks for one first (see "One username per person"):
+the account's when signed in, otherwise a name that stays on this device.

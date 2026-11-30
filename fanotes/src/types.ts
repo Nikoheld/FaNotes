@@ -24,7 +24,17 @@ export type VaultEntry = {
   children?: VaultEntry[]
 }
 
-export type ThemeMode = 'dark' | 'light' | 'system' | 'midnight' | 'forest' | 'aurora' | 'sepia' | 'snow' | 'oled'
+export type DesktopThemeState = {
+  available: boolean
+  source: { kind: string; label: string } | null
+  dark: boolean
+  /** CSS custom properties (and color-scheme) derived from the palette. */
+  vars: Record<string, string> | null
+  windowBackground: string | null
+  preview: { background: string; surface: string; accent: string; text: string } | null
+}
+
+export type ThemeMode = 'dark' | 'light' | 'system' | 'midnight' | 'forest' | 'aurora' | 'sepia' | 'snow' | 'oled' | 'hyprland'
 export type WorkspaceBackground = 'clean' | 'gradient' | 'mesh' | 'paper'
 export type PaperStyle = 'blank' | 'dots' | 'squares' | 'grid' | 'lines' | 'millimeter'
 export type UiLanguagePreference = 'system' | 'de' | 'en'
@@ -136,6 +146,8 @@ export type AppSettings = {
   mcpWriteAccess: boolean
   mcpHttpEnabled: boolean
   mcpExcludedFolders: string
+  /** Desktop: keep plain-text search files of the notes for Windows Search, GNOME, KRunner, rofi and file indexers. */
+  osSearchEnabled: boolean
   /** Upload the personal handwriting model as its own encrypted file. */
   syncHandwritingModel: boolean
   /** Also synchronise the local note-history folder. */
@@ -146,6 +158,12 @@ export type AppSettings = {
   shareMode: 'copy' | 'live' | 'edit'
   /** JSON list of recent public shares. Empty until the first link is created. */
   shareRecent: string
+  /**
+   * The username of this device while no FaNotes account is signed in (3 to 32 characters). Local only: it is never
+   * stored on a server and is used as an unverified name on link shares. Signed in, the account's username replaces
+   * it everywhere; this value stays as the fallback for when the device is signed out.
+   */
+  deviceUsername: string
   /** Stable id for the public username. Empty until the first claim on this device. */
   profileOwnerId: string
   /** Unique public name. Empty until it is claimed. The overview lives at /user/ plus this name. */
@@ -295,6 +313,8 @@ export type UpdateBlock = {
 }
 
 export type UpdateState = {
+  /** Set by the desktop main process: false in unpackaged runs without FANOTES_QA_VERSION (no "Was ist neu" card). */
+  whatsNewEnabled?: boolean
   status: UpdateStatus
   supported: boolean
   currentVersion: string
@@ -319,6 +339,8 @@ export type UpdateState = {
   failedInstallVersion?: string | null
   /** Set once after an install failed and the previous version was restored. */
   rolledBack?: { version: string; reason: string; message: string; at: string | null } | null
+  /** Set once when a full installer update was installed but failed its start self-test; the previous version could not be restored. */
+  installedFault?: { version: string; reason: string; message: string; at: string | null } | null
   /** Set once when the last install never completed (its helper did not start, or it ended without installing). */
   installNotCompleted?: { version: string; reason: string; message: string; at: string | null } | null
   /** Which step failed while status is 'error'. */
@@ -326,6 +348,28 @@ export type UpdateState = {
   /** The user chose "install when FaNotes closes" for this session. */
   installOnQuitRequested?: boolean
   background?: BackgroundUpdateInfo | null
+}
+
+export type OsSearchUnit = { kind: string; source: string; page?: number; text: string }
+export type OsSearchPayload = {
+  upserts?: Array<{ path: string; title: string; units: OsSearchUnit[] }>
+  removes?: string[]
+  /** Every document path of the index: sidecars of other paths are deleted. */
+  keep?: string[]
+}
+export type OsSearchSetupResult = { platform: string; files: string[]; scriptsPath: string; hint: string }
+export type OsSearchStatus = {
+  supported: boolean
+  platform: string
+  enabled: boolean
+  folder: string
+  count: number
+  integrated: boolean
+  scriptsPath: string
+  hint: string
+  warning: '' | 'cloud-moved' | 'cloud-off' | 'not-indexed'
+  /** The cloud service Documents lives in (OneDrive, Dropbox, ...), or ''. */
+  cloud: string
 }
 
 export type BackgroundUpdateResult = 'installing' | 'staged' | 'up-to-date' | 'available' | 'metered' | 'busy' | 'blocked' | 'error'
@@ -840,7 +884,7 @@ export type FaNotesApi = {
   readNoteHistory?: (relativePath: string, snapshotId: string) => Promise<{ id: string; createdAt: string; content: string; companion?: string }>
   exportNotePdf?: () => Promise<{ filePath: string } | null>
   /** Desktop only: prints a self-contained note HTML page to PDF bytes from a hidden window. */
-  renderNoteHtmlToPdf?: (payload: { id: string; html: string; title: string; pageSize: 'A4' | 'Letter'; margins: { top: number; bottom: number; left: number; right: number }; pageNumbers: boolean }) => Promise<Uint8Array>
+  renderNoteHtmlToPdf?: (payload: { id: string; html: string; title: string; pageSize: 'A4' | 'Letter'; landscape?: boolean; margins: { top: number; bottom: number; left: number; right: number }; pageNumbers: boolean }) => Promise<Uint8Array>
   cancelNoteHtmlToPdf?: (id: string) => Promise<void>
   lmStudioListModels: (baseUrl: string, apiToken?: string) => Promise<LmStudioModel[]>
   lmStudioTransform: (payload: {
@@ -912,6 +956,11 @@ export type FaNotesApi = {
   uiZoom?: (action: 'in' | 'out' | 'reset') => Promise<number>
   onSheetZoom?: (callback: (direction: 'in' | 'out') => void) => () => void
   captureWindow?: () => Promise<string>
+  /** Desktop (Linux) only: the "Desktop (Hyprland)" palette. `onChange` fires when the source files change. */
+  desktopTheme?: {
+    get: () => Promise<DesktopThemeState>
+    onChange: (callback: (state: DesktopThemeState) => void) => () => void
+  }
   /** Desktop only: puts the window in (or out of) fullscreen and resolves to the new state. */
   setFullscreen?: (on: boolean) => Promise<boolean>
   onFullscreenChange?: (callback: (on: boolean) => void) => () => void
@@ -925,6 +974,12 @@ export type FaNotesApi = {
   onShareOpen?: (callback: (id: string) => void) => () => void
   /** Desktop only: the share id a fanotes://share/<id> link started FaNotes with, once ('' when none). */
   takePendingShareOpen?: () => Promise<string>
+  /** A fanotes://open link or search-index file asked for this note (vault-relative path, already checked by the main process). */
+  onNoteOpen?: (callback: (path: string) => void) => () => void
+  takePendingNoteOpen?: () => Promise<string>
+  syncOsSearch?: (payload: OsSearchPayload) => Promise<{ changed: number; total: number; off?: boolean; deferred?: string[]; failed?: string[] }>
+  setupOsSearch?: () => Promise<OsSearchSetupResult>
+  getOsSearchStatus?: () => Promise<OsSearchStatus>
   platform: string
 }
 

@@ -17,10 +17,20 @@ import { HOMEWORK_NOTE_PATH, mergeHomeworkMarkdownBytes } from '../homeworkStore
 import { canonicalSyncBytes, identitySyncBytes, isFamdSyncPath, noteSyncKind, withLocalPageStats, type NoteSyncKind } from '../famd'
 
 const syncText = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
+const strictDecoder = new TextDecoder('utf-8', { fatal: true })
+/** The text of valid UTF-8, or null: two different invalid byte runs must never compare equal. */
+const strictText = (bytes: Uint8Array) => { try { return strictDecoder.decode(bytes) } catch { return null } }
+const sameBytes = (left: Uint8Array, right: Uint8Array) => left.byteLength === right.byteLength && left.every((value, index) => value === right[index])
 /** Sign-in, network, rate-limit and server errors concern every entry, so they end the cycle instead of skipping one file. */
-const cycleWide = (error: unknown) => error instanceof SyncApiError && (error.unauthorized || error.offline || error.status === 429 || error.status >= 500)
+const cycleWide = (error: unknown) => error instanceof SyncStopped || (error instanceof SyncApiError && (error.unauthorized || error.offline || error.status === 429 || error.status >= 500))
+
+/** Thrown at the gates between files once a stop was requested (logout, sync switched off, vault switch, quit). Ends the cycle quietly. */
+class SyncStopped extends Error {
+  constructor() { super('Synchronisierung angehalten.') }
+}
 import { pathIsSyncExcluded, RECOGNITION_MODEL_SYNC_PATH } from './folderSync'
 import { judgeStoryShrink, mergeStoryFile, storyRoleOf } from '../../writing/syncMerge'
+import { mergeNoteStrict, sameTextIgnoringLineEndings } from './autoMerge'
 import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, type ConflictGroup, type ConflictKeep } from './conflicts'
 import { SyncApi, SyncApiError, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession } from './api'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
@@ -29,7 +39,7 @@ import {
   isValidKdf, newKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
 } from './crypto'
 
-export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused'
+export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
 
 export type SyncConflict = { path: string; copyPath: string; at: string }
 /** A file that is on this device but did not reach the server, with the reason shown in the sync status. */
@@ -64,9 +74,9 @@ export type SyncPublicState = {
 type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean }
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[] }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }> }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
-type RemoteOutcome = { result: 'written' | 'removed' | 'conflict' | 'skipped' | 'deferred' | 'noop'; path: string | null; unreadable?: true }
+type RemoteOutcome = { result: 'written' | 'removed' | 'conflict' | 'skipped' | 'deferred' | 'noop'; path: string | null; unreadable?: true; /** Both sides' edits were merged into the file here; the merge still has to be uploaded. */ merged?: true }
 type Secrets = { v: 1; accountId: string; deviceId: string; token: string; expiresAt: string; email: string; vaultSecret: string; username?: string | null; credential?: SyncCredential }
 /** Device keys stand in for the password of accounts without one. They live in a separate keychain-protected file that survives sign-out. */
 type DeviceKeys = { v: 1; keys: Record<string, { username: string; key: string }> }
@@ -92,6 +102,11 @@ export type SyncEngineOptions = {
   includeAttachments?: () => boolean
   /** Compare with the server's file table on start and after a reconnect. Default on; the Rust parity harness turns it off because the Rust mirror engine does not implement it. */
   reconcile?: boolean
+  /**
+   * Keep the version last synced of each note (encrypted, in the sync state store) so a later clash can be merged
+   * three-way instead of becoming a conflict copy. Off: every clash keeps both files, as before.
+   */
+  mergeBases?: boolean
   /** Files the engine wrote or removed on behalf of another device – the app refreshes its tree and open tabs. */
   onApplied?: (change: { written: string[]; removed: string[] }) => void
   onConflict?: (conflict: SyncConflict) => void
@@ -102,12 +117,20 @@ export type SyncEngineOptions = {
 const AUTO_INTERVAL_MS = 60_000
 const LOCAL_DEBOUNCE_MS = 2_500
 const OFFLINE_RETRY_MS = 30_000
+/**
+ * A logout, vault switch or sign-in first lets the file in flight finish. A transfer that is still running after
+ * this long (a hung server, a large file on a slow line) is aborted, so the user is not kept waiting. That is safe:
+ * an aborted upload is sent again by the next cycle, an aborted download writes nothing.
+ */
+const STOP_ABORT_MS = 3_000
 /** Without a hint from the server, a throttled cycle goes on after this long. */
 const THROTTLE_RETRY_MS = 20_000
 const THROTTLE_MAX_MS = 65_000
 const MAX_LOG = 120
 const MAX_SKIPPED = 1000
 const MAX_FILE_BYTES = 100 * 1024 * 1024
+/** Largest PDF text sidecar read to find the PDF it belongs to (the writer caps them at 4 MiB). */
+const SIDECAR_READ_MAX = 32 * 1024 * 1024
 /**
  * Requests in flight at once. The server allows 1200 requests per minute and account (20 per second), so six
  * uploads at a time stay well inside the budget even on a fast link; a 429 still pauses the cycle.
@@ -119,7 +142,13 @@ const PUSH_BYTE_BUDGET = 32 * 1024 * 1024
 /** The account details (storage use, devices) are fetched again after this long even when nothing here changed. */
 const ACCOUNT_MAX_AGE_MS = 10 * 60_000
 
+/** Notes above this size are not kept as merge bases; their clashes keep both files. */
+const MAX_MERGE_BASE_BYTES = 8 * 1024 * 1024
+/** Bases waiting to be written at once (a first sync of a large vault hands over many). Beyond it, bases are dropped. */
+const MAX_PENDING_BASE_BYTES = 64 * 1024 * 1024
+
 const INTERNAL_DIRECTORY = '.fanotes'
+const SIDECAR_PATH = /^\.fanotes\/(?:pdf-ocr|page-text)\/[^/]+\.json$/u
 const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash'])
 const SKIPPED_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
 
@@ -248,6 +277,7 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       conflicts: Array.isArray(parsed.conflicts) ? parsed.conflicts.filter((item): item is SyncConflict => Boolean(item) && typeof item.path === 'string' && typeof item.copyPath === 'string').slice(-50) : [],
       pendingDeletes: Array.isArray(parsed.pendingDeletes) ? parsed.pendingDeletes.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(-500) : [],
       skipped: Array.isArray(parsed.skipped) ? parsed.skipped.filter((item): item is SkippedEntry => Boolean(item) && typeof item.id === 'string' && typeof item.revision === 'number').slice(-MAX_SKIPPED) : [],
+      pendingRenames: Array.isArray(parsed.pendingRenames) ? parsed.pendingRenames.filter((item): item is { from: string; to: string; sent?: true } => Boolean(item) && typeof item.from === 'string' && typeof item.to === 'string' && item.from !== item.to && isSyncablePath(item.from, PERSISTED_SYNC_PATHS) && isSyncablePath(item.to, PERSISTED_SYNC_PATHS)).map((item) => ({ from: item.from, to: item.to, ...(item.sent === true ? { sent: true as const } : {}) })).slice(-500) : [],
     }
   } catch {
     return emptyState(accountId)
@@ -362,10 +392,137 @@ export class SyncEngine {
   /** True from account creation until the settings round trip has stored "cloud sync off". */
   private newAccountHold = false
   private disposed = false
+  /** Set by a logout, a switch-off, a vault switch or a quit: a running cycle takes no further file after the one in flight. Cleared when the next cycle starts. */
+  private stopRequested = false
+  /** A logout (or account removal) is running: nothing new starts until the session is gone. */
+  private leaving = false
+  /** A vault switch or a sign-in is replacing the vault or the state: no cycle may start in between (it would pair the new vault with the old state). */
+  private switching = 0
   private windowListeners: Array<() => void> = []
   private readonly localChangeListeners = new Set<() => void>()
 
   /** Other components (shares) learn about every local save. */
+  // ── Merge bases ─────────────────────────────────────────────────────────
+  // The version of a note this device last had in common with the server, kept so a later clash can be merged
+  // three-way (see autoMerge.ts). It is stored encrypted with the vault's data key (the exact ciphertext the
+  // server holds where there is one) in its own slot of the sync state store, one slot per file. Writing it is
+  // best effort and runs behind the cycle: a missing or outdated base only means the clash keeps both files.
+  private readonly pendingBases = new Map<string, { slot: Promise<string>; record: { revision: number; sha256: string; blob: Uint8Array | null; plain: Uint8Array | null } | null }>()
+  private pendingBaseBytes = 0
+  private baseWriter: Promise<void> | null = null
+
+  private mergeBasesOn(path: string) {
+    return Boolean(this.options?.mergeBases) && isFamdSyncPath(path)
+  }
+
+  private baseSlot(id: string) {
+    return sha256Hex(new TextEncoder().encode(`fanotes-sync-merge-base\n${this.state?.accountId ?? ''}\n${this.vaultId ?? ''}\n${id}`))
+  }
+
+  /** Remembers the canonical bytes of revision `revision` (server ciphertext `blob`, or the plain bytes to encrypt). */
+  private keepBase(path: string, id: string, revision: number, sha256: string, source: { blob?: Uint8Array; plain?: Uint8Array }) {
+    if (!this.mergeBasesOn(path) || !sha256) return
+    const size = source.blob?.byteLength ?? source.plain?.byteLength ?? 0
+    const previous = this.pendingBases.get(id)
+    const previousSize = previous?.record ? (previous.record.blob?.byteLength ?? previous.record.plain?.byteLength ?? 0) : 0
+    if (size > MAX_MERGE_BASE_BYTES || this.pendingBaseBytes - previousSize + size > MAX_PENDING_BASE_BYTES) {
+      // Too big to keep: make sure no older base of this file is used for the next clash either.
+      this.dropBase(id)
+      return
+    }
+    this.pendingBaseBytes += size - previousSize
+    this.pendingBases.set(id, { slot: previous?.slot ?? this.baseSlot(id), record: { revision, sha256, blob: source.blob ?? null, plain: source.blob ? null : source.plain ?? null } })
+    this.startBaseWriter()
+  }
+
+  /** Every merge-base slot this session may have written in this vault: tracked files and bases still queued. */
+  private sessionBaseSlots(): Promise<string[]> {
+    if (!this.options?.mergeBases || !this.state) return Promise.resolve([])
+    const ids = new Set(this.pendingBases.keys())
+    for (const [path, base] of Object.entries(this.state.files)) if (this.mergeBasesOn(path)) ids.add(base.id)
+    return Promise.all([...ids].map((id) => this.baseSlot(id)))
+  }
+
+  private async removeBaseSlots(slots: string[]) {
+    const host = this.host
+    if (!host || !slots.length) return
+    await runLimited(slots, 8, async (slot) => {
+      // Best effort: a slot that cannot be removed holds ciphertext whose key left with the session.
+      await host.writeState(slot, null).catch(() => undefined)
+    })
+  }
+
+  private dropBase(id: string) {
+    if (!this.options?.mergeBases) return
+    const previous = this.pendingBases.get(id)
+    if (previous?.record) this.pendingBaseBytes -= previous.record.blob?.byteLength ?? previous.record.plain?.byteLength ?? 0
+    this.pendingBases.set(id, { slot: previous?.slot ?? this.baseSlot(id), record: null })
+    this.startBaseWriter()
+  }
+
+  private startBaseWriter() {
+    if (this.baseWriter || !this.host) return
+    const host = this.host
+    const keys = this.keys
+    this.baseWriter = (async () => {
+      while (this.pendingBases.size) {
+        // Signed out meanwhile: the bases belonged to that session and are not written any more.
+        if (!this.session) {
+          this.pendingBases.clear()
+          this.pendingBaseBytes = 0
+          break
+        }
+        const [id, item] = this.pendingBases.entries().next().value!
+        this.pendingBases.delete(id)
+        const { record } = item
+        if (record) this.pendingBaseBytes -= record.blob?.byteLength ?? record.plain?.byteLength ?? 0
+        try {
+          const slot = await item.slot
+          if (!record) {
+            await host.writeState(slot, null)
+            continue
+          }
+          const blob = record.blob ?? (keys && record.plain ? await encryptBytes(keys, id, record.plain) : null)
+          if (!blob) continue
+          await host.writeState(slot, JSON.stringify({ v: 1, kind: 'merge-base', id, revision: record.revision, sha256: record.sha256, blob: toBase64(blob) }))
+        } catch {
+          // Best effort: without this base the next clash of the file keeps both files.
+        }
+      }
+    })().finally(() => { this.baseWriter = null; if (this.pendingBases.size) this.startBaseWriter() })
+  }
+
+  /** Waits until every base handed over so far is stored (end of a cycle, tests). */
+  async flushMergeBases() {
+    while (this.baseWriter) await this.baseWriter
+  }
+
+  /** The canonical bytes of the version `base` names, or null when this device does not have exactly that version. */
+  private async loadBase(path: string, base: LocalBase | undefined): Promise<Uint8Array | null> {
+    if (!base || !base.sha256 || !this.host || !this.keys || !this.mergeBasesOn(path)) return null
+    try {
+      const pending = this.pendingBases.get(base.id)
+      let blob: Uint8Array | null = null
+      let plain: Uint8Array | null = null
+      if (pending) {
+        if (!pending.record || pending.record.revision !== base.revision || pending.record.sha256 !== base.sha256) return null
+        blob = pending.record.blob
+        plain = pending.record.plain
+      } else {
+        const raw = await this.host.readState(await this.baseSlot(base.id))
+        if (!raw) return null
+        const record = JSON.parse(raw) as { v?: unknown; kind?: unknown; id?: unknown; revision?: unknown; sha256?: unknown; blob?: unknown }
+        if (record.v !== 1 || record.kind !== 'merge-base' || record.id !== base.id || record.revision !== base.revision || record.sha256 !== base.sha256 || typeof record.blob !== 'string') return null
+        blob = fromBase64(record.blob)
+      }
+      const bytes = plain ?? (blob ? await decryptBytes(this.keys, base.id, blob) : null)
+      if (!bytes || await sha256Hex(bytes) !== base.sha256) return null
+      return bytes
+    } catch {
+      return null
+    }
+  }
+
   onLocalChange(listener: () => void) {
     this.localChangeListeners.add(listener)
     return () => { this.localChangeListeners.delete(listener) }
@@ -411,7 +568,55 @@ export class SyncEngine {
   }
 
   private acceptsPath(path: string) {
-    return isSyncablePath(path, this.pathOptions())
+    return isSyncablePath(path, this.pathOptions()) && !this.blockedSidecars.has(path)
+  }
+
+  /** Local-only PDF text sidecars (`.fanotes/pdf-ocr|page-text/<hash>.json`) whose recorded PDF is in a folder kept on this device. Rebuilt on every push. */
+  private blockedSidecars = new Set<string>()
+  private sidecarPaths = new Map<string, string | null>()
+  /** Why a held-back sidecar could not be classified; listed as failed so it is never dropped silently. */
+  private sidecarProblems = new Map<string, string>()
+
+  /**
+   * The sidecar name is a hash, so the folder check reads the record's own `path`. The text of a PDF in an excluded
+   * folder must not reach the server through its sidecar. A sidecar that cannot be read is held back too.
+   * Blocked sidecars are neither uploaded nor deleted remotely: another device may still sync that PDF.
+   */
+  private async refreshBlockedSidecars(scanned: readonly SyncScanEntry[]) {
+    const prefixes = this.options?.excludedPrefixes?.() ?? []
+    const blocked = new Set<string>()
+    const problems = new Map<string, string>()
+    if (!this.host || !prefixes.length) {
+      this.blockedSidecars = blocked
+      this.sidecarProblems = problems
+      this.sidecarPaths.clear()
+      return
+    }
+    const seen = new Map<string, string | null>()
+    for (const entry of scanned) {
+      if (!SIDECAR_PATH.test(entry.path)) continue
+      const key = `${entry.path}\0${entry.size}\0${entry.mtimeMs}`
+      let recorded: string | null | undefined = this.sidecarPaths.get(key)
+      if (recorded === undefined) {
+        recorded = null
+        // The writer allows 4 MiB; read up to SIDECAR_READ_MAX so a large page-text record is still classified.
+        if ((entry.size ?? 0) <= SIDECAR_READ_MAX) {
+          try {
+            const parsed = JSON.parse(new TextDecoder().decode(await this.host.read(entry.path)))
+            if (parsed && typeof parsed.path === 'string') recorded = parsed.path
+          } catch { /* unreadable: held back and listed below */ }
+        }
+      }
+      const value: string | null = recorded ?? null
+      seen.set(key, value)
+      if (value === null) {
+        blocked.add(entry.path)
+        problems.set(entry.path, 'Zurückgehalten: Der Textindex dieser PDF-Datei lässt sich nicht lesen, daher ist unklar, ob sie in einem lokalen Ordner liegt.')
+      } else if (pathIsSyncExcluded(value, prefixes)) blocked.add(entry.path)
+    }
+    this.sidecarPaths = seen
+    this.blockedSidecars = blocked
+    this.sidecarProblems = problems
   }
 
   private log(level: SyncLogEntry['level'], text: string) {
@@ -461,24 +666,58 @@ export class SyncEngine {
     }
   }
 
+  /** Throws once a stop was requested. Called before each file, never in the middle of one, so the file in flight finishes and is recorded. */
+  private checkStop() {
+    if (this.stopRequested) throw new SyncStopped()
+  }
+
+  /** Asks the running cycle (if any) to end after its files in flight, and drops everything that would start another one. */
+  private requestStop() {
+    this.stopRequested = true
+    this.queued = false
+    if (this.debounce !== null) window.clearTimeout(this.debounce)
+    this.debounce = null
+    if (this.inFlight && this.snapshot.status === 'syncing') this.setState({ status: 'stopping' })
+  }
+
+  /** Stops the running cycle and resolves when it has ended. Used before anything that replaces the session or the vault. */
+  private async stopAndWait() {
+    this.requestStop()
+    if (!this.inFlight) return
+    const abort = setTimeout(() => this.api.abortInFlight(), STOP_ABORT_MS)
+    try {
+      await this.waitIdle()
+    } finally {
+      clearTimeout(abort)
+    }
+  }
+
   /** Called when the app switches to another vault: state is per vault, the account stays. */
   async switchVault() {
     if (!this.host) return
-    await this.waitIdle()
-    this.vaultId = await this.host.vaultId()
-    if (this.session) {
-      this.state = parseState(await this.host.readState(this.vaultId), this.session.accountId)
-      this.unreadableLogged.clear()
-      this.publishCounts()
-      this.setState({ vaultId: this.vaultId, lastSyncAt: this.state.lastSyncAt })
-      this.schedule(0)
-    } else {
-      this.setState({ vaultId: this.vaultId })
+    this.switching += 1
+    try {
+      await this.stopAndWait()
+      // The old vault's state goes first: until the new one is read, nothing can pair it with the new vault.
+      this.state = null
+      this.vaultId = await this.host.vaultId()
+      if (this.session) {
+        this.state = parseState(await this.host.readState(this.vaultId), this.session.accountId)
+        this.unreadableLogged.clear()
+        this.publishCounts()
+        this.setState({ vaultId: this.vaultId, lastSyncAt: this.state.lastSyncAt })
+      } else {
+        this.setState({ vaultId: this.vaultId })
+      }
+    } finally {
+      this.switching -= 1
     }
+    if (this.session) this.schedule(0)
   }
 
   dispose() {
     this.disposed = true
+    this.requestStop()
     if (this.timer !== null) window.clearTimeout(this.timer)
     if (this.debounce !== null) window.clearTimeout(this.debounce)
     for (const remove of this.windowListeners) remove()
@@ -546,6 +785,7 @@ export class SyncEngine {
     this.newAccountHold = false
     this.setState({ vaultSync: this.vaultSyncOn() })
     if (this.vaultSyncOn()) void this.syncNow('manual')
+    else this.requestStop()
   }
 
   /** The account's own device keys. Only desktop hosts that can protect them offer this. */
@@ -709,6 +949,15 @@ export class SyncEngine {
     throw new Error('Bitte das Passwort angeben.')
   }
 
+  /**
+   * The signed-in account's session as HTTP headers, for APIs that prove the account's username (link shares, the
+   * public profile). Null when signed out.
+   */
+  authHeaders(): Record<string, string> | null {
+    if (!this.session?.token) return null
+    return { Authorization: `Bearer ${this.session.token}`, 'X-FaNotes-Account': this.session.accountId }
+  }
+
   private loginIdentifier() {
     if (!this.session) throw new Error('Nicht angemeldet.')
     return this.session.username ? { username: this.session.username } : { email: this.session.email }
@@ -767,25 +1016,45 @@ export class SyncEngine {
   }
 
   private async signInWith(secrets: Secrets) {
-    await this.waitIdle()
-    if (this.host && this.vaultId) await this.host.writeState(this.vaultId, null)
-    await this.persistSecrets(secrets)
-    await this.adoptSecrets(secrets)
+    this.switching += 1
+    try {
+      await this.stopAndWait()
+      if (this.host && this.vaultId) await this.host.writeState(this.vaultId, null)
+      await this.persistSecrets(secrets)
+      await this.adoptSecrets(secrets)
+    } finally {
+      this.switching -= 1
+    }
     this.schedule(0)
   }
 
   async logout() {
     this.requireHost()
-    await this.waitIdle()
-    const session = this.session
-    if (session) await this.api.logout(session).catch(() => undefined)
-    await this.forgetSession()
+    // The running cycle ends after the file in flight; no new cycle (timer, queued follow-up, focus) starts meanwhile.
+    this.leaving = true
+    try {
+      await this.stopAndWait()
+      const session = this.session
+      if (session) {
+        // The server ends the session; a server that does not answer does not keep this device signed in.
+        const abort = setTimeout(() => this.api.abortInFlight(), STOP_ABORT_MS)
+        await this.api.logout(session).catch(() => undefined)
+        clearTimeout(abort)
+      }
+      await this.forgetSession()
+    } finally {
+      this.leaving = false
+    }
     this.log('info', 'Abgemeldet. Die Notizen bleiben auf diesem Gerät.')
   }
 
   private async forgetSession() {
+    // The merge bases of this session are named from its account and vault, so their slots are worked out first.
+    const baseSlots = this.sessionBaseSlots()
     this.session = null
     this.keys = null
+    this.pendingBases.clear()
+    this.pendingBaseBytes = 0
     this.vaultSecretBase64 = null
     this.state = null
     // The pause belonged to this session. Whoever signs in next starts with an open gate.
@@ -794,6 +1063,10 @@ export class SyncEngine {
     this.unreadableLogged.clear()
     if (this.timer !== null) window.clearTimeout(this.timer)
     this.timer = null
+    // The writer stops after the base in hand (it sees no session); only then are the slots deleted, so a write
+    // that lands late cannot bring one back.
+    while (this.baseWriter) await this.baseWriter.catch(() => undefined)
+    await this.removeBaseSlots(await baseSlots)
     await this.persistSecrets(null)
     if (this.host && this.vaultId) await this.host.writeState(this.vaultId, null)
     this.setState({ status: 'signed-out', account: null, info: null, progress: null, pausedUntil: null, pendingLocal: 0, trackedFiles: 0, heldRemote: 0, conflicts: [], openConflicts: 0, error: null })
@@ -849,7 +1122,7 @@ export class SyncEngine {
 
   async deleteAccount(password: string) {
     if (!this.session) throw new Error('Nicht angemeldet.')
-    await this.waitIdle()
+    await this.stopAndWait()
     const { kdf } = await this.api.prelogin(this.loginIdentifier())
     const { authKey } = await deriveFromPassword(await this.accountSecret(password || undefined), kdf)
     const accountId = this.session.accountId
@@ -886,6 +1159,8 @@ export class SyncEngine {
 
   private async handleUnauthorized() {
     const reason = 'Die Anmeldung ist abgelaufen oder wurde von einem anderen Gerät beendet. Bitte erneut anmelden.'
+    // A running cycle takes no further file: the session and the state it works on are gone.
+    this.requestStop()
     await this.forgetSession()
     this.setState({ error: reason })
     this.log('warn', reason)
@@ -929,7 +1204,7 @@ export class SyncEngine {
 
   /** `resume`: go on with an interrupted cycle even when automatic sync is off (it was started on purpose). */
   private schedule(delay: number, resume = false) {
-    if (this.disposed || !this.session) return
+    if (this.disposed || !this.session || this.leaving || this.switching) return
     if (this.timer !== null) window.clearTimeout(this.timer)
     this.timer = window.setTimeout(() => {
       this.timer = null
@@ -964,7 +1239,7 @@ export class SyncEngine {
 
   /** Runs one full cycle; concurrent calls coalesce into at most one follow-up cycle. The promise settles when the engine is idle again. */
   syncNow(reason = 'manual'): Promise<void> {
-    if (!this.session || !this.host) return Promise.resolve()
+    if (!this.session || !this.host || this.leaving || this.switching) return Promise.resolve()
     if (reason === 'manual' || reason === 'online') for (const listener of [...this.syncRequestListeners]) { try { listener() } catch (error) { console.error('[sync] sync-request listener failed', error) } }
     if (reason !== 'resume') {
       const wait = this.pauseRemaining()
@@ -997,6 +1272,7 @@ export class SyncEngine {
     // what comes next (a new 429 sets the pause again). The file listing of an earlier cycle is out of date too.
     this.throttledUntil = 0
     this.scanCache = null
+    this.stopRequested = false
     if (!this.vaultSyncOn()) {
       // Cloud sync is off: the account stays signed in (sharing needs it), but no vault file leaves or enters this device through it.
       this.setState({ status: 'idle', error: null, progress: null, pausedUntil: null, pendingLocal: 0, vaultSync: false })
@@ -1004,21 +1280,47 @@ export class SyncEngine {
       return
     }
     this.setState({ status: 'syncing', error: null, progress: null, pausedUntil: null, vaultSync: true })
+    // A sign-in that expires elsewhere (the account page, a share) drops the session and the state while this cycle
+    // runs. What is left of the cycle ends like a stop instead of working on a state that is gone.
+    const session = this.session
+    const state = this.state
+    const gate = () => {
+      if (this.session !== session || this.state !== state) throw new SyncStopped()
+      this.checkStop()
+    }
     try {
       let conflicts = await this.pull()
+      gate()
       if (this.needsReconcile && this.options?.reconcile !== false) {
         await this.reconcileWithServer()
         this.needsReconcile = false
       }
+      gate()
       const pushed = await this.push()
-      if (pushed.conflicts > 0) conflicts += await this.pull()
-      this.state.lastSyncAt = new Date(this.options?.now?.() ?? Date.now()).toISOString()
+      gate()
+      if (pushed.conflicts > 0 || pushed.refused > 0) conflicts += await this.pull()
+      gate()
+      state.lastSyncAt = new Date(this.options?.now?.() ?? Date.now()).toISOString()
       await this.persistState()
       this.setState({ status: 'idle', progress: null, pendingLocal: 0 })
-      if (reason !== 'timer' || pushed.uploads || pushed.deletes || conflicts) this.log('info', `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht${conflicts ? `, ${conflicts} Konflikt(e)` : ''}).`)
+      if (reason !== 'timer' || pushed.uploads || pushed.deletes || conflicts) this.log('info', conflicts ? `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht, ${conflicts} Konflikt(e)).` : `Sync abgeschlossen (${pushed.uploads} hochgeladen, ${pushed.deletes} gelöscht).`)
       this.schedule(AUTO_INTERVAL_MS)
     } catch (error) {
-      await this.persistState().catch(() => undefined)
+      const replaced = this.session !== session || this.state !== state
+      if (!replaced) await this.persistState().catch(() => undefined)
+      if (replaced) {
+        // Signed out while the cycle ran (an expired sign-in noticed elsewhere): that set the status and the reason.
+        this.setState({ progress: null, pendingLocal: 0 })
+        return
+      }
+      // A request aborted because a stop was asked for (logout, vault switch) is part of that stop.
+      if (error instanceof SyncStopped || (this.stopRequested && error instanceof SyncApiError && error.aborted)) {
+        // What was done is saved; the rest is picked up by the next cycle from the cursor and the bases.
+        this.setState({ status: this.session ? 'idle' : this.snapshot.status, error: null, progress: null, pendingLocal: 0, vaultSync: this.vaultSyncOn() })
+        this.log('info', 'Synchronisierung angehalten.')
+        if (!this.leaving) this.schedule(AUTO_INTERVAL_MS)
+        return
+      }
       if (error instanceof SyncApiError && error.unauthorized) {
         await this.handleUnauthorized()
         return
@@ -1072,6 +1374,7 @@ export class SyncEngine {
     const pending: SyncRemoteEntry[] = []
     let since = this.state.cursor
     for (let page = 0; page < 200; page += 1) {
+      this.checkStop()
       const changes = await this.api.changes(this.session, since)
       pending.push(...changes.entries)
       since = changes.nextSince
@@ -1090,6 +1393,7 @@ export class SyncEngine {
     let completed = false
     try {
       await runLimited(pending, PULL_CONCURRENCY, async (entry) => {
+        this.checkStop()
         const { result, path, unreadable } = await this.applyRemote(entry, idIndex).catch((error: unknown): RemoteOutcome => {
           // Sign-in and network errors end the cycle. One damaged or undecryptable
           // entry must not keep every local edit on this device from uploading:
@@ -1151,17 +1455,22 @@ export class SyncEngine {
       if (!local && (await this.presentHere(knownPath))) return this.unreadableHere(knownPath)
       if (!local) {
         delete this.state.files[knownPath]
+        this.dropBase(entry.id)
         idIndex.delete(entry.id)
         return { result: 'noop', path: knownPath }
       }
-      if (local.kind !== 'unreadable' && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256)) {
+      // Unchanged here, apart from what never counts as an edit (page statistics, a new timestamp): the delete applies.
+      if (local.kind !== 'unreadable' && (local.sha256 === base.sha256 || local.rawSha256 === base.sha256 || Boolean(base.contentSha256 && local.identity === base.contentSha256))) {
         await this.host.remove(knownPath)
         delete this.state.files[knownPath]
+        this.dropBase(entry.id)
         idIndex.delete(entry.id)
         return { result: 'removed', path: knownPath }
       }
-      // Edited here after another device deleted it: keep ours, it is re-uploaded on top of the tombstone.
-      this.state.files[knownPath] = { ...base, revision: entry.revision, sha256: '' }
+      // Edited here after another device deleted it: keep ours, it is re-uploaded on top of the tombstone. The stored
+      // identity goes too, or the push would take the file for unchanged and it would stay on this device only.
+      const { contentSha256: _identity, ...kept } = base
+      this.state.files[knownPath] = { ...kept, revision: entry.revision, sha256: '' }
       this.log('info', `„${knownPath}“ wurde anderswo gelöscht, hier aber geändert – die lokale Fassung bleibt.`)
       return { result: 'noop', path: knownPath }
     }
@@ -1210,15 +1519,17 @@ export class SyncEngine {
         contentSha256: local.identity,
         ...(local.kind === 'blank' ? { blank: true } : {}),
       }
+      if (local.sha256 === meta.sha256) this.keepBase(path, entry.id, entry.revision, meta.sha256, { plain: canonicalSyncBytes(path, local.bytes) })
       idIndex.set(entry.id, path)
       return { result: 'noop', path }
     }
-    const localChanged = Boolean(local) && (
+    let localChanged = Boolean(local) && (
       !base
       || local!.kind === 'unreadable'
-      || (base.contentSha256
+      // The canonical bytes of the base itself are never a local change, whatever an older identity hash says.
+      || (local!.sha256 !== base.sha256 && local!.rawSha256 !== base.sha256 && (base.contentSha256
         ? local!.identity !== base.contentSha256
-        : local!.sha256 !== base.sha256 && local!.rawSha256 !== base.sha256)
+        : true))
     )
     const download = await this.api.download(this.session, entry.id)
     if ('deleted' in download) {
@@ -1244,6 +1555,7 @@ export class SyncEngine {
         contentSha256: local.identity || plainIdentity,
         ...(local.kind === 'blank' ? { blank: true } : {}),
       }
+      this.keepBase(path, entry.id, download.revision, plainCanonicalSha, plainCanonical === plain ? { blob: download.blob } : { plain: plainCanonical })
       idIndex.set(entry.id, path)
       return { result: 'noop', path }
     }
@@ -1308,6 +1620,30 @@ export class SyncEngine {
         return { result, path }
       }
     }
+    if (local && !storyAdopt && localChanged && local.kind === 'present' && remoteKind === 'present' && isFamdSyncPath(path) && !storyRoleOf(path)) {
+      const localCanonical = canonicalSyncBytes(path, local.bytes)
+      if (sameTextIgnoringLineEndings(strictText(localCanonical) ?? '\u0000local', strictText(plainCanonical) ?? '\u0000remote')) {
+        // The same note, only with other line endings (a Windows editor) or a byte-order mark: not a conflict.
+        localChanged = false
+      } else {
+        const baseBytes = await this.loadBase(path, base)
+        const merged = baseBytes ? mergeNoteStrict(baseBytes, localCanonical, plainCanonical) : null
+        if (merged && !sameBytes(merged, plainCanonical)) {
+          // Both sides changed different parts: the merge keeps every edit of both (see autoMerge.ts).
+          if (this.options?.isPathBusy?.(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
+          const body = new TextEncoder().encode(withLocalPageStats(syncText(merged), syncText(local.bytes)))
+          await this.host.write(path, body, Date.now())
+          // The base is the remote revision with the remote size and no mtime, so the push sends the merge.
+          this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
+          this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
+          idIndex.set(entry.id, path)
+          this.log('info', `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
+          return { result: 'written', path, merged: true }
+        }
+        // The merge is the remote version: everything this device had is in it already.
+        if (merged) localChanged = false
+      }
+    }
     let newCopy: SyncConflict | null = null
     if (local && !storyAdopt && (localChanged || (remoteKind === 'blank' && local.kind !== 'blank'))) {
       // The download took a while: an editor may have started on this file meanwhile (writing mode). Ask before the
@@ -1339,6 +1675,7 @@ export class SyncEngine {
     }
     const stat = await this.host.write(path, body, meta.mtimeMs || Date.now())
     this.rememberStoryBase(path, download.revision, plain)
+    this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
     const storedKind = noteSyncKind(path, body)
     const storedIdentity = identitySyncBytes(path, body)
     this.state.files[path] = {
@@ -1394,10 +1731,12 @@ export class SyncEngine {
 
   // ── Scan + push ─────────────────────────────────────────────────────────
 
-  private async push(): Promise<{ uploads: number; deletes: number; conflicts: number }> {
-    if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0 }
+  private async push(): Promise<{ uploads: number; deletes: number; conflicts: number; refused: number }> {
+    if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0, refused: 0 }
     this.setState({ progress: { phase: 'scan', done: 0, total: 0 } })
-    const entries = (await this.host.scan()).filter((entry) => this.acceptsPath(entry.path))
+    const scanned = await this.host.scan()
+    await this.refreshBlockedSidecars(scanned)
+    const entries = scanned.filter((entry) => this.acceptsPath(entry.path))
     this.scanCache = new Map(entries.map((entry) => [entry.path, entry]))
     const present = new Set(entries.map((entry) => entry.path))
     this.setState({ openConflicts: groupConflicts(present).length })
@@ -1405,6 +1744,7 @@ export class SyncEngine {
     const consideredDeletes = new Set(this.state.pendingDeletes)
     const changed: SyncScanEntry[] = []
     this.failures.clear()
+    for (const [path, reason] of this.sidecarProblems) this.failures.set(path, reason)
     const ctimes = (this.state.ctimes ??= {})
     for (const entry of entries) {
       if (entry.size > MAX_FILE_BYTES) {
@@ -1426,12 +1766,28 @@ export class SyncEngine {
     // file holds exactly the vanished file's bytes, it is the same note under a new name: the old path is deleted
     // on the server after the new one is uploaded, instead of being downloaded again beside it.
     const renames = await this.matchExternalRenames(vanished, changed)
-    for (const path of vanished) if (!renames.has(path)) await this.restoreVanished(path)
+    // A rename found by an earlier push that stopped (or crashed) after the new name was uploaded and before the old
+    // one was deleted: the new name is tracked now, so it no longer looks new. Without this the old name was put back.
+    for (const { from, to } of this.state.pendingRenames ?? []) {
+      if (!renames.has(from) && vanished.includes(from) && present.has(to) && ![...renames.values()].includes(to)) renames.set(from, to)
+    }
+    // Recorded before anything is uploaded, so the two halves of each rename survive a stop between them.
+    const sentBefore = new Set((this.state.pendingRenames ?? []).filter((item) => item.sent).map((item) => `${item.from}\n${item.to}`))
+    this.state.pendingRenames = [...renames].map(([from, to]) => ({ from, to, ...(sentBefore.has(`${from}\n${to}`) ? { sent: true as const } : {}) }))
+    if (renames.size) await this.persistState()
+    const renameTargets = new Set(renames.values())
+    for (const path of vanished) {
+      if (renames.has(path)) continue
+      this.checkStop()
+      await this.restoreVanished(path)
+    }
     this.setState({ pendingLocal: changed.length + deleted.length, progress: { phase: 'push', done: 0, total: changed.length + deleted.length } })
 
     let uploads = 0
     let deletes = 0
     let conflicts = 0
+    /** Uploads the server refused (409) that were settled without a conflict copy. */
+    let refused = 0
     let done = 0
     const total = changed.length + deleted.length
     // Live numbers while the uploads run: files done of total, the shrinking upload queue and the tracked files.
@@ -1446,9 +1802,17 @@ export class SyncEngine {
 
     await runLimited(changed, PUSH_CONCURRENCY, async (entry) => {
       try {
+        this.checkStop()
         const outcome = await this.uploadPath(entry)
+        if (outcome === 'uploaded' && renameTargets.has(entry.path) && this.state) {
+          // The renamed note is on the server under its new name now. Saved at once: a stop before the old
+          // name is deleted must not lose that proof (see the rename loop below).
+          this.state.pendingRenames = (this.state.pendingRenames ?? []).map((item) => (item.to === entry.path ? { ...item, sent: true as const } : item))
+          await this.persistState()
+        }
         if (outcome === 'uploaded') uploads += 1
         if (outcome === 'conflict') conflicts += 1
+        if (outcome === 'resolved') refused += 1
         if ((outcome === 'uploaded' || outcome === 'unchanged') && entry.ctimeMs) ctimes[entry.path] = entry.ctimeMs
       } catch (error) {
         // Sign-in, network and server-wide errors end the cycle. A refusal of this one file must not keep the
@@ -1465,13 +1829,25 @@ export class SyncEngine {
     // happen the old file is put back (nothing is deleted while its content is not safe under the new name).
     for (const [oldPath, newPath] of renames) {
       try {
+        this.checkStop()
         const moved = this.state.files[newPath]
         const old = this.state.files[oldPath]
-        if (moved && old && moved.sha256 === old.sha256 && moved.id !== old.id) {
+        // The same note under its new name: the bytes still match, or the new name held exactly these bytes when
+        // the rename was found and was uploaded since (edited after that, it is still the same note). The delete
+        // names the revision this device holds, so an edit of the old name elsewhere is kept, and the server
+        // archives what it deletes. A rename that never matched by bytes (edited before it was renamed) cannot
+        // be told from a new note: the old name comes back instead, a duplicate rather than a loss.
+        const sent = (this.state.pendingRenames ?? []).some((item) => item.from === oldPath && item.to === newPath && item.sent)
+        if (moved && old && moved.id !== old.id && (moved.sha256 === old.sha256 || sent)) {
           if (await this.deletePath(oldPath) === 'deleted') deletes += 1
-        } else {
+        } else if (moved || !this.state.files[oldPath] || !this.failures.has(newPath)) {
+          // Not (or no longer) the same content under the new name: the old name comes back, nothing is deleted.
           await this.restoreVanished(oldPath)
+        } else {
+          // The new name did not upload this time (it is listed as failed): keep the rename for the next push.
+          continue
         }
+        this.state.pendingRenames = (this.state.pendingRenames ?? []).filter((item) => item.from !== oldPath)
       } catch (error) {
         if (cycleWide(error)) throw error
         this.log('error', `„${oldPath}“ konnte nicht auf dem Server gelöscht werden: ${error instanceof Error ? error.message : 'unbekannt'}`)
@@ -1479,6 +1855,7 @@ export class SyncEngine {
     }
     for (const path of deleted) {
       try {
+        this.checkStop()
         const outcome = await this.deletePath(path)
         if (outcome === 'deleted') deletes += 1
         if (outcome === 'conflict') conflicts += 1
@@ -1494,7 +1871,7 @@ export class SyncEngine {
     this.scanCache = null
     this.publishFailures()
     await this.persistState()
-    return { uploads, deletes, conflicts }
+    return { uploads, deletes, conflicts, refused }
   }
 
   /**
@@ -1532,8 +1909,38 @@ export class SyncEngine {
     return result
   }
 
-  private async uploadPath(entry: SyncScanEntry, depth = 0): Promise<'uploaded' | 'unchanged' | 'conflict' | 'skipped'> {
+  /**
+   * A newer server revision of this file is known but waits on the retry list (the note is open with unsaved work, or
+   * the server copy cannot be used here yet). An upload from the old base can only be refused again, so it waits too:
+   * the pull applies that revision once it can (merged, or the local file kept beside it), and the next push sends
+   * what is left. Without this, every cycle sent the same upload and got the same 409.
+   */
+  private newerRemoteWaiting(id: string, baseRevision: number): 'held' | 'unusable' | null {
+    const waiting = this.state?.skipped.filter((item) => item.id === id && item.revision > baseRevision) ?? []
+    if (!waiting.length) return null
+    return waiting.some((item) => item.held) ? 'held' : 'unusable'
+  }
+
+  /**
+   * Not sent because a newer server revision has to be applied here first. When that revision waits for the note to
+   * be closed this is quiet; when it cannot be used on this device (damaged, cannot be decrypted), the file is listed
+   * as not uploaded with the reason, instead of staying out of sync without a word.
+   */
+  private holdUpload(path: string, why: 'held' | 'unusable'): 'held' {
+    if (why === 'unusable') this.failures.set(path, 'Eine neuere Fassung auf dem Server lässt sich auf diesem Gerät nicht übernehmen. Die lokale Fassung wird erst nach ihr hochgeladen.')
+    return 'held'
+  }
+
+  /**
+   * `held`: not sent because a newer server revision waits to be applied here first. `resolved`: the server refused
+   * the base, and its newer revision was applied without a conflict copy (adopted, merged or written).
+   */
+  private async uploadPath(entry: SyncScanEntry, depth = 0): Promise<'uploaded' | 'unchanged' | 'conflict' | 'skipped' | 'held' | 'resolved'> {
     if (!this.session || !this.host || !this.state || !this.keys) return 'skipped'
+    // Checked before the file is read: a note that stays open for hours is not hashed on every cycle for nothing.
+    const tracked = this.state.files[entry.path]
+    const waitingEarly = tracked ? this.newerRemoteWaiting(tracked.id, tracked.revision) : null
+    if (waitingEarly) return this.holdUpload(entry.path, waitingEarly)
     let readError = ''
     const raw = await this.host.read(entry.path).catch((error: unknown) => {
       readError = error instanceof Error ? error.message : ''
@@ -1602,6 +2009,8 @@ export class SyncEngine {
       return this.restoreInstead(entry, base!, raw)
     }
     const id = base?.id ?? await fileIdFor(this.keys, entry.path)
+    const waiting = this.newerRemoteWaiting(id, base?.revision ?? 0)
+    if (waiting) return this.holdUpload(entry.path, waiting)
     const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: bytes.byteLength, sha256 })
     const blob = await encryptBytes(this.keys, id, bytes)
     const blobSha256 = await sha256Hex(blob)
@@ -1615,6 +2024,7 @@ export class SyncEngine {
         const revision = await this.api.upload(this.session, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear })
         this.cleared.delete(entry.path)
         this.rememberStoryBase(entry.path, revision, bytes)
+        this.keepBase(entry.path, id, revision, sha256, { blob })
         this.state.files[entry.path] = {
           id,
           revision,
@@ -1667,24 +2077,42 @@ export class SyncEngine {
           return 'conflict'
         }
         if (current) {
-          // A newer revision exists. Apply it now: a changed local file becomes a conflict copy.
+          // A newer revision exists. Apply it now: a change on both sides is merged when that is provably lossless,
+          // otherwise the local file becomes a conflict copy. Either way this 409 is settled here, once.
+          if (!current.deleted && base && current.revision < baseRevision) {
+            // The server is behind what this device recorded (a server restored from a backup, a reset account). The
+            // recorded base does not exist there, so the file is compared with the server copy as if it were new.
+            delete this.state.files[entry.path]
+            this.dropBase(id)
+            this.needsReconcile = true
+          }
           const idIndex = new Map(Object.entries(this.state.files).map(([filePath, known]) => [known.id, filePath]))
           try {
             const applied = await this.applyRemote(current, idIndex)
             if ((applied.result === 'written' || applied.result === 'conflict') && applied.path) this.options?.onApplied?.({ written: [applied.path], removed: [] })
-            if (applied.result === 'written' && applied.path === entry.path && storyRole && depth === 0) {
-              // A story file was merged with the newer version: upload the merge in this cycle.
+            if (applied.result === 'deferred' || applied.result === 'skipped') {
+              // Not settled now: the note is open with unsaved work here, or the server copy cannot be used yet. The
+              // revision waits on the retry list for the pull, and this file is not sent again until it is applied.
+              this.rememberSkip(current, applied.result === 'deferred')
+              return this.holdUpload(entry.path, applied.result === 'deferred' ? 'held' : 'unusable')
+            }
+            this.forgetSkip(current.id)
+            if (applied.result === 'written' && applied.path === entry.path && (storyRole || applied.merged) && depth === 0) {
+              // Merged with the newer version (a story file, or both sides' edits of a note): upload the merge in this cycle.
               const fresh = (await this.host.scan()).find((item) => item.path === entry.path)
               if (fresh) {
                 const again = await this.uploadPath(fresh, depth + 1)
-                return again === 'uploaded' ? 'uploaded' : 'conflict'
+                return again === 'uploaded' ? 'uploaded' : again === 'held' || again === 'resolved' || again === 'unchanged' ? 'resolved' : 'conflict'
               }
             }
+            return applied.result === 'conflict' ? 'conflict' : 'resolved'
           } catch (applyError) {
             if (cycleWide(applyError)) throw applyError
             this.log('warn', `„${entry.path}“ konnte nicht abgeglichen werden und wird später erneut versucht (${applyError instanceof Error ? applyError.message : 'unbekannt'}).`)
+            // The entry stays on the retry list, and the upload waits for it; the file is listed as not uploaded.
+            this.rememberSkip(current)
+            return this.holdUpload(entry.path, 'unusable')
           }
-          return 'conflict'
         }
         if (kind === 'blank' && base) return this.restoreInstead(entry, base, raw)
         return 'conflict'
@@ -1715,7 +2143,7 @@ export class SyncEngine {
   }
 
   /** Writes a merged story file here and uploads it (once per push). The editor still holding the file waits for the next cycle. */
-  private async rewriteStory(entry: SyncScanEntry, bytes: Uint8Array, depth: number, raw: Uint8Array): Promise<'uploaded' | 'conflict' | 'skipped' | 'unchanged'> {
+  private async rewriteStory(entry: SyncScanEntry, bytes: Uint8Array, depth: number, raw: Uint8Array): Promise<'uploaded' | 'conflict' | 'skipped' | 'unchanged' | 'held' | 'resolved'> {
     if (!this.host || this.options?.isPathBusy?.(entry.path)) return 'skipped'
     // The merge was made from `raw`. A save since then (the verdict may have waited on a download) must not be overwritten.
     if (await this.changedSince(entry.path, raw)) return 'skipped'
@@ -1731,7 +2159,23 @@ export class SyncEngine {
     // The editor still holds this note. Writing under it would be saved over again; try once it is quiet.
     if (this.options?.isPathBusy?.(entry.path)) return 'skipped'
     const download = await this.api.download(this.session, base.id)
-    if ('deleted' in download) return 'conflict'
+    if ('deleted' in download) {
+      // Deleted on the other devices: there is nothing to put back, and the server keeps refusing a much shorter
+      // note on top of the deleted one. The file stays here as it is and is not sent again until it changes; without
+      // this every cycle downloaded the tombstone again and reported a conflict.
+      const identityBytes = identitySyncBytes(entry.path, localBytes)
+      this.state.files[entry.path] = {
+        id: base.id,
+        revision: download.revision,
+        sha256: await sha256Hex(canonicalSyncBytes(entry.path, localBytes)),
+        size: entry.size,
+        mtimeMs: entry.mtimeMs,
+        ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
+      }
+      this.failures.set(entry.path, 'Auf den anderen Geräten gelöscht. Diese stark gekürzte Fassung bleibt nur auf diesem Gerät.')
+      this.log('warn', `„${entry.path}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.`)
+      return 'skipped'
+    }
     if (await sha256Hex(download.blob) !== download.sha256) return 'skipped'
     const plain = await decryptBytes(this.keys, base.id, download.blob)
     if (noteSyncKind(entry.path, plain) !== 'present') {
@@ -1775,6 +2219,7 @@ export class SyncEngine {
     try {
       await this.api.remove(this.session, base.id, base.revision)
       delete this.state.files[path]
+      this.dropBase(base.id)
       return 'deleted'
     } catch (error) {
       if (error instanceof SyncApiError && error.conflict) {
@@ -1821,6 +2266,7 @@ export class SyncEngine {
     const server = new Map<string, { revision: number; deleted: boolean }>()
     let since = 0
     for (let page = 0; page < 500; page += 1) {
+      this.checkStop()
       const changes = await this.api.changes(this.session, since)
       for (const entry of changes.entries) server.set(entry.id, { revision: entry.revision, deleted: entry.deleted })
       since = changes.nextSince
@@ -1836,7 +2282,7 @@ export class SyncEngine {
       delete this.state.files[path]
       reset += 1
     }
-    if (reset) this.log('info', `Abgleich mit dem Server: ${reset} ${reset === 1 ? 'Datei fehlt' : 'Dateien fehlen'} dort und ${reset === 1 ? 'wird' : 'werden'} erneut hochgeladen.`)
+    if (reset) this.log('info', reset === 1 ? 'Abgleich mit dem Server: 1 Datei fehlt dort und wird erneut hochgeladen.' : `Abgleich mit dem Server: ${reset} Dateien fehlen dort und werden erneut hochgeladen.`)
   }
 
   private async settlePendingDeletes(considered: ReadonlySet<string>) {
@@ -1922,10 +2368,12 @@ export class SyncEngine {
       const plain = await decryptBytes(this.keys, base.id, download.blob)
       const stat = await this.host.write(path, plain, Date.now())
       const identityBytes = identitySyncBytes(path, plain)
+      const plainSha = await sha256Hex(plain)
+      this.keepBase(path, base.id, download.revision, plainSha, { blob: download.blob })
       this.state.files[path] = {
         ...base,
         revision: download.revision,
-        sha256: await sha256Hex(plain),
+        sha256: plainSha,
         size: stat.size,
         mtimeMs: stat.mtimeMs,
         ...(identityBytes ? { contentSha256: await sha256Hex(identityBytes) } : {}),
@@ -2033,14 +2481,23 @@ export class SyncEngine {
       const session = this.session
       const host = this.host
       const keys = this.keys
-      if (!session || !host || !this.state || !keys) throw new Error('Melde dich beim Sync an, um einen Konflikt zu lösen.')
+      if (!session || !host || !this.state || !keys || this.leaving || this.switching) throw new Error('Melde dich beim Sync an, um einen Konflikt zu lösen.')
+      // Cloud sync switched off: nothing leaves this device. The choice is made here only, as ordinary local edits
+      // and deletes, and the next cycle once sync is on sends them (against the revisions this device holds, so a
+      // newer edit elsewhere is merged or kept beside, never replaced).
+      // Without a connection it is the same: the choice is made here, and the next push sends it.
+      const online = this.vaultSyncOn() && this.snapshot.status !== 'offline'
+      // A stop asked for before this resolution (sync switched off and on again) belongs to a cycle that has ended.
+      if (online && !this.disposed) this.stopRequested = false
       let offline = false
       try {
         // Converge first: edits made here go up, edits from other devices come down.
         // Nothing is decided on an outdated view.
-        this.setState({ status: 'syncing', error: null })
-        await this.pull()
-        await this.push()
+        if (online) {
+          this.setState({ status: 'syncing', error: null })
+          await this.pull()
+          await this.push()
+        }
         const fingerprint = async (path: string) => conflictFingerprint(path, await this.readConflictFile(path))
         for (const pair of group.pairs) {
           if (await fingerprint(pair.copyPath) !== expected[pair.copyPath]) return changed
@@ -2070,7 +2527,8 @@ export class SyncEngine {
           // Upload every file of the document before anything local changes.
           const uploaded: Array<{ path: string; previous: LocalBase | undefined }> = []
           try {
-            for (const pair of group.pairs) {
+            // With cloud sync off nothing is sent now; the next push sends the chosen bytes.
+            for (const pair of online ? group.pairs : []) {
               const previous = this.state.files[pair.path] ? { ...this.state.files[pair.path] } : undefined
               await this.uploadChosen(pair.path, chosen.get(pair.path)!, now)
               uploaded.push({ path: pair.path, previous })
@@ -2091,29 +2549,30 @@ export class SyncEngine {
             const browser = this.options?.platform === 'web' || this.options?.platform === 'browser-preview'
             if (!browser && await this.exists(pair.path)) await host.remove(pair.path)
             const stat = await host.write(pair.path, bytes, now)
-            this.state.files[pair.path] = { ...this.state.files[pair.path], size: stat.size, mtimeMs: stat.mtimeMs }
+            // Offline the recorded base stays: the next push sees the new bytes and sends them on top of it.
+            if (online) this.state.files[pair.path] = { ...this.state.files[pair.path], size: stat.size, mtimeMs: stat.mtimeMs }
             written.push(pair.path)
           }
           for (const pair of group.pairs) {
-            if (await this.discardCopy(pair.copyPath)) removed.push(pair.copyPath)
+            if (await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
           }
         } else if (keep === 'original') {
           for (const pair of group.pairs) {
             if (!this.state.files[pair.path]) throw new Error(`„${pair.path}“ ist noch nicht im Sync. Versuche es nach dem nächsten Abgleich erneut.`)
           }
           for (const pair of group.pairs) {
-            if (await this.discardCopy(pair.copyPath)) removed.push(pair.copyPath)
+            if (await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
           }
         } else {
           for (const pair of group.pairs) {
             const target = await this.freeName(keptVersionPath(pair.copyPath))
             const bytes = await host.read(pair.copyPath)
-            await this.uploadChosen(target, bytes, now)
+            if (online) await this.uploadChosen(target, bytes, now)
             await host.write(target, bytes, now).then((stat) => {
-              this.state!.files[target] = { ...this.state!.files[target], size: stat.size, mtimeMs: stat.mtimeMs }
+              if (online) this.state!.files[target] = { ...this.state!.files[target], size: stat.size, mtimeMs: stat.mtimeMs }
             })
             written.push(target)
-            if (await this.discardCopy(pair.copyPath)) removed.push(pair.copyPath)
+            if (await this.discardCopy(pair.copyPath, online)) removed.push(pair.copyPath)
           }
         }
 
@@ -2133,8 +2592,10 @@ export class SyncEngine {
           await this.handleUnauthorized()
           throw new Error('Die Sync-Anmeldung ist abgelaufen. Melde dich erneut an; der Konflikt bleibt bis dahin bestehen.')
         }
+        // A request cancelled here (vault switch, sign-out) is not a lost connection.
+        if (error instanceof SyncApiError && error.aborted) throw new Error('Das Lösen des Konflikts wurde abgebrochen (Konto oder Tresor gewechselt). Der Konflikt bleibt bestehen; versuche es erneut.')
         offline = error instanceof SyncApiError && error.offline
-        if (offline) throw new Error('Keine Verbindung zum Sync-Server. Der Konflikt bleibt bestehen; löse ihn, sobald du online bist.')
+        if (offline) throw new Error('Keine Verbindung zum Sync-Server. Der Konflikt bleibt bestehen; versuche es noch einmal, sobald die Verbindung wieder steht.')
         throw error
       } finally {
         await this.persistState().catch(() => undefined)
@@ -2202,10 +2663,13 @@ export class SyncEngine {
    * this device holds, so a copy edited elsewhere in the meantime is kept.
    * The server archives the deleted blob; on desktop the local file goes to the system trash.
    */
-  private async discardCopy(copyPath: string): Promise<boolean> {
+  private async discardCopy(copyPath: string, online = true): Promise<boolean> {
     if (!this.session || !this.host || !this.state) return false
     const base = this.state.files[copyPath]
-    if (base) {
+    if (base && !online) {
+      // Recorded as a delete: the next push removes it on the server from the revision this device holds.
+      this.markDeleted(copyPath)
+    } else if (base) {
       try {
         await this.api.remove(this.session, base.id, base.revision)
       } catch (error) {

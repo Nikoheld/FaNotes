@@ -78,6 +78,24 @@ export type ShareTextField = {
   text: string
 }
 
+/** What a shared note is. Missing means markdown (every share made before PDFs could be shared). */
+export type ShareNoteType = 'markdown' | 'pdf' | 'handwriting' | 'image'
+
+/** A PDF or picture of a shared note, uploaded once by the SHA-256 of its bytes (fanotes-site/share-files.mjs). */
+export type ShareFileRef = { hash: string; mime: string; size: number; name?: string }
+
+/** Where a PDF page (or a blank side page) sits on the note's page, 0-1 of its width and height. */
+export type SharePageBox = { page: number; side?: boolean; left: number; top: number; width: number; height: number; rotation?: number }
+
+/** What a note is beyond its text: its file, the geometry of its handwriting page, its PDF pages. */
+export type ShareNoteExtras = {
+  type?: ShareNoteType
+  file?: ShareFileRef
+  /** The handwriting page without strokes (page size, PDF frame, blank side pages), so a joiner's page matches. */
+  sheet?: Record<string, unknown>
+  pages?: SharePageBox[]
+}
+
 export type ShareEntry = {
   path: string
   kind: 'file' | 'folder'
@@ -85,7 +103,7 @@ export type ShareEntry = {
   ink?: ShareInk
   textFields?: ShareTextField[]
   textColumn?: ShareTextColumn
-}
+} & ShareNoteExtras
 
 export type ShareVaultNode = {
   relativePath: string
@@ -101,7 +119,7 @@ export type ShareNote = {
   ink?: ShareInk
   textFields?: ShareTextField[]
   textColumn?: ShareTextColumn
-}
+} & ShareNoteExtras
 
 export type SharePayload = {
   schemaVersion: 1
@@ -135,6 +153,11 @@ export type ShareLinkRecord = {
    * Missing on shares made before 2026.11.6 until matchShareToVault finds their vault.
    */
   vaultId?: string
+  /**
+   * The owner key the share was made with (X-FaNotes-Share-Owner): only it replaces, stops or adds files to the
+   * share. Shares made before have none and keep working without one.
+   */
+  ownerKey?: string
 }
 
 export type ShareDirectory = { shares: ShareLinkRecord[] }
@@ -582,6 +605,54 @@ export const publicShareTextFields = (value: unknown): ShareTextField[] => {
   return fields
 }
 
+const FILE_HASH = /^[a-f0-9]{64}$/u
+const SHARE_FILE_MIMES = new Set(['application/pdf', 'image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const OWNER_KEY = /^[A-Za-z0-9_-]{32,64}$/u
+
+/** The extras of a note as the share record holds them (fanotes-site/share-api.mjs noteExtras). */
+export const shareNoteExtras = (value: unknown): ShareNoteExtras => {
+  if (!value || typeof value !== 'object') return {}
+  const raw = value as Record<string, unknown>
+  const type = raw.type === 'pdf' || raw.type === 'handwriting' || raw.type === 'image' ? raw.type : undefined
+  const fileRaw = raw.file as Record<string, unknown> | undefined
+  const file = fileRaw && typeof fileRaw.hash === 'string' && FILE_HASH.test(fileRaw.hash) && typeof fileRaw.mime === 'string' && SHARE_FILE_MIMES.has(fileRaw.mime)
+    && typeof fileRaw.size === 'number' && Number.isFinite(fileRaw.size) && fileRaw.size > 0
+    ? { hash: fileRaw.hash, mime: fileRaw.mime, size: Math.round(fileRaw.size), ...(typeof fileRaw.name === 'string' && fileRaw.name ? { name: fileRaw.name.slice(0, 200) } : {}) }
+    : undefined
+  if ((type === 'pdf' || type === 'image') && !file) return {}
+  const pages = type === 'pdf' && Array.isArray(raw.pages)
+    ? raw.pages.flatMap((box): SharePageBox[] => {
+      if (!box || typeof box !== 'object') return []
+      const item = box as Record<string, unknown>
+      const numbers = [item.page, item.left, item.top, item.width, item.height]
+      if (!numbers.every((number) => typeof number === 'number' && Number.isFinite(number))) return []
+      return [{
+        page: item.page as number,
+        ...(item.side === true ? { side: true } : {}),
+        left: item.left as number,
+        top: item.top as number,
+        width: item.width as number,
+        height: item.height as number,
+        ...(item.rotation === 90 || item.rotation === 180 || item.rotation === 270 ? { rotation: item.rotation } : {}),
+      }]
+    }).slice(0, 3000)
+    : []
+  const sheet = type !== 'image' && raw.sheet && typeof raw.sheet === 'object' && !Array.isArray(raw.sheet) ? raw.sheet as Record<string, unknown> : undefined
+  return {
+    ...(type ? { type } : {}),
+    ...(file ? { file } : {}),
+    ...(pages.length ? { pages } : {}),
+    ...(sheet ? { sheet } : {}),
+  }
+}
+
+/** A new owner key (32 random bytes, base64url). */
+export const createShareOwnerKey = () => {
+  const bytes = new Uint8Array(32)
+  globalThis.crypto.getRandomValues(bytes)
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '')
+}
+
 const shareNoteFrom = (path: string, content: string, entry: ShareEntry): ShareNote => {
   // A companion that loadShareEntries already opened carries its text column.
   // A raw drawing still opens here, so a direct publish keeps hidden ink.
@@ -591,15 +662,20 @@ const shareNoteFrom = (path: string, content: string, entry: ShareEntry): ShareN
   const ink = prepared ? prepared.ink : publicShareInk(entry.ink)
   const textFields = prepared ? prepared.textFields : publicShareTextFields(entry.textFields)
   const textColumn = sanitizeTextColumn(entry.textColumn) ?? prepared?.textColumn
+  const extras = shareNoteExtras(entry)
   return {
     path,
-    title: shareNoteTitle(path, content),
+    title: extras.type === 'pdf' || extras.type === 'image' ? shareFileTitle(path) : shareNoteTitle(path, content),
     content,
     ...(ink ? { ink } : {}),
     ...(textFields.length ? { textFields } : {}),
     ...(textColumn && (ink || textFields.length) ? { textColumn } : {}),
+    ...extras,
   }
 }
+
+/** The title of a PDF or picture: its file name without the extension. */
+export const shareFileTitle = (path: string) => (normalizePath(path).split('/').pop() || path).replace(/\.[a-z0-9]{2,5}$/iu, '')
 
 /** One note, or every markdown note under a folder, including nested folders. */
 export const collectShareNotes = (entries: readonly ShareEntry[], rootPath: string) => {
@@ -637,19 +713,36 @@ export const flattenShareVault = (nodes: readonly ShareVaultNode[]): Array<{ pat
 
 const isMarkdownPath = (path: string, extension?: string) => extension === 'md' || path.toLowerCase().endsWith('.md')
 
+type ShareFileHooks = {
+  describe: (path: string, layout?: ShareTextLayout) => Promise<ShareEntry | null>
+  upload: (payload: SharePayload, ownerKey: string, origin: string) => Promise<void>
+}
+let shareFileHooks: ShareFileHooks | null = null
+
+/** The desktop registers how PDF notes, handwriting pages and pictures are read and uploaded (shareFiles.ts). */
+export const registerShareFiles = (hooks: ShareFileHooks | null) => { shareFileHooks = hooks }
+
 export const loadShareEntries = async (
   nodes: readonly ShareVaultNode[],
   readFile: (path: string) => Promise<string>,
   readCompanion?: (path: string) => Promise<{ ink?: unknown; textFields?: unknown } | null>,
   layout?: ShareTextLayout,
+  /** PDF notes, handwriting pages and pictures (shareFiles.ts describeShareFile); left out, only markdown is shared. */
+  describe?: (path: string) => Promise<ShareEntry | null>,
 ): Promise<ShareEntry[]> => {
   const entries: ShareEntry[] = []
+  const hooks = shareFileHooks
+  const describeFile = describe ?? (hooks ? (path: string) => hooks.describe(path, layout) : null)
   for (const node of flattenShareVault(nodes)) {
     if (node.kind === 'folder') {
       entries.push({ path: node.path, kind: 'folder' })
       continue
     }
-    if (!isMarkdownPath(node.path, node.extension)) continue
+    if (!isMarkdownPath(node.path, node.extension)) {
+      const described = describeFile ? await describeFile(node.path).catch(() => null) : null
+      if (described) entries.push(described)
+      continue
+    }
     const content = await readFile(node.path)
     const companion = readCompanion ? await readCompanion(node.path).catch(() => null) : null
     const page = sharePageFromCompanion(companion?.ink, companion?.textFields, content, layout)
@@ -665,10 +758,10 @@ export const loadShareEntries = async (
   return entries
 }
 
-export const buildShareUpload = (payload: SharePayload, origin = SHARE_ORIGIN): ShareHttpRequest => ({
+export const buildShareUpload = (payload: SharePayload, origin = SHARE_ORIGIN, ownerKey = ''): ShareHttpRequest => ({
   method: 'PUT',
   url: shareApiUrl(payload.id, origin),
-  headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-FaNotes-Share': '1' },
+  headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-FaNotes-Share': '1', ...(ownerKey ? { 'X-FaNotes-Share-Owner': ownerKey } : {}) },
   body: JSON.stringify(payload),
 })
 
@@ -679,10 +772,10 @@ export const buildShareFetch = (id: string, origin = SHARE_ORIGIN): ShareHttpReq
   body: '',
 })
 
-export const buildShareRevoke = (id: string, origin = SHARE_ORIGIN): ShareHttpRequest => ({
+export const buildShareRevoke = (id: string, origin = SHARE_ORIGIN, ownerKey = ''): ShareHttpRequest => ({
   method: 'DELETE',
   url: shareApiUrl(id, origin),
-  headers: { Accept: 'application/json', 'X-FaNotes-Share': '1' },
+  headers: { Accept: 'application/json', 'X-FaNotes-Share': '1', ...(ownerKey ? { 'X-FaNotes-Share-Owner': ownerKey } : {}) },
   body: '',
 })
 
@@ -703,6 +796,7 @@ export const parseSharePayload = (body: string): SharePayload | null => {
         ...(ink ? { ink } : {}),
         ...(textFields.length ? { textFields } : {}),
         ...(textColumn && (ink || textFields.length) ? { textColumn } : {}),
+        ...shareNoteExtras(note),
       }]
     })
     return {
@@ -753,6 +847,7 @@ export const parseShareDirectory = (raw: string | null | undefined): ShareDirect
         createdAt: typeof record.createdAt === 'string' ? record.createdAt : '',
         stopped: Boolean(record.stopped),
         ...(typeof record.vaultId === 'string' && VAULT_ID.test(record.vaultId) ? { vaultId: record.vaultId } : {}),
+        ...(typeof record.ownerKey === 'string' && OWNER_KEY.test(record.ownerKey) ? { ownerKey: record.ownerKey } : {}),
       }]
     })
     return { shares }
@@ -804,6 +899,8 @@ export async function publishShare(input: {
   directory?: ShareDirectory
   /** The vault the notes come from; read from the desktop when left out. */
   vaultId?: string | null
+  /** Uploads the PDFs and pictures the notes name (shareFiles.ts); without it a share has text and ink only. */
+  uploadFiles?: (payload: SharePayload, ownerKey: string) => Promise<void>
 }): Promise<{ record: ShareLinkRecord; directory: ShareDirectory; request: ShareHttpRequest; payload: SharePayload }> {
   const origin = input.origin ?? resolveShareOrigin()
   const vaultId = input.vaultId !== undefined ? input.vaultId : await currentShareVaultId().catch(() => null)
@@ -818,10 +915,23 @@ export async function publishShare(input: {
     notes: collected.notes,
     updatedAt: input.now ?? new Date().toISOString(),
   }
-  const request = buildShareUpload(payload, origin)
+  const ownerKey = createShareOwnerKey()
+  const request = buildShareUpload(payload, origin, ownerKey)
   const response = await input.port.exchange(request)
   if (response.status < 200 || response.status >= 300) {
     throw new Error(`Freigabe wurde nicht angenommen (${response.status}).`)
+  }
+  const upload = input.uploadFiles ?? (shareFileHooks ? (shared: SharePayload, key: string) => shareFileHooks!.upload(shared, key, origin) : null)
+  if (upload && payload.notes.some((note) => note.file)) {
+    try {
+      await upload(payload, ownerKey)
+    } catch (error) {
+      // The record is stored but its owner key is only kept after this returns: nobody could stop the share,
+      // and a retry would make a second one. Take it back while the key is at hand.
+      const revoked = await input.port.exchange(buildShareRevoke(payload.id, origin, ownerKey)).then((answer) => answer.status < 400, () => false)
+      const reason = error instanceof Error && error.message ? error.message : 'Die Dateien konnten nicht hochgeladen werden.'
+      throw new Error(revoked ? reason : 'Die Dateien konnten nicht hochgeladen werden und die Freigabe konnte nicht zurückgenommen werden.')
+    }
   }
   const record: ShareLinkRecord = {
     id: payload.id,
@@ -833,6 +943,7 @@ export async function publishShare(input: {
     createdAt: payload.updatedAt,
     stopped: false,
     ...(vaultId ? { vaultId } : {}),
+    ownerKey,
   }
   return { record, directory: rememberShare(input.directory ?? emptyShareDirectory(), record), request, payload }
 }
@@ -866,7 +977,8 @@ export async function stopShare(input: {
   // so that upload cannot put the notes back on this link.
   cancelQueuedLiveShareRefresh()
   const origin = input.origin ?? resolveShareOrigin()
-  const response = await input.port.exchange(buildShareRevoke(input.id, origin))
+  const ownerKey = input.directory?.shares.find((share) => share.id === input.id)?.ownerKey ?? ''
+  const response = await input.port.exchange(buildShareRevoke(input.id, origin, ownerKey))
   if (response.status >= 400) throw new Error(`Freigabe konnte nicht beendet werden (${response.status}).`)
   return markShareStopped(input.directory ?? emptyShareDirectory(), input.id)
 }
@@ -880,6 +992,7 @@ export async function refreshLiveShares(input: {
   now?: string
   /** Only shares of this vault are uploaded (another vault may hold an unrelated note at the same path); null: no vaults. */
   vaultId?: string | null
+  uploadFiles?: (payload: SharePayload, ownerKey: string) => Promise<void>
 }): Promise<void> {
   const origin = input.origin ?? resolveShareOrigin()
   const revision = liveRefreshGeneration
@@ -899,12 +1012,14 @@ export async function refreshLiveShares(input: {
       updatedAt: input.now ?? new Date().toISOString(),
     }
     if (revision !== liveRefreshGeneration) return
-    const response = await input.port.exchange(buildShareUpload(payload, origin))
+    const response = await input.port.exchange(buildShareUpload(payload, origin, share.ownerKey ?? ''))
     if (revision !== liveRefreshGeneration) return
     if (response.status === 410) continue
     if (response.status < 200 || response.status >= 300) {
       throw new Error(`Live-Freigabe wurde nicht aktualisiert (${response.status}).`)
     }
+    const upload = input.uploadFiles ?? (shareFileHooks ? (shared: SharePayload, key: string) => shareFileHooks!.upload(shared, key, origin) : null)
+    if (share.ownerKey && upload && payload.notes.some((note) => note.file)) await upload(payload, share.ownerKey)
   }
 }
 

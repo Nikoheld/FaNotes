@@ -55,8 +55,12 @@ export const Inspector = memo(function Inspector({ controller, manifest, footnot
   const notes = useMemo(() => {
     const comments: Array<{ sceneId: string; id: string; text: string; author: string; at: string; resolved: boolean; excerpt: string; paragraphId: string | null; from: number; to: number }> = []
     const footnotes: Array<{ sceneId: string; id: string; text: string }> = []
+    const seen = new Set<string>()
     for (const scene of doc.scenes.values()) {
       for (const [id, comment] of Object.entries(scene.comments ?? {})) {
+        // One comment, one row: an older split (or a sync) may have left the same record in two scenes.
+        if (comment.deleted || seen.has(id)) continue
+        seen.add(id)
         let excerpt = ''
         let paragraphId: string | null = null
         let from = 0

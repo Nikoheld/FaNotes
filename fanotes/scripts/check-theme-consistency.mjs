@@ -82,6 +82,19 @@ if (update) {
   process.exit(0)
 }
 
+// The "Desktop (Hyprland)" scheme takes every colour from inline variables, so its CSS must stay variable-only and
+// the light variant must be wired into the places that special-case light themes.
+{
+  const styles = readFileSync(join(root, 'src', 'styles.css'), 'utf8')
+  const settings = readFileSync(join(root, 'src', 'components', 'SettingsModal.tsx'), 'utf8')
+  const problems = []
+  if (!/\.app-shell\.theme-hyprland, body\.app-theme-hyprland \{ color: var\(--text\); \}/u.test(styles)) problems.push('styles.css: .theme-hyprland rule missing')
+  if (!/\.theme-hyprland-light \.sidebar-search/u.test(styles)) problems.push('styles.css: light variant of the sidebar search missing')
+  if (/theme-hyprland[^{]*\{[^}]*(?:#[0-9a-f]{3,8}\b|rgba?\()/iu.test(styles.replace(/\.theme-hyprland-light \.(?:sidebar-search|toggle)[^\n]*/gu, ''))) problems.push('styles.css: hard-coded colour in a theme-hyprland rule')
+  if (!/theme-choice-desktop/u.test(settings) || !/Desktop \(Hyprland\)/u.test(settings)) problems.push('SettingsModal: the Desktop (Hyprland) scheme choice is missing')
+  if (problems.length) { for (const problem of problems) console.error(`theme-consistency: ${problem}`); process.exit(1) }
+}
+
 const baseline = existsSync(baselinePath) ? JSON.parse(readFileSync(baselinePath, 'utf8')) : {}
 const fresh = [...offenders].filter(([key, count]) => count > (baseline[key] ?? 0))
 if (fresh.length) {

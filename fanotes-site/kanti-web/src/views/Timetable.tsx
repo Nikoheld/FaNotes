@@ -40,14 +40,16 @@ export const Timetable = () => {
   // The school's PDF of other classes and rooms: only asked for on the Alte Kanti, shown only when uploaded.
   const [others, setOthers] = useState<TimetableSummary>({ available: false })
   const activeId = active?.id || ''
-  const aksa = !demo && isAksaConnection(active?.baseUrl)
+  const aksa = isAksaConnection(active?.baseUrl)
   useEffect(() => {
     setOthers({ available: false })
+    // The demo has no server: it offers only the free-room finder, on invented rooms.
+    if (demo) { setOthers({ available: true, classes: [], rooms: [] }); return undefined }
     if (!aksa || !activeId) return undefined
     let live = true
     api.timetables(activeId).then((value) => { if (live) setOthers(readSummary(value)) }).catch(() => undefined)
     return () => { live = false }
-  }, [api, aksa, activeId])
+  }, [api, aksa, activeId, demo])
 
   const index = weeks.indexOf(monday)
   const isCurrent = monday === weekMonday(clock.today)

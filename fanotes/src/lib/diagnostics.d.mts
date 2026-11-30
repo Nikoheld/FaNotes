@@ -1,6 +1,7 @@
 export type DiagnosticsConsent = { usage?: boolean; logs?: boolean }
 export type DiagnosticsContext = { homeDir?: string; vaultPath?: string; userName?: string }
-export type DescribedError = { class: string; code: string; frames: Array<{ file: string; line: number }>; hash: string }
+export type DiagnosticsFrame = { file: string; line: number; col?: number }
+export type DescribedError = { class: string; code: string; frames: DiagnosticsFrame[]; hash: string; msg?: string }
 export type DiagnosticsPayload = {
   schemaVersion: 1
   kind: 'daily' | 'report'
@@ -16,7 +17,7 @@ export type DiagnosticsPayload = {
   logs?: DiagnosticsLogEntry[]
   comment?: string
 }
-export type DiagnosticsLogEntry = { at: number; class: string; code: string; frames: Array<{ file: string; line: number }>; hash: string }
+export type DiagnosticsLogEntry = { at: number; class: string; code: string; frames: DiagnosticsFrame[]; hash: string; msg?: string }
 export const DIAGNOSTICS_SCHEMA: 1
 export const DIAGNOSTICS_PATH: string
 export const DIAGNOSTICS_ORIGIN: string
@@ -35,7 +36,11 @@ export const ERROR_HASH: RegExp
 export const ERROR_KEY: RegExp
 export const BUNDLE_FILE: RegExp
 export function hashText(text: string): string
-export function describeError(error: unknown, fallbackMessage?: string): DescribedError
+export const DIAGNOSTICS_MAX_FRAMES: number
+export function isBenignError(message: unknown): boolean
+export function safeErrorMessage(message: unknown): string
+export function cleanBundleFrames(frames: unknown): DiagnosticsFrame[]
+export function describeError(error: unknown, fallbackMessage?: string, options?: { withMessage?: boolean; context?: DiagnosticsContext; at?: { file?: string; line?: number; col?: number } }): DescribedError
 export function errorGroupKey(entry: DescribedError): string
 export function noteCountBucket(count: number): number
 export function vaultSizeBucketMb(bytes: number): number

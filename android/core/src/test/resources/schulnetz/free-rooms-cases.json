@@ -1,0 +1,874 @@
+{
+ "occupancy": {
+  "uploadedAt": "2026-11-01T08:00:00.000Z",
+  "semester": "SJ 2026-27",
+  "rooms": [
+   {
+    "room": "N301",
+    "lessons": [
+     {
+      "day": 1,
+      "start": "07:45",
+      "end": "08:30",
+      "class": "G26A",
+      "subject": "deu",
+      "teacher": "TstAa"
+     },
+     {
+      "day": 1,
+      "start": "09:30",
+      "end": "10:15",
+      "class": "G26B",
+      "subject": "mat",
+      "teacher": "TstBb"
+     },
+     {
+      "day": 1,
+      "start": "11:25",
+      "end": "12:10",
+      "class": "G26A",
+      "subject": "deu",
+      "teacher": "TstAa"
+     }
+    ]
+   },
+   {
+    "room": "N302",
+    "lessons": [
+     {
+      "day": 1,
+      "start": "08:35",
+      "end": "10:15",
+      "class": "G26A",
+      "subject": "ch",
+      "teacher": "TstCc"
+     },
+     {
+      "day": 2,
+      "start": "08:35",
+      "end": "09:20",
+      "class": "G26A",
+      "subject": "ch",
+      "teacher": "TstCc"
+     },
+     {
+      "day": 3,
+      "start": "08:35",
+      "end": "09:20",
+      "class": "G26B",
+      "subject": "bio",
+      "teacher": "TstCc"
+     },
+     {
+      "day": 4,
+      "start": "08:35",
+      "end": "09:20",
+      "class": "G26B",
+      "subject": "phy",
+      "teacher": "TstCc"
+     }
+    ]
+   },
+   {
+    "room": "N303",
+    "lessons": [
+     {
+      "day": 1,
+      "start": "09:30",
+      "end": "10:15",
+      "class": "G26C",
+      "subject": "mat",
+      "teacher": "MusAn"
+     }
+    ]
+   },
+   {
+    "room": "A001",
+    "lessons": [
+     {
+      "day": 1,
+      "start": "10:30",
+      "end": "",
+      "class": "G26A",
+      "subject": "mu",
+      "teacher": "TstDd"
+     },
+     {
+      "day": 2,
+      "start": "10:30",
+      "end": "11:15",
+      "class": "G26B",
+      "subject": "mu",
+      "teacher": "TstDd"
+     },
+     {
+      "day": 3,
+      "start": "10:30",
+      "end": "11:15",
+      "class": "G26C",
+      "subject": "mu",
+      "teacher": "TstDd"
+     }
+    ]
+   },
+   {
+    "room": "A10",
+    "lessons": [
+     {
+      "day": 1,
+      "start": "07:45",
+      "end": "08:30",
+      "class": "G26A",
+      "subject": "deu",
+      "teacher": "TstAa"
+     }
+    ]
+   },
+   {
+    "room": "A2",
+    "lessons": [
+     {
+      "day": 1,
+      "start": "07:45",
+      "end": "08:30",
+      "class": "G26B",
+      "subject": "deu",
+      "teacher": "TstAa"
+     }
+    ]
+   },
+   {
+    "room": "036",
+    "lessons": [
+     {
+      "day": 2,
+      "start": "07:45",
+      "end": "08:30",
+      "class": "G26A",
+      "subject": "deu",
+      "teacher": "TstAa"
+     }
+    ]
+   },
+   {
+    "room": "227",
+    "lessons": [
+     {
+      "day": 1,
+      "start": "07:45",
+      "end": "08:30",
+      "class": "G26A",
+      "subject": "eng",
+      "teacher": "TstEe"
+     },
+     {
+      "day": 1,
+      "start": "13:05",
+      "end": "13:50",
+      "class": "G26A",
+      "subject": "eng",
+      "teacher": "TstEe"
+     }
+    ]
+   },
+   {
+    "room": "Telli",
+    "lessons": [
+     {
+      "day": 1,
+      "start": "08:35",
+      "end": "09:20",
+      "class": "G26A",
+      "subject": "spf",
+      "teacher": "TstFf"
+     },
+     {
+      "day": 1,
+      "start": "08:35",
+      "end": "09:20",
+      "class": "G26B",
+      "subject": "spf",
+      "teacher": "TstFf"
+     }
+    ]
+   },
+   {
+    "room": "Wed_A",
+    "lessons": [
+     {
+      "day": 1,
+      "start": "09:30",
+      "end": "10:15",
+      "class": "G26A",
+      "subject": "bg",
+      "teacher": "TstGg"
+     },
+     {
+      "day": 1,
+      "start": "09:30",
+      "end": "10:15",
+      "class": "G26B",
+      "subject": "bg",
+      "teacher": "TstGg"
+     },
+     {
+      "day": 1,
+      "start": "13:05",
+      "end": "13:50",
+      "class": "G26B",
+      "subject": "bg",
+      "teacher": "TstGg"
+     }
+    ]
+   }
+  ]
+ },
+ "cases": [
+  {
+   "name": "slot 3 on Monday, defaults",
+   "query": {
+    "day": 1,
+    "from": "09:30",
+    "to": "10:15"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|260|-|-|day|",
+     "A2|08:30|13:50|260|deu@07:45-08:30|-||",
+     "A10|08:30|13:50|260|deu@07:45-08:30|-||",
+     "Telli|09:20|13:50|260|spf@08:35-09:20|-||",
+     "227|08:30|13:05|215|eng@07:45-08:30|eng@13:05-13:50||",
+     "A001|07:45|10:30|60|-|mu@10:30-11:15||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "window between two lessons (lessons ending at from and starting at to do not block)",
+   "query": {
+    "day": 1,
+    "from": "08:30",
+    "to": "09:30"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|320|-|-|day|",
+     "A2|08:30|13:50|320|deu@07:45-08:30|-||",
+     "A10|08:30|13:50|320|deu@07:45-08:30|-||",
+     "227|08:30|13:05|275|eng@07:45-08:30|eng@13:05-13:50||",
+     "A001|07:45|10:30|120|-|mu@10:30-11:15||",
+     "N301|08:30|09:30|60|deu@07:45-08:30|mat@09:30-10:15||",
+     "N303|07:45|09:30|60|-|mat@09:30-10:15||",
+     "Wed_A|07:45|09:30|60|-|bg@09:30-10:15||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "window inside a lesson edge: one minute before a lesson end blocks",
+   "query": {
+    "day": 1,
+    "from": "08:29",
+    "to": "08:34"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|321|-|-|day|",
+     "A001|07:45|10:30|121|-|mu@10:30-11:15||",
+     "N303|07:45|09:30|61|-|mat@09:30-10:15||",
+     "Wed_A|07:45|09:30|61|-|bg@09:30-10:15||",
+     "N302|07:45|08:35|6|-|ch@08:35-10:15||",
+     "Telli|07:45|08:35|6|-|spf@08:35-09:20||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "blank lesson end counts as one lesson",
+   "query": {
+    "day": 1,
+    "from": "11:00",
+    "to": "11:20"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|170|-|-|day|",
+     "A2|08:30|13:50|170|deu@07:45-08:30|-||",
+     "A10|08:30|13:50|170|deu@07:45-08:30|-||",
+     "N302|10:15|13:50|170|ch@08:35-10:15|-||",
+     "N303|10:15|13:50|170|mat@09:30-10:15|-||",
+     "Telli|09:20|13:50|170|spf@08:35-09:20|-||",
+     "227|08:30|13:05|125|eng@07:45-08:30|eng@13:05-13:50||",
+     "Wed_A|10:15|13:05|125|bg@09:30-10:15|bg@13:05-13:50||",
+     "N301|10:15|11:25|25|mat@09:30-10:15|deu@11:25-12:10||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "partial: gap inside the window",
+   "query": {
+    "day": 1,
+    "from": "08:00",
+    "to": "10:00"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|350|-|-|day|",
+     "A001|07:45|10:30|150|-|mu@10:30-11:15||"
+    ],
+    "partial": [
+     "227|08:30|10:00|90|eng@07:45-08:30|eng@13:05-13:50||",
+     "A2|08:30|10:00|90|deu@07:45-08:30|-||",
+     "A10|08:30|10:00|90|deu@07:45-08:30|-||",
+     "N303|08:00|09:30|90|-|mat@09:30-10:15||",
+     "Wed_A|08:00|09:30|90|-|bg@09:30-10:15||",
+     "N301|08:30|09:30|60|deu@07:45-08:30|mat@09:30-10:15||",
+     "Telli|09:20|10:00|40|spf@08:35-09:20|-||",
+     "N302|08:00|08:35|35|-|ch@08:35-10:15||"
+    ],
+    "likely": []
+   }
+  },
+  {
+   "name": "partial off with minPartial 0",
+   "query": {
+    "day": 1,
+    "minPartial": 0,
+    "from": "08:00",
+    "to": "10:00"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|350|-|-|day|",
+     "A001|07:45|10:30|150|-|mu@10:30-11:15||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "partial needs minPartial minutes",
+   "query": {
+    "day": 1,
+    "minPartial": 40,
+    "from": "08:00",
+    "to": "10:00"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|350|-|-|day|",
+     "A001|07:45|10:30|150|-|mu@10:30-11:15||"
+    ],
+    "partial": [
+     "227|08:30|10:00|90|eng@07:45-08:30|eng@13:05-13:50||",
+     "A2|08:30|10:00|90|deu@07:45-08:30|-||",
+     "A10|08:30|10:00|90|deu@07:45-08:30|-||",
+     "N303|08:00|09:30|90|-|mat@09:30-10:15||",
+     "Wed_A|08:00|09:30|90|-|bg@09:30-10:15||",
+     "N301|08:30|09:30|60|deu@07:45-08:30|mat@09:30-10:15||",
+     "Telli|09:20|10:00|40|spf@08:35-09:20|-||"
+    ],
+    "likely": []
+   }
+  },
+  {
+   "name": "evening after the last lesson: everything free, free until end of day",
+   "query": {
+    "day": 1,
+    "from": "16:00",
+    "to": "17:00"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|17:00|60|-|-|day|",
+     "227|13:50|17:00|60|eng@13:05-13:50|-||",
+     "A001|11:15|17:00|60|mu@10:30-11:15|-||",
+     "A2|08:30|17:00|60|deu@07:45-08:30|-||",
+     "A10|08:30|17:00|60|deu@07:45-08:30|-||",
+     "N301|12:10|17:00|60|deu@11:25-12:10|-||",
+     "N302|10:15|17:00|60|ch@08:35-10:15|-||",
+     "N303|10:15|17:00|60|mat@09:30-10:15|-||",
+     "Telli|09:20|17:00|60|spf@08:35-09:20|-||",
+     "Wed_A|13:50|17:00|60|bg@13:05-13:50|-||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "Tuesday has other lessons, empty room is free the whole day",
+   "query": {
+    "day": 3,
+    "from": "07:45",
+    "to": "08:30"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|11:15|210|-|-|day|",
+     "227|07:45|11:15|210|-|-|day|",
+     "A2|07:45|11:15|210|-|-|day|",
+     "A10|07:45|11:15|210|-|-|day|",
+     "N301|07:45|11:15|210|-|-|day|",
+     "N303|07:45|11:15|210|-|-|day|",
+     "Telli|07:45|11:15|210|-|-|day|",
+     "Wed_A|07:45|11:15|210|-|-|day|",
+     "A001|07:45|10:30|165|-|mu@10:30-11:15||",
+     "N302|07:45|08:35|50|-|bio@08:35-09:20||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "minimum free duration",
+   "query": {
+    "day": 1,
+    "from": "09:30",
+    "to": "10:15"
+   },
+   "filter": {
+    "minMinutes": 120
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|260|-|-|day|",
+     "A2|08:30|13:50|260|deu@07:45-08:30|-||",
+     "A10|08:30|13:50|260|deu@07:45-08:30|-||",
+     "Telli|09:20|13:50|260|spf@08:35-09:20|-||",
+     "227|08:30|13:05|215|eng@07:45-08:30|eng@13:05-13:50||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "filter: area N",
+   "query": {
+    "day": 1,
+    "from": "12:30",
+    "to": "13:00"
+   },
+   "filter": {
+    "areas": [
+     "N"
+    ]
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "N301|12:10|13:50|80|deu@11:25-12:10|-||",
+     "N302|10:15|13:50|80|ch@08:35-10:15|-||",
+     "N303|10:15|13:50|80|mat@09:30-10:15|-||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "filter: floor 0",
+   "query": {
+    "day": 1,
+    "from": "12:30",
+    "to": "13:00"
+   },
+   "filter": {
+    "floors": [
+     0
+    ]
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|80|-|-|day|",
+     "A001|11:15|13:50|80|mu@10:30-11:15|-||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "filter: type sport and lab",
+   "query": {
+    "day": 1,
+    "from": "12:30",
+    "to": "13:00"
+   },
+   "filter": {
+    "types": [
+     "sport",
+     "lab"
+    ]
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "N302|10:15|13:50|80|ch@08:35-10:15|-||",
+     "Telli|09:20|13:50|80|spf@08:35-09:20|-||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "filter: music type derived from subjects",
+   "query": {
+    "day": 1,
+    "from": "12:30",
+    "to": "13:00"
+   },
+   "filter": {
+    "types": [
+     "music"
+    ]
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "A001|11:15|13:50|80|mu@10:30-11:15|-||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "filter: text search",
+   "query": {
+    "day": 1,
+    "from": "12:30",
+    "to": "13:00"
+   },
+   "filter": {
+    "search": "30"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "N301|12:10|13:50|80|deu@11:25-12:10|-||",
+     "N302|10:15|13:50|80|ch@08:35-10:15|-||",
+     "N303|10:15|13:50|80|mat@09:30-10:15|-||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "filter: favourites only and hidden rooms",
+   "query": {
+    "day": 1,
+    "from": "12:30",
+    "to": "13:00"
+   },
+   "filter": {
+    "favourites": [
+     "N301",
+     "227",
+     "Telli"
+    ],
+    "onlyFavourites": true,
+    "hidden": [
+     "227"
+    ]
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "N301|12:10|13:50|80|deu@11:25-12:10|-||",
+     "Telli|09:20|13:50|80|spf@08:35-09:20|-||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "hidden rooms are never listed",
+   "query": {
+    "day": 1,
+    "from": "12:30",
+    "to": "13:00"
+   },
+   "filter": {
+    "hidden": [
+     "036",
+     "Telli"
+    ]
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "A001|11:15|13:50|80|mu@10:30-11:15|-||",
+     "A2|08:30|13:50|80|deu@07:45-08:30|-||",
+     "A10|08:30|13:50|80|deu@07:45-08:30|-||",
+     "N301|12:10|13:50|80|deu@11:25-12:10|-||",
+     "N302|10:15|13:50|80|ch@08:35-10:15|-||",
+     "N303|10:15|13:50|80|mat@09:30-10:15|-||",
+     "227|08:30|13:05|35|eng@07:45-08:30|eng@13:05-13:50||",
+     "Wed_A|10:15|13:05|35|bg@09:30-10:15|bg@13:05-13:50||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "school holiday: the timetable does not apply",
+   "query": {
+    "day": 1,
+    "date": "2026-10-12",
+    "vacations": [
+     {
+      "id": "v1",
+      "name": "Herbstferien",
+      "start": "2026-10-03",
+      "end": "2026-10-18"
+     }
+    ],
+    "from": "09:30",
+    "to": "10:15"
+   },
+   "expect": {
+    "holiday": "Herbstferien",
+    "free": [],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "holiday in Swiss date format",
+   "query": {
+    "day": 1,
+    "date": "2026-10-12",
+    "vacations": [
+     {
+      "id": "v1",
+      "name": "Herbstferien",
+      "start": "03.10.2026",
+      "end": "18.10.2026"
+     }
+    ],
+    "from": "09:30",
+    "to": "10:15"
+   },
+   "expect": {
+    "holiday": "Herbstferien",
+    "free": [],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "no holiday on the day after the vacation",
+   "query": {
+    "day": 1,
+    "date": "2026-10-19",
+    "vacations": [
+     {
+      "id": "v1",
+      "name": "Herbstferien",
+      "start": "2026-10-03",
+      "end": "2026-10-18"
+     }
+    ],
+    "from": "09:30",
+    "to": "10:15"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|260|-|-|day|",
+     "A2|08:30|13:50|260|deu@07:45-08:30|-||",
+     "A10|08:30|13:50|260|deu@07:45-08:30|-||",
+     "Telli|09:20|13:50|260|spf@08:35-09:20|-||",
+     "227|08:30|13:05|215|eng@07:45-08:30|eng@13:05-13:50||",
+     "A001|07:45|10:30|60|-|mu@10:30-11:15||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "teacher absence: the room with the absent teacher is probably free",
+   "query": {
+    "day": 1,
+    "date": "2026-11-16",
+    "absences": {
+     "day": "2026-11-16",
+     "absent": [
+      "Muster Anna"
+     ],
+     "excursion": []
+    },
+    "from": "09:30",
+    "to": "10:15"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|260|-|-|day|",
+     "A2|08:30|13:50|260|deu@07:45-08:30|-||",
+     "A10|08:30|13:50|260|deu@07:45-08:30|-||",
+     "Telli|09:20|13:50|260|spf@08:35-09:20|-||",
+     "227|08:30|13:05|215|eng@07:45-08:30|eng@13:05-13:50||",
+     "A001|07:45|10:30|60|-|mu@10:30-11:15||"
+    ],
+    "partial": [],
+    "likely": [
+     "N303|07:45|13:50|260|-|-|day|mat@09:30-10:15"
+    ]
+   }
+  },
+  {
+   "name": "teacher on an excursion counts as absent, names in either order",
+   "query": {
+    "day": 1,
+    "date": "2026-11-16",
+    "absences": {
+     "day": "2026-11-16",
+     "absent": [],
+     "excursion": [
+      "Anna Muster"
+     ]
+    },
+    "from": "09:30",
+    "to": "10:15"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|260|-|-|day|",
+     "A2|08:30|13:50|260|deu@07:45-08:30|-||",
+     "A10|08:30|13:50|260|deu@07:45-08:30|-||",
+     "Telli|09:20|13:50|260|spf@08:35-09:20|-||",
+     "227|08:30|13:05|215|eng@07:45-08:30|eng@13:05-13:50||",
+     "A001|07:45|10:30|60|-|mu@10:30-11:15||"
+    ],
+    "partial": [],
+    "likely": [
+     "N303|07:45|13:50|260|-|-|day|mat@09:30-10:15"
+    ]
+   }
+  },
+  {
+   "name": "absences of another day say nothing",
+   "query": {
+    "day": 1,
+    "date": "2026-11-16",
+    "absences": {
+     "day": "2026-11-15",
+     "absent": [
+      "Muster Anna"
+     ],
+     "excursion": []
+    },
+    "from": "09:30",
+    "to": "10:15"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|260|-|-|day|",
+     "A2|08:30|13:50|260|deu@07:45-08:30|-||",
+     "A10|08:30|13:50|260|deu@07:45-08:30|-||",
+     "Telli|09:20|13:50|260|spf@08:35-09:20|-||",
+     "227|08:30|13:05|215|eng@07:45-08:30|eng@13:05-13:50||",
+     "A001|07:45|10:30|60|-|mu@10:30-11:15||"
+    ],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "other absent names that match no room change nothing",
+   "query": {
+    "day": 1,
+    "date": "2026-11-16",
+    "absences": {
+     "day": "2026-11-16",
+     "absent": [
+      "Muster Anna",
+      "Test Aa"
+     ],
+     "excursion": []
+    },
+    "from": "09:30",
+    "to": "10:15"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [
+     "036|07:45|13:50|260|-|-|day|",
+     "A2|08:30|13:50|260|deu@07:45-08:30|-||",
+     "A10|08:30|13:50|260|deu@07:45-08:30|-||",
+     "Telli|09:20|13:50|260|spf@08:35-09:20|-||",
+     "227|08:30|13:05|215|eng@07:45-08:30|eng@13:05-13:50||",
+     "A001|07:45|10:30|60|-|mu@10:30-11:15||"
+    ],
+    "partial": [],
+    "likely": [
+     "N303|07:45|13:50|260|-|-|day|mat@09:30-10:15"
+    ]
+   }
+  },
+  {
+   "name": "invalid window gives nothing",
+   "query": {
+    "day": 1,
+    "from": "10:00",
+    "to": "09:00"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [],
+    "partial": [],
+    "likely": []
+   }
+  },
+  {
+   "name": "weekend day gives nothing",
+   "query": {
+    "day": 6,
+    "from": "09:30",
+    "to": "10:15"
+   },
+   "expect": {
+    "holiday": null,
+    "free": [],
+    "partial": [],
+    "likely": []
+   }
+  }
+ ],
+ "meta": [
+  "N301|N|3|classroom",
+  "N302|N|3|lab",
+  "N303|N|3|classroom",
+  "A001|A|0|music",
+  "A10|A|1|classroom",
+  "A2|A|2|classroom",
+  "036|#|0|classroom",
+  "227|#|2|classroom",
+  "Telli|*||sport",
+  "Wed_A|WED||art"
+ ],
+ "slots": [
+  "07:45-08:30",
+  "08:35-09:20",
+  "09:30-10:15",
+  "10:30-11:15",
+  "11:25-12:10",
+  "13:05-13:50"
+ ]
+}

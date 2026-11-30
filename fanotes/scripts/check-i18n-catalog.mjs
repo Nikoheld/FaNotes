@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
+import { SAMPLE as SCAN_SAMPLE, scanAll } from './lib/i18n-source-scan.mjs'
+import { germanReasons, isAllowedString, looksGerman } from './lib/i18n-german.mjs'
 
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
 const require = createRequire(import.meta.url)
@@ -77,6 +79,26 @@ const harvest = () => {
     && !value.includes('}')
     && !value.includes('{')
   )).sort((left, right) => left.localeCompare(right, 'de'))
+}
+
+// Toasts built from a template literal ("Vault „${name}“ geöffnet.") are invisible to the literal harvest above:
+// the placeholder text is substituted with a neutral sample and the result must still translate in full.
+const SAMPLE = 'Alpha'
+// Version and count placeholders need a value of that shape, because the app's patterns only accept those.
+const sampleFor = (expression) => (/version|latest|\.to\b/iu.test(expression) ? '2026.11.6' : /count|length|\.size/iu.test(expression) ? '3' : SAMPLE)
+const harvestTemplateToasts = () => {
+  const found = new Map()
+  const pattern = /(?:toast|syncDepsRef\.current\.toast|showErrorBox)\(\s*`((?:[^`\\]|\\.)*)`/gu
+  for (const relative of CHROME_FILES) {
+    const text = readFileSync(new URL(`../${relative}`, import.meta.url), 'utf8')
+    for (const match of text.matchAll(pattern)) {
+      const template = match[1]
+      if (!template.includes('${')) continue
+      const sample = template.replace(/\$\{((?:[^{}]|\{[^{}]*\})*)\}/gu, (_all, expression) => sampleFor(expression)).replace(/\\(.)/gu, '$1')
+      if (GERMAN_HINT.test(sample.replaceAll(SAMPLE, ''))) found.set(sample, `${relative}: ${template.slice(0, 70)}`)
+    }
+  }
+  return found
 }
 
 const installDom = () => {
@@ -159,11 +181,75 @@ const server = await createServer({
   appType: 'custom',
   logLevel: 'error',
   optimizeDeps: { noDiscovery: true },
-  server: { middlewareMode: true },
+  server: { middlewareMode: true, hmr: false, ws: false },
 })
 
 installDom()
 const i18n = await server.ssrLoadModule('/src/i18n.ts')
+const syncLogText = await server.ssrLoadModule('/src/lib/sync/logText.ts')
+const uiTemplates = await server.ssrLoadModule('/src/lib/uiTemplates.ts')
+
+
+
+// Every template rule is instantiated with sample values and must produce exactly its English sentence. This catches a
+// general rule that shadows a precise one, a misspelled placeholder and a rule whose German side never matches.
+const PLACEHOLDER_SAMPLES = { p: 'Alpha', c: 'Alpha', n: '3', v: '2026.11.6' }
+const assertTemplateRules = (rules, translate, label) => {
+  const failures = []
+  for (const [german, english] of rules) {
+    const fill = (text) => text.replace(/\{([pcnv])\d\}/gu, (_all, kind) => PLACEHOLDER_SAMPLES[kind])
+    const source = fill(german)
+    const actual = translate(source)
+    if (actual !== fill(english)) failures.push(`${label}: ${JSON.stringify(source)} -> ${JSON.stringify(actual)}`)
+  }
+  assert.deepEqual(failures, [], `template rules that do not produce their own English text:\n${failures.slice(0, 20).join('\n')}`)
+}
+
+// The detector itself: German UI text of every shape (single words, short labels, sentences with and without umlauts)
+// must be recognised, English text must not.
+const assertDetector = () => {
+  const german = ['Speichern', 'Zurücksetzen', 'Notiz anlegen', 'Kein passender Befehl', 'Abbrechen', 'Löschen', 'Fertig', 'Ordner', 'Einstellungen', 'Gleicher Text auch in', 'Die Datei ist beschädigt.', 'Handschrift', 'Hinzufügen']
+  const english = ['Save', 'Reset', 'Create note', 'No matching command', 'Cancel', 'Delete', 'Done', 'Folder', 'Settings', 'Offline', 'Standard', 'Name', 'Text', 'OK', 'PDF · Images · ZIP', 'FaNotes', 'Handwriting', 'Add']
+  assert.deepEqual(german.filter((text) => !looksGerman(text)), [], 'detector missed German UI text')
+  assert.deepEqual(english.filter((text) => looksGerman(text)), [], 'detector flagged English UI text')
+}
+assertDetector()
+
+const allowConfig = JSON.parse(readFileSync(new URL('./i18n-catalog-allow.json', import.meta.url), 'utf8'))
+
+// Every string the sources can show in German (all renderer sources and all main-process sources, found by the
+// parser in lib/i18n-source-scan.mjs) must translate completely. Template literals are checked with a text and a
+// number as placeholder values; ternary fallbacks, JSX text, attribute expressions and error messages are included.
+const sourceScanMisses = () => {
+  const skipFiles = new Set([...(allowConfig.skipFiles ?? []), ...(allowConfig.webOnlyFiles ?? [])])
+  const skipLocations = allowConfig.allowLocations ?? []
+  const stripSamples = (value) => value.replaceAll(SCAN_SAMPLE, '')
+  const translatesFully = (sample, isMain, isSyncLog) => {
+    const renderer = isSyncLog ? syncLogText.translateSyncLogText(sample) : i18n.translateUiText(sample)
+    const main = localizeText(sample, 'en')
+    const candidates = isMain ? [main, renderer] : [renderer]
+    return candidates.some((rendered) => rendered !== sample && !germanReasons(stripSamples(rendered)).length)
+  }
+  const seen = new Map()
+  for (const hit of scanAll(appRoot, (file) => skipFiles.has(file))) {
+    if (skipLocations.some((entry) => entry.startsWith(`${hit.path}:`) && hit.text.includes(entry.slice(hit.path.length + 1)))) continue
+    const key = `${hit.path}\u0000${hit.text}`
+    if (!seen.has(key)) seen.set(key, hit)
+  }
+  const misses = []
+  let checked = 0
+  for (const hit of seen.values()) {
+    if (!looksGerman(stripSamples(hit.text))) continue
+    checked += 1
+    const isMain = hit.path.startsWith('electron/')
+    // A placeholder may hold a name, a number or nothing (an optional suffix): the string passes when one of these samples reads fully English.
+    // Inside a data-i18n-ignore element the page translator never runs: the text must choose its language itself (uiText).
+    if (/-ignored$/u.test(hit.context)) { misses.push(`${hit.path}:${hit.line} [${hit.context}] ${hit.text} (data-i18n-ignore: wrap in uiText)`); continue }
+    if (hit.variants.some((variant) => translatesFully(variant, isMain, hit.path.endsWith('sync/engine.ts')))) continue
+    misses.push(`${hit.path}:${hit.line} [${hit.context}] ${hit.text}`)
+  }
+  return { checked, misses }
+}
 
 const EXTRA_VISIBLE = [
   'Kalender hinzufügen',
@@ -260,10 +346,21 @@ const runOnce = async () => {
     if (GERMAN_LEFTOVER.test(rendered)) leftovers.push({ path: 'renderer', source, rendered })
     if (GERMAN_LEFTOVER.test(main)) leftovers.push({ path: 'main', source, rendered: main })
   }
-  if (leftovers.length) {
-    throw new Error(`Unmapped German chrome (${leftovers.length}): ${JSON.stringify(leftovers.slice(0, 12))}`)
+  for (const [sample, origin] of harvestTemplateToasts()) {
+    // Renderer toasts are translated by the renderer, dialogs of the main process by the main-process catalog.
+    const rendered = origin.startsWith('electron/') ? localizeText(sample, 'en') : i18n.translateUiText(sample)
+    if (rendered === sample || GERMAN_LEFTOVER.test(rendered.replaceAll(SAMPLE, ''))) leftovers.push({ path: 'template toast', source: origin, rendered })
   }
-  return { harvested: harvested.length, leftovers: 0 }
+  await i18n.setUiLanguage('en')
+  assertTemplateRules(uiTemplates.UI_TEMPLATE_RULES, (text) => i18n.translateUiText(text), 'ui template')
+  assertTemplateRules(syncLogText.SYNC_LOG_RULES, (text) => syncLogText.translateSyncLogText(text), 'sync log')
+  const sourceScan = sourceScanMisses()
+  if (process.env.I18N_REPORT) writeFileSync(process.env.I18N_REPORT, sourceScan.misses.join('\n'))
+  for (const miss of sourceScan.misses) leftovers.push({ path: 'source scan', source: miss.slice(0, 160) })
+  if (leftovers.length) {
+    throw new Error(`Unmapped German chrome (${leftovers.length}): ${JSON.stringify(leftovers.slice(0, 40))}`)
+  }
+  return { harvested: harvested.length, sourceStringsChecked: sourceScan.checked, templateRules: uiTemplates.UI_TEMPLATE_RULES.length + syncLogText.SYNC_LOG_RULES.length, leftovers: 0 }
 }
 
 try {

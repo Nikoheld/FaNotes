@@ -15,6 +15,7 @@ import {
   type FontFamilyId,
   type Footnote,
   type Marks,
+  type NodeTombstone,
   type PageSetup,
   type Paragraph,
   type ParagraphStyle,
@@ -143,7 +144,7 @@ export const sanitizeScene = (value: unknown, expectedId?: string): Scene | null
     for (const [cid, entry] of Object.entries(rawComments).slice(0, 5000)) {
       const note = record(entry)
       if (!isId(cid) || !note) continue
-      comments[cid] = { id: cid, author: text(note.author, 80), at: text(note.at, 40), text: text(note.text, 20_000), ...(note.resolved === true ? { resolved: true } : {}) }
+      comments[cid] = { id: cid, author: text(note.author, 80), at: text(note.at, 40), text: text(note.text, 20_000), ...(note.resolved === true ? { resolved: true } : {}), ...(note.deleted === true ? { deleted: true } : {}) }
     }
   }
   if (!paragraphs.some((paragraph) => !paragraph.deleted)) {
@@ -278,6 +279,13 @@ export const sanitizeManifest = (value: unknown): StoryManifest | null => {
   const dictionary = Array.isArray(source.dictionary)
     ? [...new Set(source.dictionary.filter((word): word is string => typeof word === 'string' && word.length > 0 && word.length <= 80).slice(0, 20_000))]
     : []
+  const removedSource = record(source.removed)
+  const removed: Record<string, NodeTombstone> = {}
+  for (const [id, value] of Object.entries(removedSource ?? {}).slice(0, 20_000)) {
+    const mark = record(value)
+    if (!mark || !isId(id) || typeof mark.at !== 'string' || typeof mark.fp !== 'string') continue
+    removed[id] = { at: text(mark.at, 40), fp: text(mark.fp, 20), ...(typeof mark.title === 'string' && mark.title ? { title: text(mark.title, 300) } : {}), ...(mark.back === true ? { back: true as const } : {}) }
+  }
   return {
     format: STORY_FORMAT,
     id: source.id,
@@ -291,6 +299,7 @@ export const sanitizeManifest = (value: unknown): StoryManifest | null => {
     goals,
     dictionary,
     ...(Array.isArray(source.ignored) ? { ignored: [...new Set(source.ignored.filter((value): value is string => typeof value === 'string' && value.length <= 200).slice(0, 20_000))] } : {}),
+    ...(Object.keys(removed).length ? { removed } : {}),
     createdAt: text(source.createdAt, 40) || new Date(0).toISOString(),
     updatedAt: text(source.updatedAt, 40) || new Date(0).toISOString(),
   }

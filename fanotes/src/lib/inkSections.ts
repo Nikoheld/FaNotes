@@ -582,6 +582,73 @@ export const growBodyRoom = <S extends SectionStroke>(
   shiftFrom(plan.next.top.y, plan.growPx / sheet.height, sections, forEachTrackedStroke)
 }
 
+export type ResizePlan<S extends SectionStroke> = {
+  /** Sheet px the body gets taller (positive) or shorter (negative). Everything from the next header down moves by it. */
+  deltaPx: number
+  /** The header right below the body; its `top` is the shift boundary. */
+  next: InkSection<S>
+}
+
+/**
+ * Sheet px a body can shrink to at least: the lowest ink in the body plus the
+ * write margin, never below `SECTION_MIN_BODY_PX`, and never above the height
+ * the body has now (a body that is already short is not forced taller).
+ */
+export const minBodyHeightPx = <S extends SectionStroke>(strokes: readonly S[], sections: readonly InkSection<S>[], section: InkSection<S>, sheet: SheetPx) => {
+  const next = nextSectionTop(sections, section)
+  if (next === null) return 0
+  const start = section.bodyTop.y
+  let lowest = start
+  for (const stroke of strokes) {
+    const top = strokeTop(stroke)
+    if (top >= start && top < next) lowest = Math.max(lowest, strokeBottom(stroke))
+  }
+  const contentPx = lowest > start ? (lowest - start) * sheet.height + SECTION_BODY_MARGIN_PX : 0
+  return Math.min((next - start) * sheet.height, Math.max(contentPx, SECTION_MIN_BODY_PX))
+}
+
+/**
+ * Plans moving the bottom edge of an expanded body (the next header's top) to
+ * `endY`, 0–1 of the sheet. A drag below the lowest ink gives room; a drag up
+ * stops at the ink. Returns `null` when nothing changes.
+ */
+export const planBodyResize = <S extends SectionStroke>(
+  strokes: readonly S[],
+  sections: readonly InkSection<S>[],
+  section: InkSection<S>,
+  endY: number,
+  sheet: SheetPx,
+  maxGrowPx = Number.POSITIVE_INFINITY,
+  /** `minBodyHeightPx` for these strokes and sections, when the caller already has it (a drag asks on every move). */
+  knownMinBodyPx?: number,
+): ResizePlan<S> | null => {
+  if (section.collapsed) return null
+  const nextTop = nextSectionTop(sections, section)
+  if (nextTop === null) return null
+  const next = sections.find((other) => other !== section && other.top.y === nextTop)
+  if (!next) return null
+  const bodyPx = (nextTop - section.bodyTop.y) * sheet.height
+  const wantedPx = (endY - section.bodyTop.y) * sheet.height
+  const targetPx = Math.min(bodyPx + Math.max(0, maxGrowPx), Math.max(knownMinBodyPx ?? minBodyHeightPx(strokes, sections, section, sheet), wantedPx))
+  const deltaPx = Math.round(targetPx - bodyPx)
+  return deltaPx === 0 ? null : { deltaPx, next }
+}
+
+/**
+ * Applies a resize plan. A taller body expects the sheet to be grown by
+ * `deltaPx` first (the remap keeps every tracked point on its paper pixel);
+ * a shorter body is applied on the old sheet, and the caller shrinks it after.
+ * Ink and headers above the next header stay put; everything below moves.
+ */
+export const applyBodyResize = <S extends SectionStroke>(
+  plan: ResizePlan<S>,
+  sections: readonly InkSection<S>[],
+  sheet: SheetPx,
+  forEachTrackedStroke: TrackedStrokeVisitor<S>,
+) => {
+  shiftFrom(plan.next.top.y, plan.deltaPx / sheet.height, sections, forEachTrackedStroke)
+}
+
 export type SectionSpan = { start: number; end: number }
 
 const siblingBands = <S extends SectionStroke>(sections: readonly InkSection<S>[], parentId: string | null) => (

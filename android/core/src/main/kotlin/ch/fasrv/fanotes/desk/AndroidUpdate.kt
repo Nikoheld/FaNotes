@@ -137,10 +137,16 @@ fun androidApkDownloadUrl(version: String): String {
     return "https://github.com/Nikoheld/FaNotes/releases/download/v$version/$file"
 }
 
+/** Accepts the release list (an array) or a single release such as the /releases/latest answer (an object). */
 fun androidReleasesFromGithub(json: String): List<GithubAndroidRelease> {
     if (json.length > 2_000_000) return emptyList()
-    val root = runCatching { parseJson(json) }.getOrNull() as? JsonValue.Arr ?: return emptyList()
-    return root.items.mapNotNull { item ->
+    val root = runCatching { parseJson(json) }.getOrNull()
+    val rows = when (root) {
+        is JsonValue.Arr -> root.items
+        is JsonValue.Obj -> listOf(root)
+        else -> return emptyList()
+    }
+    return rows.mapNotNull { item ->
         val obj = item as? JsonValue.Obj ?: return@mapNotNull null
         val tag = obj.string("tag_name") ?: return@mapNotNull null
         val assets = obj.array("assets")?.items.orEmpty().mapNotNull { asset ->

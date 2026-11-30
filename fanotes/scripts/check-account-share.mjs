@@ -228,6 +228,8 @@ try {
 
   await ben.shares.respond(shareId, true)
   await until(() => ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.md') === 'Geheimer Satz im Heft.', 'accepted share appears as a file')
+  // The files of a share are pulled one after another, so the ink companion can land a moment after the note.
+  await until(() => ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.famd') === '{"ink":"striche"}', 'ink companion appears next to the note')
   assert.equal(ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.famd'), '{"ink":"striche"}')
   // QA-010: the sidebar entry of a shared note opens this file.
   assert.equal(ben.shares.firstNotePath(shareId), 'Mit mir geteilt/Anna_F/Mathe/Mathe.md')
@@ -338,6 +340,26 @@ try {
   await anna.engine.logout()
   await anna.engine.login('Anna_F', 'jetzt mit passwort 99')
   assert.equal(anna.engine.getState().account.username, 'Anna_F')
+
+  // ── Night client UI round 1 ──────────────────────────────────────────
+  // N1-C1: the hidden repeat password must not block a device-key account (compare only a set password; clear the repeat with it).
+  const syncSettings = read('src/components/SyncSettingsSection.tsx')
+  assert.ok(syncSettings.includes("mode === 'register' && password && password !== passwordRepeat"))
+  assert.ok(syncSettings.includes("if (!event.target.value) setPasswordRepeat('')"))
+  // N1-C3: a retried folder join skips notes that exist already and the half-written one is trashed.
+  const { joinedShareNotePath } = await vite.ssrLoadModule('/src/lib/sync/shareEdit.ts')
+  const joinedBindings = [
+    { shareId: 's1', sharePath: 'A.md', vaultPath: 'Ordner/A.md' },
+    { shareId: 's2', sharePath: 'B.md', vaultPath: 'Ordner/B.md' },
+  ]
+  assert.equal(joinedShareNotePath(joinedBindings, 's1', 'A.md'), 'Ordner/A.md')
+  assert.equal(joinedShareNotePath(joinedBindings, 's1', 'B.md'), null)
+  assert.equal(joinedShareNotePath([], 's1', 'A.md'), null)
+  const appSource = read('src/App.tsx')
+  assert.ok(appSource.includes('joinedShareNotePath([...publicShareLive.list(), ...shareJoinDoneRef.current]'))
+  assert.ok(appSource.includes('window.fanotes.trashEntry(target).catch'))
+  // N1-C4: leaving the shared notes ends the session and the presence header.
+  assert.match(appSource, /No open note belongs to the share session any more[\s\S]{0,500}setSharePeople\(null\)[\s\S]{0,200}session\.leave\(\)/u)
 
   // ── Wiring ───────────────────────────────────────────────────────────
   assert.ok(read('electron/sync.cjs').includes("'device-keys'"))

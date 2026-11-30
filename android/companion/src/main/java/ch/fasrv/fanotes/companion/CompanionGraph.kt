@@ -139,6 +139,9 @@ import java.security.MessageDigest
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+/** The occupancy of all rooms; [offline] when it comes from the copy saved on this device. */
+data class RoomOccupancyLoad(val occupancy: ch.fasrv.fanotes.schulnetz.RoomOccupancy, val offline: Boolean)
+
 /**
  * [client] is replaceable for tests. Every suspend function the screens call here is main-safe: it does
  * its network and disk work on [Dispatchers.IO] itself (the client refuses to run on the main thread).
@@ -472,6 +475,33 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     suspend fun classTimetables(): ch.fasrv.fanotes.schulnetz.ClassTimetableSummary = withContext(Dispatchers.IO) { client.classTimetables(schoolAuth()) }
     suspend fun classTimetable(code: String): ch.fasrv.fanotes.schulnetz.ClassWeek = withContext(Dispatchers.IO) { client.classTimetable(schoolAuth(), code) }
     suspend fun roomTimetable(room: String): ch.fasrv.fanotes.schulnetz.RoomWeek = withContext(Dispatchers.IO) { client.roomTimetable(schoolAuth(), room) }
+    /**
+     * The occupancy of every room for the free-room finder. The answer is cached next to the class PDFs; without a
+     * connection the saved copy is used ([RoomOccupancyLoad.offline]) and only when there is none does this throw.
+     */
+    suspend fun roomOccupancy(): RoomOccupancyLoad = withContext(Dispatchers.IO) {
+        val file = java.io.File(java.io.File(context.cacheDir, "class-timetables"), "room-occupancy.json")
+        val fresh = runCatching { client.roomOccupancyBody(schoolAuth()) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+        val body = fresh.getOrNull()
+        if (body != null) {
+            runCatching {
+                file.parentFile?.mkdirs()
+                val temporary = java.io.File(file.parentFile, file.name + ".part")
+                temporary.writeText(body)
+                if (!temporary.renameTo(file)) temporary.delete()
+            }
+            RoomOccupancyLoad(checkNotNull(ch.fasrv.fanotes.schulnetz.parseRoomOccupancy(body)), offline = false)
+        } else {
+            val saved = runCatching { ch.fasrv.fanotes.schulnetz.parseRoomOccupancy(file.readText()) }.getOrNull()
+                ?: throw (fresh.exceptionOrNull() ?: java.io.IOException("no occupancy"))
+            RoomOccupancyLoad(saved, offline = true)
+        }
+    }
+    /** Favourite and hidden rooms of the free-room finder: local to this device, never sent anywhere. */
+    fun freeRoomFavourites(): Set<String> = prefs.getStringSet("free_rooms_favourites", emptySet()).orEmpty().toSet()
+    fun saveFreeRoomFavourites(rooms: Set<String>) = prefs.edit().putStringSet("free_rooms_favourites", rooms).apply()
+    fun freeRoomHidden(): Set<String> = prefs.getStringSet("free_rooms_hidden", emptySet()).orEmpty().toSet()
+    fun saveFreeRoomHidden(rooms: Set<String>) = prefs.edit().putStringSet("free_rooms_hidden", rooms).apply()
     /** The class page PDF in the cache dir; a file from the same upload is reused. */
     suspend fun classTimetableFile(code: String, uploadedAt: String): java.io.File = withContext(Dispatchers.IO) {
         val directory = java.io.File(context.cacheDir, "class-timetables")

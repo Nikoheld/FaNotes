@@ -124,11 +124,22 @@ export const homeworkTasksToApiPayload = (tasks) => ({
   tasks: (Array.isArray(tasks) ? tasks : []).map(sanitizeHomeworkApiTask).filter(Boolean).slice(0, MAX_TASKS),
 })
 
+/** Null for a usable body, else the German error. Missing, null and empty clear a value; anything else must be valid. */
+const invalidDateFields = (raw) => {
+  if (!raw || typeof raw !== 'object') return null
+  const blank = (value) => value === undefined || value === null || value === ''
+  if (!blank(raw.dueDate) && !isIsoDate(raw.dueDate)) return 'Ungültiges Datum (JJJJ-MM-TT erwartet).'
+  if (!blank(raw.dueTime) && !isIsoTime(raw.dueTime)) return 'Ungültige Uhrzeit (HH:MM erwartet).'
+  return null
+}
+
 const TASK_ID_PATTERN = /^[A-Za-z0-9._:-]{1,80}$/u
 
 export const applyHomeworkTaskCreate = (tasks, raw) => {
   const title = typeof raw?.title === 'string' ? raw.title.trim() : ''
   if (!title) return { status: 400, error: 'Titel fehlt.', tasks }
+  const badFields = invalidDateFields(raw)
+  if (badFields) return { status: 400, error: badFields, tasks }
   if ((Array.isArray(tasks) ? tasks : []).length >= MAX_TASKS) {
     return { status: 400, error: 'Die Liste ist voll.', tasks }
   }
@@ -150,6 +161,8 @@ export const applyHomeworkTaskPatch = (tasks, taskId, raw) => {
   const index = current.findIndex((task) => task.id === taskId)
   if (index < 0) return { status: 404, error: 'Eintrag nicht gefunden.', tasks: current }
   const patch = raw && typeof raw === 'object' ? raw : {}
+  const badFields = invalidDateFields(patch)
+  if (badFields) return { status: 400, error: badFields, tasks: current }
   const next = sanitizeHomeworkApiTask({
     ...current[index],
     ...patch,

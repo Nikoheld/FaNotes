@@ -1,5 +1,6 @@
 // The one way the page talks to the server: same origin, the session cookie, JSON, and the
 // session's CSRF token on every request that changes something.
+import type { RoomOccupancy } from './freeRooms'
 import type { AdminIndex, AdminUploadResult, ClassWeek, RoomWeek, TimetableSummary } from './timetables'
 import type { ConnectionsQuery } from './commute'
 import type { AlertSettings, Change, CommuteBoards, CommuteConfig, CommuteRoute, CommuteSettings, Connection, LinkStatus, Reveals, Session, Snapshot, Stop, Trip, TripDetail } from '../types'
@@ -85,6 +86,8 @@ export const createApi = (transport: Transport = (input, init) => fetch(input, i
     /** Other classes' and rooms' timetables; 404 when the connection is not the Alte Kanti. */
     timetables: (id: string) => call<TimetableSummary>('GET', `${connection(id)}/timetables`),
     timetableRoom: (id: string, room: string) => call<RoomWeek>('GET', `${connection(id)}/timetables/room/${encodeURIComponent(room)}`),
+    /** Every room's week in one answer, for the free-room finder. */
+    timetableRooms: (id: string) => call<RoomOccupancy>('GET', `${connection(id)}/timetables/rooms`),
     timetableClass: (id: string, code: string) => call<ClassWeek>('GET', `${connection(id)}/timetables/class/${encodeURIComponent(code)}`),
     /** Pendelstrecken: the stored routes and settings. */
     commute: (id: string) => call<CommuteConfig>('GET', `${connection(id)}/commute`),

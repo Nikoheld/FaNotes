@@ -166,6 +166,21 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         else navigate(Page.Settings)
     }
     fun atNavRoot(): Boolean = isAtNavRoot(route, plannerTasks, desk.startTab, shownBar(), noteFolder, history.isNotEmpty())
+    /**
+     * The route [back] would land on, for the predictive back preview; null when back leaves the route
+     * unchanged (notes folder up) or does nothing. Mirrors [back] and must stay in step with it.
+     */
+    fun backPreview(): CompanionRoute? {
+        if (history.isNotEmpty()) return history.last()
+        if (route.page == Page.Course) return route.copy(page = Page.Grades)
+        if (route.destination == Destination.Notes && noteFolder.isNotBlank()) return null
+        val bar = shownBar()
+        val chrome = navChromeId(route, plannerTasks, bar)
+        val home = homeNavId(desk.startTab, bar)
+        if (chrome != null && chrome in bar) return if (chrome != home) navPlacement(home).route else null
+        if (route.page != null) return route.copy(page = null)
+        return if (chrome != home) navPlacement(home).route else null
+    }
     fun back() {
         graph.trail.action("back")
         navMove = NavMove.Back

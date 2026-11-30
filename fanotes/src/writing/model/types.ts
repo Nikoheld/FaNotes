@@ -59,7 +59,15 @@ export type Paragraph = {
 }
 
 export type Footnote = { id: string; runs: Run[] }
-export type Comment = { id: string; author: string; at: string; text: string; resolved?: boolean }
+export type Comment = {
+  id: string
+  author: string
+  at: string
+  text: string
+  resolved?: boolean
+  /** Tombstone: the comment was deleted (kept, with the text it had, so a sync merge does not bring an unchanged copy back; never shown). */
+  deleted?: true
+}
 
 export type Scene = {
   format: typeof SCENE_FORMAT
@@ -159,6 +167,9 @@ export type BinderNode = {
   links?: string[]
 }
 
+/** A binder node that was deleted: another device removes its copy only if the node is unchanged (same fingerprint). */
+export type NodeTombstone = { at: string; fp: string; title?: string; /** The node is in the binder again. */ back?: true }
+
 export type StoryGoals = {
   project?: number
   /** ISO date. */
@@ -182,6 +193,8 @@ export type StoryManifest = {
   dictionary?: string[]
   /** Assistant findings the writer ignored ("rule:text"). */
   ignored?: string[]
+  /** Deleted binder nodes by id (additive; older versions carry it along unread). */
+  removed?: Record<string, NodeTombstone>
   createdAt: string
   updatedAt: string
 }

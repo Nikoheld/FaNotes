@@ -39,6 +39,8 @@ try {
     ['password: hunter2 and more words\nnext line ok', ['hunter2', 'more words']],
     ['token = abcdef ghi', ['abcdef']],
     ['mail anna@localhost bounced', ['anna', 'localhost']],
+    ['mail jürg.mü@example.com bounced', ['jürg', 'mü', 'example']],
+    ['mail 田中太郎@例え.jp bounced', ['田中太郎', '例え']],
     ['Authorization: Bearer abcdefghijklmnop1234567890', ['abcdefghijklmnop']],
     ['id 0123456789abcdef0123456789abcdef01234567', ['0123456789abcdef']],
     ['Mathe Notizen.md konnte nicht gespeichert werden', ['Mathe Notizen', '.md']],
@@ -59,11 +61,70 @@ try {
   const thrown = Object.assign(new TypeError('Fehler beim Öffnen von Mein Tagebuch „Scheidung“ in /home/anna/Notizen/Privat/Krankheit.md'), { code: 'ENOENT' })
   thrown.stack = 'TypeError: Fehler beim Öffnen von Mein Tagebuch\n    at open (https://app/assets/index-AbCd1234.js:10:5)\n    at file:///home/anna/Notizen/Scheidung.js:3:1\n    at run (app://x/assets/vendor-Zz99Yy88.js:200:9)'
   const described = describeError(thrown)
-  assert.deepEqual({ class: described.class, code: described.code, frames: described.frames }, { class: 'TypeError', code: 'ENOENT', frames: [{ file: 'index-AbCd1234.js', line: 10 }, { file: 'vendor-Zz99Yy88.js', line: 200 }] })
+  assert.deepEqual({ class: described.class, code: described.code, frames: described.frames }, { class: 'TypeError', code: 'ENOENT', frames: [{ file: 'index-AbCd1234.js', line: 10, col: 5 }, { file: 'vendor-Zz99Yy88.js', line: 200, col: 9 }] })
   assert.match(described.hash, /^[0-9a-f]{12}$/u)
   assert.equal(describeError(new Error('x 12 "a"')).hash, describeError(new Error('x 99 "b"')).hash, 'digits and quoted parts do not split a group')
   assert.notEqual(hashText('a'), hashText('b'))
   assert.equal(describeError(Object.assign(new Error('x'), { name: 'AnwaltMuellerError' })).class, 'Error', 'unknown error names collapse to Error')
+  assert.equal(described.msg, undefined, 'no message unless asked for')
+
+  // A thrown error carries its message only when it is a known fixed engine shape; everything else is dropped.
+  const { safeErrorMessage } = lib
+  assert.equal(safeErrorMessage("Cannot read properties of undefined (reading 'length')"), "Cannot read properties of undefined (reading 'length')")
+  assert.equal(safeErrorMessage("Uncaught TypeError: Cannot read properties of null (reading 'xy')"), "Cannot read properties of null (reading 'xy')")
+  assert.equal(safeErrorMessage('foo.bar is not a function'), 'foo.bar is not a function')
+  assert.equal(safeErrorMessage('Maximum call stack size exceeded'), 'Maximum call stack size exceeded')
+  const leaks = [
+    "Cannot read properties of undefined (reading 'Mein Tagebuch Scheidung')",
+    "Cannot read properties of undefined (reading '/home/anna/Notizen/Krankheit.md')",
+    "Cannot read properties of undefined (reading 'anna@example.com')",
+    "Cannot read properties of undefined (reading 'Schmidt2024')",
+    "Cannot read properties of undefined (reading 'Anna')",
+    'Die Notiz Mein Tagebuch konnte nicht gespeichert werden.',
+    'Fehler beim Öffnen von Mein Tagebuch in /home/anna/Notizen/Privat/Krankheit.md',
+    'ENOENT: no such file or directory, open C:\\Users\\Anna\\Befund.md',
+    'Scheidung is not a function and anna@example.com',
+    'Mail an anna@example.com fehlgeschlagen',
+    "Cannot read properties of undefined (reading 'xy') Scheidung",
+  ]
+  for (const text of leaks) assert.equal(safeErrorMessage(text), '', `free text must not pass: ${text}`)
+  for (const text of leaks) {
+    const error = Object.assign(new TypeError(text), { stack: `TypeError: ${text}\n    at open (https://app/assets/index-AbCd1234.js:10:5)` })
+    const entry = describeError(error, '', { withMessage: true, context })
+    assert.equal(entry.msg, undefined, `no msg for: ${text}`)
+    const whole = JSON.stringify(buildDiagnosticsPayload({ consent: { logs: true }, installId: 'a'.repeat(32), app: {}, logs: [{ ...entry, at: 1, msg: text }], context }))
+    for (const word of ['Tagebuch', 'Scheidung', 'anna', 'example.com', 'Krankheit', 'Befund', 'gespeichert', 'Öffnen', 'fehlgeschlagen']) assert.ok(!whole.includes(word), `client payload leaks ${word} for: ${text}`)
+    const onServer = validateDiagnosticsPayload(JSON.parse(JSON.stringify({ schemaVersion: 1, kind: 'report', installId: 'a'.repeat(32), app: {}, logs: [{ at: 1, class: 'TypeError', code: '', hash: '0123456789ab', frames: [], msg: text }] })))
+    assert.equal(onServer.record.logs[0].msg, undefined, `the server drops: ${text}`)
+  }
+  assert.equal(describeError(new Error('Titel Alpha'), '', { withMessage: true }).hash, describeError(new Error('Titel Beta'), '', { withMessage: true }).hash, 'the hash does not depend on free text')
+  const framed = (text) => describeError(Object.assign(new Error(text), { stack: 'Error\n    at a (https://app/assets/index-AbCd1234.js:3:1)' })).hash
+  assert.equal(framed('x1'), framed('y2'), 'with frames the hash is class + frames only')
+  const safe = describeError(Object.assign(new TypeError("Cannot read properties of undefined (reading 'length')"), { stack: 'TypeError\n    at a (https://app/assets/index-AbCd1234.js:3:1)' }), '', { withMessage: true })
+  assert.equal(safe.msg, "Cannot read properties of undefined (reading 'length')")
+  const deep = Object.assign(new Error('deep'), { stack: `Error: deep\n${Array.from({ length: 12 }, (_, index) => `    at f${index} (https://app/assets/index-AbCd1234.js:${index + 1}:3)`).join('\n')}` })
+  assert.equal(describeError(deep).frames.length, 8, 'up to 8 frames')
+  assert.deepEqual(describeError(null, 'Script error.', { at: { file: 'file:///opt/app/assets/index-AbCd1234.js', line: 7, col: 2 } }).frames, [{ file: 'index-AbCd1234.js', line: 7, col: 2 }], 'the event position stands in for a missing stack')
+  assert.deepEqual(describeError(null, 'x', { at: { file: 'file:///home/anna/vault/evil.js', line: 7, col: 2 } }).frames, [], 'non-bundle files are never kept')
+  assert.equal(lib.isBenignError('ResizeObserver loop completed with undelivered notifications.'), true)
+  assert.equal(lib.isBenignError('ResizeObserver loop limit exceeded'), true)
+  assert.equal(lib.isBenignError('TypeError: x is undefined'), false)
+  const detailedPayload = buildDiagnosticsPayload({ consent: { logs: true }, installId: 'a'.repeat(32), app: {}, logs: [{ ...safe, at: 1 }], context })
+  assert.equal(detailedPayload.logs[0].msg, "Cannot read properties of undefined (reading 'length')")
+  const manyFrames = buildDiagnosticsPayload({ consent: { logs: true }, installId: 'a'.repeat(32), app: {}, logs: [{ ...describeError(deep), at: 1 }], context })
+  assert.equal(manyFrames.logs[0].frames.length, 8)
+  const serverSide = validateDiagnosticsPayload(JSON.parse(JSON.stringify(manyFrames)))
+  assert.equal(serverSide.ok, true)
+  assert.equal(serverSide.record.logs[0].frames.length, 8, 'the server keeps 8 frames with columns')
+  assert.equal(serverSide.record.logs[0].frames[0].col, 3)
+  assert.equal(validateDiagnosticsPayload(JSON.parse(JSON.stringify(detailedPayload))).record.logs[0].msg, "Cannot read properties of undefined (reading 'length')")
+  const grabSafe = (file) => { const text = fs.readFileSync(new URL(file, import.meta.url), 'utf8'); return text.slice(text.indexOf('// safe-message:begin'), text.indexOf('// safe-message:end')).split('\n').slice(1).join('\n') }
+  assert.equal(grabSafe('../src/lib/diagnostics.mjs'), grabSafe('../../fanotes-site/diagnostics-api.mjs'), 'client and server allow-lists are identical')
+  assert.equal(grabSafe('../src/lib/diagnostics.mjs').replace('export const safeErrorMessage', 'const safeErrorMessage'), grabSafe('../electron/diagnostics.cjs'), 'the main process uses the same allow-list')
+  const crashBody = { schemaVersion: 2, kind: 'batch', installId: 'a'.repeat(32), app: {}, crashes: [{ type: 'renderer-error', process: 'renderer', ...describeError(deep), reason: '', exitCode: 0, count: 1, lastAt: 1 }] }
+  const crashRecord = validateDiagnosticsPayload(crashBody).record.crashes[0]
+  assert.equal(crashRecord.frames.length, 8)
+  assert.equal(crashRecord.msg, undefined)
 
   // Payload schema.
   const installId = newInstallId()
@@ -79,7 +140,7 @@ try {
   assert.equal(payload.usage.vault.notes, 100, 'vault size is bucketed')
   assert.equal(payload.usage.vault.sizeMb, 50)
   assert.equal(payload.usage.perf.startupMs, 1200)
-  assert.deepEqual(Object.keys(payload.logs[0]).sort(), ['at', 'class', 'code', 'frames', 'hash'], 'a log entry has no message field')
+  assert.deepEqual(Object.keys(payload.logs[0]).sort(), ['at', 'class', 'code', 'frames', 'hash'], 'a log entry without a described message has no message field')
   const text = JSON.stringify(payload)
   for (const word of ['anna', 'Notizen', 'example.com', 'Tagebuch', 'Scheidung', 'Krankheit', 'Secret', 'Fehler beim']) assert.ok(!text.includes(word), `payload leaks ${word}`)
   assert.deepEqual(Object.keys(payload).sort(), ['app', 'installId', 'kind', 'logs', 'schemaVersion', 'sentAt', 'usage'])
@@ -137,8 +198,16 @@ try {
   assert.ok(!JSON.stringify(sent).includes('konnte') && !JSON.stringify(sent).includes('Bio'), 'the error text never leaves the renderer')
   assert.equal(sent.filter((event) => event.k === 'pen' || event.k === 'crash').length, 0, 'perf and crash stay off')
   assert.equal(fetches, 0, 'the renderer itself never sends automatically')
+  // ResizeObserver noise is ignored everywhere; real thrown errors keep a scrubbed message and frames.
+  const before = sent.length
+  diagnosticLog.record({ at: Date.now(), kind: 'error', message: 'ResizeObserver loop completed with undelivered notifications.' })
+  assert.equal(sent.length, before, 'the ResizeObserver warning is not captured')
+  assert.equal(diagnosticLog.snapshot().filter((event) => /ResizeObserver/u.test(event.message ?? '')).length, 0, 'nor kept in the bug-report event log')
   assert.equal(await client.sendLogsNow('hi'), true, 'an explicit click sends even while off')
   assert.equal(fetches, 1)
+  // N1-D3: an error toast reaches the diagnostics log as a hash only, never its text.
+  const appSource = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  assert.match(appSource, /kind === 'error'\) diagnosticLog\.record\(\{ at: Date\.now\(\), kind: 'error', message: `toast-error-\$\{sendDataBodyHash\(message\)\}` \}\)/u)
   console.log('Diagnose-Prüfung bestanden: Bereinigung, Schema, Server-Kompatibilität, Einwilligung und "aus heisst nichts senden".')
 } finally {
   await server.close()

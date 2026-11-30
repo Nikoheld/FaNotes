@@ -14,8 +14,6 @@ import {
 import { createPortal } from 'react-dom'
 import {
   ChevronDown,
-  ChevronLeft,
-  ChevronRight,
   ChevronUp,
   FileText,
   LayoutGrid,
@@ -63,9 +61,12 @@ import {
   type PdfZoomMode,
 } from '../lib/pdfCamera'
 import { pdfPageScrollIntoViewBlock } from '../lib/pdfOpenCamera'
+import { EMPTY_PDF_JUMP_HISTORY, pdfZoomPresetsWithin, recordPdfJump, stepPdfJumpBack, stepPdfJumpForward, type PdfJumpHistory } from '../lib/pdfNavigation'
 import { claimPreparingPdfDocument, returnPreparedPdfDocument, takePreparedPdfDocument } from '../lib/pdfPrepare'
 import { PDF_INKING_CLASS, PDF_TOOLBAR_SLOT_ID } from '../lib/pdfInkHit'
-import { pageNeedsLocalOcr, pdfByteStamp, pdfPagePlainText, pdfTextSearchHits } from '../lib/pdfOcr'
+import { pageNeedsLocalOcr, pdfByteStamp } from '../lib/pdfOcr'
+import { usePdfFind } from './usePdfFind'
+import type { NoteTextField } from '../lib/noteTextField'
 import { subscribePdfReveal } from '../lib/docSearch/reveal'
 import { runLocalPdfOcr } from '../lib/pdfOcrRun'
 import {
@@ -111,13 +112,19 @@ type PdfNoteViewProps = {
   /** Desktop only: shows "Seiten verwalten"; called with the path of the new PDF note once saved. */
   onPagesOrganized?: (relativePath: string) => void
   /** Called before a re-layout of the pairs (rotation), so the ink can be saved first. */
-  beforeSideRelayout?: () => Promise<void>
+  beforeSideRelayout?: () => Promise<boolean>
+  /** Saves the side board first; false (error shown) blocks the turn. */
+  canSideRelayout?: () => Promise<boolean>
   /** Paper style of the side pages (the note's own, else the settings'). */
   sidePaper?: PaperStyle
   /** Custom square size in mm for squares/grid; 0 keeps the built-in size. */
   sidePaperMm?: number
   /** 'legacy' keeps pages without their own /Rotate (a book whose ink lives elsewhere); 'note' reads the note's frame (pdfFrame.ts). */
   frameMode?: 'note' | 'legacy'
+  /** The note's text boxes (find searches them; page and position are fractions of the page). */
+  textFields?: ReadonlyArray<NoteTextField>
+  /** Writes a text box's new text (find and replace on text boxes). Without it find is search-only. */
+  onReplaceTextField?: (id: string, text: string) => void
 }
 
 const SIDE_PAGES_PAPER_CLASS = 'has-pdf-side-pages'
@@ -137,12 +144,6 @@ type OutlineItem = {
   title: string
   page: number | null
   items: OutlineItem[]
-}
-
-type SearchHit = {
-  page: number
-  index: number
-  excerpt: string
 }
 
 const RESIZE_DEBOUNCE_MS = 180
@@ -189,7 +190,7 @@ function PdfPageCanvas({
   number,
   rotation,
   textEnabled,
-  highlight,
+  onTextLayer,
   quotes = [],
   sourcePath,
   password,
@@ -200,7 +201,8 @@ function PdfPageCanvas({
   number: number
   rotation: number
   textEnabled: boolean
-  highlight?: string
+  /** The page's text layer was (re)built; null when it is gone. Find in the PDF paints its highlights there. */
+  onTextLayer?: (page: number, host: HTMLElement | null) => void
   quotes?: PdfQuoteRef[]
   sourcePath: string
   password?: string
@@ -218,6 +220,9 @@ function PdfPageCanvas({
   const painterRef = useRef<PdfPagePainter | null>(null)
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
+  const onTextLayerRef = useRef(onTextLayer)
+  onTextLayerRef.current = onTextLayer
+  useEffect(() => () => { onTextLayerRef.current?.(number, null) }, [number])
   const textEnabledRef = useRef(textEnabled)
   textEnabledRef.current = textEnabled
   const lastBaseRef = useRef<PdfBasePaintInfo | null>(null)
@@ -246,18 +251,27 @@ function PdfPageCanvas({
     releasePdfTextSelection(textHost)
     textHost.replaceChildren()
     const overlayScale = applyPdfTextOverlayScale(textHost, cssWidth, naturalWidth)
+    const viewport = page.getViewport({ scale: overlayScale, rotation: pdfViewRotation(page, used, info.legacyFrame) })
     const layer = new TextLayer({
       textContentSource: page.streamTextContent({
         includeMarkedContent: true,
         disableNormalization: true,
       }),
       container: textHost,
-      viewport: page.getViewport({ scale: overlayScale, rotation: pdfViewRotation(page, used, info.legacyFrame) }),
+      viewport,
     })
     // pdf.js rounds the layer box down to a whole pixel. The page bitmap fills
     // the host, so the glyph percentages have to use that same box.
-    textHost.style.width = '100%'
-    textHost.style.height = '100%'
+    // A turned page (90 / 270 degrees): pdf.js lays the glyphs out in the unturned page box and the
+    // data-main-rotation rule turns that box into the host, so the layer is the host with width and height swapped.
+    const frame = textHost.parentElement
+    if (viewport.rotation % 180 !== 0 && frame && frame.clientWidth > 0 && frame.clientHeight > 0) {
+      textHost.style.width = `${frame.clientHeight}px`
+      textHost.style.height = `${frame.clientWidth}px`
+    } else {
+      textHost.style.width = '100%'
+      textHost.style.height = '100%'
+    }
     textLayerRef.current = layer
     try {
       await layer.render()
@@ -270,6 +284,7 @@ function PdfPageCanvas({
         if (range) markSpanRange(span, range.from, range.to)
       })
       releaseTextSelectionRef.current = bindPdfTextSelection(textHost)
+      onTextLayerRef.current?.(number, textHost)
     } catch (error: unknown) {
       if (!(error instanceof Error) || !/cancel/iu.test(error.name)) {
         console.error(`Textebene der PDF-Seite ${number} konnte nicht aufgebaut werden.`, error)
@@ -403,8 +418,7 @@ function PdfPageCanvas({
       <canvas ref={detailARef} aria-hidden="true" />
       <canvas ref={detailBRef} aria-hidden="true" />
       <div
-        className={`pdf-note-text-layer ${highlight ? 'has-search' : ''}`}
-        data-highlight={highlight || undefined}
+        className="pdf-note-text-layer"
         ref={textRef}
       />
     </div>
@@ -416,7 +430,7 @@ function PdfPage({
   number,
   rotation,
   textEnabled,
-  highlight,
+  onTextLayer,
   quotes = [],
   defaultRatio,
   knownRatio,
@@ -431,7 +445,7 @@ function PdfPage({
   number: number
   rotation: number
   textEnabled: boolean
-  highlight?: string
+  onTextLayer?: (page: number, host: HTMLElement | null) => void
   quotes?: PdfQuoteRef[]
   defaultRatio: number
   /** Exact page ratio known up front (side pages load every page size). */
@@ -507,7 +521,7 @@ function PdfPage({
           number={number}
           rotation={rotation}
           textEnabled={textEnabled}
-          highlight={highlight}
+          onTextLayer={onTextLayer}
           quotes={quotes}
           sourcePath={sourcePath}
           password={password}
@@ -700,10 +714,14 @@ export function PdfNoteView({
   onPagesOrganized,
   onSideLayout,
   beforeSideRelayout,
+  canSideRelayout,
   sidePaper = 'blank',
   sidePaperMm = 0,
   frameMode = 'note',
+  textFields,
+  onReplaceTextField,
 }: PdfNoteViewProps) {
+  const findFields = useMemo(() => (textFields ?? []).map((field) => ({ id: field.id, page: field.page, text: field.text, x: field.x, y: field.y })), [textFields])
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -720,6 +738,7 @@ export function PdfNoteView({
     setToolbarHost((current) => (current === live ? current : live))
   })
   const [pageDraft, setPageDraft] = useState('1')
+  const pageInputRef = useRef<HTMLInputElement>(null)
   const [rotation, setRotation] = useState(() => loadPdfTurn(path))
   const [frame, setFrame] = useState<PdfFrame | null>(() => knownPdfFrame(path, frameMode))
   const legacyFrame = frame === 'legacy'
@@ -760,11 +779,6 @@ export function PdfNoteView({
   const [scale, setScale] = useState(1)
   const [sidebar, setSidebar] = useState<'none' | 'thumbs' | 'outline'>('none')
   const [outline, setOutline] = useState<OutlineItem[]>([])
-  const [searchOpen, setSearchOpen] = useState(false)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [searchHits, setSearchHits] = useState<SearchHit[]>([])
-  const [searchIndex, setSearchIndex] = useState(0)
-  const [searching, setSearching] = useState(false)
   const [ocrRunning, setOcrRunning] = useState(false)
   const [ocrPages, setOcrPages] = useState<ReadonlyMap<number, string>>(() => new Map())
   const [pageRatio, setPageRatio] = useState(DEFAULT_PDF_PAGE_RATIO)
@@ -774,9 +788,7 @@ export function PdfNoteView({
   const scaleRef = useRef(1)
   const changeScaleRef = useRef<(next: number) => void>(() => {})
   const scrollToPageRef = useRef<(page: number) => void>(() => {})
-  const searchInputRef = useRef<HTMLInputElement>(null)
   const layoutTimerRef = useRef<number | null>(null)
-  const searchTokenRef = useRef(0)
   /** Document search asked for this page; the in-document search lands there instead of on the first hit. */
   const revealRef = useRef<{ page: number; query: string } | null>(null)
   const [revealToken, setRevealToken] = useState(0)
@@ -802,6 +814,10 @@ export function PdfNoteView({
   /** Zoom this view asked the camera for; anything else is the user's own zoom. */
   const expectedZoomRef = useRef<number | null>(null)
   const currentPageRef = useRef(1)
+  const jumpHistoryRef = useRef<PdfJumpHistory>(EMPTY_PDF_JUMP_HISTORY)
+  const markSelectionRef = useRef<() => void>(() => {})
+  const zoomKeyRef = useRef<(action: 'in' | 'out' | 'reset') => void>(() => {})
+  const [zoomMenu, setZoomMenu] = useState<{ left: number; top: number } | null>(null)
 
   const measureFit = useCallback((): FitZoom | null => {
     const pages = pagesRef.current
@@ -869,9 +885,6 @@ export function PdfNoteView({
     setPasswordDraft('')
     setPdf(null)
     setOutline([])
-    setSearchHits([])
-    setSearchQuery('')
-    setSearchOpen(false)
     setOcrPages(new Map())
     setOcrRunning(false)
     pdfIdentityRef.current = null
@@ -1180,8 +1193,9 @@ export function PdfNoteView({
     else if (mode === 'fit-page') applyCameraZoom(fit.page, 'fit-page')
   }, [applyCameraZoom, cameraHosted, fit, pdf])
 
-  const scrollToPage = useCallback((page: number) => {
+  const scrollToPage = useCallback((page: number, options: { history?: boolean } = {}) => {
     const target = Math.max(1, Math.min(pageCount || 1, Math.round(page)))
+    if (options.history !== false) jumpHistoryRef.current = recordPdfJump(jumpHistoryRef.current, currentPageRef.current, target)
     const node = pagesRef.current?.querySelector(`[data-pdf-page="${target}"]`)
     node?.scrollIntoView({ block: pdfPageScrollIntoViewBlock('center'), behavior: 'smooth' })
     setCurrentPage(target)
@@ -1272,44 +1286,22 @@ export function PdfNoteView({
     }
   }, [cameraHosted])
 
-  const runSearch = useCallback(async (query: string) => {
-    const needle = query.trim()
-    if (!pdf || !needle) {
-      setSearchHits([])
-      setSearchIndex(0)
-      return
-    }
-    const token = ++searchTokenRef.current
-    setSearching(true)
-    const hits: SearchHit[] = []
-    for (let page = 1; page <= pdf.numPages; page += 1) {
-      if (token !== searchTokenRef.current) return
-      if (hits.length >= 400) break
-      try {
-        const pdfPage = await pdf.getPage(page)
-        const content = await pdfPage.getTextContent()
-        const extracted = pdfPagePlainText(content.items)
-        const recognized = ocrPages.get(page) ?? ''
-        const text = pageNeedsLocalOcr(extracted) && recognized.trim() ? recognized : extracted
-        hits.push(...pdfTextSearchHits(page, text, needle, 400 - hits.length))
-      } catch {
-        // A damaged page must not abort in-document search.
-      }
-    }
-    if (token !== searchTokenRef.current) return
-    setSearchHits(hits)
-    setSearchIndex(0)
-    setSearching(false)
-    const reveal = revealRef.current
-    if (reveal) {
-      revealRef.current = null
-      const onPage = hits.findIndex((hit) => hit.page === reveal.page)
-      if (onPage >= 0) setSearchIndex(onPage)
-      scrollToPage(reveal.page)
-      return
-    }
-    if (hits[0]) scrollToPage(hits[0].page)
-  }, [ocrPages, pdf, scrollToPage])
+  const find = usePdfFind({
+    path,
+    pdf,
+    viewRef,
+    pagesRef,
+    ocrPages,
+    currentPage,
+    rotation,
+    fields: findFields,
+    onReplaceField: onReplaceTextField,
+    onPage: (page) => {
+      jumpHistoryRef.current = recordPdfJump(jumpHistoryRef.current, currentPageRef.current, page)
+      setCurrentPage(page)
+      setPageDraft(String(page))
+    },
+  })
 
   useEffect(() => subscribePdfReveal(path, (request) => {
     revealRef.current = { page: request.page, query: request.query }
@@ -1345,41 +1337,66 @@ export function PdfNoteView({
     scrollToPage(target)
     window.setTimeout(settle, 150)
     if (reveal.query.trim()) {
-      setSearchQuery(reveal.query.trim())
-      setSearchOpen(true)
+      // The vault search found the words on this page: the find bar opens there with the query typed in.
+      find.openBar(reveal.query.trim(), target)
+      revealRef.current = null
     } else {
       revealRef.current = null
     }
     return () => { cancelled = true }
-  }, [revealToken, pdf, scrollToPage])
-
-  useEffect(() => {
-    if (!searchOpen) return
-    const timer = window.setTimeout(() => { void runSearch(searchQuery) }, 180)
-    return () => window.clearTimeout(timer)
-  }, [runSearch, searchOpen, searchQuery])
-
-  useEffect(() => {
-    if (searchOpen) searchInputRef.current?.focus()
-  }, [searchOpen])
-
-  const jumpSearch = useCallback((direction: 1 | -1) => {
-    if (!searchHits.length) return
-    const next = (searchIndex + direction + searchHits.length) % searchHits.length
-    setSearchIndex(next)
-    scrollToPage(searchHits[next].page)
-  }, [scrollToPage, searchHits, searchIndex])
+  }, [revealToken, pdf, scrollToPage]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleChromeKey = useCallback((event: ReactKeyboardEvent<HTMLElement>) => {
     if (inputDisabled) return
     const target = event.target as HTMLElement
     if (target.closest('input, textarea')) return
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') {
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
       event.preventDefault()
-      setSearchOpen(true)
+      find.openBar()
       return
     }
-    if (event.key === 'PageDown' || event.key === 'ArrowDown') {
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'g') {
+      event.preventDefault()
+      pageInputRef.current?.focus()
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'h') {
+      event.preventDefault()
+      find.openBar(undefined, undefined, true)
+      return
+    }
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'h') {
+      event.preventDefault()
+      markSelectionRef.current()
+      return
+    }
+    if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      // Back / forward through page jumps (outline, thumbnail, go to page, search result).
+      const step = event.key === 'ArrowLeft' ? stepPdfJumpBack : stepPdfJumpForward
+      const moved = step(jumpHistoryRef.current, currentPageRef.current)
+      event.preventDefault()
+      if (moved) {
+        jumpHistoryRef.current = moved.history
+        scrollToPage(moved.page, { history: false })
+      }
+      return
+    }
+    if (!cameraHosted && (event.ctrlKey || event.metaKey) && !event.altKey) {
+      const zoomKey = event.key === '=' || event.key === '+' ? 'in' : event.key === '-' || event.key === '_' ? 'out' : event.key === '0' ? 'reset' : null
+      if (zoomKey) {
+        event.preventDefault()
+        zoomKeyRef.current(zoomKey)
+        return
+      }
+    }
+    // The thumbnail and outline lists, selects and sliders keep their own arrow / Page / Home / End keys.
+    if (target.closest('.pdf-note-sidebar, select, [role="listbox"], [role="slider"], [role="menu"]')) return
+    // Space pages down, Shift+Space up, as in every PDF viewer. Buttons keep Space for their own click.
+    const spacePage = event.key === ' ' && !event.ctrlKey && !event.metaKey && !event.altKey && !target.closest('button, a, summary, [role="button"]')
+    if (spacePage) {
+      event.preventDefault()
+      scrollToPage(currentPage + (event.shiftKey ? -1 : 1))
+    } else if (event.key === 'PageDown' || event.key === 'ArrowDown') {
       event.preventDefault()
       scrollToPage(currentPage + 1)
     } else if (event.key === 'PageUp' || event.key === 'ArrowUp') {
@@ -1392,7 +1409,7 @@ export function PdfNoteView({
       event.preventDefault()
       scrollToPage(pageCount)
     }
-  }, [currentPage, inputDisabled, pageCount, scrollToPage])
+  }, [cameraHosted, currentPage, find, inputDisabled, pageCount, scrollToPage])
 
   const renderOutline = (items: OutlineItem[], depth = 0) => items.map((item, index) => (
     <li key={`${depth}-${index}-${item.title}`}>
@@ -1408,7 +1425,6 @@ export function PdfNoteView({
     </li>
   ))
 
-  const activeHighlight = searchHits[searchIndex]?.page === currentPage ? searchQuery.trim() : ''
   const shownMode: ZoomMode = cameraHosted ? cameraMode : zoomMode
   const zoomLabel = cameraHosted
     ? `${Math.round(cameraZoom * 100)} %`
@@ -1457,6 +1473,42 @@ export function PdfNoteView({
       return
     }
     setZoomMode('fit-page')
+  }
+  useEffect(() => {
+    if (!zoomMenu) return undefined
+    const close = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('.pdf-zoom-menu, .pdf-zoom-button')) return
+      setZoomMenu(null)
+    }
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setZoomMenu(null) }
+    window.addEventListener('pointerdown', close, true)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('pointerdown', close, true)
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', close)
+    }
+  }, [zoomMenu])
+  const markSelection = () => {
+    const marked = onUnmarkSpans ? markedSpansInSelection(window.getSelection()) : null
+    if (marked) {
+      onUnmarkSpans?.(marked)
+      window.getSelection()?.removeAllRanges()
+      return
+    }
+    const quote = window.getSelection()?.toString().replace(/\s+/gu, ' ').trim() ?? ''
+    if (quote.length < 2) return
+    onMarkSelection?.(quote, currentPage)
+  }
+  markSelectionRef.current = markSelection
+  zoomKeyRef.current = (action) => { if (action === 'in') zoomIn(); else if (action === 'out') zoomOut(); else fitWidth() }
+  const zoomPresets = pdfZoomPresetsWithin(cameraHosted ? VIEW_ZOOM_MIN : MIN_SCALE, cameraHosted ? readSharedZoomMax() : MAX_SCALE)
+  const currentZoomValue = cameraHosted ? cameraZoom : appliedScale
+  const applyZoomPreset = (value: number) => {
+    setZoomMenu(null)
+    if (cameraHosted) applyCameraZoom(value, 'custom')
+    else changeScale(value)
   }
   // Side pages: every page's box in points, read once per document, so each
   // pair has its exact height before the ink board measures it.
@@ -1544,8 +1596,9 @@ export function PdfNoteView({
   const [organizerOpen, setOrganizerOpen] = useState(false)
   const rotatePages = async () => {
     if (sideActive && beforeSideRelayout) {
+      if (canSideRelayout && !(await canSideRelayout())) return
       onSideLayout?.(null)
-      await beforeSideRelayout()
+      if (!(await beforeSideRelayout())) return
     }
     const next = (rotation + 90) % 360
     setRotation(next)
@@ -1578,39 +1631,45 @@ export function PdfNoteView({
           {ocrRunning ? <small>Text wird erkannt …</small> : null}
         </span>
         <span className="pdf-note-pager">
-          <button type="button" aria-label="Vorherige Seite" disabled={!pdf || currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)}><ChevronUp size={14} /></button>
-          <form onSubmit={(event) => { event.preventDefault(); scrollToPage(Number(pageDraft) || 1) }}>
+          <button type="button" aria-label="Vorherige Seite" title="Vorherige Seite (Bild auf)" disabled={!pdf || currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)}><ChevronUp size={14} /></button>
+          <form onSubmit={(event) => { event.preventDefault(); scrollToPage(Number(pageDraft) || 1); pageInputRef.current?.blur(); viewRef.current?.focus() }}>
             <input
               value={pageDraft}
               onChange={(event) => setPageDraft(event.target.value.replace(/[^\d]/gu, ''))}
+              ref={pageInputRef}
               aria-label="Seitennummer"
+              title="Gehe zu Seite (Strg+G). Alt+Pfeil links: zurück zur vorigen Stelle"
+              onFocus={(event) => event.currentTarget.select()}
+              onBlur={() => window.setTimeout(() => setPageDraft(String(currentPageRef.current)), 0)}
+              onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); event.currentTarget.blur(); viewRef.current?.focus() } }}
               inputMode="numeric"
               disabled={!pdf}
             />
           </form>
-          <button type="button" aria-label="Auswahl markieren" title="Markiert die ausgewählte PDF-Textstelle und macht sie suchbar. Auf einer Markierung entfernt es sie wieder." onClick={() => {
-            const marked = onUnmarkSpans ? markedSpansInSelection(window.getSelection()) : null
-            if (marked) {
-              onUnmarkSpans?.(marked)
-              window.getSelection()?.removeAllRanges()
-              return
-            }
-            const quote = window.getSelection()?.toString().replace(/\s+/gu, ' ').trim() ?? ''
-            if (quote.length < 2) return
-            onMarkSelection?.(quote, currentPage)
-          }}><Highlighter size={14} /></button>
+          <button type="button" aria-label="Auswahl markieren" title="Markiert die ausgewählte PDF-Textstelle und macht sie suchbar. Auf einer Markierung entfernt es sie wieder (Strg+Umschalt+H)." onClick={markSelection}><Highlighter size={14} /></button>
           <span>/ {pageCount || '…'}</span>
-          <button type="button" aria-label="Nächste Seite" disabled={!pdf || currentPage >= pageCount} onClick={() => scrollToPage(currentPage + 1)}><ChevronDown size={14} /></button>
+          <button type="button" aria-label="Nächste Seite" title="Nächste Seite (Bild ab, Leertaste)" disabled={!pdf || currentPage >= pageCount} onClick={() => scrollToPage(currentPage + 1)}><ChevronDown size={14} /></button>
         </span>
         <span className="pdf-note-zoom">
           <button type="button" aria-label="Verkleinern" disabled={!pdf || zoomOutDisabled} onClick={zoomOut}><ZoomOut size={14} /></button>
-          <button type="button" className={shownMode === 'custom' ? 'is-active' : ''} title="Zoom zurücksetzen" aria-label="Zoom zurücksetzen" disabled={!pdf} onClick={fitWidth}><RotateCcw size={14} /></button>
+          <button
+            type="button"
+            className={zoomMenu ? 'pdf-zoom-button is-active' : 'pdf-zoom-button'}
+            title="Zoomstufe wählen (Strg+0: an Breite anpassen)"
+            aria-haspopup="menu"
+            aria-expanded={zoomMenu !== null}
+            disabled={!pdf}
+            onClick={(event) => {
+              const box = event.currentTarget.getBoundingClientRect()
+              setZoomMenu((open) => open ? null : { left: Math.max(4, Math.min(window.innerWidth - 100, box.left)), top: box.bottom + 4 })
+            }}
+          >{zoomLabel}</button>
           <button type="button" aria-label="Vergrößern" disabled={!pdf || zoomInDisabled} onClick={zoomIn}><ZoomIn size={14} /></button>
           <button type="button" className={shownMode === 'fit-width' ? 'is-active' : ''} title="An Breite anpassen" aria-label="An Breite anpassen" disabled={!pdf} onClick={fitWidth}><MoveHorizontal size={14} /></button>
           <button type="button" className={shownMode === 'fit-page' ? 'is-active' : ''} title="Ganze Seite" aria-label="Ganze Seite" disabled={!pdf} onClick={fitPage}><Maximize2 size={14} /></button>
         </span>
         <span className="pdf-note-tools">
-          <button type="button" className={searchOpen ? 'is-active' : ''} title="Im PDF suchen (Strg+F)" aria-label="Im PDF suchen" onClick={() => setSearchOpen((value) => !value)}><Search size={14} /></button>
+          <button type="button" className={find.open ? 'is-active' : ''} title="Im PDF suchen (Strg+F)" aria-label="Im PDF suchen" aria-pressed={find.open} onClick={() => { if (find.open) find.close(); else find.openBar() }}><Search size={14} /></button>
           <button type="button" className={sidebar === 'thumbs' ? 'is-active' : ''} title="Miniaturen" aria-label="Miniaturen" onClick={() => setSidebar((value) => value === 'thumbs' ? 'none' : 'thumbs')}><PanelLeft size={14} /></button>
           <button type="button" className={sidebar === 'outline' ? 'is-active' : ''} title="Gliederung" aria-label="PDF-Gliederung" disabled={!outline.length} onClick={() => setSidebar((value) => value === 'outline' ? 'none' : 'outline')}><ListTree size={14} /></button>
           <button type="button" title="Drehen" aria-label="Seite drehen" onClick={() => { void rotatePages() }}><RotateCw size={14} /></button>
@@ -1623,33 +1682,21 @@ export function PdfNoteView({
         </span>
       </header>
 
-      {organizerOpen && pdf && onPagesOrganized ? (
-        <PdfPageOrganizer pdf={pdf} path={path} title={title} onClose={() => setOrganizerOpen(false)} onCreated={(created) => { setOrganizerOpen(false); onPagesOrganized(created) }} />
+      {zoomMenu ? createPortal(
+        <div className="pdf-zoom-menu" role="menu" aria-label="Zoomstufe" style={{ left: zoomMenu.left, top: zoomMenu.top }} onPointerDown={(event) => event.stopPropagation()}>
+          <button type="button" role="menuitem" className={shownMode === 'fit-width' ? 'is-active' : ''} onClick={() => { setZoomMenu(null); fitWidth() }}>Breite</button>
+          <button type="button" role="menuitem" className={shownMode === 'fit-page' ? 'is-active' : ''} onClick={() => { setZoomMenu(null); fitPage() }}>Seite</button>
+          {zoomPresets.map((value) => (
+            <button key={value} type="button" role="menuitem" className={shownMode === 'custom' && Math.abs(currentZoomValue - value) < 0.005 ? 'is-active' : ''} onClick={() => applyZoomPreset(value)}>{Math.round(value * 100)} %</button>
+          ))}
+        </div>,
+        document.body,
       ) : null}
 
-      {searchOpen && (
-        <div className="pdf-note-search">
-          <Search size={13} />
-          <input
-            ref={searchInputRef}
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            placeholder="Im PDF suchen …"
-            aria-label="PDF durchsuchen"
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                jumpSearch(event.shiftKey ? -1 : 1)
-              }
-              if (event.key === 'Escape') setSearchOpen(false)
-            }}
-          />
-          <small>{searching ? 'Sucht …' : searchHits.length ? `${searchIndex + 1} von ${searchHits.length}` : searchQuery.trim() ? 'Keine Treffer' : ''}</small>
-          <button type="button" aria-label="Vorheriger Treffer" disabled={!searchHits.length} onClick={() => jumpSearch(-1)}><ChevronLeft size={13} /></button>
-          <button type="button" aria-label="Nächster Treffer" disabled={!searchHits.length} onClick={() => jumpSearch(1)}><ChevronRight size={13} /></button>
-          <button type="button" aria-label="Suche schließen" onClick={() => setSearchOpen(false)}><X size={13} /></button>
-        </div>
-      )}
+      {organizerOpen && pdf && onPagesOrganized ? (
+        <PdfPageOrganizer pdf={pdf} path={path} title={title} currentPage={currentPage} onClose={() => setOrganizerOpen(false)} onCreated={(created) => { setOrganizerOpen(false); onPagesOrganized(created) }} />
+      ) : null}
+
     </>
   )
 
@@ -1722,7 +1769,7 @@ export function PdfNoteView({
                   number={page}
                   rotation={rotation}
                   textEnabled
-                  highlight={searchHits.some((hit) => hit.page === page) ? searchQuery.trim() : activeHighlight}
+                  onTextLayer={find.registerTextLayer}
                   quotes={quotes.filter((mark) => mark.page === page).map((mark) => ({ quote: mark.quote, nth: mark.nth }))}
                   defaultRatio={pageRatio}
                   knownRatio={knownRatio}

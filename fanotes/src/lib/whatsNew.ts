@@ -52,8 +52,10 @@ export type WhatsNewDecision =
  *   a user who skipped versions therefore sees only the newest card. Showing records the current version at once,
  *   so the card never appears twice, even when the app is closed with the card open.
  */
-export function decideWhatsNew(input: { currentVersion: string; lastSeen: string; onboardingRequired: boolean; cardVersions: readonly string[] }): WhatsNewDecision {
+export function decideWhatsNew(input: { currentVersion: string; lastSeen: string; onboardingRequired: boolean; cardVersions: readonly string[]; enabled?: boolean }): WhatsNewDecision {
   const { currentVersion, lastSeen, onboardingRequired, cardVersions } = input
+  // Unpackaged runs without the QA version override: nothing is shown and nothing is recorded.
+  if (input.enabled === false) return { action: 'none' }
   if (!isStableVersion(currentVersion)) return { action: 'none' }
   const seen = isStableVersion(lastSeen) ? lastSeen : ''
   if (!seen && !lastSeen && onboardingRequired) return { action: 'mark', markSeen: currentVersion }
@@ -63,6 +65,15 @@ export function decideWhatsNew(input: { currentVersion: string; lastSeen: string
   // Nothing to show for this update: remember it so a later card file for an older version cannot pop up afterwards.
   return { action: 'mark', markSeen: currentVersion }
 }
+
+/**
+ * What to do with a decision while the first-run setup is still open (settings cannot be saved yet):
+ * - `record-later`: a fresh install only records its version after the setup;
+ * - `decide-again`: an upgrade whose card is due keeps it for after the setup instead of dropping and recording it;
+ * - `proceed`: no setup is pending.
+ */
+export const whatsNewDuringOnboarding = (decision: WhatsNewDecision, onboardingRequired: boolean): 'proceed' | 'record-later' | 'decide-again' =>
+  !onboardingRequired ? 'proceed' : decision.action === 'show' ? 'decide-again' : 'record-later'
 
 /** Card versions from the file names (`2026.11.6.json`), newest first. */
 export const cardVersionsFromFiles = (files: readonly string[]) =>
@@ -116,6 +127,11 @@ export function validateCard(card: unknown, fileVersion: string, options: { rele
     if (!text(item.title, 40)) errors.push(`${where}.title: 1-40 characters`)
     if (!text(item.text, 110)) errors.push(`${where}.text: 1-110 characters (one line)`)
   })
+  // The desktop app is the only reader today and hides items that do not list `desktop`, so a card needs at least one desktop highlight or it opens empty.
+  if (Array.isArray(c.highlights) && c.highlights.length > 0 && !c.highlights.some((raw) => {
+    const platforms = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).platforms : undefined
+    return platforms === undefined || (Array.isArray(platforms) && platforms.includes('desktop'))
+  })) errors.push('highlights: at least one highlight must apply to desktop (no "platforms", or one that lists "desktop")')
   if (c.pages !== undefined) {
     if (!Array.isArray(c.pages) || c.pages.length > 3) errors.push('pages: at most 3 spotlight pages (only for features that need extra highlighting)')
     else c.pages.forEach((raw, i) => {

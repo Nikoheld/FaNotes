@@ -8,7 +8,13 @@ on:
     paths:
       - 'fanotes/src/writing/**'
       - 'fanotes/src/lib/sync/**'
+      - 'fanotes/scripts/check-sync*.mjs'
+      - 'fanotes-site/sync-api.mjs'
       - 'fanotes/scripts/check-account-share.mjs'
+      - 'fanotes/scripts/check-username.mjs'
+      - 'fanotes/scripts/check-qol-night-sharing.mjs'
+      - 'fanotes/src/lib/username.ts'
+      - 'fanotes-site/account-*.mjs'
       - 'fanotes/scripts/check-live-collab*.mjs'
       - 'fanotes/scripts/live-collab-harness/**'
       - 'fanotes/scripts/live-ink-harness/**'
@@ -18,6 +24,8 @@ on:
       - 'fanotes-site/share-*.mjs'
       - 'fanotes-site/vendor/**'
       - 'fanotes/scripts/check-public-share-live.mjs'
+      - 'fanotes/scripts/check-share-files.mjs'
+      - 'fanotes/src/components/useLiveTextFields.ts'
       - 'fanotes/src/components/useLiveNote.ts'
       - 'fanotes/src/lib/docSearch/**'
       - 'fanotes/src/lib/htmlToMarkdown.ts'
@@ -28,8 +36,16 @@ on:
       - 'fanotes/scripts/check-html-paste.mjs'
       - 'fanotes/scripts/check-vault-stats.mjs'
       - 'fanotes/scripts/check-search-excerpt.mjs'
+      - 'fanotes/scripts/check-transcript-update.mjs'
+      - 'fanotes/src/lib/transcriptUpdate.ts'
+      - 'fanotes/src/lib/marginTranscript.ts'
+      - 'fanotes/src/lib/searchInkAnchor.ts'
+      - 'fanotes/src/lib/mathInkSelection.ts'
+      - 'fanotes/electron/search-ink.cjs'
       - 'fanotes/scripts/check-writing*.mjs'
       - 'fanotes/scripts/check-bughunt-3-app*.mjs'
+      - 'fanotes/scripts/check-pwa-sw.mjs'
+      - 'fanotes/scripts/build-web-pwa.mjs'
       - 'fanotes/src/lib/browserApi.ts'
       - 'fanotes/src/lib/browserTrash.ts'
       - 'fanotes/src/lib/webNoteNames.ts'
@@ -65,21 +81,32 @@ jobs:
       - run: npx tsc -b
       - run: node scripts/check-writing.mjs
       - run: node scripts/check-bughunt-3-app.mjs
+      - run: node scripts/check-pwa-sw.mjs
       - run: node scripts/check-writing-assist.mjs
       - run: node scripts/check-writing-tools.mjs
+      - run: node scripts/check-qol-night-writing.mjs
       - run: node scripts/check-writing-export.mjs
       - run: node scripts/check-writing-sync.mjs
       - run: node scripts/check-sync.mjs
       - run: node scripts/check-sync-stress.mjs
+      - run: node scripts/check-sync-conflicts.mjs
+      - run: node scripts/check-sync-excluded-sidecars.mjs
+      - run: node scripts/check-night-sync-ui-2.mjs
+      # Fast seed set of the sync safety fuzz (run SYNC_FUZZ_SEEDS=500 locally for the long one).
+      - run: node scripts/check-sync-fuzz.mjs
       - run: node scripts/check-account-share.mjs
+      - run: node scripts/check-username.mjs
+      - run: node scripts/check-qol-night-sharing.mjs
       - run: node scripts/check-live-collab.mjs
       - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-live-collab-ink.mjs
       - run: node scripts/check-public-share-live.mjs
+      - run: node scripts/check-share-files.mjs
       - run: node scripts/check-doc-search.mjs
       - run: node scripts/check-html-paste.mjs
       - run: node scripts/check-vault-stats.mjs
       - run: node scripts/check-search-excerpt.mjs
+      - run: node scripts/check-transcript-update.mjs
 
   kotlin:
     runs-on: ubuntu-24.04

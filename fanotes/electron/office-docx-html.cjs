@@ -259,6 +259,16 @@ function docxToHtml(zip, { title = 'Dokument' } = {}) {
   }
 
   // ---- tables ----
+  /** The paragraphs and tables of `nodes`, looking through block-level content controls (w:sdt), also nested ones. */
+  const flattenBlocks = (nodes, depth = 0) => {
+    const out = []
+    for (const node of nodes ?? []) {
+      if (node.name === 'w:sdt' && depth < 8) out.push(...flattenBlocks(child(node, 'w:sdtContent')?.children, depth + 1))
+      else out.push(node)
+    }
+    return out
+  }
+
   const tableToHtml = (table) => {
     const props = child(table, 'w:tblPr')
     const bordered = Boolean(child(props, 'w:tblBorders')) && !['nil', 'none'].includes(val(child(child(props, 'w:tblBorders'), 'w:top')) ?? 'single')
@@ -294,7 +304,7 @@ function docxToHtml(zip, { title = 'Dokument' } = {}) {
         if (entry.vMerge === 'continue') continue
         const fill = hexColor(child(entry.tcPr, 'w:shd')?.attrs['w:fill'])
         const inner = []
-        for (const part of entry.cell.children) {
+        for (const part of flattenBlocks(entry.cell.children)) {
           if (part.name === 'w:p') inner.push(paragraphToHtml(part))
           else if (part.name === 'w:tbl') inner.push(tableToHtml(part))
         }
@@ -306,47 +316,67 @@ function docxToHtml(zip, { title = 'Dokument' } = {}) {
     return `${html}</table>`
   }
 
+  // Word keeps page size and margins per section: a paragraph's w:sectPr ends a section, the body's own w:sectPr is the last one.
   let count = 0
-  const blocks = []
+  const sections = [{ sectPr: null, blocks: [] }]
+  const addBlock = (html) => sections[sections.length - 1].blocks.push(html)
   for (const node of body.children) {
     count += 1
     if (count > MAX_PARAGRAPHS) break
-    if (node.name === 'w:p') blocks.push(paragraphToHtml(node))
-    else if (node.name === 'w:tbl') blocks.push(tableToHtml(node))
+    if (node.name === 'w:p') {
+      addBlock(paragraphToHtml(node))
+      const ended = child(child(node, 'w:pPr'), 'w:sectPr')
+      if (ended) { sections[sections.length - 1].sectPr = ended; sections.push({ sectPr: null, blocks: [] }) }
+    } else if (node.name === 'w:tbl') addBlock(tableToHtml(node))
     else if (node.name === 'w:sdt') {
-      for (const inner of child(node, 'w:sdtContent')?.children ?? []) {
-        if (inner.name === 'w:p') blocks.push(paragraphToHtml(inner))
-        else if (inner.name === 'w:tbl') blocks.push(tableToHtml(inner))
+      for (const inner of flattenBlocks([node])) {
+        if (inner.name === 'w:p') addBlock(paragraphToHtml(inner))
+        else if (inner.name === 'w:tbl') addBlock(tableToHtml(inner))
       }
     }
   }
+  sections[sections.length - 1].sectPr = childrenNamed(body, 'w:sectPr').pop() ?? null
+  if (sections.length > 1 && !sections[sections.length - 1].blocks.length) sections.pop()
+  const blocks = sections.flatMap((entry) => entry.blocks)
 
   // ---- page setup ----
-  const section = childrenNamed(body, 'w:sectPr').pop()
-  const pageSize = child(section, 'w:pgSz')
-  const margins = child(section, 'w:pgMar')
   const mmOf = (twips) => round(num(twips) / 1440 * 25.4, 1)
-  let widthMm = 210
-  let heightMm = 297
-  if (pageSize) {
-    const w = mmOf(pageSize.attrs['w:w'])
-    const h = mmOf(pageSize.attrs['w:h'])
-    if (w >= 50 && w <= 1200 && h >= 50 && h <= 1200) { widthMm = w; heightMm = h }
+  const pageOf = (section) => {
+    const pageSize = child(section, 'w:pgSz')
+    const margins = child(section, 'w:pgMar')
+    let widthMm = 210
+    let heightMm = 297
+    if (pageSize) {
+      const w = mmOf(pageSize.attrs['w:w'])
+      const h = mmOf(pageSize.attrs['w:h'])
+      if (w >= 50 && w <= 1200 && h >= 50 && h <= 1200) { widthMm = w; heightMm = h }
+    }
+    const margin = (name, fallback) => {
+      const value = margins ? mmOf(margins.attrs[name]) : fallback
+      return value >= 0 && value <= 100 ? value : fallback
+    }
+    return { widthMm, heightMm, rule: `size:${widthMm}mm ${heightMm}mm;margin:${margin('w:top', 20)}mm ${margin('w:right', 20)}mm ${margin('w:bottom', 20)}mm ${margin('w:left', 20)}mm` }
   }
-  const margin = (name, fallback) => {
-    const value = margins ? mmOf(margins.attrs[name]) : fallback
-    return value >= 0 && value <= 100 ? value : fallback
+  const pages = sections.map((entry) => pageOf(entry.sectPr))
+  const { widthMm, heightMm } = pages[0]
+  const mixedPages = pages.some((page) => page.rule !== pages[0].rule)
+  let sectionCss = ''
+  if (mixedPages) {
+    sectionCss = pages.map((page, index) => `\n@page s${index}{${page.rule}}`).join('')
+    sections.forEach((entry, index) => {
+      if (entry.blocks.length) entry.blocks = [`<div style="page:s${index};${index > 0 ? 'break-before:page' : ''}">${entry.blocks.join('\n')}</div>`]
+    })
   }
-  const pageMargin = `${margin('w:top', 20)}mm ${margin('w:right', 20)}mm ${margin('w:bottom', 20)}mm ${margin('w:left', 20)}mm`
+  const bodyHtml = sections.flatMap((entry) => entry.blocks)
   const baseFont = mergeRun([defaultRun])
-  const css = `@page{size:${widthMm}mm ${heightMm}mm;margin:${pageMargin}}
+  const css = `@page{${pages[0].rule}}${sectionCss}
 html,body{margin:0;padding:0;background:#fff}
 body{font-family:${fontFamily(baseFont.font) ?? 'Carlito, Calibri, "Liberation Sans", Arial, sans-serif'};font-size:${baseFont.sz ?? 11}pt;line-height:1.2;color:#000;-webkit-print-color-adjust:exact;print-color-adjust:exact}
 p,h1,h2,h3,h4,h5,h6{margin:0 0 8pt;overflow-wrap:anywhere}
 h1,h2,h3,h4,h5,h6{break-after:avoid}
 img{max-width:100%}
 td p{margin-bottom:0}`
-  return { html: documentShell({ title, css, body: blocks.join('\n') }), paragraphs: blocks.length, pageSize: { widthMm, heightMm } }
+  return { html: documentShell({ title, css, body: bodyHtml.join('\n') }), paragraphs: blocks.length, pageSize: { widthMm, heightMm } }
 }
 
 module.exports = { docxToHtml }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.WindowInsets
@@ -69,7 +70,9 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -81,7 +84,9 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.ViewColumn
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SortByAlpha
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material3.AlertDialog
@@ -119,11 +124,15 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.pointer.isCtrlPressed as isPointerCtrlPressed
+import androidx.compose.ui.input.pointer.isMetaPressed as isPointerMetaPressed
+import androidx.compose.ui.input.pointer.isShiftPressed as isPointerShiftPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -671,6 +680,7 @@ fun FaNotesScreen(
     var createParent by remember { mutableStateOf("") }
     var renaming by remember { mutableStateOf<Pair<String, String>?>(null) }
     var moving by remember { mutableStateOf<String?>(null) }
+    var movingMany by remember { mutableStateOf<List<String>?>(null) }
     var syncPending by remember { mutableStateOf(false) }
     var mathOpen by remember { mutableStateOf(false) }
     val textHandOpen by model.textHandOpen.collectAsStateWithLifecycle()
@@ -789,6 +799,7 @@ fun FaNotesScreen(
             "tab-next" -> model.cycleTabs(1)
             "tab-prev" -> model.cycleTabs(-1)
             "close-tab" -> model.closeCurrentTab()
+            "close-all-tabs" -> model.closeTabs("all")
             "palette" -> model.showPalette(notes = false)
             "back" -> dispatchCommandPlatform(context, model, model.performDesktopCommand("nav-back"), onImportPdf, onImportSheet, onExportPdf, onDownload, ::revealOpenNote)
             "forward" -> dispatchCommandPlatform(context, model, model.performDesktopCommand("nav-forward"), onImportPdf, onImportSheet, onExportPdf, onDownload, ::revealOpenNote)
@@ -1086,11 +1097,18 @@ fun FaNotesScreen(
         androidx.activity.compose.BackHandler(enabled = drawerShown || panels.inspectorOverlay) {
             if (drawerShown) model.setDrawerOpen(false) else model.toggleInspector()
         }
+        val treeSortMode = ch.fasrv.fanotes.vault.treeSortMode(desk["tree-sort"])
         val sidebarPane: @Composable (Modifier) -> Unit = { paneModifier ->
                 CompositionLocalProvider(LocalNewPaths provides ch.fasrv.fanotes.vault.withParentFolders(newPaths)) {
                 VaultPane(
                     modifier = paneModifier,
-                    tree = filterVaultByTag(tree, tagFilter, tagIndex),
+                    tree = remember(tree, tagFilter, tagIndex, treeSortMode) {
+                        ch.fasrv.fanotes.vault.sortVaultTree(filterVaultByTag(tree, tagFilter, tagIndex), treeSortMode)
+                    },
+                    treeSort = treeSortMode,
+                    onToggleTreeSort = {
+                        model.updateDesk("tree-sort", if (treeSortMode == ch.fasrv.fanotes.vault.TREE_SORT_MODIFIED) "name" else ch.fasrv.fanotes.vault.TREE_SORT_MODIFIED)
+                    },
                     tags = collectVaultTags(tagIndex.values.map { noteTags -> noteTags.joinToString(" ") { "#$it" } }),
                     tagFilter = tagFilter,
                     onToggleTag = { model.toggleTagFilter(it) },
@@ -1105,6 +1123,7 @@ fun FaNotesScreen(
                     onOpen = { model.openPath(it) },
                     onSync = { requestSync() },
                     onCreateNote = { createParent = model.defaultCreateFolder(); createNote = true },
+                    onQuickNote = { model.createNoteIn(model.defaultCreateFolder()) },
                     onCreateFolder = { createParent = ""; createFolder = true },
                     onImportPdf = onImportPdf,
                     onImportImage = onImportImage,
@@ -1121,6 +1140,8 @@ fun FaNotesScreen(
                     },
                     onCancelRename = { renaming = null },
                     onMove = { moving = it },
+                    onMoveMany = { movingMany = it },
+                    onDeleteMany = { model.askDeleteEntries(it) },
                     onDrop = { path, folder, dest -> model.dropTreeEntry(path, folder, dest) },
                     localFolders = syncPrefixesFromSetting(desk["sync-excluded"]),
                     onToggleLocal = { model.toggleLocalFolder(it) },
@@ -1623,6 +1644,23 @@ fun FaNotesScreen(
         if (name != null) model.createFolder(name, createParent)
         createParent = ""
     }
+    movingMany?.let { paths ->
+        val folders = remember(tree, paths) {
+            ch.fasrv.fanotes.desk.bulkMoveTargets(collectFolders(tree), paths)
+        }
+        PromptCard(ch.fasrv.fanotes.desk.PROMPT_MOVE, onDismiss = { movingMany = null }, confirmLabel = null, onConfirm = {}) {
+            Text(ui(ch.fasrv.fanotes.desk.treeSelectionCount(paths.size)), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+            if (paths.any { it.contains('/') }) {
+                PromptChoice(ch.fasrv.fanotes.desk.PROMPT_ROOT) { model.moveEntries(paths, ""); movingMany = null }
+            }
+            folders.forEach { folder ->
+                PromptChoice(folder, verbatim = true) { model.moveEntries(paths, folder); movingMany = null }
+            }
+            if (folders.isEmpty() && paths.none { it.contains('/') }) {
+                Text(ui(ch.fasrv.fanotes.desk.PROMPT_NO_FOLDER), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+            }
+        }
+    }
     moving?.let { path ->
         val folders = remember(tree, path) {
             ch.fasrv.fanotes.desk.movableFolderTargets(collectFolders(tree), path)
@@ -1695,6 +1733,13 @@ private fun openFollowedLink(
     }
 }
 
+private fun allTreePaths(nodes: List<VaultNode>): Set<String> {
+    val out = HashSet<String>()
+    fun walk(list: List<VaultNode>) { for (n in list) { out += n.path; walk(n.children) } }
+    walk(nodes)
+    return out
+}
+
 private fun collectFolders(nodes: List<VaultNode>): List<String> {
     val found = mutableListOf<String>()
     fun walk(list: List<VaultNode>) {
@@ -1708,8 +1753,9 @@ private fun collectFolders(nodes: List<VaultNode>): List<String> {
     return found
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun SidebarIconButton(label: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
+private fun SidebarIconButton(label: String, onClick: () -> Unit, onLongClick: (() -> Unit)? = null, longClickLabel: String? = null, icon: @Composable () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val pressed by interaction.collectIsPressedAsState()
@@ -1718,7 +1764,14 @@ private fun SidebarIconButton(label: String, onClick: () -> Unit, icon: @Composa
         Modifier
             .size(LocalTouch.current.sidebarActionDp.dp)
             .hoverable(interaction)
-            .clickable(interactionSource = interaction, indication = null, onClickLabel = label, onClick = onClick),
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = null,
+                onClickLabel = label,
+                onLongClickLabel = longClickLabel?.let { ui(it) },
+                onLongClick = onLongClick,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
       Box(
@@ -1874,6 +1927,16 @@ private fun TagFilterChip(label: String, active: Boolean, onClick: () -> Unit) {
 }
 
 /** Tree entries (and their folders) that arrived from outside and were not opened yet. */
+/** Multi-select state of the note list: the picked paths and how a row changes it. */
+private class TreeSelect(
+    val picked: Set<String>,
+    val toggle: (String) -> Unit,
+    val range: (String) -> Unit,
+    val start: (String) -> Unit,
+)
+
+private val LocalTreeSelect = androidx.compose.runtime.staticCompositionLocalOf { TreeSelect(emptySet(), {}, {}, {}) }
+
 private val LocalNewPaths = androidx.compose.runtime.staticCompositionLocalOf<Set<String>> { emptySet() }
 
 @Composable
@@ -1894,6 +1957,7 @@ private fun VaultPane(
     onOpen: (String) -> Unit,
     onSync: () -> Unit,
     onCreateNote: () -> Unit,
+    onQuickNote: () -> Unit = {},
     onCreateFolder: () -> Unit,
     onImportPdf: () -> Unit,
     onImportImage: () -> Unit,
@@ -1907,6 +1971,8 @@ private fun VaultPane(
     onCommitRename: (String, String) -> Unit = { _, _ -> },
     onCancelRename: () -> Unit = {},
     onMove: (String) -> Unit,
+    onMoveMany: (List<String>) -> Unit = {},
+    onDeleteMany: (List<String>) -> Unit = {},
     onDrop: (String, Boolean, String) -> Unit,
     localFolders: List<String> = emptyList(),
     onToggleLocal: (String) -> Unit = {},
@@ -1930,6 +1996,8 @@ private fun VaultPane(
     rowHeightDp: Int? = null,
     radiusDp: Int = 10,
     onCollapse: () -> Unit = {},
+    treeSort: String = "name",
+    onToggleTreeSort: () -> Unit = {},
 ) {
     Column(modifier.background(MaterialTheme.colorScheme.surface)) {
         Row(
@@ -1959,6 +2027,17 @@ private fun VaultPane(
                 letterSpacing = ch.fasrv.fanotes.desk.SIDEBAR_VAULT_TRACKING.em,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_GAP_DP.dp)) {
+                val byRecency = treeSort == ch.fasrv.fanotes.vault.TREE_SORT_MODIFIED
+                SidebarIconButton(
+                    ui(if (byRecency) "Sortierung: zuletzt geändert zuerst. Klicken für Name (A–Z)." else "Sortierung: Name (A–Z). Klicken für zuletzt geändert zuerst."),
+                    onToggleTreeSort,
+                ) {
+                    Icon(
+                        if (byRecency) Icons.Filled.Schedule else Icons.Filled.SortByAlpha,
+                        contentDescription = null,
+                        modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_ICON_DP.dp),
+                    )
+                }
                 SidebarIconButton("Seitenleiste einklappen", onCollapse) {
                     Icon(Icons.Filled.Menu, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_ICON_DP.dp))
                 }
@@ -1972,7 +2051,7 @@ private fun VaultPane(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_GAP_DP.dp),
         ) {
-            SidebarIconButton("Neue Notiz", onCreateNote) {
+            SidebarIconButton("Neue Notiz", onCreateNote, onLongClick = onQuickNote, longClickLabel = "Schnellnotiz ohne Namen") {
                 Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_ICON_DP.dp))
             }
             SidebarIconButton("Neuer Ordner", onCreateFolder) {
@@ -2033,6 +2112,60 @@ private fun VaultPane(
         }
         var treeFocus by remember(selected) { mutableStateOf(selected) }
         val treeFocusRequester = remember { FocusRequester() }
+        var picked by remember { mutableStateOf<Set<String>>(emptySet()) }
+        var pickAnchor by remember { mutableStateOf<String?>(null) }
+        // Rows that vanish (moved, deleted, synced away) leave the selection.
+        androidx.compose.runtime.LaunchedEffect(tree) {
+            if (picked.isNotEmpty()) {
+                val next = ch.fasrv.fanotes.desk.pruneTreeSelection(picked, allTreePaths(tree))
+                if (next != picked) picked = next
+            }
+        }
+        val treeSelect = remember(picked, tree, expanded) {
+            TreeSelect(
+                picked = picked,
+                toggle = { path ->
+                    picked = ch.fasrv.fanotes.desk.toggleTreeSelection(picked, path)
+                    pickAnchor = path
+                },
+                range = { path ->
+                    picked = ch.fasrv.fanotes.desk.rangeTreeSelection(
+                        ch.fasrv.fanotes.desk.visibleTreePaths(tree.map { it.toTreeKey() }, expanded), picked, pickAnchor, path,
+                    )
+                },
+                start = { path ->
+                    picked = picked + path
+                    pickAnchor = path
+                },
+            )
+        }
+        if (picked.isNotEmpty()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(ch.fasrv.fanotes.desk.TREE_SELECT_BAR_DP.dp)
+                    .background(LocalStatusInk.current.panelActive)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SidebarIconButton(ch.fasrv.fanotes.desk.TREE_SELECT_CLEAR, { picked = emptySet() }) {
+                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_ICON_DP.dp))
+                }
+                Text(
+                    ui(ch.fasrv.fanotes.desk.treeSelectionCount(picked.size)),
+                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                )
+                SidebarIconButton(ch.fasrv.fanotes.desk.TREE_SELECT_MOVE, { onMoveMany(ch.fasrv.fanotes.desk.treeSelectionRoots(picked)) }) {
+                    Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_ICON_DP.dp))
+                }
+                SidebarIconButton(ch.fasrv.fanotes.desk.TREE_SELECT_DELETE, { onDeleteMany(ch.fasrv.fanotes.desk.treeSelectionRoots(picked)) }) {
+                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.SIDEBAR_ACTION_ICON_DP.dp))
+                }
+            }
+        }
         var dragPath by remember { mutableStateOf<String?>(null) }
         var dragFolder by remember { mutableStateOf(false) }
         var dropDest by remember { mutableStateOf<String?>(null) }
@@ -2064,6 +2197,24 @@ private fun VaultPane(
                 .focusable()
                 .onPreviewKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    if (picked.isNotEmpty() && event.key == Key.Escape) {
+                        picked = emptySet()
+                        return@onPreviewKeyEvent true
+                    }
+                    if (picked.isNotEmpty() && event.key == Key.Delete) {
+                        onDeleteMany(ch.fasrv.fanotes.desk.treeSelectionRoots(picked))
+                        return@onPreviewKeyEvent true
+                    }
+                    if (event.key == Key.Spacebar && renamingPath == null && treeFocus != null) {
+                        treeSelect.toggle(treeFocus!!)
+                        return@onPreviewKeyEvent true
+                    }
+                    if (renamingPath == null && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed && Character.isLetterOrDigit(event.utf16CodePoint)) {
+                        // Type-ahead: a letter jumps to the next visible row that starts with it.
+                        val hit = ch.fasrv.fanotes.desk.treeTypeAhead(tree.map { it.toTreeKey() }, expanded, treeFocus, event.utf16CodePoint.toChar())
+                        if (hit != null) treeFocus = hit
+                        return@onPreviewKeyEvent hit != null
+                    }
                     val command = when (event.key) {
                         Key.DirectionDown -> "down"
                         Key.DirectionUp -> "up"
@@ -2099,6 +2250,7 @@ private fun VaultPane(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 12.dp),
         ) {
             items(tree, key = { it.path }) { node ->
+              CompositionLocalProvider(LocalTreeSelect provides treeSelect) {
                 NoteRow(
                     node, selected, splitPath, treeFocus, colors, expanded, onOpen, onDelete, onDuplicate, onCopyWiki, onRename, renamingPath, onCommitRename, onCancelRename, onMove, onFolderColor, onToggleFolder, onOpenSplit,
                     onCreateNoteIn, onCreateFolderIn, bookFolders, onImportPdfIn, onImportBook, onDetachBook,
@@ -2136,6 +2288,7 @@ private fun VaultPane(
                     },
                     depth = 0,
                 )
+              }
             }
         }
         FlowRow(
@@ -2286,6 +2439,11 @@ private fun NoteRow(
     val actionsOpen = ch.fasrv.fanotes.desk.treeRowShowsActions(rowHovered, node.path == treeFocus)
     val accentHex = "#%06x".format(MaterialTheme.colorScheme.primary.toArgb() and 0xFFFFFF)
     val textHex = "#%06x".format(MaterialTheme.colorScheme.onSurface.toArgb() and 0xFFFFFF)
+    var menu by remember(node.path) { mutableStateOf(false) }
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val treeSelect = LocalTreeSelect.current
+    val isPicked = node.path in treeSelect.picked
+    val selecting = treeSelect.picked.isNotEmpty()
     Row(
         Modifier
             .fillMaxWidth()
@@ -2312,6 +2470,7 @@ private fun NoteRow(
                     dropHere -> Modifier.background(
                         MaterialTheme.colorScheme.primary.copy(alpha = ch.fasrv.fanotes.desk.TREE_DROP_ALPHA),
                     )
+                    isPicked -> Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
                     node.path == selected -> Modifier.background(LocalStatusInk.current.panelActive)
                     rowHovered -> Modifier.background(
                         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = ch.fasrv.fanotes.desk.treeHoverAlpha(folder)),
@@ -2326,6 +2485,14 @@ private fun NoteRow(
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (selecting) {
+            Icon(
+                if (isPicked) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                contentDescription = ui(if (isPicked) "Ausgewählt" else "Nicht ausgewählt"),
+                tint = if (isPicked) MaterialTheme.colorScheme.primary else LocalStatusInk.current.muted,
+                modifier = Modifier.padding(end = 6.dp).size(18.dp).clickable { treeSelect.toggle(node.path) },
+            )
+        }
         if (node.path != selected && node.path in LocalNewPaths.current) {
             Box(
                 Modifier
@@ -2354,7 +2521,8 @@ private fun NoteRow(
             color = LocalStatusInk.current.muted,
             modifier = Modifier.width(ch.fasrv.fanotes.desk.TREE_CHEVRON_DP.dp).clickable {
                 onTreeFocus(node.path)
-                if (folder) onToggleFolder(node.path) else onOpen(node.path)
+                if (selecting && !folder) treeSelect.toggle(node.path)
+                else if (folder) onToggleFolder(node.path) else onOpen(node.path)
             },
         )
         if (folder) {
@@ -2463,6 +2631,9 @@ private fun NoteRow(
                 .pointerInput(node.path) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
+                        val keys = currentEvent.keyboardModifiers
+                        val ctrlTap = keys.isPointerCtrlPressed || keys.isPointerMetaPressed
+                        val shiftTap = keys.isPointerShiftPressed
                         val slop = viewConfiguration.touchSlop
                         val held = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                             while (true) {
@@ -2478,11 +2649,17 @@ private fun NoteRow(
                         when (held) {
                             "tap" -> {
                                 onTreeFocus(node.path)
-                                if (folder) onToggleFolder(node.path) else onOpen(node.path)
+                                when {
+                                    shiftTap -> treeSelect.range(node.path)
+                                    ctrlTap || selecting -> treeSelect.toggle(node.path)
+                                    folder -> onToggleFolder(node.path)
+                                    else -> onOpen(node.path)
+                                }
                             }
                             "scroll", "cancel" -> Unit
                             else -> {
                                 onDragStart(node.path, folder)
+                                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                                 var moved = false
                                 var ended = false
                                 while (true) {
@@ -2497,6 +2674,11 @@ private fun NoteRow(
                                     }
                                 }
                                 if (ended && moved) onDragEnd() else onDragCancel()
+                                // A long press released without dragging opens the row actions (touch has no hover).
+                                if (ended && !moved) {
+                                    onTreeFocus(node.path)
+                                    menu = true
+                                }
                             }
                         }
                     }
@@ -2518,7 +2700,6 @@ private fun NoteRow(
             )
         }
         if (actionsOpen) {
-            var menu by remember(node.path) { mutableStateOf(false) }
             val local = pathIsSyncExcluded(node.path, localFolders)
             Box {
                 Icon(
@@ -2661,6 +2842,7 @@ private fun NoteRow(
                             TreeMenuItem(ch.fasrv.fanotes.desk.TREE_MENU_SPLIT) { menu = false; onOpenSplit(node.path) }
                         }
                         TreeMenuLabel(ch.fasrv.fanotes.desk.TREE_MENU_MANAGE)
+                        TreeMenuItem(ch.fasrv.fanotes.desk.TREE_SELECT_START) { menu = false; treeSelect.start(node.path) }
                         TreeMenuItem(ch.fasrv.fanotes.desk.TREE_MENU_RENAME) { menu = false; onRename(node.path, node.name) }
                         TreeMenuItem(ch.fasrv.fanotes.desk.TREE_MENU_MOVE) { menu = false; onMove(node.path) }
                         if (!folder) TreeMenuItem(ch.fasrv.fanotes.desk.TREE_MENU_DUPLICATE) { menu = false; onDuplicate(node.path) }
@@ -3043,6 +3225,14 @@ private fun SplitPane(
                 }
                 view.showMarkdown = visible.isNotBlank() && !typing
                 view.onToggleSection = { model.toggleSplitSection(it) }
+                view.onFingerTap = { tap ->
+                    when (tap) {
+                        ch.fasrv.fanotes.input.FingerTapAction.UNDO -> if (model.splitSession.canUndo && model.splitSession.undo()) model.splitChanged()
+                        ch.fasrv.fanotes.input.FingerTapAction.REDO -> if (model.splitSession.canRedo && model.splitSession.redo()) model.splitChanged()
+                        ch.fasrv.fanotes.input.FingerTapAction.RESET_ZOOM -> view.resetZoomGesture()
+                        ch.fasrv.fanotes.input.FingerTapAction.NONE -> Unit
+                    }
+                }
                 view.inkTool = tool
                 view.style = style
                 view.fingerDraws = finger
@@ -3320,7 +3510,7 @@ private fun NotePage(
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (ch.fasrv.fanotes.desk.editorMenuHasHeader(editorMenu, noteKind == NoteKind.PDF)) Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         ch.fasrv.fanotes.desk.ChromeText.ui(
                             when (editorMenu) {
@@ -3835,6 +4025,7 @@ private fun PageSurface(
                 when (tap) {
                     ch.fasrv.fanotes.input.FingerTapAction.UNDO -> if (model.canUndo) model.undo()
                     ch.fasrv.fanotes.input.FingerTapAction.REDO -> if (model.canRedo) model.redo()
+                    ch.fasrv.fanotes.input.FingerTapAction.RESET_ZOOM -> page.ink.resetZoomGesture()
                     ch.fasrv.fanotes.input.FingerTapAction.NONE -> Unit
                 }
             }

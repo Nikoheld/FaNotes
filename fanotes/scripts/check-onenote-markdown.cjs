@@ -52,6 +52,16 @@ assert.equal(result.stats.checkboxes, 2)
 assert.equal(result.pageId, null)
 assert.equal(result.createdAt, new Date(1603795643 * 1000).toISOString())
 
+// A checkbox nested as li > div > p is a plain list item with a checkbox, not "- \\- [x] ...".
+{
+  const nestedBox = convert(`<ul class="tagged-list"><li class="outline-element"><div><p>${box(true)}erledigt verschachtelt</p></div></li><li class="outline-element"><div><p>${box(false)}offen verschachtelt</p></div></li><li class="outline-element"><div><p>ohne Haken</p></div></li></ul>`, 'Verschachtelt')
+  assert.match(nestedBox.markdown, /^- \[x\] erledigt verschachtelt$/mu)
+  assert.match(nestedBox.markdown, /^- \[ \] offen verschachtelt$/mu)
+  assert.match(nestedBox.markdown, /^- ohne Haken$/mu)
+  assert.doesNotMatch(nestedBox.markdown, /\\-|- - /u)
+  assert.equal(nestedBox.stats.checkboxes, 2, 'each checkbox counted once')
+}
+
 // Two containers are read top to bottom regardless of their order in the file.
 const ordered = convertOneNotePage(page({ title: 'Reihenfolge', body: '' }).replace('</body>', `<div class="container-outline" style="left: 48px; position: absolute; top: 700px;">${paragraph('unten')}</div><div class="container-outline" style="left: 48px; position: absolute; top: 300px;">${paragraph('oben')}</div></body>`))
 assert.ok(ordered.markdown.indexOf('oben') < ordered.markdown.indexOf('unten'))

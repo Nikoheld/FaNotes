@@ -1,7 +1,8 @@
-import { randomBytes } from 'node:crypto'
+import { createHmac, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { scrubText } from './diagnostics-api.mjs'
+import { publicFailure } from './public-error.mjs'
 
 const BUG_REPORT_ROOT = resolve(process.env.FANOTES_BUG_REPORT_DIR || '/var/lib/fanotes-bug-reports')
 export const BUG_REPORT_MAX_DESCRIPTION = 2_000
@@ -45,16 +46,13 @@ const finiteLayout = (value) => (
     : undefined
 )
 
-// Same short hash the app uses (src/lib/sendData.ts): one note's events still group, the path is gone.
-const noteHash = (value) => {
-  let hash = 5381
-  for (let index = 0; index < value.length; index += 1) hash = ((hash << 5) + hash + value.charCodeAt(index)) | 0
-  return (hash >>> 0).toString(16)
-}
-const ALREADY_HASHED = /^n-[0-9a-f]{1,8}$/u
+// The app sends a keyed id ("n-" + 12 hex, random per-install salt that never leaves the device). Anything else
+// (an older app sent a short unkeyed hash or a raw vault path) is re-keyed with a random per-process secret, so a
+// guessed path cannot be checked against the stored id; old reports are still accepted.
+const NOTE_KEY = randomBytes(32)
+const ALREADY_KEYED = /^n-[0-9a-f]{12}$/u
 
-/** Defence in depth: an older app, or another client, may still send raw vault paths and raw messages. */
-export const scrubReportNoteId = (value) => (ALREADY_HASHED.test(value) ? value : `n-${noteHash(value)}`)
+export const scrubReportNoteId = (value) => (ALREADY_KEYED.test(value) ? value : `n-${createHmac('sha256', NOTE_KEY).update(value).digest('hex').slice(0, 12)}`)
 
 const sanitizeEvent = (raw) => {
   if (!raw || typeof raw !== 'object' || !Number.isFinite(raw.at)) return null
@@ -182,7 +180,8 @@ export const handleBugReportRequest = async (request, response, url) => {
     const id = await persistReport(accepted.report)
     writeJson(response, 202, { ok: true, id })
   } catch (error) {
-    writeJson(response, Number(error?.status) || 400, { error: error?.message || 'Ungültiger Fehlerbericht.' })
+    const failure = publicFailure(error, 'bug-report')
+    writeJson(response, failure.status, { error: failure.message })
   }
   return true
 }

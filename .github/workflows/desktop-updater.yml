@@ -18,6 +18,10 @@ on:
       - 'fanotes/build/installer.nsh'
       - 'fanotes/scripts/check-updater.cjs'
       - 'fanotes/scripts/check-updater-vectors.mjs'
+      - 'fanotes/scripts/check-release-publish.mjs'
+      - 'fanotes/scripts/release-latest-flag.mjs'
+      - 'fanotes/scripts/verify-published-release.mjs'
+      - 'fanotes/scripts/previous-stable.mjs'
       - 'fanotes/scripts/check-windows-release.cjs'
       - 'fanotes/scripts/check-background-update.cjs'
       - 'fanotes/scripts/check-update-scheduler.cjs'
@@ -55,6 +59,7 @@ jobs:
       - run: npx tsc -p tsconfig.app.json --noEmit
       - run: node scripts/check-updater.cjs
       - run: node scripts/check-updater-vectors.mjs
+      - run: node scripts/check-release-publish.mjs
       - run: node scripts/check-windows-release.cjs
       - run: node scripts/check-update-scheduler.cjs
       - run: node scripts/check-channel-migration.cjs

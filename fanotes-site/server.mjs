@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url'
 import { handleBackupRequest, initializeBackupService } from './backup-service.mjs'
 import { handleHomeworkRequest } from './homework-api.mjs'
 import { flushShareLive, handleShareRequest, releaseShareLive } from './share-api.mjs'
-import { handleProfileRequest } from './profile-api.mjs'
+import { publicFailure } from './public-error.mjs'
+import { handleProfileRequest, removeAccountProfile, sweepOrphanProfiles } from './profile-api.mjs'
 import { handleRemoteSupportRequest } from './remote-support-api.mjs'
 import { handleBugReportRequest } from './bug-report-api.mjs'
 import { handleSendDataRequest } from './send-data-api.mjs'
@@ -26,7 +27,7 @@ import { createAnalyticsService } from './analytics.mjs'
 import { loadGithubReleases, pickGithubPackage } from './github-release.mjs'
 import { startSystemdWatchdog } from './systemd-notify.mjs'
 import { readBackupStatus } from './backup-status.mjs'
-import { createReleaseCache } from './release-cache.mjs'
+import { createReleaseCache, createReleaseListStore } from './release-cache.mjs'
 import { readReleaseShare } from './release-list.mjs'
 import { FAVICON_TARGET, clientAddress, createPublicLimiter, publicCacheControl } from './public-http.mjs'
 import {
@@ -72,9 +73,12 @@ const classTimetables = createClassTimetables({ root: process.env.FANOTES_SCHULN
 const webPush = createWebPush({})
 const schulnetz = createSchulnetzRuntime({ pruneOrphans: true, web: createKantiWebAppRoutes(kantiWebStore), timetables: classTimetables, webPush })
 setAccountDeletedHook(async (accountId) => {
+  await removeAccountProfile(accountId)
   await schulnetz.unlink(accountId)
   await kantiWebStore.forgetAccount(accountId)
 })
+// Profiles of accounts deleted before the hook existed would stay public and keep their name claimed.
+void sweepOrphanProfiles().catch((error) => console.warn('Profile sweep failed:', error?.code ?? 'unknown'))
 const mensa = createMensa({})
 const KANTI_WEB_DIST = resolve(process.env.KANTI_WEB_DIST || join(ROOT, 'kanti-web', 'dist'))
 const kantiWeb = createKantiWebApi({
@@ -319,7 +323,12 @@ const discoverReleases = async (channel = 'stable') => {
 
 // The release share can take many seconds when its directory cache is cold.
 // Health and download routes keep the last listing for five minutes.
-const releaseCache = createReleaseCache(discoverReleases, 5 * 60 * 1000)
+// The last good listing is also kept on disk (a state directory the service may write to), so a restart while
+// the share is down still serves the download pages. Without a writable directory it stays in memory only.
+const RELEASE_STATE_DIR = resolve(process.env.FANOTES_RELEASE_STATE_DIR || ANALYTICS_DIR)
+const releaseCache = createReleaseCache(discoverReleases, 5 * 60 * 1000, Date.now, {
+  persist: createReleaseListStore(RELEASE_STATE_DIR, { fs, join }),
+})
 
 const discoverRelease = async () => {
   const { linux, windows } = await releaseCache.get()
@@ -673,7 +682,8 @@ const server = createServer(async (request, response) => {
         response.writeHead(204, { 'Cache-Control': 'no-store' })
         response.end()
       } catch (error) {
-        json(response, Number(error?.statusCode) || 400, { error: error?.message || 'Ungültiges Statistikereignis.' })
+        const failure = publicFailure(error, 'analytics')
+        json(response, failure.status, { error: failure.message })
       }
       return
     }

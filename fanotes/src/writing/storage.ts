@@ -3,7 +3,7 @@
 // only allows reads and writes inside a `.story` folder.
 import type { StorageAdapter } from './editor/controller'
 import { newStory, type NewStoryOptions } from './model/defaults'
-import { mergeScenes } from './model/merge'
+import { mergeScenes, retireScene, stampEdits } from './model/merge'
 import { mergeableManifest, mergeableScene } from './syncMerge'
 import { binderSceneIds, sanitizeManifest, sanitizeScene } from './model/sanitize'
 import { newId } from './model/ids'
@@ -75,15 +75,22 @@ export const loadProject = async (host: StoryHost, path: string, labels: { recov
     if (scene) scenes.set(scene.id, scene)
   }
   const named = new Set(binderSceneIds(manifest.binder))
+  // A scene file no binder node names and that holds no text (an undone split leaves one, as tombstones) is not adopted.
+  for (const [id, scene] of scenes) {
+    if (named.has(id)) continue
+    const empty = scene.paragraphs.every((paragraph) => paragraph.deleted || !paragraph.runs.some((run) => run.text || run.m?.fn)) && !Object.keys(scene.footnotes ?? {}).length && !Object.values(scene.comments ?? {}).some((note) => !note.deleted)
+    if (empty) scenes.delete(id)
+  }
   const missing = [...named].filter((id) => !scenes.has(id))
   const recovered = [...scenes.keys()].filter((id) => !named.has(id))
   let manifestChanged = false
   if (recovered.length) {
+    const removedMarks = manifest.removed
     const folder: BinderNode = {
       id: newId(),
       kind: 'folder',
       title: labels.recovered,
-      children: recovered.map((id, index) => ({ id, kind: 'scene', title: `${labels.recovered} ${index + 1}` })),
+      children: recovered.map((id, index) => ({ id, kind: 'scene', title: removedMarks?.[id]?.title || `${labels.recovered} ${index + 1}` })),
     }
     manifest = { ...manifest, binder: [...manifest.binder, folder] }
     manifestChanged = true
@@ -184,7 +191,7 @@ export const saveImportedProject = async (host: StoryHost, parentFolder: string,
 
 const journalKey = (path: string) => `fanotes.writing.journal.v1:${path}`
 
-export const writeJournal = (path: string, entry: { manifest: StoryManifest | null; scenes: Scene[] } | null) => {
+export const writeJournal = (path: string, entry: { manifest: StoryManifest | null; scenes: Scene[]; bases?: Scene[]; retired?: string[] } | null) => {
   try {
     if (!entry) localStorage.removeItem(journalKey(path))
     else localStorage.setItem(journalKey(path), JSON.stringify({ at: Date.now(), ...entry }))
@@ -206,7 +213,7 @@ export const sidecarsDiffer = (merged: Scene, disk: Scene) => (
  * Unsaved edits from a session that ended before its last save. They are
  * merged into the files paragraph by paragraph (nothing is overwritten).
  */
-export const recoverJournal = (path: string, project: LoadedProject): { scenes: Map<string, Scene>; manifest: StoryManifest; recovered: number } => {
+export const recoverJournal = (path: string, project: LoadedProject, writer = 'journal'): { scenes: Map<string, Scene>; manifest: StoryManifest; recovered: number; retired?: number } => {
   let raw: string | null = null
   try {
     raw = localStorage.getItem(journalKey(path))
@@ -214,7 +221,7 @@ export const recoverJournal = (path: string, project: LoadedProject): { scenes: 
     raw = null
   }
   if (!raw) return { scenes: project.scenes, manifest: project.manifest, recovered: 0 }
-  let parsed: { manifest?: unknown; scenes?: unknown[] }
+  let parsed: { manifest?: unknown; scenes?: unknown[]; bases?: unknown[]; retired?: unknown[] }
   try {
     parsed = JSON.parse(raw)
   } catch {
@@ -222,9 +229,21 @@ export const recoverJournal = (path: string, project: LoadedProject): { scenes: 
   }
   const scenes = new Map(project.scenes)
   let recovered = 0
+  let retiredCount = 0
+  // The saved versions the journal's edits were made from.
+  const bases = new Map<string, Scene>()
+  for (const value of Array.isArray(parsed.bases) ? parsed.bases : []) {
+    const base = mergeableScene(value)
+    if (base) bases.set(base.id, base)
+  }
   for (const value of parsed.scenes ?? []) {
-    const scene = sanitizeScene(value)
+    let scene = sanitizeScene(value)
     if (!scene) continue
+    // The journal holds unstamped text. Stamped against the version it grew from, its edits count as newer
+    // than that version (so they win over it, and an unsaved deletion stays deleted) but stay concurrent
+    // with anything written to the file since (both texts are kept).
+    const base = bases.get(scene.id)
+    if (base) scene = stampEdits(scene, base, writer)
     const disk = scenes.get(scene.id)
     const merged = disk ? mergeScenes(scene, disk) : null
     if (!merged || merged.changedFromRight || (disk && sidecarsDiffer(merged.scene, disk))) {
@@ -234,5 +253,18 @@ export const recoverJournal = (path: string, project: LoadedProject): { scenes: 
   }
   const journalManifest = parsed.manifest ? sanitizeManifest(parsed.manifest) : null
   const manifest = journalManifest && journalManifest.updatedAt >= project.manifest.updatedAt ? journalManifest : project.manifest
-  return { scenes, manifest, recovered }
+  // Scenes the writer removed before the crash: tombstone their text, but only when the adopted manifest really
+  // drops them and the journal holds no edit of them (text that is still referenced is never touched).
+  if (manifest === journalManifest && journalManifest) {
+    const named = new Set(binderSceneIds(journalManifest.binder))
+    const edited = new Set((parsed.scenes ?? []).map((value) => (value && typeof value === 'object' ? (value as { id?: unknown }).id : null)))
+    for (const id of Array.isArray(parsed.retired) ? parsed.retired : []) {
+      if (typeof id !== 'string' || named.has(id) || edited.has(id)) continue
+      const disk = scenes.get(id)
+      if (!disk || !disk.paragraphs.some((paragraph) => !paragraph.deleted)) continue
+      scenes.set(id, retireScene(disk, writer))
+      retiredCount += 1
+    }
+  }
+  return { scenes, manifest, recovered, retired: retiredCount }
 }

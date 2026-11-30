@@ -22,6 +22,7 @@ export const syncStatusLabel = (state: SyncPublicState) => {
     case 'offline': return 'Offline – wartet auf Verbindung'
     case 'error': return 'Sync-Fehler'
     case 'paused': return `${state.pausedUntil ? `Sync pausiert – geht um ${clockTime(state.pausedUntil)} weiter` : 'Sync pausiert'}${held}`
+    case 'stopping': return 'Synchronisierung angehalten …'
     case 'signed-out': return 'Nicht angemeldet'
     default: return 'Sync nicht verfügbar'
   }

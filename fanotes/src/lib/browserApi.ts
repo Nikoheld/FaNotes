@@ -1540,7 +1540,8 @@ export function createBrowserApi(): FaNotesApi {
       const companion = files.has(path) || assets.has(path) ? companionFamdPath(path) : ''
       if (companion && files.has(companion) && !deletedFiles.includes(companion)) deletedFiles.push(companion)
       // Keep a copy for 30 days so the toast can offer "Rückgängig"; too large entries are deleted without one.
-      let undoToken: string | null = null
+      // '' = too large to keep, null = the copy could not be written (storage failure), string = undo token.
+      let undoToken: string | null = ''
       const snapshot: TrashSnapshot = {
         token: [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join(''),
         deletedAt: Date.now(),
@@ -1555,7 +1556,7 @@ export function createBrowserApi(): FaNotesApi {
           await webTrash.put(snapshot)
           undoToken = snapshot.token
           void webTrash.purge().catch(() => undefined)
-        } catch { undoToken = null }
+        } catch { undoToken = null }  // distinct from '': the entry was small enough, the write failed
       }
       await writeMany(['files', 'folders', 'assets'], (stores) => {
         deletedFiles.forEach((candidate) => stores.get('files')!.delete(candidate))

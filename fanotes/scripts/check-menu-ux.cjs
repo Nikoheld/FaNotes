@@ -21,21 +21,14 @@ const requirements = [
   [app, 'editor-menu-label">Datei', 'Dateigruppe im Notizmenü'],
   [app, 'aria-haspopup="menu" aria-expanded={editorMenuOpen}', 'semantischer Menüschalter'],
   [tree, 'className="file-tree__menu-head"', 'Kontextmenü mit erkennbarem Objektkopf'],
+  [settings, "label: 'Schreiben & Arbeitsbereich'", 'kompakte Einstellungsgruppe für Schreiben und Arbeitsbereich'],
+  [settings, "label: 'Sync & Verbindungen'", 'kompakte Einstellungsgruppe für Sync'],
+  [settings, "label: 'Konto & Daten'", 'kompakte Einstellungsgruppe für Konto und Daten'],
+  [settings, "label: 'App'", 'kompakte Einstellungsgruppe für die App'],
   [tree, 'file-tree__menu-label">Erstellen', 'Erstellen-Gruppe im Ordner-Menü'],
   [tree, 'file-tree__menu-label">Verwalten', 'Verwalten-Gruppe im Datei-Menü'],
   [tree, "renderDisclosure('share'", 'Teilen im Datei- und Ordner-Menü'],
   [app, 'onShare={shareVaultEntry}', 'Seitenleiste teilt die gewählte Notiz oder den Ordner'],
-  [settings, "label: 'Aussehen & Schreiben'", 'übersichtliche Einstellungsgruppe für Aussehen und Schreiben'],
-  [settings, "label: 'Stift & Arbeitsbereich'", 'übersichtliche Einstellungsgruppe für Stift und Arbeitsbereich'],
-  [settings, "label: 'Bedienung'", 'eigene Gruppe für Bedienung'],
-  [settings, "label: 'Dateien & Vault'", 'eigene Gruppe für Dateien und Vault'],
-  [settings, "label: 'Sync'", 'eigene Gruppe für Sync'],
-  [settings, "label: 'Profil'", 'eigene Gruppe für das öffentliche Profil'],
-  [settings, "label: 'Teilen'", 'eigene Gruppe für Freigaben'],
-  [settings, "label: 'Add-ons'", 'eigene Gruppe für Add-ons'],
-  [settings, "label: 'Updates'", 'eigene Gruppe für Updates'],
-  [settings, "label: 'Experimentell'", 'eigene Gruppe für Experimente'],
-  [settings, "label: 'Erweitert'", 'eigene Gruppe für App-Daten und Ressourcen'],
   [settings, 'placeholder="Einstellungen suchen"', 'durchsuchbares Einstellungsmenü'],
   [settings, 'className="settings-search-results" aria-live="polite"', 'zugängliche Einstellungssuche'],
   [settings, 'id="settings-onenote"', 'direkt anspringbarer OneNote-Import'],
@@ -83,8 +76,8 @@ const sliceBetween = (start, end) => {
 }
 const drawingPage = sliceBetween("active === 'drawing'", "active === 'files'")
 const filesPage = sliceBetween("active === 'files'", "active === 'sync'")
-const syncPage = sliceBetween("active === 'sync'", "active === 'profile'")
-const profilePage = sliceBetween("active === 'profile'", "active === 'share'")
+const syncPage = sliceBetween("active === 'sync'", "active === 'mcp'")
+const syncSection = fs.readFileSync(path.join(root, 'src', 'components', 'SyncSettingsSection.tsx'), 'utf8')
 const updatesPage = sliceBetween("active === 'updates'", "active === 'accessibility'")
 const experimentalPage = sliceBetween("active === 'experimental'", "active === 'advanced'")
 const advancedPage = sliceBetween("active === 'advanced'", '')
@@ -106,10 +99,9 @@ if (!filesPage.includes('id="settings-backup"') || !filesPage.includes('id="sett
 if (experimentalPage.includes('id="settings-note-backup"') || experimentalPage.includes('title="Notiz-Backup"')) {
   throw new Error('Notiz-Backup liegt noch unter Experimentell.')
 }
-if (syncPage.includes('ProfileSettingsCard') || syncPage.includes('id="settings-profile"')) {
-  throw new Error('Das öffentliche Profil liegt noch in den Sync-Karten.')
+if (!syncPage.includes('SyncSettingsSection') || /active === 'profile'/u.test(settings) || !syncSection.includes('<ProfileSettingsCard')) {
+  throw new Error('Konto, Sync und Profil sind nicht eine Seite.')
 }
-if (!profilePage.includes('ProfileSettingsCard')) throw new Error('Die Profil-Seite zeigt das öffentliche Profil nicht.')
 if (updatesPage.includes('id="settings-bug-report"') || updatesPage.includes('Fehler melden')) {
   throw new Error('Fehler melden liegt noch zwischen Update-Status und Automatisierung.')
 }
@@ -119,7 +111,7 @@ if (updateStatus < 0 || updateAutomation < updateStatus) throw new Error('Die Up
 const searchTargets = [
   ["label: 'Handschrift zu Text', detail: 'Experimentell', section: 'experimental', target: 'settings-experimental'"],
   ["label: 'Freigaben', detail: 'Teilen', section: 'share', target: 'settings-share'"],
-  ["label: 'Öffentliche Aktivitätsübersicht', detail: 'Profil', section: 'profile', target: 'settings-profile'"],
+  ["label: 'Öffentliche Aktivitätsübersicht', detail: 'Konto & Sync', section: 'sync', target: 'settings-profile'"],
   ["label: 'Präzises Formelmodell', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-enhanced-math'"],
   ["label: 'Empfohlen: Qwen3-VL Texterkennung (Intel NPU)', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-qwen-vision'"],
   ["label: 'Microsoft OneNote importieren', detail: 'Dateien & Vault', section: 'files', target: 'settings-onenote'"],
@@ -134,5 +126,5 @@ for (const needle of searchTargets) {
 if (!settings.includes('`Anpassung · ${section.count} Optionen`')) throw new Error('Die Optionszahl wird nicht mehr aus section.count gelesen.')
 
 console.log(`Menüprüfung erfolgreich: Notizmenü, Datei-Kontextmenü, Zeichenstudio und ${preservedSettings.length} vorhandene Einstellungen sind gruppiert, durchsuchbar, zugänglich und responsiv.`)
-console.log('Gruppen Aussehen & Schreiben|Bedienung|Stift & Arbeitsbereich|Dateien & Vault|Sync|Profil|Teilen|Add-ons|Updates|Experimentell|Erweitert')
+console.log('Gruppen Schreiben & Arbeitsbereich|Sync & Verbindungen|Konto & Daten|App')
 console.log('Sammelgruppe FaNotes & System fehlt')

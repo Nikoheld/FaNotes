@@ -128,7 +128,7 @@ export const diffScene = (then: Paragraph[], now: Paragraph[]): DiffRow[] => {
  * paragraphs deleted since come back. Version vectors are kept; the save
  * stamps the changed paragraphs (stampEdits), so other devices merge it.
  */
-export const restoreSnapshot = (current: Scene, snapshot: Snapshot): Scene => {
+export const restoreSnapshot = (current: Scene, snapshot: Snapshot, markedElsewhere?: ReadonlySet<string>): Scene => {
   const wanted = new Map(snapshot.paragraphs.map((paragraph) => [paragraph.id, paragraph]))
   const seen = new Set<string>()
   const paragraphs: Paragraph[] = current.paragraphs.map((paragraph): Paragraph => {
@@ -143,10 +143,18 @@ export const restoreSnapshot = (current: Scene, snapshot: Snapshot): Scene => {
   })
   for (const paragraph of snapshot.paragraphs) if (!seen.has(paragraph.id)) paragraphs.push(paragraph)
   paragraphs.sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : x.id.localeCompare(y.id)))
+  // A comment whose marks are gone after the restore would sit in the Inspector with nothing to point at: it
+  // becomes a tombstone (the snapshot itself keeps the full record). `markedElsewhere`: ids marked in other scenes.
+  const marked = new Set<string>(markedElsewhere)
+  for (const paragraph of paragraphs) if (!paragraph.deleted) for (const run of paragraph.runs) if (run.m?.cm) marked.add(String(run.m.cm))
+  const comments: Record<string, Comment> = { ...(current.comments ?? {}), ...(snapshot.comments ?? {}) }
+  for (const [id, comment] of Object.entries(comments)) {
+    if (!comment.deleted && !marked.has(id)) comments[id] = { id, author: comment.author, at: comment.at, text: '', deleted: true }
+  }
   return {
     ...current,
     paragraphs,
     footnotes: { ...(current.footnotes ?? {}), ...(snapshot.footnotes ?? {}) },
-    comments: { ...(current.comments ?? {}), ...(snapshot.comments ?? {}) },
+    ...(Object.keys(comments).length ? { comments } : {}),
   }
 }

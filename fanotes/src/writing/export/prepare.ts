@@ -60,7 +60,7 @@ export const prepare = (source: StorySource, scope: ExportScope = 'book', chapte
   for (const scene of scenes.values()) {
     if (!nodes.has(scene.id)) continue
     for (const [id, note] of Object.entries(scene.footnotes ?? {})) footnotes.set(id, note)
-    for (const [id, note] of Object.entries(scene.comments ?? {})) comments.set(id, note)
+    for (const [id, note] of Object.entries(scene.comments ?? {})) if (!note.deleted) comments.set(id, note)
   }
   const hasParts = [...nodes.values()].some((node) => node.kind === 'part')
   return { manifest, scenes, flow, nodes, footnotes, comments, footnoteRuns: (id) => footnotes.get(id)?.runs ?? null, hasParts }

@@ -87,9 +87,9 @@ export function SearchPanel({
       <DocSearchStatus onIndexChanged={bumpIndex} />
       <div className="search-summary" aria-live="polite">{failed && !loading ? 'Die Suche ist fehlgeschlagen.' : query.trim().length >= 2 && !loading ? `${hits.length} ${hits.length === 1 ? 'Treffer' : 'Treffer'}` : 'Text und unsichtbare Handschrift'}</div>
       <div className="search-results" onScroll={(event) => growRows(event.currentTarget)}>
-        {query.trim().length < 2 && <div className="empty-mini"><Search size={22} /><strong>Finde alles wieder</strong><p>Tippe mindestens zwei Zeichen. Auch noch nicht konvertierte Handschrift wird durchsucht.</p></div>}
+        {query.trim().length < 2 && <div className="empty-mini"><Search size={22} /><strong>Finde alles wieder</strong><p>Tippe mindestens zwei Zeichen. Auch noch nicht konvertierte Handschrift wird durchsucht.</p><p>Pfeil nach unten springt zu den Treffern, Esc schließt die Suche.</p></div>}
         {query.trim().length >= 2 && !loading && failed && <div className="empty-mini"><p>Die Suche ist fehlgeschlagen.</p></div>}
-        {query.trim().length >= 2 && !loading && !failed && !hits.length && <div className="empty-mini"><p>Keine Treffer für „{query}“.</p></div>}
+        {query.trim().length >= 2 && !loading && !failed && !hits.length && <div className="empty-mini"><strong>Keine Treffer für „{query}“</strong><p>Prüfe die Schreibweise oder suche nach einem kürzeren Begriff. Frisch geschriebene Handschrift wird im Hintergrund indexiert.</p><button type="button" className="empty-mini-action" onClick={() => { onQueryChange(''); inputRef.current?.focus() }}>Suche leeren</button></div>}
         {visibleHits.map((hit, index) => (
           <button ref={(element) => { resultRefs.current[index] = element }} type="button" key={`${hit.kind ?? 'note'}:${hit.relativePath}:${hit.unit ?? ''}:${hit.page ?? ''}:${index}`} onClick={() => onOpen(hit)} onKeyDown={(event) => {
             if (event.key === 'ArrowDown') { event.preventDefault(); focusResult(index + 1) }

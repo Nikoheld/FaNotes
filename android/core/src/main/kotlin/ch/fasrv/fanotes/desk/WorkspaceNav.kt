@@ -375,14 +375,62 @@ fun tabIndexForDigit(digit: Int, count: Int): Int? {
     return if (digit <= count) digit - 1 else null
 }
 
-/** Tabs to close for "close others" / "close to the right". Pinned tabs stay. */
+/** Tabs to close for "close others" / "close to the right" / "close all". Pinned tabs stay. */
 fun tabsToClose(tabs: List<DeskTab>, anchor: String, scope: String): List<String> {
+    if (scope == "all") return tabs.filter { !it.pinned }.map { it.path }
     val anchorIndex = tabs.indexOfFirst { it.path == anchor }
     if (anchorIndex == -1) return emptyList()
     return tabs.mapIndexedNotNull { index, tab ->
         if (tab.pinned || tab.path == anchor) return@mapIndexedNotNull null
         if (scope == "others" || index > anchorIndex) tab.path else null
     }
+}
+
+/** Result of closing tabs: what stays open and which note the editor shows afterwards. */
+data class TabClosePlan(val remaining: List<String>, val nextOpen: String?, val openClosed: Boolean)
+
+/**
+ * Closes [toClose] in one step. When the open note is among them, the note to show is computed from the remaining
+ * set (the nearest tab after the closed one, else the last one before it), so no tab that is about to close is
+ * opened. [openClosed] tells the caller that the editor must save the open note and then switch or clear.
+ */
+fun planTabClose(tabs: List<String>, open: String?, toClose: Set<String>): TabClosePlan {
+    val remaining = tabs.filterNot { it in toClose }
+    if (open == null || open !in toClose) return TabClosePlan(remaining, open, false)
+    val openIndex = tabs.indexOf(open)
+    val next = tabs.drop(openIndex + 1).firstOrNull { it in remaining }
+        ?: tabs.take(openIndex.coerceAtLeast(0)).lastOrNull { it in remaining }
+    return TabClosePlan(remaining, next, true)
+}
+
+const val OPEN_TABS_LIMIT = 12
+
+/**
+ * Adds [path] to the strip and evicts down to [limit]. The note being added is never evicted: an unpinned tab goes
+ * first, and with only pinned tabs the oldest pinned tab loses its pin and its place. Returns the tabs and pins.
+ */
+fun addTabEvicting(tabs: List<String>, pinned: Set<String>, path: String, limit: Int = OPEN_TABS_LIMIT): Pair<List<String>, Set<String>> {
+    if (path in tabs) return tabs to pinned
+    var next = tabs + path
+    var pins = pinned
+    while (next.size > limit && next.size > 1) {
+        val drop = next.firstOrNull { it != path && it !in pins } ?: next.first { it != path }
+        next = next.filterNot { it == drop }
+        pins = pins - drop
+    }
+    val sorted = sortPinnedFirst(next.map { DeskTab(it, it in pins) }).map { it.path }
+    return sorted to pins
+}
+
+/**
+ * What a mouse button does on a tab: the secondary button opens the tab menu, the middle button closes
+ * the tab (never a pinned one). Touch and pen taps and the primary button return null.
+ */
+fun noteTabMouseAction(secondary: Boolean, tertiary: Boolean, pinned: Boolean): String? = when {
+    secondary -> "menu"
+    tertiary && !pinned -> "close"
+    tertiary -> "none"
+    else -> null
 }
 
 const val CLOSED_TABS_LIMIT = 20

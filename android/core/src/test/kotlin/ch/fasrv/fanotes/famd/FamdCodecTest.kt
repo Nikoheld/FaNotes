@@ -179,3 +179,28 @@ class FamdCodecTest {
         assertEquals("abc-1", noteInkId(once))
     }
 }
+
+class FamdPassThroughTest {
+    private val sample: String =
+        requireNotNull(javaClass.getResourceAsStream("/famd/desktop-pdf-frame.famd")).use { it.readBytes().decodeToString() }
+
+    @Test
+    fun serializeKeepsEveryKeyItDoesNotOwn() {
+        val parsed = parseFamd(sample)
+        val rewritten = serializeFamd(parsed.markdown, parsed.payload!!)
+        assertEquals(sample, rewritten)
+        val payload = parseFamd(rewritten).payload!!
+        assertEquals(2.0, payload.double("pdfFrame"))
+        assertEquals("Uni/Arbeit.docx", payload.obj("officeSource")?.string("path"))
+        assertTrue(payload.obj("futureKey") != null)
+    }
+
+    @Test
+    fun v2EncodingAlsoKeepsThem() {
+        val parsed = parseFamd(sample)
+        val v2 = serializeFamd(parsed.markdown, parsed.payload!!, "v2")
+        val payload = parseFamd(v2).payload!!
+        assertEquals(2.0, payload.double("pdfFrame"))
+        assertTrue(payload.obj("officeSource") != null && payload.obj("futureKey") != null)
+    }
+}

@@ -13,7 +13,7 @@ if (!outDir) { console.log('theme-screenshots: set THEME_SHOTS_DIR'); process.ex
 if (!fs.existsSync(path.join(appRoot, 'dist', 'index.html'))) { console.log('theme-screenshots: no dist/ (run vite build)'); process.exit(0) }
 const { createProfile, launch, connect, stop, sleep, makePdf, dismissNotices } = await import('./lib/desktop-flow.mjs')
 
-const ALL_THEMES = ['light', 'dark', 'midnight', 'forest', 'aurora', 'sepia', 'snow', 'oled']
+const ALL_THEMES = ['light', 'dark', 'midnight', 'forest', 'aurora', 'sepia', 'snow', 'oled', 'hyprland']
 const themes = (process.env.THEMES || ALL_THEMES.join(',')).split(',').filter(Boolean)
 const only = process.env.SCREENS ? new Set(process.env.SCREENS.split(',')) : null
 const wanted = (name) => !only || only.has(name)
@@ -54,6 +54,13 @@ const runTheme = async (theme) => {
   const dir = path.join(outDir, theme)
   fs.mkdirSync(dir, { recursive: true })
   const profile = createProfile('theme-shots-', { theme })
+  if (theme === 'hyprland') {
+    // The scheme reads the desktop palette: give the fake HOME an Omarchy theme (Tokyo Night).
+    const current = path.join(profile.home, '.config', 'omarchy', 'current')
+    fs.mkdirSync(path.join(current, 'theme'), { recursive: true })
+    fs.writeFileSync(path.join(current, 'theme.name'), 'tokyo-night\n')
+    fs.writeFileSync(path.join(current, 'theme', 'colors.toml'), 'accent = "#7aa2f7"\nforeground = "#a9b1d6"\nbackground = "#1a1b26"\n')
+  }
   fs.writeFileSync(path.join(profile.vault, 'Alle Elemente.md'), RICH_NOTE)
   fs.writeFileSync(path.join(profile.vault, 'Lange Notiz.md'), longNote())
   fs.writeFileSync(path.join(profile.vault, 'Blatt.pdf'), makePdf())

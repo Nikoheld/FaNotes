@@ -22,7 +22,7 @@ const MAX_REDIRECTS = 3
 const ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u
 const FILE_PATTERN = /^[A-Za-z0-9_.-]{1,80}$/u
 const MAX_FILE_BYTES = 2_000_000
-const MAX_DATA_BYTES = 1_100_000
+const MAX_DATA_BYTES = 1_000_000 // keep equal to ADDON_LIMITS.maxStorageBytes (src/lib/addons/protocol.ts); both count UTF-8 bytes
 const MAX_RECORDS = 500
 const MAX_RECORD_BYTES = 256 * 1024
 const MAX_RECORDS_FILE_BYTES = 2 * 1024 * 1024
@@ -422,4 +422,4 @@ const registerAddonIpc = (handle, store) => {
   handle(ADDON_IPC.netFetch, (_event, url, init) => fetchForAddon(url, init))
 }
 
-module.exports = { ADDON_IPC, ALLOWED_HOSTS, MAX_RECORD_BYTES, assertAllowedUrl, createAddonStore, fetchAddonText, fetchForAddon, hostMatchesPattern, isPrivateAddress, isPrivateHost, registerAddonIpc }
+module.exports = { ADDON_IPC, ALLOWED_HOSTS, MAX_DATA_BYTES, MAX_RECORD_BYTES, assertAllowedUrl, createAddonStore, fetchAddonText, fetchForAddon, hostMatchesPattern, isPrivateAddress, isPrivateHost, registerAddonIpc }

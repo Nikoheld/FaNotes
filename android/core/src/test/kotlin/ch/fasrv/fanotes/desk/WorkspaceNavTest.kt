@@ -3,6 +3,7 @@ package ch.fasrv.fanotes.desk
 import kotlin.math.round
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -207,6 +208,12 @@ class WorkspaceNavTest {
         assertEquals(listOf("c"), tabsToClose(pinnedFirst, "a", "right"))
         assertEquals(emptyList(), tabsToClose(pinnedFirst, "c", "right"))
         assertEquals(emptyList(), tabsToClose(pinnedFirst, "zzz", "others"))
+        assertEquals(listOf("a", "c"), tabsToClose(pinnedFirst, "c", "all"))
+        assertEquals(listOf("a", "c"), tabsToClose(pinnedFirst, "zzz", "all"))
+        assertEquals("menu", noteTabMouseAction(secondary = true, tertiary = false, pinned = false))
+        assertEquals("close", noteTabMouseAction(secondary = false, tertiary = true, pinned = false))
+        assertEquals("none", noteTabMouseAction(secondary = false, tertiary = true, pinned = true))
+        assertNull(noteTabMouseAction(secondary = false, tertiary = false, pinned = false))
         var closed = emptyList<String>()
         repeat(CLOSED_TABS_LIMIT + 5) { index -> closed = rememberClosedTab(closed, "t$index") }
         assertEquals(CLOSED_TABS_LIMIT, closed.size)
@@ -259,5 +266,43 @@ class WorkspaceNavTest {
             listOf("Inbox/Note 2.md", "Inbox/Note 10.md"),
             rankSwitcherNotes(listOf("Inbox/Note 10.md", "Inbox/Note 2.md"), "").map { it.path },
         )
+    }
+
+    @Test
+    fun closingManyTabsPicksTheOpenNoteFromTheRemainingSet() {
+        val tabs = listOf("a", "b", "c", "d", "e")
+        // Close the others: the anchor stays, nothing else is opened.
+        val others = planTabClose(tabs, "c", setOf("a", "b", "d", "e"))
+        assertEquals(listOf("c"), others.remaining)
+        assertEquals("c", others.nextOpen)
+        assertFalse(others.openClosed)
+        // Close to the right of the open tab.
+        assertEquals("a", planTabClose(tabs, "b", setOf("b", "c", "d", "e")).nextOpen)
+        // The open tab goes with its right neighbours: the next one is not a tab that closes too.
+        val plan = planTabClose(tabs, "b", setOf("b", "c"))
+        assertTrue(plan.openClosed)
+        assertEquals("d", plan.nextOpen)
+        assertEquals(listOf("a", "d", "e"), plan.remaining)
+        assertEquals("c", planTabClose(tabs, "d", setOf("d", "e")).nextOpen)
+        // Everything closes: nothing is left to open.
+        assertNull(planTabClose(tabs, "b", tabs.toSet()).nextOpen)
+        // A pinned remainder wins over a neighbour that closes.
+        assertEquals("a", planTabClose(listOf("a", "b", "c"), "b", setOf("b", "c")).nextOpen)
+    }
+
+    @Test
+    fun aNewNoteAlwaysGetsATabEvenWithTwelvePinned() {
+        val full = (1..12).map { "p$it" }
+        val (tabs, pins) = addTabEvicting(full, full.toSet(), "new")
+        assertEquals(12, tabs.size)
+        assertTrue("new" in tabs)
+        assertFalse("p1" in tabs)
+        assertFalse("p1" in pins)
+        val mixed = (1..11).map { "p$it" } + "u"
+        val (afterMixed, mixedPins) = addTabEvicting(mixed, (1..11).map { "p$it" }.toSet(), "new")
+        assertTrue("new" in afterMixed)
+        assertFalse("u" in afterMixed)
+        assertEquals(11, mixedPins.size)
+        assertEquals(listOf("a"), addTabEvicting(emptyList(), emptySet(), "a").first)
     }
 }

@@ -436,7 +436,226 @@
     return false
   }
 
+  // ── PDF notes and pictures ───────────────────────────────────────────────
+  // The file comes from /api/v1/share/<id>/files/<sha256> (same origin, only while a note of the share names it).
+  // PDF pages are painted with pdf.js (vendored under /vendor/pdfjs/, loaded only when a share holds a PDF) at the
+  // boxes the desktop reported (`pages`, 0-1 of the page the strokes are 0-1 of), so the ink lands where it was
+  // drawn. A painted page is kept and moved into the next paint, so a live repaint does not paint the PDF again.
+  var PDFJS_URL = '/vendor/pdfjs/pdf.min.mjs'
+  var PDFJS_WORKER_URL = '/vendor/pdfjs/pdf.worker.min.mjs'
+  var PDF_GAP = 16
+  // Every page gets its box (a long script has hundreds), but only the pages near the screen are painted.
+  var PDF_MAX_PAGES = 5000
+  var PDF_PAINT_MARGIN = '1500px 0px'
+  var currentShareId = ''
+  var pdfLibrary = null
+  var pdfDocuments = {}
+  var pdfCanvases = {}
+  var FILE_HASH = /^[a-f0-9]{64}$/u
+
+  function shareFileUrl(file) {
+    if (!currentShareId || !file || !FILE_HASH.test(String(file.hash || ''))) return ''
+    return '/api/v1/share/' + currentShareId + '/files/' + file.hash
+  }
+
+  function loadPdf(file) {
+    var url = shareFileUrl(file)
+    if (!url) return Promise.reject(new Error('no file'))
+    if (!pdfDocuments[file.hash]) {
+      pdfLibrary = pdfLibrary || import(PDFJS_URL).then(function (pdfjs) {
+        pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL
+        return pdfjs
+      })
+      pdfDocuments[file.hash] = Promise.all([
+        pdfLibrary,
+        fetch(url, { cache: 'no-cache', credentials: 'same-origin' }).then(function (response) {
+          if (!response.ok) throw new Error('file ' + response.status)
+          return response.arrayBuffer()
+        }),
+      ]).then(function (loaded) {
+        return loaded[0].getDocument({ data: new Uint8Array(loaded[1]), isEvalSupported: false }).promise
+      })
+      pdfDocuments[file.hash].catch(function () { delete pdfDocuments[file.hash] })
+    }
+    return pdfDocuments[file.hash]
+  }
+
+  /** Page boxes 0-1 of the sheet: the desktop's, or the pages stacked at the sheet's width with the app's gap. */
+  function pdfBoxes(note, pdf, sheetWidth) {
+    var reported = Array.isArray(note.pages) ? note.pages.filter(function (box) {
+      return box && !box.side && Number.isInteger(box.page) && box.page >= 1 && box.page <= pdf.numPages && finite(box.width, 0) > 0 && finite(box.height, 0) > 0
+    }) : []
+    if (reported.length) return Promise.resolve({ boxes: reported, height: null })
+    var sizes = []
+    var chain = Promise.resolve()
+    for (var number = 1; number <= Math.min(pdf.numPages, PDF_MAX_PAGES); number += 1) {
+      (function (pageNumber) {
+        chain = chain.then(function () { return pdf.getPage(pageNumber) }).then(function (page) {
+          var viewport = page.getViewport({ scale: 1 })
+          sizes.push({ page: pageNumber, ratio: viewport.height / Math.max(1, viewport.width) })
+        })
+      })(number)
+    }
+    return chain.then(function () {
+      var total = 0
+      sizes.forEach(function (size, index) { total += sheetWidth * size.ratio + (index ? PDF_GAP : 0) })
+      var top = 0
+      var boxes = sizes.map(function (size, index) {
+        if (index) top += PDF_GAP
+        var height = sheetWidth * size.ratio
+        var box = { page: size.page, left: 0, top: top / total, width: 1, height: height / total }
+        top += height
+        return box
+      })
+      return { boxes: boxes, height: Math.round(total) }
+    })
+  }
+
+  function pdfCanvasKey(file, box, cssWidth) {
+    return file.hash + '|' + box.page + '|' + Math.round(cssWidth) + '|' + (box.rotation || 0)
+  }
+
+  /**
+   * Paints a page when it comes near the screen and lets go of it when it is far away again (a canvas per page
+   * of a 450-page script would not fit in memory). A page painted before is put back at once.
+   */
+  function paintPdfPageLazily(observer, holder, pdf, file, box, cssWidth, cssHeight) {
+    var key = pdfCanvasKey(file, box, cssWidth)
+    if (!observer) { holder.appendChild(paintPdfPage(pdf, file, box, cssWidth, cssHeight)); return }
+    holder.__paint = function (visible) {
+      var canvas = holder.querySelector('.share-pdf-canvas')
+      if (visible && !canvas) holder.appendChild(paintPdfPage(pdf, file, box, cssWidth, cssHeight))
+      if (!visible && canvas) { holder.removeChild(canvas); delete pdfCanvases[key] }
+    }
+    if (pdfCanvases[key]) holder.appendChild(pdfCanvases[key])
+    observer.observe(holder)
+  }
+
+  function pdfPaintObserver() {
+    if (typeof IntersectionObserver !== 'function') return null
+    return new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.target.__paint) entry.target.__paint(entry.isIntersecting)
+      })
+    }, { rootMargin: PDF_PAINT_MARGIN })
+  }
+
+  function paintPdfPage(pdf, file, box, cssWidth, cssHeight) {
+    var scale = Math.min(2, Math.max(1, window.devicePixelRatio || 1))
+    var key = pdfCanvasKey(file, box, cssWidth)
+    if (pdfCanvases[key]) return pdfCanvases[key]
+    var canvas = document.createElement('canvas')
+    canvas.className = 'share-pdf-canvas'
+    pdfCanvases[key] = canvas
+    pdf.getPage(box.page).then(function (page) {
+      var rotation = ((page.rotate || 0) + (box.rotation || 0)) % 360
+      var base = page.getViewport({ scale: 1, rotation: rotation })
+      var viewport = page.getViewport({ scale: (cssWidth * scale) / Math.max(1, base.width), rotation: rotation })
+      canvas.width = Math.max(1, Math.round(viewport.width))
+      canvas.height = Math.max(1, Math.round(cssHeight * scale))
+      return page.render({ canvasContext: canvas.getContext('2d'), viewport: viewport }).promise
+    }).then(function () {
+      canvas.setAttribute('data-painted', '1')
+    }).catch(function () { if (pdfCanvases[key] === canvas) delete pdfCanvases[key] })
+    return canvas
+  }
+
+  function noteTitle(article, note, showTitle) {
+    if (!showTitle || !note.title) return
+    var title = document.createElement('h2')
+    title.className = 'share-note-title'
+    title.setAttribute('data-i18n-ignore', '')
+    title.textContent = note.title
+    article.appendChild(title)
+  }
+
+  function showPdfNote(note, showTitle) {
+    var article = document.createElement('article')
+    article.className = 'share-note share-pdf-note'
+    noteTitle(article, note, showTitle)
+    var status = paragraph('share-loading', 'PDF wird geladen …')
+    article.appendChild(status)
+    root.appendChild(article)
+    var ink = note.ink
+    var width = finite(ink && ink.width, 900)
+    loadPdf(note.file).then(function (pdf) {
+      return pdfBoxes(note, pdf, width).then(function (layout) {
+        var height = layout.height || finite(ink && ink.height, 1273)
+        var fit = document.createElement('div')
+        fit.className = 'share-fit'
+        fit.setAttribute('data-i18n-ignore', '')
+        fit.style.setProperty('--sheet-w', width + 'px')
+        fit.style.setProperty('--sheet-h', height + 'px')
+        var frame = document.createElement('div')
+        frame.className = 'share-frame'
+        var page = document.createElement('div')
+        page.className = 'share-page is-pdf'
+        frame.appendChild(page)
+        fit.appendChild(frame)
+        var observer = pdfPaintObserver()
+        layout.boxes.forEach(function (box) {
+          var holder = document.createElement('div')
+          holder.className = 'share-pdf-page'
+          holder.setAttribute('data-page', String(box.page))
+          holder.style.left = (box.left * width) + 'px'
+          holder.style.top = (box.top * height) + 'px'
+          holder.style.width = (box.width * width) + 'px'
+          holder.style.height = (box.height * height) + 'px'
+          page.appendChild(holder)
+          paintPdfPageLazily(observer, holder, pdf, note.file, box, box.width * width, box.height * height)
+        })
+        drawInk(page, ink, height)
+        drawPdfFields(page, note.textFields, layout.boxes, width, height)
+        if (status.parentNode) status.parentNode.replaceChild(fit, status)
+      })
+    }).catch(function () {
+      status.textContent = 'Das PDF kann hier nicht angezeigt werden.'
+      var url = shareFileUrl(note.file)
+      if (url) {
+        status.appendChild(document.createTextNode(' '))
+        var link = document.createElement('a')
+        link.href = url
+        link.textContent = 'PDF herunterladen'
+        status.appendChild(link)
+      }
+    })
+  }
+
+  /** Text boxes of a PDF note are 0-1 of their PDF page. */
+  function drawPdfFields(page, fields, boxes, width, height) {
+    if (!Array.isArray(fields)) return
+    fields.forEach(function (field) {
+      if (!field || typeof field.text !== 'string' || !field.text.trim()) return
+      var box = null
+      boxes.forEach(function (candidate) { if (!box && candidate.page === finite(field.page, 1)) box = candidate })
+      if (!box) return
+      var element = document.createElement('div')
+      element.className = 'share-field'
+      element.textContent = field.text
+      element.style.left = ((box.left + Math.max(0, Math.min(1, finite(field.x, 0))) * box.width) * width) + 'px'
+      element.style.top = ((box.top + Math.max(0, Math.min(1, finite(field.y, 0))) * box.height) * height) + 'px'
+      element.style.width = (Math.max(0.12, Math.min(0.92, finite(field.width, 0.32))) * box.width * width) + 'px'
+      element.style.fontSize = Math.max(10, Math.min(48, finite(field.fontSize, 16))) + 'px'
+      page.appendChild(element)
+    })
+  }
+
+  function showImageNote(note, showTitle) {
+    var article = document.createElement('article')
+    article.className = 'share-note share-image-note'
+    noteTitle(article, note, showTitle)
+    var image = document.createElement('img')
+    image.className = 'share-image'
+    image.alt = note.title || ''
+    image.decoding = 'async'
+    image.src = shareFileUrl(note.file)
+    article.appendChild(image)
+    root.appendChild(article)
+  }
+
   function showNote(note, showTitle) {
+    if (note.type === 'pdf' && note.file && shareFileUrl(note.file)) { showPdfNote(note, showTitle); return }
+    if (note.type === 'image' && note.file && shareFileUrl(note.file)) { showImageNote(note, showTitle); return }
     var article = document.createElement('article')
     article.className = 'share-note'
     if (showTitle && note.title) {
@@ -704,6 +923,7 @@
       return
     }
     if (payload.title) document.title = payload.title + ' — FaNotes'
+    currentShareId = shareIdOf(payload)
     if (payload.mode === 'edit') showPresence(payload.__present)
     var many = payload.notes.length > 1
     if (many && payload.title) {
@@ -723,6 +943,8 @@
   var live = null
   var WATCH_RETRY_MIN_MS = 1000
   var WATCH_RETRY_MAX_MS = 30000
+  // The server answers a watch within about 25 s; a request that is silent for longer is dead (half-open link).
+  var WATCH_TIMEOUT_MS = 45000
   var FALLBACK_POLL_MS = 5000
 
   function revisionOf(body) {
@@ -771,7 +993,9 @@
       ? '/api/v1/share/' + id
       : '/api/v1/share/' + id + '/watch?rev=' + live.payload.revision
     live.inFlight = true
-    fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store' })
+    var controller = typeof AbortController === 'function' ? new AbortController() : null
+    var cutoff = controller ? window.setTimeout(function () { controller.abort() }, WATCH_TIMEOUT_MS) : 0
+    fetch(url, { headers: { Accept: 'application/json' }, cache: 'no-store', signal: controller ? controller.signal : undefined })
       .then(function (response) {
         if (response.status === 410) return { stopped: true }
         if (!live.fallback && (response.status === 404 || response.status === 405 || response.status === 400)) {
@@ -783,6 +1007,7 @@
         return response.json()
       })
       .then(function (body) {
+        window.clearTimeout(cutoff)
         live.inFlight = false
         if (!live || live.stopped) return
         if (body && body.retryNow) { scheduleWatch(0); return }
@@ -817,6 +1042,7 @@
         scheduleWatch(live.fallback ? FALLBACK_POLL_MS : 0)
       })
       .catch(function () {
+        window.clearTimeout(cutoff)
         if (!live) return
         live.inFlight = false
         scheduleWatch(live.retry)
@@ -850,7 +1076,9 @@
   }
   var params = new URLSearchParams(location.search)
   var inline = params.get('payload')
-  if (inline) {
+  // ?payload= is a test hook: on a real origin it would let a link render any content on a trusted page.
+  var localHost = /^(localhost|127\.0\.0\.1|\[::1\])$/u.test(location.hostname)
+  if (inline && localHost) {
     try { showPayload(JSON.parse(decodeURIComponent(inline))); return } catch (error) { /* fetch the id */ }
   }
   var id = params.get('id') || ''

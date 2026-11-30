@@ -24,6 +24,8 @@ const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
   assert.match(app, /insertTextAtPoint/u)
   assert.match(app, /inTree\(event\)/u, 'the window picture drop ignores drops on the tree')
   assert.match(app, /multiSelect=\{isDesktopShell\}/u, 'web build has no multi-select')
+  assert.match(app, /touchTreeEntry\(treeRef\.current, path, written\.modifiedAt\)/u, 'a save updates the tree time, so the "geändert" order (folders too) follows')
+  assert.match(read('electron/main.cjs'), /note\.modifiedAt = entry\.modifiedAt/u, 'a companion file counts for its note')
   console.log('qol tree 2: static wiring checks passed')
 }
 
@@ -47,9 +49,10 @@ const configHome = path.join(temporary, 'config')
 const runtime = path.join(temporary, 'runtime')
 const vault = path.join(home, 'Notizen')
 const userData = path.join(configHome, 'FaNotes')
-for (const directory of [home, configHome, runtime, vault, userData, path.join(vault, 'Fach')]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
+for (const directory of [home, configHome, runtime, vault, userData, path.join(vault, 'Fach'), path.join(vault, 'Zeta', 'Inner')]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
 const v = (...parts) => path.join(vault, ...parts)
 
+fs.writeFileSync(v('Zeta', 'Inner', 'deep.md'), '# Deep\n')
 for (const name of ['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon']) fs.writeFileSync(v(`${name}.md`), `# ${name}\n\nText ${name}\n`)
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
@@ -184,6 +187,50 @@ try {
   await pause(600)
   const editorText = await page.locator('.cm-editor .cm-content').first().innerText()
   ok('dropping a note into an open note inserts its wiki link, not its path', /\[\[Gamma\]\]/u.test(editorText) && !/Gamma\.md/u.test(editorText), editorText.slice(0, 120))
+  // Folder rename keeps open folders open; focus returns to the tree (N1-TR3, N1-TR4).
+  const folderRow = (name) => page.locator(`.file-tree__entry-button[data-path="${name}"]`)
+  const activePath = () => page.evaluate(() => document.activeElement?.dataset?.path ?? '')
+  const openFolder = async (folderPath, childPath) => {
+    if (!(await folderRow(childPath).count())) { await folderRow(folderPath).click(); await pause(400) }
+  }
+  await openFolder('Zeta', 'Zeta/Inner')
+  await openFolder('Zeta/Inner', 'Zeta/Inner/deep.md')
+  ok('setup: nested folder rows are open', (await entry('deep').count()) > 0)
+  await folderRow('Zeta').focus()
+  await page.keyboard.press('F2')
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('Zeta2')
+  await page.keyboard.press('Enter')
+  await pause(1500)
+  ok('renaming a folder keeps it and its open subfolders expanded', fs.existsSync(v('Zeta2', 'Inner', 'deep.md')) && (await entry('deep').count()) > 0)
+  const saved = await page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith('fanotes.treeExpanded.v1')).map(([, value]) => value).join('|'))
+  ok('the saved expanded set has no stale path', !/Zeta\b(?!2)/u.test(saved) && /Zeta2\/Inner/u.test(saved), saved)
+  ok('focus returns to the renamed row after Enter', (await activePath()) === 'Zeta2', await activePath())
+  await page.keyboard.press('F2')
+  await page.keyboard.press('Escape')
+  await pause(500)
+  ok('focus returns to the row after Escape', (await activePath()) === 'Zeta2', await activePath())
+
+  // Context-menu trash acts on the whole selection (N1-TR2).
+  await entry('Alpha').click({ modifiers: ['Control'] })
+  await entry('Gamma').click({ modifiers: ['Control'] })
+  ok('setup: two rows selected', (await selectedCount()) === 2, await selectedCount())
+  await entry('Gamma').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'In Papierkorb' }).click()
+  await pause(400)
+  await page.getByRole('button', { name: 'Verschieben', exact: true }).click()
+  await pause(2000)
+  ok('context-menu trash on a multi selection trashes all selected', !fs.existsSync(v('Alpha.md')) && !fs.existsSync(v('Gamma.md')), fs.readdirSync(vault).join(','))
+
+  // Keyboard trash leaves focus in the tree (N1-TR4).
+  fs.writeFileSync(v('Omega.md'), '# Omega\n')
+  await pause(2500)
+  await folderRow('Omega.md').focus()
+  await page.keyboard.press('Delete')
+  await pause(400)
+  await page.getByRole('button', { name: 'Verschieben', exact: true }).click()
+  await pause(2500)
+  ok('focus lands on a neighbouring row after a keyboard trash', (await page.evaluate(() => document.activeElement?.classList?.contains('file-tree__entry-button') ?? false)), await page.evaluate(() => document.activeElement?.tagName))
 } catch (error) {
   ok('desktop app flow', false, error?.stack ?? error)
 } finally {

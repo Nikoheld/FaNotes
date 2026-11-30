@@ -1,4 +1,5 @@
 import type { TextLanguage } from '../types'
+import { isSchoolWord, SCHOOL_VOCABULARY } from './spellingVocabulary'
 
 /**
  * Correction candidates for a misspelled word, checked against an exact word
@@ -14,6 +15,8 @@ export type SpellingSuggestion = {
   /** Lower is likelier. */
   score: number
   language: TextLanguage
+  /** The score before the quality rules of `spellingQuality.ts` re-ranked it. */
+  rawScore?: number
 }
 
 export type SuggestionLexicon = {
@@ -316,6 +319,27 @@ export const addPersonalWord = (word: string, storage = safeStorage()) => {
   return true
 }
 
+/** Adds many words with one worker update (dictionary import); returns how many were new. */
+export const addPersonalWords = (input: Iterable<string>, storage = safeStorage()) => {
+  const words = personalWords(storage)
+  let added = 0
+  for (const word of input) {
+    const normalized = normalizeForDictionary(word)
+    if (!normalized || words.has(normalized)) continue
+    words.add(normalized)
+    added += 1
+  }
+  while (words.size > PERSONAL_DICTIONARY_LIMIT) words.delete(words.values().next().value as string)
+  if (!added) return 0
+  try {
+    storage?.setItem(PERSONAL_DICTIONARY_STORAGE_KEY, JSON.stringify([...words]))
+  } catch {
+    // See addPersonalWord.
+  }
+  notifyPersonalWordsChanged()
+  return added
+}
+
 export const removePersonalWord = (word: string, storage = safeStorage()) => {
   const words = personalWords(storage)
   if (!words.delete(normalizeForDictionary(word))) return false
@@ -344,8 +368,11 @@ export const isAutocorrectDeclined = (word: string) => autocorrectDeclinedWords.
 /** Words the user vouched for, in this session or permanently. */
 export const isUserAcceptedWord = (word: string, storage = safeStorage()) => {
   const normalized = normalizeForDictionary(word)
-  return Boolean(normalized) && (sessionIgnoredWords.has(normalized) || personalWords(storage).has(normalized))
+  return Boolean(normalized) && (sessionIgnoredWords.has(normalized) || personalWords(storage).has(normalized) || isSchoolWord(normalized))
 }
+
+/** What the spelling worker treats as user words: the personal dictionary plus the built-in school vocabulary. */
+export const workerUserWords = (): string[] => [...new Set([...personalWords(), ...SCHOOL_VOCABULARY])]
 
 /** Test hook: forgets cached personal words so a different storage can be read. */
 export const resetPersonalDictionaryCache = () => {

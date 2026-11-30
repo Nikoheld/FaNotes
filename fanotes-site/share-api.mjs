@@ -4,6 +4,8 @@ import { resolve, sep } from 'node:path'
 import { mergeShareNotes, sanitizeSharePersonName } from './share-edit.mjs'
 import { createShareLive, ShareLiveError } from './share-live.mjs'
 import { verifyProfileOwner } from './profile-api.mjs'
+import { createShareFiles, FILE_HASH, referencedFiles, SHARE_FILE_TYPES, ShareFileError } from './share-files.mjs'
+import { accountFromRequest } from './account-identity.mjs'
 
 // Public note links. This store is not vault sync (/api/v1/sync).
 // The link id is the capability: the desktop client uploads the readable
@@ -13,6 +15,12 @@ import { verifyProfileOwner } from './profile-api.mjs'
 // Editable shares ("edit") are edited live: share-live.mjs keeps a Yjs document per note and writes
 // its text back into this record. Joining returns an editor token; a name that holds a token (or a
 // verified FaNotes username) cannot be used by somebody else on the same share.
+//
+// Notes are markdown by default. A PDF note, a handwriting page and an image note carry `type` and, for the PDF
+// and the image, `file` (the bytes, uploaded once by hash through share-files.mjs). `sheet` is the geometry of the
+// note's handwriting page (so a joiner's page has the same frame) and `pages` where the PDF pages sit on it (for
+// the browser). A share made with an owner key (X-FaNotes-Share-Owner on its first PUT) only takes PUT, DELETE and
+// file uploads with that key; shares made before keep working without one.
 
 const SHARE_ROOT = resolve(process.env.FANOTES_SHARE_DIR || '/var/lib/fanotes-shares')
 const ID_PATTERN = /^[a-f0-9]{32}$/u
@@ -36,6 +44,9 @@ const withShareLock = (id, task) => {
   })
   return run
 }
+
+/** Share ids and file hashes in a log line become a short hash: the log must not carry a link's secret id. */
+const redactIds = (text) => String(text).replace(/(?<![0-9a-f])[0-9a-f]{32,64}(?![0-9a-f])/giu, (hex) => `#${createHash('sha256').update(hex.toLowerCase()).digest('hex').slice(0, 8)}`)
 
 class ShareApiError extends Error {
   constructor(status, publicMessage, extra = {}) {
@@ -248,6 +259,88 @@ const sanitizeShareTextFields = (value) => {
   return fields
 }
 
+const NOTE_TYPES = new Set(['markdown', 'pdf', 'handwriting', 'image'])
+
+const sanitizeShareFile = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const hash = typeof value.hash === 'string' ? value.hash.toLowerCase() : ''
+  const size = finiteNumber(value.size)
+  if (!FILE_HASH.test(hash) || !SHARE_FILE_TYPES.has(value.mime) || size === null || size < 1 || size > 2 ** 40) return undefined
+  const name = typeof value.name === 'string' ? value.name.replace(/[\u0000-\u001f\u007f/\\]/gu, '').trim().slice(0, 200) : ''
+  return { hash, mime: value.mime, size: Math.round(size), ...(name ? { name } : {}) }
+}
+
+/** Where the PDF pages (and blank side pages) sit on the note's sheet, 0-1 of its width and height. */
+const sanitizeSharePages = (value) => {
+  if (!Array.isArray(value)) return []
+  const pages = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const page = finiteNumber(entry.page)
+    const top = finiteNumber(entry.top)
+    const left = finiteNumber(entry.left)
+    const width = finiteNumber(entry.width)
+    const height = finiteNumber(entry.height)
+    if (page === null || !Number.isInteger(page) || page < 1 || page > 10000) continue
+    if ([top, left, width, height].some((number) => number === null) || !(width > 0) || !(height > 0)) continue
+    const rotation = finiteNumber(entry.rotation)
+    const round = (number) => Math.round(Math.max(-0.5, Math.min(1.5, number)) * 1e6) / 1e6
+    pages.push({
+      page,
+      ...(entry.side === true ? { side: true } : {}),
+      top: round(top),
+      left: round(left),
+      width: round(width),
+      height: round(height),
+      ...(rotation === 90 || rotation === 180 || rotation === 270 ? { rotation } : {}),
+    })
+    if (pages.length >= 3000) break
+  }
+  return pages
+}
+
+const SHEET_BYTES = 64 * 1024
+
+/** Plain JSON only (no prototype keys), a few levels deep, at most SHEET_BYTES. */
+const plainJson = (value, depth = 0) => {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null
+  if (depth > 6) return null
+  if (Array.isArray(value)) return value.slice(0, 2000).map((item) => plainJson(item, depth + 1))
+  if (typeof value !== 'object') return null
+  const out = {}
+  for (const key of Object.keys(value).slice(0, 200)) {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype' || key.length > 64) continue
+    out[key] = plainJson(value[key], depth + 1)
+  }
+  return out
+}
+
+/** The geometry of a note's handwriting page without any strokes (they are live, or in `ink`). */
+const sanitizeShareSheet = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const sheet = plainJson(value)
+  if (!sheet || typeof sheet !== 'object') return undefined
+  delete sheet.strokes
+  delete sheet.hidden
+  return JSON.stringify(sheet).length <= SHEET_BYTES ? sheet : undefined
+}
+
+/** The parts of a note that only its owner sets (by PUT): what it is and its file. POST /edit keeps them. */
+const noteExtras = (note) => {
+  const type = NOTE_TYPES.has(note?.type) ? note.type : 'markdown'
+  const file = type === 'pdf' || type === 'image' ? sanitizeShareFile(note?.file) : undefined
+  if ((type === 'pdf' || type === 'image') && !file) return {}
+  const pages = type === 'pdf' ? sanitizeSharePages(note?.pages) : []
+  const sheet = type === 'image' ? undefined : sanitizeShareSheet(note?.sheet)
+  return {
+    ...(type !== 'markdown' ? { type } : {}),
+    ...(file ? { file } : {}),
+    ...(pages.length ? { pages } : {}),
+    ...(sheet ? { sheet } : {}),
+  }
+}
+
 export const sanitizeSharePayload = (raw, id) => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail(400, 'Ungültige Freigabe.')
   if (raw.schemaVersion !== 1) fail(400, 'Ungültige Freigabe.')
@@ -266,6 +359,7 @@ export const sanitizeSharePayload = (raw, id) => {
       ...(ink ? { ink } : {}),
       ...(textFields.length ? { textFields } : {}),
       ...(textColumn && (ink || textFields.length) ? { textColumn } : {}),
+      ...noteExtras(note),
     }
   })
   return {
@@ -299,6 +393,7 @@ const freshPresent = (present, now = Date.now()) => {
   return people
 }
 
+const ACCOUNT_ID_PATTERN = /^[a-f0-9]{32}$/u
 const TOKEN_PATTERN = /^[A-Za-z0-9_-]{32,64}$/u
 const HASH_PATTERN = /^[a-f0-9]{64}$/u
 const tokenHash = (token) => createHash('sha256').update(token, 'utf8').digest('hex')
@@ -317,6 +412,8 @@ const storedEditors = (editors) => {
       name,
       ...(account ? { account } : {}),
       ...(entry.verified === true ? { verified: true } : {}),
+      ...(entry.accountVerified === true ? { accountVerified: true } : {}),
+      ...(entry.accountVerified === true && typeof entry.accountId === 'string' && ACCOUNT_ID_PATTERN.test(entry.accountId) ? { accountId: entry.accountId } : {}),
       ...(tokens.length ? { tokens } : {}),
     })
     if (people.length >= 80) break
@@ -335,7 +432,10 @@ const presentedToken = (request) => {
 }
 
 /** A name somebody holds: it has an editor token or a verified FaNotes username. */
-const isClaimed = (person) => Boolean(person && (person.verified || person.tokens?.length))
+const isClaimed = (person) => Boolean(person && (person.verified || person.accountVerified || person.tokens?.length))
+
+/** An account-verified editor belongs to one account id. Entries from before the id was stored bind on the next matching join. */
+const accountOwnsPerson = (person, account) => !person.accountId || person.accountId === account?.id
 
 const holdsToken = (person, token) => Boolean(person && token && person.tokens?.includes(tokenHash(token)))
 
@@ -351,7 +451,7 @@ const mayActAs = (record, name, token) => {
 }
 
 const publicShareRecord = (record) => {
-  const { history: _history, present: _present, ...rest } = record
+  const { history: _history, present: _present, ownerHash: _ownerHash, ...rest } = record
   return {
     ...rest,
     ...(record.mode === 'edit' ? { editors: editorRecords(record.editors), revision: Number.isInteger(record.revision) ? record.revision : 1 } : {}),
@@ -395,8 +495,9 @@ const requireEditable = (record) => {
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'Accept, Content-Type, X-FaNotes-Share, X-FaNotes-Share-Token',
-  'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Accept, Content-Type, Authorization, If-None-Match, X-FaNotes-Account, X-FaNotes-Share, X-FaNotes-Share-Token, X-FaNotes-Share-Owner',
+  'Access-Control-Allow-Methods': 'GET, HEAD, PUT, POST, DELETE, OPTIONS',
+  'Access-Control-Expose-Headers': 'ETag, Content-Length, Content-Disposition',
   'Access-Control-Max-Age': '600',
 }
 
@@ -414,10 +515,42 @@ const writeJson = (response, status, value, extraHeaders = {}) => {
 }
 
 const shareRoute = (pathname) => {
-  const match = /^\/api\/v1\/share\/([a-f0-9]{32})(?:\/(join|edit|presence|session|watch|live\/poll|live\/state|live\/send))?$/u.exec(pathname)
+  const match = /^\/api\/v1\/share\/([a-f0-9]{32})(?:\/(join|edit|presence|session|watch|live\/poll|live\/state|live\/send|files\/([a-f0-9]{64})))?$/u.exec(pathname)
   if (!match || !ID_PATTERN.test(match[1])) return null
-  return { id: match[1], action: match[2] || '' }
+  return { id: match[1], action: match[3] ? 'file' : match[2] || '', hash: match[3] || '' }
 }
+
+/** The owner key of a share made with one (X-FaNotes-Share-Owner on its first PUT). */
+const presentedOwnerKey = (request) => {
+  const value = request.headers['x-fanotes-share-owner']
+  return typeof value === 'string' && TOKEN_PATTERN.test(value) ? value : ''
+}
+
+/** A share made with an owner key takes changes only with that key; older shares keep working without one. */
+const requireOwner = (record, request) => {
+  if (!record || typeof record.ownerHash !== 'string') return
+  const key = presentedOwnerKey(request)
+  if (!key || tokenHash(key) !== record.ownerHash) fail(403, 'Nur die Person, die die Datei geteilt hat, kann das ändern.')
+}
+
+/** Extras (type, file, pages, sheet) of the notes of `from`, by path, put onto `notes` (POST /edit cannot change them). */
+const keepNoteExtras = (notes, from, keepMissing = false) => notes.map((note) => {
+  const source = Array.isArray(from) ? from.find((item) => item?.path === note?.path) : null
+  if (!source && keepMissing) return note
+  const { type: _type, file: _file, pages: _pages, sheet: _sheet, ...rest } = note
+  if (!source) return rest
+  return {
+    ...rest,
+    ...(source.type ? { type: source.type } : {}),
+    ...(source.file ? { file: source.file } : {}),
+    ...(source.pages ? { pages: source.pages } : {}),
+    ...(source.sheet ? { sheet: source.sheet } : {}),
+  }
+})
+
+const shareFiles = createShareFiles({ root: SHARE_ROOT })
+
+const MIME_HEADER = /^[a-z]+\/[a-z0-9.+-]+$/u
 
 const shareLive = createShareLive({ root: SHARE_ROOT, readRecord, writeRecord, withShareLock })
 const liveSweep = setInterval(() => { void shareLive.sweep().catch(() => undefined) }, 5 * 60_000)
@@ -455,24 +588,75 @@ export const handleShareRequest = async (request, response, url) => {
     if (!route) fail(400, 'Ungültige Freigabe-Kennung.')
     const { id, action } = route
 
+    if (action === 'file') {
+      const hash = route.hash
+      if (request.method === 'PUT') {
+        rateLimit(`share-file-put:${clientAddress(request)}`, 60, 60_000)
+        const record = await readRecord(id)
+        if (!record) fail(404, 'Nicht gefunden.')
+        if (record.stopped) fail(410, 'Diese Freigabe wurde beendet.')
+        // Only the owner uploads, and only to a share made with an owner key: nobody else fills it with files.
+        if (typeof record.ownerHash !== 'string') fail(403, 'Nur die Person, die die Datei geteilt hat, kann das ändern.')
+        requireOwner(record, request)
+        const named = referencedFiles(record).get(hash)
+        const mime = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
+        if (!MIME_HEADER.test(mime)) fail(415, 'Dieser Dateityp kann nicht geteilt werden.')
+        if (named && named.mime !== mime) fail(415, 'Die Datei hat nicht den angegebenen Typ.')
+        if (!named) fail(409, 'Keine Notiz dieser Freigabe nennt diese Datei.')
+        const stored = await shareFiles.put(id, hash, mime, request, (task) => withShareLock(id, async () => {
+          const current = await readRecord(id)
+          if (!current) fail(404, 'Nicht gefunden.')
+          if (current.stopped) fail(410, 'Diese Freigabe wurde beendet.')
+          return task()
+        }))
+        writeJson(response, stored.stored ? 201 : 200, { ok: true, hash, size: stored.size })
+        return true
+      }
+      if (request.method === 'GET' || request.method === 'HEAD') {
+        rateLimit(`share-file-get:${clientAddress(request)}`, 240, 60_000)
+        const record = await readRecord(id)
+        if (!record) fail(404, 'Nicht gefunden.')
+        if (record.stopped) fail(410, 'Diese Freigabe wurde beendet.')
+        // Holding the link is what membership of a link share is (view or edit alike): a file only while a note names it.
+        const file = referencedFiles(record).get(hash)
+        if (!file) fail(404, 'Nicht gefunden.')
+        await shareFiles.send(request, response, id, { hash, ...file }, corsHeaders)
+        return true
+      }
+      writeJson(response, 405, { error: 'Nur GET, HEAD und PUT sind für Dateien erlaubt.' }, { Allow: 'GET, HEAD, PUT, OPTIONS' })
+      return true
+    }
+
     if (request.method === 'PUT' && !action) {
       rateLimit(`share-put:${clientAddress(request)}`, 60, 60_000)
       const payload = sanitizeSharePayload(await readJsonBody(request), id)
+      const ownerKey = presentedOwnerKey(request)
       await withShareLock(id, async () => {
         const existing = await readRecord(id)
         if (existing?.stopped) fail(410, 'Diese Freigabe wurde beendet.')
+        requireOwner(existing, request)
+        if (typeof existing?.ownerHash === 'string') payload.ownerHash = existing.ownerHash
+        else if (!existing && ownerKey) payload.ownerHash = tokenHash(ownerKey)
         if (payload.mode === 'edit') {
           payload.editors = storedEditors(existing?.editors)
           payload.present = freshPresent(existing?.present)
           payload.revision = Number.isInteger(existing?.revision) ? existing.revision : 1
           payload.history = Array.isArray(existing?.history) ? existing.history.slice(-4) : []
           if (existing?.mode === 'edit' && Array.isArray(existing.notes)) {
-            payload.notes = existing.notes
+            // The notes are edited live: the owner's upload keeps their text, handwriting and text boxes. What a note
+            // is and its file come from the owner (a replaced PDF), and a note new in the upload joins the share.
+            const uploaded = payload.notes
+            const kept = typeof existing.ownerHash === 'string' ? keepNoteExtras(existing.notes, uploaded, true) : existing.notes
+            const added = typeof existing.ownerHash === 'string'
+              ? uploaded.filter((note) => !existing.notes.some((item) => item?.path === note.path)).slice(0, Math.max(0, MAX_NOTES - kept.length))
+              : []
+            payload.notes = [...kept, ...added]
             payload.revision = existing.revision
             payload.history = payload.history
           }
         }
         await writeRecord(id, payload)
+        await shareFiles.sweep(id, payload).catch(() => undefined)
       })
       writeJson(response, 200, { ok: true, id })
       return true
@@ -515,13 +699,27 @@ export const handleShareRequest = async (request, response, url) => {
       const account = sanitizeSharePersonName(body?.account)
       const token = presentedToken(request)
       // A FaNotes username proven by its owner secret: the same person may join from another device.
-      const verified = Boolean(account && account === name && await verifyProfileOwner(account, body?.ownerId))
+      // Signed in to a FaNotes account: the account's username (stored on the account, the same on every device)
+      // proves the name with the sync session alone. The device-secret proof above stays for names claimed before.
+      const sessionAccount = body?.viaAccount === true ? await accountFromRequest(request) : null
+      if (body?.viaAccount === true && !sessionAccount) fail(401, 'Bitte erneut anmelden.')
+      const byAccount = Boolean(sessionAccount?.username && sessionAccount.username === name)
+      if (sessionAccount && !byAccount) fail(403, 'Der Name muss dem Benutzernamen deines Kontos entsprechen.')
+      const byProfile = Boolean(account && account === name && await verifyProfileOwner(account, body?.ownerId))
+      const verified = byAccount || byProfile
       const joined = await withShareLock(id, async () => {
         const record = requireEditable(await readRecord(id))
         const people = storedEditors(record.editors)
         let person = people.find((entry) => entry.name === name)
         const holds = holdsToken(person, token)
-        if (person && isClaimed(person) && !holds && !verified) {
+        // A verified name also holds its other spellings (usernames are unique ignoring case).
+        const sameLetters = !person && !verified && people.find((entry) => (entry.verified || entry.accountVerified) && entry.name.toLowerCase() === name.toLowerCase())
+        if (sameLetters) fail(409, 'Dieser Name wird in dieser Freigabe schon verwendet.', { taken: true })
+        // The two proofs name separate namespaces (public profile names, sync usernames). A name verified by one
+        // of them is not taken over by the other unless the same device holds its token.
+        const proofAllows = !person || (!person.verified && !person.accountVerified && verified)
+          || (person.verified && byProfile) || (person.accountVerified && byAccount && accountOwnsPerson(person, sessionAccount))
+        if (person && isClaimed(person) && !holds && !proofAllows) {
           fail(409, 'Dieser Name wird in dieser Freigabe schon verwendet.', { taken: true })
         }
         if (!person) {
@@ -532,9 +730,14 @@ export const handleShareRequest = async (request, response, url) => {
         if (verified) {
           // The username is proven here for the first time: tokens handed out before went to whoever typed the
           // name (it may have been somebody else), so only the one this device presents keeps working.
-          if (person.verified !== true) person.tokens = holds ? [tokenHash(token)] : []
-          person.verified = true
-          person.account = account
+          if (person.verified !== true && person.accountVerified !== true) person.tokens = holds ? [tokenHash(token)] : []
+          if (byProfile) person.verified = true
+          if (byAccount) {
+            person.accountVerified = true
+            // Bound to the account id: a username freed by an account deletion and registered again is another account.
+            person.accountId = sessionAccount.id
+          }
+          person.account = byAccount ? sessionAccount.username : account
         }
         // Only clients that edit live ask for a token. An older client's join must not claim the name,
         // or its own name-only POST /edit would be refused afterwards.
@@ -635,7 +838,8 @@ export const handleShareRequest = async (request, response, url) => {
         const baseNotes = supplied
           ?? (baseRevision === revision ? record.notes : historic)
         if (!baseNotes) fail(409, 'Diese Freigabe kann nicht bearbeitet werden.')
-        let merged = mergeShareNotes(baseNotes, record.notes, body.notes)
+        const previousNotes = Array.isArray(record.notes) ? record.notes : []
+        let merged = keepNoteExtras(mergeShareNotes(baseNotes, record.notes, body.notes), record.notes)
         if (body.liveText === true) {
           // This client edits the text live; here it only sends handwriting and text boxes.
           merged = merged.map((note) => {
@@ -666,7 +870,7 @@ export const handleShareRequest = async (request, response, url) => {
         await writeRecord(id, record)
         // Also after an ink-only edit (liveText): the live documents must know the record's new revision, or the
         // next load would take the record's text over text typed since.
-        if (changed) await shareLive.afterRecordEdit(id, record)
+        if (changed) await shareLive.afterRecordEdit(id, record, previousNotes)
         return record
       })
       writeJson(response, 200, sessionBody(saved))
@@ -677,10 +881,12 @@ export const handleShareRequest = async (request, response, url) => {
       rateLimit(`share-delete:${clientAddress(request)}`, 60, 60_000)
       await withShareLock(id, async () => {
         const record = await readRecord(id)
+        requireOwner(record, request)
         if (record && !record.stopped) {
           await writeRecord(id, { ...record, stopped: true, notes: [], history: [] })
         }
         await shareLive.stop(id)
+        await shareFiles.removeAll(id)
       })
       writeJson(response, 200, { ok: true, stopped: true })
       return true
@@ -689,10 +895,10 @@ export const handleShareRequest = async (request, response, url) => {
     writeJson(response, 405, { error: 'Nur GET, PUT, POST und DELETE sind für Freigaben erlaubt.' }, { Allow: 'GET, PUT, POST, DELETE, OPTIONS' })
     return true
   } catch (error) {
-    const known = error instanceof ShareApiError || error instanceof ShareLiveError
+    const known = error instanceof ShareApiError || error instanceof ShareLiveError || error instanceof ShareFileError
     const status = known ? error.status : 500
     const message = known ? error.publicMessage : 'Die Freigabe ist vorübergehend nicht verfügbar.'
-    if (!known) console.error('[share] request failed', error instanceof Error ? error.message : error)
+    if (!known) console.error('[share] request failed', redactIds(error instanceof Error ? error.message : String(error)))
     if (response.writableEnded || response.destroyed) return true
     writeJson(response, status, { error: message, ...(error instanceof ShareApiError ? error.extra : {}) })
     return true

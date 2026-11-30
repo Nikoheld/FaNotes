@@ -9,6 +9,7 @@ import { gunzip } from 'node:zlib'
 import { promisify } from 'node:util'
 import { isIP } from 'node:net'
 import { join, resolve } from 'node:path'
+import { publicFailure } from './public-error.mjs'
 
 export const DIAGNOSTICS_MAX_BODY_BYTES = 64 * 1024
 /** A gzip body may inflate to at most this much (bomb guard). */
@@ -64,7 +65,7 @@ export const scrubText = (input, context = {}, max = 300) => {
     .replace(/\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?/gu, '<token>')
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{12,}\b|\bsk-[A-Za-z0-9_-]{6,}|\b(?:gh[pousr]_|github_pat_|xox[abprs]-|AIza|glpat-|npm_|pk_live_|sk_live_|rk_live_)[A-Za-z0-9_-]{6,}/gu, '<token>')
     .replace(/(?<![a-z0-9+.-])\b[a-z][a-z0-9+.-]*:\/\/[^\s)"'<>]+|\bwww\.[^\s)"'<>]+/giu, '<url>')
-    .replace(/(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9._-]+/gu, '<email>')
+    .replace(/(?<![\p{L}\p{N}._%+-])[\p{L}\p{N}._%+-]+@[\p{L}\p{N}._-]+/gu, '<email>')
     .replace(/\[[0-9a-f:.]{2,45}\](?::\d{1,5})?/giu, '<ip>')
     .replace(/(?<![\w:])(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}(?![\w:])|(?<![\w:])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){0,6}::[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){0,6}(?![\w:])/giu, '<ip>')
     .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?\b/gu, '<ip>')
@@ -83,6 +84,37 @@ export const scrubText = (input, context = {}, max = 300) => {
 
 const int = (value, max = 1_000_000) => (Number.isFinite(value) && value >= 0 ? Math.min(max, Math.round(value)) : 0)
 const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '')
+
+// safe-message:begin (identical in fanotes/src/lib/diagnostics.mjs and fanotes-site/diagnostics-api.mjs; a check compares them)
+// An error message leaves the device only when it is one of these fixed shapes of the engine's own messages.
+// The only variable parts are identifiers of the program's code (never text a user typed). Any other message,
+// such as one that holds a note title, a path, an e-mail address or a sentence, is dropped completely.
+// Identifiers of the program's code only: lowerCamel or snake_case, letters only, 2 to 24 characters.
+const SAFE_ID = '[a-z_][A-Za-z_]{1,23}'
+const SAFE_PATH = `${SAFE_ID}(?:\\.${SAFE_ID}){0,3}`
+const SAFE_MESSAGES = [
+  new RegExp(`^Cannot read properties of (?:undefined|null) \\(reading '${SAFE_ID}'\\)$`, 'u'),
+  new RegExp(`^Cannot set properties of (?:undefined|null) \\(setting '${SAFE_ID}'\\)$`, 'u'),
+  new RegExp(`^${SAFE_PATH} is not (?:defined|a function|a constructor|iterable)$`, 'u'),
+  new RegExp(`^Cannot access '${SAFE_ID}' before initialization$`, 'u'),
+  /^(?:Assignment to constant variable\.|Maximum call stack size exceeded|Invalid array length|Invalid string length|Unexpected end of JSON input|Script error\.|Failed to fetch|Load failed|The operation was aborted\.|Out of memory|Array buffer allocation failed|Cannot convert undefined or null to object|Reduce of empty array with no initial value|Illegal invocation|The quota has been exceeded\.)$/u,
+]
+/** The message itself when it is a known fixed shape, else ''. A leading "Uncaught " and "TypeError: " are ignored. */
+export const safeErrorMessage = (message) => {
+  const text = (typeof message === 'string' ? message : '').slice(0, 200).replace(/^Uncaught\s+/u, '').replace(/^[A-Za-z]{2,24}Error:\s+/u, '').trim()
+  return SAFE_MESSAGES.some((pattern) => pattern.test(text)) ? text : ''
+}
+// safe-message:end
+
+// Error frames: file:line (and col, fn when sent), at most `max`. A scrubbed short message may travel with a log or crash.
+const cleanFrames = (frames, allowed, max) => (Array.isArray(frames) ? frames : [])
+  .filter((frame) => allowed(frame?.file ?? '') && Number.isInteger(frame.line) && frame.line >= 0 && frame.line < 10_000_000)
+  .slice(0, max)
+  .map((frame) => ({ file: frame.file, line: frame.line, ...(Number.isInteger(frame.col) && frame.col >= 0 && frame.col < 10_000_000 ? { col: frame.col } : {}), ...(typeof frame.fn === 'string' && FUNCTION_NAME.test(frame.fn) ? { fn: frame.fn } : {}) }))
+const errorMessage = (value) => {
+  const msg = safeErrorMessage(value)
+  return msg ? { msg } : {}
+}
 
 export const validateDiagnosticsPayload = (body) => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: 'Ungültige Nutzlast.' }
@@ -124,7 +156,8 @@ export const validateDiagnosticsPayload = (body) => {
         at: int(entry.at, 4e12),
         class: entry.class,
         code: typeof entry.code === 'string' && ERROR_CODE.test(entry.code) ? entry.code : '',
-        frames: (Array.isArray(entry.frames) ? entry.frames : []).filter((frame) => (BUNDLE_FILE.test(frame?.file ?? '') || APP_FRAME.test(frame?.file ?? '')) && Number.isInteger(frame.line)).slice(0, 3).map((frame) => ({ file: frame.file, line: frame.line })),
+        ...errorMessage(entry.msg),
+        frames: cleanFrames(entry.frames, (file) => BUNDLE_FILE.test(file) || APP_FRAME.test(file), 8),
         hash: entry.hash,
       }]
     })
@@ -140,7 +173,8 @@ export const validateDiagnosticsPayload = (body) => {
         code: typeof entry.code === 'string' && ERROR_CODE.test(entry.code) ? entry.code : '',
         reason: GONE_REASONS.includes(entry.reason) ? entry.reason : '',
         exitCode: int(entry.exitCode, 0xffffffff),
-        frames: (Array.isArray(entry.frames) ? entry.frames : []).filter((frame) => (MAIN_FILE.test(frame?.file ?? '') || BUNDLE_FILE.test(frame?.file ?? '')) && Number.isInteger(frame.line) && frame.line >= 0 && frame.line < 10_000_000).slice(0, 4).map((frame) => ({ file: frame.file, line: frame.line, ...(typeof frame.fn === 'string' && FUNCTION_NAME.test(frame.fn) ? { fn: frame.fn } : {}) })),
+        ...errorMessage(entry.msg),
+        frames: cleanFrames(entry.frames, (file) => MAIN_FILE.test(file) || BUNDLE_FILE.test(file), entry.process === 'renderer' ? 8 : 4),
         hash: entry.hash,
         count: Math.max(1, int(entry.count, 1_000_000)),
         lastAt: int(entry.lastAt, 4e12),
@@ -358,7 +392,8 @@ export const createDiagnosticsHandler = (store) => {
         writeJson(response, 405, { error: 'Nicht erlaubt.' })
       }
     } catch (error) {
-      writeJson(response, Number(error?.status) || 400, { error: error?.message || 'Ungültige Anfrage.' })
+      const failure = publicFailure(error, 'diagnostics')
+      writeJson(response, failure.status, { error: failure.message })
     }
     return true
   }

@@ -10,6 +10,7 @@ import ch.fasrv.fanotes.famd.emptyFamdPayload
 import ch.fasrv.fanotes.famd.serializeFamd
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import ch.fasrv.fanotes.json.JsonValue
@@ -69,6 +70,37 @@ class SyncEngineTest {
             engine.deleteAccount("brand new secret")
             assertEquals(SyncStatus.SIGNED_OUT, engine.state.value.status)
             assertTrue(engine.state.value.log.any { it.text.contains("gelöscht") })
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** N1-AN2: a rejected account deletion keeps the session, so the automatic timer must be armed again. */
+    @Test
+    fun aFailedAccountDeletionRearmsTheAutomaticTimer() = runBlocking {
+        val server = MemorySyncServer()
+        val engine = SyncEngine(
+            SyncApi(server),
+            SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, autoIntervalMs = 100L),
+        )
+        engine.attach(MemoryHost("vault"))
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            // Hold the DELETE request (the second request after this point, after the prelogin) so the timer fires
+            // while the engine is leaving; that tick is skipped and nothing arms the next one.
+            var requests = 0
+            server.beforeRequest = { if (++requests == 2) delay(600) }
+            var rejected = false
+            try {
+                engine.deleteAccount("wrong password")
+            } catch (_: Exception) {
+                rejected = true
+            }
+            server.beforeRequest = null
+            assertTrue(rejected)
+            assertEquals(SyncStatus.IDLE, engine.state.value.status)
+            val mark = server.callCount()
+            engine.waitFor("automatic cycle after the failed delete") { server.callCount() > mark }
         } finally {
             engine.close()
         }
@@ -755,18 +787,29 @@ class SyncEngineTest {
             for (index in 1..12) host.put("Notes/N$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
             val running = java.util.concurrent.atomic.AtomicInteger()
             val peak = java.util.concurrent.atomic.AtomicInteger()
-            server.beforeRequest = {
-                peak.accumulateAndGet(running.incrementAndGet()) { a, b -> maxOf(a, b) }
-                try { delay(40) } finally { running.decrementAndGet() }
+            // Latch instead of a sleep: an upload holds until a second one is in flight, so the overlap never
+            // depends on machine speed. Sequential uploads would never reach two and fail on the timeout.
+            val overlapped = kotlinx.coroutines.CompletableDeferred<Unit>()
+            server.beforeRequestWith = { request ->
+                if (request.method == "PUT") {
+                    val now = running.incrementAndGet()
+                    peak.accumulateAndGet(now) { a, b -> maxOf(a, b) }
+                    if (now >= 2) overlapped.complete(Unit)
+                    try {
+                        withTimeout(10_000) { overlapped.await() }
+                    } finally {
+                        running.decrementAndGet()
+                    }
+                }
             }
             val progress = java.util.Collections.synchronizedList(mutableListOf<Int>())
-            val watcher = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            // Unconfined: every published value is seen in order, none is conflated away under load.
+            val watcher = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch {
                 engine.state.collect { state -> state.progress?.takeIf { it.phase == "push" }?.let { progress += it.done } }
             }
             engine.syncNow()
-            delay(100)
             watcher.cancel()
-            server.beforeRequest = null
+            server.beforeRequestWith = null
             assertTrue(peak.get() > 1, "uploads were sequential, peak=${peak.get()}")
             assertTrue(peak.get() <= PUSH_CONCURRENCY, "peak=${peak.get()}")
             assertTrue(progress.contains(12) && progress == progress.sorted(), "progress: $progress")
@@ -774,6 +817,118 @@ class SyncEngineTest {
             other.syncNow()
             for (index in 1..12) assertEquals("Note $index\n", otherHost.read("Notes/N$index.md").decodeToString())
         } finally {
+            other.close()
+            engine.close()
+        }
+    }
+
+    @Test
+    fun logoutMidUploadStopsAfterTheFilesInFlightAndSendsNothingMore() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            for (index in 1..30) host.put("Notes/N$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
+            server.beforeRequest = { delay(40) }
+            val sync = launch { engine.syncNow() }
+            val start = server.callCount()
+            withTimeout(10_000) { while (server.callsSince(start).count { it.method == "PUT" } < 4) delay(5) }
+            val putsAtLogout = server.callsSince(start).count { it.method == "PUT" }
+            engine.logout()
+            sync.join()
+            val puts = server.callsSince(start).count { it.method == "PUT" }
+            assertTrue(puts - putsAtLogout <= PUSH_CONCURRENCY, "files in flight only: ${puts - putsAtLogout}")
+            assertTrue(puts < 30, "the logout did not wait for the whole cycle ($puts)")
+            assertEquals(SyncStatus.SIGNED_OUT, engine.state.value.status)
+            val settled = server.callCount()
+            delay(300)
+            assertEquals(settled, server.callCount(), "nothing reaches the server after the logout")
+            assertEquals("POST", server.callsSince(start).last().method, "the logout request is the last one")
+            assertTrue(!engine.state.value.stopping)
+        } finally {
+            server.beforeRequest = null
+            engine.close()
+        }
+    }
+
+    @Test
+    fun logoutMidDownloadKeepsTheCursorSoTheRestIsNotLost() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("a")
+        val engineA = engine(SyncApi(server), hostA, "Tablet")
+        val hostB = MemoryHost("b")
+        val engineB = engine(SyncApi(server), hostB, "Other")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            for (index in 1..20) hostA.put("Notes/N$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
+            engineA.syncNow()
+            // The hook is installed before the login: sign-in starts the pull cycle at once, so a hook set
+            // afterwards raced with it. The third download holds until the logout has asked the cycle to stop.
+            val fileGets = java.util.concurrent.atomic.AtomicInteger()
+            val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+            server.beforeRequestWith = { request ->
+                if (request.method == "GET" && request.url.contains("/files/") && fileGets.incrementAndGet() == 3) {
+                    reached.complete(Unit)
+                    withTimeout(10_000) { release.await() }
+                }
+            }
+            engineB.login("ada@example.com", "correct horse")
+            withTimeout(10_000) { reached.await() }
+            val logout = launch { engineB.logout() }
+            withTimeout(10_000) { engineB.state.first { it.stopping } }
+            release.complete(Unit)
+            logout.join()
+            assertEquals(3, fileGets.get(), "the download in flight finishes, no further one starts")
+            assertTrue(hostB.files.size < 20, "the pull stopped early (${hostB.files.size})")
+            val settled = server.callCount()
+            delay(300)
+            assertEquals(settled, server.callCount(), "nothing reaches the server after the logout")
+            // Signing in again starts from an empty state and fetches everything: nothing was lost.
+            server.beforeRequestWith = null
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            for (index in 1..20) assertEquals("Note $index\n", hostB.read("Notes/N$index.md").decodeToString())
+        } finally {
+            server.beforeRequest = null
+            engineB.close()
+            engineA.close()
+        }
+    }
+
+    @Test
+    fun switchingTheVaultMidUploadStopsTheCycleAndTheResumeUploadsEachFileOnce() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        val otherHost = MemoryHost("other")
+        val other = engine(SyncApi(server), otherHost, "Other")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            for (index in 1..30) host.put("Notes/N$index.md", "Note $index\n".encodeToByteArray(), 1_000L + index)
+            server.beforeRequest = { delay(40) }
+            val start = server.callCount()
+            val sync = launch { engine.syncNow() }
+            withTimeout(10_000) { while (server.callsSince(start).count { it.method == "PUT" } < 4) delay(5) }
+            val putsAtStop = server.callsSince(start).count { it.method == "PUT" }
+            engine.switchVault()
+            val atStop = server.callsSince(start).count { it.method == "PUT" }
+            assertTrue(atStop - putsAtStop <= PUSH_CONCURRENCY, "files in flight only: ${atStop - putsAtStop}")
+            assertTrue(atStop < 30, "the switch did not wait for the whole cycle ($atStop)")
+            sync.join()
+            server.beforeRequest = null
+            // The follow-up cycle resumes from the saved bases.
+            engine.syncNow()
+            engine.syncNow()
+            val calls = server.callsSince(start).filter { it.method == "PUT" }
+            assertEquals(30, calls.map { it.fileId }.toSet().size, "every file reached the server")
+            assertEquals(30, calls.size, "no file was uploaded twice")
+            other.loginAndSettle("ada@example.com", "correct horse")
+            other.syncNow()
+            for (index in 1..30) assertEquals("Note $index\n", otherHost.read("Notes/N$index.md").decodeToString())
+        } finally {
+            server.beforeRequest = null
             other.close()
             engine.close()
         }
@@ -1180,6 +1335,9 @@ private class MemorySyncServer : SyncTransport {
     /** Runs before each request; a test suspends in here to hold a cycle mid-flight. */
     @Volatile var beforeRequest: (suspend () -> Unit)? = null
 
+    /** Like [beforeRequest] but sees the request, so a test can hold or gate one kind of call without wall-clock sleeps. */
+    @Volatile var beforeRequestWith: (suspend (SyncHttpRequest) -> Unit)? = null
+
     /** The next [times] requests (all when negative) answer [status], as an edge or origin failure. */
     fun failWith(status: Int, times: Int = -1) = synchronized(this) { failStatus = status; failTimes = times }
 
@@ -1191,6 +1349,7 @@ private class MemorySyncServer : SyncTransport {
 
     override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse {
         beforeRequest?.invoke()
+        beforeRequestWith?.invoke(request)
         if (failTransport) throw java.io.IOException("synthetic transport failure")
         synchronized(this) {
             if (failStatus != 0 && failTimes != 0) {

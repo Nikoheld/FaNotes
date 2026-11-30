@@ -19,7 +19,9 @@ import {
   isAutocorrectDeclined,
   type SpellingSuggestion,
 } from './spellingSuggest'
+import { insideDisplayMath } from './displayMath'
 import type { SpellingEngine } from './spellingEngine'
+import { capitalisationFix, previousWordOf } from './spellingQuality'
 
 /**
  * Corrections for the spellchecker: an autocorrect that fires when a word is
@@ -170,7 +172,11 @@ const inIgnoredContext = (state: EditorState, from: number, to: number) => {
   }
   const line = state.doc.lineAt(from)
   const ranges = spellingModule?.automaticIgnoredRanges({ from: line.from, text: line.text }) ?? []
-  return ranges.some((range) => from < range.to && to > range.from)
+  if (ranges.some((range) => from < range.to && to > range.from)) return true
+  const lines: string[] = []
+  const iterator = state.doc.iterLines(1, line.number + 1)
+  for (const text of iterator) lines.push(text)
+  return insideDisplayMath(lines, line.number - 1, from - line.from)
 }
 
 const opensSentence = (state: EditorState, from: number) => {
@@ -191,6 +197,26 @@ type AutocorrectRequest = {
   language: TextLanguage
   sentenceStart: boolean
   properName: boolean
+  /** A correctly spelled word that needs a capital ("das haus"): applied without asking the engine. */
+  capitalise?: string
+  /** The same capitalised word stands elsewhere in the note: a name the author uses. */
+  usedElsewhere?: boolean
+}
+
+/** True when `word` stands as a whole word anywhere in the note outside [from, to). */
+const standsElsewhere = (state: EditorState, word: string, from: number, to: number) => {
+  let offset = 0
+  for (const line of state.doc.iterLines()) {
+    let at = line.indexOf(word)
+    while (at >= 0) {
+      const start = offset + at
+      const end = start + word.length
+      if ((end <= from || start >= to) && !LETTER.test(line[at - 1] ?? ' ') && !LETTER.test(line[at + word.length] ?? ' ')) return true
+      at = line.indexOf(word, at + 1)
+    }
+    offset += line.length + 1
+  }
+  return false
 }
 
 /** The misspelled word ending exactly at `wordEnd`, or null. Autocorrect only acts when the passage's
@@ -217,9 +243,16 @@ const requestAutocorrect = (state: EditorState, wordEnd: number): AutocorrectReq
   if (!passage?.language || !passage.confident || passage.foreign || passage.unsupported) return null
   // A word any dictionary knows is never rewritten, even one of a language this note has not shown yet
   // ("soir" in a German line that turns French): underlining follows the note's languages, autocorrect all of them.
-  if (!engine.isMisspelled(word, ALL_LANGUAGES)) return null
+  if (!engine.isMisspelled(word, ALL_LANGUAGES)) {
+    // A German noun in lowercase right after its article is no misspelling, but it is wrong.
+    const capitalise = passage.language === 'de' ? capitalisationFix(previousWordOf(line.text, start) ?? '', word) : null
+    if (!capitalise || inIgnoredContext(state, from, wordEnd)) return null
+    return { from, to: wordEnd, word, language: 'de', sentenceStart: false, properName: false, capitalise }
+  }
   if (inIgnoredContext(state, from, wordEnd)) return null
+  const capitalisedWord = word[0] !== word[0].toLocaleLowerCase()
   return {
+    usedElsewhere: capitalisedWord && standsElsewhere(state, word, from, wordEnd),
     from,
     to: wordEnd,
     word,
@@ -254,10 +287,12 @@ const commitAutocorrect = (view: EditorView, plan: PlannedAutocorrect, boundary:
 const decideRequest = (request: AutocorrectRequest) => {
   const engine = spellingEngine
   if (!engine) return Promise.resolve(null)
+  if (request.capitalise) return Promise.resolve<SpellingSuggestion>({ word: request.capitalise, distance: 1, score: 0, language: request.language })
   return engine.planAutocorrect(request.word, [request.language], {
     language: request.language,
     sentenceStart: request.sentenceStart,
     properName: request.properName,
+    usedElsewhere: request.usedElsewhere,
   })
 }
 
@@ -519,6 +554,10 @@ export const openSpellingMenuAt = (view: EditorView, pos: number, options: Spell
         suggestions = await engine.suggest(elided ? elided[2] : range.word, among, { limit: 6 })
         // "l'homem": the elision stays, the word after it is corrected.
         if (elided) suggestions = suggestions.map((entry) => ({ ...entry, word: `${elided[1]}${entry.word}` }))
+      } else if (language === 'de') {
+        const line = view.state.doc.lineAt(range.from)
+        const fix = capitalisationFix(previousWordOf(line.text, range.from - line.from) ?? '', range.word)
+        if (fix) suggestions = [{ word: fix, distance: 1, score: 0, language: 'de' }]
       }
       const current = view.state.field(spellingMenu, false)
       if (!current || current.word !== range.word) return

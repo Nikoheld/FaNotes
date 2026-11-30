@@ -8,12 +8,16 @@ on:
   pull_request:
     paths:
       - 'fanotes-site/public/share/**'
+      - 'fanotes-site/public/vendor/pdfjs/**'
+      - 'fanotes-site/scripts/vendor-pdfjs.mjs'
       - 'fanotes-site/public/i18n/share.en.json'
       - 'fanotes-site/public/fanotes-i18n.js'
       - 'fanotes-site/scripts/check-i18n-stability.mjs'
       - 'fanotes/public/share/**'
       - 'fanotes/electron/protocol-handler.cjs'
       - 'fanotes/scripts/check-share-page-live.mjs'
+      - 'fanotes/scripts/check-share-pdf-pages.mjs'
+      - 'fanotes/scripts/lib/desktop-flow.mjs'
       - 'fanotes/scripts/check-share-protocol.mjs'
       - '.github/workflows/share-page.yml'
   workflow_dispatch:
@@ -32,6 +36,8 @@ jobs:
           node-version: 22
       - name: The app ships the site's share page unchanged
         run: diff -r fanotes/public/share fanotes-site/public/share
+      - name: The share page's pdf.js is the app's version
+        run: node fanotes-site/scripts/vendor-pdfjs.mjs --check
       - name: playwright-core
         run: npm install --prefix "$RUNNER_TEMP/pw" --no-save --no-audit --no-fund playwright-core@1.65.0
       - name: Deep-link parser and AppImage URL handler
@@ -43,3 +49,8 @@ jobs:
           PLAYWRIGHT_CORE: ${{ runner.temp }}/pw/node_modules/playwright-core/index.mjs
           CHROMIUM: /usr/bin/google-chrome
         run: node fanotes/scripts/check-share-page-live.mjs
+      - name: Long PDF in the share page (every page laid out, near ones painted)
+        env:
+          PLAYWRIGHT_CORE: ${{ runner.temp }}/pw/node_modules/playwright-core/index.mjs
+          CHROMIUM: /usr/bin/google-chrome
+        run: node fanotes/scripts/check-share-pdf-pages.mjs

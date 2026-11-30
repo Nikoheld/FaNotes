@@ -32,7 +32,7 @@
 // A record without live state (every share made before this) is migrated on first use: each note's
 // document is seeded from the record's text under a new random `lineage`. Clients key their local
 // cache by the lineage, so a lost or reseeded state never merges with a cache of an older one.
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import * as Y from './vendor/yjs.mjs'
 import { mergeShareText, textEdits } from './share-edit.mjs'
@@ -45,8 +45,16 @@ const num = (name, fallback) => {
 export const liveLimits = () => ({
   updateBytes: num('FANOTES_SHARE_LIVE_UPDATE_BYTES', 2 * 1024 * 1024),
   presenceBytes: num('FANOTES_SHARE_LIVE_PRESENCE_BYTES', 8 * 1024),
-  stateBytes: num('FANOTES_SHARE_LIVE_STATE_BYTES', 8 * 1024 * 1024),
+  // Text and ink of all notes of a share (encoded Yjs state). Handwriting on a PDF needs more room than text.
+  stateBytes: num('FANOTES_SHARE_LIVE_STATE_BYTES', 32 * 1024 * 1024),
   noteChars: num('FANOTES_SHARE_LIVE_NOTE_CHARS', 500_000),
+  strokes: num('FANOTES_SHARE_LIVE_STROKES', 20_000),
+  strokePoints: num('FANOTES_SHARE_LIVE_STROKE_POINTS', 20_000),
+  strokeChars: num('FANOTES_SHARE_LIVE_STROKE_CHARS', 2 * 1024 * 1024),
+  notePoints: num('FANOTES_SHARE_LIVE_NOTE_POINTS', 1_500_000),
+  fields: num('FANOTES_SHARE_LIVE_FIELDS', 400),
+  fieldChars: num('FANOTES_SHARE_LIVE_FIELD_CHARS', 20_000),
+  metaChars: num('FANOTES_SHARE_LIVE_META_CHARS', 256 * 1024),
   bufferEntries: num('FANOTES_SHARE_LIVE_BUFFER_ENTRIES', 2000),
   bufferBytes: num('FANOTES_SHARE_LIVE_BUFFER_BYTES', 8 * 1024 * 1024),
   inlineBytes: num('FANOTES_SHARE_LIVE_INLINE_BYTES', 48 * 1024),
@@ -92,24 +100,361 @@ const toBase64 = (bytes) => Buffer.from(bytes).toString('base64')
 
 const base64Bytes = (value) => (typeof value === 'string' ? Math.floor((value.length * 3) / 4) : 0)
 
+/** Map keys of strokes, text boxes and tombstones: the ids the desktop makes (liveInk.ts, noteTextField.ts). */
+const KEY = /^[\w.:-]{1,96}$/u
+/** Keys of the note's `meta` map: the page size the strokes are 0-1 of, and where PDF pages sit (for the browser). */
+const META_KEYS = new Set(['w', 'h', 'pages', 'kind'])
+const CONTENT_TYPE = 7
+const CONTENT_ANY = 8
+
+const isMapType = (content) => content?.type instanceof Y.Map
+/** A struct that landed in something erased (a move racing with an erase): Yjs integrates it as deleted. */
+const GONE = { root: '', nested: false, sub: null, gone: true }
+const ownerGone = (struct) => struct instanceof Y.GC || (struct instanceof Y.Item && struct.content?.getRef?.() === CONTENT_DELETED)
+
 /**
- * Refuses an update that is not a link share's text: another root type, a nested type, map entries or any
- * content but strings. Returns how many characters it inserts at most (resent ones count too).
+ * Where a struct of an update lands: its root type and, inside a stroke entry, the entry. A struct written
+ * after another one (an insert in the text, an overwritten map key) names only its origin, so the origin is
+ * looked up in the update itself or in the document. `null`: not resolvable (refused).
  */
-const checkUpdate = (update) => {
+const placeOf = (doc, own, struct, memo, depth = 0) => {
+  if (depth > 64) return null
+  const known = memo.get(struct)
+  if (known !== undefined) return known
+  let place = null
+  if (typeof struct.parent === 'string') {
+    place = { root: struct.parent, nested: false, sub: struct.parentSub }
+  } else if (struct.parent && typeof struct.parent === 'object') {
+    // Inside a type: the type is an item (a stroke entry) of the update or the document.
+    const owner = itemAt(doc, own, struct.parent)
+    // Written into a stroke entry that was erased meanwhile: Yjs drops it, nothing lands anywhere.
+    if (ownerGone(owner)) { memo.set(struct, GONE); return GONE }
+    const ownerPlace = owner ? placeOfAny(doc, own, owner, memo, depth + 1) : null
+    if (ownerPlace && ownerPlace.root === 'strokes' && !ownerPlace.nested && owner.content && isMapType(owner.content)) {
+      place = { root: 'strokes', nested: true, sub: struct.parentSub, entry: ownerPlace.sub }
+    }
+  } else {
+    const id = struct.origin ?? struct.rightOrigin
+    const neighbour = id ? itemAt(doc, own, id) : null
+    // Only items of an erased type are collected entirely (a root map keeps its deleted values as items).
+    if (neighbour instanceof Y.GC) { memo.set(struct, GONE); return GONE }
+    const near = neighbour ? placeOfAny(doc, own, neighbour, memo, depth + 1) : null
+    if (near) place = near
+  }
+  memo.set(struct, place)
+  return place
+}
+
+/** The place of an item of the document (integrated: its parent is a type) or of the update. */
+const placeOfAny = (doc, own, item, memo, depth) => {
+  if (!(item instanceof Y.Item)) return null
+  if (item.parent instanceof Y.AbstractType) {
+    const type = item.parent
+    if (type._item === null) return { root: Y.findRootTypeKey(type), nested: false, sub: item.parentSub }
+    const entry = type._item
+    const entryPlace = placeOfAny(doc, own, entry, memo, depth + 1)
+    if (entryPlace?.root === 'strokes' && !entryPlace.nested) return { root: 'strokes', nested: true, sub: item.parentSub, entry: entryPlace.sub }
+    return null
+  }
+  return placeOf(doc, own, item, memo, depth)
+}
+
+/** The item holding `id`: from the update first, then from the document. */
+const itemAt = (doc, own, id) => {
+  const list = own.get(id.client)
+  if (list) {
+    let low = 0
+    let high = list.length - 1
+    while (low <= high) {
+      const middle = (low + high) >> 1
+      const struct = list[middle]
+      if (id.clock < struct.id.clock) high = middle - 1
+      else if (id.clock >= struct.id.clock + struct.length) low = middle + 1
+      else return struct
+    }
+  }
+  if (Y.getState(doc.store, id.client) <= id.clock) return null
+  try { return Y.getItem(doc.store, id) } catch { return null }
+}
+
+const anyValue = (content) => (Array.isArray(content?.arr) && content.arr.length === 1 ? content.arr[0] : undefined)
+
+/** Points of one stroke's JSON, or -1 when it is not a stroke. */
+const strokePoints = (json) => {
+  let value = null
+  try { value = JSON.parse(json) } catch { return -1 }
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Array.isArray(value.points)) return -1
+  return value.points.length
+}
+
+/**
+ * Checks an update before it touches a document. A link share's note holds
+ *   text     Y.Text of plain strings (the markdown; for a PDF note the body of its .famd, with the text marks)
+ *   strokes  Y.Map: stroke id -> Y.Map { j: stroke JSON (0-1 of the page), o: z-order }   (liveInk.ts)
+ *   dead     Y.Map: erased stroke ids -> true
+ *   fields   Y.Map: text box id -> text box JSON;   fdead: deleted text box ids -> true
+ *   meta     Y.Map: w, h (page size), pages (JSON: where PDF pages sit), kind
+ * Anything else (other roots, nested types elsewhere, formats, embeds, binary) is refused. Returns what the
+ * update adds at most: characters, new strokes, points.
+ */
+const checkUpdate = (doc, update, limits) => {
   let decoded = null
   try { decoded = Y.decodeUpdate(update) } catch { fail(400, 'Ungültige Änderung.') }
-  let inserted = 0
+  const own = new Map()
+  for (const struct of decoded.structs) {
+    if (!struct?.id) continue
+    const list = own.get(struct.id.client) ?? []
+    list.push(struct)
+    own.set(struct.id.client, list)
+  }
+  for (const list of own.values()) list.sort((a, b) => a.id.clock - b.id.clock)
+  const memo = new Map()
+  const counts = { inserted: 0, strokes: 0, points: 0, ink: false }
+  const refuse = () => fail(400, 'Ungültige Änderung.')
   for (const struct of decoded.structs) {
     const content = struct?.content
     // GC and skip ranges carry no content.
     if (!content) continue
-    if ((struct.parent !== null && struct.parent !== 'text') || struct.parentSub !== null) fail(400, 'Ungültige Änderung.')
     const ref = typeof content.getRef === 'function' ? content.getRef() : -1
-    if (ref === CONTENT_STRING) inserted += content.str.length
-    else if (ref !== CONTENT_DELETED) fail(400, 'Ungültige Änderung.')
+    if (ref === CONTENT_DELETED) continue
+    const place = placeOf(doc, own, struct, memo)
+    // A text insert whose neighbour is unknown waits in Yjs until it arrives: as before, only plain strings.
+    if (!place) {
+      if (ref === CONTENT_STRING && struct.parentSub === null) { counts.inserted += content.str.length; continue }
+      refuse()
+    }
+    if (place.gone) continue
+    if (place.root === 'text') {
+      if (place.nested || place.sub !== null || ref !== CONTENT_STRING) refuse()
+      counts.inserted += content.str.length
+      continue
+    }
+    counts.ink = true
+    if (place.root === 'strokes' && !place.nested) {
+      if (typeof place.sub !== 'string' || !KEY.test(place.sub) || ref !== CONTENT_TYPE || !isMapType(content)) refuse()
+      counts.strokes += 1
+      continue
+    }
+    if (place.root === 'strokes' && place.nested) {
+      const value = anyValue(content)
+      if (ref !== CONTENT_ANY) refuse()
+      if (place.sub === 'o') { if (typeof value !== 'number' || !Number.isFinite(value)) refuse(); continue }
+      if (place.sub !== 'j' || typeof value !== 'string') refuse()
+      if (value.length > limits.strokeChars) fail(413, 'Der Strich ist zu groß.')
+      const points = strokePoints(value)
+      if (points < 0) refuse()
+      if (points > limits.strokePoints) fail(413, 'Der Strich hat zu viele Punkte.')
+      counts.points += points
+      continue
+    }
+    if (place.root === 'dead' || place.root === 'fdead') {
+      if (place.nested || typeof place.sub !== 'string' || !KEY.test(place.sub) || ref !== CONTENT_ANY || anyValue(content) !== true) refuse()
+      continue
+    }
+    if (place.root === 'fields') {
+      const value = anyValue(content)
+      if (place.nested || typeof place.sub !== 'string' || !KEY.test(place.sub) || ref !== CONTENT_ANY || typeof value !== 'string') refuse()
+      if (value.length > limits.fieldChars) fail(413, 'Das Textfeld ist zu groß.')
+      try { const field = JSON.parse(value); if (!field || typeof field !== 'object' || Array.isArray(field)) refuse() } catch { refuse() }
+      continue
+    }
+    if (place.root === 'meta') {
+      const value = anyValue(content)
+      if (place.nested || !META_KEYS.has(place.sub) || ref !== CONTENT_ANY) refuse()
+      if (typeof value === 'number' ? !Number.isFinite(value) : typeof value !== 'string' || value.length > limits.metaChars) refuse()
+      continue
+    }
+    refuse()
   }
-  return inserted
+  return counts
+}
+
+// ── Ink of a note (strokes, text boxes) as the share record and the browser see it ─────────────────────
+
+const fnv = (text) => {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(36)
+}
+
+const finite = (value) => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+const round4 = (value) => Math.round(value * 1e4) / 1e4
+const clampPoint = (value) => round4(Math.max(-0.25, Math.min(1.25, value)))
+
+/** One stroke as a share record holds it (the rules of share-api's sanitizeShareInk). */
+const recordStroke = (raw, maxPoints = 500) => {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.points)) return null
+  const points = []
+  for (const point of raw.points) {
+    const x = finite(point?.x)
+    const y = finite(point?.y)
+    if (x === null || y === null) continue
+    points.push({ x: clampPoint(x), y: clampPoint(y) })
+    if (points.length >= maxPoints) break
+  }
+  if (!points.length) return null
+  const width = finite(raw.baseWidth) ?? finite(raw.width)
+  const opacity = finite(raw.opacity)
+  return {
+    color: typeof raw.color === 'string' && /^#[0-9a-fA-F]{6}$/u.test(raw.color) ? raw.color : '#20222b',
+    width: width !== null ? Math.max(0.5, Math.min(48, width)) : 3.5,
+    opacity: opacity !== null ? Math.max(0.08, Math.min(1, opacity)) : 1,
+    points,
+  }
+}
+
+const exactSignature = (stroke) => JSON.stringify([stroke.color, stroke.width, stroke.opacity, stroke.points.map((point) => [point.x, point.y])])
+
+/** Survives the record's rounding and cut at 500 points: matches a record stroke with the stroke it came from. */
+const looseSignature = (stroke) => {
+  const points = stroke.points
+  const r3 = (point) => (point ? `${Math.round(point.x * 1000)},${Math.round(point.y * 1000)}` : '')
+  return `${stroke.color}|${points.length}|${r3(points[0])}|${r3(points[points.length >> 1])}|${r3(points[points.length - 1])}`
+}
+
+/** The loose ids a copy of a stroke read from a file can have (liveInk.ts looseIdsAround), so an erase reaches it. */
+const looseIdsAround = (stroke) => {
+  const points = Array.isArray(stroke.points) ? stroke.points : []
+  const shape = `${String(stroke.color ?? '')}|${points.length}`
+  const x = Number(points[0]?.x) || 0
+  const y = Number(points[0]?.y) || 0
+  const ids = new Set()
+  for (const dx of [-1e-4, 1e-4]) for (const dy of [-1e-4, 1e-4]) ids.add(`l${fnv(`${shape}|${Math.floor((x + dx) * 1000)}|${Math.floor((y + dy) * 1000)}`)}`)
+  return [...ids]
+}
+
+/** A text box as a share record holds it (share-api's sanitizeShareTextFields). */
+const recordField = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const text = typeof raw.text === 'string' ? raw.text.slice(0, 8000) : ''
+  if (!text.trim()) return null
+  const page = finite(raw.page)
+  const x = finite(raw.x)
+  const y = finite(raw.y)
+  const width = finite(raw.width)
+  const fontSize = finite(raw.fontSize)
+  return {
+    page: page !== null && Number.isInteger(page) && page >= 1 && page <= 10000 ? page : 1,
+    x: x !== null ? Math.max(0, Math.min(1, x)) : 0.5,
+    y: y !== null ? Math.max(0, Math.min(1, y)) : 0.5,
+    width: width !== null ? Math.max(0.12, Math.min(0.92, width)) : 0.32,
+    fontSize: fontSize !== null && Number.isInteger(fontSize) && fontSize >= 10 && fontSize <= 48 ? fontSize : 16,
+    text,
+  }
+}
+
+const fieldSignature = (field) => JSON.stringify([field.page, field.x, field.y, field.width, field.fontSize, field.text])
+
+const parseJson = (value) => {
+  if (typeof value !== 'string') return null
+  try { return JSON.parse(value) } catch { return null }
+}
+
+/** A desktop brought this note's page to the document (meta w/h): from now on the document holds its ink. */
+const inkActive = (entry) => entry.doc.getMap('meta').has('w')
+
+/** Strokes of the document in z-order: { id, raw }. */
+const docStrokes = (doc) => {
+  const list = []
+  doc.getMap('strokes').forEach((entry, id) => {
+    if (!(entry instanceof Y.Map)) return
+    const raw = parseJson(entry.get('j'))
+    if (raw && Array.isArray(raw.points)) list.push({ id, raw, o: Number(entry.get('o')) || 0 })
+  })
+  list.sort((a, b) => a.o - b.o || (a.id < b.id ? -1 : 1))
+  return list
+}
+
+const docFields = (doc) => {
+  const dead = doc.getMap('fdead')
+  const list = []
+  doc.getMap('fields').forEach((value, id) => {
+    if (dead.has(id)) return
+    const raw = parseJson(value)
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) list.push({ id, raw })
+  })
+  list.sort((a, b) => (a.id < b.id ? -1 : 1))
+  return list
+}
+
+const countPoints = (doc) => docStrokes(doc).reduce((sum, item) => sum + item.raw.points.length, 0)
+
+/** Stroke keys an update adds that the document does not hold yet. */
+const newStrokeKeys = (doc, update) => {
+  const map = doc.getMap('strokes')
+  const keys = new Set()
+  try {
+    for (const struct of Y.decodeUpdate(update).structs) {
+      if (struct?.parent === 'strokes' && typeof struct.parentSub === 'string' && !map.has(struct.parentSub)) keys.add(struct.parentSub)
+    }
+  } catch { return Infinity }
+  return keys.size
+}
+
+/**
+ * The note's ink as the record and the browser hold it: page size, strokes (0-1), text boxes, page boxes.
+ * `wide` is the browser's view (more strokes and points than a record keeps).
+ */
+const inkView = (entry, wide = false) => {
+  const key = `${entry.inkVersion ?? 0}:${wide ? 'w' : 'r'}`
+  if (entry.inkView?.key === key) return entry.inkView.value
+  const meta = entry.doc.getMap('meta')
+  const width = finite(meta.get('w'))
+  const height = finite(meta.get('h'))
+  const maxStrokes = wide ? 20_000 : 2500
+  const maxPoints = wide ? 1_500_000 : 40_000
+  const perStroke = wide ? 4000 : 500
+  const strokes = []
+  let points = 0
+  for (const item of docStrokes(entry.doc)) {
+    if (strokes.length >= maxStrokes || points >= maxPoints) break
+    const stroke = recordStroke(item.raw, Math.min(perStroke, maxPoints - points))
+    if (!stroke) continue
+    strokes.push(stroke)
+    points += stroke.points.length
+  }
+  const fields = []
+  for (const item of docFields(entry.doc)) {
+    const field = recordField(item.raw)
+    if (field) fields.push(field)
+    if (fields.length >= 200) break
+  }
+  let pages = null
+  if (wide) {
+    const parsed = parseJson(meta.get('pages'))
+    pages = Array.isArray(parsed) ? parsed.slice(0, 3000) : null
+  }
+  const value = {
+    width: width !== null && width >= 200 && width <= 24000 ? Math.round(width) : 900,
+    height: height !== null && height >= 200 && height <= 80000 ? Math.round(height) : 1273,
+    strokes,
+    fields,
+    ...(pages ? { pages } : {}),
+  }
+  entry.inkView = { key, value }
+  return value
+}
+
+/** Puts a record stroke into the document (an older client drew it, or it was only in the record). */
+const putRecordStroke = (doc, stroke, order) => {
+  const raw = { points: stroke.points.map((point) => ({ x: point.x, y: point.y })), color: stroke.color, baseWidth: stroke.width, width: stroke.width, opacity: stroke.opacity }
+  const id = `r${fnv(exactSignature(stroke))}`
+  if (doc.getMap('strokes').has(id) || doc.getMap('dead').has(id)) return false
+  const item = new Y.Map()
+  item.set('j', JSON.stringify(raw))
+  item.set('o', order)
+  doc.getMap('strokes').set(id, item)
+  return true
+}
+
+const putRecordField = (doc, field) => {
+  const id = `r${fnv(fieldSignature(field))}`
+  if (doc.getMap('fields').has(id) || doc.getMap('fdead').has(id)) return false
+  doc.getMap('fields').set(id, JSON.stringify({ id, ...field, updatedAt: Date.now() }))
+  return true
 }
 
 const unref = (timer) => { timer?.unref?.(); return timer }
@@ -146,6 +491,10 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
       pseq: 0,
       presence: [],
       present: new Map(),
+      // device id -> name of the editor who first sent with it; salt hides the ids from the other devices.
+      devices: new Map(),
+      salt: randomBytes(8).toString('hex'),
+      overflow: 0,
       waiters: new Set(),
       watchers: new Set(),
       logLines: 0,
@@ -267,6 +616,101 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     return true
   }
 
+  /** A change the server makes to a note's ink; it reaches the log and the clients with flushReconciled. */
+  const serverChange = (state, entry, change) => {
+    const before = Y.encodeStateVector(entry.doc)
+    let changed = false
+    entry.doc.transact(() => { changed = change(entry.doc) }, SERVER)
+    if (!changed) return false
+    const update = Y.encodeStateAsUpdate(entry.doc, before)
+    entry.bytes += update.length
+    entry.inkVersion = (entry.inkVersion ?? 0) + 1
+    entry.points = null
+    state.reconciled = state.reconciled ?? []
+    state.reconciled.push({ c: entry.path, update })
+    return true
+  }
+
+  /**
+   * The first desktop brought the note's page to the document: strokes and text boxes the record holds that the
+   * document has no copy of (an older client added them through POST /edit) join it. Caller holds the lock.
+   */
+  const adoptRecordInk = (state, entry, note) => {
+    const strokes = Array.isArray(note?.ink?.strokes) ? note.ink.strokes : []
+    const fields = Array.isArray(note?.textFields) ? note.textFields : []
+    if (!strokes.length && !fields.length) return false
+    const view = inkView(entry)
+    const have = new Set(view.strokes.map(looseSignature))
+    const haveFields = new Set(view.fields.map(fieldSignature))
+    let order = 1
+    return serverChange(state, entry, (doc) => {
+      let changed = false
+      for (const raw of strokes) {
+        const stroke = recordStroke(raw)
+        if (!stroke || have.has(looseSignature(stroke))) continue
+        changed = putRecordStroke(doc, stroke, order++) || changed
+      }
+      for (const raw of fields) {
+        const field = recordField(raw)
+        if (!field || haveFields.has(fieldSignature(field))) continue
+        changed = putRecordField(doc, field) || changed
+      }
+      return changed
+    })
+  }
+
+  /**
+   * An older client changed a note's handwriting or text boxes through POST /edit: what it added joins the
+   * document, what it removed (strokes and boxes the record had and the edit dropped) is erased there.
+   */
+  const ingestRecordInk = (state, entry, previous, next) => {
+    const strokesOf = (note) => (Array.isArray(note?.ink?.strokes) ? note.ink.strokes : []).map((raw) => recordStroke(raw)).filter(Boolean)
+    const fieldsOf = (note) => (Array.isArray(note?.textFields) ? note.textFields : []).map(recordField).filter(Boolean)
+    const before = new Set(strokesOf(previous).map(exactSignature))
+    const after = strokesOf(next)
+    const afterKeys = new Set(after.map(exactSignature))
+    const added = after.filter((stroke) => !before.has(exactSignature(stroke)))
+    const removed = new Set([...before].filter((key) => !afterKeys.has(key)))
+    const fieldsBefore = new Set(fieldsOf(previous).map(fieldSignature))
+    const fieldsAfter = fieldsOf(next)
+    const fieldsAfterKeys = new Set(fieldsAfter.map(fieldSignature))
+    const fieldsAdded = fieldsAfter.filter((field) => !fieldsBefore.has(fieldSignature(field)))
+    const fieldsRemoved = new Set([...fieldsBefore].filter((key) => !fieldsAfterKeys.has(key)))
+    if (!added.length && !removed.size && !fieldsAdded.length && !fieldsRemoved.size) return false
+    const have = new Set(inkView(entry).strokes.map(looseSignature))
+    return serverChange(state, entry, (doc) => {
+      let changed = false
+      const map = doc.getMap('strokes')
+      const dead = doc.getMap('dead')
+      if (removed.size) {
+        for (const item of docStrokes(doc)) {
+          const stroke = recordStroke(item.raw)
+          if (!stroke || !removed.has(exactSignature(stroke))) continue
+          map.delete(item.id)
+          dead.set(item.id, true)
+          for (const loose of looseIdsAround(item.raw)) dead.set(loose, true)
+          changed = true
+        }
+      }
+      let order = Date.now() * 1000
+      for (const stroke of added) {
+        if (have.has(looseSignature(stroke))) continue
+        changed = putRecordStroke(doc, stroke, order++) || changed
+      }
+      if (fieldsRemoved.size) {
+        for (const item of docFields(doc)) {
+          const field = recordField(item.raw)
+          if (!field || !fieldsRemoved.has(fieldSignature(field))) continue
+          doc.getMap('fields').delete(item.id)
+          doc.getMap('fdead').set(item.id, true)
+          changed = true
+        }
+      }
+      for (const field of fieldsAdded) changed = putRecordField(doc, field) || changed
+      return changed
+    })
+  }
+
   /** Server-made updates (reconciliation) are already in the document; they go to the log and the clients. */
   const flushReconciled = async (state) => {
     const list = state.reconciled ?? []
@@ -329,9 +773,20 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
       const entry = state.docs.get(note?.path)
       if (!entry) return note
       const text = docText(entry)
-      if (text === note.content) return note
-      changed = true
-      return { ...note, content: text }
+      let next = text === note.content ? note : { ...note, content: text }
+      if (inkActive(entry)) {
+        // The document holds this note's handwriting and text boxes: the record shows them for older clients.
+        const view = inkView(entry)
+        const sections = Array.isArray(note.ink?.sections) ? note.ink.sections : []
+        const ink = view.strokes.length || sections.length
+          ? { width: view.width, height: view.height, strokes: view.strokes, ...(sections.length ? { sections } : {}) }
+          : undefined
+        const { ink: _ink, textFields: _fields, ...rest } = next
+        const candidate = { ...rest, ...(ink ? { ink } : {}), ...(view.fields.length ? { textFields: view.fields } : {}) }
+        if (JSON.stringify(candidate.ink ?? null) !== JSON.stringify(note.ink ?? null) || JSON.stringify(candidate.textFields ?? null) !== JSON.stringify(note.textFields ?? null)) next = candidate
+      }
+      if (next !== note) changed = true
+      return next
     })
     if (!changed) return record
     const revision = Number.isInteger(record.revision) ? record.revision : 1
@@ -360,17 +815,32 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
 
   // ── Waiting clients ─────────────────────────────────────────────────────
 
+  /** What other devices see of a device id: the clients only compare it with their own, so a salted hash serves. */
+  const opaqueDevice = (state, f) => (f ? createHash('sha256').update(`${state.salt}:${f}`).digest('hex').slice(0, 16) : f)
+
+  /** A device id is bound to the first editor who sends with it; another editor cannot reuse it. Caller holds the lock. */
+  const bindDevice = (state, clientId, editor) => {
+    const owner = state.devices.get(clientId)
+    if (owner !== undefined && owner !== editor.name) fail(403, 'Diese Geräte-Kennung gehört zu einer anderen Person.')
+    if (owner === undefined) {
+      state.devices.set(clientId, editor.name)
+      // A share has few devices; a flood of new ids drops the oldest binding rather than growing without bound.
+      if (state.devices.size > 2048) state.devices.delete(state.devices.keys().next().value)
+    }
+  }
+
   const eventsFor = (state, since, pseq, clientId) => {
     const at = now()
     const updates = []
     for (const item of state.buffer) {
       if (item.q <= since || (clientId && item.f === clientId)) continue
-      updates.push(item.big ? { c: item.c, k: 'u', q: item.q, f: item.f, big: true } : { c: item.c, k: 'u', q: item.q, f: item.f, d: item.d })
+      const f = opaqueDevice(state, item.f)
+      updates.push(item.big ? { c: item.c, k: 'u', q: item.q, f, big: true } : { c: item.c, k: 'u', q: item.q, f, d: item.d })
     }
     const presence = []
     for (const item of state.presence) {
       if (item.pq <= pseq || at - item.at > PRESENCE_MS || (clientId && item.f === clientId)) continue
-      presence.push({ c: item.c, k: 'p', f: item.f, d: item.d })
+      presence.push({ c: item.c, k: 'p', f: opaqueDevice(state, item.f), d: item.d })
     }
     const oldest = state.buffer.length ? state.buffer[0].q : state.seq + 1
     // The client missed updates the buffer no longer holds: it catches up per note with a snapshot.
@@ -382,6 +852,8 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     const { updates, presence, reset } = eventsFor(state, since, pseq, clientId)
     return {
       lineage: state.lineage,
+      // This server keeps handwriting and text boxes in the live document too (older ones refuse such updates).
+      ink: 1,
       seq: state.seq,
       pseq: state.pseq,
       events: [...updates, ...presence],
@@ -408,10 +880,22 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     return names
   }
 
-  const wait = (state, set, ready, body, signal) => new Promise((resolve) => {
+  const wait = (state, set, ready, body, signal) => new Promise((resolve, reject) => {
     if (set.size >= limits.waitersPerShare) {
-      // Too many open polls on this share: answer now, the client asks again.
-      resolve(body())
+      // Too many open polls on this share: this one is held for a normal long poll's time without a waiter
+      // slot, then answered, so an honest client does not spin. Far too many of them are refused (429).
+      if (state.overflow >= limits.waitersPerShare * 4) { reject(new ShareLiveError(429, 'Zu viele offene Abfragen.')); return }
+      state.overflow += 1
+      let held = false
+      const release = () => {
+        if (held) return
+        held = true
+        clearTimeout(hold)
+        state.overflow -= 1
+        resolve(body())
+      }
+      const hold = unref(setTimeout(release, limits.waitMs))
+      signal?.addEventListener('abort', release, { once: true })
       return
     }
     let done = false
@@ -442,10 +926,12 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
 
   /** Logs an update that is already in the note's document and buffers it for the polls. Caller holds the lock. */
   const publish = async (state, path, update, clientId) => {
-    state.seq += 1
-    const q = state.seq
+    // The sequence number is announced only together with the update: a poll answered while the log is being
+    // written (it does not take the share lock) must not say "seq q" without update q, or the device skips it.
+    const q = state.seq + 1
     const data = toBase64(update)
     await appendLog(state, { q, c: path, d: data })
+    state.seq = q
     const big = update.length > limits.inlineBytes
     state.buffer.push({ q, c: path, d: big ? '' : data, f: clientId, big })
     state.bufferBytes += big ? 0 : data.length
@@ -503,6 +989,8 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
     entry.doc.destroy()
     entry.doc = doc
     entry.bytes = Y.encodeStateAsUpdate(doc).length
+    entry.inkVersion = (entry.inkVersion ?? 0) + 1
+    entry.points = null
   }
 
   /**
@@ -513,8 +1001,23 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
   const accept = async (state, path, update, clientId) => {
     const entry = state.docs.get(path)
     if (!entry) fail(404, 'Diese Notiz ist nicht in der Freigabe.')
-    const inserted = checkUpdate(update)
+    const counts = checkUpdate(entry.doc, update, limits)
+    const inserted = counts.inserted
     const length = entry.doc.getText('text').length
+    const strokeMap = entry.doc.getMap('strokes')
+    if (counts.strokes && strokeMap.size + counts.strokes > limits.strokes) {
+      // Resent strokes count too; only a real overflow (new keys) is refused.
+      const fresh = newStrokeKeys(entry.doc, update)
+      if (strokeMap.size + fresh > limits.strokes) fail(413, 'Die Notiz hat zu viele Striche.')
+    }
+    if (counts.points) {
+      entry.points = (entry.points ?? countPoints(entry.doc)) + counts.points
+      if (entry.points > limits.notePoints) {
+        entry.points = countPoints(entry.doc) + counts.points
+        if (entry.points > limits.notePoints) { entry.points = null; fail(413, 'Die Notiz hat zu viele Punkte.') }
+      }
+    }
+    if (counts.ink && entry.doc.getMap('fields').size > limits.fields) fail(413, 'Die Notiz hat zu viele Textfelder.')
     let total = shareBytes(state)
     if (total + update.length + UPDATE_SLACK > limits.stateBytes) total = exactShareBytes(state)
     let measured = null
@@ -535,6 +1038,7 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
         trial.destroy()
       }
     }
+    const hadInk = inkActive(entry)
     try {
       Y.applyUpdate(entry.doc, update, REMOTE)
     } catch {
@@ -542,8 +1046,18 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
       await rebuildDoc(state, entry)
       fail(400, 'Ungültige Änderung.')
     }
+    // Every update (an erase is only a delete set): the ink view is rebuilt lazily.
+    entry.inkVersion = (entry.inkVersion ?? 0) + 1
     entry.bytes = measured ?? entry.bytes + update.length
-    return publish(state, path, update, clientId)
+    const result = await publish(state, path, update, clientId)
+    // The first desktop that brings this note's page to the live document: handwriting that so far was only in
+    // the record (older clients merged it there) joins the document, so the record keeps it after this.
+    if (!hadInk && inkActive(entry)) {
+      const record = await readRecord(state.id)
+      const note = Array.isArray(record?.notes) ? record.notes.find((item) => item?.path === path) : null
+      if (note && adoptRecordInk(state, entry, note)) await flushReconciled(state)
+    }
+    return result
   }
 
   /** Validates a presence message: its name must be the editor's own. Returns whether the person left. */
@@ -602,10 +1116,11 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
           const updates = state.buffer
             .filter((item) => item.c === path && item.q > since)
             .map((item) => ({ q: item.q, d: item.big ? '' : item.d }))
-          if (updates.every((item) => item.d)) return { lineage: state.lineage, seq: state.seq, snapshot: null, updates }
+          if (updates.every((item) => item.d)) return { lineage: state.lineage, ink: 1, seq: state.seq, snapshot: null, updates }
         }
         return {
           lineage: state.lineage,
+          ink: 1,
           seq: state.seq,
           snapshot: { q: state.seq, d: toBase64(Y.encodeStateAsUpdate(entry.doc)) },
           updates: [],
@@ -621,6 +1136,7 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
         if (!notePaths(record).includes(path)) fail(404, 'Diese Notiz ist nicht in der Freigabe.')
         const state = await load(id)
         touch(state)
+        bindDevice(state, clientId, editor)
         if (kind === 'u') {
           const update = fromBase64(data, limits.updateBytes)
           await docFor(state, record, path)
@@ -664,7 +1180,17 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
         revision: (Number.isInteger(record.revision) ? record.revision : 1) + state.seq,
         notes: (Array.isArray(record.notes) ? record.notes : []).map((note) => {
           const entry = state.docs.get(note?.path)
-          return { path: note.path, title: note.title ?? '', content: entry ? docText(entry) : note.content }
+          const base = { path: note.path, title: note.title ?? '', content: entry ? docText(entry) : note.content }
+          if (!entry || !inkActive(entry)) return base
+          // Handwriting and text boxes straight from the document: the browser sees a stroke as soon as it is drawn.
+          const view = inkView(entry, true)
+          const sections = Array.isArray(note.ink?.sections) ? note.ink.sections : []
+          return {
+            ...base,
+            ink: { width: view.width, height: view.height, strokes: view.strokes, ...(sections.length ? { sections } : {}) },
+            textFields: view.fields,
+            ...(view.pages ? { pages: view.pages } : {}),
+          }
         }),
         present: presentNames(state),
       })
@@ -694,13 +1220,17 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
      * After a POST /edit wrote the record (an older client's text, or a live client's ink with `liveText`): its
      * text goes into the documents of every note and the marker follows the record. Caller holds the lock.
      */
-    async afterRecordEdit(id, record) {
+    async afterRecordEdit(id, record, previousNotes = null) {
       if (!record || record.stopped || record.mode !== 'edit') return
       const state = await loadAll(id, record)
       if (!state) return
       for (const note of Array.isArray(record.notes) ? record.notes : []) {
         const entry = state.docs.get(note?.path)
-        if (entry) reconcile(state, entry, String(note.content ?? ''))
+        if (!entry) continue
+        reconcile(state, entry, String(note.content ?? ''))
+        if (inkActive(entry) && Array.isArray(previousNotes)) {
+          ingestRecordInk(state, entry, previousNotes.find((item) => item?.path === note.path) ?? null, note)
+        }
       }
       await flushReconciled(state)
       if (Number.isInteger(record.revision) && record.revision !== state.marker) {

@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react'
+import { friendlyFileError } from '../lib/fileErrors'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { getUiLanguage } from '../i18n'
 import type { StarterSubject } from '../types'
@@ -146,7 +147,7 @@ export function FirstRunOnboarding({ subjects, onComplete }: FirstRunOnboardingP
     try {
       await onComplete(allNames.filter((name) => selected.has(name)), profileId)
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Die Fächer konnten nicht eingerichtet werden.')
+      setError(friendlyFileError(reason, 'Die Fächer konnten nicht eingerichtet werden.'))
       setBusy(false)
     }
   }

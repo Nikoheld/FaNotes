@@ -1,3 +1,6 @@
+import { settingsSearchTargetAvailable } from '../lib/settingsSearch'
+import { SETTINGS_PAGE_KEYS, changedSettingCount, changedSettingKeys, describeDefault, resetSettingKeys } from '../lib/settingsReset'
+import { defaultSettingsForPlatform } from '../defaults'
 import {
   Accessibility,
   BarChart3,
@@ -37,13 +40,12 @@ import {
   Trash2,
   TriangleAlert,
   UploadCloud,
-  User,
   X,
 } from 'lucide-react'
 import { colorSwatchName } from '../lib/colorNames'
 import { useModalFocus } from '../lib/useModalFocus'
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { getUiLocale, uiText } from '../i18n'
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { getUiLocale, translateUiText, uiText } from '../i18n'
 import {
   generateHomeworkApiChannelId,
   generateHomeworkApiSecret,
@@ -53,6 +55,7 @@ import {
 } from '../lib/homeworkApi'
 import { bestContrastText } from '../lib/colorContrast'
 import { applyThemeChoice } from '../lib/snowTheme'
+import { useDesktopTheme } from '../lib/desktopTheme'
 import { clampPaperSquareMm, paperSquareSizeLabel } from '../lib/paperSquare'
 import type { RemoteSupportSession } from '../lib/remoteSupport'
 import {
@@ -65,12 +68,14 @@ import {
 import type { AppSettings, BackgroundUpdateInfo, EnhancedMathRecognitionState, QwenVisionState, ServerBackupState, UpdateState } from '../types'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { SyncSettingsSection } from './SyncSettingsSection'
+import { ProfileSettingsCard } from './ProfileSettingsCard'
 import { McpSettingsSection } from './McpSettingsSection'
+import { OsSearchSettingsSection } from './OsSearchSettingsSection'
+import { PersonalDictionarySection } from './PersonalDictionarySection'
 import { StatisticsPage } from './StatisticsPage'
 import { DiagnosticsCard } from './DiagnosticsCard'
 import { SyncConflictsPage } from './SyncConflictsPage'
 import { ShareSettingsPage, type ShareTarget } from './ShareSettingsPage'
-import { ProfileSettingsCard } from './ProfileSettingsCard'
 import { InkPersonalizationCard } from './InkPersonalizationCard'
 import {
   createFetchSharePort,
@@ -103,7 +108,7 @@ const UPDATE_CHANNEL_COPY = {
 
 const updateChannelCopy = (channel: AppSettings['updateChannel']) => UPDATE_CHANNEL_COPY[channel] ?? UPDATE_CHANNEL_COPY.stable
 
-export type SettingsSection = 'appearance' | 'editor' | 'drawing' | 'files' | 'sync' | 'conflicts' | 'mcp' | 'statistics' | 'profile' | 'share' | 'addons' | 'updates' | 'accessibility' | 'experimental' | 'advanced' | 'senddata'
+export type SettingsSection = 'appearance' | 'editor' | 'drawing' | 'files' | 'sync' | 'conflicts' | 'mcp' | 'statistics' | 'share' | 'addons' | 'updates' | 'accessibility' | 'experimental' | 'advanced' | 'senddata'
 
 export type SettingsModalProps = {
   platform?: string
@@ -118,6 +123,8 @@ export type SettingsModalProps = {
   syncEngine?: SyncEngine
   syncState?: SyncPublicState
   initialSection?: SettingsSection
+  /** Element id of a card to scroll to and highlight on open (deep link, e.g. 'settings-update-channel'). */
+  initialTarget?: string
   onImportTraining?: (file: File) => Promise<void>
   onImportOneNote?: () => Promise<unknown>
   updateState: UpdateState
@@ -143,12 +150,11 @@ const SECTIONS: { id: SettingsSection; label: string; description: string; icon:
   { id: 'accessibility', label: 'Bedienung', description: 'Bewegung und Lesbarkeit', icon: Accessibility, count: 3 },
   { id: 'drawing', label: 'Stift & Erkennung', description: 'Tablet, Papier und Handschrift', icon: Brush, count: 18 },
   { id: 'files', label: 'Dateien & Vault', description: 'Import, Ordner und Speichern', icon: FolderOpen, count: 5 },
-  { id: 'sync', label: 'Sync', description: 'Konto, Geräte und Verschlüsselung', icon: Cloud, count: 1 },
+  { id: 'sync', label: 'Konto & Sync', description: 'Benutzername, Synchronisierung, Geräte und Profil', icon: Cloud, count: 1 },
   { id: 'mcp', label: 'MCP-Server', description: 'Claude, Cursor und andere KI-Programme', icon: Bot, count: 3 },
   { id: 'conflicts', label: 'Konflikte', description: 'Zwei Fassungen vergleichen und eine behalten', icon: GitCompareArrows, count: 0 },
   { id: 'statistics', label: 'Statistik', description: 'Vault, Aktivität und Schule', icon: BarChart3, count: 0 },
   { id: 'senddata', label: 'Daten senden', description: 'Absturzberichte, Fehler- und Leistungsdaten', icon: ShieldCheck, count: 5 },
-  { id: 'profile', label: 'Profil', description: 'Öffentliche Aktivitätsübersicht', icon: User, count: 3 },
   { id: 'share', label: 'Teilen', description: 'Link, Kopie oder Live', icon: Share2, count: 3 },
   { id: 'addons', label: 'Add-ons', description: 'Store, Quelle und Updates', icon: Puzzle, count: 2 },
   { id: 'updates', label: 'Updates', description: 'Stable, Beta und Sicherheit', icon: RefreshCw, count: 4 },
@@ -156,21 +162,13 @@ const SECTIONS: { id: SettingsSection; label: string; description: string; icon:
   { id: 'advanced', label: 'Erweitert', description: 'Ressourcen, Datenschutz und App-Daten', icon: Code2, count: 8 },
 ]
 
+// Page rows in the nav are one compact line each. Groups are separated by a thin divider and carry no visible
+// header (the label only names the group for assistive technology); the page's own header shows its description.
 const SECTION_GROUPS: Array<{ label: string; sections: SettingsSection[] }> = [
-  { label: 'Aussehen & Schreiben', sections: ['appearance', 'editor'] },
-  { label: 'Bedienung', sections: ['accessibility'] },
-  { label: 'Stift & Arbeitsbereich', sections: ['drawing'] },
-  { label: 'Dateien & Vault', sections: ['files'] },
-  { label: 'Sync', sections: ['sync', 'conflicts'] },
-  { label: 'MCP-Server', sections: ['mcp'] },
-  { label: 'Statistik', sections: ['statistics'] },
-  { label: 'Daten senden', sections: ['senddata'] },
-  { label: 'Profil', sections: ['profile'] },
-  { label: 'Teilen', sections: ['share'] },
-  { label: 'Add-ons', sections: ['addons'] },
-  { label: 'Updates', sections: ['updates'] },
-  { label: 'Experimentell', sections: ['experimental'] },
-  { label: 'Erweitert', sections: ['advanced'] },
+  { label: 'Schreiben & Arbeitsbereich', sections: ['appearance', 'editor', 'accessibility', 'drawing', 'files'] },
+  { label: 'Sync & Verbindungen', sections: ['sync', 'conflicts', 'mcp'] },
+  { label: 'Konto & Daten', sections: ['statistics', 'senddata', 'share'] },
+  { label: 'App', sections: ['addons', 'updates', 'experimental', 'advanced'] },
 ]
 
 const settingsOptionCount = (
@@ -191,14 +189,16 @@ const settingsOptionCount = (
     case 'drawing': return input.isWeb ? 16 : 18
     case 'files': return 5
     case 'sync':
-      if (!input.hasSync || input.syncUnavailable) return 1
-      if (!input.syncSignedIn) return 0
-      return 5 + input.syncDeviceRows + input.syncConflictRows + 1
+      if (!input.hasSync || input.syncUnavailable) return 3
+      // Signed out: the device username and the public overview's two rows.
+      if (!input.syncSignedIn) return 3
+      // Konto (username, e-mail), Synchronisierung (five switches, excluded folders), Geräte (name + list),
+      // Teilen & Profil (shares, public overview) and the account deletion.
+      return 13 + input.syncDeviceRows + input.syncConflictRows
     case 'conflicts': return input.syncOpenConflicts
     case 'mcp': return input.isWeb ? 0 : 6
     case 'statistics': return 2
     case 'senddata': return 5
-    case 'profile': return 3
     case 'share': return 3
     case 'addons': return 2
     case 'updates': return input.isWeb ? 2 : 4
@@ -221,56 +221,72 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'MCP-Server', detail: 'Claude, Cursor und andere KI-Programme', section: 'mcp', target: 'settings-mcp-local', keywords: 'mcp ki ai claude cursor chatgpt grok server stdio http token lokal notizen aufgaben schreibzugriff' },
   { label: 'Statistik', detail: 'Statistik', section: 'statistics', target: 'settings-stat-activity', keywords: 'statistik aktivität kalender heatmap serie streak wörter notizen größe fächer lernzeit hausaufgaben karteikarten sync' },
   { label: 'Daten senden', detail: 'Absturzberichte, Fehler- und Leistungsdaten', section: 'senddata', target: 'settings-diagnostics', keywords: 'diagnose logs senden nutzungsstatistik telemetrie anonym absturz fehlerbericht daten löschen datenschutz' },
-  { label: 'Sync-Konto', detail: 'Sync', section: 'sync', target: 'settings-sync-account', keywords: 'sync konto anmelden registrieren account login passwort e-mail cloud server geräte' },
-  { label: 'Öffentliche Aktivitätsübersicht', detail: 'Profil', section: 'profile', target: 'settings-profile', keywords: 'benutzername profil user übersicht aktivität notizen zeit beigetreten tage öffentlich' },
-  { label: 'Angemeldete Geräte', detail: 'Sync', section: 'sync', target: 'settings-sync-devices', keywords: 'sync geräte devices laptop tablet abmelden' },
-  { label: 'Sync-Passwort ändern', detail: 'Sync', section: 'sync', target: 'settings-sync-password', keywords: 'sync passwort ändern password schlüssel' },
-  { label: 'Sync-Konto löschen', detail: 'Sync', section: 'sync', target: 'settings-sync-delete', keywords: 'sync konto löschen account delete server' },
+  { label: 'Konto & Benutzername', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-account', keywords: 'sync konto anmelden abmelden registrieren account login benutzername username name profil e-mail geräte nur auf diesem gerät' },
+  { label: 'Synchronisierung', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-status', keywords: 'sync synchronisieren jetzt cloud status automatisch anhänge ordner ausgeschlossen verlauf handschrift' },
+  { label: 'Öffentliche Aktivitätsübersicht', detail: 'Konto & Sync', section: 'sync', target: 'settings-profile', keywords: 'profil benutzername user übersicht aktivität notizen zeit beigetreten tage öffentlich' },
+  { label: 'Geräte', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-devices', keywords: 'sync geräte angemeldete devices laptop tablet abmelden gerätename name dieses geräts' },
+  { label: 'Freigaben an Benutzer', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-shares', keywords: 'sync teilen freigabe benutzer blockiert profil' },
+  { label: 'Passwort ändern', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-password', keywords: 'sync passwort ändern password schlüssel konto' },
+  { label: 'Konto löschen', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-delete', keywords: 'sync konto löschen account delete server' },
   { label: 'Sync-Konflikte lösen', detail: 'Konflikte', section: 'conflicts', target: 'settings-conflicts', keywords: 'konflikt konfliktkopie fassung version vergleichen behalten sync zwei geräte' },
   { label: 'Freigaben', detail: 'Teilen', section: 'share', target: 'settings-share', keywords: 'teilen freigabe link kopie live ordner notiz öffentlich stoppen beenden' },
   { label: 'App-Sprache', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'sprache language system deutsch englisch english' },
-  { label: 'Farbschema & Themes', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'theme dunkel hell system graphit klar mitternacht wald aurora sepia schnee farbe' },
+  { label: 'Farbschema & Themes', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'theme dunkel hell system graphit klar mitternacht wald aurora sepia schnee farbe hyprland omarchy desktop wal matugen' },
   { label: 'Arbeitsflächen-Design', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'hintergrund verlauf mesh papier clean' },
-  { label: 'Akzentfarben', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'farbe primär sekundär eigene accent' },
+  { label: 'Akzentfarben', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'farbe primär sekundär eigene accent zweite akzentfarbe' },
   { label: 'Kompakte Oberfläche', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'dichte platz klein kompakt' },
   { label: 'Glas-Effekte', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'transparenz blur unschärfe glass' },
-  { label: 'Schriften & Textgrößen', detail: 'Darstellung', section: 'appearance', target: 'settings-typography', keywords: 'typografie font editor schrift zeilenhöhe vorschau' },
-  { label: 'Inhaltsbreite & Zeilenlänge', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'breite lesen zeile word seite' },
+  { label: 'Schriften & Textgrößen', detail: 'Darstellung', section: 'appearance', target: 'settings-typography', keywords: 'typografie font editor schrift zeilenhöhe vorschau oberflächen-schrift editor-schrift editor-schriftgröße ki-vorschau-schriftgröße schriftgrösse' },
+  { label: 'Inhaltsbreite & Zeilenlänge', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'breite lesen zeile word seite lesbare zeilenlänge maximale inhaltsbreite' },
   { label: 'Zoom-Geschwindigkeit', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'zoom geschwindigkeit mausrad pinch trackpad' },
   { label: 'Zoom-Limit', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'zoom limit maximum hinein 50 325 600 prozent' },
   { label: 'Rechtschreibprüfung', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'rechtschreibung sprache deutsch englisch rot unterstreichen fehler spellcheck' },
+  { label: 'Wörterbuch', detail: 'Editor', section: 'editor', target: 'settings-dictionary', keywords: 'eigene wörter wörterbuch rechtschreibung importieren exportieren dictionary' },
   { label: 'Autokorrektur', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'autokorrektur tippfehler korrigieren vorschläge wörterbuch autocorrect' },
-  { label: 'Zeilennummern, Wortzahl & Gliederung', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'statusleiste outline struktur markdown' },
+  { label: 'Zeilennummern, Wortzahl & Gliederung', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'statusleiste outline struktur markdown werkzeugleiste gliederung anzeigen oben seitlich vertikal' },
+  { label: 'Live-Ansicht', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'markdown vorschau direkt bearbeiten formatiert immer aktiv wysiwyg' },
+  { label: 'Markdown-Tasten ausblenden', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'werkzeugleiste fett kursiv überschrift schaltflächen tippen toolbar' },
   { label: 'GlyphenWerk & Training', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-glyphenwerk', keywords: 'handschrift trainieren import zip symbole mathematik' },
   { label: 'Präzises Formelmodell', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-enhanced-math', keywords: 'mathematik formel latex posformer q4 sequenzmodell lokal download' },
   { label: 'Empfohlen: Qwen3-VL Texterkennung (Intel NPU)', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-qwen-vision', keywords: 'qwen3-vl qwen vision npu intel openvino texterkennung handschrift modell' },
-  { label: 'Papier & Stift', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet', keywords: 'tablet karos linien punkte gepunktet häuschen kästchen millimeter farbe breite druck glättung hintergrund' },
-  { label: 'Stifte- und Tablett-Tasten', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet-buttons', keywords: 'wacom tablett taste barrel radierer expresskey stift knopf mapping' },
+  { label: 'Papier & Stift', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet', keywords: 'tablet karos linien punkte gepunktet häuschen kästchen millimeter farbe breite druck glättung hintergrund kästchengrösse stiftfarbe stiftbreite druckempfindlichkeit nur stift strichglättung zeichnung behalten' },
+  { label: 'Stifte- und Tablett-Tasten', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet-buttons', keywords: 'wacom tablett taste barrel radierer expresskey stift knopf mapping handschrift verschönern stärke der verschönerung beautify' },
   { label: 'Durchkritzel-Empfindlichkeit', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet', keywords: 'löschen radierer scribble sensitivity' },
   { label: 'Form-Erkennung', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet', keywords: 'form zirkel kreis linie rechteck dreieck glätten snap stillhalten empfindlichkeit' },
-  { label: 'Handschrifterkennung', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'ocr text mathematik automatisch sprache konvertieren suchindex desktop zeilenmodell' },
-  { label: 'Persönliche Handschrift', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-ink-personal', keywords: 'handschrift stil wortschatz training export import persönliches modell desktop' },
+  { label: 'Handschrifterkennung', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'ocr text mathematik automatisch sprache konvertieren suchindex desktop zeilenmodell erkennungsmodus textsprache' },
+  { label: 'Persönliche Handschrift', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-ink-personal', keywords: 'handschrift stil wortschatz training export import persönliches modell desktop unsichtbarer suchindex zeichnung nach einfügen behalten' },
+  { label: 'Randtranskript', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'transkript rand erkennung wort korrigieren handschrift tinte unsichtbar' },
+  { label: 'Lokales Kontextlernen', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'kontext lernen wortschatz konvertierung stiftbreite neigung handschrift lokal' },
   { label: 'Handschrift zu Text', detail: 'Experimentell', section: 'experimental', target: 'settings-experimental', keywords: 'experimentell ocr konvertieren mathe korrigierer löser suchindex qwen vision handschrift text' },
   { label: 'Hausaufgaben API', detail: 'Experimentell', section: 'experimental', target: 'settings-homework-api', keywords: 'hausaufgaben api fasrv passwort auth termine liste erledigt patch post delete' },
   { label: 'Remote Support', detail: 'Experimentell', section: 'experimental', target: 'settings-remote-support', keywords: 'remote support sitzung debug test code token fernwartung' },
   { label: 'Notiz-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-note-backup', keywords: 'backup sichern wiederherstellen snapshot notiz experimentell' },
   { label: 'Laufende Logs senden', detail: 'Experimentell', section: 'experimental', target: 'settings-send-data', keywords: 'send data laufend logs nutzerdaten hyprland telemetry diagnostik server' },
   { label: 'Vault & Speicherort', detail: 'Dateien & Vault', section: 'files', target: 'settings-vault', keywords: 'ordner wechseln pfad notizen markdown nas browser' },
+  { label: 'Systemsuche (Windows-Suche, GNOME, KRunner, rofi)', detail: 'Dateien & Vault', section: 'files', target: 'settings-os-search', keywords: 'os search windows suche spotlight krunner gnome rofi walker ml4w hyprland tracker baloo recoll ocr' },
   { label: 'Microsoft OneNote importieren', detail: 'Dateien & Vault', section: 'files', target: 'settings-onenote', keywords: 'one onetoc2 onepkg onedrive zip notizbuch migration' },
   { label: 'Server-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-backup', keywords: 'sicherung cloud wiederherstellen recovery kopie' },
   { label: 'Automatisches Speichern', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'autosave verzögerung dateiverhalten' },
-  { label: 'Standardordner & Tagesnotizen', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'daily notes datum format folder' },
-  { label: 'Automatische Updates', detail: 'Updates', section: 'updates', target: 'settings-update-automation', keywords: 'download installieren starten prüfen version delta' },
+  { label: 'Standardordner & Tagesnotizen', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'daily notes datum format folder datumsformat' },
+  { label: 'Add-on-Quelle', detail: 'Add-ons', section: 'addons', target: 'settings-addon-source', keywords: 'addon add-ons quelle automatisch aktualisieren erweiterungen store' },
+  { label: 'Automatische Updates', detail: 'Updates', section: 'updates', target: 'settings-update-automation', keywords: 'download installieren starten prüfen version delta automatische web-updates offline verfügbar update-kanal automatisch nach updates suchen updates automatisch herunterladen updates im hintergrund installieren' },
   { label: 'Stable-, Beta- oder Nightly-Kanal', detail: 'Updates', section: 'updates', target: 'settings-update-channel', keywords: 'stable beta nightly prerelease vorabversion kanal channel release commit' },
   { label: 'Update-Sicherheit', detail: 'Updates', section: 'updates', target: 'settings-update-security', keywords: 'signatur sha ed25519 integrität differenziell' },
   { label: 'Bewegung reduzieren', detail: 'Bedienung', section: 'accessibility', target: 'settings-comfort', keywords: 'animation transition barrierefrei fokus' },
   { label: 'Seitenleisten-Breite', detail: 'Bedienung', section: 'accessibility', target: 'settings-comfort', keywords: 'sidebar informationsleiste panel breite layout' },
-  { label: 'RAM- und Leistungslimits', detail: 'Erweitert', section: 'advanced', target: 'settings-resources', keywords: 'ram speicher memory cpu kerne threads leistung performance energie hintergrund modell cache' },
-  { label: 'Anonyme Nutzungsstatistik', detail: 'Erweitert', section: 'advanced', target: 'settings-privacy', keywords: 'datenschutz statistik anonym land app start downloads analytics privacy' },
+  { label: 'RAM- und Leistungslimits', detail: 'Erweitert', section: 'advanced', target: 'settings-resources', keywords: 'ram speicher memory cpu kerne threads leistung performance energie hintergrund modell cache ram-limit pro renderer ocr-rechenkerne desktop-erkennungsmodell ocr-modell im ram behalten parallele hintergrundaufgaben' },
+  { label: 'Anonyme Nutzungsstatistik', detail: 'Erweitert', section: 'advanced', target: 'settings-privacy', keywords: 'datenschutz statistik anonym land app start downloads analytics privacy tägliche summen' },
   { label: 'Eigenes CSS', detail: 'Erweitert', section: 'advanced', target: 'settings-css', keywords: 'custom style design code variablen' },
   { label: 'Fehler melden', detail: 'Erweitert', section: 'advanced', target: 'settings-bug-report', keywords: 'bug report fehler melden problem absturz protokoll' },
   { label: 'App-Daten zurücksetzen', detail: 'Erweitert', section: 'advanced', target: 'settings-reset', keywords: 'reset löschen cache ausgangszustand werkseinstellung' },
 ]
+
+/** Search text of an entry in the active language: the German label, detail and keywords plus their English translations. */
+const settingsSearchText = (item: SettingsSearchItem) => {
+  const english = [item.label, item.detail, ...item.keywords.split(/\s+/u).map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`)]
+    .map((part) => translateUiText(part))
+  return `${item.label} ${item.detail} ${item.keywords} ${english.join(' ')}`
+}
 
 const normalizeSearch = (value: string) => value
   .normalize('NFKD')
@@ -278,6 +294,9 @@ const normalizeSearch = (value: string) => value
   .replace(/ß/gu, 'ss')
   .toLocaleLowerCase('de-CH')
   .trim()
+
+// The page the settings were left on; reopening without a deep link continues there.
+let lastSettingsSection: SettingsSection | null = null
 
 const ACCENTS = ['#2a6f97', '#6b7280', '#0f7b6c', '#d9730d', '#c4554d', '#9065b0', '#ba9b4a']
 const THEMES: Array<{
@@ -388,20 +407,40 @@ const labelRowControls = (container: HTMLElement | null, titleId: string) => {
   }
 }
 
+type SettingsResetContextValue = { settings: AppSettings; defaults: AppSettings; reset: (keys: ReadonlyArray<keyof AppSettings>) => void }
+const SettingsResetContext = createContext<SettingsResetContextValue | null>(null)
+
 const SettingRow = ({
   title,
   description,
+  keys,
   children,
 }: {
   title: string
   description?: string
+  /** AppSettings keys this row edits: enables the per-setting "back to default" button and the changed marker. */
+  keys?: ReadonlyArray<keyof AppSettings>
   children: React.ReactNode
 }) => {
   const titleId = useId()
+  const resetContext = useContext(SettingsResetContext)
+  const changed = resetContext && keys ? changedSettingKeys(resetContext.settings, resetContext.defaults, keys) : []
+  const defaultText = changed.length === 1 && resetContext ? describeDefault(resetContext.defaults[changed[0]]) : null
   return (
-    <div className="setting-row">
+    <div className={`setting-row${changed.length ? ' is-changed' : ''}`} data-changed={changed.length ? 'true' : undefined}>
       <div className="setting-copy">
-        <span id={titleId}>{title}</span>
+        <span>
+          <span id={titleId}>{title}</span>
+          {changed.length > 0 && resetContext && (
+            <button
+              type="button"
+              className="setting-reset"
+              title={defaultText ? `Auf Standard zurücksetzen (${defaultText})` : 'Auf Standard zurücksetzen'}
+              aria-label="Auf Standard zurücksetzen"
+              onClick={() => resetContext.reset(keys!)}
+            ><RotateCcw size={12} /></button>
+          )}
+        </span>
         {description && <small>{description}</small>}
       </div>
       <div className="setting-control" ref={(node) => labelRowControls(node, titleId)}>{children}</div>
@@ -464,6 +503,7 @@ export function SettingsModal({
   syncEngine,
   syncState,
   initialSection,
+  initialTarget,
   onImportTraining,
   onImportOneNote,
   updateState,
@@ -482,7 +522,11 @@ export function SettingsModal({
   onRemoteSupportStop,
 }: SettingsModalProps) {
   const isWeb = platform === 'web'
-  const [active, setActive] = useState<SettingsSection>(initialSection ?? 'appearance')
+  const desktopTheme = useDesktopTheme(platform === 'linux')
+  const desktopChoiceVisible = platform === 'linux' && (Boolean(desktopTheme?.available) || settings.theme === 'hyprland')
+  const desktopPreview = desktopTheme?.available ? desktopTheme.preview : null
+  // The Profil page became part of Konto & Sync; the old name still opens it.
+  const [active, setActive] = useState<SettingsSection>(initialSection === ('profile' as string) ? 'sync' : initialSection ?? lastSettingsSection ?? 'appearance')
   const [searchQuery, setSearchQuery] = useState('')
   const [trainingImportBusy, setTrainingImportBusy] = useState(false)
   const [trainingImportStatus, setTrainingImportStatus] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
@@ -541,16 +585,79 @@ export function SettingsModal({
     if (!terms.length) return []
     return SETTINGS_SEARCH_ITEMS.filter((item) => {
       if (isWeb && item.section === 'senddata') return false
-      const haystack = normalizeSearch(`${item.label} ${item.detail} ${item.keywords}`)
+      if (!settingsSearchTargetAvailable(item.target, Boolean(syncState?.account))) return false
+      const haystack = normalizeSearch(settingsSearchText(item))
       return terms.every((term) => haystack.includes(term))
     })
-  }, [isWeb, searchQuery])
+  }, [isWeb, searchQuery, syncState?.account])
+  const revealTarget = (target: string) => {
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
+      const element = modalRef.current?.querySelector<HTMLElement>(`#${CSS.escape(target)}`)
+      if (!element) return
+      const node = element.closest<HTMLElement>('.setting-row') ?? element
+      node.scrollIntoView({ block: 'start', behavior: settings.reduceMotion ? 'auto' : 'smooth' })
+      node.classList.remove('setting-flash')
+      void node.offsetWidth
+      node.classList.add('setting-flash')
+      window.setTimeout(() => node.classList.remove('setting-flash'), 1900)
+    }))
+  }
   const openSearchResult = (result: SettingsSearchItem) => {
     setActive(result.section)
     setSearchQuery('')
-    window.requestAnimationFrame(() => window.requestAnimationFrame(() => {
-      modalRef.current?.querySelector<HTMLElement>(`#${result.target}`)?.scrollIntoView({ block: 'start', behavior: settings.reduceMotion ? 'auto' : 'smooth' })
-    }))
+    revealTarget(result.target)
+  }
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const defaults = useMemo(() => defaultSettingsForPlatform(platform), [platform])
+  const resetKeys = useCallback((keys: ReadonlyArray<keyof AppSettings>) => onChange(resetSettingKeys(settings, defaults, keys)), [defaults, onChange, settings])
+  const resetContext = useMemo(() => ({ settings, defaults, reset: resetKeys }), [settings, defaults, resetKeys])
+  const pageChangedKeys = changedSettingKeys(settings, defaults, SETTINGS_PAGE_KEYS[active] ?? [])
+  const [pageResetArmed, setPageResetArmed] = useState(false)
+  const [fullResetArmed, setFullResetArmed] = useState(false)
+  useEffect(() => {
+    if (!fullResetArmed) return
+    const timer = window.setTimeout(() => setFullResetArmed(false), 5000)
+    return () => window.clearTimeout(timer)
+  }, [fullResetArmed])
+  useEffect(() => { setPageResetArmed(false) }, [active])
+  useEffect(() => {
+    if (!pageResetArmed) return
+    const timer = window.setTimeout(() => setPageResetArmed(false), 4000)
+    return () => window.clearTimeout(timer)
+  }, [pageResetArmed])
+  useEffect(() => { lastSettingsSection = active }, [active])
+  useEffect(() => { if (initialTarget) revealTarget(initialTarget) }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  // Keyboard: Ctrl+F jumps to the settings search, Escape first clears a search before it closes the dialog.
+  // Listens on the document (capture) so it also works when focus was lost, e.g. after a reset button vanished.
+  const searchQueryRef = useRef(searchQuery)
+  searchQueryRef.current = searchQuery
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault()
+        event.stopPropagation()
+        searchInputRef.current?.focus()
+        searchInputRef.current?.select()
+      } else if (event.key === 'Escape' && searchQueryRef.current) {
+        event.preventDefault()
+        event.stopPropagation()
+        setSearchQuery('')
+        searchInputRef.current?.focus()
+      }
+    }
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => document.removeEventListener('keydown', onKeyDown, true)
+  }, [])
+  // Arrow keys walk the sidebar (pages or search results); Home/End jump to the ends. Pages open as focus moves.
+  const handleNavKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button')].filter((node) => node.getClientRects().length > 0)
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
+    if (!buttons.length || index < 0) return
+    event.preventDefault()
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : Math.min(buttons.length - 1, Math.max(0, index + (event.key === 'ArrowDown' ? 1 : -1)))
+    buttons[next].focus()
+    if (!searchQuery) buttons[next].click()
   }
   useEffect(() => {
     if (!isWeb || !window.fanotes.getServerBackupState) return
@@ -761,6 +868,7 @@ export function SettingsModal({
 
   return (
     <div className="modal-backdrop settings-backdrop" role="presentation" onPointerDown={onClose}>
+      <SettingsResetContext.Provider value={resetContext}>
       <section ref={modalRef} className="settings-modal" role="dialog" aria-modal="true" aria-label="Einstellungen" onPointerDown={(event) => event.stopPropagation()}>
         <aside className="settings-nav" aria-label="Einstellungsnavigation">
           <div className="settings-brand">
@@ -770,15 +878,21 @@ export function SettingsModal({
           <label className="settings-search">
             <Search size={14} />
             <input
+              ref={searchInputRef}
               type="search"
               value={searchQuery}
-              placeholder="Einstellungen suchen"
+              placeholder="Einstellungen suchen" title="Strg F"
               aria-label="Einstellungen durchsuchen"
+              aria-keyshortcuts="Control+F"
               onChange={(event) => setSearchQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && searchResults.length) { event.preventDefault(); openSearchResult(searchResults[0]) }
+                else if (event.key === 'ArrowDown') { event.preventDefault(); event.currentTarget.closest('.settings-nav')?.querySelector<HTMLButtonElement>('nav button')?.focus() }
+              }}
             />
             {searchQuery && <button type="button" onClick={() => setSearchQuery('')} aria-label="Einstellungssuche leeren"><X size={13} /></button>}
           </label>
-          <nav aria-label="Einstellungsbereiche">
+          <nav aria-label="Einstellungsbereiche" onKeyDown={handleNavKeyDown}>
             {searchQuery ? (
               <div className="settings-search-results" aria-live="polite">
                 <small>{searchResults.length ? `${searchResults.length} Treffer` : 'Keine Treffer'}</small>
@@ -795,16 +909,16 @@ export function SettingsModal({
                 {!searchResults.length && <p>Versuche zum Beispiel „Schrift“, „Backup“ oder „Handschrift“.</p>}
               </div>
             ) : SECTION_GROUPS.filter((group) => !(isWeb && group.sections.includes('senddata'))).map((group) => (
-              <div className="settings-nav-group" key={group.label}>
-                <small>{group.label}</small>
+              <div className="settings-nav-group" key={group.label} role="group" aria-label={group.label}>
                 {group.sections.map((sectionId) => {
                   const item = SECTIONS.find((candidate) => candidate.id === sectionId)!
                   const Icon = item.icon
                   return (
-                    <button key={item.id} type="button" className={active === item.id ? 'active' : ''} title={item.description} aria-label={item.label} aria-current={active === item.id ? 'page' : undefined} onClick={() => setActive(item.id)}>
+                    <button key={item.id} type="button" className={active === item.id ? 'active' : ''} title={item.description} aria-label={item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 ? `${item.label}, ${syncState?.openConflicts} offen` : item.label} aria-current={active === item.id ? 'page' : undefined} onClick={() => setActive(item.id)}>
                       <Icon size={14} />
-                      <span><b>{item.label}</b><small>{item.description}</small></span>
-                      {item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 && <em className="settings-nav-badge" aria-label={`${syncState?.openConflicts} offen`}>{syncState?.openConflicts}</em>}
+                      <span><b>{item.label}</b></span>
+                      {item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 && <em className="settings-nav-badge" aria-hidden="true">{syncState?.openConflicts}</em>}
+                      {changedSettingCount(settings, defaults, item.id) > 0 && <i className="settings-nav-changed" title={`${changedSettingCount(settings, defaults, item.id)} geändert`} aria-hidden="true" />}
                       <ChevronRight size={12} />
                     </button>
                   )
@@ -812,15 +926,28 @@ export function SettingsModal({
               </div>
             ))}
           </nav>
-          <button type="button" className="reset-settings" onClick={onResetSettings}><RotateCcw size={15} /> Standard wiederherstellen</button>
+          <button
+            type="button"
+            className={`reset-settings${fullResetArmed ? ' is-armed' : ''}`}
+            title="Setzt alle Einstellungen zurück, außer Sync-Umfang (ausgeschlossene Ordner, Cloud-Sync), Konto und Einwilligungen."
+            onClick={() => { if (fullResetArmed) { setFullResetArmed(false); onResetSettings() } else setFullResetArmed(true) }}
+          ><RotateCcw size={15} /> {fullResetArmed ? 'Wirklich zurücksetzen?' : 'Standard wiederherstellen'}</button>
         </aside>
 
         <div className="settings-content">
           <header>
             <div className="settings-heading">
               <span className="settings-heading-icon"><ActiveSectionIcon size={17} /></span>
-              <div>{active === 'conflicts' ? <span className="eyebrow">{`Sync · ${section.count} offen`}</span> : <span className="eyebrow">{active === 'statistics' ? 'Nur auf diesem Gerät berechnet' : `Anpassung · ${section.count} Optionen`}</span>}<h2>{section.label}</h2><p>{section.description}</p></div>
+              <div>{active === 'conflicts' ? <span className="eyebrow">{`Sync · ${section.count} offen`}</span> : <span className="eyebrow">{active === 'statistics' ? 'Nur auf diesem Gerät berechnet' : `Anpassung · ${section.count} Optionen`}{active !== 'statistics' && pageChangedKeys.length > 0 && <> · <span className="settings-changed-count">{`${pageChangedKeys.length} geändert`}</span></>}</span>}<h2>{section.label}</h2><p>{section.description}</p></div>
             </div>
+            {pageChangedKeys.length > 0 && (
+              <button
+                type="button"
+                className={`settings-page-reset${pageResetArmed ? ' is-armed' : ''}`}
+                title="Alle geänderten Einstellungen dieser Seite auf ihren Standard setzen"
+                onClick={() => { if (pageResetArmed) { resetKeys(pageChangedKeys); setPageResetArmed(false) } else setPageResetArmed(true) }}
+              ><RotateCcw size={13} /> {pageResetArmed ? `${pageChangedKeys.length} zurücksetzen?` : 'Seite zurücksetzen'}</button>
+            )}
             <button type="button" className="icon-button" onClick={onClose} aria-label="Schließen"><X size={19} /></button>
           </header>
 
@@ -829,14 +956,14 @@ export function SettingsModal({
               <>
                 <div id="settings-surface" className="setting-card visual-theme-card">
                   <div className="setting-card-title"><LayoutTemplate size={16} /><span>Oberfläche</span></div>
-                  <SettingRow title="App-Sprache" description="Folgt automatisch der System- oder Browsersprache oder bleibt fest eingestellt.">
+                  <SettingRow title="App-Sprache" keys={['uiLanguage']} description="Folgt automatisch der System- oder Browsersprache oder bleibt fest eingestellt.">
                     <div className="segmented compact language-options" role="group" aria-label="App-Sprache auswählen">
                       <button type="button" className={settings.uiLanguage === 'system' ? 'active' : ''} onClick={() => update('uiLanguage', 'system')}>System</button>
                       <button type="button" className={settings.uiLanguage === 'de' ? 'active' : ''} onClick={() => update('uiLanguage', 'de')}>Deutsch</button>
                       <button type="button" className={settings.uiLanguage === 'en' ? 'active' : ''} onClick={() => update('uiLanguage', 'en')}>English</button>
                     </div>
                   </SettingRow>
-                  <SettingRow title="Farbschema" description="Kann automatisch dem System folgen.">
+                  <SettingRow title="Farbschema" keys={['theme']} description="Kann automatisch dem System folgen.">
                     <div className="theme-grid">
                       {THEMES.map((theme) => (
                         <button
@@ -853,9 +980,31 @@ export function SettingsModal({
                           {settings.theme === theme.id && <Check size={13} />}
                         </button>
                       ))}
+                      {desktopChoiceVisible && (
+                        <button
+                          type="button"
+                          className={`theme-choice theme-choice-desktop ${settings.theme === 'hyprland' ? 'active' : ''}`}
+                          data-theme-id="hyprland"
+                          onClick={() => onChange({ ...settings, theme: 'hyprland' })}
+                        >
+                          <span className="theme-choice-preview" style={desktopPreview ? { background: desktopPreview.background } : undefined}>
+                            <i style={desktopPreview ? { background: desktopPreview.surface } : undefined} />
+                            <b style={desktopPreview ? { background: desktopPreview.accent } : undefined} />
+                          </span>
+                          <span><strong>Desktop (Hyprland)</strong><small>Farben deines Desktops</small></span>
+                          {settings.theme === 'hyprland' && <Check size={13} />}
+                        </button>
+                      )}
                     </div>
+                    {desktopChoiceVisible && (
+                      <p className="theme-desktop-source" data-desktop-theme-source={desktopTheme?.source?.kind ?? 'none'}>
+                        {desktopTheme?.available && desktopTheme.source
+                          ? <><span>Erkannt:</span> <strong>{desktopTheme.source.label}</strong></>
+                          : <span>Kein Desktop-Farbschema gefunden. FaNotes folgt dem System.</span>}
+                      </p>
+                    )}
                   </SettingRow>
-                  <SettingRow title="Arbeitsflächen-Design" description="Dekoriert den Hintergrund dezent, ohne vom Inhalt abzulenken.">
+                  <SettingRow title="Arbeitsflächen-Design" keys={['workspaceBackground']} description="Dekoriert den Hintergrund dezent, ohne vom Inhalt abzulenken.">
                     <div className="segmented compact background-options">
                       {BACKGROUNDS.map((background) => (
                         <button type="button" key={background.id} className={settings.workspaceBackground === background.id ? 'active' : ''} onClick={() => update('workspaceBackground', background.id)}>
@@ -864,7 +1013,7 @@ export function SettingsModal({
                       ))}
                     </div>
                   </SettingRow>
-                  <SettingRow title="Akzentfarbe" description="Färbt Auswahl, Fokus und interaktive Elemente.">
+                  <SettingRow title="Akzentfarbe" keys={['accent']} description="Färbt Auswahl, Fokus und interaktive Elemente.">
                     <div className="color-swatches">
                       {ACCENTS.map((color) => (
                         <button
@@ -879,20 +1028,20 @@ export function SettingsModal({
                       <input aria-label="Eigene Akzentfarbe" type="color" value={settings.accent} onChange={(event) => update('accent', event.target.value)} />
                     </div>
                   </SettingRow>
-                  <SettingRow title="Zweite Akzentfarbe" description="Für Verläufe und mathematische Auszeichnungen.">
+                  <SettingRow title="Zweite Akzentfarbe" keys={['accentSecondary']} description="Für Verläufe und mathematische Auszeichnungen.">
                     <input className="color-input" type="color" value={settings.accentSecondary} onChange={(event) => update('accentSecondary', event.target.value)} />
                   </SettingRow>
-                  <SettingRow title="Kompakte Oberfläche" description="Mehr Inhalt auf kleineren Displays.">
+                  <SettingRow title="Kompakte Oberfläche" keys={['compactMode']} description="Mehr Inhalt auf kleineren Displays.">
                     <Toggle label="Kompakte Oberfläche" checked={settings.compactMode} onChange={(value) => update('compactMode', value)} />
                   </SettingRow>
-                  <SettingRow title="Glas-Effekte" description="Transparente Ebenen und weiche Unschärfe.">
+                  <SettingRow title="Glas-Effekte" keys={['glassEffects']} description="Transparente Ebenen und weiche Unschärfe.">
                     <Toggle label="Glas-Effekte" checked={settings.glassEffects} onChange={(value) => update('glassEffects', value)} />
                   </SettingRow>
                 </div>
 
                 <div id="settings-typography" className="setting-card">
                   <div className="setting-card-title"><Keyboard size={16} /><span>Typografie</span></div>
-                  <SettingRow title="Oberflächen-Schrift">
+                  <SettingRow title="Oberflächen-Schrift" keys={['uiFont']} description="Schrift der Menüs, Listen und Einstellungen.">
                     <select value={settings.uiFont} onChange={(event) => update('uiFont', event.target.value)}>
                       <option value="'DM Sans', ui-sans-serif, system-ui">DM Sans</option>
                       <option value="Inter, ui-sans-serif, system-ui">Inter / System</option>
@@ -901,7 +1050,7 @@ export function SettingsModal({
                       <option value="Atkinson Hyperlegible, ui-sans-serif, system-ui">Atkinson Hyperlegible</option>
                     </select>
                   </SettingRow>
-                  <SettingRow title="Editor-Schrift">
+                  <SettingRow title="Editor-Schrift" keys={['editorFont']} description="Schrift beim Schreiben von Markdown.">
                     <select value={settings.editorFont} onChange={(event) => update('editorFont', event.target.value)}>
                       <option value="'JetBrains Mono', ui-monospace, monospace">JetBrains Mono</option>
                       <option value="'Fira Code', ui-monospace, monospace">Fira Code</option>
@@ -909,9 +1058,9 @@ export function SettingsModal({
                       <option value="ui-monospace, SFMono-Regular, monospace">System Mono</option>
                     </select>
                   </SettingRow>
-                  <SettingRow title="Editor-Schriftgröße"><Range value={settings.editorFontSize} min={12} max={26} suffix=" px" onChange={(value) => update('editorFontSize', value)} /></SettingRow>
-                  <SettingRow title="KI-Vorschau-Schriftgröße"><Range value={settings.previewFontSize} min={13} max={28} suffix=" px" onChange={(value) => update('previewFontSize', value)} /></SettingRow>
-                  <SettingRow title="Zeilenhöhe"><Range value={settings.lineHeight} min={1.3} max={2.2} step={0.05} onChange={(value) => update('lineHeight', value)} /></SettingRow>
+                  <SettingRow title="Editor-Schriftgröße" keys={['editorFontSize']} description="Textgröße im Editor."><Range value={settings.editorFontSize} min={12} max={26} suffix=" px" onChange={(value) => update('editorFontSize', value)} /></SettingRow>
+                  <SettingRow title="KI-Vorschau-Schriftgröße" keys={['previewFontSize']} description="Textgröße der Vorschau und der KI-Ergebnisse."><Range value={settings.previewFontSize} min={13} max={28} suffix=" px" onChange={(value) => update('previewFontSize', value)} /></SettingRow>
+                  <SettingRow title="Zeilenhöhe" keys={['lineHeight']} description="Abstand zwischen den Textzeilen."><Range value={settings.lineHeight} min={1.3} max={2.2} step={0.05} onChange={(value) => update('lineHeight', value)} /></SettingRow>
                 </div>
               </>
             )}
@@ -921,29 +1070,30 @@ export function SettingsModal({
                 <div id="settings-editor" className="setting-card">
                   <div className="setting-card-title"><FileText size={16} /><span>Markdown-Arbeitsbereich</span></div>
                   <SettingRow title="Live-Ansicht" description="Markdown wird direkt auf der Seite bearbeitet und formatiert – ohne getrennte Vorschau."><span>Immer aktiv</span></SettingRow>
-                  <SettingRow title="Lesbare Zeilenlänge" description="Begrenzt lange Textzeilen für angenehmes Lesen.">
+                  <SettingRow title="Lesbare Zeilenlänge" keys={['readableLineLength']} description="Begrenzt lange Textzeilen für angenehmes Lesen.">
                     <Toggle label="Lesbare Zeilenlänge" checked={settings.readableLineLength} onChange={(value) => update('readableLineLength', value)} />
                   </SettingRow>
-                  <SettingRow title="Maximale Inhaltsbreite"><Range value={settings.contentWidth} min={560} max={1200} step={20} suffix=" px" onChange={(value) => update('contentWidth', value)} /></SettingRow>
-                  <SettingRow title="Zoom-Geschwindigkeit" description="Wie weit Strg+Mausrad oder Trackpad-Pinch das Blatt verändert. 1 ist langsam, 5 normal, 10 schnell.">
+                  <SettingRow title="Maximale Inhaltsbreite" keys={['contentWidth']} description="Breite der Textspalte im Editor."><Range value={settings.contentWidth} min={560} max={1200} step={20} suffix=" px" onChange={(value) => update('contentWidth', value)} /></SettingRow>
+                  <SettingRow title="Zoom-Geschwindigkeit" keys={['viewZoomSpeed']} description="Wie weit Strg+Mausrad oder Trackpad-Pinch das Blatt verändert. 1 ist langsam, 5 normal, 10 schnell.">
                     <Range value={settings.viewZoomSpeed ?? 5} min={1} max={10} onChange={(value) => update('viewZoomSpeed', value)} />
                   </SettingRow>
-                  <SettingRow title="Zoom-Limit" description="Wie weit du das Blatt hereinzoomen kannst. 50 % ist kaum näher, 325 % ist der bisherige Höchstwert, 600 % ist sehr nah.">
+                  <SettingRow title="Zoom-Limit" keys={['viewZoomMax']} description="Wie weit du das Blatt hereinzoomen kannst. 50 % ist kaum näher, 325 % ist der bisherige Höchstwert, 600 % ist sehr nah.">
                     <Range value={settings.viewZoomMax ?? 325} min={50} max={600} step={5} suffix=" %" onChange={(value) => update('viewZoomMax', value)} />
                   </SettingRow>
-                  <SettingRow title="Zeilennummern"><Toggle label="Zeilennummern" checked={settings.showLineNumbers} onChange={(value) => update('showLineNumbers', value)} /></SettingRow>
-                  <SettingRow title="Rechtschreibprüfung" description="Unterstreicht Tippfehler lokal rot und erkennt Deutsch, Englisch und Französisch automatisch, auch gemischt in einer Notiz. Mathematik und Code bleiben unberührt."><Toggle label="Rechtschreibprüfung" checked={settings.spellcheck} onChange={(value) => update('spellcheck', value)} /></SettingRow>
-                  <SettingRow title="Autokorrektur" description="Ersetzt einen eindeutigen Tippfehler, sobald du das Wort mit Leerzeichen, Satzzeichen oder Enter abschliesst. Rückschritt direkt danach stellt dein Wort wieder her; Rechtsklick oder Strg+. auf ein unterstrichenes Wort zeigt Vorschläge, „Ignorieren“ und „Zum Wörterbuch hinzufügen“."><Toggle label="Autokorrektur" checked={settings.autocorrect} onChange={(value) => update('autocorrect', value)} disabled={!settings.spellcheck} /></SettingRow>
-                  <SettingRow title="Wortzahl in Statusleiste"><Toggle label="Wortzahl" checked={settings.showWordCount} onChange={(value) => update('showWordCount', value)} /></SettingRow>
-                  <SettingRow title="Werkzeugleiste" description="Legt die Werkzeugleiste des Editors oben (horizontal) oder am linken Rand (vertikal) ab.">
+                  <SettingRow title="Zeilennummern" keys={['showLineNumbers']} description="Nummeriert die Zeilen am linken Rand des Editors."><Toggle label="Zeilennummern" checked={settings.showLineNumbers} onChange={(value) => update('showLineNumbers', value)} /></SettingRow>
+                  <SettingRow title="Rechtschreibprüfung" keys={['spellcheck']} description="Unterstreicht Tippfehler lokal rot und erkennt Deutsch, Englisch und Französisch automatisch, auch gemischt in einer Notiz. Mathematik und Code bleiben unberührt."><Toggle label="Rechtschreibprüfung" checked={settings.spellcheck} onChange={(value) => update('spellcheck', value)} /></SettingRow>
+                  <SettingRow title="Autokorrektur" keys={['autocorrect']} description="Ersetzt einen eindeutigen Tippfehler, sobald du das Wort mit Leerzeichen, Satzzeichen oder Enter abschliesst. Rückschritt direkt danach stellt dein Wort wieder her; Rechtsklick oder Strg+. auf ein unterstrichenes Wort zeigt Vorschläge, „Ignorieren“ und „Zum Wörterbuch hinzufügen“."><Toggle label="Autokorrektur" checked={settings.autocorrect} onChange={(value) => update('autocorrect', value)} disabled={!settings.spellcheck} /></SettingRow>
+                  <SettingRow title="Wortzahl in Statusleiste" keys={['showWordCount']} description="Zeigt Wörter und Zeichen unten in der Statusleiste."><Toggle label="Wortzahl" checked={settings.showWordCount} onChange={(value) => update('showWordCount', value)} /></SettingRow>
+                  <SettingRow title="Werkzeugleiste" keys={['toolbarPosition']} description="Legt die Werkzeugleiste des Editors oben (horizontal) oder am linken Rand (vertikal) ab.">
                     <select aria-label="Werkzeugleiste" value={settings.toolbarPosition === 'side' ? 'side' : 'top'} onChange={(event) => update('toolbarPosition', event.target.value === 'side' ? 'side' : 'top')}>
                       <option value="top">Oben (horizontal)</option>
                       <option value="side">Seitlich (vertikal)</option>
                     </select>
                   </SettingRow>
-                  <SettingRow title="Markdown-Tasten ausblenden" description="Blendet in der Werkzeugleiste alle Schaltflächen aus, die du auch einfach tippen kannst: Fett, Kursiv, Überschriften, Listen, Zitat, Code und Link."><Toggle label="Markdown-Tasten ausblenden" checked={Boolean(settings.hideMarkdownKeyButtons)} onChange={(value) => update('hideMarkdownKeyButtons', value)} /></SettingRow>
-                  <SettingRow title="Gliederung anzeigen"><Toggle label="Gliederung" checked={settings.showOutline} onChange={(value) => update('showOutline', value)} /></SettingRow>
+                  <SettingRow title="Markdown-Tasten ausblenden" keys={['hideMarkdownKeyButtons']} description="Blendet in der Werkzeugleiste alle Schaltflächen aus, die du auch einfach tippen kannst: Fett, Kursiv, Überschriften, Listen, Zitat, Code und Link."><Toggle label="Markdown-Tasten ausblenden" checked={Boolean(settings.hideMarkdownKeyButtons)} onChange={(value) => update('hideMarkdownKeyButtons', value)} /></SettingRow>
+                  <SettingRow title="Gliederung anzeigen" keys={['showOutline']} description="Zeigt die Überschriften der Notiz als Gliederung."><Toggle label="Gliederung" checked={settings.showOutline} onChange={(value) => update('showOutline', value)} /></SettingRow>
                 </div>
+                <PersonalDictionarySection />
               </>
             )}
 
@@ -971,7 +1121,7 @@ export function SettingsModal({
                 </div>}
                 <div id="settings-tablet" className="setting-card">
                   <div className="setting-card-title"><Brush size={16} /><span>Grafiktablett</span></div>
-                  <SettingRow title="Papier" description="Standard für neue Notizen. Jede Notiz kann ihren Hintergrund selbst wählen.">
+                  <SettingRow title="Papier" keys={['paperStyle']} description="Standard für neue Notizen. Jede Notiz kann ihren Hintergrund selbst wählen.">
                     <select value={settings.paperStyle} onChange={(event) => update('paperStyle', event.target.value as AppSettings['paperStyle'])}>
                       <option value="blank">Leer</option>
                       <option value="dots">Gepunktet</option>
@@ -981,7 +1131,7 @@ export function SettingsModal({
                       <option value="millimeter">Millimeterpapier</option>
                     </select>
                   </SettingRow>
-                  <SettingRow title="Kästchengrösse" description="Seitenlänge der Quadrate auf Häuschen- und Kariertpapier. Automatisch behält Häuschen bei 5 mm und Kariert bei 7,5 mm.">
+                  <SettingRow title="Kästchengrösse" keys={['paperSquareMm']} description="Seitenlänge der Quadrate auf Häuschen- und Kariertpapier. Automatisch behält Häuschen bei 5 mm und Kariert bei 7,5 mm.">
                     <div className="range-setting">
                       <input
                         type="range"
@@ -995,10 +1145,10 @@ export function SettingsModal({
                       <output>{paperSquareSizeLabel(settings.paperSquareMm)}</output>
                     </div>
                   </SettingRow>
-                  <SettingRow title="Stiftfarbe"><input className="color-input" type="color" value={settings.penColor} onChange={(event) => update('penColor', event.target.value)} /></SettingRow>
-                  <SettingRow title="Stiftbreite"><Range value={settings.penWidth} min={1} max={18} step={0.5} suffix=" px" onChange={(value) => update('penWidth', value)} /></SettingRow>
-                  <SettingRow title="Druckempfindlichkeit" description="Nutzt den Druckwert deines Stifts."><Toggle label="Druckempfindlichkeit" checked={settings.pressureEnabled} onChange={(value) => update('pressureEnabled', value)} /></SettingRow>
-                  <SettingRow title="Nur Stift" description="Im Handschriftmodus schreiben nur echte Stifte (pointerType pen). Finger, Handfläche und Maus zeichnen nicht. Ein Finger verschiebt das Blatt. Zoom und Tasten bleiben nutzbar. Unter Windows standardmäßig an."><Toggle label="Nur Stift" checked={settings.penOnly} onChange={(value) => update('penOnly', value)} /></SettingRow>
+                  <SettingRow title="Stiftfarbe" keys={['penColor']} description="Farbe für neue Striche."><input className="color-input" type="color" value={settings.penColor} onChange={(event) => update('penColor', event.target.value)} /></SettingRow>
+                  <SettingRow title="Stiftbreite" keys={['penWidth']} description="Strichstärke für neue Striche."><Range value={settings.penWidth} min={1} max={18} step={0.5} suffix=" px" onChange={(value) => update('penWidth', value)} /></SettingRow>
+                  <SettingRow title="Druckempfindlichkeit" keys={['pressureEnabled']} description="Nutzt den Druckwert deines Stifts."><Toggle label="Druckempfindlichkeit" checked={settings.pressureEnabled} onChange={(value) => update('pressureEnabled', value)} /></SettingRow>
+                  <SettingRow title="Nur Stift" keys={['penOnly']} description="Im Handschriftmodus schreiben nur echte Stifte (pointerType pen). Finger, Handfläche und Maus zeichnen nicht. Ein Finger verschiebt das Blatt. Zoom und Tasten bleiben nutzbar. Unter Windows standardmäßig an."><Toggle label="Nur Stift" checked={settings.penOnly} onChange={(value) => update('penOnly', value)} /></SettingRow>
                   <div id="settings-tablet-buttons" className="tablet-button-map">
                     <p className="tablet-button-note">Belegt die Tasten, die FaNotes vom Stift und vom Tablett wirklich empfängt. ExpressKeys, die nur der Wacom-Treiber sieht, stellst du weiter in Wacom Center ein.</p>
                     {(['pen', 'tablet'] as const).map((group) => (
@@ -1030,22 +1180,22 @@ export function SettingsModal({
                       </div>
                     ))}
                   </div>
-                  <SettingRow title="Strichglättung"><Range value={settings.smoothing} min={0} max={1} step={0.05} onChange={(value) => update('smoothing', value)} /></SettingRow>
+                  <SettingRow title="Strichglättung" keys={['smoothing']} description="Glättet zittrige Striche; 0 lässt die Linie unverändert."><Range value={settings.smoothing} min={0} max={1} step={0.05} onChange={(value) => update('smoothing', value)} /></SettingRow>
                   {!isWeb && (
-                    <SettingRow title="Handschrift verschönern" description="Glättet fertige Handschrift behutsam: Ecken, Punkte und Strichenden bleiben, Zeilen werden leicht begradigt, auf die Papierlinie gesetzt und die Buchstabenhöhe angeglichen. Zeichnungen, Mathe, Formen und Textmarker bleiben unberührt. Jeder Schritt lässt sich mit Strg+Z rückgängig machen (Verschönern rückgängig).">
+                    <SettingRow title="Handschrift verschönern" keys={['beautifyHandwriting']} description="Glättet fertige Handschrift behutsam: Ecken, Punkte und Strichenden bleiben, Zeilen werden leicht begradigt, auf die Papierlinie gesetzt und die Buchstabenhöhe angeglichen. Zeichnungen, Mathe, Formen und Textmarker bleiben unberührt. Jeder Schritt lässt sich mit Strg+Z rückgängig machen (Verschönern rückgängig).">
                       <Toggle label="Handschrift verschönern" checked={settings.beautifyHandwriting === true} onChange={(value) => update('beautifyHandwriting', value)} />
                     </SettingRow>
                   )}
                   {!isWeb && settings.beautifyHandwriting === true && (
-                    <SettingRow title="Stärke der Verschönerung" description="Dezent verändert kaum etwas; Mittel glättet und richtet etwas deutlicher aus.">
+                    <SettingRow title="Stärke der Verschönerung" keys={['beautifyStrength']} description="Dezent verändert kaum etwas; Mittel glättet und richtet etwas deutlicher aus.">
                       <select aria-label="Stärke der Verschönerung" value={settings.beautifyStrength === 'medium' ? 'medium' : 'subtle'} onChange={(event) => update('beautifyStrength', event.target.value === 'medium' ? 'medium' : 'subtle')}>
                         <option value="subtle">Dezent</option>
                         <option value="medium">Mittel</option>
                       </select>
                     </SettingRow>
                   )}
-                  <SettingRow title="Durchkritzel-Empfindlichkeit" description="Niedrig verlangt mehr Überkreuzungen; hoch löscht schon nach einem kürzeren, eindeutigen Durchkritzeln."><Range value={settings.scribbleEraseSensitivity} min={0} max={100} step={5} suffix=" %" onChange={(value) => update('scribbleEraseSensitivity', value)} /></SettingRow>
-                  <SettingRow title="Form-Erkennung" description="Wie bereitwillig Stillhalten eine Linie, einen Kreis oder ein Vieleck glättet. Niedrig nur bei sehr klaren Figuren; hoch früher und auch bei unsaubereren Strichen."><Range value={settings.shapeSnapSensitivity ?? 50} min={0} max={100} step={5} suffix=" %" onChange={(value) => update('shapeSnapSensitivity', value)} /></SettingRow>
+                  <SettingRow title="Durchkritzel-Empfindlichkeit" keys={['scribbleEraseSensitivity']} description="Niedrig verlangt mehr Überkreuzungen; hoch löscht schon nach einem kürzeren, eindeutigen Durchkritzeln."><Range value={settings.scribbleEraseSensitivity} min={0} max={100} step={5} suffix=" %" onChange={(value) => update('scribbleEraseSensitivity', value)} /></SettingRow>
+                  <SettingRow title="Form-Erkennung" keys={['shapeSnapSensitivity']} description="Wie bereitwillig Stillhalten eine Linie, einen Kreis oder ein Vieleck glättet. Niedrig nur bei sehr klaren Figuren; hoch früher und auch bei unsaubereren Strichen."><Range value={settings.shapeSnapSensitivity ?? 50} min={0} max={100} step={5} suffix=" %" onChange={(value) => update('shapeSnapSensitivity', value)} /></SettingRow>
                   <SettingRow
                     title="Alte Notizen auf den aktuellen Standard"
                     description="Bringt vorhandene Handschrift auf die aktuelle scharfe HiDPI-Anzeige. Markdown, Tinte, Arbeitsblätter und Seitenstatistik bleiben erhalten. Es wird zuerst eine Kopie geprüft, bevor die Notiz ersetzt wird."
@@ -1125,23 +1275,23 @@ export function SettingsModal({
                 </div>
                 <div id="settings-recognition" className="setting-card">
                   <div className="setting-card-title"><Sparkles size={16} /><span>Handschrifterkennung</span></div>
-                  <SettingRow title="Erkennungsmodus" description="Automatisch vergleicht Text- und Mathematikerkennung und merkt sich unklare Fälle.">
+                  <SettingRow title="Erkennungsmodus" keys={['recognitionMode']} description="Automatisch vergleicht Text- und Mathematikerkennung und merkt sich unklare Fälle.">
                     <div className="segmented compact"><button type="button" className={settings.recognitionMode === 'auto' ? 'active' : ''} onClick={() => update('recognitionMode', 'auto')}>Automatisch</button><button type="button" className={settings.recognitionMode === 'text' ? 'active' : ''} onClick={() => onChange({ ...settings, recognitionMode: 'text', lastRecognitionMode: 'text' })}>Text</button><button type="button" className={settings.recognitionMode === 'math' ? 'active' : ''} onClick={() => onChange({ ...settings, recognitionMode: 'math', lastRecognitionMode: 'math' })}>Mathematik</button></div>
                   </SettingRow>
-                  <SettingRow title="Textsprache" description="Steuert Wörter und Buchstabenfolgen. Die Desktop-Stifterkennung liest Deutsch und Englisch; Französisch nutzt das englische Sprachmodell.">
+                  <SettingRow title="Textsprache" keys={['recognitionLanguage']} description="Steuert Wörter und Buchstabenfolgen. Die Desktop-Stifterkennung liest Deutsch und Englisch; Französisch nutzt das englische Sprachmodell.">
                     <div className="segmented compact">
                       <button type="button" className={settings.recognitionLanguage === 'de' ? 'active' : ''} onClick={() => update('recognitionLanguage', 'de')}>Deutsch</button>
                       <button type="button" className={settings.recognitionLanguage === 'en' ? 'active' : ''} onClick={() => update('recognitionLanguage', 'en')}>Englisch</button>
                       <button type="button" className={settings.recognitionLanguage === 'fr' ? 'active' : ''} onClick={() => update('recognitionLanguage', 'fr')}>Französisch</button>
                     </div>
                   </SettingRow>
-                  <SettingRow title="Randtranskript" description="Nach dem Schreiben steht die unsichtbare Erkennung am Rand. Ein Wort antippen korrigiert es, die Tinte bleibt.">
+                  <SettingRow title="Randtranskript" keys={['marginTranscript']} description="Nach dem Schreiben steht die unsichtbare Erkennung am Rand. Ein Wort antippen korrigiert es, die Tinte bleibt.">
                     <button type="button" className={`toggle ${settings.marginTranscript ? 'is-on' : ''}`} role="switch" aria-checked={settings.marginTranscript} aria-label="Randtranskript" onClick={() => update('marginTranscript', !settings.marginTranscript)}><span /></button>
                   </SettingRow>
                   <SettingRow title="Lokales Kontextlernen" description="Bestätigte Konvertierungen erweitern lokal den Wortschatz. Ab acht Zeilen passt die Desktop-App Stiftbreite, Neigung und Grösse an die eigene Schrift an."><span>Automatisch aktiv</span></SettingRow>
                   {!isWeb && <div id="settings-ink-personal"><InkPersonalizationCard /></div>}
-                  <SettingRow title="Unsichtbarer Suchindex" description="Nur aktiv, wenn „Handschrift zu Text“ unter Experimentell eingeschaltet ist. Die Seite bleibt Handschrift; die Vault-Suche nutzt dann im Hintergrund eine lokale Transkription."><span>{settings.experimentalHandwritingToText ? 'Lokal aktiv' : 'Experimentell aus'}</span></SettingRow>
-                  <SettingRow title="Zeichnung nach Einfügen behalten"><Toggle label="Zeichnung behalten" checked={settings.keepDrawingAfterInsert} onChange={(value) => update('keepDrawingAfterInsert', value)} /></SettingRow>
+                  <SettingRow title="Unsichtbarer Suchindex" keys={['experimentalHandwritingToText']} description="Nur aktiv, wenn „Handschrift zu Text“ unter Experimentell eingeschaltet ist. Die Seite bleibt Handschrift; die Vault-Suche nutzt dann im Hintergrund eine lokale Transkription."><span>{settings.experimentalHandwritingToText ? 'Lokal aktiv' : 'Experimentell aus'}</span></SettingRow>
+                  <SettingRow title="Zeichnung nach Einfügen behalten" keys={['keepDrawingAfterInsert']} description="Behält die Handschrift, nachdem der erkannte Text eingefügt wurde."><Toggle label="Zeichnung behalten" checked={settings.keepDrawingAfterInsert} onChange={(value) => update('keepDrawingAfterInsert', value)} /></SettingRow>
                   {!isWeb && <div id="settings-enhanced-math">
                     <SettingRow
                       title="Präzises Formelmodell"
@@ -1249,6 +1399,7 @@ export function SettingsModal({
                   <div className="vault-path"><code>{vaultPath}</code><button type="button" className="secondary-button" onClick={onSelectVault}>{isWeb ? 'Vault neu laden' : 'Ordner wechseln'}</button></div>
                   <p>{isWeb ? 'Notizen, Handschrift und Arbeitsblätter werden dauerhaft im privaten Browser-Speicher dieses Geräts abgelegt. Einzelne Notizen kannst du über die Download-Schaltfläche als Markdown exportieren.' : 'Alle Notizen sind normale Markdown-Dateien. Du kannst den Ordner jederzeit mit Git, Syncthing oder deinem NAS synchronisieren.'}</p>
                 </div>
+                {!isWeb && <OsSearchSettingsSection settings={settings} update={update} />}
                 <div id="settings-onenote" className="setting-card onenote-import-card">
                   <div className="setting-card-title"><NotebookTabs size={16} /><span>Microsoft OneNote Import</span><small className="settings-feature-badge">Seiten wählen</small></div>
                   <div className="onenote-import-intro">
@@ -1304,11 +1455,12 @@ export function SettingsModal({
                   {backupState.error && backupNotice?.text !== backupState.error && <div className="backup-notice is-error" role="alert"><TriangleAlert size={14} /><span>{backupState.error}</span></div>}
                 </div>}
                 <div id="settings-note-backup" className="setting-card">
-                  <div className="setting-card-title"><ShieldCheck size={16} /><span>Notiz-Backup</span><small className="settings-feature-badge">Experimentell</small></div>
                   <SettingRow
                     title="Notiz-Backup"
+                    keys={['experimentalNoteBackup']}
                     description="Zeigt oben in der Notizleiste Backup. Die aktuelle Notiz lässt sich so sichern, wie sie gerade ist, und später wiederherstellen. Standard aus. Der automatische Versionsverlauf bleibt unabhängig davon."
                   >
+                    <small className="settings-feature-badge">Experimentell</small>
                     <Toggle
                       label="Notiz-Backup"
                       checked={settings.experimentalNoteBackup}
@@ -1318,18 +1470,23 @@ export function SettingsModal({
                 </div>
                 <div id="settings-files" className="setting-card">
                   <div className="setting-card-title"><SlidersHorizontal size={16} /><span>Dateiverhalten</span></div>
-                  <SettingRow title="Automatisch speichern"><Range value={settings.autosaveDelay} min={250} max={3000} step={250} suffix=" ms" onChange={(value) => update('autosaveDelay', value)} /></SettingRow>
-                  <SettingRow title="Standardordner"><input value={settings.defaultFolder} placeholder="z. B. Eingang" onChange={(event) => update('defaultFolder', event.target.value)} /></SettingRow>
-                  <SettingRow title="Tagesnotizen"><input value={settings.dailyNotesFolder} placeholder="Tagesnotizen" onChange={(event) => update('dailyNotesFolder', event.target.value)} /></SettingRow>
-                  <SettingRow title="Datumsformat"><input value={settings.dateFormat} placeholder="YYYY-MM-DD" onChange={(event) => update('dateFormat', event.target.value)} /></SettingRow>
+                  <SettingRow title="Automatisch speichern" keys={['autosaveDelay']} description="Wartezeit nach der letzten Eingabe, bevor gespeichert wird."><Range value={settings.autosaveDelay} min={250} max={3000} step={250} suffix=" ms" onChange={(value) => update('autosaveDelay', value)} /></SettingRow>
+                  <SettingRow title="Standardordner" keys={['defaultFolder']} description="Ordner, in dem neue Notizen landen."><input value={settings.defaultFolder} placeholder="z. B. Eingang" onChange={(event) => update('defaultFolder', event.target.value)} /></SettingRow>
+                  <SettingRow title="Tagesnotizen" keys={['dailyNotesFolder']} description="Ordner für die täglichen Notizen."><input value={settings.dailyNotesFolder} placeholder="Tagesnotizen" onChange={(event) => update('dailyNotesFolder', event.target.value)} /></SettingRow>
+                  <SettingRow title="Datumsformat" keys={['dateFormat']} description="Format für Tagesnotizen, zum Beispiel YYYY-MM-DD."><input value={settings.dateFormat} placeholder="YYYY-MM-DD" onChange={(event) => update('dateFormat', event.target.value)} /></SettingRow>
                 </div>
               </>
             )}
 
             {active === 'sync' && (
               syncEngine && syncState
-                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} onOpenConflicts={() => setActive('conflicts')} />
-                : <div className="setting-card"><div className="setting-card-title"><Cloud size={16} /><span>Sync</span></div><div className="setting-row"><div className="setting-copy"><span>Sync steht in dieser Umgebung nicht zur Verfügung.</span></div></div></div>
+                ? <SyncSettingsSection engine={syncEngine} syncState={syncState} settings={settings} update={update} platform={platform} onOpenConflicts={() => setActive('conflicts')} onChange={onChange} profilePort={profilePort} profileOrigin={profileOrigin} />
+                : (
+                  <>
+                    <div className="setting-card"><div className="setting-card-title"><Cloud size={16} /><span>Konto & Sync</span></div><div className="setting-row"><div className="setting-copy"><span>Sync steht in dieser Umgebung nicht zur Verfügung.</span></div></div></div>
+                    <ProfileSettingsCard settings={settings} onChange={onChange} port={profilePort} origin={profileOrigin} account={null} />
+                  </>
+                )
             )}
 
             {active === 'mcp' && <McpSettingsSection settings={settings} update={update} />}
@@ -1348,10 +1505,6 @@ export function SettingsModal({
 
             {active === 'senddata' && !isWeb && (
               <DiagnosticsCard settings={settings} update={update} />
-            )}
-
-            {active === 'profile' && (
-              <ProfileSettingsCard settings={settings} onChange={onChange} port={profilePort} origin={profileOrigin} />
             )}
 
             {active === 'share' && (
@@ -1386,8 +1539,8 @@ export function SettingsModal({
                 </div>
                 <div id="settings-addon-source" className="setting-card">
                   <div className="setting-card-title"><Puzzle size={16} /><span>Quelle & Updates</span></div>
-                  <SettingRow title="Add-on-Quelle" description="GitHub-Repository als besitzer/repo, optional #branch, oder https-Adresse einer index.json."><input data-i18n-ignore type="text" value={settings.addonSource} placeholder="Nikoheld/FaNotes-Addons#main" spellCheck={false} onChange={(event) => update('addonSource', event.target.value)} /></SettingRow>
-                  <SettingRow title="Automatisch aktualisieren" description="Installierte Add-ons beim Start auf neue Versionen im Repository prüfen und still aktualisieren."><Toggle label="Add-ons automatisch aktualisieren" checked={settings.addonsAutoUpdate} onChange={(value) => update('addonsAutoUpdate', value)} /></SettingRow>
+                  <SettingRow title="Add-on-Quelle" keys={['addonSource']} description="GitHub-Repository als besitzer/repo, optional #branch, oder https-Adresse einer index.json."><input data-i18n-ignore type="text" value={settings.addonSource} placeholder="Nikoheld/FaNotes-Addons#main" spellCheck={false} onChange={(event) => update('addonSource', event.target.value)} /></SettingRow>
+                  <SettingRow title="Automatisch aktualisieren" keys={['addonsAutoUpdate']} description="Installierte Add-ons beim Start auf neue Versionen im Repository prüfen und still aktualisieren."><Toggle label="Add-ons automatisch aktualisieren" checked={settings.addonsAutoUpdate} onChange={(value) => update('addonsAutoUpdate', value)} /></SettingRow>
                 </div>
               </>
             )}
@@ -1465,6 +1618,16 @@ export function SettingsModal({
                   </div>
                 )}
 
+                {updateState.installedFault && !updateState.rolledBack && (
+                  <div className="update-rollback-note" role="alert">
+                    <div className="setting-import-status is-error">
+                      <X size={15} />
+                      <span><strong>FaNotes {updateState.installedFault.version} wurde installiert, hat den Start-Test aber nicht bestanden.</strong> Die bisherige Version konnte nicht wiederhergestellt werden. Installiere FaNotes bei Problemen neu von der Download-Seite.</span>
+                    </div>
+                    <small>Details stehen im Update-Protokoll unter updates/install.log.</small>
+                  </div>
+                )}
+
                 {updateState.rolledBack && (
                   <div className="update-rollback-note" role="alert">
                     <div className="setting-import-status is-error">
@@ -1501,17 +1664,17 @@ export function SettingsModal({
                     <SettingRow title="Automatische Web-Updates" description="Neue FaNotes-Versionen werden im Hintergrund vorgeladen und beim nächsten Öffnen aktiv."><span>Immer aktiv</span></SettingRow>
                     <SettingRow title="Offline verfügbar" description="Die installierbare Web-App behält Oberfläche, Schriften, Mathematik und Erkennungsengine sicher im lokalen Cache."><span>Service Worker</span></SettingRow>
                   </> : <>
-                    <SettingRow title="Update-Kanal" description={updateChannelCopy(settings.updateChannel).description}>
+                    <SettingRow title="Update-Kanal" keys={['updateChannel']} description={updateChannelCopy(settings.updateChannel).description}>
                       <select id="settings-update-channel" value={settings.updateChannel} disabled={updateState.status === 'downloading' || updateState.status === 'installing'} onChange={(event) => update('updateChannel', event.target.value as AppSettings['updateChannel'])}>
                         <option value="stable">Stable · empfohlen</option>
                         <option value="beta">Beta · neue Funktionen früher</option>
                         <option value="nightly">Nightly · jeder Commit</option>
                       </select>
                     </SettingRow>
-                    <SettingRow title="Automatisch nach Updates suchen" description={updateChannelCopy(settings.updateChannel).auto}><Toggle label="Automatisch nach Updates suchen" checked={settings.autoCheckUpdates} onChange={(value) => update('autoCheckUpdates', value)} /></SettingRow>
-                    <SettingRow title="Updates automatisch herunterladen" description="Lädt geprüfte Updates sofort im Hintergrund (bevorzugt nur geänderte Blöcke) und setzt abgebrochene Übertragungen fort – ohne Popup und ohne Unterbrechung."><Toggle label="Updates automatisch herunterladen" checked={settings.autoDownloadUpdates} onChange={(value) => update('autoDownloadUpdates', value)} /></SettingRow>
-                    <SettingRow title="Automatisch installieren" description="Installiert ein fertig geprüftes Update nahtlos: beim Beenden nach dem Speichern aller Notizen, oder still beim nächsten Start, wenn der Download schon abgeschlossen war."><Toggle label="Update automatisch installieren" checked={settings.installUpdatesOnQuit} onChange={(value) => update('installUpdatesOnQuit', value)} /></SettingRow>
-                    <SettingRow title="Updates im Hintergrund installieren" description={backgroundUpdateDescription(updateState)}>
+                    <SettingRow title="Automatisch nach Updates suchen" keys={['autoCheckUpdates']} description={updateChannelCopy(settings.updateChannel).auto}><Toggle label="Automatisch nach Updates suchen" checked={settings.autoCheckUpdates} onChange={(value) => update('autoCheckUpdates', value)} /></SettingRow>
+                    <SettingRow title="Updates automatisch herunterladen" keys={['autoDownloadUpdates']} description="Lädt geprüfte Updates sofort im Hintergrund (bevorzugt nur geänderte Blöcke) und setzt abgebrochene Übertragungen fort – ohne Popup und ohne Unterbrechung."><Toggle label="Updates automatisch herunterladen" checked={settings.autoDownloadUpdates} onChange={(value) => update('autoDownloadUpdates', value)} /></SettingRow>
+                    <SettingRow title="Automatisch installieren" keys={['installUpdatesOnQuit']} description="Installiert ein fertig geprüftes Update nahtlos: beim Beenden nach dem Speichern aller Notizen, oder still beim nächsten Start, wenn der Download schon abgeschlossen war."><Toggle label="Update automatisch installieren" checked={settings.installUpdatesOnQuit} onChange={(value) => update('installUpdatesOnQuit', value)} /></SettingRow>
+                    <SettingRow title="Updates im Hintergrund installieren" keys={['backgroundUpdates']} description={backgroundUpdateDescription(updateState)}>
                       <Toggle
                         label="Updates im Hintergrund installieren"
                         checked={settings.backgroundUpdates && updateState.background?.supported !== false}
@@ -1564,9 +1727,9 @@ export function SettingsModal({
             {active === 'accessibility' && (
               <div id="settings-comfort" className="setting-card">
                 <div className="setting-card-title"><Accessibility size={16} /><span>Komfort & Fokus</span></div>
-                <SettingRow title="Bewegung reduzieren" description="Deaktiviert dekorative Übergänge und Animationen. Ohne Haken gilt die Einstellung des Betriebssystems."><Toggle label="Bewegung reduzieren" checked={settings.reduceMotion} onChange={(value) => update('reduceMotion', value)} /></SettingRow>
-                <SettingRow title="Seitenleiste"><Range value={settings.sidebarWidth} min={210} max={430} step={10} suffix=" px" onChange={(value) => update('sidebarWidth', value)} /></SettingRow>
-                <SettingRow title="Informationsleiste"><Range value={settings.rightPanelWidth} min={220} max={430} step={10} suffix=" px" onChange={(value) => update('rightPanelWidth', value)} /></SettingRow>
+                <SettingRow title="Bewegung reduzieren" keys={['reduceMotion']} description="Deaktiviert dekorative Übergänge und Animationen. Ohne Haken gilt die Einstellung des Betriebssystems."><Toggle label="Bewegung reduzieren" checked={settings.reduceMotion} onChange={(value) => update('reduceMotion', value)} /></SettingRow>
+                <SettingRow title="Seitenleiste" keys={['sidebarWidth']} description="Breite der linken Dateiliste."><Range value={settings.sidebarWidth} min={210} max={430} step={10} suffix=" px" onChange={(value) => update('sidebarWidth', value)} /></SettingRow>
+                <SettingRow title="Informationsleiste" keys={['rightPanelWidth']} description="Breite der rechten Leiste."><Range value={settings.rightPanelWidth} min={220} max={430} step={10} suffix=" px" onChange={(value) => update('rightPanelWidth', value)} /></SettingRow>
               </div>
             )}
 
@@ -1706,7 +1869,7 @@ export function SettingsModal({
                 <div id="settings-resources" className="setting-card">
                   <div className="setting-card-title"><Cpu size={16} /><span>RAM & Leistung</span></div>
                   {!isWeb ? (
-                    <SettingRow title="RAM-Limit pro Renderer" description="Begrenzt den JavaScript-Heap jedes Renderer-Prozesses. ONNX/WASM und Grafikdaten benötigen zusätzlich eigenen Speicher; zu kleine Werte können grosse Seiten abbrechen.">
+                    <SettingRow title="RAM-Limit pro Renderer" keys={['memoryBudgetMb']} description="Begrenzt den JavaScript-Heap jedes Renderer-Prozesses. ONNX/WASM und Grafikdaten benötigen zusätzlich eigenen Speicher; zu kleine Werte können grosse Seiten abbrechen.">
                       <select value={settings.memoryBudgetMb} onChange={(event) => update('memoryBudgetMb', Number(event.target.value))}>
                         <option value={0}>Automatisch</option>
                         <option value={1536}>1,5 GB</option>
@@ -1720,7 +1883,7 @@ export function SettingsModal({
                   ) : (
                     <SettingRow title="RAM-Limit" description="Im Web bestimmt der Browser das Prozesslimit. Die Modellhaltezeit unten steuert weiterhin, wie schnell FaNotes den grossen OCR-Speicher freigibt."><span>Vom Browser verwaltet</span></SettingRow>
                   )}
-                  <SettingRow title="OCR-Rechenkerne" description={isWeb ? 'Begrenzt die CPU-Threads der lokalen WASM-Erkennung. Im Browser verwendet FaNotes maximal zwei Kerne.' : 'Begrenzt die CPU-Threads der nativen ONNX-Erkennung. Automatisch nutzt höchstens die Hälfte der logischen Kerne und maximal vier.'}>
+                  <SettingRow title="OCR-Rechenkerne" keys={['ocrThreadLimit']} description={isWeb ? 'Begrenzt die CPU-Threads der lokalen WASM-Erkennung. Im Browser verwendet FaNotes maximal zwei Kerne.' : 'Begrenzt die CPU-Threads der nativen ONNX-Erkennung. Automatisch nutzt höchstens die Hälfte der logischen Kerne und maximal vier.'}>
                     <select value={settings.ocrThreadLimit} onChange={(event) => update('ocrThreadLimit', Number(event.target.value))}>
                       <option value={0}>Automatisch</option>
                       <option value={1}>1 Kern · sparsam</option>
@@ -1729,13 +1892,13 @@ export function SettingsModal({
                       <option value={4}>4 Kerne · schnell</option>
                     </select>
                   </SettingRow>
-                  {!isWeb && <SettingRow title="Desktop-Erkennungsmodell" description="Rückfallebene ohne NPU. Kompakt ist das schnelle 21-MB-Zeilenmodell. Erweitert ergänzt schwierige Zeilen mit dem Kontextmodell.">
+                  {!isWeb && <SettingRow title="Desktop-Erkennungsmodell" keys={['desktopOcrModel']} description="Rückfallebene ohne NPU. Kompakt ist das schnelle 21-MB-Zeilenmodell. Erweitert ergänzt schwierige Zeilen mit dem Kontextmodell.">
                     <select value={settings.desktopOcrModel} onChange={(event) => update('desktopOcrModel', event.target.value as AppSettings['desktopOcrModel'])}>
                       <option value="compact">Kompakt · weniger RAM</option>
                       <option value="extended">Erweitert · ohne NPU</option>
                     </select>
                   </SettingRow>}
-                  <SettingRow title="OCR-Modell im RAM behalten" description="Kürzere Zeiten geben den grossen lokalen Erkennungsworker früher frei; die nächste Konvertierung muss das Modell dann neu laden.">
+                  <SettingRow title="OCR-Modell im RAM behalten" keys={['ocrModelKeepAliveSeconds']} description="Kürzere Zeiten geben den grossen lokalen Erkennungsworker früher frei; die nächste Konvertierung muss das Modell dann neu laden.">
                     <select value={settings.ocrModelKeepAliveSeconds} onChange={(event) => update('ocrModelKeepAliveSeconds', Number(event.target.value))}>
                       <option value={0}>Nach der Konvertierung freigeben</option>
                       <option value={30}>30 Sekunden</option>
@@ -1744,7 +1907,7 @@ export function SettingsModal({
                       <option value={600}>10 Minuten</option>
                     </select>
                   </SettingRow>
-                  {!isWeb && <SettingRow title="Parallele Hintergrundaufgaben" description="Begrenzt gleichzeitige Vault- und Dateisystemarbeiten. Ein kleiner Wert reduziert Lastspitzen, kann grosse Ordner aber langsamer aktualisieren.">
+                  {!isWeb && <SettingRow title="Parallele Hintergrundaufgaben" keys={['backgroundTaskLimit']} description="Begrenzt gleichzeitige Vault- und Dateisystemarbeiten. Ein kleiner Wert reduziert Lastspitzen, kann grosse Ordner aber langsamer aktualisieren.">
                     <select value={settings.backgroundTaskLimit} onChange={(event) => update('backgroundTaskLimit', Number(event.target.value))}>
                       <option value={0}>Automatisch</option>
                       <option value={1}>1 Aufgabe</option>
@@ -1802,6 +1965,7 @@ export function SettingsModal({
           <footer><span><Check size={14} /> Änderungen werden automatisch lokal gespeichert.</span><button type="button" className="primary-button" onClick={onClose}>Fertig</button></footer>
         </div>
       </section>
+      </SettingsResetContext.Provider>
     </div>
   )
 }

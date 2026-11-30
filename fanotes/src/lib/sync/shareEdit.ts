@@ -7,6 +7,7 @@ import type { NoteTextField } from '../noteTextField'
 import {
   shareApiUrl,
   type ShareInk,
+  type ShareNoteExtras,
   type SharePayload,
   type SharePort,
   type ShareTextField,
@@ -36,7 +37,10 @@ export type PlacedShareFile = {
   content: string
   ink?: ShareInk
   textFields?: ShareTextField[]
-}
+} & ShareNoteExtras
+
+/** The extension a joiner's copy of a shared note gets: a PDF note stays a PDF, a picture becomes a note holding it. */
+const placedExtension = (type: ShareNoteExtras['type']) => (type === 'pdf' ? '.pdf' : type === 'handwriting' ? '.famd' : '.md')
 
 export type ShareOpenFolder = {
   step: 'folder'
@@ -69,6 +73,16 @@ const joinVault = (folder: string, path: string) => {
 }
 
 /** The first screen after FaNotes opens an editable share. */
+/**
+ * A joined note is bound to its share note only after it was written completely. A join that failed halfway and is
+ * tried again skips the notes that are bound already (no "(2)" copies) and only creates the missing ones.
+ */
+export const joinedShareNotePath = (
+  bindings: readonly { shareId: string; sharePath: string; vaultPath: string }[],
+  shareId: string,
+  sharePath: string,
+): string | null => bindings.find((binding) => binding.shareId === shareId && binding.sharePath === sharePath)?.vaultPath ?? null
+
 export const beginDesktopShareOpen = (share: SharePayload, folders: readonly string[]): ShareOpenFolder => {
   if (share.mode !== 'edit' || share.stopped) throw new Error('Diese Freigabe kann nicht bearbeitet werden.')
   const unique = [...new Set(folders.map((folder) => normalizeFolder(folder)))]
@@ -85,9 +99,10 @@ export const chooseShareFolder = (state: ShareOpenFolder, folder: string): Share
   const picked = normalizeFolder(folder)
   if (!state.folders.includes(picked)) throw new Error('Dieser Ordner gehört nicht zum Vault.')
   const files = state.share.notes.map((note) => {
+    const extension = placedExtension(note.type)
     const leaf = state.share.kind === 'folder'
-      ? note.path
-      : `${safeFileName(note.title || state.share.title)}.md`
+      ? (note.type === 'image' ? note.path.replace(/\.[a-z0-9]{2,5}$/iu, '.md') : note.path)
+      : `${safeFileName(note.title || state.share.title)}${extension}`
     return {
       relativePath: joinVault(picked, leaf),
       sharePath: note.path,
@@ -95,6 +110,9 @@ export const chooseShareFolder = (state: ShareOpenFolder, folder: string): Share
       content: note.content,
       ...(note.ink ? { ink: note.ink } : {}),
       ...(note.textFields?.length ? { textFields: note.textFields } : {}),
+      ...(note.type ? { type: note.type } : {}),
+      ...(note.file ? { file: note.file } : {}),
+      ...(note.sheet ? { sheet: note.sheet } : {}),
     }
   })
   return {

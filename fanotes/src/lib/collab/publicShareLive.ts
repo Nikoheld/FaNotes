@@ -33,10 +33,26 @@ export type PublicShareBinding = {
   token: string
   /** Text last both in the file and on the server; null when unknown. */
   basis: string | null
+  /**
+   * Loose ids of the strokes last both in the file and on the server (liveInk.ts looseIdOf): a stroke erased
+   * while no session ran is in here but gone from the file, so it is erased in the share too.
+   */
+  inkBasis?: string[]
   stopped?: boolean
 }
 
-export type PublicShareIdentity = { name: string; account?: string; ownerId?: string }
+/** The handwriting page and text boxes of a note, as the host reads and writes them (not open in the editor). */
+export type PublicSharePage = {
+  /** Drawing document (strokes 0-1 of the page) or null when the note has no page yet. */
+  drawing: Record<string, unknown> | null
+  fields: Array<{ id: string; text: string } & Record<string, unknown>>
+}
+
+/**
+ * Who joins a share. `viaAccount`: the name is the signed-in FaNotes account's username and the sync session proves
+ * it. `account` + `ownerId`: a name claimed earlier with the device's profile secret. Neither: an unverified name.
+ */
+export type PublicShareIdentity = { name: string; account?: string; ownerId?: string; viaAccount?: boolean }
 
 export type PublicShareHost = {
   vaultId(): Promise<string>
@@ -52,10 +68,22 @@ export type PublicShareHost = {
   /** The share was stopped by its owner. */
   onStopped?(binding: PublicShareBinding): void
   /**
+   * Handwriting and text boxes of a note that is not open (null: the host cannot write this note's page on its
+   * own, e.g. a PDF with blank side pages, whose page is split on save). Without these the page merges when opened.
+   */
+  readPage?(path: string): Promise<PublicSharePage | null>
+  writePage?(path: string, page: { drawing?: Record<string, unknown>; fields?: PublicSharePage['fields'] }): Promise<void>
+  /** The note is open in an editor right now (its board writes the page). */
+  isOpen?(path: string): boolean
+  /**
    * The verified FaNotes username, for joining again when the server refuses the stored token (a verified join of
    * the same name elsewhere withdrew tokens handed out before it). Null without a username.
    */
   identity?(): PublicShareIdentity | null
+  /** The name claimed with the profile secret before the account owned the username (its bindings keep working). */
+  legacyIdentity?(): PublicShareIdentity | null
+  /** The signed-in account's session headers (the proof for `viaAccount`); null when signed out. */
+  authHeaders?(): Record<string, string> | null
 }
 
 export class ShareNameTakenError extends Error {
@@ -76,6 +104,7 @@ const POLL_RETRY_MIN_MS = 1_000
 const POLL_RETRY_MAX_MS = 30_000
 const OPEN_RETRY_MS = 15_000
 const FILE_WRITE_MS = 300
+const PAGE_WRITE_MS = 600
 const BASIS_CHECK_MS = 1_500
 const PERSIST_MS = 400
 const REJOIN_MS = 60_000
@@ -113,6 +142,7 @@ const sanitizeBinding = (value: unknown): PublicShareBinding | null => {
     name,
     token,
     basis: typeof raw.basis === 'string' ? raw.basis : null,
+    ...(Array.isArray(raw.inkBasis) ? { inkBasis: raw.inkBasis.filter((id): id is string => typeof id === 'string' && id.length <= 48).slice(0, 40_000) } : {}),
     ...(raw.stopped === true ? { stopped: true } : {}),
   }
 }
@@ -162,6 +192,11 @@ type Session = {
   basisTimer: ReturnType<typeof setTimeout> | null
   retryTimer: ReturnType<typeof setTimeout> | null
   closed: boolean
+  /** The server keeps this note's handwriting and text boxes live (share-live.mjs answers `ink: 1`). */
+  inkLive: boolean
+  pageTimer: ReturnType<typeof setTimeout> | null
+  pageWriting: Promise<void> | null
+  pageAgain: boolean
 }
 
 type Pump = {
@@ -284,9 +319,9 @@ export class PublicShareLive {
     return `${origin}/api/v1/share/${shareId}${suffix}`
   }
 
-  private async request(url: string, init: RequestInit & { token?: string; signal?: AbortSignal } = {}) {
+  private async request(url: string, init: Omit<RequestInit, 'headers'> & { token?: string; signal?: AbortSignal; headers?: Record<string, string> } = {}) {
     const fetchImpl = this.host?.fetch ?? fetch
-    const headers: Record<string, string> = { Accept: 'application/json', 'X-FaNotes-Share': '1' }
+    const headers: Record<string, string> = { Accept: 'application/json', 'X-FaNotes-Share': '1', ...init.headers }
     if (init.body) headers['Content-Type'] = 'application/json'
     if (init.token) headers['X-FaNotes-Share-Token'] = init.token
     const response = await fetchImpl(url, { method: init.method ?? 'GET', headers, body: init.body, cache: 'no-store', signal: init.signal })
@@ -306,10 +341,13 @@ export class PublicShareLive {
     if (!SHARE_ID.test(shareId)) throw new Error('Ungültige Freigabe.')
     const name = cleanName(identity.name)
     if (!name) throw new Error('Der Name fehlt.')
+    const auth = identity.viaAccount ? this.host?.authHeaders?.() ?? null : null
+    if (identity.viaAccount && !auth) throw new Error('Bitte erneut anmelden.')
     const body = await this.request(this.url(shareId, '/join'), {
       method: 'POST',
       token,
-      body: JSON.stringify({ name, ...(identity.account ? { account: identity.account } : {}), ...(identity.ownerId ? { ownerId: identity.ownerId } : {}), token: true }),
+      ...(auth ? { headers: auth } : {}),
+      body: JSON.stringify({ name, ...(auth ? { viaAccount: true } : {}), ...(identity.account ? { account: identity.account } : {}), ...(identity.ownerId ? { ownerId: identity.ownerId } : {}), token: true }),
     })
     const issued = typeof body.token === 'string' ? body.token : ''
     if (!issued) throw new Error('Diese Freigabe unterstützt noch kein gemeinsames Bearbeiten.')
@@ -398,7 +436,7 @@ export class PublicShareLive {
     let session = this.sessions.get(binding.vaultPath)
     if (session && (session.note || session.opening)) return session
     if (!session) {
-      session = { binding, note: null, opening: null, attached: 0, attachedNote: null, lastWritten: null, fileTimer: null, basisTimer: null, retryTimer: null, closed: false }
+      session = { binding, note: null, opening: null, attached: 0, attachedNote: null, lastWritten: null, fileTimer: null, basisTimer: null, retryTimer: null, closed: false, inkLive: false, pageTimer: null, pageWriting: null, pageAgain: false }
       this.sessions.set(binding.vaultPath, session)
     }
     session.binding = binding
@@ -439,6 +477,7 @@ export class PublicShareLive {
         // The poll starts where the first snapshot ends.
         const pump = this.pumpObject(shareId)
         if (pump.since === 0 && Number.isInteger(body.seq)) pump.since = body.seq as number
+        if (body.ink === 1) session.inkLive = true
         return body as unknown as Awaited<ReturnType<LivePort['fetch']>>
       },
     }
@@ -473,6 +512,7 @@ export class PublicShareLive {
     if (!info) { await channel.close(); return }
     const note = new LiveNote(info, channel)
     note.text = result.text
+    note.inkLive = session.inkLive
     session.note = note
     const pump = this.pumpObject(binding.shareId)
     pump.channels.add(channel)
@@ -480,7 +520,11 @@ export class PublicShareLive {
     // Updates delivered to the other notes of this share before this one was in the poll.
     void channel.catchUp()
     channel.doc.on('update', () => this.scheduleBasisCheck(session))
-    channel.onRemote(() => { if (!session.attached) this.scheduleFileWrite(session) })
+    channel.onRemote(() => {
+      if (session.attached) return
+      this.scheduleFileWrite(session)
+      if (session.inkLive) this.schedulePageWrite(session)
+    })
     note.onClosed(() => {
       pump.channels.delete(channel)
       if (session.note !== note) return
@@ -501,6 +545,8 @@ export class PublicShareLive {
     }
     this.mergeLocal(session, visibleText(file))
     if (!session.attached) await this.writeFile(session)
+    // Handwriting and text boxes made while no session ran join the share; what others drew comes into the file.
+    if (session.inkLive) await this.syncPage(session).catch((error) => console.warn('[share-live] page could not be merged', error instanceof Error ? error.message : error))
     this.changed()
     for (const wake of [...(this.waiters.get(binding.shareId) ?? [])]) wake()
   }
@@ -557,6 +603,81 @@ export class PublicShareLive {
     this.advanceBasis(session, visible)
   }
 
+  private schedulePageWrite(session: Session) {
+    if (session.pageTimer || session.closed) return
+    session.pageTimer = setTimeout(() => {
+      session.pageTimer = null
+      if (!session.attached) void this.syncPage(session).catch(() => undefined)
+    }, PAGE_WRITE_MS)
+  }
+
+  /**
+   * The note's page against the live document, without the editor: strokes erased locally while no session ran
+   * (in the ink basis, gone from the file) are erased in the share, local strokes and boxes the share lacks join it,
+   * and the file gets everything the share has. Strokes are matched by content (liveInk.ts), so nothing doubles.
+   */
+  private async syncPage(session: Session) {
+    if (session.pageWriting) {
+      // Something arrived while the page was being merged: merge again once that run is done.
+      session.pageAgain = true
+      return session.pageWriting
+    }
+    session.pageAgain = false
+    const run = (async () => {
+      const host = this.host
+      const note = session.note
+      if (!host?.readPage || !host.writePage || !note || session.closed) return
+      const path = session.binding.vaultPath
+      const page = await host.readPage(path)
+      if (!page || session.closed || session.note !== note) return
+      const [{ LiveInk }, { LiveFields }] = await Promise.all([import('./liveInk'), import('./liveFields')])
+      const strokes = Array.isArray(page.drawing?.strokes) ? (page.drawing.strokes as Array<{ points: Array<{ x: number; y: number }> } & Record<string, unknown>>).filter((stroke) => stroke && Array.isArray(stroke.points)) : []
+      const ink = new LiveInk(note.channel.doc, () => undefined)
+      const fields = new LiveFields(note.channel.doc, () => undefined)
+      try {
+        ink.eraseMissing(strokes, new Set(session.binding.inkBasis ?? []))
+        const merged = ink.attach(strokes)
+        const mergedFields = fields.attach(page.fields)
+        // The page size the strokes are 0-1 of, for the share record and the browser (the board sets it when open).
+        const width = Number(page.drawing?.sourceWidth)
+        const height = Number(page.drawing?.sourceHeight)
+        if (width > 0 && height > 0 && !note.channel.doc.getMap('meta').has('w')) note.setPage({ w: width, h: height })
+        const open = host.isOpen?.(path) === true || session.attached > 0
+        const sameStrokes = merged.length === strokes.length && merged.every((stroke, index) => stroke === strokes[index])
+        const sameFields = JSON.stringify(mergedFields) === JSON.stringify(page.fields)
+        if (!open && (!sameStrokes || !sameFields)) {
+          const meta = note.channel.doc.getMap('meta')
+          const drawing = page.drawing
+            ? { ...page.drawing, strokes: merged, updatedAt: new Date().toISOString() }
+            : merged.length
+              ? { schemaVersion: 1, title: 'Handschrift', sourceWidth: Number(meta.get('w')) || 900, sourceHeight: Number(meta.get('h')) || 1273, strokes: merged, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+              : undefined
+          await host.writePage(path, { ...(!sameStrokes && drawing ? { drawing } : {}), ...(!sameFields ? { fields: mergedFields } : {}) })
+          host.onWritten?.(path)
+        }
+        if (!open || sameStrokes) {
+          session.binding.inkBasis = ink.looseIds()
+          this.persist()
+        }
+      } finally {
+        ink.destroy()
+        fields.destroy()
+      }
+    })()
+    session.pageWriting = run
+    try { await run } finally {
+      session.pageWriting = null
+      if (session.pageAgain && !session.closed) this.schedulePageWrite(session)
+    }
+  }
+
+  /** Whether the server keeps this note's handwriting live (the board binds to the live document then). */
+  inkLiveFor(path: string | null | undefined) {
+    if (!path) return false
+    const session = this.sessions.get(path)
+    return Boolean(session?.inkLive && session.note)
+  }
+
   private scheduleBasisCheck(session: Session) {
     if (session.basisTimer || session.closed) return
     session.basisTimer = setTimeout(() => {
@@ -585,7 +706,7 @@ export class PublicShareLive {
   private async closeSession(session: Session) {
     session.closed = true
     this.sessions.delete(session.binding.vaultPath)
-    for (const timer of [session.fileTimer, session.basisTimer, session.retryTimer]) if (timer) clearTimeout(timer)
+    for (const timer of [session.fileTimer, session.basisTimer, session.retryTimer, session.pageTimer]) if (timer) clearTimeout(timer)
     const note = session.note
     session.note = null
     if (note) await note.close().catch(() => undefined)
@@ -656,10 +777,13 @@ export class PublicShareLive {
    * channel's retry then sends the waiting edits. At most once a minute per share.
    */
   private async rejoin(shareId: string) {
-    const identity = this.host?.identity?.() ?? null
     const bound = this.bindings.filter((binding) => binding.shareId === shareId && !binding.stopped)
+    if (!bound.length) return
+    // The binding's own name decides which proof applies: the account's username, or the older profile name.
+    const identity = [this.host?.identity?.(), this.host?.legacyIdentity?.()]
+      .find((candidate) => candidate && cleanName(candidate.name) === bound[0].name && (candidate.viaAccount || (candidate.account && candidate.ownerId))) ?? null
     const at = Date.now()
-    if (!identity?.account || !identity.ownerId || !bound.length || bound[0].name !== cleanName(identity.name)) return
+    if (!identity) return
     if (at - (this.rejoined.get(shareId) ?? 0) < REJOIN_MS) return
     this.rejoined.set(shareId, at)
     try {
@@ -702,13 +826,16 @@ export class PublicShareLive {
   }
 
   /** The live note for the editor. `localText` is the editor's text: what it has beyond the basis is merged in. */
-  async openLive(path: string, localText: string): Promise<LiveOpenOutcome> {
+  async openLive(path: string, localText: string, options: { text?: boolean } = {}): Promise<LiveOpenOutcome> {
     await this.loaded
     const binding = this.bindingFor(path)
     if (!binding) return { note: null, reason: 'unavailable' }
     const session = this.ensureSession(binding)
     if (session.opening) await session.opening
     if (!session.note) return { note: null, reason: 'offline' }
+    // A view without a text editor (a PDF note: its text is the .famd body with the text marks): the file stays
+    // this module's, saves arrive through noteSaved, and the board binds the ink.
+    if (options.text === false) return { note: session.note }
     this.mergeLocal(session, visibleText(localText))
     // Attachments of a note that closed meanwhile were never released (release() matches the current note).
     if (session.attachedNote !== session.note) {
@@ -721,7 +848,8 @@ export class PublicShareLive {
   }
 
   /** The editor let go of the note: this module writes the file again when others type. */
-  release(note: LiveNote) {
+  release(note: LiveNote, options: { text?: boolean } = {}) {
+    if (options.text === false) return
     for (const session of this.sessions.values()) {
       if (session.note !== note) continue
       session.attached = Math.max(0, session.attached - 1)
@@ -729,6 +857,7 @@ export class PublicShareLive {
         // The editor saved what it had; whatever arrived after that goes into the file now.
         session.lastWritten = null
         this.scheduleFileWrite(session)
+        if (session.inkLive) this.schedulePageWrite(session)
       }
     }
   }
@@ -751,7 +880,8 @@ export class PublicShareLive {
   /** Files changed outside the editor (vault watcher). */
   filesChanged(paths: readonly string[]) {
     for (const path of paths) {
-      const session = this.sessions.get(path)
+      // A PDF note's text is the body of its .famd.
+      const session = this.sessions.get(path) ?? (/\.famd$/iu.test(path) ? this.sessions.get(path.replace(/\.famd$/iu, '.pdf')) : undefined)
       if (session?.note && !session.attached) this.scheduleFileWrite(session)
     }
   }

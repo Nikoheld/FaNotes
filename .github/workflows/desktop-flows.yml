@@ -12,6 +12,7 @@ on:
       - 'fanotes/electron/**'
       - 'fanotes/scripts/check-desktop-untested-flows.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
+      - 'fanotes/scripts/check-spelling-quality-desktop.mjs'
       - 'fanotes/scripts/check-share-presence.mjs'
       - 'fanotes/scripts/check-note-export*.mjs'
       - 'fanotes/scripts/check-ink-*export.mjs'
@@ -20,10 +21,20 @@ on:
       - 'fanotes/scripts/check-office-to-pdf.mjs'
       - 'fanotes/scripts/check-qol-shell.mjs'
       - 'fanotes/scripts/check-bughunt-1.mjs'
+      - 'fanotes/scripts/check-tree-sidecars.mjs'
       - 'fanotes/scripts/check-find-bar-desktop.mjs'
+      - 'fanotes/scripts/check-pdf-reading-spot-find.mjs'
+      - 'fanotes/scripts/check-os-search-e2e.mjs'
+      - 'fanotes/electron/os-search*.cjs'
+      - 'fanotes/scripts/check-pdf-find.mjs'
+      - 'fanotes/scripts/check-settings-nav-desktop.mjs'
+      - 'fanotes/scripts/check-night-visual-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
       - 'fanotes/scripts/check-bughunt-4.mjs'
+      - 'fanotes/scripts/check-hyprland-theme.mjs'
+      - 'fanotes/scripts/check-theme-contrast.cjs'
+      - 'fanotes/scripts/theme-screenshots.mjs'
       - 'fanotes/src/themeControls.css'
       - 'fanotes/src/lib/editorFindBar.ts'
       - 'fanotes/scripts/electron-test-stub.cjs'
@@ -65,6 +76,12 @@ jobs:
         run: npm run check:desktop-flows || { echo "::warning::desktop flows failed once; retrying"; npm run check:desktop-flows; }
       - name: Spelling languages (German, French, vocabulary pairs, Italian) while typing
         run: npm run check:spelling-languages-desktop || { echo "::warning::spelling languages check failed once; retrying"; npm run check:spelling-languages-desktop; }
+      - name: Spelling quality (Swiss text, autocorrect, Backspace undo) while typing
+        run: npm run check:spelling-quality-desktop || { echo "::warning::spelling quality check failed once; retrying"; npm run check:spelling-quality-desktop; }
+      - name: Pen shortcuts and lasso bookkeeping (QoL night)
+        run: npm run check:qol-night-pen-3
+      - name: Pen shortcuts and lasso in the real app (QoL night)
+        run: npm run check:qol-night-pen-3-electron || { echo "::warning::pen shortcuts check failed once; retrying"; npm run check:qol-night-pen-3-electron; }
       - name: Share presence avatars
         run: npm run check:share-presence
       - name: Note export (unit)
@@ -83,13 +100,47 @@ jobs:
         run: npm run check:office-to-pdf-desktop || { echo "::warning::office to pdf check failed once; retrying"; npm run check:office-to-pdf-desktop; }
       - name: Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)
         run: npm run check:qol-shell
+      - name: Export and print QoL checks
+        run: npm run check:qol-night-export && (npm run check:qol-night-export-desktop || { echo "::warning::export qol check failed once; retrying"; npm run check:qol-night-export-desktop; })
+      - name: Organisation QoL checks
+        run: npm run check:qol-night-organisation-desktop || { echo "::warning::organisation qol check failed once; retrying"; npm run check:qol-night-organisation-desktop; }
+      - name: Calendar and tasks QoL checks
+        run: npm run check:qol-night-calendar-desktop || { echo "::warning::calendar qol check failed once; retrying"; npm run check:qol-night-calendar-desktop; }
+      - name: Close all notes (tab bar button, shortcut, restore)
+        run: npm run check:qol-close-all-desktop || { echo "::warning::close-all check failed once; retrying"; npm run check:qol-close-all-desktop; }
+      - name: Empty states (empty folder, search without results)
+        run: npm run check:qol-night-onboarding-desktop || { echo "::warning::onboarding qol check failed once; retrying"; npm run check:qol-night-onboarding-desktop; }
       - name: Bug hunt 1 regressions (trash undo, export text, ink keys, default menu zoom)
         run: npm run check:bughunt-1-desktop || { echo "::warning::bughunt 1 desktop check failed once; retrying"; npm run check:bughunt-1-desktop; }
+      - name: Tree sidecars (stem-group guard, history and OCR sidecars with rename, trash undo, folder duplicate)
+        run: npm run check:tree-sidecars
       - name: Find bar unit checks (match label, shortcuts, floating CSS)
         run: npm run check:editor-find
+      - name: PDF find unit checks (pattern validation, regex replace, replace all)
+        run: npm run check:pdf-find
+      - name: PDF QoL unit checks (zoom presets, jump history, answer-box Tab order)
+        run: npm run check:qol-night-pdf
+      - name: PDF QoL in the real app (zoom menu, jump history, Space paging)
+        run: npm run check:qol-night-pdf-desktop || { echo "::warning::pdf qol check failed once; retrying"; npm run check:qol-night-pdf-desktop; }
       - name: Theme consistency (no new hard-coded colours)
         run: npm run check:theme-consistency
+      - name: Desktop (Hyprland) scheme (unit tests for every palette source, contrast)
+        run: npm run check:hyprland-theme-unit && npm run check:themes && npm run check:settings-search
+      - name: Desktop (Hyprland) scheme in the real app (live switch of Omarchy theme and Lua dotfiles)
+        run: npm run check:hyprland-theme || { echo "::warning::hyprland theme check failed once; retrying"; npm run check:hyprland-theme; }
       - name: Bug hunt 4 regressions (sync vault binding, per-vault lists, PDF rotation, add-on lockdown in a real worker)
         run: FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4 || { echo "::warning::bughunt 4 check failed once; retrying"; FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4; }
       - name: Find and replace in a note (floating bar stays in view, shortcuts, one undo step)
         run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
+      - name: PDF reopens where it was left, also after a find match (camera remembered)
+        run: npm run check:pdf-reading-spot-find || { echo "::warning::pdf reading spot check failed once; retrying"; npm run check:pdf-reading-spot-find; }
+      - name: System search in the real app (sidecars follow edits, renames and changed excluded folders)
+        run: npm run check:os-search-e2e || { echo "::warning::os search e2e failed once; retrying"; npm run check:os-search-e2e; }
+      - name: Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)
+        run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
+      - name: Settings polish (changed markers, per-setting reset, Ctrl+F, arrow keys, palette deep link)
+        run: npm run check:qol-night-settings || { echo "::warning::settings polish check failed once; retrying"; npm run check:qol-night-settings; }
+      - name: Night visual round (shortcuts behind the what's-new card, share list overflow, PDF find bar wrap, settings rail rows)
+        run: npm run check:night-visual-desktop || { echo "::warning::night visual check failed once; retrying"; npm run check:night-visual-desktop; }
+      - name: Section height handle in keyboard mode (drag, Alt+Arrow, undo, ink stays put)
+        run: npm run check:section-resize-keyboard || { echo "::warning::section resize check failed once; retrying"; npm run check:section-resize-keyboard; }

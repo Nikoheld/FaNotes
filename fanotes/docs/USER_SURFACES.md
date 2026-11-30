@@ -2,7 +2,7 @@
 
 Inventory walked from the shipped UI entry points. Each row names a user-visible surface and the source that implements it. The check `scripts/check-user-surfaces.cjs` re-reads those files and fails if a listed needle disappears.
 
-Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-note`, `new-folder`, `new-subfolder`, `save`, `search`, `drawing`, `note-link`, `subject-book`, `worksheet`, `onenote-import`, `ai-assistant`, `glyphenwerk`, `overview`, `homework`, `daily`, `export-note`, `history`, `quick-open`, `nav-back`, `nav-forward`, `reopen-tab`, `split`, `split-swap`, `split-orientation`, `focus`, `sidebar`, `inspector`, `settings`, `sync-now`, `sync-settings`, `addon-store`, `reveal`, `bug-report`, `new-story`, `import-story`, `text-field`, `daily-previous`, `daily-next`, `work-requests`, `pdf-side-pages`, `whats-new`, `quit`. Commands contributed by add-ons appear under `Add-on: <name>` and are prefixed `addon:` internally.
+Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-note`, `new-folder`, `new-subfolder`, `save`, `search`, `drawing`, `note-link`, `subject-book`, `worksheet`, `onenote-import`, `ai-assistant`, `glyphenwerk`, `overview`, `homework`, `daily`, `export-note`, `history`, `quick-open`, `nav-back`, `nav-forward`, `reopen-tab`, `close-all-tabs`, `split`, `split-swap`, `split-orientation`, `focus`, `sidebar`, `inspector`, `settings`, `sync-now`, `sync-settings`, `addon-store`, `reveal`, `bug-report`, `new-story`, `import-story`, `text-field`, `daily-previous`, `daily-next`, `work-requests`, `pdf-side-pages`, `whats-new`, `quit`. Commands contributed by add-ons appear under `Add-on: <name>` and are prefixed `addon:` internally.
 
 ## Notes / vault
 
@@ -39,7 +39,11 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Autokorrektur setting | `src/components/SettingsModal.tsx` | `title="Autokorrektur"` |
 | Lernzeit | `src/App.tsx` | `id: 'study'` |
 | Karteikarten | `src/App.tsx` | `id: 'flashcards'` |
+| Karteikarte aus Auswahl | `src/App.tsx` | `id: 'flashcard-from-selection'` |
+| Lückenkarte aus Auswahl | `src/App.tsx` | `id: 'flashcard-cloze'` |
 | Duplicate a note (text, ink, links, worksheets) | `src/App.tsx` | `id: 'duplicate-note'` |
+| Move a note or folder to a searched folder (`Verschieben nach …`) | `src/App.tsx` | `id: 'move-note'` |
+| Quick capture to the Inbox note (Ctrl+Shift+N) | `src/App.tsx` | `id: 'quick-capture'` |
 | Duplicate name, wiki link, date stamp, recent notes | `src/lib/noteQoL.ts` | `export const duplicatePreferredStem` |
 | Copy wiki link | `src/App.tsx` | `id: 'copy-wiki-link'` |
 | Insert date | `src/App.tsx` | `id: 'insert-date'` |

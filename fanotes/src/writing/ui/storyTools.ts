@@ -3,7 +3,7 @@
 // progress at most every 20 s and on close, snapshots immediately.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { biblePath, type BibleEntry, type BibleKind } from '../model/bible'
-import { localDate, progressPath, recordProgress, wordsPerDay, type ProgressFile } from '../model/progress'
+import { localDate, progressPath, rebaseProgress, recordProgress, wordsPerDay, type ProgressFile } from '../model/progress'
 import { makeSnapshot, snapshotPath, type Snapshot, type SnapshotReason } from '../model/snapshots'
 import type { Scene } from '../model/types'
 import { loadBible, loadProgress, readSnapshot, snapshotStamps, writeBibleEntry, writeProgress, writeSnapshot, type StoryHost } from '../storage'
@@ -16,13 +16,15 @@ type Options = {
   writer: string
   /** Manuscript words now (null until loaded). */
   totalWords: number | null
+  /** Cumulative words that came in from other devices (sync), so they are not counted as written here. */
+  foreignWords?: number
   onWritten?: (paths: string[]) => void
   onError?: (message: string) => void
 }
 
 const PROGRESS_INTERVAL_MS = 20_000
 
-export function useStoryTools({ host, path, files, writer, totalWords, onWritten, onError }: Options) {
+export function useStoryTools({ host, path, files, writer, totalWords, foreignWords = 0, onWritten, onError }: Options) {
   const [bible, setBible] = useState<Map<string, BibleEntry>>(new Map())
   const [bibleReady, setBibleReady] = useState(false)
   const [progressFiles, setProgressFiles] = useState<ProgressFile[]>([])
@@ -32,6 +34,7 @@ export function useStoryTools({ host, path, files, writer, totalWords, onWritten
   const timers = useRef(new Map<string, number>())
   const pendingEntries = useRef(new Map<string, BibleEntry>())
   const progressWrite = useRef<{ last: number; timer: number | null; latest: ProgressFile | null }>({ last: 0, timer: null, latest: null })
+  const foreignSeen = useRef<number | null>(null)
   const callbacks = useRef({ onWritten, onError })
   callbacks.current = { onWritten, onError }
 
@@ -96,8 +99,11 @@ export function useStoryTools({ host, path, files, writer, totalWords, onWritten
   useEffect(() => {
     if (totalWords === null || !bibleReady) return
     setSessionStart((value) => value ?? totalWords)
+    // The total already contains text a sync merge brought in: move today's baseline by that much first.
+    const incoming = foreignSeen.current === null ? 0 : foreignWords - foreignSeen.current
+    foreignSeen.current = foreignWords
     setOwnProgress((current) => {
-      const next = recordProgress(current, writer, totalWords)
+      const next = recordProgress(rebaseProgress(current, incoming), writer, totalWords)
       if (next === current) return current
       progressWrite.current.latest = next
       const wait = PROGRESS_INTERVAL_MS - (Date.now() - progressWrite.current.last)
@@ -110,7 +116,7 @@ export function useStoryTools({ host, path, files, writer, totalWords, onWritten
       }
       return next
     })
-  }, [totalWords, bibleReady, writer, writeOwnProgress])
+  }, [totalWords, foreignWords, bibleReady, writer, writeOwnProgress])
 
   const days = useMemo(() => wordsPerDay([...progressFiles, ...(ownProgress ? [ownProgress] : [])]), [progressFiles, ownProgress])
 
@@ -133,10 +139,12 @@ export function useStoryTools({ host, path, files, writer, totalWords, onWritten
    * Writes everything that is still pending (on close). `finalWords`: the live word count, since
    * `totalWords` follows the document with a delay while typing and may miss the last words.
    */
-  const flush = useCallback(async (finalWords?: number) => {
+  const flush = useCallback(async (finalWords?: number, finalForeign?: number) => {
     await Promise.all([...pendingEntries.current.keys()].map((id) => flushEntry(id)))
     if (finalWords !== undefined && bibleReady) {
-      const base = progressWrite.current.latest ?? ownProgress
+      const incoming = finalForeign !== undefined && foreignSeen.current !== null ? finalForeign - foreignSeen.current : 0
+      if (finalForeign !== undefined) foreignSeen.current = finalForeign
+      const base = rebaseProgress(progressWrite.current.latest ?? ownProgress, incoming)
       const next = recordProgress(base, writer, finalWords)
       if (next !== base) progressWrite.current.latest = next
     }
