@@ -92,6 +92,7 @@ const COPY = {
     week: 'KW',
     views: { day: 'Tag', three: '3 Tage', week: 'Woche', month: 'Monat', agenda: 'Agenda' } as Record<CalendarViewId, string>,
     empty: 'Keine Termine in diesem Zeitraum.',
+    emptyHint: 'Doppelklick in den Kalender oder:',
     more: 'weitere',
     untitled: 'Neuer Termin',
     save: 'Speichern',
@@ -143,6 +144,7 @@ const COPY = {
     week: 'W',
     views: { day: 'Day', three: '3 days', week: 'Week', month: 'Month', agenda: 'Agenda' } as Record<CalendarViewId, string>,
     empty: 'No events in this range.',
+    emptyHint: 'Double-click the calendar or:',
     more: 'more',
     untitled: 'New event',
     save: 'Save',
@@ -786,7 +788,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
             </div>
           </div>
         )}
-        {!loading && occurrences.length === 0 && view !== 'month' && <p className="cal-empty">{copy.empty}</p>}
+        {!loading && occurrences.length === 0 && view !== 'month' && <p className="cal-empty">{copy.empty} {view !== 'agenda' && copy.emptyHint} <button type="button" className="cal-empty-action" onClick={() => { const start = snapMinutes(new Date()); openComposer(start, addMinutes(start, 60)) }}>{copy.newEvent}</button></p>}
         <p className="cal-status">{saving ? copy.saving : copy.saved}{undoCount > 0 && <button type="button" className="cal-undo" title={copy.undoHint} onClick={undo}><Undo2 size={12} />{copy.undo}</button>}</p>
       </div>
       {editor && (
