@@ -163,3 +163,10 @@ export const applyLasso = <T extends LassoStroke>(
   ))
   return [...strokes, ...copies]
 }
+
+/** Indexes the lasso selection holds after `action` ran: deleted strokes are gone, copies become the selection (so a repeated copy does not stack on the originals). */
+export const lassoSelectionAfter = (action: LassoAction, strokeCountBefore: number, indexes: readonly number[]): number[] => {
+  if (action === 'delete') return []
+  if (action === 'copy') return indexes.map((_, offset) => strokeCountBefore + offset)
+  return [...indexes]
+}
