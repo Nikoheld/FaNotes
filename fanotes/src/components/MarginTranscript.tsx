@@ -6,7 +6,7 @@ export function MarginTranscript({
   onCorrect,
 }: {
   transcript: string
-  onCorrect: (from: string, to: string) => void
+  onCorrect: (from: string, to: string, lineIndex: number, occurrence: number) => void
 }) {
   const lines = marginLinesFromTranscript(transcript)
   const [editing, setEditing] = useState<string | null>(null)
@@ -18,8 +18,9 @@ export function MarginTranscript({
       <ol>
         {lines.map((line, index) => (
           <li key={`${index}-${line.text.slice(0, 24)}`}>
-            {line.text.split(/(\s+)/u).map((part, partIndex) => {
+            {line.text.split(/(\s+)/u).map((part, partIndex, parts) => {
               if (!part.trim()) return <span key={partIndex}>{part}</span>
+              const occurrence = parts.slice(0, partIndex).filter((earlier) => earlier === part).length
               const key = `${index}:${part}`
               if (editing === key) {
                 return (
@@ -30,7 +31,7 @@ export function MarginTranscript({
                     onChange={(event) => setDraft(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === 'Enter') {
-                        onCorrect(part, draft)
+                        onCorrect(part, draft, index, occurrence)
                         setEditing(null)
                       }
                       if (event.key === 'Escape') setEditing(null)

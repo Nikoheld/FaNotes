@@ -55,6 +55,23 @@ try {
   assert.deepEqual(reviewQueue([card('b'), card('c')], ['a', 'b']).map((item) => item.id), ['c'])
   assert.deepEqual(reviewQueue([card('a')], ['a']).map((item) => item.id), ['a'])
 
+  // N1-HW3: lifetime counters give the retention a reset of `reps` cannot.
+  const { retentionCounts } = await server.ssrLoadModule('/src/lib/flashcards.ts')
+  const legacy = { id: 'old', front: 'old', back: '', ease: 2.5, intervalDays: 3, due: '2026-10-16', reps: 4, lapses: 1 }
+  assert.deepEqual(retentionCounts(legacy), { correct: 4, answered: 5 }, 'old cards keep the reps / lapses figures')
+  let tracked = reviewCard(legacy, 'good', now)
+  assert.deepEqual(retentionCounts(tracked), { correct: 5, answered: 6 })
+  tracked = reviewCard(tracked, 'again', now)
+  assert.equal(tracked.reps, 0, 'scheduler is unchanged')
+  assert.deepEqual(retentionCounts(tracked), { correct: 5, answered: 7 })
+  const fresh1 = reviewCard({ id: 'n', front: 'n', back: '', ease: 2.5, intervalDays: 0, due: '2026-10-16', reps: 0, lapses: 0 }, 'again', now)
+  assert.deepEqual(retentionCounts(fresh1), { correct: 0, answered: 1 })
+  const afterLapse = reviewCard(reviewCard({ ...fresh1 }, 'good', now), 'good', now)
+  assert.deepEqual(retentionCounts(afterLapse), { correct: 2, answered: 3 }, 'one lapse no longer reads 0 %')
+  const stored = cardsFromMarkdown(applyReview(markdown, cardsFromMarkdown(markdown, now)[0].id, 'good', now), now)[0]
+  assert.deepEqual({ correct: stored.correct, answered: stored.answered }, { correct: 1, answered: 1 }, 'counters persist in the embedded JSON')
+  assert.equal(JSON.stringify(stored).includes('"lapses"'), true, 'older readers still find reps / lapses')
+
   const repeating = { id: 'dst', front: 'dst', back: '', ease: 2.5, intervalDays: 1, due: '2026-11-01', reps: 1, lapses: 0 }
   const fallBack = reviewCard(repeating, 'hard', new Date(2026, 10, 1, 0, 30, 0))
   assert.equal(fallBack.intervalDays, 1)

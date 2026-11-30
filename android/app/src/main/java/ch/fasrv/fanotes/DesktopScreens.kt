@@ -8784,7 +8784,7 @@ fun MarginTranscript(model: FaNotesViewModel) {
                             label = { Text(ui("Wort korrigieren")) },
                         )
                         TextButton(onClick = {
-                            model.correctTranscriptWord(part, draft)
+                            model.correctTranscriptWord(part, draft, index)
                             editing = null
                         }) { Text(ui("OK")) }
                     } else {

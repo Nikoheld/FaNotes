@@ -188,6 +188,8 @@ import {
   remapNoteHistory,
   remapPath,
   CLOSED_TABS_LIMIT,
+  closeTabSuccessor,
+  preferredVaultNote,
   rememberClosedTab,
   reorderTabs,
   saveSplitLayout,
@@ -270,6 +272,7 @@ import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, o
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform } from './defaults'
+import { settingsAfterFullReset } from './lib/settingsReset'
 import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
@@ -948,6 +951,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const [overviewOpen, setOverviewOpen] = useState(false)
   const [homeworkOpen, setHomeworkOpen] = useState(false)
   const [homeworkReloadToken, setHomeworkReloadToken] = useState(0)
+  const [calendarReloadToken, setCalendarReloadToken] = useState(0)
   const [calendarOpen, setCalendarOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -2081,6 +2085,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (!window.fanotes?.onVaultChanged) return undefined
     return window.fanotes.onVaultChanged((change) => {
       publicShareLive.filesChanged(change.changed)
+      // Sync, an add-on or another program rewrote the calendar: the open view re-reads it (own saves are recognised there).
+      if (change.truncated || [...change.added, ...change.changed].includes(CALENDAR_NOTE_PATH)) setCalendarReloadToken((value) => value + 1)
       const session = vaultSessionGenerationRef.current
       const known = new Set(collectTreePaths(treeRef.current))
       const ownRecently = Date.now() - lastOwnTreeRefreshRef.current < 4000
@@ -2267,7 +2273,11 @@ export default function App({ startupBootstrap }: AppProps) {
     if (pageStatsRef.current.has(path)) activatePageStats(path, content)
     activePathRef.current = path
     setActivePath(path)
-    if (splitSwap) setSplitPath(splitSwap)
+    if (splitSwap) {
+      setSplitPath(splitSwap)
+      // The opened note now fills the main pane; a focus left on the split pane would show the other note's outline.
+      setFocusedPane('main')
+    }
     setFocusToken((value) => value + 1)
     rememberLastOpenNote(path)
     void loadNoteCompanion(path)
@@ -2602,7 +2612,7 @@ export default function App({ startupBootstrap }: AppProps) {
           const sync = treeSyncRef.current!
           // The workspace memory is written on every tab/split change; lastOpenNotePath
           // goes through an async settings save and can lag behind a swap or a quick reload.
-          const preferredStartNote = () => loadWorkspaceMemory(data.vaultPath)?.active ?? launchedSettings.lastOpenNotePath
+          const preferredStartNote = () => preferredVaultNote(loadWorkspaceMemory(data.vaultPath), launchedSettings.lastOpenNotePath)
           const loadFreshTree = async () => {
             const freshTicket = sync.begin()
             let nextTree = await window.fanotes.getTree()
@@ -3205,23 +3215,28 @@ export default function App({ startupBootstrap }: AppProps) {
       // edit while this save was in flight.
       if (!saved || pendingWrites.current.has(closing.path)) return
     }
-    if (activePathRef.current === path) {
+    // tabsRef is synced by an effect, so after a close it lags until React renders. Closing several tabs
+    // in a row (close all/others) is kept correct below by updating the refs at once.
+    const wasActive = activePathRef.current === path
+    const successor = wasActive ? closeTabSuccessor(tabsRef.current.map((tab) => tab.path), path, splitPathRef.current) : null
+    if (successor?.active) {
       // The neighbour that takes over opens like any other document: prepared first.
-      const index = tabsRef.current.findIndex((tab) => tab.path === path)
-      const remaining = tabsRef.current.filter((tab) => tab.path !== path)
-      const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)]
+      const next = tabsRef.current.find((tab) => tab.path === successor.active)
       if (next) await prepareDocumentOpen(next.path, next.content)
     }
     closedTabsRef.current = rememberClosedTab(closedTabsRef.current, path)
+    const stillOpen = tabsRef.current.filter((tab) => tab.path !== path)
+    tabsRef.current = stillOpen
     setTabs((current) => current.filter((tab) => tab.path !== path))
-    setSplitPath((current) => current === path ? null : current)
-    setActivePath((currentActive) => {
-      if (currentActive !== path) return currentActive
-      const latestTabs = tabsRef.current
-      const latestIndex = latestTabs.findIndex((tab) => tab.path === path)
-      const remaining = latestTabs.filter((tab) => tab.path !== path)
-      return remaining[Math.min(Math.max(latestIndex, 0), remaining.length - 1)]?.path ?? null
-    })
+    if (successor) {
+      activePathRef.current = successor.active
+      splitPathRef.current = successor.split
+      setActivePath(successor.active)
+      setSplitPath(successor.split)
+    } else {
+      if (splitPathRef.current === path) splitPathRef.current = null
+      setSplitPath((current) => current === path ? null : current)
+    }
   }, [flushDocumentLayers, prepareDocumentOpen, saveContent, tabHoldsRef])
 
   /** True while this device holds unsaved work for a path – the sync engine then leaves that file alone until the next cycle. */
@@ -4791,34 +4806,52 @@ export default function App({ startupBootstrap }: AppProps) {
       else toast(isWeb ? 'Endgültig gelöscht (zu groß für den Papierkorb).' : 'In den Papierkorb verschoben.', 'success')
       return
     }
-    const undoId = ++trashUndoCounter.current
-    let used = false
-    const run = () => {
-      if (used) return
-      used = true
-      if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null
-      void (async () => {
-        try {
+    // `arm` offers one Undo for `list`. When some items fail, the tree is refreshed for the ones that were
+    // restored and a fresh Undo is armed for the rest, so they can be retried.
+    const arm = (list: TrashedItem[], retryMessage?: string) => {
+      const undoId = ++trashUndoCounter.current
+      let used = false
+      const run = () => {
+        if (used) return
+        used = true
+        if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null
+        void (async () => {
           const restored: string[] = []
-          for (const item of undoable) {
-            restored.push(...await restoreTrashed(item.token))
-            if (item.shareBindings.length && item.session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(item.shareBindings)
+          const pending: TrashedItem[] = []
+          const doneItems: TrashedItem[] = []
+          let failure: unknown = null
+          for (const item of list) {
+            try {
+              restored.push(...await restoreTrashed(item.token))
+              doneItems.push(item)
+              if (item.shareBindings.length && item.session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(item.shareBindings)
+            } catch (error) {
+              pending.push(item)
+              failure ??= error
+            }
           }
-          await refreshTree()
-          // The trash dropped the pins of the entries; bring them back for what was restored.
-          const back = undoable.flatMap((item) => item.pins).filter((pin) => restored.some((entry) => entry === pin || entry.startsWith(`${pin}/`) || pin.startsWith(`${entry}/`)))
-          if (back.length) updatePinnedNotes((current) => [...current, ...back.filter((pin) => !current.includes(pin))])
+          try {
+            if (restored.length || doneItems.length) await refreshTree()
+            // The trash dropped the pins of the entries; bring them back for what was restored.
+            const back = doneItems.flatMap((item) => item.pins).filter((pin) => restored.some((entry) => entry === pin || entry.startsWith(`${pin}/`) || pin.startsWith(`${entry}/`)))
+            if (back.length) updatePinnedNotes((current) => [...current, ...back.filter((pin) => !current.includes(pin))])
+          } catch { /* the tree refreshes on the next change */ }
+          if (pending.length) {
+            const message = failure instanceof Error && failure.message ? failure.message : 'Wiederherstellen fehlgeschlagen.'
+            arm(pending, message)
+            return
+          }
           toast('Wiederhergestellt.', 'success')
           const first = restored[0]
           if (first && /\.(md|famd|pdf)$/iu.test(first)) void openNoteRef.current(first)
-        } catch (error) {
-          toast(error instanceof Error ? error.message : 'Wiederherstellen fehlgeschlagen.', 'error')
-        }
-      })()
+        })()
+      }
+      trashUndoRef.current = { id: undoId, run }
+      window.setTimeout(() => { if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null }, UNDO_TOAST_MS)
+      if (retryMessage) toast(retryMessage, 'error', { label: 'Erneut versuchen', run })
+      else toast(list.length === 1 ? 'In den Papierkorb verschoben.' : uiText(`${list.length} Einträge in den Papierkorb verschoben.`, `Moved ${list.length} items to the trash.`), 'success', { label: 'Rückgängig', run })
     }
-    trashUndoRef.current = { id: undoId, run }
-    window.setTimeout(() => { if (trashUndoRef.current?.id === undoId) trashUndoRef.current = null }, UNDO_TOAST_MS)
-    toast(undoable.length === 1 ? 'In den Papierkorb verschoben.' : uiText(`${undoable.length} Einträge in den Papierkorb verschoben.`, `Moved ${undoable.length} items to the trash.`), 'success', { label: 'Rückgängig', run })
+    arm(undoable)
   }, [refreshTree, toast, updatePinnedNotes])
 
   const trashEntry = useCallback(async (path: string, batch?: TrashedItem[]) => {
@@ -4960,7 +4993,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (result?.ok) {
       lastHomeworkSecretRef.current = current.homeworkApiSecret
       const remembered = rememberPublishedHomeworkIds(nextDocument, nextDocument.tasks.map((task) => task.id))
-      if (JSON.stringify(remembered.publishedIds ?? []) !== JSON.stringify(nextDocument.publishedIds ?? [])) {
+      // The publish replaced the server list, so pending local-delete tombstones are confirmed and can go.
+      if (JSON.stringify(remembered.publishedIds ?? []) !== JSON.stringify(nextDocument.publishedIds ?? []) || nextDocument.deletedTasks?.length) {
         try {
           await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(remembered))
         } catch { /* ids are best-effort */ }
@@ -5537,7 +5571,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const previous = settingsRef.current
     const revision = settingsRevisionRef.current + 1
     settingsRevisionRef.current = revision
-    const defaults = defaultSettingsForPlatform(window.fanotes.platform)
+    // Privacy and sync scope (excluded folders, vault sync, consent flags) survive the reset.
+    const defaults = settingsAfterFullReset(previous, defaultSettingsForPlatform(window.fanotes.platform))
+    const syncScopeChanged = previous.syncVaultEnabled !== defaults.syncVaultEnabled || previous.syncExcludedFolders !== defaults.syncExcludedFolders
     settingsRef.current = { ...defaults }
     writeSharedZoomSpeed(defaults.viewZoomSpeed)
     writeSharedZoomMaxPercent(defaults.viewZoomMax)
@@ -5551,6 +5587,7 @@ export default function App({ startupBootstrap }: AppProps) {
         secureSettingsLoadRef.current = null
         settingsRef.current = persisted
         setSettings(persisted)
+        if (syncScopeChanged) syncEngine.notifyLocalChange()
         toast('Standardeinstellungen wiederhergestellt.', 'success')
       })
       .catch(() => toast('Die Standardeinstellungen konnten nicht gespeichert werden.', 'error'))
@@ -5750,7 +5787,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setSearchFailed(false)
       const nextTree = await refreshTree()
       const start = chooseStartSurface(Boolean(selected.onboardingRequired))
-      const remembered = chooseRestoredNote(selectedSettings.lastOpenNotePath, collectNotePaths(nextTree), firstNote(nextTree))
+      const remembered = chooseRestoredNote(preferredVaultNote(loadWorkspaceMemory(selected.vaultPath), selectedSettings.lastOpenNotePath), collectNotePaths(nextTree), firstNote(nextTree))
       if (start.openLastNote && remembered) await openNote(remembered)
       await restoreWorkspace(selected.vaultPath, nextTree)
       toast(`Vault „${selected.vaultName}“ geöffnet.`, 'success')
@@ -7081,7 +7118,7 @@ export default function App({ startupBootstrap }: AppProps) {
     void refreshTree().then(async () => {
       if (result.imported[0]) await openNote(result.imported[0].path)
     }).catch(() => undefined)
-    toast(`${result.imported.length} ${result.imported.length === 1 ? 'OneNote-Seite' : 'OneNote-Seiten'} als normale Notizen importiert.`, 'success')
+    toast(result.imported.length === 1 ? '1 OneNote-Seite als normale Notizen importiert.' : `${result.imported.length} OneNote-Seiten als normale Notizen importiert.`, 'success')
   }, [openNote, refreshTree, toast])
 
   /** Commands contributed by running add-ons; each run is isolated by the runtime and can never throw here. */
@@ -7309,6 +7346,7 @@ export default function App({ startupBootstrap }: AppProps) {
     writeCalendar: async (document) => {
       const clean = sanitizeCalendarDocument(document)
       await window.fanotes.writeFile(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(clean))
+      setCalendarReloadToken((value) => value + 1)
       return true
     },
     readHomework: async () => {
@@ -7675,9 +7713,9 @@ export default function App({ startupBootstrap }: AppProps) {
       if (mod && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); void createNote() }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') { event.preventDefault(); setQuickCaptureOpen(true) }
       if (mod && event.key === ',') { event.preventDefault(); openSettings() }
-      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen()) {
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen() && !window.document.querySelector('section.cal')) {
         const target = event.target as HTMLElement | null
-        // Editors, text fields and the ink canvas keep their own undo; only a neutral focus restores the trash.
+        // Editors, text fields, the ink canvas and the calendar (own undo history) keep their own undo; only a neutral focus restores the trash.
         if (!isTextEntryTarget(target) && !target?.closest('canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field')) {
           event.preventDefault()
           trashUndoRef.current.run()
@@ -7915,7 +7953,7 @@ export default function App({ startupBootstrap }: AppProps) {
           {updateState.status === 'error' && updateState.failedPhase === 'download' && <button type="button" className="update-ready-button is-failed" title="Update-Download fehlgeschlagen. Details und erneut versuchen" onClick={() => openSettings('updates', 'settings-update-automation')}><CircleAlert size={12} /> Update fehlgeschlagen</button>}
           {addonState.statusItems.map((item) => item.clickable ? <button key={`${item.addonId}/${item.id}`} type="button" className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore onClick={() => addonRuntime.clickStatusItem(item.addonId, item.id)}>{item.text}</button> : <span key={`${item.addonId}/${item.id}`} className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore>{item.text}</span>)}
           {addonState.panels.length > 0 && !addonState.dockOpen && <button type="button" className="addon-status-item addon-status-item--dock" title="Add-on-Panels einblenden" onClick={() => addonRuntime.setDockOpen(true)}><Puzzle size={12} /> {addonState.panels.length}</button>}
-          {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status}`} title={syncState.status === 'offline' ? 'Offline: Keine Verbindung zum Sync-Server. Deine Änderungen bleiben auf diesem Gerät und werden automatisch übertragen, sobald die Verbindung wieder steht. Klicken, um es jetzt erneut zu versuchen.' : syncState.status === 'error' ? `Sync-Fehler${syncState.error ? `: ${syncState.error}` : ''}. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen.` : `Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => { if (syncState.status === 'offline' || syncState.status === 'error') void syncEngine.syncNow('manual'); else openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync') }}>{syncState.status === 'syncing' || syncState.status === 'stopping' ? <LoaderCircle className="spin" size={12} /> : syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'stopping' ? 'Sync angehalten …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'paused' ? 'Sync pausiert' : 'Synchron'}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
+          {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status}`} title={syncState.status === 'offline' ? 'Offline: Keine Verbindung zum Sync-Server. Deine Änderungen bleiben auf diesem Gerät und werden automatisch übertragen, sobald die Verbindung wieder steht. Klicken, um es jetzt erneut zu versuchen.' : syncState.status === 'error' ? `Sync-Fehler${syncState.error ? `: ${syncState.error}` : ''}. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen.` : `Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => { if (syncState.status === 'offline' || syncState.status === 'error') void syncEngine.syncNow('manual'); else openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync') }}>{syncState.status === 'syncing' || syncState.status === 'stopping' ? <LoaderCircle className="spin" size={12} /> : syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'stopping' ? 'Sync angehalten …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'idle' && syncState.vaultSync === false ? 'Cloud-Sync aus' : syncState.status === 'paused' ? 'Sync pausiert' : 'Synchron'}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
           {(() => {
             const saveText = shownSaveState === 'saved' ? 'Gespeichert' : shownSaveState === 'saving' ? 'Speichert …' : (activeHeld ? 'Nicht gespeichert' : 'Speicherfehler')
             return (
@@ -8419,6 +8457,7 @@ export default function App({ startupBootstrap }: AppProps) {
             ) : calendarOpen ? (
               <SafeBoundary name="Kalender" fallbackTitle="Der Kalender ist abgestürzt">
                 <CalendarView
+                  reloadToken={calendarReloadToken}
                   onClose={() => setCalendarOpen(false)}
                   onOpenNote={(path) => openNote(path)}
                   onOpenDaily={(date) => createDailyNote(date)}

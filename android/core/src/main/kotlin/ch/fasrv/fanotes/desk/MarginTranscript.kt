@@ -26,11 +26,30 @@ fun marginLinesFromTranscript(transcript: String): List<MarginLine> =
         .filter { it.text.isNotEmpty() }
         .take(80)
 
-/** Replace the first whole-word occurrence. The page position on the line stays. */
-fun replaceTranscriptWord(transcript: String, from: String, to: String): String {
+/**
+ * Replace the first whole-word occurrence, or with [lineIndex] the first one on that line only (the n-th
+ * non-empty line, the same numbering [marginLinesFromTranscript] uses). The page position on the line stays.
+ * [to] is inserted literally: `$` and `\` are ordinary characters.
+ */
+fun replaceTranscriptWord(transcript: String, from: String, to: String, lineIndex: Int? = null): String {
     if (from.isEmpty()) return transcript
     val pattern = Regex("""(^|\s)${Regex.escape(from)}(?=\s|${'$'})""")
-    return pattern.replaceFirst(transcript, "$1$to")
+    val replacement = "\$1" + Regex.escapeReplacement(to)
+    if (lineIndex == null) return pattern.replaceFirst(transcript, replacement)
+    // Same filtering as marginLinesFromTranscript: blank lines and lines without text do not count.
+    val rows = transcript.split('\n')
+    var seen = -1
+    for (i in rows.indices) {
+        val trimmed = rows[i].trim()
+        if (trimmed.isEmpty() || parseMarginLine(trimmed).second.isEmpty()) continue
+        seen++
+        if (seen < lineIndex) continue
+        if (seen > lineIndex) break
+        val replaced = pattern.replaceFirst(rows[i], replacement)
+        if (replaced == rows[i]) return transcript
+        return rows.mapIndexed { index, row -> if (index == i) replaced else row }.joinToString("\n")
+    }
+    return transcript
 }
 
 private fun parseMarginLine(line: String): Pair<Double?, String> {

@@ -131,6 +131,7 @@ const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { isLocalAiHostname } = require('./localAiHost.mjs')
 const {
   companionNameTaken,
+  entryNameBlocked,
   companionPaths,
   famdSiblingPaths,
   firstFreeName,
@@ -1203,6 +1204,8 @@ function osSearch() {
     userData: app.getPath('userData'),
     documentsDir: (() => { try { return app.getPath('documents') } catch { return path.join(os.homedir(), 'Documents') } })(),
     home: os.homedir(),
+    // Notes in linked folders live outside the vault root (N1-ES2).
+    locate: (vault, logical) => folderLocations.resolveLocated({ vault, logical, map: folderLocationMap(vault), expected: 'file' }).catch(() => null),
     dataHome: process.env.XDG_DATA_HOME,
     command: process.env.APPIMAGE || process.execPath,
     // The Arch package starts the app through a wrapper that sets the display flags.
@@ -2673,7 +2676,7 @@ async function availableName(parentTarget, desiredName, excluding = null, option
   const occupied = await siblingNames(parentTarget, excluding)
   const currentName = options?.currentName ?? ''
   return firstFreeName(desiredName, occupied, (candidate) => (
-    (Boolean(currentName) && companionNameTaken(currentName, candidate, occupied, options?.ownCompanionNames ?? null))
+    (Boolean(currentName) && entryNameBlocked(currentName, candidate, occupied, options?.ownCompanionNames ?? null))
     || (options?.sharedStem === true && stemGroupTaken(candidate, occupied))
   ))
 }
@@ -2718,6 +2721,100 @@ async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, d
       }
     }
   }
+}
+
+/** Version history follows a renamed or moved note (and its `.famd`/prose companions) or every note of a folder. */
+async function relocateHistoryFor(root, oldRelativePath, nextRelativePath, isDirectory) {
+  try {
+    const { relocateNoteHistory } = require('./note-history.cjs')
+    if (isDirectory) {
+      await relocateNoteHistory(root, oldRelativePath, nextRelativePath, true)
+      return
+    }
+    if (!isNoteExtension(path.extname(oldRelativePath).toLocaleLowerCase('en-US'))) return
+    await relocateNoteHistory(root, oldRelativePath, nextRelativePath)
+    for (const oldCompanion of companionPaths(oldRelativePath)) {
+      await relocateNoteHistory(root, oldCompanion, companionNotePath(nextRelativePath, path.extname(oldCompanion).toLocaleLowerCase('en-US')))
+    }
+  } catch (error) {
+    console.warn('FaNotes: Verlauf konnte nicht mit verschoben werden:', error?.message ?? error)
+  }
+}
+
+/** The history paths a trashed entry owns: the note and its companions, or the whole folder. */
+async function historyOwnedBy(root, relativePath, isDirectory) {
+  const { historyFoldersFor } = require('./note-history.cjs')
+  const paths = isDirectory ? [relativePath] : (isNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US')) ? [relativePath, ...companionPaths(relativePath)] : [])
+  const folders = []
+  for (const owned of paths) folders.push(...await historyFoldersFor(root, owned, isDirectory))
+  return folders
+}
+
+/** Snapshot items (internal, best effort) for the history and PDF OCR / page-text sidecars of an entry. */
+async function trashSidecarUndoItems(root, relativePath, isDirectory) {
+  const items = []
+  try {
+    for (const folder of await historyOwnedBy(root, relativePath, isDirectory)) {
+      items.push({ relativePath: `${INTERNAL_VAULT_DIRECTORY}/history/${folder.name}`, absolutePath: folder.directory, internal: true })
+    }
+  } catch (error) {
+    console.warn('FaNotes: Verlauf konnte nicht für Rückgängig gesichert werden:', error?.message ?? error)
+  }
+  if (isDirectory || isPdfNoteExtension(path.extname(relativePath).toLocaleLowerCase('en-US'))) {
+    const { listSidecars } = require('./entry-sidecars.cjs')
+    for (const [directory, store] of [['pdf-ocr', pdfOcrStore], [pageTextStore.DIRECTORY, pageTextStore]]) {
+      try {
+        for (const sidecar of await listSidecars(root, directory, store, relativePath)) {
+          items.push({ relativePath: `${INTERNAL_VAULT_DIRECTORY}/${directory}/${sidecar.name}`, absolutePath: sidecar.file, internal: true })
+        }
+      } catch (error) {
+        console.warn('FaNotes: Sidecar konnte nicht für Rückgängig gesichert werden:', error?.message ?? error)
+      }
+    }
+  }
+  return items
+}
+
+/** A duplicated folder gets the per-path companions of everything in it: PDF side pages, OCR / page text, history. */
+async function copyFolderCompanions(root, fromPath, toPath, generation) {
+  const { copySidecars } = require('./entry-sidecars.cjs')
+  const step = async (label, run) => {
+    try { await run() } catch (error) { console.warn(`FaNotes: ${label} konnte nicht mit dupliziert werden:`, error?.message ?? error) }
+  }
+  await step('Leere PDF-Seiten', async () => {
+    const source = pdfSideTarget(root, fromPath, false)
+    const info = await fsp.lstat(source).catch(() => null)
+    if (!info || !info.isDirectory() || info.isSymbolicLink()) return
+    await ensurePdfSideDirectory(root, pdfSideSegments(toPath).slice(0, -1).join('/'))
+    await fsp.cp(source, pdfSideTarget(root, toPath, false), {
+      recursive: true,
+      errorOnExist: true,
+      force: false,
+      filter: (item) => !fs.lstatSync(item).isSymbolicLink(),
+    })
+  })
+  await step('PDF-Texterkennung', () => copySidecars(root, 'pdf-ocr', pdfOcrStore, fromPath, toPath, async (record) => {
+    try {
+      const pdf = await resolveVaultPath(record.path, { expected: 'file' })
+      const info = await fsp.lstat(pdf.target)
+      return info.isFile() && !info.isSymbolicLink() ? { size: info.size, mtimeMs: Math.round(info.mtimeMs) } : null
+    } catch { return null }
+  }))
+  await step('Seitentext', () => copySidecars(root, pageTextStore.DIRECTORY, pageTextStore, fromPath, toPath))
+  await step('Verlauf', () => require('./note-history.cjs').copyNoteHistory(root, fromPath, toPath, true))
+  const copyColors = (colors) => {
+    let changed = false
+    for (const [candidate, color] of [...colors.entries()]) {
+      if (candidate !== fromPath && !candidate.startsWith(`${fromPath}/`)) continue
+      const next = `${toPath}${candidate.slice(fromPath.length)}`
+      if (colors.has(next)) continue
+      colors.set(next, color)
+      changed = true
+    }
+    return changed
+  }
+  await step('Ordnerfarben', () => mutateFolderColors(root, generation, copyColors))
+  await step('Dokumentfarben', () => mutateFileColors(root, generation, copyColors))
 }
 
 async function trashNoteCompanions(relativePath) {
@@ -4988,6 +5085,7 @@ function registerIpcHandlers() {
       const nextRelativePath = logicalIdentity(root, destination)
       await relocateNoteCompanions(root, oldRelativePath, nextRelativePath, path.dirname(destination))
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
+      await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
       if (info.isDirectory()) {
         const map = folderLocationMap(root)
         const renamed = folderLocations.retargetMap(map, oldRelativePath, nextRelativePath)
@@ -5080,7 +5178,9 @@ function registerIpcHandlers() {
         throw error
       }
       if (requestedVaultGeneration !== currentVaultGeneration) throw new Error('Der Vault wurde während des Duplizierens gewechselt.')
-      return { relativePath: logicalIdentity(root, destination) }
+      const copiedPath = logicalIdentity(root, destination)
+      await copyFolderCompanions(root, logicalIdentity(root, target), copiedPath, requestedVaultGeneration)
+      return { relativePath: copiedPath }
     } finally {
       mutationBarrier.release()
     }
@@ -5126,7 +5226,7 @@ function registerIpcHandlers() {
       for (let number = 1; number <= 10000; number += 1) {
         const candidate = numberedName(currentName, number)
         if (occupied.has(lowerName(candidate))) continue
-        if (guardCompanions && companionNameTaken(currentName, candidate, occupied, null)) continue
+        if (guardCompanions && entryNameBlocked(currentName, candidate, occupied, null)) continue
         uniqueName = candidate
         break
       }
@@ -5140,6 +5240,7 @@ function registerIpcHandlers() {
 
       await relocateNoteCompanions(root, oldRelativePath, nextRelativePath, destDir)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
+      await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
       if (info.isDirectory()) {
         const map = folderLocationMap(root)
         const moved = folderLocations.retargetMap(map, oldRelativePath, nextRelativePath)
@@ -5202,6 +5303,7 @@ function registerIpcHandlers() {
           if (sideInfo && !sideInfo.isSymbolicLink()) undoItems.push({ relativePath: path.relative(root, sideTarget).split(path.sep).join('/'), absolutePath: sideTarget, internal: true })
         } catch { /* no side pages to keep */ }
       }
+      undoItems.push(...await trashSidecarUndoItems(root, trashedRelativePath, trashedInfo.isDirectory()))
       const undoMeta = { folderColors: [], fileColors: [], folderLocations: [] }
       // A linked (external) folder keeps its mapping through undo.
       if (trashedInfo.isDirectory()) undoMeta.folderLocations = folderLocations.entriesWithin(folderLocationMap(root), trashedRelativePath)
@@ -5228,6 +5330,16 @@ function registerIpcHandlers() {
       mutationBarrier.invalidateQueuedWrites()
       if (trashedInfo.isFile()) await trashNoteCompanions(trashedRelativePath)
       await trashPdfSidePages(root, trashedRelativePath, trashedInfo.isDirectory())
+      // The history is dropped with the note only when the undo snapshot above holds a copy of it.
+      if (undoToken) {
+        try {
+          const { removeNoteHistory } = require('./note-history.cjs')
+          const owned = trashedInfo.isDirectory() ? [trashedRelativePath] : [trashedRelativePath, ...companionPaths(trashedRelativePath)]
+          for (const entry of owned) await removeNoteHistory(root, entry, trashedInfo.isDirectory())
+        } catch (error) {
+          console.warn('FaNotes: Verlauf konnte nicht aufgeräumt werden:', error?.message ?? error)
+        }
+      }
       try {
         await mutateFolderColors(root, requestedVaultGeneration, (colors) => {
           let changed = false
@@ -5264,8 +5376,13 @@ function registerIpcHandlers() {
       trashUndoDir(),
       token,
       async (relativePath) => (await resolveVaultPath(relativePath, { allowMissing: true, allowInternal: relativePath.startsWith(`${INTERNAL_VAULT_DIRECTORY}/`) })).target,
-      async (meta) => {
+      async (meta, restoredPaths) => {
         const root = await assertCurrentVaultRoot()
+        // Restored copies carry a new mtime: bring the OCR sidecars' size/mtime in line with them.
+        for (const restoredPath of Array.isArray(restoredPaths) ? restoredPaths : []) {
+          if (/\.(md|markdown|famd)$/iu.test(restoredPath)) continue
+          await rewritePdfOcrSidecars(root, restoredPath, restoredPath).catch(() => {})
+        }
         const pairs = (list) => (Array.isArray(list) ? list.filter((pair) => Array.isArray(pair) && typeof pair[0] === 'string' && typeof pair[1] === 'string') : [])
         const bring = (mutate, list) => {
           const entries = pairs(list)

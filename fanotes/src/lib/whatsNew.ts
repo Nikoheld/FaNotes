@@ -127,6 +127,11 @@ export function validateCard(card: unknown, fileVersion: string, options: { rele
     if (!text(item.title, 40)) errors.push(`${where}.title: 1-40 characters`)
     if (!text(item.text, 110)) errors.push(`${where}.text: 1-110 characters (one line)`)
   })
+  // The desktop app is the only reader today and hides items that do not list `desktop`, so a card needs at least one desktop highlight or it opens empty.
+  if (Array.isArray(c.highlights) && c.highlights.length > 0 && !c.highlights.some((raw) => {
+    const platforms = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).platforms : undefined
+    return platforms === undefined || (Array.isArray(platforms) && platforms.includes('desktop'))
+  })) errors.push('highlights: at least one highlight must apply to desktop (no "platforms", or one that lists "desktop")')
   if (c.pages !== undefined) {
     if (!Array.isArray(c.pages) || c.pages.length > 3) errors.push('pages: at most 3 spotlight pages (only for features that need extra highlighting)')
     else c.pages.forEach((raw, i) => {

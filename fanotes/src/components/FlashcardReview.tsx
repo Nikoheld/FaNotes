@@ -76,7 +76,9 @@ export function FlashcardReview({
   const [source, setSource] = useState(markdown)
   const [revealed, setRevealed] = useState(false)
   const [later, setLater] = useState<string[]>([])
-  const [reviewed, setReviewed] = useState(0)
+  const [reviewedIds, setReviewedIds] = useState<string[]>([])
+  // Distinct cards: an Again card seen again must not count twice.
+  const reviewed = useMemo(() => new Set(reviewedIds).size, [reviewedIds])
   const [notice, setNotice] = useState('')
   const undoStack = useRef<Array<{ source: string; later: string[] }>>([])
   const importRef = useRef<HTMLInputElement>(null)
@@ -101,7 +103,7 @@ export function FlashcardReview({
     const id = card.id
     const next = applyReview(source, id, value)
     undoStack.current.push({ source, later })
-    setReviewed((count) => count + 1)
+    setReviewedIds((ids) => [...ids, id])
     setNotice('')
     setSource(next)
     setRevealed(false)
@@ -117,7 +119,7 @@ export function FlashcardReview({
     setSource(previous.source)
     setLater(previous.later)
     setRevealed(false)
-    setReviewed((count) => Math.max(0, count - 1))
+    setReviewedIds((ids) => ids.slice(0, -1))
     setNotice(copy.undone)
     onSave(previous.source)
   }

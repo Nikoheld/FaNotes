@@ -9,7 +9,7 @@ const server = await createServer({ appType: 'custom', logLevel: 'error', optimi
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'fanotes-stats-check-'))
 try {
   const { loadVaultStats, factsFromNote } = await server.ssrLoadModule('/src/lib/vaultStatsLoader.ts')
-  const { aggregateVault, countWords, streaks, dayKey } = await server.ssrLoadModule('/src/lib/vaultStats.mjs')
+  const { aggregateVault, summarizeCards, countWords, streaks, dayKey } = await server.ssrLoadModule('/src/lib/vaultStats.mjs')
   const { writePageStatsIntoNote, parseFamd } = await server.ssrLoadModule('/src/lib/famd.ts')
   const { emptyPageStats } = await server.ssrLoadModule('/src/lib/pageStats.ts')
   const { embedCards } = await server.ssrLoadModule('/src/lib/flashcards.ts')
@@ -97,6 +97,11 @@ try {
   assert.deepEqual({ total: final.cards.total, due: final.cards.due, reviewed: final.cards.reviewed }, { total: 4, due: 2, reviewed: 3 })
   // 5 successes against 5 lapses; never negative, never null while a card was reviewed.
   assert.equal(final.cards.retention, 0.5)
+  // N1-HW3: one lapse then a pass must not read 0 %; counters beat the reset reps.
+  const lapseOnly = { id: 'z', front: 'Z', back: 'Z', ease: 2.3, intervalDays: 1, due: '2026-12-31', reps: 1, lapses: 1, correct: 1, answered: 2 }
+  const lapseNote = summarizeCards([lapseOnly, { ...lapseOnly, id: 'y', reps: 0, lapses: 1, correct: 0, answered: 1 }], '2026-11-15')
+  assert.deepEqual({ correct: lapseNote.correct, answered: lapseNote.answered }, { correct: 1, answered: 3 })
+  assert.equal(aggregateVault({ tree: [{ name: 'z.md', relativePath: 'z.md', kind: 'file', extension: '.md', size: 1, mtime: now.getTime() }], facts: { 'z.md': { words: 1, ink: false, cards: lapseNote, stats: null } }, now }).cards.retention, 1 / 3)
   assert.deepEqual({ done: final.school.done, open: final.school.open, overdue: final.school.overdue }, { done: 1, open: 2, overdue: 1 })
   assert.equal(final.school.upcoming.length, 2)
   assert.equal(final.school.exams.length, 1)

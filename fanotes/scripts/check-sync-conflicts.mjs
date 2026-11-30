@@ -598,6 +598,33 @@ await check('N1-Y6: a conflict resolved while cloud sync is off sends nothing an
   }
 })
 
+await check('N1-SU4: a conflict can be resolved offline and is uploaded once the connection is back', async () => {
+  for (const keep of ['copy', 'original', 'both']) {
+    const [a, b] = await world(['Linux', 'Tablet'], [{ apiOptions: { timeoutMs: 1500 } }])
+    a.put('Konflikt.md', '# K\n\neins\n')
+    await a.sync()
+    await b.sync()
+    a.put('Konflikt.md', '# K\n\nLinux\n')
+    b.put('Konflikt.md', '# K\n\nTablet\n')
+    await b.sync()
+    await a.sync()
+    assert.equal(a.copies().length, 1, 'Linux has a conflict copy')
+    a.hang = () => true
+    await within(a.engine.syncNow('manual'), 8000)
+    assert.equal(a.engine.getState().status, 'offline', `${keep}: offline`)
+    const [group] = await a.engine.listConflicts()
+    const result = await a.engine.resolveConflict(group, keep, await fingerprints(a, group))
+    assert.equal(result.status, 'resolved', `${keep}: ${result.message}`)
+    assert.equal(a.copies().length, 0, `${keep}: the copy is gone here`)
+    a.hang = null
+    await a.sync()
+    await b.sync()
+    await a.sync()
+    const expected = keep === 'copy' ? '# K\n\nLinux\n' : '# K\n\nTablet\n'
+    for (const device of [a, b]) assert.equal(device.text('Konflikt.md'), expected, `${keep}: ${device.name} has the chosen result`)
+  }
+})
+
 await check('N1-Y7: a note renamed outside the app and edited after the rename was recorded is not put back', async () => {
   const [a, b] = await world(['Linux', 'Tablet'])
   a.put('Alt.md', '# Notiz\n\nInhalt\n')

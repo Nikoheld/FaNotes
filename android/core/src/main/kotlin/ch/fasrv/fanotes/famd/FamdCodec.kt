@@ -222,11 +222,21 @@ fun serializeFamd(markdown: String, payload: JsonValue.Obj, encoding: String = "
     copyIfArray(payload, next, "textFieldTombstones")
     // Desktop study annotations (callouts, stamps, images, measures): carried through untouched.
     copyIfArray(payload, next, "annotations")
+    // Every other top-level key (pdfFrame, officeSource, and whatever a newer desktop adds) belongs to another
+    // client: carried through untouched, after the keys above, as the desktop serializer orders them.
+    for ((key, value) in payload.fields) {
+        if (key !in OWNED_PAYLOAD_KEYS && key != "__proto__") next.put(key, value)
+    }
     if (encoding == "v2") return encodeV2Document(body, next)
     val json = next.stringify()
     val marker = "<!-- fanotes-famd:v1 chars=${json.length} -->\n$json\n"
     return if (body.isEmpty()) marker else "$body\n\n$marker"
 }
+
+internal val OWNED_PAYLOAD_KEYS = setOf(
+    "schema", "updatedAt", "ink", "worksheets", "paperStyle", "noteLinks", "noteBackups",
+    "pageStats", "textFields", "textFieldTombstones", "annotations",
+)
 
 private fun copyIfArray(from: JsonValue.Obj, to: JsonValue.Obj, key: String) {
     val value = from[key] as? JsonValue.Arr ?: return

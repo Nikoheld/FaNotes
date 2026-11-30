@@ -45,7 +45,7 @@ import {
 import { colorSwatchName } from '../lib/colorNames'
 import { useModalFocus } from '../lib/useModalFocus'
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { getUiLocale, uiText } from '../i18n'
+import { getUiLocale, translateUiText, uiText } from '../i18n'
 import {
   generateHomeworkApiChannelId,
   generateHomeworkApiSecret,
@@ -280,6 +280,13 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Fehler melden', detail: 'Erweitert', section: 'advanced', target: 'settings-bug-report', keywords: 'bug report fehler melden problem absturz protokoll' },
   { label: 'App-Daten zurücksetzen', detail: 'Erweitert', section: 'advanced', target: 'settings-reset', keywords: 'reset löschen cache ausgangszustand werkseinstellung' },
 ]
+
+/** Search text of an entry in the active language: the German label, detail and keywords plus their English translations. */
+const settingsSearchText = (item: SettingsSearchItem) => {
+  const english = [item.label, item.detail, ...item.keywords.split(/\s+/u).map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`)]
+    .map((part) => translateUiText(part))
+  return `${item.label} ${item.detail} ${item.keywords} ${english.join(' ')}`
+}
 
 const normalizeSearch = (value: string) => value
   .normalize('NFKD')
@@ -579,7 +586,7 @@ export function SettingsModal({
     return SETTINGS_SEARCH_ITEMS.filter((item) => {
       if (isWeb && item.section === 'senddata') return false
       if (!settingsSearchTargetAvailable(item.target, Boolean(syncState?.account))) return false
-      const haystack = normalizeSearch(`${item.label} ${item.detail} ${item.keywords}`)
+      const haystack = normalizeSearch(settingsSearchText(item))
       return terms.every((term) => haystack.includes(term))
     })
   }, [isWeb, searchQuery, syncState?.account])
@@ -606,6 +613,12 @@ export function SettingsModal({
   const resetContext = useMemo(() => ({ settings, defaults, reset: resetKeys }), [settings, defaults, resetKeys])
   const pageChangedKeys = changedSettingKeys(settings, defaults, SETTINGS_PAGE_KEYS[active] ?? [])
   const [pageResetArmed, setPageResetArmed] = useState(false)
+  const [fullResetArmed, setFullResetArmed] = useState(false)
+  useEffect(() => {
+    if (!fullResetArmed) return
+    const timer = window.setTimeout(() => setFullResetArmed(false), 5000)
+    return () => window.clearTimeout(timer)
+  }, [fullResetArmed])
   useEffect(() => { setPageResetArmed(false) }, [active])
   useEffect(() => {
     if (!pageResetArmed) return
@@ -913,7 +926,12 @@ export function SettingsModal({
               </div>
             ))}
           </nav>
-          <button type="button" className="reset-settings" onClick={onResetSettings}><RotateCcw size={15} /> Standard wiederherstellen</button>
+          <button
+            type="button"
+            className={`reset-settings${fullResetArmed ? ' is-armed' : ''}`}
+            title="Setzt alle Einstellungen zurück, außer Sync-Umfang (ausgeschlossene Ordner, Cloud-Sync), Konto und Einwilligungen."
+            onClick={() => { if (fullResetArmed) { setFullResetArmed(false); onResetSettings() } else setFullResetArmed(true) }}
+          ><RotateCcw size={15} /> {fullResetArmed ? 'Wirklich zurücksetzen?' : 'Standard wiederherstellen'}</button>
         </aside>
 
         <div className="settings-content">

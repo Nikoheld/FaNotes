@@ -12,6 +12,25 @@ const parseTranscriptLine = (line) => {
   return { y: Math.min(1, Math.max(0, y)), text: match[2].trim() }
 }
 
+const estimatedLineY = (lines, index) => {
+  if (lines[index].y !== null) return lines[index].y
+  let before = -1
+  for (let at = index - 1; at >= 0; at -= 1) {
+    if (lines[at].y !== null) { before = at; break }
+  }
+  let after = -1
+  for (let at = index + 1; at < lines.length; at += 1) {
+    if (lines[at].y !== null) { after = at; break }
+  }
+  if (before >= 0 && after >= 0) {
+    return lines[before].y + (lines[after].y - lines[before].y) * ((index - before) / (after - before))
+  }
+  if (before >= 0) return lines[before].y
+  if (after >= 0) return lines[after].y
+  if (lines.length === 1) return 0.15
+  return index / (lines.length - 1)
+}
+
 const inkAnchorForQuery = (transcript, query) => {
   const needle = String(query || '').trim().toLocaleLowerCase('de-DE')
   if (needle.length < 2 || !String(transcript || '').trim()) return null
@@ -20,9 +39,7 @@ const inkAnchorForQuery = (transcript, query) => {
   const parsed = lines.map(parseTranscriptLine)
   const index = parsed.findIndex((line) => germanIndexOf(line.text.toLocaleLowerCase('de-DE'), needle) >= 0)
   if (index < 0) return null
-  if (parsed[index].y !== null) return { y: parsed[index].y }
-  if (parsed.length === 1) return { y: 0.15 }
-  return { y: index / (parsed.length - 1) }
+  return { y: estimatedLineY(parsed, index) }
 }
 
 const TRANSCRIPT_POSITION = /^[ \t]*\d+(?:\.\d+)?\t/gmu
