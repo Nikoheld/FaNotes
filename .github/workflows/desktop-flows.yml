@@ -23,6 +23,7 @@ on:
       - 'fanotes/scripts/check-bughunt-1.mjs'
       - 'fanotes/scripts/check-tree-sidecars.mjs'
       - 'fanotes/scripts/check-find-bar-desktop.mjs'
+      - 'fanotes/scripts/check-hyperlinks.mjs'
       - 'fanotes/scripts/check-pdf-reading-spot-find.mjs'
       - 'fanotes/scripts/check-os-search-e2e.mjs'
       - 'fanotes/electron/os-search*.cjs'
@@ -134,6 +135,8 @@ jobs:
         run: FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4 || { echo "::warning::bughunt 4 check failed once; retrying"; FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4; }
       - name: Find and replace in a note (floating bar stays in view, shortcuts, one undo step)
         run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
+      - name: Hyperlinks (notes, text boxes and PDF pages open web addresses, notes, headings and PDF pages)
+        run: npm run check:hyperlinks || { echo "::warning::hyperlinks check failed once; retrying"; npm run check:hyperlinks; }
       - name: PDF reopens where it was left, also after a find match (camera remembered)
         run: npm run check:pdf-reading-spot-find || { echo "::warning::pdf reading spot check failed once; retrying"; npm run check:pdf-reading-spot-find; }
       - name: System search in the real app (sidecars follow edits, renames and changed excluded folders)

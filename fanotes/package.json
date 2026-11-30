@@ -52,6 +52,7 @@
     "check:qol-night-pdf": "node scripts/check-qol-night-pdf.mjs",
     "check:pdf-find": "node --experimental-strip-types scripts/check-pdf-find.mjs",
     "check:find-bar": "node scripts/check-find-bar-desktop.mjs",
+    "check:hyperlinks": "node scripts/check-hyperlinks.mjs",
     "check:pdf-reading-spot-find": "node scripts/check-pdf-reading-spot-find.mjs",
     "check:theme-consistency": "node scripts/check-theme-consistency.mjs",
     "shots:themes": "node scripts/theme-screenshots.mjs",

@@ -15,6 +15,7 @@ import { createPortal } from 'react-dom'
 import {
   ChevronDown,
   ChevronUp,
+  ClipboardCopy,
   FileText,
   LayoutGrid,
   ListTree,
@@ -71,6 +72,8 @@ import { usePdfFind } from './usePdfFind'
 import type { NoteTextField } from '../lib/noteTextField'
 import { subscribePdfReveal } from '../lib/docSearch/reveal'
 import { runLocalPdfOcr } from '../lib/pdfOcrRun'
+import { resolvePdfDestinationPage, type PdfLinkDocument, type PdfLinkTarget } from '../lib/pdfLinks'
+import { PdfLinkContext, PdfPageLinks } from './PdfPageLinks'
 import {
   SHEET_ZOOM_REPAINT_DEBOUNCE_MS,
   VIEW_ZOOM_MIN,
@@ -127,6 +130,10 @@ type PdfNoteViewProps = {
   textFields?: ReadonlyArray<NoteTextField>
   /** Writes a text box's new text (find and replace on text boxes). Without it find is search-only. */
   onReplaceTextField?: (id: string, text: string) => void
+  /** Desktop only: makes the PDF's own links clickable; web addresses go here, page jumps stay in the view. */
+  onOpenUrl?: (url: string) => void
+  /** Desktop only: shows "Link zu dieser Seite kopieren". */
+  onCopyPageLink?: (page: number) => void
 }
 
 const SIDE_PAGES_PAPER_CLASS = 'has-pdf-side-pages'
@@ -468,6 +475,7 @@ function PdfPage({
   onVisible: (number: number, ratio: number) => void
 }) {
   const hostRef = useRef<HTMLDivElement>(null)
+  const legacyFrame = useContext(PdfFrameContext)
   const hideTimerRef = useRef<number | null>(null)
   // The start page paints without waiting a frame for its first intersection.
   const [mounted, setMounted] = useState(active)
@@ -525,6 +533,7 @@ function PdfPage({
       style={{ aspectRatio: `1 / ${ratio}` }}
     >
       <span className="pdf-note-page-label">{number}</span>
+      {mounted && <PdfPageLinks pdf={pdf} number={number} rotation={rotation} legacyFrame={legacyFrame} />}
       {mounted && (
         <PdfPageCanvas
           pdf={pdf}
@@ -681,25 +690,12 @@ async function outlineFromPdf(pdf: PDFDocumentProxy): Promise<OutlineItem[]> {
   const raw = await pdf.getOutline()
   if (!raw?.length) return []
 
-  const resolvePage = async (dest: unknown): Promise<number | null> => {
-    try {
-      const explicit = typeof dest === 'string' ? await pdf.getDestination(dest) : dest
-      if (!Array.isArray(explicit) || explicit[0] == null) return null
-      if (typeof explicit[0] === 'number' && Number.isInteger(explicit[0])) {
-        return Math.min(pdf.numPages, Math.max(1, explicit[0] + 1))
-      }
-      return (await pdf.getPageIndex(explicit[0])) + 1
-    } catch {
-      return null
-    }
-  }
-
   const walk = async (items: Array<{ title?: string; dest?: unknown; items?: unknown }>): Promise<OutlineItem[]> => {
     const next: OutlineItem[] = []
     for (const item of items.slice(0, 200)) {
       next.push({
         title: typeof item.title === 'string' && item.title.trim() ? item.title.trim() : 'Abschnitt',
-        page: await resolvePage(item.dest),
+        page: await resolvePdfDestinationPage(pdf as unknown as PdfLinkDocument, item.dest),
         items: Array.isArray(item.items) ? await walk(item.items as Array<{ title?: string; dest?: unknown; items?: unknown }>) : [],
       })
     }
@@ -731,6 +727,8 @@ export function PdfNoteView({
   frameMode = 'note',
   textFields,
   onReplaceTextField,
+  onOpenUrl,
+  onCopyPageLink,
 }: PdfNoteViewProps) {
   // Boxes on hidden side pages are not on screen, so find and replace leave them alone.
   const sideFieldsHidden = Boolean(onToggleSidePages) && !sidePages
@@ -1216,6 +1214,16 @@ export function PdfNoteView({
   }, [pageCount])
   scrollToPageRef.current = scrollToPage
 
+  const onOpenUrlRef = useRef(onOpenUrl)
+  onOpenUrlRef.current = onOpenUrl
+  const followPdfLink = useCallback((target: PdfLinkTarget) => {
+    if (!('page' in target)) { onOpenUrlRef.current?.(target.url); return }
+    // A page jump is recorded, so Alt+Left returns to the link. The view takes the keys:
+    // the clicked link leaves the DOM once its page is far away.
+    scrollToPageRef.current(target.page)
+    viewRef.current?.focus({ preventScroll: true })
+  }, [])
+
   const handleVisible = useCallback((page: number, ratio: number) => {
     if (ratio < 0.35) return
     setCurrentPage((current) => current === page ? current : page)
@@ -1384,11 +1392,12 @@ export function PdfNoteView({
       return
     }
     if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
-      // Back / forward through page jumps (outline, thumbnail, go to page, search result).
+      // Back / forward through page jumps (outline, thumbnail, go to page, search result, link).
+      // With no jump left, the key goes on to the note history.
       const step = event.key === 'ArrowLeft' ? stepPdfJumpBack : stepPdfJumpForward
       const moved = step(jumpHistoryRef.current, currentPageRef.current)
-      event.preventDefault()
       if (moved) {
+        event.preventDefault()
         jumpHistoryRef.current = moved.history
         scrollToPage(moved.page, { history: false })
       }
@@ -1702,7 +1711,7 @@ export function PdfNoteView({
         </span>
         <span className="pdf-note-pager">
           <button type="button" aria-label="Vorherige Seite" title="Vorherige Seite (Bild auf)" disabled={!pdf || currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)}><ChevronUp size={14} /></button>
-          <form onSubmit={(event) => { event.preventDefault(); scrollToPage(Number(pageDraft) || 1); pageInputRef.current?.blur(); viewRef.current?.focus() }}>
+          <form onSubmit={(event) => { event.preventDefault(); scrollToPage(Number(pageDraft) || 1); pageInputRef.current?.blur(); viewRef.current?.focus({ preventScroll: true }) }}>
             <input
               value={pageDraft}
               onChange={(event) => setPageDraft(event.target.value.replace(/[^\d]/gu, ''))}
@@ -1743,6 +1752,9 @@ export function PdfNoteView({
           <button type="button" className={sidebar === 'thumbs' ? 'is-active' : ''} title="Miniaturen" aria-label="Miniaturen" onClick={() => setSidebar((value) => value === 'thumbs' ? 'none' : 'thumbs')}><PanelLeft size={14} /></button>
           <button type="button" className={sidebar === 'outline' ? 'is-active' : ''} title="Gliederung" aria-label="PDF-Gliederung" disabled={!outline.length} onClick={() => setSidebar((value) => value === 'outline' ? 'none' : 'outline')}><ListTree size={14} /></button>
           <button type="button" title="Drehen" aria-label="Seite drehen" onClick={() => { void rotatePages() }}><RotateCw size={14} /></button>
+          {onCopyPageLink ? (
+            <button type="button" title="Link zu dieser Seite kopieren" aria-label="Link zu dieser Seite kopieren" disabled={!pdf} onClick={() => onCopyPageLink(currentPageRef.current)}><ClipboardCopy size={14} /></button>
+          ) : null}
           {onPagesOrganized && window.fanotes.createPdfNoteFromBytes ? (
             <button type="button" title="Seiten verwalten (löschen, anordnen)" aria-label="Seiten verwalten" disabled={!pdf} onClick={() => setOrganizerOpen(true)}><LayoutGrid size={14} /></button>
           ) : null}
@@ -1772,6 +1784,7 @@ export function PdfNoteView({
 
   return (
     <PdfFrameContext.Provider value={legacyFrame}>
+    <PdfLinkContext.Provider value={onOpenUrl && !inputDisabled ? followPdfLink : null}>
     <section
       ref={viewRef}
       className={`pdf-note-view ${inputDisabled ? PDF_INKING_CLASS : ''} ${sidebar !== 'none' ? 'has-sidebar' : ''} ${sideActive ? 'has-side-pages' : ''}`}
@@ -1853,6 +1866,7 @@ export function PdfNoteView({
         </div>
       )}
     </section>
+    </PdfLinkContext.Provider>
     </PdfFrameContext.Provider>
   )
 }
