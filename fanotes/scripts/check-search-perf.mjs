@@ -330,7 +330,9 @@ if (process.env.FANOTES_SEARCH_NO_ASSERT !== '1') {
   assert.ok(result.growth.rendererHeapMb <= 10, `renderer heap grew ${result.growth.rendererHeapMb} MB over 500 queries (limit 10)`)
   assert.ok(result.growth.mainRssMb <= 40, `main process RSS grew ${result.growth.mainRssMb} MB over 500 queries (limit 40)`)
   budget('main-process vault search p95', result.hostSearch.p95, L.hostSearchP95)
-  budget('first search after warm start', result.firstSearchWarm.settledMs, L.firstWarm)
+  // Time to the first results, not to a quiet DOM: the document indexer's own pass bumps the result list again a few seconds
+  // after a start (DocSearchStatus), which says nothing about the cached main-process index.
+  budget('first search after warm start', result.firstSearchWarm.resultsMs, L.firstWarm)
   console.log('search perf: ok')
 }
 process.exit(0)
