@@ -272,6 +272,7 @@ import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, o
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform } from './defaults'
+import { settingsAfterFullReset } from './lib/settingsReset'
 import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
@@ -4992,7 +4993,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (result?.ok) {
       lastHomeworkSecretRef.current = current.homeworkApiSecret
       const remembered = rememberPublishedHomeworkIds(nextDocument, nextDocument.tasks.map((task) => task.id))
-      if (JSON.stringify(remembered.publishedIds ?? []) !== JSON.stringify(nextDocument.publishedIds ?? [])) {
+      // The publish replaced the server list, so pending local-delete tombstones are confirmed and can go.
+      if (JSON.stringify(remembered.publishedIds ?? []) !== JSON.stringify(nextDocument.publishedIds ?? []) || nextDocument.deletedTasks?.length) {
         try {
           await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(remembered))
         } catch { /* ids are best-effort */ }
@@ -5569,7 +5571,9 @@ export default function App({ startupBootstrap }: AppProps) {
     const previous = settingsRef.current
     const revision = settingsRevisionRef.current + 1
     settingsRevisionRef.current = revision
-    const defaults = defaultSettingsForPlatform(window.fanotes.platform)
+    // Privacy and sync scope (excluded folders, vault sync, consent flags) survive the reset.
+    const defaults = settingsAfterFullReset(previous, defaultSettingsForPlatform(window.fanotes.platform))
+    const syncScopeChanged = previous.syncVaultEnabled !== defaults.syncVaultEnabled || previous.syncExcludedFolders !== defaults.syncExcludedFolders
     settingsRef.current = { ...defaults }
     writeSharedZoomSpeed(defaults.viewZoomSpeed)
     writeSharedZoomMaxPercent(defaults.viewZoomMax)
@@ -5583,6 +5587,7 @@ export default function App({ startupBootstrap }: AppProps) {
         secureSettingsLoadRef.current = null
         settingsRef.current = persisted
         setSettings(persisted)
+        if (syncScopeChanged) syncEngine.notifyLocalChange()
         toast('Standardeinstellungen wiederhergestellt.', 'success')
       })
       .catch(() => toast('Die Standardeinstellungen konnten nicht gespeichert werden.', 'error'))
@@ -7708,9 +7713,9 @@ export default function App({ startupBootstrap }: AppProps) {
       if (mod && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); void createNote() }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') { event.preventDefault(); setQuickCaptureOpen(true) }
       if (mod && event.key === ',') { event.preventDefault(); openSettings() }
-      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen()) {
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen() && !window.document.querySelector('section.cal')) {
         const target = event.target as HTMLElement | null
-        // Editors, text fields and the ink canvas keep their own undo; only a neutral focus restores the trash.
+        // Editors, text fields, the ink canvas and the calendar (own undo history) keep their own undo; only a neutral focus restores the trash.
         if (!isTextEntryTarget(target) && !target?.closest('canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field')) {
           event.preventDefault()
           trashUndoRef.current.run()
@@ -7948,7 +7953,7 @@ export default function App({ startupBootstrap }: AppProps) {
           {updateState.status === 'error' && updateState.failedPhase === 'download' && <button type="button" className="update-ready-button is-failed" title="Update-Download fehlgeschlagen. Details und erneut versuchen" onClick={() => openSettings('updates', 'settings-update-automation')}><CircleAlert size={12} /> Update fehlgeschlagen</button>}
           {addonState.statusItems.map((item) => item.clickable ? <button key={`${item.addonId}/${item.id}`} type="button" className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore onClick={() => addonRuntime.clickStatusItem(item.addonId, item.id)}>{item.text}</button> : <span key={`${item.addonId}/${item.id}`} className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore>{item.text}</span>)}
           {addonState.panels.length > 0 && !addonState.dockOpen && <button type="button" className="addon-status-item addon-status-item--dock" title="Add-on-Panels einblenden" onClick={() => addonRuntime.setDockOpen(true)}><Puzzle size={12} /> {addonState.panels.length}</button>}
-          {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status}`} title={syncState.status === 'offline' ? 'Offline: Keine Verbindung zum Sync-Server. Deine Änderungen bleiben auf diesem Gerät und werden automatisch übertragen, sobald die Verbindung wieder steht. Klicken, um es jetzt erneut zu versuchen.' : syncState.status === 'error' ? `Sync-Fehler${syncState.error ? `: ${syncState.error}` : ''}. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen.` : `Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => { if (syncState.status === 'offline' || syncState.status === 'error') void syncEngine.syncNow('manual'); else openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync') }}>{syncState.status === 'syncing' || syncState.status === 'stopping' ? <LoaderCircle className="spin" size={12} /> : syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'stopping' ? 'Sync angehalten …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'paused' ? 'Sync pausiert' : 'Synchron'}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
+          {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status}`} title={syncState.status === 'offline' ? 'Offline: Keine Verbindung zum Sync-Server. Deine Änderungen bleiben auf diesem Gerät und werden automatisch übertragen, sobald die Verbindung wieder steht. Klicken, um es jetzt erneut zu versuchen.' : syncState.status === 'error' ? `Sync-Fehler${syncState.error ? `: ${syncState.error}` : ''}. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen.` : `Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => { if (syncState.status === 'offline' || syncState.status === 'error') void syncEngine.syncNow('manual'); else openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync') }}>{syncState.status === 'syncing' || syncState.status === 'stopping' ? <LoaderCircle className="spin" size={12} /> : syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'stopping' ? 'Sync angehalten …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'idle' && syncState.vaultSync === false ? 'Cloud-Sync aus' : syncState.status === 'paused' ? 'Sync pausiert' : 'Synchron'}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
           {(() => {
             const saveText = shownSaveState === 'saved' ? 'Gespeichert' : shownSaveState === 'saving' ? 'Speichert …' : (activeHeld ? 'Nicht gespeichert' : 'Speicherfehler')
             return (

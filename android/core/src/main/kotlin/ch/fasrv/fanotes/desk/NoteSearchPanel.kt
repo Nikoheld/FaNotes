@@ -16,4 +16,4 @@ fun noteSearchExcerptStart(index: Int, hitCount: Int): Int {
 }
 
 /** The find bar is a single slim row; only the panel header of other editor menus stays. */
-fun editorMenuHasHeader(menu: String?, pdf: Boolean): Boolean = !(menu == "search" && !pdf)
+fun editorMenuHasHeader(menu: String?, @Suppress("UNUSED_PARAMETER") pdf: Boolean): Boolean = !(menu == "search" || menu == "pdf-search")

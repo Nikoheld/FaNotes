@@ -25,7 +25,8 @@ class NoteSearchPanelTest {
     @Test
     fun onlyTheTextFindBarDropsThePanelHeader() {
         assertFalse(editorMenuHasHeader("search", pdf = false))
-        assertTrue(editorMenuHasHeader("search", pdf = true))
+        assertFalse(editorMenuHasHeader("search", pdf = true))
+        assertFalse(editorMenuHasHeader("pdf-search", pdf = true))
         assertTrue(editorMenuHasHeader("tags", pdf = false))
         assertTrue(editorMenuHasHeader(null, pdf = false))
     }

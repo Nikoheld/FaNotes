@@ -12,6 +12,12 @@ export type FlashCard = {
   due: string
   reps: number
   lapses: number
+  /**
+   * Lifetime counters for the retention figure (`reps` resets on Again, so it cannot give one). Optional: cards written
+   * by older versions or Android lack them and fall back to `reps` / `lapses`.
+   */
+  correct?: number
+  answered?: number
   /** Picture on the front (identification sheets). Derived from the note's study block, never stored with the schedule. */
   frontImage?: string
 }
@@ -72,6 +78,9 @@ export const parseStoredCards = (markdown: string): FlashCard[] => {
         due: typeof card.due === 'string' ? card.due : dayKey(new Date()),
         reps: typeof card.reps === 'number' ? card.reps : 0,
         lapses: typeof card.lapses === 'number' ? card.lapses : 0,
+        ...(typeof card.answered === 'number' && card.answered >= 0 && typeof card.correct === 'number' && card.correct >= 0 && card.correct <= card.answered
+          ? { correct: card.correct, answered: card.answered }
+          : {}),
       }]
     }).slice(0, 400)
   } catch {
@@ -165,8 +174,25 @@ export const reviewQueue = (due: readonly FlashCard[], later: readonly string[])
   return waiting
 }
 
+/**
+ * Correct vs total answers of a card. Uses the lifetime counters when they are consistent with `lapses` (a client
+ * that does not know them, like Android, leaves them stale), otherwise the legacy `reps` / `lapses` figures.
+ */
+export const retentionCounts = (card: Pick<FlashCard, 'reps' | 'lapses' | 'correct' | 'answered'>): { correct: number; answered: number } => {
+  const { correct, answered } = card
+  if (typeof correct === 'number' && typeof answered === 'number' && correct >= 0 && correct <= answered && answered - correct >= card.lapses) {
+    return { correct, answered }
+  }
+  const reps = Math.max(0, card.reps || 0)
+  return { correct: reps, answered: reps + Math.max(0, card.lapses || 0) }
+}
+
 export const reviewCard = (card: FlashCard, grade: FlashGrade, now = new Date()): FlashCard => {
   const next = { ...card, reps: card.reps + 1 }
+  // Counters start from the legacy figures so a first review of an old card keeps its history.
+  const history = retentionCounts(card)
+  next.answered = history.answered + 1
+  next.correct = history.correct + (grade === 'again' ? 0 : 1)
   if (grade === 'again') {
     next.lapses += 1
     next.reps = 0

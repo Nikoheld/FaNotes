@@ -26,8 +26,22 @@ export class LiveAwareness {
   private readonly listeners = new Set<Listener>()
   private localKey = ''
 
-  constructor(readonly doc: Pick<Y.Doc, 'clientID'>, private readonly onLocalChange: (state: LivePresenceState | null) => void = () => undefined) {
+  constructor(public doc: Pick<Y.Doc, 'clientID'>, private readonly onLocalChange: (state: LivePresenceState | null) => void = () => undefined) {
     this.states.set(doc.clientID, {})
+  }
+
+  /**
+   * The channel recreated its document (a lost first-writer race), so the local client id changed.
+   * The local state and the listeners move over; the old id is announced as gone.
+   */
+  rebind(doc: Pick<Y.Doc, 'clientID'>) {
+    const oldId = this.doc.clientID
+    if (oldId === doc.clientID) return
+    const local = this.states.get(oldId)
+    this.states.delete(oldId)
+    this.doc = doc
+    if (local) this.states.set(doc.clientID, local)
+    this.emit({ added: local ? [doc.clientID] : [], updated: [], removed: [oldId] })
   }
 
   getLocalState(): LivePresenceState | null {

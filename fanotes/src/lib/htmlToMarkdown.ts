@@ -127,7 +127,11 @@ function blocks(parent: Element, ctx: Ctx): string[] {
       if (inner) out.push(inner.split('\n').map((line) => (line ? `> ${line}` : '>')).join('\n'))
     } else if (tag === 'pre') {
       const text = (element.textContent ?? '').replace(/\r\n?/gu, '\n').replace(/^\n+|\s+$/gu, '')
-      if (text) out.push(`\`\`\`\n${text}\n\`\`\``)
+      if (text) {
+        const longest = Math.max(0, ...(text.match(/`+/gu) ?? []).map((run) => run.length))
+        const fence = '`'.repeat(Math.max(3, longest + 1))
+        out.push(`${fence}\n${text}\n${fence}`)
+      }
     } else if (tag === 'hr') {
       out.push('---')
     } else if (tag === 'table') {
