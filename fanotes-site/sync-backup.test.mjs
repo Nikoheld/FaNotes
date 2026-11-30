@@ -4,7 +4,8 @@ import { chmod, mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { placeDurable, revisionNamesToKeep } from './sync-api.mjs'
-import { restoreBackup, runBackup } from './scripts/sync-backup.mjs'
+import { listBackups, restoreBackup, runBackup } from './scripts/sync-backup.mjs'
+import { backupStatusFromNames as readBackupStatusNames } from './backup-status.mjs'
 
 test('revision retention keeps the newest names and a larger older blob', () => {
   const files = Array.from({ length: 10 }, (_, index) => ({ name: String(index + 1), revision: index + 1, size: index === 0 ? 5000 : 10 }))
@@ -143,3 +144,38 @@ test('placing a note leaves the original when the live directory is missing', as
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('a failed copy leaves no counted backup and old partial copies are cleaned up', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'sync-backup-partial-'))
+  const source = join(root, 'sync')
+  const dest = join(root, 'backups')
+  try {
+    await mkdir(join(source, 'a'), { recursive: true })
+    await writeFile(join(source, 'a', 'blob'), 'x')
+    const good = await runBackup({ source, dest, keep: 3, now: new Date('2026-11-14T01:00:00Z') })
+    // A crashed earlier run left a half copy, and a later copy cannot be read.
+    await mkdir(join(dest, '20261114T015959Z.partial'), { recursive: true })
+    await writeFile(join(dest, '20261114T015959Z.partial', 'half'), 'x')
+    await makeUnreadable(source)
+    await assert.rejects(runBackup({ source, dest, keep: 3, now: new Date('2026-11-14T02:00:00Z') }))
+    const names = await readdir(dest)
+    assert.deepEqual(names.filter((name) => name.endsWith('.partial')).filter((name) => name.startsWith('20261114T020000Z')), [], 'own failed partial removed')
+    assert.equal(names.includes('20261114T020000Z'), false, 'no stamp dir for a failed copy')
+    assert.deepEqual(await listBackups(dest), [good.stamp])
+    assert.equal(readBackupStatusNames(names).stamp, good.stamp, 'status ignores partial dirs')
+    await chmod(join(source, 'z', 'secret'), 0o600)
+    // The next good run clears the old partial and keeps counting only finished copies.
+    const next = await runBackup({ source, dest, keep: 3, now: new Date('2026-11-14T03:00:00Z') })
+    assert.equal((await readdir(dest)).some((name) => name.endsWith('.partial')), false)
+    assert.deepEqual(await listBackups(dest), [good.stamp, next.stamp])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+const makeUnreadable = async (source) => {
+  // An unreadable file makes cp fail halfway (skipped when running as root, which can read it).
+  await mkdir(join(source, 'z'), { recursive: true })
+  await writeFile(join(source, 'z', 'secret'), 'x')
+  await chmod(join(source, 'z', 'secret'), 0)
+}

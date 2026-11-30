@@ -239,9 +239,10 @@ import {
 } from '../electron/noteTextFieldMerge.mjs'
 import {
   createNoteBackup,
+  checkNoteBackupRestore,
+  NOTE_BACKUP_BEFORE_RESTORE_LABEL,
   listNoteBackups,
   noteBackupControlPolicy,
-  restoreNoteBackup,
   type NoteBackupSnapshot,
 } from './lib/noteBackup'
 import {
@@ -1147,6 +1148,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const refreshNoteTextFieldsRef = useRef<() => void>(() => undefined)
   const flushNoteTextFieldsRef = useRef<(closing?: boolean) => Promise<boolean>>(async () => true)
   const noteBackupsRef = useRef<NoteBackupSnapshot[]>([])
+  // The note whose backup list was really read from disk; a write is refused until then.
+  const noteBackupsReadyPathRef = useRef<string | null>(null)
   const subjectBooksRef = useRef<SubjectBookRecord[]>([])
   const subjectBooksDiskRef = useRef<SubjectBookRecord[]>([])
   /** False until a subject-book read succeeds. A failed read must not be saved back as an empty list. */
@@ -1677,6 +1680,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setNoteLinks([])
       textFieldSavePathRef.current = null
       noteBackupsRef.current = []
+      noteBackupsReadyPathRef.current = null
       setNoteBackups([])
       return
     }
@@ -1712,8 +1716,14 @@ export default function App({ startupBootstrap }: AppProps) {
           setNoteTextFields(loadedFields)
         }
       }
-      const backups = listNoteBackups(fields?.noteBackups ?? [], path)
+      // A failed read (null) says nothing about the stored backups: never treat it as an empty list.
+      if (!fields) {
+        noteBackupsReadyPathRef.current = null
+        return
+      }
+      const backups = listNoteBackups(fields.noteBackups ?? [], path)
       noteBackupsRef.current = backups
+      noteBackupsReadyPathRef.current = path
       setNoteBackups(backups)
     }
     const prepared = preparedCompanionRef.current
@@ -1725,6 +1735,7 @@ export default function App({ startupBootstrap }: AppProps) {
       noteLinksRef.current = []
       setNoteLinks([])
       noteBackupsRef.current = []
+      noteBackupsReadyPathRef.current = null
       setNoteBackups([])
     })
     return () => { alive = false }
@@ -4038,7 +4049,23 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [activeTab?.path, isPdfActive, rememberNoteTextFields])
 
   const persistNoteBackups = useCallback(async (path: string, backups: NoteBackupSnapshot[]) => {
-    const next = listNoteBackups(backups, path)
+    // The list on screen can be empty only because the read failed or has not finished:
+    // merge with what is stored (by id) so a write never drops older backups.
+    let merged = backups
+    if (noteBackupsReadyPathRef.current !== path) {
+      if (!window.fanotes.readNoteBackups) throw new Error('Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.')
+      let stored: unknown
+      try {
+        stored = await window.fanotes.readNoteBackups(path)
+      } catch {
+        throw new Error('Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.')
+      }
+      if (!Array.isArray(stored)) throw new Error('Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.')
+      const ids = new Set(backups.map((item) => item.id))
+      merged = [...listNoteBackups(stored, path).filter((item) => !ids.has(item.id)), ...backups]
+      noteBackupsReadyPathRef.current = path
+    }
+    const next = listNoteBackups(merged, path)
     noteBackupsRef.current = next
     setNoteBackups(next)
     if (!window.fanotes.writeNoteBackups) return
@@ -4153,15 +4180,28 @@ export default function App({ startupBootstrap }: AppProps) {
   const restoreCurrentNoteBackup = useCallback(async (id: string) => {
     const path = activePathRef.current
     if (!path) return
-    const content = restoreNoteBackup(noteBackupsRef.current, id, path)
-    if (content === null) {
-      toast('Dieses Backup gibt es nicht.', 'error')
+    editorRef.current?.flushChanges()
+    const live = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content ?? ''
+    const checked = checkNoteBackupRestore(noteBackupsRef.current, id, path, live)
+    if (!checked.ok) {
+      toast(checked.reason === 'truncated'
+        ? 'Dieses Backup ist unvollständig (die Notiz war beim Sichern zu groß). Es wird nicht über die längere Notiz geschrieben.'
+        : 'Dieses Backup gibt es nicht.', 'error')
       return
     }
-    updateContent(content)
-    await saveContent(path, content)
+    if (!await requestConfirm('Den aktuellen Text durch dieses Backup ersetzen? Der aktuelle Text wird vorher als Backup „Vor Wiederherstellung“ gesichert.', { title: 'Backup wiederherstellen', confirmLabel: 'Wiederherstellen' })) return
+    try {
+      // The text being replaced is stored first; if that fails nothing is replaced.
+      const { list } = createNoteBackup(noteBackupsRef.current, { notePath: path, content: live, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL })
+      await persistNoteBackups(path, list)
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Das Backup konnte nicht erstellt werden.', 'error')
+      return
+    }
+    updateContent(checked.content)
+    await saveContent(path, checked.content)
     toast('Backup wiederhergestellt.', 'success')
-  }, [saveContent, toast, updateContent])
+  }, [persistNoteBackups, requestConfirm, saveContent, toast, updateContent])
 
   // Toggled on the element, not through className: the drawing board adds its own classes
   // (has-ink-extent) to the sheet, and a className re-render would wipe them and squish the ink.
@@ -8325,7 +8365,10 @@ export default function App({ startupBootstrap }: AppProps) {
                           onClick={() => { setBackupMenuOpen(false); void restoreCurrentNoteBackup(snapshot.id) }}
                         >
                           <strong>Wiederherstellen</strong>
-                          <small>{Number.isFinite(Date.parse(snapshot.createdAt)) ? new Date(snapshot.createdAt).toLocaleString(getUiLocale(), { dateStyle: 'short', timeStyle: 'short' }) : snapshot.createdAt}</small>
+                          <small>
+                            {Number.isFinite(Date.parse(snapshot.createdAt)) ? new Date(snapshot.createdAt).toLocaleString(getUiLocale(), { dateStyle: 'short', timeStyle: 'short' }) : snapshot.createdAt}
+                            {snapshot.label ? <> · <span>{snapshot.label}</span></> : null}
+                          </small>
                         </button>
                       ))}
                     </div>

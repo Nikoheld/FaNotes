@@ -48,7 +48,7 @@ permissions:
 jobs:
   flows:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: fanotes

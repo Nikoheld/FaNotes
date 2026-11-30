@@ -102,11 +102,13 @@ function sanitizeNoteBackup(value) {
     ? new Date(value.createdAt).toISOString()
     : new Date().toISOString()
   const content = typeof value.content === 'string' ? value.content.slice(0, NOTE_BACKUP_MAX_CHARS) : ''
+  const label = typeof value.label === 'string' ? value.label.replace(/[\u0000-\u001f]/gu, ' ').trim().slice(0, 80) : ''
   return {
     id: typeof value.id === 'string' && NOTE_BACKUP_ID.test(value.id) ? value.id : `nb-${Date.now().toString(36)}`,
     notePath,
     createdAt,
     content,
+    ...(label ? { label } : {}),
   }
 }
 
