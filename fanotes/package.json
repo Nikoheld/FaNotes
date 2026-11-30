@@ -88,6 +88,7 @@
     "check:ink-double-raster": "node scripts/check-ink-double-raster.mjs",
     "check:worksheet-followups": "node scripts/check-worksheet-followups.mjs",
     "check:large-pdf-desktop": "node scripts/check-large-pdf-desktop.mjs",
+    "check:large-pdf-perf": "node scripts/check-large-pdf-perf.mjs",
     "check:tth-flow": "node scripts/check-tth-flow.mjs",
     "check:ink-vector-export": "node scripts/check-ink-vector-export.mjs",
     "check:note-export-unit": "node scripts/check-note-export-unit.mjs",

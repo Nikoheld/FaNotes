@@ -170,6 +170,12 @@ export const PDF_OPENING_CLASS = 'is-pdf-opening'
 /** A prepared document dropped this soon after adoption goes back to the hand-off slot. */
 const PDF_RETURN_WINDOW_MS = 250
 const VIEWPORT_ROOT_MARGIN = '160px 0px'
+/**
+ * A page paints once it stayed near the viewport this long. A fast scroll
+ * through a long PDF used to render every page it flew past.
+ */
+const SHOW_DELAY_MS = 90
+const NO_QUOTES: PdfQuoteRef[] = []
 const MIN_SCALE = 0.5
 const MAX_SCALE = 2.5
 const SCALE_STEP = 0.1
@@ -442,13 +448,14 @@ function PdfPageCanvas({
   )
 }
 
-function PdfPage({
+/** Memoized: a page change or zoom step must not re-render every page of a long PDF. */
+const PdfPage = memo(function PdfPage({
   pdf,
   number,
   rotation,
   textEnabled,
   onTextLayer,
-  quotes = [],
+  quotes,
   defaultRatio,
   knownRatio,
   active,
@@ -477,6 +484,7 @@ function PdfPage({
   const hostRef = useRef<HTMLDivElement>(null)
   const legacyFrame = useContext(PdfFrameContext)
   const hideTimerRef = useRef<number | null>(null)
+  const showTimerRef = useRef<number | null>(null)
   // The start page paints without waiting a frame for its first intersection.
   const [mounted, setMounted] = useState(active)
   const [ratio, setRatio] = useState(knownRatio ?? defaultRatio)
@@ -496,6 +504,10 @@ function PdfPage({
   useEffect(() => {
     const host = hostRef.current
     if (!host) return
+    const cancelShow = () => {
+      if (showTimerRef.current !== null) window.clearTimeout(showTimerRef.current)
+      showTimerRef.current = null
+    }
     const observer = new IntersectionObserver(
       (entries) => {
         const next = Boolean(entries[0]?.isIntersecting)
@@ -505,10 +517,16 @@ function PdfPage({
             window.clearTimeout(hideTimerRef.current)
             hideTimerRef.current = null
           }
-          setMounted(true)
+          if (showTimerRef.current === null) {
+            showTimerRef.current = window.setTimeout(() => {
+              showTimerRef.current = null
+              setMounted(true)
+            }, SHOW_DELAY_MS)
+          }
           if (visibility >= 0.35) onVisible(number, visibility)
           return
         }
+        cancelShow()
         if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current)
         hideTimerRef.current = window.setTimeout(() => {
           hideTimerRef.current = null
@@ -520,9 +538,15 @@ function PdfPage({
     observer.observe(host)
     return () => {
       observer.disconnect()
+      cancelShow()
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current)
     }
   }, [number, onVisible])
+
+  // The page jumped to (page box, outline, thumbnail, search) paints without the delay.
+  useEffect(() => {
+    if (active) setMounted(true)
+  }, [active])
 
   return (
     <article
@@ -550,7 +574,7 @@ function PdfPage({
       )}
     </article>
   )
-}
+})
 
 type PdfThumbWatch = (node: Element, onNear: (near: boolean) => void) => () => void
 
@@ -1534,6 +1558,18 @@ export function PdfNoteView({
     if (cameraHosted) applyCameraZoom(value, 'custom')
     else changeScale(value)
   }
+  // One list per marked page, rebuilt only when the marks themselves change, so
+  // unmarked and unchanged pages are not re-rendered.
+  const quotesKey = quotes.map((mark) => `${mark.page}\u0002${mark.nth ?? ''}\u0002${mark.quote}`).join('\u0001')
+  const pageQuotes = useMemo(() => {
+    const byPage = new Map<number, PdfQuoteRef[]>()
+    for (const mark of quotes) {
+      const list = byPage.get(mark.page) ?? []
+      list.push({ quote: mark.quote, nth: mark.nth })
+      byPage.set(mark.page, list)
+    }
+    return byPage
+  }, [quotesKey]) // eslint-disable-line react-hooks/exhaustive-deps
   // Side pages: every page's box in points, read once per document, so each
   // pair has its exact height before the ink board measures it.
   const [sideSizes, setSideSizes] = useState<{ pdf: PDFDocumentProxy; legacyFrame: boolean; sizes: PdfSidePageSize[] } | null>(null)
@@ -1833,7 +1869,7 @@ export function PdfNoteView({
                   rotation={rotation}
                   textEnabled
                   onTextLayer={find.registerTextLayer}
-                  quotes={quotes.filter((mark) => mark.page === page).map((mark) => ({ quote: mark.quote, nth: mark.nth }))}
+                  quotes={pageQuotes.get(page) ?? NO_QUOTES}
                   defaultRatio={pageRatio}
                   knownRatio={knownRatio}
                   active={page === currentPage}
