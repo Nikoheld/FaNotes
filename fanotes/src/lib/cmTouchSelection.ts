@@ -11,6 +11,8 @@ import { isTouchLongPressEvent } from './touchInput'
  */
 
 const HANDLE_SIZE = 44
+/** The emulated mouse press of a finger release arrives right after pointerup. */
+const RELEASE_MOUSE_MS = 400
 const MENU_ITEMS = [
   { id: 'cut', label: 'Ausschneiden' },
   { id: 'copy', label: 'Kopieren' },
@@ -43,6 +45,7 @@ class TouchSelectionPlugin {
   private readonly end: HTMLElement
   private readonly menu: HTMLElement
   private frame = 0
+  private ignoreMouseUntil = 0
 
   constructor(private readonly view: EditorView) {
     this.start = this.createHandle('start')
@@ -63,6 +66,7 @@ class TouchSelectionPlugin {
     this.view.focus()
     this.view.dispatch({ selection: range, userEvent: 'select.pointer' })
     this.active = true
+    this.ignoreMouseUntil = Number.POSITIVE_INFINITY
     this.extending = { pointerId: this.lastPointerId, anchor: range.anchor }
     window.addEventListener('pointermove', this.onExtendMove, true)
     window.addEventListener('pointerup', this.endExtend, true)
@@ -72,8 +76,17 @@ class TouchSelectionPlugin {
     return true
   }
 
+  /**
+   * Lifting the finger after a long press also emits a mouse press. Selecting can move the text under
+   * the finger (the live preview shows "###" or "**"), so that press would drop the selection again.
+   */
+  releaseMouse(): boolean {
+    return performance.now() < this.ignoreMouseUntil
+  }
+
   private lastPointerId = 0
   private readonly onWindowPointerDown = (event: PointerEvent): void => {
+    this.ignoreMouseUntil = 0
     if (event.pointerType === 'touch') this.lastPointerId = event.pointerId
     if (!this.active) return
     const target = event.target
@@ -95,6 +108,7 @@ class TouchSelectionPlugin {
   }
 
   private readonly endExtend = (): void => {
+    if (this.extending) this.ignoreMouseUntil = performance.now() + RELEASE_MOUSE_MS
     this.extending = null
     window.removeEventListener('pointermove', this.onExtendMove, true)
     window.removeEventListener('pointerup', this.endExtend, true)
@@ -162,7 +176,13 @@ class TouchSelectionPlugin {
       this.schedule()
       return
     }
-    if (action === 'copy' || action === 'cut') {
+    // Desktop app: the page may not read or write the clipboard itself, so the app runs the native
+    // command. It arrives in the editor as a normal cut, copy or paste event.
+    const native = window.fanotes?.editCommand
+    if (native) {
+      if (main.empty && action !== 'paste') return
+      await native(action)
+    } else if (action === 'copy' || action === 'cut') {
       if (main.empty) return
       await writeClipboard(view.state.sliceDoc(main.from, main.to))
       if (action === 'cut') view.dispatch(view.state.replaceSelection(''), { userEvent: 'delete.cut' })
@@ -197,6 +217,8 @@ class TouchSelectionPlugin {
     show(this.end, to.left, to.bottom)
     if (main.empty) this.start.hidden = false
     this.menu.hidden = this.extending !== null || this.handleDrag !== null
+    // Without a selection there is nothing to cut or copy.
+    for (const button of this.menu.querySelectorAll<HTMLButtonElement>('[data-action="cut"], [data-action="copy"]')) button.hidden = main.empty
     if (!this.menu.hidden) {
       const width = this.menu.offsetWidth || 280
       const left = Math.min(Math.max(8, (from.left + to.left) / 2 - width / 2), window.innerWidth - width - 8)
@@ -236,6 +258,11 @@ const plugin = ViewPlugin.fromClass(TouchSelectionPlugin, {
     contextmenu(event: MouseEvent) {
       if (!isTouchLongPressEvent(event)) return false
       if (!this.longPress(event)) return false
+      event.preventDefault()
+      return true
+    },
+    mousedown(event: MouseEvent) {
+      if (!this.releaseMouse()) return false
       event.preventDefault()
       return true
     },

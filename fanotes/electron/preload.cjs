@@ -151,6 +151,7 @@ const CHANNELS = Object.freeze({
   confirmClose: 'fanotes:confirm-close',
   cancelClose: 'fanotes:cancel-close',
   requestClose: 'fanotes:request-close',
+  editCommand: 'fanotes:edit-command',
   uiZoom: 'fanotes:ui-zoom',
   sheetZoom: 'fanotes:sheet-zoom',
   captureWindow: 'fanotes:capture-window',
@@ -331,6 +332,7 @@ const api = Object.freeze({
   confirmClose: () => ipcRenderer.send(CHANNELS.confirmClose),
   cancelClose: () => ipcRenderer.send(CHANNELS.cancelClose),
   requestClose: () => ipcRenderer.send(CHANNELS.requestClose),
+  editCommand: (command) => invoke(CHANNELS.editCommand, command),
   uiZoom: (action) => invoke(CHANNELS.uiZoom, action),
   onSheetZoom: (callback) => {
     if (typeof callback !== 'function') return () => {}
