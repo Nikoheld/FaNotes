@@ -254,6 +254,8 @@ export type MergedSideInk = {
   plainSourceWidth: number
   /** Fingerprint of the side strokes as merged. */
   sideFingerprint: string
+  /** Stored entries for pages the current layout does not have; written back untouched. */
+  keptEntries: PdfSidePageEntry[]
 }
 
 const fingerprint = (strokes: readonly RawStroke[]) => {
@@ -299,9 +301,14 @@ export const mergePdfSideInk = (
     : []
   const movedPdf = pdfStrokes.map(movePdf)
   const sideStrokes: RawStroke[] = []
+  const keptEntries: PdfSidePageEntry[] = []
   for (const entry of store?.ink ?? []) {
     const box = layout.pages[entry.page - 1]
-    if (!box) continue
+    if (!box) {
+      // E.g. the PDF got shorter (sync): keep the ink for when the page is back.
+      keptEntries.push(entry)
+      continue
+    }
     const pageWidth = quarterTurns(layout.rotation) % 2 === 1 ? box.height : box.width
     const widthScale = pageWidth / Math.max(1e-6, entry.ink.sourceWidth)
     for (const stroke of entry.ink.strokes) {
@@ -343,6 +350,7 @@ export const mergePdfSideInk = (
     pdfFingerprint: fingerprint(movedPdf),
     plainSourceWidth: Math.max(plainWidth, layout.scrollerWidth),
     sideFingerprint: fingerprint(sideStrokes),
+    keptEntries,
   }
 }
 
@@ -363,7 +371,7 @@ export type SplitSideInk = {
 export const splitPdfSideInk = (
   drawing: JsonRecord,
   layout: PdfSideLayout,
-  merged: Pick<MergedSideInk, 'plainSourceWidth'>,
+  merged: Pick<MergedSideInk, 'plainSourceWidth'> & Partial<Pick<MergedSideInk, 'keptEntries'>>,
   pdf: string,
   now = new Date().toISOString(),
 ): SplitSideInk => {
@@ -439,7 +447,7 @@ export const splitPdfSideInk = (
     const redo = history.redo.map(remap)
     if (undo.length || redo.length) pdfDrawing.inkHistory = { extras, undo, redo }
   }
-  const entries: PdfSidePageEntry[] = [...byPage.entries()].sort(([left], [right]) => left - right).map(([page, list]) => {
+  const boardEntries: PdfSidePageEntry[] = [...byPage.entries()].map(([page, list]) => {
     const box = layout.pages[page - 1]
     const size = layout.sizes[page - 1] ?? { width: 595, height: 842 }
     const turned = quarterTurns(layout.rotation) % 2 === 1
@@ -459,6 +467,10 @@ export const splitPdfSideInk = (
       },
     }
   })
+  // Entries for pages beyond this layout stay as stored (a board page wins on a clash).
+  const onBoard = new Set(boardEntries.map((entry) => entry.page))
+  const kept = (merged.keptEntries ?? []).filter((entry) => !onBoard.has(entry.page))
+  const entries = [...boardEntries, ...kept].sort((left, right) => left.page - right.page)
   return {
     pdfDrawing,
     pdfFingerprint: fingerprint(boardPdf),

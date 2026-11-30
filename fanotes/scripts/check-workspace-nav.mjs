@@ -130,6 +130,20 @@ try {
   assert.equal(closed[0], `t${nav.CLOSED_TABS_LIMIT + 4}`)
   assert.deepEqual(nav.rememberClosedTab(['a', 'b'], 'b'), ['b', 'a'])
 
+  // Closing the active tab never puts the split note into the main pane too (N1-DS1).
+  assert.deepEqual(nav.closeTabSuccessor(['a', 'b', 'c'], 'a', 'b'), { active: 'c', split: 'b' }, 'the neighbour is the split note: skip it')
+  assert.deepEqual(nav.closeTabSuccessor(['a', 'b', 'c'], 'c', 'b'), { active: 'a', split: 'b' }, 'last tab closes: the previous one, unless it is the split note')
+  assert.deepEqual(nav.closeTabSuccessor(['a', 'b'], 'a', 'b'), { active: 'b', split: null }, 'only the split note is left: it takes over and the split closes')
+  assert.deepEqual(nav.closeTabSuccessor(['a', 'b', 'c'], 'b', null), { active: 'c', split: null })
+  assert.deepEqual(nav.closeTabSuccessor(['a'], 'a', null), { active: null, split: null })
+  assert.deepEqual(nav.closeTabSuccessor(['a', 'b', 'c'], 'a', 'zz'), { active: 'b', split: null }, 'a split note that is no tab is dropped')
+  // Close-all runs closeTab back to back: the successor of the active tab is computed from the tabs still open.
+  assert.deepEqual(nav.closeTabSuccessor(['p'], 'x', null).active, 'p', 'pinned tab stays the fallback')
+  // A vault opens with its own remembered note, not the global last-open path (N1-DS2).
+  assert.equal(nav.preferredVaultNote({ active: 'mine.md' }, 'other-vault.md'), 'mine.md')
+  assert.equal(nav.preferredVaultNote(null, 'last.md'), 'last.md')
+  assert.equal(nav.preferredVaultNote({ active: null }, 'last.md'), 'last.md')
+
   // ── Remembered workspace ─────────────────────────────────────────────────
   const memory = nav.normalizeWorkspaceMemory({ tabs: ['a', 'b', 'a', 7, ''], pinned: ['b', 'zzz'], active: 'a', split: 'b' })
   assert.deepEqual(memory, { tabs: ['a', 'b'], pinned: ['b'], active: 'a', split: 'b' })
@@ -229,6 +243,10 @@ try {
   for (const shortcut of ["event.key === 'Tab'", "/^[1-9]$/.test(event.key)", "event.key.toLowerCase() === 't'", "event.key.toLowerCase() === 'o'", "event.code === 'Backslash'", "event.key === 'ArrowLeft' || event.key === 'ArrowRight'"]) {
     assert.ok(app.includes(shortcut), `keyboard: ${shortcut}`)
   }
+  assert.match(app, /const successor = wasActive \? closeTabSuccessor\(/, 'closeTab picks the successor with the split-aware helper')
+  assert.match(app, /tabsRef\.current = stillOpen/, 'closeTab updates tabsRef at once so close-all never targets an already closed tab')
+  assert.match(app, /chooseRestoredNote\(preferredVaultNote\(loadWorkspaceMemory\(selected\.vaultPath\)/, 'a vault switch restores that vault\'s remembered note')
+  assert.match(app, /setSplitPath\(splitSwap\)\n\s+\/\/[^\n]*\n\s+setFocusedPane\('main'\)/, 'a pane swap through the tab bar focuses the main pane')
   const board = readFileSync(new URL('../src/components/DrawingBoard.tsx', import.meta.url), 'utf8')
   assert.match(board, /onDirtyChange\?\.\(dirty && inkPagePersists\(/, 'a page with nothing to write never reports dirty to the host')
 

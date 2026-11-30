@@ -15,8 +15,9 @@ detached helper (fixed in 2026.11.5, #1477).
 | a beta | `gh workflow run real-update-e2e.yml -f channel=beta -f expect_version=<beta>` |
 | a stable | `gh workflow run real-update-e2e.yml -f channel=stable -f expect_version=<stable>` |
 
-`from_version` is the build installed first (default `2026.11.5`, the last
-stable with a working Windows updater). Run it after the release assets and
+`from_version` is the build installed first. Left empty it is the previous
+stable (the highest published stable below `expect_version`, never older than
+`2026.11.5`, the first stable with a working Windows updater). Run it after the release assets and
 the signed `FaNotes-update-*.json` manifests are on GitHub, and before telling
 users. For `channel=stable` the target must be the newest stable; a stable
 profile never sees a beta.
