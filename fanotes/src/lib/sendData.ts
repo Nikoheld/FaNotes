@@ -1,4 +1,5 @@
 import { scrubText } from './diagnostics.mjs'
+import { keyedNoteId } from './noteIdHash'
 
 export const SEND_DATA_MIN_INTERVAL_MS = 5 * 60 * 1000
 export const SEND_DATA_MAX_BYTES = 48 * 1024
@@ -120,14 +121,14 @@ export const collectSendDataNutzerdaten = (input: {
 })
 
 /**
- * Log entries leave the device scrubbed: the note id (a vault path) becomes a stable short hash so one
+ * Log entries leave the device scrubbed: the note id (a vault path) becomes a keyed hash (random per-install salt that never leaves the device) so one
  * note's events still group, and a message loses paths, quoted note titles, addresses and the IPC
  * channel prefix. Received logs showed raw vault paths in both places.
  */
 export const scrubSendDataLog = (raw: unknown): unknown => {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw
   const entry = { ...(raw as Record<string, unknown>) }
-  if (typeof entry.noteId === 'string' && entry.noteId) entry.noteId = `n-${sendDataBodyHash(entry.noteId)}`
+  if (typeof entry.noteId === 'string' && entry.noteId) entry.noteId = /^n-[0-9a-f]{12}$/u.test(entry.noteId) ? entry.noteId : keyedNoteId(entry.noteId)
   if (typeof entry.message === 'string') {
     entry.message = scrubText(entry.message.replace(/^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/u, ''), {}, 160)
   }
