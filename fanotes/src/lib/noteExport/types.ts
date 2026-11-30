@@ -10,6 +10,8 @@ export type NoteExportOptions = {
   pageSize: NoteExportPageSize
   margins: NoteExportMargins
   includeTitle: boolean
+  /** Text notes (PDF, Word): landscape pages. Default off. */
+  landscape?: boolean
   /** PDF only: a "page / pages" footer. */
   pageNumbers: boolean
   /** Handwriting and PDF notes: draw the ruling (grid, lines, dots) behind the ink. Default off. */
@@ -24,6 +26,7 @@ export const DEFAULT_NOTE_EXPORT_OPTIONS: NoteExportOptions = {
   margins: 'normal',
   includeTitle: true,
   pageNumbers: true,
+  landscape: false,
   paperBackground: false,
   annotations: true,
 }
@@ -61,6 +64,7 @@ export function normalizeNoteExportOptions(value: unknown): NoteExportOptions {
     margins: raw.margins === 'narrow' || raw.margins === 'wide' || raw.margins === 'normal' ? raw.margins : d.margins,
     includeTitle: typeof raw.includeTitle === 'boolean' ? raw.includeTitle : d.includeTitle,
     pageNumbers: typeof raw.pageNumbers === 'boolean' ? raw.pageNumbers : d.pageNumbers,
+    landscape: raw.landscape === true,
     paperBackground: raw.paperBackground === true,
     annotations: raw.annotations !== false,
   }

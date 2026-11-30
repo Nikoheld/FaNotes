@@ -6452,6 +6452,7 @@ function registerIpcHandlers() {
       if (job.cancelled || win.isDestroyed()) throw new Error('Der PDF-Export wurde abgebrochen.')
       const data = await win.webContents.printToPDF({
         pageSize: payload.pageSize === 'Letter' ? 'Letter' : 'A4',
+        landscape: payload.landscape === true,
         margins,
         printBackground: true,
         displayHeaderFooter: pageNumbers,

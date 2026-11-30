@@ -1058,5 +1058,393 @@
    "createdAt": "2026-11-01T10:00:00.000Z",
    "updatedAt": "2026-11-12T10:00:00.000Z"
   }
+ },
+ {
+  "name": "comment tombstone removes only an unchanged comment",
+  "path": "Roman.story/scenes/scene000001.json",
+  "left": {
+   "format": "fanotes-story-scene-v1",
+   "id": "scene000001",
+   "paragraphs": [
+    {
+     "id": "para000001",
+     "key": "a0",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Es war einmal ein Mädchen."
+      }
+     ]
+    },
+    {
+     "id": "para000002",
+     "key": "a1",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Sie aß gern Süßes."
+      }
+     ]
+    },
+    {
+     "id": "para000003",
+     "key": "a2",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Ende."
+      }
+     ]
+    }
+   ],
+   "comments": {
+    "cm00000001": {
+     "id": "cm00000001",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Gut",
+     "deleted": true
+    },
+    "cm00000002": {
+     "id": "cm00000002",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Alt",
+     "deleted": true
+    },
+    "cm00000003": {
+     "id": "cm00000003",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Drei"
+    },
+    "cm00000004": {
+     "id": "cm00000004",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "",
+     "deleted": true
+    }
+   }
+  },
+  "right": {
+   "format": "fanotes-story-scene-v1",
+   "id": "scene000001",
+   "paragraphs": [
+    {
+     "id": "para000001",
+     "key": "a0",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Es war einmal ein Mädchen."
+      }
+     ]
+    },
+    {
+     "id": "para000002",
+     "key": "a1",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Sie aß gern Süßes."
+      }
+     ]
+    },
+    {
+     "id": "para000003",
+     "key": "a2",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Ende."
+      }
+     ]
+    }
+   ],
+   "comments": {
+    "cm00000001": {
+     "id": "cm00000001",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Gut"
+    },
+    "cm00000002": {
+     "id": "cm00000002",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Alt (überarbeitet)"
+    },
+    "cm00000003": {
+     "id": "cm00000003",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Drei",
+     "deleted": true
+    },
+    "cm00000004": {
+     "id": "cm00000004",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Vier"
+    }
+   }
+  },
+  "expected": {
+   "format": "fanotes-story-scene-v1",
+   "id": "scene000001",
+   "paragraphs": [
+    {
+     "id": "para000001",
+     "key": "a0",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Es war einmal ein Mädchen."
+      }
+     ]
+    },
+    {
+     "id": "para000002",
+     "key": "a1",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Sie aß gern Süßes."
+      }
+     ]
+    },
+    {
+     "id": "para000003",
+     "key": "a2",
+     "v": {
+      "laptop": 1
+     },
+     "style": "body",
+     "runs": [
+      {
+       "text": "Ende."
+      }
+     ]
+    }
+   ],
+   "comments": {
+    "cm00000001": {
+     "id": "cm00000001",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Gut",
+     "deleted": true
+    },
+    "cm00000002": {
+     "id": "cm00000002",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Alt (überarbeitet)"
+    },
+    "cm00000003": {
+     "id": "cm00000003",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "Drei",
+     "deleted": true
+    },
+    "cm00000004": {
+     "id": "cm00000004",
+     "author": "Fabio",
+     "at": "2026-11-15",
+     "text": "",
+     "deleted": true
+    }
+   }
+  }
+ },
+ {
+  "name": "manifest: binder tombstone removes only an unchanged node",
+  "path": "Roman.story/story.json",
+  "left": {
+   "format": "fanotes-story-v1",
+   "id": "story000001",
+   "title": "Roman",
+   "language": "de",
+   "page": {
+    "size": "A5"
+   },
+   "styles": {
+    "body": {
+     "id": "body"
+    }
+   },
+   "binder": [
+    {
+     "id": "chap000001",
+     "kind": "chapter",
+     "title": "Kapitel 1",
+     "children": [
+      {
+       "id": "scene000001",
+       "kind": "scene",
+       "title": "Anfang"
+      }
+     ]
+    }
+   ],
+   "dictionary": [
+    "Mädchen"
+   ],
+   "createdAt": "2026-11-01T10:00:00.000Z",
+   "updatedAt": "2026-11-12T10:00:00.000Z",
+   "removed": {
+    "scene000002": {
+     "at": "2026-11-12T10:00:00.000Z",
+     "fp": "0k36zuz",
+     "title": "Mitte"
+    },
+    "scene000003": {
+     "at": "2026-11-12T10:00:00.000Z",
+     "fp": "0v9inow",
+     "title": "Schluss"
+    },
+    "scene000004": {
+     "at": "2026-11-12T10:00:00.000Z",
+     "fp": "1omsr5z",
+     "title": "Zurück",
+     "back": true
+    }
+   }
+  },
+  "right": {
+   "format": "fanotes-story-v1",
+   "id": "story000001",
+   "title": "Roman",
+   "language": "de",
+   "page": {
+    "size": "A5"
+   },
+   "styles": {
+    "body": {
+     "id": "body"
+    }
+   },
+   "binder": [
+    {
+     "id": "chap000001",
+     "kind": "chapter",
+     "title": "Kapitel 1",
+     "children": [
+      {
+       "id": "scene000001",
+       "kind": "scene",
+       "title": "Anfang"
+      },
+      {
+       "id": "scene000002",
+       "kind": "scene",
+       "title": "Mitte"
+      },
+      {
+       "id": "scene000003",
+       "kind": "scene",
+       "title": "Schluss (neu geschrieben)"
+      },
+      {
+       "id": "scene000004",
+       "kind": "scene",
+       "title": "Zurück"
+      }
+     ]
+    }
+   ],
+   "dictionary": [
+    "Mädchen"
+   ],
+   "createdAt": "2026-11-01T10:00:00.000Z",
+   "updatedAt": "2026-11-11T10:00:00.000Z"
+  },
+  "expected": {
+   "format": "fanotes-story-v1",
+   "id": "story000001",
+   "title": "Roman",
+   "language": "de",
+   "page": {
+    "size": "A5"
+   },
+   "styles": {
+    "body": {
+     "id": "body"
+    }
+   },
+   "binder": [
+    {
+     "id": "chap000001",
+     "kind": "chapter",
+     "title": "Kapitel 1",
+     "children": [
+      {
+       "id": "scene000001",
+       "kind": "scene",
+       "title": "Anfang"
+      },
+      {
+       "id": "scene000003",
+       "kind": "scene",
+       "title": "Schluss (neu geschrieben)"
+      },
+      {
+       "id": "scene000004",
+       "kind": "scene",
+       "title": "Zurück"
+      }
+     ]
+    }
+   ],
+   "dictionary": [
+    "Mädchen"
+   ],
+   "createdAt": "2026-11-01T10:00:00.000Z",
+   "updatedAt": "2026-11-12T10:00:00.000Z",
+   "removed": {
+    "scene000002": {
+     "at": "2026-11-12T10:00:00.000Z",
+     "fp": "0k36zuz",
+     "title": "Mitte"
+    },
+    "scene000003": {
+     "at": "2026-11-12T10:00:00.000Z",
+     "fp": "0v9inow",
+     "title": "Schluss"
+    },
+    "scene000004": {
+     "at": "2026-11-12T10:00:00.000Z",
+     "fp": "1omsr5z",
+     "title": "Zurück",
+     "back": true
+    }
+   }
+  }
  }
 ]
