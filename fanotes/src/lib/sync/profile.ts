@@ -14,11 +14,12 @@ const USERNAME_PATTERN = /^[a-z0-9](?:[a-z0-9]|[._-](?![._-])){1,30}[a-z0-9]$/u
 const DAY_PATTERN = /^\d{4}-\d{2}-\d{2}$/u
 const OWNER_PATTERN = /^[a-f0-9]{32}$/u
 
+// Mirrors fanotes-site/reserved-usernames.mjs (the server's one list): keep them equal.
 const RESERVED_USERNAMES = new Set([
-  'about', 'admin', 'api', 'assets', 'css', 'download', 'fanotes', 'favicon',
-  'help', 'index', 'js', 'login', 'me', 'notes', 'null', 'profile', 'public',
-  'robots', 'root', 'settings', 'share', 'static', 'support', 'undefined',
-  'user', 'users', 'viewer', 'www',
+  'about', 'abuse', 'admin', 'administrator', 'api', 'assets', 'css', 'download', 'fanotes', 'favicon',
+  'help', 'index', 'js', 'kanti', 'login', 'me', 'moderator', 'notes', 'null', 'owner', 'postmaster',
+  'profile', 'public', 'robots', 'root', 'security', 'settings', 'share', 'staff', 'static', 'support',
+  'system', 'team', 'undefined', 'user', 'users', 'viewer', 'webmaster', 'www',
 ])
 
 export type ProfileVaultNode = {

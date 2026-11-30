@@ -3,8 +3,9 @@
 // device's profile secret keep working (no destructive rewrite). Temp directories and synthetic data only.
 import assert from 'node:assert/strict'
 import { createHash, randomBytes } from 'node:crypto'
+import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:http'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -21,7 +22,10 @@ process.env.FANOTES_PUBLIC_ORIGIN = 'http://127.0.0.1'
 process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '1000'
 const { handleSyncRequest } = await import('./sync-api.mjs')
 const { handleShareRequest, releaseShareLive } = await import('./share-api.mjs')
-const { handleProfileRequest } = await import('./profile-api.mjs')
+const { handleProfileRequest, removeAccountProfile, sweepOrphanProfiles } = await import('./profile-api.mjs')
+const { setAccountDeletedHook } = await import('./sync-api.mjs')
+// The site's server wires profile cleanup into account deletion exactly like this (server.mjs).
+setAccountDeletedHook(async (accountId) => { await removeAccountProfile(accountId) })
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1')
@@ -237,3 +241,119 @@ test('profile names without an account request behave as before', async () => {
   assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'plain_user', ownerId: '98'.repeat(16) })).status, 409)
   assert.equal((await call('PUT', '/api/v1/profile', { action: 'publish', username: 'plain_user', ownerId: '98'.repeat(16) })).status, 409)
 })
+
+const syncDir = process.env.FANOTES_SYNC_DIR
+const profileRecord = (name) => (existsSync(join(profileDir, 'names', `${name}.json`)) ? JSON.parse(readFileSync(join(profileDir, 'names', `${name}.json`), 'utf8')) : null)
+const publishBody = (username, ownerId) => ({ action: 'publish', username, ownerId, viaAccount: true, noteCount: 2, dwellMs: 60000, activeDays: ['2026-11-20'] })
+
+test('N1-SA1: deleting an account removes its public profile and frees the username claim', async () => {
+  const lena = await register('lena.s')
+  const ownerId = 'c1'.repeat(16)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'lena.s', ownerId, viaAccount: true }, lena.session)).status, 200)
+  assert.equal((await call('PUT', '/api/v1/profile', publishBody('lena.s', ownerId), lena.session)).status, 200)
+  assert.equal((await call('GET', '/api/v1/profile/lena.s')).status, 200, 'the profile is public before')
+  assert.equal((await call('DELETE', '/api/v1/sync/account', { authKey: lena.authKey }, lena.session)).status, 204)
+  assert.equal((await call('GET', '/api/v1/profile/lena.s')).status, 404, 'the profile is gone with the account')
+  assert.equal(profileRecord('lena.s'), null)
+  assert.equal(existsSync(join(profileDir, 'owners', ownerId)), false, 'the owner link goes too')
+  assert.equal(existsSync(join(syncDir, 'accounts', lena.session.accountId)), false, 'held/ and the rest left with the account directory')
+  // The name can be registered and claimed again by a new person.
+  const again = await register('lena.s')
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'lena.s', ownerId: 'c2'.repeat(16), viaAccount: true }, again.session)).status, 200)
+})
+
+test('N1-SA1: another account profile is untouched when an account is deleted', async () => {
+  const keep = await register('keep.me')
+  const drop = await register('drop.me')
+  for (const [who, name, owner] of [[keep, 'keep.me', 'd1'.repeat(16)], [drop, 'drop.me', 'd2'.repeat(16)]]) {
+    assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: name, ownerId: owner, viaAccount: true }, who.session)).status, 200)
+  }
+  assert.equal((await call('DELETE', '/api/v1/sync/account', { authKey: drop.authKey }, drop.session)).status, 204)
+  assert.equal(profileRecord('keep.me')?.accountId, keep.session.accountId)
+  assert.equal(profileRecord('drop.me'), null)
+})
+
+test('N1-SA1: a claim left behind by an already deleted account heals', async () => {
+  const ghostAccount = 'ab'.repeat(16)
+  const ghostOwner = 'e1'.repeat(16)
+  mkdirSync(join(profileDir, 'names'), { recursive: true })
+  mkdirSync(join(profileDir, 'owners'), { recursive: true })
+  const stuck = (name) => {
+    writeFileSync(join(profileDir, 'names', `${name}.json`), JSON.stringify({ username: name, ownerId: ghostOwner, accountId: ghostAccount, joinedAt: '2026-11-01T00:00:00.000Z', public: true, noteCount: 1, dwellMs: 1, durationLabel: '1 min', activeDays: [] }))
+    writeFileSync(join(profileDir, 'owners', ghostOwner), name)
+  }
+  stuck('ghost.one')
+  stuck('ghost.two')
+  assert.equal((await call('GET', '/api/v1/profile/ghost.one')).status, 200, 'stuck public profile (the bug)')
+  // A new account of that name takes the claim over.
+  const claimant = await register('ghost.one')
+  const claim = await call('PUT', '/api/v1/profile', { action: 'claim', username: 'ghost.one', ownerId: 'e2'.repeat(16), viaAccount: true }, claimant.session)
+  assert.equal(claim.status, 200, JSON.stringify(claim.body))
+  assert.equal(profileRecord('ghost.one').accountId, claimant.session.accountId)
+  assert.notEqual(profileRecord('ghost.one').public, true, 'the stale public data is not inherited')
+  // The startup sweep removes the rest; a live account's profile is never swept.
+  const live = await register('live.one')
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'live.one', ownerId: 'e3'.repeat(16), viaAccount: true }, live.session)).status, 200)
+  assert.equal(await sweepOrphanProfiles(), 1)
+  assert.equal(profileRecord('ghost.two'), null)
+  assert.equal((await call('GET', '/api/v1/profile/ghost.two')).status, 404)
+  assert.ok(profileRecord('live.one'))
+  assert.ok(profileRecord('ghost.one'))
+})
+
+test('N1-SA3: sync and profile share one reserved-name list; existing holders of such names keep working', async () => {
+  for (const name of ['owner', 'team', 'system', 'staff', 'moderator']) {
+    assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: name, ownerId: '71'.repeat(16) })).status, 400, `${name} is reserved for profiles`)
+  }
+  for (const name of ['Login', 'Settings', 'Notes', 'viewer', 'profile']) {
+    const result = await call('POST', '/api/v1/sync/register', {
+      username: name, authKey: b64(32), device, credential: 'device-key',
+      kdf: { algorithm: 'pbkdf2-sha256', iterations: 300_000, salt: b64(16) }, vaultKeyWrap: { iv: b64(12), data: b64(48) },
+      publicKey: b64(65), userKeyWrap: { iv: b64(12), data: b64(48) },
+    })
+    assert.equal(result.status, 400, `${name} can no longer be registered`)
+  }
+  // An account that holds a now-reserved name (made before) can still sign in.
+  const old = await register('vera.old')
+  const accountFile = join(syncDir, 'accounts', old.session.accountId, 'account.json')
+  const account = JSON.parse(readFileSync(accountFile, 'utf8'))
+  mkdirSync(join(syncDir, 'usernames'), { recursive: true })
+  writeFileSync(join(syncDir, 'usernames', sha('notes')), account.id)
+  writeFileSync(accountFile, JSON.stringify({ ...account, username: 'Notes', usernameKey: 'notes' }))
+  const login = await call('POST', '/api/v1/sync/login', { username: 'Notes', authKey: old.authKey, device })
+  assert.equal(login.status, 200, JSON.stringify(login.body))
+  // A profile that already exists under a name the list now reserves keeps working.
+  const legacyOwner = '72'.repeat(16)
+  writeFileSync(join(profileDir, 'names', 'webmaster.json'), JSON.stringify({ username: 'webmaster', ownerId: legacyOwner, joinedAt: '2026-11-01T00:00:00.000Z' }))
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'publish', username: 'webmaster', ownerId: legacyOwner, noteCount: 1, dwellMs: 60000, activeDays: ['2026-11-20'] })).status, 200)
+  assert.equal((await call('GET', '/api/v1/profile/webmaster')).status, 200)
+  assert.equal((await call('PUT', '/api/v1/profile', { action: 'claim', username: 'webmaster', ownerId: '73'.repeat(16) })).status, 409)
+})
+
+test('N1-SA4: an upload that races an account deletion is refused and recreates no directory', async () => {
+  const racer = await register('race.r')
+  const accountId = racer.session.accountId
+  const bytes = randomBytes(600)
+  const fileId = randomBytes(32).toString('hex')
+  const status = await new Promise((resolve, reject) => {
+    const req = httpRequest(`${origin}/api/v1/sync/files/${fileId}`, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${racer.session.token}`, 'X-FaNotes-Account': accountId, 'Content-Type': 'application/octet-stream',
+        'Content-Length': String(bytes.length), 'If-Match': '0', 'X-FaNotes-Meta': b64(32), 'X-FaNotes-Sha256': sha256hex(bytes), 'X-FaNotes-Blank': '0',
+      },
+    }, (response) => { response.resume(); response.on('end', () => resolve(response.statusCode)) })
+    req.on('error', reject)
+    req.write(bytes.subarray(0, 300))
+    setTimeout(async () => {
+      try {
+        const removed = await call('DELETE', '/api/v1/sync/account', { authKey: racer.authKey }, racer.session)
+        assert.equal(removed.status, 204)
+        req.end(bytes.subarray(300))
+      } catch (error) { reject(error) }
+    }, 150)
+  })
+  assert.ok(status === 401 || status === 404, `status ${status}`)
+  assert.equal(existsSync(join(syncDir, 'accounts', accountId)), false, 'no orphan account directory')
+})
+const sha256hex = (bytes) => createHash('sha256').update(bytes).digest('hex')

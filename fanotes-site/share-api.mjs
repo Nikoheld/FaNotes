@@ -45,6 +45,9 @@ const withShareLock = (id, task) => {
   return run
 }
 
+/** Share ids and file hashes in a log line become a short hash: the log must not carry a link's secret id. */
+const redactIds = (text) => String(text).replace(/(?<![0-9a-f])[0-9a-f]{32,64}(?![0-9a-f])/giu, (hex) => `#${createHash('sha256').update(hex.toLowerCase()).digest('hex').slice(0, 8)}`)
+
 class ShareApiError extends Error {
   constructor(status, publicMessage, extra = {}) {
     super(publicMessage)
@@ -600,7 +603,12 @@ export const handleShareRequest = async (request, response, url) => {
         if (!MIME_HEADER.test(mime)) fail(415, 'Dieser Dateityp kann nicht geteilt werden.')
         if (named && named.mime !== mime) fail(415, 'Die Datei hat nicht den angegebenen Typ.')
         if (!named) fail(409, 'Keine Notiz dieser Freigabe nennt diese Datei.')
-        const stored = await shareFiles.put(id, hash, mime, request)
+        const stored = await shareFiles.put(id, hash, mime, request, (task) => withShareLock(id, async () => {
+          const current = await readRecord(id)
+          if (!current) fail(404, 'Nicht gefunden.')
+          if (current.stopped) fail(410, 'Diese Freigabe wurde beendet.')
+          return task()
+        }))
         writeJson(response, stored.stored ? 201 : 200, { ok: true, hash, size: stored.size })
         return true
       }
@@ -890,7 +898,7 @@ export const handleShareRequest = async (request, response, url) => {
     const known = error instanceof ShareApiError || error instanceof ShareLiveError || error instanceof ShareFileError
     const status = known ? error.status : 500
     const message = known ? error.publicMessage : 'Die Freigabe ist vorübergehend nicht verfügbar.'
-    if (!known) console.error('[share] request failed', error instanceof Error ? error.message : error)
+    if (!known) console.error('[share] request failed', redactIds(error instanceof Error ? error.message : String(error)))
     if (response.writableEnded || response.destroyed) return true
     writeJson(response, status, { error: message, ...(error instanceof ShareApiError ? error.extra : {}) })
     return true

@@ -1,0 +1,67 @@
+import { getUiLanguage, translateUiText } from '../../i18n'
+import { applyTemplateRules, compileTemplateRules, type TemplateRule } from '../templateText'
+
+/**
+ * The sync log stores the German sentence the engine wrote (entries are persisted and compared by text), so the
+ * English version is produced when an entry is displayed. Each rule maps one German template to its English one.
+ * Placeholders: {pN} a file path, name or other text that is kept as it is, {cN} an error message that is
+ * translated through the regular UI catalog, {nN} a number. The English text refers to the same placeholder names.
+ */
+const RULES: ReadonlyArray<TemplateRule> = [
+  ['Angemeldet als {p1}. Die Notizen des Kontos werden geholt.', 'Signed in as {p1}. The account notes are being fetched.'],
+  ['Angemeldet als {p1}.', 'Signed in as {p1}.'],
+  ['Benutzername {p1} gesetzt.', 'Username {p1} set.'],
+  ['Konto erstellt. Es ist an den Schlüssel dieses Geräts gebunden. Cloud-Sync ist aus, bis du ihn einschaltest.', 'Account created. It is bound to this device\'s key. Cloud sync stays off until you turn it on.'],
+  ['Konto erstellt. Cloud-Sync ist aus, bis du ihn einschaltest.', 'Account created. Cloud sync stays off until you turn it on.'],
+  ['Konto erstellt. Der Vault-Schlüssel wurde auf diesem Gerät erzeugt und verschlüsselt hinterlegt.', 'Account created. The vault key was generated on this device and stored encrypted.'],
+  ['Abgemeldet. Die Notizen bleiben auf diesem Gerät.', 'Signed out. The notes stay on this device.'],
+  ['Passwort geändert; alle anderen Geräte müssen sich neu anmelden.', 'Password changed; all other devices have to sign in again.'],
+  ['Konto und alle Daten auf dem Server gelöscht.', 'Account and all data on the server deleted.'],
+  ['Die Anmeldung ist abgelaufen oder wurde von einem anderen Gerät beendet. Bitte erneut anmelden.', 'The sign-in expired or was ended from another device. Please sign in again.'],
+  ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht).', 'Sync finished ({n1} uploaded, {n2} deleted).'],
+  ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht, {n3} Konflikt(e)).', 'Sync finished ({n1} uploaded, {n2} deleted, {n3} conflict(s)).'],
+  ['Synchronisierung angehalten.', 'Sync stopped.'],
+  ['Sync fehlgeschlagen.', 'Sync failed.'],
+  ['Der Server bremst kurz. Der Sync geht in {n1} s weiter.', 'The server is slowing requests down briefly. Sync resumes in {n1} s.'],
+  ['Ein Eintrag konnte nicht übernommen werden und wird später erneut versucht ({c1}).', 'An entry could not be applied and will be retried later ({c1}).'],
+  ['„{p1}“ wurde anderswo gelöscht, hier aber geändert – die lokale Fassung bleibt.', '“{p1}” was deleted elsewhere but changed here – the local version stays.'],
+  ['Metadaten eines Eintrags konnten nicht entschlüsselt werden ({c1}).', 'The metadata of an entry could not be decrypted ({c1}).'],
+  ['„{p1}“ hat einen Namen, den Windows nicht speichern kann, und wird auf diesem Gerät nicht synchronisiert.', '“{p1}” has a name Windows cannot store and is not synced on this device.'],
+  ['„{p1}“ wurde Aufgabe für Aufgabe zusammengeführt.', '“{p1}” was merged task by task.'],
+  ['„{p1}“ wurde Absatz für Absatz zusammengeführt; {n1} Absatz/Absätze waren auf beiden Geräten geändert und stehen jetzt doppelt da.', '“{p1}” was merged paragraph by paragraph; {n1} paragraph(s) were changed on both devices and now appear twice.'],
+  ['„{p1}“ wurde Absatz für Absatz zusammengeführt.', '“{p1}” was merged paragraph by paragraph.'],
+  ['Konflikt bei „{p1}“: die neuere Fassung dieses Geräts bleibt, die andere liegt unter „{p2}“.', 'Conflict in “{p1}”: the newer version on this device stays, the other one is saved as “{p2}”.'],
+  ['„{p1}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.', '“{p1}” was changed on both devices; the changes were merged.'],
+  ['Konflikt bei „{p1}“: die lokale Fassung liegt jetzt unter „{p2}“.', 'Conflict in “{p1}”: the local version is now saved as “{p2}”.'],
+  ['„{p1}“ ist auf diesem Gerät vorhanden, lässt sich aber nicht lesen. Die Fassung vom Server wird nicht darübergeschrieben; der Abgleich versucht es später erneut.', '“{p1}” exists on this device but cannot be read. The server version is not written over it; the sync will try again later.'],
+  ['„{p1}“ wurde nicht hochgeladen: {c1}', '“{p1}” was not uploaded: {c1}'],
+  ['„{p1}“ konnte nicht auf dem Server gelöscht werden: {c1}', '“{p1}” could not be deleted on the server: {c1}'],
+  ['„{p1}“ konnte nicht gelesen werden und wird nicht hochgeladen.', '“{p1}” could not be read and is not uploaded.'],
+  ['„{p1}“ ist leer und wird nicht über die vorhandene Fassung hochgeladen.', '“{p1}” is empty and is not uploaded over the existing version.'],
+  ['„{p1}“ passt nicht mehr in den Speicher des Kontos: {c1}', '“{p1}” no longer fits in the account storage: {c1}'],
+  ['„{p1}“ war im Sync gelöscht, liegt hier aber noch vor – die lokale Fassung wird wieder hochgeladen.', '“{p1}” was deleted in sync but is still here – the local version is uploaded again.'],
+  ['„{p1}“ konnte nicht abgeglichen werden und wird später erneut versucht ({c1}).', '“{p1}” could not be reconciled and will be retried later ({c1}).'],
+  ['„{p1}“ fehlten Absätze der Fassung auf dem Server; sie wurden wieder eingefügt.', '“{p1}” was missing paragraphs of the server version; they were added back.'],
+  ['„{p1}“ wurde stark gekürzt; alle Absätze sind als gelöscht vermerkt, die Kürzung wird hochgeladen.', '“{p1}” was shortened a lot; all paragraphs are marked as deleted and the shortened version is uploaded.'],
+  ['„{p1}“ wurde auf einem anderen Gerät gelöscht und ist hier stark gekürzt. Die Datei bleibt nur auf diesem Gerät.', '“{p1}” was deleted on another device and is heavily shortened here. The file stays on this device only.'],
+  ['Der Sync-Server hat die stark gekürzte Fassung von „{p1}“ nicht übernommen. Die lokale Kopie liegt unter „{p2}“.', 'The sync server did not accept the heavily shortened version of “{p1}”. The local copy is saved as “{p2}”.'],
+  ['Leere Fassung von „{p1}“ wurde nicht hochgeladen. Die lokale Kopie liegt unter „{p2}“.', 'The empty version of “{p1}” was not uploaded. The local copy is saved as “{p2}”.'],
+  ['Abgleich mit dem Server: 1 Datei fehlt dort und wird erneut hochgeladen.', 'Reconciling with the server: 1 file is missing there and is uploaded again.'],
+  ['Abgleich mit dem Server: {n1} Dateien fehlen dort und werden erneut hochgeladen.', 'Reconciling with the server: {n1} files are missing there and are uploaded again.'],
+  ['Konflikt bei „{p1}“ nicht gelöst: die Datei wurde auf einem anderen Gerät erneut geändert.', 'Conflict in “{p1}” not resolved: the file was changed again on another device.'],
+  ['„{p1}“: die Fassung von {p2} gilt jetzt auf allen Geräten.', '“{p1}”: the version from {p2} now applies on all devices.'],
+  ['„{p1}“: die bisherige Fassung bleibt, die Konfliktkopie wurde entfernt.', '“{p1}”: the previous version stays, the conflict copy was removed.'],
+  ['„{p1}“: beide Fassungen bleiben als eigene Dateien.', '“{p1}”: both versions stay as separate files.'],
+  ['„{p1}“ konnte nach dem Abbruch nicht zurückgesetzt werden ({c1}). Die Konfliktkopie bleibt erhalten.', '“{p1}” could not be restored after the cancellation ({c1}). The conflict copy is kept.'],
+  ['„{p1}“ wurde auf einem anderen Gerät geändert und bleibt erhalten.', '“{p1}” was changed on another device and is kept.'],
+]
+
+const COMPILED = compileTemplateRules(RULES)
+
+export const translateSyncLogText = (text: string): string => {
+  if (getUiLanguage() !== 'en') return text
+  return applyTemplateRules(COMPILED, text, translateUiText) ?? translateUiText(text)
+}
+
+/** The rule table itself, for the catalog check that instantiates every rule. */
+export const SYNC_LOG_RULES = RULES

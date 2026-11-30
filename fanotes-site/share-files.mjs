@@ -112,7 +112,7 @@ export function createShareFiles({ root }) {
      * Streams an upload into the share's directory. The bytes must hash to `hash`, fit the caps and start like
      * `mime`. A partial or wrong upload leaves nothing behind. Returns { stored, size }.
      */
-    async put(id, hash, mime, request) {
+    async put(id, hash, mime, request, guard = (task) => task()) {
       if (!FILE_HASH.test(hash)) fail(400, 'Ungültige Datei.')
       if (!SHARE_FILE_TYPES.has(mime)) fail(415, 'Dieser Dateityp kann nicht geteilt werden.')
       const declared = Number(request.headers['content-length'])
@@ -127,9 +127,13 @@ export function createShareFiles({ root }) {
       const used = existing.reduce((sum, file) => sum + file.size, 0)
       const room = Math.min(limits.fileBytes, limits.shareBytes - used)
       if (room <= 0 || (Number.isFinite(declared) && declared > room)) fail(413, 'Die Freigabe ist zu groß.')
-      await fs.mkdir(dirOf(id), { recursive: true, mode: 0o700 })
       const temporary = join(dirOf(id), `.${randomBytes(8).toString('hex')}.part`)
-      const handle = await fs.open(temporary, 'wx', 0o600)
+      // `guard` runs the task under the share's lock and refuses a stopped share: a stop never meets a
+      // directory that an upload recreates, and a file never lands in a share that was stopped meanwhile.
+      const handle = await guard(async () => {
+        await fs.mkdir(dirOf(id), { recursive: true, mode: 0o700 })
+        return fs.open(temporary, 'wx', 0o600)
+      })
       const digest = createHash('sha256')
       let size = 0
       let head = Buffer.alloc(0)
@@ -151,7 +155,13 @@ export function createShareFiles({ root }) {
         await handle.close().catch(() => undefined)
         if (!ok) await fs.rm(temporary, { force: true }).catch(() => undefined)
       }
-      await fs.rename(temporary, pathOf(id, hash))
+      try {
+        await guard(() => fs.rename(temporary, pathOf(id, hash)))
+      } catch (error) {
+        await fs.rm(temporary, { force: true }).catch(() => undefined)
+        if (error?.code === 'ENOENT') fail(410, 'Diese Freigabe wurde beendet.')
+        throw error
+      }
       return { stored: true, size }
     },
 
