@@ -27,3 +27,36 @@ fun resolveConflictFiles(io: VaultIo, path: String, copyPath: String, choice: St
         else -> throw IllegalArgumentException("Unbekannte Konfliktlösung.")
     }
 }
+
+/**
+ * Resolves a conflict while the open note holds edits that are not saved ([pendingText], the editor text of [path]).
+ * The edits are written to a conflict copy of their own first, unless they equal the file on disk, so choosing a
+ * version never discards them. Returns the path of that copy, or null when none was needed.
+ */
+fun resolveConflictKeepingPending(
+    io: VaultIo,
+    path: String,
+    copyPath: String,
+    choice: String,
+    pendingText: String?,
+    at: java.time.Instant,
+    deviceName: String,
+): String? {
+    var kept: String? = null
+    if (pendingText != null && pendingText != io.read(path)?.decodeToString()) {
+        val first = ch.fasrv.fanotes.sync.conflictCopyPath(path, deviceName, at)
+        val dot = first.substringAfterLast('/').lastIndexOf('.')
+        val extension = if (dot > 0) first.substringAfterLast('/').substring(dot) else ""
+        val stem = first.removeSuffix(extension).removeSuffix(")")
+        var target = first
+        var number = 2
+        while ((io.exists(target) || target == copyPath) && number < 100) {
+            target = "$stem $number)$extension"
+            number += 1
+        }
+        io.write(target, pendingText.encodeToByteArray())
+        kept = target
+    }
+    resolveConflictFiles(io, path, copyPath, choice)
+    return kept
+}
