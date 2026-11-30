@@ -13,16 +13,19 @@ test('raw vault paths and raw messages are scrubbed on the server too (P1)', () 
   }])
   assert.equal(accepted.ok, true)
   const [event] = accepted.report.events
-  assert.match(event.noteId, /^n-[0-9a-f]{1,8}$/u)
+  assert.match(event.noteId, /^n-[0-9a-f]{12}$/u)
   const json = JSON.stringify(accepted.report)
   for (const leak of ['Tagebuch', 'Geheim', '/home/anna', '192.168', 'abc123', 'vault:read']) assert.ok(!json.includes(leak), `report must not contain ${leak}`)
 })
 
 test('an already hashed note id is kept, and equal paths still group', () => {
-  assert.equal(scrubReportNoteId('n-1a2b3c'), 'n-1a2b3c')
+  assert.equal(scrubReportNoteId('n-1a2b3c4d5e6f'), 'n-1a2b3c4d5e6f', 'a keyed id from the app passes untouched')
+  // N1-AD10: an old short unkeyed hash or a raw path is re-keyed with a per-process secret; the unkeyed djb2 of a guessed path no longer matches.
+  const djb2 = (value) => { let hash = 5381; for (let i = 0; i < value.length; i += 1) hash = ((hash << 5) + hash + value.charCodeAt(i)) | 0; return (hash >>> 0).toString(16) }
+  assert.notEqual(scrubReportNoteId('Physik.md'), `n-${djb2('Physik.md')}`)
+  assert.match(scrubReportNoteId('n-1a2b3c'), /^n-[0-9a-f]{12}$/u, 'an old unkeyed id is still accepted')
   assert.equal(scrubReportNoteId('Physik.md'), scrubReportNoteId('Physik.md'))
   assert.notEqual(scrubReportNoteId('Physik.md'), scrubReportNoteId('Chemie.md'))
-  // The app's hash of 'Physik.md' (src/lib/sendData.ts sendDataBodyHash) is what the server computes for a raw path.
   assert.equal(report([{ at: 1, kind: 'note', noteId: 'n-zzzz' }]).report.events[0].noteId, scrubReportNoteId('n-zzzz'))
 })
 
