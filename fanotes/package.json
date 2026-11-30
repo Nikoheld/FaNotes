@@ -45,6 +45,7 @@
     "check:a11y": "node scripts/check-a11y.mjs",
     "check:dialog-shell": "node scripts/check-dialog-shell-desktop.mjs",
     "check:settings-nav": "node scripts/check-settings-nav-desktop.mjs",
+    "check:qol-night-settings": "node scripts/check-qol-night-settings.mjs",
     "check:editor-find": "node --experimental-strip-types scripts/check-editor-find.mjs",
     "check:pdf-find": "node --experimental-strip-types scripts/check-pdf-find.mjs",
     "check:find-bar": "node scripts/check-find-bar-desktop.mjs",
