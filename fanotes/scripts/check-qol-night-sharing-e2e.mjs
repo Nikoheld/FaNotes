@@ -2,7 +2,7 @@
 // locally with temp data (the live server is never contacted). One app at a time.
 //   1. Share link dialog: item name, what the link allows, copy gives visible feedback ("Kopiert"), Enter copies.
 //   2. Sharing the same live note again shows the running link instead of making a second share.
-//   3. Freigaben verwalten (palette) opens the list: copy button per link, two-step stop, stopped entries can be removed.
+//   3. Settings > Teilen shows the list: copy button per link, two-step stop, stopped entries can be removed.
 //   4. Username gate: a forbidden character is explained at once, a short name after leaving the field.
 // Not in CI (needs Xvfb and a vite build): npx vite build && node scripts/check-qol-night-sharing-e2e.mjs
 // FANOTES_QOL_SHOTS=<dir> writes screenshots.
@@ -65,17 +65,21 @@ const run = async (theme) => {
     ok(`${theme}: a copy is always new`, (await dialog.locator('input').inputValue()) !== link && (await dialog.locator('h3').innerText()) === 'Die Freigabe wurde erstellt.')
     await page.keyboard.press('Escape')
 
-    await page.keyboard.press('Control+p')
-    await page.locator('.command-palette input').first().fill('Freigaben verwalten')
-    await sleep(300)
-    await page.keyboard.press('Enter')
+    await page.keyboard.press('Control+,')
+    await page.locator('.settings-nav button, nav button', { hasText: 'Teilen' }).first().click()
     const items = page.locator('.share-recent-list li')
     await items.first().waitFor({ timeout: 10_000 })
-    ok(`${theme}: manage shares lists both links`, (await items.count()) === 2, String(await items.count()))
+    ok(`${theme}: settings lists both links`, (await items.count()) === 2, String(await items.count()))
     ok(`${theme}: list shows kind and age`, /Notiz/u.test(await items.first().innerText()) && /gerade eben|vor \d+ Min/u.test(await items.first().innerText()), await items.first().innerText())
     const copyButton = items.first().locator('[data-share-copy]')
-    await copyButton.click()
-    ok(`${theme}: list copy button confirms`, (await copyButton.innerText()).includes('Kopiert'))
+    // The clipboard needs the window focused, which Xvfb grants a moment after the settings dialog opened.
+    let copiedShown = false
+    for (let attempt = 0; attempt < 5 && !copiedShown; attempt += 1) {
+      await copyButton.click()
+      await sleep(300)
+      copiedShown = (await copyButton.innerText()).includes('Kopiert')
+    }
+    ok(`${theme}: list copy button confirms`, copiedShown)
     if (theme === 'dark') await shotOf(page, 'share-list-dark')
     const stopButton = items.first().locator('[data-share-stop]')
     await stopButton.click()
