@@ -57,6 +57,10 @@ test('manual open picks the card for this version or the newest older one', () =
 // ---- validator catches broken cards ----------------------------------------------------------------------------
 const good = { version: '2026.11.6', title: 'T', intro: 'I', highlights: [{ icon: 'sparkles', title: 'A', text: 'B' }] }
 test('validator accepts a minimal card', () => assert.deepEqual(validateCard(good, '2026.11.6'), []))
+test('validator rejects a card without any desktop highlight', () => {
+  assert.ok(validateCard({ ...good, highlights: [{ ...good.highlights[0], platforms: ['android'] }] }, '2026.11.6').some((e) => e.includes('desktop')))
+  assert.deepEqual(validateCard({ ...good, highlights: [{ ...good.highlights[0], platforms: ['android'] }, { ...good.highlights[0], platforms: ['desktop', 'android'] }] }, '2026.11.6'), [])
+})
 test('validator rejects a bad icon', () => assert.ok(validateCard({ ...good, highlights: [{ ...good.highlights[0], icon: 'nope' }] }, '2026.11.6').length))
 test('validator rejects a version that differs from the file name', () => assert.ok(validateCard(good, '2026.11.7').length))
 test('validator rejects empty highlights and unknown fields', () => { assert.ok(validateCard({ ...good, highlights: [] }, '2026.11.6').length); assert.ok(validateCard({ ...good, extra: 1 }, '2026.11.6').length) })
