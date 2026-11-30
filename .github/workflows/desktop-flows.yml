@@ -99,6 +99,8 @@ jobs:
         run: npm run check:office-to-pdf-desktop || { echo "::warning::office to pdf check failed once; retrying"; npm run check:office-to-pdf-desktop; }
       - name: Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)
         run: npm run check:qol-shell
+      - name: Export and print QoL checks
+        run: npm run check:qol-night-export && (npm run check:qol-night-export-desktop || { echo "::warning::export qol check failed once; retrying"; npm run check:qol-night-export-desktop; })
       - name: Organisation QoL checks
         run: npm run check:qol-night-organisation-desktop || { echo "::warning::organisation qol check failed once; retrying"; npm run check:qol-night-organisation-desktop; }
       - name: Close all notes (tab bar button, shortcut, restore)
