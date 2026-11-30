@@ -37,6 +37,25 @@ try {
   for (const needle of ['eraserReturnRef', "toolKey === 'l'", 'cycleInkColor(colorChoices', 'stepPenWidth(penWidth', 'lassoSelectionAfter(action', 'Lasso (L)']) {
     assert.ok(board.includes(needle), `DrawingBoard lost ${needle}`)
   }
+  // Follow-up fixes (pen 3b): undo/redo end the nudge burst and drop the lasso selection, commitLasso ignores
+  // vanished indexes, the lasso closes with every other tool, the eraser remembers its way back in activateEraser.
+  const undoBody = board.slice(board.indexOf('const undo = useCallback'), board.indexOf('undoNowRef.current = undo'))
+  const redoBody = board.slice(board.indexOf('const redo = useCallback'), board.indexOf('const redo = useCallback') + 2600)
+  for (const [name, body] of [['undo', undoBody], ['redo', redoBody]]) {
+    assert.ok(body.includes('nudgeBurstRef.current = false'), `${name} must end the nudge burst`)
+    assert.ok(body.includes('setLassoIndexes([])'), `${name} must clear the lasso selection`)
+  }
+  const commit = board.slice(board.indexOf('const commitLasso'), board.indexOf('const commitLasso') + 900)
+  assert.ok(commit.includes('liveIndexes') && commit.includes('index < strokesRef.current.length'), 'commitLasso filters vanished indexes')
+  for (const fn of ['activateDrawing', 'activateEraser', 'activateLaser']) {
+    const start = board.indexOf(`const ${fn} = () => {`)
+    assert.ok(board.slice(start, start + 500).includes('closeLasso()'), `${fn} closes the lasso`)
+  }
+  const eraser = board.slice(board.indexOf('const activateEraser = () => {'), board.indexOf('const activateEraser = () => {') + 500)
+  assert.ok(eraser.includes('eraserReturnRef.current ='), 'activateEraser sets the return tool for every entry point')
+  assert.ok(board.includes("lassoOn && inkMode === 'writing' && tool !== 'eraser' && inputActive"), 'lasso overlay only over handwriting')
+  assert.ok(board.includes('lw-lasso-selection') && !board.includes('>Verschieben</button>'), 'lasso actions float at the selection, no toolbar text buttons')
+  assert.ok(!/<button[^>]*onClick=\{\(\) => commitLasso\([^>]*>[A-Za-zäöü]+<\/button>/u.test(board), 'lasso actions are icon-only')
   console.log('qol night pen 3: ok')
 } finally {
   await server.close()

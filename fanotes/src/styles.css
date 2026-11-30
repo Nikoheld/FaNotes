@@ -1528,6 +1528,7 @@ html.is-suppress-chrome-select :is(.ribbon, .tabs-bar, .editor-toolbar, .pdf-not
   color: var(--text-muted);
 }
 .lw-draw-toolbar.is-docked-chrome .lw-draw-icon:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
+.lw-draw-toolbar.is-docked-chrome .lw-draw-icon.lw-danger:hover:not(:disabled) { color: var(--danger); }
 .lw-draw-toolbar.is-docked-chrome .lw-draw-icon.is-active { color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent); }
 .lw-draw-toolbar.is-docked-chrome .lw-view-controls {
   gap: 2px;
@@ -5462,7 +5463,7 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .share-user-permission legend { padding: 0; margin-bottom: 4px; font-size: 12.5px; color: var(--text-muted); }
 .share-user-permission label { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; cursor: pointer; }
 .share-user-hint { font-size: 12.5px; color: var(--text-muted); margin: 6px 0; }
-.share-user-error { display: flex; align-items: center; gap: 5px; margin: 6px 0; font-size: 12.5px; color: var(--danger, #c0392b); }
+.share-user-error { display: flex; align-items: center; gap: 5px; margin: 6px 0; font-size: 12.5px; color: var(--danger); }
 .share-user-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
 .share-user-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .share-user-list li > span { min-width: 0; overflow-wrap: anywhere; }
