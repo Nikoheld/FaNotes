@@ -624,6 +624,14 @@ test('payload cap: documents past the cap are deferred, never sent empty (their 
   assert.deepEqual(clean.deferred, ['b.md'])
 })
 
+test('payload cap: a lone document past the cap is written truncated and not deferred (deferring it would repeat forever)', () => {
+  const big = 'x'.repeat(400_000)
+  const clean = main.sanitizePayload({ upserts: [{ path: 'huge.md', title: 'huge', units: Array.from({ length: 30 }, () => ({ kind: 'note', source: 'text', text: big })) }] })
+  assert.equal(clean.upserts.length, 1)
+  assert.ok(clean.upserts[0].units.length > 0 && clean.upserts[0].units.length < 30)
+  assert.deepEqual(clean.deferred, [])
+})
+
 test('payload cap: the deferred documents keep their sidecars through a sync', async () => {
   const userData = tmp()
   const documentsDir = tmp()

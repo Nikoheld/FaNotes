@@ -342,6 +342,7 @@
     "check:sync-stop": "node scripts/check-sync-stop.mjs",
     "check:sync-stress": "node scripts/check-sync-stress.mjs",
     "check:sync-all-notes": "node scripts/check-sync-all-notes.mjs",
+    "check:sync-excluded-sidecars": "node scripts/check-sync-excluded-sidecars.mjs",
     "check:sync-conflicts": "node scripts/check-sync-conflicts.mjs",
     "check:sync-fuzz": "node scripts/check-sync-fuzz.mjs",
     "check:account-share": "node scripts/check-account-share.mjs",
