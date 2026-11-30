@@ -89,11 +89,35 @@ try {
 
   const found = await sidecars.listSidecars(vault, 'pdf-ocr', pdfOcr, 'Neu')
   assert.equal(found.length, 1)
+  // N1-PF1: a single-file lookup reads only its own sidecar, however many unrelated ones exist.
+  for (let n = 0; n < 40; n += 1) {
+    const other = `Other/file${n}.pdf`
+    fs.writeFileSync(path.join(ocrDir, pdfOcr.sidecarName(other)), JSON.stringify({ ...ocrRecord, path: other }))
+    fs.writeFileSync(path.join(textDir, pageText.sidecarName(other)), JSON.stringify({ ...textRecord, path: other }))
+  }
+  const fsp = require('node:fs/promises')
+  const realRead = fsp.readFile
+  let reads = 0
+  fsp.readFile = (...args) => { reads += 1; return realRead.apply(fsp, args) }
+  try {
+    const exactOcr = await sidecars.listSidecars(vault, 'pdf-ocr', pdfOcr, pdfRel, { exact: true })
+    const exactText = await sidecars.listSidecars(vault, pageText.DIRECTORY, pageText, pdfRel, { exact: true })
+    assert.deepEqual([exactOcr.length, exactText.length], [1, 1])
+    assert.equal(exactOcr[0].name, pdfOcr.sidecarName(pdfRel))
+    assert.equal(reads, 2, 'single-file lookup reads only its own sidecars')
+    assert.equal((await sidecars.listSidecars(vault, 'pdf-ocr', pdfOcr, 'Other/missing.pdf', { exact: true })).length, 0)
+    assert.equal((await sidecars.listSidecars(vault, 'pdf-ocr', pdfOcr, 'Neu/Sub', { exact: true })).length, 0, 'exact never matches below a path')
+    reads = 0
+    assert.equal((await sidecars.listSidecars(vault, 'pdf-ocr', pdfOcr, 'Neu')).length, 1)
+    assert.ok(reads > 40, 'folder scan still covers the whole directory')
+  } finally {
+    fsp.readFile = realRead
+  }
   const items = []
   items.push({ relativePath: pdfRel, absolutePath: path.join(vault, pdfRel) })
   for (const folder of await history.historyFoldersFor(vault, 'Neu', true)) items.push({ relativePath: `.fanotes/history/${folder.name}`, absolutePath: folder.directory, internal: true })
   for (const [dir, store] of [['pdf-ocr', pdfOcr], [pageText.DIRECTORY, pageText]]) {
-    for (const sc of await sidecars.listSidecars(vault, dir, store, pdfRel)) items.push({ relativePath: `.fanotes/${dir}/${sc.name}`, absolutePath: sc.file, internal: true })
+    for (const sc of await sidecars.listSidecars(vault, dir, store, pdfRel, { exact: true })) items.push({ relativePath: `.fanotes/${dir}/${sc.name}`, absolutePath: sc.file, internal: true })
   }
   const undoDir = path.join(vault, '..', `${path.basename(vault)}-undo`)
   const token = await trashUndo.snapshot(undoDir, items, null)
