@@ -105,6 +105,42 @@ try {
   check('a second Delete removes nothing else', again.magenta === afterDelete.magenta && again.cyan === afterDelete.cyan, JSON.stringify(again))
   await press('Control+z')
   check('undo restores the copies', (await pixels()).magenta === copied.magenta)
+
+  // PL1: a nudge right after an undo must be undoable too (the burst flag is reset by undo).
+  const leftEdge = () => page.evaluate(() => {
+    const canvas = document.querySelector('.paper-view .lw-tablet-canvas-committed')
+    const { width, height } = canvas
+    const data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, width, height).data
+    for (let x = 0; x < width; x += 1) for (let y = 0; y < height; y += 1) { const i = (y * width + x) * 4; if (data[i + 3] > 200 && data[i] > 200 && data[i + 1] < 90 && data[i + 2] > 200) return x }
+    return -1
+  })
+  await pen([at2(0.08, 0.17), at2(0.3, 0.17), at2(0.3, 0.26), at2(0.08, 0.26), at2(0.08, 0.17)])
+  await sleep(400)
+  const x0 = await leftEdge()
+  await press('Shift+ArrowRight'); await press('Shift+ArrowRight')
+  const x1 = await leftEdge()
+  await press('Control+z')
+  check('PL1 undo reverts the nudge burst', await leftEdge() === x0 && x1 > x0, `${x0} ${x1}`)
+  await press('Shift+ArrowRight')
+  await press('Control+z')
+  check('PL1 a nudge after undo is undoable', await leftEdge() === x0, `${await leftEdge()} vs ${x0}`)
+  // PL2: copy, undo the copy, then Delete must not push phantom steps or touch other strokes.
+  const beforeCopy = await pixels()
+  await pen([at2(0.08, 0.17), at2(0.3, 0.17), at2(0.3, 0.26), at2(0.08, 0.26), at2(0.08, 0.17)])
+  await sleep(300)
+  await press('d'); await press('Control+z'); await press('Delete')
+  const afterPhantom = await pixels()
+  check('PL2 stale selection after undo does nothing', afterPhantom.magenta === beforeCopy.magenta && afterPhantom.cyan === beforeCopy.cyan, JSON.stringify(afterPhantom))
+  // PL3: H (highlighter, drawing mode) turns the lasso off and removes its overlay.
+  await press('h')
+  const lassoGone = await page.evaluate(() => !document.querySelector('.lw-lasso-layer') && ![...document.querySelectorAll('button[aria-pressed="true"]')].some((b) => /Lasso/.test(b.title ?? '')))
+  check('PL3 lasso is off in drawing mode', lassoGone)
+  await page.screenshot({ path: path.join(process.env.QOL_SHOTS || profile.temporary, 'drawing-after-lasso.png') })
+  // PL4: eraser from the toolbar, then E returns to the brush (drawing mode), not the plain pen.
+  await page.locator('button[title^="Radierer"]').first().click()
+  await sleep(250)
+  await press('e')
+  check('PL4 E after a toolbar eraser returns to the brush', await page.evaluate(() => Boolean(document.querySelector('.lw-pen-strip[data-ink-brush]'))))
 } catch (error) {
   check('flow completed', false, error instanceof Error ? error.message : String(error))
 } finally {
