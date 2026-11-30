@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
-import { HAND_GESTURE_CLAIM } from '../../../src/lib/handGestures'
+import { HAND_GESTURE_CLAIM, penContactHot } from '../../../src/lib/handGestures'
 import {
   PEN_EDGE_ZONE_MM,
   angleStepRadians,
@@ -30,6 +30,7 @@ import {
   snapAngle,
   snapRadiusMm,
   snapToDraftingTools,
+  twoFingerTurn,
   visibleTickLevel,
   type CompassDrawEvent,
   type CompassPose,
@@ -61,6 +62,11 @@ type DragMode = 'move' | 'rotate' | 'radius' | 'draw' | 'length' | 'width'
 type DragState = {
   kind: DraftingKind
   mode: DragMode
+  pointerId: number
+  /** Held by a finger: a second finger may join it and turn the ruler. */
+  touch: boolean
+  /** Latest client position of the holding pointer. */
+  client: ClientPoint
   startX: number
   startY: number
   origin: DraftingPose
@@ -72,6 +78,23 @@ type DragState = {
   /** Last angle handed to the ink (after snapping). */
   emittedAngle?: number
 }
+
+type ClientPoint = { x: number; y: number }
+
+/** The ruler held by two fingers. */
+type TurnState = {
+  ids: [number, number]
+  /** Latest client position of both fingers. */
+  clients: [ClientPoint, ClientPoint]
+  /** Sheet position of both fingers when they took hold of `origin`. */
+  from: [ClientPoint, ClientPoint]
+  origin: DraftingPose
+  /** Last pose handed to the board. */
+  pose: DraftingPose
+}
+
+/** A finger on one of these is operating the control, not turning the ruler. */
+const TOUCH_CONTROLS = 'button, input, select, textarea, a[href], label, [role="button"], [role="menu"], [role="dialog"], [role="slider"], [role="toolbar"]'
 
 const upsideDown = (rotation: number) => {
   const turn = normalizeAngle(rotation)
@@ -408,6 +431,9 @@ export function DraftingGuides({
 }: DraftingGuidesProps) {
   const svgRef = useRef<SVGSVGElement | null>(null)
   const dragRef = useRef<DragState | null>(null)
+  const turnRef = useRef<TurnState | null>(null)
+  /** Extra fingers taken for the ruler: the page and the ink never see them. */
+  const ownedTouchesRef = useRef(new Set<number>())
   const [drawPreview, setDrawPreview] = useState<{ from: number; to: number } | null>(null)
   const [viewport, setViewport] = useState({ width: sourceWidth, height: sourceHeight })
   // Screen px per layer px (the sheet is zoomed by a CSS transform): keeps grips >= 44 px on screen.
@@ -553,7 +579,102 @@ export function DraftingGuides({
     }
   }
 
+  /** A second finger may land anywhere on this sheet: the ruler is too narrow to ask for more. */
+  const joinsRuler = (event: PointerEvent) => {
+    const svg = svgRef.current
+    const target = event.target
+    // The whole note sheet (text and PDF layers too), or the board on its own.
+    const root = svg?.closest<HTMLElement>('[data-hand-gesture-root]') ?? svg?.closest<HTMLElement>('.lw-drawing-board')
+    if (!svg || !root || !(target instanceof Element) || !root.contains(target)) return false
+    const control = target.closest(TOUCH_CONTROLS)
+    // A touch beside a writing pen is the palm.
+    if ((control && control !== root && root.contains(control)) || penContactHot(root)) return false
+    const rect = svg.getBoundingClientRect()
+    return event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom
+  }
+
+  /** Takes a touch for the ruler when one finger already holds it. */
+  const claimTouch = (event: PointerEvent) => {
+    if (event.pointerType !== 'touch') return
+    const drag = dragRef.current
+    // A first finger of a new touch means an earlier lift was never delivered.
+    if (event.isPrimary) {
+      turnRef.current = null
+      ownedTouchesRef.current.clear()
+      if (drag?.touch && drag.pointerId !== event.pointerId) finishDrag()
+      return
+    }
+    const turning = Boolean(turnRef.current)
+    if (!turning && !(drag?.touch && drag.kind === 'ruler' && drag.pointerId !== event.pointerId)) return
+    if (!joinsRuler(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    ownedTouchesRef.current.add(event.pointerId)
+    const pose = latestRef.current.ruler
+    // A third finger is only kept away from the page.
+    if (turning || !drag || !pose) return
+    const second = { x: event.clientX, y: event.clientY }
+    dragRef.current = null
+    turnRef.current = {
+      ids: [drag.pointerId, event.pointerId],
+      clients: [drag.client, second],
+      from: [toNormFromClient(drag.client.x, drag.client.y), toNormFromClient(second.x, second.y)],
+      origin: pose,
+      pose,
+    }
+  }
+
+  const movePointer = (event: PointerEvent) => {
+    const client = { x: event.clientX, y: event.clientY }
+    const turn = turnRef.current
+    if (turn) {
+      const index = turn.ids.indexOf(event.pointerId)
+      if (index < 0) return
+      event.preventDefault()
+      turn.clients[index] = client
+      const { sourceWidth: width, sourceHeight: height, settings: options, onMove: move } = latestRef.current
+      const to: TurnState['from'] = [
+        toNormFromClient(turn.clients[0].x, turn.clients[0].y),
+        toNormFromClient(turn.clients[1].x, turn.clients[1].y),
+      ]
+      turn.pose = twoFingerTurn(turn.origin, turn.from, to, width, height, options.angleStep)
+      move('ruler', turn.pose)
+      return
+    }
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    event.preventDefault()
+    drag.client = client
+    applyDrag(event.clientX, event.clientY, event.altKey)
+  }
+
+  const liftPointer = (event: PointerEvent) => {
+    const turn = turnRef.current
+    if (turn) {
+      const index = turn.ids.indexOf(event.pointerId)
+      if (index < 0) return
+      // The finger that stays carries on moving the ruler from where it is now.
+      const other = index === 0 ? 1 : 0
+      const client = turn.clients[other]
+      const start = toNormFromClient(client.x, client.y)
+      turnRef.current = null
+      dragRef.current = {
+        kind: 'ruler',
+        mode: 'move',
+        pointerId: turn.ids[other],
+        touch: true,
+        client,
+        startX: start.x,
+        startY: start.y,
+        origin: turn.pose,
+      }
+      return
+    }
+    if (dragRef.current?.pointerId === event.pointerId) finishDrag()
+  }
+
   const finishDrag = () => {
+    turnRef.current = null
     const drag = dragRef.current
     if (!drag) return
     if (drag.kind === 'compass' && drag.mode === 'draw') {
@@ -566,14 +687,18 @@ export function DraftingGuides({
   }
 
   useEffect(() => {
-    const onMove = (event: PointerEvent) => {
-      if (!dragRef.current) return
+    // Extra fingers are handled in the capture phase and stop there, so they
+    // neither pinch the page nor draw. Everything else keeps bubbling.
+    const owned = ownedTouchesRef.current
+    const onOwnedMove = (event: PointerEvent) => {
+      if (!owned.has(event.pointerId)) return
       event.preventDefault()
-      applyDrag(event.clientX, event.clientY, event.altKey)
+      event.stopPropagation()
+      movePointer(event)
     }
-    const onUp = () => {
-      if (!dragRef.current) return
-      finishDrag()
+    const onUp = (event: PointerEvent) => {
+      if (owned.delete(event.pointerId)) event.stopPropagation()
+      liftPointer(event)
     }
     const onClaim = (event: Event) => {
       const root = (event as CustomEvent<{ root?: Node }>).detail?.root
@@ -581,14 +706,18 @@ export function DraftingGuides({
       if (!svg || !(root instanceof Node) || !root.contains(svg)) return
       finishDrag()
     }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+    window.addEventListener('pointerdown', claimTouch, true)
+    window.addEventListener('pointermove', onOwnedMove, true)
+    window.addEventListener('pointermove', movePointer)
+    window.addEventListener('pointerup', onUp, true)
+    window.addEventListener('pointercancel', onUp, true)
     window.addEventListener(HAND_GESTURE_CLAIM, onClaim)
     return () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
+      window.removeEventListener('pointerdown', claimTouch, true)
+      window.removeEventListener('pointermove', onOwnedMove, true)
+      window.removeEventListener('pointermove', movePointer)
+      window.removeEventListener('pointerup', onUp, true)
+      window.removeEventListener('pointercancel', onUp, true)
       window.removeEventListener(HAND_GESTURE_CLAIM, onClaim)
     }
   }, [])
@@ -619,6 +748,9 @@ export function DraftingGuides({
     dragRef.current = {
       kind,
       mode,
+      pointerId: event.pointerId,
+      touch: event.pointerType === 'touch',
+      client: { x: event.clientX, y: event.clientY },
       startX: point.x,
       startY: point.y,
       origin: pose,

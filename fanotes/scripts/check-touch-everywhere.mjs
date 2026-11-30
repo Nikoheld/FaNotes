@@ -285,6 +285,53 @@ try {
   await T.press(canvas.x + 200, canvas.y + 300, 700); await settle()
   assert.equal(await page.locator('.file-tree__context-menu').count(), 0, 'no menu from a long press on the page')
 
+  // Ruler: one finger moves it, a second finger turns it without zooming the page or drawing.
+  await T.tapOn('button[title^="Show the ruler"]'); await settle(600)
+  const body = page.locator('.lw-drafting-tool.is-ruler .lw-drafting-body')
+  const ruler = () => page.evaluate(() => {
+    const tool = document.querySelector('.lw-drafting-tool.is-ruler')
+    const [, x, y, degrees] = /translate\(([-\d.e]+) ([-\d.e]+)\) rotate\(([-\d.e]+)\)/u.exec(tool.getAttribute('transform'))
+    const sheet = document.querySelector('.lw-drafting-layer').getBoundingClientRect()
+    return { x: Number(x), y: Number(y), degrees: Number(degrees), sheetWidth: sheet.width }
+  })
+  assert.ok(await body.count(), 'the ruler is on the sheet')
+  const fingers = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y, id]) => ({ x, y, id })) })
+  // `secondOffRuler`: the second finger lands on the paper below the ruler.
+  for (const [label, dx, dy, turn] of [['on the ruler', 90, 0, 30], ['beside the ruler', 60, 110, -20]]) {
+    const box = await body.boundingBox()
+    const first = [box.x + box.width / 2 - 40, box.y + box.height / 2]
+    // Stay on the body: after a turn the ruler no longer lies level.
+    const level = (await ruler()).degrees * Math.PI / 180
+    const grab = [box.x + box.width / 2 - 45 * Math.cos(level), box.y + box.height / 2 - 45 * Math.sin(level)]
+    const second = dy ? [grab[0] + dx, grab[1] + dy] : [grab[0] + dx * Math.cos(level), grab[1] + dx * Math.sin(level)]
+    const before = await ruler()
+    const inkBefore = await inkPixels()
+    await fingers('touchStart', [[...grab, 1]]); await page.waitForTimeout(30)
+    await fingers('touchStart', [[...grab, 1], [...second, 2]]); await page.waitForTimeout(30)
+    const angle = turn * Math.PI / 180
+    let end = second
+    for (let i = 1; i <= 12; i += 1) {
+      const a = (angle * i) / 12
+      const dxNow = second[0] - grab[0]
+      const dyNow = second[1] - grab[1]
+      end = [grab[0] + dxNow * Math.cos(a) - dyNow * Math.sin(a), grab[1] + dxNow * Math.sin(a) + dyNow * Math.cos(a)]
+      await fingers('touchMove', [[...grab, 1], [...end, 2]]); await page.waitForTimeout(16)
+    }
+    await settle(200)
+    const turned = await ruler()
+    assert.ok(Math.abs(turned.degrees - before.degrees - turn) <= 1.5, `a second finger ${label} turns the ruler by ${turn}° (got ${(turned.degrees - before.degrees).toFixed(1)}°)`)
+    assert.ok(Math.abs(turned.sheetWidth - before.sheetWidth) < 1, 'turning the ruler does not zoom the page')
+    // The second finger lifts: the first one carries on moving the ruler.
+    await fingers('touchEnd', [[...end, 2]]); await page.waitForTimeout(30)
+    await fingers('touchMove', [[grab[0], grab[1] + 40, 1]]); await settle(200)
+    const moved = await ruler()
+    await fingers('touchEnd', []); await settle(300)
+    assert.ok(moved.y > turned.y + 15 && Math.abs(moved.degrees - turned.degrees) < 0.01, 'the remaining finger moves the ruler without turning it')
+    assert.ok(Math.abs((await inkPixels()) - inkBefore) < 60, 'turning the ruler draws no ink')
+  }
+  await T.tapOn('button[title^="Show the ruler"]'); await settle(400)
+  assert.equal(await body.count(), 0, 'the ruler is hidden again')
+
   // Ink selection: finger lasso, move, and scale handle.
   await T.tapOn('button[title^="Frame handwriting"]'); await settle()
   await T.drag(canvas.x - 260, canvas.y - 220, canvas.x + 160, canvas.y - 20, { steps: 15 }); await settle(600)
