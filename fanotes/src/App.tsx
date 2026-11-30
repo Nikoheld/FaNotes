@@ -7713,9 +7713,9 @@ export default function App({ startupBootstrap }: AppProps) {
       if (mod && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); void createNote() }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') { event.preventDefault(); setQuickCaptureOpen(true) }
       if (mod && event.key === ',') { event.preventDefault(); openSettings() }
-      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen()) {
+      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen() && !window.document.querySelector('section.cal')) {
         const target = event.target as HTMLElement | null
-        // Editors, text fields and the ink canvas keep their own undo; only a neutral focus restores the trash.
+        // Editors, text fields, the ink canvas and the calendar (own undo history) keep their own undo; only a neutral focus restores the trash.
         if (!isTextEntryTarget(target) && !target?.closest('canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field')) {
           event.preventDefault()
           trashUndoRef.current.run()
