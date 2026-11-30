@@ -237,3 +237,70 @@ class NoteTrashTest {
         return names
     }
 }
+
+class PdfSideFollowTest {
+    private val side = "pdf-side-body"
+
+    private fun setup(): Pair<DirectoryVault, NoteStore> {
+        val vault = DirectoryVault(Files.createTempDirectory("fanotes-pdfside-follow"))
+        vault.write("Bio/Blatt.pdf", "%PDF-1.4\n%%EOF\n".encodeToByteArray())
+        vault.write(".fanotes/pdf-side/Bio/Blatt.pdf.famd", side.encodeToByteArray())
+        return vault to NoteStore(vault)
+    }
+
+    @Test
+    fun renameAndMoveCarryTheSidePages() {
+        val (vault, store) = setup()
+        val renamed = store.rename("Bio/Blatt.pdf", "Neu")
+        assertEquals("Bio/Neu.pdf", renamed)
+        assertFalse(vault.exists(".fanotes/pdf-side/Bio/Blatt.pdf.famd"))
+        assertEquals(side, vault.read(".fanotes/pdf-side/Bio/Neu.pdf.famd")!!.decodeToString())
+        vault.mkdir("Chemie")
+        val moved = store.moveEntry(renamed, "Chemie")
+        assertEquals("Chemie/Neu.pdf", moved)
+        assertFalse(vault.exists(".fanotes/pdf-side/Bio/Neu.pdf.famd"))
+        assertEquals(side, vault.read(".fanotes/pdf-side/Chemie/Neu.pdf.famd")!!.decodeToString())
+    }
+
+    @Test
+    fun renamingAFolderCarriesTheSideTree() {
+        val (vault, store) = setup()
+        val renamed = store.rename("Bio", "Biologie")
+        assertEquals("Biologie", renamed)
+        assertFalse(vault.exists(".fanotes/pdf-side/Bio"))
+        assertEquals(side, vault.read(".fanotes/pdf-side/Biologie/Blatt.pdf.famd")!!.decodeToString())
+    }
+
+    @Test
+    fun deleteRemovesTheSidePagesSoALaterPdfDoesNotInheritThem() {
+        val (vault, store) = setup()
+        store.delete("Bio/Blatt.pdf")
+        assertFalse(vault.exists(".fanotes/pdf-side/Bio/Blatt.pdf.famd"))
+        val (vault2, store2) = setup()
+        store2.delete("Bio")
+        assertFalse(vault2.exists(".fanotes/pdf-side/Bio"))
+    }
+
+    @Test
+    fun trashTakesTheSidePagesAndRestoreBringsThemBack() {
+        val (vault, store) = setup()
+        store.trashEntry("Bio/Blatt.pdf", "t-1", "2026-11-30T10:00:00.000Z")
+        assertFalse(vault.exists(".fanotes/pdf-side/Bio/Blatt.pdf.famd"))
+        // The name is taken by another PDF meanwhile: the restore gets `Blatt 2` and its side pages follow.
+        vault.write("Bio/Blatt.pdf", "%PDF-1.4\n%%EOF\n".encodeToByteArray())
+        val restored = store.restoreTrash("t-1")
+        assertTrue(restored != "Bio/Blatt.pdf", restored)
+        assertEquals(side, vault.read(".fanotes/pdf-side/$restored.famd")!!.decodeToString())
+        assertFalse(vault.exists(".fanotes/pdf-side/Bio/Blatt.pdf.famd"))
+    }
+
+    @Test
+    fun trashingAFolderTakesTheSideTreeAndRestoresIt() {
+        val (vault, store) = setup()
+        store.trashEntry("Bio", "t-2", "2026-11-30T10:00:00.000Z")
+        assertFalse(vault.exists(".fanotes/pdf-side/Bio"))
+        val restored = store.restoreTrash("t-2")
+        assertEquals("Bio", restored)
+        assertEquals(side, vault.read(".fanotes/pdf-side/Bio/Blatt.pdf.famd")!!.decodeToString())
+    }
+}
