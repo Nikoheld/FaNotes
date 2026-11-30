@@ -48,6 +48,8 @@
     "check:settings-nav": "node scripts/check-settings-nav-desktop.mjs",
     "check:qol-night-settings": "node scripts/check-qol-night-settings.mjs",
     "check:editor-find": "node --experimental-strip-types scripts/check-editor-find.mjs",
+    "check:qol-night-pdf-desktop": "node scripts/check-qol-night-pdf-desktop.mjs",
+    "check:qol-night-pdf": "node scripts/check-qol-night-pdf.mjs",
     "check:pdf-find": "node --experimental-strip-types scripts/check-pdf-find.mjs",
     "check:find-bar": "node scripts/check-find-bar-desktop.mjs",
     "check:pdf-reading-spot-find": "node scripts/check-pdf-reading-spot-find.mjs",
@@ -381,6 +383,7 @@
     "check:embedded-json-comment": "node scripts/check-embedded-json-comment.mjs",
     "check:markdown-code": "node scripts/check-markdown-code.mjs",
     "check:clipboard-image": "node scripts/check-clipboard-image.mjs",
+    "check:transcript-update": "node scripts/check-transcript-update.mjs",
     "check:search-excerpt": "node scripts/check-search-excerpt.mjs",
     "check:homework-api": "node scripts/check-homework-api.mjs",
     "check:remote-support": "node scripts/check-remote-support-session.mjs && node scripts/check-remote-support-ui.mjs"

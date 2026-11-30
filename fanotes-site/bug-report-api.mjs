@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { scrubText } from './diagnostics-api.mjs'
+import { publicFailure } from './public-error.mjs'
 
 const BUG_REPORT_ROOT = resolve(process.env.FANOTES_BUG_REPORT_DIR || '/var/lib/fanotes-bug-reports')
 export const BUG_REPORT_MAX_DESCRIPTION = 2_000
@@ -179,7 +180,8 @@ export const handleBugReportRequest = async (request, response, url) => {
     const id = await persistReport(accepted.report)
     writeJson(response, 202, { ok: true, id })
   } catch (error) {
-    writeJson(response, Number(error?.status) || 400, { error: error?.message || 'Ungültiger Fehlerbericht.' })
+    const failure = publicFailure(error, 'bug-report')
+    writeJson(response, failure.status, { error: failure.message })
   }
   return true
 }

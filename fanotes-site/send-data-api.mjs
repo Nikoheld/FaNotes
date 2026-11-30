@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
+import { publicFailure } from './public-error.mjs'
 
 const SEND_DATA_ROOT = resolve(process.env.FANOTES_SEND_DATA_DIR || '/var/lib/fanotes-send-data')
 export const SEND_DATA_MAX_BODY_BYTES = 48 * 1024
@@ -234,7 +235,8 @@ export const handleSendDataRequest = async (request, response, url) => {
     const id = await persistSendDataReport(accepted.report)
     writeJson(response, 202, { ok: true, id })
   } catch (error) {
-    writeJson(response, Number(error?.status) || 400, { error: error?.message || 'Ungültiges Send-Data-Paket.' })
+    const failure = publicFailure(error, 'send-data')
+    writeJson(response, failure.status, { error: failure.message })
   }
   return true
 }
