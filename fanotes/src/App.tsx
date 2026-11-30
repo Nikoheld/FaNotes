@@ -188,6 +188,8 @@ import {
   remapNoteHistory,
   remapPath,
   CLOSED_TABS_LIMIT,
+  closeTabSuccessor,
+  preferredVaultNote,
   rememberClosedTab,
   reorderTabs,
   saveSplitLayout,
@@ -2267,7 +2269,11 @@ export default function App({ startupBootstrap }: AppProps) {
     if (pageStatsRef.current.has(path)) activatePageStats(path, content)
     activePathRef.current = path
     setActivePath(path)
-    if (splitSwap) setSplitPath(splitSwap)
+    if (splitSwap) {
+      setSplitPath(splitSwap)
+      // The opened note now fills the main pane; a focus left on the split pane would show the other note's outline.
+      setFocusedPane('main')
+    }
     setFocusToken((value) => value + 1)
     rememberLastOpenNote(path)
     void loadNoteCompanion(path)
@@ -2602,7 +2608,7 @@ export default function App({ startupBootstrap }: AppProps) {
           const sync = treeSyncRef.current!
           // The workspace memory is written on every tab/split change; lastOpenNotePath
           // goes through an async settings save and can lag behind a swap or a quick reload.
-          const preferredStartNote = () => loadWorkspaceMemory(data.vaultPath)?.active ?? launchedSettings.lastOpenNotePath
+          const preferredStartNote = () => preferredVaultNote(loadWorkspaceMemory(data.vaultPath), launchedSettings.lastOpenNotePath)
           const loadFreshTree = async () => {
             const freshTicket = sync.begin()
             let nextTree = await window.fanotes.getTree()
@@ -3205,23 +3211,28 @@ export default function App({ startupBootstrap }: AppProps) {
       // edit while this save was in flight.
       if (!saved || pendingWrites.current.has(closing.path)) return
     }
-    if (activePathRef.current === path) {
+    // tabsRef is synced by an effect, so after a close it lags until React renders. Closing several tabs
+    // in a row (close all/others) is kept correct below by updating the refs at once.
+    const wasActive = activePathRef.current === path
+    const successor = wasActive ? closeTabSuccessor(tabsRef.current.map((tab) => tab.path), path, splitPathRef.current) : null
+    if (successor?.active) {
       // The neighbour that takes over opens like any other document: prepared first.
-      const index = tabsRef.current.findIndex((tab) => tab.path === path)
-      const remaining = tabsRef.current.filter((tab) => tab.path !== path)
-      const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)]
+      const next = tabsRef.current.find((tab) => tab.path === successor.active)
       if (next) await prepareDocumentOpen(next.path, next.content)
     }
     closedTabsRef.current = rememberClosedTab(closedTabsRef.current, path)
+    const stillOpen = tabsRef.current.filter((tab) => tab.path !== path)
+    tabsRef.current = stillOpen
     setTabs((current) => current.filter((tab) => tab.path !== path))
-    setSplitPath((current) => current === path ? null : current)
-    setActivePath((currentActive) => {
-      if (currentActive !== path) return currentActive
-      const latestTabs = tabsRef.current
-      const latestIndex = latestTabs.findIndex((tab) => tab.path === path)
-      const remaining = latestTabs.filter((tab) => tab.path !== path)
-      return remaining[Math.min(Math.max(latestIndex, 0), remaining.length - 1)]?.path ?? null
-    })
+    if (successor) {
+      activePathRef.current = successor.active
+      splitPathRef.current = successor.split
+      setActivePath(successor.active)
+      setSplitPath(successor.split)
+    } else {
+      if (splitPathRef.current === path) splitPathRef.current = null
+      setSplitPath((current) => current === path ? null : current)
+    }
   }, [flushDocumentLayers, prepareDocumentOpen, saveContent, tabHoldsRef])
 
   /** True while this device holds unsaved work for a path – the sync engine then leaves that file alone until the next cycle. */
@@ -5750,7 +5761,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setSearchFailed(false)
       const nextTree = await refreshTree()
       const start = chooseStartSurface(Boolean(selected.onboardingRequired))
-      const remembered = chooseRestoredNote(selectedSettings.lastOpenNotePath, collectNotePaths(nextTree), firstNote(nextTree))
+      const remembered = chooseRestoredNote(preferredVaultNote(loadWorkspaceMemory(selected.vaultPath), selectedSettings.lastOpenNotePath), collectNotePaths(nextTree), firstNote(nextTree))
       if (start.openLastNote && remembered) await openNote(remembered)
       await restoreWorkspace(selected.vaultPath, nextTree)
       toast(`Vault „${selected.vaultName}“ geöffnet.`, 'success')
