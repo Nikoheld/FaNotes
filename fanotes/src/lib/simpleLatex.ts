@@ -139,7 +139,10 @@ ${body}
 
 export function noteExportBaseName(title: string): string {
   const cleaned = title.replace(/[\\/:*?"<>|\u0000-\u001f]+/gu, ' ').replace(/\s+/gu, ' ').trim()
-  return (cleaned || 'FaNotes').slice(0, 80)
+  // Cut by code points (no half emoji) and drop trailing dots and spaces, which Windows silently strips from names.
+  const cut = [...cleaned].slice(0, 80).join('').replace(/[. ]+$/u, '')
+  // Windows device names (CON, NUL, COM1 ...) cannot be file names, with or without an extension.
+  return /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/iu.test(cut) ? `${cut} (Notiz)` : (cut || 'FaNotes')
 }
 
 const LINES_PER_PAGE = 46

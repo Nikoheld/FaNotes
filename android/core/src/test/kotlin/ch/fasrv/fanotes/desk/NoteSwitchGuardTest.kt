@@ -46,4 +46,20 @@ class NoteSwitchGuardTest {
         assertEquals(bText, savedB.markdown)
         assertTrue(savedB.worksheets.isEmpty())
     }
+
+    @Test
+    fun aWorksheetForTheNoteInTheSplitPaneGoesToTheSplitCopy() {
+        assertEquals(NoteEditRoute.SPLIT_NOTE, noteEditRoute("B.md", "A.md", splitPath = "A.md"))
+        assertEquals(NoteEditRoute.OPEN_NOTE, noteEditRoute("A.md", "A.md", splitPath = "A.md"))
+        assertEquals(NoteEditRoute.DISK, noteEditRoute("B.md", "A.md", splitPath = "C.md"))
+        assertEquals(NoteEditRoute.DISK, noteEditRoute("B.md", "A.md", splitPath = null))
+    }
+
+    @Test
+    fun onlyAReloadAfterAnExternalChangeSkipsTheSaveBeforeOpening() {
+        // New note, import, template, restore, split promotion: pending edits of the current note must be written first.
+        assertTrue(savesBeforeOpen(replacesChangedFile = false))
+        // Sync, conflict resolution and move reloads must never write the editor state over the newer file.
+        assertFalse(savesBeforeOpen(replacesChangedFile = true))
+    }
 }

@@ -140,6 +140,7 @@ const MAX_MERGE_BASE_BYTES = 8 * 1024 * 1024
 const MAX_PENDING_BASE_BYTES = 64 * 1024 * 1024
 
 const INTERNAL_DIRECTORY = '.fanotes'
+const SIDECAR_PATH = /^\.fanotes\/(?:pdf-ocr|page-text)\/[^/]+\.json$/u
 const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash'])
 const SKIPPED_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
 
@@ -542,7 +543,46 @@ export class SyncEngine {
   }
 
   private acceptsPath(path: string) {
-    return isSyncablePath(path, this.pathOptions())
+    return isSyncablePath(path, this.pathOptions()) && !this.blockedSidecars.has(path)
+  }
+
+  /** Local-only PDF text sidecars (`.fanotes/pdf-ocr|page-text/<hash>.json`) whose recorded PDF is in a folder kept on this device. Rebuilt on every push. */
+  private blockedSidecars = new Set<string>()
+  private sidecarPaths = new Map<string, string | null>()
+
+  /**
+   * The sidecar name is a hash, so the folder check reads the record's own `path`. The text of a PDF in an excluded
+   * folder must not reach the server through its sidecar. A sidecar that cannot be read is held back too.
+   * Blocked sidecars are neither uploaded nor deleted remotely: another device may still sync that PDF.
+   */
+  private async refreshBlockedSidecars(scanned: readonly SyncScanEntry[]) {
+    const prefixes = this.options?.excludedPrefixes?.() ?? []
+    const blocked = new Set<string>()
+    if (!this.host || !prefixes.length) {
+      this.blockedSidecars = blocked
+      this.sidecarPaths.clear()
+      return
+    }
+    const seen = new Map<string, string | null>()
+    for (const entry of scanned) {
+      if (!SIDECAR_PATH.test(entry.path)) continue
+      const key = `${entry.path}\0${entry.size}\0${entry.mtimeMs}`
+      let recorded: string | null | undefined = this.sidecarPaths.get(key)
+      if (recorded === undefined) {
+        recorded = null
+        try {
+          if ((entry.size ?? 0) <= 1024 * 1024) {
+            const parsed = JSON.parse(new TextDecoder().decode(await this.host.read(entry.path)))
+            if (parsed && typeof parsed.path === 'string') recorded = parsed.path
+          }
+        } catch { /* unreadable: held back below */ }
+      }
+      const value: string | null = recorded ?? null
+      seen.set(key, value)
+      if (value === null || pathIsSyncExcluded(value, prefixes)) blocked.add(entry.path)
+    }
+    this.sidecarPaths = seen
+    this.blockedSidecars = blocked
   }
 
   private log(level: SyncLogEntry['level'], text: string) {
@@ -1624,7 +1664,9 @@ export class SyncEngine {
   private async push(): Promise<{ uploads: number; deletes: number; conflicts: number; refused: number }> {
     if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0, refused: 0 }
     this.setState({ progress: { phase: 'scan', done: 0, total: 0 } })
-    const entries = (await this.host.scan()).filter((entry) => this.acceptsPath(entry.path))
+    const scanned = await this.host.scan()
+    await this.refreshBlockedSidecars(scanned)
+    const entries = scanned.filter((entry) => this.acceptsPath(entry.path))
     this.scanCache = new Map(entries.map((entry) => [entry.path, entry]))
     const present = new Set(entries.map((entry) => entry.path))
     this.setState({ openConflicts: groupConflicts(present).length })

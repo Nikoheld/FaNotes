@@ -335,8 +335,8 @@ export async function noteToDocx(input: NoteExportInput, options: NoteExportOpti
   const images = await resolveNoteImages(collectImageSources(tree), input.resolveImage, input.signal)
   const page = PAGE_SIZES_MM[options.pageSize]
   const margin = twips(MARGINS_MM[options.margins])
-  const pageWidth = twips(page.width)
-  const pageHeight = twips(page.height)
+  const pageWidth = twips(options.landscape ? page.height : page.width)
+  const pageHeight = twips(options.landscape ? page.width : page.height)
   const contentTwips = pageWidth - 2 * margin
   const ctx: Ctx = {
     source: markdown,
@@ -369,7 +369,7 @@ export async function noteToDocx(input: NoteExportInput, options: NoteExportOpti
   // A document body must not end with a table, and an empty note still needs one paragraph.
   if (!body.length || body[body.length - 1].startsWith('<w:tbl>')) body.push('<w:p/>')
 
-  const sectPr = `<w:sectPr><w:pgSz w:w="${pageWidth}" w:h="${pageHeight}"/><w:pgMar w:top="${margin}" w:right="${margin}" w:bottom="${margin}" w:left="${margin}" w:header="${Math.round(margin / 2)}" w:footer="${Math.round(margin / 2)}" w:gutter="0"/></w:sectPr>`
+  const sectPr = `<w:sectPr><w:pgSz w:w="${pageWidth}" w:h="${pageHeight}"${options.landscape ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="${margin}" w:right="${margin}" w:bottom="${margin}" w:left="${margin}" w:header="${Math.round(margin / 2)}" w:footer="${Math.round(margin / 2)}" w:gutter="0"/></w:sectPr>`
   const documentXml = `${XML_HEAD}<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}" xmlns:wp="${WP_NS}" xmlns:a="${A_NS}" xmlns:pic="${PIC_NS}" xmlns:m="${M_NS}"><w:body>${body.join('')}${sectPr}</w:body></w:document>`
 
   const extensions = new Set([...ctx.media.values()].map((media) => media.name.split('.').pop()!))

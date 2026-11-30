@@ -110,6 +110,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material.icons.filled.FindReplace
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -165,6 +169,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.SubcomposeLayout
@@ -407,12 +413,14 @@ fun NoteTabs(
                 dropSide = dropOn?.takeIf { it.first == path && dragging != null && dragging != path }?.second,
                 canCloseOthers = tabsToClose(deskTabs, path, "others").isNotEmpty(),
                 canCloseRight = tabsToClose(deskTabs, path, "right").isNotEmpty(),
+                canCloseAll = paths.size > 1 && tabsToClose(deskTabs, path, "all").isNotEmpty(),
                 onOpen = { onOpen(path) },
                 onClose = { onClose(path) },
                 onOpenSplit = { onOpenSplit(path) },
                 onTogglePin = { onTogglePin(path) },
                 onCloseOthers = { onCloseScope(path, "others") },
                 onCloseRight = { onCloseScope(path, "right") },
+                onCloseAll = { onCloseScope(path, "all") },
                 onCopyPath = { onCopyPath(path) },
                 onReveal = { onReveal(path) },
                 onPosition = { bounds[path] = it },
@@ -522,12 +530,14 @@ private fun NoteTabChip(
     dropSide: String?,
     canCloseOthers: Boolean,
     canCloseRight: Boolean,
+    canCloseAll: Boolean,
     onOpen: () -> Unit,
     onClose: () -> Unit,
     onOpenSplit: () -> Unit,
     onTogglePin: () -> Unit,
     onCloseOthers: () -> Unit,
     onCloseRight: () -> Unit,
+    onCloseAll: () -> Unit,
     onCopyPath: () -> Unit,
     onReveal: () -> Unit,
     restartKey: Any,
@@ -594,6 +604,15 @@ private fun NoteTabChip(
                     .pointerInput(path, restartKey) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
+                        // Mouse: right button opens the tab menu, middle button closes the tab.
+                        if (down.type == androidx.compose.ui.input.pointer.PointerType.Mouse) {
+                            val buttons = currentEvent.buttons
+                            when (ch.fasrv.fanotes.desk.noteTabMouseAction(buttons.isSecondaryPressed, buttons.isTertiaryPressed, pinned)) {
+                                "menu" -> { down.consume(); menu = true; return@awaitEachGesture }
+                                "close" -> { down.consume(); onClose(); return@awaitEachGesture }
+                                "none" -> { down.consume(); return@awaitEachGesture }
+                            }
+                        }
                         val slop = viewConfiguration.touchSlop
                         val held = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
                             while (true) {
@@ -744,6 +763,11 @@ private fun NoteTabChip(
                 text = { Text(ui("Rechts davon schliessen")) },
                 enabled = canCloseRight,
                 onClick = { menu = false; onCloseRight() },
+            )
+            DropdownMenuItem(
+                text = { Text(ui("Alle schließen")) },
+                enabled = canCloseAll,
+                onClick = { menu = false; onCloseAll() },
             )
         }
     }
@@ -8845,6 +8869,8 @@ fun NoteSearchBar(model: FaNotesViewModel) {
         if (focusToken > 0) runCatching { searchFocus.requestFocus() }
     }
     var replacement by remember { mutableStateOf("") }
+    // The replace row only shows on demand: find stays one slim row, replace is one tap away.
+    var replaceOpen by remember { mutableStateOf(false) }
     val status = when {
         query.trim().isEmpty() -> ""
         hits.isEmpty() -> "Keine Treffer"
@@ -8872,30 +8898,45 @@ fun NoteSearchBar(model: FaNotesViewModel) {
                 keyboardActions = KeyboardActions(onSearch = { model.stepNoteSearch(ch.fasrv.fanotes.desk.noteSearchEnterStep(false, hits.size)) }),
             )
             if (status.isNotEmpty()) Text(ui(status), fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { model.stepNoteSearch(-1) }, enabled = hits.isNotEmpty()) {
+                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = ui("Vorheriger Treffer"))
+                }
+                IconButton(onClick = { model.stepNoteSearch(1) }, enabled = hits.isNotEmpty()) {
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = ui("Nächster Treffer"))
+                }
+                IconButton(onClick = { replaceOpen = !replaceOpen }) {
+                    Icon(
+                        Icons.Filled.FindReplace,
+                        contentDescription = ui("Ersetzen"),
+                        tint = if (replaceOpen) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                    )
+                }
+            }
         }
         if (query.isNotEmpty()) {
             Row(
                 Modifier.horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                TextButton(onClick = { model.stepNoteSearch(-1) }, enabled = hits.isNotEmpty()) { Text(ui("Vorheriger Treffer")) }
-                TextButton(onClick = { model.stepNoteSearch(1) }, enabled = hits.isNotEmpty()) { Text(ui("Nächster Treffer")) }
                 SearchFlag("Gross-/Kleinschreibung", caseSensitive, model::setNoteSearchCaseSensitive)
                 SearchFlag("Regulärer Ausdruck", regexp, model::setNoteSearchRegexp)
                 SearchFlag("Ganzes Wort", wholeWord, model::setNoteSearchWholeWord)
             }
-            OutlinedTextField(
-                replacement,
-                { replacement = it },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text(ui("Ersetzen")) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { model.replaceCurrentNoteSearch(replacement) }),
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { model.replaceCurrentNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Ersetzen")) }
-                TextButton(onClick = { model.replaceAllNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Alle ersetzen")) }
+            if (replaceOpen) {
+                OutlinedTextField(
+                    replacement,
+                    { replacement = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text(ui("Ersetzen")) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { model.replaceCurrentNoteSearch(replacement) }),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { model.replaceCurrentNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Ersetzen")) }
+                    TextButton(onClick = { model.replaceAllNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Alle ersetzen")) }
+                }
             }
             val windowStart = (index - 2).coerceAtLeast(0)
             hits.drop(windowStart).take(6).forEachIndexed { offset, hit ->

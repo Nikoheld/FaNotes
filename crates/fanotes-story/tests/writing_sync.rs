@@ -72,7 +72,7 @@ fn scene_cases_merge_like_typescript_from_either_side() {
             "{name}: the merge already holds the local side"
         );
     }
-    assert_eq!(scenes, 5);
+    assert_eq!(scenes, 6);
 }
 
 #[test]

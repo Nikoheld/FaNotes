@@ -375,14 +375,26 @@ fun tabIndexForDigit(digit: Int, count: Int): Int? {
     return if (digit <= count) digit - 1 else null
 }
 
-/** Tabs to close for "close others" / "close to the right". Pinned tabs stay. */
+/** Tabs to close for "close others" / "close to the right" / "close all". Pinned tabs stay. */
 fun tabsToClose(tabs: List<DeskTab>, anchor: String, scope: String): List<String> {
+    if (scope == "all") return tabs.filter { !it.pinned }.map { it.path }
     val anchorIndex = tabs.indexOfFirst { it.path == anchor }
     if (anchorIndex == -1) return emptyList()
     return tabs.mapIndexedNotNull { index, tab ->
         if (tab.pinned || tab.path == anchor) return@mapIndexedNotNull null
         if (scope == "others" || index > anchorIndex) tab.path else null
     }
+}
+
+/**
+ * What a mouse button does on a tab: the secondary button opens the tab menu, the middle button closes
+ * the tab (never a pinned one). Touch and pen taps and the primary button return null.
+ */
+fun noteTabMouseAction(secondary: Boolean, tertiary: Boolean, pinned: Boolean): String? = when {
+    secondary -> "menu"
+    tertiary && !pinned -> "close"
+    tertiary -> "none"
+    else -> null
 }
 
 const val CLOSED_TABS_LIMIT = 20
