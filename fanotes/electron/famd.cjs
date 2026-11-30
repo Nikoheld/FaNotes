@@ -73,6 +73,7 @@ function sanitizeNoteLink(value) {
     y: Number.isFinite(y) ? Math.min(1, Math.max(0, y)) : 0.5,
     style: isNoteLinkStyleId(value.style) ? value.style : 'symbol',
     label: label || stem,
+    ...(value.side === true ? { side: true } : {}),
     appearance: value.style === 'text' ? 'text' : value.style === 'symbol-text' ? 'symbol-text' : 'symbol',
   }
 }

@@ -30,6 +30,7 @@ const side = await server.ssrLoadModule('/src/lib/pdfSidePages.ts')
 const famd = await server.ssrLoadModule('/src/lib/famd.ts')
 const textField = await server.ssrLoadModule('/src/lib/noteTextField.ts')
 const textMerge = await server.ssrLoadModule('/electron/noteTextFieldMerge.mjs')
+const noteLink = await server.ssrLoadModule('/src/lib/noteLink.ts')
 await server.close()
 
 const close = (actual, expected, label, tolerance = 1e-9) => {
@@ -284,7 +285,19 @@ for (const rotation of [0, 90, 180, 270]) {
   }
 }
 
-console.log('pdf side pages: format, famd round trip, legacy readers, frame and text box checks passed')
+// 9. Note links ("Verlinkung setzen") go onto side pages too.
+{
+  const link = noteLink.placeNewNoteLink({ sourcePath: 'Bio/Blatt.pdf', page: 2, side: true, x: 0.4, y: 0.3 }, { targetPath: 'Bio/Neu.md' })
+  assert.equal(link.side, true)
+  assert.equal(noteLink.restyleNoteLink(link, 'text').side, true)
+  assert.equal(noteLink.serializeNoteLinks([link])[0].side, true)
+  for (const reader of [famdMain, famd]) {
+    const text = reader.serializeFamd('', { ...reader.emptyFamdPayload(), noteLinks: [link] }, 'v1')
+    assert.equal(reader.parseFamd(text).payload.noteLinks[0].side, true)
+  }
+}
+
+console.log('pdf side pages: format, famd round trip, legacy readers, frame, text box and link checks passed')
 
 // ---- Part 2: the desktop app ------------------------------------------------
 
@@ -383,7 +396,8 @@ const stop = async (app, browser) => {
 }
 
 const openBlatt = async (page) => {
-  const row = page.locator('.file-tree__row', { hasText: 'Blatt' }).first()
+  // Not the note a link on the PDF created ("Blatt · Notiz").
+  const row = page.locator('.file-tree__row', { hasText: 'Blatt', hasNotText: 'Notiz' }).first()
   for (let attempt = 0; attempt < 3 && !(await row.isVisible().catch(() => false)); attempt += 1) {
     await page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Biologie' }).first().click()
     await row.waitFor({ state: 'visible', timeout: 4000 }).catch(() => {})
@@ -610,6 +624,17 @@ try {
   // Leave the box: while one is selected its formatting bar takes the toolbar's place.
   await page.keyboard.press('Escape')
   await settle(500)
+  // A note link set on a side page stays there.
+  await page.locator('button[aria-label="Verlinkung setzen"]').first().click()
+  const linkAt = await sidePoint(1, 0.6, 0.8)
+  await page.mouse.click(linkAt.x, linkAt.y)
+  const linksOnDisk = () => (fs.existsSync(companion) ? famdMain.parseFamd(fs.readFileSync(companion, 'utf8')).payload?.noteLinks ?? [] : [])
+  ok('a note link lands on the side page', await waitFor(() => linksOnDisk()[0]?.side === true && linksOnDisk()[0].page === 1 && Math.abs(linksOnDisk()[0].x - 0.6) < 0.02), JSON.stringify(linksOnDisk()))
+  await settle(1500)
+  // Setting the link may open nothing: the PDF stays the open note.
+  const marker = await page.locator('.note-link-marker').first().boundingBox()
+  const linkPage = await page.locator('[data-pdf-side-page="1"]').boundingBox()
+  ok('its marker is painted there', Boolean(marker && linkPage && marker.x + marker.width / 2 > linkPage.x && marker.x < linkPage.x + linkPage.width), JSON.stringify([marker, linkPage]))
 
   // 5. Toggle off keeps everything; toggle on shows it again at the same spot.
   const entriesBefore = JSON.stringify(sideInk()?.ink.map((item) => [item.page, item.ink.strokes.length]))

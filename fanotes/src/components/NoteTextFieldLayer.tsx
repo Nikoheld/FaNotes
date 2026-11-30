@@ -23,6 +23,7 @@ import {
   adjacentNoteTextField,
 } from '../lib/noteTextField'
 import { readUsedSheetZoom } from '../lib/paperView'
+import { watchPaperPages } from '../lib/watchPaperPages'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
 import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
 import { NoteTextFieldMarkdown } from './NoteTextFieldMarkdown'
@@ -362,17 +363,10 @@ export function NoteTextFieldLayer({
     // The observer runs after layout and before paint. Rendering the new
     // positions right there keeps a sheet that just took its page (a note
     // opening) from painting one frame of the old layout.
-    const observer = new ResizeObserver(() => flushSync(measure))
-    observer.observe(paper)
-    const observePages = () => paper.querySelectorAll('[data-pdf-page], [data-pdf-side-page]').forEach((page) => observer.observe(page))
-    observePages()
-    // The PDF view marks the paper once the side pages are in place, which need not change the paper's size.
-    const marked = new MutationObserver(() => { observePages(); measure() })
-    marked.observe(paper, { attributes: true, attributeFilter: ['class'] })
+    const unwatch = watchPaperPages(paper, () => flushSync(measure), measure)
     window.addEventListener('resize', measure)
     return () => {
-      observer.disconnect()
-      marked.disconnect()
+      unwatch()
       window.removeEventListener('resize', measure)
     }
   }, [measure])

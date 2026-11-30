@@ -47,7 +47,7 @@ const runOnce = () => {
     getBoundingClientRect: () => page3Rect,
   }
   const paper = {
-    querySelectorAll: (selector) => selector === '[data-pdf-page]' ? [page1, page3] : [],
+    querySelectorAll: (selector) => selector === '[data-pdf-page], [data-pdf-side-page]' ? [page1, page3] : [],
     getBoundingClientRect: () => paperRect,
     closest: (selector) => selector === '.unified-paper' ? paper : null,
   }

@@ -20,6 +20,8 @@ export type NoteLinkRecord = {
   y: number
   style: NoteLinkStyleId
   label: string
+  /** PDF notes: the marker sits on the blank side page of `page` (see `NoteTextField.side`). Additive. */
+  side?: boolean
 }
 
 export type NoteNavState = {
@@ -118,6 +120,7 @@ export const sanitizeNoteLink = (value: unknown): NoteLinkRecord | null => {
     y: sanitizeCoord(raw.y),
     style,
     label,
+    ...(raw.side === true ? { side: true } : {}),
   }
 }
 
@@ -144,6 +147,7 @@ export const serializeNoteLinks = (links: NoteLinkRecord[] | null | undefined) =
     y: link.y,
     style: link.style,
     label: link.label,
+    ...(link.side ? { side: true } : {}),
     appearance: noteLinkAppearanceToken(link.style),
   }))
 )
@@ -157,6 +161,7 @@ export const placeNewNoteLink = (
     style?: unknown
     label?: string
     id?: string
+    side?: boolean
   },
   created: { targetPath: string },
 ): NoteLinkRecord => {
@@ -174,6 +179,7 @@ export const placeNewNoteLink = (
     x: input.x,
     y: input.y,
     style: input.style,
+    side: input.side,
     label: input.label ?? linkedNoteDefaultLabel(targetPath),
   })
   if (!link) throw new Error('Die Verlinkung konnte nicht gesetzt werden.')
@@ -319,7 +325,7 @@ type NoteLinkHitBox = {
 
 type NoteLinkHitPage = {
   getBoundingClientRect: () => NoteLinkHitBox
-  dataset?: { pdfPage?: string }
+  dataset?: { pdfPage?: string; pdfSidePage?: string }
   getAttribute?: (name: string) => string | null
 }
 
@@ -330,7 +336,7 @@ type NoteLinkHitHost = {
 }
 
 const pageIndexFromNode = (page: NoteLinkHitPage) => {
-  const raw = page.dataset?.pdfPage ?? page.getAttribute?.('data-pdf-page') ?? ''
+  const raw = page.dataset?.pdfSidePage ?? page.dataset?.pdfPage ?? page.getAttribute?.('data-pdf-page') ?? ''
   const pageIndex = Number(raw)
   return Number.isSafeInteger(pageIndex) && pageIndex >= 1 ? pageIndex : 1
 }
@@ -340,19 +346,20 @@ export const noteLinkPageHost = (overlay: NoteLinkHitHost) => (
   overlay.closest?.('.unified-paper') ?? null
 )
 
-/** Resolve a click on the overlay to a PDF page (or page 1 on markdown paper). */
+/** Resolve a click on the overlay to a PDF page or its side page (or page 1 on markdown paper). */
 export const noteLinkPageAtPoint = (
   clientX: number,
   clientY: number,
   overlay: NoteLinkHitHost,
-): { page: number; x: number; y: number } => {
+): { page: number; x: number; y: number; side?: boolean } => {
   const paper = noteLinkPageHost(overlay)
-  const pages = paper?.querySelectorAll?.('[data-pdf-page]') ?? []
+  const pages = paper?.querySelectorAll?.('[data-pdf-page], [data-pdf-side-page]') ?? []
   for (let index = 0; index < pages.length; index += 1) {
     const page = pages[index]
     const rect = page.getBoundingClientRect()
     if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) continue
-    return { page: pageIndexFromNode(page), ...noteLinkPointFromRect(clientX, clientY, rect) }
+    const side = page.dataset?.pdfSidePage !== undefined
+    return { page: pageIndexFromNode(page), ...(side ? { side: true } : {}), ...noteLinkPointFromRect(clientX, clientY, rect) }
   }
   const fallback = paper?.getBoundingClientRect?.() ?? overlay.getBoundingClientRect?.() ?? {
     left: 0,
