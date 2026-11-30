@@ -82,6 +82,10 @@ type StoredUnit = IndexUnit & { length: number; textKey: string }
 const K1 = 1.2
 const B = 0.75
 const MAX_RESULTS = 40
+/** Results whose snippet is built right away (the rows visible without scrolling); the others on first read. */
+const EAGER_SNIPPETS = 12
+/** Same order as `localeCompare(…, 'de')`, without creating a collator per comparison. */
+const TITLE_COLLATOR = new Intl.Collator('de')
 const titleTokens = (doc: Pick<DocRecord, 'title' | 'path'>) => new Set(tokenize(foldPlain(`${doc.title} ${doc.path.replace(/[/._-]+/gu, ' ')}`)))
 
 const sourceWeight = (unit: Pick<IndexUnit, 'source' | 'confidence'>) => {
@@ -266,16 +270,28 @@ export class DocIndex {
       perTerm.push(hits)
       idf.push(Math.log(1 + (unitCount - hits.size + 0.5) / (hits.size + 0.5)))
     }
+    // Per query: whether a document's title/path words start with a term (a document has many units).
+    const titleMemo = new Map<string, Map<string, boolean>>()
     const titleMatch = (path: string, term: string) => {
-      for (const token of this.titleOf(path)) if (token.startsWith(term)) return true
-      return false
+      let byPath = titleMemo.get(term)
+      if (!byPath) { byPath = new Map(); titleMemo.set(term, byPath) }
+      let hit = byPath.get(path)
+      if (hit === undefined) {
+        hit = false
+        for (const token of this.titleOf(path)) if (token.startsWith(term)) { hit = true; break }
+        byPath.set(path, hit)
+      }
+      return hit
     }
     // Candidate units: every term in the text, or in the document's title/path.
     const candidates = new Set<string>()
     for (const map of perTerm) for (const id of map.keys()) candidates.add(id)
     const titleOnlyDocs = new Set<string>()
     for (const path of this.docs.keys()) if (terms.every((term) => titleMatch(path, term))) titleOnlyDocs.add(path)
-    const scored: SearchResult[] = []
+    // Light entries only: result objects are built for what is shown (a common word matches most units).
+    type Scored = { unit: StoredUnit; title: string; score: number; matches: number; titleOnly: boolean }
+    const scored: Scored[] = []
+    const scoredPaths = new Set<string>()
     const matchedGroups = new Set<string>()
     const seenDocTitleOnly = new Set<string>()
     const consider = (unit: StoredUnit, titleOnly: boolean) => {
@@ -293,22 +309,8 @@ export class DocIndex {
       }
       score *= sourceWeight(unit)
       if (titleOnly) score *= 0.5
-      scored.push({
-        path: unit.path,
-        title: doc.title,
-        unitId: unit.id,
-        kind: unit.kind,
-        ...(unit.page !== undefined ? { page: unit.page } : {}),
-        ...(unit.worksheetId ? { worksheetId: unit.worksheetId } : {}),
-        ...(unit.sceneId ? { sceneId: unit.sceneId } : {}),
-        source: unit.source,
-        ...(unit.confidence !== undefined ? { confidence: unit.confidence } : {}),
-        score,
-        matches: titleOnly ? 0 : matches,
-        snippet: { text: '', highlights: [] },
-        alsoIn: 0,
-        titleOnly,
-      })
+      scored.push({ unit, title: doc.title, score, matches: titleOnly ? 0 : matches, titleOnly })
+      scoredPaths.add(unit.path)
     }
     for (const id of candidates) {
       const unit = this.units.get(id)!
@@ -337,36 +339,66 @@ export class DocIndex {
     }
     // Documents found only by their title: one result at their first unit.
     for (const path of titleOnlyDocs) {
-      if (scored.some((result) => result.path === path) || seenDocTitleOnly.has(path)) continue
+      if (scoredPaths.has(path) || seenDocTitleOnly.has(path)) continue
       const first = [...(this.docUnits.get(path) ?? [])].map((id) => this.units.get(id)!).sort((a, b) => (a.page ?? 0) - (b.page ?? 0))[0]
       if (first) { seenDocTitleOnly.add(path); consider(first, true) }
     }
-    scored.sort((left, right) => right.score - left.score || left.title.localeCompare(right.title, 'de') || (left.page ?? 0) - (right.page ?? 0))
+    scored.sort((left, right) => right.score - left.score || TITLE_COLLATOR.compare(left.title, right.title) || (left.unit.page ?? 0) - (right.unit.page ?? 0))
     // Identical page text in several files shows once; pages inside one file stay separate.
     const byText = new Map<string, SearchResult>()
     const out: SearchResult[] = []
-    for (const result of scored) {
-      const unit = this.units.get(result.unitId)!
+    for (const entry of scored) {
+      const { unit } = entry
       const key = unit.length >= 3 ? unit.textKey : `${unit.id}`
       // A long page is several units: only its best-scoring one is listed.
-      if (result.page !== undefined && out.some((shown) => shown.path === result.path && shown.kind === result.kind && shown.page === result.page)) continue
+      if (unit.page !== undefined && out.some((shown) => shown.path === unit.path && shown.kind === unit.kind && shown.page === unit.page)) continue
       const first = byText.get(key)
-      if (first && first.path !== result.path) { first.alsoIn += 1; continue }
+      if (first && first.path !== unit.path) { first.alsoIn += 1; continue }
+      const result: SearchResult = {
+        path: unit.path,
+        title: entry.title,
+        unitId: unit.id,
+        kind: unit.kind,
+        ...(unit.page !== undefined ? { page: unit.page } : {}),
+        ...(unit.worksheetId ? { worksheetId: unit.worksheetId } : {}),
+        ...(unit.sceneId ? { sceneId: unit.sceneId } : {}),
+        source: unit.source,
+        ...(unit.confidence !== undefined ? { confidence: unit.confidence } : {}),
+        score: entry.score,
+        matches: entry.matches,
+        snippet: { text: '', highlights: [] },
+        alsoIn: 0,
+        titleOnly: entry.titleOnly,
+      }
       if (!first) byText.set(key, result)
       out.push(result)
       if (out.length >= limit) break
     }
-    // Snippets only for what is shown.
-    for (const result of out) {
+    // Snippets only for what is shown: the first rows now, the rest on first read (a snippet folds the whole page).
+    out.forEach((result, position) => {
       const unit = this.units.get(result.unitId)!
-      const readable = unit.kind === 'ink' ? unit.text.replace(/^[ \t]*\d+(?:\.\d+)?\t/gmu, '') : unit.text
-      result.snippet = makeSnippet(stripInternalComments(readable), terms)
-      if (!result.titleOnly) result.matches = Math.max(result.matches, result.snippet.matched ?? 0)
-      if (unit.kind === 'ink') {
-        const y = inkLineY(unit.text, terms)
-        if (y !== undefined) result.inkY = y
+      const baseMatches = result.matches
+      const fill = () => {
+        const readable = unit.kind === 'ink' ? unit.text.replace(/^[ \t]*\d+(?:\.\d+)?\t/gmu, '') : unit.text
+        const snippet = makeSnippet(stripInternalComments(readable), terms)
+        let matches = baseMatches
+        if (!result.titleOnly) matches = Math.max(matches, snippet.matched ?? 0)
+        const fields: Record<string, PropertyDescriptor> = {
+          snippet: { value: snippet, writable: true, enumerable: true, configurable: true },
+          matches: { value: matches, writable: true, enumerable: true, configurable: true },
+        }
+        if (unit.kind === 'ink') {
+          const y = inkLineY(unit.text, terms)
+          if (y !== undefined) fields.inkY = { value: y, writable: true, enumerable: true, configurable: true }
+        }
+        Object.defineProperties(result, fields)
       }
-    }
+      if (position < EAGER_SNIPPETS) { fill(); return }
+      const lazy = (name: 'snippet' | 'matches'): PropertyDescriptor => ({ enumerable: true, configurable: true, get: () => { fill(); return result[name] }, set: (value) => { Object.defineProperty(result, name, { value, writable: true, enumerable: true, configurable: true }) } })
+      Object.defineProperties(result, { snippet: lazy('snippet'), matches: lazy('matches') })
+      // `inkY` of an ink transcript appears with the snippet; callers that need it read `snippet` first.
+      if (unit.kind === 'ink') fill()
+    })
     return out
   }
 

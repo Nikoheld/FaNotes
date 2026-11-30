@@ -1,0 +1,63 @@
+name: Search performance
+
+# Search guard: the vault index contract (same hits as the former per-query file scan, incremental updates,
+# saved index, superseded queries) and a real-Electron run under Xvfb on a synthetic vault (2,000 notes,
+# 200 PDF notes with OCR sidecars, umlauts, long notes) that types into the sidebar search and the Ctrl+O
+# switcher. Budgets are scaled by a measured machine factor, so a slow runner gets proportionally more time.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/electron/vault-search-index.cjs'
+      - 'fanotes/electron/german-search.cjs'
+      - 'fanotes/electron/search-ink.cjs'
+      - 'fanotes/electron/main.cjs'
+      - 'fanotes/electron/preload.cjs'
+      - 'fanotes/src/App.tsx'
+      - 'fanotes/src/components/SearchPanel.tsx'
+      - 'fanotes/src/components/CommandPalette.tsx'
+      - 'fanotes/src/lib/workspaceNav.ts'
+      - 'fanotes/src/lib/docSearch/**'
+      - 'fanotes/scripts/check-search-perf.mjs'
+      - 'fanotes/scripts/check-vault-search-index.cjs'
+      - 'fanotes/scripts/lib-search-vault.mjs'
+      - '.github/workflows/search-perf.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  search:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:spelling
+      - run: node scripts/stage-main-i18n.cjs
+      - name: Root packages the renderer imports (hershey)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - run: node scripts/check-vault-search-index.cjs
+      - run: node scripts/check-doc-search.mjs
+      - run: node scripts/check-search-excerpt.mjs
+      - run: node scripts/check-workspace-nav.mjs
+      - name: Renderer
+        run: npx vite build
+      - name: Xvfb and playwright-core
+        run: |
+          command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      # One retry absorbs a stuck Electron start on the runner; a real regression fails twice.
+      - name: Search performance
+        timeout-minutes: 18
+        run: npm run check:search-perf || { echo "::warning::search perf failed once; retrying"; npm run check:search-perf; }

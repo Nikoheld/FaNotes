@@ -1,9 +1,13 @@
 import { FilePenLine, FileText, LoaderCircle, Search, X } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SearchHit } from '../types'
 import { DocSearchStatus, hitLabel, useDocIndexHits } from './DocSearchStatus'
 import { getUiLanguage } from '../i18n'
 import './docSearch.css'
+
+/** Rows rendered at first; more are added while the list is scrolled (snippets are only marked up for visible rows). */
+const FIRST_ROWS = 16
+const MORE_ROWS = 24
 
 const markExcerpt = (text: string, ranges: Array<[number, number]>) => {
   const parts: ReactNode[] = []
@@ -48,13 +52,33 @@ export function SearchPanel({
   // keeps drawings and anything the index has not read yet.
   const [indexVersion, setIndexVersion] = useState(0)
   const bumpIndex = useCallback(() => setIndexVersion((value) => value + 1), [])
-  const indexHits = useDocIndexHits(query, indexVersion)
+  // The index search is a synchronous scan: let the keystroke paint first, and drop the work when typing continues.
+  const deferredQuery = useDeferredValue(query)
+  const indexHits = useDocIndexHits(deferredQuery, indexVersion)
   const hits = useMemo(() => [...indexHits, ...props_hits(hostHitsInput, indexHits)], [indexHits, hostHitsInput])
   useEffect(() => { inputRef.current?.focus() }, [])
+  const [rowLimit, setRowLimit] = useState(FIRST_ROWS)
+  const pendingFocus = useRef<number | null>(null)
+  useEffect(() => { setRowLimit(FIRST_ROWS) }, [query])
   useEffect(() => { resultRefs.current.length = hits.length }, [hits.length])
+  useEffect(() => {
+    if (pendingFocus.current === null) return
+    resultRefs.current[pendingFocus.current]?.focus()
+    pendingFocus.current = null
+  }, [rowLimit])
+  const visibleHits = hits.length > rowLimit ? hits.slice(0, rowLimit) : hits
   const focusResult = (index: number) => {
     if (!hits.length) return
-    resultRefs.current[(index + hits.length) % hits.length]?.focus()
+    const target = (index + hits.length) % hits.length
+    if (target >= rowLimit) {
+      pendingFocus.current = target
+      setRowLimit(target + MORE_ROWS)
+      return
+    }
+    resultRefs.current[target]?.focus()
+  }
+  const growRows = (list: HTMLElement) => {
+    if (rowLimit < hits.length && list.scrollTop + list.clientHeight > list.scrollHeight - 600) setRowLimit((value) => value + MORE_ROWS)
   }
   return (
     <aside className="search-panel" aria-label="Vault-Suche">
@@ -62,11 +86,11 @@ export function SearchPanel({
       <div className="sidebar-search" role="search"><Search aria-hidden="true" size={15} /><input ref={inputRef} value={query} aria-label="Suchbegriff" placeholder="Text, Dateinamen, Handschrift …" onChange={(event) => onQueryChange(event.target.value)} onKeyDown={(event) => { if (event.key === 'ArrowDown' && hits.length) { event.preventDefault(); focusResult(0) } }} />{loading && <LoaderCircle className="spin" aria-label="Suche läuft" size={15} />}{query && !loading && <button className="search-clear" type="button" aria-label="Suchbegriff löschen" title="Suche leeren" onClick={() => onQueryChange('')}><X size={13} /></button>}</div>
       <DocSearchStatus onIndexChanged={bumpIndex} />
       <div className="search-summary" aria-live="polite">{failed && !loading ? 'Die Suche ist fehlgeschlagen.' : query.trim().length >= 2 && !loading ? `${hits.length} ${hits.length === 1 ? 'Treffer' : 'Treffer'}` : 'Text und unsichtbare Handschrift'}</div>
-      <div className="search-results">
+      <div className="search-results" onScroll={(event) => growRows(event.currentTarget)}>
         {query.trim().length < 2 && <div className="empty-mini"><Search size={22} /><strong>Finde alles wieder</strong><p>Tippe mindestens zwei Zeichen. Auch noch nicht konvertierte Handschrift wird durchsucht.</p><p>Pfeil nach unten springt zu den Treffern, Esc schließt die Suche.</p></div>}
         {query.trim().length >= 2 && !loading && failed && <div className="empty-mini"><p>Die Suche ist fehlgeschlagen.</p></div>}
         {query.trim().length >= 2 && !loading && !failed && !hits.length && <div className="empty-mini"><strong>Keine Treffer für „{query}“</strong><p>Prüfe die Schreibweise oder suche nach einem kürzeren Begriff. Frisch geschriebene Handschrift wird im Hintergrund indexiert.</p><button type="button" className="empty-mini-action" onClick={() => { onQueryChange(''); inputRef.current?.focus() }}>Suche leeren</button></div>}
-        {hits.map((hit, index) => (
+        {visibleHits.map((hit, index) => (
           <button ref={(element) => { resultRefs.current[index] = element }} type="button" key={`${hit.kind ?? 'note'}:${hit.relativePath}:${hit.unit ?? ''}:${hit.page ?? ''}:${index}`} onClick={() => onOpen(hit)} onKeyDown={(event) => {
             if (event.key === 'ArrowDown') { event.preventDefault(); focusResult(index + 1) }
             if (event.key === 'ArrowUp') { event.preventDefault(); if (index === 0) inputRef.current?.focus(); else focusResult(index - 1) }

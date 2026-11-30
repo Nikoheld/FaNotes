@@ -22,24 +22,35 @@ export const hitLabel = (hit: Pick<SearchHit, 'unit' | 'page' | 'source' | 'conf
 }
 
 const toHit = (result: SearchResult, query: string): SearchHit => {
-  const [first] = result.snippet.highlights
-  return {
+  // Text-derived fields are read from the result on first use: its snippet is built lazily (rows below the fold cost nothing).
+  const derived = () => {
+    const [first] = result.snippet.highlights
+    return {
+      excerpt: result.snippet.text || (result.titleOnly ? `${L('Dateiname', 'File name')} · ${result.path}` : ''),
+      matches: Math.max(1, result.matches),
+      highlights: result.snippet.highlights.length ? result.snippet.highlights : undefined,
+      // The PDF view searches literally; give it the word as written on the page.
+      query: first ? result.snippet.text.slice(first[0], first[1]) : query,
+    }
+  }
+  const hit = {
     relativePath: result.path,
     title: result.title,
-    excerpt: result.snippet.text || (result.titleOnly ? `${L('Dateiname', 'File name')} · ${result.path}` : ''),
-    matches: Math.max(1, result.matches),
     kind: 'note',
     unit: result.kind,
     source: result.source,
     ...(result.page !== undefined ? { page: result.page } : {}),
     ...(result.sceneId ? { sceneId: result.sceneId } : {}),
     ...(result.confidence !== undefined ? { confidence: result.confidence } : {}),
-    ...(result.snippet.highlights.length ? { highlights: result.snippet.highlights } : {}),
     ...(result.alsoIn ? { alsoIn: result.alsoIn } : {}),
-    ...(result.inkY !== undefined ? { inkAnchor: { y: result.inkY } } : {}),
-    // The PDF view searches literally; give it the word as written on the page.
-    query: first ? result.snippet.text.slice(first[0], first[1]) : query,
+  } as SearchHit
+  for (const field of ['excerpt', 'matches', 'highlights', 'query'] as const) {
+    let cached: ReturnType<typeof derived> | null = null
+    Object.defineProperty(hit, field, { enumerable: true, configurable: true, get: () => (cached ??= derived())[field] })
   }
+  // The vertical position of handwriting comes with its snippet (ink units are filled at once).
+  if (result.inkY !== undefined) hit.inkAnchor = { y: result.inkY }
+  return hit
 }
 
 /** Index results for a query; recomputed when the index changes. */

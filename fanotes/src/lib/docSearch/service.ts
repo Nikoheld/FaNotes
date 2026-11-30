@@ -286,7 +286,11 @@ class DocSearchService {
   }
 
   search(query: string): SearchResult[] {
-    return this.indexer?.index.search(query) ?? []
+    const started = performance.now()
+    const results = this.indexer?.index.search(query) ?? []
+    // Visible in the performance timeline (and to the search performance check).
+    try { performance.measure('fanotes:doc-search', { start: started, end: performance.now() }) } catch { /* no timeline */ }
+    return results
   }
 
   progress() { return this.latest ?? this.indexer?.progress() ?? null }

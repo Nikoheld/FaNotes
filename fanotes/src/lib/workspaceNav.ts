@@ -429,32 +429,54 @@ const normalizeForMatch = (text: string) => text
   .normalize('NFD')
   .replace(/[\u0300-\u036f]/g, '')
 
-/**
- * Subsequence match with a bias for word starts and tight runs. 0 = no match.
- * Higher is better; a title match outranks the same match deep in a folder.
- */
-export const fuzzyScore = (query: string, text: string): number => {
-  const needle = normalizeForMatch(query).replace(/\s+/g, '')
+const WORD_START = /[\s\-_./›(]/
+
+/** `fuzzyScore` for a needle and haystack that are already normalized. */
+const fuzzyScoreNormalized = (needle: string, haystack: string): number => {
   if (!needle) return 1
-  const haystack = normalizeForMatch(text)
-  if (haystack.includes(needle)) {
-    const at = haystack.indexOf(needle)
-    const wordStart = at === 0 || /[\s\-_./›(]/.test(haystack[at - 1])
+  const at = haystack.indexOf(needle)
+  if (at !== -1) {
+    const wordStart = at === 0 || WORD_START.test(haystack[at - 1]!)
     return 1000 - at * 2 + (wordStart ? 200 : 0) + Math.min(200, needle.length * 20)
   }
   let score = 0
   let position = 0
   let previousHit = -2
   for (const char of needle) {
-    const at = haystack.indexOf(char, position)
-    if (at === -1) return 0
-    const wordStart = at === 0 || /[\s\-_./›(]/.test(haystack[at - 1])
-    score += 10 + (wordStart ? 25 : 0) + (at === previousHit + 1 ? 15 : 0) - Math.min(8, at - position)
-    previousHit = at
-    position = at + 1
+    const hit = haystack.indexOf(char, position)
+    if (hit === -1) return 0
+    const wordStart = hit === 0 || WORD_START.test(haystack[hit - 1]!)
+    score += 10 + (wordStart ? 25 : 0) + (hit === previousHit + 1 ? 15 : 0) - Math.min(8, hit - position)
+    previousHit = hit
+    position = hit + 1
   }
   return Math.max(1, score)
 }
+
+/**
+ * Subsequence match with a bias for word starts and tight runs. 0 = no match.
+ * Higher is better; a title match outranks the same match deep in a folder.
+ */
+export const fuzzyScore = (query: string, text: string): number => (
+  fuzzyScoreNormalized(normalizeForMatch(query).replace(/\s+/g, ''), normalizeForMatch(text))
+)
+
+type SwitcherEntry = { note: SwitcherNote; titleKey: string; pathKey: string }
+/** Folded title and path of every note seen, so a keystroke does not normalize the whole vault again. */
+const SWITCHER_CACHE_LIMIT = 50_000
+const switcherEntries = new Map<string, SwitcherEntry>()
+const switcherEntryFor = (path: string): SwitcherEntry => {
+  let entry = switcherEntries.get(path)
+  if (!entry) {
+    if (switcherEntries.size >= SWITCHER_CACHE_LIMIT) switcherEntries.clear()
+    const note = switcherNoteFor(path)
+    entry = { note, titleKey: normalizeForMatch(note.title), pathKey: normalizeForMatch(path) }
+    switcherEntries.set(path, entry)
+  }
+  return entry
+}
+
+const switcherCollator = new Intl.Collator('de', { numeric: true, sensitivity: 'base' })
 
 /**
  * Rank notes for the switcher: with an empty query the most recently visited
@@ -469,25 +491,26 @@ export const rankSwitcherNotes = (
 ): SwitcherNote[] => {
   const recency = new Map<string, number>()
   recent.forEach((path, index) => { if (!recency.has(path)) recency.set(path, index) })
-  const notes = paths.map(switcherNoteFor)
+  const entries = paths.map(switcherEntryFor)
   const trimmed = query.trim()
   if (!trimmed) {
-    const collator = new Intl.Collator('de', { numeric: true, sensitivity: 'base' })
-    return notes
+    return entries
+      .map((entry) => entry.note)
       .sort((left, right) => {
         const leftRecent = recency.get(left.path) ?? Number.POSITIVE_INFINITY
         const rightRecent = recency.get(right.path) ?? Number.POSITIVE_INFINITY
         if (leftRecent !== rightRecent) return leftRecent - rightRecent
-        return collator.compare(left.title, right.title) || collator.compare(left.path, right.path)
+        return switcherCollator.compare(left.title, right.title) || switcherCollator.compare(left.path, right.path)
       })
       .slice(0, limit)
   }
-  return notes
-    .map((note) => ({
-      note,
-      score: Math.max(fuzzyScore(trimmed, note.title) * 2, fuzzyScore(trimmed, note.path)),
-    }))
-    .filter((entry) => entry.score > 0)
+  const needle = normalizeForMatch(trimmed).replace(/\s+/g, '')
+  const scored: Array<{ note: SwitcherNote; score: number }> = []
+  for (const entry of entries) {
+    const score = Math.max(fuzzyScoreNormalized(needle, entry.titleKey) * 2, fuzzyScoreNormalized(needle, entry.pathKey))
+    if (score > 0) scored.push({ note: entry.note, score })
+  }
+  return scored
     .sort((left, right) => {
       if (left.score !== right.score) return right.score - left.score
       const leftRecent = recency.get(left.note.path) ?? Number.POSITIVE_INFINITY

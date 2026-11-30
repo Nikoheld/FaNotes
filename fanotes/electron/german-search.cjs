@@ -41,4 +41,45 @@ const germanCount = (haystackLower, queryLower) => {
   return count
 }
 
-module.exports = { germanSearchExpression, germanIndexOf, germanCount }
+/**
+ * A matcher for one lowered query, compiled once and reused for every document. The result is identical to
+ * `germanIndexOf` / `germanCount`; a query without German variants (no ä/ö/ü/ß, no "ss", no a/o/u followed by e)
+ * is a literal, so it uses plain `indexOf` instead of a regular expression.
+ */
+const germanMatcher = (queryLower) => {
+  if (!queryLower) return { literal: true, indexOf: () => -1, count: () => 0 }
+  const variant = /[äöüß]|ss|[aou]e/u.test(queryLower)
+  if (!variant) {
+    const length = queryLower.length
+    return {
+      literal: true,
+      indexOf: (haystackLower) => haystackLower.indexOf(queryLower),
+      count: (haystackLower) => {
+        let count = 0
+        let at = haystackLower.indexOf(queryLower)
+        while (at !== -1) {
+          count += 1
+          at = haystackLower.indexOf(queryLower, at + length)
+        }
+        return count
+      },
+    }
+  }
+  const expression = germanSearchExpression(queryLower)
+  return {
+    literal: false,
+    indexOf: (haystackLower) => {
+      expression.lastIndex = 0
+      const match = expression.exec(haystackLower)
+      return match ? match.index : -1
+    },
+    count: (haystackLower) => {
+      expression.lastIndex = 0
+      let count = 0
+      while (expression.exec(haystackLower)) count += 1
+      return count
+    },
+  }
+}
+
+module.exports = { germanSearchExpression, germanIndexOf, germanCount, germanMatcher }

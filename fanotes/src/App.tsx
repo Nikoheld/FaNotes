@@ -882,6 +882,9 @@ const useSystemDark = () => {
   return dark
 }
 
+/** Keystrokes closer together than this share one vault search request. */
+const SEARCH_COALESCE_MS = 35
+
 /** Fatal startup screen: the technical text stays behind a collapsed "Details" and never replaces the German summary. */
 function FatalDetails({ raw }: { raw: string }) {
   const { summary, details } = describeStartupFailure(raw)
@@ -5951,7 +5954,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (query.length < 2) { setSearchHits([]); setSearchFailed(false); setSearchLoading(false); return }
     setSearchLoading(true)
     const timer = window.setTimeout(() => {
-      void window.fanotes.search(query)
+      // The main-process index answers in milliseconds; a newer keystroke replaces this request there.
+      void window.fanotes.search(query, { supersede: 'sidebar' })
         .then((hits) => {
           if (session === vaultSessionGenerationRef.current && requestId === searchRequestRef.current) {
             setSearchHits(hits)
@@ -5967,7 +5971,7 @@ export default function App({ startupBootstrap }: AppProps) {
         .finally(() => {
           if (session === vaultSessionGenerationRef.current && requestId === searchRequestRef.current) setSearchLoading(false)
         })
-    }, 240)
+    }, SEARCH_COALESCE_MS)
     return () => window.clearTimeout(timer)
   }, [searchQuery])
 
