@@ -23,9 +23,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     implementation("org.jsoup:jsoup:1.18.3")
     // The sync transport of both apps lives here so it is tested on the JVM (OkHttpSyncTransportTest).
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // OkHttp's own Kotlin 1.8 stdlib requests are left out: the Kotlin plugin provides the stdlib, and every extra
+    // POM fetched from Maven Central is one more chance of a 429 on CI.
+    implementation("com.squareup.okhttp3:okhttp:4.12.0") { exclude(group = "org.jetbrains.kotlin") }
     testImplementation(kotlin("test"))
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0") { exclude(group = "org.jetbrains.kotlin") }
 }
 
 tasks.test {
