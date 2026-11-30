@@ -16,6 +16,9 @@ import ch.fasrv.fanotes.json.stringify
  *   over a delete. No conflict copy.
  * - `story.json`: manifest merge; binder by node id (nothing dropped), the
  *   newer `updatedAt` gives titles and attributes, dictionaries are unioned.
+ *   Deleted nodes leave a tombstone (`removed`, with a fingerprint of the node);
+ *   a node is removed only while it is unchanged since its deletion.
+ * - Comment tombstones (`deleted`, with the old text) remove only an unchanged comment.
  * - `bible/<kind>/<id>.json`, `bible/notes/<id>.md`: the newer keeps the path,
  *   the other is kept as a conflict copy.
  * - `progress/`, `snapshots/`: per device / immutable, the general rules.
@@ -198,16 +201,38 @@ fun mergeableScene(value: JsonValue?, expectedId: String? = null): JsonValue.Obj
     return scene
 }
 
-private fun mergeById(left: JsonValue.Obj?, right: JsonValue.Obj?): JsonValue.Obj {
+private fun larger(a: JsonValue, b: JsonValue): JsonValue = if (jsStringify(b) > jsStringify(a)) b else a
+
+private fun mergeById(left: JsonValue.Obj?, right: JsonValue.Obj?, combine: (JsonValue, JsonValue) -> JsonValue = ::larger): JsonValue.Obj {
     val out = JsonValue.Obj()
     for (source in listOf(right ?: JsonValue.Obj(), left ?: JsonValue.Obj())) {
         for ((id, value) in source.fields) {
             val current = out[id]
-            if (current == null || jsStringify(value) > jsStringify(current)) out.fields[id] = value
+            out.fields[id] = if (current == null) value else combine(current, value)
         }
     }
     // Sorted, so both devices write the same bytes.
     return JsonValue.Obj(LinkedHashMap<String, JsonValue>().also { sorted -> for (key in out.fields.keys.sorted()) sorted[key] = out.fields[key]!! })
+}
+
+private fun isDeletedRecord(value: JsonValue) = value is JsonValue.Obj && truthy(value["deleted"])
+
+/**
+ * A comment tombstone (`deleted: true`, keeps the text the comment had; empty text means "any version")
+ * removes a live copy only when that copy is unchanged since the deletion; an edited one is kept.
+ * Same as `mergeCommentRecord` in model/merge.ts.
+ */
+private fun mergeCommentRecord(a: JsonValue, b: JsonValue): JsonValue {
+    val aDeleted = isDeletedRecord(a)
+    val bDeleted = isDeletedRecord(b)
+    if (aDeleted != bDeleted) {
+        val live = (if (aDeleted) b else a) as? JsonValue.Obj
+        val tombstone = (if (aDeleted) a else b) as JsonValue.Obj
+        val removed = tombstone.string("text") == "" ||
+            (live != null && live.string("text") == tombstone.string("text") && live.string("author") == tombstone.string("author") && live.string("at") == tombstone.string("at"))
+        return if (removed) tombstone else (if (aDeleted) b else a)
+    }
+    return if (aDeleted) (if (jsStringify(a) >= jsStringify(b)) a else b) else larger(a, b)
 }
 
 data class SceneMergeResult(val scene: JsonValue.Obj, val conflicts: Int)
@@ -270,7 +295,7 @@ fun mergeSceneVersions(left: JsonValue.Obj, right: JsonValue.Obj): SceneMergeRes
     scene.fields["id"] = left["id"] ?: JsonValue.Str("")
     scene.fields["paragraphs"] = JsonValue.Arr(sorted.toMutableList<JsonValue>())
     val footnotes = mergeById(left.obj("footnotes"), right.obj("footnotes"))
-    val comments = mergeById(left.obj("comments"), right.obj("comments"))
+    val comments = mergeById(left.obj("comments"), right.obj("comments"), ::mergeCommentRecord)
     if (footnotes.fields.isNotEmpty()) scene.fields["footnotes"] = footnotes
     if (comments.fields.isNotEmpty()) scene.fields["comments"] = comments
     return SceneMergeResult(scene, conflicts)
@@ -359,6 +384,55 @@ private fun unionList(first: JsonValue?, second: JsonValue?): JsonValue.Arr? {
     return out
 }
 
+private fun canonical(value: JsonValue): String = when (value) {
+    is JsonValue.Arr -> value.items.joinToString(",", "[", "]") { canonical(it) }
+    is JsonValue.Obj -> value.fields.keys.sorted().joinToString(",", "{", "}") { key -> "${jsStringify(JsonValue.Str(key))}:${canonical(value.fields[key]!!)}" }
+    else -> jsStringify(value)
+}
+
+/** `nodeFingerprint` from model/merge.ts: the node without its children, as canonical JSON, hashed. */
+private fun nodeFingerprint(node: JsonValue.Obj): String {
+    val own = node.copyObj()
+    own.fields.remove("children")
+    return shortHash(canonical(own))
+}
+
+/** `mergeRemoved` from model/merge.ts: tombstones of deleted binder nodes, the later `at` wins. */
+private fun mergeRemoved(newer: JsonValue?, older: JsonValue?): JsonValue.Obj? {
+    val out = HashMap<String, JsonValue.Obj>()
+    for (source in listOf(older, newer)) {
+        if (source !is JsonValue.Obj) continue
+        for ((id, value) in source.fields) {
+            val mark = value as? JsonValue.Obj ?: continue
+            val at = mark.string("at") ?: continue
+            if (mark.string("fp") == null) continue
+            val current = out[id]
+            val currentAt = current?.string("at")
+            if (current == null || at > currentAt!! || (at == currentAt && jsStringify(mark) > jsStringify(current))) out[id] = mark
+        }
+    }
+    if (out.isEmpty()) return null
+    return JsonValue.Obj(LinkedHashMap<String, JsonValue>().also { sorted -> for (key in out.keys.sorted()) sorted[key] = out[key]!! })
+}
+
+/** `applyRemoved` from model/merge.ts: drops nodes unchanged since their deletion; surviving children move up. */
+private fun applyRemoved(nodes: List<JsonValue.Obj>, removed: JsonValue.Obj?): List<JsonValue.Obj> {
+    if (removed == null) return nodes
+    val out = ArrayList<JsonValue.Obj>()
+    for (node in nodes) {
+        val children = childrenOf(node)?.let { applyRemoved(it, removed) }
+        val mark = removed[nodeId(node)] as? JsonValue.Obj
+        if (mark != null && !truthy(mark["back"]) && mark.string("fp") == nodeFingerprint(node)) {
+            if (children != null) out += children
+        } else if (children != null) {
+            out += node.copyObj().also { it.fields["children"] = JsonValue.Arr(children.toMutableList<JsonValue>()) }
+        } else {
+            out += node
+        }
+    }
+    return out
+}
+
 /** `mergeManifests` from model/merge.ts. */
 fun mergeManifests(left: JsonValue.Obj, right: JsonValue.Obj): JsonValue.Obj {
     val leftJson = jsStringify(left)
@@ -383,9 +457,14 @@ fun mergeManifests(left: JsonValue.Obj, right: JsonValue.Obj): JsonValue.Obj {
         (newerStyles as? JsonValue.Obj)?.fields?.let { styles.fields.putAll(it) }
         merged.fields["styles"] = styles
     }
-    val binder = mergeBinders(
-        (newer["binder"] as? JsonValue.Arr)?.items?.map { it as JsonValue.Obj }.orEmpty(),
-        (older["binder"] as? JsonValue.Arr)?.items?.map { it as JsonValue.Obj }.orEmpty(),
+    val removed = mergeRemoved(newer["removed"], older["removed"])
+    if (removed != null) merged.fields["removed"] = removed else merged.fields.remove("removed")
+    val binder = applyRemoved(
+        mergeBinders(
+            (newer["binder"] as? JsonValue.Arr)?.items?.map { it as JsonValue.Obj }.orEmpty(),
+            (older["binder"] as? JsonValue.Arr)?.items?.map { it as JsonValue.Obj }.orEmpty(),
+        ),
+        removed,
     )
     merged.fields["binder"] = JsonValue.Arr(binder.toMutableList<JsonValue>())
     unionList(newer["dictionary"], older["dictionary"])?.let { merged.fields["dictionary"] = it }
