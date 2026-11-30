@@ -49,7 +49,7 @@ import { createPdfPagePainter, type PdfBasePaintInfo, type PdfPagePainter } from
 import { pdfHasOwnRotation, pdfViewRotation } from '../lib/pdfViewRotation'
 import type { PdfFrame } from '../lib/pdfFrame'
 import { spanRangesForQuotes, type PdfQuoteRef } from '../lib/pdfTextMarks'
-import { markedSpansInSelection, markSpanRange, pdfTextLeafSpans, type ErasedPdfMarkSpans } from '../lib/pdfMarkErase'
+import { markedSpansInSelection, paintPdfMarks, pdfTextLeafSpans, type ErasedPdfMarkSpans } from '../lib/pdfMarkErase'
 import { bindPdfTextSelection, releasePdfTextSelection } from '../lib/pdfTextSelection'
 import {
   PDF_FIT_GUTTER,
@@ -218,6 +218,8 @@ function PdfPageCanvas({
   const detailBRef = useRef<HTMLCanvasElement>(null)
   const textRef = useRef<HTMLDivElement>(null)
   const textLayerRef = useRef<TextLayer | null>(null)
+  /** The text layer is fully rendered, so its highlights can be changed in place. */
+  const textReadyRef = useRef(false)
   const releaseTextSelectionRef = useRef<(() => void) | null>(null)
   const painterRef = useRef<PdfPagePainter | null>(null)
   const onReadyRef = useRef(onReady)
@@ -239,6 +241,12 @@ function PdfPageCanvas({
   const legacyFrameRef = useRef(legacyFrame)
   legacyFrameRef.current = legacyFrame
 
+  const paintMarks = useCallback((textHost: HTMLElement) => {
+    // Marked-content wrappers are spans too. Only the leaf runs carry the glyphs.
+    const spans = pdfTextLeafSpans(textHost)
+    return paintPdfMarks(spans, spanRangesForQuotes(spans.map((span) => span.textContent ?? ''), quotesRef.current))
+  }, [])
+
   // The selectable text layer follows the page box, not the camera: it is
   // rebuilt with the base bitmap and left alone by scroll and zoom.
   const paintTextLayer = useCallback(async (info: PdfBasePaintInfo) => {
@@ -251,6 +259,7 @@ function PdfPageCanvas({
     releaseTextSelectionRef.current?.()
     releaseTextSelectionRef.current = null
     releasePdfTextSelection(textHost)
+    textReadyRef.current = false
     textHost.replaceChildren()
     const overlayScale = applyPdfTextOverlayScale(textHost, cssWidth, naturalWidth)
     const viewport = page.getViewport({ scale: overlayScale, rotation: pdfViewRotation(page, used, info.legacyFrame) })
@@ -278,13 +287,8 @@ function PdfPageCanvas({
     try {
       await layer.render()
       if (textLayerRef.current !== layer) return
-      // Marked-content wrappers are spans too. Only the leaf runs carry the glyphs.
-      const spans = pdfTextLeafSpans(textHost)
-      const marked = spanRangesForQuotes(spans.map((span) => span.textContent ?? ''), quotesRef.current)
-      spans.forEach((span, index) => {
-        const range = marked.get(index)
-        if (range) markSpanRange(span, range.from, range.to)
-      })
+      paintMarks(textHost)
+      textReadyRef.current = true
       releaseTextSelectionRef.current = bindPdfTextSelection(textHost)
       onTextLayerRef.current?.(number, textHost)
     } catch (error: unknown) {
@@ -292,7 +296,7 @@ function PdfPageCanvas({
         console.error(`Textebene der PDF-Seite ${number} konnte nicht aufgebaut werden.`, error)
       }
     }
-  }, [number])
+  }, [number, paintMarks])
 
   useEffect(() => {
     const host = hostRef.current
@@ -323,6 +327,7 @@ function PdfPageCanvas({
       painter.dispose()
       try { textLayerRef.current?.cancel() } catch { /* ignore */ }
       textLayerRef.current = null
+      textReadyRef.current = false
       releaseTextSelectionRef.current?.()
       releaseTextSelectionRef.current = null
     }
@@ -335,13 +340,15 @@ function PdfPageCanvas({
     void paintTextLayer(info)
   }, [paintTextLayer, textEnabled])
 
-  // Marks arrive after the bitmap. Rebuild the text layer only, not the painter.
+  // Marks changed: repaint them on the standing text layer. A layer still being
+  // rendered picks up the latest marks itself.
   const quotesKey = quotes.map((entry) => `${entry.nth ?? ''}\u0002${entry.quote}`).join('\u0001')
   useEffect(() => {
-    const info = lastBaseRef.current
-    if (!textEnabledRef.current || !info) return
-    void paintTextLayer(info)
-  }, [paintTextLayer, quotesKey])
+    const textHost = textRef.current
+    if (!textHost || !textReadyRef.current) return
+    // Find in the PDF holds ranges into the runs that just changed.
+    if (paintMarks(textHost)) onTextLayerRef.current?.(number, textHost)
+  }, [number, paintMarks, quotesKey])
 
   useEffect(() => {
     let alive = true
@@ -1503,6 +1510,8 @@ export function PdfNoteView({
     const quote = window.getSelection()?.toString().replace(/\s+/gu, ' ').trim() ?? ''
     if (quote.length < 2) return
     onMarkSelection?.(quote, currentPage)
+    // The blue selection would cover the new highlight.
+    window.getSelection()?.removeAllRanges()
   }
   markSelectionRef.current = markSelection
   zoomKeyRef.current = (action) => { if (action === 'in') zoomIn(); else if (action === 'out') zoomOut(); else fitWidth() }

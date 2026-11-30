@@ -204,13 +204,68 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('[data-pdf-page="1"] .pdf-note-text-layer span').length >= 4, null, { timeout: 30_000 })
   await settle(1500)
 
+  // 0. A change of the highlights repaints only the runs concerned. A rebuilt
+  // text layer blanks every other highlight of the page for a moment.
+  const markButton = page.locator('button[aria-label="Auswahl markieren"]')
+  const holdRuns = () => page.evaluate(() => {
+    window.heldRuns = [...document.querySelectorAll('[data-pdf-page="1"] .pdf-note-text-layer span:not(.pdf-anchored-mark-part)')]
+  })
+  const heldRunsStand = () => page.evaluate(() => window.heldRuns.length > 0 && window.heldRuns.every((span) => span.isConnected))
+  const partTexts = () => page.evaluate(() => [...document.querySelectorAll('[data-pdf-page="1"] .pdf-anchored-mark-part')].map((part) => part.textContent))
+  await holdRuns()
+  await page.evaluate(() => {
+    const span = [...document.querySelectorAll('[data-pdf-page="1"] .pdf-note-text-layer span')].find((node) => node.textContent.includes('Erste'))
+    const range = document.createRange()
+    range.setStart(span.firstChild, 6)
+    range.setEnd(span.firstChild, 11)
+    window.getSelection().removeAllRanges()
+    window.getSelection().addRange(range)
+  })
+  await markButton.click()
+  // The marked word lights up wherever it occurs.
+  await page.waitForFunction(() => document.querySelectorAll('[data-pdf-page="1"] .pdf-anchored-mark-part').length === 3)
+  assert.deepEqual(await partTexts(), ['Zeile', 'Zeile', 'Zeile'])
+  assert.equal(await page.evaluate(() => window.getSelection().toString()), '', 'marking clears the selection')
+  assert.ok(await heldRunsStand(), 'marking keeps the text layer')
+  // A run with a marked word has a child span, which `selectLines` passes over.
+  await page.evaluate(([first, last]) => {
+    const runs = [...document.querySelectorAll('[data-pdf-page="1"] .pdf-note-text-layer span:not(.pdf-anchored-mark-part)')]
+    const range = document.createRange()
+    range.setStartBefore(runs.find((span) => span.textContent.includes(first)).firstChild)
+    const end = runs.find((span) => span.textContent.includes(last))
+    range.setEnd(end, end.childNodes.length)
+    window.getSelection().removeAllRanges()
+    window.getSelection().addRange(range)
+  }, [LINES[0], LINES[2]])
+  await markButton.click()
+  await page.waitForFunction(() => !document.querySelector('[data-pdf-page="1"] .pdf-anchored-mark'))
+  assert.deepEqual(await partTexts(), [])
+  assert.ok(await heldRunsStand(), 'unmarking keeps the text layer')
+  assert.ok(await page.evaluate(() => window.heldRuns.every((span) => span.querySelector('span') || span.childNodes.length <= 1)), 'each run is one text node again')
+
   // 1. PDF text highlight: mark three lines, then "Markieren" on a marked line takes it off.
   await selectLines(LINES[0], LINES[2])
   await page.locator('button[aria-label="Auswahl markieren"]').click()
   await waitForMarked(LINES, 'Markieren highlights the selected lines')
+  // The older highlights never leave the page while one changes.
+  await page.evaluate(() => {
+    const older = [...document.querySelectorAll('[data-pdf-page="1"] .pdf-anchored-mark')].slice(0, 2)
+    window.olderMarkLost = false
+    window.olderMarkWatch = new MutationObserver(() => {
+      if (older.some((span) => !span.isConnected || !span.classList.contains('pdf-anchored-mark'))) window.olderMarkLost = true
+    })
+    window.olderMarkWatch.observe(document.querySelector('[data-pdf-page="1"]'), { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] })
+  })
   await selectLines(LINES[2], LINES[2])
   await page.locator('button[aria-label="Auswahl markieren"]').click()
   await waitForMarked(LINES.slice(0, 2), '"Markieren" on a highlighted line removes only that highlight')
+  await selectLines(LINES[2], LINES[2])
+  await markButton.click()
+  await waitForMarked(LINES, 'the line can be marked again')
+  await selectLines(LINES[2], LINES[2])
+  await markButton.click()
+  await waitForMarked(LINES.slice(0, 2), 'and unmarked again')
+  assert.equal(await page.evaluate(() => { window.olderMarkWatch.disconnect(); return window.olderMarkLost }), false, 'other highlights do not flicker')
   await shot('pdf-marks-1-toggled.png')
 
   // 2. Highlighter ink: erase a piece, the rest and a neighbour stay.
