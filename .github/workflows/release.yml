@@ -520,7 +520,18 @@ jobs:
           if [[ "$version" == *-beta.* ]]; then
             release_flags=(--prerelease=true --latest=false)
           else
-            release_flags=(--prerelease=false)
+            # GitHub's "Latest" badge feeds /releases/latest, which stable clients
+            # read. Only the highest published stable may carry it: re-publishing an
+            # older stable must not take it. If the release list cannot be read,
+            # fall back to the previous behaviour (the release being published is
+            # normally the newest) instead of blocking the release.
+            if latest_flag="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | {tag_name,draft,prerelease}' | node fanotes/scripts/release-latest-flag.mjs --tag "$tag")" && [ -n "$latest_flag" ]; then
+              release_flags=(--prerelease=false "$latest_flag")
+            else
+              echo "::warning::Could not decide the Latest flag from the release list; publishing without an explicit --latest."
+              release_flags=(--prerelease=false)
+            fi
+            echo "Release flags: ${release_flags[*]}"
           fi
           # Every command is checked explicitly: set -e does not apply inside
           # a function that runs as an if condition. All steps are idempotent.
@@ -538,3 +549,30 @@ jobs:
             echo "::warning::Publishing failed (attempt ${attempt}/4). Retrying in $((attempt * 60)) s."
             sleep $((attempt * 60))
           done
+
+  verify-published:
+    name: Verify the published release
+    # Read-only gate after publishing: a release users cannot update to must
+    # fail this workflow loudly instead of going unnoticed. It checks the
+    # manifests (signed with the baked-in key), package sizes on GitHub, that
+    # the updater would pick the release, and that /releases/latest is the
+    # highest published stable.
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Verify manifests, signatures, sizes and the Latest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node fanotes/scripts/verify-published-release.mjs --version "${RELEASE_VERSION#v}" --attempts 4

@@ -599,6 +599,104 @@ async function main() {
       assert.equal(fs.existsSync(path.join(temporary, 'pwned')) || fs.existsSync(path.join(process.cwd(), 'pwned')), false)
     }
 
+    // N1-UP1/UP4: /releases/latest pointing at an older stable (or failing) never blocks an upgrade.
+    {
+      const staleLatestRow = { tag_name: 'v1.0.0', draft: false, prerelease: false, assets: [{ name: 'FaNotes-update-linux-x64.json', browser_download_url: githubReleaseAssetUrl('1.0.0', 'FaNotes-update-linux-x64.json') }] }
+      const listWithTarget = [{ tag_name: `v${targetVersion}`, draft: false, prerelease: false, assets: [{ name: 'FaNotes-update-linux-x64.json', browser_download_url: manifestAssetUrl }] }]
+      const makeStable = (name, impl) => createUpdateManager({
+        app: { ...app, getPath: (key) => key === 'home' ? path.join(temporary, `${name}-home`) : path.join(temporary, `${name}-user-data`) },
+        getWindow: () => null,
+        getSettings: () => ({ ...settings, updateChannel: 'stable' }),
+        forceSupported: true,
+        platform: 'linux',
+        appImagePath: sourcePath,
+        fetchImpl: impl,
+        publicKeyPemOverride: publicPem,
+        expectedKeyId: keyId,
+        logger: { warn: () => undefined },
+      })
+      const staleLatest = makeStable('stale-latest', async (input, options) => {
+        const url = String(input)
+        if (url === releaseListUrl) return jsonResponse(staleLatestRow)
+        if (url === betaReleaseListUrl) return jsonResponse(listWithTarget)
+        return fetchImpl(input, options)
+      })
+      const staleChecked = await staleLatest.check({ manual: true })
+      assert.equal(staleChecked.status, 'available', 'Ein veraltetes /releases/latest darf das Update nicht verbergen.')
+      assert.equal(staleChecked.latestVersion, targetVersion)
+      staleLatest.stop()
+      const listDown = makeStable('list-down', async (input, options) => {
+        const url = String(input)
+        if (url === betaReleaseListUrl) return new Response('boom', { status: 500 })
+        return fetchImpl(input, options)
+      })
+      assert.equal((await listDown.check({ manual: true })).status, 'available', 'Fällt nur die Liste aus, genügt /releases/latest.')
+      listDown.stop()
+      const latestDown = makeStable('latest-down', async (input, options) => {
+        const url = String(input)
+        if (url === releaseListUrl) return new Response('boom', { status: 500 })
+        if (url === betaReleaseListUrl) return jsonResponse(listWithTarget)
+        return fetchImpl(input, options)
+      })
+      assert.equal((await latestDown.check({ manual: true })).status, 'available', 'Fällt nur /releases/latest aus, genügt die Liste.')
+      latestDown.stop()
+      const bothDown = makeStable('both-down', async (input) => {
+        const url = String(input)
+        if (url === releaseListUrl || url === betaReleaseListUrl) return new Response('boom', { status: 500 })
+        return new Response('not found', { status: 404 })
+      })
+      assert.equal((await bothDown.check({ manual: true })).status, 'error', 'Fallen beide Abfragen aus, bleibt es ein Fehler.')
+      bothDown.stop()
+    }
+
+    // N1-UP2: switching the channel during a running check abandons it and checks the new channel.
+    {
+      const requested = []
+      let hung = false
+      let hungAborted = false
+      const switchBetaManifestUrl = githubReleaseAssetUrl('99.0.0-beta.1', 'FaNotes-update-linux-x64-beta.json')
+      const channelSettings = { ...settings, updateChannel: 'stable', autoCheckUpdates: false }
+      const bothRows = [
+        { tag_name: `v${targetVersion}`, draft: false, prerelease: false, assets: [{ name: 'FaNotes-update-linux-x64.json', browser_download_url: manifestAssetUrl }] },
+        { tag_name: 'v99.0.0-beta.1', draft: false, prerelease: true, assets: [{ name: 'FaNotes-update-linux-x64-beta.json', browser_download_url: switchBetaManifestUrl }] },
+      ]
+      const switching = createUpdateManager({
+        app: { ...app, getPath: (key) => key === 'home' ? path.join(temporary, 'switch-home') : path.join(temporary, 'switch-user-data') },
+        getWindow: () => null,
+        getSettings: () => channelSettings,
+        forceSupported: true,
+        platform: 'linux',
+        appImagePath: sourcePath,
+        publicKeyPemOverride: publicPem,
+        expectedKeyId: keyId,
+        logger: { warn: () => undefined },
+        fetchImpl: async (input, options = {}) => {
+          const url = String(input)
+          requested.push(url)
+          if (url === betaReleaseListUrl && !hung) {
+            hung = true
+            await new Promise((resolve) => options.signal?.addEventListener('abort', () => { hungAborted = true; resolve() }))
+            throw Object.assign(new Error('aborted'), { name: 'AbortError' })
+          }
+          if (url === betaReleaseListUrl) return jsonResponse(bothRows)
+          if (url === releaseListUrl) return jsonResponse(bothRows[0])
+          if (url === switchBetaManifestUrl) return new Response('missing beta manifest', { status: 404 })
+          return fetchImpl(input, options)
+        },
+      })
+      const first = switching.check()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      assert.equal(hung, true)
+      channelSettings.updateChannel = 'beta'
+      const second = await switching.check()
+      await first
+      assert.equal(hungAborted, true, 'Die laufende Prüfung des alten Kanals wird abgebrochen.')
+      assert.ok(requested.includes(switchBetaManifestUrl), 'Nach dem Kanalwechsel wird das Manifest des neuen Kanals geprüft.')
+      assert.ok(!requested.includes(manifestAssetUrl), 'Das Ergebnis des alten Kanals wird nicht mehr geholt.')
+      assert.equal(second.updateChannel, 'beta')
+      switching.stop()
+    }
+
     const patchFetchesBeforeResume = patchFetches
     const resumeDropManager = createUpdateManager({
       app: {
