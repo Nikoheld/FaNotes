@@ -107,6 +107,8 @@ jobs:
         run: npm run check:qol-night-calendar-desktop || { echo "::warning::calendar qol check failed once; retrying"; npm run check:qol-night-calendar-desktop; }
       - name: Close all notes (tab bar button, shortcut, restore)
         run: npm run check:qol-close-all-desktop || { echo "::warning::close-all check failed once; retrying"; npm run check:qol-close-all-desktop; }
+      - name: Empty states (empty folder, search without results)
+        run: npm run check:qol-night-onboarding-desktop || { echo "::warning::onboarding qol check failed once; retrying"; npm run check:qol-night-onboarding-desktop; }
       - name: Bug hunt 1 regressions (trash undo, export text, ink keys, default menu zoom)
         run: npm run check:bughunt-1-desktop || { echo "::warning::bughunt 1 desktop check failed once; retrying"; npm run check:bughunt-1-desktop; }
       - name: Find bar unit checks (match label, shortcuts, floating CSS)
@@ -129,6 +131,8 @@ jobs:
         run: npm run check:os-search-e2e || { echo "::warning::os search e2e failed once; retrying"; npm run check:os-search-e2e; }
       - name: Settings sidebar (one compact row per page, fits 1366x768 without scrolling, every page reachable)
         run: npm run check:settings-nav || { echo "::warning::settings nav check failed once; retrying"; npm run check:settings-nav; }
+      - name: Settings polish (changed markers, per-setting reset, Ctrl+F, arrow keys, palette deep link)
+        run: npm run check:qol-night-settings || { echo "::warning::settings polish check failed once; retrying"; npm run check:qol-night-settings; }
       - name: Night visual round (shortcuts behind the what's-new card, share list overflow, PDF find bar wrap, settings rail rows)
         run: npm run check:night-visual-desktop || { echo "::warning::night visual check failed once; retrying"; npm run check:night-visual-desktop; }
       - name: Section height handle in keyboard mode (drag, Alt+Arrow, undo, ink stays put)

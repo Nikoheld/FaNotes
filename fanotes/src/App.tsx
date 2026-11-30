@@ -270,11 +270,13 @@ import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, o
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform } from './defaults'
-import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, type ShareTextField } from './lib/sync/share'
+import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
+import { ShareLinkDialog, type ShareLinkDialogState } from './components/ShareLinkDialog'
+import { findRunningShare } from './lib/sync/shareUx'
 import { PaperStylePicker } from './components/PaperStylePicker'
 import { PaperView } from './components/PaperView'
 import { normalizePaperStyle } from './lib/paperStyles'
@@ -431,6 +433,7 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
   { label: 'Tab schließen', shortcut: 'Ctrl W', group: 'Navigation', keywords: 'tab zumachen' },
   { label: 'Blatt vergrößern / verkleinern', shortcut: 'Ctrl + / Ctrl −', group: 'Ansicht', keywords: 'zoom blatt seite' },
   { label: 'Blatt auf 100 % zurücksetzen', shortcut: 'Ctrl 0', group: 'Ansicht', keywords: 'zoom blatt seite' },
+  { label: 'Einstellungen durchsuchen', shortcut: 'Ctrl F', group: 'Einstellungen', keywords: 'einstellungen suche optionen' },
   { label: 'Dialog oder Werkzeug schließen', shortcut: 'Esc', group: 'FaNotes', keywords: 'abbrechen schließen escape' },
 ]
 /** A trashed entry for Undo: its pins and its link share bindings come back with it (in the same vault session). */
@@ -883,6 +886,21 @@ function FatalDetails({ raw }: { raw: string }) {
   )
 }
 
+/** Palette entries that open a specific setting (scrolls to and highlights its card). */
+const SETTINGS_DEEP_LINKS: Array<{ label: string; detail: string; section: SettingsSection; target: string; keywords: string; desktopOnly?: boolean }> = [
+  { label: 'Farbschema & Themes', detail: 'Darstellung', section: 'appearance', target: 'settings-surface', keywords: 'theme dunkel hell akzent farbe sprache' },
+  { label: 'Schriften & Textgrößen', detail: 'Darstellung', section: 'appearance', target: 'settings-typography', keywords: 'schrift font größe zeilenhöhe' },
+  { label: 'Rechtschreibprüfung & Autokorrektur', detail: 'Editor', section: 'editor', target: 'settings-editor', keywords: 'rechtschreibung spellcheck autokorrektur zoom zeilennummern wortzahl' },
+  { label: 'Papier & Stift', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet', keywords: 'tablet karos linien stiftfarbe stiftbreite druck glättung' },
+  { label: 'Stifte- und Tablett-Tasten', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-tablet-buttons', keywords: 'wacom tablett taste barrel radierer expresskey', desktopOnly: true },
+  { label: 'Handschrifterkennung', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'ocr handschrift text mathematik erkennung sprache' },
+  { label: 'Vault & Speicherort', detail: 'Dateien & Vault', section: 'files', target: 'settings-vault', keywords: 'ordner wechseln pfad notizen speicherort' },
+  { label: 'Automatisches Speichern & Tagesnotizen', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'autosave datumsformat daily notes standardordner' },
+  { label: 'Update-Kanal (Stable, Beta, Nightly)', detail: 'Updates', section: 'updates', target: 'settings-update-channel', keywords: 'stable beta nightly kanal channel version' },
+  { label: 'RAM- und Leistungslimits', detail: 'Erweitert', section: 'advanced', target: 'settings-resources', keywords: 'ram speicher cpu threads performance ocr', desktopOnly: true },
+  { label: 'Eigenes CSS', detail: 'Erweitert', section: 'advanced', target: 'settings-css', keywords: 'custom style design code variablen' },
+]
+
 export default function App({ startupBootstrap }: AppProps) {
   const isWeb = window.fanotes?.platform === 'web'
   /** The real desktop shell (not the web build or the browser preview): sidebar quick access and multi-select live here. */
@@ -981,9 +999,9 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [syncAccountId, workRequestsClient])
   const openWorkRequestsOrBugReport = useCallback(() => { if (workRequestsAllowed) setWorkRequestsOpen(true); else setBugReportOpen(true) }, [workRequestsAllowed])
   const [settingsSection, setSettingsSection] = useState<SettingsSection | undefined>(undefined)
+  const [settingsTarget, setSettingsTarget] = useState<string | undefined>(undefined)
   const [shareWithUser, setShareWithUser] = useState<ShareWithUserTarget | null>(null)
-  const [shareLinkDialog, setShareLinkDialog] = useState<{ link: string; mode: 'copy' | 'live' | 'edit' } | null>(null)
-  const shareLinkInputRef = useRef<HTMLInputElement>(null)
+  const [shareLinkDialog, setShareLinkDialog] = useState<ShareLinkDialogState | null>(null)
   const shareInFlight = useRef(false)
   const shareEditRef = useRef<ShareEditClient | null>(null)
   // Notes a share join finished (share id, share path, vault path); a retry after a partial failure skips them. Pictures are not bound, so they are listed here.
@@ -1980,6 +1998,10 @@ export default function App({ startupBootstrap }: AppProps) {
       if (next.installNotCompleted && rolledBackNoteRef.current !== next.installNotCompleted.version) {
         rolledBackNoteRef.current = next.installNotCompleted.version
         toast(`FaNotes ${next.installNotCompleted.version} wurde nicht installiert. ${next.installNotCompleted.message} Das Update wird nicht erneut automatisch versucht; du kannst es unter Einstellungen › Updates manuell installieren.`, 'error')
+      }
+      if (next.installedFault && rolledBackNoteRef.current !== next.installedFault.version) {
+        rolledBackNoteRef.current = next.installedFault.version
+        toast(`FaNotes ${next.installedFault.version} wurde installiert, hat den Start-Test aber nicht bestanden. Es gab keine Wiederherstellung der bisherigen Version. Installiere FaNotes bei Problemen neu von der Download-Seite.`, 'error')
       }
       if (next.rolledBack && rolledBackNoteRef.current !== next.rolledBack.version) {
         rolledBackNoteRef.current = next.rolledBack.version
@@ -5073,6 +5095,15 @@ export default function App({ startupBootstrap }: AppProps) {
         relativePath = converted.pdfPath
         if (converted.created) await refreshTree().catch(() => undefined)
       }
+      // A live or shared link follows the note by itself: sharing it again shows the running link instead of making a duplicate.
+      if (mode !== 'copy') {
+        const running = findRunningShare(parseShareDirectory(settingsRef.current.shareRecent), relativePath, mode, await currentShareVaultId().catch(() => null))
+        const followed = running && (mode === 'live' || publicShareLive.list().some((binding) => binding.shareId === running.id && !binding.stopped))
+        if (running && followed && await readShare({ id: running.id, port: createFetchSharePort(), origin: resolveShareOrigin() }).then(Boolean, () => false)) {
+          setShareLinkDialog({ link: running.link, mode, title: running.title, reused: true })
+          return
+        }
+      }
       const saved = await flushPendingEntry(relativePath)
       if (!saved) {
         toast('Die Notiz konnte nicht vollständig gespeichert werden.', 'error')
@@ -5104,7 +5135,7 @@ export default function App({ startupBootstrap }: AppProps) {
         directory: parseShareDirectory(settingsRef.current.shareRecent),
       })
       applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(published.directory) })
-      setShareLinkDialog({ link: published.record.link, mode: shareMode })
+      setShareLinkDialog({ link: published.record.link, mode: shareMode, title: published.record.title })
       if (shareMode === 'edit') void startOwnerLiveShare(published.payload, relativePath)
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Die Freigabe konnte nicht hochgeladen werden.', 'error')
@@ -5112,19 +5143,6 @@ export default function App({ startupBootstrap }: AppProps) {
       shareInFlight.current = false
     }
   }, [applySettings, flushPendingEntry, refreshTree, startOwnerLiveShare, toast])
-
-  useEffect(() => {
-    if (!shareLinkDialog) return
-    shareLinkInputRef.current?.focus()
-    shareLinkInputRef.current?.select()
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      setShareLinkDialog(null)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [shareLinkDialog])
 
   const shareFolders = useCallback(() => {
     const folders = ['']
@@ -5151,7 +5169,13 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       const payload = await readShare({ id, port: createFetchSharePort(), origin: resolveShareOrigin() })
       if (!payload || payload.mode !== 'edit') {
-        toast(payload ? 'Diese Freigabe kann nicht bearbeitet werden.' : 'Diese Freigabe gibt es nicht mehr.', 'info')
+        if (payload && !payload.stopped) {
+          // A view-only link (copy or live) cannot be joined: show it in the browser instead of a dead end.
+          toast('Diese Freigabe ist nur zum Ansehen. Sie wird im Browser geöffnet.', 'info')
+          void window.fanotes.openExternal(shareViewUrl(id, resolveShareOrigin())).catch(() => toast('Der Link konnte nicht geöffnet werden.', 'error'))
+          return
+        }
+        toast(payload ? 'Diese Freigabe wurde beendet.' : 'Diese Freigabe gibt es nicht mehr.', 'info')
         return
       }
       const identity = await requireShareUsername('join')
@@ -5639,8 +5663,9 @@ export default function App({ startupBootstrap }: AppProps) {
     void import('./lib/docSearch/service').then(({ docSearch }) => docSearch.notifyChanged())
   }, [tree])
 
-  const openSettings = useCallback((section?: SettingsSection) => {
+  const openSettings = useCallback((section?: SettingsSection, target?: string) => {
     setSettingsSection(section)
+    setSettingsTarget(target)
     void loadSecureSettings()
       .catch(() => undefined)
       .finally(() => setSettingsOpen(true))
@@ -6758,14 +6783,19 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [activePath, toast, updateContent])
 
-  const readExportNote = useCallback(() => {
-    const path = activePathRef.current
+  /** The note's latest text and title: the active note from the editor, any other open note from its pending edits. */
+  const readExportNote = useCallback((pinnedPath?: string) => {
+    const path = pinnedPath ?? activePathRef.current
     if (!path) return null
-    editorRef.current?.flushChanges()
     const tab = tabsRef.current.find((item) => item.path === path)
+    if (path !== activePathRef.current) {
+      if (!tab) return null
+      return { note: noteContentFlushed(path), title: tab.title || 'FaNotes' }
+    }
+    editorRef.current?.flushChanges()
     const note = editorRef.current?.getText() ?? pendingWrites.current.get(path) ?? tab?.content ?? ''
     return { note, title: tab?.title || 'FaNotes' }
-  }, [])
+  }, [noteContentFlushed])
 
   /**
    * The note's pictures and PDF worksheets as export pictures (marks painted in). Layers save first, so a text box
@@ -6792,9 +6822,10 @@ export default function App({ startupBootstrap }: AppProps) {
     format: 'pdf' | 'docx',
     options: NoteExportOptions,
     current: { note: string; title: string },
+    notePath: string,
   ): Promise<{ filename: string; blob: Blob; message: string } | null> => {
     const { exportNonTextNoteBytes } = await import('./lib/noteExport/nonTextNote')
-    const pdfPath = activePathRef.current ?? undefined
+    const pdfPath = notePath || undefined
     // A handwriting note is the sheet on screen, with every section open.
     const folds = kind === 'ink' ? editorRef.current?.captureFolds() ?? [] : null
     try {
@@ -6822,7 +6853,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [collectWorksheetExports])
 
-  const [exportDialog, setExportDialog] = useState<{ kind: NoteExportKind; title: string } | null>(null)
+  const [exportDialog, setExportDialog] = useState<{ kind: NoteExportKind; title: string; path: string } | null>(null)
   const exportOpenRef = useRef(false)
   exportOpenRef.current = exportDialog !== null
   const openExportDialog = useCallback(() => {
@@ -6833,21 +6864,24 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     const pdfPath = activePathRef.current
     const kind: NoteExportKind = pdfPath && isPdfNotePath(pdfPath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
-    setExportDialog({ kind, title: current.title })
+    setExportDialog({ kind, title: current.title, path: pdfPath ?? '' })
   }, [readExportNote, toast])
 
   const runNoteExport = useCallback(async (options: NoteExportOptions, signal: AbortSignal) => {
-    const current = readExportNote()
+    // The note the dialog was opened for, not whichever note is active now.
+    const notePath = exportDialog?.path ?? activePathRef.current ?? ''
+    const current = readExportNote(notePath)
     if (!current) throw new Error('Öffne eine Notiz im Editor, um sie zu exportieren.')
-    const notePath = activePathRef.current ?? ''
     const kind = exportDialog?.kind ?? 'text'
+    const stillActive = notePath === activePathRef.current
+    if (kind !== 'text' && !stillActive) throw new Error('Die Notiz ist nicht mehr geöffnet. Öffne sie und exportiere erneut.')
     try {
       let file: { filename: string; blob: Blob }
       let message = 'Export gespeichert.'
       if (kind === 'text') {
         // Loaded on first use: Markdown, KaTeX, OOXML and JSZip stay off the startup path.
         const { exportTextNote, createVaultImageResolver } = await import('./lib/noteExport')
-        const sheetItems = options.format === 'pdf' || options.format === 'docx' ? await collectWorksheetExports() : []
+        const sheetItems = stillActive && (options.format === 'pdf' || options.format === 'docx') ? await collectWorksheetExports() : []
         let markdown = current.note
         let resolveImage = createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath))
         if (sheetItems.length) {
@@ -6869,7 +6903,7 @@ export default function App({ startupBootstrap }: AppProps) {
         }, options)
         message = options.format === 'pdf' ? 'PDF gespeichert.' : options.format === 'docx' ? 'Word-Dokument gespeichert.' : options.format === 'latex' ? 'LaTeX-Code exportiert.' : 'Markdown exportiert.'
       } else {
-        const result = await exportNonTextNote(kind, options.format === 'docx' ? 'docx' : 'pdf', options, current)
+        const result = await exportNonTextNote(kind, options.format === 'docx' ? 'docx' : 'pdf', options, current, notePath)
         if (!result) throw new Error('Der Export ist fehlgeschlagen.')
         file = result
         message = result.message
@@ -6882,33 +6916,46 @@ export default function App({ startupBootstrap }: AppProps) {
       if (signal.aborted) throw new DOMException('Der Export wurde abgebrochen.', 'AbortError')
       throw error
     }
-  }, [collectWorksheetExports, exportDialog?.kind, exportNonTextNote, readExportNote, toast])
+  }, [collectWorksheetExports, exportDialog?.kind, exportDialog?.path, exportNonTextNote, readExportNote, toast])
 
-  /** Folder context menu: every text note below the folder as Markdown files in one ZIP (handwriting notes are skipped). */
+  /**
+   * Folder context menu: every note below the folder in one ZIP. Text notes are Markdown files (with the pictures they
+   * link to, and with unsaved edits), PDF notes their original PDF; handwriting notes cannot be rendered here and are
+   * named in the message.
+   */
   const exportFolderZip = useCallback(async (folderPath: string) => {
     try {
-      const { collectFolderNotePaths, buildFolderZip } = await import('./lib/noteExport/folderExport')
+      const { collectFolderNotePaths, buildFolderZip, isFolderPdfPath } = await import('./lib/noteExport/folderExport')
+      const { createVaultImageResolver } = await import('./lib/noteExport')
       const paths = collectFolderNotePaths(treeRef.current, folderPath)
-      const notes: Array<{ path: string; content: string }> = []
-      let skipped = 0
+      const notes: Array<{ path: string; content: string } | { path: string; bytes: Uint8Array }> = []
+      const skipped: string[] = []
       for (const path of paths) {
-        const content = await window.fanotes.readFile(path).catch(() => null)
-        if (content == null || noteInkId(content)) { skipped += 1; continue }
+        if (isFolderPdfPath(path)) {
+          const bytes = await window.fanotes.readAssetBytes(path).then((raw) => (raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayLike<number>)), () => null)
+          if (bytes?.byteLength) notes.push({ path, bytes }); else skipped.push(path)
+          continue
+        }
+        // An open note comes from its pending edits, not from the file on disk.
+        const open = tabsRef.current.some((tab) => tab.path === path) ? noteContentFlushed(path) : null
+        const content = open ?? await window.fanotes.readFile(path).catch(() => null)
+        if (content == null || noteInkId(content)) { skipped.push(path); continue }
         notes.push({ path, content })
       }
-      if (!notes.length) { toast('In diesem Ordner gibt es keine Textnotizen zum Exportieren.', 'info'); return }
-      const bytes = await buildFolderZip(notes, folderPath)
+      if (!notes.length) { toast('In diesem Ordner gibt es keine Notizen zum Exportieren.', 'info'); return }
+      const bytes = await buildFolderZip(notes, folderPath, (notePath) => createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath)))
       const copy = new Uint8Array(bytes.byteLength)
       copy.set(bytes)
       const name = noteExportBaseName(folderPath.split('/').pop() || 'FaNotes')
       saveExportFile(`${name}.zip`, new Blob([copy], { type: 'application/zip' }))
-      toast(skipped
-        ? uiText(`${notes.length} Notizen als ZIP exportiert, ${skipped} Handschrift-Notizen übersprungen.`, `Exported ${notes.length} notes as ZIP, skipped ${skipped} handwriting notes.`)
+      const listed = skipped.slice(0, 3).map((path) => path.split('/').pop() ?? path).join(', ') + (skipped.length > 3 ? ', ...' : '')
+      toast(skipped.length
+        ? uiText(`${notes.length} Notizen als ZIP exportiert. Übersprungen (Handschrift oder nicht lesbar): ${listed}`, `Exported ${notes.length} notes as ZIP. Skipped (handwriting or unreadable): ${listed}`)
         : uiText(`${notes.length} Notizen als ZIP exportiert.`, `Exported ${notes.length} notes as ZIP.`), 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Der Ordner-Export ist fehlgeschlagen.', 'error')
     }
-  }, [toast])
+  }, [noteContentFlushed, toast])
 
   const insertSimpleLatex = useCallback((button: SimpleLatexButton, operands: SimpleLatexOperands) => {
     if (!activePathRef.current || drawingOpen || overviewOpen || homeworkOpen || calendarOpen || glyphenWerkOpen) {
@@ -7140,6 +7187,7 @@ export default function App({ startupBootstrap }: AppProps) {
       { id: 'ui-zoom-reset', label: 'Oberfläche auf 100 % zurücksetzen', group: 'Ansicht', keywords: 'zoom zurücksetzen standard oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('reset') } },
     ] : []),
     { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Ctrl ,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
+    ...SETTINGS_DEEP_LINKS.filter((link) => !(isWeb && link.desktopOnly)).map((link) => ({ id: `settings-${link.target}`, label: link.label, detail: link.detail, group: 'Einstellungen', keywords: `einstellungen optionen ${link.keywords}`, icon: <Settings size={15} />, run: () => openSettings(link.section, link.target) })),
     ...(syncApi && syncState.account ? [{ id: 'sync-now', label: 'Jetzt synchronisieren', detail: syncStatusLabel(syncState), group: 'FaNotes', keywords: 'sync synchronisieren cloud server geräte', icon: <Cloud size={15} />, run: () => { void syncEngine.syncNow('manual') } }] : []),
     ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Konto & Sync' : 'Anmelden & Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login profil benutzername username', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
     { id: 'addon-store', label: 'Add-on-Store', detail: 'Add-ons aus GitHub entdecken, installieren und verwalten', group: 'FaNotes', keywords: 'addon add-on plugin erweiterung store extension', icon: <Puzzle size={15} />, run: () => setAddonStoreOpen(true) },
@@ -7567,13 +7615,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const handler = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
       if (whatsNewOpenRef.current && mod && event.key.toLowerCase() !== 'q') return
-      if (mod && event.key === 'Tab') { event.preventDefault(); cycleTabs(event.shiftKey ? -1 : 1); return }
+      // The export dialog is pinned to its note: no tab or history switch while it is open.
+      if (mod && event.key === 'Tab') { event.preventDefault(); if (!exportOpenRef.current) cycleTabs(event.shiftKey ? -1 : 1); return }
       if (event.altKey && !mod && !event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
         const target = event.target as HTMLElement | null
         // Alt+←/→ inside a text field is word navigation on macOS; the history takes it everywhere else.
         if (target?.closest('textarea, input, [contenteditable="true"], .cm-editor') && window.fanotes.platform === 'darwin') return
         event.preventDefault()
-        void navigateHistory(event.key === 'ArrowLeft' ? -1 : 1)
+        if (!exportOpenRef.current) void navigateHistory(event.key === 'ArrowLeft' ? -1 : 1)
         return
       }
       if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) {
@@ -7689,7 +7738,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const mouseNav = (event: MouseEvent) => {
       if (event.button !== 3 && event.button !== 4) return
       event.preventDefault()
-      void navigateHistory(event.button === 3 ? -1 : 1)
+      if (!exportOpenRef.current) void navigateHistory(event.button === 3 ? -1 : 1)
     }
     window.addEventListener('keydown', handler)
     window.addEventListener('mouseup', mouseNav)
@@ -7867,7 +7916,7 @@ export default function App({ startupBootstrap }: AppProps) {
         <div className="ribbon-status">
           {updateState.status === 'downloaded' && <button type="button" className="update-ready-button" title={`FaNotes ${updateState.latestVersion} installieren und neu starten`} onClick={() => void installUpdate()}><ShieldCheck size={12} /> Update bereit</button>}
           {updateState.status === 'downloading' && <span title={updateState.totalBytes > 0 ? `Update ${updateState.latestVersion ?? ''}: ${Math.round(updateState.downloadedBytes / 1048576)} von ${Math.round(updateState.totalBytes / 1048576)} MB` : undefined}><LoaderCircle className="spin" size={12} /> Update {Math.round(updateState.progress * 100)} %</span>}
-          {updateState.status === 'error' && updateState.failedPhase === 'download' && <button type="button" className="update-ready-button is-failed" title="Update-Download fehlgeschlagen. Details und erneut versuchen" onClick={() => openSettings('updates')}><CircleAlert size={12} /> Update fehlgeschlagen</button>}
+          {updateState.status === 'error' && updateState.failedPhase === 'download' && <button type="button" className="update-ready-button is-failed" title="Update-Download fehlgeschlagen. Details und erneut versuchen" onClick={() => openSettings('updates', 'settings-update-automation')}><CircleAlert size={12} /> Update fehlgeschlagen</button>}
           {addonState.statusItems.map((item) => item.clickable ? <button key={`${item.addonId}/${item.id}`} type="button" className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore onClick={() => addonRuntime.clickStatusItem(item.addonId, item.id)}>{item.text}</button> : <span key={`${item.addonId}/${item.id}`} className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore>{item.text}</span>)}
           {addonState.panels.length > 0 && !addonState.dockOpen && <button type="button" className="addon-status-item addon-status-item--dock" title="Add-on-Panels einblenden" onClick={() => addonRuntime.setDockOpen(true)}><Puzzle size={12} /> {addonState.panels.length}</button>}
           {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status}`} title={syncState.status === 'offline' ? 'Offline: Keine Verbindung zum Sync-Server. Deine Änderungen bleiben auf diesem Gerät und werden automatisch übertragen, sobald die Verbindung wieder steht. Klicken, um es jetzt erneut zu versuchen.' : syncState.status === 'error' ? `Sync-Fehler${syncState.error ? `: ${syncState.error}` : ''}. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen.` : `Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => { if (syncState.status === 'offline' || syncState.status === 'error') void syncEngine.syncNow('manual'); else openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync') }}>{syncState.status === 'syncing' || syncState.status === 'stopping' ? <LoaderCircle className="spin" size={12} /> : syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'stopping' ? 'Sync angehalten …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'paused' ? 'Sync pausiert' : 'Synchron'}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
@@ -8462,6 +8511,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           onToggleSidePages={pdfSide.available ? () => { void pdfSide.toggle() } : undefined}
                           onSideLayout={pdfSide.onSideLayout}
                           beforeSideRelayout={pdfSide.beforeSideRelayout}
+                          canSideRelayout={pdfSide.canSideRelayout}
                           sidePaper={activePaper}
                           sidePaperMm={clampPaperSquareMm(settings.paperSquareMm)}
                           textFields={noteTextFields}
@@ -8767,7 +8817,7 @@ export default function App({ startupBootstrap }: AppProps) {
         </Suspense>
       )}
       {oneNoteDialogOpen && <Suspense fallback={null}><SafeBoundary name="OneNote-Import" fallbackTitle="Der OneNote-Import ist abgestürzt"><OneNoteImportDialog folders={oneNoteFolders} onClose={() => setOneNoteDialogOpen(false)} onImported={finishOneNoteImport} /></SafeBoundary></Suspense>}
-      {settingsOpen && <Suspense fallback={null}><SafeBoundary name="Einstellungen" fallbackTitle="Die Einstellungen sind abgestürzt"><SettingsModal syncEngine={syncApi ? syncEngine : undefined} syncState={syncState} initialSection={settingsSection} platform={window.fanotes.platform} settings={settings} vaultPath={bootstrap.vaultPath} updateState={updateState} onChange={applySettings} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined) }} onSelectVault={() => void selectVault()} onOpenGlyphenWerk={() => { setSettingsOpen(false); openGlyphenWerk() }} onOpenAddonStore={() => { setSettingsOpen(false); openAddonStore() }} addonSummary={{ installed: addonState.installed.length, running: addonState.installed.filter((record) => addonState.statuses[record.id]?.state === 'running').length }} onImportTraining={importTrainingFromSettings} onImportOneNote={importOneNote} onCheckUpdate={checkForUpdates} onDownloadUpdate={downloadUpdate} onInstallUpdate={installUpdate} onInstallUpdateOnQuit={installUpdateOnQuit} onResetSettings={resetSettings} onResetAppData={resetAppData} onOpenWhatsNew={whatsNew.openManually} onOpenBugReport={() => { setSettingsOpen(false); setBugReportOpen(true) }} onConvertNotes={convertAllNotesToCurrentStandard} onConvertFamd={convertAllFamdNotes} remoteSupportSession={remoteSupportSession} onRemoteSupportStart={startRemoteSupport} onRemoteSupportStop={stopRemoteSupport} /></SafeBoundary></Suspense>}
+      {settingsOpen && <Suspense fallback={null}><SafeBoundary name="Einstellungen" fallbackTitle="Die Einstellungen sind abgestürzt"><SettingsModal syncEngine={syncApi ? syncEngine : undefined} syncState={syncState} initialSection={settingsSection} initialTarget={settingsTarget} platform={window.fanotes.platform} settings={settings} vaultPath={bootstrap.vaultPath} updateState={updateState} onChange={applySettings} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsTarget(undefined) }} onSelectVault={() => void selectVault()} onOpenGlyphenWerk={() => { setSettingsOpen(false); openGlyphenWerk() }} onOpenAddonStore={() => { setSettingsOpen(false); openAddonStore() }} addonSummary={{ installed: addonState.installed.length, running: addonState.installed.filter((record) => addonState.statuses[record.id]?.state === 'running').length }} onImportTraining={importTrainingFromSettings} onImportOneNote={importOneNote} onCheckUpdate={checkForUpdates} onDownloadUpdate={downloadUpdate} onInstallUpdate={installUpdate} onInstallUpdateOnQuit={installUpdateOnQuit} onResetSettings={resetSettings} onResetAppData={resetAppData} onOpenWhatsNew={whatsNew.openManually} onOpenBugReport={() => { setSettingsOpen(false); setBugReportOpen(true) }} onConvertNotes={convertAllNotesToCurrentStandard} onConvertFamd={convertAllFamdNotes} remoteSupportSession={remoteSupportSession} onRemoteSupportStart={startRemoteSupport} onRemoteSupportStop={stopRemoteSupport} /></SafeBoundary></Suspense>}
       {addonStoreOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Store" fallbackTitle="Der Add-on-Store ist abgestürzt"><AddonStoreModal open onClose={() => setAddonStoreOpen(false)} runtime={addonRuntime} runtimeState={addonState} source={addonSource} fetchText={addonFetchText} onOpenExternal={(url) => { void window.fanotes.openExternal(url).catch(() => toast('Der Link konnte nicht geöffnet werden.', 'error')) }} toast={toast} sourceText={settings.addonSource} onChangeSource={(value) => { addonIndexCache.reset(); applySettings({ ...settingsRef.current, addonSource: value }) }} autoUpdate={settings.addonsAutoUpdate} onChangeAutoUpdate={(value) => applySettings({ ...settingsRef.current, addonsAutoUpdate: value })} /></SafeBoundary></Suspense>}
       {addonPrompt && <Suspense fallback={null}><SafeBoundary name="Add-on-Eingabe" fallbackTitle="Der Add-on-Dialog ist abgestürzt"><AddonPromptDialog request={addonPrompt} /></SafeBoundary></Suspense>}
       {shareJoin && (
@@ -8778,6 +8828,7 @@ export default function App({ startupBootstrap }: AppProps) {
               <div><h3 id="fanotes-share-join-title">In welchem Ordner soll die geteilte Datei liegen?</h3></div>
             </header>
             <div className="confirm-dialog-body">
+              <b className="share-link-title" data-i18n-ignore>{shareJoin.share.title}</b>
               {shareJoin.step === 'folder' && shareJoin.folders.map((folder) => (
                 <button
                   key={folder || 'root'}
@@ -8788,6 +8839,9 @@ export default function App({ startupBootstrap }: AppProps) {
                   {folder || 'Vault-Wurzel'}
                 </button>
               ))}
+            </div>
+            <div className="confirm-dialog-actions">
+              <button type="button" className="secondary-button" onClick={() => setShareJoin(null)}>Abbrechen</button>
             </div>
           </section>
         </div>
@@ -8815,22 +8869,12 @@ export default function App({ startupBootstrap }: AppProps) {
         />
       )}
       {shareLinkDialog && (
-        <div className="modal-backdrop confirm-backdrop" role="presentation" onPointerDown={(event) => { if (event.target === event.currentTarget) setShareLinkDialog(null) }}>
-          <section ref={shareLinkDialogRef} className="confirm-dialog share-link-dialog" role="dialog" aria-modal="true" aria-labelledby="fanotes-share-link-title" onPointerDown={(event) => event.stopPropagation()}>
-            <header className="confirm-dialog-header">
-              <span className="confirm-dialog-icon"><Link2 size={16} /></span>
-              <div><h3 id="fanotes-share-link-title">Die Freigabe wurde erstellt.</h3></div>
-            </header>
-            <div className="confirm-dialog-body">
-              <small>{shareLinkDialog.mode === 'live' ? 'Live' : shareLinkDialog.mode === 'edit' ? 'Gemeinsam' : 'Kopie'}</small>
-              <input ref={shareLinkInputRef} data-i18n-ignore readOnly value={shareLinkDialog.link} aria-label="Freigabe-Link" onFocus={(event) => event.currentTarget.select()} />
-            </div>
-            <div className="confirm-dialog-actions">
-              <button type="button" className="secondary-button" onClick={() => setShareLinkDialog(null)}>Schließen</button>
-              <button type="button" className="primary-button" onClick={() => { void copyPlainText(shareLinkDialog.link, 'Die Freigabe wurde erstellt.') }}>Kopieren</button>
-            </div>
-          </section>
-        </div>
+        <ShareLinkDialog
+          ref={shareLinkDialogRef}
+          state={shareLinkDialog}
+          onClose={() => setShareLinkDialog(null)}
+          onCopied={(copied) => { if (!copied) toast('Kopieren wurde vom Browser blockiert.', 'error') }}
+        />
       )}
       <ConfirmDialog
         open={Boolean(confirmRequest)}

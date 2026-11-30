@@ -235,7 +235,7 @@ export function StatisticsPage({ settings, update, syncState }: {
                   </li>
                 ))}
               </ul>
-            ) : <Empty>Noch keine Ordner.</Empty>}
+            ) : <Empty>Noch keine Ordner. Lege in der Seitenleiste einen Fachordner an.</Empty>}
             <div className="stat-three">
               <div><h4>Größte Notizen</h4><FileList rows={stats.largest} fmt={fmt} value={(row) => fmt.bytes(row.size)} /></div>
               <div><h4>Zuletzt bearbeitet</h4><FileList rows={stats.recent} fmt={fmt} value={(row) => fmt.dateTime(row.mtime)} /></div>

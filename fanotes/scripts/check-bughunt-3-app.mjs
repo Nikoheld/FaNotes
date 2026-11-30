@@ -102,7 +102,7 @@ try {
     assert.deepEqual(Object.keys(moved.comments ?? {}), ['cmBBBBBBBB'])
   })
 
-  await test('FE1 splitting a scene inside a comment keeps the record in both halves', () => {
+  await test('FE1 splitting a scene inside a comment keeps ONE record, owned by the head scene', () => {
     const created = freshScenes()
     const scene = sceneWith('sceneAAAAAAAA', 'x')
     scene.paragraphs = [
@@ -119,7 +119,7 @@ try {
     const result = commands.splitScene({ doc, selection: docMod.caret({ block: block.key, offset: 8 }), storedMarks: null }, { titles: { scene: 'Szene', chapter: 'Kapitel' } })
     const [kept, moved] = [...result.doc.scenes.values()]
     assert.deepEqual(Object.keys(kept.comments ?? {}), ['cmSpanAAAAA'], 'the head still anchors the straddling comment')
-    assert.deepEqual(Object.keys(moved.comments ?? {}).sort(), ['cmBackBBBBB', 'cmSpanAAAAA'])
+    assert.deepEqual(Object.keys(moved.comments ?? {}), ['cmBackBBBBB'], 'no second record (the Inspector would list it twice)')
   })
 
   await test('FI2 the prepared PDF carries the placeholder ratio of the legacy frame too', async () => {

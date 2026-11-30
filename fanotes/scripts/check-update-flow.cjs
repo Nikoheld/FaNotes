@@ -326,6 +326,22 @@ async function main() {
       manager.stop()
     }
 
+    // 4c. N1-UP3: a Windows full installer that installed a build failing its self-test cannot restore
+    // anything. The marker the helper writes is read as an honest fault, never as a rollback.
+    {
+      const profile = await createProfile('installed-fault')
+      const updates = path.join(profile.userData, 'updates')
+      await fsp.mkdir(updates, { recursive: true })
+      await fsp.writeFile(path.join(updates, 'install-result.json'), JSON.stringify({ ok: false, version: TARGET, fromVersion: BASE, mode: 'relaunch', reason: 'installed-self-test-failed', at: new Date().toISOString() }))
+      const faulty = profile.make(TARGET)
+      await faulty.start()
+      const faultState = faulty.getState()
+      assert.equal(faultState.installedFault?.version, TARGET)
+      assert.match(faultState.installedFault.message, /nicht wiederhergestellt/u)
+      assert.equal(faultState.rolledBack, null, 'Ohne echte Wiederherstellung darf nichts als zurückgesetzt gelten.')
+      faulty.stop()
+    }
+
     // 5. Launch: a fresh download never restarts the app; a package that is already verified does.
     {
       const profile = await createProfile('launch', { settings: { autoDownloadUpdates: true } })

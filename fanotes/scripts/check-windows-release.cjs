@@ -84,6 +84,9 @@ assert.deepEqual(WINDOWS_INSTALLER_ARGS, ['/S', '--updated'])
 assert.match(WINDOWS_DELTA_HELPER, /SHA256[\s\S]+fanotes-backup[\s\S]+Invoke-SelfTest[\s\S]+rolling back/u)
 assert.equal(WINDOWS_SWAP_HELPER, WINDOWS_DELTA_HELPER)
 assert.match(WINDOWS_INSTALLER_HELPER, /SHA256[\s\S]+'\/S','--updated'[\s\S]+Invoke-SelfTest/u)
+// N1-UP3: the installer path keeps no copy of the old files, so a failed self-test is reported as such, never as a restore.
+assert.match(WINDOWS_INSTALLER_HELPER, /Write-Result \$false 'installed-self-test-failed'/u)
+assert.doesNotMatch(WINDOWS_INSTALLER_HELPER, /Write-Result \$false 'self-test-failed'/u)
 for (const helper of [WINDOWS_SWAP_HELPER, WINDOWS_INSTALLER_HELPER]) {
   assert.match(helper, /install\.lock/u, 'Every Windows helper releases the install lock.')
   assert.match(helper, /\$Mode -eq 'relaunch'/u)

@@ -134,7 +134,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
         const doc = makeDoc(recovery.manifest, recovery.scenes)
         const saved = (() => { try { return JSON.parse(localStorage.getItem(`fanotes.writing.caret:${path}`) ?? 'null') as Pos | null } catch { return null } })()
         const next = new WritingController(makeDoc(project.manifest, project.scenes), writerId(), saved ? caret(saved) : undefined)
-        if (recovery.recovered || project.manifestChanged || recovery.manifest !== project.manifest) next.replaceDoc(doc, false)
+        if (recovery.recovered || recovery.retired || project.manifestChanged || recovery.manifest !== project.manifest) next.replaceDoc(doc, false)
         setController(next)
         if (recovery.recovered) setNotice(L(`${recovery.recovered} Szene(n) mit ungesicherten Änderungen aus der letzten Sitzung wiederhergestellt.`, `Restored unsaved changes in ${recovery.recovered} scene(s) from the last session.`))
         if (project.missing.length) setNotice(L(`${project.missing.length} Szene(n) sind noch nicht auf diesem Gerät (Sync läuft?). Sie werden nicht verändert.`, `${project.missing.length} scene(s) are not on this device yet (still syncing?). They are left untouched.`))
@@ -240,7 +240,7 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   const close = useCallback(async () => {
     if (controller) {
       try { localStorage.setItem(`fanotes.writing.caret:${path}`, JSON.stringify(controller.state.selection.head)) } catch { /* ignore */ }
-      await tools.flush(countBlocks(controller.state.doc.flow).words)
+      await tools.flush(countBlocks(controller.state.doc.flow).words, controller.foreignWords)
       if (!(await save())) {
         setNotice(L('Speichern fehlgeschlagen. Die Änderungen bleiben in diesem Fenster und im Notfallspeicher.', 'Saving failed. Your changes stay in this window and in the recovery journal.'))
         return
@@ -868,12 +868,15 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
     return out
   }, [slowDoc])
   const sceneWordsOf = useCallback((id: string) => sceneWords.get(id) ?? null, [sceneWords])
+  // Sampled with the throttled document, so the total and the foreign share move together.
+  const slowForeign = useMemo(() => controller?.foreignWords ?? 0, [controller, slowDoc])
   const tools = useStoryTools({
     host,
     path,
     files: storyFiles,
     writer,
     totalWords: slowDoc ? counts.words : null,
+    foreignWords: slowForeign,
     onWritten: (paths) => onSaved?.(paths),
     onError: (message) => setNotice(message),
   })
@@ -953,7 +956,11 @@ const spelling = found?.issue.category === 'spelling' ? found.issue : null
       setNotice(L(`Der jetzige Stand konnte nicht gesichert werden; nichts wurde geändert. (${error instanceof Error ? error.message : error})`, `The current state could not be saved; nothing was changed. (${error instanceof Error ? error.message : error})`))
       return
     }
-    const restored = restoreSnapshot(scene, compare.snapshot)
+    const markedElsewhere = new Set<string>()
+    for (const other of controller.state.doc.scenes.values()) {
+      if (other.id !== scene.id) for (const paragraph of other.paragraphs) if (!paragraph.deleted) for (const run of paragraph.runs) if (run.m?.cm) markedElsewhere.add(String(run.m.cm))
+    }
+    const restored = restoreSnapshot(scene, compare.snapshot, markedElsewhere)
     const nextDoc = withScene(controller.state.doc, restored)
     const st = controller.state
     controller.apply({ ...st, doc: nextDoc, selection: caret(clampPos(nextDoc, st.selection.head)) }, 'structure')
