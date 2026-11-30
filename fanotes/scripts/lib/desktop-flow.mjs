@@ -55,6 +55,7 @@ export const createProfile = (prefix, extraSettings = {}) => {
     userData: path.join(temporary, 'config', 'FaNotes'),
     downloads: path.join(temporary, 'downloads'),
     dialogs: path.join(temporary, 'dialogs.json'),
+    external: path.join(temporary, 'external-links.txt'),
   }
   for (const directory of [profile.home, profile.configHome, profile.runtime, profile.vault, profile.userData, profile.downloads]) fs.mkdirSync(directory, { recursive: true, mode: 0o700 })
   fs.writeFileSync(path.join(profile.userData, 'config.json'), `${JSON.stringify({
@@ -72,7 +73,7 @@ export const createProfile = (prefix, extraSettings = {}) => {
 export const launch = (profile, extraArgs = []) => {
   const port = 19_300 + Math.floor(Math.random() * 600)
   const child = spawn('xvfb-run', ['-a', '-s', '-screen 0 1440x1000x24', electronBinary, '-r', path.join(root, 'scripts', 'electron-test-stub.cjs'), root, `--remote-debugging-port=${port}`, '--no-sandbox', ...extraArgs], {
-    env: { ...process.env, HOME: profile.home, XDG_CONFIG_HOME: profile.configHome, XDG_RUNTIME_DIR: profile.runtime, FANOTES_TEST_DIALOGS: profile.dialogs, FANOTES_TEST_DIAG: '1' },
+    env: { ...process.env, HOME: profile.home, XDG_CONFIG_HOME: profile.configHome, XDG_RUNTIME_DIR: profile.runtime, FANOTES_TEST_DIALOGS: profile.dialogs, FANOTES_TEST_EXTERNAL: profile.external, FANOTES_TEST_DIAG: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   })

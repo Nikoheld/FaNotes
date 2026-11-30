@@ -62,6 +62,8 @@ import {
 } from '@codemirror/view'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
+import { isCodeBlockAt, linkOpening, openLinkAtCursor, openLinkFacet } from '../lib/cmLinkOpening'
+import { bareUrlsIn } from '../lib/hyperlinks'
 import { docFlags, primeDocFlags } from '../lib/cmDocFlags'
 import { TableWidget, flushTableEdits, focusTableCell, tableBlocksOf } from './markdownTableWidget'
 import { newTableText } from '../lib/markdownTable'
@@ -91,6 +93,7 @@ import {
 import { bindPaperNoteText } from '../lib/noteTextStay'
 import { buildTextMotionDiagnosticEvent, recordTextMotionDiagnostic } from '../lib/bugReport'
 import { revealDocumentLine } from '../lib/noteOutline'
+import { announcePaperCameraMoved } from '../lib/paperViewMemory'
 import { fenceIsOpen, isFenceLine, toggleTaskLine } from '../lib/noteEveryday'
 import { clientYFromTextAnchor, registerPaperTextAnchorProvider, textAnchorFromView } from '../lib/paperTextAnchor'
 import { minimalReplacement } from '../lib/textReplacement'
@@ -187,6 +190,8 @@ export type MarkdownEditorProps = {
   liveNote?: import('../lib/collab/liveNotes').LiveNote | null
   /** Vault path of the note: relative image paths resolve against its folder. */
   notePath?: string
+  /** Follows a clicked link (web address or note link). Read once on mount; without it links stay inert. */
+  onOpenLink?: (href: string) => void
 }
 
 export type MarkdownFormatAction =
@@ -220,6 +225,8 @@ export type MarkdownEditorHandle = {
   focus: () => void
   flushChanges: () => void
   revealLine: (line: number) => boolean
+  /** `revealLine`, and pans the paper so the line is near the top (a followed heading link). */
+  showLine: (line: number) => boolean
   /** 0-based line that sits at a client y (px, already divided by the sheet zoom by the caller); null without a view. */
   lineAtClientY: (clientY: number, zoom?: number) => number | null
   foldHeading: (line: number, collapsed: boolean) => boolean
@@ -738,7 +745,7 @@ class DetailsWidget extends WidgetType {
     this.root = createRoot(content)
     this.root.render(
       <Suspense fallback={<div className="cm-live-details-loading">Inhalt wird dargestellt …</div>}>
-        <LazyMarkdownPreview content={this.body} emptyMessage="Dieser Klappbereich ist leer." />
+        <LazyMarkdownPreview content={this.body} onOpenLink={view.state.facet(openLinkFacet) ?? undefined} emptyMessage="Dieser Klappbereich ist leer." />
       </Suspense>,
     )
     return shell
@@ -931,7 +938,7 @@ const buildLivePreviewDecorations = (view: EditorView) => {
       const to = from + match[0].length
       if (reserve(from, to)) replace(from, to, new MathWidget(match[1], false))
     }
-    for (const match of line.text.matchAll(/\[([^\]\n]+)\]\(([^)\n]+)\)/gu)) {
+    for (const match of line.text.matchAll(/\[([^\]\n]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)/gu)) {
       const from = match.index
       const to = from + match[0].length
       if (!reserve(from, to)) continue
@@ -948,6 +955,12 @@ const buildLivePreviewDecorations = (view: EditorView) => {
       replace(from, labelFrom)
       replace(labelFrom + label.length, to)
       mark(labelFrom, labelFrom + label.length, 'cm-live-link')
+    }
+    // Reserved before emphasis, so underscores inside an address stay visible.
+    if (view.state.facet(openLinkFacet) && !isCodeBlockAt(view.state, line.from)) {
+      for (const url of bareUrlsIn(line.text)) {
+        if (reserve(url.from, url.to)) mark(url.from, url.to, 'cm-live-link')
+      }
     }
     for (const match of line.text.matchAll(/(\*\*|__)(?=\S)(.+?\S)\1/gu)) {
       const from = match.index
@@ -1738,6 +1751,22 @@ const paperCaretLock = ViewPlugin.fromClass(class {
   }
 })
 
+/**
+ * On paper the editor does not scroll itself and CodeMirror's scroll requests are swallowed: the sheet's
+ * scroller has to be panned. A line outside the rendered window is placed by its estimated height.
+ */
+const showPositionOnPaper = (view: EditorView, position: number) => {
+  const scroller = view.dom.closest<HTMLElement>('.paper-view, .unified-note-view')
+  if (!scroller) return
+  const rendered = position >= view.viewport.from && position <= view.viewport.to
+  const node = rendered ? view.domAtPos(position).node : null
+  const line = (node instanceof Element ? node : node?.parentElement)?.closest('.cm-line')
+  const top = line ? line.getBoundingClientRect().top : view.documentTop + view.lineBlockAt(position).top * view.scaleY
+  scroller.scrollTop += top - scroller.getBoundingClientRect().top - scroller.clientHeight * 0.2
+  // The user asked for this spot: a remembered camera must not pull the sheet back.
+  announcePaperCameraMoved(scroller)
+}
+
 const paperScrollHandler = EditorView.scrollHandler.of((view, range) => (
   handlePaperEditorScroll(view, range)
 ))
@@ -1757,6 +1786,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   foldKey,
   liveNote = null,
   notePath = '',
+  onOpenLink,
 }: MarkdownEditorProps, forwardedRef) {
   const hostRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
@@ -1767,6 +1797,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
   foldKeyRef.current = foldKey
   const onLanguageDetectedRef = useRef(onLanguageDetected)
   const onEditActivityRef = useRef(onEditActivity)
+  const onOpenLinkRef = useRef(onOpenLink)
+  onOpenLinkRef.current = onOpenLink
   const changeSchedulerRef = useRef<TrailingValueScheduler<() => string> | null>(null)
   const lastEmittedContentRef = useRef<string | null>(null)
   const initialConfigurationAppliedRef = useRef(false)
@@ -1859,6 +1891,15 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         effects: EditorView.scrollIntoView(target.from, { y: 'start', yMargin: 48 }),
       })
       view.focus()
+      return true
+    },
+    showLine: (line) => {
+      const view = viewRef.current
+      const target = view ? revealDocumentLine(view.state.doc, line) : null
+      if (!view || !target) return false
+      view.dispatch({ selection: EditorSelection.cursor(target.from), effects: EditorView.scrollIntoView(target.from, { y: 'start', yMargin: 48 }) })
+      view.focus()
+      showPositionOnPaper(view, target.from)
       return true
     },
     getText: () => viewRef.current?.state.doc.toString() ?? null,
@@ -1989,6 +2030,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         highlightSelectionMatches(),
         search({ top: true, createPanel: createEditorFindPanel }),
         markdown({ extensions: [wikiLinkExtension] }),
+        openLinkFacet.of(onOpenLinkRef.current ? (href: string) => onOpenLinkRef.current?.(href) : null),
+        // Before the other handlers: a click on a link opens it instead of moving the caret.
+        onOpenLinkRef.current ? linkOpening : [],
         livePreview,
         tablePaste,
         bulkInsert,
@@ -2000,6 +2044,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           { key: 'Mod-i', preventDefault: true, run: (view) => applyMarkdownFormat(view, 'italic') },
           { key: 'Mod-k', preventDefault: true, run: (view) => applyMarkdownFormat(view, 'link') },
           { key: 'Mod-Enter', preventDefault: true, run: (view) => toggleTasksInView(view) },
+          { key: 'Alt-Enter', run: openLinkAtCursor },
           { key: 'ArrowDown', run: enterTableByArrow(1) },
           { key: 'ArrowUp', run: enterTableByArrow(-1) },
           indentWithTab,

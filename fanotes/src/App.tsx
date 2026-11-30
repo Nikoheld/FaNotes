@@ -226,6 +226,7 @@ import {
   type NoteLinkRecord,
   type NoteLinkStyleId,
 } from './lib/noteLink'
+import { headingLineForAnchor, pageFromAnchor, parseHyperlink, pdfPageLinkMarkdown, resolveNoteLinkPath } from './lib/hyperlinks'
 import {
   createSerialJobQueue,
   newNoteTextFieldId,
@@ -3732,6 +3733,55 @@ export default function App({ startupBootstrap }: AppProps) {
   const copyWikiLink = useCallback((path: string) => {
     void copyPlainText(wikiLinkForNote(path), 'Wiki-Link kopiert.')
   }, [copyPlainText, toast])
+
+  const copyPdfPageLink = useCallback((path: string, page: number) => {
+    const pageWord = getUiLocale().startsWith('de') ? 'S.' : 'p.'
+    void copyPlainText(pdfPageLinkMarkdown(path, page, pageWord), 'Link zur Seite kopiert.')
+  }, [copyPlainText])
+
+  /** Follows a link of a note, a text box or a PDF: web address, note, PDF page or heading. */
+  const openHyperlink = useCallback(async (href: string, sourcePath: string) => {
+    const link = parseHyperlink(href)
+    const failed = () => toast('Der Link konnte nicht geöffnet werden.', 'error')
+    if (!link) { failed(); return }
+    if (link.kind === 'external') {
+      await window.fanotes.openExternal(link.url).catch(failed)
+      return
+    }
+    const path = resolveNoteLinkPath(link.target, link.anchor, sourcePath, treeRef.current)
+    if (!path) { toast('Die verlinkte Notiz wurde nicht gefunden.', 'error'); return }
+    // A note that is already on screen stays in its column, so a script beside the notes only turns its page.
+    const onScreen = path === activePathRef.current || path === splitPathRef.current
+    if (!onScreen && !await openNote(path)) return
+    if (!link.anchor) return
+    if (isPdfNotePath(path)) {
+      const page = pageFromAnchor(link.anchor)
+      if (!page) return
+      const { requestPdfReveal } = await import('./lib/docSearch/reveal')
+      requestPdfReveal(path, page, '')
+      return
+    }
+    const session = vaultSessionGenerationRef.current
+    // The editor of a note that just opened mounts a moment later.
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      if (session !== vaultSessionGenerationRef.current) return
+      const editor = path === splitPathRef.current && path !== activePathRef.current ? splitEditorRef.current : editorRef.current
+      const text = editor?.getText()
+      if (editor && typeof text === 'string' && (onScreen || text === tabsRef.current.find((tab) => tab.path === path)?.content)) {
+        const line = headingLineForAnchor(text, link.anchor)
+        if (!line) return
+        // The first pan works with estimated line heights; the later ones land on the rendered line.
+        for (const wait of [0, 120, 400]) {
+          if (wait) await new Promise((resolve) => window.setTimeout(resolve, wait))
+          if (session !== vaultSessionGenerationRef.current) return
+          if (activePathRef.current !== path && splitPathRef.current !== path) return
+          editor.showLine(line)
+        }
+        return
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 100))
+    }
+  }, [openNote, toast])
 
   const insertStamp = useCallback((withTime: boolean) => {
     const path = commandNotePath()
@@ -7753,6 +7803,8 @@ export default function App({ startupBootstrap }: AppProps) {
       // The export dialog is pinned to its note: no tab or history switch while it is open.
       if (mod && event.key === 'Tab') { event.preventDefault(); if (!exportOpenRef.current) cycleTabs(event.shiftKey ? -1 : 1); return }
       if (event.altKey && !mod && !event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        // Already used, such as a PDF going back to the page a jump started on.
+        if (event.defaultPrevented) return
         const target = event.target as HTMLElement | null
         // Alt+←/→ inside a text field is word navigation on macOS; the history takes it everywhere else.
         if (target?.closest('textarea, input, [contenteditable="true"], .cm-editor') && window.fanotes.platform === 'darwin') return
@@ -8654,13 +8706,15 @@ export default function App({ startupBootstrap }: AppProps) {
                           sidePaperMm={clampPaperSquareMm(settings.paperSquareMm)}
                           textFields={noteTextFields}
                           onReplaceTextField={changeTextFieldText}
+                          onOpenUrl={isWeb ? undefined : (url) => { void openHyperlink(url, activeTab.path) }}
+                          onCopyPageLink={isWeb ? undefined : (page) => copyPdfPageLink(activeTab.path, page)}
                         />
                       </SafeBoundary>
                     </Suspense>
                   ) : (
                   <div className="editor-pane">
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} notePath={activeTab.path} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} notePath={activeTab.path} onOpenLink={isWeb ? undefined : (href) => { void openHyperlink(href, activeTab.path) }} />
                     </SafeBoundary>
                   </div>
                   )}
@@ -8749,6 +8803,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     onFocusHandled={clearTextFieldFocus}
                     onRemap={remapPlacedTextFields}
                     onSelectedChange={setSelectedTextFieldId}
+                    onOpenLink={isWeb ? undefined : (href) => { void openHyperlink(href, activeTab.path) }}
                   />
                   <StudyAnnotationLayer
                     path={activeTab.path}
@@ -8812,6 +8867,8 @@ export default function App({ startupBootstrap }: AppProps) {
                             inputDisabled={Boolean(tabHolds[splitTab.path])}
                             toolbarSlotId={SPLIT_PDF_TOOLBAR_SLOT_ID}
                             autoFit={false}
+                            onOpenUrl={isWeb ? undefined : (url) => { void openHyperlink(url, splitTab.path) }}
+                            onCopyPageLink={isWeb ? undefined : (page) => copyPdfPageLink(splitTab.path, page)}
                             quotes={readPdfMarks(splitTab.content)}
                             onMarkSelection={(quote, page) => {
                               const marks = addPdfMark(readPdfMarks(splitTab.content), { page, quote, kind: 'highlight' })
@@ -8837,6 +8894,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           onEditActivity={(activity) => recordEditActivityFor(splitTab.path, activity)}
                           foldKey={headingFoldKey(headingFoldScopeRef.current, splitTab.path)}
                           notePath={splitTab.path}
+                          onOpenLink={isWeb ? undefined : (href) => { void openHyperlink(href, splitTab.path) }}
                           settings={settings}
                           paperMode
                           readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path])}

@@ -1,4 +1,5 @@
 /** DOM helpers for the table editor: inline Markdown rendering of a cell and HTML table paste. */
+import { wikiLinkHref } from './hyperlinks'
 import { escapeTableCell, serializeTable, type TableAlign, type TableModel } from './markdownTable'
 
 export type InlineRenderContext = {
@@ -47,9 +48,11 @@ export function renderInlineMarkdown(raw: string, parent: HTMLElement, context: 
       context.math(math, match[3])
       parent.append(math)
     } else if (match[4] !== undefined) {
-      wrap('span', 'cm-live-link', match[5] || match[4])
+      wrap('span', 'cm-live-link', match[5] || match[4]).dataset.href = wikiLinkHref(match[4])
     } else if (match[6] !== undefined) {
-      wrap('span', 'cm-live-link', match[6]).title = match[7]
+      const link = wrap('span', 'cm-live-link', match[6])
+      link.title = match[7]
+      link.dataset.href = match[7]
     } else if (match[9] !== undefined) {
       wrap('strong', 'cm-live-strong', match[9])
     } else if (match[10] !== undefined) {

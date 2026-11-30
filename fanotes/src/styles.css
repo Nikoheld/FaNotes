@@ -2451,6 +2451,10 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   pointer-events: none;
 }
 .pdf-note-canvas-host { position: absolute; inset: 0; background: #fff; }
+/* Hyperlinks stored in the PDF: invisible until pointed at. */
+.pdf-note-page > .pdf-page-link { position: absolute; z-index: 3; margin: 0; padding: 0; border: 0; border-radius: 2px; background: transparent; cursor: pointer; }
+.pdf-note-page > .pdf-page-link:hover,
+.pdf-note-page > .pdf-page-link:focus-visible { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--accent) 70%, transparent); }
 .pdf-note-page canvas {
   display: block;
   position: absolute;
@@ -2867,6 +2871,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .cm-table th:focus, .cm-table td:focus { background: color-mix(in srgb, var(--accent) 11%, var(--panel-strong)); box-shadow: inset 0 0 0 2px var(--accent); }
 .cm-table .cm-live-code { padding: .05em .3em; border-radius: 4px; background: var(--bg-elevated, var(--panel)); font-family: var(--editor-font, monospace); font-size: .92em; }
 .cm-table .cm-live-link { color: var(--accent-readable, var(--accent)); text-decoration: underline; text-underline-offset: 2px; }
+.cm-links-open .cm-live-link { cursor: pointer; }
 .cm-table-toolbar-host { position: absolute; z-index: 6; left: 0; bottom: 100%; max-width: 100%; margin-bottom: 4px; opacity: 0; pointer-events: none; transition: opacity .12s ease; }
 .cm-table-shell:hover .cm-table-toolbar-host, .cm-table-shell:focus-within .cm-table-toolbar-host { opacity: 1; pointer-events: auto; }
 .cm-table-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; padding: 3px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--panel-strong); box-shadow: var(--shadow); }

@@ -11,6 +11,7 @@ import rehypeSanitize from 'rehype-sanitize'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import { markdownSanitizeSchema } from '../lib/markdownSanitizeSchema'
+import { wikiLinkHref } from '../lib/hyperlinks'
 import type { Nodes, Root } from 'hast'
 import { renderStudyBlockHtml } from '../lib/study/registry'
 import type { StudyKind } from '../lib/study/blocks'
@@ -102,10 +103,8 @@ function expandWikiLinks(content: string) {
         const [rawTarget, rawAlias] = raw.split('|', 2)
         const target = rawTarget.trim()
         const alias = (rawAlias?.trim() || target).replaceAll(']', '\\]')
-        const [note, anchor] = target.split('#', 2)
-        const markdownTarget = note.toLocaleLowerCase('de').endsWith('.md') ? note : `${note}.md`
-        const href = `${markdownTarget}${anchor ? `#${anchor}` : ''}`.replaceAll(')', '%29')
-        return `[${alias}](${href})`
+        // No extension is added: the opener finds the note or PDF the name means.
+        return `[${alias}](${wikiLinkHref(target)})`
       })
     }).join('')
   }).join('\n')
