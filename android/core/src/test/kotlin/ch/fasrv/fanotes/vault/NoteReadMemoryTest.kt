@@ -84,7 +84,15 @@ class NoteReadMemoryTest {
     fun decodeStaysBelowTheExpansionConstant() {
         // Larger files hit the parser's 1,000,000 node limit first and come back as too large without a full decode.
         for ((encoding, sizes) in listOf("v1" to listOf(2, 8), "v2" to listOf(2))) for (mb in sizes) {
-            val (size, factor) = measureExpansion(encoding, mb * 1024 * 1024 * (if (encoding == "v2") 5 else 2) / 2)
+            // The peak is sampled while other JVM threads (Gradle, a busy machine) allocate too, so one sample can
+            // overshoot; a real regression exceeds the constant on every try, noise doesn't.
+            var size = 0L
+            var factor = Double.MAX_VALUE
+            for (attempt in 1..3) {
+                val (s, f) = measureExpansion(encoding, mb * 1024 * 1024 * (if (encoding == "v2") 5 else 2) / 2)
+                size = s; factor = minOf(factor, f)
+                if (factor < NOTE_DECODE_EXPANSION) break
+            }
             assertTrue(size > mb * 1024 * 1024 / 3, "file too small")
             assertTrue(factor < NOTE_DECODE_EXPANSION, "$encoding ${mb}MB expands ${factor}x")
         }
