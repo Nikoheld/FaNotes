@@ -313,10 +313,12 @@ try {
   await runtime.start()
   await install('reader', ['notes:read', 'ui', 'storage', 'commands'])
   await install('writer', ['notes:write', 'network'], { networkHosts: ['api.example.com'] })
+  await install('calreader', ['notes:read', 'notes:write', 'calendar:read', 'homework:read'])
   assert.equal(runtime.getState().statuses.reader.state, 'running')
   assert.equal(runtime.getState().statuses.writer.state, 'running')
   const readerWorker = workers.find((w) => w.name === 'fanotes-addon:reader')
   const writerWorker = workers.find((w) => w.name === 'fanotes-addon:writer')
+  const calWorker = workers.find((w) => w.name === 'fanotes-addon:calreader')
   assert.ok(readerWorker && writerWorker)
   assert.equal(readerWorker.sent[0].t, 'init')
   assert.deepEqual(readerWorker.sent[0].addon.permissions, ['notes:read', 'ui', 'storage', 'commands'])
@@ -410,12 +412,48 @@ try {
   assert.deepEqual(events.map((m) => m.payload.name), ['note:opened'], 'only subscribed events reach the worker')
   assert.equal(writerWorker.sent.filter((m) => m.t === 'invoke' && m.kind === 'event').length, 0)
 
+  // N1-AD6: the calendar and homework stores are notes; notes:* must not reach them without the matching permission.
+  const storeSpellings = ['Kalender.md', 'kalender.md', 'KALENDER.MD', './Kalender.md', '/Kalender.md', '\\Kalender.md', 'Kalender.md.', 'Kalender.md ', 'Hausaufgaben.md', 'hausaufgaben.MD', './/Hausaufgaben.md']
+  for (const spelling of storeSpellings) {
+    const reply = await call(readerWorker, 'notes.read', spelling)
+    assert.equal(reply.ok, false, `notes.read ${JSON.stringify(spelling)} must be refused without calendar/homework permission`)
+    for (const [worker, method, extra] of [[writerWorker, 'notes.write', 'x'], [calWorker, 'notes.write', 'x'], [calWorker, 'notes.append', 'x']]) {
+      const refused = await call(worker, method, spelling, extra)
+      assert.equal(refused.ok, false, `${method} ${JSON.stringify(spelling)} must be refused`)
+      assert.ok(['E_PERMISSION', 'E_ARGS'].includes(refused.error.code), refused.error.code)
+    }
+  }
+  await fails(readerWorker, 'E_PERMISSION', 'notes.read', 'Kalender.md')
+  await fails(readerWorker, 'E_PERMISSION', 'notes.read', 'Hausaufgaben.md')
+  await fails(calWorker, 'E_ARGS', 'notes.read', '../Kalender.md')
+  await ok(calWorker, 'notes.read', 'Kalender.md')
+  await ok(calWorker, 'notes.read', 'kalender.MD')
+  await ok(calWorker, 'notes.read', 'Hausaufgaben.md')
+  await ok(readerWorker, 'notes.read', 'Sub/Kalender.md')
+  assert.equal(written.some(([path]) => /kalender|hausaufgaben/iu.test(path)), false, 'no store write reached the host')
+
   // Storage: isolated per add-on, bounded.
   await ok(readerWorker, 'storage.set', 'k', { n: 1 })
   assert.deepEqual(await ok(readerWorker, 'storage.get', 'k'), { n: 1 })
   assert.equal(await ok(readerWorker, 'storage.get', 'missing'), null)
   await fails(readerWorker, 'E_TOO_LARGE', 'storage.set', 'big', 'x'.repeat(protocol.ADDON_LIMITS.maxStorageBytes))
   assert.deepEqual(await ok(readerWorker, 'storage.keys'), ['k'])
+  {
+    // N1-AD7: one cap in UTF-8 bytes. 400k euro signs are 400k chars but 1.2 MB, over the cap in both renderer and main.
+    await fails(readerWorker, 'E_TOO_LARGE', 'storage.set', 'wide', '€'.repeat(400_000))
+    assert.equal(await ok(readerWorker, 'storage.get', 'wide'), null, 'a rejected value never enters the cache')
+    const addonsCjs = createRequire(import.meta.url)('../electron/addons.cjs')
+    assert.equal(addonsCjs.MAX_DATA_BYTES, protocol.ADDON_LIMITS.maxStorageBytes, 'renderer and main share one storage cap')
+    // A main-side rejection rejects the call and leaves the cache on the last value that reached the disk.
+    const baseWrite0 = port.writeData
+    port.writeData = async () => { throw new Error('main said no') }
+    await fails(readerWorker, 'E_HOST', 'storage.set', 'k', { n: 2 })
+    await fails(readerWorker, 'E_HOST', 'storage.set', 'fresh', 1)
+    port.writeData = baseWrite0
+    assert.deepEqual(await ok(readerWorker, 'storage.get', 'k'), { n: 1 }, 'the cache did not keep the rejected value')
+    assert.equal(await ok(readerWorker, 'storage.get', 'fresh'), null)
+    assert.deepEqual(await ok(readerWorker, 'storage.keys'), ['k'])
+  }
   await fails(writerWorker, 'E_PERMISSION', 'storage.get', 'k')
   assert.equal(JSON.parse(data.get('reader')).k.n, 1)
   assert.equal(data.has('writer'), false)
@@ -617,6 +655,30 @@ try {
     assert.deepEqual([...twin.ADDON_PERMISSIONS], [...manifest.ADDON_PERMISSIONS])
     assert.deepEqual([...twin.ADDON_CATEGORIES], [...manifest.ADDON_CATEGORIES])
     console.log('registry twin: in sync')
+  }
+
+  // N1-AD8: a slow response from an old source must not overwrite the newer source's index.
+  {
+    const { AddonIndexCache } = await server.ssrLoadModule('/src/lib/addons/indexCache.ts')
+    const sourceA = registry.parseAddonSource('github.com/alpha/addons')
+    const sourceB = registry.parseAddonSource('github.com/beta/addons')
+    const entryJson = (id) => JSON.stringify({ schema: 1, addons: [{ id, name: id, version: '1.0.0', description: 'd', author: 'a' }] })
+    let releaseA
+    const gateA = new Promise((resolve) => { releaseA = resolve })
+    const fetchText = async (url) => {
+      if (url.includes('/alpha/')) { await gateA; return entryJson('from-a') }
+      return entryJson('from-b')
+    }
+    const cache = new AddonIndexCache()
+    const loadA = cache.load(sourceA, fetchText)
+    const loadB = cache.load(sourceB, fetchText)
+    await loadB
+    releaseA()
+    await loadA
+    const state = cache.getState()
+    assert.equal(state.sourceLabel, sourceB.label)
+    assert.deepEqual(state.index.entries.map((e) => e.manifest.id), ['from-b'], 'the stale index of the old source is ignored')
+    assert.equal(state.loading, false)
   }
 
   console.log('check-addons ok')

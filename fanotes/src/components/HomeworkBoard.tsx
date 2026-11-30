@@ -7,8 +7,11 @@ import {
   Circle,
   ClipboardList,
   LoaderCircle,
+  Pencil,
   Plus,
+  SkipForward,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -29,6 +32,7 @@ import { CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, addMonths, isMissingNoteError 
 import { calendarMarkdownWithHomework } from '../lib/homeworkCalendar'
 import { bindHandGestures } from '../../../src/lib/handGestures'
 import { getUiLanguage } from '../i18n'
+import { nextDayFor, popHistory, pushHistory, quickDueDate, type QuickDue } from '../lib/calendarQol'
 
 export type HomeworkBoardProps = {
   subjects: string[]
@@ -97,6 +101,14 @@ const HOMEWORK_COPY = {
     saveError: 'Hausaufgaben konnten nicht gespeichert werden.',
     loadError: 'Hausaufgaben konnten nicht geladen werden.',
     unreadable: 'Hausaufgaben.md konnte nicht gelesen werden. Die Datei bleibt unverändert.',
+    undo: 'Rückgängig',
+    undoHint: 'Letzte Änderung rückgängig machen (Strg+Z)',
+    edit: 'Bearbeiten',
+    saveEdit: 'Speichern',
+    cancel: 'Abbrechen',
+    tomorrow: 'Morgen',
+    nextWeek: 'Nächste Woche',
+    postpone: 'Einen Tag später',
   },
   en: {
     aria: 'Homework and appointments',
@@ -156,6 +168,14 @@ const HOMEWORK_COPY = {
     saveError: 'Homework could not be saved.',
     loadError: 'Homework could not be loaded.',
     unreadable: 'Hausaufgaben.md could not be read. The file was left unchanged.',
+    undo: 'Undo',
+    undoHint: 'Undo the last change (Ctrl+Z)',
+    edit: 'Edit',
+    saveEdit: 'Save',
+    cancel: 'Cancel',
+    tomorrow: 'Tomorrow',
+    nextWeek: 'Next week',
+    postpone: 'One day later',
   },
 } as const
 
@@ -203,12 +223,34 @@ const formatDue = (task: HomeworkTask) => {
   return task.dueTime ? `${label} · ${task.dueTime}` : label
 }
 
+type HomeworkFilter = 'open' | 'homework' | 'appointment' | 'done' | 'all'
+const FILTERS: readonly HomeworkFilter[] = ['open', 'homework', 'appointment', 'done', 'all']
+const VIEWS: readonly ('list' | 'week' | 'month')[] = ['list', 'week', 'month']
+// The last filter and view are remembered per device; a blocked store just means the defaults.
+const readChoice = <T extends string>(name: string, allowed: readonly T[], fallback: T): T => {
+  try {
+    const value = window.localStorage.getItem(`fanotes.homework.${name}`)
+    return allowed.includes(value as T) ? (value as T) : fallback
+  } catch {
+    return fallback
+  }
+}
+const writeChoice = (name: string, value: string) => {
+  try { window.localStorage.setItem(`fanotes.homework.${name}`, value) } catch { /* ignore */ }
+}
+
 export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, onDocumentPersisted }: HomeworkBoardProps) {
   const [document, setDocument] = useState<HomeworkDocument>({ version: 1, tasks: [] })
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [filter, setFilter] = useState<'open' | 'homework' | 'appointment' | 'done' | 'all'>('open')
+  const [filter, setFilterState] = useState<HomeworkFilter>(() => readChoice('filter', FILTERS, 'open'))
+  const setFilter = (next: HomeworkFilter) => { setFilterState(next); writeChoice('filter', next) }
+  const titleRef = useRef<HTMLInputElement>(null)
+  const historyRef = useRef<HomeworkDocument[]>([])
+  const [undoCount, setUndoCount] = useState(0)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [draft, setDraft] = useState({ title: '', subject: '', dueDate: '', dueTime: '' })
   const [title, setTitle] = useState('')
   const [subject, setSubject] = useState('')
   const [dueDate, setDueDate] = useState('')
@@ -217,7 +259,8 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
   const [priority, setPriority] = useState<'normal' | 'high'>('normal')
   const [notes, setNotes] = useState('')
   const [showDone, setShowDone] = useState(false)
-  const [plannerView, setPlannerView] = useState<'list' | 'week' | 'month'>('list')
+  const [plannerView, setPlannerViewState] = useState<'list' | 'week' | 'month'>(() => readChoice('view', VIEWS, 'list'))
+  const setPlannerView = (next: 'list' | 'week' | 'month') => { setPlannerViewState(next); writeChoice('view', next) }
   const plannerViewRef = useRef(plannerView)
   plannerViewRef.current = plannerView
   const boardRef = useRef<HTMLElement>(null)
@@ -374,6 +417,40 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     return [...set].sort((left, right) => left.localeCompare(right, homeworkLocale()))
   }, [subjects, tasks])
 
+  /** Saves `next` and remembers `before` so Ctrl+Z / the Undo button can bring it back. */
+  const persistUndoable = async (before: HomeworkDocument, next: HomeworkDocument) => {
+    const previous = historyRef.current
+    historyRef.current = pushHistory(previous, before)
+    setUndoCount(historyRef.current.length)
+    const saved = await persist(next)
+    if (!saved) {
+      historyRef.current = previous
+      setUndoCount(previous.length)
+    }
+    return saved
+  }
+
+  const undo = useCallback(() => {
+    const { snapshot, rest } = popHistory(historyRef.current)
+    if (!snapshot) return
+    historyRef.current = rest
+    setUndoCount(rest.length)
+    setEditingId(null)
+    void persist(snapshot)
+  }, [persist])
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 'z') return
+      if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable="true"]')) return
+      if (!historyRef.current.length) return
+      event.preventDefault()
+      undo()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [undo])
+
   const addTask = async () => {
     const nextTitle = title.trim()
     if (!nextTitle) return
@@ -388,11 +465,12 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
     })
     const current = pendingDocumentRef.current ?? document
     const next = { ...current, version: 1 as const, tasks: [task, ...current.tasks] }
-    if (!await persist(next)) return
+    if (!await persistUndoable(current, next)) return
     setTitle('')
     setNotes('')
     setDueTime('')
     setPriority('normal')
+    titleRef.current?.focus()
   }
 
   const updateTask = async (id: string, patch: Partial<HomeworkTask>) => {
@@ -406,13 +484,25 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           : task
       )),
     }
-    await persist(next)
+    await persistUndoable(current, next)
   }
 
   const removeTask = async (id: string) => {
     const current = pendingDocumentRef.current ?? document
     const next = { ...current, version: 1 as const, tasks: current.tasks.filter((task) => task.id !== id) }
-    await persist(next)
+    await persistUndoable(current, next)
+  }
+
+  const startEdit = (task: HomeworkTask) => {
+    setEditingId(task.id)
+    setDraft({ title: task.title, subject: task.subject, dueDate: task.dueDate ?? '', dueTime: task.dueTime ?? '' })
+  }
+
+  const saveEdit = async (id: string) => {
+    const nextTitle = draft.title.trim()
+    if (!nextTitle) return
+    setEditingId(null)
+    await updateTask(id, { title: nextTitle, subject: draft.subject.trim(), dueDate: draft.dueDate || null, dueTime: draft.dueDate ? (draft.dueTime || null) : null })
   }
 
   const renderTask = (task: HomeworkTask) => {
@@ -431,7 +521,23 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
         >
           {task.done ? <CheckCircle2 size={18} /> : <Circle size={18} />}
         </button>
-        <div className="homework-card-body">
+        {editingId === task.id ? (
+          <form
+            className="homework-card-body homework-edit"
+            onSubmit={(event) => { event.preventDefault(); void saveEdit(task.id) }}
+            onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditingId(null) } }}
+          >
+            <input className="homework-edit-title" aria-label={homeworkText().taskLabel} value={draft.title} maxLength={240} autoFocus onFocus={(event) => event.currentTarget.select()} onChange={(event) => setDraft({ ...draft, title: event.target.value })} />
+            <div className="homework-edit-row">
+              <input aria-label={homeworkText().subject} list="homework-subjects" placeholder={homeworkText().subject} value={draft.subject} maxLength={80} onChange={(event) => setDraft({ ...draft, subject: event.target.value })} />
+              <input type="date" aria-label={homeworkText().date} value={draft.dueDate} onChange={(event) => setDraft({ ...draft, dueDate: event.target.value })} />
+              <input type="time" aria-label={homeworkText().time} value={draft.dueTime} onChange={(event) => setDraft({ ...draft, dueTime: event.target.value })} />
+              <button type="submit" className="homework-primary" disabled={!draft.title.trim()}>{homeworkText().saveEdit}</button>
+              <button type="button" className="homework-secondary" onClick={() => setEditingId(null)}>{homeworkText().cancel}</button>
+            </div>
+          </form>
+        ) : (
+        <div className="homework-card-body" onDoubleClick={() => startEdit(task)}>
           <header>
             <strong>{task.title}</strong>
             <span className="homework-kind">{task.kind === 'appointment' ? homeworkText().appointment : homeworkText().homework}</span>
@@ -446,14 +552,25 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           </div>
           {task.notes && <p>{task.notes}</p>}
         </div>
-        <button
-          type="button"
-          className="homework-delete"
-          aria-label={homeworkText().deleteEntry}
-          onClick={() => void removeTask(task.id)}
-        >
-          <Trash2 size={15} />
-        </button>
+        )}
+        <div className="homework-actions">
+          {!task.done && (
+            <button type="button" className="homework-delete homework-quick" aria-label={homeworkText().postpone} title={homeworkText().postpone} onClick={() => void updateTask(task.id, { dueDate: nextDayFor(task.dueDate) })}>
+              <SkipForward size={14} />
+            </button>
+          )}
+          <button type="button" className="homework-delete homework-quick" aria-label={homeworkText().edit} title={homeworkText().edit} onClick={() => startEdit(task)}>
+            <Pencil size={14} />
+          </button>
+          <button
+            type="button"
+            className="homework-delete"
+            aria-label={homeworkText().deleteEntry}
+            onClick={() => void removeTask(task.id)}
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
       </article>
     )
   }
@@ -548,6 +665,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
           <span className="homework-stat"><strong>{stats.today}</strong> {copy.todayStat}</span>
           <span className="homework-stat"><strong>{stats.appointments}</strong> {copy.appointmentsStat}</span>
           <span className="homework-stat"><strong>{stats.done}</strong> {copy.doneStat}</span>
+          {undoCount > 0 && <button type="button" className="homework-stat homework-undo" title={copy.undoHint} onClick={undo}><Undo2 size={12} /> {copy.undo}</button>}
           {saving && <span className="homework-stat is-saving"><LoaderCircle className="spin" size={12} /> {copy.saving}</span>}
         </div>
 
@@ -562,6 +680,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
             <label className="homework-field is-grow">
               <span>{copy.taskLabel}</span>
               <input
+                ref={titleRef}
                 value={title}
                 onChange={(event) => setTitle(event.target.value)}
                 placeholder={copy.taskPlaceholder}
@@ -594,6 +713,11 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
             <label className="homework-field">
               <span>{copy.date}</span>
               <input type="date" lang={homeworkLocale()} value={dueDate} onChange={(event) => setDueDate(event.target.value)} />
+              <span className="homework-chips">
+                {([['today', copy.today], ['tomorrow', copy.tomorrow], ['nextWeek', copy.nextWeek]] as [QuickDue, string][]).map(([id, label]) => (
+                  <button key={id} type="button" aria-pressed={dueDate === quickDueDate(id)} onClick={() => setDueDate(quickDueDate(id))}>{label}</button>
+                ))}
+              </span>
             </label>
             <label className="homework-field">
               <span>{copy.time}</span>
@@ -612,6 +736,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
             <textarea
               value={notes}
               onChange={(event) => setNotes(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); void addTask() } }}
               placeholder={copy.notesPlaceholder}
               rows={2}
               maxLength={4000}
@@ -810,7 +935,7 @@ const homeworkStyles = `
 .homework-bucket h2 em{min-width:18px;height:18px;display:inline-grid;place-items:center;border-radius:999px;color:var(--text-muted);background:color-mix(in srgb,var(--text) 8%,transparent);font-style:normal;font-size: 12px}
 .homework-linkish{margin-left:auto;border:0;background:transparent;color:var(--accent-readable);font-size: 12px;font-weight:700;text-transform:none;letter-spacing:0;cursor:pointer}
 .homework-cards{display:grid;gap:8px}
-.homework-card{display:grid;grid-template-columns:34px minmax(0,1fr) 34px;gap:4px;align-items:start;padding:10px;border:1px solid var(--border);border-radius:12px;background:color-mix(in srgb,var(--panel-strong) 90%,transparent)}
+.homework-card{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:4px;align-items:start;padding:10px;border:1px solid var(--border);border-radius:12px;background:color-mix(in srgb,var(--panel-strong) 90%,transparent)}
 .homework-card.is-overdue{border-color:color-mix(in srgb,var(--danger) 40%,var(--border));background:color-mix(in srgb,var(--danger) 6%,var(--panel-strong))}
 .homework-card.is-high{box-shadow:inset 3px 0 0 var(--warning)}
 .homework-card.is-appointment{box-shadow:inset 3px 0 0 var(--accent)}
@@ -821,6 +946,22 @@ const homeworkStyles = `
 .homework-delete{color:var(--text-muted)}
 .homework-delete:hover{color:var(--danger);background:color-mix(in srgb,var(--danger) 10%,transparent)}
 .homework-card-body{min-width:0;padding-top:4px}
+.homework-actions{display:flex;align-items:center}
+.homework-quick{opacity:0;transition:opacity .12s}
+.homework-card:hover .homework-quick,.homework-card:focus-within .homework-quick{opacity:1}
+@media(hover:none){.homework-quick{opacity:1}}
+.homework-edit{display:grid;gap:6px}
+.homework-edit input{min-width:0;padding:5px 8px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;font-size:12px}
+.homework-edit-title{font-size:13px!important;font-weight:700}
+.homework-edit-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.homework-edit-row input[list]{flex:1 1 120px}
+.homework-edit-row button{height:28px;padding:0 10px;border-radius:8px;font-size:12px}
+.homework-undo{display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:var(--text);font:inherit;font-size:12px}
+.homework-quick:hover{color:var(--accent-readable);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+.homework-undo:hover{border-color:var(--border-strong)}
+.homework-chips{display:flex;gap:4px;margin-top:4px;white-space:nowrap}
+.homework-chips button{height:22px;padding:0 8px;border:1px solid var(--border);border-radius:999px;background:transparent;color:var(--text-muted);font-size:12px;cursor:pointer}
+.homework-chips button[aria-pressed="true"]{border-color:var(--accent);color:var(--accent-readable);background:color-mix(in srgb,var(--accent) 12%,transparent)}
 .homework-card-body header{display:flex;align-items:center;gap:8px;margin-bottom:5px}
 .homework-card-body strong{min-width:0;flex:1;color:var(--text);font-size:13px;font-weight:700;line-height:1.3}
 .homework-kind{flex:0 0 auto;padding:2px 7px;border-radius:999px;color:var(--text-muted);background:color-mix(in srgb,var(--text) 7%,transparent);font-size: 12px;font-weight:800;letter-spacing:.05em;text-transform:uppercase}

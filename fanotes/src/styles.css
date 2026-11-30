@@ -1528,6 +1528,7 @@ html.is-suppress-chrome-select :is(.ribbon, .tabs-bar, .editor-toolbar, .pdf-not
   color: var(--text-muted);
 }
 .lw-draw-toolbar.is-docked-chrome .lw-draw-icon:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
+.lw-draw-toolbar.is-docked-chrome .lw-draw-icon.lw-danger:hover:not(:disabled) { color: var(--danger); }
 .lw-draw-toolbar.is-docked-chrome .lw-draw-icon.is-active { color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent); }
 .lw-draw-toolbar.is-docked-chrome .lw-view-controls {
   gap: 2px;
@@ -4023,7 +4024,7 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-now::before { content: ""; position: absolute; left: -4px; top: -3px; width: 8px; height: 8px; border-radius: 99px; background: var(--danger); }
 .cal-month-grid { flex: 1; min-height: 0; grid-template-rows: repeat(6, minmax(0, 1fr)); }
 .cal-month-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 4px; border-top: 1px solid var(--border); border-left: 1px solid var(--border); }
-.cal-month-cell > button { width: 24px; height: 24px; border: 0; border-radius: 99px; background: transparent; color: inherit; cursor: pointer; }
+.cal-month-cell > button:first-child { width: 24px; height: 24px; border: 0; border-radius: 99px; background: transparent; color: inherit; cursor: pointer; }
 .cal-agenda { overflow: auto; padding: 8px 16px 24px; }
 .cal-agenda section { display: flex; flex-direction: column; gap: 6px; margin-top: 16px; }
 .cal-agenda header { display: flex; align-items: center; justify-content: space-between; }
@@ -4032,6 +4033,16 @@ button.addon-status-item:hover { background: var(--panel-hover); color: var(--te
 .cal-agenda-item i { width: 8px; height: 8px; border-radius: 99px; }
 .cal-empty, .cal-status, .cal-error, .cal-loading { padding: 8px 14px; }
 .cal-error { color: var(--danger); }
+.cal-status { display: flex; align-items: center; gap: 10px; }
+.cal-undo { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font-size: 12px; cursor: pointer; }
+.cal-undo:hover { border-color: var(--border-strong); background: var(--panel-active); }
+.cal-more { align-self: flex-start; padding: 0 2px; border: 0; background: transparent; color: var(--text-muted); font-size: 12px; cursor: pointer; }
+.cal-more:hover { color: var(--accent-readable); text-decoration: underline; }
+.cal-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+label.cal-icon { position: relative; }
+.cal-primary, .cal-views button, .cal-today { white-space: nowrap; }
+.cal-toolbar h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.cal-toolbar h2 small { margin-left: 8px; }
 .cal-editor-backdrop { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(0, 0, 0, .28); z-index: 40; }
 .cal-editor { display: flex; flex-direction: column; gap: 10px; width: min(440px, calc(100vw - 32px)); padding: 16px; border: 1px solid var(--border); border-radius: 14px; background: var(--panel-strong); box-shadow: var(--shadow); }
 .cal-editor-title { font-size: 18px; font-weight: 650; }
@@ -5452,7 +5463,7 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .share-user-permission legend { padding: 0; margin-bottom: 4px; font-size: 12.5px; color: var(--text-muted); }
 .share-user-permission label { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; cursor: pointer; }
 .share-user-hint { font-size: 12.5px; color: var(--text-muted); margin: 6px 0; }
-.share-user-error { display: flex; align-items: center; gap: 5px; margin: 6px 0; font-size: 12.5px; color: var(--danger, #c0392b); }
+.share-user-error { display: flex; align-items: center; gap: 5px; margin: 6px 0; font-size: 12.5px; color: var(--danger); }
 .share-user-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
 .share-user-list li { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .share-user-list li > span { min-width: 0; overflow-wrap: anywhere; }
