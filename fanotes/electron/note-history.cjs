@@ -219,7 +219,113 @@ const pruneVaultHistory = async (vaultRoot, now = Date.now()) => {
   }
 }
 
+const toPosix = (value) => String(value).replace(/\\/gu, '/')
+
+const swapPrefix = (value, from, to) => (value === from ? to : `${to}${value.slice(from.length)}`)
+
+const readIndexPath = async (directory) => {
+  try {
+    const parsed = JSON.parse(await fsp.readFile(indexPath(directory), 'utf8'))
+    return typeof parsed?.path === 'string' ? toPosix(parsed.path) : ''
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * History folders that belong to `relativePath`: its own and, with `nested`, those of every note below it
+ * (a folder). Each hit is `{ name, directory, notePath }`; the folder name is the key of `notePath`.
+ */
+const historyFoldersFor = async (vaultRoot, relativePath, nested = false) => {
+  const from = toPosix(relativePath)
+  const found = new Map()
+  const own = snapshotDir(vaultRoot, from)
+  if (await fsp.stat(own).then((info) => info.isDirectory()).catch(() => false)) {
+    found.set(path.basename(own), { name: path.basename(own), directory: own, notePath: from })
+  }
+  if (nested) {
+    let names = []
+    try {
+      names = await fsp.readdir(historyRoot(vaultRoot), { withFileTypes: true })
+    } catch {
+      names = []
+    }
+    for (const entry of names) {
+      if (!entry.isDirectory() || found.has(entry.name)) continue
+      const directory = path.join(historyRoot(vaultRoot), entry.name)
+      const notePath = await readIndexPath(directory)
+      if (!notePath.startsWith(`${from}/`)) continue
+      // Only a folder whose name is the hash of its recorded path is ours to move.
+      if (historyFolderName(notePath) !== entry.name) continue
+      found.set(entry.name, { name: entry.name, directory, notePath })
+    }
+  }
+  return [...found.values()]
+}
+
+const rewriteIndexPath = async (directory, notePath) => {
+  const index = await readIndex(directory)
+  index.path = notePath
+  await writeIndex(directory, index)
+}
+
+/**
+ * Moves the version history along with a renamed or moved note (or every note of a folder).
+ * An existing history at the destination is never replaced. Returns the number of folders moved.
+ */
+const relocateNoteHistory = async (vaultRoot, fromPath, toPath, nested = false) => {
+  const from = toPosix(fromPath)
+  const to = toPosix(toPath)
+  if (from === to) return 0
+  let moved = 0
+  for (const item of await historyFoldersFor(vaultRoot, from, nested)) {
+    const nextPath = swapPrefix(item.notePath, from, to)
+    const destination = snapshotDir(vaultRoot, nextPath)
+    if (await fsp.stat(destination).then(() => true, () => false)) continue
+    try {
+      await renameWithRetry(item.directory, destination)
+      await rewriteIndexPath(destination, nextPath)
+      moved += 1
+    } catch (error) {
+      console.warn('FaNotes: Verlauf konnte nicht mit verschoben werden:', error?.message ?? error)
+    }
+  }
+  return moved
+}
+
+/** Copies the history of a note (or of every note of a folder) to the copy's path. Returns the folders copied. */
+const copyNoteHistory = async (vaultRoot, fromPath, toPath, nested = false) => {
+  const from = toPosix(fromPath)
+  const to = toPosix(toPath)
+  let copied = 0
+  for (const item of await historyFoldersFor(vaultRoot, from, nested)) {
+    const nextPath = swapPrefix(item.notePath, from, to)
+    const destination = snapshotDir(vaultRoot, nextPath)
+    if (await fsp.stat(destination).then(() => true, () => false)) continue
+    try {
+      await fsp.cp(item.directory, destination, { recursive: true, errorOnExist: true, force: false })
+      await rewriteIndexPath(destination, nextPath)
+      copied += 1
+    } catch (error) {
+      await fsp.rm(destination, { recursive: true, force: true }).catch(() => {})
+      console.warn('FaNotes: Verlauf konnte nicht kopiert werden:', error?.message ?? error)
+    }
+  }
+  return copied
+}
+
+/** Removes the history folders `historyFoldersFor` finds (after a trash snapshot kept them). */
+const removeNoteHistory = async (vaultRoot, relativePath, nested = false) => {
+  for (const item of await historyFoldersFor(vaultRoot, relativePath, nested)) {
+    await fsp.rm(item.directory, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
 module.exports = {
+  historyFoldersFor,
+  relocateNoteHistory,
+  copyNoteHistory,
+  removeNoteHistory,
   recordNoteHistorySnapshot,
   listNoteHistory,
   readNoteHistory,
