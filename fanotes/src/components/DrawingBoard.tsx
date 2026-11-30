@@ -147,6 +147,13 @@ import { appendLoopPoint, applyLasso, lassoSelectionAfter, loopIsDrawable, strok
 import { MarginTranscript } from './MarginTranscript'
 import { addPersonalWord } from '../lib/spellingSuggest'
 import { replaceTranscriptWord } from '../lib/marginTranscript'
+import {
+  bandStrokeIndexes,
+  hasUnpositionedTranscriptLines,
+  mergeTranscriptRun,
+  planTranscriptRun,
+  type TranscriptEntry,
+} from '../lib/transcriptUpdate'
 import { detectScribbleErase } from '../lib/scribbleErase'
 import { mayCommitStrokeToBitmap, mayWipeLiveInk, mayWipeLiveInkAfterRedraw } from '../lib/liveInkHandoff'
 import {
@@ -1060,10 +1067,11 @@ const selectionBetween = (start: Pick<StrokePoint, 'x' | 'y'>, end: Pick<StrokeP
 const strokeIntersectsSelection = (stroke: InkStroke, selection: SelectionRect) => {
   if (!stroke.points.length) return false
   const padding = Math.max(0.003, stroke.baseWidth / SOURCE_WIDTH / 2)
-  const left = Math.min(...stroke.points.map((point) => point.x)) - padding
-  const right = Math.max(...stroke.points.map((point) => point.x)) + padding
-  const top = Math.min(...stroke.points.map((point) => point.y)) - padding
-  const bottom = Math.max(...stroke.points.map((point) => point.y)) + padding
+  const extent = strokePointBounds(stroke.points)
+  const left = extent.minX - padding
+  const right = extent.maxX + padding
+  const top = extent.minY - padding
+  const bottom = extent.maxY + padding
   return right >= selection.x
     && left <= selection.x + selection.width
     && bottom >= selection.y
@@ -1193,6 +1201,12 @@ const inkEffectIds = new Set<InkEffect>(['solid', ...SPECIAL_INKS.map(({ id }) =
 const beautifyTestFlag = () => (window as unknown as { __beautifyTest?: boolean }).__beautifyTest === true
 const isHandwritingStroke = (stroke: InkStroke) => stroke.purpose !== 'art'
 const handwritingStrokes = (strokes: InkStroke[]) => strokes.filter(isHandwritingStroke)
+
+const strokeCenterY = (stroke: InkStroke) => {
+  if (!stroke.points.length) return 0
+  const bounds = strokePointBounds(stroke.points)
+  return (bounds.minY + bounds.maxY) / 2
+}
 
 const loadArtPreferences = () => {
   const fallback = { brush: 'fineliner' as ArtBrush, color: '#3478df', effect: 'solid' as InkEffect, width: 3, opacity: 1, symbolSize: 72, symbolRotation: 0, keepColor: false }
@@ -1578,8 +1592,9 @@ const median = (values: number[]) => {
 
 const isShortTapStroke = (stroke: InkStroke, sourceWidth: number, sourceHeight: number) => {
   if (!stroke.points.length) return false
-  const width = (Math.max(...stroke.points.map((point) => point.x)) - Math.min(...stroke.points.map((point) => point.x))) * sourceWidth
-  const height = (Math.max(...stroke.points.map((point) => point.y)) - Math.min(...stroke.points.map((point) => point.y))) * sourceHeight
+  const extent = strokePointBounds(stroke.points)
+  const width = (extent.maxX - extent.minX) * sourceWidth
+  const height = (extent.maxY - extent.minY) * sourceHeight
   const duration = (stroke.points.at(-1)?.t ?? 0) - (stroke.points[0]?.t ?? 0)
   return width <= 9 && height <= 9 && duration <= 320
 }
@@ -8999,18 +9014,35 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       resourcesRef.current = loaded
       const currentStrokeCount = currentHandwriting.length
       const previousStrokeCount = indexedStrokeCountRef.current
-      const appendOnly = !transcriptNeedsFullRebuildRef.current && currentStrokeCount >= previousStrokeCount
-      const recognitionStart = appendOnly && previousStrokeCount > 0
-        ? Math.max(0, previousStrokeCount - 24)
-        : currentStrokeCount > 360
-          ? currentStrokeCount - 240
-          : 0
-      const recognitionStrokes = snapshotStrokes(currentHandwriting.slice(recognitionStart))
+      const plan = planTranscriptRun({
+        strokeCount: currentStrokeCount,
+        previousStrokeCount,
+        needsFullRebuild: transcriptNeedsFullRebuildRef.current,
+        hasUnpositionedLines: hasUnpositionedTranscriptLines(searchTranscriptRef.current),
+      })
+      const strokeCenters = currentHandwriting.map(strokeCenterY)
+      // A band run reads every stroke of the page rows around the new ink, so
+      // the lines it replaces are re-read from all of their strokes.
+      const band = plan.mode === 'band' ? bandStrokeIndexes(strokeCenters, plan.recentStart) : null
+      if (band && !band.indexes.length) {
+        indexedStrokeCountRef.current = currentStrokeCount
+        transcriptNeedsFullRebuildRef.current = false
+        return
+      }
+      const recognitionStrokes = snapshotStrokes(
+        band ? band.indexes.map((index) => currentHandwriting[index]) : currentHandwriting,
+      )
       const chunks = backgroundRecognitionChunks(recognitionStrokes, sourceHeight)
       const textTokens: RecognitionToken[] = []
-      const textValues: string[] = []
-      const mathValues: string[] = []
+      const transcriptEntries: TranscriptEntry[] = []
       for (const chunk of chunks) {
+        const chunkY = chunk.reduce((sum, stroke) => sum + strokeCenterY(stroke), 0) / Math.max(1, chunk.length)
+        const addEntries = (value: string, polish: boolean) => {
+          for (const part of value.split('\n')) {
+            const text = polish ? polishRecognizedText(part, lineLanguage) : part
+            if (text.trim()) transcriptEntries.push({ y: chunkY, text })
+          }
+        }
         if (learningRun !== contextualLearningRunRef.current || document.hasFocus()) return
         await waitForBackgroundIdle()
         if (learningRun !== contextualLearningRunRef.current || document.hasFocus()) return
@@ -9079,16 +9111,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             // The classic local recognizer remains a bounded offline fallback.
           }
           if (neuralValue) {
-            textValues.push(neuralValue)
+            addEntries(neuralValue, true)
           } else if (automatic?.mode === 'math') {
             const mathValue = automatic.value.trim()
-            if (mathValue) mathValues.push(mathValue)
+            if (mathValue) addEntries(mathValue, false)
           } else {
             textTokens.push(...chunkTextTokens)
             const textValue = (automatic?.mode === 'text'
               ? automatic.value
               : recognitionEngine.recognizedSentence(chunkTextTokens)).trim()
-            if (textValue) textValues.push(textValue)
+            if (textValue) addEntries(textValue, true)
           }
         } else {
           const mathTokens = automatic?.mode === 'math'
@@ -9104,16 +9136,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           const mathValue = (automatic?.mode === 'math'
             ? automatic.value
             : recognitionEngine.recognizedLatex(mathTokens, loaded.layoutExamples)).trim()
-          if (mathValue) mathValues.push(mathValue)
+          if (mathValue) addEntries(mathValue, false)
         }
       }
       if (learningRun !== contextualLearningRunRef.current) return
-      const latestTranscript = [textValues.map((value) => polishRecognizedText(value, lineLanguage)).join('\n'), mathValues.join('\n')].filter(Boolean)
-      const replaceTranscript = !appendOnly && currentStrokeCount <= 360
-      searchTranscriptRef.current = [...new Set([
-        ...(replaceTranscript ? [] : searchTranscriptRef.current.split('\n').filter(Boolean)),
-        ...latestTranscript,
-      ])].slice(-2_000).join('\n')
+      searchTranscriptRef.current = mergeTranscriptRun({
+        existing: searchTranscriptRef.current,
+        fresh: transcriptEntries,
+        mode: plan.mode,
+        band: band ?? undefined,
+        pruneToStrokeYs: plan.prune ? strokeCenters : undefined,
+      })
       setMarginTranscript(searchTranscriptRef.current)
       transcriptUpdatedAtRef.current = new Date().toISOString()
       indexedStrokeCountRef.current = currentHandwriting.length
@@ -11712,8 +11745,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       {settings.marginTranscript !== false && inputActive && (
         <MarginTranscript
           transcript={marginTranscript}
-          onCorrect={(from, to) => {
-            searchTranscriptRef.current = replaceTranscriptWord(searchTranscriptRef.current, from, to)
+          onCorrect={(from, to, lineIndex, occurrence) => {
+            searchTranscriptRef.current = replaceTranscriptWord(searchTranscriptRef.current, from, to, lineIndex, occurrence)
             setMarginTranscript(searchTranscriptRef.current)
             addPersonalWord(to)
             setDirty(true)
