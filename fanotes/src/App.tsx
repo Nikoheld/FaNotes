@@ -39,6 +39,7 @@ import {
   ZoomIn,
   ZoomOut,
   Link2,
+  Share2,
   ListChecks,
   LoaderCircle,
   LayoutGrid,
@@ -270,11 +271,13 @@ import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, o
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform } from './defaults'
-import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, type ShareTextField } from './lib/sync/share'
+import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
 import { ShareUsernameDialog } from './components/ShareUsernameDialog'
+import { ShareLinkDialog, type ShareLinkDialogState } from './components/ShareLinkDialog'
+import { findRunningShare } from './lib/sync/shareUx'
 import { PaperStylePicker } from './components/PaperStylePicker'
 import { PaperView } from './components/PaperView'
 import { normalizePaperStyle } from './lib/paperStyles'
@@ -981,8 +984,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const openWorkRequestsOrBugReport = useCallback(() => { if (workRequestsAllowed) setWorkRequestsOpen(true); else setBugReportOpen(true) }, [workRequestsAllowed])
   const [settingsSection, setSettingsSection] = useState<SettingsSection | undefined>(undefined)
   const [shareWithUser, setShareWithUser] = useState<ShareWithUserTarget | null>(null)
-  const [shareLinkDialog, setShareLinkDialog] = useState<{ link: string; mode: 'copy' | 'live' | 'edit' } | null>(null)
-  const shareLinkInputRef = useRef<HTMLInputElement>(null)
+  const [shareLinkDialog, setShareLinkDialog] = useState<ShareLinkDialogState | null>(null)
   const shareInFlight = useRef(false)
   const shareEditRef = useRef<ShareEditClient | null>(null)
   // Notes a share join finished (share id, share path, vault path); a retry after a partial failure skips them. Pictures are not bound, so they are listed here.
@@ -5070,6 +5072,15 @@ export default function App({ startupBootstrap }: AppProps) {
         relativePath = converted.pdfPath
         if (converted.created) await refreshTree().catch(() => undefined)
       }
+      // A live or shared link follows the note by itself: sharing it again shows the running link instead of making a duplicate.
+      if (mode !== 'copy') {
+        const running = findRunningShare(parseShareDirectory(settingsRef.current.shareRecent), relativePath, mode, await currentShareVaultId().catch(() => null))
+        const followed = running && (mode === 'live' || publicShareLive.list().some((binding) => binding.shareId === running.id && !binding.stopped))
+        if (running && followed && await readShare({ id: running.id, port: createFetchSharePort(), origin: resolveShareOrigin() }).then(Boolean, () => false)) {
+          setShareLinkDialog({ link: running.link, mode, title: running.title, reused: true })
+          return
+        }
+      }
       const saved = await flushPendingEntry(relativePath)
       if (!saved) {
         toast('Die Notiz konnte nicht vollständig gespeichert werden.', 'error')
@@ -5101,7 +5112,7 @@ export default function App({ startupBootstrap }: AppProps) {
         directory: parseShareDirectory(settingsRef.current.shareRecent),
       })
       applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(published.directory) })
-      setShareLinkDialog({ link: published.record.link, mode: shareMode })
+      setShareLinkDialog({ link: published.record.link, mode: shareMode, title: published.record.title })
       if (shareMode === 'edit') void startOwnerLiveShare(published.payload, relativePath)
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Die Freigabe konnte nicht hochgeladen werden.', 'error')
@@ -5109,19 +5120,6 @@ export default function App({ startupBootstrap }: AppProps) {
       shareInFlight.current = false
     }
   }, [applySettings, flushPendingEntry, refreshTree, startOwnerLiveShare, toast])
-
-  useEffect(() => {
-    if (!shareLinkDialog) return
-    shareLinkInputRef.current?.focus()
-    shareLinkInputRef.current?.select()
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      setShareLinkDialog(null)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [shareLinkDialog])
 
   const shareFolders = useCallback(() => {
     const folders = ['']
@@ -5148,7 +5146,13 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       const payload = await readShare({ id, port: createFetchSharePort(), origin: resolveShareOrigin() })
       if (!payload || payload.mode !== 'edit') {
-        toast(payload ? 'Diese Freigabe kann nicht bearbeitet werden.' : 'Diese Freigabe gibt es nicht mehr.', 'info')
+        if (payload && !payload.stopped) {
+          // A view-only link (copy or live) cannot be joined: show it in the browser instead of a dead end.
+          toast('Diese Freigabe ist nur zum Ansehen. Sie wird im Browser geöffnet.', 'info')
+          void window.fanotes.openExternal(shareViewUrl(id, resolveShareOrigin())).catch(() => toast('Der Link konnte nicht geöffnet werden.', 'error'))
+          return
+        }
+        toast(payload ? 'Diese Freigabe wurde beendet.' : 'Diese Freigabe gibt es nicht mehr.', 'info')
         return
       }
       const identity = await requireShareUsername('join')
@@ -7108,6 +7112,7 @@ export default function App({ startupBootstrap }: AppProps) {
       { id: 'ui-zoom-out', label: 'Oberfläche verkleinern', detail: 'Gesamte Oberfläche, wird gemerkt', group: 'Ansicht', keywords: 'zoom kleiner schrift oberfläche interface', icon: <ZoomOut size={15} />, run: () => { void window.fanotes.uiZoom?.('out') } },
       { id: 'ui-zoom-reset', label: 'Oberfläche auf 100 % zurücksetzen', group: 'Ansicht', keywords: 'zoom zurücksetzen standard oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('reset') } },
     ] : []),
+    ...(isWeb ? [] : [{ id: 'share-links', label: 'Freigaben verwalten', detail: 'Meine Links ansehen, kopieren und beenden', group: 'FaNotes', keywords: 'teilen freigabe link share beenden kopieren', icon: <Share2 size={15} />, run: () => openSettings('share') }]),
     { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Ctrl ,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
     ...(syncApi && syncState.account ? [{ id: 'sync-now', label: 'Jetzt synchronisieren', detail: syncStatusLabel(syncState), group: 'FaNotes', keywords: 'sync synchronisieren cloud server geräte', icon: <Cloud size={15} />, run: () => { void syncEngine.syncNow('manual') } }] : []),
     ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Konto & Sync' : 'Anmelden & Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login profil benutzername username', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
@@ -8743,6 +8748,7 @@ export default function App({ startupBootstrap }: AppProps) {
               <div><h3 id="fanotes-share-join-title">In welchem Ordner soll die geteilte Datei liegen?</h3></div>
             </header>
             <div className="confirm-dialog-body">
+              <b className="share-link-title" data-i18n-ignore>{shareJoin.share.title}</b>
               {shareJoin.step === 'folder' && shareJoin.folders.map((folder) => (
                 <button
                   key={folder || 'root'}
@@ -8753,6 +8759,9 @@ export default function App({ startupBootstrap }: AppProps) {
                   {folder || 'Vault-Wurzel'}
                 </button>
               ))}
+            </div>
+            <div className="confirm-dialog-actions">
+              <button type="button" className="secondary-button" onClick={() => setShareJoin(null)}>Abbrechen</button>
             </div>
           </section>
         </div>
@@ -8780,22 +8789,12 @@ export default function App({ startupBootstrap }: AppProps) {
         />
       )}
       {shareLinkDialog && (
-        <div className="modal-backdrop confirm-backdrop" role="presentation" onPointerDown={(event) => { if (event.target === event.currentTarget) setShareLinkDialog(null) }}>
-          <section ref={shareLinkDialogRef} className="confirm-dialog share-link-dialog" role="dialog" aria-modal="true" aria-labelledby="fanotes-share-link-title" onPointerDown={(event) => event.stopPropagation()}>
-            <header className="confirm-dialog-header">
-              <span className="confirm-dialog-icon"><Link2 size={16} /></span>
-              <div><h3 id="fanotes-share-link-title">Die Freigabe wurde erstellt.</h3></div>
-            </header>
-            <div className="confirm-dialog-body">
-              <small>{shareLinkDialog.mode === 'live' ? 'Live' : shareLinkDialog.mode === 'edit' ? 'Gemeinsam' : 'Kopie'}</small>
-              <input ref={shareLinkInputRef} data-i18n-ignore readOnly value={shareLinkDialog.link} aria-label="Freigabe-Link" onFocus={(event) => event.currentTarget.select()} />
-            </div>
-            <div className="confirm-dialog-actions">
-              <button type="button" className="secondary-button" onClick={() => setShareLinkDialog(null)}>Schließen</button>
-              <button type="button" className="primary-button" onClick={() => { void copyPlainText(shareLinkDialog.link, 'Die Freigabe wurde erstellt.') }}>Kopieren</button>
-            </div>
-          </section>
-        </div>
+        <ShareLinkDialog
+          ref={shareLinkDialogRef}
+          state={shareLinkDialog}
+          onClose={() => setShareLinkDialog(null)}
+          onCopied={(copied) => { if (!copied) toast('Kopieren wurde vom Browser blockiert.', 'error') }}
+        />
       )}
       <ConfirmDialog
         open={Boolean(confirmRequest)}

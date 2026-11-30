@@ -12,6 +12,7 @@ on:
       - 'fanotes-site/sync-api.mjs'
       - 'fanotes/scripts/check-account-share.mjs'
       - 'fanotes/scripts/check-username.mjs'
+      - 'fanotes/scripts/check-qol-night-sharing.mjs'
       - 'fanotes/src/lib/username.ts'
       - 'fanotes-site/account-*.mjs'
       - 'fanotes/scripts/check-live-collab*.mjs'
@@ -86,6 +87,7 @@ jobs:
       - run: node scripts/check-sync-fuzz.mjs
       - run: node scripts/check-account-share.mjs
       - run: node scripts/check-username.mjs
+      - run: node scripts/check-qol-night-sharing.mjs
       - run: node scripts/check-live-collab.mjs
       - run: node scripts/check-live-collab-editor.mjs
       - run: node scripts/check-live-collab-ink.mjs
