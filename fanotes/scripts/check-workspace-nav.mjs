@@ -250,6 +250,27 @@ try {
   const board = readFileSync(new URL('../src/components/DrawingBoard.tsx', import.meta.url), 'utf8')
   assert.match(board, /onDirtyChange\?\.\(dirty && inkPagePersists\(/, 'a page with nothing to write never reports dirty to the host')
 
+  // Organisation round 2: pins and tag index follow or leave with their file.
+  const tags = { 'a.md': ['x'], 'dir/b.md': ['y'], 'dir/c.md': ['z'] }
+  assert.deepEqual(nav.remapPathKeys(tags, 'dir', 'other'), { 'a.md': ['x'], 'other/b.md': ['y'], 'other/c.md': ['z'] })
+  assert.equal(nav.remapPathKeys(tags, 'nope', 'x'), tags, 'nothing to remap keeps the object')
+  assert.deepEqual(nav.dropPathKeys(tags, 'dir'), { 'a.md': ['x'] })
+  assert.deepEqual(nav.dropPathKeys(tags, 'a.md'), { 'dir/b.md': ['y'], 'dir/c.md': ['z'] })
+  assert.equal(nav.dropPathKeys(tags, 'dir/b'), tags)
+  const pins = ['a.md', 'dir/b.md', 'open.md']
+  const none = new Set()
+  assert.deepEqual(nav.pinsAfterExternalRemoval(pins, ['a.md'], new Set(['dir/b.md', 'open.md']), none), ['dir/b.md', 'open.md'])
+  assert.deepEqual(nav.pinsAfterExternalRemoval(pins, ['dir'], new Set(['a.md', 'dir/b.md']), none), pins, 'a pin that still exists is never removed')
+  assert.deepEqual(nav.pinsAfterExternalRemoval(pins, ['a.md'], new Set(['dir/b.md', 'open.md']), new Set(['a.md'])), pins, 'an open tab keeps its pin')
+  assert.deepEqual(nav.pinsAfterExternalRemoval(pins, [], new Set(['a.md']), none, true), ['a.md'], 'a truncated list checks every pin')
+  assert.equal(nav.pinsAfterExternalRemoval(pins, [], new Set(), none), pins, 'nothing removed keeps the array')
+  assert.match(app, /const run = dailyNoteQueueRef\.current\.then\(\(\) => createDailyNoteNow\(when\)\)/, 'daily notes are created one after the other')
+  assert.match(app, /filePaths\(treeRef\.current\)\.has\(expectedPath\)/, 'the daily note check reads the newest tree')
+  assert.match(app, /inboxOpen \? noteContentFlushed\(inboxPath\)/, 'quick capture flushes an open Inbox first')
+  assert.match(app, /setTagIndex\(\(current\) => remapPathKeys\(current, from, to\)\)/, 'a rename remaps the tag index')
+  assert.match(app, /setTagIndex\(\(current\) => dropPathKeys\(current, path\)\)/, 'a delete drops the tag index')
+  assert.match(app, /pinsAfterExternalRemoval\(current, change\.removed/, 'the watcher prunes pins of vanished files')
+
   console.log('workspace-nav ok')
 } finally {
   await server.close()

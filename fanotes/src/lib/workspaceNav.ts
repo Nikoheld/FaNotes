@@ -93,6 +93,38 @@ export const remapPath = (path: string, from: string, to: string): string | null
   isSelfOrInside(path, from) ? `${to}${path.slice(from.length)}` : null
 )
 
+/** A path-keyed map after `from` was renamed/moved to `to`: keys inside it follow, the rest stays (the same object when nothing moves). */
+export const remapPathKeys = <T,>(map: Record<string, T>, from: string, to: string): Record<string, T> => {
+  if (!Object.keys(map).some((key) => isSelfOrInside(key, from))) return map
+  const next: Record<string, T> = {}
+  for (const [key, value] of Object.entries(map)) next[remapPath(key, from, to) ?? key] = value
+  return next
+}
+
+/** A path-keyed map without `path` and everything inside it (the same object when nothing goes). */
+export const dropPathKeys = <T,>(map: Record<string, T>, path: string): Record<string, T> => {
+  if (!Object.keys(map).some((key) => isSelfOrInside(key, path))) return map
+  return Object.fromEntries(Object.entries(map).filter(([key]) => !isSelfOrInside(key, path)))
+}
+
+/**
+ * Pins after the watcher saw files go away outside the app. Only a pin whose path is really gone from the fresh
+ * tree is dropped, and never one that is open in a tab (that note follows its file through the tab logic).
+ * With a truncated change list every pin is checked against the tree.
+ */
+export const pinsAfterExternalRemoval = (
+  pins: string[],
+  removed: string[],
+  present: ReadonlySet<string>,
+  openPaths: ReadonlySet<string>,
+  truncated = false,
+): string[] => {
+  const kept = pins.filter((pin) => (
+    present.has(pin) || openPaths.has(pin) || !(truncated || removed.some((path) => isSelfOrInside(pin, path)))
+  ))
+  return kept.length === pins.length ? pins : kept
+}
+
 export const folderSegments = (path: string) => path.split('/').filter(Boolean).slice(0, -1)
 
 /** Breadcrumb trail: each folder with the path that reveals it, then the note itself. */
