@@ -82,7 +82,18 @@ const runOnce = () => {
   const scrubbed = scrubSendDataLog({ at: 1, kind: 'error', noteId: '/home/anna/Notizen/Scheidung.md', message: "Error invoking remote method 'fanotes:write-file': Error: EACCES: permission denied, open '/home/anna/Notizen/.Scheidung.md.1.2'", where: 'index-abc123.js:42' })
   assert.doesNotMatch(JSON.stringify(scrubbed), /anna|Scheidung|Notizen|fanotes:write-file/u, 'no path, note name or channel leaves the device')
   assert.match(scrubbed.message, /EACCES/u, 'the generic error stays')
-  assert.match(scrubbed.noteId, /^n-[0-9a-f]+$/u)
+  assert.match(scrubbed.noteId, /^n-[0-9a-f]{12}$/u)
+  {
+    // N1-AD10: the id is keyed with a random salt; it is not the unkeyed djb2 of the path, and another salt gives another id.
+    const djb2 = (value) => { let hash = 5381; for (let i = 0; i < value.length; i += 1) hash = ((hash << 5) + hash + value.charCodeAt(i)) | 0; return (hash >>> 0).toString(16) }
+    assert.notEqual(scrubbed.noteId, `n-${djb2('/home/anna/Notizen/Scheidung.md')}`)
+    const { keyedNoteId, sha256HexSync } = await server.ssrLoadModule('/src/lib/noteIdHash.ts')
+    const { createHash } = await import('node:crypto')
+    for (const text of ['', 'abc', 'x'.repeat(55), 'x'.repeat(56), 'x'.repeat(64), 'Übung ä€😀'.repeat(20)]) assert.equal(sha256HexSync(text), createHash('sha256').update(text).digest('hex'), 'sha256 matches node')
+    assert.notEqual(keyedNoteId('a.md', 'salt-1'), keyedNoteId('a.md', 'salt-2'))
+    assert.equal(keyedNoteId('a.md', 'salt-1'), keyedNoteId('a.md', 'salt-1'))
+    assert.equal(scrubSendDataLog({ noteId: scrubbed.noteId }).noteId, scrubbed.noteId, 'an already keyed id is not hashed twice')
+  }
   assert.equal(scrubbed.noteId, scrubSendDataLog({ noteId: '/home/anna/Notizen/Scheidung.md' }).noteId, 'the same note keeps the same id')
   assert.equal(scrubbed.where, 'index-abc123.js:42')
   const built = buildSendDataPayload({ enabled: true, logs: [{ at: 1, kind: 'note', noteId: 'Privat/Befund.md' }] })

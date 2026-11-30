@@ -39,6 +39,8 @@ try {
     ['password: hunter2 and more words\nnext line ok', ['hunter2', 'more words']],
     ['token = abcdef ghi', ['abcdef']],
     ['mail anna@localhost bounced', ['anna', 'localhost']],
+    ['mail jürg.mü@example.com bounced', ['jürg', 'mü', 'example']],
+    ['mail 田中太郎@例え.jp bounced', ['田中太郎', '例え']],
     ['Authorization: Bearer abcdefghijklmnop1234567890', ['abcdefghijklmnop']],
     ['id 0123456789abcdef0123456789abcdef01234567', ['0123456789abcdef']],
     ['Mathe Notizen.md konnte nicht gespeichert werden', ['Mathe Notizen', '.md']],
