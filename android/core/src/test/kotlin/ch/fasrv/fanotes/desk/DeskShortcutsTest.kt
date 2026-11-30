@@ -18,6 +18,8 @@ class DeskShortcutsTest {
         assertEquals("split", deskShortcut(true, false, false, false, "\\"))
         assertEquals("split-swap", deskShortcut(true, true, false, false, "\\"))
         assertEquals("close-tab", deskShortcut(true, false, false, false, "w"))
+        assertEquals("close-all-tabs", deskShortcut(true, true, false, false, "w"))
+        assertEquals("new-note", deskShortcut(true, false, false, false, "n"))
         assertEquals("save", deskShortcut(true, false, false, false, "s"))
         assertEquals("palette", deskShortcut(true, false, false, false, "p"))
         assertEquals("vault-search", deskShortcut(true, true, false, false, "f"))

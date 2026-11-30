@@ -207,6 +207,12 @@ class WorkspaceNavTest {
         assertEquals(listOf("c"), tabsToClose(pinnedFirst, "a", "right"))
         assertEquals(emptyList(), tabsToClose(pinnedFirst, "c", "right"))
         assertEquals(emptyList(), tabsToClose(pinnedFirst, "zzz", "others"))
+        assertEquals(listOf("a", "c"), tabsToClose(pinnedFirst, "c", "all"))
+        assertEquals(listOf("a", "c"), tabsToClose(pinnedFirst, "zzz", "all"))
+        assertEquals("menu", noteTabMouseAction(secondary = true, tertiary = false, pinned = false))
+        assertEquals("close", noteTabMouseAction(secondary = false, tertiary = true, pinned = false))
+        assertEquals("none", noteTabMouseAction(secondary = false, tertiary = true, pinned = true))
+        assertNull(noteTabMouseAction(secondary = false, tertiary = false, pinned = false))
         var closed = emptyList<String>()
         repeat(CLOSED_TABS_LIMIT + 5) { index -> closed = rememberClosedTab(closed, "t$index") }
         assertEquals(CLOSED_TABS_LIMIT, closed.size)
