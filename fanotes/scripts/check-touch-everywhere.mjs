@@ -76,6 +76,15 @@ try {
       for (let i = 1; i <= steps; i += 1) { await touch('touchMove', x1 + ((x2 - x1) * i) / steps, y1 + ((y2 - y1) * i) / steps); await page.waitForTimeout(16) }
       await touch('touchEnd')
     },
+    // One finger through several corners without lifting.
+    async trace(corners, steps = 8) {
+      await touch('touchStart', ...corners[0])
+      for (let c = 1; c < corners.length; c += 1) {
+        const [[x1, y1], [x2, y2]] = [corners[c - 1], corners[c]]
+        for (let i = 1; i <= steps; i += 1) { await touch('touchMove', x1 + ((x2 - x1) * i) / steps, y1 + ((y2 - y1) * i) / steps); await page.waitForTimeout(16) }
+      }
+      await touch('touchEnd')
+    },
     async center(selector) {
       const locator = page.locator(selector).first()
       await locator.scrollIntoViewIfNeeded()
@@ -287,7 +296,9 @@ try {
 
   // Ink selection: finger lasso, move, and the four corner handles.
   await T.tapOn('button[title^="Frame handwriting"]'); await settle()
-  await T.drag(canvas.x - 260, canvas.y - 220, canvas.x + 160, canvas.y - 20, { steps: 15 }); await settle(600)
+  // A real loop around both strokes: a straight line only clipped one end of a stroke and missed it on slow runners.
+  const [left, top, right, bottom] = [canvas.x - 260, canvas.y - 220, canvas.x + 160, canvas.y - 20]
+  await T.trace([[left, top], [right, top], [right, bottom], [left, bottom], [left, top]]); await settle(600)
   const rect = () => page.locator('.lw-selection-rect').first().boundingBox()
   const r0 = await rect()
   assert.ok(r0 && r0.width > 20, 'a finger can frame ink')
