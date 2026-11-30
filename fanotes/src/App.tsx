@@ -4992,7 +4992,8 @@ export default function App({ startupBootstrap }: AppProps) {
     if (result?.ok) {
       lastHomeworkSecretRef.current = current.homeworkApiSecret
       const remembered = rememberPublishedHomeworkIds(nextDocument, nextDocument.tasks.map((task) => task.id))
-      if (JSON.stringify(remembered.publishedIds ?? []) !== JSON.stringify(nextDocument.publishedIds ?? [])) {
+      // The publish replaced the server list, so pending local-delete tombstones are confirmed and can go.
+      if (JSON.stringify(remembered.publishedIds ?? []) !== JSON.stringify(nextDocument.publishedIds ?? []) || nextDocument.deletedTasks?.length) {
         try {
           await window.fanotes.writeFile(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(remembered))
         } catch { /* ids are best-effort */ }
