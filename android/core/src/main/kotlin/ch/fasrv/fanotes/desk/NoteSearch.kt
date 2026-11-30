@@ -14,6 +14,8 @@ data class NoteSearchHit(
     val end: Int,
     val excerpt: String,
     val groups: List<String> = emptyList(),
+    /** The text this hit matched when it was found; null for a hit built by hand. Replace checks it first. */
+    val matched: String? = null,
 )
 
 /**
@@ -79,6 +81,13 @@ fun searchNoteText(
     else searchLiteral(content, unquoteSearchText(needleRaw), limit, options)
 }
 
+/** False when the hit lies outside [content] or the text under it is no longer what the search found. */
+fun noteHitStillMatches(content: String, hit: NoteSearchHit): Boolean {
+    if (hit.start < 0 || hit.end > content.length || hit.start > hit.end) return false
+    val matched = hit.matched ?: return true
+    return content.regionMatches(hit.start, matched, 0, matched.length) && matched.length == hit.end - hit.start
+}
+
 /** Replaces one find hit. An empty [replacement] deletes the match. */
 fun replaceNoteMatch(
     content: String,
@@ -86,7 +95,7 @@ fun replaceNoteMatch(
     replacement: String,
     regexp: Boolean = false,
 ): String {
-    if (hit.start < 0 || hit.end > content.length || hit.start > hit.end) return content
+    if (!noteHitStillMatches(content, hit)) return content
     return content.replaceRange(hit.start, hit.end, noteSearchInsert(replacement, hit, regexp))
 }
 
@@ -164,7 +173,7 @@ private fun searchLiteral(
             cursor = index + 1
             continue
         }
-        hits += NoteSearchHit(index, matchEnd, excerptAt(source, index, matchEnd))
+        hits += NoteSearchHit(index, matchEnd, excerptAt(source, index, matchEnd), matched = content.substring(index, matchEnd.coerceAtMost(content.length).coerceAtLeast(index)))
         cursor = (found.last + 1).coerceAtLeast(index + 1)
     }
     return hits
@@ -220,7 +229,7 @@ private fun collectRegexp(
         if (!options.wholeWord || isWholeWord(full, absStart, absEnd)) {
             val groups = ArrayList<String>(matcher.groupCount() + 1)
             for (group in 0..matcher.groupCount()) groups += matcher.group(group) ?: ""
-            hits += NoteSearchHit(absStart, absEnd, excerptAt(full, absStart, absEnd), groups)
+            hits += NoteSearchHit(absStart, absEnd, excerptAt(full, absStart, absEnd), groups, full.substring(absStart, absEnd))
         }
         cursor = next
     }

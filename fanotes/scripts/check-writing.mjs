@@ -1241,6 +1241,65 @@ try {
     assert.equal(marked(removed.doc).length, 0, 'no mark of the deleted comment is left in any scene')
   })
 
+  await test('N1-WR1: a scene split inside a comment range keeps ONE comment record (head scene owns it); the marks stay', () => {
+    let state = type(freshState(), 'Eins Zwei')
+    state = { ...state, selection: { anchor: { block: state.doc.flow[1].key, offset: 0 }, head: { block: state.doc.flow[1].key, offset: 9 } } }
+    const added = commands.addComment(state, 'Me', 'quer')
+    const cut = commands.splitScene({ ...added.state, selection: docMod.caret({ block: added.state.doc.flow[1].key, offset: 4 }) }, { titles: { scene: 'Szene', chapter: 'Kapitel' } })
+    const scenes = [...cut.doc.scenes.values()]
+    assert.equal(scenes.length, 2)
+    const holders = scenes.filter((scene) => scene.comments?.[added.id])
+    assert.equal(holders.length, 1, 'one record in total')
+    const markedIn = scenes.filter((scene) => scene.paragraphs.some((paragraph) => paragraph.runs.some((run) => run.m?.cm === added.id)))
+    assert.equal(markedIn.length, 2, 'both halves keep their marks (no text or mark is lost)')
+    assert.equal(holders[0].id, [...added.state.doc.scenes.keys()][0], 'the head scene owns the record')
+    // The comment still removes completely from any scene.
+    const removed = commands.resolveComment(cut, holders[0].id, added.id, true)
+    assert.equal([...removed.doc.scenes.values()].some((scene) => scene.paragraphs.some((paragraph) => paragraph.runs.some((run) => run.m?.cm === added.id))), false)
+  })
+
+  await test('N1-WR3: a scene removed before the autosave stays removed after a crash (journalled retirement)', async () => {
+    const { host } = memoryHost()
+    const path = '/vault/J3.story'
+    await storageMod.createProject(host, '/vault', { title: 'J3', language: 'de', deviceId: 'dev1' })
+    const { controller } = await openStory(host, path)
+    controller.apply(commands.insertText(controller.state, 'Vorher Nachher'), 'typing', 'x')
+    controller.select(docMod.caret({ block: paraBlocks(controller)[0].key, offset: 7 }))
+    controller.apply(commands.splitScene(controller.state, { titles: { scene: 'Szene', chapter: 'Kapitel' } }), 'structure')
+    assert.equal(await controller.save(storageMod.storageAdapter(host, path)), true)
+    const [keepId, goneId] = [...controller.state.doc.scenes.keys()]
+    const manifest = controller.state.doc.manifest
+    const dropNode = (nodes) => nodes.filter((node) => node.id !== goneId).map((node) => (node.children ? { ...node, children: dropNode(node.children) } : node))
+    const scenes = new Map(controller.state.doc.scenes)
+    scenes.delete(goneId)
+    controller.replaceDoc(docMod.makeDoc({ ...manifest, binder: dropNode(manifest.binder) }, scenes))
+    // The app dies before the 700 ms autosave: only the journal survives.
+    storageMod.writeJournal(path, controller.journal())
+    const reopened = await storageMod.loadProject(host, path, { recovered: 'x' })
+    const recovery = storageMod.recoverJournal(path, reopened)
+    const textOf = (scene) => scene.paragraphs.filter((paragraph) => !paragraph.deleted).map((paragraph) => runs.runsText(paragraph.runs)).join('')
+    assert.equal(textOf(recovery.scenes.get(goneId)), '', 'the removed scene does not come back with its text')
+    assert.match(textOf(recovery.scenes.get(keepId)), /Vorher/u, 'the kept scene is untouched')
+    // A journal that edited the scene after all (restored by undo) never has its text tombstoned.
+    const named = new Set(recovery.manifest.binder.flatMap(function walk(node) { return [node.id, ...(node.children ?? []).flatMap(walk)] }))
+    assert.equal(named.has(goneId), false)
+    storageMod.writeJournal(path, null)
+  })
+
+  await test('N1-WR2: the controller counts words absorbed from sync as foreign, typing as local', async () => {
+    const { host } = memoryHost()
+    const path = '/vault/J2.story'
+    await storageMod.createProject(host, '/vault', { title: 'J2', language: 'de', deviceId: 'dev1' })
+    const { controller } = await openStory(host, path)
+    controller.apply(commands.insertText(controller.state, 'eins zwei'), 'typing', 'x')
+    assert.equal(await controller.save(storageMod.storageAdapter(host, path)), true)
+    assert.equal(controller.foreignWords, 0, 'own typing is never foreign')
+    const scene = [...controller.state.doc.scenes.values()][0]
+    const remote = { ...scene, paragraphs: [...scene.paragraphs, { id: 'remote0001', key: 'z9', v: { tablet: 1 }, style: 'body', runs: [{ text: 'drei vier fünf' }] }] }
+    assert.equal(controller.absorb([remote], null), true)
+    assert.equal(controller.foreignWords, 3)
+  })
+
   await test('N1-WM5: a scene break separates a scene from the first scene of a following folder, and the other way round', () => {
     const created = defaults.newStory({ title: 'F', language: 'de', deviceId: 'dev1' })
     const mk = (id) => ({ ...created.scenes[0], id, paragraphs: [{ ...created.scenes[0].paragraphs[0], id: `p${id}`, runs: [{ text: id }] }] })
