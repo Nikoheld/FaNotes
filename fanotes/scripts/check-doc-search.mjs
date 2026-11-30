@@ -649,6 +649,36 @@ try {
     docSearch.osEnabled = false
     delete globalThis.window
   })
+  await test('OS search sync: a note deleted after an exclusion change still loses its sidecar', async () => {
+    const { docSearch } = await server.ssrLoadModule('/src/lib/docSearch/service.ts')
+    globalThis.window = { setTimeout: () => 1, clearTimeout: () => undefined, fanotes: {} }
+    const sent = []
+    window.fanotes.syncOsSearch = async (payload) => { sent.push(payload); return { changed: 0, total: 0 } }
+    const docs = [{ path: 'a.md', title: 'A', fingerprint: 'f1', status: 'indexed', ocrPages: 0, updatedAt: 1 }, { path: 'b.md', title: 'B', fingerprint: 'f1', status: 'indexed', ocrPages: 0, updatedAt: 1 }]
+    docSearch.indexer = { index: { listDocs: () => docs, unitsOf: () => [{ kind: 'note', source: 'text', text: 'x' }] } }
+    docSearch.latest = { state: 'idle', pending: 0 }
+    docSearch.osEnabled = true
+    docSearch.osExclusions = ''
+    docSearch.osSent.clear()
+    docSearch.osPruned = false
+    await docSearch.runOsSync()
+    assert.equal(docSearch.osPruned, true)
+    docSearch.setOsExclusions('Privat')
+    docs.splice(1, 1)
+    sent.length = 0
+    await docSearch.runOsSync()
+    const keep = sent.find((payload) => payload.keep)?.keep
+    assert.deepEqual(keep, ['a.md'], 'the keep list goes out so the main process drops the deleted note\'s sidecar')
+    docSearch.osEnabled = false
+    delete globalThis.window
+  })
+  await test('PDF find: the previous note\'s companion hits are cleared and a late read of another note is dropped', async () => {
+    const { readFileSync } = await import('node:fs')
+    const source = readFileSync(new URL('../src/components/usePdfFind.ts', import.meta.url), 'utf8')
+    assert.match(source, /companionRef\.current = \{ annotations: \[\], transcriptLines: \[\] \}\n\s+void readCompanionFind\(companionPath\)/u, 'reset before the read starts')
+    assert.match(source, /if \(optionsRef\.current\.path !== companionPath\) return/u, 'a read for another path is dropped')
+    assert.match(source, /companionRef\.current = \{ annotations: \[\], transcriptLines: \[\] \}\n\s+if \(openRef\.current\) close\(false\)/u, 'reset when the document changes')
+  })
 } finally {
   await server.close()
 }
