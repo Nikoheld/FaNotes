@@ -402,7 +402,7 @@ the PDF note they are converted to), handwriting-only `.famd` pages and pictures
   its `.famd` (with the text marks), so the marks are live like any text.
 - **Files** (`fanotes-site/share-files.mjs`). `PUT /api/v1/share/<id>/files/<sha256>` uploads the bytes once (the
   desktop asks with `HEAD` first); the server checks the hash, the type the note names (PDF, PNG, JPEG, WebP, GIF,
-  by their first bytes) and the caps: `FANOTES_SHARE_FILE_BYTES` (96 MB, the app's PDF cap) and
+  by their first bytes) and the caps: `FANOTES_SHARE_FILE_BYTES` (96 MB; the desktop app opens PDFs up to 512 MB, larger ones are not shared) and
   `FANOTES_SHARE_FILES_BYTES` per share (512 MB). Files live in `<share dir>/<id>.files/<hash>` (0600), are swept
   when no note names them and deleted with the share. `GET` serves a file to anyone holding the link (that is the
   membership of a link share, view or edit) only while a note of the share names it, as an attachment with its fixed

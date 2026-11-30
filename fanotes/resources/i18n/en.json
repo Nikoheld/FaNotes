@@ -1241,6 +1241,7 @@
   "Das PDF enthält aktive Inhalte, Formulare, externe Aktionen oder eingebettete Dateien.": "The PDF contains active content, forms, external actions or embedded files.",
   "Das PDF enthält keinen auslesbaren Text (z. B. ein Scan). Du kannst Aufträge von Hand hinzufügen.": "The PDF contains no readable text (e.g. a scan). You can add assignments by hand.",
   "Das PDF ist beschädigt oder nicht sicher lesbar.": "The PDF is damaged or cannot be safely read.",
+  "Das PDF ist größer als 512 MB und kann nicht geöffnet werden.": "The PDF is larger than 512 MB and cannot be opened.",
   "Das PDF konnte nicht als Notiz importiert werden.": "The PDF could not be imported as a note.",
   "Das PDF konnte nicht gefunden werden.": "The PDF could not be found.",
   "Das PDF konnte nicht gelesen werden. Es ist vielleicht beschädigt oder passwortgeschützt. Du kannst Aufträge von Hand hinzufügen.": "The PDF could not be read. It may be damaged or password-protected. You can add assignments by hand.",

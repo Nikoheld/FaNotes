@@ -327,4 +327,4 @@ function renderPdfPage(request) {
   return host.renderPdfPage(request)
 }
 
-module.exports = { createPdfiumHost, findExecutable, isPdfiumHostFailure, isPdfiumNotOpen, renderPdfPage }
+module.exports = { MAX_PAYLOAD_BYTES, createPdfiumHost, findExecutable, isPdfiumHostFailure, isPdfiumNotOpen, renderPdfPage }

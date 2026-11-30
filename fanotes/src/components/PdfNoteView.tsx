@@ -65,6 +65,7 @@ import { EMPTY_PDF_JUMP_HISTORY, pdfZoomPresetsWithin, recordPdfJump, stepPdfJum
 import { claimPreparingPdfDocument, returnPreparedPdfDocument, takePreparedPdfDocument } from '../lib/pdfPrepare'
 import { PDF_INKING_CLASS, PDF_TOOLBAR_SLOT_ID } from '../lib/pdfInkHit'
 import { pageNeedsLocalOcr, pdfByteStamp } from '../lib/pdfOcr'
+import { friendlyFileError } from '../lib/fileErrors'
 import { usePdfFind } from './usePdfFind'
 import type { NoteTextField } from '../lib/noteTextField'
 import { subscribePdfReveal } from '../lib/docSearch/reveal'
@@ -974,7 +975,7 @@ export function PdfNoteView({
         const message = reason instanceof Error ? reason.message : 'Das PDF konnte nicht geöffnet werden.'
         setError(/failed to fetch/iu.test(message)
           ? 'PDF konnte nicht gelesen werden. Bitte erneut importieren oder eine kleinere Datei wählen.'
-          : message)
+          : friendlyFileError(message, 'Das PDF konnte nicht geöffnet werden.'))
         setLoading(false)
       })
     }
