@@ -8,7 +8,13 @@ export type NoteBackupSnapshot = {
   notePath: string
   createdAt: string
   content: string
+  /** Optional short caption, e.g. the automatic copy taken before a restore. */
+  label?: string
 }
+
+export const NOTE_BACKUP_TOO_LARGE_MESSAGE = 'Die Notiz ist zu groß für ein Backup (mehr als 2 Millionen Zeichen). Es wurde kein Backup gespeichert.'
+export const NOTE_BACKUP_LABEL_MAX = 80
+export const NOTE_BACKUP_BEFORE_RESTORE_LABEL = 'Vor Wiederherstellung'
 
 export type NoteBackupPolicy = {
   visible: boolean
@@ -32,6 +38,10 @@ const sanitizeContent = (value: unknown) => {
   return value.length > NOTE_BACKUP_MAX_CHARS ? value.slice(0, NOTE_BACKUP_MAX_CHARS) : value
 }
 
+const sanitizeLabel = (value: unknown) => (
+  typeof value === 'string' ? value.replace(/[\u0000-\u001f]/gu, ' ').trim().slice(0, NOTE_BACKUP_LABEL_MAX) : ''
+)
+
 const sanitizeCreatedAt = (value: unknown) => {
   if (typeof value === 'string' && Number.isFinite(Date.parse(value))) return new Date(value).toISOString()
   return new Date().toISOString()
@@ -49,11 +59,13 @@ export const sanitizeNoteBackup = (value: unknown): NoteBackupSnapshot | null =>
   const notePath = sanitizePath(raw.notePath)
   if (!notePath) return null
   const id = typeof raw.id === 'string' && BACKUP_ID.test(raw.id) ? raw.id : newNoteBackupId()
+  const label = sanitizeLabel(raw.label)
   return {
     id,
     notePath,
     createdAt: sanitizeCreatedAt(raw.createdAt),
     content: sanitizeContent(raw.content),
+    ...(label ? { label } : {}),
   }
 }
 
@@ -76,6 +88,7 @@ export const serializeNoteBackups = (list: NoteBackupSnapshot[] | null | undefin
     notePath: snapshot.notePath,
     createdAt: snapshot.createdAt,
     content: snapshot.content,
+    ...(snapshot.label ? { label: snapshot.label } : {}),
   }))
 )
 
@@ -88,13 +101,18 @@ export const listNoteBackups = (list: unknown, notePath?: string) => {
 
 export const createNoteBackup = (
   list: unknown,
-  input: { notePath: string; content: string; id?: string; createdAt?: string },
+  input: { notePath: string; content: string; id?: string; createdAt?: string; label?: string },
 ): { list: NoteBackupSnapshot[]; snapshot: NoteBackupSnapshot } => {
+  // A truncated copy would later overwrite the longer note on restore: refuse instead.
+  if (typeof input.content === 'string' && input.content.length > NOTE_BACKUP_MAX_CHARS) {
+    throw new Error(NOTE_BACKUP_TOO_LARGE_MESSAGE)
+  }
   const snapshot = sanitizeNoteBackup({
     id: input.id,
     notePath: input.notePath,
     content: input.content,
     createdAt: input.createdAt,
+    label: input.label,
   })
   if (!snapshot) throw new Error('Das Backup konnte nicht erstellt werden.')
   const others = parseNoteBackups(list).filter((item) => item.id !== snapshot.id)
@@ -105,6 +123,22 @@ export const restoreNoteBackup = (list: unknown, id: unknown, notePath?: string)
   if (typeof id !== 'string' || !BACKUP_ID.test(id)) return null
   const snapshot = listNoteBackups(list, notePath).find((item) => item.id === id)
   return snapshot ? snapshot.content : null
+}
+
+/**
+ * Restore check against the note as it is now. A backup that sits exactly at the size cap may have been
+ * cut off by an older version; it never replaces a longer note.
+ */
+export const checkNoteBackupRestore = (
+  list: unknown,
+  id: unknown,
+  notePath: string | undefined,
+  currentContent: string,
+): { ok: true; content: string } | { ok: false; reason: 'missing' | 'truncated' } => {
+  const content = restoreNoteBackup(list, id, notePath)
+  if (content === null) return { ok: false, reason: 'missing' }
+  if (content.length >= NOTE_BACKUP_MAX_CHARS && currentContent.length > content.length) return { ok: false, reason: 'truncated' }
+  return { ok: true, content }
 }
 
 export const noteBackupControlPolicy = (experimentalOn: unknown, snapshotCount: unknown): NoteBackupPolicy => {

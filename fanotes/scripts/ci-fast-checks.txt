@@ -75,6 +75,7 @@ check-note-link-place.mjs
 check-note-link-remove.mjs
 check-note-link-style.mjs
 check-note-outline.mjs
+check-night-backups.mjs
 check-note-qol.mjs
 check-one-canvas.mjs
 check-page-stats.mjs
