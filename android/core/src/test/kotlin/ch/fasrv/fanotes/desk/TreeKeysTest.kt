@@ -50,4 +50,15 @@ class TreeKeysTest {
         assertEquals(TreeKeyAction.OPEN, applyTreeKey(tree, emptySet(), "Chemie.md", "open").action)
         assertEquals(emptySet(), applyTreeKey(tree, setOf("Schule"), "Schule", "open").expanded)
     }
+
+    @Test
+    fun typedLetterJumpsToNextVisibleRowAndWraps() {
+        val open = setOf("Schule")
+        assertEquals("Schule/Mathe.md", treeTypeAhead(tree, open, "Schule", 'm'))
+        assertEquals("Chemie.md", treeTypeAhead(tree, open, null, 'C'))
+        assertEquals("Schule", treeTypeAhead(tree, open, "Chemie.md", 's'))
+        assertEquals("Schule/Physik", treeTypeAhead(tree, open, "Schule/Mathe.md", 'p'))
+        assertNull(treeTypeAhead(tree, emptySet(), null, 'm'))
+        assertNull(treeTypeAhead(tree, open, null, ' '))
+    }
 }

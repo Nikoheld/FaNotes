@@ -79,3 +79,21 @@ private fun findTreeNode(nodes: List<TreeKeyNode>, path: String): TreeKeyNode? {
     }
     return null
 }
+
+/**
+ * Type-ahead in the tree: a letter or digit moves the focus to the next visible row whose name starts with it,
+ * starting after the focused row and wrapping around. Typing the same letter again steps through the matches.
+ * Returns null when no visible row matches (the focus then stays).
+ */
+fun treeTypeAhead(nodes: List<TreeKeyNode>, expanded: Set<String>, focus: String?, typed: Char): String? {
+    if (!typed.isLetterOrDigit()) return null
+    val visible = visibleTreePaths(nodes, expanded)
+    if (visible.isEmpty()) return null
+    val start = visible.indexOf(focus ?: "") + 1
+    for (step in 0 until visible.size) {
+        val path = visible[(start + step) % visible.size]
+        val name = path.substringAfterLast('/')
+        if (name.firstOrNull()?.equals(typed, ignoreCase = true) == true) return path
+    }
+    return null
+}
