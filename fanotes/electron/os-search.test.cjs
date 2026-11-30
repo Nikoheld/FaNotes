@@ -576,6 +576,11 @@ test('Windows: the NSIS installer writes and removes the same entries', () => {
   assert.match(installMacro, /SHChangeNotify/u)
   for (const key of windows.ownedKeys()) assert.ok(uninstallMacro.includes(`DeleteRegKey HKCU "${key.replace(/^HKCU\\/u, '')}"`), key)
   assert.match(uninstallMacro, /RMDir \/r "\$DOCUMENTS\\FaNotes Search"/u)
+  // N1-WI2: the relocated sidecar places go too, by exact folder name only
+  assert.match(uninstallMacro, /RMDir \/r "\$PROFILE\\FaNotes Search"/u)
+  assert.match(uninstallMacro, /RMDir \/r "\$APPDATA\\FaNotes\\os-search"/u)
+  const removed = uninstallMacro.split('\n').filter((line) => /^(RMDir|Delete)\b/u.test(line.trim())).map((line) => line.trim())
+  assert.deepEqual(removed, ['RMDir /r "$DOCUMENTS\\FaNotes Search"', 'RMDir /r "$PROFILE\\FaNotes Search"', 'RMDir /r "$APPDATA\\FaNotes\\os-search"'])
   // the per-user installer needs no elevation for any of it
   assert.ok(!/HKLM|HKCR/u.test(installMacro + uninstallMacro))
   // the NSIS file association is the only .fnsearch registration; electron-builder must not also claim it
@@ -835,4 +840,83 @@ test('system search: a reload reads only the sidecars that changed (a sync must 
   fs.rmSync(path.join(dir, fs.readdirSync(dir).find((name) => name.startsWith('two'))))
   assert.equal(cli.loadFolder(dir).length, 2)
   fs.rmSync(dir, { recursive: true, force: true })
+})
+
+// ── N1-WI1: only real 8.3 aliases are rejected ───────────────────────────────
+
+test('Windows: notes with ~<digit> in the name are valid; real 8.3 short-name aliases stay blocked (N1-WI1)', () => {
+  for (const ok of ['Plan~2 final.md', 'Ideas ~1 draft.md', 'a~1b.md', 'Mathe~3 Notizen.md', 'Longername~1.md']) {
+    assert.equal(core.validNotePath(ok, true), true, ok)
+  }
+  for (const bad of ['PROGRA~1.md', 'NOTES~2.MD', 'Sub/MATHE~1/Note.md', 'ABC~12.md', 'A~1.md', 'DOCUME~1/x.md', 'Sub~2/Note.md', 'x~1.y.md']) {
+    assert.equal(core.validNotePath(bad, true), false, bad)
+  }
+  // non-Windows never blocks them
+  assert.equal(core.validNotePath('PROGRA~1.md', false), true)
+})
+
+// ── N1-WI3: the vault id on Windows ──────────────────────────────────────────
+
+test('Windows: the vault id ignores path case; the old id still resolves links and exclusions (N1-WI3)', () => {
+  const ex = require('./vault-exclusions.cjs')
+  const upper = 'C:\\Users\\Anna\\Notes'
+  const lower = 'c:\\users\\anna\\notes'
+  assert.equal(ex.vaultKey(upper, 'win32'), ex.vaultKey(lower, 'win32'))
+  assert.notEqual(ex.vaultKey(upper, 'linux'), ex.vaultKey(lower, 'linux'))
+  assert.ok(ex.vaultKeys(upper, 'win32').length === 2)
+  // a list stored under the old (unfolded) id is found for either casing and moves to the new id on the next write
+  const legacy = ex.vaultKeys(upper, 'win32')[1]
+  const map = { [legacy]: { syncExcludedFolders: 'Private' } }
+  assert.equal(ex.applyFor(map, lower, {}, 'win32').syncExcludedFolders, '')
+  assert.equal(ex.applyFor(map, upper, {}, 'win32').syncExcludedFolders, 'Private')
+  const next = ex.recordFor(map, upper, { syncExcludedFolders: 'Private' }, 'win32')
+  assert.deepEqual(Object.keys(next), [ex.vaultKey(upper, 'win32')])
+})
+
+// ── N1-ES2: open links for notes in linked folders ───────────────────────────
+
+test('open links resolve notes in a linked folder and keep the escape guard (N1-ES2)', { skip: process.platform === 'win32' }, async () => {
+  const dir = tmp()
+  const vault = path.join(dir, 'vault')
+  const linked = path.join(dir, 'outside')
+  fs.mkdirSync(vault, { recursive: true })
+  fs.mkdirSync(path.join(linked, 'sub'), { recursive: true })
+  fs.writeFileSync(path.join(linked, 'sub', 'a.md'), 'x')
+  fs.writeFileSync(path.join(dir, 'secret.md'), 'x')
+  fs.symlinkSync(path.join(dir, 'secret.md'), path.join(linked, 'evil.md'))
+  const folderLocations = require('./folder-locations.cjs')
+  const map = { Linked: [linked] }
+  const locate = (root, logical) => folderLocations.resolveLocated({ vault: root, logical, map, expected: 'file' }).catch(() => null)
+  assert.equal(await core.resolveInsideVault(vault, 'Linked/sub/a.md', fsp), null, 'without locations the note is not inside the vault')
+  assert.equal(await core.resolveInsideVault(vault, 'Linked/sub/a.md', fsp, (logical) => locate(vault, logical)), fs.realpathSync(path.join(linked, 'sub', 'a.md')))
+  assert.equal(await core.resolveInsideVault(vault, 'Linked/evil.md', fsp, (logical) => locate(vault, logical)), null)
+  assert.equal(await core.resolveInsideVault(vault, 'Linked/nope.md', fsp, (logical) => locate(vault, logical)), null)
+})
+
+test('system search: when the place changes back, the folder at the relocated place is removed (N1-WI2)', { skip: process.platform === 'win32' }, async () => {
+  const dir = tmp()
+  const vault = path.join(dir, 'My Vault')
+  fs.mkdirSync(vault)
+  const userData = path.join(dir, 'ud')
+  const home = path.join(dir, 'home')
+  const cloudDocs = path.join(home, 'Dropbox', 'Documents')
+  const localDocs = path.join(home, 'Documents')
+  fs.mkdirSync(cloudDocs, { recursive: true })
+  fs.mkdirSync(localDocs, { recursive: true })
+  const unrelated = path.join(home, 'FaNotes Search', 'Other (12345678)')
+  const on = { osSearchEnabled: true }
+  const make = (documentsDir) => main.createOsSearch({ userData, documentsDir, dataHome: path.join(dir, 'data'), home, platform: 'linux', command: process.execPath, sourceDir: __dirname, runCommand: async () => {}, cloud: { env: {} } })
+  const first = make(cloudDocs)
+  await first.apply(on, vault)
+  await first.sync({ upserts: [doc('A/x.md', 'x', 'secret text')] }, on, vault)
+  const relocated = (await first.status(on, vault)).folder
+  assert.ok(relocated.startsWith(path.join(home, 'FaNotes Search')) && fs.readdirSync(relocated).length > 0)
+  fs.mkdirSync(unrelated, { recursive: true })
+  fs.writeFileSync(path.join(unrelated, 'keep.txt'), 'not ours')
+  // Dropbox goes away: Documents is local again, the relocated copy is removed, nothing else.
+  const second = make(localDocs)
+  await second.apply(on, vault)
+  assert.equal(fs.existsSync(relocated), false)
+  assert.equal(fs.readFileSync(path.join(unrelated, 'keep.txt'), 'utf8'), 'not ours')
+  assert.ok((await second.status(on, vault)).folder.startsWith(localDocs))
 })

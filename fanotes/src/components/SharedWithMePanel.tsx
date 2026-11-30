@@ -67,8 +67,8 @@ export function SharedWithMePanel({ onReveal, onOpen, toast }: Props) {
                 if (note) { onReveal(share.localRoot); onOpen(note) } else onReveal(share.localRoot)
               }} title={share.problem ?? undefined}>
                 <FolderOpen size={14} />
-                <span data-i18n-ignore>{share.name || 'Geteilte Freigabe ohne Titel'}</span>
-                <small data-i18n-ignore>{share.peer}{share.permission === 'edit' ? '' : ' · nur lesen'}</small>
+                <span data-i18n-ignore>{share.name || uiText('Geteilte Freigabe ohne Titel', 'Untitled share')}</span>
+                <small data-i18n-ignore>{share.peer}{share.permission === 'edit' ? '' : uiText(' · nur lesen', ' · read only')}</small>
               </button>
             </li>
           ))}
