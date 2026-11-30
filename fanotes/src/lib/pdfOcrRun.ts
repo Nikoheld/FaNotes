@@ -5,8 +5,11 @@
 
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import { enqueuePdfRender } from './pdfDocument'
+import { waitForQuietInput } from './inputQuiet'
 import {
+  PDF_OCR_MAX_PAGES,
   PDF_OCR_MAX_PAGE_CHARS,
+  pageNeedsLocalOcr,
   pdfOcrCacheUsable,
   pdfPagePlainText,
   pdfPagesNeedingOcr,
@@ -17,6 +20,8 @@ import {
 
 const OCR_TARGET_WIDTH = 1400
 const OCR_MAX_PIXELS = 4_000_000
+/** Pages whose text is read before the scan looks for input again. */
+const OCR_SCAN_SLICE = 8
 
 export type PdfOcrSignal = { cancelled: () => boolean }
 
@@ -59,6 +64,15 @@ export const transcribePdfOcrBitmap = async (
 }
 
 const recognizeLocalLine = async (pixels: Uint8ClampedArray, width: number, height: number) => {
+  // The desktop reads lines in its low-priority OCR process, away from the window.
+  const host = window.fanotes.recognizeIndexLine
+  if (host) {
+    try {
+      return await host({ pixels, width, height })
+    } catch {
+      // The host cannot run: this window's own worker reads the line.
+    }
+  }
   const { recognizeTrocrLine } = await import('./trocrClient')
   return recognizeTrocrLine(pixels, width, height)
 }
@@ -66,7 +80,7 @@ const recognizeLocalLine = async (pixels: Uint8ClampedArray, width: number, heig
 /**
  * Recognize pages that fail the text-layer test and remember the transcript
  * for this file size and byte stamp. A later open of the same bytes does not
- * run the model again.
+ * run the model again. All of it waits while the reader is busy with the app.
  */
 export const runLocalPdfOcr = async (input: {
   path: string
@@ -77,24 +91,8 @@ export const runLocalPdfOcr = async (input: {
   onPages: (pages: ReadonlyMap<number, string>) => void
   onState?: (running: boolean) => void
 }) => {
-  const collected: Array<{ page: number; text: string }> = []
-  const last = Math.min(input.pdf.numPages, 2000)
-  for (let page = 1; page <= last; page += 1) {
-    if (input.signal.cancelled()) return new Map<number, string>()
-    let pdfPage: PDFPageProxy | null = null
-    try {
-      pdfPage = await input.pdf.getPage(page)
-      const content = await pdfPage.getTextContent({ includeMarkedContent: true, disableNormalization: true })
-      collected.push({ page, text: pdfPagePlainText(content.items) })
-    } catch {
-      collected.push({ page, text: '' })
-    } finally {
-      pdfPage?.cleanup?.()
-    }
-  }
-  const needed = pdfPagesNeedingOcr(collected)
-  if (input.signal.cancelled() || needed.length === 0) return new Map<number, string>()
-
+  const cancelled = () => input.signal.cancelled()
+  // A stored transcript is searchable at once, before the pages are looked at again.
   let known = new Map<number, string>()
   try {
     const read = window.fanotes.readPdfOcr
@@ -105,7 +103,33 @@ export const runLocalPdfOcr = async (input: {
   } catch {
     known = new Map()
   }
-  input.onPages(known)
+  if (cancelled()) return new Map<number, string>()
+  if (known.size > 0) input.onPages(new Map(known))
+
+  const collected: Array<{ page: number; text: string }> = []
+  const last = Math.min(input.pdf.numPages, 2000)
+  let short = 0
+  // Only the first pages without text are recognized; once those are found the rest need no look.
+  for (let page = 1; page <= last && short < PDF_OCR_MAX_PAGES; page += 1) {
+    if ((page - 1) % OCR_SCAN_SLICE === 0) await waitForQuietInput(cancelled)
+    if (cancelled()) return new Map<number, string>()
+    let pdfPage: PDFPageProxy | null = null
+    let text = ''
+    try {
+      pdfPage = await input.pdf.getPage(page)
+      const content = await pdfPage.getTextContent({ includeMarkedContent: true, disableNormalization: true })
+      text = pdfPagePlainText(content.items)
+    } catch {
+      text = ''
+    } finally {
+      pdfPage?.cleanup?.()
+    }
+    collected.push({ page, text })
+    if (pageNeedsLocalOcr(text)) short += 1
+  }
+  const needed = pdfPagesNeedingOcr(collected)
+  if (cancelled() || needed.length === 0) return new Map<number, string>()
+  input.onPages(new Map(known))
   const missing = needed.filter((page) => !known.has(page))
   if (missing.length === 0 || input.signal.cancelled()) return known
   input.onState?.(true)
@@ -114,7 +138,10 @@ export const runLocalPdfOcr = async (input: {
   for (const pageNumber of missing) {
     if (input.signal.cancelled()) break
     let bitmap: Awaited<ReturnType<typeof renderPdfPageForOcr>> = null
+    await waitForQuietInput(cancelled)
+    if (cancelled()) break
     try {
+      // Lowest render lane: a page the reader is looking at goes first.
       bitmap = await enqueuePdfRender(async () => {
         const pdfPage = await input.pdf.getPage(pageNumber)
         try {
@@ -122,7 +149,7 @@ export const runLocalPdfOcr = async (input: {
         } finally {
           pdfPage.cleanup?.()
         }
-      })
+      }, 'thumbnail')
     } catch {
       known.set(pageNumber, '')
       added = true
@@ -135,7 +162,12 @@ export const runLocalPdfOcr = async (input: {
       continue
     }
     try {
-      const text = await transcribePdfOcrBitmap(bitmap.pixels, bitmap.width, bitmap.height, recognizeLocalLine)
+      const text = await transcribePdfOcrBitmap(bitmap.pixels, bitmap.width, bitmap.height, async (pixels, width, height) => {
+        await waitForQuietInput(cancelled)
+        // Leaves the page unfinished (and uncached) when the document is closed.
+        if (cancelled()) throw new Error('cancelled')
+        return recognizeLocalLine(pixels, width, height)
+      })
       if (input.signal.cancelled()) break
       known.set(pageNumber, text)
       added = true

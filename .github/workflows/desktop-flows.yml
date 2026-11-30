@@ -27,6 +27,7 @@ on:
       - 'fanotes/scripts/check-os-search-e2e.mjs'
       - 'fanotes/electron/os-search*.cjs'
       - 'fanotes/scripts/check-pdf-find.mjs'
+      - 'fanotes/scripts/check-large-pdf-perf.mjs'
       - 'fanotes/scripts/check-settings-nav-desktop.mjs'
       - 'fanotes/scripts/check-night-visual-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
@@ -120,6 +121,8 @@ jobs:
         run: npm run check:editor-find
       - name: PDF find unit checks (pattern validation, regex replace, replace all)
         run: npm run check:pdf-find
+      - name: Long PDF performance unit checks (recognition waits and stops early, zoom bitmaps, page re-renders)
+        run: npm run check:large-pdf-perf
       - name: PDF QoL unit checks (zoom presets, jump history, answer-box Tab order)
         run: npm run check:qol-night-pdf
       - name: PDF QoL in the real app (zoom menu, jump history, Space paging)
