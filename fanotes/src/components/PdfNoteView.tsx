@@ -732,7 +732,9 @@ export function PdfNoteView({
   textFields,
   onReplaceTextField,
 }: PdfNoteViewProps) {
-  const findFields = useMemo(() => (textFields ?? []).map((field) => ({ id: field.id, page: field.page, text: field.text, x: field.x, y: field.y })), [textFields])
+  // Boxes on hidden side pages are not on screen, so find and replace leave them alone.
+  const sideFieldsHidden = Boolean(onToggleSidePages) && !sidePages
+  const findFields = useMemo(() => (textFields ?? []).filter((field) => !(sideFieldsHidden && field.side)).map((field) => ({ id: field.id, page: field.page, text: field.text, x: field.x, y: field.y })), [sideFieldsHidden, textFields])
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)

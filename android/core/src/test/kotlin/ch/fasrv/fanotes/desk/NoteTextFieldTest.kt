@@ -247,6 +247,20 @@ class NoteTextFieldTest {
     }
 
     @Test
+    fun desktopsSidePageFlagSurvivesAndIsDroppedWhenAndroidMovesTheBox() {
+        val box = desktopBox("tf-side", "daneben", null) as JsonValue.Obj
+        box.put("side", JsonValue.Bool(true))
+        val fields = parseNoteTextFields(JsonValue.Arr(mutableListOf(box)))
+        assertTrue(fields.single().side)
+        assertTrue(noteTextFieldsJson(fields).stringify().contains("\"side\":true"))
+        assertTrue(patchNoteTextField(fields, "tf-side", text = "neu").single().side, "typing keeps the place")
+        val moved = patchNoteTextField(fields, "tf-side", x = 0.7).single()
+        assertFalse(moved.side)
+        assertFalse(noteTextFieldsJson(listOf(moved)).stringify().contains("\"side\":"))
+        assertFalse(sameNoteTextFieldContent(fields.single(), fields.single().copy(side = false)))
+    }
+
+    @Test
     fun aStampIsOnlyTakenWhenItIsAPositiveWholeTime() {
         fun parsed(stamp: JsonValue?) = parseNoteTextFields(JsonValue.Arr(mutableListOf(desktopBox("tf-x", "a", stamp)))).single()
         assertEquals(1731800000000L, parsed(jsonNumber(1731800000000.0)).updatedAt)

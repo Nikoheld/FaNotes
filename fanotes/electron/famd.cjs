@@ -73,6 +73,7 @@ function sanitizeNoteLink(value) {
     y: Number.isFinite(y) ? Math.min(1, Math.max(0, y)) : 0.5,
     style: isNoteLinkStyleId(value.style) ? value.style : 'symbol',
     label: label || stem,
+    ...(value.side === true ? { side: true } : {}),
     appearance: value.style === 'text' ? 'text' : value.style === 'symbol-text' ? 'symbol-text' : 'symbol',
   }
 }
@@ -161,6 +162,8 @@ function sanitizeNoteTextField(value) {
     ...(value.bold === true ? { bold: true } : {}),
     ...(updatedAt ? { updatedAt } : {}),
     ...(aspect !== null ? { aspect } : {}),
+    // On the blank side page of a PDF note ("Leere Seiten daneben").
+    ...(value.side === true ? { side: true } : {}),
   }
 }
 

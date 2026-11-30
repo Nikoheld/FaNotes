@@ -62,7 +62,7 @@ fun placeNewNoteLink(
 }
 
 fun restyleNoteLink(link: NoteLinkMark, style: String?): NoteLinkMark {
-    return sanitizeNoteLink(link.id, link.sourcePath, link.targetPath, link.page, link.x, link.y, style, link.label)
+    return sanitizeNoteLink(link.id, link.sourcePath, link.targetPath, link.page, link.x, link.y, style, link.label, link.side)
         ?: throw NoteLinkException("Der Verlinkungsstil ist ungültig.")
 }
 
@@ -81,7 +81,7 @@ fun noteLinkDeleteKey(pressed: Boolean, textEntryFocused: Boolean, linkSelected:
     pressed && linkSelected && !textEntryFocused
 
 fun removeNoteLink(links: List<NoteLinkMark>, id: String): List<NoteLinkMark> {
-    val list = links.mapNotNull { sanitizeNoteLink(it.id, it.sourcePath, it.targetPath, it.page, it.x, it.y, it.style, it.label) }
+    val list = links.mapNotNull { sanitizeNoteLink(it.id, it.sourcePath, it.targetPath, it.page, it.x, it.y, it.style, it.label, it.side) }
     val key = id.trim()
     if (key.isEmpty() || !NOTE_LINK_ID.matches(key)) throw NoteLinkException("Diese Verlinkung gibt es nicht.")
     val next = list.filter { it.id != key }
@@ -104,6 +104,7 @@ fun parseNoteLinks(array: JsonValue.Arr?): List<NoteLinkMark> {
             y = obj.double("y") ?: 0.5,
             style = obj.string("style"),
             label = obj.string("label"),
+            side = (obj.get("side") as? JsonValue.Bool)?.value == true,
         ) ?: continue
         if (link.id in seen) continue
         seen += link.id
@@ -147,6 +148,7 @@ private fun sanitizeNoteLink(
     y: Double,
     style: String?,
     label: String?,
+    side: Boolean = false,
 ): NoteLinkMark? {
     val source = sanitizePath(sourcePath)
     val target = sanitizePath(targetPath)
@@ -162,6 +164,7 @@ private fun sanitizeNoteLink(
         y = y.coerceIn(0.0, 1.0),
         style = safeStyle,
         label = sanitizeLabel(label, linkedNoteDefaultLabel(target)),
+        side = side,
     )
 }
 
