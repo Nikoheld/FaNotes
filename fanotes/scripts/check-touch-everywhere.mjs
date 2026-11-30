@@ -295,11 +295,29 @@ try {
   assert.equal(await page.locator('.file-tree__context-menu').count(), 0, 'no menu from a long press on the page')
 
   // Ink selection: finger lasso, move, and the four corner handles.
+  // What the page saw, printed when no selection appears.
+  await page.evaluate(() => {
+    window.__inkLog = []
+    for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click']) {
+      window.addEventListener(type, (e) => window.__inkLog.push(`${Math.round(e.timeStamp)} ${type} ${e.pointerType} ${e.pointerId} ${Math.round(e.clientX)},${Math.round(e.clientY)} ${String(e.target.getAttribute?.('title') ?? e.target.getAttribute?.('class')).slice(0, 40)}`), true)
+    }
+  })
+  const inkState = () => page.evaluate(() => JSON.stringify({
+    frameButtons: [...document.querySelectorAll('button[title^="Frame handwriting"]')].map((b) => `${b.getAttribute('aria-pressed')} disabled=${b.disabled}`),
+    canvas: document.querySelector('canvas.lw-tablet-canvas-live')?.getAttribute('aria-label'),
+    canvasBox: document.querySelector('canvas.lw-tablet-canvas-live')?.getBoundingClientRect(),
+    loop: document.querySelector('.lw-selection-loop polygon')?.getAttribute('points')?.slice(0, 200) ?? null,
+    notice: document.querySelector('.lw-draw-notice')?.textContent ?? null,
+    events: window.__inkLog,
+  }))
   await T.tapOn('button[title^="Frame handwriting"]'); await settle()
+  const afterTap = await inkState()
   // A real loop around both strokes: a straight line only clipped one end of a stroke and missed it on slow runners.
   const [left, top, right, bottom] = [canvas.x - 260, canvas.y - 220, canvas.x + 160, canvas.y - 20]
   await T.trace([[left, top], [right, top], [right, bottom], [left, bottom], [left, top]]); await settle(600)
   const rect = () => page.locator('.lw-selection-rect').first().boundingBox()
+  const framed = await page.locator('.lw-selection-rect').count()
+  if (!framed) console.log('no selection', JSON.stringify(pageErrors), '\nbefore the loop', afterTap, '\nafter the loop', await inkState(), '\ncanvas at the start', JSON.stringify(canvas))
   const r0 = await rect()
   assert.ok(r0 && r0.width > 20, 'a finger can frame ink')
   await T.drag(r0.x + r0.width / 2, r0.y + r0.height / 2, r0.x + r0.width / 2 + 60, r0.y + r0.height / 2 + 40, { steps: 10 }); await settle(500)
