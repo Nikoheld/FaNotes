@@ -29,6 +29,13 @@ export type NoteTextField = {
    * PDF page have none.
    */
   aspect?: number
+  /**
+   * PDF notes: the box sits on the blank side page of `page` ("Leere Seiten
+   * daneben"); x/y/width are fractions of that side page, which has the PDF
+   * page's size. Additive: a build that does not know it shows the box at the
+   * same spot of the PDF page.
+   */
+  side?: boolean
 }
 
 /** A deleted box. Kept in the payload next to `textFields`, never inside it. */
@@ -124,6 +131,7 @@ export const sanitizeNoteTextField = (value: unknown): NoteTextField | null => {
     ...(raw.bold === true ? { bold: true } : {}),
     ...(updatedAt ? { updatedAt } : {}),
     ...(aspect !== undefined ? { aspect } : {}),
+    ...(raw.side === true ? { side: true } : {}),
   }
 }
 
@@ -179,7 +187,7 @@ export const rememberNoteTextFieldFontSize = (size: number): void => {
 }
 
 /** Click point becomes the top-left of a new empty field, kept on the page. */
-export const placeNoteTextField = (point: { page: number; x: number; y: number; aspect?: number }): NoteTextField => {
+export const placeNoteTextField = (point: { page: number; x: number; y: number; aspect?: number; side?: boolean }): NoteTextField => {
   const width = DEFAULT_WIDTH
   const field = sanitizeNoteTextField({
     id: newNoteTextFieldId(),
@@ -191,6 +199,7 @@ export const placeNoteTextField = (point: { page: number; x: number; y: number; 
     text: '',
     updatedAt: Date.now(),
     aspect: point.aspect,
+    side: point.side,
   })
   if (!field) throw new Error('Das Textfeld konnte nicht gesetzt werden.')
   return field
@@ -200,7 +209,7 @@ export const placeNoteTextField = (point: { page: number; x: number; y: number; 
 export const patchNoteTextField = (
   fields: readonly NoteTextField[],
   id: string,
-  patch: Partial<Pick<NoteTextField, 'page' | 'x' | 'y' | 'width' | 'text' | 'fontSize' | 'aspect'>> & { color?: string | undefined; bold?: boolean | undefined },
+  patch: Partial<Pick<NoteTextField, 'page' | 'x' | 'y' | 'width' | 'text' | 'fontSize' | 'aspect' | 'side'>> & { color?: string | undefined; bold?: boolean | undefined },
   now: number = Date.now(),
 ): NoteTextField[] => {
   if (patch.fontSize !== undefined) rememberNoteTextFieldFontSize(patch.fontSize)
@@ -273,7 +282,8 @@ export const stepNoteTextFieldFontSize = (size: number, direction: 1 | -1): numb
   return sizes[Math.max(0, Math.min(sizes.length - 1, target))]
 }
 
-export type NoteTextFieldPageRect = { page: number; left: number; top: number; width: number; height: number }
+/** A PDF page (or, with `side`, the blank side page beside it) on screen. */
+export type NoteTextFieldPageRect = { page: number; side?: boolean; left: number; top: number; width: number; height: number }
 
 /**
  * Map a client point to a page fraction. A point outside every page (gutter,
@@ -283,7 +293,7 @@ export const noteTextFieldPointFromRects = (
   rects: readonly NoteTextFieldPageRect[],
   clientX: number,
   clientY: number,
-): { page: number; x: number; y: number } | null => {
+): { page: number; side?: boolean; x: number; y: number } | null => {
   let best: NoteTextFieldPageRect | null = null
   let bestDistance = Infinity
   for (const rect of rects) {
@@ -299,8 +309,56 @@ export const noteTextFieldPointFromRects = (
   if (!best) return null
   return {
     page: best.page,
+    ...(best.side ? { side: true } : {}),
     x: clampUnit((clientX - best.left) / best.width, 0),
     y: clampUnit((clientY - best.top) / best.height, 0),
+  }
+}
+
+/** Where inside a box the pointer took hold of it: pointer minus box origin, as fractions of the box's page. */
+export type NoteTextFieldGrab = { dx: number; dy: number; width: number }
+
+export const noteTextFieldGrab = (
+  rects: readonly NoteTextFieldPageRect[],
+  field: Pick<NoteTextField, 'page' | 'x' | 'y' | 'width' | 'side'>,
+  clientX: number,
+  clientY: number,
+): NoteTextFieldGrab | null => {
+  const own = rects.find((rect) => rect.page === field.page && Boolean(rect.side) === Boolean(field.side) && rect.width > 0 && rect.height > 0)
+  if (own) {
+    return { dx: (clientX - own.left) / own.width - field.x, dy: (clientY - own.top) / own.height - field.y, width: field.width }
+  }
+  const point = noteTextFieldPointFromRects(rects, clientX, clientY)
+  return point ? { dx: point.x - field.x, dy: point.y - field.y, width: field.width } : null
+}
+
+/**
+ * Where a dragged box goes. The page is the one under the box's top middle, not
+ * under the pointer: between a PDF page and its side page the box changes sides
+ * when most of it is over the other one, and the handle above a box at a page's
+ * top edge never pulls it to the page before. It always lands inside the width.
+ */
+export const noteTextFieldMoveTarget = (
+  rects: readonly NoteTextFieldPageRect[],
+  grab: NoteTextFieldGrab,
+  clientX: number,
+  clientY: number,
+): { page: number; side: boolean; x: number; y: number } | null => {
+  const under = noteTextFieldPointFromRects(rects, clientX, clientY)
+  if (!under) return null
+  const rectOf = (point: { page: number; side?: boolean }) => (
+    rects.find((rect) => rect.page === point.page && Boolean(rect.side) === Boolean(point.side) && rect.width > 0)!
+  )
+  const held = rectOf(under)
+  const middle = clientX + (grab.width / 2 - grab.dx) * held.width
+  const top = clientY - grab.dy * held.height
+  const target = noteTextFieldPointFromRects(rects, middle, top)!
+  const rect = rectOf(target)
+  return {
+    page: target.page,
+    side: Boolean(target.side),
+    x: Math.max(0, Math.min(1 - grab.width, (clientX - rect.left) / rect.width - grab.dx)),
+    y: Math.max(0, Math.min(0.97, target.y)),
   }
 }
 

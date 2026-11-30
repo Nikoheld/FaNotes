@@ -64,6 +64,31 @@ try {
   } else {
     const { chromium: browserType } = await import(pathToFileURL(playwrightEntry).href)
     const browser = await browserType.launch({ executablePath: chromium, args: ['--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage'] })
+    const url = `http://127.0.0.1:${server.httpServer.address().port}/?web`
+    // Through the first-run screen to an open note, and until the page stops loading. A cold dev server reloads the
+    // page whenever it has to bundle another dependency ("optimized dependencies changed"), which can bring the
+    // first-run screen back, so it is answered for as long as it keeps showing up.
+    const startApp = async (target) => {
+      let lastRequest = Date.now()
+      const seen = () => { lastRequest = Date.now() }
+      target.on('request', seen)
+      await target.goto(url, { waitUntil: 'domcontentloaded' })
+      const shown = (selector) => target.locator(selector).count().catch(() => 0)
+      const deadline = Date.now() + 180_000
+      while (Date.now() < deadline) {
+        await target.waitForTimeout(800)
+        if (await shown('.first-run-continue')) await target.locator('.first-run-continue').first().click({ timeout: 2_000 }).catch(() => {})
+        else if (Date.now() - lastRequest > 5_000 && await shown('.note-tab.active') && await shown('.cm-content')) {
+          target.off('request', seen)
+          return
+        }
+      }
+      assert.fail('the app did not get from its first start to an open note')
+    }
+    // A throwaway profile goes first and takes those reloads, so none of them lands in the middle of a checked step.
+    const warmContext = await browser.newContext({ viewport: { width: 1400, height: 900 }, locale: 'de-CH' })
+    await startApp(await warmContext.newPage())
+    await warmContext.close()
     const context = await browser.newContext({ viewport: { width: 1400, height: 900 }, hasTouch: true, locale: 'de-CH' })
     const page = await context.newPage()
     if (process.env.FANOTES_SPLIT_THROTTLE) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.FANOTES_SPLIT_THROTTLE) })
@@ -71,12 +96,7 @@ try {
     page.on('pageerror', (error) => pageErrors.push(String(error)))
     const settle = (ms) => page.waitForTimeout(ms)
     try {
-      await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/?web`, { waitUntil: 'domcontentloaded' })
-      await page.waitForSelector('.first-run-continue, button[aria-label="Neue Notiz"]', { timeout: 90_000 })
-      for (let step = 0; step < 6 && await page.locator('.first-run-continue').count(); step += 1) {
-        await page.locator('.first-run-continue').first().click()
-        await settle(800)
-      }
+      await startApp(page)
       const makeNote = async (word) => {
         // Startup restores the first note after the shell paints; a click before that does nothing.
         await page.waitForSelector('.note-tab.active', { timeout: 90_000 })

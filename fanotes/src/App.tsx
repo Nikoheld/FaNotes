@@ -4267,7 +4267,7 @@ export default function App({ startupBootstrap }: AppProps) {
     setTextFieldPlacing((current) => !current)
   }, [toast])
 
-  const placeTextFieldAt = useCallback((point: { page: number; x: number; y: number; aspect?: number }) => {
+  const placeTextFieldAt = useCallback((point: { page: number; x: number; y: number; aspect?: number; side?: boolean }) => {
     const path = activePathRef.current
     if (!path) return
     if (noteTextFieldsRef.current.length >= 200) {
@@ -4288,7 +4288,7 @@ export default function App({ startupBootstrap }: AppProps) {
     rememberNoteTextFields(path, patchNoteTextField(noteTextFieldsRef.current, id, { text }), false)
   }, [rememberNoteTextFields])
 
-  const changeTextFieldGeometry = useCallback((id: string, patch: { page?: number; x?: number; y?: number; width?: number; aspect?: number }, commit: boolean) => {
+  const changeTextFieldGeometry = useCallback((id: string, patch: { page?: number; x?: number; y?: number; width?: number; aspect?: number; side?: boolean }, commit: boolean) => {
     const path = activePathRef.current
     if (!path) return
     rememberNoteTextFields(path, patchNoteTextField(noteTextFieldsRef.current, id, patch), commit)
@@ -4345,7 +4345,7 @@ export default function App({ startupBootstrap }: AppProps) {
     await removePlacedNoteLink(selected)
   }, [removePlacedNoteLink, selectedNoteLinkId])
 
-  const placeNoteLinkAt = useCallback(async (point: { page: number; x: number; y: number }) => {
+  const placeNoteLinkAt = useCallback(async (point: { page: number; x: number; y: number; side?: boolean }) => {
     const sourcePath = activePathRef.current
     if (!sourcePath) return
     const session = vaultSessionGenerationRef.current
@@ -4368,6 +4368,7 @@ export default function App({ startupBootstrap }: AppProps) {
         page: point.page,
         x: point.x,
         y: point.y,
+        side: point.side,
         style: noteLinkStyle,
       }, { targetPath: created.relativePath })
       await persistNoteLinks(sourcePath, [...noteLinksRef.current, link])
@@ -8720,6 +8721,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     placing={noteLinkPlacing}
                     selectedId={selectedNoteLinkId}
                     pdf={isPdfActive}
+                    sidePages={pdfSide.available ? pdfSide.shown : undefined}
                     onPlace={(point) => void placeNoteLinkAt(point)}
                     onActivate={(link) => void followPlacedNoteLink(link)}
                     onSelect={(link) => {
@@ -8732,6 +8734,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     fields={noteTextFields}
                     placing={textFieldPlacing}
                     pdf={isPdfActive}
+                    sidePages={pdfSide.available ? pdfSide.shown : undefined}
                     focusId={textFieldFocusId}
                     onPlace={placeTextFieldAt}
                     onText={changeTextFieldText}

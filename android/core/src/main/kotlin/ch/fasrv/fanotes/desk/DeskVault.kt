@@ -1090,6 +1090,8 @@ data class NoteLinkMark(
     val page: Int = 1,
     val style: String = "symbol",
     val label: String = "",
+    /** Desktop placed the marker on the blank side page of [page]; Android shows it on the PDF page and keeps the flag. */
+    val side: Boolean = false,
 )
 
 fun parseNoteLinkMarks(payload: JsonValue.Obj?): List<NoteLinkMark> = parseNoteLinks(payload?.array("noteLinks"))
@@ -1105,7 +1107,7 @@ fun noteLinksJson(links: List<NoteLinkMark>): JsonValue.Arr = JsonValue.Arr(link
         "style" to jsonString(link.style),
         "label" to jsonString(link.label.ifBlank { linkedNoteDefaultLabel(link.targetPath) }),
         "appearance" to jsonString(noteLinkAppearanceToken(link.style)),
-    )
+    ).also { if (link.side) it.put("side", JsonValue.Bool(true)) }
 }.toMutableList())
 
 data class WorksheetBox(val id: String, val page: Int, val x: Double, val y: Double, val width: Double, val text: String, val fontSize: Double)

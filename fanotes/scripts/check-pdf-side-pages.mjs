@@ -28,6 +28,9 @@ const server = await createServer({
 })
 const side = await server.ssrLoadModule('/src/lib/pdfSidePages.ts')
 const famd = await server.ssrLoadModule('/src/lib/famd.ts')
+const textField = await server.ssrLoadModule('/src/lib/noteTextField.ts')
+const textMerge = await server.ssrLoadModule('/electron/noteTextFieldMerge.mjs')
+const noteLink = await server.ssrLoadModule('/src/lib/noteLink.ts')
 await server.close()
 
 const close = (actual, expected, label, tolerance = 1e-9) => {
@@ -239,7 +242,62 @@ for (const rotation of [0, 90, 180, 270]) {
   assert.match(view, /if \(!\(await beforeSideRelayout\(\)\)\) return/u, 'the turn waits for a saved board')
 }
 
-console.log('pdf side pages: format, famd round trip, legacy readers and frame checks passed')
+// 8. Text boxes (and the tables typed in them) move between a PDF page and its side page.
+{
+  // Two pairs: PDF pages on the left, side pages on the right, a 16 px gap both ways.
+  const rects = [1, 2].flatMap((page) => [false, true].map((onSide) => ({ page, side: onSide, left: onSide ? 516 : 0, top: (page - 1) * 716, width: 500, height: 700 })))
+  const box = { id: 'tf-a', page: 1, x: 0.2, y: 0.1, width: 0.32, fontSize: 16, text: '| a | b |\n| - | - |\n| 1 | 2 |', updatedAt: 1000 }
+  // The handle: above the top middle of the box.
+  const grab = textField.noteTextFieldGrab(rects, box, 0.2 * 500 + 80, 0.1 * 700 - 4)
+  close(grab.dx * 500, 80, 'grab x')
+  close(grab.dy * 700, -4, 'grab y')
+  const to = (x, y) => textField.noteTextFieldMoveTarget(rects, grab, x, y)
+  const across = to(516 + 0.4 * 500 + 80, 0.5 * 700 - 4)
+  assert.deepEqual([across.page, across.side], [1, true])
+  close(across.x, 0.4, 'side x')
+  close(across.y, 0.5, 'side y')
+  // The box changes sides when its middle does, and always lands fully on a page.
+  assert.equal(to(500 - 10, 100).side, false, 'middle still on the PDF page')
+  assert.equal(to(500 - 10, 100).x, 1 - box.width)
+  assert.deepEqual([to(530, 100).side, to(530, 100).x >= 0], [true, true], 'middle past the gap')
+  assert.deepEqual([to(600, 716 + 300).page, to(600, 716 + 300).side], [2, true], 'down to the next side page')
+  // A box at a page's top edge, held by the handle that sticks out above it, stays on its page.
+  const top = textField.noteTextFieldGrab(rects, { ...box, page: 2, y: 0, side: true }, 516 + 180, 716 - 9)
+  const still = textField.noteTextFieldMoveTarget(rects, top, 516 + 180, 716 - 9)
+  assert.deepEqual([still.page, still.side, still.y], [2, true, 0])
+  // Without side pages on screen nothing is ever on a side.
+  const plain = rects.filter((rect) => !rect.side)
+  assert.equal(textField.noteTextFieldMoveTarget(plain, grab, 900, 100).side, false)
+  assert.equal(textField.noteTextFieldPointFromRects(rects, 700, 100).side, true, 'a click places on the side page')
+
+  // The flag is saved, can be cleared, counts as a change and merges like a move.
+  const moved = textField.patchNoteTextField([box], 'tf-a', { page: 1, side: true, x: 0.2, y: 0.1 }, 2000)[0]
+  assert.deepEqual([moved.side, moved.updatedAt, moved.text], [true, 2000, box.text])
+  const back = textField.patchNoteTextField([moved], 'tf-a', { side: false }, 3000)[0]
+  assert.ok(!('side' in back), 'back on the PDF page no flag is stored')
+  assert.equal(textField.placeNoteTextField({ page: 2, x: 0.1, y: 0.1, side: true }).side, true)
+  assert.equal(textMerge.sameNoteTextFieldContent(box, moved), false)
+  const ops = textMerge.diffNoteTextFields([box], [moved], 2000)
+  assert.equal(textMerge.applyNoteTextFieldOps([box], [], ops, 2000).fields[0].side, true)
+  for (const reader of [famdMain, famd]) {
+    const text = reader.serializeFamd('', { ...reader.emptyFamdPayload(), textFields: [moved, { ...box, id: 'tf-b' }] }, 'v1')
+    assert.deepEqual(reader.parseFamd(text).payload.textFields.map((field) => field.side), [true, undefined])
+  }
+}
+
+// 9. Note links ("Verlinkung setzen") go onto side pages too.
+{
+  const link = noteLink.placeNewNoteLink({ sourcePath: 'Bio/Blatt.pdf', page: 2, side: true, x: 0.4, y: 0.3 }, { targetPath: 'Bio/Neu.md' })
+  assert.equal(link.side, true)
+  assert.equal(noteLink.restyleNoteLink(link, 'text').side, true)
+  assert.equal(noteLink.serializeNoteLinks([link])[0].side, true)
+  for (const reader of [famdMain, famd]) {
+    const text = reader.serializeFamd('', { ...reader.emptyFamdPayload(), noteLinks: [link] }, 'v1')
+    assert.equal(reader.parseFamd(text).payload.noteLinks[0].side, true)
+  }
+}
+
+console.log('pdf side pages: format, famd round trip, legacy readers, frame, text box and link checks passed')
 
 // ---- Part 2: the desktop app ------------------------------------------------
 
@@ -338,7 +396,8 @@ const stop = async (app, browser) => {
 }
 
 const openBlatt = async (page) => {
-  const row = page.locator('.file-tree__row', { hasText: 'Blatt' }).first()
+  // Not the note a link on the PDF created ("Blatt · Notiz").
+  const row = page.locator('.file-tree__row', { hasText: 'Blatt', hasNotText: 'Notiz' }).first()
   for (let attempt = 0; attempt < 3 && !(await row.isVisible().catch(() => false)); attempt += 1) {
     await page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Biologie' }).first().click()
     await row.waitFor({ state: 'visible', timeout: 4000 }).catch(() => {})
@@ -518,6 +577,65 @@ try {
   await settle(900)
   await keyboardOn()
 
+  // Text boxes: placed on a PDF page, dragged onto the blank page and back, hidden with the side pages.
+  const fieldsOnDisk = () => (fs.existsSync(companion) ? famdMain.parseFamd(fs.readFileSync(companion, 'utf8')).payload?.textFields ?? [] : [])
+  const fieldBox = () => page.locator('.note-text-field').first()
+  const dragFieldTo = async (target) => {
+    await fieldBox().hover()
+    const handle = await fieldBox().locator('.note-text-field-move').boundingBox()
+    const from = { x: handle.x + handle.width / 2, y: handle.y + handle.height / 2 }
+    const boxNow = await fieldBox().boundingBox()
+    // `target` is where the box's top left corner should end up.
+    await drag(from, { x: target.x + (from.x - boxNow.x), y: target.y + (from.y - boxNow.y) })
+  }
+  const inside = async (selector) => {
+    const [field, host] = await Promise.all([fieldBox().boundingBox(), page.locator(selector).boundingBox()])
+    return Boolean(field && host && field.x >= host.x - 2 && field.x + field.width <= host.x + host.width + 2 && field.y >= host.y - 2 && field.y < host.y + host.height)
+  }
+  await pdfPoint(1, 0.5, 0.5)
+  await page.locator('button[aria-label="Textfeld einfügen"]').first().click()
+  const start = await pdfPoint(1, 0.2, 0.2)
+  await page.mouse.click(start.x, start.y)
+  await settle(400)
+  await page.keyboard.type('| a | b |')
+  ok('a new text box lands on the PDF page', await waitFor(() => fieldsOnDisk().length === 1 && !fieldsOnDisk()[0].side) && await inside('[data-pdf-page="1"]'))
+  await dragFieldTo(await sidePoint(1, 0.3, 0.55))
+  ok('dragging moves the box onto the side page', await inside('[data-pdf-side-page="1"]'))
+  const movedField = () => fieldsOnDisk()[0]
+  ok('the side position is saved', await waitFor(() => movedField()?.side === true && movedField().page === 1 && Math.abs(movedField().x - 0.3) < 0.02 && Math.abs(movedField().y - 0.55) < 0.02), JSON.stringify(movedField()))
+  await page.locator('button[aria-label="Textfeld einfügen"]').first().click()
+  const sideStart = await sidePoint(2, 0.2, 0.15)
+  await page.mouse.click(sideStart.x, sideStart.y)
+  await settle(400)
+  await page.keyboard.type('neu')
+  ok('a text box can be placed straight on a side page', await waitFor(() => fieldsOnDisk().some((field) => field.text === 'neu' && field.side === true && field.page === 2)))
+  await page.keyboard.press('Escape')
+  await settle(500)
+  await toggleButton().click()
+  await settle(1500)
+  ok('side boxes are hidden with the side pages', (await page.locator('.note-text-field').count()) === 0 && fieldsOnDisk().filter((field) => field.side).length === 2)
+  await toggleButton().click()
+  await page.waitForSelector('[data-pdf-side-page="3"]', { timeout: 20_000 })
+  await settle(1500)
+  await sidePoint(1, 0.5, 0.5)
+  ok('they are back on their side pages', (await page.locator('.note-text-field').count()) === 2 && await inside('[data-pdf-side-page="1"]'))
+  await dragFieldTo(await pdfPoint(1, 0.1, 0.65))
+  ok('dragging back puts the box on the PDF page again', await inside('[data-pdf-page="1"]') && await waitFor(() => fieldsOnDisk().some((field) => field.text === '| a | b |' && !field.side && field.page === 1)), JSON.stringify(fieldsOnDisk()))
+  // Leave the box: while one is selected its formatting bar takes the toolbar's place.
+  await page.keyboard.press('Escape')
+  await settle(500)
+  // A note link set on a side page stays there.
+  await page.locator('button[aria-label="Verlinkung setzen"]').first().click()
+  const linkAt = await sidePoint(1, 0.6, 0.8)
+  await page.mouse.click(linkAt.x, linkAt.y)
+  const linksOnDisk = () => (fs.existsSync(companion) ? famdMain.parseFamd(fs.readFileSync(companion, 'utf8')).payload?.noteLinks ?? [] : [])
+  ok('a note link lands on the side page', await waitFor(() => linksOnDisk()[0]?.side === true && linksOnDisk()[0].page === 1 && Math.abs(linksOnDisk()[0].x - 0.6) < 0.02), JSON.stringify(linksOnDisk()))
+  await settle(1500)
+  // Setting the link may open nothing: the PDF stays the open note.
+  const marker = await page.locator('.note-link-marker').first().boundingBox()
+  const linkPage = await page.locator('[data-pdf-side-page="1"]').boundingBox()
+  ok('its marker is painted there', Boolean(marker && linkPage && marker.x + marker.width / 2 > linkPage.x && marker.x < linkPage.x + linkPage.width), JSON.stringify([marker, linkPage]))
+
   // 5. Toggle off keeps everything; toggle on shows it again at the same spot.
   const entriesBefore = JSON.stringify(sideInk()?.ink.map((item) => [item.page, item.ink.strokes.length]))
   await toggleButton().click()
@@ -546,6 +664,74 @@ try {
   ok('after a full turn the side ink is where it was', (await inkAlphaAt(await sidePoint(2, 0.5, 0.5))) > 0)
   const afterTurn = sideInk()?.ink[0]?.ink.strokes[0]?.points ?? []
   ok('rotating does not move the stored side ink', afterTurn.length > 0 && Math.abs(afterTurn[0].x - xs[0]) < 1e-6 && Math.abs(afterTurn[0].y - ys[0]) < 1e-6)
+
+  // Handwriting (and stamped figures, which are strokes too) moves across with "Auswählen" (V).
+  {
+    const pdfStrokes = pdfInk().strokes.length
+    const shift = await (async () => { const pair = (await boxes())[1]; return pair.side.x - pair.pdf.x })()
+    // Frames the middle of page 2 (or of its side page), drags the selection over and saves via the toggle.
+    const ensurePen = async () => { if (!(await page.locator('.lw-drawing-board.is-input-active').count())) await penOn() }
+    const moveAcross = async (pointOf, dx) => {
+      await ensurePen()
+      const from = await pointOf(2, 0.15, 0.4)
+      const to = await pointOf(2, 0.85, 0.6)
+      await tool('Schreiben')
+      await page.locator('button[title^="Handschrift einrahmen"]').first().click()
+      await settle(500)
+      await drag(from, to)
+      const frame = await page.locator('.lw-selection-rect.is-editable').boundingBox()
+      const held = { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2 }
+      await drag(held, { x: held.x + dx, y: held.y })
+      await page.keyboard.press('Escape')
+      await keyboardOn()
+      await toggleButton().click()
+      await settle(1500)
+    }
+    const showSides = async () => {
+      await toggleButton().click()
+      await page.waitForSelector('[data-pdf-side-page="3"]', { timeout: 20_000 })
+      await settle(1500)
+    }
+    await moveAcross(sidePoint, -shift)
+    ok('selected ink moves from the side page to the PDF page', await waitFor(() => (pdfInk()?.strokes?.length ?? 0) === pdfStrokes + 1 && !sideInk()?.ink.some((item) => item.page === 2), 10_000), JSON.stringify([pdfInk()?.strokes?.length, sideInk()?.ink.map((item) => item.page)]))
+    await showSides()
+    ok('the moved ink is painted on the PDF page', (await inkAlphaAt(await pdfPoint(2, 0.5, 0.5))) > 0)
+    await moveAcross(pdfPoint, shift)
+    ok('and moves back onto the side page', await waitFor(() => (pdfInk()?.strokes?.length ?? 0) === pdfStrokes && sideInk()?.ink.some((item) => item.page === 2), 10_000), JSON.stringify([pdfInk()?.strokes?.length, sideInk()?.ink.map((item) => item.page)]))
+    await showSides()
+  }
+
+  // With the pen on, the side page takes everything a page takes: figures, graphs and typed text boxes.
+  {
+    await penOn()
+    const strokesOn = (number) => sideInk()?.ink.find((item) => item.page === number)?.ink.strokes ?? []
+    const before = strokesOn(3).length
+    await page.locator('.lw-draw-toolbar button[title^="Figurenbibliothek"]').first().click()
+    await settle(500)
+    const figureAt = await sidePoint(3, 0.3, 0.6)
+    await page.mouse.click(figureAt.x, figureAt.y)
+    ok('a figure is stamped on the side page', await waitFor(() => strokesOn(3).some((item) => item.figureId), 10_000), JSON.stringify([before, strokesOn(3).length]))
+    await page.locator('.lw-draw-toolbar button[aria-label="Funktionsgraph einfügen"]').first().click()
+    await settle(800)
+    const graphAt = await sidePoint(3, 0.3, 0.85)
+    await page.mouse.click(graphAt.x, graphAt.y)
+    ok('a function graph is placed on the side page', await waitFor(() => strokesOn(3).some((item) => item.graphExpression), 10_000), JSON.stringify([before, strokesOn(3).length]))
+    await page.locator('button[aria-label="Funktionsgraph schließen"]').click()
+    await settle(500)
+    const countBefore = fieldsOnDisk().length
+    await page.locator('button[aria-label="Textfeld einfügen"]').first().click()
+    const textAt = await sidePoint(3, 0.2, 0.1)
+    await page.mouse.click(textAt.x, textAt.y)
+    await settle(500)
+    await page.keyboard.type('mit Stift')
+    ok('a text box is inserted on the side page while the pen is on', await waitFor(() => fieldsOnDisk().length === countBefore + 1 && fieldsOnDisk().some((field) => field.text === 'mit Stift' && field.side === true && field.page === 3)), JSON.stringify(fieldsOnDisk().map((field) => [field.text, field.page, field.side])))
+    await page.keyboard.press('Escape')
+    await settle(500)
+    await keyboardOn()
+    // The PDF reopens where it was left: the restart below waits for page 1 to be painted.
+    await pdfPoint(1, 0.5, 0.5)
+    await settle(800)
+  }
 
   // Renaming and moving the PDF note takes its side pages along.
   {

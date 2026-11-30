@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { Baseline, Trash2 } from 'lucide-react'
 import { ToolbarMenu } from './ToolbarMenu'
@@ -15,17 +15,23 @@ import {
   NOTE_TEXT_FIELD_MAX_CHARS,
   NOTE_TEXT_FIELD_REFERENCE_PAGE_WIDTH,
   noteTextFieldPointFromRects,
+  noteTextFieldGrab,
+  noteTextFieldMoveTarget,
+  type NoteTextFieldGrab,
   type NoteTextField,
   type NoteTextFieldPageRect,
   adjacentNoteTextField,
 } from '../lib/noteTextField'
 import { readUsedSheetZoom } from '../lib/paperView'
+import { watchPaperPages } from '../lib/watchPaperPages'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
 import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
 import { NoteTextFieldMarkdown } from './NoteTextFieldMarkdown'
 
 type FieldLayout = {
   id: string
+  /** Painted on the blank side page of its PDF page. */
+  side: boolean
   left: number
   top: number
   width: number
@@ -36,7 +42,7 @@ type FieldLayout = {
   inverse: number
 }
 
-type GeometryPatch = { page?: number; x?: number; y?: number; width?: number; aspect?: number }
+type GeometryPatch = { page?: number; x?: number; y?: number; width?: number; aspect?: number; side?: boolean }
 type StylePatch = { fontSize?: number; color?: string | undefined; bold?: boolean | undefined }
 
 type NoteTextFieldLayerProps = {
@@ -44,7 +50,12 @@ type NoteTextFieldLayerProps = {
   placing: boolean
   pdf: boolean
   focusId?: string | null
-  onPlace: (point: { page: number; x: number; y: number; aspect?: number }) => void
+  /**
+   * PDF notes: whether the blank side pages are shown. False hides the boxes that sit on them (like the side
+   * ink); left out where side pages do not exist (web), those boxes show on their PDF page.
+   */
+  sidePages?: boolean
+  onPlace: (point: { page: number; x: number; y: number; aspect?: number; side?: boolean }) => void
   onText: (id: string, text: string) => void
   onGeometry: (id: string, patch: GeometryPatch, commit: boolean) => void
   onStyle: (id: string, patch: StylePatch) => void
@@ -57,7 +68,7 @@ type NoteTextFieldLayerProps = {
 }
 
 type Gesture =
-  | { kind: 'move'; id: string; dx: number; dy: number; width: number; moved: boolean }
+  | { kind: 'move'; id: string; grab: NoteTextFieldGrab; moved: boolean }
   | { kind: 'resize'; id: string; startX: number; startWidth: number; pageWidth: number }
 
 /**
@@ -207,9 +218,10 @@ export function NoteTextFieldToolbar({ field, hideTypeable = false, onStyle, onT
 }
 
 export function NoteTextFieldLayer({
-  fields,
+  fields: allFields,
   placing,
   pdf,
+  sidePages,
   focusId,
   onPlace,
   onText,
@@ -233,8 +245,13 @@ export function NoteTextFieldLayer({
     unlockSelectionRef.current = null
   }
   useEffect(() => () => { unlockSelectionRef.current?.(); unlockSelectionRef.current = null }, [])
-  const fieldsRef = useRef(fields)
-  fieldsRef.current = fields
+  // The boxes on screen. Edits and the basis stamp below always work on the whole list.
+  const fields = useMemo(
+    () => (pdf && sidePages === false ? allFields.filter((field) => !field.side) : allFields),
+    [allFields, pdf, sidePages],
+  )
+  const fieldsRef = useRef(allFields)
+  fieldsRef.current = allFields
   const [layout, setLayout] = useState<FieldLayout[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
   useEffect(() => { onSelectedChange?.(selectedId) }, [selectedId, onSelectedChange])
@@ -292,10 +309,15 @@ export function NoteTextFieldLayer({
     // height follows the typed text: a box with a basis (`aspect`) is placed from it
     // instead, so it stays at the same distance from the top however tall the sheet is.
     const sheetAspect = !pdf && layoutWidth > 1 && layoutHeight > 1 ? layoutHeight / layoutWidth : 0
-    const next = fields.map((field) => {
-      const page = pdf
-        ? paper?.querySelector<HTMLElement>(`[data-pdf-page="${field.page}"]`)
+    const next = fields.flatMap((field) => {
+      const sidePage = pdf && field.side && sidePages
+        ? paper?.querySelector<HTMLElement>(`[data-pdf-side-page="${field.page}"]`)
         : null
+      const page = pdf
+        ? sidePage ?? paper?.querySelector<HTMLElement>(`[data-pdf-page="${field.page}"]`)
+        : null
+      // The side pages are still being laid out: no place yet, rather than a jump over from the PDF page.
+      if (pdf && field.side && sidePages && !sidePage) return []
       const pageRect = page?.getBoundingClientRect()
       const css = noteLinkMarkerCss(
         sheetAspect > 0 && field.aspect !== undefined ? { x: field.x, y: noteTextFieldYOnSheet(field, sheetAspect) } : field,
@@ -308,6 +330,7 @@ export function NoteTextFieldLayer({
       const pageWidth = Math.max(1, pageRect ? pageRect.width / zoom : layoutWidth)
       return {
         id: field.id,
+        side: Boolean(sidePage),
         left: css.left,
         top: css.top,
         width: Math.max(96, field.width * pageWidth),
@@ -323,13 +346,14 @@ export function NoteTextFieldLayer({
         && item.left === next[index].left
         && item.top === next[index].top
         && item.width === next[index].width
+        && item.side === next[index].side
         && item.scale === next[index].scale
         && item.inverse === next[index].inverse
       ))
         ? current
         : next
     ))
-  }, [fields, pdf])
+  }, [fields, pdf, sidePages])
 
   useLayoutEffect(() => {
     measure()
@@ -339,12 +363,10 @@ export function NoteTextFieldLayer({
     // The observer runs after layout and before paint. Rendering the new
     // positions right there keeps a sheet that just took its page (a note
     // opening) from painting one frame of the old layout.
-    const observer = new ResizeObserver(() => flushSync(measure))
-    observer.observe(paper)
-    paper.querySelectorAll('[data-pdf-page]').forEach((page) => observer.observe(page))
+    const unwatch = watchPaperPages(paper, () => flushSync(measure), measure)
     window.addEventListener('resize', measure)
     return () => {
-      observer.disconnect()
+      unwatch()
       window.removeEventListener('resize', measure)
     }
   }, [measure])
@@ -423,23 +445,24 @@ export function NoteTextFieldLayer({
   }, [selectedId])
   useEffect(() => () => { composingRef.current = false }, [])
 
-  const pointAt = (clientX: number, clientY: number) => {
+  const pageRects = (): NoteTextFieldPageRect[] => {
     const layer = layerRef.current
-    if (!layer) return null
+    if (!layer) return []
     const paper = layer.closest('.unified-paper') as HTMLElement | null
     const rects: NoteTextFieldPageRect[] = []
-    const pages = pdf ? paper?.querySelectorAll<HTMLElement>('[data-pdf-page]') : null
+    const pages = pdf ? paper?.querySelectorAll<HTMLElement>('[data-pdf-page], [data-pdf-side-page]') : null
     if (pages && pages.length) {
       pages.forEach((node) => {
         const rect = node.getBoundingClientRect()
-        const page = Number(node.dataset.pdfPage)
-        rects.push({ page: Number.isSafeInteger(page) && page >= 1 ? page : 1, left: rect.left, top: rect.top, width: rect.width, height: rect.height })
+        const side = node.dataset.pdfSidePage !== undefined
+        const page = Number(side ? node.dataset.pdfSidePage : node.dataset.pdfPage)
+        rects.push({ page: Number.isSafeInteger(page) && page >= 1 ? page : 1, side, left: rect.left, top: rect.top, width: rect.width, height: rect.height })
       })
     } else {
       const rect = (paper ?? layer).getBoundingClientRect()
       rects.push({ page: 1, left: rect.left, top: rect.top, width: rect.width, height: rect.height })
     }
-    return noteTextFieldPointFromRects(rects, clientX, clientY)
+    return rects
   }
 
   const handlePlace = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -448,7 +471,7 @@ export function NoteTextFieldLayer({
     if (target?.closest('.note-text-field')) return
     event.preventDefault()
     event.stopPropagation()
-    const point = pointAt(event.clientX, event.clientY)
+    const point = noteTextFieldPointFromRects(pageRects(), event.clientX, event.clientY)
     if (point) onPlace({ ...point, aspect: sheetAspectNow() })
   }
 
@@ -459,26 +482,15 @@ export function NoteTextFieldLayer({
     return sheet && sheet.offsetWidth > 1 ? clampAspect(sheet.offsetHeight / sheet.offsetWidth) : undefined
   }
 
-  const clampMove = (field: NoteTextField | undefined, gesture: Extract<Gesture, { kind: 'move' }>, clientX: number, clientY: number) => {
-    const point = pointAt(clientX, clientY)
-    if (!point) return null
-    return {
-      page: point.page,
-      x: Math.max(0, Math.min(1 - gesture.width, point.x - gesture.dx)),
-      y: Math.max(0, Math.min(0.97, point.y - gesture.dy)),
-      aspect: sheetAspectNow(),
-    }
-  }
-
   const beginMove = (field: NoteTextField, event: ReactPointerEvent<HTMLElement>) => {
     if (event.button > 0) return
-    const point = pointAt(event.clientX, event.clientY)
-    if (!point) return
+    const grab = noteTextFieldGrab(pageRects(), field, event.clientX, event.clientY)
+    if (!grab) return
     event.preventDefault()
     event.stopPropagation()
     setSelectedId(field.id)
     beginSelectionLock()
-    gestureRef.current = { kind: 'move', id: field.id, dx: point.x - field.x, dy: point.y - field.y, width: field.width, moved: false }
+    gestureRef.current = { kind: 'move', id: field.id, grab, moved: false }
     event.currentTarget.setPointerCapture(event.pointerId)
   }
 
@@ -505,9 +517,10 @@ export function NoteTextFieldLayer({
     const field = fieldsRef.current.find((item) => item.id === gesture.id)
     if (!field) return
     if (gesture.kind === 'move') {
-      const next = clampMove(field, gesture, event.clientX, event.clientY)
-      if (!next) return
-      if (next.page !== field.page || Math.abs(next.x - field.x) > 1e-4 || Math.abs(next.y - field.y) > 1e-4) {
+      const target = noteTextFieldMoveTarget(pageRects(), gesture.grab, event.clientX, event.clientY)
+      if (!target) return
+      const next = { ...target, aspect: sheetAspectNow() }
+      if (next.page !== field.page || next.side !== Boolean(field.side) || Math.abs(next.x - field.x) > 1e-4 || Math.abs(next.y - field.y) > 1e-4) {
         gesture.moved = true
         onGeometry(gesture.id, next, commit)
       } else if (commit && gesture.moved) {
@@ -596,12 +609,14 @@ export function NoteTextFieldLayer({
           top: position?.top ?? 0,
           width: position?.width ?? 180,
           opacity: position ? 1 : 0,
+          ...(position ? {} : { pointerEvents: 'none' }),
           '--tf-inv': inverse,
           '--tf-ink': field.color ?? '#20222b',
         } as CSSProperties
         return (
           <div
             key={field.id}
+            data-side={position?.side || undefined}
             className={`note-text-field ${selected ? 'is-selected' : ''} ${empty ? 'is-empty' : ''} ${rendered ? 'is-rendered' : ''}`}
             style={style}
             onFocus={(event) => {
