@@ -649,6 +649,48 @@ export const applyBodyResize = <S extends SectionStroke>(
   shiftFrom(plan.next.top.y, plan.deltaPx / sheet.height, sections, forEachTrackedStroke)
 }
 
+/**
+ * The highest place (smallest y, 0–1 of the sheet) a header can move up to
+ * without covering anything: the body above keeps its ink and its minimum
+ * height, and the top header stops a write margin below the ink above it.
+ * Equals the current top when there is no room.
+ */
+export const sectionRaiseLimit = <S extends SectionStroke>(strokes: readonly S[], sections: readonly InkSection<S>[], section: InkSection<S>, sheet: SheetPx) => {
+  const top = section.top.y
+  let above: InkSection<S> | null = null
+  for (const other of sections) {
+    if (other.top.y < top && (!above || other.top.y > above.top.y)) above = other
+  }
+  if (above) {
+    if (above.collapsed) return top
+    return Math.min(top, above.bodyTop.y + minBodyHeightPx(strokes, sections, above, sheet) / sheet.height)
+  }
+  let lowest: number | null = null
+  for (const stroke of strokes) {
+    if (strokeTop(stroke) < top) lowest = Math.max(lowest ?? 0, strokeBottom(stroke))
+  }
+  return Math.min(top, lowest === null ? 0 : lowest + SECTION_BODY_MARGIN_PX / sheet.height)
+}
+
+/**
+ * Plans moving a header up to `topY` into the free room above it. The header
+ * and everything below it move together; apply it with `applyBodyResize` and
+ * shrink the page afterwards. Returns `null` when there is nothing to move.
+ */
+export const planSectionRaise = <S extends SectionStroke>(
+  strokes: readonly S[],
+  sections: readonly InkSection<S>[],
+  section: InkSection<S>,
+  topY: number,
+  sheet: SheetPx,
+  /** `sectionRaiseLimit` when the caller already has it (a drag asks on every move). */
+  knownLimit?: number,
+): ResizePlan<S> | null => {
+  const limit = knownLimit ?? sectionRaiseLimit(strokes, sections, section, sheet)
+  const deltaPx = Math.round((Math.max(limit, topY) - section.top.y) * sheet.height)
+  return deltaPx < 0 ? { deltaPx, next: section } : null
+}
+
 export type SectionSpan = { start: number; end: number }
 
 const siblingBands = <S extends SectionStroke>(sections: readonly InkSection<S>[], parentId: string | null) => (
@@ -714,6 +756,38 @@ export const sectionDropIndex = (spans: readonly SectionSpan[], fromIndex: numbe
 export const sectionReorderMark = (spans: readonly SectionSpan[], fromIndex: number, toIndex: number) => {
   if (toIndex === fromIndex || toIndex < 0 || toIndex >= spans.length) return null
   return toIndex < fromIndex ? spans[toIndex]!.start : spans[toIndex]!.end
+}
+
+export type SectionDrag<S extends SectionStroke> =
+  | { kind: 'reorder'; toIndex: number }
+  | { kind: 'raise'; plan: ResizePlan<S> }
+
+/**
+ * What dropping a dragged header does. `pointerY` is the pointer and `topY`
+ * where the header's top would land (both 0–1 of the sheet). Dropped into the
+ * free room above it, the section moves there. Dragged further up, past the
+ * middle of a sibling, it swaps places with it. Downwards it only reorders.
+ */
+export const planSectionDrag = <S extends SectionStroke>(
+  strokes: readonly S[],
+  sections: readonly InkSection<S>[],
+  sectionId: string,
+  pointerY: number,
+  topY: number,
+  sheet: SheetPx,
+  knownLimit?: number,
+): SectionDrag<S> | null => {
+  const section = sections.find((entry) => entry.id === sectionId)
+  const layout = sectionMoveLayout(strokes, sections, sectionId, sheet)
+  if (!section || !layout) return null
+  const toIndex = sectionDropIndex(layout.spans, layout.fromIndex, pointerY)
+  if (toIndex > layout.fromIndex) return { kind: 'reorder', toIndex }
+  const limit = knownLimit ?? sectionRaiseLimit(strokes, sections, section, sheet)
+  const plan = planSectionRaise(strokes, sections, section, topY, sheet, limit)
+  // A header height of overshoot still means "as far up as it goes".
+  const slack = section.bodyTop.y - section.top.y
+  if (toIndex < layout.fromIndex && (!plan || topY < limit - slack)) return { kind: 'reorder', toIndex }
+  return plan ? { kind: 'raise', plan } : null
 }
 
 const shiftOwnedPoints = (points: readonly StrokePoint[], delta: number, seen: Set<StrokePoint>) => {
