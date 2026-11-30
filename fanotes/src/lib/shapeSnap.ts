@@ -276,45 +276,116 @@ const sampleEllipse = (
   return toStrokePoints(points, template, sourceWidth, sourceHeight)
 }
 
-const fitEllipse = (pts: Array<{ x: number; y: number }>) => {
-  const center = centroidOf(pts)
-  let xx = 0
-  let yy = 0
-  let xy = 0
-  for (const point of pts) {
-    const dx = point.x - center.x
-    const dy = point.y - center.y
-    xx += dx * dx
-    yy += dy * dy
-    xy += dx * dy
+/** Mean radial error allowed for a ring that was drawn past its start. */
+const OVERLAP_MAX_RESIDUAL = 0.07
+
+/**
+ * Points spaced evenly along the path. A pen slows down at the start and before
+ * the hold, so the raw samples bunch up there; a fit that counts samples would
+ * pull the figure toward that spot.
+ */
+const resampleByLength = (pts: Array<{ x: number; y: number }>, length: number, count = 96) => {
+  const step = length / (count - 1)
+  const out = [{ x: pts[0].x, y: pts[0].y }]
+  let walked = 0
+  for (let index = 1; index < pts.length; index += 1) {
+    const a = pts[index - 1]
+    const b = pts[index]
+    const segment = hypot(b.x - a.x, b.y - a.y)
+    while (out.length < count - 1 && segment > 0 && walked + segment >= out.length * step) {
+      const t = (out.length * step - walked) / segment
+      out.push({ x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t) })
+    }
+    walked += segment
   }
-  const count = Math.max(1, pts.length)
-  xx /= count
-  yy /= count
-  xy /= count
-  const trace = xx + yy
-  const det = xx * yy - xy * xy
-  const disc = Math.sqrt(Math.max(0, (trace * trace) / 4 - det))
-  const ev1 = trace / 2 + disc
-  const ev2 = trace / 2 - disc
-  const rotation = Math.abs(xy) < 1e-8 && xx >= yy ? 0 : Math.atan2(ev1 - xx, xy)
-  const rx = Math.sqrt(Math.max(1, ev1 * 2))
-  const ry = Math.sqrt(Math.max(1, ev2 * 2))
+  out.push({ x: pts[pts.length - 1].x, y: pts[pts.length - 1].y })
+  return out
+}
+
+/** Gaussian elimination with partial pivoting. Null when the system is singular. */
+const solveLinear = (matrix: number[][], values: number[]) => {
+  const size = values.length
+  const rows = matrix.map((row, index) => [...row, values[index]])
+  for (let column = 0; column < size; column += 1) {
+    let pivot = column
+    for (let row = column + 1; row < size; row += 1) {
+      if (Math.abs(rows[row][column]) > Math.abs(rows[pivot][column])) pivot = row
+    }
+    if (Math.abs(rows[pivot][column]) < 1e-9) return null
+    ;[rows[column], rows[pivot]] = [rows[pivot], rows[column]]
+    for (let row = 0; row < size; row += 1) {
+      if (row === column) continue
+      const factor = rows[row][column] / rows[column][column]
+      for (let index = column; index <= size; index += 1) rows[row][index] -= factor * rows[column][index]
+    }
+  }
+  return rows.map((row, index) => row[size] / row[index])
+}
+
+/**
+ * Least-squares ellipse through the points, as the conic
+ * a·x² + b·xy + (1−a)·y² + d·x + e·y + f = 0. Points that lie on the same curve
+ * agree on it however often the pen passed there, so a gap or an overshoot does
+ * not shift the figure. rx is the major axis. Null when no ellipse fits.
+ */
+const fitEllipse = (pts: Array<{ x: number; y: number }>) => {
+  const origin = centroidOf(pts)
+  const box = bboxOf(pts)
+  const scale = Math.max(box.width, box.height) / 2
+  if (!(scale > 0)) return null
+  const normal = Array.from({ length: 5 }, () => [0, 0, 0, 0, 0])
+  const right = [0, 0, 0, 0, 0]
+  for (const point of pts) {
+    const x = (point.x - origin.x) / scale
+    const y = (point.y - origin.y) / scale
+    const row = [x * x - y * y, x * y, x, y, 1]
+    for (let i = 0; i < 5; i += 1) {
+      for (let j = 0; j < 5; j += 1) normal[i][j] += row[i] * row[j]
+      right[i] -= row[i] * y * y
+    }
+  }
+  const solution = solveLinear(normal, right)
+  if (!solution) return null
+  const [a, b, d, e, f] = solution
+  const c = 1 - a
+  const det = 4 * a * c - b * b
+  if (!(det > 1e-9)) return null
+  const x0 = (b * e - 2 * c * d) / det
+  const y0 = (b * d - 2 * a * e) / det
+  const atCenter = f + (d * x0 + e * y0) / 2
+  const spread = hypot(a - c, b)
+  const small = (1 - spread) / 2
+  const large = (1 + spread) / 2
+  if (!(atCenter < 0) || !(small > 0)) return null
+  const cx = origin.x + x0 * scale
+  const cy = origin.y + y0 * scale
+  const rx = Math.sqrt(-atCenter / small) * scale
+  const ry = Math.sqrt(-atCenter / large) * scale
+  // atan2 points along the steeper axis; the major axis is square to it.
+  const rotation = spread < 1e-8 ? 0 : Math.atan2(b, a - c) / 2 + Math.PI / 2
   let residual = 0
   const cos = Math.cos(rotation)
   const sin = Math.sin(rotation)
   for (const point of pts) {
-    const dx = point.x - center.x
-    const dy = point.y - center.y
+    const dx = point.x - cx
+    const dy = point.y - cy
     const lx = dx * cos + dy * sin
     const ly = -dx * sin + dy * cos
-    const nx = rx < 1e-3 ? 0 : lx / rx
-    const ny = ry < 1e-3 ? 0 : ly / ry
-    const mag = hypot(nx, ny)
-    residual += Math.abs(mag - 1)
+    residual += Math.abs(hypot(lx / rx, ly / ry) - 1)
   }
-  residual /= count
-  return { cx: center.x, cy: center.y, rx, ry, rotation, residual }
+  residual /= pts.length
+  return { cx, cy, rx, ry, rotation, residual }
+}
+
+/** How far the path turns around a center, in full turns. */
+const turnsAround = (pts: Array<{ x: number; y: number }>, cx: number, cy: number) => {
+  let sum = 0
+  for (let index = 1; index < pts.length; index += 1) {
+    const delta = Math.atan2(pts[index].y - cy, pts[index].x - cx)
+      - Math.atan2(pts[index - 1].y - cy, pts[index - 1].x - cx)
+    sum += Math.atan2(Math.sin(delta), Math.cos(delta))
+  }
+  return Math.abs(sum) / (Math.PI * 2)
 }
 
 const angularCoverage = (pts: Array<{ x: number; y: number }>, cx: number, cy: number) => {
@@ -414,25 +485,34 @@ export const snapStrokeToShape = (
   }
 
   // --- Circle / ellipse ---
-  const ellipse = fitEllipse(pts)
-  const coverage = angularCoverage(pts, ellipse.cx, ellipse.cy)
-  const radiusMean = (ellipse.rx + ellipse.ry) / 2
-  const aspect = ellipse.rx / Math.max(1, ellipse.ry)
-  const circular = aspect > 0.82 && aspect < 1.22
-  const elliptical = aspect >= 0.38 && aspect <= 2.65
+  const even = resampleByLength(pts, length)
+  const ellipse = fitEllipse(even)
   let circleScore = 0
   let ellipseScore = 0
-  if (
-    closed
-    && coverage >= 0.68 / loose
-    && radiusMean >= 18 / loose
-    && length >= radiusMean * Math.PI * (1.05 / loose)
-    && length <= radiusMean * Math.PI * 3.6 * loose
-  ) {
-    if (circular && ellipse.residual <= 0.18 * loose) {
-      circleScore = clamp01(1 - ellipse.residual / (0.18 * loose)) * clamp01(0.55 + coverage * 0.45)
-    } else if (elliptical && ellipse.residual <= 0.2 * loose && (aspect <= 0.86 || aspect >= 1.16)) {
-      ellipseScore = clamp01(1 - ellipse.residual / (0.2 * loose)) * clamp01(0.5 + coverage * 0.5)
+  if (ellipse) {
+    const coverage = angularCoverage(even, ellipse.cx, ellipse.cy)
+    const radiusMean = (ellipse.rx + ellipse.ry) / 2
+    const aspect = ellipse.rx / Math.max(1, ellipse.ry)
+    const circular = aspect < 1.22
+    const elliptical = aspect <= 2.65
+    // A ring drawn past its start ends far from it, yet went all the way round.
+    // Ink that overlaps like that has to be clearly round: a square running past
+    // its corner, or a "6", also turns that far.
+    const turns = turnsAround(even, ellipse.cx, ellipse.cy)
+    const overlapping = !closed || turns > 1.02
+    if (
+      (closed || turns >= 1)
+      && (!overlapping || ellipse.residual <= OVERLAP_MAX_RESIDUAL)
+      && coverage >= 0.68 / loose
+      && radiusMean >= 18 / loose
+      && length >= radiusMean * Math.PI * (1.05 / loose)
+      && length <= radiusMean * Math.PI * 3.6 * loose
+    ) {
+      if (circular && ellipse.residual <= 0.18 * loose) {
+        circleScore = clamp01(1 - ellipse.residual / (0.18 * loose)) * clamp01(0.55 + coverage * 0.45)
+      } else if (elliptical && ellipse.residual <= 0.2 * loose && aspect >= 1.16) {
+        ellipseScore = clamp01(1 - ellipse.residual / (0.2 * loose)) * clamp01(0.5 + coverage * 0.5)
+      }
     }
   }
 
@@ -520,18 +600,18 @@ export const snapStrokeToShape = (
       }
     : null
 
-  const circle = circleScore >= minConfidence
+  const circle = circleScore >= minConfidence && ellipse
     ? {
         kind: 'circle' as const,
         confidence: circleScore,
         stroke: {
           ...stroke,
-          points: sampleEllipse(ellipse.cx, ellipse.cy, radiusMean, radiusMean, 0, template, sourceWidth, sourceHeight),
+          points: sampleEllipse(ellipse.cx, ellipse.cy, (ellipse.rx + ellipse.ry) / 2, (ellipse.rx + ellipse.ry) / 2, 0, template, sourceWidth, sourceHeight),
         },
       }
     : null
 
-  const oval = ellipseScore >= minConfidence
+  const oval = ellipseScore >= minConfidence && ellipse
     ? {
         kind: 'ellipse' as const,
         confidence: ellipseScore,

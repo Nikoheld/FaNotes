@@ -223,19 +223,29 @@ fun snapStrokeToShape(
         }
     }
 
-    val ellipse = fitEllipse(pts)
-    val coverage = angularCoverage(pts, ellipse.cx, ellipse.cy)
-    val radiusMean = (ellipse.rx + ellipse.ry) / 2
-    val aspect = ellipse.rx / max(1.0, ellipse.ry)
-    val circular = aspect > 0.82 && aspect < 1.22
-    val elliptical = aspect >= 0.38 && aspect <= 2.65
+    val even = resampleByLength(pts, length)
+    val ellipse = fitEllipse(even)
     var circleScore = 0.0
     var ellipseScore = 0.0
-    if (closed && coverage >= 0.68 / loose && radiusMean >= 18 / loose && length >= radiusMean * PI * (1.05 / loose) && length <= radiusMean * PI * 3.6 * loose) {
-        if (circular && ellipse.residual <= 0.18 * loose) {
-            circleScore = clamp01(1 - ellipse.residual / (0.18 * loose)) * clamp01(0.55 + coverage * 0.45)
-        } else if (elliptical && ellipse.residual <= 0.2 * loose && (aspect <= 0.86 || aspect >= 1.16)) {
-            ellipseScore = clamp01(1 - ellipse.residual / (0.2 * loose)) * clamp01(0.5 + coverage * 0.5)
+    if (ellipse != null) {
+        val coverage = angularCoverage(even, ellipse.cx, ellipse.cy)
+        val radiusMean = (ellipse.rx + ellipse.ry) / 2
+        val aspect = ellipse.rx / max(1.0, ellipse.ry)
+        val circular = aspect < 1.22
+        val elliptical = aspect <= 2.65
+        // A ring drawn past its start ends far from it, yet went all the way round.
+        // Ink that overlaps like that has to be clearly round: a square running past
+        // its corner, or a "6", also turns that far.
+        val turns = turnsAround(even, ellipse.cx, ellipse.cy)
+        val overlapping = !closed || turns > 1.02
+        if ((closed || turns >= 1) && (!overlapping || ellipse.residual <= OVERLAP_MAX_RESIDUAL) &&
+            coverage >= 0.68 / loose && radiusMean >= 18 / loose && length >= radiusMean * PI * (1.05 / loose) && length <= radiusMean * PI * 3.6 * loose
+        ) {
+            if (circular && ellipse.residual <= 0.18 * loose) {
+                circleScore = clamp01(1 - ellipse.residual / (0.18 * loose)) * clamp01(0.55 + coverage * 0.45)
+            } else if (elliptical && ellipse.residual <= 0.2 * loose && aspect >= 1.16) {
+                ellipseScore = clamp01(1 - ellipse.residual / (0.2 * loose)) * clamp01(0.5 + coverage * 0.5)
+            }
         }
     }
 
@@ -299,10 +309,11 @@ fun snapStrokeToShape(
     val line = if (lineScore >= minConfidence) {
         ShapeSnap("line", lineScore, samplePolyline(snapLineToAxis(start, end, pts, profile.axisSnapRad), false, template, sourceWidth, sourceHeight))
     } else null
-    val circle = if (circleScore >= minConfidence) {
-        ShapeSnap("circle", circleScore, sampleEllipse(ellipse.cx, ellipse.cy, radiusMean, radiusMean, 0.0, template, sourceWidth, sourceHeight))
+    val circle = if (circleScore >= minConfidence && ellipse != null) {
+        val radius = (ellipse.rx + ellipse.ry) / 2
+        ShapeSnap("circle", circleScore, sampleEllipse(ellipse.cx, ellipse.cy, radius, radius, 0.0, template, sourceWidth, sourceHeight))
     } else null
-    val oval = if (ellipseScore >= minConfidence) {
+    val oval = if (ellipseScore >= minConfidence && ellipse != null) {
         ShapeSnap("ellipse", ellipseScore, sampleEllipse(ellipse.cx, ellipse.cy, ellipse.rx, ellipse.ry, ellipse.rotation, template, sourceWidth, sourceHeight))
     } else null
     val triangle = if (triangleScore >= minConfidence && triangleVertices != null) {
@@ -316,6 +327,9 @@ fun snapStrokeToShape(
     } else null
     return pickBest(listOf(line, circle, oval, triangle, square, rectangle), minConfidence, profile.ambiguity)
 }
+
+/** Mean radial error allowed for a ring that was drawn past its start. */
+private const val OVERLAP_MAX_RESIDUAL = 0.07
 
 private data class Phys(val x: Double, val y: Double, val t: Double, val pressure: Double, val tiltX: Double, val tiltY: Double, val pointerType: String)
 private data class EllipseFit(val cx: Double, val cy: Double, val rx: Double, val ry: Double, val rotation: Double, val residual: Double)
@@ -458,43 +472,108 @@ private fun sampleEllipse(cx: Double, cy: Double, rx: Double, ry: Double, rotati
     return toStrokePoints(points, template, sourceWidth, sourceHeight)
 }
 
-private fun fitEllipse(pts: List<Phys>): EllipseFit {
-    val center = centroidOf(pts)
-    var xx = 0.0
-    var yy = 0.0
-    var xy = 0.0
-    for (point in pts) {
-        val dx = point.x - center.x
-        val dy = point.y - center.y
-        xx += dx * dx
-        yy += dy * dy
-        xy += dx * dy
+/**
+ * Points spaced evenly along the path. A pen slows down at the start and before
+ * the hold, so the raw samples bunch up there; a fit that counts samples would
+ * pull the figure toward that spot.
+ */
+private fun resampleByLength(pts: List<Phys>, length: Double, count: Int = 96): List<Phys> {
+    val step = length / (count - 1)
+    val out = arrayListOf(pts.first())
+    var walked = 0.0
+    for (index in 1 until pts.size) {
+        val a = pts[index - 1]
+        val b = pts[index]
+        val segment = hypot(b.x - a.x, b.y - a.y)
+        while (out.size < count - 1 && segment > 0 && walked + segment >= out.size * step) {
+            val t = (out.size * step - walked) / segment
+            out += a.copy(x = lerp(a.x, b.x, t), y = lerp(a.y, b.y, t))
+        }
+        walked += segment
     }
-    val count = max(1, pts.size).toDouble()
-    xx /= count
-    yy /= count
-    xy /= count
-    val trace = xx + yy
-    val det = xx * yy - xy * xy
-    val disc = sqrt(max(0.0, trace * trace / 4 - det))
-    val ev1 = trace / 2 + disc
-    val ev2 = trace / 2 - disc
-    val rotation = if (abs(xy) < 1e-8 && xx >= yy) 0.0 else atan2(ev1 - xx, xy)
-    val rx = sqrt(max(1.0, ev1 * 2))
-    val ry = sqrt(max(1.0, ev2 * 2))
+    out += pts.last()
+    return out
+}
+
+/** Gaussian elimination with partial pivoting. Null when the system is singular. */
+private fun solveLinear(matrix: Array<DoubleArray>, values: DoubleArray): DoubleArray? {
+    val size = values.size
+    val rows = Array(size) { index -> matrix[index].copyOf(size + 1).also { it[size] = values[index] } }
+    for (column in 0 until size) {
+        var pivot = column
+        for (row in column + 1 until size) if (abs(rows[row][column]) > abs(rows[pivot][column])) pivot = row
+        if (abs(rows[pivot][column]) < 1e-9) return null
+        rows[column] = rows[pivot].also { rows[pivot] = rows[column] }
+        for (row in 0 until size) {
+            if (row == column) continue
+            val factor = rows[row][column] / rows[column][column]
+            for (index in column..size) rows[row][index] -= factor * rows[column][index]
+        }
+    }
+    return DoubleArray(size) { rows[it][size] / rows[it][it] }
+}
+
+/**
+ * Least-squares ellipse through the points, as the conic
+ * a·x² + b·xy + (1−a)·y² + d·x + e·y + f = 0. Points that lie on the same curve
+ * agree on it however often the pen passed there, so a gap or an overshoot does
+ * not shift the figure. rx is the major axis. Null when no ellipse fits.
+ */
+private fun fitEllipse(pts: List<Phys>): EllipseFit? {
+    val origin = centroidOf(pts)
+    val box = bboxOf(pts)
+    val scale = max(box.width, box.height) / 2
+    if (scale <= 0) return null
+    val normal = Array(5) { DoubleArray(5) }
+    val right = DoubleArray(5)
+    for (point in pts) {
+        val x = (point.x - origin.x) / scale
+        val y = (point.y - origin.y) / scale
+        val row = doubleArrayOf(x * x - y * y, x * y, x, y, 1.0)
+        for (i in 0 until 5) {
+            for (j in 0 until 5) normal[i][j] += row[i] * row[j]
+            right[i] -= row[i] * y * y
+        }
+    }
+    val solution = solveLinear(normal, right) ?: return null
+    val (a, b, d, e, f) = solution
+    val c = 1 - a
+    val det = 4 * a * c - b * b
+    if (det <= 1e-9) return null
+    val x0 = (b * e - 2 * c * d) / det
+    val y0 = (b * d - 2 * a * e) / det
+    val atCenter = f + (d * x0 + e * y0) / 2
+    val spread = hypot(a - c, b)
+    val small = (1 - spread) / 2
+    val large = (1 + spread) / 2
+    if (atCenter >= 0 || small <= 0) return null
+    val cx = origin.x + x0 * scale
+    val cy = origin.y + y0 * scale
+    val rx = sqrt(-atCenter / small) * scale
+    val ry = sqrt(-atCenter / large) * scale
+    // atan2 points along the steeper axis; the major axis is square to it.
+    val rotation = if (spread < 1e-8) 0.0 else atan2(b, a - c) / 2 + PI / 2
     var residual = 0.0
     val cosine = cos(rotation)
     val sine = sin(rotation)
     for (point in pts) {
-        val dx = point.x - center.x
-        val dy = point.y - center.y
+        val dx = point.x - cx
+        val dy = point.y - cy
         val lx = dx * cosine + dy * sine
         val ly = -dx * sine + dy * cosine
-        val nx = if (rx < 1e-3) 0.0 else lx / rx
-        val ny = if (ry < 1e-3) 0.0 else ly / ry
-        residual += abs(hypot(nx, ny) - 1)
+        residual += abs(hypot(lx / rx, ly / ry) - 1)
     }
-    return EllipseFit(center.x, center.y, rx, ry, rotation, residual / count)
+    return EllipseFit(cx, cy, rx, ry, rotation, residual / pts.size)
+}
+
+/** How far the path turns around a center, in full turns. */
+private fun turnsAround(pts: List<Phys>, cx: Double, cy: Double): Double {
+    var sum = 0.0
+    for (index in 1 until pts.size) {
+        val delta = atan2(pts[index].y - cy, pts[index].x - cx) - atan2(pts[index - 1].y - cy, pts[index - 1].x - cx)
+        sum += atan2(sin(delta), cos(delta))
+    }
+    return abs(sum) / (PI * 2)
 }
 
 private fun angularCoverage(pts: List<Phys>, cx: Double, cy: Double): Double {

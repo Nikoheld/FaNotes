@@ -80,6 +80,33 @@ const runOnce = () => {
   const circle = snapStrokeToShape({ ...lineStroke(), points: circlePoints }, WIDTH, HEIGHT, 50)
   assert.equal(circle?.kind, 'circle', 'a closed ring still snaps')
 
+  // A hand never moves at one speed: it eases in, slows into the hold and often
+  // stops short of the start or runs past it. Samples then bunch up on one side.
+  const handRing = (rx, ry, degrees) => Array.from({ length: 61 }, (_, index) => {
+    const eased = (1 - Math.cos(Math.PI * index / 60)) / 2
+    const angle = 0.7 + eased * degrees * Math.PI / 180
+    return point(0.5 + Math.cos(angle) * (rx / WIDTH), 0.45 + Math.sin(angle) * (ry / HEIGHT), index)
+  })
+  for (const degrees of [330, 360, 390, 450]) {
+    const ring = snapStrokeToShape({ ...lineStroke(), points: handRing(70, 70, degrees) }, WIDTH, HEIGHT, 50)
+    assert.equal(ring?.kind, 'circle', `an unevenly drawn ${degrees} degree ring snaps`)
+    const xs = ring.stroke.points.map((sample) => sample.x * WIDTH)
+    assert.ok(Math.abs(Math.min(...xs) - 430) < 1 && Math.abs(Math.max(...xs) - 570) < 1, `${degrees} degree ring kept its place and size`)
+    const oval = snapStrokeToShape({ ...lineStroke(), points: handRing(120, 60, degrees) }, WIDTH, HEIGHT, 50)
+    assert.equal(oval?.kind, 'ellipse', `an unevenly drawn ${degrees} degree oval snaps`)
+  }
+  const openArc = snapStrokeToShape({ ...lineStroke(), points: handRing(70, 70, 270) }, WIDTH, HEIGHT, 50)
+  assert.equal(openArc, null, 'a C stays freehand')
+
+  // A square running past its last corner turns a full circle but is not one.
+  const corners = [[430, 290], [570, 290], [570, 430], [430, 430], [430, 290], [465, 290]]
+  const squarePoints = corners.slice(1).flatMap(([x, y], side) => Array.from({ length: 18 }, (_, step) => {
+    const [fromX, fromY] = corners[side]
+    return point((fromX + (x - fromX) * step / 18) / WIDTH, (fromY + (y - fromY) * step / 18) / HEIGHT, side * 18 + step)
+  }))
+  const overrun = snapStrokeToShape({ ...lineStroke(), points: squarePoints }, WIDTH, HEIGHT, 100)
+  assert.ok(overrun?.kind !== 'circle', 'a square drawn past its corner is not a circle')
+
   const dot = snapStrokeToShape({
     ...lineStroke(),
     points: Array.from({ length: 8 }, (_, index) => point(0.2, 0.5, index)),
