@@ -58,6 +58,18 @@ export const recordProgress = (file: ProgressFile | null, writer: string, total:
   return { ...current, days: { ...current.days, [date]: { ...day, words } }, updatedAt: now.toISOString() }
 }
 
+/**
+ * Text that arrived from another device (a sync merge) raised the manuscript total without being written here:
+ * today's baseline moves up by the same amount, so this device keeps counting only its own words.
+ */
+export const rebaseProgress = (file: ProgressFile | null, delta: number, now = new Date()): ProgressFile | null => {
+  if (!file || !delta) return file
+  const date = localDate(now)
+  const day = file.days[date]
+  if (!day) return file
+  return { ...file, days: { ...file.days, [date]: { ...day, start: Math.max(0, day.start + delta) } }, updatedAt: now.toISOString() }
+}
+
 /** Words per date over all devices (negative days count as 0). */
 export const wordsPerDay = (files: ProgressFile[]) => {
   const out = new Map<string, number>()

@@ -3,7 +3,7 @@
 // only allows reads and writes inside a `.story` folder.
 import type { StorageAdapter } from './editor/controller'
 import { newStory, type NewStoryOptions } from './model/defaults'
-import { mergeScenes, stampEdits } from './model/merge'
+import { mergeScenes, retireScene, stampEdits } from './model/merge'
 import { mergeableManifest, mergeableScene } from './syncMerge'
 import { binderSceneIds, sanitizeManifest, sanitizeScene } from './model/sanitize'
 import { newId } from './model/ids'
@@ -190,7 +190,7 @@ export const saveImportedProject = async (host: StoryHost, parentFolder: string,
 
 const journalKey = (path: string) => `fanotes.writing.journal.v1:${path}`
 
-export const writeJournal = (path: string, entry: { manifest: StoryManifest | null; scenes: Scene[]; bases?: Scene[] } | null) => {
+export const writeJournal = (path: string, entry: { manifest: StoryManifest | null; scenes: Scene[]; bases?: Scene[]; retired?: string[] } | null) => {
   try {
     if (!entry) localStorage.removeItem(journalKey(path))
     else localStorage.setItem(journalKey(path), JSON.stringify({ at: Date.now(), ...entry }))
@@ -212,7 +212,7 @@ export const sidecarsDiffer = (merged: Scene, disk: Scene) => (
  * Unsaved edits from a session that ended before its last save. They are
  * merged into the files paragraph by paragraph (nothing is overwritten).
  */
-export const recoverJournal = (path: string, project: LoadedProject, writer = 'journal'): { scenes: Map<string, Scene>; manifest: StoryManifest; recovered: number } => {
+export const recoverJournal = (path: string, project: LoadedProject, writer = 'journal'): { scenes: Map<string, Scene>; manifest: StoryManifest; recovered: number; retired?: number } => {
   let raw: string | null = null
   try {
     raw = localStorage.getItem(journalKey(path))
@@ -220,7 +220,7 @@ export const recoverJournal = (path: string, project: LoadedProject, writer = 'j
     raw = null
   }
   if (!raw) return { scenes: project.scenes, manifest: project.manifest, recovered: 0 }
-  let parsed: { manifest?: unknown; scenes?: unknown[]; bases?: unknown[] }
+  let parsed: { manifest?: unknown; scenes?: unknown[]; bases?: unknown[]; retired?: unknown[] }
   try {
     parsed = JSON.parse(raw)
   } catch {
@@ -228,6 +228,7 @@ export const recoverJournal = (path: string, project: LoadedProject, writer = 'j
   }
   const scenes = new Map(project.scenes)
   let recovered = 0
+  let retiredCount = 0
   // The saved versions the journal's edits were made from.
   const bases = new Map<string, Scene>()
   for (const value of Array.isArray(parsed.bases) ? parsed.bases : []) {
@@ -251,5 +252,18 @@ export const recoverJournal = (path: string, project: LoadedProject, writer = 'j
   }
   const journalManifest = parsed.manifest ? sanitizeManifest(parsed.manifest) : null
   const manifest = journalManifest && journalManifest.updatedAt >= project.manifest.updatedAt ? journalManifest : project.manifest
-  return { scenes, manifest, recovered }
+  // Scenes the writer removed before the crash: tombstone their text, but only when the adopted manifest really
+  // drops them and the journal holds no edit of them (text that is still referenced is never touched).
+  if (manifest === journalManifest && journalManifest) {
+    const named = new Set(binderSceneIds(journalManifest.binder))
+    const edited = new Set((parsed.scenes ?? []).map((value) => (value && typeof value === 'object' ? (value as { id?: unknown }).id : null)))
+    for (const id of Array.isArray(parsed.retired) ? parsed.retired : []) {
+      if (typeof id !== 'string' || named.has(id) || edited.has(id)) continue
+      const disk = scenes.get(id)
+      if (!disk || !disk.paragraphs.some((paragraph) => !paragraph.deleted)) continue
+      scenes.set(id, retireScene(disk, writer))
+      retiredCount += 1
+    }
+  }
+  return { scenes, manifest, recovered, retired: retiredCount }
 }

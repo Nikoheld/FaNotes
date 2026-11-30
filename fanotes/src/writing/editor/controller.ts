@@ -6,8 +6,11 @@ import { mergeSceneVersions } from '../syncMerge'
 import type { Scene, StoryManifest } from '../model/types'
 import { clampPos, makeDoc, samePos, type Doc, type Selection } from './doc'
 import type { EditorState } from './commands'
+import { countRuns } from '../ui/text'
 
 export type EditKind = 'typing' | 'delete' | 'format' | 'structure' | 'paste' | 'other'
+
+const sceneWords = (scene: Scene) => scene.paragraphs.reduce((sum, paragraph) => sum + (paragraph.deleted ? 0 : countRuns(paragraph.runs).words), 0)
 
 type Snapshot = { manifest: StoryManifest; scenes: Map<string, Scene> }
 type HistoryEntry = { before: Snapshot; after: Snapshot; selectionBefore: Selection; selectionAfter: Selection; kind: EditKind; at: number; typedSpace: boolean }
@@ -50,6 +53,8 @@ export class WritingController {
   private saving: Promise<void> | null = null
   /** Scenes already written as tombstones after leaving the document (until they come back). */
   private retiredIds = new Set<string>()
+  /** Words that came in from other devices (sync merges) since this controller was created; progress does not count them as written here. */
+  foreignWords = 0
   /** Monotonic counter of document changes (for the view and autosave). */
   version = 0
   lastSaveError: string | null = null
@@ -166,13 +171,16 @@ export class WritingController {
    * version of each dirty scene: recovery stamps the journal's edits against it, so they
    * count as newer than the file they were made from but not than anything written since.
    */
-  journal(): { manifest: StoryManifest | null; scenes: Scene[]; bases: Scene[] } | null {
+  journal(): { manifest: StoryManifest | null; scenes: Scene[]; bases: Scene[]; retired: string[] } | null {
     if (!this.isDirty()) return null
     const scenes = this.dirtyScenes()
     return {
       manifest: this.state.doc.manifest !== this.savedManifest ? this.state.doc.manifest : null,
       scenes,
       bases: scenes.flatMap((scene) => { const base = this.savedScenes.get(scene.id); return base ? [base] : [] }),
+      // Scenes that left the document (deleted, undone split) and are not yet tombstoned on disk: without this a
+      // crash before the autosave would bring their file back as a stray scene.
+      retired: this.retiredScenes().map((scene) => scene.id),
     }
   }
 
@@ -227,7 +235,11 @@ export class WritingController {
         // Keep the stamped versions in the editor so the next save compares against them.
         if (this.state.doc === doc) {
           const scenes = new Map(doc.scenes)
-          for (const scene of stamped.values()) scenes.set(scene.id, scene)
+          for (const scene of stamped.values()) {
+            scenes.set(scene.id, scene)
+            const before = own.get(scene.id)
+            if (before && before !== scene) this.foreignWords += sceneWords(scene) - sceneWords(before)
+          }
           const nextDoc = makeDoc(manifest ?? doc.manifest, scenes)
           this.state = { ...this.state, doc: nextDoc, selection: merged ? { anchor: clampPos(nextDoc, this.state.selection.anchor), head: clampPos(nextDoc, this.state.selection.head) } : this.state.selection }
           // Stamped and saved are the same objects now.
@@ -304,6 +316,7 @@ export class WritingController {
       if (!nextIsCurrent) {
         nextScenes.set(disk.id, next)
         changed = true
+        this.foreignWords += sceneWords(next) - (current ? sceneWords(current) : 0)
       }
       if (markSaved) {
         // What is on disk is now the saved base. The scene counts as saved only when it is

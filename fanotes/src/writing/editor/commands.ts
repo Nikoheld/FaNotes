@@ -400,13 +400,14 @@ export const splitScene = (state: EditorState, options: { chapter?: boolean; tit
   const split = (records: Record<string, unknown> | undefined, id: 'fn' | 'cm') => {
     if (!records) return { stay: undefined, go: undefined }
     const movedIds = carried(moved, id)
-    // A record whose marked run straddles the cut stays in the head scene too (both halves keep an anchored run).
+    // A comment whose marks span the cut stays ONE record, owned by the head scene (its marks in the new scene
+    // still point at it by id; export and removal look across scenes).
     const keptIds = carried(oldScene.paragraphs, id)
     const stay: Record<string, unknown> = {}
     const go: Record<string, unknown> = {}
     for (const [key, value] of Object.entries(records)) {
-      if (movedIds.has(key)) go[key] = value
-      if (!movedIds.has(key) || keptIds.has(key)) stay[key] = value
+      if (movedIds.has(key) && !keptIds.has(key)) go[key] = value
+      else stay[key] = value
     }
     return { stay: Object.keys(stay).length ? stay : undefined, go: Object.keys(go).length ? go : undefined }
   }
