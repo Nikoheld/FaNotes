@@ -10,6 +10,10 @@ import { fileURLToPath } from 'node:url'
 const app = fileURLToPath(new URL('..', import.meta.url))
 const out = path.join(app, 'dist-writing')
 const target = path.resolve(app, '../android/app/src/main/assets/writing')
+// public/spell is generated (git-ignored); a fresh checkout without a web build doesn't have it yet.
+if (!fs.existsSync(path.join(app, 'public', 'spell', 'manifest.json'))) {
+  execFileSync(process.execPath, [path.join(app, 'scripts/build-spelling-filters.cjs')], { cwd: app, stdio: 'inherit' })
+}
 execFileSync(process.execPath, [path.join(app, 'node_modules/vite/bin/vite.js'), 'build', '--config', 'vite.writing.config.ts', '--logLevel', 'warn'], { cwd: app, stdio: 'inherit' })
 fs.rmSync(target, { recursive: true, force: true })
 fs.mkdirSync(target, { recursive: true })
