@@ -97,6 +97,17 @@ class DerivedWorkGuardTest {
         return best
     }
 
+    /** How many times slower than an idle machine a fixed CPU workload runs right now (best of 7, so one stall does not count). */
+    private fun machineFactor(): Double {
+        val ms = bestOf(7) {
+            val map = HashMap<String, Int>()
+            for (i in 0 until 60_000) map["k${(i * 7919L) % 60_000}"] = i
+            check(map.keys.sorted().size == 60_000)
+        }
+        println("reference workload %.1f ms".format(ms))
+        return ms / REFERENCE_MS
+    }
+
     @Test
     fun `label, widget strip and absence points of a full year stay cheap`() {
         val (events, snapshot) = year()
@@ -104,18 +115,26 @@ class DerivedWorkGuardTest {
         val now = Instant.parse("2026-10-14T06:00:00Z")
         // Warm-up so the budgets measure steady state, as the app's second use of the data does.
         repeat(3) { widgetRows(events, emptyList(), emptyList(), now); absenceTally(snapshot); events.forEach { it.label } }
+        // The budgets are for an idle machine. A fixed reference workload (map + sort of string keys, the same flavour as the
+        // derived lists) is timed right before and after the measurements; a busy machine (CI neighbours, parallel builds)
+        // slows it and the budgets alike, while a real regression (e.g. a pass turning quadratic) is far beyond any factor.
+        val factorBefore = machineFactor()
         val labelCold = bestOf(3) { year().first.forEach { it.label } }
         val labelWarm = bestOf(5) { events.forEach { it.label } }
         val widget = bestOf(5) { widgetRows(events, emptyList(), emptyList(), now) }
         val absence = bestOf(5) { absenceTally(snapshot) }
+        val factor = maxOf(1.0, factorBefore, machineFactor())
+        println("machine factor %.2f".format(factor))
         println("derived work, 820 lessons: label fresh events %.1f ms, label cached %.2f ms, widgetRows %.1f ms, absenceTally %.2f ms".format(labelCold, labelWarm, widget, absence))
-        assertTrue(widget < WIDGET_BUDGET_MS, "widgetRows took %.1f ms (budget %.0f ms)".format(widget, WIDGET_BUDGET_MS))
-        assertTrue(labelWarm < LABEL_WARM_BUDGET_MS, "cached label pass took %.2f ms (budget %.0f ms)".format(labelWarm, LABEL_WARM_BUDGET_MS))
-        assertTrue(labelCold < LABEL_COLD_BUDGET_MS, "label of 820 fresh events took %.1f ms (budget %.0f ms)".format(labelCold, LABEL_COLD_BUDGET_MS))
-        assertTrue(absence < ABSENCE_BUDGET_MS, "absenceTally took %.2f ms (budget %.0f ms)".format(absence, ABSENCE_BUDGET_MS))
+        assertTrue(widget < WIDGET_BUDGET_MS * factor, "widgetRows took %.1f ms (budget %.0f ms)".format(widget, WIDGET_BUDGET_MS * factor))
+        assertTrue(labelWarm < LABEL_WARM_BUDGET_MS * factor, "cached label pass took %.2f ms (budget %.0f ms)".format(labelWarm, LABEL_WARM_BUDGET_MS * factor))
+        assertTrue(labelCold < LABEL_COLD_BUDGET_MS * factor, "label of 820 fresh events took %.1f ms (budget %.0f ms)".format(labelCold, LABEL_COLD_BUDGET_MS * factor))
+        assertTrue(absence < ABSENCE_BUDGET_MS * factor, "absenceTally took %.2f ms (budget %.0f ms)".format(absence, ABSENCE_BUDGET_MS * factor))
     }
 
     private companion object {
+        /** Best-of-7 time of the reference workload on an idle machine. */
+        const val REFERENCE_MS = 30.0
         const val WIDGET_BUDGET_MS = 50.0
         const val LABEL_WARM_BUDGET_MS = 10.0
         const val LABEL_COLD_BUDGET_MS = 100.0
