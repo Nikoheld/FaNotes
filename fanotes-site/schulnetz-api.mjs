@@ -64,6 +64,7 @@ import {
   readServiceAccount,
 } from './fcm.mjs'
 import { buildWebPushPayload } from './web-push-notice.mjs'
+import { GENERIC_SERVER_ERROR } from './public-error.mjs'
 
 const API_PREFIX = '/api/v1/schulnetz'
 const MAX_BODY = 64 * 1024
@@ -1780,7 +1781,9 @@ export const createSchulnetzRuntime = (options = {}) => {
     try {
       return decodeRequestJson(raw, request.headers?.['content-encoding'] || '')
     } catch (error) {
-      fail(error?.status || 400, error?.message || 'Ungültiges JSON.')
+      if (error?.status) fail(error.status, error.message)
+      console.error('[schulnetz] request decode fault:', error)
+      fail(500, GENERIC_SERVER_ERROR)
     }
   }
 
