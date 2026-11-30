@@ -5859,20 +5859,29 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
-                    val request = okhttp3.Request.Builder()
-                        .url("https://api.github.com/repos/Nikoheld/FaNotes/releases?per_page=30")
-                        .header("Accept", "application/vnd.github+json")
-                        .header("User-Agent", "FaNotes-Android")
-                        .build()
-                    okhttp3.OkHttpClient().newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) error("Release-Liste ${response.code}")
-                        val body = response.body?.string().orEmpty()
-                        ch.fasrv.fanotes.desk.chooseAndroidUpdate(
-                            installed,
-                            channel,
-                            ch.fasrv.fanotes.desk.androidReleasesFromGithub(body),
-                        )
+                    val client = okhttp3.OkHttpClient()
+                    // The list is ordered by publication time and capped, so the newest
+                    // stable can sit behind a long prerelease run: also ask for /latest.
+                    // One of the two failing never hides an update; both failing does.
+                    fun fetch(url: String): List<ch.fasrv.fanotes.desk.GithubAndroidRelease> {
+                        val request = okhttp3.Request.Builder()
+                            .url(url)
+                            .header("Accept", "application/vnd.github+json")
+                            .header("User-Agent", "FaNotes-Android")
+                            .build()
+                        return client.newCall(request).execute().use { response ->
+                            if (!response.isSuccessful) error("Release-Liste ${response.code}")
+                            ch.fasrv.fanotes.desk.androidReleasesFromGithub(response.body?.string().orEmpty())
+                        }
                     }
+                    val listed = runCatching { fetch("https://api.github.com/repos/Nikoheld/FaNotes/releases?per_page=100") }
+                    val latest = runCatching { fetch("https://api.github.com/repos/Nikoheld/FaNotes/releases/latest") }
+                    if (listed.isFailure && latest.isFailure) throw listed.exceptionOrNull() ?: IllegalStateException("Release-Liste")
+                    ch.fasrv.fanotes.desk.chooseAndroidUpdate(
+                        installed,
+                        channel,
+                        listed.getOrDefault(emptyList()) + latest.getOrDefault(emptyList()),
+                    )
                 }
             }
             updateBusy.value = false

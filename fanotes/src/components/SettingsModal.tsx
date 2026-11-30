@@ -1499,6 +1499,16 @@ export function SettingsModal({
                   </div>
                 )}
 
+                {updateState.installedFault && !updateState.rolledBack && (
+                  <div className="update-rollback-note" role="alert">
+                    <div className="setting-import-status is-error">
+                      <X size={15} />
+                      <span><strong>FaNotes {updateState.installedFault.version} wurde installiert, hat den Start-Test aber nicht bestanden.</strong> Die bisherige Version konnte nicht wiederhergestellt werden. Installiere FaNotes bei Problemen neu von der Download-Seite.</span>
+                    </div>
+                    <small>Details stehen im Update-Protokoll unter updates/install.log.</small>
+                  </div>
+                )}
+
                 {updateState.rolledBack && (
                   <div className="update-rollback-note" role="alert">
                     <div className="setting-import-status is-error">

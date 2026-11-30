@@ -342,8 +342,9 @@ const WINDOWS_SWAP_HELPER = WINDOWS_DELTA_HELPER
 
 // Full update of the per-user NSIS installation. NSIS keeps the previous
 // files until the new ones are written (atomicRMDir) and restores them when
-// it fails; a version that installs but fails the self-test is reported and
-// never retried automatically.
+// it fails. A version that installs but fails the self-test cannot be rolled
+// back (the installer leaves no copy of the old files): it is reported as
+// 'installed-self-test-failed', never as restored, and never retried.
 const WINDOWS_INSTALLER_HELPER = `param(
   [Parameter(Mandatory=$true)][int]$ParentPid,
   [Parameter(Mandatory=$true)][string]$Installer,
@@ -379,8 +380,11 @@ try {
     }
     exit 0
   }
-  Write-Log "the self-test of $ToVersion failed after the installer"
-  Write-Result $false 'self-test-failed'
+  # The installer replaced the previous files and no copy of them is kept, so
+  # nothing can be restored here. Report that honestly (the app tells the user
+  # to reinstall) instead of claiming a rollback.
+  Write-Log "the self-test of $ToVersion failed after the installer; the previous version was NOT restored"
+  Write-Result $false 'installed-self-test-failed'
   if ($Mode -eq 'relaunch' -and (Test-Path -LiteralPath $Executable -PathType Leaf)) {
     Start-Process -FilePath $Executable -ArgumentList "--fanotes-update-rollback=$ToVersion" | Out-Null
   }
@@ -1026,6 +1030,7 @@ const desktopEscape = (value) => {
 const describeInstallFailure = (reason) => {
   switch (reason) {
     case 'self-test-failed': return 'Die neue Version ließ sich nicht starten.'
+    case 'installed-self-test-failed': return 'Die neue Version ist installiert, hat den Start-Test aber nicht bestanden. Die bisherige Version konnte nicht wiederhergestellt werden.'
     case 'checksum': case 'staged-missing': return 'Die heruntergeladene Datei war beschädigt oder fehlte.'
     case 'replace-failed': case 'symlink': return 'Die Programmdatei konnte nicht ersetzt werden.'
     case 'installer-failed': case 'helper-failed': return 'Der Installationshelfer ist fehlgeschlagen.'
@@ -1123,6 +1128,8 @@ function createUpdateManager({
   let downloadedPath = null
   let downloadedDelta = null
   let checkPromise = null
+  let checkChannel = null
+  let activeCheckController = null
   let downloadPromise = null
   let intervalTimer = null
   let initialTimer = null
@@ -1161,6 +1168,8 @@ function createUpdateManager({
     justUpdated: null,
     /** The last install that failed and was rolled back; shown once so the user knows why the old version is back. */
     rolledBack: null,
+    /** Set once when a full installer update was installed but failed its start self-test; the previous version could not be restored. */
+    installedFault: null,
     /** Set once when the last install never completed (its helper did not start or ended without a result). */
     installNotCompleted: null,
     /** Which step failed when status is 'error', so the UI can offer the right retry. */
@@ -1339,6 +1348,13 @@ function createUpdateManager({
       }
       if (failedInstall?.version === currentVersion) failedInstall = null
       if (pendingInstall && compareVersions(pendingInstall.version, currentVersion) <= 0) pendingInstall = null
+      await persistState().catch(() => {})
+    } else if (result.ok === false && result.reason === 'installed-self-test-failed') {
+      // The new files are on disk (this may even be the running version), so
+      // nothing was rolled back. Surface it once and never retry it.
+      failedInstall = { version: result.version, reason: 'installed-self-test-failed', at }
+      if (consume) state = { ...state, installedFault: { version: result.version, reason: 'installed-self-test-failed', message: describeInstallFailure('installed-self-test-failed'), at } }
+      if (pendingInstall?.version === result.version) pendingInstall = null
       await persistState().catch(() => {})
     } else if (result.ok === false && result.version !== currentVersion) {
       failedInstall = { version: result.version, reason: String(result.reason || 'unknown').slice(0, 40), at }
@@ -1607,8 +1623,9 @@ function createUpdateManager({
 
   const fetchManifest = async (channel) => {
     const controller = new AbortController()
+    activeCheckController = controller
     const timeout = setTimeout(() => controller.abort(), 25_000)
-    const listUrl = channel === 'stable' ? `${platformConfig.api}/latest` : `${platformConfig.api}?per_page=100`
+    const listUrl = `${platformConfig.api}?per_page=100`
     const userAgent = `FaNotes/${currentVersion} ${platformConfig.userAgentPlatform} updater`
     try {
       if (!platformConfig) throw new Error('Automatische Updates werden auf dieser Plattform nicht unterstützt.')
@@ -1617,18 +1634,26 @@ function createUpdateManager({
         'User-Agent': userAgent,
         'X-GitHub-Api-Version': '2022-11-28',
       }
-      const releases = [...await fetchReleaseList(listUrl, headers, controller.signal)]
-      // GitHub orders the index by publication time and /releases/latest is the
-      // newest non-prerelease. Beta and Nightly need both, or a newer Stable
-      // release stays hidden behind a long prerelease list.
-      if (channel !== 'stable') {
-        const latestUrl = `${platformConfig.api}/latest`
+      // GitHub orders the index by publication time and /releases/latest is
+      // whatever the release workflow marked "Latest", which can be an older
+      // stable (a re-published old tag) or a prerelease-free stable that sits
+      // behind a long prerelease list. Every channel therefore reads both the
+      // list and /latest and picks the highest visible version; one of the two
+      // failing never blocks an upgrade, only both failing does.
+      const latestUrl = `${platformConfig.api}/latest`
+      const releases = []
+      let listError = null
+      let anyListed = false
+      for (const url of [listUrl, latestUrl]) {
         try {
-          releases.push(...await fetchReleaseList(latestUrl, headers, controller.signal))
-        } catch {
-          // The index still covers Stable when that release is on the first page.
+          releases.push(...await fetchReleaseList(url, headers, controller.signal))
+          anyListed = true
+        } catch (error) {
+          if (controller.signal.aborted) throw error
+          listError ??= error
         }
       }
+      if (!anyListed) throw listError
       const picked = pickUpdateRelease(releases, channel, platformConfig.manifestPlatform)
       if (!picked) throw new Error('GitHub bietet für diesen Update-Kanal kein FaNotes-Release an.')
       const manifestUrl = assertGithubReleaseUrl(picked.asset.browser_download_url, picked.tagVersion, picked.assetName, 'Die Manifest-Adresse')
@@ -1676,7 +1701,14 @@ function createUpdateManager({
   }
 
   const check = ({ manual = false } = {}) => {
-    if (checkPromise) return checkPromise
+    if (checkPromise) {
+      if (checkChannel === settings().updateChannel) return checkPromise
+      // The channel changed while a check was running: abandon it and run a
+      // fresh one for the new channel once it has settled.
+      activeCheckController?.abort()
+      return checkPromise.then(() => check({ manual }), () => check({ manual }))
+    }
+    checkChannel = settings().updateChannel
     checkPromise = (async () => {
       if (!supported) {
         const next = emit({
@@ -1788,6 +1820,8 @@ function createUpdateManager({
         if (settings().autoDownloadUpdates) void download().catch(() => {})
         return next
       } catch (error) {
+        // A check abandoned because the channel changed is not a failure.
+        if (requestedChannel !== settings().updateChannel) return snapshot()
         const diagnosis = await failUpdate('check', platformConfig?.api, error)
         if (!manual) scheduleRetry('check')
         return emit({
@@ -1800,7 +1834,7 @@ function createUpdateManager({
       } finally {
         locks.releaseWork()
       }
-    })().finally(() => { checkPromise = null })
+    })().finally(() => { checkPromise = null; checkChannel = null; activeCheckController = null })
     return checkPromise
   }
 

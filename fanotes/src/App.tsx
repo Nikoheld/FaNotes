@@ -1980,6 +1980,10 @@ export default function App({ startupBootstrap }: AppProps) {
         rolledBackNoteRef.current = next.installNotCompleted.version
         toast(`FaNotes ${next.installNotCompleted.version} wurde nicht installiert. ${next.installNotCompleted.message} Das Update wird nicht erneut automatisch versucht; du kannst es unter Einstellungen › Updates manuell installieren.`, 'error')
       }
+      if (next.installedFault && rolledBackNoteRef.current !== next.installedFault.version) {
+        rolledBackNoteRef.current = next.installedFault.version
+        toast(`FaNotes ${next.installedFault.version} wurde installiert, hat den Start-Test aber nicht bestanden. Es gab keine Wiederherstellung der bisherigen Version. Installiere FaNotes bei Problemen neu von der Download-Seite.`, 'error')
+      }
       if (next.rolledBack && rolledBackNoteRef.current !== next.rolledBack.version) {
         rolledBackNoteRef.current = next.rolledBack.version
         toast(`FaNotes ${next.rolledBack.version} ließ sich nicht starten. Die bisherige Version ${next.currentVersion} wurde wiederhergestellt. ${next.rolledBack.message}`, 'error')

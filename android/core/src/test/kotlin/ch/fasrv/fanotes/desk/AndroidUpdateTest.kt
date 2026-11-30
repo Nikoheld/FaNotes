@@ -96,4 +96,16 @@ class AndroidUpdateTest {
         assertEquals("Signierter Beta-Kanal", updateChannelCopy("beta").small)
         assertTrue(androidReleasesFromGithub("{").isEmpty())
     }
+
+    @Test
+    fun releasesLatestObjectIsReadLikeAListRow() {
+        val latest = """{"tag_name":"v2026.12.1","assets":[{"name":"FaNotes-2026.12.1-android.apk"}]}"""
+        val rows = androidReleasesFromGithub(latest)
+        assertEquals(1, rows.size)
+        // The newest stable behind a long prerelease run is still offered via /latest.
+        val prereleaseRows = androidReleasesFromGithub("""[{"tag_name":"v2026.12.2-beta.1","assets":[]}]""")
+        assertEquals("2026.12.1", chooseAndroidUpdate("2026.11.5", "stable", prereleaseRows + rows)?.version)
+        assertTrue(androidReleasesFromGithub("""{"message":"Not Found"}""").isEmpty())
+        assertTrue(androidReleasesFromGithub("17").isEmpty())
+    }
 }
