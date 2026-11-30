@@ -114,6 +114,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material.icons.filled.FindReplace
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -8855,6 +8856,74 @@ private fun SearchFlag(label: String, checked: Boolean, onChange: (Boolean) -> U
     }
 }
 
+/** Compact single-line field for the find bar: no outline, no floating label, 40 dp high. */
+@Composable
+private fun FindField(
+    value: String,
+    onValue: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    imeAction: ImeAction = ImeAction.Search,
+    onAction: () -> Unit = {},
+) {
+    val ink = LocalStatusInk.current
+    BasicTextField(
+        value = value,
+        onValueChange = onValue,
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant),
+        singleLine = true,
+        textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 14.sp),
+        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        keyboardOptions = KeyboardOptions(imeAction = imeAction),
+        keyboardActions = KeyboardActions(onSearch = { onAction() }, onDone = { onAction() }),
+        decorationBox = { inner ->
+            Box(Modifier.fillMaxHeight().padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text(ui(placeholder), fontSize = 14.sp, color = ink.muted, maxLines = 1)
+                inner()
+            }
+        },
+    )
+}
+
+@Composable
+private fun FindToggle(text: String, description: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    Box(
+        Modifier
+            .size(36.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent)
+            .clickable(onClickLabel = ui(description)) { onChange(!on) }
+            .semantics { contentDescription = ui(description) },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            fontSize = 13.sp,
+            fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+            color = if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+        )
+    }
+}
+
+@Composable
+private fun FindIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, enabled: Boolean = true, on: Boolean = false, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(40.dp)) {
+        Icon(
+            icon,
+            contentDescription = ui(description),
+            modifier = Modifier.size(20.dp),
+            tint = if (on) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+        )
+    }
+}
+
+/**
+ * In-note find bar: one slim row (field, count, previous, next, flags, replace toggle, excerpt toggle, close).
+ * The replace row and the hit excerpts only show when toggled, so the canvas keeps its height.
+ */
 @Composable
 fun NoteSearchBar(model: FaNotesViewModel) {
     val query by model.noteSearchQuery.collectAsStateWithLifecycle()
@@ -8869,18 +8938,20 @@ fun NoteSearchBar(model: FaNotesViewModel) {
         if (focusToken > 0) runCatching { searchFocus.requestFocus() }
     }
     var replacement by remember { mutableStateOf("") }
-    // The replace row only shows on demand: find stays one slim row, replace is one tap away.
     var replaceOpen by remember { mutableStateOf(false) }
-    val status = when {
-        query.trim().isEmpty() -> ""
-        hits.isEmpty() -> "Keine Treffer"
-        else -> "${index + 1} / ${hits.size}"
-    }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            OutlinedTextField(
+    var excerptsOpen by remember { mutableStateOf(false) }
+    val status = ch.fasrv.fanotes.desk.noteSearchStatus(query, hits.size, index)
+    val hasQuery = query.isNotEmpty()
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().height(44.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            FindField(
                 query,
                 { model.updateNoteSearch(it) },
+                "Im Text suchen …",
                 modifier = Modifier.weight(1f).focusRequester(searchFocus).onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown && event.key == Key.Escape && query.isNotEmpty()) {
                         model.updateNoteSearch("")
@@ -8892,54 +8963,42 @@ fun NoteSearchBar(model: FaNotesViewModel) {
                         false
                     }
                 },
-                singleLine = true,
-                label = { Text(ui("Im Text suchen …")) },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { model.stepNoteSearch(ch.fasrv.fanotes.desk.noteSearchEnterStep(false, hits.size)) }),
+                onAction = { model.stepNoteSearch(ch.fasrv.fanotes.desk.noteSearchEnterStep(false, hits.size)) },
             )
-            if (status.isNotEmpty()) Text(ui(status), fontSize = 12.sp, modifier = Modifier.padding(start = 8.dp))
-            if (query.isNotEmpty()) {
-                IconButton(onClick = { model.stepNoteSearch(-1) }, enabled = hits.isNotEmpty()) {
-                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = ui("Vorheriger Treffer"))
-                }
-                IconButton(onClick = { model.stepNoteSearch(1) }, enabled = hits.isNotEmpty()) {
-                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = ui("Nächster Treffer"))
-                }
-                IconButton(onClick = { replaceOpen = !replaceOpen }) {
-                    Icon(
-                        Icons.Filled.FindReplace,
-                        contentDescription = ui("Ersetzen"),
-                        tint = if (replaceOpen) MaterialTheme.colorScheme.primary else LocalContentColor.current,
-                    )
-                }
+            if (status.isNotEmpty()) Text(ui(status), fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 6.dp))
+            FindIcon(Icons.Filled.KeyboardArrowUp, "Vorheriger Treffer", enabled = hits.isNotEmpty()) { model.stepNoteSearch(-1) }
+            FindIcon(Icons.Filled.KeyboardArrowDown, "Nächster Treffer", enabled = hits.isNotEmpty()) { model.stepNoteSearch(1) }
+            FindToggle("Aa", "Gross-/Kleinschreibung", caseSensitive, model::setNoteSearchCaseSensitive)
+            FindToggle(".*", "Regulärer Ausdruck", regexp, model::setNoteSearchRegexp)
+            FindToggle("W", "Ganzes Wort", wholeWord, model::setNoteSearchWholeWord)
+            FindIcon(Icons.Filled.FindReplace, "Ersetzen", on = replaceOpen) { replaceOpen = !replaceOpen }
+            FindIcon(Icons.AutoMirrored.Filled.List, "Treffer anzeigen", enabled = hits.isNotEmpty(), on = excerptsOpen) { excerptsOpen = !excerptsOpen }
+            FindIcon(Icons.Filled.Close, "Schließen") {
+                model.updateNoteSearch("")
+                model.openEditorMenu(null)
             }
         }
-        if (query.isNotEmpty()) {
+        if (replaceOpen && hasQuery) {
             Row(
-                Modifier.horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().height(44.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                SearchFlag("Gross-/Kleinschreibung", caseSensitive, model::setNoteSearchCaseSensitive)
-                SearchFlag("Regulärer Ausdruck", regexp, model::setNoteSearchRegexp)
-                SearchFlag("Ganzes Wort", wholeWord, model::setNoteSearchWholeWord)
-            }
-            if (replaceOpen) {
-                OutlinedTextField(
+                FindField(
                     replacement,
                     { replacement = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text(ui("Ersetzen")) },
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { model.replaceCurrentNoteSearch(replacement) }),
+                    "Ersetzen",
+                    modifier = Modifier.weight(1f),
+                    imeAction = ImeAction.Done,
+                    onAction = { model.replaceCurrentNoteSearch(replacement) },
                 )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { model.replaceCurrentNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Ersetzen")) }
-                    TextButton(onClick = { model.replaceAllNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Alle ersetzen")) }
-                }
+                TextButton(onClick = { model.replaceCurrentNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Ersetzen")) }
+                TextButton(onClick = { model.replaceAllNoteSearch(replacement) }, enabled = hits.isNotEmpty()) { Text(ui("Alle ersetzen")) }
             }
-            val windowStart = (index - 2).coerceAtLeast(0)
-            hits.drop(windowStart).take(6).forEachIndexed { offset, hit ->
+        }
+        if (excerptsOpen && hasQuery) {
+            val windowStart = ch.fasrv.fanotes.desk.noteSearchExcerptStart(index, hits.size)
+            hits.drop(windowStart).take(ch.fasrv.fanotes.desk.NOTE_SEARCH_EXCERPTS).forEachIndexed { offset, hit ->
                 val hitIndex = windowStart + offset
                 val selected = hitIndex == index
                 Text(

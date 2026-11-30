@@ -3376,7 +3376,7 @@ private fun NotePage(
                     .background(MaterialTheme.colorScheme.surface)
                     .padding(horizontal = 8.dp, vertical = 4.dp),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                if (ch.fasrv.fanotes.desk.editorMenuHasHeader(editorMenu, noteKind == NoteKind.PDF)) Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         ch.fasrv.fanotes.desk.ChromeText.ui(
                             when (editorMenu) {
