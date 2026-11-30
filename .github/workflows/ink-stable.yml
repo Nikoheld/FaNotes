@@ -15,6 +15,8 @@ on:
       - 'fanotes/resources/**'
       - 'fanotes/scripts/run-fast-checks.mjs'
       - 'fanotes/scripts/ci-fast-checks.txt'
+      - 'fanotes/scripts/i18n-catalog-allow.json'
+      - 'fanotes/scripts/lib/**'
       - 'fanotes-site/public/viewer/**'
       - 'fanotes/vite.config.ts'
       - 'fanotes/package-lock.json'

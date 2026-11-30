@@ -5,6 +5,7 @@ import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { failedLabel, syncStatusLabel } from '../lib/sync/status'
 import { userShares } from '../lib/sync/userShares'
 import { deviceUsernameOf, deviceUsernameProblem } from '../lib/username'
+import { translateSyncLogText } from '../lib/sync/logText'
 import type { ProfilePort } from '../lib/sync/profile'
 import type { AppSettings } from '../types'
 import { ProfileSettingsCard } from './ProfileSettingsCard'
@@ -283,7 +284,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
             {sharesState.shares.map((share) => (
               <div key={share.id} className="setting-row">
                 <div className="setting-copy">
-                  <span data-i18n-ignore>{share.name || 'Geteilte Freigabe ohne Titel'} · {share.role === 'owner' ? `an ${share.peer}` : `von ${share.peer}`}</span>
+                  <span data-i18n-ignore>{share.name || uiText('Geteilte Freigabe ohne Titel', 'Untitled share')} · {share.role === 'owner' ? uiText(`an ${share.peer}`, `to ${share.peer}`) : uiText(`von ${share.peer}`, `from ${share.peer}`)}</span>
                   <small>{share.status === 'pending' ? 'Wartet auf Annahme' : share.status === 'declined' ? 'Abgelehnt' : share.status === 'left' ? 'Hat die Freigabe verlassen' : share.permission === 'edit' ? 'Darf bearbeiten' : 'Darf lesen'}{share.problem ? ` · ${share.problem}` : ''}</small>
                 </div>
                 <div className="setting-control">
@@ -318,7 +319,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                 {syncState.failed.slice(0, 50).map((item) => (
                   <li key={item.path}><strong>{item.path}</strong><small>{item.reason}</small></li>
                 ))}
-                {syncState.failed.length > 50 && <li><small>… und {syncState.failed.length - 50} weitere</small></li>}
+                {syncState.failed.length > 50 && <li><small>{uiText(`… und ${syncState.failed.length - 50} weitere`, `… and ${syncState.failed.length - 50} more`)}</small></li>}
               </ul>
             </div>
           )}
@@ -373,7 +374,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
       {!unavailable && syncState.log.length > 0 && (
         <div id="settings-sync-log" className="setting-card">
           <div className="setting-card-title"><RefreshCw size={16} /><span>Protokoll</span><button type="button" className="sync-card-action" onClick={() => setLogOpen((value) => !value)}>{logOpen ? 'Einklappen' : `${syncState.log.length} Einträge`}</button></div>
-          {logOpen && <ul className="sync-log">{syncState.log.slice().reverse().slice(0, 40).map((entry) => <li key={`${entry.at}-${entry.text}`} className={`is-${entry.level}`}><time>{formatWhen(entry.at)}</time><span data-i18n-ignore>{entry.text}</span></li>)}</ul>}
+          {logOpen && <ul className="sync-log">{syncState.log.slice().reverse().slice(0, 40).map((entry) => <li key={`${entry.at}-${entry.text}`} className={`is-${entry.level}`}><time>{formatWhen(entry.at)}</time><span data-i18n-ignore>{translateSyncLogText(entry.text)}</span></li>)}</ul>}
         </div>
       )}
     </>

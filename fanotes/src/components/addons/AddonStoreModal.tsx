@@ -1,3 +1,4 @@
+import { uiText } from '../../i18n'
 import { useModalFocus } from '../../lib/useModalFocus'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ADDON_CATEGORIES, ADDON_PERMISSION_LABELS, type AddonManifest, type AddonPermission } from '../../lib/addons/manifest'
@@ -260,7 +261,7 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
             <p data-i18n-ignore>
               v{manifest.version} · {manifest.author.name}
               {manifest.license ? ` · ${manifest.license}` : ''}
-              {installed ? ` · installiert am ${formatDate(installed.installedAt)}` : ''}
+              {installed ? uiText(` · installiert am ${formatDate(installed.installedAt)}`, ` · installed on ${formatDate(installed.installedAt)}`) : ''}
             </p>
             <p className="addon-detail__description" data-i18n-ignore>{manifest.description}</p>
           </div>
@@ -271,7 +272,7 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
                   <input type="checkbox" checked={installed.enabled} onChange={(event) => void runtime.setEnabled(installed.id, event.target.checked)} />
                   <span>{installed.enabled ? 'Aktiv' : 'Aus'}</span>
                 </label>
-                {canUpdate && entry ? <button type="button" className="addon-btn addon-btn--primary" disabled={isBusy} onClick={() => void install(entry)}>Auf v{entry.manifest.version} aktualisieren</button> : null}
+                {canUpdate && entry ? <button type="button" className="addon-btn addon-btn--primary" disabled={isBusy} onClick={() => void install(entry)}>{`Auf v${entry.manifest.version} aktualisieren`}</button> : null}
                 <button type="button" className="addon-btn" disabled={isBusy} onClick={() => void runtime.restart(installed.id)}>Neu starten</button>
                 <button type="button" className="addon-btn addon-btn--danger" disabled={isBusy} onClick={() => void uninstall(installed)}>Entfernen</button>
               </>
@@ -284,7 +285,7 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
           <div className="addon-detail__status">
             <StatusBadge status={activeDetailStatus ?? runtimeState.statuses[installed.id]} />
             {runtimeState.statuses[installed.id]?.error ? <span className="addon-detail__error" data-i18n-ignore>{runtimeState.statuses[installed.id]?.error}</span> : null}
-            <span className="addon-detail__muted">{runtimeState.statuses[installed.id]?.calls ?? 0} API-Aufrufe · {runtimeState.statuses[installed.id]?.errorCount ?? 0} Fehler · {runtimeState.statuses[installed.id]?.restarts ?? 0} Neustarts</span>
+            <span className="addon-detail__muted">{`${runtimeState.statuses[installed.id]?.calls ?? 0} API-Aufrufe · ${runtimeState.statuses[installed.id]?.errorCount ?? 0} Fehler · ${runtimeState.statuses[installed.id]?.restarts ?? 0} Neustarts`}</span>
           </div>
         ) : null}
         <section className="addon-detail__section">
@@ -410,7 +411,7 @@ export function AddonStoreModal({ open, onClose, runtime, runtimeState, source, 
               <div className="addon-row__main" role="button" tabIndex={0} onClick={() => void openDetail({ entry: null, record })} onKeyDown={(event) => { if (event.key === 'Enter') void openDetail({ entry: null, record }) }}>
                 <AddonIcon manifest={record.manifest} load={iconLoader(record, null)} />
                 <div>
-                  <h3 data-i18n-ignore>{record.manifest.name} <small>v{record.manifest.version}</small>{record.origin === 'local' ? <span className="addon-tag addon-tag--muted">lokal</span> : null}</h3>
+                  <h3 data-i18n-ignore>{record.manifest.name} <small>v{record.manifest.version}</small>{record.origin === 'local' ? <span className="addon-tag addon-tag--muted">{uiText('lokal', 'local')}</span> : null}</h3>
                   <p data-i18n-ignore>{record.manifest.description}</p>
                   <div className="addon-row__facts">
                     <StatusBadge status={status} />

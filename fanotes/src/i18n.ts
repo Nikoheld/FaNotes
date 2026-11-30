@@ -1,3 +1,4 @@
+import { translateTemplatedText } from './lib/uiTemplates'
 import type { UiLanguagePreference } from './types'
 
 export type UiLanguage = 'de' | 'en'
@@ -272,6 +273,8 @@ function translateUpdateDiagnosis(source: string): string | null {
 function translateDerived(source: string, catalog: EnglishCatalog): string | null {
   const composed = translateComposedChrome(source)
   if (composed) return composed
+  const templated = translateTemplatedText(source, translateCore)
+  if (templated) return templated
   const updateMessage = translateUpdateDiagnosis(source)
   if (updateMessage) return updateMessage
   const ipcError = /^Error invoking remote method '([^']*)':\s*(?:Error:\s*)?([\s\S]+)$/u.exec(source)

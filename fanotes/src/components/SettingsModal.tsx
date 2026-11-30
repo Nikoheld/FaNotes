@@ -45,7 +45,7 @@ import {
 import { colorSwatchName } from '../lib/colorNames'
 import { useModalFocus } from '../lib/useModalFocus'
 import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { getUiLocale, uiText } from '../i18n'
+import { getUiLocale, translateUiText, uiText } from '../i18n'
 import {
   generateHomeworkApiChannelId,
   generateHomeworkApiSecret,
@@ -280,6 +280,13 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Fehler melden', detail: 'Erweitert', section: 'advanced', target: 'settings-bug-report', keywords: 'bug report fehler melden problem absturz protokoll' },
   { label: 'App-Daten zurücksetzen', detail: 'Erweitert', section: 'advanced', target: 'settings-reset', keywords: 'reset löschen cache ausgangszustand werkseinstellung' },
 ]
+
+/** Search text of an entry in the active language: the German label, detail and keywords plus their English translations. */
+const settingsSearchText = (item: SettingsSearchItem) => {
+  const english = [item.label, item.detail, ...item.keywords.split(/\s+/u).map((word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`)]
+    .map((part) => translateUiText(part))
+  return `${item.label} ${item.detail} ${item.keywords} ${english.join(' ')}`
+}
 
 const normalizeSearch = (value: string) => value
   .normalize('NFKD')
@@ -579,7 +586,7 @@ export function SettingsModal({
     return SETTINGS_SEARCH_ITEMS.filter((item) => {
       if (isWeb && item.section === 'senddata') return false
       if (!settingsSearchTargetAvailable(item.target, Boolean(syncState?.account))) return false
-      const haystack = normalizeSearch(`${item.label} ${item.detail} ${item.keywords}`)
+      const haystack = normalizeSearch(settingsSearchText(item))
       return terms.every((term) => haystack.includes(term))
     })
   }, [isWeb, searchQuery, syncState?.account])
