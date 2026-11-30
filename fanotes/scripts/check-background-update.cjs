@@ -606,9 +606,11 @@ async function main() {
         const later = await runLinux(profile, '2.16.0', { now: () => clock + 7 * HOUR })
         assert.equal(later.result, 'up-to-date')
         const conditional = listRequests().slice(firstCount)
-        assert.equal(conditional.length, 1)
-        assert.ok(conditional[0].headers['if-none-match'], 'Die Release-Liste wird mit If-None-Match abgefragt.')
-        assert.equal(conditional[0].notModified, true, 'GitHub antwortet mit 304.')
+        assert.equal(conditional.length, 2, 'Liste und /releases/latest werden abgefragt.')
+        for (const entry of conditional) {
+          assert.ok(entry.headers['if-none-match'], 'Die Release-Liste wird mit If-None-Match abgefragt.')
+          assert.equal(entry.notModified, true, 'GitHub antwortet mit 304.')
+        }
         const cache = JSON.parse(await fsp.readFile(path.join(profile.updaterRoot, 'release-cache.json'), 'utf8'))
         assert.ok(Buffer.byteLength(JSON.stringify(cache)) < 4096, 'Der ETag-Cache speichert nur die nötigen Felder.')
       }

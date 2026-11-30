@@ -1,5 +1,5 @@
 // Night QoL round "calendar & tasks": small pure helpers behind the calendar and homework views.
-import { addDays, dateKey, parseDateKey, parseWall, wallKey, type CalendarEvent, type CalendarViewId } from './calendarModel'
+import { addDays, addWallMinutes, dateKey, parseDateKey, parseWall, wallKey, wallMinutesBetween, type CalendarEvent, type CalendarViewId } from './calendarModel'
 
 const HISTORY_LIMIT = 30
 
@@ -30,8 +30,9 @@ export const withStartChange = (event: CalendarEvent, nextStart: string): Calend
   const to = parseWall(event.end)
   const next = parseWall(nextStart)
   if (!from || !to || !next) return event
-  const length = Math.max(15 * 60_000, to.getTime() - from.getTime())
-  return { ...event, start: wallKey(next), end: wallKey(new Date(next.getTime() + length)) }
+  // Wall-clock length: a lesson over a DST switch keeps its 90 minutes on the clock.
+  const length = Math.max(15, wallMinutesBetween(from, to))
+  return { ...event, start: wallKey(next), end: wallKey(addWallMinutes(next, length)) }
 }
 
 export const HOUR_HEIGHT = 48
