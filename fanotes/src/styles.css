@@ -4053,6 +4053,10 @@ label.cal-icon { position: relative; }
 .cal-editor-actions { flex-wrap: wrap; }
 .cal-editor-actions .is-danger { color: var(--danger); }
 .cal-editor-actions span { flex: 1; }
+.cal-scope { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 6px 0 2px; border: 0; font-size: 12px; }
+.cal-scope legend { padding: 0 0 2px; color: var(--text-muted); }
+.cal-scope label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; cursor: pointer; }
+.cal-series-offer { margin-left: 8px; }
 @media (max-width: 960px) {
   .cal { grid-template-columns: 1fr; }
   .cal-side { display: none; }

@@ -41,6 +41,7 @@ import {
   loadCalendarMarkdown,
   minutesSinceMidnight,
   moveOccurrence,
+  type OccurrenceScope,
   occurrenceOnDay,
   parseDateKey,
   parseWall,
@@ -101,6 +102,10 @@ const COPY = {
     duplicate: 'Duplizieren',
     deleteOne: 'Nur diesen löschen',
     deleteSeries: 'Serie löschen',
+    scopeLabel: 'Änderung gilt für',
+    scopeOne: 'Nur dieser Termin',
+    scopeSeries: 'Ganze Serie',
+    movedOne: 'Nur dieser Termin geändert.',
     changedOutside: 'Kalender.md wurde außerhalb geändert und neu geladen. Bitte die Änderung noch einmal ausführen.',
     location: 'Ort',
     notes: 'Notizen',
@@ -153,6 +158,10 @@ const COPY = {
     duplicate: 'Duplicate',
     deleteOne: 'Delete this one',
     deleteSeries: 'Delete series',
+    scopeLabel: 'Change applies to',
+    scopeOne: 'This event only',
+    scopeSeries: 'Whole series',
+    movedOne: 'Changed this event only.',
     changedOutside: 'Kalender.md was changed elsewhere and reloaded. Please repeat the change.',
     location: 'Location',
     notes: 'Notes',
@@ -181,7 +190,7 @@ const COPY = {
 }
 
 type Copy = (typeof COPY)['de']
-type EditorState = { key: string | null, event: CalendarEvent }
+type EditorState = { key: string | null, event: CalendarEvent, recurring?: boolean, scope?: OccurrenceScope }
 
 const text = (): Copy => (getUiLanguage() === 'en' ? COPY.en : COPY.de)
 
@@ -255,6 +264,9 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
     armTimer?: number
   } | null>(null)
   const suppressClick = useRef(false)
+  /** After a drag or resize of a repeating event: a way to apply the same change to the whole series instead. */
+  const [seriesOffer, setSeriesOffer] = useState<{ result: CalendarDocument, redo: () => Promise<void> } | null>(null)
+  const offerTimer = useRef(0)
   const [draftSpan, setDraftSpan] = useState<{ day: Date, start: Date, end: Date } | null>(null)
   const [dismissedReminders, setDismissedReminders] = useState<string[]>([])
   const reminders = useMemo(() => dueReminders(document, now).filter((item) => !dismissedReminders.includes(item.key)), [dismissedReminders, document, now])
@@ -426,7 +438,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
     const event = occurrence.event.allDay
       ? { ...occurrence.event, start: dateKey(occurrence.start), end: dateKey(addDays(startOfDay(occurrence.end), -1)) }
       : { ...occurrence.event, start: wallKey(occurrence.start), end: wallKey(occurrence.end) }
-    setEditor({ key: occurrence.key, event })
+    setEditor({ key: occurrence.key, event, recurring: occurrence.event.recurrence !== 'none', scope: 'one' })
   }
 
   useEffect(() => {
@@ -521,8 +533,21 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
         return
       }
       if (!drag.moved || !drag.key) return
-      if (drag.kind === 'move') void persist(moveOccurrence(pendingDocument.current, drag.key, drag.start))
-      if (drag.kind === 'resize') void persist(resizeOccurrence(pendingDocument.current, drag.key, drag.end))
+      const base = pendingDocument.current
+      const recurring = base.events.find((item) => item.id === drag.key?.split('@')[0])?.recurrence !== 'none'
+      // Default: only this occurrence. Holding Alt on release (or the "whole series" button that follows) moves the series.
+      const scope: OccurrenceScope = event.altKey ? 'series' : 'one'
+      const apply = (value: OccurrenceScope, from: CalendarDocument) => (
+        drag.kind === 'move' ? moveOccurrence(from, drag.key!, drag.start, value) : resizeOccurrence(from, drag.key!, drag.end, value)
+      )
+      void persist(apply(scope, base))
+      if (recurring && scope === 'one' && pendingDocument.current !== base) {
+        const result = pendingDocument.current
+        const offer = { result, redo: () => persist(apply('series', base)) }
+        setSeriesOffer(offer)
+        window.clearTimeout(offerTimer.current)
+        offerTimer.current = window.setTimeout(() => setSeriesOffer((current) => current === offer ? null : current), 9000)
+      }
     }
     const cancel = (event: PointerEvent) => {
       const drag = dragRef.current
@@ -609,7 +634,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
   const saveEditor = () => {
     if (!editor) return
     const title = editor.event.title.trim() || copy.untitled
-    void persist(saveOccurrenceEdit(pendingDocument.current, editor.key, { ...editor.event, title }))
+    void persist(saveOccurrenceEdit(pendingDocument.current, editor.key, { ...editor.event, title }, editor.scope ?? 'one'))
     setEditor(null)
   }
 
@@ -761,6 +786,9 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
         </header>
         {reminders[0] && <p className="cal-error" role="status">{formatReminder(reminders[0], getUiLanguage())} {formatMoreReminders(reminders.length - 1, getUiLanguage())} <button type="button" onClick={() => setDismissedReminders((current) => [...current, reminders[0].key])}>{copy.close}</button></p>}
         {error && <p className="cal-error" role="alert">{error}</p>}
+        {seriesOffer && pendingDocument.current === seriesOffer.result && (
+          <p className="cal-error" role="status">{copy.movedOne} <button type="button" className="cal-series-offer" onClick={() => { const offer = seriesOffer; setSeriesOffer(null); void offer.redo() }}>{copy.scopeSeries}</button></p>
+        )}
         {loading ? (
           <div className="cal-loading"><LoaderCircle className="spin" size={18} /></div>
         ) : view === 'month' ? (
@@ -848,6 +876,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
           copy={copy}
           state={editor}
           calendars={document.calendars}
+          onScope={(scope) => setEditor((current) => current ? { ...current, scope } : current)}
           onChange={patchEditor}
           onClose={() => setEditor(null)}
           onSave={saveEditor}
@@ -971,7 +1000,7 @@ function Agenda({
 }
 
 function Editor({
-  copy, state, calendars, onChange, onClose, onSave, onDuplicate, onDeleteOne, onDeleteSeries, onOpenNote,
+  copy, state, calendars, onChange, onClose, onSave, onDuplicate, onDeleteOne, onDeleteSeries, onOpenNote, onScope,
 }: {
   copy: Copy
   state: EditorState
@@ -983,6 +1012,7 @@ function Editor({
   onDeleteOne: () => void
   onDeleteSeries: () => void
   onOpenNote?: () => void
+  onScope: (scope: OccurrenceScope) => void
 }) {
   const event = state.event
   const startDate = event.start.slice(0, 10)
@@ -1045,6 +1075,17 @@ function Editor({
         <label>{copy.location}<input value={event.location} onChange={(input) => onChange({ location: input.target.value })} /></label>
         <label>{copy.notes}<textarea value={event.notes} onChange={(input) => onChange({ notes: input.target.value })} rows={3} /></label>
         <label>{copy.note}<input value={event.notePath} onChange={(input) => onChange({ notePath: input.target.value })} placeholder="Schule/Mathe.md" /></label>
+        {state.key && state.recurring && (
+          <fieldset className="cal-scope">
+            <legend>{copy.scopeLabel}</legend>
+            {(['one', 'series'] as const).map((value) => (
+              <label key={value}>
+                <input type="radio" name="cal-scope" checked={(state.scope ?? 'one') === value} onChange={() => onScope(value)} />
+                {value === 'one' ? copy.scopeOne : copy.scopeSeries}
+              </label>
+            ))}
+          </fieldset>
+        )}
         <div className="cal-editor-actions">
           {state.key && <button type="button" onClick={onDuplicate}><Copy size={13} />{copy.duplicate}</button>}
           {onOpenNote && <button type="button" onClick={onOpenNote}><CalendarDays size={13} />{copy.openNote}</button>}

@@ -129,6 +129,23 @@ const ruleEdited = saveOccurrenceEdit(roundTrip, firstKey, { ...lecture, recurre
 assert.equal(ruleEdited.events.find((event) => event.id === lecture.id).recurrence, 'daily', 'changing the repeat rule still edits the series')
 assert.equal(ruleEdited.events.length, roundTrip.events.length)
 
+// series scope: the master changes, detached days stay
+const detachedFirst = firstEdited
+const seriesTitle = saveOccurrenceEdit(detachedFirst, laterKey, { ...lecture, title: 'Kolloquium', start: '2026-09-21T10:00', end: '2026-09-21T11:30' }, 'series')
+const seriesMaster = seriesTitle.events.find((event) => event.id === lecture.id)
+assert.equal(seriesMaster.title, 'Kolloquium')
+assert.equal(seriesMaster.start, '2026-09-14T10:00', 'the series start moves by the same hour as the edited day')
+assert.equal(seriesMaster.end, '2026-09-14T11:30')
+assert.deepEqual(seriesMaster.exceptionDates, detachedFirst.events.find((event) => event.id === lecture.id).exceptionDates, 'exceptions stay')
+assert.ok(seriesTitle.events.some((event) => event.title === 'Heute anders' && event.recurrence === 'none'), 'a detached day survives')
+assert.equal(seriesTitle.events.length, detachedFirst.events.length)
+const seriesMoved = moveOccurrence(roundTrip, laterKey, at(addDays(monday, 7), 15, 0), 'series')
+assert.equal(seriesMoved.events.find((event) => event.id === lecture.id).start, '2026-09-14T15:00', 'drag with series scope moves the master')
+assert.equal(seriesMoved.events.length, roundTrip.events.length)
+const seriesResized = resizeOccurrence(roundTrip, laterKey, at(addDays(monday, 7), 12, 0), 'series')
+assert.equal(seriesResized.events.find((event) => event.id === lecture.id).end, '2026-09-14T12:00')
+assert.equal(moveOccurrence(roundTrip, laterKey, at(addDays(monday, 7), 15, 0)).events.find((event) => event.id === lecture.id).start, lecture.start, 'default scope leaves the master alone')
+
 const skipped = skipOccurrence(roundTrip, `${focus.id}@${dateKey(monday)}`)
 assert.equal(skipped.events.some((event) => event.id === focus.id), false)
 
