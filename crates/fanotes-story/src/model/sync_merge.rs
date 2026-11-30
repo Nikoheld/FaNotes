@@ -21,9 +21,9 @@ use crate::js::cmp16;
 use crate::json::{self, JsMap, JsValue, ToJs};
 
 use super::ids::IdSource;
-use super::merge::merge_scenes;
+use super::merge::{merge_comment_record, merge_scenes};
 use super::sanitize::sanitize_scene;
-use super::types::{Scene, SCENE_FORMAT, STORY_FORMAT};
+use super::types::{Comment, Scene, SCENE_FORMAT, STORY_FORMAT};
 
 /// `StoryRole` of `syncMerge.ts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +177,36 @@ fn merge_by_id<T: Clone + ToJs>(
     (!map.is_empty()).then_some(map)
 }
 
+/// The comments of `mergeById` with `mergeCommentRecord` for an id on both sides (two live
+/// records: the larger JSON). Sorted by id.
+fn merge_comment_map(
+    left: &Option<JsMap<Comment>>,
+    right: &Option<JsMap<Comment>>,
+) -> Option<JsMap<Comment>> {
+    let larger = |a: &Comment, b: &Comment| {
+        let (x, y) = (
+            json::stringify(&a.to_js(), None),
+            json::stringify(&b.to_js(), None),
+        );
+        cmp16(&y, &x) != Ordering::Greater
+    };
+    let mut out: Vec<(String, Comment)> = Vec::new();
+    for side in [right, left].into_iter().flatten() {
+        for (id, value) in side.iter() {
+            match out.iter_mut().find(|(known, _)| known == id) {
+                Some(current) => current.1 = merge_comment_record(&current.1, value, larger),
+                None => out.push((id.clone(), value.clone())),
+            }
+        }
+    }
+    out.sort_by(|(a, _), (b, _)| cmp16(a, b));
+    let mut map = JsMap::new();
+    for (id, value) in out {
+        map.insert(id, value);
+    }
+    (!map.is_empty()).then_some(map)
+}
+
 /// `mergeSceneVersions(left, right)`: the paragraph merge plus deterministic
 /// footnotes and comments. Returns the scene and the number of paragraphs
 /// changed on both sides.
@@ -186,7 +216,7 @@ pub fn merge_scene_versions(left: &Scene, right: &Scene) -> (Scene, usize) {
         id: result.scene.id,
         paragraphs: result.scene.paragraphs,
         footnotes: merge_by_id(&left.footnotes, &right.footnotes),
-        comments: merge_by_id(&left.comments, &right.comments),
+        comments: merge_comment_map(&left.comments, &right.comments),
     };
     (scene, result.conflicts)
 }

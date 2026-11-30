@@ -578,7 +578,7 @@ export const resolveComment = (state: EditorState, sceneId: string, id: string, 
     const marked = other.paragraphs.some((paragraph) => paragraph.runs.some((run) => run.m?.cm === id))
     if ((!record || record.deleted) && !marked) continue
     const paragraphs = marked ? other.paragraphs.map(unmark) : other.paragraphs
-    const comments = record && !record.deleted ? { ...other.comments, [id]: { id, author: record.author, at: record.at, text: '', deleted: true as const } } : other.comments
+    const comments = record && !record.deleted ? { ...other.comments, [id]: { id, author: record.author, at: record.at, text: record.text, deleted: true as const } } : other.comments
     doc = withScene(doc, { ...other, paragraphs, ...(comments ? { comments } : {}) })
     changed = true
   }

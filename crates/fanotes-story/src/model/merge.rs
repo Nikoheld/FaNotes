@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::ids::IdSource;
 use super::sanitize::{sanitize_scene, sort_paragraphs};
-use super::types::{Paragraph, Scene, Vector};
+use super::types::{Comment, Paragraph, Scene, Vector};
 use crate::js::cmp16;
 use crate::json::{self, JsMap, JsValue, ToJs};
 
@@ -139,6 +139,60 @@ fn merge_records<T: Clone>(left: &Option<JsMap<T>>, right: &Option<JsMap<T>>) ->
     (!out.is_empty()).then_some(out)
 }
 
+/// `mergeCommentRecord(a, b, pick)`: a tombstone (`deleted`, keeping the text the comment
+/// had; empty text means any version) removes a live copy only if it is unchanged since the
+/// deletion. Two tombstones: the larger JSON; two live records: `pick`.
+pub(crate) fn merge_comment_record(
+    a: &Comment,
+    b: &Comment,
+    pick: impl Fn(&Comment, &Comment) -> bool,
+) -> Comment {
+    if a.deleted != b.deleted {
+        let (live, tombstone) = if a.deleted { (b, a) } else { (a, b) };
+        let removed = tombstone.text.is_empty()
+            || (live.text == tombstone.text
+                && live.author == tombstone.author
+                && live.at == tombstone.at);
+        return if removed {
+            tombstone.clone()
+        } else {
+            live.clone()
+        };
+    }
+    if a.deleted {
+        let (x, y) = (
+            json::stringify(&a.to_js(), None),
+            json::stringify(&b.to_js(), None),
+        );
+        return if cmp16(&x, &y) != std::cmp::Ordering::Less {
+            a.clone()
+        } else {
+            b.clone()
+        };
+    }
+    if pick(a, b) {
+        a.clone()
+    } else {
+        b.clone()
+    }
+}
+
+/// Comments as `{ ...right, ...left }`, with ids on both sides resolved by `mergeCommentRecord`.
+fn merge_comments(
+    left: &Option<JsMap<Comment>>,
+    right: &Option<JsMap<Comment>>,
+) -> Option<JsMap<Comment>> {
+    let mut out = merge_records(left, right).unwrap_or_default();
+    if let (Some(l), Some(r)) = (left, right) {
+        for (id, mine) in l.iter() {
+            if let Some(theirs) = r.get(id) {
+                out.insert(id.clone(), merge_comment_record(mine, theirs, |_, _| true));
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// `mergeScenes(left, right)`.
 pub fn merge_scenes(left: &Scene, right: &Scene) -> SceneMerge {
     let left_by_id = ById::new(&left.paragraphs);
@@ -228,7 +282,7 @@ pub fn merge_scenes(left: &Scene, right: &Scene) -> SceneMerge {
         id: left.id.clone(),
         paragraphs: merged,
         footnotes: merge_records(&left.footnotes, &right.footnotes),
-        comments: merge_records(&left.comments, &right.comments),
+        comments: merge_comments(&left.comments, &right.comments),
     };
     let merged_json = paragraphs_json(&scene);
     let changed_from_left = merged_json != paragraphs_json(left);
