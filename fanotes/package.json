@@ -19,6 +19,7 @@
     "check:hyprland-theme-unit": "node --test electron/hyprland-theme.test.cjs",
     "check:hyprland-theme": "node scripts/check-hyprland-theme.mjs",
     "check:settings-layout": "node scripts/check-settings-layout.mjs",
+    "check:settings-search": "node scripts/check-settings-search.mjs",
     "check:graphics-contrast": "node scripts/check-graphics-contrast.mjs",
     "check:statistics": "node scripts/check-vault-stats.mjs",
     "check:html-paste": "node scripts/check-html-paste.mjs",

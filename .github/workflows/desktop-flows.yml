@@ -112,7 +112,7 @@ jobs:
       - name: Theme consistency (no new hard-coded colours)
         run: npm run check:theme-consistency
       - name: Desktop (Hyprland) scheme (unit tests for every palette source, contrast)
-        run: npm run check:hyprland-theme-unit && npm run check:themes
+        run: npm run check:hyprland-theme-unit && npm run check:themes && npm run check:settings-search
       - name: Desktop (Hyprland) scheme in the real app (live switch of Omarchy theme and Lua dotfiles)
         run: npm run check:hyprland-theme || { echo "::warning::hyprland theme check failed once; retrying"; npm run check:hyprland-theme; }
       - name: Bug hunt 4 regressions (sync vault binding, per-vault lists, PDF rotation, add-on lockdown in a real worker)
