@@ -2764,7 +2764,7 @@ async function trashSidecarUndoItems(root, relativePath, isDirectory) {
     const { listSidecars } = require('./entry-sidecars.cjs')
     for (const [directory, store] of [['pdf-ocr', pdfOcrStore], [pageTextStore.DIRECTORY, pageTextStore]]) {
       try {
-        for (const sidecar of await listSidecars(root, directory, store, relativePath)) {
+        for (const sidecar of await listSidecars(root, directory, store, relativePath, { exact: !isDirectory })) {
           items.push({ relativePath: `${INTERNAL_VAULT_DIRECTORY}/${directory}/${sidecar.name}`, absolutePath: sidecar.file, internal: true })
         }
       } catch (error) {
