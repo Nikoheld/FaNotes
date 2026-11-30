@@ -14,6 +14,7 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { PDFDocument } from 'pdf-lib'
 import { createServer } from 'vite'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -731,6 +732,40 @@ try {
     // The PDF reopens where it was left: the restart below waits for page 1 to be painted.
     await pdfPoint(1, 0.5, 0.5)
     await settle(800)
+  }
+
+  // Export: while the side pages are shown, the PDF has each of them after its PDF page, blank ones too (a switch).
+  {
+    await page.evaluate(() => {
+      const createObjectURL = URL.createObjectURL.bind(URL)
+      URL.createObjectURL = (blob) => {
+        if (blob.type === 'application/pdf') window.__exported = blob
+        return createObjectURL(blob)
+      }
+      HTMLAnchorElement.prototype.click = function click() {}
+    })
+    const dialog = page.locator('.note-export-dialog')
+    const exportPageSizes = async (blank) => {
+      await page.keyboard.press('Control+Shift+X')
+      await dialog.waitFor({ state: 'visible', timeout: 15_000 })
+      await dialog.locator('[data-format="pdf"]').click()
+      const option = dialog.getByLabel('Auch leere Seiten daneben exportieren')
+      if (blank === undefined) ok('the export dialog includes the blank side pages by default', await option.isChecked())
+      else await option.setChecked(blank)
+      await page.evaluate(() => { window.__exported = null })
+      await dialog.locator('.primary-button').click()
+      await page.waitForFunction(() => window.__exported, null, { timeout: 60_000 })
+      const bytes = Uint8Array.from(await page.evaluate(async () => Array.from(new Uint8Array(await window.__exported.arrayBuffer()))))
+      await dialog.waitFor({ state: 'hidden', timeout: 15_000 })
+      return (await PDFDocument.load(bytes)).getPages().map((entry) => `${Math.round(entry.getWidth())}x${Math.round(entry.getHeight())}`)
+    }
+    // Page 1 has no writing beside it; pages 2 and 3 do.
+    const pairs = ['595x842', '595x842', '842x595', '842x595', '420x595', '420x595']
+    const all = await exportPageSizes()
+    ok('export with blank side pages: every PDF page is followed by its side page', JSON.stringify(all) === JSON.stringify(pairs), all.join(' '))
+    const written = await exportPageSizes(false)
+    const expected = 3 + new Set([...(sideInk()?.ink.map((item) => item.page) ?? []), ...fieldsOnDisk().filter((field) => field.side).map((field) => field.page)]).size
+    ok('export without them: only side pages with writing are added', written.length === expected && expected < 6, `${written.length} of ${expected}: ${written.join(' ')}`)
   }
 
   // Renaming and moving the PDF note takes its side pages along.

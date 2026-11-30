@@ -221,7 +221,7 @@ try {
   await test('options: stored values are validated', () => {
     assert.deepEqual(types.normalizeNoteExportOptions(null), types.DEFAULT_NOTE_EXPORT_OPTIONS)
     const stored = types.normalizeNoteExportOptions({ format: 'docx', pageSize: 'letter', margins: 'wide', includeTitle: false, pageNumbers: false, extra: 1 })
-    assert.deepEqual(stored, { format: 'docx', pageSize: 'letter', margins: 'wide', includeTitle: false, pageNumbers: false, landscape: false, paperBackground: false, annotations: true })
+    assert.deepEqual(stored, { format: 'docx', pageSize: 'letter', margins: 'wide', includeTitle: false, pageNumbers: false, landscape: false, paperBackground: false, annotations: true, blankSidePages: true })
     assert.equal(types.normalizeNoteExportOptions({ format: 'exe', pageSize: 'a0' }).format, 'pdf')
   })
   await test('images: sizes are read from PNG, JPEG, GIF and WebP headers', () => {

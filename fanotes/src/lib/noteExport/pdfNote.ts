@@ -5,8 +5,8 @@
  * the highlights, underlines, ink strokes and text boxes are appended to each
  * page as vector operators in the page's own coordinates, through a matrix that
  * maps the sheet's paper pixels onto the page's crop box with the page turned
- * the way the note showed it. Blank side pages become extra pages after their
- * PDF page.
+ * the way the note showed it. Side pages become extra pages after their PDF
+ * page: those with writing on them always, empty ones with `blankSidePages`.
  */
 import { PDFDocument } from 'pdf-lib'
 import { unrotatePagePoint } from '../pdfSidePages'
@@ -61,6 +61,8 @@ export type AnnotatedPdfInput = {
   loadFont: FontFileLoader
   /** Draw the ruling on side pages. */
   paperBackground?: boolean
+  /** Also add the side pages nothing is written on. */
+  blankSidePages?: boolean
   title?: string
   /** The note's ink frame (pdfFrame.ts): 'legacy' places ink as if the page had no /Rotate of its own. Default 'page'. */
   frame?: 'legacy' | 'page'
@@ -103,7 +105,8 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
   if (doc.isEncrypted) throw new Error(ENCRYPTED_PDF_EXPORT_MESSAGE)
   const pageCount = doc.getPageCount()
   const plain = () => Array.from({ length: pageCount }, (_unused, index) => ({ page: index + 1, side: false }))
-  if (!marks.length && !hasInk(snapshot)) return { bytes: await doc.save(), pages: plain() }
+  const addsBlankPages = Boolean(input.blankSidePages && snapshot?.pages.some((box) => box.side))
+  if (!marks.length && !hasInk(snapshot) && !addsBlankPages) return { bytes: await doc.save(), pages: plain() }
 
   const fonts = new PdfFontBook(doc, input.loadFont)
   const fieldFaces = new Set<FontFace>()
@@ -241,7 +244,7 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
         return bounds && bounds.x1 >= box.left && bounds.x0 <= box.left + box.width && bounds.y1 >= box.top && bounds.y0 <= box.top + box.height
       })
       const hasFields = snapshot.fields.some((field) => field.side && field.page === number)
-      if (!hasMarks && !hasFields && !input.paperBackground) continue
+      if (!hasMarks && !hasFields && !input.blankSidePages) continue
       added.add(number)
       const page = doc.insertPage(number, [width, height])
       const surface = new PageSurface(doc, page)

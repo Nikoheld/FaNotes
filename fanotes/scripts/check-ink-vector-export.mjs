@@ -252,6 +252,31 @@ await test('annotated PDF note: original pages and text stay, ink lands on the m
   const textPdf = await openPdf(textOnly.bytes)
   assert.ok((await pageText(textPdf, 3)).includes('daneben'), 'the text is on the side page')
   assert.ok(!(await pageText(textPdf, 2)).includes('daneben'), 'and not on the PDF page')
+  // `blankSidePages`: side pages without writing are exported too, each after its PDF page, with its size.
+  const bothSides = {
+    ...snapshot,
+    paperWidth: 1216,
+    // The same ink in paper px: it stays on PDF page 2, left of the side column.
+    strokes: snapshot.strokes.map((stroke) => ({ ...stroke, points: stroke.points.map((point) => ({ ...point, x: point.x * 600 / 1216 })) })),
+    pages: [...snapshot.pages, ...snapshot.pages.map((box) => ({ ...box, side: true, left: 616 }))],
+  }
+  const everyPair = [{ page: 1, side: false }, { page: 1, side: true }, { page: 2, side: false }, { page: 2, side: true }]
+  const writtenOnPdfOnly = await exportAnnotatedPdfNoteDetailed({ original, snapshot: bothSides, marks: [], loadFont })
+  assert.deepEqual(writtenOnPdfOnly.pages, [{ page: 1, side: false }, { page: 2, side: false }], 'empty side pages stay out without the option')
+  const withBlank = await exportAnnotatedPdfNoteDetailed({ original, snapshot: bothSides, marks: [], loadFont, blankSidePages: true })
+  assert.deepEqual(withBlank.pages, everyPair)
+  // A note with nothing written at all still gets its blank side pages.
+  const untouched = await exportAnnotatedPdfNoteDetailed({ original, snapshot: { ...bothSides, strokes: [], fields: [] }, marks: [], loadFont, blankSidePages: true })
+  assert.deepEqual(untouched.pages, everyPair)
+  const untouchedDoc = await pdfLib.PDFDocument.load(untouched.bytes)
+  assert.equal(untouchedDoc.getPageCount(), 4)
+  assert.deepEqual(untouchedDoc.getPage(1).getSize(), untouchedDoc.getPage(0).getSize())
+  const untouchedPdf = await openPdf(untouched.bytes)
+  assert.equal((await opCounts(untouchedPdf, 2)).stroke, 0, 'the blank side page is blank')
+  assert.ok((await pageText(untouchedPdf, 3)).includes('Second page text'), 'the next PDF page follows its side page')
+  // The paper pattern alone no longer decides which side pages exist.
+  const patternOnly = await exportAnnotatedPdfNoteDetailed({ original, snapshot: { ...bothSides, strokes: [], fields: [], paperStyle: 'grid' }, marks: [], loadFont, paperBackground: true, blankSidePages: true })
+  assert.ok((await opCounts(await openPdf(patternOnly.bytes), 2)).stroke >= 1, 'ruling on a blank side page')
   // Original without marks is returned as a valid PDF with the same pages.
   const clean = await exportAnnotatedPdfNote({ original, snapshot: null, marks: [], loadFont })
   assert.equal((await pdfLib.PDFDocument.load(clean)).getPageCount(), 2)

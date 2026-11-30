@@ -16,6 +16,8 @@ export type NoteExportKind = 'text' | 'ink' | 'pdf'
 export type NoteExportDialogProps = {
   title: string
   kind: NoteExportKind
+  /** PDF notes: the blank side pages are shown beside the PDF pages. */
+  sidePages?: boolean
   /** Runs the export. Rejects with an Error to show its message; an AbortError means the user cancelled. */
   onExport: (options: NoteExportOptions, signal: AbortSignal) => Promise<void>
   onClose: () => void
@@ -52,7 +54,7 @@ const MARGINS: Array<{ id: NoteExportMargins; label: string }> = [
   { id: 'wide', label: 'Breit' },
 ]
 
-export function NoteExportDialog({ title, kind, onExport, onClose }: NoteExportDialogProps) {
+export function NoteExportDialog({ title, kind, sidePages = false, onExport, onClose }: NoteExportDialogProps) {
   const titleId = useId()
   const dialogRef = useRef<HTMLElement>(null)
   useModalFocus(dialogRef)
@@ -212,6 +214,18 @@ export function NoteExportDialog({ title, kind, onExport, onClose }: NoteExportD
                 <input type="checkbox" checked={effective.annotations !== false} onChange={(event) => patch({ annotations: event.target.checked })} />
                 Handschrift, Markierungen und Textfelder einfügen (aus: Original ohne Anmerkungen)
               </label>
+            )}
+            {kind === 'pdf' && sidePages && (
+              <>
+                <label className="note-export-dialog__check">
+                  <input type="checkbox" checked={effective.blankSidePages !== false} disabled={effective.annotations === false} onChange={(event) => patch({ blankSidePages: event.target.checked })} />
+                  Auch leere Seiten daneben exportieren
+                </label>
+                <label className="note-export-dialog__check">
+                  <input type="checkbox" checked={effective.paperBackground === true} disabled={effective.annotations === false} onChange={(event) => patch({ paperBackground: event.target.checked })} />
+                  Papiermuster auf den Seiten daneben
+                </label>
+              </>
             )}
             {paged && <small>Der Export ist immer hell, auch im dunklen Design.</small>}
           </fieldset>

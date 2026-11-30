@@ -18,6 +18,8 @@ export type NoteExportOptions = {
   paperBackground?: boolean
   /** PDF notes: draw the user's ink, highlights and text boxes onto the PDF. Default on; off keeps the original. */
   annotations?: boolean
+  /** PDF notes with side pages shown: also export the side pages nothing is written on. Default on; needs `annotations`. */
+  blankSidePages?: boolean
 }
 
 export const DEFAULT_NOTE_EXPORT_OPTIONS: NoteExportOptions = {
@@ -29,6 +31,7 @@ export const DEFAULT_NOTE_EXPORT_OPTIONS: NoteExportOptions = {
   landscape: false,
   paperBackground: false,
   annotations: true,
+  blankSidePages: true,
 }
 
 /** Page sizes in millimetres. */
@@ -67,5 +70,6 @@ export function normalizeNoteExportOptions(value: unknown): NoteExportOptions {
     landscape: raw.landscape === true,
     paperBackground: raw.paperBackground === true,
     annotations: raw.annotations !== false,
+    blankSidePages: raw.blankSidePages !== false,
   }
 }
