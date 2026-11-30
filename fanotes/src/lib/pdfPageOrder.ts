@@ -88,18 +88,22 @@ export const buildPdfFromEntries = async (source: Uint8Array, entries: Organizer
   const result = await PDFDocument.create()
   let size: [number, number] = [595.28, 841.89]
   const firstReal = entries.find((entry) => entry.src > 0)
-  if (firstReal) { const first = original.getPage(firstReal.src - 1); size = [first.getWidth(), first.getHeight()] }
+  // The media box says nothing about /Rotate: a blank page copies the turn of the page before it as well.
+  let turn = 0
+  if (firstReal) { const first = original.getPage(firstReal.src - 1); size = [first.getWidth(), first.getHeight()]; turn = first.getRotation().angle }
   for (const entry of entries) {
     if (entry.src === 0) {
       const page = result.addPage(size)
       drawBlankRuling(page, entry.blank ?? 'plain')
-      if (entry.rot) page.setRotation(degrees(normalizeQuarterTurn(entry.rot)))
+      const blankTurn = normalizeQuarterTurn(turn + (entry.rot ?? 0))
+      if (blankTurn) page.setRotation(degrees(blankTurn))
       continue
     }
     const [copied] = await result.copyPages(original, [entry.src - 1])
     if (entry.rot) copied.setRotation(degrees(normalizeQuarterTurn(copied.getRotation().angle + entry.rot)))
     result.addPage(copied)
     size = [copied.getWidth(), copied.getHeight()]
+    turn = copied.getRotation().angle
   }
   return result.save()
 }
