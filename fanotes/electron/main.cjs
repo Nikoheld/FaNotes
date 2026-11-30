@@ -617,13 +617,18 @@ const IMAGE_MIME_TYPES = new Map([
   ['.gif', 'image/gif'],
   ['.svg', 'image/svg+xml'],
 ])
+// Scanned school books easily pass 100 MB. 512 MB crosses IPC as one buffer; sync, sharing, document
+// text extraction and the PDFium sidecar keep their own lower limits.
+const MAX_PDF_FILE_BYTES = 512 * 1024 * 1024
+// A data URL is a single string: base64 of a larger file would exceed what V8 can hold.
+const MAX_DATA_URL_SOURCE_BYTES = 128 * 1024 * 1024
 const WORKSHEET_FORMATS = new Map([
   ['.png', { kind: 'image', mimeType: 'image/png', maxBytes: 32 * 1024 * 1024 }],
   ['.jpg', { kind: 'image', mimeType: 'image/jpeg', maxBytes: 32 * 1024 * 1024 }],
   ['.jpeg', { kind: 'image', mimeType: 'image/jpeg', maxBytes: 32 * 1024 * 1024 }],
   ['.webp', { kind: 'image', mimeType: 'image/webp', maxBytes: 32 * 1024 * 1024 }],
   ['.gif', { kind: 'image', mimeType: 'image/gif', maxBytes: 32 * 1024 * 1024 }],
-  ['.pdf', { kind: 'pdf', mimeType: 'application/pdf', maxBytes: 96 * 1024 * 1024 }],
+  ['.pdf', { kind: 'pdf', mimeType: 'application/pdf', maxBytes: MAX_PDF_FILE_BYTES }],
   ['.html', { kind: 'html', mimeType: 'text/html', maxBytes: 128 * 1024 * 1024 }],
 ])
 const TREE_ASSET_EXTENSIONS = new Set([
@@ -2510,12 +2515,12 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
   }
 }
 
-async function readRegularFileNoFollow(target, maxBytes) {
+async function readRegularFileNoFollow(target, maxBytes, tooLargeMessage = 'Die Datei ist zu groß.') {
   const handle = await openWithRetry(target, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0))
   try {
     const info = await handle.stat()
     if (!info.isFile()) throw new Error('Die Datei ist keine reguläre Datei.')
-    if (info.size > maxBytes) throw new Error('Die Datei ist zu groß.')
+    if (info.size > maxBytes) throw new Error(tooLargeMessage)
     return await handle.readFile()
   } finally {
     await handle.close()
@@ -3177,7 +3182,7 @@ async function collectMarkdownFiles(root, directory, output, depth = 0, logicalD
         if (MARKDOWN_EXTENSIONS.has(extension) && info.size <= MAX_TEXT_BYTES) {
           seen.add(entry.name)
           output.push({ absolutePath, relativePath: logicalChild, info, kind: 'markdown' })
-        } else if (isPdfNoteExtension(extension) && info.size <= (WORKSHEET_FORMATS.get('.pdf')?.maxBytes ?? 96 * 1024 * 1024)) {
+        } else if (isPdfNoteExtension(extension) && info.size <= MAX_PDF_FILE_BYTES) {
           seen.add(entry.name)
           output.push({ absolutePath, relativePath: logicalChild, info, kind: 'pdf' })
         }
@@ -6840,7 +6845,7 @@ function registerIpcHandlers() {
     if (!mimeType) throw new Error('Dieser Bildtyp ist für die Vorschau nicht erlaubt.')
     if (extension === '.svg' && /^\.?fanotes\//iu.test(relativePath.replaceAll('\\', '/'))) throw new Error('Dieser Bildtyp ist für die Vorschau nicht erlaubt.')
     const { target } = await resolveVaultPath(relativePath, { allowInternal: true, expected: 'file' })
-    const image = await readRegularFileNoFollow(target, worksheetFormat?.maxBytes ?? MAX_IMAGE_BYTES)
+    const image = await readRegularFileNoFollow(target, Math.min(worksheetFormat?.maxBytes ?? MAX_IMAGE_BYTES, MAX_DATA_URL_SOURCE_BYTES))
     return `data:${mimeType};base64,${image.toString('base64')}`
   })
 
@@ -6853,7 +6858,8 @@ function registerIpcHandlers() {
     if (!mimeType) throw new Error('Dieser Dateityp ist für die Vorschau nicht erlaubt.')
     if (extension === '.svg' && /^\.?fanotes\//iu.test(relativePath.replaceAll('\\', '/'))) throw new Error('Dieser Dateityp ist für die Vorschau nicht erlaubt.')
     const { target } = await resolveVaultPath(relativePath, { allowInternal: true, expected: 'file' })
-    return readRegularFileNoFollow(target, worksheetFormat?.maxBytes ?? MAX_IMAGE_BYTES)
+    const tooLarge = worksheetFormat?.kind === 'pdf' ? 'Das PDF ist größer als 512 MB und kann nicht geöffnet werden.' : undefined
+    return readRegularFileNoFollow(target, worksheetFormat?.maxBytes ?? MAX_IMAGE_BYTES, tooLarge)
   })
 
   let spellingResourcesPromise = null
@@ -7244,8 +7250,10 @@ function registerIpcHandlers() {
     const { target } = await resolveVaultPath(request.path, { expected: 'file' })
     const info = await fsp.lstat(target)
     if (!info.isFile() || info.isSymbolicLink()) throw new Error('Die PDF-Datei konnte nicht gelesen werden.')
-    const key = `${target}:${info.mtimeMs}:${info.size}`
     const pdfium = require('./pdfium.cjs')
+    // Too large for the sidecar: an empty answer makes pdf.js paint this PDF; other PDFs stay on PDFium.
+    if (info.size > pdfium.MAX_PAYLOAD_BYTES) return {}
+    const key = `${target}:${info.mtimeMs}:${info.size}`
     return pdfium.renderPdfPage({
       key,
       readBytes: () => readRegularFileNoFollow(target, WORKSHEET_FORMATS.get('.pdf').maxBytes),

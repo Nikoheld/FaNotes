@@ -94,6 +94,8 @@ jobs:
         run: npm run check:sheet-images || { echo "::warning::sheet images check failed once; retrying"; npm run check:sheet-images; }
       - name: Worksheet follow-ups (export, replace keeps marks, removal on quit)
         run: npm run check:worksheet-followups || { echo "::warning::worksheet follow-ups check failed once; retrying"; npm run check:worksheet-followups; }
+      - name: Large PDF notes (opens above 96 MB, readable message above 512 MB)
+        run: npm run check:large-pdf-desktop || { echo "::warning::large pdf check failed once; retrying"; npm run check:large-pdf-desktop; }
       - name: Text in deine Handschrift (dialog, empty state, insert, undo)
         run: npm run check:tth-flow || { echo "::warning::tth flow check failed once; retrying"; npm run check:tth-flow; }
       - name: Word and PowerPoint files (convert to PDF note, reuse, changed original, zip bombs)

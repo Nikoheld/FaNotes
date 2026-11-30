@@ -7,7 +7,7 @@ const MIN_TEXT = 20
 const MAX_PAGES = 60
 const MAX_PAGE_CHARS = 6_000
 const MAX_BYTES = 512 * 1024
-const MAX_PDF_BYTES = 96 * 1024 * 1024
+const MAX_PDF_BYTES = 512 * 1024 * 1024
 const MAX_TOTAL_CHARS = MAX_PAGES * MAX_PAGE_CHARS
 const STAMP_PATTERN = /^[a-f0-9]{8}$/u
 

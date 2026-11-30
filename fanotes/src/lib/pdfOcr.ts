@@ -9,7 +9,7 @@ export const PDF_OCR_MIN_TEXT = 20
 export const PDF_OCR_MAX_PAGES = 60
 export const PDF_OCR_MAX_PAGE_CHARS = 6_000
 export const PDF_OCR_MAX_LINES = 40
-const MAX_PDF_BYTES = 96 * 1024 * 1024
+const MAX_PDF_BYTES = 512 * 1024 * 1024
 const MAX_TOTAL_CHARS = PDF_OCR_MAX_PAGES * PDF_OCR_MAX_PAGE_CHARS
 const STAMP_PATTERN = /^[a-f0-9]{8}$/u
 
