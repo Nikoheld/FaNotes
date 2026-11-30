@@ -4,6 +4,12 @@ import { runScopeHandlers, type EditorView, type Panel, type ViewUpdate } from '
 
 const MATCH_LIMIT = 999
 
+/** Plain mode is literal: \theta or \text must not be unquoted into a tab or a backslash.
+ * Regex mode keeps its escapes, and the PDF find (pdfFind.ts) uses the same split. */
+export const buildFindQuery = (fields: { search: string; replace: string; caseSensitive: boolean; wholeWord: boolean; regexp: boolean }): SearchQuery => (
+  new SearchQuery({ ...fields, literal: !fields.regexp })
+)
+
 /** Label for the find bar: the current hit, the hit count, or an invalid pattern. */
 export const findMatchStatus = (state: EditorState, query: SearchQuery): string => {
   if (!query.search) return ''
@@ -220,7 +226,7 @@ export const createEditorFindPanel = (view: EditorView): Panel => {
   }
 
   const commit = () => {
-    const next = new SearchQuery({
+    const next = buildFindQuery({
       search: searchField.value,
       replace: replaceField.value,
       caseSensitive: pressed(caseButton),

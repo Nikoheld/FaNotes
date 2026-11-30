@@ -249,6 +249,8 @@ fun defaultNoteReadLimit(): Long {
     return noteReadLimitFor(runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory()))
 }
 
+private const val PDF_SIDE_ROOT = ".fanotes/pdf-side"
+
 class NoteStore(
     private val io: VaultIo,
     private val onSaved: (String) -> Unit = {},
@@ -666,6 +668,7 @@ class NoteStore(
         }
         io.move(path, next)
         if (!folder) moveCompanions(path, next)
+        relocatePdfSide(path, next, folder)
         return next
     }
 
@@ -687,7 +690,29 @@ class NoteStore(
         if (next == path) return path
         io.move(path, next)
         if (!folder) moveCompanions(path, next)
+        relocatePdfSide(path, next, folder)
         return next
+    }
+
+    /**
+     * `.fanotes/pdf-side/<pdf path>.famd` (a folder: `.fanotes/pdf-side/<folder>`): the desktop's blank side pages
+     * beside a PDF. The tree mirrors the vault, so they follow a renamed or moved PDF or folder like the desktop's
+     * `relocatePdfSidePages`; an existing destination is left alone, a missing source is nothing to move.
+     */
+    private fun pdfSidePath(path: String, folder: Boolean): String? {
+        val normalized = path.trim('/')
+        if (normalized.isEmpty()) return null
+        val segments = normalized.split('/')
+        if (segments.any { it == "." || it == ".." || it.startsWith(".") || it.contains('\\') }) return null
+        if (!folder && extensionOf(normalized) != ".pdf") return null
+        return if (folder) "$PDF_SIDE_ROOT/$normalized" else "$PDF_SIDE_ROOT/$normalized$FAMD_EXTENSION"
+    }
+
+    private fun relocatePdfSide(from: String, to: String, folder: Boolean) {
+        val source = pdfSidePath(from, folder) ?: return
+        val destination = pdfSidePath(to, folder) ?: return
+        if (source == destination || !io.exists(source) || io.exists(destination)) return
+        runCatching { io.move(source, destination) }
     }
 
     private fun isDirectory(path: String): Boolean {
@@ -714,8 +739,10 @@ class NoteStore(
     }
 
     fun delete(path: String) {
+        val folder = isDirectory(path)
         io.delete(path)
         for (companion in companionFiles(path)) if (io.exists(companion)) io.delete(companion)
+        pdfSidePath(path, folder)?.takeIf { io.exists(it) }?.let { io.delete(it) }
     }
 
     /**
@@ -740,11 +767,11 @@ class NoteStore(
             val destParent = if (normalized.contains('/')) "$bundle/${normalized.substringBeforeLast('/')}" else bundle
             if (destParent != bundle) io.mkdir(destParent)
             io.move(normalized, "$bundle/$normalized")
-            moveAside(assets, bundle)
+            moveAside(assets + listOfNotNull(pdfSidePath(normalized, true)), bundle)
         } else {
             val files = noteFiles(normalized)
             if (files.isEmpty()) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
-            moveAside(files + referencedAssets(files), bundle)
+            moveAside(files + referencedAssets(files) + listOfNotNull(pdfSidePath(normalized, false)), bundle)
         }
         val item = TrashItem(id, normalized, folder, now, titleOf(normalized))
         writeTrashIndex(io, readTrashIndex(io) + item)
@@ -765,7 +792,10 @@ class NoteStore(
             io.mkdir(restored)
         } else {
             for (file in files) {
-                val dest = remapRestoredFile(item.path, restored, file)
+                val side = file.startsWith("$PDF_SIDE_ROOT/")
+                // The side pages restore beside the restored name (`Name 2` when the name was taken).
+                val dest = if (side) "$PDF_SIDE_ROOT/" + remapRestoredFile(item.path, restored, file.removePrefix("$PDF_SIDE_ROOT/")) else remapRestoredFile(item.path, restored, file)
+                if (side && io.exists(dest)) continue
                 val parent = dest.substringBeforeLast('/', "")
                 if (parent.isNotEmpty()) io.mkdir(parent)
                 io.move("$bundle/$file", dest)

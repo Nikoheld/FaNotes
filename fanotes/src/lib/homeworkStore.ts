@@ -22,7 +22,14 @@ export type HomeworkDocument = {
   tasks: HomeworkTask[]
   /** Ids last seen on the published API replica. Local-only; never sent as a task list. */
   publishedIds?: string[]
+  /**
+   * Local deletes the published list may not know yet. The merge with the server list honours them (the task stays
+   * gone) until a publish succeeds, unless the server changed the task after `deletedAt`. Older versions ignore it.
+   */
+  deletedTasks?: HomeworkTombstone[]
 }
+
+export type HomeworkTombstone = { id: string; deletedAt: string }
 
 export type HomeworkTaskPatch = Partial<Pick<HomeworkTask, 'title' | 'notes' | 'subject' | 'dueDate' | 'dueTime' | 'done' | 'kind' | 'priority'>>
 
@@ -100,6 +107,21 @@ const sanitizePublishedIds = (value: unknown): string[] | undefined => {
   return ids.length ? ids : undefined
 }
 
+const sanitizeTombstones = (value: unknown): HomeworkTombstone[] | undefined => {
+  if (!Array.isArray(value)) return undefined
+  const byId = new Map<string, HomeworkTombstone>()
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue
+    const { id, deletedAt } = entry as Partial<HomeworkTombstone>
+    if (typeof id !== 'string' || !id.trim() || typeof deletedAt !== 'string' || !Number.isFinite(Date.parse(deletedAt))) continue
+    const key = id.trim().slice(0, 80)
+    const known = byId.get(key)
+    if (!known || Date.parse(deletedAt) > Date.parse(known.deletedAt)) byId.set(key, { id: key, deletedAt })
+  }
+  const list = [...byId.values()].slice(-500)
+  return list.length ? list : undefined
+}
+
 export type HomeworkMarkdownLoad =
   | { ok: true, document: HomeworkDocument }
   | { ok: false }
@@ -116,7 +138,8 @@ export const loadHomeworkMarkdown = (markdown: string): HomeworkMarkdownLoad => 
       ? parsed.tasks.map(sanitizeTask).filter((task): task is HomeworkTask => Boolean(task))
       : []
     const publishedIds = sanitizePublishedIds(parsed.publishedIds)
-    return { ok: true, document: { version: 1, tasks, ...(publishedIds ? { publishedIds } : {}) } }
+    const deletedTasks = sanitizeTombstones(parsed.deletedTasks)
+    return { ok: true, document: { version: 1, tasks, ...(publishedIds ? { publishedIds } : {}), ...(deletedTasks ? { deletedTasks } : {}) } }
   } catch {
     return { ok: false }
   }
@@ -129,10 +152,12 @@ export const parseHomeworkMarkdown = (markdown: string): HomeworkDocument => {
 
 export const serializeHomeworkMarkdown = (document: HomeworkDocument): string => {
   const publishedIds = sanitizePublishedIds(document.publishedIds)
+  const deletedTasks = sanitizeTombstones(document.deletedTasks)
   const payload: HomeworkDocument = {
     version: 1,
     tasks: document.tasks.map((task) => sanitizeTask(task)).filter((task): task is HomeworkTask => Boolean(task)),
     ...(publishedIds ? { publishedIds } : {}),
+    ...(deletedTasks ? { deletedTasks } : {}),
   }
   const json = JSON.stringify(payload, null, 2)
   return [
@@ -179,6 +204,7 @@ const withPublishedIds = (document: HomeworkDocument, tasks: HomeworkTask[]): Ho
   version: 1,
   tasks,
   ...(document.publishedIds ? { publishedIds: document.publishedIds } : {}),
+  ...(document.deletedTasks ? { deletedTasks: document.deletedTasks } : {}),
 })
 
 export const rememberPublishedHomeworkIds = (document: HomeworkDocument, ids: readonly string[]): HomeworkDocument => {
@@ -223,7 +249,11 @@ export const setHomeworkTaskDone = (document: HomeworkDocument, id: string, done
 
 export const removeHomeworkTask = (document: HomeworkDocument, id: string): HomeworkDocument | null => {
   if (!document.tasks.some((task) => task.id === id)) return null
-  return withPublishedIds(document, document.tasks.filter((task) => task.id !== id))
+  const deletedTasks = sanitizeTombstones([...(document.deletedTasks ?? []), { id, deletedAt: new Date().toISOString() }])
+  return {
+    ...withPublishedIds(document, document.tasks.filter((task) => task.id !== id)),
+    ...(deletedTasks ? { deletedTasks } : {}),
+  }
 }
 
 const newerTimestamp = (left: string, right: string) => {
@@ -241,10 +271,21 @@ export const mergeHomeworkFromRemote = (
   const published = new Set(sanitizePublishedIds(local.publishedIds) ?? [])
   const localById = new Map(local.tasks.map((task) => [task.id, task]))
   const remoteById = new Map(remoteTasks.map((task) => [task.id, task]))
+  const tombstones = new Map((sanitizeTombstones(local.deletedTasks) ?? []).map((entry) => [entry.id, Date.parse(entry.deletedAt)]))
   const merged: HomeworkTask[] = []
   const seen = new Set<string>()
+  const pending: HomeworkTombstone[] = []
   for (const remote of remoteTasks) {
     seen.add(remote.id)
+    const deletedAt = tombstones.get(remote.id)
+    if (deletedAt !== undefined) {
+      const changedAt = Date.parse(remote.updatedAt)
+      // Changed on the server after the local delete: keep it. Otherwise the delete wins until a publish confirms it.
+      if (!(Number.isFinite(changedAt) && changedAt > deletedAt)) {
+        pending.push({ id: remote.id, deletedAt: new Date(deletedAt).toISOString() })
+        continue
+      }
+    }
     const current = localById.get(remote.id)
     merged.push(current && newerTimestamp(current.updatedAt, remote.updatedAt) ? current : remote)
   }
@@ -253,7 +294,12 @@ export const mergeHomeworkFromRemote = (
     if (published.has(localTask.id) && !remoteById.has(localTask.id)) continue
     merged.push(localTask)
   }
-  return withPublishedIds({ ...local, tasks: merged }, merged)
+  const { deletedTasks: _handled, ...rest } = withPublishedIds({ ...local, tasks: merged }, merged)
+  return {
+    ...rest,
+    // Tombstones for tasks the server no longer lists are done; the others wait for the publish that follows.
+    ...(pending.length ? { deletedTasks: pending } : {}),
+  }
 }
 
 const taskInstant = (task: HomeworkTask) => {
@@ -294,7 +340,17 @@ export const mergeHomeworkDocuments = (local: HomeworkDocument, remote: Homework
     tasks.push(ours)
   }
   const publishedIds = sanitizePublishedIds([...(remote.publishedIds ?? []), ...(local.publishedIds ?? [])])
-  return { version: 1, tasks, ...(publishedIds ? { publishedIds: [...new Set(publishedIds)] } : {}) }
+  const deletedTasks = sanitizeTombstones([...(remote.deletedTasks ?? []), ...(local.deletedTasks ?? [])])
+  return {
+    version: 1,
+    tasks: deletedTasks ? tasks.filter((task) => {
+      const stone = deletedTasks.find((entry) => entry.id === task.id)
+      const changedAt = taskInstant(task)
+      return !stone || (changedAt !== null && changedAt > Date.parse(stone.deletedAt))
+    }) : tasks,
+    ...(publishedIds ? { publishedIds: [...new Set(publishedIds)] } : {}),
+    ...(deletedTasks ? { deletedTasks } : {}),
+  }
 }
 
 /** Null when either file does not parse, so the caller keeps the ordinary conflict copy. */
