@@ -9,8 +9,10 @@ name: Real update e2e
 #   after publishing a beta:   channel=beta,   expect_version=<the beta>
 #   after publishing a stable: channel=stable, expect_version=<the stable>
 #   gh workflow run real-update-e2e.yml -f channel=beta -f expect_version=2026.11.6-beta.1
-# `from_version` is the build that gets installed first (default: the last
-# good stable, 2026.11.5). A stable-to-beta run works too: the profile is
+# `from_version` is the build that gets installed first. Left empty (the
+# default) it is the previous stable: the highest published stable below
+# `expect_version`, never older than 2026.11.5 (the first stable whose Windows
+# updater works). A stable-to-beta run works too: the profile is
 # seeded with the chosen update channel.
 #
 # Per platform and scenario (quit, restart, background) it checks that the
@@ -21,9 +23,9 @@ on:
   workflow_dispatch:
     inputs:
       from_version:
-        description: 'Published version to install first'
-        required: true
-        default: '2026.11.5'
+        description: 'Published version to install first (empty: the previous stable before expect_version)'
+        required: false
+        default: ''
       expect_version:
         description: 'Version that must be installed at the end'
         required: true
@@ -38,12 +40,35 @@ permissions:
   contents: read
 
 env:
-  FROM_VERSION: ${{ inputs.from_version || '2026.11.5' }}
   EXPECT_VERSION: ${{ inputs.expect_version || '2026.11.6-beta.1' }}
   UPDATE_CHANNEL: ${{ inputs.channel || 'beta' }}
 
 jobs:
+  resolve:
+    name: Pick the version to install first
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      from_version: ${{ steps.pick.outputs.from_version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: Previous stable unless from_version is given
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIVEN_FROM_VERSION: ${{ inputs.from_version }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | {tag_name,draft,prerelease}' > "$RUNNER_TEMP/releases.ndjson"
+          node fanotes/scripts/previous-stable.mjs --expect "$EXPECT_VERSION" --given "$GIVEN_FROM_VERSION" < "$RUNNER_TEMP/releases.ndjson" | tee "$RUNNER_TEMP/from.txt"
+          echo "from_version=$(cat "$RUNNER_TEMP/from.txt")" >> "$GITHUB_OUTPUT"
+          echo "Installing ${GIVEN_FROM_VERSION:-$(cat "$RUNNER_TEMP/from.txt")} first, updating to $EXPECT_VERSION." >> "$GITHUB_STEP_SUMMARY"
+
   windows:
+    needs: resolve
     name: windows (${{ matrix.scenario }})
     runs-on: windows-latest
     timeout-minutes: 40
@@ -63,8 +88,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force "$env:WORK\dl", "$env:WORK\logs" | Out-Null
-          $name = "FaNotes-Setup-${{ env.FROM_VERSION }}-x64.exe"
-          gh release download "v${{ env.FROM_VERSION }}" -R "${{ github.repository }}" -p $name -p SHA256SUMS -D "$env:WORK\dl"
+          $name = "FaNotes-Setup-${{ needs.resolve.outputs.from_version }}-x64.exe"
+          gh release download "v${{ needs.resolve.outputs.from_version }}" -R "${{ github.repository }}" -p $name -p SHA256SUMS -D "$env:WORK\dl"
           $expected = (Select-String -Path "$env:WORK\dl\SHA256SUMS" -Pattern ([regex]::Escape($name))).Line.Split(' ')[0]
           $actual = (Get-FileHash "$env:WORK\dl\$name" -Algorithm SHA256).Hash.ToLower()
           if ($expected -ne $actual) { throw "SHA-256 mismatch for $name" }
@@ -74,11 +99,11 @@ jobs:
         shell: pwsh
         run: |
           for ($attempt = 1; $attempt -le 3; $attempt++) {
-            $p = Start-Process "$env:WORK\dl\FaNotes-Setup-${{ env.FROM_VERSION }}-x64.exe" -ArgumentList '/S' -PassThru -Wait
+            $p = Start-Process "$env:WORK\dl\FaNotes-Setup-${{ needs.resolve.outputs.from_version }}-x64.exe" -ArgumentList '/S' -PassThru -Wait
             if ($p.ExitCode -ne 0) { throw "Installer exit code $($p.ExitCode)" }
             node fanotes/scripts/real-update-e2e.mjs `
               --scenario ${{ matrix.scenario }} --channel ${{ env.UPDATE_CHANNEL }} `
-              --from ${{ env.FROM_VERSION }} --expect ${{ env.EXPECT_VERSION }} `
+              --from ${{ needs.resolve.outputs.from_version }} --expect ${{ env.EXPECT_VERSION }} `
               --work "$env:WORK\run" --logs "$env:WORK\logs" --launcher unused
             if ($LASTEXITCODE -eq 0) { exit 0 }
             if ($LASTEXITCODE -ne 75) { exit $LASTEXITCODE }
@@ -98,6 +123,7 @@ jobs:
           if-no-files-found: ignore
 
   linux:
+    needs: resolve
     name: linux (${{ matrix.scenario }})
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -122,19 +148,19 @@ jobs:
       - name: Download the real AppImage
         run: |
           mkdir -p "$WORK/dl" "$WORK/logs" "$WORK/run"
-          name="FaNotes-${{ env.FROM_VERSION }}-x86_64.AppImage"
-          gh release download "v${{ env.FROM_VERSION }}" -R "${{ github.repository }}" -p "$name" -p SHA256SUMS -D "$WORK/dl"
+          name="FaNotes-${{ needs.resolve.outputs.from_version }}-x86_64.AppImage"
+          gh release download "v${{ needs.resolve.outputs.from_version }}" -R "${{ github.repository }}" -p "$name" -p SHA256SUMS -D "$WORK/dl"
           (cd "$WORK/dl" && sha256sum -c --ignore-missing SHA256SUMS)
       - name: Update and verify (${{ matrix.scenario }})
         # Up to three attempts, see the Windows job (exit 75 = GitHub API rate limit).
         run: |
           for attempt in 1 2 3; do
-            cp "$WORK/dl/FaNotes-${{ env.FROM_VERSION }}-x86_64.AppImage" "$WORK/run/FaNotes.AppImage"
+            cp "$WORK/dl/FaNotes-${{ needs.resolve.outputs.from_version }}-x86_64.AppImage" "$WORK/run/FaNotes.AppImage"
             chmod +x "$WORK/run/FaNotes.AppImage"
             code=0
             xvfb-run -a node fanotes/scripts/real-update-e2e.mjs \
               --scenario ${{ matrix.scenario }} --channel ${{ env.UPDATE_CHANNEL }} \
-              --from ${{ env.FROM_VERSION }} --expect ${{ env.EXPECT_VERSION }} \
+              --from ${{ needs.resolve.outputs.from_version }} --expect ${{ env.EXPECT_VERSION }} \
               --work "$WORK/run" --logs "$WORK/logs" --launcher "$WORK/run/FaNotes.AppImage" || code=$?
             [ "$code" -eq 0 ] && exit 0
             [ "$code" -eq 75 ] || exit "$code"
