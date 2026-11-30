@@ -161,6 +161,8 @@ function sanitizeNoteTextField(value) {
     ...(value.bold === true ? { bold: true } : {}),
     ...(updatedAt ? { updatedAt } : {}),
     ...(aspect !== null ? { aspect } : {}),
+    // On the blank side page of a PDF note ("Leere Seiten daneben").
+    ...(value.side === true ? { side: true } : {}),
   }
 }
 

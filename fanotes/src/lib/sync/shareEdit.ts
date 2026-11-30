@@ -293,6 +293,8 @@ export const applyRemoteTextFields = (
       ...(existing?.updatedAt ? { updatedAt: existing.updatedAt } : {}),
       // The basis belongs to y: keep it only while the remote edit left the box where it was.
       ...(existing?.aspect !== undefined && existing.y === field.y ? { aspect: existing.aspect } : {}),
+      // Shares carry no side pages. A box nobody moved (same key) stays on this device's side page.
+      ...(existing?.side ? { side: true } : {}),
     }
   })
 }

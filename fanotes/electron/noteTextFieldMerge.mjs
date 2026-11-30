@@ -7,7 +7,7 @@
 // Electron main process (require), the renderer (import) and the checks.
 //
 // A box is the sanitised shape of `src/lib/noteTextField.ts`:
-//   { id, page, x, y, width, fontSize, text, color?, bold?, updatedAt?, aspect? }
+//   { id, page, x, y, width, fontSize, text, color?, bold?, updatedAt?, aspect?, side? }
 // `aspect` is the sheet height/width that `y` was written against (additive).
 // `updatedAt` is the epoch millisecond of the last edit of that one box. A
 // deleted box leaves a tombstone `{ id, deletedAt }` in the payload so a stale
@@ -39,6 +39,7 @@ export const sameNoteTextFieldContent = (left, right) => (
   && left.text === right.text
   && (left.color ?? null) === (right.color ?? null)
   && Boolean(left.bold) === Boolean(right.bold)
+  && Boolean(left.side) === Boolean(right.side)
 )
 
 export const noteTextFieldsEqual = (left, right) => (

@@ -104,6 +104,7 @@ fun sameNoteTextFieldContent(left: NoteTextField, right: NoteTextField): Boolean
         left.x == right.x &&
         left.y == right.y &&
         left.aspect == right.aspect &&
+        left.side == right.side &&
         left.width == right.width &&
         left.fontSize == right.fontSize &&
         left.text == right.text &&

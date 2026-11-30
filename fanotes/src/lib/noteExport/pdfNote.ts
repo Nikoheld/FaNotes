@@ -24,6 +24,8 @@ export type PdfNoteBox = { page: number; side: boolean; left: number; top: numbe
 export type PdfNoteFieldMark = {
   id: string
   page: number
+  /** The box sits on the blank side page of `page`. */
+  side?: boolean
   left: number
   top: number
   width: number
@@ -135,7 +137,7 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
     })
     if (any) surface.push(`q ${clip} W n`, `${affineText(matrix)} cm`, ...out, 'Q')
     for (const field of snapshot.fields) {
-      if (field.page !== pageNumber || box.side) continue
+      if (field.page !== pageNumber || Boolean(field.side) !== box.side) continue
       drawField(surface, field, matrix)
     }
   }
@@ -238,7 +240,8 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
         const bounds = strokeBoxes[index]
         return bounds && bounds.x1 >= box.left && bounds.x0 <= box.left + box.width && bounds.y1 >= box.top && bounds.y0 <= box.top + box.height
       })
-      if (!hasMarks && !input.paperBackground) continue
+      const hasFields = snapshot.fields.some((field) => field.side && field.page === number)
+      if (!hasMarks && !hasFields && !input.paperBackground) continue
       added.add(number)
       const page = doc.insertPage(number, [width, height])
       const surface = new PageSurface(doc, page)

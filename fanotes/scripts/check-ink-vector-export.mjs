@@ -240,6 +240,18 @@ await test('annotated PDF note: original pages and text stay, ink lands on the m
   })
   assert.equal((await pdfLib.PDFDocument.load(withSide.bytes)).getPageCount(), 3)
   assert.deepEqual(withSide.pages, [{ page: 1, side: false }, { page: 1, side: true }, { page: 2, side: false }])
+  // A text box on a side page alone (no ink) brings that page along and is drawn there, not on the PDF page.
+  const sideField = { id: 'tf-side', page: 2, side: true, left: 40, top: 900, width: 240, fontSize: 16, text: 'daneben' }
+  const textOnly = await exportAnnotatedPdfNoteDetailed({
+    original,
+    snapshot: { ...snapshot, pages: [...snapshot.pages, { page: 2, side: true, left: 0, top: 850, width: 600, height: 800, rotation: 0 }], paperHeight: 2600, strokes: [], fields: [sideField] },
+    marks: [],
+    loadFont,
+  })
+  assert.deepEqual(textOnly.pages, [{ page: 1, side: false }, { page: 2, side: false }, { page: 2, side: true }])
+  const textPdf = await openPdf(textOnly.bytes)
+  assert.ok((await pageText(textPdf, 3)).includes('daneben'), 'the text is on the side page')
+  assert.ok(!(await pageText(textPdf, 2)).includes('daneben'), 'and not on the PDF page')
   // Original without marks is returned as a valid PDF with the same pages.
   const clean = await exportAnnotatedPdfNote({ original, snapshot: null, marks: [], loadFont })
   assert.equal((await pdfLib.PDFDocument.load(clean)).getPageCount(), 2)

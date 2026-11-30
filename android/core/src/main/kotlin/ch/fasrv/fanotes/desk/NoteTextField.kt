@@ -35,6 +35,11 @@ data class NoteTextField(
      * and drops it when it rewrites x or y itself, because y is then a fraction of this device's sheet.
      */
     val aspect: Double? = null,
+    /**
+     * PDF notes: desktop placed the box on the blank side page of [page] (additive). Android has no side pages, so it
+     * shows the box on the PDF page, keeps the flag as read, and drops it when it moves the box itself.
+     */
+    val side: Boolean = false,
 )
 
 /** Largest epoch millisecond a JS Date can hold; a stamp beyond it is junk. */
@@ -112,7 +117,7 @@ fun acceptPlacedTextField(existing: List<NoteTextField>, field: NoteTextField): 
     if (current.size >= NOTE_TEXT_FIELD_LIMIT) {
         return ArmedTextFieldTap(current, null, TEXT_FIELD_LIMIT_MESSAGE, true)
     }
-    val clean = sanitizeNoteTextField(field.id, field.page, field.x, field.y, field.width, field.text, field.fontSize, field.color, field.bold, field.updatedAt, field.aspect)
+    val clean = sanitizeNoteTextField(field.id, field.page, field.x, field.y, field.width, field.text, field.fontSize, field.color, field.bold, field.updatedAt, field.aspect, field.side)
     if (current.any { it.id == clean.id }) return ArmedTextFieldTap(current, null, null, true)
     return ArmedTextFieldTap(current + clean, clean, null, false)
 }
@@ -135,6 +140,7 @@ fun parseNoteTextFields(array: JsonValue.Arr?): List<NoteTextField> {
             bold = (obj.get("bold") as? JsonValue.Bool)?.value == true,
             updatedAt = obj.double("updatedAt")?.takeIf { it.isFinite() }?.toLong(),
             aspect = obj.double("aspect"),
+            side = (obj.get("side") as? JsonValue.Bool)?.value == true,
         )
         if (field.id in seen) continue
         seen += field.id
@@ -148,7 +154,7 @@ fun parseNoteTextFieldList(fields: List<NoteTextField>): List<NoteTextField> {
     val seen = linkedSetOf<String>()
     val clean = mutableListOf<NoteTextField>()
     for (field in fields) {
-        val next = sanitizeNoteTextField(field.id, field.page, field.x, field.y, field.width, field.text, field.fontSize, field.color, field.bold, field.updatedAt, field.aspect)
+        val next = sanitizeNoteTextField(field.id, field.page, field.x, field.y, field.width, field.text, field.fontSize, field.color, field.bold, field.updatedAt, field.aspect, field.side)
         if (next.id in seen) continue
         seen += next.id
         clean += next
@@ -172,6 +178,7 @@ fun noteTextFieldsJson(fields: List<NoteTextField>): JsonValue.Arr = JsonValue.A
     // Written back as read, so desktop's per-box merge still sees when this box was last edited.
     field.updatedAt?.let { obj.put("updatedAt", jsonNumber(it.toDouble())) }
     field.aspect?.let { obj.put("aspect", jsonNumber(it)) }
+    if (field.side) obj.put("side", JsonValue.Bool(true))
     obj
 }.toMutableList())
 
@@ -211,7 +218,10 @@ fun patchNoteTextField(
             bold = bold ?: field.bold,
         )
         // y is a fraction of this device's sheet from here on, so desktop's basis no longer describes it.
-        val rebased = if (changed.x != field.x || changed.y != field.y) changed.copy(aspect = null) else changed
+        val moved = changed.x != field.x || changed.y != field.y
+        // A box moved here was moved on the PDF page, where this device shows it.
+        val placed = if (moved || changed.page != field.page) changed.copy(side = false) else changed
+        val rebased = if (moved) placed.copy(aspect = null) else placed
         if (rebased == field) field else rebased.copy(updatedAt = maxOf(now, (field.updatedAt ?: 0L) + 1L))
     })
 }
@@ -284,6 +294,7 @@ private fun sanitizeNoteTextField(
     bold: Boolean = false,
     updatedAt: Long? = null,
     aspect: Double? = null,
+    side: Boolean = false,
 ): NoteTextField {
     val safeId = if (id != null && TEXT_FIELD_ID.matches(id)) id else newNoteTextFieldId()
     return NoteTextField(
@@ -298,6 +309,7 @@ private fun sanitizeNoteTextField(
         bold = bold,
         updatedAt = updatedAt?.takeIf { it in 1..TEXT_FIELD_STAMP_MAX },
         aspect = aspect?.takeIf { it.isFinite() && it in 0.05..200.0 }?.let { Math.round(it * 1e6) / 1e6 },
+        side = side,
     )
 }
 
