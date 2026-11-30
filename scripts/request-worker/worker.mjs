@@ -331,7 +331,13 @@ class Job {
       const env = await this.claudeEnv()
       for (const step of this.verifySteps()) {
         const r = await run(step.cmd, step.args, { cwd: path.join(this.dir, step.cwd), env: { ...env, ...step.env }, timeoutMs: 40 * 60_000 })
-        if (r.code !== 0) { await this.fail(`Gemergt, aber Verifikation von main fehlgeschlagen (${step.label})`); return false }
+        if (r.code !== 0) {
+          // Keep the end of the output in the worker log: without it a failed check can't be told apart from a broken main.
+          const tail = (r.stdout + '\n' + r.stderr).trim().split('\n').slice(-40).join('\n')
+          this.log.warn(`request ${this.id}: ${step.label} on main failed (exit ${r.code}):\n${this.log.redact(tail)}`)
+          await this.fail(`Gemergt, aber Verifikation von main fehlgeschlagen (${step.label})`)
+          return false
+        }
       }
     }
     await this.postStatus({ status: 'merged', prNumber: st.pr.number, prUrl: st.pr.url })
