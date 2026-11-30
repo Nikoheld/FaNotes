@@ -3,12 +3,14 @@
 /**
  * Vault search index (main process).
  *
- * One in-memory record per searchable document (a note, a PDF note with its OCR text, a library drawing).
- * Files are read once and again only when their fingerprint (size + mtime, plus the companion `.famd` and the
- * OCR sidecar of a PDF) changes. A query is then a scan over memory, sliced so the main process keeps serving
- * other IPC calls, and a newer query from the same caller supersedes an older one that is still running.
- * The index is saved to disk (gzip, one JSON line per record) so the first search after a start needs no file
- * reads, only a validation walk.
+ * One compact record per searchable document (a note, a PDF note with its OCR text, a library drawing). The
+ * record holds the folded (lower-cased) search text once, as a UTF-8 Buffer outside the JS heap; the original
+ * text is never kept. Excerpts and handwriting anchors for the shown hits (at most 250) are built by reading
+ * their source files again, through a small LRU. Files are read when their fingerprint (size + mtime, plus the
+ * companion `.famd` and the OCR sidecar of a PDF) changes. A query is a byte scan over the buffers, sliced so
+ * the main process keeps serving other IPC calls, and a newer query from the same caller supersedes an older
+ * one that is still running. The index is saved to disk (gzip, one JSON line per record) so the first search
+ * after a start needs no file reads, only a validation walk.
  *
  * Public API (the only surface other main-process code should use, e.g. an OS search exporter):
  *
@@ -23,13 +25,15 @@
  *   index.stats()                           { records, bytes, validatedAt, loadedFromDisk }
  *   index.dispose()                         stops timers and drops the records
  *
- * IndexedDocument: { key, kind: 'note' | 'drawing', relativePath, title, text }
- *   `key` is stable (`note:<relativePath>` or `drawing:<id>`); `text` is the readable searchable text (note
- *   markdown plus OCR text and handwriting transcript, without position prefixes). Treat it as read-only.
+ * IndexedDocument: { key, kind: 'note' | 'drawing', relativePath, title, foldedText(), readText() }
+ *   `key` is stable (`note:<relativePath>` or `drawing:<id>`). `foldedText()` is the lower-cased search text
+ *   (path, note text, OCR text, handwriting transcript) decoded from the index on demand. `readText()` reads the
+ *   source again and resolves the readable text (markdown plus OCR text and transcript, no position prefixes).
  *
  * deps:
  *   root, persistPath (optional file path for the saved index)
- *   listFiles()            -> [{ relativePath, absolutePath, info: { size, mtimeMs }, kind: 'markdown' | 'pdf' }]
+ *   listFiles()            -> [{ relativePath, absolutePath, info: { size, mtimeMs }, kind: 'markdown' | 'pdf' | 'stat-only' }]
+ *                             ('stat-only' entries are never indexed; they only feed companion fingerprints)
  *   readNote(file)         -> { content, inkTranscript, ownerIds[] } | null   (null = unreadable, skipped)
  *   listPdfSidecars()      -> Map<relativePath, fingerprint string>            (OCR sidecar state per PDF)
  *   companionPath(rel)     -> relative path of the companion `.famd` or null
@@ -45,7 +49,7 @@ const stream = require('node:stream')
 const zlib = require('node:zlib')
 const readline = require('node:readline')
 const path = require('node:path')
-const { germanMatcher } = require('./german-search.cjs')
+const { germanIndexOf, germanSearchExpression } = require('./german-search.cjs')
 const { inkAnchorForQuery, noteSearchExcerpt, readableTranscript, createExcerpt } = require('./search-ink.cjs')
 
 const FORMAT = 'fanotes-vault-search-index-v1'
@@ -55,15 +59,59 @@ const READ_CONCURRENCY = 8
 /** Background revalidation when nothing marked the index dirty (a missed watcher event must not live forever). */
 const REVALIDATE_MS = 8000
 const SAVE_DELAY_MS = 4000
+/** Source texts kept for excerpt building (characters); the shown hits of consecutive keystrokes overlap. */
+const SOURCE_CACHE_CHARS = 3_000_000
+const NO_OWNERS = Object.freeze([])
 
 const collator = new Intl.Collator('de')
 const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve))
 const lower = (text) => text.toLocaleLowerCase('de-DE')
 
+/**
+ * Matcher over UTF-8 buffers for one lowered query; same hits and counts as `germanIndexOf` / `germanCount` on
+ * the decoded text (UTF-8 is self-synchronizing, so a byte match is a character match). A query without German
+ * variants is a literal `Buffer#indexOf`; otherwise the expression runs on the latin1 view of the bytes, with
+ * the query's own bytes in the pattern.
+ */
+const bufferMatcher = (needleLower) => {
+  const variant = /[äöüß]|ss|[aou]e/u.test(needleLower)
+  if (!variant) {
+    const needle = Buffer.from(needleLower, 'utf8')
+    return {
+      first: (buffer) => buffer.indexOf(needle),
+      count: (buffer) => {
+        let count = 0
+        let at = buffer.indexOf(needle)
+        while (at !== -1) {
+          count += 1
+          at = buffer.indexOf(needle, at + needle.length)
+        }
+        return count
+      },
+    }
+  }
+  const source = Buffer.from(germanSearchExpression(needleLower).source, 'utf8').toString('latin1')
+  const expression = new RegExp(source, 'g')
+  return {
+    first: (buffer) => {
+      expression.lastIndex = 0
+      return expression.exec(buffer.toString('latin1'))?.index ?? -1
+    },
+    count: (buffer) => {
+      const text = buffer.toString('latin1')
+      expression.lastIndex = 0
+      let count = 0
+      while (expression.exec(text)) count += 1
+      return count
+    },
+  }
+}
+
 const createVaultSearchIndex = (deps) => {
   /** @type {Map<string, any>} */
   let records = new Map()
   let order = []
+  let owners = new Map()
   let dirty = true
   let validatedAt = 0
   let refreshing = null
@@ -71,8 +119,42 @@ const createVaultSearchIndex = (deps) => {
   let saveTimer = null
   let disposed = false
   let changedSinceSave = false
+  let indexReads = 0
   const listeners = new Set()
   const latest = new Map()
+
+  // Source texts of recently shown hits (excerpts need the original text, which the index does not keep).
+  const sources = new Map()
+  let sourceChars = 0
+  const rememberSource = (record, value) => {
+    const size = (value.content?.length ?? 0) + (value.transcript?.length ?? 0) + 64
+    if (size > SOURCE_CACHE_CHARS / 2) return
+    sources.set(record.key, { fingerprint: record.fingerprint, value, size })
+    sourceChars += size
+    for (const [key, entry] of sources) {
+      if (sourceChars <= SOURCE_CACHE_CHARS) break
+      sources.delete(key)
+      sourceChars -= entry.size
+    }
+  }
+  const sourceOf = async (record) => {
+    const cached = sources.get(record.key)
+    if (cached && cached.fingerprint === record.fingerprint) {
+      sources.delete(record.key)
+      sources.set(record.key, cached)
+      return cached.value
+    }
+    let value = null
+    if (record.kind === 'note') {
+      const read = await deps.readNote(record.file)
+      if (read) value = { content: read.content ?? '', transcript: read.inkTranscript ?? '' }
+    } else {
+      const read = await deps.readDrawing(record.id)
+      if (read) value = { transcript: read.transcript ?? '', title: read.title }
+    }
+    if (value) rememberSource(record, value)
+    return value
+  }
 
   const emit = (change) => {
     for (const listener of listeners) {
@@ -80,38 +162,27 @@ const createVaultSearchIndex = (deps) => {
     }
   }
 
-  const buildNote = async (file, fingerprint) => {
-    const read = await deps.readNote(file)
-    if (!read) return { key: `note:${file.relativePath}`, kind: 'note', relativePath: file.relativePath, fingerprint, skip: true, ownerIds: [], lower: '', content: '', inkTranscript: '', title: '' }
-    const content = read.content ?? ''
-    const inkTranscript = read.inkTranscript ?? ''
+  const noteRecord = (file, fingerprint, read) => {
+    const base = { key: `note:${file.relativePath}`, kind: 'note', relativePath: file.relativePath, fingerprint }
+    if (!read) return { ...base, skip: true }
+    const text = lower(`${file.relativePath}\n${read.content ?? ''}\n${readableTranscript(read.inkTranscript ?? '')}`)
     return {
-      key: `note:${file.relativePath}`,
-      kind: 'note',
-      relativePath: file.relativePath,
+      ...base,
       title: deps.titleOf(file),
-      fingerprint,
-      content,
-      inkTranscript,
-      ownerIds: read.ownerIds ?? [],
-      lower: lower(`${file.relativePath}\n${content}\n${readableTranscript(inkTranscript)}`),
+      file: { relativePath: file.relativePath, absolutePath: file.absolutePath, kind: file.kind, info: { size: file.info.size, mtimeMs: file.info.mtimeMs } },
+      ownerIds: read.ownerIds?.length ? read.ownerIds : NO_OWNERS,
+      buffer: Buffer.from(text, 'utf8'),
     }
   }
 
-  const buildDrawing = async (entry) => {
-    const read = await deps.readDrawing(entry.id)
-    if (!read) return { key: `drawing:${entry.id}`, kind: 'drawing', id: entry.id, fingerprint: entry.fingerprint, skip: true, lower: '' }
-    const searchable = `${read.title}\n${readableTranscript(read.transcript)}`
+  const drawingRecord = (entry, read) => {
+    const base = { key: `drawing:${entry.id}`, kind: 'drawing', id: entry.id, fingerprint: entry.fingerprint }
+    if (!read) return { ...base, skip: true }
     return {
-      key: `drawing:${entry.id}`,
-      kind: 'drawing',
-      id: entry.id,
+      ...base,
       title: read.title,
       dataRelativePath: read.dataRelativePath,
-      transcript: read.transcript,
-      searchable,
-      fingerprint: entry.fingerprint,
-      lower: lower(searchable),
+      buffer: Buffer.from(lower(`${read.title}\n${readableTranscript(read.transcript ?? '')}`), 'utf8'),
     }
   }
 
@@ -128,7 +199,6 @@ const createVaultSearchIndex = (deps) => {
   }
 
   const refreshOnce = async () => {
-    const startedDirty = dirty
     dirty = false
     const [files, sidecars, drawings] = await Promise.all([deps.listFiles(), deps.listPdfSidecars(), deps.listDrawings()])
     const byPath = new Map(files.map((file) => [file.relativePath, file]))
@@ -138,6 +208,7 @@ const createVaultSearchIndex = (deps) => {
     const change = { added: [], changed: [], removed: [] }
     const stat = (file) => (file ? `${file.info.size}:${Math.round(file.info.mtimeMs)}` : '-')
     for (const file of files) {
+      if (file.kind === 'stat-only') continue
       if (deps.isShadowedFamd(file.relativePath, (candidate) => byPath.has(candidate))) continue
       const companion = deps.companionPath(file.relativePath)
       const fingerprint = file.kind === 'pdf'
@@ -154,10 +225,7 @@ const createVaultSearchIndex = (deps) => {
       next.set(key, slot)
       nextOrder.push(slot)
       change[known ? 'changed' : 'added'].push(key)
-      jobs.push(async () => {
-        const built = await buildNote(file, fingerprint)
-        Object.assign(slot, built)
-      })
+      jobs.push(async () => { indexReads += 1; Object.assign(slot, noteRecord(file, fingerprint, await deps.readNote(file))) })
     }
     const drawingSlots = []
     for (const entry of drawings) {
@@ -172,20 +240,28 @@ const createVaultSearchIndex = (deps) => {
       next.set(key, slot)
       drawingSlots.push(slot)
       change[known ? 'changed' : 'added'].push(key)
-      jobs.push(async () => { Object.assign(slot, await buildDrawing(entry)) })
+      jobs.push(async () => { indexReads += 1; Object.assign(slot, drawingRecord(entry, await deps.readDrawing(entry.id))) })
     }
     for (const key of records.keys()) if (!next.has(key)) change.removed.push(key)
     await runPool(jobs)
-    // A file changed while it was being read: the next validation picks it up.
     records = next
     order = [...nextOrder, ...drawingSlots]
+    rebuildOwners()
     validatedAt = Date.now()
     if (change.added.length || change.changed.length || change.removed.length) {
       changedSinceSave = true
       scheduleSave()
       emit(change)
     }
-    return startedDirty
+  }
+
+  /** Drawings point at the first note (in listing order) that embeds them. */
+  const rebuildOwners = () => {
+    owners = new Map()
+    for (const record of order) {
+      if (record.kind !== 'note' || !record.ownerIds?.length) continue
+      for (const id of record.ownerIds) if (!owners.has(id)) owners.set(id, record.relativePath)
+    }
   }
 
   const refresh = () => {
@@ -223,9 +299,9 @@ const createVaultSearchIndex = (deps) => {
     let sliceStart = performance.now()
     await write({ format: FORMAT, root: deps.root })
     for (const record of order) {
-      if (record.skip || !record.kind) continue
-      const { lower: _lower, searchable: _searchable, ...rest } = record
-      await write(rest)
+      if (record.skip || !record.buffer) continue
+      const { buffer, ...rest } = record
+      await write({ ...rest, text: buffer.toString('utf8') })
       if (performance.now() - sliceStart > SLICE_MS) { await yieldToLoop(); sliceStart = performance.now() }
     }
     gzip.end()
@@ -253,11 +329,10 @@ const createVaultSearchIndex = (deps) => {
           header = false
           continue
         }
-        if (value.kind === 'note') value.lower = lower(`${value.relativePath}\n${value.content}\n${readableTranscript(value.inkTranscript)}`)
-        else if (value.kind === 'drawing') {
-          value.searchable = `${value.title}\n${readableTranscript(value.transcript)}`
-          value.lower = lower(value.searchable)
-        } else continue
+        if ((value.kind !== 'note' && value.kind !== 'drawing') || typeof value.text !== 'string') continue
+        value.buffer = Buffer.from(value.text, 'utf8')
+        delete value.text
+        if (value.kind === 'note' && !value.ownerIds?.length) value.ownerIds = NO_OWNERS
         loaded.set(value.key, value)
         loadedOrder.push(value)
         if (performance.now() - sliceStart > SLICE_MS) { await yieldToLoop(); sliceStart = performance.now() }
@@ -265,6 +340,7 @@ const createVaultSearchIndex = (deps) => {
       if (header || records.size) return
       records = loaded
       order = loadedOrder
+      rebuildOwners()
       loadedFromDisk = true
     } catch {
       // No saved index, or it is damaged: the first validation builds it from the files.
@@ -292,6 +368,39 @@ const createVaultSearchIndex = (deps) => {
   }
 
   // --- search ---------------------------------------------------------------------------------------------
+  const buildHit = async (record, matches, query, needle, index) => {
+    const source = await sourceOf(record)
+    if (record.kind === 'note') {
+      const transcript = source?.transcript ?? ''
+      const inkAnchor = transcript ? inkAnchorForQuery(transcript, query) : null
+      return {
+        relativePath: record.relativePath,
+        title: record.title,
+        excerpt: source
+          ? noteSearchExcerpt({ relativePath: record.relativePath, content: source.content, transcript, needle, queryLength: query.length, excerpt: createExcerpt })
+          : `Dateiname · ${record.relativePath}`,
+        matches,
+        kind: 'note',
+        ...(inkAnchor ? { inkAnchor } : {}),
+      }
+    }
+    const transcript = source?.transcript ?? ''
+    const searchable = `${record.title}\n${readableTranscript(transcript)}`
+    const at = Math.max(0, germanIndexOf(lower(searchable), needle))
+    const notePath = owners.get(record.id)
+    const inkAnchor = inkAnchorForQuery(transcript, query)
+    return {
+      relativePath: record.dataRelativePath,
+      title: record.title,
+      excerpt: createExcerpt(searchable, at, query.length),
+      matches,
+      kind: 'drawing',
+      drawingId: record.id,
+      ...(typeof notePath === 'string' ? { notePath } : {}),
+      ...(inkAnchor ? { inkAnchor } : {}),
+    }
+  }
+
   const search = async (rawQuery, options = {}) => {
     const query = String(rawQuery ?? '').trim().slice(0, 500)
     if (!query) return []
@@ -302,13 +411,11 @@ const createVaultSearchIndex = (deps) => {
       await ensureFresh()
       if (superseded()) return []
       const needle = lower(query)
-      const matcher = germanMatcher(needle)
+      const matcher = bufferMatcher(needle)
       const hits = []
       let sliceStart = performance.now()
       for (const record of order) {
-        if (record.lower) {
-          if (matcher.indexOf(record.lower) >= 0) hits.push({ record, matches: matcher.count(record.lower) })
-        }
+        if (record.buffer && matcher.first(record.buffer) >= 0) hits.push({ record, matches: matcher.count(record.buffer) })
         if (performance.now() - sliceStart > SLICE_MS) {
           await yieldToLoop()
           if (superseded()) return []
@@ -317,59 +424,23 @@ const createVaultSearchIndex = (deps) => {
       }
       hits.sort((left, right) => right.matches - left.matches || collator.compare(left.record.title, right.record.title))
       const top = hits.slice(0, MAX_SEARCH_RESULTS)
-      // Drawings point at the first note that embeds them.
-      const owners = new Map()
-      for (const record of order) {
-        if (record.kind !== 'note' || !record.ownerIds?.length) continue
-        for (const id of record.ownerIds) if (!owners.has(id)) owners.set(id, record.relativePath)
-      }
-      const out = []
-      sliceStart = performance.now()
-      for (const { record, matches } of top) {
-        if (record.kind === 'note') {
-          const inkAnchor = record.inkTranscript ? inkAnchorForQuery(record.inkTranscript, query) : null
-          out.push({
-            relativePath: record.relativePath,
-            title: record.title,
-            excerpt: noteSearchExcerpt({
-              relativePath: record.relativePath,
-              content: record.content,
-              transcript: record.inkTranscript,
-              needle,
-              queryLength: query.length,
-              excerpt: createExcerpt,
-            }),
-            matches,
-            kind: 'note',
-            ...(inkAnchor ? { inkAnchor } : {}),
-          })
-        } else {
-          const index = matcher.indexOf(record.lower)
-          const notePath = owners.get(record.id)
-          const inkAnchor = inkAnchorForQuery(record.transcript, query)
-          out.push({
-            relativePath: record.dataRelativePath,
-            title: record.title,
-            excerpt: createExcerpt(record.searchable, index, query.length),
-            matches,
-            kind: 'drawing',
-            drawingId: record.id,
-            ...(typeof notePath === 'string' ? { notePath } : {}),
-            ...(inkAnchor ? { inkAnchor } : {}),
-          })
-        }
-        if (performance.now() - sliceStart > SLICE_MS) {
-          await yieldToLoop()
-          if (superseded()) return []
-          sliceStart = performance.now()
+      const out = new Array(top.length)
+      let next = 0
+      const worker = async () => {
+        while (next < top.length && !superseded()) {
+          const position = next
+          next += 1
+          out[position] = await buildHit(top[position].record, top[position].matches, query, needle)
         }
       }
-      return out
+      await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, top.length) }, worker))
+      return superseded() ? [] : out
     } finally {
       if (options.supersede && latest.get(options.supersede) === token) latest.delete(options.supersede)
     }
   }
 
+  const decode = (record) => record.buffer.toString('utf8')
   return {
     search,
     whenReady,
@@ -377,16 +448,30 @@ const createVaultSearchIndex = (deps) => {
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     *documents() {
       for (const record of order) {
-        if (!record.kind || record.skip) continue
-        if (record.kind === 'note') yield { key: record.key, kind: 'note', relativePath: record.relativePath, title: record.title, text: [record.content, readableTranscript(record.inkTranscript)].filter(Boolean).join('\n') }
-        else yield { key: record.key, kind: 'drawing', relativePath: record.dataRelativePath, title: record.title, text: record.searchable }
+        if (!record.kind || record.skip || !record.buffer) continue
+        yield {
+          key: record.key,
+          kind: record.kind,
+          relativePath: record.kind === 'note' ? record.relativePath : record.dataRelativePath,
+          title: record.title,
+          foldedText: () => decode(record),
+          readText: async () => {
+            const source = await sourceOf(record)
+            if (!source) return ''
+            return record.kind === 'note'
+              ? [source.content, readableTranscript(source.transcript)].filter(Boolean).join('\n')
+              : `${record.title}\n${readableTranscript(source.transcript)}`
+          },
+        }
       }
     },
     stats: () => ({
       records: order.length,
-      bytes: order.reduce((sum, record) => sum + (record.lower?.length ?? 0) * 2, 0),
+      bytes: order.reduce((sum, record) => sum + (record.buffer?.length ?? 0), 0),
       validatedAt,
       loadedFromDisk,
+      /** Files read to (re)build records; excerpt reads for shown hits are not counted. */
+      indexReads,
     }),
     /** Test hook: write the saved index now. */
     flush: async () => { if (saveTimer) { clearTimeout(saveTimer); saveTimer = null } await save() },
@@ -397,6 +482,9 @@ const createVaultSearchIndex = (deps) => {
       listeners.clear()
       records = new Map()
       order = []
+      owners = new Map()
+      sources.clear()
+      sourceChars = 0
     },
   }
 }

@@ -3019,6 +3019,10 @@ async function collectMarkdownFiles(root, directory, output, depth = 0, logicalD
         }
       } else if (info.isFile()) {
         const extension = path.extname(entry.name).toLocaleLowerCase('en-US')
+        // A companion `.famd` above the text limit is not a note here, but its changes still change its note's search text.
+        if (extension === '.famd' && info.size > MAX_TEXT_BYTES && info.size <= MAX_FAMD_BYTES && output.statOnly) {
+          output.statOnly.push({ absolutePath, relativePath: logicalChild, info, kind: 'stat-only' })
+        }
         if (MARKDOWN_EXTENSIONS.has(extension) && info.size <= MAX_TEXT_BYTES) {
           seen.add(entry.name)
           output.push({ absolutePath, relativePath: logicalChild, info, kind: 'markdown' })
@@ -3102,8 +3106,9 @@ function getVaultSearchIndex(root) {
     persistPath,
     listFiles: async () => {
       const files = []
+      files.statOnly = []
       await collectMarkdownFiles(root, root, files)
-      return files.map((file) => ({ ...file, relativePath: file.relativePath || toRelativePosix(root, file.absolutePath) }))
+      return [...files, ...files.statOnly].map((file) => ({ ...file, relativePath: file.relativePath || toRelativePosix(root, file.absolutePath) }))
     },
     isShadowedFamd: (relativePath, has) => (
       path.extname(relativePath).toLocaleLowerCase('en-US') === '.famd' && famdSiblingPaths(relativePath).some((sibling) => has(sibling))

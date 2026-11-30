@@ -87,10 +87,10 @@ const run = async () => {
   const index = createVaultSearchIndex(deps())
   const queries = ['strasse', 'straße', 'übung', 'uebung', 'aepfel', 'äpfel', 'zeit', 'ableitung grenzwert', 'quark', 'notiz 1', 'ss', 'müller', 'nichtvorhanden', 'e']
   for (const query of queries) assert.deepEqual(await index.search(query), reference(query), `same hits as the file scan: ${query}`)
-  const firstReads = reads
+  const firstReads = index.stats().indexReads
   assert.ok(firstReads >= 64, 'every note is read once')
   for (const query of queries) await index.search(query)
-  assert.equal(reads, firstReads, 'repeated queries read no file')
+  assert.equal(index.stats().indexReads, firstReads, 'repeated queries read no file for the index')
 
   // Incremental: change, add, delete.
   write('c/Notiz 1.md', 'Neuer Text mit Quarkspeise.\n', 1_700_000_100)
@@ -101,25 +101,26 @@ const run = async () => {
   index.subscribe((change) => seen.push(change))
   assert.deepEqual(await index.search('quarkspeise'), reference('quarkspeise'))
   assert.deepEqual(await index.search('notiz 2'), reference('notiz 2'))
-  assert.equal(reads - firstReads, 2, 'only the changed and the new file are read')
+  assert.equal(index.stats().indexReads - firstReads, 2, 'only the changed and the new file are read')
   assert.equal(seen.length, 1)
   assert.deepEqual([seen[0].added, seen[0].changed, seen[0].removed], [['note:c/Neu.md'], ['note:c/Notiz 1.md'], ['note:c/Notiz 2.md']])
-  assert.ok([...index.documents()].some((doc) => doc.key === 'note:c/Neu.md' && /Brandneue/u.test(doc.text)), 'documents() lists the new note')
+  const listed = [...index.documents()].find((doc) => doc.key === 'note:c/Neu.md')
+  assert.ok(listed && /brandneue/u.test(listed.foldedText()), 'documents() lists the new note (folded text)')
+  assert.match(await listed.readText(), /Brandneue Notiz/u, 'readText() reads the original text')
 
   // Saved index: restored without reading any file.
   await index.flush()
   assert.ok(fs.existsSync(persistPath), 'index saved')
-  const before = reads
   const restored = createVaultSearchIndex(deps())
   await restored.whenReady()
   assert.equal(restored.stats().loadedFromDisk, true)
-  assert.equal(reads, before, 'restored without reading files')
+  assert.equal(restored.stats().indexReads, 0, 'restored without reading files')
   for (const query of queries) assert.deepEqual(await restored.search(query), reference(query), `restored index: ${query}`)
   // A file changed while the app was closed is read again.
   write('c/Notiz 3.md', 'Geändert während geschlossen Quarkspeise.\n', 1_700_000_200)
   const later = createVaultSearchIndex(deps())
   assert.deepEqual(await later.search('quarkspeise'), reference('quarkspeise'))
-  assert.equal(reads, before + 1)
+  assert.equal(later.stats().indexReads, 1)
 
   // A newer query with the same key replaces the older one.
   const slow = createVaultSearchIndex(deps())
@@ -127,7 +128,54 @@ const run = async () => {
   assert.deepEqual(older, [])
   assert.deepEqual(newer, reference('zeitung'))
   assert.deepEqual(await slow.search('zeit'), reference('zeit'), 'without a key nothing is superseded')
+  // A companion above the text limit is only listed as 'stat-only': its change still changes the note's fingerprint.
+  const withBig = createVaultSearchIndex({ ...deps(), listFiles: async () => {
+    const files = await deps().listFiles()
+    return [...files, { absolutePath: path.join(root, 'c', 'Notiz 4.famd'), relativePath: 'c/Notiz 4.famd', info: { size: 17_000_000 + reads, mtimeMs: 1 + reads }, kind: 'stat-only' }]
+  }, companionPath: (relative) => (relative === 'c/Notiz 4.md' ? 'c/Notiz 4.famd' : null) })
+  await withBig.search('notiz')
+  const readsBefore = withBig.stats().indexReads
+  withBig.markDirty()
+  await withBig.search('notiz')
+  assert.equal(withBig.stats().indexReads - readsBefore, 1, 'only the note whose oversized companion changed is read again')
+  withBig.dispose()
   for (const handle of [index, restored, later, slow]) handle.dispose()
+  await memoryCheck()
+}
+
+// Memory: the index keeps the folded text once (a UTF-8 buffer), nothing else per note that grows with its size.
+const memoryCheck = async () => {
+  require('node:v8').setFlagsFromString('--expose-gc')
+  const gc = require('node:vm').runInNewContext('gc')
+  const used = () => { gc(); gc(); const m = process.memoryUsage(); return m.heapUsed + m.external }
+  const big = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-search-mem-'))
+  const words = Array.from({ length: 3000 }, (_, index) => `wort${index.toString(36)}${index % 7 ? '' : 'ung'}`)
+  let state = 12345
+  const next = () => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return state }
+  let bytes = 0
+  for (let index = 0; index < 1500; index += 1) {
+    const text = Array.from({ length: 700 + (index % 40 === 0 ? 8000 : 0) }, () => words[next() % words.length]).join(' ')
+    bytes += text.length
+    fs.mkdirSync(path.join(big, `d${index % 9}`), { recursive: true })
+    fs.writeFileSync(path.join(big, `d${index % 9}`, `n${index}.md`), `# N ${index}\n${text}\n`)
+  }
+  const bigDeps = { ...deps(), root: big, persistPath: null }
+  bigDeps.listFiles = async () => fs.readdirSync(big, { withFileTypes: true }).flatMap((dir) => fs.readdirSync(path.join(big, dir.name)).map((name) => {
+    const absolutePath = path.join(big, dir.name, name)
+    return { absolutePath, relativePath: `${dir.name}/${name}`, info: fs.lstatSync(absolutePath), kind: 'markdown' }
+  }))
+  const before = used()
+  const index = createVaultSearchIndex(bigDeps)
+  await index.whenReady()
+  const afterBuild = used()
+  for (let round = 0; round < 3; round += 1) for (let query = 0; query < 60; query += 1) await index.search(`${words[(round * 61 + query * 7) % words.length]} ${query % 2 ? 'wort' : ''}`.trim())
+  const afterQueries = used()
+  const mb = (value) => (value / 1048576).toFixed(1)
+  console.log(`index memory: ${mb(afterBuild - before)} MB for ${mb(bytes)} MB of text; after 180 queries ${mb(afterQueries - afterBuild)} MB more`)
+  assert.ok(afterBuild - before < bytes * 1.15 + 3 * 1048576, 'the index holds the text once (plus small per-note records)')
+  assert.ok(afterQueries - afterBuild < 6 * 1048576, 'queries do not grow the index')
+  index.dispose()
+  fs.rmSync(big, { recursive: true, force: true })
 }
 
 run().then(() => { console.log('vault search index: ok') }).catch((error) => { console.error(error); process.exitCode = 1 }).finally(() => {

@@ -83,3 +83,17 @@ export const buildSearchVault = (vault, { notes = 2000, pdfs = 200, famd = 40 } 
 
 /** Queries typed by the benchmark: common word, umlaut folding, ss/ß, several terms, prefix, rare marker. */
 export const SEARCH_QUERIES = ['ableitung', 'übung', 'strasse', 'grenzwert beweis', 'molek', 'zeitungsartikel quark', 'geschichte revolution', 'ueberblick']
+
+/** `count` varied queries (prefixes, infixes, umlaut and ss variants, two-word) from the vault's own vocabulary. */
+export const memoryQueries = (count) => {
+  const random = prng(77)
+  const pool = [...BASE, ...SYLLABLES.filter((syllable) => syllable.length > 1)]
+  return Array.from({ length: count }, (_, index) => {
+    const word = random.pick(pool).toLowerCase()
+    const start = random.int(0, Math.max(0, word.length - 3))
+    const part = word.slice(start, start + random.int(3, 8))
+    if (index % 5 === 0) return `${part} ${random.pick(pool).toLowerCase().slice(0, 4)}`
+    if (index % 7 === 0) return part.replace('ü', 'ue').replace('ß', 'ss')
+    return part
+  })
+}

@@ -16,7 +16,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildSearchVault, SEARCH_QUERIES } from './lib-search-vault.mjs'
+import { buildSearchVault, memoryQueries, SEARCH_QUERIES } from './lib-search-vault.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const electron = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
@@ -270,6 +270,25 @@ result.docSearch = await session.page.evaluate(() => {
   return { runs: times.length, p50: times[Math.floor(times.length * 0.5)] ?? null, p95: times[Math.min(times.length - 1, Math.ceil(times.length * 0.95) - 1)] ?? null, max: times.at(-1) ?? null }
 })
 
+// --- Memory growth: 500 varied queries must not grow the renderer heap or the main process --------------------
+const heapMb = async (cdpSession) => {
+  await cdpSession.send('HeapProfiler.collectGarbage')
+  return Math.round((await cdpSession.send('Runtime.getHeapUsage')).usedSize / 1048576)
+}
+const growthCdp = await session.page.context().newCDPSession(session.page)
+await growthCdp.send('HeapProfiler.enable')
+const runQueries = (queries) => session.page.evaluate(async (list) => {
+  for (const query of list) await window.fanotes.search(query, { supersede: 'bench' })
+}, queries)
+const growthQueries = memoryQueries(550)
+await runQueries(growthQueries.slice(0, 50))
+await sleep(500)
+const growthBefore = { heapMb: await heapMb(growthCdp), ...memory(session.child.pid) }
+await runQueries(growthQueries.slice(50))
+await sleep(500)
+const growthAfter = { heapMb: await heapMb(growthCdp), ...memory(session.child.pid) }
+result.growth = { after50: growthBefore, after550: growthAfter, rendererHeapMb: growthAfter.heapMb - growthBefore.heapMb, mainRssMb: growthAfter.mainRssMb - growthBefore.mainRssMb }
+
 // --- Memory -----------------------------------------------------------------------------------------------
 const cdp = await session.page.context().newCDPSession(session.page)
 await cdp.send('HeapProfiler.enable')
@@ -308,6 +327,8 @@ if (process.env.FANOTES_SEARCH_NO_ASSERT !== '1') {
   budget('sidebar long task', result.sidebar.longMax, L.longTask)
   budget('switcher long task', result.switcher.longMax, L.longTask)
   budget('main-process stall while searching', result.sidebar.mainStallMs, L.mainStall)
+  assert.ok(result.growth.rendererHeapMb <= 10, `renderer heap grew ${result.growth.rendererHeapMb} MB over 500 queries (limit 10)`)
+  assert.ok(result.growth.mainRssMb <= 40, `main process RSS grew ${result.growth.mainRssMb} MB over 500 queries (limit 40)`)
   budget('main-process vault search p95', result.hostSearch.p95, L.hostSearchP95)
   budget('first search after warm start', result.firstSearchWarm.settledMs, L.firstWarm)
   console.log('search perf: ok')
