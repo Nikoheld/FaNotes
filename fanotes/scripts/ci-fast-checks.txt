@@ -150,6 +150,7 @@ check-enhanced-math.cjs
 check-startup-preflight.cjs
 check-i18n-translate.mjs
 check-i18n-mixed.mjs
+check-i18n-catalog.mjs
 check-recommendations.mjs
 check-qwen-vision.cjs
 check-paper-zoom.mjs
