@@ -109,6 +109,7 @@ import ch.fasrv.fanotes.desk.remapFolderColors
 import ch.fasrv.fanotes.desk.remapPath
 import ch.fasrv.fanotes.desk.sortPinnedFirst
 import ch.fasrv.fanotes.desk.stepNoteHistory
+import ch.fasrv.fanotes.desk.planTabClose
 import ch.fasrv.fanotes.desk.tabsToClose
 import ch.fasrv.fanotes.desk.togglePinnedTab
 import ch.fasrv.fanotes.desk.canDropEntry
@@ -1288,6 +1289,24 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         if (hits.isNotEmpty()) revealNoteSearch(0) else canvasToken.value += 1
     }
 
+    /** Searches the edited text again and keeps the current position near where it was. Nothing is selected. */
+    private fun refreshNoteSearchHits() {
+        val query = noteSearchQuery.value
+        if (query.trim().isEmpty()) return
+        val previous = noteSearchHits.value.getOrNull(noteSearchIndex.value)?.start ?: 0
+        val hits = ch.fasrv.fanotes.desk.searchNoteText(markdown.value, query, options = noteSearchOptions())
+        noteSearchHits.value = hits
+        noteSearchIndex.value = if (hits.isEmpty()) 0 else ch.fasrv.fanotes.desk.nextSearchHitIndex(hits, previous, true)
+    }
+
+    /** Closing the find bar forgets the query, the hits and a pending selection. */
+    private fun clearNoteSearch() {
+        noteSearchQuery.value = ""
+        noteSearchHits.value = emptyList()
+        noteSearchIndex.value = 0
+        noteSearchSelection = null
+    }
+
     fun setNoteSearchCaseSensitive(enabled: Boolean) {
         if (noteSearchCaseSensitive.value == enabled) return
         noteSearchCaseSensitive.value = enabled
@@ -1365,6 +1384,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val full = markdown.value
         val hit = noteSearchHits.value.getOrNull(noteSearchIndex.value) ?: return
         val options = noteSearchOptions()
+        if (!ch.fasrv.fanotes.desk.noteHitStillMatches(full, hit)) {
+            // The text changed under the hit: look again instead of replacing the wrong range.
+            refreshNoteSearchHits()
+            return
+        }
         val next = ch.fasrv.fanotes.desk.replaceNoteMatch(full, hit, replacement, options.regexp)
         if (next == full) return
         foldedHeadings.value = ch.fasrv.fanotes.desk.shiftFoldedLines(full, next, foldedHeadings.value)
@@ -1419,6 +1443,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             lastTypedAtMs = now
         }
         markdown.value = value
+        if (noteSearchQuery.value.isNotEmpty() && !large) refreshNoteSearchHits()
         // Tags of a large note follow the typing pause (settledMarkdown collector below).
         if (!large) open.value?.path?.let { rememberTags(it, value) }
         noteChanged()
@@ -4141,13 +4166,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun rememberTab(path: String) {
         if (path in openTabs.value) return
-        var next = openTabs.value + path
-        while (next.size > 12) {
-            val drop = next.firstOrNull { it !in pinnedTabs.value } ?: next.first()
-            next = next.filterNot { it == drop }
-            if (drop in pinnedTabs.value) pinnedTabs.value = pinnedTabs.value - drop
-        }
-        openTabs.value = sortPinnedFirst(next.map { DeskTab(it, it in pinnedTabs.value) }).map { it.path }
+        val (tabs, pins) = ch.fasrv.fanotes.desk.addTabEvicting(openTabs.value, pinnedTabs.value, path)
+        pinnedTabs.value = pins
+        openTabs.value = tabs
     }
 
     /** Point the trail at the target before opening, so the visit records nothing new. */
@@ -4163,22 +4184,48 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         destination.value = "notes"
     }
 
-    fun closeTab(path: String) {
-        closedTabs.value = rememberClosedTab(closedTabs.value, path)
-        val current = openTabs.value
-        val index = current.indexOf(path)
-        val remaining = current.filterNot { it == path }
-        openTabs.value = remaining
-        pinnedTabs.value = pinnedTabs.value - path
-        if (splitPath.value == path) splitPath.value = null
-        if (open.value?.path == path) {
-            val next = if (remaining.isEmpty()) null else remaining[index.coerceIn(0, remaining.lastIndex)]
+    fun closeTab(path: String) = closeTabSet(listOf(path))
+
+    /**
+     * Closes several tabs at once. The note to show afterwards comes from the remaining tabs before anything is
+     * opened, and the open note is always saved first, so no edit is lost and no closing tab is reopened.
+     */
+    private fun closeTabSet(paths: List<String>) {
+        if (paths.isEmpty()) return
+        var closed = closedTabs.value
+        paths.forEach { closed = rememberClosedTab(closed, it) }
+        closedTabs.value = closed
+        val closing = paths.toSet()
+        val plan = planTabClose(openTabs.value, open.value?.path, closing)
+        openTabs.value = plan.remaining
+        pinnedTabs.value = pinnedTabs.value - closing
+        if (splitPath.value in closing) splitPath.value = null
+        if (plan.openClosed) {
+            val closedOpen = open.value?.path
+            val next = plan.nextOpen
             if (next != null) openPath(next)
-            else {
+            else viewModelScope.launch {
+                val saved = try {
+                    saveNow()
+                    !dirty
+                } catch (error: kotlinx.coroutines.CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    false
+                }
+                if (open.value?.path != closedOpen) return@launch
+                if (!saved) {
+                    // The edits could not be written: keep the note open instead of dropping them.
+                    if (closedOpen != null) rememberTab(closedOpen)
+                    message.value = "Die Notiz konnte nicht gespeichert werden."
+                    persistWorkspace()
+                    return@launch
+                }
                 open.value = null
                 markdown.value = ""
                 foldedHeadings.value = emptySet()
                 session.replace(newInkDocument("Note", "dots", isoNow()))
+                persistWorkspace()
             }
         }
         persistWorkspace()
@@ -4189,7 +4236,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val path = anchor?.takeIf { it in openTabs.value } ?: (if (scope == "all") openTabs.value.firstOrNull() else null) ?: return
         if (path !in openTabs.value) return
         val tabs = openTabs.value.map { DeskTab(it, it in pinnedTabs.value) }
-        tabsToClose(tabs, path, scope).forEach { closeTab(it) }
+        closeTabSet(tabsToClose(tabs, path, scope))
     }
 
     fun moveOpenTab(from: String, to: String?, side: String) {
@@ -5557,13 +5604,35 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resolveConflict(conflict: SyncConflict, choice: String) {
         viewModelScope.launch {
+            // Unsaved edits of the open note must survive the choice: other notes are untouched, a plain markdown
+            // note keeps them as a conflict copy of their own, anything else is saved before the files change.
+            val openNote = open.value?.takeIf { it.path == conflict.path }
+            var pendingText: String? = null
+            if (openNote != null && dirty) {
+                if (ch.fasrv.fanotes.desk.isMarkdownConflictPath(conflict.path) && openNote.kind != NoteKind.PDF) {
+                    pendingText = markdown.value
+                } else {
+                    val saved = try { saveNow(); !dirty } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (error: Exception) { false }
+                    if (!saved) {
+                        message.value = "Die Notiz konnte nicht gespeichert werden."
+                        return@launch
+                    }
+                }
+            }
+            val now = java.time.Instant.now()
+            val deviceName = graph.deviceName()
+            var keptCopy: String? = null
             val messageText = withContext(Dispatchers.IO) {
                 runCatching {
-                    ch.fasrv.fanotes.vault.resolveConflictFiles(graph.vault, conflict.path, conflict.copyPath, choice)
-                    "Konflikt gelöst."
+                    keptCopy = ch.fasrv.fanotes.vault.resolveConflictKeepingPending(
+                        graph.vault, conflict.path, conflict.copyPath, choice, pendingText, now, deviceName,
+                    )
+                    if (keptCopy != null) "Konflikt gelöst. Deine ungespeicherten Änderungen liegen in einer Konfliktkopie."
+                    else "Konflikt gelöst."
                 }.getOrElse { "Der Konflikt konnte nicht gelöst werden." }
             }
-            if (messageText == "Konflikt gelöst.") {
+            val resolved = messageText.startsWith("Konflikt gelöst.")
+            if (resolved) {
                 if (conflictReview.value?.copyPath == conflict.copyPath) conflictReview.value = null
                 graph.engine.dismissConflict(conflict.copyPath)
                 graph.engine.notifyLocalChange()
@@ -5966,6 +6035,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens or closes an editor panel. The task timer is not tied to a panel: it runs until it is stopped. */
     fun openEditorMenu(id: String?) {
         if (id == "study-tasks") refreshStudyDetection()
+        if (editorMenu.value == "search" && id != "search") clearNoteSearch()
         editorMenu.value = id
     }
 
