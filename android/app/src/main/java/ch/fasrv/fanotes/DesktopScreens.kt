@@ -7736,23 +7736,21 @@ private fun SettingsPage(
     val sync by model.sync.collectAsStateWithLifecycle()
     val syncDeviceNote by model.syncDeviceNote.collectAsStateWithLifecycle()
     val css by model.customCss.collectAsStateWithLifecycle()
-    val update by model.updateLabel.collectAsStateWithLifecycle()
-    val updateOffer by model.updateOffer.collectAsStateWithLifecycle()
-    val updateBusy by model.updateBusy.collectAsStateWithLifecycle()
-    val settingsContext = androidx.compose.ui.platform.LocalContext.current
-    val sections = ch.fasrv.fanotes.desk.SETTINGS_NAV
+    // The Play build has no updater, so no Updates page (SELF_UPDATE, src/github and src/play).
+    val sections = ch.fasrv.fanotes.desk.SETTINGS_NAV.filter { SELF_UPDATE || it.id != "updates" }
+    val shownSection = { id: String -> if (sections.any { it.id == id }) id else "appearance" }
     val requestedSection by model.settingsSection.collectAsStateWithLifecycle()
     val settingsSectionRequest by model.settingsSectionRequest.collectAsStateWithLifecycle()
-    var section by remember { mutableStateOf(requestedSection) }
+    var section by remember { mutableStateOf(shownSection(requestedSection)) }
     LaunchedEffect(settingsSectionRequest) {
-        section = ch.fasrv.fanotes.desk.settingsSectionToOpen(model.settingsSection.value)
+        section = shownSection(ch.fasrv.fanotes.desk.settingsSectionToOpen(model.settingsSection.value))
     }
     LaunchedEffect(section, sync.account?.accountId) {
         if (section == "sync" && sync.account != null) model.refreshSyncDevices()
     }
     var settingsQuery by remember { mutableStateOf("") }
     var scrollTarget by remember { mutableStateOf<String?>(null) }
-    val settingsResults = ch.fasrv.fanotes.desk.searchSettings(settingsQuery)
+    val settingsResults = ch.fasrv.fanotes.desk.searchSettings(settingsQuery).filter { hit -> sections.any { it.id == hit.section } }
     val paneScroll = rememberScrollState()
     val navScroll = rememberScrollState()
     val anchorY = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
@@ -7875,7 +7873,7 @@ private fun SettingsPage(
                 }
             } else if (navCollapsed) {
                 Column(verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SETTINGS_NAV_GROUP_GAP_DP.dp)) {
-                    ch.fasrv.fanotes.desk.settingsNavGroups().forEach { (_, items) ->
+                    ch.fasrv.fanotes.desk.settingsNavGroups(sections).forEach { (_, items) ->
                         Column(verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SETTINGS_NAV_ITEM_GAP_DP.dp)) {
                             items.forEach { item ->
                                 SettingsNavIconButton(settingsSectionIcon(item.id), item.label, section == item.id) {
@@ -7888,7 +7886,7 @@ private fun SettingsPage(
             } else {
                 // One compact line per page (icon + title). Groups are told apart by a thin divider; the page's own
                 // header shows what it covers, so neither category headers nor subtitles take rows here.
-                ch.fasrv.fanotes.desk.settingsNavGroups().forEachIndexed { groupIndex, (_, items) ->
+                ch.fasrv.fanotes.desk.settingsNavGroups(sections).forEachIndexed { groupIndex, (_, items) ->
                     if (groupIndex > 0) {
                         HorizontalDivider(
                             Modifier.padding(vertical = ch.fasrv.fanotes.desk.SETTINGS_NAV_DIVIDER_PAD_DP.dp),
@@ -8475,54 +8473,7 @@ private fun SettingsPage(
                         modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
                     )
                 }
-                "updates" -> {
-                    val channel = ch.fasrv.fanotes.desk.updateChannelId(settings["update-channel"])
-                    val copy = ch.fasrv.fanotes.desk.updateChannelCopy(channel)
-                    val offer = updateOffer
-                    val busy = updateBusy
-                    val context = settingsContext
-                    SettingCard("Updates", Icons.Filled.SystemUpdate, Modifier.settingsAnchor("updates", "settings-updates", anchorY)) {
-                        SettingRow("Installiert", copy.small) {
-                            Column {
-                                Text(model.installedVersion.ifBlank { "—" }, fontSize = 12.sp)
-                                if (update.isNotBlank()) Text(ui(update), fontSize = 12.sp, color = LocalStatusInk.current.muted)
-                            }
-                        }
-                        SettingRow("Update-Kanal", copy.description) {
-                            Column {
-                                listOf("stable" to "Stable", "beta" to "Beta", "nightly" to "Nightly").forEach { (id, label) ->
-                                    Text(
-                                        ui(label),
-                                        fontSize = 12.sp,
-                                        fontWeight = if (channel == id) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (channel == id) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.soft,
-                                        modifier = Modifier.clickable {
-                                            model.updateDesk("update-channel", id)
-                                            model.clearUpdateOffer()
-                                        }.padding(vertical = 4.dp),
-                                    )
-                                }
-                            }
-                        }
-                        SettingRow("Automatisch nach Updates suchen", copy.auto) {
-                            Switch(
-                                checked = settings["update-check"] != "off",
-                                onCheckedChange = { model.updateDesk("update-check", if (it) "on" else "off") },
-                            )
-                        }
-                        SettingRow("Release", divider = false) {
-                            Column {
-                                TextButton(onClick = { model.checkUpdate() }, enabled = !busy) { Text(ui("Nach einem Release suchen")) }
-                                if (offer != null) {
-                                    TextButton(
-                                        onClick = { model.downloadAndroidUpdate { file -> installAndroidApk(context, file) } },
-                                        enabled = !busy,
-                                    ) { Text(ui("APK laden und installieren")) }
-                                }
-                            }
-                        }
-                    }
-                }
+                "updates" -> UpdatesSettings(model, settings, Modifier.settingsAnchor("updates", "settings-updates", anchorY))
                 "accessibility" -> {
                     val calm = ch.fasrv.fanotes.desk.reduceMotion(settings["reduce-motion"])
                     SettingCard("Komfort & Fokus", Icons.Filled.Accessibility, Modifier.settingsAnchor("accessibility", "settings-comfort", anchorY)) {

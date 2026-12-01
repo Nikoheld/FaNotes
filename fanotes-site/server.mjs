@@ -30,7 +30,7 @@ import { readBackupStatus } from './backup-status.mjs'
 import { createReleaseCache, createReleaseListStore } from './release-cache.mjs'
 import { FEED_PATH, buildReleaseFeed } from './release-feed.mjs'
 import { readReleaseShare } from './release-list.mjs'
-import { FAVICON_TARGET, clientAddress, createPublicLimiter, publicCacheControl } from './public-http.mjs'
+import { FAVICON_TARGET, clientAddress, cleanPageFile, createPublicLimiter, publicCacheControl } from './public-http.mjs'
 import {
   DELTA_ROUTE_PATTERN,
   DOWNLOAD_ROUTE_PATTERN,
@@ -554,9 +554,9 @@ const staticPathFor = (pathname) => {
   try { decoded = decodeURIComponent(pathname) } catch { return BAD_PATH }
   const requested = decoded === '/'
     ? 'index.html'
-    : decoded.endsWith('/')
+    : cleanPageFile(decoded) ?? (decoded.endsWith('/')
       ? `${decoded.replace(/^\/+/, '')}index.html`
-      : decoded.replace(/^\/+/, '')
+      : decoded.replace(/^\/+/, ''))
   const candidate = resolve(PUBLIC_DIR, normalize(requested))
   if (candidate !== PUBLIC_DIR && !candidate.startsWith(`${PUBLIC_DIR}${sep}`)) return null
   return candidate

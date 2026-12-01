@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older (AndroidManifest android:fullBackupContent). allowBackup is false, so these versions back
+     up and transfer nothing; should backup ever be switched on, only the notes of the tablet vault and the learned
+     handwriting may leave the device, never settings, secrets, the sync session or state (see data_extraction_rules.xml). -->
+<full-backup-content>
+    <include domain="file" path="vault/" />
+    <include domain="file" path="note-recovery/" />
+    <include domain="file" path="personal-handwriting-v2/" />
+    <include domain="file" path="glyph-samples.json" />
+</full-backup-content>

@@ -14,6 +14,12 @@ export const publicCacheControl = (pathname) => {
   return 'no-cache'
 }
 
+/** Legal pages that live at `<name>/index.html` and answer 200 on the bare path too (no redirect), as store listings link them. */
+export const CLEAN_PAGES = Object.freeze(['/privacy', '/delete-account'])
+
+/** The file under public/ for a decoded request path such as `/privacy`, or null for any other path. */
+export const cleanPageFile = (pathname) => (CLEAN_PAGES.includes(pathname) ? `${pathname.slice(1)}/index.html` : null)
+
 /** Marketing documents only. A shared school address must still be able to open the site. */
 export const isLimitedPublicPath = (pathname) => pathname === '/'
   || pathname === '/sitemap.xml'
@@ -21,6 +27,7 @@ export const isLimitedPublicPath = (pathname) => pathname === '/'
   || pathname === '/favicon.ico'
   || pathname === '/kantiplus'
   || pathname.startsWith('/kantiplus/')
+  || CLEAN_PAGES.some((page) => pathname === page || pathname === `${page}/`)
 
 /** First forwarded hop, or nothing. An empty result means do not limit. */
 export const clientAddress = (header) => {

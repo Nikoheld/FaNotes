@@ -9,7 +9,8 @@ const betaTag = /^v\d{4}\.\d{1,2}\.\d+-beta\.\d+$/u
 export const packages = {
   linux: v => [`FaNotes-${v}-x86_64.AppImage`, `FaNotes-${v}-x86_64.tar.gz`],
   windows: v => [`FaNotes-Setup-${v}-x64.exe`, `FaNotes-Portable-${v}-x64.exe`],
-  android: v => [`FaNotes-${v}-android.apk`],
+  // The sideload APK and the Play App Bundle come from one build and are always reused together.
+  android: v => [`FaNotes-${v}-android.apk`, `FaNotes-${v}-android.aab`],
   companion: v => [`Kanti-Plus-${v}-android.apk`, `Kanti-Plus-${v}-android.aab`, `Kanti-Plus-${v}-native-debug-symbols.zip`],
 }
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
