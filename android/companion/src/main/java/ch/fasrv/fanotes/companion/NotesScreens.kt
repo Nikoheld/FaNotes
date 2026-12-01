@@ -211,7 +211,7 @@ fun NotesScreen(model: CompanionModel) {
                                 ActionIcon(Icons.Outlined.MoreVert, t(R.string.actions_for, node.name)) { selected = node }
                             }
                         } else NoteRow(model, node, { selected = node }) {
-                            if (node.kind == NoteKind.FILE) openFileInAnotherApp(context, model.graph.root, model.graph.root.resolve(node.path)) else model.openNote(node.path)
+                            if (node.kind == NoteKind.FILE && fileEditFor(node.kind, node.name) != FileEdit.Text && fileEditFor(node.kind, node.name) != FileEdit.Office) openFileInAnotherApp(context, model.graph.root, model.graph.root.resolve(node.path)) else model.openNote(node.path)
                         }
                     }
                 }
@@ -248,6 +248,10 @@ private fun NoteActions(model: CompanionModel, node: VaultNode, onUpload: (Strin
             Group(color = LocalCompanionSemantics.current.sunken.copy(alpha = 0.55f)) {
                 if (node.kind == NoteKind.FOLDER) {
                     SettingRow(Icons.Outlined.FileUpload, t(R.string.upload_here), chevron = false) { onUpload(node.path); onDismiss() }
+                    FineDivider()
+                }
+                if (fileEditFor(node.kind, node.name) != null) {
+                    SettingRow(Icons.Outlined.Edit, t(R.string.edit_file), chevron = false) { model.editFile(context, node.path, node.kind); onDismiss() }
                     FineDivider()
                 }
                 if (node.kind in PLAIN_FILE_KINDS) {
@@ -295,7 +299,8 @@ fun TrashScreen(model: CompanionModel) {
 @Composable
 fun NoteEditorScreen(model: CompanionModel) {
     val editor = model.editor ?: return
-    var mode by rememberSaveable(editor.path) { mutableStateOf("read") }
+    var mode by rememberSaveable(editor.path) { mutableStateOf(model.pendingEditorMode ?: "read") }
+    LaunchedEffect(editor.path) { model.pendingEditorMode = null }
     var tool by rememberSaveable(editor.path) { mutableStateOf("pen") }
     var color by rememberSaveable(editor.path) { mutableStateOf("#202333") }
     val owner = LocalLifecycleOwner.current
@@ -341,14 +346,7 @@ fun NoteEditorScreen(model: CompanionModel) {
             HorizontalDivider(color = LocalCompanionSemantics.current.hairline)
         }
         when (shownMode) {
-            "text" -> {
-                Box(Modifier.weight(1f).fillMaxWidth().background(scheme.surface).padding(Space.page)) {
-                    if (editor.markdown.isEmpty()) Text(t(R.string.start_writing), style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
-                    BasicTextField(editor.markdown, editor::editText, Modifier.fillMaxSize(),
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface, fontFamily = CompanionMono),
-                        cursorBrush = SolidColor(scheme.primary))
-                }
-            }
+            "text" -> MarkdownTextTab(editor, Modifier.weight(1f))
             "ink" -> {
                 val session = editor.session
                 if (session != null) Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
