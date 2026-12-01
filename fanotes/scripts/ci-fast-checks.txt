@@ -67,6 +67,7 @@ check-math-corrector.mjs
 check-math-figures.mjs
 check-math-solver.mjs
 check-menu-ux.cjs
+check-note-ink-link.mjs
 check-note-backup-actions.mjs
 check-note-backup-roundtrip.mjs
 check-note-everyday.mjs

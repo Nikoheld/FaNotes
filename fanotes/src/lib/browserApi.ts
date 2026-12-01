@@ -4,7 +4,8 @@ import { getUiLanguage } from '../i18n'
 import type { AppSettings, BootstrapData, DrawingLibraryDocument, FaNotesApi, PaperStyle, ServerBackupState, UpdateState, VaultEntry, WorksheetDocument } from '../types'
 import { createWebTrash, snapshotBytes, trashTokenPattern, WEB_TRASH_MAX_BYTES, type TrashSnapshot } from './browserTrash'
 import { companionFamdPath, hiddenCompanionFamds, renamedFileName } from './webNoteNames'
-import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, parseFamd, serializeFamd } from './famd'
+import { companionNotePath, noteStem, emptyFamdPayload, famdEncodingForSave, isPdfNotePath, parseFamd, serializeFamd } from './famd'
+import { noteContentLinkedToInk } from './noteInkLink'
 import {
   PDF_OCR_FORMAT,
   sanitizePdfOcrCache,
@@ -1651,7 +1652,7 @@ export function createBrowserApi(): FaNotesApi {
       })
       return [...noteHits, ...pdfHits, ...drawingHits].slice(0, 250)
     },
-    saveDrawing: async ({ id = crypto.randomUUID(), title, imageData, drawingJson }) => {
+    saveDrawing: async ({ id = crypto.randomUUID(), title, imageData, drawingJson, noteRelativePath }) => {
       await ready
       if (textBytes(drawingJson) > MAX_DRAWING_BYTES) throw new Error('Die Handschriftseite ist zu groß.')
       let parsed: { updatedAt?: unknown }
@@ -1665,11 +1666,31 @@ export function createBrowserApi(): FaNotesApi {
         image = await blobFromDataUrl(imageData)
         if (image.type !== 'image/png' || image.size > MAX_IMAGE_BYTES) throw new Error('Die Handschriftvorschau ist ungültig oder zu groß.')
       }
-      await writeMany(image ? ['drawings', 'assets'] : ['drawings'], (stores) => {
+      // The note's link to this record goes into the same transaction (noteInkLink.ts): written later by the
+      // note's own autosave, a reload in between left the record unnamed and the note's ink lost.
+      let link: { path: string; content: string; modifiedAt: string } | null = null
+      if (typeof noteRelativePath === 'string' && noteRelativePath.trim()) {
+        const logical = normalizePath(noteRelativePath)
+        const target = isPdfNotePath(logical) ? companionNotePath(logical, '.famd') : logical
+        const stored = resolveStored(target, true)
+        const previous = files.get(stored)
+        // A text note that is gone is not made again; a PDF note's companion is made like the app's text save makes it.
+        const linked = previous || isPdfNotePath(logical) ? noteContentLinkedToInk(previous?.content ?? '', id) : null
+        if (linked !== null) link = { path: stored, content: linked, modifiedAt: new Date().toISOString() }
+      }
+      const storeNames: StoreName[] = ['drawings']
+      if (image) storeNames.push('assets')
+      if (link) storeNames.push('files')
+      await writeMany(storeNames, (stores) => {
         stores.get('drawings')!.put(document)
         if (image) stores.get('assets')!.put({ path: imageRelativePath, value: image } satisfies AssetRecord)
+        if (link) stores.get('files')!.put(link)
       })
       drawings.set(id, document)
+      if (link) {
+        files.set(link.path, link)
+        cachedTree = null
+      }
       if (image) {
         const previous = assetUrls.get(imageRelativePath); if (previous) URL.revokeObjectURL(previous)
         assetUrls.delete(imageRelativePath); assets.set(imageRelativePath, image)
