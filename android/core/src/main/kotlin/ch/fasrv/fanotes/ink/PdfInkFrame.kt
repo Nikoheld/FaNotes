@@ -18,8 +18,9 @@ import kotlin.math.round
  *  - `pdfFrame` (payload key, desktop `fanotes/src/lib/pdfFrame.ts`): 1 = legacy, the page is drawn without its own
  *    /Rotate; 2 = page, drawn with it. No marker: legacy when the note already holds ink, text boxes or annotations
  *    (or a side-pages file exists), page otherwise. The frames differ only for PDFs with a turned page.
- *  - `ink.pdfLayout` (proposed, additive): the column, top padding, gap and page border a writer laid the pages out
- *    with. Readers prefer it to guessing the column from the sheet height. Nobody writes it yet.
+ *  - `ink.pdfLayout` (additive): the column, top padding, gap and page border a writer laid the pages out with, the
+ *    column centred in `sourceWidth`. The desktop writes it on every PDF-note save (fanotes/src/lib/pdfInkSheet.ts).
+ *    Readers prefer it to guessing the column from the sheet height.
  */
 
 /** The desktop's two ink frames for PDF notes. */
@@ -83,7 +84,7 @@ fun pdfFrameAspects(pages: List<PdfRenderedPage>, frame: PdfInkFrame): List<Doub
 fun pdfFrameBitmapTurn(page: PdfRenderedPage, frame: PdfInkFrame): Int =
     if (frame == PdfInkFrame.LEGACY) (360 - (page.turn % 360 + 360) % 360) % 360 else 0
 
-// ---- explicit layout (proposal, read side) ---------------------------------------------------------------------
+// ---- explicit layout (written by the desktop, read here) -------------------------------------------------------
 
 /** `ink.pdfLayout`: how a writer laid the pages out. The column is centred in the sheet like on the desktop. */
 data class PdfInkLayoutPin(

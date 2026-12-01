@@ -34,10 +34,11 @@ try {
   // The desktop sheet: column centred, 18 px padding on top, 16 px gaps, 1 px page border.
   const desktop = (sheetWidth, column, extra = {}) => ({ left: (sheetWidth - column) / 2, column, top: 18, gap: 16, border: 1, sideLeft: null, ...extra })
   const pageTop = (frame, page) => frame.top + page * (frame.column * A4 + frame.gap)
-  // A point given relative to page `page`'s inner corner, as fractions of the inner page width.
+  // A point at fractions (fx, fy) of page `page` inside its border (the page spot every client reads).
   const onPage = (frame, page, fx, fy) => {
     const inner = frame.column - 2 * frame.border
-    return [frame.left + frame.border + fx * inner, pageTop(frame, page) + frame.border + fy * inner]
+    const innerHeight = frame.column * A4 - 2 * frame.border
+    return [frame.left + frame.border + fx * inner, pageTop(frame, page) + frame.border + fy * innerHeight]
   }
 
   // 1. A wider window: the column re-centres, the ink moves with it and keeps its size.
@@ -86,9 +87,9 @@ try {
     const real = [A4, 0.7, A4]
     const standIn = [A4, A4, A4]
     // Written against the real rows, mapped with stand-in rows: still on its spot of the real page 3.
-    const point = [written.left + 1 + 0.5 * 818, written.top + 820 * A4 + 16 + 820 * 0.7 + 16 + 1 + 0.3 * 818]
+    const point = [written.left + 1 + 0.5 * 818, written.top + 820 * A4 + 16 + 820 * 0.7 + 16 + 1 + 0.3 * (820 * A4 - 2)]
     const [, y] = pdfSheetMap(written, shown, standIn)(...point)
-    const expected = shown.top + 900 * A4 + 16 + 900 * 0.7 + 16 + 1 + 0.3 * 898
+    const expected = shown.top + 900 * A4 + 16 + 900 * 0.7 + 16 + 1 + 0.3 * (900 * A4 - 2)
     // A point counted to the wrong row costs that row's gap and border share of the scale: under 2 px here.
     assert.ok(Math.abs(y - expected) < 2, `stand-in ratios stay close: ${y} vs ${expected}`)
     near(pdfSheetMap(written, shown, real)(...point)[1], expected, 'real ratios: exact', 1e-9)
@@ -169,7 +170,41 @@ try {
     assert.deepEqual(sheetOf({ sourceWidth: 1114, pdfLayout: { column: 'x' } }), { sourceWidth: 1114 })
   }
 
-  // 9. The board: it maps on load and on every layout change, writes the layout, and keeps page boxes off the grow.
+  // 9. The shared fixture (also read by Android core and the web): what this board writes is what they read.
+  {
+    const fixture = JSON.parse(readFileSync(join(root, '../android/core/src/test/resources/ink-frames/golden.json'), 'utf8'))
+    const entry = fixture.cases.find((item) => item.id === 'pdf-desktop-written-560-wide')
+    assert.ok(entry, 'the fixture has the desktop-written case')
+    const { sourceWidth, sourceHeight, pdfLayout } = entry.ink
+    const written = desktop(sourceWidth, pdfLayout.column)
+    assert.deepEqual(pdfSheetLayoutRecord(written, sourceWidth), pdfLayout, 'the board writes exactly the fixture pin')
+    const pageRatios = entry.pages.map(([w, h]) => h / w)
+    // Read back on a sheet laid out otherwise (820 column, narrower sheet): the frame is the fixture's.
+    const saved = savedPdfSheetFrame({ sourceWidth, sourceHeight, ink: entry.ink, current: desktop(900, 820), ratios: pageRatios })
+    assert.deepEqual(saved, { ...written })
+    let top = saved.top
+    entry.expect.boxes.forEach((box, index) => {
+      const height = saved.column * pageRatios[index]
+      near(box.left, saved.left + saved.border, `${entry.id} page ${index + 1} left`)
+      near(box.top, top + saved.border, `${entry.id} page ${index + 1} top`)
+      near(box.width, saved.column - 2 * saved.border, `${entry.id} page ${index + 1} width`)
+      near(box.height, height - 2 * saved.border, `${entry.id} page ${index + 1} height`)
+      top += height + saved.gap
+    })
+    // And every fixture point lands on its page spot of the sheet shown now.
+    const shown = desktop(900, 820)
+    const map = pdfSheetMap(saved, shown, pageRatios)
+    for (const point of entry.expect.points) {
+      const [x, y] = map(point.x * sourceWidth, point.y * sourceHeight)
+      const inner = shown.column - 2 * shown.border
+      const pageTop = shown.top + entry.pages.slice(0, point.page).reduce((sum, [w, h]) => sum + shown.column * h / w + shown.gap, 0) + shown.border
+      const innerHeight = shown.column * pageRatios[point.page] - 2 * shown.border
+      near(x, shown.left + shown.border + point.u * inner, `${entry.id} point x`, 1e-6)
+      near(y, pageTop + point.v * innerHeight, `${entry.id} point y`, 1e-6)
+    }
+  }
+
+  // 10. The board: it maps on load and on every layout change, writes the layout, and keeps page boxes off the grow.
   {
     const board = readFileSync(join(root, 'src/components/DrawingBoard.tsx'), 'utf8')
     assert.match(board, /catchUpPaintedLayoutRef\.current\(\)\s*\n\s*\/\/[^\n]*\n\s*reanchorPdfInkRef\.current\(\)/, 'redraw moves PDF ink right after it caught up with the sheet')

@@ -1,10 +1,12 @@
 /**
- * `ink.pdfLayout` (proposed, additive; nobody writes it yet): how a writer laid out the pages of a PDF note when its
- * ink was saved — the page column, the padding above the first page, the gap between pages and each page's border,
- * in sheet px, the column centred in the sheet. Android (`PdfInkFrame.kt`) and the web (`kanti-web/src/lib/pdfInk.ts`)
+ * `ink.pdfLayout` (additive): how a writer laid out the pages of a PDF note when its ink was saved — the page column,
+ * the padding above the first page, the gap between pages and each page's border, in sheet px, the column centred in
+ * the sheet (`sourceWidth`). The desktop board writes it on every save of a PDF note (pdfInkSheet.ts
+ * `pdfSheetLayoutRecord`) and honours it on load; Android (`PdfInkFrame.kt`) and the web (`kanti-web/src/lib/pdfInk.ts`)
  * prefer it to guessing the column from the sheet height. This desktop sheet is `.unified-paper.is-pdf-note`
  * (padding 18 px top, 36 px bottom), a column of min(900 px, content width) and `.pdf-note-page` boxes 16 px apart
- * with a 1 px border. Read side only: not wired into the sheet yet.
+ * with a 1 px border. Shared fixture: android/core/src/test/resources/ink-frames/golden.json
+ * (`pdf-desktop-written-560-wide`).
  */
 export type PdfInkLayout = { column: number; top: number; gap: number; border: number }
 
@@ -30,5 +32,5 @@ export const readPdfInkLayout = (ink: unknown): PdfInkLayout | null => {
   return { column, top, gap, border }
 }
 
-/** The layout this sheet shows with a page column of `column` px (for a writer, once one records it). */
+/** The layout this sheet shows with a page column of `column` px. */
 export const desktopPdfInkLayout = (column: number): PdfInkLayout => ({ column, ...DESKTOP_PDF_INK_LAYOUT_DEFAULTS })

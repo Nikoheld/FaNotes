@@ -59,6 +59,11 @@ pdf_case('pdf-3-pages-wide', [A4, A4, LETTER], 1614.0, spots=[(0, 0.05, 0.05), (
 pdf_case('pdf-60-pages', [A4] * 60, 972.0, spots=[(0, 0.1, 0.1), (39, 0.5, 0.5), (40, 0.25, 0.75), (59, 0.9, 0.9)], note='longer than the old 40-page tablet cap')
 pdf_case('pdf-3-pages-pinned-700', [A4, A4, LETTER], 1200.0, sh=desktop_height([842/595, 842/595, 792/612], 700, extra=432.0),
          pin=dict(column=700.0, top=18.0, gap=16.0, border=1.0), spots=[(0, 0.2, 0.2), (2, 0.8, 0.8)], note='write room below the pages: only the pin gives the column back')
+# Exactly what the desktop board writes (fanotes/src/lib/pdfInkSheet.ts pdfSheetLayoutRecord): content width 560,
+# a 1900 px window (sheet 1614 wide), a sheet taller than its pages (the height gives no column back).
+pdf_case('pdf-desktop-written-560-wide', [A4, A4, LETTER], 1614.0, sh=3915.0,
+         pin=dict(column=560.0, top=18.0, gap=16.0, border=1.0), spots=[(0, 0.3, 0.2), (1, 0.6, 0.55), (2, 0.95, 0.9)],
+         note='desktop save: pdfLayout column 560 in a 1614 px sheet; points are on the page, not the sheet edge')
 ROT = [595.0, 842.0, 90]
 pdf_case('pdf-rotated-frame-1', [ROT, A4], 1114.0, pdf_frame=1, spots=[(0, 0.1, 0.2), (1, 0.5, 0.5)], note='legacy frame: the turned page is shown without its /Rotate')
 pdf_case('pdf-rotated-frame-2', [ROT, A4], 1114.0, pdf_frame=2, spots=[(0, 0.1, 0.2), (1, 0.5, 0.5)], note='page frame: the turned page is shown as it prints')

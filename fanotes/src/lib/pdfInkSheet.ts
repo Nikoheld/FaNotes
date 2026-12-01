@@ -129,8 +129,8 @@ export type PdfSheetMap = (x: number, y: number) => [number, number]
 /**
  * Sheet px in `from` to sheet px in `to`. A point belongs to the page row it lies in (a gap splits in the middle;
  * above the first page counts to the first, below the last to the last) and to the PDF or the side column (split in
- * the middle of the gap between them); it keeps its place relative to that page's inner top-left corner, scaled with
- * the page. With the same column this is a plain shift.
+ * the middle of the gap between them); it keeps its place as a fraction of that page inside its border (the 0–1
+ * page spot Android and the web read). With the same column this is a plain shift.
  */
 export const pdfSheetMap = (from: PdfSheetFrame, to: PdfSheetFrame, ratios: readonly number[]): PdfSheetMap => {
   const scale = pdfSheetScale(from, to)
@@ -138,6 +138,10 @@ export const pdfSheetMap = (from: PdfSheetFrame, to: PdfSheetFrame, ratios: read
   const fromTops = pageTops(from, rows)
   const toTops = pageTops(to, rows)
   const fromBottoms = fromTops.map((top, index) => top + from.column * Math.max(rows[index], 0.1))
+  // Inside its border a page keeps its fractions: the height of a page scales a hair apart from its width.
+  const rowScales = rows.map((ratio) => (
+    Math.max(1, to.column * Math.max(ratio, 0.1) - 2 * to.border) / Math.max(1, from.column * Math.max(ratio, 0.1) - 2 * from.border)
+  ))
   const sideFrom = from.sideLeft !== null && to.sideLeft !== null ? (from.left + from.column + from.sideLeft) / 2 : Infinity
   return (x, y) => {
     let row = 0
@@ -150,7 +154,7 @@ export const pdfSheetMap = (from: PdfSheetFrame, to: PdfSheetFrame, ratios: read
     const toLeft = onSide ? to.sideLeft! : to.left
     return [
       toLeft + to.border + (x - fromLeft - from.border) * scale,
-      toTops[row] + to.border + (y - fromTops[row] - from.border) * scale,
+      toTops[row] + to.border + (y - fromTops[row] - from.border) * rowScales[row],
     ]
   }
 }

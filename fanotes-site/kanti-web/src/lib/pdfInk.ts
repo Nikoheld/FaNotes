@@ -40,8 +40,9 @@ export const desktopPdfColumnWidth = (sourceWidth: number, sourceHeight: number,
 }
 
 /**
- * `ink.pdfLayout` (proposed, additive): the column, top padding, gap and page border a writer laid the pages out
- * with. Readers prefer it to guessing the column from the sheet height. Nobody writes it yet.
+ * `ink.pdfLayout` (additive): the column, top padding, gap and page border a writer laid the pages out with, the
+ * column centred in `sourceWidth`. The desktop writes it on every PDF-note save (fanotes/src/lib/pdfInkSheet.ts).
+ * Readers prefer it to guessing the column from the sheet height.
  */
 export interface PdfInkLayoutPin { column: number; top: number; gap: number; border: number }
 
