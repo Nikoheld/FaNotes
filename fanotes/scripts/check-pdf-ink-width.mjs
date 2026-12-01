@@ -8,7 +8,10 @@
 //
 // Real Chromium over raw CDP, driving the production web build (`?web`): import a blank PDF, write a short stroke on
 // a known page spot, let it save, then reload at other window widths and content widths and read back where the
-// stroke is painted relative to the page box (the ink canvases' pixels, mapped to client coordinates).
+// stroke is painted relative to the page box (the ink canvases' pixels, mapped to client coordinates). Opening or
+// resizing must not write: no page record, the stored note unchanged (reading statistics aside), nothing unsaved.
+// After each stroke the check waits until the app holds nothing unsaved (its leave-the-page guard), as a user who
+// writes and then waits; a reload that still meets the guard's prompt is a failure.
 // Set FANOTES_SKIP_BROWSER=1 to skip, FANOTES_CHROMIUM to pick the browser, PDF_INK_WIDTH_DIST=<dir> to reuse a
 // build, PDF_INK_WIDTH_VERBOSE=1 for every measurement.
 import assert from 'node:assert/strict'
@@ -100,6 +103,8 @@ try {
   const nextFile = []
   const pageErrors = []
   const dialogs = []
+  // What the check is doing now (named in a failure).
+  let step = 'start'
   ws.addEventListener('message', (event) => {
     const message = JSON.parse(event.data)
     if (message.id && pending.has(message.id)) {
@@ -110,7 +115,7 @@ try {
       if (file) void call('DOM.setFileInputFiles', { files: [file], backendNodeId: message.params.backendNodeId }).catch(() => {})
     } else if (message.method === 'Page.javascriptDialogOpening') {
       // A reload with an unsaved page asks first; the check waits for every save, so this is a failure.
-      dialogs.push(message.params.type)
+      dialogs.push(step)
       void call('Page.handleJavaScriptDialog', { accept: true }).catch(() => {})
     } else if (message.method === 'Runtime.exceptionThrown') {
       pageErrors.push(message.params.exceptionDetails?.exception?.description ?? message.params.exceptionDetails?.text)
@@ -225,14 +230,61 @@ try {
   const setContentWidth = async (contentWidth) => {
     await evaluate(`(async () => { const { settings } = await window.fanotes.bootstrap(); await window.fanotes.saveSettings({ ...settings, readableLineLength: true, contentWidth: ${contentWidth} }); return true })()`)
   }
+  // Data the app writes (note text, page records), logged across reloads.
+  const writes = async () => evaluate(`JSON.parse(sessionStorage.getItem('__dataWrites') ?? '[]')`)
+  // The open note as stored: its text, its page record and every companion field except the reading statistics
+  // (time spent on the page, recorded whenever the window is hidden, also when nothing else changed).
+  const noteState = () => evaluate(`(async () => {
+    const path = (await window.fanotes.bootstrap()).settings.lastOpenNotePath ?? ''
+    const text = await window.fanotes.readFile(path.replace(/\\.pdf$/u, '.famd')).catch(() => null)
+    const companion = await window.fanotes.readNoteCompanion?.(path).catch(() => null)
+    const { pageStats: _stats, ...fields } = companion ?? {}
+    const id = text?.match(/fanotes-ink:([a-zA-Z0-9-]+)/u)?.[1]
+    const ink = id ? (await window.fanotes.readDrawing(id).catch(() => null))?.drawingJson ?? null : null
+    return JSON.stringify({ path, text, fields, ink })
+  })()`)
+  // Opening or resizing must not change it: no page record written, the stored note the same.
+  const unchanged = async (label, before) => {
+    const inkWrites = (await writes()).filter((entry) => entry.kind === 'ink')
+    if (inkWrites.length) failures.push(`${label}: wrote the page record ${inkWrites.length} time(s)`)
+    const after = await noteState()
+    if (after !== before) failures.push(`${label}: changed the stored note (${before.length} -> ${after.length} chars)`)
+    if (await unsaved()) failures.push(`${label}: left the note with unsaved changes`)
+  }
+  // True while the app holds something unsaved: its own leave-the-page guard says so (and starts writing it).
+  const unsaved = () => evaluate(`(() => { const event = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(event); return event.defaultPrevented })()`)
+  // A user who writes and then waits: the note's own text save (the ink marker, 750 ms debounce) lands too.
+  const settleWrites = async (label) => {
+    const end = Date.now() + 15_000
+    while (await unsaved()) {
+      if (Date.now() > end) { failures.push(`${label}: still unsaved 15 s after writing`); return }
+      await sleep(250)
+    }
+  }
+  // Opening a note in another window or at another content width shows it; it must not write anything.
+  // A window resized with the note open: shown again, nothing written.
+  const resize = async (width) => {
+    step = `resize to ${width}`
+    const before = await noteState()
+    await evaluate(`(sessionStorage.setItem('__dataWrites', '[]'), true)`)
+    await viewport(width)
+    await sleep(2500)
+    await unchanged(step, before)
+  }
   const reopen = async (width, contentWidth) => {
+    step = `reopen ${width}/${contentWidth}`
+    const before = await noteState()
     await setContentWidth(contentWidth)
     await viewport(width)
+    await evaluate(`(sessionStorage.setItem('__dataWrites', '[]'), true)`)
     await call('Page.reload', { ignoreCache: false })
     await waitFor(`Boolean(document.querySelector('.unified-paper.is-pdf-note'))`, 60_000)
     await settle()
+    await sleep(2500)
+    await unchanged(step, before)
   }
   const importPdf = async (name, width, contentWidth) => {
+    step = `import ${name} at ${width}/${contentWidth}`
     const pdf = join(fixtures, name)
     writeFileSync(pdf, buildPdf(3))
     await setContentWidth(contentWidth)
@@ -247,6 +299,7 @@ try {
   // A short tick with its left end at (fx, fy) of page 1 (fractions of the page width), saved as the page's
   // `strokes`-th stroke; returns its painted box.
   const tick = async (fx, fy, label, strokes = 1) => {
+    step = label
     const page = await rectOf('[data-pdf-page="1"]')
     const at = { x: page.x + page.w * fx, y: page.y + page.w * fy }
     const points = []
@@ -256,6 +309,7 @@ try {
     await waitFor(`(async () => (await window.__pdfInkRecord())?.strokes === ${strokes})()`, 20_000).catch(async (error) => {
       throw new Error(`${label}: not saved (${JSON.stringify(await savedInk())})\n${error.message}`)
     })
+    await settleWrites(label)
     await sleep(300)
     const region = { x0: fx - 0.08, y0: fy - 0.08, x1: fx + 0.2, y1: fy + 0.08 }
     const painted = await measure(region)
@@ -304,6 +358,28 @@ try {
   await call('Runtime.enable')
   await call('DOM.enable')
   await call('Page.setInterceptFileChooserDialog', { enabled: true })
+  await call('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+    let api
+    const log = (entry) => {
+      const list = JSON.parse(sessionStorage.getItem('__dataWrites') ?? '[]')
+      list.push(entry)
+      sessionStorage.setItem('__dataWrites', JSON.stringify(list))
+    }
+    Object.defineProperty(window, 'fanotes', {
+      configurable: true,
+      get: () => api,
+      set: (value) => {
+        if (!value || value.__widthCheck || typeof value.saveDrawing !== 'function') { api = value; return }
+        const saveDrawing = value.saveDrawing.bind(value)
+        const writeFile = value.writeFile?.bind(value)
+        api = Object.assign(Object.create(value), {
+          __widthCheck: true,
+          saveDrawing: (payload) => { log({ kind: 'ink', id: payload.id || 'new' }); return saveDrawing(payload) },
+          ...(writeFile ? { writeFile: (path, content) => { log({ kind: 'file', path }); return writeFile(path, content) } } : {}),
+        })
+      },
+    })
+  })()` })
   await call('Page.addScriptToEvaluateOnNewDocument', { source: `window.__pdfInkRecord = async () => {
     const path = (await window.fanotes.bootstrap()).settings.lastOpenNotePath ?? ''
     const companion = await window.fanotes.readFile(path.replace(/\\.pdf$/u, '.famd')).catch(() => '')
@@ -351,14 +427,11 @@ try {
 
   // 2. Written, the window made wider and written again (saved in the new layout), then opened in other windows, also
   //    after the page lost its `pdfLayout` (a file from an older build: the column is guessed from the sheet height).
-  //    The second stroke is written in the same session: the web build's vault starts a new page record for a PDF
-  //    note written on right after a reload, which is not what this check is about.
   if (!only || only.has('chain')) {
     index += 1
     await importPdf(`Blatt-${index}.pdf`, 1000, 820)
     const first = await tick(0.3, 0.2, 'first at 1000/820')
-    await viewport(1900)
-    await sleep(1500)
+    await resize(1900)
     await check([first], 'window resized to 1900')
     const second = await tick(0.6, 0.55, 'second at 1900/820', 2)
     const record = await savedInk()
@@ -384,15 +457,14 @@ try {
     await importPdf(`Blatt-${index}.pdf`, 1000, 820)
     const mark = await tick(0.3, 0.2, 'live, written 1000/820')
     for (const width of [1900, 1400, 1000, 700, 1900]) {
-      await viewport(width)
-      await sleep(1500)
+      await resize(width)
       await check([mark], `window resized to ${width}`)
     }
     const after = await tick(0.6, 0.55, 'live, written after the resizes', 2)
     await reopen(1000, 820)
     await check([mark, after], 'reopened 1000/820')
   }
-  if (dialogs.length) failures.push(`${dialogs.length} reload(s) found unsaved ink (${dialogs.join(', ')})`)
+  if (dialogs.length) failures.push(`${dialogs.length} reload(s) found unsaved work: ${dialogs.join('; ')}`)
   if (pageErrors.length) console.log('page errors:', pageErrors.slice(0, 3).join('\n'))
 } finally {
   try { ws?.close() } catch { /* closed */ }
@@ -407,7 +479,7 @@ try {
 
 console.table(table)
 if (failures.length) {
-  console.error(`pdf-ink-width: ${failures.length} placement(s) off the page spot\n${failures.join('\n')}`)
+  console.error(`pdf-ink-width: ${failures.length} problem(s)\n${failures.join('\n')}`)
   process.exit(1)
 }
 console.log(`pdf-ink-width: ok (${table.length} reopenings)`)
