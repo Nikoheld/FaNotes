@@ -803,6 +803,8 @@
     <string name="could_not_refresh_school">Could not refresh school data.</string>
     <string name="could_not_save_again">Could not save. Please try again.</string>
     <string name="could_not_save_draft">Could not save. Your draft is still open.</string>
+    <string name="note_changed_elsewhere">This note was changed on another device meanwhile. Your version was kept as “%1$s”, and the note now shows the other version.</string>
+    <string name="note_too_large_to_save">This note is too large to save (over 32 MB). Nothing was overwritten; your changes are still open here and kept on this phone. Undo or erase some handwriting to save again.</string>
     <string name="could_not_save_event">Could not save event</string>
     <string name="could_not_save_prefs">Could not save your preferences.</string>
     <string name="could_not_save_task">Could not save task</string>

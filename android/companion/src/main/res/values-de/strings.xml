@@ -803,6 +803,8 @@
     <string name="could_not_refresh_school">Schuldaten konnten nicht aktualisiert werden.</string>
     <string name="could_not_save_again">Speichern fehlgeschlagen. Versuch es noch einmal.</string>
     <string name="could_not_save_draft">Speichern fehlgeschlagen. Dein Entwurf ist noch offen.</string>
+    <string name="note_changed_elsewhere">Diese Notiz wurde inzwischen auf einem anderen Gerät geändert. Deine Fassung ist als «%1$s» erhalten, die Notiz zeigt jetzt die andere Fassung.</string>
+    <string name="note_too_large_to_save">Diese Notiz ist zu gross zum Speichern (über 32 MB). Nichts wurde überschrieben; deine Änderungen sind hier noch offen und auf diesem Handy gesichert. Mach etwas rückgängig oder radiere Handschrift weg, um wieder zu speichern.</string>
     <string name="could_not_save_event">Termin konnte nicht gespeichert werden</string>
     <string name="could_not_save_prefs">Deine Einstellungen konnten nicht gespeichert werden.</string>
     <string name="could_not_save_task">Aufgabe konnte nicht gespeichert werden</string>

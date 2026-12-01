@@ -89,14 +89,47 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
         journal.finish(normal)
     }
 
-    /** Truncates and writes [uri], then checks that the provider holds every byte; one more try before it fails. */
+    /**
+     * Truncates and writes [uri], syncs it to the device where the provider hands out a real file, then reads it back
+     * and compares every byte (not only the length); one more try before it fails. Until this returns, the journal
+     * holds the complete bytes, so a failure or a crash never leaves the note short.
+     */
     private fun writeVerified(uri: Uri, bytes: ByteArray, path: String) {
         repeat(2) {
-            context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
-                ?: error("Could not write $path")
-            if (writtenLength(uri) == bytes.size.toLong()) return
+            val descriptor = runCatching { context.contentResolver.openFileDescriptor(uri, "wt") }.getOrNull()
+            if (descriptor != null) {
+                descriptor.use {
+                    java.io.FileOutputStream(it.fileDescriptor).use { stream ->
+                        stream.write(bytes)
+                        stream.flush()
+                        // A provider backed by a pipe or the network has nothing to sync; the read-back still checks it.
+                        runCatching { stream.fd.sync() }
+                    }
+                }
+            } else {
+                context.contentResolver.openOutputStream(uri, "wt")?.use { it.write(bytes) }
+                    ?: error("Could not write $path")
+            }
+            if (writtenLength(uri) == bytes.size.toLong() && readsBack(uri, bytes)) return
         }
         throw java.io.IOException("Could not write $path completely")
+    }
+
+    /** Streams the document against [expected]. */
+    private fun readsBack(uri: Uri, expected: ByteArray): Boolean {
+        val input = context.contentResolver.openInputStream(uri) ?: return false
+        return input.use {
+            val buffer = ByteArray(64 * 1024)
+            var offset = 0
+            while (true) {
+                val read = it.read(buffer)
+                if (read < 0) break
+                if (offset + read > expected.size) return@use false
+                for (index in 0 until read) if (buffer[index] != expected[offset + index]) return@use false
+                offset += read
+            }
+            offset == expected.size
+        }
     }
 
     private fun writtenLength(uri: Uri): Long {
