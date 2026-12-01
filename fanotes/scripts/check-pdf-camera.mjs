@@ -136,7 +136,7 @@ assert.match(pdfView, /const camera = usePaperView\(\)/u, 'the PDF view reads th
 assert.match(pdfView, /style=\{\{ width: cameraHosted \? '100%' : `\$\{Math\.round\(appliedScale \* 100\)\}%` \}\}/u, 'camera-hosted column keeps its layout width (ink is 0–1 of the paper)')
 assert.match(pdfView, /if \(cam && autoFit\) \{/u, 'first open fits the column')
 assert.match(pdfView, /applyCameraZoom\(measured\.width, 'fit-width', \{ pageTop: currentPageRef\.current \}\)/u, 'first open: fit width, start page at the top')
-assert.match(pdfView, /if \(cam \? cam\.recalled : recallPaperView\(loadPaperViewMemory\(\), path\)\) \{/u, 'a remembered camera is never re-fitted')
+assert.match(pdfView, /if \(\(cam \? cam\.recalled : remembered\) && !\(cam && remembered\?\.fit\)\) \{/u, 'a remembered camera is never re-fitted, unless it was a fit')
 assert.match(pdfView, /const derived = pdfZoomModeForZoom\(cameraZoom, fit\)/u, 'wheel/pinch/HUD zoom shows as the toolbar mode')
 assert.match(pdfView, /if \(mode === 'fit-width'\) applyCameraZoom\(fit\.width, 'fit-width'\)/u, 'fit modes follow a viewport resize')
 assert.match(pdfView, /\{loading && !pdf && <div className="pdf-note-status">/u, 'loading placeholder leaves the flow once the document exists')

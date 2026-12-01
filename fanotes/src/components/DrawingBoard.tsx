@@ -1004,6 +1004,8 @@ export type DrawingBoardProps = {
   /** Sheet-relative keyboard text fields. Remapped with the ink when the write page grows. */
   textFields?: readonly NoteTextField[]
   onTextFieldsExtent?: (fields: readonly NoteTextField[]) => void
+  /** The saved page box (size, origin pad) of the opened drawing is on the sheet now. */
+  onPageBoxApplied?: () => void
   /** A shared note open for live co-editing: strokes sync as a CRDT and the others' pens show on the sheet. */
   liveNote?: LiveNote | null
 }
@@ -1660,6 +1662,9 @@ const markdownFromSaveResult = (result: DrawingSaveResult, title: string) => {
   return path ? `![${title}](${path.replaceAll(' ', '%20')})` : ''
 }
 
+/** Quiet time after the last late rescale of the sheet before the page is painted once more from the model. */
+const INK_SETTLE_REPAINT_MS = 250
+
 export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProps>(function DrawingBoard({
   settings,
   drawingId,
@@ -1687,6 +1692,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onNoteLinksExtent,
   textFields,
   onTextFieldsExtent,
+  onPageBoxApplied,
   onSectionFold,
 }: DrawingBoardProps, forwardedRef) {
   const lineLanguage = settings.recognitionLanguage
@@ -1758,6 +1764,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** Heavy pages paint across frames. A scroll keeps this job; a new page replaces it. */
   const inkPaintJobRef = useRef<InkPaintJob | null>(null)
   const redrawRef = useRef<(measureLayout?: boolean) => void>(() => {})
+  /** Repaints the whole page from the model once the sheet has stopped changing (see scheduleSettleRepaint). */
+  const scheduleSettleRepaintRef = useRef<() => void>(() => {})
   /** Mask of a cancelled job, kept for the next one: an erase storm or a zoom restarts the job every frame. Never a mask the page shows. */
   const spareInkCoverageRef = useRef<MarkerCoverage | null>(null)
   /** The offscreen page of the heavy repaint: reused by size, freed after an idle spell and on unmount. */
@@ -3459,6 +3467,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const textFieldsRef = useRef(textFields ?? [])
   textFieldsRef.current = textFields ?? []
   const onTextFieldsExtentRef = useRef(onTextFieldsExtent)
+  const onPageBoxAppliedRef = useRef(onPageBoxApplied)
+  onPageBoxAppliedRef.current = onPageBoxApplied
   onTextFieldsExtentRef.current = onTextFieldsExtent
 
   /** Every path that adds a finished stroke to the page passes through here. */
@@ -3713,6 +3723,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       inkLoadFailedRef.current = true
       setDirty(false)
       setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
+      // No page box will come: the sheet as it is now is the note's.
+      onPageBoxAppliedRef.current?.()
     }
     // The saved page box (size, origin pad, paper) is part of the first frame.
     // A packed page hydrates its strokes over several frames; until then the
@@ -3748,6 +3760,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       pdfSheetFrameRef.current = null
       pdfSavedInkRef.current = { sourceWidth: sourceWidthRef.current, sourceHeight: sourceHeightRef.current, ink: raw }
       applyInkExtentStylesRef.current(sourceHeightRef.current, sourceWidthRef.current)
+      onPageBoxAppliedRef.current?.()
     }
     const applyLoaded = (
       raw: Partial<DrawingDocument>,
@@ -4125,6 +4138,31 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     inkWindowLayoutRef.current = plan.window
     return true
   }, [inline, resolvePaperElement])
+
+  // The strokes were rescaled to a sheet that grew late (the typed text above them laid out on a slow open).
+  // The pass that rescaled them, and the passes right after, keep the slice they planned for the sheet before:
+  // the ink showed a few px squeezed until the next scroll re-sliced it. Once the sheet has been still for a
+  // moment, the slice is planned again and the page painted again from the model.
+  const settleRepaintTimerRef = useRef(0)
+  scheduleSettleRepaintRef.current = () => {
+    if (settleRepaintTimerRef.current) window.clearTimeout(settleRepaintTimerRef.current)
+    settleRepaintTimerRef.current = window.setTimeout(() => {
+      settleRepaintTimerRef.current = 0
+      if (!mountedRef.current) return
+      if (activeStrokeRef.current) {
+        scheduleSettleRepaintRef.current()
+        return
+      }
+      planInkWindowNow(true)
+      canvasQualityKeyRef.current = ''
+      committedCanvasDirtyRef.current = true
+      redrawRef.current(true)
+    }, INK_SETTLE_REPAINT_MS)
+  }
+  useEffect(() => () => {
+    if (settleRepaintTimerRef.current) window.clearTimeout(settleRepaintTimerRef.current)
+    settleRepaintTimerRef.current = 0
+  }, [])
 
   /**
    * Move the ink slice with the camera. Box, bitmap and paint change in this
@@ -4519,6 +4557,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     canvasQualityKeyRef.current = ''
     committedCanvasDirtyRef.current = true
+    scheduleSettleRepaintRef.current()
     return true
   }, [inline, inputActive, resolvePaperElement, scaleNormalizedSpace])
   catchUpPaintedLayoutRef.current = catchUpPaintedLayout

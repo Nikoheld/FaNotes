@@ -241,7 +241,10 @@ assert.match(app, /flushPaperViewMemory\(\)/u, 'closing the app flushes the per-
 const editor = readFileSync(join(here, '../src/components/MarkdownEditor.tsx'), 'utf8')
 assert.match(editor, /registerPaperTextAnchorProvider\(host, \{/u, 'editor provides the text anchor')
 const pdfView = readFileSync(join(here, '../src/components/PdfNoteView.tsx'), 'utf8')
-assert.match(pdfView, /if \(cam \? cam\.recalled : recallPaperView\(loadPaperViewMemory\(\), path\)\) \{/u, 'PDF page-into-view and first-open fit yield to the remembered camera')
+// A fit camera is remembered as a fit, so a reopen fits again instead of restoring another layout's fit zoom.
+assert.equal(memory.normalizePaperViewMemoryEntry({ zoom: 1.363, rotation: 0, centreX: 1, centreY: 2, fit: 'width' }).fit, 'width')
+assert.equal(memory.normalizePaperViewMemoryEntry({ zoom: 1.363, rotation: 0, centreX: 1, centreY: 2, fit: 'other' }).fit, undefined)
+assert.match(pdfView, /if \(\(cam \? cam\.recalled : remembered\) && !\(cam && remembered\?\.fit\)\) \{/u, 'PDF page-into-view and first-open fit yield to the remembered camera (a remembered fit is fitted again)')
 assert.match(pdfView, /if \(cameraRef\.current\?\.recalled && cameraModeRef\.current === 'custom'\) return/u, 'a remembered PDF zoom is not reclassified as a fit')
 assert.match(pdfView, /\{loading && !pdf && <div className="pdf-note-status">/u, 'loading placeholder leaves the flow once the document exists (no 220px column jump)')
 const pkg = JSON.parse(readFileSync(join(here, '../package.json'), 'utf8'))

@@ -83,7 +83,7 @@ import {
   watchSheetZoom,
   zoomFactorFromPinchWheel,
 } from '../lib/paperView'
-import { loadPaperViewMemory, recallPaperView } from '../lib/paperViewMemory'
+import { loadPaperViewMemory, PAPER_VIEW_FIT_ATTR, recallPaperView } from '../lib/paperViewMemory'
 import { loadPdfTurn, savePdfTurn } from '../lib/pdfTurnMemory'
 import { loadPdfReadingSpot, pdfScrollDeltaForSpot, pdfSpotFromBoxes, savePdfReadingSpot } from '../lib/pdfReadingSpot'
 import { bindHandGestures, pinchFactorFromWheel, shouldTakeSheetZoom } from '../../../src/lib/handGestures'
@@ -1094,8 +1094,23 @@ export function PdfNoteView({
     const cam = cameraRef.current
     // A remembered camera (PaperView) reopens the exact spot; page-into-view
     // would yank it to the page centre and a fit would overrule the user.
-    if (cam ? cam.recalled : recallPaperView(loadPaperViewMemory(), path)) {
+    // A remembered fit ("Breite"/"Seite") is fitted again to the pages as they are now: its zoom was the fit
+    // of the layout the pages had when it was saved, which on a slow open with side pages was the layout
+    // before the side pages came (136 % instead of 68 %).
+    const remembered = recallPaperView(loadPaperViewMemory(), path)
+    if ((cam ? cam.recalled : remembered) && !(cam && remembered?.fit)) {
       if (cam) setCameraMode('custom')
+      return
+    }
+    if (cam && remembered?.fit) {
+      const measured = measureFit()
+      const mode = remembered.fit === 'page' ? 'fit-page' : 'fit-width'
+      if (measured) {
+        setFit(measured)
+        applyCameraZoom(mode === 'fit-page' ? measured.page : measured.width, mode)
+      } else {
+        setCameraMode(mode)
+      }
       return
     }
     if (cam && autoFit) {
@@ -1220,6 +1235,18 @@ export function PdfNoteView({
     if (cameraRef.current?.recalled && cameraModeRef.current === 'custom') return
     if (derived !== cameraModeRef.current) setCameraMode(derived)
   }, [cameraHosted, cameraZoom, fit, setCameraMode])
+
+  // The camera memory (PaperView) records whether this camera is a fit, so a reopen fits again instead of
+  // restoring the fit's zoom of another layout.
+  useEffect(() => {
+    if (!cameraHosted || !pdf) return undefined
+    const scroller = resolvePaperZoomScroller(pagesRef.current)
+    if (!scroller) return undefined
+    const fit = cameraMode === 'fit-width' ? 'width' : cameraMode === 'fit-page' ? 'page' : null
+    if (fit) scroller.setAttribute(PAPER_VIEW_FIT_ATTR, fit)
+    else scroller.removeAttribute(PAPER_VIEW_FIT_ATTR)
+    return () => scroller.removeAttribute(PAPER_VIEW_FIT_ATTR)
+  }, [cameraHosted, cameraMode, pdf])
 
   // Viewport or page boxes changed while a fit mode is active: keep the fit.
   useEffect(() => {
