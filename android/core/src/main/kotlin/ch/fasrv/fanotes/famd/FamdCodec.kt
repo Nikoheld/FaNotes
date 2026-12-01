@@ -200,6 +200,11 @@ private fun jsonObject(vararg pairs: Pair<String, JsonValue>) = JsonValue.Obj().
  * existing file is not migrated by an ordinary save. New notes pass `"v2"`.
  */
 fun serializeFamd(markdown: String, payload: JsonValue.Obj, encoding: String = "v1"): String {
+    // An editing payload carries its ink as a shell without strokes (see INK_HELD_KEY): writing it as is would store
+    // the note without its handwriting. Only NoteStore's writer may write such a payload, with the document's strokes.
+    if ((payload["ink"] as? JsonValue.Obj)?.fields?.containsKey(INK_HELD_KEY) == true) {
+        throw IllegalStateException("famd payload without its strokes (ink shell) must not be written")
+    }
     val body = stripFamdPayload(markdown)
     val next = famdPayloadFor(body, payload)
     // v2 packs points into a 0–1 grid of fixed fields; a note it cannot hold exactly is written as v1 instead.
