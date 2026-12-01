@@ -857,7 +857,11 @@ data class WorksheetHighlight(
     val color: String = "#ffe566",
 )
 
-data class PageFrame(val page: Int, val top: Double, val height: Double, val width: Double)
+/**
+ * One page of a PDF (or worksheet) on the ink sheet, in sheet px. [left] is where the page starts horizontally: the
+ * desktop centres its PDF column in the sheet, so pages rarely start at 0.
+ */
+data class PageFrame(val page: Int, val top: Double, val height: Double, val width: Double, val left: Double = 0.0)
 
 data class SheetRect(val x: Double, val y: Double, val width: Double, val height: Double)
 
@@ -885,7 +889,7 @@ fun highlightToSheet(mark: WorksheetHighlight, frames: List<PageFrame>, sourceWi
         return SheetRect(mark.x, mark.y, mark.width, mark.height)
     }
     return SheetRect(
-        x = (mark.x * frame.width) / sourceWidth,
+        x = (frame.left + mark.x * frame.width) / sourceWidth,
         y = (frame.top + mark.y * frame.height) / sourceHeight,
         width = (mark.width * frame.width) / sourceWidth,
         height = (mark.height * frame.height) / sourceHeight,
@@ -908,7 +912,7 @@ fun highlightFromDrag(
     val frame = frames.firstOrNull { centerPx >= it.top && centerPx <= it.top + it.height }
         ?: return WorksheetHighlight(id, 1, x.coerceIn(0.0, 1.0), y.coerceIn(0.0, 1.0), width.coerceIn(0.0, 1.0), height.coerceIn(0.0, 1.0))
     if (frame.width <= 0 || frame.height <= 0) return null
-    val localX = ((x * sourceWidth) / frame.width).coerceIn(0.0, 1.0)
+    val localX = ((x * sourceWidth - frame.left) / frame.width).coerceIn(0.0, 1.0)
     val localY = (((y * sourceHeight) - frame.top) / frame.height).coerceIn(0.0, 1.0)
     val localW = ((width * sourceWidth) / frame.width).coerceIn(0.008, 1.0)
     val localH = ((height * sourceHeight) / frame.height).coerceIn(0.008, 1.0)

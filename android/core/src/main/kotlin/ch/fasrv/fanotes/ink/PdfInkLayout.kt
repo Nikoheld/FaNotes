@@ -12,9 +12,9 @@ import kotlin.math.roundToInt
 data class PdfInkPage(val index: Int, val top: Double, val width: Double, val height: Double, val left: Double = 0.0)
 
 /**
- * The mapping the FaNotes tablet app uses to lay its handwriting over a PDF: the pages are stacked at
+ * The old frame of the FaNotes tablet app (before every client used [desktopPdfInkPages]): the pages are stacked at
  * [PAGE_START_WIDTH] from the top-left corner, and the ink document's `sourceHeight` is stretched over that stack.
- * Without strokes the pages keep their own scale. Desktop ink needs [desktopPdfInkPages] instead.
+ * Without strokes the pages keep their own scale. Only read to move such ink (see [moveLegacyTabletPdfInk]).
  */
 fun pdfInkPages(sourceHeight: Double, hasStrokes: Boolean, heightOverWidth: List<Double>): List<PdfInkPage> {
     val boxes = layoutPdfStack(PAGE_START_WIDTH, heightOverWidth)
@@ -58,17 +58,20 @@ fun desktopPdfColumnWidth(sourceWidth: Double, sourceHeight: Double, heightOverW
  * [DESKTOP_PDF_PAPER_TOP] below its top edge, and the pages follow each other [PDF_PAGE_GAP] apart.
  * Measured in the desktop UI (window widths 1000, 1400 and 1900 px).
  */
-fun desktopPdfInkPages(sourceWidth: Double, sourceHeight: Double, heightOverWidth: List<Double>): List<PdfInkPage> {
+fun desktopPdfInkPages(sourceWidth: Double, sourceHeight: Double, heightOverWidth: List<Double>, pin: PdfInkLayoutPin? = null): List<PdfInkPage> {
     if (heightOverWidth.isEmpty()) return emptyList()
-    val column = desktopPdfColumnWidth(sourceWidth, sourceHeight, heightOverWidth)
+    // An explicit layout (`ink.pdfLayout`) wins over the column guessed from the sheet height.
+    val column = pin?.column ?: desktopPdfColumnWidth(sourceWidth, sourceHeight, heightOverWidth)
+    val border = pin?.border ?: DESKTOP_PDF_PAGE_BORDER
+    val gap = pin?.gap ?: PDF_PAGE_GAP
     val paper = sourceWidth.takeIf { it.isFinite() && it > 0 } ?: column
     val left = ((paper - column) / 2).coerceAtLeast(0.0)
-    val inner = (column - 2 * DESKTOP_PDF_PAGE_BORDER).coerceAtLeast(1.0)
-    var top = DESKTOP_PDF_PAPER_TOP
+    val inner = (column - 2 * border).coerceAtLeast(1.0)
+    var top = pin?.top ?: DESKTOP_PDF_PAPER_TOP
     return heightOverWidth.mapIndexed { index, ratio ->
         val height = column * ratio.coerceAtLeast(0.1)
-        val page = PdfInkPage(index, top + DESKTOP_PDF_PAGE_BORDER, inner, (height - 2 * DESKTOP_PDF_PAGE_BORDER).coerceAtLeast(1.0), left + DESKTOP_PDF_PAGE_BORDER)
-        top += height + PDF_PAGE_GAP
+        val page = PdfInkPage(index, top + border, inner, (height - 2 * border).coerceAtLeast(1.0), left + border)
+        top += height + gap
         page
     }
 }

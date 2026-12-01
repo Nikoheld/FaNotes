@@ -77,6 +77,12 @@ class InkSession(document: InkDocument) {
     var generation: Long = 0
         private set
 
+    /**
+     * True on a PDF note: the sheet keeps its size. Its pages sit in a column centred in the sheet and 18 px below its
+     * top (the desktop layout every client reads), so a grow at the top or the sides would move the pages under the
+     * ink, and a grow below them would hide the column width the sheet height records.
+     */
+    var fixedSheet: Boolean = false
 
     fun replace(next: InkDocument) {
         document = next
@@ -109,7 +115,7 @@ class InkSession(document: InkDocument) {
         val prevHeight = document.sourceHeight
         val pageX = point.x * prevWidth
         val pageY = point.y * prevHeight
-        val grown = growDocument(document, pageX, pageY)
+        val grown = if (fixedSheet) GrownInk(document, 0.0, 0.0) else growDocument(document, pageX, pageY)
         if (grown.document !== document) {
             remapHistory(prevWidth, prevHeight, grown.document.sourceWidth, grown.document.sourceHeight, grown.padX, grown.padY)
             liveBuffer = liveBuffer.mapTo(ArrayList(liveBuffer.size + 64)) { sample ->
@@ -142,7 +148,8 @@ class InkSession(document: InkDocument) {
         if (result.strokes.isEmpty()) return false
         val prevWidth = document.sourceWidth
         val prevHeight = document.sourceHeight
-        val extended = extendPage(document, result.pageWidth, result.pageHeight)
+        // A fixed sheet (PDF note) keeps its size; text that does not fit is clamped to it.
+        val extended = if (fixedSheet) document else extendPage(document, result.pageWidth, result.pageHeight)
         remapHistory(prevWidth, prevHeight, extended.sourceWidth, extended.sourceHeight, 0.0, 0.0)
         document = extended
         val scaleX = if (extended.sourceWidth > 0.0) result.pageWidth / extended.sourceWidth else 1.0
@@ -177,7 +184,7 @@ class InkSession(document: InkDocument) {
         for (point in points) {
             val normX = keepMarkOnPage(point.x, width0, doc.sourceWidth, doc.originX - originX0)
             val normY = keepMarkOnPage(point.y, height0, doc.sourceHeight, doc.originY - originY0)
-            doc = growDocument(doc, normX * doc.sourceWidth, normY * doc.sourceHeight).document
+            if (!fixedSheet) doc = growDocument(doc, normX * doc.sourceWidth, normY * doc.sourceHeight).document
         }
         val mapped = points.map { point ->
             point.copy(

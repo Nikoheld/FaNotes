@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.dp
 import ch.fasrv.fanotes.desk.pdfNeedsPassword
 import ch.fasrv.fanotes.desk.pdfPasswordSupported
 import ch.fasrv.fanotes.ink.InkDocument
-import ch.fasrv.fanotes.ink.desktopPdfInkPages
+import ch.fasrv.fanotes.ink.renderedAspect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +43,41 @@ import java.io.File
 /** Most pages the reader lists; later pages of a longer document are left out. */
 const val PDF_READER_PAGE_CAP = 2000
 
+/** Largest file whose page turns are read; a larger one is shown as PdfRenderer draws it. */
+private const val PDF_TURN_SCAN_LIMIT = 128L * 1024 * 1024
+
+/**
+ * How the reader lays out a PDF note: [aspects] and [turns] show every page as the note's ink frame does (see
+ * ch.fasrv.fanotes.ink.PdfInkFrame), and [inkPages] place the ink on them (null without ink).
+ */
+class PdfReaderLayout(val aspects: List<Float>, val turns: List<Int>, val inkPages: List<ch.fasrv.fanotes.ink.PdfInkPage>?)
+
+/**
+ * The frame comes from the note's payload (`pdfFrame`, else legacy when it holds ink, text boxes or annotations),
+ * as on the desktop. Ink an older tablet build wrote in its own frame is read in that frame, on the pages as that
+ * build showed them.
+ */
+fun pdfReaderLayout(source: PdfPageSource, ink: InkDocument?, payload: ch.fasrv.fanotes.json.JsonValue.Obj?): PdfReaderLayout {
+    val rendered = source.aspects.mapIndexed { index, aspect ->
+        ch.fasrv.fanotes.ink.PdfRenderedPage(1.0, aspect.toDouble(), ch.fasrv.fanotes.desk.normalizePdfTurn(source.turns.getOrElse(index) { 0 }))
+    }
+    val document = ink?.takeIf { it.strokes.isNotEmpty() }
+    val frame = when {
+        payload != null -> ch.fasrv.fanotes.ink.resolvePdfInkFrame(payload)
+        document != null -> ch.fasrv.fanotes.ink.PdfInkFrame.LEGACY
+        else -> ch.fasrv.fanotes.ink.PdfInkFrame.PAGE
+    }
+    if (document != null && ch.fasrv.fanotes.ink.isLegacyTabletPdfInk(document, rendered.map { it.renderedAspect() })) {
+        return PdfReaderLayout(source.aspects, List(source.aspects.size) { 0 }, ch.fasrv.fanotes.ink.legacyTabletPdfInkPages(document.sourceHeight, rendered.map { it.renderedAspect() }))
+    }
+    val aspects = ch.fasrv.fanotes.ink.pdfFrameAspects(rendered, frame)
+    return PdfReaderLayout(
+        aspects.map { it.toFloat() },
+        rendered.map { ch.fasrv.fanotes.ink.pdfFrameBitmapTurn(it, frame) },
+        document?.let { ch.fasrv.fanotes.ink.pdfNoteInkPages(it, aspects) },
+    )
+}
+
 /** One rendered page. [matches] is how many spots of the search words were marked, or -1 when none could be looked for. */
 class PdfPageRender(val bitmap: Bitmap, val matches: Int = -1)
 
@@ -54,6 +89,23 @@ interface PdfPageSource {
     val aspects: List<Float>
     /** Renders page [index] at [widthPx] and marks [words] when the text layer is available. May throw; never recycles. */
     suspend fun render(index: Int, widthPx: Int, words: List<String>, mark: Int): PdfPageRender
+    /** Each page's own /Rotate (clockwise degrees); empty when unknown, which counts as no turn. */
+    val turns: List<Int> get() = emptyList()
+
+    /**
+     * Renders page [index] turned by [turn] degrees (clockwise) after drawing, [widthPx] wide once turned: how the
+     * desktop shows a page in a note whose ink is in the legacy frame (the page without its own /Rotate).
+     */
+    suspend fun renderTurned(index: Int, widthPx: Int, words: List<String>, mark: Int, turn: Int): PdfPageRender {
+        if (turn % 360 == 0) return render(index, widthPx, words, mark)
+        val aspect = aspects.getOrElse(index) { 1.414f }
+        // The page as drawn is [aspect] tall per width; after a quarter turn its height is the target width.
+        val drawWidth = if (turn % 180 != 0) kotlin.math.ceil(widthPx / aspect.coerceAtLeast(0.01f)).toInt().coerceAtLeast(1) else widthPx
+        val drawn = render(index, drawWidth, words, mark)
+        val matrix = android.graphics.Matrix().apply { postRotate(turn.toFloat()) }
+        val turned = Bitmap.createBitmap(drawn.bitmap, 0, 0, drawn.bitmap.width, drawn.bitmap.height, matrix, true)
+        return PdfPageRender(turned, drawn.matches)
+    }
 }
 
 sealed interface PdfOpenResult {
@@ -77,6 +129,7 @@ private class RendererPageSource(
     private val descriptor: ParcelFileDescriptor,
     private val renderer: PdfRenderer,
     override val aspects: List<Float>,
+    override val turns: List<Int> = emptyList(),
 ) : PdfPageSource, AutoCloseable {
     private val lock = Mutex()
     private var closed = false
@@ -138,7 +191,11 @@ suspend fun openPdfPageSource(file: File, password: String = ""): PdfOpenResult 
             aspects += renderer.openPage(index).use { page -> page.height.toFloat() / page.width.coerceAtLeast(1) }
         }
         val id = "${file.path}:${file.lastModified()}:${file.length()}"
-        PdfOpenResult.Ready(RendererPageSource(id, descriptor, renderer, aspects))
+        // PdfRenderer draws turned pages turned but never says by how much; the file does (see pdfPageTurns).
+        val turns = if (file.length() in 1..PDF_TURN_SCAN_LIMIT) {
+            ch.fasrv.fanotes.desk.pdfPageTurns(file.readBytes())?.takeIf { it.size == renderer.pageCount }?.take(count)
+        } else null
+        PdfOpenResult.Ready(RendererPageSource(id, descriptor, renderer, aspects, turns.orEmpty()))
     } catch (cancelled: CancellationException) {
         runCatching { renderer?.close() }; runCatching { descriptor?.close() }
         throw cancelled
@@ -167,7 +224,7 @@ object PdfPageCache {
  * and marks [query] where Android can locate the words. [ink] is the desktop handwriting drawn over the pages.
  */
 @Composable
-fun PdfReader(file: File, startPage: Int = 0, query: String = "", ink: InkDocument? = null, modifier: Modifier = Modifier) {
+fun PdfReader(file: File, startPage: Int = 0, query: String = "", ink: InkDocument? = null, modifier: Modifier = Modifier, payload: ch.fasrv.fanotes.json.JsonValue.Obj? = null) {
     // Kept out of saved state on purpose: a password must not reach the instance-state bundle.
     var password by remember(file.path) { mutableStateOf("") }
     val opener = LocalPdfOpener.current
@@ -185,7 +242,7 @@ fun PdfReader(file: File, startPage: Int = 0, query: String = "", ink: InkDocume
     }
     when (val result = opened) {
         null -> LoadingState(t(R.string.loading_pdf))
-        is PdfOpenResult.Ready -> PdfReaderContent(result.source, startPage, query, ink, modifier)
+        is PdfOpenResult.Ready -> PdfReaderContent(result.source, startPage, query, ink, modifier, payload = payload)
         is PdfOpenResult.Locked -> {
             if (pdfPasswordSupported(android.os.Build.VERSION.SDK_INT)) PdfPasswordPrompt(result.rejected, modifier) { password = it }
             else EmptyState(Icons.Outlined.Lock, t(R.string.pdf_password_title), t(R.string.pdf_password_unsupported))
@@ -216,7 +273,7 @@ private fun PdfPasswordPrompt(rejected: Boolean, modifier: Modifier, onSubmit: (
 
 /** The pages of an opened [source]. Public so a screenshot test can feed synthetic pages. */
 @Composable
-fun PdfReaderContent(source: PdfPageSource, startPage: Int = 0, query: String = "", ink: InkDocument? = null, modifier: Modifier = Modifier, zoom: ReaderZoomState = rememberReaderZoomState()) {
+fun PdfReaderContent(source: PdfPageSource, startPage: Int = 0, query: String = "", ink: InkDocument? = null, modifier: Modifier = Modifier, zoom: ReaderZoomState = rememberReaderZoomState(), payload: ch.fasrv.fanotes.json.JsonValue.Obj? = null) {
     val count = source.aspects.size
     val first = (startPage - 1).coerceIn(0, (count - 1).coerceAtLeast(0))
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = first)
@@ -224,9 +281,9 @@ fun PdfReaderContent(source: PdfPageSource, startPage: Int = 0, query: String = 
     val markColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.32f).let {
         android.graphics.Color.argb((it.alpha * 255).toInt(), (it.red * 255).toInt(), (it.green * 255).toInt(), (it.blue * 255).toInt())
     }
-    val inkPages = remember(source.id, ink?.updatedAt, ink?.strokes?.size) {
-        ink?.takeIf { it.strokes.isNotEmpty() }?.let { document -> desktopPdfInkPages(document.sourceWidth, document.sourceHeight, source.aspects.map { it.toDouble() }) }
-    }
+    val frameKey = payload?.double("pdfFrame")
+    val layout = remember(source.id, ink?.updatedAt, ink?.strokes?.size, ink?.sourceWidth, ink?.sourceHeight, frameKey, payload != null) { pdfReaderLayout(source, ink, payload) }
+    val inkPages = layout.inkPages
     val inkKey = if (inkPages == null) "-" else "${ink?.updatedAt}:${ink?.strokes?.size}"
     var startMatches by remember(source.id, query) { mutableStateOf<Int?>(null) }
     Column(modifier.fillMaxSize()) {
@@ -234,8 +291,8 @@ fun PdfReaderContent(source: PdfPageSource, startPage: Int = 0, query: String = 
         if (query.isNotBlank() && (!pdfTextLayerAvailable() || startMatches == 0)) {
             Text(t(R.string.doc_highlight_unavailable), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Space.page, vertical = 4.dp))
         }
-        ZoomablePages(source.aspects, Modifier.weight(1f).fillMaxWidth().background(LocalCompanionSemantics.current.sunken), zoom, listState) { index, widthPx, _ ->
-            PdfPageView(source, index, widthPx, words, markColor, ink, inkPages?.getOrNull(index), inkKey) { matches -> if (index == first) startMatches = matches }
+        ZoomablePages(layout.aspects, Modifier.weight(1f).fillMaxWidth().background(LocalCompanionSemantics.current.sunken), zoom, listState) { index, widthPx, _ ->
+            PdfPageView(source, index, widthPx, words, markColor, ink, inkPages?.getOrNull(index), inkKey, layout.aspects.getOrElse(index) { 1.414f }, layout.turns.getOrElse(index) { 0 }) { matches -> if (index == first) startMatches = matches }
         }
     }
 }
@@ -250,11 +307,12 @@ private fun PdfPageView(
     ink: InkDocument?,
     inkPage: ch.fasrv.fanotes.ink.PdfInkPage?,
     inkKey: String,
+    aspect: Float,
+    turn: Int,
     onMatches: (Int) -> Unit,
 ) {
-    val aspect = source.aspects.getOrElse(index) { 1.4f }
     val target = ReaderZoomMath.renderWidth(widthPx.toFloat(), aspect)
-    val flavor = "${words.joinToString(",")}:$inkKey"
+    val flavor = "${words.joinToString(",")}:$inkKey:$turn"
     fun key(width: Int) = "${source.id}:$index:$width:$flavor"
     var shown by remember(source.id, index) { mutableStateOf(PdfPageCache.get(key(target))) }
     var failed by remember(source.id, index) { mutableStateOf(false) }
@@ -263,7 +321,7 @@ private fun PdfPageView(
         // A zoom change settles first; the older bitmap stays on screen meanwhile.
         if (shown != null) delay(250)
         suspend fun draw(width: Int): PdfPageRender {
-            val rendered = source.render(index, width, words, mark)
+            val rendered = source.renderTurned(index, width, words, mark, turn)
             if (ink != null && inkPage != null) drawInkOnPdfPage(rendered.bitmap, ink, inkPage)
             return rendered
         }

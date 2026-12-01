@@ -31,8 +31,9 @@ data class NoteTextField(
      */
     val updatedAt: Long? = null,
     /**
-     * Sheet height/width that desktop wrote [y] against (additive; null on older files). Android keeps it as read,
-     * and drops it when it rewrites x or y itself, because y is then a fraction of this device's sheet.
+     * Sheet height/width that [y] was written against (additive; null on older files and on PDF pages, where the box
+     * is placed on its page). A box with it sits `y * aspect` sheet widths below the top, however tall the sheet is
+     * now. Android writes it the way the desktop does: the sheet's ratio whenever it sets y on a note sheet.
      */
     val aspect: Double? = null,
     /**
@@ -73,6 +74,7 @@ fun placeNoteTextField(
     id: String? = null,
     now: Long = System.currentTimeMillis(),
     fontSize: Int = NOTE_TEXT_FIELD_FONT,
+    aspect: Double? = null,
 ): NoteTextField {
     val width = NOTE_TEXT_FIELD_WIDTH
     return sanitizeNoteTextField(
@@ -84,7 +86,22 @@ fun placeNoteTextField(
         text = "",
         fontSize = fontSize,
         updatedAt = now,
+        aspect = aspect,
     )
+}
+
+/** Height/width of a note sheet as a box basis (desktop `clampAspect`); null for a sheet without a size. */
+fun noteTextFieldSheetAspect(sourceWidth: Double, sourceHeight: Double): Double? {
+    if (!(sourceWidth > 0.0) || !(sourceHeight > 0.0)) return null
+    val ratio = sourceHeight / sourceWidth
+    return ratio.takeIf { it.isFinite() && it in 0.05..200.0 }?.let { Math.round(it * 1e6) / 1e6 }
+}
+
+/** The y a box has on a sheet of this height/width ratio (desktop `noteTextFieldYOnSheet`). */
+fun noteTextFieldYOnSheet(field: NoteTextField, sheetAspect: Double?): Double {
+    val aspect = field.aspect ?: return field.y
+    if (sheetAspect == null || !(sheetAspect > 0.0)) return field.y
+    return (field.y * aspect / sheetAspect).coerceIn(0.0, 1.0)
 }
 
 /**
@@ -109,7 +126,10 @@ fun commitArmedTextFieldTap(
         return ArmedTextFieldTap(current, null, TEXT_FIELD_LIMIT_MESSAGE, true)
     }
     val point = noteLinkPointOnSheet(x, y, frames, sourceWidth, sourceHeight)
-    return acceptPlacedTextField(current, placeNoteTextField(point, id, fontSize = fontSize))
+    // On a note sheet y is a fraction of the sheet as it is now: record that sheet, as the desktop does. Boxes on a
+    // PDF page are placed on the page and have none.
+    val aspect = if (frames.isEmpty()) noteTextFieldSheetAspect(sourceWidth, sourceHeight) else null
+    return acceptPlacedTextField(current, placeNoteTextField(point, id, fontSize = fontSize, aspect = aspect))
 }
 
 fun acceptPlacedTextField(existing: List<NoteTextField>, field: NoteTextField): ArmedTextFieldTap {
@@ -203,6 +223,8 @@ fun patchNoteTextField(
     color: String? = null,
     bold: Boolean? = null,
     now: Long = System.currentTimeMillis(),
+    /** Height/width of the note sheet the new y is a fraction of; null on a PDF page. Only used when x or y move. */
+    sheetAspect: Double? = null,
 ): List<NoteTextField> {
     val current = parseNoteTextFieldList(fields)
     return parseNoteTextFieldList(current.map { field ->
@@ -217,11 +239,11 @@ fun patchNoteTextField(
             color = color ?: field.color,
             bold = bold ?: field.bold,
         )
-        // y is a fraction of this device's sheet from here on, so desktop's basis no longer describes it.
+        // y is a fraction of the sheet as it is now: the basis becomes that sheet (none on a PDF page), as on the desktop.
         val moved = changed.x != field.x || changed.y != field.y
         // A box moved here was moved on the PDF page, where this device shows it.
         val placed = if (moved || changed.page != field.page) changed.copy(side = false) else changed
-        val rebased = if (moved) placed.copy(aspect = null) else placed
+        val rebased = if (moved) placed.copy(aspect = sheetAspect?.let { noteTextFieldSheetAspect(1.0, it) }) else placed
         if (rebased == field) field else rebased.copy(updatedAt = maxOf(now, (field.updatedAt ?: 0L) + 1L))
     })
 }
@@ -247,15 +269,20 @@ fun noteTextFieldsAfterOriginGrow(
     val prevW = if (prevWidth > 0.0) prevWidth else 1.0
     val nextW = if (nextWidth > 0.0) nextWidth else prevW
     val widthScale = prevW / nextW
+    val prevAspect = if (prevWidth > 0.0 && prevHeight > 0.0) prevHeight / prevWidth else 0.0
+    val nextAspect = noteTextFieldSheetAspect(nextWidth, nextHeight)
     var changed = false
     val remapped = fields.map { field ->
+        // y against the sheet as it was laid out before the grow, then against the new one (desktop port).
+        val baseY = noteTextFieldYOnSheet(field, prevAspect)
         val x = keepMarkOnPage(field.x, prevWidth, nextWidth, padXSafe)
-        val y = keepMarkOnPage(field.y, prevHeight, nextHeight, padYSafe)
+        val y = keepMarkOnPage(baseY, prevHeight, nextHeight, padYSafe)
         val width = clampWidth(field.width * widthScale)
-        if (x == field.x && y == field.y && width == field.width) field
+        val aspect = if (nextAspect != null && (field.aspect != null || y != field.y)) nextAspect else field.aspect
+        if (x == field.x && y == field.y && width == field.width && aspect == field.aspect) field
         else {
             changed = true
-            field.copy(x = x, y = y, width = width, aspect = if (y == field.y) field.aspect else null)
+            field.copy(x = x, y = y, width = width, aspect = aspect)
         }
     }
     return if (changed) remapped else fields
@@ -270,9 +297,10 @@ fun noteTextFieldOrigin(
 ): Pair<Double, Double> {
     val frame = frames.firstOrNull { it.page == field.page } ?: frames.singleOrNull()
     if (frame == null || sourceWidth <= 0.0 || sourceHeight <= 0.0 || frame.height <= 0.0 || frame.width <= 0.0) {
-        return field.x to field.y
+        // A note sheet: y is read against the sheet it was written on when the box records it.
+        return field.x to noteTextFieldYOnSheet(field, if (frames.isEmpty()) sourceHeight / sourceWidth else null)
     }
-    return (field.x * frame.width) / sourceWidth to (frame.top + field.y * frame.height) / sourceHeight
+    return (frame.left + field.x * frame.width) / sourceWidth to (frame.top + field.y * frame.height) / sourceHeight
 }
 
 /** Width as a fraction of the whole sheet. Without frames the stored width is that fraction. */
