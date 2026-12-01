@@ -49,11 +49,13 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
     private var savedRevision = 0L
     private var debounce: Job? = null
     private val mutex = Mutex()
+    /** This editor's own entry in the busy paths: other owners never clear it. */
+    private val busyOwner = "text:" + java.util.UUID.randomUUID()
 
     init { load() }
 
     private fun load() {
-        graph.busyPaths += path
+        graph.busy.add(busyOwner, setOf(path))
         scope.launch {
             try {
                 val read = withContext(Dispatchers.IO) { readTextFile(graph.vault, path)?.let { it to graph.vault.isReadOnly(path) } }
@@ -70,7 +72,7 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
             catch (failure: Exception) { error = failure.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.could_not_open_note) }
             finally { loading = false }
             // A file that is not edited needs no protection from sync.
-            if (readOnly) graph.busyPaths -= path
+            if (readOnly) graph.busy.clear(busyOwner)
         }
     }
 
@@ -106,7 +108,7 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
         debounce?.cancel()
         scope.launch {
             do { if (!save()) break } while (dirty)
-            graph.busyPaths -= path
+            graph.busy.clear(busyOwner)
         }
     }
 }
