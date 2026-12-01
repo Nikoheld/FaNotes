@@ -4137,11 +4137,28 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [flushNoteTextFields, queueNoteTextFields])
 
   const persistNoteLinks = useCallback(async (path: string, links: readonly NoteLinkRecord[]) => {
-    // Every write replaces the note's whole list: only a list read from this note may be written back.
-    if (noteLinksPathRef.current !== path) throw new Error('Die Verlinkungen dieser Notiz sind noch nicht geladen. Es wurde nichts überschrieben.')
-    const next = [...links]
-    noteLinksRef.current = next
-    setNoteLinks(next)
+    // Every write replaces the note's whole list. A list not read from this note (its read has not come back,
+    // failed, or found no companion yet) is merged with what is stored, by id, so the write drops none of them.
+    let next = [...links]
+    if (noteLinksPathRef.current !== path) {
+      const failed = 'Die Verlinkungen dieser Notiz sind noch nicht geladen. Es wurde nichts überschrieben.'
+      if (typeof window.fanotes.readNoteLinks !== 'function') throw new Error(failed)
+      let stored: unknown
+      try {
+        stored = await window.fanotes.readNoteLinks(path)
+      } catch {
+        throw new Error(failed)
+      }
+      if (!Array.isArray(stored)) throw new Error(failed)
+      const ids = new Set(next.map((link) => link.id))
+      next = [...(stored as NoteLinkRecord[]).filter((link) => !ids.has(link.id)), ...next]
+      if (activePathRef.current === path) noteLinksPathRef.current = path
+    }
+    // Shown only while this note is the open one (a link set just before a switch must not show on the next note).
+    if (activePathRef.current === path) {
+      noteLinksRef.current = next
+      setNoteLinks(next)
+    }
     if (!window.fanotes.writeNoteLinks) return
     await window.fanotes.writeNoteLinks(path, next)
   }, [])
