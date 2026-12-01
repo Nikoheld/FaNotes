@@ -31,12 +31,25 @@ class InkStrokePainter {
 
     fun color(value: String): Int = colors.getOrPut(value) { runCatching { android.graphics.Color.parseColor(value) }.getOrDefault(0xFF202333.toInt()) }
 
+    private val path = android.graphics.Path()
+
     /** Draws [stroke] in page px of a [sourceWidth] × [sourceHeight] page into [canvas] (already scaled to the view). */
     fun draw(canvas: Canvas, stroke: InkStroke, sourceWidth: Double, sourceHeight: Double) {
         val count = stroke.pointCount
         if (count == 0) return
         paint.color = color(stroke.color)
-        paint.alpha = ((stroke.opacity ?: 1.0) * 255).toInt().coerceIn(0, 255)
+        paint.alpha = (inkStrokeAlpha(stroke) * 255).toInt().coerceIn(0, 255)
+        if (isHighlighterStroke(stroke) && count > 1) {
+            // One translucent path of constant width with flat ends, so its own overlaps never darken (desktop paint).
+            path.rewind()
+            path.moveTo((stroke.x(0) * sourceWidth).toFloat(), (stroke.y(0) * sourceHeight).toFloat())
+            for (i in 1 until count) path.lineTo((stroke.x(i) * sourceWidth).toFloat(), (stroke.y(i) * sourceHeight).toFloat())
+            paint.strokeWidth = stroke.baseWidth.toFloat()
+            paint.strokeCap = Paint.Cap.BUTT
+            canvas.drawPath(path, paint)
+            paint.strokeCap = Paint.Cap.ROUND
+            return
+        }
         var px = (stroke.x(0) * sourceWidth).toFloat()
         var py = (stroke.y(0) * sourceHeight).toFloat()
         for (i in 1 until count) {
@@ -58,11 +71,21 @@ class InkStrokePainter {
      * Draws the stroke under the pen from [live] (page px and widths, see [LiveStrokeBuffer]) exactly as [draw] draws
      * the same points once they are a stroke.
      */
-    fun drawLive(canvas: Canvas, live: LiveStrokeBuffer, color: String, baseWidth: Double) {
+    fun drawLive(canvas: Canvas, live: LiveStrokeBuffer, color: String, baseWidth: Double, highlighter: Boolean = false) {
         val count = live.size
         if (count == 0) return
         paint.color = color(color)
-        paint.alpha = 255
+        paint.alpha = if (highlighter) (HIGHLIGHTER_ALPHA * 255).toInt() else 255
+        if (highlighter && count > 1) {
+            path.rewind()
+            path.moveTo(live.x(0), live.y(0))
+            for (i in 1 until count) path.lineTo(live.x(i), live.y(i))
+            paint.strokeWidth = baseWidth.toFloat()
+            paint.strokeCap = Paint.Cap.BUTT
+            canvas.drawPath(path, paint)
+            paint.strokeCap = Paint.Cap.ROUND
+            return
+        }
         for (i in 1 until count) {
             paint.strokeWidth = live.width(i)
             canvas.drawLine(live.x(i - 1), live.y(i - 1), live.x(i), live.y(i), paint)
@@ -74,6 +97,15 @@ class InkStrokePainter {
         }
     }
 }
+
+/** The desktop's highlighter pass alpha (`brushPasses`, inkStrokePaint.ts). */
+const val HIGHLIGHTER_ALPHA = 0.34
+
+/** A desktop Textmarker stroke: drawn translucent with flat ends. The desktop only honours brushes on `art` strokes. */
+fun isHighlighterStroke(stroke: InkStroke): Boolean = stroke.brush == "highlighter" && stroke.purpose == "art"
+
+/** How opaque [stroke] is drawn: its opacity, times the highlighter pass for a Textmarker stroke. */
+fun inkStrokeAlpha(stroke: InkStroke): Double = (stroke.opacity ?: 1.0) * (if (isHighlighterStroke(stroke)) HIGHLIGHTER_ALPHA else 1.0)
 
 /**
  * The stroke under the pen in growable primitive arrays: page px and line width per sample, appended as the session's

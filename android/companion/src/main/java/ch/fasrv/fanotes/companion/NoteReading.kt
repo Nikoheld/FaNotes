@@ -50,11 +50,16 @@ private fun HitBanner(editor: NoteEditorController, target: DocTarget) {
 
 /** Uses the shared desktop reading parser rather than a second Markdown dialect. A PDF reads as a zoomable page column. */
 @Composable
-fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: DocTarget? = null, onInk: () -> Unit) {
+fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: DocTarget? = null, pdfTools: InkTools? = null, onInk: () -> Unit) {
     if (editor.note?.kind == ch.fasrv.fanotes.vault.NoteKind.PDF) {
         Column(Modifier.fillMaxSize()) {
-            if (target != null) Box(Modifier.padding(horizontal = Space.page, vertical = 4.dp)) { HitBanner(editor, target) }
-            PdfReader(model.graph.root.resolve(editor.path), if (target?.label.isNullOrBlank()) target?.page ?: 0 else 0, target?.query.orEmpty(), editor.document, Modifier.weight(1f), payload = editor.note?.payload)
+            if (target != null && pdfTools == null) Box(Modifier.padding(horizontal = Space.page, vertical = 4.dp)) { HitBanner(editor, target) }
+            // One open file for reading and writing: switching to the pen keeps the pages and the place.
+            PdfReader(model.graph.root.resolve(editor.path), if (target?.label.isNullOrBlank()) target?.page ?: 0 else 0, target?.query.orEmpty(), editor.document, Modifier.weight(1f),
+                payload = editor.note?.payload, textFields = editor.textFields, editing = pdfTools != null,
+                editPane = { source, page, onPage ->
+                    if (pdfTools != null) PdfInkPane(editor, source, pdfTools, page, sidePagesExist = { model.graph.vault.exists(".fanotes/pdf-side/${editor.path.trim('/')}.famd") }, onPage = onPage)
+                })
         }
         return
     }
@@ -64,7 +69,8 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
     val lines by produceState<List<DetailsReadingLine>>(emptyList(), editor.markdown) {
         value = withContext(Dispatchers.Default) { aiPreviewReading(editor.markdown) }
     }
-    val handwriting = editor.document?.takeIf { it.strokes.isNotEmpty() }
+    val boxes = editor.textFields.filter { it.text.isNotBlank() }
+    val handwriting = editor.document?.takeIf { it.strokes.isNotEmpty() || boxes.isNotEmpty() }
     Box(Modifier.fillMaxSize().textPinchZoom({ textZoom }, { textZoom = it }) { saveReaderTextZoom(context, textZoom) }) {
         SelectionContainer {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(Space.page), verticalArrangement = Arrangement.spacedBy(10.dp * textZoom)) {
@@ -96,7 +102,7 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
             }
             handwriting?.let { ink -> item(key = "ink:${ink.updatedAt}") {
                 SectionLabel(t(R.string.handwriting_preview))
-                InkReadPreview(ink, if (editor.readOnly) null else onInk)
+                InkReadPreview(ink, boxes, if (editor.readOnly) null else onInk)
                 if (!editor.readOnly) androidx.compose.material3.TextButton(onClick = onInk) { Text(t(R.string.open_handwriting_canvas)) }
             } }
         }
@@ -180,11 +186,11 @@ private fun LocalNoteImage(file: File?, label: String, zoom: Float = 1f, onOpen:
  * page needed a full-size bitmap and could run the phone out of memory. A tap opens the canvas, which zooms.
  */
 @Composable
-private fun InkReadPreview(ink: ch.fasrv.fanotes.ink.InkDocument, onOpen: (() -> Unit)?) {
+private fun InkReadPreview(ink: ch.fasrv.fanotes.ink.InkDocument, boxes: List<ch.fasrv.fanotes.desk.NoteTextField>, onOpen: (() -> Unit)?) {
     val ratio = (ink.sourceWidth / ink.sourceHeight.coerceAtLeast(1.0)).toFloat().coerceIn(0.0025f, 20f)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val widthPx = constraints.maxWidth.coerceIn(1, 2000)
-        val bitmap by produceState<Bitmap?>(null, ink.updatedAt, ink.strokes.size, widthPx) { value = rasterizeInkPage(ink, widthPx) }
+        val bitmap by produceState<Bitmap?>(null, ink.updatedAt, ink.strokes.size, widthPx, boxes) { value = rasterizeInkPage(ink, widthPx, boxes = boxes) }
         Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(LocalCompanionSemantics.current.paper)
             .then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClick = onOpen) else Modifier)) {
             bitmap?.let { Image(it.asImageBitmap(), t(R.string.handwriting_preview), Modifier.fillMaxSize()) }

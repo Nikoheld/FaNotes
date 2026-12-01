@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -65,13 +66,13 @@ class ReaderUiTest {
         rule.onNodeWithContentDescription("Zoom out").assertExists()
     }
 
-    @Test fun aPdfNoteOpensForReadingOnlyWithoutTheTextAndInkTabs() {
+    @Test fun aPdfNoteOpensForReadingAndThePenSwitchesToWritingOnThePages() {
         val fixture = ReaderFixture()
         fixture.writeBytes("Physik Skript.pdf", "%PDF-1.4\n".toByteArray())
         val model = fixture.model()
         val editor = fixture.open(model, "Physik Skript.pdf")
         assertEquals(NoteKind.PDF, editor.note?.kind)
-        assertTrue(editor.readOnly)
+        assertFalse(editor.readOnly)
         val source = FakePdfSource(pages = 3)
         rule.setContent {
             CompanionTheme(themeId = "system", systemDark = false) {
@@ -81,10 +82,16 @@ class ReaderUiTest {
             }
         }
         settle { source.renders.get() > 0 }
+        // No text or ink tabs: a PDF reads as pages, and the pen writes on them.
         rule.onNodeWithText("Text").assertDoesNotExist()
         rule.onNodeWithText("Ink").assertDoesNotExist()
         rule.onNodeWithText("Read").assertDoesNotExist()
-        // Editing is refused at the controller too: nothing is written for a PDF.
+        rule.onNodeWithContentDescription("Write on the PDF").performClick()
+        settle { editor.pdfSetup != null }
+        rule.onNodeWithTag("pdf-ink-sheet").assertExists()
+        rule.onNodeWithText("Highlighter").assertExists()
+        rule.onNodeWithContentDescription("Back to reading").assertExists()
+        // A PDF has no text of its own: typing is refused, and nothing is written without an edit.
         editor.editText("changed")
         assertFalse(editor.dirty)
         assertFalse(File(fixture.vault, "Physik Skript.famd").exists())

@@ -52,7 +52,24 @@ private const val PDF_TURN_SCAN_LIMIT = 128L * 1024 * 1024
  * How the reader lays out a PDF note: [aspects] and [turns] show every page as the note's ink frame does (see
  * ch.fasrv.fanotes.ink.PdfInkFrame), and [inkPages] place the ink on them (null without ink).
  */
-class PdfReaderLayout(val aspects: List<Float>, val turns: List<Int>, val inkPages: List<ch.fasrv.fanotes.ink.PdfInkPage>?)
+class PdfReaderLayout(
+    val aspects: List<Float>,
+    val turns: List<Int>,
+    val inkPages: List<ch.fasrv.fanotes.ink.PdfInkPage>?,
+    /** The page boxes text boxes are placed on (the editor's layout, see ch.fasrv.fanotes.ink.preparePdfInkEdit); null while sizes are estimates. */
+    val textPages: List<ch.fasrv.fanotes.ink.PdfInkPage>? = null,
+    val textBorder: Double = ch.fasrv.fanotes.ink.DESKTOP_PDF_PAGE_BORDER,
+)
+
+/** The page boxes the editor writes text boxes on, for the pages of [source] (sizes complete). */
+fun pdfReaderTextPages(source: PdfPageSource, ink: InkDocument?, payload: ch.fasrv.fanotes.json.JsonValue.Obj?): Pair<List<ch.fasrv.fanotes.ink.PdfInkPage>, Double> {
+    val rendered = source.aspects.mapIndexed { index, aspect ->
+        ch.fasrv.fanotes.ink.PdfRenderedPage(1.0, aspect.toDouble(), ch.fasrv.fanotes.desk.normalizePdfTurn(source.turns.getOrElse(index) { 0 }))
+    }
+    val document = ink ?: ch.fasrv.fanotes.ink.newInkDocument("", "blank", "")
+    val setup = ch.fasrv.fanotes.ink.preparePdfInkEdit(document, payload, rendered)
+    return setup.pages to setup.border
+}
 
 /**
  * The frame comes from the note's payload (`pdfFrame`, else legacy when it holds ink, text boxes or annotations),
@@ -388,9 +405,23 @@ class LazyPageSizes(val count: Int, measureNow: Int, private val measure: (Int) 
  * and marks [query] where Android can locate the words. [ink] is the desktop handwriting drawn over the pages.
  */
 @Composable
-fun PdfReader(file: File, startPage: Int = 0, query: String = "", ink: InkDocument? = null, modifier: Modifier = Modifier, payload: ch.fasrv.fanotes.json.JsonValue.Obj? = null) {
+fun PdfReader(
+    file: File,
+    startPage: Int = 0,
+    query: String = "",
+    ink: InkDocument? = null,
+    modifier: Modifier = Modifier,
+    payload: ch.fasrv.fanotes.json.JsonValue.Obj? = null,
+    textFields: List<ch.fasrv.fanotes.desk.NoteTextField> = emptyList(),
+    /** True while the pages are written on: [editPane] shows them instead of the reading column (same open file). */
+    editing: Boolean = false,
+    editPane: (@Composable (source: PdfPageSource, page: Int, onPage: (Int) -> Unit) -> Unit)? = null,
+) {
     // Kept out of saved state on purpose: a password must not reach the instance-state bundle.
     var password by remember(file.path) { mutableStateOf("") }
+    // The page shown, kept while switching between reading and writing (0-based). Not observed: scrolling recomposes nothing.
+    val page = remember(file.path) { intArrayOf((startPage - 1).coerceAtLeast(0)) }
+    val readStart = remember(file.path, editing) { page[0] }
     val opener = LocalPdfOpener.current
     val opened by produceState<PdfOpenResult?>(null, file.path, file.lastModified(), password) {
         value = null
@@ -406,7 +437,8 @@ fun PdfReader(file: File, startPage: Int = 0, query: String = "", ink: InkDocume
     }
     when (val result = opened) {
         null -> LoadingState(t(R.string.loading_pdf))
-        is PdfOpenResult.Ready -> PdfReaderContent(result.source, startPage, query, ink, modifier, payload = payload)
+        is PdfOpenResult.Ready -> if (editing && editPane != null) Box(modifier) { editPane(result.source, readStart) { page[0] = it } }
+            else PdfReaderContent(result.source, readStart + 1, query, ink, modifier, payload = payload, textFields = textFields, onPage = { page[0] = it })
         is PdfOpenResult.Locked -> {
             if (pdfPasswordSupported(android.os.Build.VERSION.SDK_INT)) PdfPasswordPrompt(result.rejected, modifier) { password = it }
             else EmptyState(Icons.Outlined.Lock, t(R.string.pdf_password_title), t(R.string.pdf_password_unsupported))
@@ -437,7 +469,17 @@ private fun PdfPasswordPrompt(rejected: Boolean, modifier: Modifier, onSubmit: (
 
 /** The pages of an opened [source]. Public so a screenshot test can feed synthetic pages. */
 @Composable
-fun PdfReaderContent(source: PdfPageSource, startPage: Int = 0, query: String = "", ink: InkDocument? = null, modifier: Modifier = Modifier, zoom: ReaderZoomState = rememberReaderZoomState(), payload: ch.fasrv.fanotes.json.JsonValue.Obj? = null) {
+fun PdfReaderContent(
+    source: PdfPageSource,
+    startPage: Int = 0,
+    query: String = "",
+    ink: InkDocument? = null,
+    modifier: Modifier = Modifier,
+    zoom: ReaderZoomState = rememberReaderZoomState(),
+    payload: ch.fasrv.fanotes.json.JsonValue.Obj? = null,
+    textFields: List<ch.fasrv.fanotes.desk.NoteTextField> = emptyList(),
+    onPage: (Int) -> Unit = {},
+) {
     val count = source.aspects.size
     val first = (startPage - 1).coerceIn(0, (count - 1).coerceAtLeast(0))
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = first)
@@ -451,11 +493,18 @@ fun PdfReaderContent(source: PdfPageSource, startPage: Int = 0, query: String = 
     var sizesVersion by remember(source.id) { mutableIntStateOf(0) }
     LaunchedEffect(source.id) { if (!source.aspectsComplete) source.loadAllAspects { sizesVersion += 1 } }
     val sizesComplete = sizesVersion >= 0 && source.aspectsComplete
-    val layout = remember(source.id, sizesVersion, ink?.updatedAt, ink?.strokes?.size, ink?.sourceWidth, ink?.sourceHeight, frameKey, payload != null) {
-        pdfReaderLayout(source, ink.takeIf { sizesComplete }, payload)
+    val shownFields = remember(textFields) { textFields.filter { it.text.isNotBlank() } }
+    val layout = remember(source.id, sizesVersion, ink?.updatedAt, ink?.strokes?.size, ink?.sourceWidth, ink?.sourceHeight, frameKey, payload != null, shownFields.isNotEmpty()) {
+        val base = pdfReaderLayout(source, ink.takeIf { sizesComplete }, payload)
+        if (shownFields.isEmpty() || !sizesComplete) base else {
+            val (pages, border) = pdfReaderTextPages(source, ink, payload)
+            PdfReaderLayout(base.aspects, base.turns, base.inkPages, pages, border)
+        }
     }
     val inkPages = layout.inkPages
-    val inkKey = if (inkPages == null) "-" else "${ink?.updatedAt}:${ink?.strokes?.size}"
+    val boxes = if (layout.textPages == null) emptyList() else shownFields
+    val inkKey = (if (inkPages == null) "-" else "${ink?.updatedAt}:${ink?.strokes?.size}") + (if (boxes.isEmpty()) "" else ":tf" + boxes.hashCode())
+    LaunchedEffect(listState) { snapshotFlow { listState.firstVisibleItemIndex }.collect(onPage) }
     // Neighbours of the pages on screen are rendered ahead into the cache (one page above and below).
     val words0 = words
     LaunchedEffect(source.id, listState, layout, inkKey, words0, zoom.zoom) {
@@ -470,7 +519,7 @@ fun PdfReaderContent(source: PdfPageSource, startPage: Int = 0, query: String = 
                     val key = pdfPageKey(source.id, index, target, pdfPageFlavor(words0, inkKey, layout.turns.getOrElse(index) { 0 }))
                     if (PdfPageCache.contains(key)) continue
                     val rendered = try {
-                        renderPdfPage(source, index, target, words0, markColor, ink, inkPages?.getOrNull(index), layout.turns.getOrElse(index) { 0 })
+                        renderPdfPage(source, index, target, words0, markColor, ink, inkPages?.getOrNull(index), layout.turns.getOrElse(index) { 0 }, PdfPageBoxes.of(layout, boxes, index))
                     } catch (cancelled: CancellationException) { throw cancelled } catch (_: Throwable) { null } ?: continue
                     PdfPageCache.put(key, rendered.bitmap)
                 }
@@ -483,7 +532,7 @@ fun PdfReaderContent(source: PdfPageSource, startPage: Int = 0, query: String = 
             Text(t(R.string.doc_highlight_unavailable), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Space.page, vertical = 4.dp))
         }
         ZoomablePages(layout.aspects, Modifier.weight(1f).fillMaxWidth().background(LocalCompanionSemantics.current.sunken), zoom, listState) { index, widthPx, _ ->
-            PdfPageView(source, index, widthPx, words, markColor, ink, inkPages?.getOrNull(index), inkKey, layout.aspects.getOrElse(index) { 1.414f }, layout.turns.getOrElse(index) { 0 }, zoom.zoom) { matches -> if (index == first) startMatches = matches }
+            PdfPageView(source, index, widthPx, words, markColor, ink, inkPages?.getOrNull(index), inkKey, layout.aspects.getOrElse(index) { 1.414f }, layout.turns.getOrElse(index) { 0 }, zoom.zoom, PdfPageBoxes.of(layout, boxes, index)) { matches -> if (index == first) startMatches = matches }
         }
     }
 }
@@ -501,6 +550,7 @@ private fun PdfPageView(
     aspect: Float,
     turn: Int,
     zoom: Float,
+    boxes: PdfPageBoxes?,
     onMatches: (Int) -> Unit,
 ) {
     val target = pdfRenderTarget(widthPx.toFloat(), zoom, aspect)
@@ -512,7 +562,7 @@ private fun PdfPageView(
         PdfPageCache.get(key(target))?.let { shown = it; failed = false; return@LaunchedEffect }
         // A zoom change settles first; the older bitmap stays on screen meanwhile.
         if (shown != null) delay(250)
-        suspend fun draw(width: Int): PdfPageRender = renderPdfPage(source, index, width, words, mark, ink, inkPage, turn)
+        suspend fun draw(width: Int): PdfPageRender = renderPdfPage(source, index, width, words, mark, ink, inkPage, turn, boxes)
         var result: PdfPageRender? = null
         try {
             result = draw(target)
@@ -566,7 +616,7 @@ internal fun pdfPageFlavor(words: List<String>, inkKey: String, turn: Int) = "${
 internal fun pdfPageKey(sourceId: String, index: Int, width: Int, flavor: String) = "$sourceId:$index:$width:$flavor"
 
 /** Page [index] at [width] px with the search marks and, when laid out, the ink over it. Cancellable before the ink. */
-internal suspend fun renderPdfPage(source: PdfPageSource, index: Int, width: Int, words: List<String>, mark: Int, ink: InkDocument?, inkPage: ch.fasrv.fanotes.ink.PdfInkPage?, turn: Int): PdfPageRender {
+internal suspend fun renderPdfPage(source: PdfPageSource, index: Int, width: Int, words: List<String>, mark: Int, ink: InkDocument?, inkPage: ch.fasrv.fanotes.ink.PdfInkPage?, turn: Int, boxes: PdfPageBoxes? = null): PdfPageRender {
     val rendered = source.renderTurned(index, width, words, mark, turn)
     if (ink != null && inkPage != null) {
         try {
@@ -577,5 +627,38 @@ internal suspend fun renderPdfPage(source: PdfPageSource, index: Int, width: Int
         }
         withContext(Dispatchers.Default) { drawInkOnPdfPage(rendered.bitmap, ink, inkPage) }
     }
+    // Text boxes lie over the ink, as on the desktop.
+    if (boxes != null) withContext(Dispatchers.Default) { drawTextBoxesOnPdfPage(rendered.bitmap, boxes) }
     return rendered
+}
+
+/** The text boxes on one page of the reader and the box of that page they are placed on. */
+class PdfPageBoxes(val page: ch.fasrv.fanotes.ink.PdfInkPage, val border: Double, val fields: List<ch.fasrv.fanotes.desk.NoteTextField>) {
+    companion object {
+        fun of(layout: PdfReaderLayout, fields: List<ch.fasrv.fanotes.desk.NoteTextField>, index: Int): PdfPageBoxes? {
+            val page = layout.textPages?.getOrNull(index) ?: return null
+            val own = fields.filter { it.page == index + 1 }
+            return if (own.isEmpty()) null else PdfPageBoxes(page, layout.textBorder, own)
+        }
+    }
+}
+
+/**
+ * Draws [boxes] into [bitmap], which holds their page at any resolution, where the desktop shows them (see
+ * ch.fasrv.fanotes.desk.NoteTextFieldSurface), over the ink.
+ */
+internal fun drawTextBoxesOnPdfPage(bitmap: Bitmap, boxes: PdfPageBoxes) {
+    val page = boxes.page
+    if (page.width <= 0.0) return
+    val surface = ch.fasrv.fanotes.desk.NoteTextFieldSurface.pdf(listOf(page), page.left + page.width, page.top + page.height, boxes.border)
+    val painter = TextBoxPainter()
+    val canvas = android.graphics.Canvas(bitmap)
+    val scale = (bitmap.width / page.width).toFloat()
+    canvas.scale(scale, scale)
+    canvas.translate(-page.left.toFloat(), -page.top.toFloat())
+    for (field in boxes.fields) {
+        val box = surface.box(field) ?: continue
+        val layout = painter.layout(field, box.width.toFloat(), box.fontPx.toFloat(), (ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_MIN_HEIGHT_EM * box.fontPx).toFloat())
+        painter.draw(canvas, layout, field, box.left.toFloat(), box.top.toFloat(), 1f / scale, "", box.fontPx.toFloat())
+    }
 }
