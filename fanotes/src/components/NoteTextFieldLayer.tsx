@@ -385,7 +385,7 @@ export function NoteTextFieldLayer({
     // The observer runs after layout and before paint. Rendering the new
     // positions right there keeps a sheet that just took its page (a note
     // opening) from painting one frame of the old layout.
-    const unwatch = watchPaperPages(paper, () => flushSync(measure), () => flushSync(measure))
+    const unwatch = watchPaperPages(paper, () => flushSync(measure), measure)
     window.addEventListener('resize', measure)
     return () => {
       unwatch()

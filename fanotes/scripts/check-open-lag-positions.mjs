@@ -585,35 +585,42 @@ try {
   const compare = (label, file, places) => {
     const base = baseline[file]
     if (!places || !base) { report(label, false, 'no note on screen'); return }
-    // Positions relative to the sheet (a lagged open may restore a different scroll).
-    const dx = places.sheet.x - base.sheet.x
-    const dy = places.sheet.y - base.sheet.y
+    // Everything relative to the sheet's top left corner and in sheet units: a laggy open may restore another
+    // scroll, and a PDF another zoom (the camera, reported below), but nothing may move on the sheet.
+    const scale = base.zoom / places.zoom
+    const x = (value) => Math.round(((value - places.sheet.x) * scale + base.sheet.x) * 10) / 10
+    const y = (value) => Math.round(((value - places.sheet.y) * scale + base.sheet.y) * 10) / 10
+    const size = (value) => Math.round(value * scale * 10) / 10
     const wrong = []
+    if (Math.abs(scale - 1) > 0.002) console.log(`     (${label}: the camera opened at zoom ${places.zoom}, the calm open at ${base.zoom}; compared in sheet units)`)
     // A typed note's sheet is as tall as the editor's estimate of its text, which changes as lines get measured
     // (with or without lag); what sits on it is anchored to its top. A PDF's sheet must match exactly.
-    if (!near(places.sheet.w, base.sheet.w) || (file.endsWith('.pdf') && !near(places.sheet.h, base.sheet.h))) wrong.push(`sheet ${JSON.stringify(places.sheet)} zoom ${places.zoom} vs ${JSON.stringify(base.sheet)} zoom ${base.zoom}`)
+    if (!near(size(places.sheet.w), base.sheet.w) || (file.endsWith('.pdf') && !near(size(places.sheet.h), base.sheet.h))) wrong.push(`sheet ${JSON.stringify(places.sheet)} zoom ${places.zoom} vs ${JSON.stringify(base.sheet)} zoom ${base.zoom}`)
     for (const [id, box] of Object.entries(base.fields)) {
       const now = places.fields[id]
       if (!now) { wrong.push(`text box ${id} missing`); continue }
       if (!now.shown) wrong.push(`text box ${id} hidden`)
-      if (!near(now.x - dx, box.x) || !near(now.y - dy, box.y) || !near(now.w, box.w)) wrong.push(`text box ${id} at ${now.x - dx},${now.y - dy} w${now.w} vs ${box.x},${box.y} w${box.w}`)
+      if (!near(x(now.x), box.x) || !near(y(now.y), box.y) || !near(size(now.w), box.w)) wrong.push(`text box ${id} at ${x(now.x)},${y(now.y)} w${size(now.w)} vs ${box.x},${box.y} w${box.w}`)
     }
     for (const [id, box] of Object.entries(base.links)) {
       const now = places.links[id]
       if (!now) { wrong.push(`note link ${id} missing`); continue }
-      if (!near(now.x - dx, box.x) || !near(now.y - dy, box.y)) wrong.push(`note link ${id} at ${now.x - dx},${now.y - dy} vs ${box.x},${box.y}`)
+      if (!near(x(now.x), box.x) || !near(y(now.y), box.y)) wrong.push(`note link ${id} at ${x(now.x)},${y(now.y)} vs ${box.x},${box.y}`)
     }
     for (const [id, box] of Object.entries(base.pages)) {
       const now = places.pages[id]
-      if (!now || !near(now.x - dx, box.x) || !near(now.y - dy, box.y) || !near(now.w, box.w)) wrong.push(`page ${id} ${JSON.stringify(now)} vs ${JSON.stringify(box)}`)
+      if (!now || !near(x(now.x), box.x) || !near(y(now.y), box.y) || !near(size(now.w), box.w)) wrong.push(`page ${id} ${now ? `${x(now.x)},${y(now.y)} w${size(now.w)}` : 'missing'} vs ${JSON.stringify(box)}`)
     }
-    if (!places.ink) wrong.push('no ink on screen')
+    if (Math.abs(scale - 1) > 0.002) {
+      // The ink is read from a screenshot of the view, so it is compared at the same camera zoom only.
+    } else if (!places.ink) wrong.push('no ink on screen')
     else if (base.ink) {
       const ink = places.ink
       const b = base.ink
-      if (!near(ink.minX - dx, b.minX, 1.5) || !near(ink.maxX - dx, b.maxX, 1.5) || !near(ink.minY - dy, b.minY, 1.5) || !near(ink.maxY - dy, b.maxY, 1.5)
-        || !near(ink.cx - dx, b.cx, 1.5) || !near(ink.cy - dy, b.cy, 1.5)) {
-        wrong.push(`ink ${JSON.stringify({ ...ink, minX: ink.minX - dx, maxX: ink.maxX - dx, minY: ink.minY - dy, maxY: ink.maxY - dy })} vs ${JSON.stringify(b)}`)
+      const moved = { minX: x(ink.minX), maxX: x(ink.maxX), minY: y(ink.minY), maxY: y(ink.maxY), cx: x(ink.cx), cy: y(ink.cy) }
+      if (!near(moved.minX, b.minX, 1.5) || !near(moved.maxX, b.maxX, 1.5) || !near(moved.minY, b.minY, 1.5) || !near(moved.maxY, b.maxY, 1.5)
+        || !near(moved.cx, b.cx, 1.5) || !near(moved.cy, b.cy, 1.5)) {
+        wrong.push(`ink ${JSON.stringify(moved)} vs ${JSON.stringify(b)}`)
       }
     }
     report(label, wrong.length === 0, wrong.join('; '))
