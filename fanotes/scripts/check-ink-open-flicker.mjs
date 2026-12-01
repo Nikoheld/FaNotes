@@ -269,7 +269,10 @@ try {
   const contents = () => Object.fromEntries(Object.keys(notes).map((name) => {
     const parsed = parseFamd(fs.readFileSync(path.join(vault, `${name}.famd`), 'utf8'))
     const payload = parsed.payload ?? {}
-    return [name, JSON.stringify([parsed.markdown, payload.ink, payload.textFields ?? [], payload.noteLinks ?? []])]
+    // A text box or note link without a sheet basis takes the settled sheet's basis (`aspect`) once, where it
+    // is shown; that is not a move. Anything else written on open is.
+    const withoutBasis = (list) => (list ?? []).map(({ aspect: _aspect, updatedAt: _at, ...item }) => item)
+    return [name, JSON.stringify([parsed.markdown, payload.ink, withoutBasis(payload.textFields), withoutBasis(payload.noteLinks)])]
   }))
   let lastTimes = contents()
   const noteWrites = (label) => {
