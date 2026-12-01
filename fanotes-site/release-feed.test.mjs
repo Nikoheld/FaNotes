@@ -52,7 +52,11 @@ test('the feed survives garbage input and caps the list', () => {
   assert.deepEqual(buildReleaseFeed(null), { schemaVersion: 1, releases: [] })
   assert.deepEqual(buildReleaseFeed([null, 5, 'x', { tag_name: 7 }, { tag_name: 'v1.0.0' }]).releases, [])
   const many = Array.from({ length: 150 }, (_, i) => ({ tag_name: `v3.0.${i}`, assets: [{ name: 'FaNotes-update-linux-x64.json', size: 1 }] }))
-  assert.equal(buildReleaseFeed(many).releases.length, 100)
+  assert.equal(buildReleaseFeed(many).releases.length, 101)
+  // A Stable behind a full page of prereleases arrives only as the appended /latest entry and must survive.
+  const page = Array.from({ length: 100 }, (_, i) => ({ tag_name: `v3.1.0-beta.${i + 1}`, prerelease: true, assets: [{ name: 'FaNotes-update-linux-x64-beta.json', size: 1 }] }))
+  const withLatest = buildReleaseFeed([...page, { tag_name: 'v3.0.0', prerelease: false, assets: [{ name: 'FaNotes-update-linux-x64.json', size: 1 }] }])
+  assert.equal(withLatest.releases.at(-1).tag, 'v3.0.0')
   const odd = buildReleaseFeed([{ tag_name: 'v1.0.0', assets: [{ name: 'FaNotes-update-linux-x64.json', size: 'big' }, { name: 'FaNotes-update-linux-x64.json', size: 2 }] }])
   assert.deepEqual(odd.releases[0].assets.map((a) => a.size), [0])
 })

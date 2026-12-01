@@ -8,7 +8,9 @@ import { VERSION_PATTERN } from './releaseVersion.mjs'
  */
 const GITHUB_REPOSITORY = 'Nikoheld/FaNotes'
 const MANIFEST_NAME = /^FaNotes-update-(?:linux|windows)-x64(?:-beta|-nightly)?\.json$/u
-const MAX_RELEASES = 100
+// One GitHub page (100) plus /releases/latest, which loadGithubReleases appends: a Stable that sits behind
+// a long run of prereleases is only in that last entry, so the cap must never cut it off.
+const MAX_RELEASES = 101
 const MAX_MANIFEST_BYTES = 512 * 1024
 
 export const FEED_PATH = '/api/v1/updates/releases'

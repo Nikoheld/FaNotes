@@ -118,7 +118,7 @@ async function main() {
       badSize: mutate((f) => { f.releases[0].assets[0].size = -1 }),
       hugeSize: mutate((f) => { f.releases[0].assets[0].size = 600 * 1024 }),
       duplicateTag: mutate((f) => { f.releases.push(f.releases[0]) }),
-      tooMany: mutate((f) => { f.releases = Array.from({ length: 101 }, (_, i) => ({ tag: `v1.0.${i}`, prerelease: false, assets: [] })) }),
+      tooMany: mutate((f) => { f.releases = Array.from({ length: 102 }, (_, i) => ({ tag: `v1.0.${i}`, prerelease: false, assets: [] })) }),
       notArray: { schemaVersion: 1, releases: {} },
     }
     for (const [name, feed] of Object.entries(bad)) {

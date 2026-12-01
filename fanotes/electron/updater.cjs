@@ -623,7 +623,7 @@ const reduceReleaseList = (releases) => (Array.isArray(releases) ? releases : []
  * the shape pickUpdateRelease reads, which then runs the same checks as for GitHub's own answer.
  */
 const parseReleaseFeed = (feed) => {
-  if (!isPlainObject(feed) || feed.schemaVersion !== 1 || !Array.isArray(feed.releases) || feed.releases.length > 100) {
+  if (!isPlainObject(feed) || feed.schemaVersion !== 1 || !Array.isArray(feed.releases) || feed.releases.length > 101) {
     throw new Error('Die Release-Liste des Update-Servers ist ungültig.')
   }
   const seen = new Set()
