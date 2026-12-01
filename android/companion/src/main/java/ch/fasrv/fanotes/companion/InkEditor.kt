@@ -1,7 +1,6 @@
 package ch.fasrv.fanotes.companion
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.view.GestureDetector
@@ -20,7 +19,6 @@ import ch.fasrv.fanotes.input.fingerMayNavigate
 import ch.fasrv.fanotes.input.tiltDegrees
 import ch.fasrv.fanotes.input.touchPalmState
 import kotlin.math.hypot
-import kotlin.math.max
 
 /** Native phone paper; all stored points use the shared 0–1 contract. */
 class CompanionInkView(context: Context, val session: InkSession, private val onChange: () -> Unit) : View(context) {
@@ -30,6 +28,8 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     var penColor = DEFAULT_PEN_COLOR
     var penWidth = DEFAULT_PEN_WIDTH
     private var camera = InkCamera()
+    /** The camera shown (tests). */
+    internal val shownCamera: InkCamera get() = camera
     private val fingers = LinkedHashMap<Int, Pair<Float, Float>>()
     private var pinchCamera = InkCamera()
     private var pinchSpan = 1f
@@ -43,17 +43,13 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     private var erasing = false
     private var navigating = false
     private var penPointer = -1
-    private var committed: List<InkStroke> = session.document.strokes
-    private var cache: Bitmap? = null
-    private var cacheCamera = InkCamera()
-    private var cacheStrokes: List<InkStroke>? = null
-    private var cacheW = 0
-    private var cacheH = 0
+    /** Committed ink in background-rendered tiles; this view only blits them. */
+    internal val tiles = InkTileCache(onTileReady = { invalidate() })
+    private val painter = InkStrokePainter()
+    private val live = LiveStrokeBuffer()
     private val scroller = OverScroller(context)
     private var velocity: VelocityTracker? = null
     private val paperPaint = Paint().apply { color = 0xFFFCFBF7.toInt() }
-    private val blitPaint = Paint(Paint.FILTER_BITMAP_FLAG)
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private val rulingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD8DDD9.toInt(); strokeWidth = 1f }
     private val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean = true
@@ -61,16 +57,13 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
             if (!readOnly && !panning) return false
             abortFling()
             camera = doubleTapZoom(camera, e.x, e.y, width.toFloat(), height.toFloat(), session.document.sourceWidth, session.document.sourceHeight)
-            dropCache()
             invalidate()
             return true
         }
     })
+    /** A pan or pinch is over: the next frame snaps to the pixel grid and renders the tiles of the new scale. */
     private val settleCache = Runnable {
-        if (!navigating && fingers.size < 2) {
-            dropCache()
-            invalidate()
-        }
+        if (!navigating && fingers.size < 2) invalidate()
     }
 
     init {
@@ -87,26 +80,20 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
             session.document.updatedAt == document.updatedAt
         ) return
         session.replace(document)
-        committed = document.strokes
+        // Another document: none of the old tiles may show, not even as a fallback.
+        tiles.release()
         camera = clampInkCamera(camera, width.toFloat().coerceAtLeast(1f), height.toFloat().coerceAtLeast(1f), document.sourceWidth, document.sourceHeight)
-        dropCache()
         invalidate()
     }
 
     fun syncFromSession() {
-        val strokes = session.document.strokes
         if (drawing || erasing) return
-        if (strokes !== committed) {
-            committed = strokes
-            dropCache()
-            invalidate()
-        }
+        if (session.document.strokes !== tiles.strokes) invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         camera = clampInkCamera(camera, w.toFloat().coerceAtLeast(1f), h.toFloat().coerceAtLeast(1f), session.document.sourceWidth, session.document.sourceHeight)
-        dropCache()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -116,21 +103,39 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         canvas.drawRect(0f, 0f, w, h, paperPaint)
         val doc = session.document
         val scale = displayedScale(w, doc.sourceWidth, camera.zoom)
+        val pinching = fingers.size >= 2
+        if (!navigating && !pinching && scroller.isFinished) snapToPixels(scale)
         canvas.save()
         canvas.translate(-camera.pageX * scale, -camera.pageY * scale)
         canvas.scale(scale, scale)
         drawRuling(canvas, doc, scale)
         canvas.restore()
-        val live = drawing && !erasing
-        val canBlit = !erasing && cacheStrokes === committed && cache != null && !liveRebuildNeeded()
-        if (canBlit) blitCommitted(canvas, scale) else drawCommitted(canvas, scale, w, h)
-        if (live) {
-            canvas.save()
-            canvas.translate(-camera.pageX * scale, -camera.pageY * scale)
-            canvas.scale(scale, scale)
-            drawStroke(canvas, InkStroke(session.livePoints, penWidth, penPointer >= 0, penColor, "handwriting", "fineliner"), doc)
-            canvas.restore()
+        // The strokes and the page size always come from the same document, so a grow mid-stroke never misplaces ink.
+        tiles.setContent(doc.strokes, doc.sourceWidth, doc.sourceHeight, doc.originX, doc.originY, session.lastDelta)
+        tiles.draw(canvas, scale, camera.pageX, camera.pageY, width.coerceAtLeast(1), height.coerceAtLeast(1), settled = !pinching)
+        val pending = tiles.pendingStrokes
+        val showLive = drawing && !erasing
+        if (pending.isEmpty() && !showLive) return
+        canvas.save()
+        canvas.translate(-camera.pageX * scale, -camera.pageY * scale)
+        canvas.scale(scale, scale)
+        // Strokes just committed whose tiles are still being drawn; then the stroke under the pen.
+        for (stroke in pending) painter.draw(canvas, stroke, doc.sourceWidth, doc.sourceHeight)
+        if (showLive) {
+            live.sync(session.livePoints, doc.sourceWidth, doc.sourceHeight, penWidth, penPointer >= 0)
+            painter.drawLive(canvas, live, penColor, penWidth)
         }
+        canvas.restore()
+    }
+
+    /** Moves the camera (by under a pixel) so tiles land on whole pixels and are blitted without resampling. */
+    private fun snapToPixels(scale: Float) {
+        if (scale <= 0f) return
+        val x = kotlin.math.round(camera.pageX * scale) / scale
+        val y = kotlin.math.round(camera.pageY * scale) / scale
+        if (x == camera.pageX && y == camera.pageY) return
+        val doc = session.document
+        camera = clampInkCamera(InkCamera(camera.zoom, x, y), width.toFloat().coerceAtLeast(1f), height.toFloat().coerceAtLeast(1f), doc.sourceWidth, doc.sourceHeight)
     }
 
     override fun computeScroll() {
@@ -274,8 +279,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                 if (erasing) session.endErase() else session.endStroke(StrokeStyle(color = penColor, baseWidth = penWidth, pressureEnabled = stylus), isoNow())
                 drawing = false
                 erasing = false
-                committed = session.document.strokes
-                dropCache()
+                live.clear()
                 onChange()
                 performClick()
             }
@@ -301,51 +305,6 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         if (erasing) { if (session.eraseSamples(listOf(point), 22.0, isoNow())) onChange() } else session.addSample(point)
     }
 
-    private fun drawCommitted(canvas: Canvas, scale: Float, viewW: Float, viewH: Float) {
-        val bmp = ensureCache(viewW, viewH, scale) ?: return
-        canvas.drawBitmap(bmp, 0f, 0f, null)
-    }
-
-    private fun blitCommitted(canvas: Canvas, scale: Float) {
-        val bmp = cache ?: return
-        val oldScale = displayedScale(width.toFloat(), session.document.sourceWidth, cacheCamera.zoom).coerceAtLeast(1e-6f)
-        val ratio = scale / oldScale
-        canvas.save()
-        canvas.translate((cacheCamera.pageX - camera.pageX) * scale, (cacheCamera.pageY - camera.pageY) * scale)
-        canvas.scale(ratio, ratio)
-        canvas.drawBitmap(bmp, 0f, 0f, blitPaint)
-        canvas.restore()
-    }
-
-    private fun ensureCache(viewW: Float, viewH: Float, scale: Float): Bitmap? {
-        val w = viewW.toInt().coerceAtLeast(1)
-        val h = viewH.toInt().coerceAtLeast(1)
-        if (cache != null && cacheStrokes === committed && cacheW == w && cacheH == h &&
-            cacheCamera.zoom == camera.zoom && cacheCamera.pageX == camera.pageX && cacheCamera.pageY == camera.pageY
-        ) return cache
-        val bmp = cache?.takeIf { it.width == w && it.height == h } ?: Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        if (bmp !== cache) {
-            cache?.recycle()
-            cache = bmp
-        }
-        bmp.eraseColor(0)
-        val page = Canvas(bmp)
-        page.translate(-camera.pageX * scale, -camera.pageY * scale)
-        page.scale(scale, scale)
-        val doc = session.document
-        committed.forEach { drawStroke(page, it, doc) }
-        cacheCamera = camera
-        cacheStrokes = committed
-        cacheW = w
-        cacheH = h
-        return bmp
-    }
-
-    private fun liveRebuildNeeded(): Boolean {
-        if (navigating || fingers.size >= 2) return false
-        return cacheCamera.zoom != camera.zoom || hypot(cacheCamera.pageX - camera.pageX, cacheCamera.pageY - camera.pageY) > 0.4f
-    }
-
     private fun drawRuling(canvas: Canvas, doc: InkDocument, scale: Float) {
         val top = camera.pageY.coerceAtLeast(0f)
         val bottom = (camera.pageY + height / scale.coerceAtLeast(1e-6f)).coerceAtMost(doc.sourceHeight.toFloat())
@@ -366,23 +325,6 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         if (doc.paperStyle in listOf("squares", "grid", "millimeter")) {
             var x = (left / step).toInt() * step
             while (x <= right) { canvas.drawLine(x, top, x, bottom, rulingPaint); x += step }
-        }
-    }
-
-    private fun drawStroke(canvas: Canvas, stroke: InkStroke, doc: InkDocument) {
-        // Read from the stroke's arrays (x(i), y(i)): no point object per segment and frame.
-        val count = stroke.pointCount
-        if (count == 0) return
-        strokePaint.color = runCatching { android.graphics.Color.parseColor(stroke.color) }.getOrDefault(0xFF202333.toInt())
-        strokePaint.alpha = ((stroke.opacity ?: 1.0) * 255).toInt().coerceIn(0, 255)
-        for (i in 1 until count) {
-            strokePaint.strokeWidth = pressureWidth(stroke.baseWidth, stroke.pressure(i), stroke.pressureEnabled).toFloat()
-            canvas.drawLine((stroke.x(i - 1) * doc.sourceWidth).toFloat(), (stroke.y(i - 1) * doc.sourceHeight).toFloat(), (stroke.x(i) * doc.sourceWidth).toFloat(), (stroke.y(i) * doc.sourceHeight).toFloat(), strokePaint)
-        }
-        if (count == 1) {
-            strokePaint.style = Paint.Style.FILL
-            canvas.drawCircle((stroke.x(0) * doc.sourceWidth).toFloat(), (stroke.y(0) * doc.sourceHeight).toFloat(), max(1f, stroke.baseWidth.toFloat() / 2), strokePaint)
-            strokePaint.style = Paint.Style.STROKE
         }
     }
 
@@ -451,11 +393,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         session.endErase()
         drawing = false
         erasing = false
-        committed = session.document.strokes
-    }
-
-    private fun dropCache() {
-        cacheStrokes = null
+        live.clear()
     }
 
     private fun scheduleSettle() {
@@ -489,8 +427,7 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         removeCallbacks(settleCache)
-        cache?.recycle()
-        cache = null
+        tiles.release()
         recycleVelocity()
     }
 }
