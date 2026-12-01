@@ -32,4 +32,7 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+    // The note-integrity tests build files past the 32 Mi-char famd cap on purpose; the default 512 MB test
+    // heap left them at the edge and CI failed with OutOfMemoryError on some runs.
+    maxHeapSize = "2g"
 }
