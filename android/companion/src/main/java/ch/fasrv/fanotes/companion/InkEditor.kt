@@ -370,19 +370,18 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     }
 
     private fun drawStroke(canvas: Canvas, stroke: InkStroke, doc: InkDocument) {
-        val points = stroke.points
-        if (points.isEmpty()) return
+        // Read from the stroke's arrays (x(i), y(i)): no point object per segment and frame.
+        val count = stroke.pointCount
+        if (count == 0) return
         strokePaint.color = runCatching { android.graphics.Color.parseColor(stroke.color) }.getOrDefault(0xFF202333.toInt())
         strokePaint.alpha = ((stroke.opacity ?: 1.0) * 255).toInt().coerceIn(0, 255)
-        for (i in 1 until points.size) {
-            val a = points[i - 1]; val b = points[i]
-            strokePaint.strokeWidth = pressureWidth(stroke.baseWidth, b.pressure, stroke.pressureEnabled).toFloat()
-            canvas.drawLine((a.x * doc.sourceWidth).toFloat(), (a.y * doc.sourceHeight).toFloat(), (b.x * doc.sourceWidth).toFloat(), (b.y * doc.sourceHeight).toFloat(), strokePaint)
+        for (i in 1 until count) {
+            strokePaint.strokeWidth = pressureWidth(stroke.baseWidth, stroke.pressure(i), stroke.pressureEnabled).toFloat()
+            canvas.drawLine((stroke.x(i - 1) * doc.sourceWidth).toFloat(), (stroke.y(i - 1) * doc.sourceHeight).toFloat(), (stroke.x(i) * doc.sourceWidth).toFloat(), (stroke.y(i) * doc.sourceHeight).toFloat(), strokePaint)
         }
-        if (points.size == 1) {
-            val point = points.first()
+        if (count == 1) {
             strokePaint.style = Paint.Style.FILL
-            canvas.drawCircle((point.x * doc.sourceWidth).toFloat(), (point.y * doc.sourceHeight).toFloat(), max(1f, stroke.baseWidth.toFloat() / 2), strokePaint)
+            canvas.drawCircle((stroke.x(0) * doc.sourceWidth).toFloat(), (stroke.y(0) * doc.sourceHeight).toFloat(), max(1f, stroke.baseWidth.toFloat() / 2), strokePaint)
             strokePaint.style = Paint.Style.STROKE
         }
     }
