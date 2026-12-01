@@ -658,6 +658,24 @@ class NoteStore(
     fun importImageWorksheet(directory: String, fileName: String, bytes: ByteArray, mime: String): String =
         importWorksheetNote(directory, fileName, bytes, mime, "blank")
 
+    /**
+     * Makes a handwriting note from a picture that stays where it is: a taken note name becomes "name 2".
+     * Returns the new note's path.
+     */
+    fun importUniqueImageWorksheet(directory: String, fileName: String, bytes: ByteArray, mime: String): String {
+        val stem = worksheetTitle(fileName)
+        val extension = extensionOf(fileName)
+        val folder = directory.trim('/')
+        fun taken(name: String): Boolean {
+            val path = if (folder.isEmpty()) "$name.md" else "$folder/$name.md"
+            return io.exists(path) || noteFamilyTaken(path)
+        }
+        var name = stem
+        var index = 2
+        while (taken(name)) { name = "$stem $index"; index += 1 }
+        return importImageWorksheet(directory, name + extension, bytes, mime)
+    }
+
     fun rename(path: String, title: String): String {
         val parent = path.substringBeforeLast('/', "")
         val folder = io.list(parent).any { it.directory && it.path.trim('/') == path.trim('/') }

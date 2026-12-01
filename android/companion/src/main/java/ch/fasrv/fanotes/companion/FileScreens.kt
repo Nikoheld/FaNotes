@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.BrokenImage
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.VideoFile
@@ -85,6 +86,9 @@ fun FileViewerScreen(model: CompanionModel) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             ActionIcon(Icons.AutoMirrored.Outlined.ArrowBack, t(R.string.back)) { model.back() }
             Text(name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            val edit = if (kind != null && kind != NoteKind.STORY) fileEditFor(kind, name) else null
+            // A text file is edited right on this page; a picture or an Office file has an Edit action.
+            if (file != null && kind != null && edit != null && edit != FileEdit.Text) ActionIcon(Icons.Outlined.Edit, if (edit == FileEdit.Image) t(R.string.edit_image_note) else t(R.string.edit_office_pdf)) { model.editFile(context, path, kind) }
             if (file != null && kind != null && kind != NoteKind.STORY) ActionIcon(Icons.AutoMirrored.Outlined.OpenInNew, t(R.string.open_in_another_app)) { openFileInAnotherApp(context, model.graph.root, file) }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -95,9 +99,14 @@ fun FileViewerScreen(model: CompanionModel) {
                 kind == NoteKind.IMAGE -> ImageFileView(file)
                 kind == NoteKind.VIDEO -> VideoFileView(file)
                 kind == NoteKind.AUDIO -> AudioFileView(file, name)
+                kind == NoteKind.FILE && fileEditFor(kind, name) == FileEdit.Text -> TextFileEditorView(model, path, name)
                 kind == NoteKind.FILE -> Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                     Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(16.dp))
+                    if (fileEditFor(kind, name) == FileEdit.Office) {
+                        Button(onClick = { model.editFile(context, path, kind) }) { Text(t(R.string.edit_file)) }
+                        Text(t(R.string.office_edit_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(8.dp))
+                    }
                     Button(onClick = { openFileInAnotherApp(context, model.graph.root, file) }) { Text(t(R.string.open_in_another_app)) }
                 }
                 else -> EmptyState(Icons.Outlined.BrokenImage, t(R.string.file_unavailable), t(R.string.file_unavailable_body))
