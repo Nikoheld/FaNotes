@@ -12,12 +12,24 @@ export function safeName(name, fallback = 'attachment') {
   return (b || fallback).slice(0, 80)
 }
 
+// Several requests (and the owner's own work) fetch into the same clone, so a fetch can lose the race for
+// refs/remotes/origin/main's lock ("cannot lock ref"). Retry a few times before giving up.
+export async function fetchMain(gitDir, { tries = 4, waitMs = 5_000, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  let f
+  for (let i = 1; i <= tries; i++) {
+    f = await run('git', ['-C', gitDir, 'fetch', '-q', 'origin', 'main'], { timeoutMs: 180_000 })
+    if (f.code === 0) return f
+    if (i < tries) await sleep(waitMs * i)
+  }
+  return f
+}
+
 export async function createWorktree(config, id) {
   if (!isSafeId(id)) throw new Error('unsafe request id')
   const dir = path.join(config.worktreeRoot, id)
   fs.mkdirSync(config.worktreeRoot, { recursive: true, mode: 0o700 })
-  const f = await run('git', ['-C', config.repoPath, 'fetch', '-q', 'origin', 'main'], { timeoutMs: 180_000 })
-  if (f.code !== 0) throw new Error('git fetch fehlgeschlagen')
+  const f = await fetchMain(config.repoPath)
+  if (f.code !== 0) throw new Error('git fetch fehlgeschlagen: ' + f.stderr.trim().slice(-200))
   if (!fs.existsSync(dir)) {
     const w = await run('git', ['-C', config.repoPath, 'worktree', 'add', '-B', branchFor(id), dir, 'origin/main'], { timeoutMs: 180_000 })
     if (w.code !== 0) throw new Error('git worktree add fehlgeschlagen: ' + w.stderr.slice(-200))

@@ -10,7 +10,7 @@ import { buildPrompt } from './prompt.mjs'
 import { createThrottle, estimatePercent } from './progress.mjs'
 import { startClaude } from './runner.mjs'
 import { loadJobs, saveJobs, transition } from './state.mjs'
-import { appendNote, branchFor, createWorktree, isSafeId, linkNodeModules, removeWorktree, saveAttachments } from './worktree.mjs'
+import { appendNote, branchFor, createWorktree, fetchMain, isSafeId, linkNodeModules, removeWorktree, saveAttachments } from './worktree.mjs'
 import { ciState, findOpenPr } from './ci.mjs'
 
 const sleepDefault = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -325,9 +325,14 @@ class Job {
     const { config, state: st } = this
     await this.postEvent('Prüft main (tsc und Android-Tests)', { percent: 98 })
     if (config.verify && !config.dryRun) {
-      const f = await run('git', ['-C', this.dir, 'fetch', '-q', 'origin', 'main'], { timeoutMs: 180_000 })
-      const co = f.code === 0 ? await run('git', ['-C', this.dir, 'checkout', '-q', '--detach', 'origin/main']) : f
-      if (co.code !== 0) { await this.fail('Verifikation: main konnte nicht geladen werden'); return false }
+      const f = await fetchMain(this.dir)
+      // --force: build steps may have touched tracked files in this throw-away worktree; the PR is already merged.
+      const co = f.code === 0 ? await run('git', ['-C', this.dir, 'checkout', '-q', '--force', '--detach', 'origin/main']) : f
+      if (co.code !== 0) {
+        this.log.warn(`request ${this.id}: loading main failed: ${this.log.redact(co.stderr.trim().slice(-300))}`)
+        await this.fail('Verifikation: main konnte nicht geladen werden')
+        return false
+      }
       const env = await this.claudeEnv()
       for (const step of this.verifySteps()) {
         const r = await run(step.cmd, step.args, { cwd: path.join(this.dir, step.cwd), env: { ...env, ...step.env }, timeoutMs: 40 * 60_000 })
