@@ -55,8 +55,10 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return
   const url = new URL(request.url)
   if (url.origin !== self.location.origin || url.pathname.startsWith('/api/') || url.pathname.startsWith('/download/')) return
-  // Add-on registry and GitHub API proxies change between app releases, and an explicit no-cache request wants fresh data: never answer these from the cache.
-  if (/\\/addons-(?:registry|api)\\//u.test(url.pathname) || request.cache === 'no-cache' || request.cache === 'no-store' || request.cache === 'reload') return
+  // Add-on registry and GitHub API proxies change between app releases: never answer these from the cache.
+  if (/\\/addons-(?:registry|api)\\//u.test(url.pathname)) return
+  // Pages are network-first already. A reload asks with cache mode no-cache or reload, so this branch
+  // must come before the no-cache rule below, or every reload without network shows the browser's error page.
   if (request.mode === 'navigate') {
     event.respondWith(fetch(request).then((response) => {
       // Only a good page becomes the offline shell; an error page must never replace it.
@@ -66,6 +68,11 @@ self.addEventListener('fetch', (event) => {
       }
       return response
     }).catch(() => caches.match('./index.html')))
+    return
+  }
+  // An explicit no-cache request wants fresh data; without network the cached copy still beats an error.
+  if (request.cache === 'no-cache' || request.cache === 'no-store' || request.cache === 'reload') {
+    event.respondWith(fetch(request).catch((error) => caches.match(request).then((cached) => cached || Promise.reject(error))))
     return
   }
   event.respondWith(caches.match(request).then((cached) => cached || fetch(request).then((response) => {
