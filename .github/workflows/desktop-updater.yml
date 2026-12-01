@@ -17,6 +17,8 @@ on:
       - 'fanotes/electron/settings-sanitize.cjs'
       - 'fanotes/build/installer.nsh'
       - 'fanotes/scripts/check-updater.cjs'
+      - 'fanotes/scripts/check-update-feed.cjs'
+      - 'fanotes-site/release-feed.mjs'
       - 'fanotes/scripts/check-updater-vectors.mjs'
       - 'fanotes/scripts/check-release-publish.mjs'
       - 'fanotes/scripts/release-latest-flag.mjs'
@@ -58,6 +60,7 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: npx tsc -p tsconfig.app.json --noEmit
       - run: node scripts/check-updater.cjs
+      - run: node scripts/check-update-feed.cjs
       - run: node scripts/check-updater-vectors.mjs
       - run: node scripts/check-release-publish.mjs
       - run: node scripts/check-windows-release.cjs

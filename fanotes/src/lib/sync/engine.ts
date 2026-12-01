@@ -137,6 +137,23 @@ const SIDECAR_READ_MAX = 32 * 1024 * 1024
  */
 const PULL_CONCURRENCY = 4
 const PUSH_CONCURRENCY = 6
+/** How many PDF text sidecars are read at once to find the PDF they belong to. */
+export const SIDECAR_READ_CONCURRENCY = 8
+
+/** `task` over all items with at most `limit` running at once; the results keep the order of `items`. `task` must not throw. */
+export const mapLimited = async <T, R>(items: readonly T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> => {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
+    while (next < items.length) {
+      const index = next
+      next += 1
+      results[index] = await task(items[index])
+    }
+  })
+  await Promise.all(workers)
+  return results
+}
 /** File bytes the uploads in flight may hold at once. Each one briefly holds the file, its canonical form and the encrypted copy. */
 const PUSH_BYTE_BUDGET = 32 * 1024 * 1024
 /** The account details (storage use, devices) are fetched again after this long even when nothing here changed. */
@@ -594,21 +611,25 @@ export class SyncEngine {
       return
     }
     const seen = new Map<string, string | null>()
-    for (const entry of scanned) {
-      if (!SIDECAR_PATH.test(entry.path)) continue
-      const key = `${entry.path}\0${entry.size}\0${entry.mtimeMs}`
-      let recorded: string | null | undefined = this.sidecarPaths.get(key)
-      if (recorded === undefined) {
-        recorded = null
-        // The writer allows 4 MiB; read up to SIDECAR_READ_MAX so a large page-text record is still classified.
-        if ((entry.size ?? 0) <= SIDECAR_READ_MAX) {
-          try {
-            const parsed = JSON.parse(new TextDecoder().decode(await this.host.read(entry.path)))
-            if (parsed && typeof parsed.path === 'string') recorded = parsed.path
-          } catch { /* unreadable: held back and listed below */ }
-        }
-      }
-      const value: string | null = recorded ?? null
+    const host = this.host
+    const keyOf = (entry: SyncScanEntry) => `${entry.path}\0${entry.size}\0${entry.mtimeMs}`
+    const sidecars = scanned.filter((entry) => SIDECAR_PATH.test(entry.path))
+    // Sidecars not yet classified are read a few at a time; the results are applied in scan order below.
+    const unread = sidecars.filter((entry) => this.sidecarPaths.get(keyOf(entry)) === undefined)
+    const readRecorded = new Map<SyncScanEntry, string | null>()
+    const reads = await mapLimited(unread, SIDECAR_READ_CONCURRENCY, async (entry): Promise<string | null> => {
+      // The writer allows 4 MiB; read up to SIDECAR_READ_MAX so a large page-text record is still classified.
+      if ((entry.size ?? 0) > SIDECAR_READ_MAX) return null
+      try {
+        const parsed = JSON.parse(new TextDecoder().decode(await host.read(entry.path)))
+        if (parsed && typeof parsed.path === 'string') return parsed.path
+      } catch { /* unreadable: held back and listed below */ }
+      return null
+    })
+    unread.forEach((entry, index) => readRecorded.set(entry, reads[index]))
+    for (const entry of sidecars) {
+      const key = keyOf(entry)
+      const value: string | null = this.sidecarPaths.get(key) ?? readRecorded.get(entry) ?? null
       seen.set(key, value)
       if (value === null) {
         blocked.add(entry.path)

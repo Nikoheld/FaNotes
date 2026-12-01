@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="fanotes-site/public/assets/fanotes.svg" width="96" height="96" alt="FaNotes logo">
+  <img src="docs/brand/fanotes-icon.svg" width="96" height="96" alt="FaNotes logo">
   <h1>FaNotes</h1>
   <p><strong>Handwriting, Markdown and PDFs on one page. Local-first, offline, yours.</strong></p>
 

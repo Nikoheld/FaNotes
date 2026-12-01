@@ -1,6 +1,6 @@
 /** Cache and flood control for the public site. API, notes and downloads are not included. */
 
-export const FAVICON_TARGET = '/assets/fanotes.svg'
+export const FAVICON_TARGET = '/assets/favicon.ico'
 export const PUBLIC_LIMIT = 800
 export const PUBLIC_WINDOW_MS = 10_000
 

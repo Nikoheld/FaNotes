@@ -80,7 +80,7 @@ const hyprlandTheme = require('./hyprland-theme.cjs')
 const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
-const { parseOfficeSource, officeSourceMatches, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
+const { parseOfficeSource, officeSourceMatches, officeSourceNeedsHash, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
 const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
 const { DEFAULT_TABLET_BUTTON_ACTIONS } = require('./tablet-buttons.cjs')
 const { sanitizeSettings: sanitizeStoredSettings } = require('./settings-sanitize.cjs')
@@ -6406,6 +6406,14 @@ function registerIpcHandlers() {
       const { target } = await resolveVaultPath(folder, { allowRoot: true, expected: 'directory', asContent: true })
       names = await fsp.readdir(target)
     } catch { names = [] }
+    // The Office file as it is now: a renamed file (or PDF) is still the same file by content hash, or size and mtime.
+    let current = null
+    try {
+      const { target } = await resolveVaultPath(relativePath, { expected: 'file' })
+      const info = await fsp.lstat(target)
+      if (info.isFile() && !info.isSymbolicLink()) current = { size: info.size, mtimeMs: Math.round(info.mtimeMs), target }
+    } catch { current = null }
+    let hashed = false
     const recordedExists = new Map()
     for (const name of names) {
       if (!isPdfNoteExtension(path.extname(name).toLocaleLowerCase('en-US'))) continue
@@ -6420,8 +6428,22 @@ function registerIpcHandlers() {
         } catch { exists = false }
         recordedExists.set(source.path, exists)
       }
-      if (!officeSourceMatches(source, relativePath, recordedExists.get(source.path))) continue
+      if (current && !hashed && !recordedExists.get(source.path) && officeSourceNeedsHash(source, current)) {
+        hashed = true
+        try {
+          current.sha256 = crypto.createHash('sha256').update(await readRegularFileNoFollow(current.target, officeConvert.MAX_OFFICE_BYTES)).digest('hex')
+        } catch { /* size and mtime decide */ }
+      }
+      if (!officeSourceMatches(source, relativePath, recordedExists.get(source.path), current ?? undefined)) continue
       if (!best || (source.convertedAt ?? '') >= (best.source.convertedAt ?? '')) best = { pdfPath: candidate, source }
+    }
+    if (best && current && best.source.path !== relativePath) {
+      // Found by content, not by path: point the link at the file's current name so the next lookup is exact.
+      const healed = { ...best.source, path: relativePath }
+      try {
+        await mutateFamdCompanion(best.pdfPath, () => ({ payload: { officeSource: healed } }))
+        best = { ...best, source: healed }
+      } catch { /* the lookup still succeeded */ }
     }
     return best
   }
@@ -6504,6 +6526,7 @@ function registerIpcHandlers() {
       return { pdfPath: linked.pdfPath, created: false, changed: officeSourceChanged(linked.source, info), engine: linked.source.engine, fallback: linked.source.engine === 'builtin' }
     }
     let converted
+    let sha256
     if (format.kind === 'image') {
       // The renderer draws the picture into a PDF (it has the browser's image decoders); it is checked like any import.
       const pdf = coerceWorksheetBytes(options.pdf, MAX_PDF_FILE_BYTES)
@@ -6512,6 +6535,7 @@ function registerIpcHandlers() {
     } else {
       // The owner's file is only ever read: the conversion works on a private copy in a temp folder.
       const bytes = await readRegularFileNoFollow(target, officeConvert.MAX_OFFICE_BYTES)
+      sha256 = crypto.createHash('sha256').update(bytes).digest('hex')
       converted = await officeConvert.convertOfficeToPdf({
         bytes,
         kind: format.kind,
@@ -6524,7 +6548,7 @@ function registerIpcHandlers() {
     validateWorksheetBytes(converted.pdf, '.pdf')
     const entry = await writeOfficePdf(relativePath, format, converted.pdf, writeContext)
     assertVaultWriteContext(writeContext.vaultPath, writeContext.vaultGeneration)
-    const source = { path: relativePath, size: info.size, mtimeMs: Math.round(info.mtimeMs), engine: converted.engine, convertedAt: new Date().toISOString() }
+    const source = { path: relativePath, size: info.size, mtimeMs: Math.round(info.mtimeMs), engine: converted.engine, convertedAt: new Date().toISOString(), ...(sha256 ? { sha256 } : {}) }
     try {
       try {
         await mutateFamdCompanion(entry.relativePath, () => ({ payload: { officeSource: source } }))

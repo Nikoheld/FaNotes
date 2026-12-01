@@ -8,5 +8,8 @@
         <item name="android:windowLightNavigationBar">false</item>
         <!-- Android 12+ only; older versions ignore it. -->
         <item name="android:windowSplashScreenBackground" tools:targetApi="31">#191919</item>
+        <!-- The f sits on a paper disc, like the launcher icon. -->
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@drawable/ic_launcher_foreground</item>
+        <item name="android:windowSplashScreenIconBackgroundColor" tools:targetApi="31">@color/brand_paper</item>
     </style>
 </resources>

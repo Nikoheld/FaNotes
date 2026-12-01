@@ -43,7 +43,7 @@ const httpServer = createHttpServer(async (request, response) => {
 await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, hmr: false } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
-const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+const { SyncEngine, mapLimited, SIDECAR_READ_CONCURRENCY } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const { createSyncHost } = require('../electron/sync.cjs')
 
 
@@ -94,6 +94,25 @@ const problems = []
 const check = (label, ok) => { if (!ok) problems.push(label); else console.log(`ok   ${label}`) }
 let excluded = 'Privat'
 try {
+  // mapLimited: the bound holds, the results keep the input order, every item runs once.
+  let running = 0
+  let peak = 0
+  const seenItems = []
+  const items = Array.from({ length: 40 }, (_, index) => index)
+  const mapped = await mapLimited(items, SIDECAR_READ_CONCURRENCY, async (item) => {
+    running += 1; peak = Math.max(peak, running); seenItems.push(item)
+    await new Promise((resolve) => setTimeout(resolve, 1 + ((item * 7) % 5)))
+    running -= 1
+    return item * 2
+  })
+  check('sidecar reads are bounded at 8 at once', SIDECAR_READ_CONCURRENCY === 8 && peak <= 8 && peak > 1)
+  check('mapLimited keeps the result order', mapped.every((value, index) => value === index * 2) && mapped.length === 40)
+  check('mapLimited runs each item once', new Set(seenItems).size === 40 && seenItems.length === 40)
+  check('mapLimited handles empty input', (await mapLimited([], 8, async () => 1)).length === 0)
+} catch (error) {
+  problems.push(`mapLimited crashed: ${error?.stack ?? error}`)
+}
+try {
   put(SECRET, pdfBytes); put(OPEN, pdfBytes)
   const files = [
     [`.fanotes/pdf-ocr/${name(SECRET)}`, record(SECRET)], [`.fanotes/page-text/${name(SECRET)}`, record(SECRET)],
@@ -128,6 +147,24 @@ try {
   put('Privat/spaet.pdf', pdfBytes); put(`.fanotes/page-text/${name('Privat/spaet.pdf')}`, record('Privat/spaet.pdf'))
   await engine.syncNow('manual')
   check('a sidecar written after the exclusion is not uploaded', !(await serverFiles()).has(`.fanotes/page-text/${name('Privat/spaet.pdf')}`))
+
+  // After an exclusion change many new sidecars are classified: at most 8 reads run at once, the outcome is the same.
+  const bulk = Array.from({ length: 30 }, (_, index) => `${index % 2 ? 'Privat' : 'Offen'}/bulk${index}.pdf`)
+  for (const path of bulk) put(`.fanotes/page-text/${name(path)}`, record(path))
+  let sidecarRunning = 0
+  let sidecarPeak = 0
+  const plainRead = host.read.bind(host)
+  host.read = async (path) => {
+    if (!bulk.some((entry) => path.endsWith(name(entry)))) return plainRead(path)
+    sidecarRunning += 1; sidecarPeak = Math.max(sidecarPeak, sidecarRunning)
+    try { await new Promise((resolve) => setTimeout(resolve, 5)); return await plainRead(path) } finally { sidecarRunning -= 1 }
+  }
+  await engine.syncNow('manual')
+  host.read = plainRead
+  present = await serverFiles()
+  check('bulk sidecar classification never reads more than 8 at once', sidecarPeak <= 8 && sidecarPeak > 0)
+  check('bulk sidecars outside excluded folders upload', bulk.filter((path) => path.startsWith('Offen')).every((path) => present.has(`.fanotes/page-text/${name(path)}`)))
+  check('bulk sidecars of excluded folders stay local', bulk.filter((path) => path.startsWith('Privat')).every((path) => !present.has(`.fanotes/page-text/${name(path)}`)))
 
   // Removing the exclusion lets everything sync again; adding another stops further uploads.
   excluded = ''
