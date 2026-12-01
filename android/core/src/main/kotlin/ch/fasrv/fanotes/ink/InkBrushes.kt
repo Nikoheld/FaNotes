@@ -228,15 +228,15 @@ fun pencilGrainSegmentRange(
     // The chain (where the previous segment ended) is all a segment takes from the one before it. Starting one
     // segment early recovers it; that warm-up segment is computed but not emitted.
     val start = if (from > 1) from - 1 else 1
-    var chainX = points[start - 1].x * pageWidth
-    var chainY = points[start - 1].y * pageHeight
+    // Points are read by index (xAt …): a stroke's point view then builds no object per sample.
+    var chainX = points.xAt(start - 1) * pageWidth
+    var chainY = points.yAt(start - 1) * pageHeight
     for (index in start..to) {
         val (offsetX, offsetY) = if (index < from) 0.0 to 0.0 else pencilJitterOffset(textureSeed, index, passIndex, jitter)
-        val previous = points[index - 1]
-        val point = points[index]
-        val pointX = point.x * pageWidth
-        val pointY = point.y * pageHeight
-        val pressure = ((previous.pressure) + point.pressure) / 2.0
+        val pointX = points.xAt(index) * pageWidth
+        val pointY = points.yAt(index) * pageHeight
+        val pointPressure = points.pressureAt(index)
+        val pressure = ((points.pressureAt(index - 1)) + pointPressure) / 2.0
         val width = max(1.0, pressureWidth(baseWidth, pressure, pressureEnabled) * scale) * widthFactor / scale
         val startX = chainX + offsetX
         val startY = chainY + offsetY
@@ -245,13 +245,12 @@ fun pencilGrainSegmentRange(
         var controlX: Double? = null
         var controlY: Double? = null
         if (smoothing > 0.0 && index < points.lastIndex) {
-            val next = points[index + 1]
-            val nextX = next.x * pageWidth
-            val nextY = next.y * pageHeight
+            val nextX = points.xAt(index + 1) * pageWidth
+            val nextY = points.yAt(index + 1) * pageHeight
             val leg = hypot(nextX - pointX, nextY - pointY)
             val nib = min(
                 pageNib(baseWidth, pressure, pressureEnabled, scale),
-                pageNib(baseWidth, (point.pressure + next.pressure) / 2.0, pressureEnabled, scale),
+                pageNib(baseWidth, (pointPressure + points.pressureAt(index + 1)) / 2.0, pressureEnabled, scale),
             )
             val pull = interiorSegmentPull(smoothing, leg, nib)
             endX = pointX + (nextX - pointX) * pull * 0.5
@@ -295,32 +294,28 @@ fun constantWidthStroke(
     scale: Double,
 ): ConstantStroke? {
     if (points.size < 2 || scale <= 0.0) return null
-    val width = segmentBitmapWidth(points[0], points[1], baseWidth, pressureEnabled, widthFactor, scale) / scale
+    val width = segmentBitmapWidth(points.pressureAt(0), points.pressureAt(1), baseWidth, pressureEnabled, widthFactor, scale) / scale
     var end = points.size
     if (end - 1 > 1) {
-        val last = points[end - 1]
-        val before = points[end - 2]
-        val stub = hypot((last.x - before.x) * pageWidth, (last.y - before.y) * pageHeight)
+        val stub = hypot((points.xAt(end - 1) - points.xAt(end - 2)) * pageWidth, (points.yAt(end - 1) - points.yAt(end - 2)) * pageHeight)
         if (stub < width * 0.3) end -= 1
     }
     if (end <= 1) return null
     val commands = ArrayList<StrokeCommand>()
     for (index in 1 until end) {
-        val previous = points[index - 1]
-        val point = points[index]
-        val previousX = previous.x * pageWidth
-        val previousY = previous.y * pageHeight
-        val pointX = point.x * pageWidth
-        val pointY = point.y * pageHeight
+        val previousX = points.xAt(index - 1) * pageWidth
+        val previousY = points.yAt(index - 1) * pageHeight
+        val pointX = points.xAt(index) * pageWidth
+        val pointY = points.yAt(index) * pageHeight
         if (index == 1) commands += StrokeCommand.Move(previousX, previousY)
         if (smoothing > 0.0 && index < end - 1) {
-            val next = points[index + 1]
-            val nextX = next.x * pageWidth
-            val nextY = next.y * pageHeight
+            val nextX = points.xAt(index + 1) * pageWidth
+            val nextY = points.yAt(index + 1) * pageHeight
             val leg = hypot(nextX - pointX, nextY - pointY)
+            val pointPressure = points.pressureAt(index)
             val nib = min(
-                pageNib(baseWidth, (previous.pressure + point.pressure) / 2.0, pressureEnabled, scale),
-                pageNib(baseWidth, (point.pressure + next.pressure) / 2.0, pressureEnabled, scale),
+                pageNib(baseWidth, (points.pressureAt(index - 1) + pointPressure) / 2.0, pressureEnabled, scale),
+                pageNib(baseWidth, (pointPressure + points.pressureAt(index + 1)) / 2.0, pressureEnabled, scale),
             )
             val pull = interiorSegmentPull(smoothing, leg, nib)
             if (pull > 1.0e-4) {
@@ -342,13 +337,13 @@ fun strokeDotRadius(baseWidth: Double, pressure: Double, pressureEnabled: Boolea
 }
 
 private fun segmentBitmapWidth(
-    previous: StrokePoint,
-    point: StrokePoint,
+    previousPressure: Double,
+    pointPressure: Double,
     baseWidth: Double,
     pressureEnabled: Boolean,
     widthFactor: Double,
     scale: Double,
 ): Double {
-    val pressure = (previous.pressure + point.pressure) / 2.0
+    val pressure = (previousPressure + pointPressure) / 2.0
     return max(1.0, pressureWidth(baseWidth, pressure, pressureEnabled) * scale) * widthFactor
 }

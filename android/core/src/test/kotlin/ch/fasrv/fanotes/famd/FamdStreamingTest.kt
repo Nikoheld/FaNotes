@@ -155,6 +155,18 @@ class FamdStreamingTest {
     }
 
     @Test
+    fun aStrokeTooLongForAnyReaderIsRefusedBeforeItIsEncoded() {
+        val document = SyntheticInk.document(strokes = 1, pointsPerStroke = 760_000)
+        val payload = emptyFamdPayload(now)
+        assertFailsWith<FamdTooLargeException> { writeFamdFile("", payload, document, "v2") }
+        assertFailsWith<FamdTooLargeException> { writeFamdFile("", payload, document, "v1") }
+        // Under the cap in points, but past it in v1 chars (300k points of about 130 chars): refused as the payload grows.
+        val wide = SyntheticInk.document(strokes = 3_000, pointsPerStroke = 100)
+        assertFailsWith<FamdTooLargeException> { writeFamdFile("", payload, wide, "v1") }
+        assertTrue(writeFamdFile("", payload, wide, "v2").bytes.size < MAX_FAMD_PAYLOAD_CHARS)
+    }
+
+    @Test
     fun aCorruptFileFailsAsBefore() {
         val text = randomFile(3).let { if (it.contains("fanotes-famd:v2")) it else randomFile(4) }
         assertTrue(text.contains("fanotes-famd:v2"))

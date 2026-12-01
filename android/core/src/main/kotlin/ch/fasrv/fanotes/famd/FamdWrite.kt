@@ -98,6 +98,9 @@ fun writeFamdFile(
                 out.appendBytes(previous, origin.start, origin.end - origin.start)
                 copied++
             } else {
+                // Per-stroke cap: a stroke takes at least 45 chars a point (packed), so one this long never fits.
+                val least = item.pointCount.toLong() * MIN_CHARS_PER_POINT
+                if (least > MAX_FAMD_PAYLOAD_CHARS) throw FamdTooLargeException(least)
                 if (v2) writeStrokeV2(item, out) else writeStrokeV1(item, out)
                 encoded++
             }
@@ -150,6 +153,9 @@ fun inkJsonBytes(document: InkDocument): ByteArray {
 
 /** A placeholder string no note holds: the ink's text goes where it stands. */
 private const val SLOT = "\u0000fanotes-ink-slot-7f3c9e1a\u0000"
+
+/** The fewest payload chars a point takes in any format (v2 packs it into 45). */
+private const val MIN_CHARS_PER_POINT = 45L
 
 private val UNLIMITED = JsonLimits(maxDepth = 64, maxNodes = Int.MAX_VALUE)
 

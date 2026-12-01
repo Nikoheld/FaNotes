@@ -49,6 +49,16 @@ fun tileHits(tile: PageTile, stroke: TileRect, size: Int): Boolean {
  * Sample bounds of a stroke in its 0–1 page space: [minX, minY, maxX, maxY], or null without samples.
  * Cached per stroke, so testing a tile against every stroke stays one box check each.
  */
+/**
+ * [strokeSampleBounds] of a stroke's points from its stored bounds, without walking them (the walk only when a
+ * coordinate is no finite number, where the stored bounds are NaN). The array is the stroke's own: do not change it.
+ */
+fun strokeSampleBounds(stroke: ch.fasrv.fanotes.ink.InkStroke): DoubleArray? {
+    if (stroke.pointCount == 0) return null
+    val box = stroke.bounds()
+    return if (box[0].isNaN()) strokeSampleBounds(stroke.points) else box
+}
+
 fun strokeSampleBounds(points: List<ch.fasrv.fanotes.ink.StrokePoint>): DoubleArray? {
     if (points.isEmpty()) return null
     var left = Double.POSITIVE_INFINITY
@@ -111,7 +121,7 @@ class StrokeBoundsCache {
                 known = java.util.IdentityHashMap<ch.fasrv.fanotes.ink.InkStroke, DoubleArray?>(previous.size - keep)
                 for (old in keep until previous.size) known[previous[old]] = previousBounds[old]
             }
-            table += if (known != null && known.containsKey(stroke)) known[stroke] else strokeSampleBounds(stroke.points)
+            table += if (known != null && known.containsKey(stroke)) known[stroke] else strokeSampleBounds(stroke)
         }
         strokes = next
         bounds = table

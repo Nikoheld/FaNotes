@@ -257,6 +257,14 @@ private class PointsView(val stroke: InkStroke) : AbstractList<StrokePoint>(), R
     }
 }
 
+/**
+ * x, y and pressure of point [index] of a point list without building the point when the list is a stroke's view
+ * ([InkStroke.points]); for the renderers' loops, which read each point several times.
+ */
+fun List<StrokePoint>.xAt(index: Int): Double = if (this is PointsView) stroke.x(index) else this[index].x
+fun List<StrokePoint>.yAt(index: Int): Double = if (this is PointsView) stroke.y(index) else this[index].y
+fun List<StrokePoint>.pressureAt(index: Int): Double = if (this is PointsView) stroke.pressure(index) else this[index].pressure
+
 /** A block for [points]: shared when they are another stroke's unframed view, built otherwise. */
 private fun blockOf(points: List<StrokePoint>): PointBlock {
     if (points is PointsView && points.stroke.frames.isEmpty()) return points.stroke.block
