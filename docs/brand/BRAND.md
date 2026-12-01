@@ -6,6 +6,10 @@ marking what matters, and learning from your own notes.
 
 ![The FaNotes icon on every surface](applied.png)
 
+On a real launcher (Android 15 emulator, Pixel launcher):
+
+![FaNotes in the Pixel app drawer](launcher-emulator.png)
+
 Every copy of the mark comes from one source. Edit [`mark.py`](mark.py) (geometry and colours),
 then regenerate:
 
