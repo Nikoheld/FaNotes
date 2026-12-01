@@ -227,3 +227,43 @@ test('a stale listing is retried only after staleRetryMs while the share stays d
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.equal(loads, afterFirstFailure + 1, 'one retry after the window')
 })
+
+test('a failed lookup with nothing to serve is remembered briefly, then tried again', async () => {
+  let clock = 0
+  let calls = 0
+  let fail = true
+  const cache = createReleaseCache(async () => {
+    calls += 1
+    if (fail) throw new Error('boom')
+    return { v: 1 }
+  }, 60_000, () => clock, { failureTtlMs: 10_000, log: { warn() {} } })
+  await assert.rejects(cache.get('x'), /boom/u)
+  assert.equal(calls, 1)
+  clock = 5_000
+  await Promise.all([1, 2, 3].map(() => assert.rejects(cache.get('x'), /boom/u)))
+  assert.equal(calls, 1, 'no new lookup inside the negative-cache window')
+  clock = 11_000
+  fail = false
+  assert.deepEqual(await cache.get('x'), { v: 1 })
+  assert.equal(calls, 2)
+})
+
+test('a stale snapshot is served for one retry window after a failed refresh, not refreshed on every request', async () => {
+  let clock = 0
+  let calls = 0
+  let fail = false
+  const cache = createReleaseCache(async () => {
+    calls += 1
+    if (fail) throw new Error('outage')
+    return { n: calls }
+  }, 10_000, () => clock, { staleRetryMs: 4_000, log: { warn() {} } })
+  await cache.get('x')
+  fail = true
+  clock = 20_000
+  await cache.get('x')
+  await new Promise((resolve) => setImmediate(resolve))
+  const failed = calls
+  clock = 22_000
+  for (let i = 0; i < 4; i += 1) await cache.get('x')
+  assert.equal(calls, failed)
+})

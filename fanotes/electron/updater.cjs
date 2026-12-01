@@ -80,6 +80,11 @@ const PLATFORM_RELEASES = Object.freeze({
 const UPDATE_API = PLATFORM_RELEASES.linux.api
 const UPDATE_EVENT = 'fanotes:update-state'
 const EXPECTED_KEY_ID = '33006e5c06939bc9'
+// Our own server serves a cached copy of the release list, so one GitHub lookup per server TTL covers every
+// client. The GitHub API stays as the fallback when the server cannot be reached.
+const RELEASE_FEED_URL = `${PRODUCT_ORIGIN}/api/v1/updates/releases`
+const FEED_TAG_PATTERN = /^v[0-9A-Za-z.+-]{1,100}$/u
+const FEED_MANIFEST_NAME = /^FaNotes-update-(?:linux|windows)-x64(?:-beta|-nightly)?\.json$/u
 const SHA256_PATTERN = /^[a-f0-9]{64}$/u
 const MAX_MANIFEST_BYTES = 512 * 1024
 // The GitHub release index is not the manifest. Thirty releases already
@@ -611,6 +616,40 @@ const reduceReleaseList = (releases) => (Array.isArray(releases) ? releases : []
       .slice(0, 16)
       .map((asset) => ({ name: asset.name.slice(0, 120), browser_download_url: asset.browser_download_url.slice(0, 400) })),
   }))
+
+/**
+ * Validates the server's release list as strictly as the GitHub list is used: unknown shapes are refused,
+ * and every manifest URL must be the exact canonical GitHub release URL for its tag and name. The result has
+ * the shape pickUpdateRelease reads, which then runs the same checks as for GitHub's own answer.
+ */
+const parseReleaseFeed = (feed) => {
+  if (!isPlainObject(feed) || feed.schemaVersion !== 1 || !Array.isArray(feed.releases) || feed.releases.length > 100) {
+    throw new Error('Die Release-Liste des Update-Servers ist ungültig.')
+  }
+  const seen = new Set()
+  return feed.releases.map((item) => {
+    if (!isPlainObject(item) || typeof item.tag !== 'string' || !FEED_TAG_PATTERN.test(item.tag) || typeof item.prerelease !== 'boolean') {
+      throw new Error('Die Release-Liste des Update-Servers ist ungültig.')
+    }
+    const version = item.tag.slice(1)
+    if (!VERSION_PATTERN.test(version) || seen.has(item.tag) || !Array.isArray(item.assets) || item.assets.length > 16) {
+      throw new Error('Die Release-Liste des Update-Servers ist ungültig.')
+    }
+    seen.add(item.tag)
+    return {
+      tag_name: item.tag,
+      draft: false,
+      assets: item.assets.map((asset) => {
+        if (
+          !isPlainObject(asset) || typeof asset.name !== 'string' || !FEED_MANIFEST_NAME.test(asset.name) ||
+          !Number.isSafeInteger(asset.size) || asset.size < 0 || asset.size > MAX_MANIFEST_BYTES ||
+          asset.url !== githubReleaseAssetUrl(version, asset.name)
+        ) throw new Error('Die Release-Liste des Update-Servers ist ungültig.')
+        return { name: asset.name, browser_download_url: asset.url }
+      }),
+    }
+  })
+}
 
 const strictBase64 = (value) => {
   if (typeof value !== 'string' || value.length < 64 || value.length > 256 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(value)) return null
@@ -1453,6 +1492,13 @@ function createUpdateManager({
     return releases
   }
 
+  /** The release list from our own server (one cached GitHub lookup for everybody). Never follows redirects. */
+  const fetchReleaseFeed = async (headers, signal) => {
+    const response = await fetchImpl(RELEASE_FEED_URL, { headers: { ...headers, Accept: 'application/json' }, signal, redirect: 'manual' })
+    const feed = await readJsonResponse(response, RELEASE_FEED_URL, 'Der Update-Server hat keine gültige Release-Liste geliefert.', MAX_RELEASE_LIST_BYTES)
+    return parseReleaseFeed(feed)
+  }
+
   const rememberHighestVersion = async (channel, version) => {
     const previous = highestSeenVersions[channel]
     if (previous && compareVersions(version, previous) <= 0) return
@@ -1644,7 +1690,14 @@ function createUpdateManager({
       const releases = []
       let listError = null
       let anyListed = false
-      for (const url of [listUrl, latestUrl]) {
+      try {
+        releases.push(...await fetchReleaseFeed(headers, controller.signal))
+        anyListed = true
+      } catch (error) {
+        if (controller.signal.aborted) throw error
+        // Server unreachable or its answer refused: ask GitHub directly, as older versions always do.
+      }
+      for (const url of anyListed ? [] : [listUrl, latestUrl]) {
         try {
           releases.push(...await fetchReleaseList(url, headers, controller.signal))
           anyListed = true
@@ -2644,6 +2697,8 @@ module.exports = {
   reduceReleaseList,
   PLATFORM_RELEASES,
   UPDATE_API,
+  RELEASE_FEED_URL,
+  parseReleaseFeed,
   UPDATE_EVENT,
   WINDOWS_DELTA_HELPER,
   WINDOWS_INSTALLER_ARGS,
