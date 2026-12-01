@@ -43,6 +43,15 @@ class SyncService : Service() {
         return START_STICKY
     }
 
+    /**
+     * Android 15+ gives a dataSync foreground service six hours per day. Past that the system calls this, and
+     * a service that keeps running crashes the app. Stopping only ends the background service: sync still runs
+     * while the app is open, and the next app start starts the service again.
+     */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopSelf()
+    }
+
     override fun onDestroy() {
         callback?.let { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) }
         super.onDestroy()
