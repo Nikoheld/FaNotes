@@ -12,6 +12,8 @@ const PAGES = [
   { file: 'index.html', url: `${ORIGIN}/` },
   { file: 'kantiplus/datenschutz/index.html', url: `${ORIGIN}/kantiplus/datenschutz/` },
   { file: 'kantiplus/konto-loeschen/index.html', url: `${ORIGIN}/kantiplus/konto-loeschen/` },
+  { file: 'privacy/index.html', url: `${ORIGIN}/privacy/` },
+  { file: 'delete-account/index.html', url: `${ORIGIN}/delete-account/` },
 ]
 const meta = (html, attr, name) => {
   const m = new RegExp(`<meta\\s+${attr}="${name}"\\s+content="([^"]*)"\\s*/?>`, 'u').exec(html)
@@ -61,7 +63,7 @@ test('JSON-LD parses and describes the right entities', () => {
   assert.equal(org.name, 'FaStudios')
   assert.ok(existsSync(fileForUrl(org.logo.url)))
   assert.equal(home.find((n) => n['@type'] === 'SoftwareApplication').offers.price, '0')
-  for (const file of PAGES.slice(1).map((p) => p.file)) {
+  for (const file of PAGES.slice(1).map((p) => p.file).filter((name) => name.startsWith('kantiplus/'))) {
     const [page] = blocks(file)
     assert.equal(page['@type'], 'WebPage')
     assert.equal(page.about['@type'], 'MobileApplication')
