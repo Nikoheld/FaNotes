@@ -34,6 +34,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -93,6 +95,15 @@ interface PdfPageSource {
     val turns: List<Int> get() = emptyList()
 
     /**
+     * False while some page sizes in [aspects] are still estimates (a long document opens before every page was
+     * measured, see [LazyPageSizes]). Ink is placed only on a complete layout.
+     */
+    val aspectsComplete: Boolean get() = true
+
+    /** Measures the pages not measured yet, calling [onBatch] after each batch (and once the turns are read). */
+    suspend fun loadAllAspects(onBatch: () -> Unit) {}
+
+    /**
      * Renders page [index] turned by [turn] degrees (clockwise) after drawing, [widthPx] wide once turned: how the
      * desktop shows a page in a note whose ink is in the legacy frame (the page without its own /Rotate).
      */
@@ -104,6 +115,7 @@ interface PdfPageSource {
         val drawn = render(index, drawWidth, words, mark)
         val matrix = android.graphics.Matrix().apply { postRotate(turn.toFloat()) }
         val turned = Bitmap.createBitmap(drawn.bitmap, 0, 0, drawn.bitmap.width, drawn.bitmap.height, matrix, true)
+        if (turned !== drawn.bitmap) PdfBitmapPool.offer(drawn.bitmap)
         return PdfPageRender(turned, drawn.matches)
     }
 }
@@ -128,19 +140,45 @@ private class RendererPageSource(
     override val id: String,
     private val descriptor: ParcelFileDescriptor,
     private val renderer: PdfRenderer,
-    override val aspects: List<Float>,
-    override val turns: List<Int> = emptyList(),
+    private val sizes: LazyPageSizes,
+    turns: List<Int>,
+    /** The file, when its page turns are still to be read in [loadAllAspects]. */
+    private val turnFile: File?,
 ) : PdfPageSource, AutoCloseable {
     private val lock = Mutex()
     private var closed = false
+    @Volatile private var knownTurns: List<Int> = turns
+
+    override val aspects: List<Float> get() = sizes.aspects
+    override val turns: List<Int> get() = knownTurns
+    override val aspectsComplete: Boolean get() = sizes.complete && turnFile == null || sizes.complete && turnsRead
+    @Volatile private var turnsRead = false
+
+    override suspend fun loadAllAspects(onBatch: () -> Unit) {
+        sizes.loadAll(onBatch) { index -> withContext(Dispatchers.IO) { lock.withLock {
+            if (closed) throw CancellationException("The document was closed")
+            renderer.openPage(index).use { page -> page.height.toFloat() / page.width.coerceAtLeast(1) }
+        } } }
+        val file = turnFile
+        if (file != null && !turnsRead) {
+            knownTurns = withContext(Dispatchers.IO) {
+                ch.fasrv.fanotes.desk.pdfPageTurns(file.readBytes())?.takeIf { it.size == renderer.pageCount }?.take(sizes.count)
+            }.orEmpty()
+            turnsRead = true
+            onBatch()
+        }
+    }
 
     override suspend fun render(index: Int, widthPx: Int, words: List<String>, mark: Int): PdfPageRender = withContext(Dispatchers.IO) {
         lock.withLock {
             if (closed) throw CancellationException("The document was closed")
+            // A page scrolled away while it waited for the renderer is not drawn at all.
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
             renderer.openPage(index).use { page ->
+                sizes.learn(index, page.height.toFloat() / page.width.coerceAtLeast(1))
                 val width = widthPx.coerceAtLeast(1)
                 val height = (width.toLong() * page.height / page.width.coerceAtLeast(1)).toInt().coerceAtLeast(1)
-                val image = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val image = PdfBitmapPool.obtain(width, height) ?: Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                 image.eraseColor(android.graphics.Color.WHITE)
                 page.render(image, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                 var found = -1
@@ -186,16 +224,17 @@ suspend fun openPdfPageSource(file: File, password: String = ""): PdfOpenResult 
         }
         val count = renderer.pageCount.coerceAtMost(PDF_READER_PAGE_CAP)
         if (count <= 0) throw IllegalStateException("The document has no pages")
-        val aspects = ArrayList<Float>(count)
-        for (index in 0 until count) {
-            aspects += renderer.openPage(index).use { page -> page.height.toFloat() / page.width.coerceAtLeast(1) }
-        }
+        val pdf = renderer
+        // A short document is measured whole, as always; a long one only its first page, the rest in the background.
+        val eager = count <= PDF_EAGER_SIZE_PAGES
+        val sizes = LazyPageSizes(count, if (eager) count else 1) { index -> pdf.openPage(index).use { page -> page.height.toFloat() / page.width.coerceAtLeast(1) } }
         val id = "${file.path}:${file.lastModified()}:${file.length()}"
         // PdfRenderer draws turned pages turned but never says by how much; the file does (see pdfPageTurns).
-        val turns = if (file.length() in 1..PDF_TURN_SCAN_LIMIT) {
+        val scanTurns = file.length() in 1..PDF_TURN_SCAN_LIMIT
+        val turns = if (scanTurns && eager) {
             ch.fasrv.fanotes.desk.pdfPageTurns(file.readBytes())?.takeIf { it.size == renderer.pageCount }?.take(count)
         } else null
-        PdfOpenResult.Ready(RendererPageSource(id, descriptor, renderer, aspects, turns.orEmpty()))
+        PdfOpenResult.Ready(RendererPageSource(id, descriptor, renderer, sizes, turns.orEmpty(), if (scanTurns && !eager) file else null))
     } catch (cancelled: CancellationException) {
         runCatching { renderer?.close() }; runCatching { descriptor?.close() }
         throw cancelled
@@ -209,14 +248,139 @@ suspend fun openPdfPageSource(file: File, password: String = ""): PdfOpenResult 
     }
 }
 
-/** Rendered pages, bounded by their size in bytes. Evicted bitmaps are left to the garbage collector: one may still be on screen. */
+/**
+ * Rendered pages, bounded by their size in bytes: an eighth of the app's actual heap ([Runtime.maxMemory]), at least
+ * 8 MB. An evicted bitmap goes to [PdfBitmapPool], which reuses it once no page view shows it any more.
+ */
 object PdfPageCache {
-    private val cache = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 8).coerceIn(8L * 1024 * 1024, Int.MAX_VALUE.toLong()).toInt()) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount.coerceAtLeast(1)
+    val budgetBytes: Int = (Runtime.getRuntime().maxMemory() / 8).coerceIn(8L * 1024 * 1024, Int.MAX_VALUE.toLong()).toInt()
+    private val cache = object : LruCache<String, Bitmap>(budgetBytes) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
+            if (oldValue !== newValue) PdfBitmapPool.evicted(oldValue)
+        }
     }
     fun get(key: String): Bitmap? = cache.get(key)
     fun put(key: String, bitmap: Bitmap) { cache.put(key, bitmap) }
+    fun contains(key: String): Boolean = cache.get(key) != null
     fun clear() = cache.evictAll()
+    /** Bytes the cached pages hold (tests and diagnostics). */
+    val heldBytes: Int get() = cache.size()
+}
+
+/**
+ * Page bitmaps no longer cached and no longer shown, kept for the next page render (reconfigured to its size). A
+ * bitmap a page view still shows is never reused or recycled; it comes here when that view lets go of it.
+ */
+object PdfBitmapPool {
+    private val lock = Any()
+    private val shown = java.util.IdentityHashMap<Bitmap, Int>()
+    private val evictedWhileShown = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Bitmap, Boolean>())
+    private val free = ArrayDeque<Bitmap>()
+    private var freeBytes = 0L
+    private val capBytes: Long get() = (Runtime.getRuntime().maxMemory() / 32).coerceIn(4L * 1024 * 1024, 48L * 1024 * 1024)
+
+    /** Counts reused bitmaps (tests and diagnostics). */
+    @Volatile var reused = 0
+        private set
+
+    fun retain(bitmap: Bitmap) = synchronized(lock) { shown[bitmap] = (shown[bitmap] ?: 0) + 1 }
+
+    fun release(bitmap: Bitmap) {
+        val offer = synchronized(lock) {
+            val count = (shown[bitmap] ?: 1) - 1
+            if (count > 0) { shown[bitmap] = count; false } else { shown.remove(bitmap); evictedWhileShown.remove(bitmap) }
+        }
+        if (offer) offer(bitmap)
+    }
+
+    /** [bitmap] left the cache: reused now, or once the page view showing it lets go. */
+    fun evicted(bitmap: Bitmap) {
+        val now = synchronized(lock) { if (bitmap in shown) { evictedWhileShown += bitmap; false } else true }
+        if (now) offer(bitmap)
+    }
+
+    /** A bitmap nobody shows or caches any more (a rendered page turned into another bitmap, say). */
+    fun offer(bitmap: Bitmap) {
+        if (bitmap.isRecycled || !bitmap.isMutable) return
+        val keep = synchronized(lock) {
+            if (bitmap in shown || free.any { it === bitmap }) return
+            val bytes = bitmap.allocationByteCount.toLong()
+            if (freeBytes + bytes <= capBytes) { free.addLast(bitmap); freeBytes += bytes; true } else false
+        }
+        if (!keep) bitmap.recycle()
+    }
+
+    /** A free bitmap reconfigured to [width] x [height] ARGB_8888, or null when none is large enough. */
+    fun obtain(width: Int, height: Int): Bitmap? {
+        val needed = width.toLong() * height * 4
+        val bitmap = synchronized(lock) {
+            val found = free.firstOrNull { it.allocationByteCount >= needed && it.allocationByteCount <= needed * 2 } ?: return null
+            free.remove(found)
+            freeBytes -= found.allocationByteCount
+            found
+        }
+        return try {
+            bitmap.reconfigure(width, height, Bitmap.Config.ARGB_8888)
+            reused += 1
+            bitmap
+        } catch (_: IllegalArgumentException) { null }
+    }
+
+    fun clear() = synchronized(lock) { free.clear(); freeBytes = 0 }
+}
+
+/** Pages a document may have to be measured whole when it opens; a longer one opens on its first page. */
+const val PDF_EAGER_SIZE_PAGES = 64
+
+/**
+ * Page sizes of a document that may open before every page was measured. [aspects] holds the measured sizes and,
+ * for a page not measured yet, the first page's size as an estimate; a render or [loadAll] replaces the estimate.
+ */
+class LazyPageSizes(val count: Int, measureNow: Int, private val measure: (Int) -> Float) {
+    private val known = FloatArray(count) { Float.NaN }
+    @Volatile private var snapshot: List<Float> = emptyList()
+    @Volatile var measured = 0
+        private set
+
+    init {
+        for (index in 0 until measureNow.coerceIn(0, count)) learn(index, measure(index))
+        publish()
+    }
+
+    val complete: Boolean get() = measured >= count
+
+    val aspects: List<Float> get() = snapshot
+
+    /** Records the size of page [index] (a render measures it anyway). */
+    fun learn(index: Int, aspect: Float) {
+        if (index !in 0 until count || !aspect.isFinite() || aspect <= 0f) return
+        synchronized(known) {
+            if (known[index].isNaN()) measured += 1
+            known[index] = aspect
+        }
+    }
+
+    private fun publish() {
+        synchronized(known) {
+            val estimate = known.firstOrNull { !it.isNaN() } ?: 1.414f
+            snapshot = List(count) { val value = known[it]; if (value.isNaN()) estimate else value }
+        }
+    }
+
+    /** Measures every page not known yet, [BATCH] at a time with [read], publishing after each batch. */
+    suspend fun loadAll(onBatch: () -> Unit, read: suspend (Int) -> Float) {
+        var index = 0
+        while (index < count) {
+            val end = minOf(count, index + BATCH)
+            for (page in index until end) if (synchronized(known) { known[page].isNaN() }) learn(page, read(page))
+            publish()
+            onBatch()
+            index = end
+        }
+    }
+
+    companion object { const val BATCH = 32 }
 }
 
 /**
@@ -282,9 +446,36 @@ fun PdfReaderContent(source: PdfPageSource, startPage: Int = 0, query: String = 
         android.graphics.Color.argb((it.alpha * 255).toInt(), (it.red * 255).toInt(), (it.green * 255).toInt(), (it.blue * 255).toInt())
     }
     val frameKey = payload?.double("pdfFrame")
-    val layout = remember(source.id, ink?.updatedAt, ink?.strokes?.size, ink?.sourceWidth, ink?.sourceHeight, frameKey, payload != null) { pdfReaderLayout(source, ink, payload) }
+    // A long document opens before every page was measured; the sizes come in batches in the background, and the
+    // ink is laid out only once every page size is known (until then the pages show without it).
+    var sizesVersion by remember(source.id) { mutableIntStateOf(0) }
+    LaunchedEffect(source.id) { if (!source.aspectsComplete) source.loadAllAspects { sizesVersion += 1 } }
+    val sizesComplete = sizesVersion >= 0 && source.aspectsComplete
+    val layout = remember(source.id, sizesVersion, ink?.updatedAt, ink?.strokes?.size, ink?.sourceWidth, ink?.sourceHeight, frameKey, payload != null) {
+        pdfReaderLayout(source, ink.takeIf { sizesComplete }, payload)
+    }
     val inkPages = layout.inkPages
     val inkKey = if (inkPages == null) "-" else "${ink?.updatedAt}:${ink?.strokes?.size}"
+    // Neighbours of the pages on screen are rendered ahead into the cache (one page above and below).
+    val words0 = words
+    LaunchedEffect(source.id, listState, layout, inkKey, words0, zoom.zoom) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } to listState.layoutInfo.viewportSize.width }
+            .collectLatest { (visible, viewportW) ->
+                if (visible.isEmpty() || viewportW <= 0) return@collectLatest
+                delay(120)
+                val wanted = listOf(visible.first() - 1, visible.last() + 1).filter { it in layout.aspects.indices && it !in visible }
+                for (index in wanted) {
+                    val aspect = layout.aspects.getOrElse(index) { 1.414f }
+                    val target = pdfRenderTarget(viewportW * zoom.zoom, zoom.zoom, aspect)
+                    val key = pdfPageKey(source.id, index, target, pdfPageFlavor(words0, inkKey, layout.turns.getOrElse(index) { 0 }))
+                    if (PdfPageCache.contains(key)) continue
+                    val rendered = try {
+                        renderPdfPage(source, index, target, words0, markColor, ink, inkPages?.getOrNull(index), layout.turns.getOrElse(index) { 0 })
+                    } catch (cancelled: CancellationException) { throw cancelled } catch (_: Throwable) { null } ?: continue
+                    PdfPageCache.put(key, rendered.bitmap)
+                }
+            }
+    }
     var startMatches by remember(source.id, query) { mutableStateOf<Int?>(null) }
     Column(modifier.fillMaxSize()) {
         // The exact spot of a hit cannot always be marked: without the text layer, or when the words are not found there.
@@ -292,7 +483,7 @@ fun PdfReaderContent(source: PdfPageSource, startPage: Int = 0, query: String = 
             Text(t(R.string.doc_highlight_unavailable), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Space.page, vertical = 4.dp))
         }
         ZoomablePages(layout.aspects, Modifier.weight(1f).fillMaxWidth().background(LocalCompanionSemantics.current.sunken), zoom, listState) { index, widthPx, _ ->
-            PdfPageView(source, index, widthPx, words, markColor, ink, inkPages?.getOrNull(index), inkKey, layout.aspects.getOrElse(index) { 1.414f }, layout.turns.getOrElse(index) { 0 }) { matches -> if (index == first) startMatches = matches }
+            PdfPageView(source, index, widthPx, words, markColor, ink, inkPages?.getOrNull(index), inkKey, layout.aspects.getOrElse(index) { 1.414f }, layout.turns.getOrElse(index) { 0 }, zoom.zoom) { matches -> if (index == first) startMatches = matches }
         }
     }
 }
@@ -309,22 +500,19 @@ private fun PdfPageView(
     inkKey: String,
     aspect: Float,
     turn: Int,
+    zoom: Float,
     onMatches: (Int) -> Unit,
 ) {
-    val target = ReaderZoomMath.renderWidth(widthPx.toFloat(), aspect)
-    val flavor = "${words.joinToString(",")}:$inkKey:$turn"
-    fun key(width: Int) = "${source.id}:$index:$width:$flavor"
+    val target = pdfRenderTarget(widthPx.toFloat(), zoom, aspect)
+    val flavor = pdfPageFlavor(words, inkKey, turn)
+    fun key(width: Int) = pdfPageKey(source.id, index, width, flavor)
     var shown by remember(source.id, index) { mutableStateOf(PdfPageCache.get(key(target))) }
     var failed by remember(source.id, index) { mutableStateOf(false) }
     LaunchedEffect(source.id, index, target, flavor) {
         PdfPageCache.get(key(target))?.let { shown = it; failed = false; return@LaunchedEffect }
         // A zoom change settles first; the older bitmap stays on screen meanwhile.
         if (shown != null) delay(250)
-        suspend fun draw(width: Int): PdfPageRender {
-            val rendered = source.renderTurned(index, width, words, mark, turn)
-            if (ink != null && inkPage != null) drawInkOnPdfPage(rendered.bitmap, ink, inkPage)
-            return rendered
-        }
+        suspend fun draw(width: Int): PdfPageRender = renderPdfPage(source, index, width, words, mark, ink, inkPage, turn)
         var result: PdfPageRender? = null
         try {
             result = draw(target)
@@ -333,6 +521,7 @@ private fun PdfPageView(
         } catch (_: OutOfMemoryError) {
             // Free what the cache holds, then try once more at half the width.
             PdfPageCache.clear()
+            PdfBitmapPool.clear()
             result = try { draw((target / 2).coerceAtLeast(1)) } catch (cancelled: CancellationException) { throw cancelled } catch (_: Throwable) { null }
         } catch (_: Throwable) {
             result = null
@@ -344,6 +533,11 @@ private fun PdfPageView(
         onMatches(result.matches)
     }
     val image = shown
+    // While this view shows the bitmap, the pool never reuses or recycles it (even after the cache evicted it).
+    if (image != null) DisposableEffect(image) {
+        PdfBitmapPool.retain(image)
+        onDispose { PdfBitmapPool.release(image) }
+    }
     Box(Modifier.fillMaxSize().background(Color.White), contentAlignment = Alignment.Center) {
         if (image != null) {
             val bitmap = remember(image) { image.asImageBitmap() }
@@ -352,4 +546,36 @@ private fun PdfPageView(
             Text(t(R.string.pdf_page_unavailable, index + 1), style = MaterialTheme.typography.bodyMedium, color = Color(0xFF55596B), modifier = Modifier.padding(16.dp))
         }
     }
+}
+
+/** Zoom levels a page is rendered at: a zoom between two renders at the next one up, so close zooms share pages. */
+private val PDF_ZOOM_BUCKETS = floatArrayOf(1f, 1.25f, 1.5f, 2f, 2.5f, 3f, 4f, 5f)
+
+/**
+ * The width page bitmaps are rendered at for a page shown [shownWidth] px wide at [zoom]: the width at the next zoom
+ * bucket up (never narrower than shown), capped like [ReaderZoomMath.renderWidth].
+ */
+fun pdfRenderTarget(shownWidth: Float, zoom: Float, aspect: Float): Int {
+    val z = ReaderZoomMath.clamp(zoom)
+    val bucket = PDF_ZOOM_BUCKETS.firstOrNull { it >= z - 1e-3f } ?: ReaderZoomMath.MAX
+    return ReaderZoomMath.renderWidth(kotlin.math.max(shownWidth, shownWidth / z * bucket), aspect)
+}
+
+internal fun pdfPageFlavor(words: List<String>, inkKey: String, turn: Int) = "${words.joinToString(",")}:$inkKey:$turn"
+
+internal fun pdfPageKey(sourceId: String, index: Int, width: Int, flavor: String) = "$sourceId:$index:$width:$flavor"
+
+/** Page [index] at [width] px with the search marks and, when laid out, the ink over it. Cancellable before the ink. */
+internal suspend fun renderPdfPage(source: PdfPageSource, index: Int, width: Int, words: List<String>, mark: Int, ink: InkDocument?, inkPage: ch.fasrv.fanotes.ink.PdfInkPage?, turn: Int): PdfPageRender {
+    val rendered = source.renderTurned(index, width, words, mark, turn)
+    if (ink != null && inkPage != null) {
+        try {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        } catch (cancelled: CancellationException) {
+            PdfBitmapPool.offer(rendered.bitmap)
+            throw cancelled
+        }
+        withContext(Dispatchers.Default) { drawInkOnPdfPage(rendered.bitmap, ink, inkPage) }
+    }
+    return rendered
 }

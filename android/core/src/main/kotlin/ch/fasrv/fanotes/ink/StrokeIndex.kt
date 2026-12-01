@@ -3,7 +3,6 @@ package ch.fasrv.fanotes.ink
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * A uniform grid over the strokes of one stroke list, in page px of a [pageWidth] × [pageHeight] page. Each stroke is
@@ -11,8 +10,8 @@ import kotlin.math.min
  * (a tile, the viewport, a PDF page, the eraser's sweep) reads only the strokes filed near it instead of every stroke.
  *
  * Built once per stroke list (immutable, thread-safe to query). A stroke whose bounds are unknown (a coordinate that
- * is no finite number) has its finite points walked once; one with no finite point is returned by every query, so
- * the caller's own exact test decides, as it did without the index.
+ * is no finite number) is returned by every query, so the caller's own exact test decides, as it did without the
+ * index; a stroke without points is never returned.
  *
  * Queries return list indices in ascending order (the drawing order), each once, and only for strokes whose padded box
  * overlaps the region; callers that need an exact test still apply it.
@@ -104,9 +103,14 @@ class StrokeGrid private constructor(
             val everywhere = ArrayList<Int>()
             for (index in strokes.indices) {
                 val stroke = strokes[index]
-                val box = finiteBounds(stroke)
                 val at = index * 4
-                if (box == null) {
+                if (stroke.pointCount == 0) {
+                    boxes[at] = Double.NaN; boxes[at + 1] = Double.NaN; boxes[at + 2] = Double.NaN; boxes[at + 3] = Double.NaN
+                    span[at] = -1
+                    continue
+                }
+                val box = stroke.bounds()
+                if (box.any { !it.isFinite() }) {
                     boxes[at] = Double.NaN; boxes[at + 1] = Double.NaN; boxes[at + 2] = Double.NaN; boxes[at + 3] = Double.NaN
                     span[at] = -1
                     everywhere += index
@@ -139,25 +143,6 @@ class StrokeGrid private constructor(
             return StrokeGrid(strokes, width, height, cell, cols, rows, cells, boxes, everywhere.toIntArray())
         }
 
-        /** The stroke's bounds (0–1) over its finite points; null when it has none. */
-        private fun finiteBounds(stroke: InkStroke): DoubleArray? {
-            if (stroke.pointCount == 0) return null
-            val box = stroke.bounds()
-            if (!box[0].isNaN() && !box[1].isNaN() && !box[2].isNaN() && !box[3].isNaN() &&
-                !box[0].isInfinite() && !box[1].isInfinite() && !box[2].isInfinite() && !box[3].isInfinite()
-            ) return box
-            var left = Double.POSITIVE_INFINITY
-            var top = Double.POSITIVE_INFINITY
-            var right = Double.NEGATIVE_INFINITY
-            var bottom = Double.NEGATIVE_INFINITY
-            for (i in 0 until stroke.pointCount) {
-                val x = stroke.x(i)
-                val y = stroke.y(i)
-                if (!x.isFinite() || !y.isFinite()) continue
-                left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y)
-            }
-            return if (left <= right && top <= bottom) doubleArrayOf(left, top, right, bottom) else null
-        }
     }
 }
 

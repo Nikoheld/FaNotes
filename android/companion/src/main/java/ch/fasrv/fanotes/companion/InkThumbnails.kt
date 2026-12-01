@@ -8,6 +8,7 @@ import android.util.LruCache
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.PdfInkPage
+import ch.fasrv.fanotes.ink.StrokeGrid
 import ch.fasrv.fanotes.ink.pressureWidth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -68,6 +69,16 @@ suspend fun decodeNoteImage(file: File): Bitmap? = withContext(Dispatchers.IO) {
 private fun drawThumbnailStroke(canvas: Canvas, document: InkDocument, stroke: InkStroke, scale: Float, paint: Paint) =
     drawInkStroke(canvas, document, stroke, scale, scale, 0.0, paint, maxSegments = 200)
 
+/** Parsed stroke colours, shared by every thread that draws ink into a bitmap (thumbnails, PDF pages). */
+private val inkColors = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+/** [android.graphics.Color.parseColor] of [value], parsed once; an unreadable colour is the default pen colour. */
+internal fun inkColor(value: String): Int = inkColors[value] ?: run {
+    val parsed = runCatching { android.graphics.Color.parseColor(value) }.getOrDefault(0xFF202333.toInt())
+    if (inkColors.size < 4096) inkColors[value] = parsed
+    parsed
+}
+
 /**
  * Draws one stroke. Ink x runs 0..[InkDocument.sourceWidth], is shifted left by [offsetX] ink units and multiplied by
  * [scaleX]; ink y is shifted up by [offsetY] ink units and multiplied by [scaleY]. A thumbnail passes a [maxSegments]
@@ -77,7 +88,7 @@ private fun drawInkStroke(canvas: Canvas, document: InkDocument, stroke: InkStro
     val count = stroke.pointCount
     if (count == 0) return
     paint.style = Paint.Style.STROKE
-    paint.color = runCatching { android.graphics.Color.parseColor(stroke.color) }.getOrDefault(0xFF202333.toInt())
+    paint.color = inkColor(stroke.color)
     paint.alpha = ((stroke.opacity ?: 1.0) * 255).toInt().coerceIn(0, 255)
     val stride = if (maxSegments > 0) (count / maxSegments).coerceAtLeast(1) else 1
     fun px(x: Double) = ((x * document.sourceWidth - offsetX) * scaleX).toFloat()
@@ -106,7 +117,12 @@ fun drawInkOnPdfPage(bitmap: Bitmap, document: InkDocument, page: PdfInkPage) {
     val scaleY = bitmap.height / page.height.toFloat()
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     val bottom = page.top + page.height
-    document.strokes.forEach { stroke ->
+    // Only the strokes the grid files near this page are looked at (in their drawing order); the test below is the
+    // same as before, so the same strokes are drawn.
+    val strokes = document.strokes
+    val grid = pdfInkGrid(document)
+    for (index in grid.query(-Double.MAX_VALUE, page.top, Double.MAX_VALUE, bottom)) {
+        val stroke = strokes[index]
         var low = Double.MAX_VALUE
         var high = -Double.MAX_VALUE
         val box = stroke.bounds()
@@ -122,6 +138,33 @@ fun drawInkOnPdfPage(bitmap: Bitmap, document: InkDocument, page: PdfInkPage) {
             drawInkStroke(canvas, document, stroke, scaleX, scaleY, page.top, paint, maxSegments = 0, offsetX = page.left)
         }
     }
+}
+
+/** The grid of the last document whose ink was drawn on PDF pages; every page of one render pass shares it. */
+private object PdfInkGridCache {
+    var strokes: List<InkStroke>? = null
+    var width = 0.0
+    var height = 0.0
+    var grid: StrokeGrid? = null
+}
+
+/**
+ * The [StrokeGrid] of [document]'s strokes, padded by at least the reach [drawInkOnPdfPage] tests with (twice the
+ * base width), so a query for a page returns every stroke that test can accept.
+ */
+internal fun pdfInkGrid(document: InkDocument): StrokeGrid = synchronized(PdfInkGridCache) {
+    val cache = PdfInkGridCache
+    val known = cache.grid
+    if (known != null && cache.strokes === document.strokes && cache.width == document.sourceWidth && cache.height == document.sourceHeight) return known
+    val grid = StrokeGrid.build(document.strokes, document.sourceWidth, document.sourceHeight, pad = { stroke ->
+        val reach = stroke.baseWidth * 2
+        (if (reach.isFinite()) kotlin.math.abs(reach) else 0.0) + 1.0
+    })
+    cache.strokes = document.strokes
+    cache.width = document.sourceWidth
+    cache.height = document.sourceHeight
+    cache.grid = grid
+    grid
 }
 
 /**
@@ -180,11 +223,10 @@ fun reduceForThumbnail(document: InkDocument): InkDocument {
     val strokes = document.strokes.take(THUMBNAIL_STROKES)
     val perStroke = minOf(THUMBNAIL_POINTS_PER_STROKE, maxOf(8, THUMBNAIL_POINT_BUDGET / strokes.size.coerceAtLeast(1)))
     val reduced = strokes.map { stroke ->
-        val points = stroke.points
-        val kept = if (points.size <= perStroke) points.toList() else {
-            // Even steps, always ending on the last point.
-            List(perStroke) { i -> points[(i.toLong() * (points.size - 1) / (perStroke - 1)).toInt()] }
-        }
+        val count = stroke.pointCount
+        // A short stroke keeps its own point block (shared, nothing copied); a long one is thinned through the index
+        // accessors in even steps, always ending on the last point.
+        val kept = if (count <= perStroke) stroke.points else List(perStroke) { i -> stroke.point((i.toLong() * (count - 1) / (perStroke - 1)).toInt()) }
         stroke.copy(points = kept, figurePaths = emptyList())
     }
     return document.copy(strokes = reduced, extras = ch.fasrv.fanotes.json.JsonValue.Obj())

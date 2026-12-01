@@ -46,14 +46,15 @@ class StrokeIndexTest {
     }
 
     @Test
-    fun aStrokeWithoutAFinitePointIsAlwaysACandidate() {
+    fun aStrokeWithAnUnknownPositionIsAlwaysACandidate() {
         val broken = stroke(Double.NaN to Double.NaN)
         val partly = stroke(0.1 to 0.1, Double.NaN to 0.5, 0.2 to 0.2)
         val far = stroke(0.9 to 0.9)
-        val grid = StrokeGrid.build(listOf(broken, partly, far), 1000.0, 1000.0)
-        // The NaN-only stroke is returned everywhere; the partly broken one is filed by its finite points.
+        val empty = InkStroke(emptyList(), 3.0, false, "#000000")
+        val grid = StrokeGrid.build(listOf(broken, partly, far, empty), 1000.0, 1000.0)
+        // Any non-finite coordinate: returned everywhere, the caller's own test decides. No points: never.
         assertContentEquals(intArrayOf(0, 1), grid.query(90.0, 90.0, 110.0, 110.0))
-        assertContentEquals(intArrayOf(0, 2), grid.query(880.0, 880.0, 920.0, 920.0))
+        assertContentEquals(intArrayOf(0, 1, 2), grid.query(880.0, 880.0, 920.0, 920.0))
         assertTrue(grid.box(0)[0].isNaN())
     }
 
