@@ -54,6 +54,11 @@ function sanitizeNoteLinkPath(value) {
   return path
 }
 
+function noteLinkAspect(value) {
+  const number = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(number) && number >= 0.05 && number <= 200 ? Math.round(number * 1e6) / 1e6 : undefined
+}
+
 function sanitizeNoteLink(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const sourcePath = sanitizeNoteLinkPath(value.sourcePath)
@@ -74,6 +79,8 @@ function sanitizeNoteLink(value) {
     style: isNoteLinkStyleId(value.style) ? value.style : 'symbol',
     label: label || stem,
     ...(value.side === true ? { side: true } : {}),
+    // Additive sheet basis of `y` on a typed note (see src/lib/noteLink.ts); older builds drop it.
+    ...(noteLinkAspect(value.aspect) !== undefined ? { aspect: noteLinkAspect(value.aspect) } : {}),
     appearance: value.style === 'text' ? 'text' : value.style === 'symbol-text' ? 'symbol-text' : 'symbol',
   }
 }

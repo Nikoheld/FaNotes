@@ -41,8 +41,19 @@ export type PaperViewMemoryEntry = {
   viewWidth?: number
   /** Text under the viewport top edge (typed notes only). */
   anchor?: PaperTextAnchor
+  /**
+   * PDF notes: the camera was a fit ("Breite"/"Seite"), not a zoom of the user's own. A reopen fits the
+   * pages as they are laid out then instead of restoring `zoom`, which was the fit of whatever layout the
+   * pages had when the camera was saved (on a slow open, before the side pages were laid out).
+   */
+  fit?: PaperViewFit
   at: number
 }
+
+export type PaperViewFit = 'width' | 'page'
+/** Set on the scroller by a PDF note while its camera is a fit; read when the camera is saved. */
+export const PAPER_VIEW_FIT_ATTR = 'data-camera-fit'
+export const paperViewFitOf = (value: unknown): PaperViewFit | undefined => (value === 'width' || value === 'page' ? value : undefined)
 
 export type PaperViewMemoryStore = Record<string, PaperViewMemoryEntry>
 
@@ -70,6 +81,8 @@ export const normalizePaperViewMemoryEntry = (raw: unknown): PaperViewMemoryEntr
   if (viewWidth > 0) entry.viewWidth = Math.round(viewWidth)
   const anchor = normalizeTextAnchor(record.anchor)
   if (anchor) entry.anchor = anchor
+  const fit = paperViewFitOf(record.fit)
+  if (fit) entry.fit = fit
   return entry
 }
 

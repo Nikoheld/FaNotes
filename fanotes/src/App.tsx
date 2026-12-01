@@ -4443,7 +4443,7 @@ export default function App({ startupBootstrap }: AppProps) {
     await removePlacedNoteLink(selected)
   }, [removePlacedNoteLink, selectedNoteLinkId])
 
-  const placeNoteLinkAt = useCallback(async (point: { page: number; x: number; y: number; side?: boolean }) => {
+  const placeNoteLinkAt = useCallback(async (point: { page: number; x: number; y: number; side?: boolean; aspect?: number }) => {
     const sourcePath = activePathRef.current
     if (!sourcePath) return
     const session = vaultSessionGenerationRef.current
@@ -4467,6 +4467,7 @@ export default function App({ startupBootstrap }: AppProps) {
         x: point.x,
         y: point.y,
         side: point.side,
+        aspect: point.aspect,
         style: noteLinkStyle,
       }, { targetPath: created.relativePath })
       await persistNoteLinks(sourcePath, [...noteLinksRef.current, link])
@@ -8831,6 +8832,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     layoutReady={marksLayoutReady}
                     inkPage={marksWaitForInkPage}
                     onPlace={(point) => void placeNoteLinkAt(point)}
+                    onBasis={remapPlacedNoteLinks}
                     onActivate={(link) => void followPlacedNoteLink(link)}
                     onSelect={(link) => {
                       setSelectedNoteLinkId(link.id)

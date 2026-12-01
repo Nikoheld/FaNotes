@@ -1,4 +1,5 @@
 import { keepMarkOnPage } from './noteCanvas'
+import { clampAspect, noteTextFieldYOnSheet } from './noteTextField'
 
 export const NOTE_LINK_STYLE_IDS = ['symbol', 'text', 'symbol-text'] as const
 
@@ -22,6 +23,13 @@ export type NoteLinkRecord = {
   label: string
   /** PDF notes: the marker sits on the blank side page of `page` (see `NoteTextField.side`). Additive. */
   side?: boolean
+  /**
+   * Typed notes: height/width of the sheet `y` is a fraction of, like `NoteTextField.aspect`. The sheet's
+   * height follows the typed text (and the editor's estimate of it), so a link with a basis sits `y * aspect`
+   * sheet widths from the top however tall the sheet is. Additive: older builds drop it and read `y` against
+   * the current sheet, as they always did. Links on a PDF page have none.
+   */
+  aspect?: number
 }
 
 export type NoteNavState = {
@@ -121,6 +129,7 @@ export const sanitizeNoteLink = (value: unknown): NoteLinkRecord | null => {
     style,
     label,
     ...(raw.side === true ? { side: true } : {}),
+    ...(clampAspect(raw.aspect) !== undefined ? { aspect: clampAspect(raw.aspect) } : {}),
   }
 }
 
@@ -148,6 +157,7 @@ export const serializeNoteLinks = (links: NoteLinkRecord[] | null | undefined) =
     style: link.style,
     label: link.label,
     ...(link.side ? { side: true } : {}),
+    ...(link.aspect !== undefined ? { aspect: link.aspect } : {}),
     appearance: noteLinkAppearanceToken(link.style),
   }))
 )
@@ -162,6 +172,7 @@ export const placeNewNoteLink = (
     label?: string
     id?: string
     side?: boolean
+    aspect?: number
   },
   created: { targetPath: string },
 ): NoteLinkRecord => {
@@ -180,6 +191,7 @@ export const placeNewNoteLink = (
     y: input.y,
     style: input.style,
     side: input.side,
+    aspect: input.side ? undefined : input.aspect,
     label: input.label ?? linkedNoteDefaultLabel(targetPath),
   })
   if (!link) throw new Error('Die Verlinkung konnte nicht gesetzt werden.')
@@ -235,20 +247,32 @@ export const goBackNoteNav = (stack: string[] | null | undefined, current: strin
  * A min-edge pad moves text by CSS px and ink by `keepMarkOnPage`. Leaving
  * the fraction untouched parks the pin on the pre-grow paper point.
  */
-export const noteLinksAfterOriginGrow = <T extends { x: number; y: number }>(
+/** Links without a sheet basis get `sheetAspect` (typed notes; links on a PDF page keep none). */
+export const noteLinksWithBasis = <T extends { aspect?: number }>(links: readonly T[], sheetAspect: number): readonly T[] => {
+  const aspect = clampAspect(sheetAspect)
+  if (aspect === undefined || links.every((link) => link.aspect !== undefined)) return links
+  return links.map((link) => (link.aspect === undefined ? { ...link, aspect } : link))
+}
+
+export const noteLinksAfterOriginGrow = <T extends { x: number; y: number; aspect?: number }>(
   links: readonly T[],
   prev: { width: number; height: number },
   next: { width: number; height: number; padX?: number; padY?: number },
 ): readonly T[] => {
   const padX = Math.max(0, Number.isFinite(next.padX) ? Number(next.padX) : 0)
   const padY = Math.max(0, Number.isFinite(next.padY) ? Number(next.padY) : 0)
+  const prevAspect = prev.width > 0 && prev.height > 0 ? prev.height / prev.width : 0
+  const nextAspect = clampAspect(next.width > 0 && next.height > 0 ? next.height / next.width : 0)
   let changed = false
   const remapped = links.map((link) => {
+    // y against the sheet as it was laid out before the grow (through its basis), then against the new one.
+    const baseY = noteTextFieldYOnSheet(link, prevAspect)
     const x = keepMarkOnPage(link.x, prev.width, next.width, padX)
-    const y = keepMarkOnPage(link.y, prev.height, next.height, padY)
-    if (x === link.x && y === link.y) return link
+    const y = keepMarkOnPage(baseY, prev.height, next.height, padY)
+    const aspect = link.aspect !== undefined && nextAspect !== undefined ? nextAspect : link.aspect
+    if (x === link.x && y === link.y && aspect === link.aspect) return link
     changed = true
-    return { ...link, x, y }
+    return { ...link, x, y, ...(aspect !== undefined ? { aspect } : {}) }
   })
   return changed ? remapped : links
 }

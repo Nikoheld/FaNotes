@@ -62,3 +62,35 @@ export const watchPaperPages = (paper: Element, onResize: () => void, onPages: (
     marked.disconnect()
   }
 }
+
+/**
+ * Calls `onSettled` once the sheet has kept its size for `quietMs` and `ready()` holds (the note's handwriting
+ * page is on it, a PDF's pages are sized). A sheet that keeps changing (the editor measuring lines it had only
+ * estimated, a late page) postpones it. Returns the cleanup.
+ */
+export const watchSheetSettled = (paper: Element, ready: () => boolean, onSettled: () => void, quietMs = 400) => {
+  let timer = 0
+  let done = false
+  const arm = () => {
+    if (done) return
+    if (timer) window.clearTimeout(timer)
+    timer = window.setTimeout(() => {
+      timer = 0
+      if (!ready()) {
+        arm()
+        return
+      }
+      done = true
+      sizes.disconnect()
+      onSettled()
+    }, quietMs)
+  }
+  const sizes = new ResizeObserver(arm)
+  sizes.observe(paper)
+  arm()
+  return () => {
+    done = true
+    if (timer) window.clearTimeout(timer)
+    sizes.disconnect()
+  }
+}

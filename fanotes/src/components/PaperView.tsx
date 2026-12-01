@@ -83,6 +83,8 @@ import {
   shouldExtendPaperViewRestore,
   shouldKeepRestoringPaperView,
   type PaperViewMemoryEntry,
+  PAPER_VIEW_FIT_ATTR,
+  paperViewFitOf,
 } from '../lib/paperViewMemory'
 import { findPaperTextAnchorProvider } from '../lib/paperTextAnchor'
 import { paperNoteTextOf } from '../lib/noteTextStay'
@@ -365,6 +367,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
       const zoom = Math.max(0.01, view.zoom)
       const centre = paperCentreFromCamera(scroller, scrollerRect, pageRect, view.zoom)
       const anchor = findPaperTextAnchorProvider(scroller)?.anchorAtClientY(scrollerRect.top) ?? null
+      const fit = paperViewFitOf(scroller.getAttribute(PAPER_VIEW_FIT_ATTR))
       latestEntry = {
         zoom: view.zoom,
         rotation: view.rotation,
@@ -373,6 +376,7 @@ export function PaperView({ children, className = '', viewKey, showHud = true, o
         pageHeight: Math.round((pageRect.height / zoom) * 100) / 100,
         viewWidth: Math.round(scroller.clientWidth),
         ...(anchor ? { anchor } : {}),
+        ...(fit ? { fit } : {}),
       }
       return latestEntry
     }

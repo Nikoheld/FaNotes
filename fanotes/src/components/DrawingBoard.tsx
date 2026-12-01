@@ -1660,6 +1660,9 @@ const markdownFromSaveResult = (result: DrawingSaveResult, title: string) => {
   return path ? `![${title}](${path.replaceAll(' ', '%20')})` : ''
 }
 
+/** Quiet time after the last late rescale of the sheet before the page is painted once more from the model. */
+const INK_SETTLE_REPAINT_MS = 250
+
 export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProps>(function DrawingBoard({
   settings,
   drawingId,
@@ -1758,6 +1761,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** Heavy pages paint across frames. A scroll keeps this job; a new page replaces it. */
   const inkPaintJobRef = useRef<InkPaintJob | null>(null)
   const redrawRef = useRef<(measureLayout?: boolean) => void>(() => {})
+  /** Repaints the whole page from the model once the sheet has stopped changing (see scheduleSettleRepaint). */
+  const scheduleSettleRepaintRef = useRef<() => void>(() => {})
   /** Mask of a cancelled job, kept for the next one: an erase storm or a zoom restarts the job every frame. Never a mask the page shows. */
   const spareInkCoverageRef = useRef<MarkerCoverage | null>(null)
   /** The offscreen page of the heavy repaint: reused by size, freed after an idle spell and on unmount. */
@@ -4126,6 +4131,31 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return true
   }, [inline, resolvePaperElement])
 
+  // The strokes were rescaled to a sheet that grew late (the typed text above them laid out on a slow open).
+  // The pass that rescaled them, and the passes right after, keep the slice they planned for the sheet before:
+  // the ink showed a few px squeezed until the next scroll re-sliced it. Once the sheet has been still for a
+  // moment, the slice is planned again and the page painted again from the model.
+  const settleRepaintTimerRef = useRef(0)
+  scheduleSettleRepaintRef.current = () => {
+    if (settleRepaintTimerRef.current) window.clearTimeout(settleRepaintTimerRef.current)
+    settleRepaintTimerRef.current = window.setTimeout(() => {
+      settleRepaintTimerRef.current = 0
+      if (!mountedRef.current) return
+      if (activeStrokeRef.current) {
+        scheduleSettleRepaintRef.current()
+        return
+      }
+      planInkWindowNow(true)
+      canvasQualityKeyRef.current = ''
+      committedCanvasDirtyRef.current = true
+      redrawRef.current(true)
+    }, INK_SETTLE_REPAINT_MS)
+  }
+  useEffect(() => () => {
+    if (settleRepaintTimerRef.current) window.clearTimeout(settleRepaintTimerRef.current)
+    settleRepaintTimerRef.current = 0
+  }, [])
+
   /**
    * Move the ink slice with the camera. Box, bitmap and paint change in this
    * same call — a scheduled redraw left one frame with the old bitmap at the
@@ -4519,6 +4549,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     canvasQualityKeyRef.current = ''
     committedCanvasDirtyRef.current = true
+    scheduleSettleRepaintRef.current()
     return true
   }, [inline, inputActive, resolvePaperElement, scaleNormalizedSpace])
   catchUpPaintedLayoutRef.current = catchUpPaintedLayout

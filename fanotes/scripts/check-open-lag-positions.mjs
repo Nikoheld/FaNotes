@@ -33,6 +33,29 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
 
+// ---- Format: the additive sheet basis of note links (no browser needed).
+{
+  const { createServer } = await import('vite')
+  const server = await createServer({ root, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
+  const noteLink = await server.ssrLoadModule('/src/lib/noteLink.ts')
+  await server.close()
+  const raw = { id: 'nl-a', sourcePath: 'A.famd', targetPath: 'B.md', page: 1, x: 0.8, y: 0.06, style: 'symbol', label: 'B' }
+  assert.equal(noteLink.sanitizeNoteLink(raw).aspect, undefined, 'a link without a basis stays without one')
+  assert.equal(noteLink.sanitizeNoteLink({ ...raw, aspect: 4.9913341 }).aspect, 4.991334, 'the basis is kept (6 decimals)')
+  assert.equal(noteLink.sanitizeNoteLink({ ...raw, aspect: 'x' }).aspect, undefined, 'junk is no basis')
+  assert.equal(noteLink.serializeNoteLinks([{ ...raw, aspect: 2 }])[0].aspect, 2, 'the renderer writes it')
+  const { parseFamd: parseMain, serializeFamd: serializeMain, emptyFamdPayload: emptyMain } = require('../electron/famd.cjs')
+  const text = serializeMain('# A\n', { ...emptyMain(), noteLinks: [{ ...raw, aspect: 2.5 }, { ...raw, id: 'nl-b' }] })
+  const stored = parseMain(text).payload.noteLinks
+  assert.equal(stored[0].aspect, 2.5, 'the main process keeps the basis')
+  assert.equal('aspect' in stored[1], false, 'and adds none')
+  // A grow keeps a link with a basis at its paper pixel: y·aspect·width before = y'·aspect'·width after.
+  const [grown] = noteLink.noteLinksAfterOriginGrow([{ ...raw, aspect: 2 }], { width: 1000, height: 3000 }, { width: 1000, height: 4000, padY: 100 })
+  assert.ok(Math.abs(grown.y * grown.aspect * 1000 - (0.06 * 2 * 1000 + 100)) < 1e-6, JSON.stringify(grown))
+  assert.equal(noteLink.noteLinksWithBasis([raw], 3)[0].aspect, 3, 'a settled sheet gives a missing basis')
+  console.log('open lag positions: note link basis format ok')
+}
+
 const executable = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 let playwright = null
@@ -102,18 +125,19 @@ const famdNotes = {
     noteLinks: [],
   },
   // An A4 page as Android saves it (900 wide, no origin pad) under long typed text: the sheet's height
-  // comes from the text and changes as the editor measures lines it had only estimated. Boxes with a sheet
-  // basis stay put; a box without one (and a note link) follows that height by design, also without lag,
-  // so they sit on Plan, whose sheet is its handwriting page.
+  // comes from the text and changes as the editor measures lines it had only estimated. A box with a sheet
+  // basis, one without (older builds, moved on Android) and a link without one must all hold still.
   Lang: {
     style: 'lines',
     body: `# Lang\n\n${Array.from({ length: 70 }, (_, i) => paragraph(i)).join('\n\n')}\n`,
     ink: ink([[0.1, 0.05], [0.6, 0.12], [0.3, 0.2]]),
     textFields: [
       { id: 'tf-lang-1', page: 1, x: 0.5, y: 0.04, width: 0.3, fontSize: 16, text: 'Oben mit Basis', aspect: 4.9 },
-      { id: 'tf-lang-2', page: 1, x: 0.2, y: 0.09, width: 0.3, fontSize: 16, text: 'Weiter unten mit Basis', aspect: 4.9 },
+      { id: 'tf-lang-2', page: 1, x: 0.2, y: 0.09, width: 0.3, fontSize: 16, text: 'Weiter unten ohne Basis' },
     ],
-    noteLinks: [],
+    noteLinks: [
+      { id: 'nl-lang-1', sourcePath: 'Lang.famd', targetPath: 'Anfang.md', page: 1, x: 0.8, y: 0.06, style: 'symbol', label: 'Zum Anfang' },
+    ],
   },
 }
 fs.writeFileSync(path.join(vault, 'Anfang.md'), '# Anfang\n\nDie Notiz, die beim Start offen ist.\n')
@@ -166,15 +190,22 @@ fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
 
 // Every stored note file (not caches or indexes under .fanotes/ other than the side pages).
 // Dwell-time statistics (pageStats) are meant to be written while a note is open; everything else must not change.
-const withoutStats = (text) => {
+// `withoutBases`: also without the sheet basis (`aspect`, and the edit stamp that comes with writing it) of text
+// boxes and note links, the one thing a first open of a typed note may add, once its sheet has settled.
+const withoutStats = (text, withoutBases = false) => {
   if (!text.includes('fanotes-famd:v')) return text
   const { parseFamd } = require('../electron/famd.cjs')
   const parsed = parseFamd(text)
   if (!parsed.payload) return text
   const { pageStats: _stats, ...rest } = parsed.payload
+  if (withoutBases) {
+    const strip = (list) => (Array.isArray(list) ? list.map(({ aspect: _aspect, updatedAt: _at, ...item }) => item) : list)
+    rest.textFields = strip(rest.textFields)
+    rest.noteLinks = strip(rest.noteLinks)
+  }
   return `${parsed.markdown}\u0000${JSON.stringify(rest)}`
 }
-const noteFiles = () => {
+const noteFiles = (withoutBases = false) => {
   const out = {}
   const walk = (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -185,7 +216,7 @@ const noteFiles = () => {
         continue
       }
       if (!/\.(famd|md|json)$/u.test(entry.name) || relative.endsWith('.json') && !relative.startsWith('.fanotes/pdf-side')) continue
-      out[relative] = crypto.createHash('sha256').update(withoutStats(fs.readFileSync(full, 'utf8'))).digest('hex')
+      out[relative] = crypto.createHash('sha256').update(withoutStats(fs.readFileSync(full, 'utf8'), withoutBases)).digest('hex')
     }
   }
   walk(vault)
@@ -442,16 +473,8 @@ try {
     }
   }
   // Settled: the same places in several frames in a row.
-  const settledPlaces = async (file, label, nudged = false) => {
+  const settledPlaces = async (file, label) => {
     await waitOpen(file)
-    if (file === 'Lang.famd' && !nudged) {
-      // Known and left for later: when the typed text above the ink is laid out late, the ink slice keeps the
-      // rows it was painted for until it is painted again (a few px; the stored strokes are the same). A scroll
-      // repaints it, so the ink of this note is compared after one.
-      await settledPlaces(file, label, true)
-      await page.evaluate(() => { const view = document.querySelector('.paper-view'); if (view) view.scrollTop += 2000 })
-      await sleep(800)
-    }
     let previous = null
     let stable = 0
     for (let tries = 0; tries < 60; tries += 1) {
@@ -562,7 +585,7 @@ try {
   await page.evaluate((anchors) => { window.__openLagAnchors = anchors }, Object.fromEntries([...pdfFields, ...heftFields].map((field) => [field.id, field.side ? `[data-pdf-side-page="${field.page}"]` : `[data-pdf-page="${field.page}"]`])))
   await page.evaluate(installSampler)
   // ---- Calm baseline: each note opened without lag, settled. A first open writes nothing either.
-  const initial = noteFiles()
+  const initial = noteFiles(true)
   const baseline = {}
   for (const file of files) {
     await treeOpen(file)
@@ -570,12 +593,27 @@ try {
     report(`calm ${file}: ink and every placed item shown`, Boolean(baseline[file]?.ink) && Object.keys(baseline[file].fields).length > 0,
       JSON.stringify(baseline[file]).slice(0, 300))
   }
+  // The heavy note is opened by the lagged sequences even when it is not checked itself: open it calmly once too.
+  for (const name of Object.keys(famdNotes)) {
+    if (files.includes(`${name}.famd`)) continue
+    await treeOpen(`${name}.famd`)
+    await waitOpen(`${name}.famd`)
+    await sleep(1500)
+  }
   await treeOpen('Anfang.md')
   await sleep(2500)
   // Taken after one calm open of each note: that open may add derived statistics (pageStats) once.
   const before = noteFiles()
+  const settledFirst = noteFiles(true)
   for (const [file, hash] of Object.entries(initial)) {
-    report(`${file}: the first calm open wrote nothing but statistics`, before[file] === hash, before[file] ? 'changed' : 'missing')
+    report(`${file}: the first calm open wrote nothing but statistics and sheet bases`, settledFirst[file] === hash, settledFirst[file] ? 'changed' : 'missing')
+  }
+  // Typed notes: every box and link now has its basis, taken from the settled sheet at the place it was shown.
+  for (const name of Object.keys(famdNotes)) {
+    const { parseFamd } = require('../electron/famd.cjs')
+    const payload = parseFamd(fs.readFileSync(path.join(vault, `${name}.famd`), 'utf8')).payload ?? {}
+    const missing = [...(payload.textFields ?? []), ...(payload.noteLinks ?? [])].filter((item) => item.aspect === undefined).map((item) => item.id)
+    report(`${name}.famd: every text box and note link has a sheet basis after the first open`, missing.length === 0, missing.join(', '))
   }
   const beforeText = Object.fromEntries(Object.keys(before).map((file) => [file, fs.readFileSync(path.join(vault, file), 'utf8')]))
   console.log(`stored files: ${Object.keys(before).join(', ')}`)
@@ -592,7 +630,8 @@ try {
     const y = (value) => Math.round(((value - places.sheet.y) * scale + base.sheet.y) * 10) / 10
     const size = (value) => Math.round(value * scale * 10) / 10
     const wrong = []
-    if (Math.abs(scale - 1) > 0.002) console.log(`     (${label}: the camera opened at zoom ${places.zoom}, the calm open at ${base.zoom}; compared in sheet units)`)
+    // The camera opens at the same zoom as on a calm open: a fit is fitted to the pages as they finally are.
+    if (Math.abs(scale - 1) > 0.002) wrong.push(`camera zoom ${places.zoom} vs ${base.zoom} on the calm open (compared in sheet units below)`)
     // A typed note's sheet is as tall as the editor's estimate of its text, which changes as lines get measured
     // (with or without lag); what sits on it is anchored to its top. A PDF's sheet must match exactly.
     if (!near(size(places.sheet.w), base.sheet.w) || (file.endsWith('.pdf') && !near(size(places.sheet.h), base.sheet.h))) wrong.push(`sheet ${JSON.stringify(places.sheet)} zoom ${places.zoom} vs ${JSON.stringify(base.sheet)} zoom ${base.zoom}`)
@@ -624,6 +663,20 @@ try {
       }
     }
     report(label, wrong.length === 0, wrong.join('; '))
+  }
+
+  // ---- A long typed note while the editor measures lines it had only estimated (scrolling through it): the
+  // sheet's height changes, nothing placed on it moves.
+  if (files.includes('Lang.famd')) {
+    await treeOpen('Lang.famd')
+    await settledPlaces('Lang.famd', 'Lang before scrolling')
+    for (let step = 0; step < 3; step += 1) {
+      await page.evaluate(() => { const view = document.querySelector('.paper-view'); if (view) view.scrollTop += 2500 })
+      await sleep(700)
+    }
+    compare('Lang.famd: scrolling through the text moves no box, link or ink', 'Lang.famd', await settledPlaces('Lang.famd', 'Lang after scrolling'))
+    await treeOpen('Anfang.md')
+    await sleep(1000)
   }
 
   // ---- Lagged opens.

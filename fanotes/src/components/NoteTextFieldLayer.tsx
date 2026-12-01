@@ -23,7 +23,7 @@ import {
   adjacentNoteTextField,
 } from '../lib/noteTextField'
 import { readUsedSheetZoom } from '../lib/paperView'
-import { paperPagesSized, watchPaperPages } from '../lib/watchPaperPages'
+import { paperPagesSized, watchPaperPages, watchSheetSettled } from '../lib/watchPaperPages'
 import { HAS_INK_EXTENT_CLASS } from '../lib/paperGrow'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
 import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
@@ -395,6 +395,29 @@ export function NoteTextFieldLayer({
 
   const layoutReadyRef = useRef(layoutReady)
   layoutReadyRef.current = layoutReady
+  const inkPageRef = useRef(inkPage)
+  inkPageRef.current = inkPage
+
+  // A box without a basis (older desktop builds, moved on Android) is a fraction of the sheet's height, and
+  // that height follows the editor's estimate of the typed text: it shifted a few px whenever the editor
+  // measured more lines. Once the opened sheet is settled (its page is on it and its size held still), the
+  // box takes that sheet's basis, at exactly the place it is shown, and keeps it.
+  const needsBasis = !pdf && fields.some((field) => field.aspect === undefined)
+  useEffect(() => {
+    if (!needsBasis) return undefined
+    const paper = layerRef.current?.closest('.unified-paper') as HTMLElement | null
+    if (!paper) return undefined
+    const ready = () => layoutReadyRef.current && paperPagesSized(paper)
+      && (!inkPageRef.current || paper.classList.contains(HAS_INK_EXTENT_CLASS))
+    return watchSheetSettled(paper, ready, () => {
+      const current = fieldsRef.current
+      if (current.every((field) => field.aspect !== undefined)) return
+      const aspect = paper.offsetWidth > 1 ? clampAspect(paper.offsetHeight / paper.offsetWidth) : undefined
+      if (aspect === undefined) return
+      const next = noteTextFieldsWithBasis(current, aspect)
+      if (next !== current) onRemapRef.current?.(next)
+    })
+  }, [needsBasis, layoutReady, inkPage])
 
   // A box from an older file has no basis yet. It gets the sheet's the moment the owner starts to edit
   // the note (before the typing can change the sheet's height), and it is saved with it. Never from a
