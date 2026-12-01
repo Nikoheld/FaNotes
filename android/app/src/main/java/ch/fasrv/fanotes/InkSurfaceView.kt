@@ -2232,7 +2232,7 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     private fun drawStroke(canvas: Canvas, stroke: InkStroke, scale: Float) {
-        if (stroke.points.isEmpty()) return
+        if (stroke.pointCount == 0) return
         inkPaint.color = parseColor(stroke.color)
         inkPaint.alpha = 255
         if (drawMathFigure(canvas, inkPaint, stroke, scale, sessionWidth(), sessionHeight())) return
@@ -2410,7 +2410,7 @@ class InkSurfaceView @JvmOverloads constructor(
             return
         }
         val current = session
-        if (current == null || stroke.points.isEmpty()) {
+        if (current == null || stroke.pointCount == 0) {
             tiles.values.forEach { it?.recycle() }
             tiles.clear()
             return
@@ -2421,9 +2421,9 @@ class InkSurfaceView @JvmOverloads constructor(
         var top = Float.POSITIVE_INFINITY
         var right = Float.NEGATIVE_INFINITY
         var bottom = Float.NEGATIVE_INFINITY
-        for (point in stroke.points) {
-            val x = (point.x * width).toFloat()
-            val y = (point.y * height).toFloat()
+        for (index in 0 until stroke.pointCount) {
+            val x = (stroke.x(index) * width).toFloat()
+            val y = (stroke.y(index) * height).toFloat()
             if (x < left) left = x
             if (y < top) top = y
             if (x > right) right = x
@@ -2612,9 +2612,8 @@ class InkSurfaceView @JvmOverloads constructor(
     private fun hitSelection(x: Double, y: Double): Boolean {
         val current = session ?: return false
         return current.selection.any { index ->
-            current.document.strokes.getOrNull(index)?.points?.any { point ->
-                hypot(point.x - x, point.y - y) < 0.03
-            } == true
+            val stroke = current.document.strokes.getOrNull(index)
+            stroke != null && (0 until stroke.pointCount).any { i -> hypot(stroke.x(i) - x, stroke.y(i) - y) < 0.03 }
         }
     }
 

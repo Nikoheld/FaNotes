@@ -60,6 +60,19 @@ android {
         compose = true
     }
 
+    testOptions {
+        unitTests {
+            // The renderer pixel tests draw into real bitmaps under Robolectric (native graphics).
+            isIncludeAndroidResources = true
+            all { test ->
+                // Robolectric runs offline: the android-all jar comes from Gradle (cached by CI), never from Maven at test time.
+                test.dependsOn(syncRobolectricAndroidAll)
+                test.systemProperty("robolectric.offline", "true")
+                test.systemProperty("robolectric.dependency.dir", robolectricJarsDir.get().asFile.absolutePath)
+            }
+        }
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -72,6 +85,22 @@ android {
             excludes += listOf("**/armeabi-v7a/libonnxruntime*.so", "**/x86/libonnxruntime*.so", "**/x86_64/libonnxruntime*.so")
         }
     }
+}
+
+// android-all-instrumented jars the Robolectric tests need, as in :companion: 14 (@Config(sdk = [34])) and 15 (the
+// target SDK, capped to 35, which Robolectric loads the app package with). One configuration per jar: all versions
+// share one module, so a single configuration would keep only the newest.
+val robolectricAndroidAllConfigs = listOf("14-robolectric-10818077-i7", "15-robolectric-12650502-i7").mapIndexed { i, version ->
+    configurations.create("robolectricAndroidAll$i") {
+        isCanBeConsumed = false
+        isCanBeResolved = true
+        dependencies.add(project.dependencies.create("org.robolectric:android-all-instrumented:$version"))
+    }
+}
+val robolectricJarsDir = layout.buildDirectory.dir("robolectric-android-all")
+val syncRobolectricAndroidAll by tasks.registering(Sync::class) {
+    robolectricAndroidAllConfigs.forEach { from(it) }
+    into(robolectricJarsDir)
 }
 
 dependencies {
@@ -96,6 +125,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     // Plain JVM tests of the tablet's layout code (the shared ink frame fixture of core).
     testImplementation("junit:junit:4.13.2")
+    // Renderer pixel tests (old vs new drawing of synthetic strokes into bitmaps).
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 // The writing mode ("Schreiben") runs the shared web editor in a WebView, and handwriting recognition runs

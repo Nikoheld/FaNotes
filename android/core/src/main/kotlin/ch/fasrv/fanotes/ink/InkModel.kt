@@ -124,6 +124,12 @@ class InkStroke internal constructor(
 
     private var view: List<StrokePoint>? = null
 
+    /**
+     * Identity of this stroke for caches (tiles, paths, indexes): the same through a page grow, new for every other
+     * change, never reused within the process. Not stored in the note.
+     */
+    val key: Long get() = id
+
     /** Read-only view of the points; each access builds a [StrokePoint]. Prefer [x], [y] … in loops over many points. */
     val points: List<StrokePoint>
         get() = view ?: PointsView(this).also { view = it }

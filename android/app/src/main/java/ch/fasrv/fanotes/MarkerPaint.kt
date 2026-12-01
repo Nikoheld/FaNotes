@@ -20,14 +20,14 @@ fun drawMarkerStroke(
     smoothing: Double,
     color: Int,
 ) {
-    if (stroke.points.isEmpty()) return
-    val first = stroke.points.first()
-    val second = stroke.points.getOrNull(1) ?: first
-    val pressure = (first.pressure + second.pressure) / 2.0
+    // Read from the stroke's arrays: no point object per sample.
+    val count = stroke.pointCount
+    if (count == 0) return
+    val pressure = (stroke.pressure(0) + stroke.pressure(if (count > 1) 1 else 0)) / 2.0
     val width = pressureWidth(stroke.baseWidth, pressure, stroke.pressureEnabled) * brushPasses("marker").single().widthFactor
     val commands = markerCenterline(
-        stroke.points.map { it.x * sourceWidth },
-        stroke.points.map { it.y * sourceHeight },
+        DoubleArray(count) { stroke.x(it) * sourceWidth }.asList(),
+        DoubleArray(count) { stroke.y(it) * sourceHeight }.asList(),
         width,
         smoothing,
     )

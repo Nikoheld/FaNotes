@@ -380,7 +380,7 @@ private fun drawMarkdown(
 }
 
 private fun drawStroke(canvas: Canvas, stroke: InkStroke, sourceWidth: Double, sourceHeight: Double, scale: Float, paint: Paint, smoothing: Float) {
-    if (stroke.points.isEmpty()) return
+    if (stroke.pointCount == 0) return
     paint.color = parsePdfColor(stroke.color)
     paint.alpha = 255
     if (drawMathFigure(canvas, paint, stroke, scale, sourceWidth, sourceHeight)) return

@@ -339,18 +339,18 @@ private fun InkThumb(document: InkDocument) {
         val scale = minOf(size.width / width, size.height / height)
         val left = (size.width - width * scale) / 2f
         for (stroke in document.strokes.take(2500)) {
-            if (stroke.points.isEmpty() || stroke.symbolId != null) continue
+            val count = stroke.pointCount
+            if (count == 0 || stroke.symbolId != null) continue
             val color = runCatching { Color(android.graphics.Color.parseColor(stroke.color)) }.getOrDefault(Color(0xFF20222B))
             val line = (stroke.baseWidth.toFloat() * scale).coerceAtLeast(1.2f)
-            if (stroke.points.size == 1) {
-                val point = stroke.points[0]
-                drawCircle(color, line / 2f, Offset(left + point.x.toFloat() * width * scale, point.y.toFloat() * height * scale))
+            if (count == 1) {
+                drawCircle(color, line / 2f, Offset(left + stroke.x(0).toFloat() * width * scale, stroke.y(0).toFloat() * height * scale))
                 continue
             }
             val path = Path()
-            stroke.points.forEachIndexed { index, point ->
-                val x = left + point.x.toFloat() * width * scale
-                val y = point.y.toFloat() * height * scale
+            for (index in 0 until count) {
+                val x = left + stroke.x(index).toFloat() * width * scale
+                val y = stroke.y(index).toFloat() * height * scale
                 if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
             drawPath(path, color.copy(alpha = (stroke.opacity ?: 1.0).toFloat().coerceIn(0.1f, 1f)), style = Stroke(line, cap = StrokeCap.Round, join = StrokeJoin.Round))

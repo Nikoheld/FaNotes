@@ -16,7 +16,7 @@ import ch.fasrv.fanotes.ink.sprayDots
  */
 fun drawMathFigure(canvas: Canvas, paint: Paint, stroke: InkStroke, scale: Float, sourceWidth: Double, sourceHeight: Double): Boolean {
     if (stroke.figurePaths.isEmpty()) return false
-    val point = stroke.points.firstOrNull() ?: return false
+    if (stroke.pointCount == 0) return false
     val previousStyle = paint.style
     val previousAlpha = paint.alpha
     val previousWidth = paint.strokeWidth
@@ -24,7 +24,7 @@ fun drawMathFigure(canvas: Canvas, paint: Paint, stroke: InkStroke, scale: Float
     val previousJoin = paint.strokeJoin
     val symbolScale = (stroke.baseWidth * scale / 24.0).toFloat().coerceAtLeast(0.01f)
     canvas.save()
-    canvas.translate((point.x * sourceWidth * scale).toFloat(), (point.y * sourceHeight * scale).toFloat())
+    canvas.translate((stroke.x(0) * sourceWidth * scale).toFloat(), (stroke.y(0) * sourceHeight * scale).toFloat())
     canvas.rotate(stroke.symbolRotation.toFloat())
     canvas.scale(symbolScale, symbolScale)
     canvas.translate(-12f, -12f)
@@ -49,7 +49,7 @@ fun drawMathFigure(canvas: Canvas, paint: Paint, stroke: InkStroke, scale: Float
 /** Strokes a desktop art symbol in the 24×24 icon space, scaled by the stroke width. */
 fun drawArtSymbol(canvas: Canvas, paint: Paint, stroke: InkStroke, scale: Float, sourceWidth: Double, sourceHeight: Double) {
     val symbol = artSymbol(stroke.symbolId) ?: return
-    val point = stroke.points.firstOrNull() ?: return
+    if (stroke.pointCount == 0) return
     val previousStyle = paint.style
     val previousAlpha = paint.alpha
     val previousWidth = paint.strokeWidth
@@ -57,7 +57,7 @@ fun drawArtSymbol(canvas: Canvas, paint: Paint, stroke: InkStroke, scale: Float,
     val previousJoin = paint.strokeJoin
     val symbolScale = (stroke.baseWidth * scale / 24.0).toFloat().coerceAtLeast(0.01f)
     canvas.save()
-    canvas.translate((point.x * sourceWidth * scale).toFloat(), (point.y * sourceHeight * scale).toFloat())
+    canvas.translate((stroke.x(0) * sourceWidth * scale).toFloat(), (stroke.y(0) * sourceHeight * scale).toFloat())
     canvas.rotate(stroke.symbolRotation.toFloat())
     canvas.scale(symbolScale, symbolScale)
     canvas.translate(-12f, -12f)
@@ -80,19 +80,22 @@ fun drawArtSymbol(canvas: Canvas, paint: Paint, stroke: InkStroke, scale: Float,
 
 /** Desktop spray: seeded dots along each segment, not a solid ribbon. */
 fun drawSpray(canvas: Canvas, paint: Paint, stroke: InkStroke, scale: Float, sourceWidth: Double, sourceHeight: Double) {
-    val points = stroke.points
-    if (points.isEmpty()) return
+    // Read from the stroke's arrays: segment `index` runs from sample `from` to sample `to` (a dot: 0 to 0).
+    val count = stroke.pointCount
+    if (count == 0) return
     val previousStyle = paint.style
     paint.style = Paint.Style.FILL
     val opacity = stroke.opacity ?: 0.7
-    val pairs = if (points.size == 1) listOf(points[0] to points[0]) else points.zipWithNext()
-    pairs.forEachIndexed { index, (previous, point) ->
-        val width = pressureWidth(stroke.baseWidth, (previous.pressure + point.pressure) / 2.0, stroke.pressureEnabled) * scale
+    val segments = if (count == 1) 1 else count - 1
+    for (index in 0 until segments) {
+        val from = if (count == 1) 0 else index
+        val to = if (count == 1) 0 else index + 1
+        val width = pressureWidth(stroke.baseWidth, (stroke.pressure(from) + stroke.pressure(to)) / 2.0, stroke.pressureEnabled) * scale
         val dots = sprayDots(
-            previous.x * sourceWidth * scale,
-            previous.y * sourceHeight * scale,
-            point.x * sourceWidth * scale,
-            point.y * sourceHeight * scale,
+            stroke.x(from) * sourceWidth * scale,
+            stroke.y(from) * sourceHeight * scale,
+            stroke.x(to) * sourceWidth * scale,
+            stroke.y(to) * sourceHeight * scale,
             width / 2.0,
             stroke.baseWidth,
             seed = 1,

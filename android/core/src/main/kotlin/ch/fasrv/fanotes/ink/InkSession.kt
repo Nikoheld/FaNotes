@@ -79,6 +79,12 @@ class InkSession(document: InkDocument) {
      */
     var erasedBounds: DoubleArray? = null
         private set
+    /**
+     * What the latest [undo] or [redo] changed: the strokes it took out and the strokes it put in, read from the
+     * undo step itself, so a renderer repaints only those. Null before the first undo or redo.
+     */
+    var lastDelta: InkDelta? = null
+        private set
     val canUndo get() = pendingBefore != null || undo.isNotEmpty()
     val canRedo get() = redo.isNotEmpty()
     /** Id of the newest undo entry (0: none). It changes with every new change, undo and redo. */
@@ -112,6 +118,7 @@ class InkSession(document: InkDocument) {
         pendingBefore = null
         frameLog.clear()
         generation += 1
+        lastDelta = null
         eraseCheckpoint = false
         eraseCarry = null
     }
@@ -464,8 +471,10 @@ class InkSession(document: InkDocument) {
         closeStep()
         val change = undo.removeLastOrNull() ?: return false
         // The page as it was before the step: its added strokes out, its removed strokes back at their places.
-        val strokes = rebuild(document.strokes, change.addedAt, change.removedAt, change.removed, change.removedEpoch) ?: return dropHistory()
+        val before = document.strokes
+        val strokes = rebuild(before, change.addedAt, change.removedAt, change.removed, change.removedEpoch) ?: return dropHistory()
         document = document.copy(strokes = strokes)
+        lastDelta = deltaAt(before, strokes, change.addedAt, change.removedAt)
         redo.addLast(change)
         selection = emptySet()
         eraseCarry = null
@@ -475,8 +484,10 @@ class InkSession(document: InkDocument) {
     fun redo(): Boolean {
         closeStep()
         val change = redo.removeLastOrNull() ?: return false
-        val strokes = rebuild(document.strokes, change.removedAt, change.addedAt, change.added, change.addedEpoch) ?: return dropHistory()
+        val before = document.strokes
+        val strokes = rebuild(before, change.removedAt, change.addedAt, change.added, change.addedEpoch) ?: return dropHistory()
         document = document.copy(strokes = strokes)
+        lastDelta = deltaAt(before, strokes, change.removedAt, change.addedAt)
         undo.addLast(change)
         selection = emptySet()
         eraseCarry = null
