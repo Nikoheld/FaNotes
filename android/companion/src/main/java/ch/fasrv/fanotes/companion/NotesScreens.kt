@@ -301,8 +301,7 @@ fun NoteEditorScreen(model: CompanionModel) {
     val editor = model.editor ?: return
     var mode by rememberSaveable(editor.path) { mutableStateOf(model.pendingEditorMode ?: "read") }
     LaunchedEffect(editor.path) { model.pendingEditorMode = null }
-    var tool by rememberSaveable(editor.path) { mutableStateOf("pen") }
-    var color by rememberSaveable(editor.path) { mutableStateOf("#202333") }
+    var tools by rememberInkTools(editor.path)
     val owner = LocalLifecycleOwner.current
     val focus = LocalFocusManager.current
     DisposableEffect(owner, editor) {
@@ -310,7 +309,8 @@ fun NoteEditorScreen(model: CompanionModel) {
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer); editor.flush() }
     }
-    val scheme = MaterialTheme.colorScheme
+    // Back closes an open text box before it leaves the note.
+    BackHandler(enabled = editor.selectedTextField != null) { editor.selectTextField(null) }
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             ActionIcon(Icons.AutoMirrored.Outlined.ArrowBack, t(R.string.save_and_go_back)) { model.closeEditor() }
@@ -318,6 +318,14 @@ fun NoteEditorScreen(model: CompanionModel) {
                 Text(editor.note?.title ?: t(R.string.opening_note), style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (!editor.readOnly) StatusLine(when { editor.error != null -> t(R.string.save_needs_attention); editor.saving -> t(R.string.saving); editor.dirty -> t(R.string.unsaved_changes); else -> t(R.string.saved_on_this_device) },
                     when { editor.error != null -> StateTone.Error; editor.dirty || editor.saving -> StateTone.Warning; else -> StateTone.Accent })
+            }
+            // A PDF note: the pen switches between reading the pages and writing on them.
+            if (editor.isPdf && !editor.readOnly && !editor.loading) {
+                val writing = mode == "ink"
+                ActionIcon(if (writing) Icons.AutoMirrored.Outlined.MenuBook else Icons.Outlined.Draw, if (writing) t(R.string.pdf_read) else t(R.string.pdf_draw)) {
+                    editor.selectTextField(null)
+                    mode = if (writing) "read" else "ink"
+                }
             }
             if (!editor.readOnly) ActionIcon(Icons.Outlined.Done, t(R.string.save_note), enabled = editor.note != null) { editor.flush() }
         }
@@ -338,40 +346,27 @@ fun NoteEditorScreen(model: CompanionModel) {
             }
             return
         }
-        // A PDF and a note with oversized handwriting open for reading only: nothing here may be written back.
+        // A note with oversized handwriting opens for reading only: nothing here may be written back.
         val shownMode = if (editor.readOnly) "read" else mode
+        if (editor.isPdf) {
+            val writing = shownMode == "ink"
+            // Boxes the desktop put on its blank side pages are kept as they are and shown only there.
+            val sideBoxes = ch.fasrv.fanotes.desk.noteTextFieldsOnSidePages(editor.textFields)
+            if (sideBoxes > 0) StatusLine(tp(R.plurals.text_boxes_on_side_pages, sideBoxes, sideBoxes), StateTone.Neutral, Modifier.padding(horizontal = Space.page, vertical = 2.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()) { NoteReading(model, editor, model.editorTarget, pdfTools = if (writing) tools else null) {} }
+            if (writing) InkToolbar(editor, tools, { tools = it }, pdf = true)
+            return
+        }
         if (!editor.readOnly) {
-            SegmentedTabs(listOf("read" to t(R.string.editor_read), "text" to t(R.string.editor_text), "ink" to t(R.string.editor_ink)), mode, { focus.clearFocus(); mode = it },
+            SegmentedTabs(listOf("read" to t(R.string.editor_read), "text" to t(R.string.editor_text), "ink" to t(R.string.editor_ink)), mode, { focus.clearFocus(); editor.selectTextField(null); mode = it },
                 Modifier.padding(horizontal = Space.page, vertical = 6.dp))
             HorizontalDivider(color = LocalCompanionSemantics.current.hairline)
         }
         when (shownMode) {
             "text" -> MarkdownTextTab(editor, Modifier.weight(1f))
             "ink" -> {
-                val session = editor.session
-                if (session != null) Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                    key(editor.path) {
-                        AndroidView(factory = { context -> CompanionInkView(context, session, editor::inkChanged) },
-                            update = { view ->
-                                view.penColor = color
-                                view.eraser = tool == "eraser"
-                                view.panning = tool == "pan"
-                                view.syncFromSession()
-                            },
-                            modifier = Modifier.fillMaxSize())
-                    }
-                }
-                Surface(color = LocalCompanionSemantics.current.raised, shadowElevation = 2.dp, shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 6.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            ChoiceRow(listOf("pen" to t(R.string.pen), "eraser" to t(R.string.eraser), "pan" to t(R.string.move)), tool, { tool = it }, Modifier.weight(1f))
-                            ActionIcon(Icons.AutoMirrored.Outlined.Undo, t(R.string.undo_stroke), editor.canUndo, editor::undo)
-                            ActionIcon(Icons.AutoMirrored.Outlined.Redo, t(R.string.redo_stroke), editor.canRedo, editor::redo)
-                        }
-                        if (tool == "pen") ColorChoices(listOf("#202333", "#2a6f97", "#c4554d", "#0f7b6c"), color) { color = it }
-                        Text(t(R.string.two_fingers_move_and_zoom_the_page), style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-                    }
-                }
+                MarkdownInkPane(editor, tools, Modifier.weight(1f))
+                InkToolbar(editor, tools, { tools = it }, pdf = false)
             }
             else -> Box(Modifier.weight(1f).fillMaxWidth()) { NoteReading(model, editor, model.editorTarget) { mode = "ink" } }
         }

@@ -3,7 +3,17 @@ package ch.fasrv.fanotes.companion
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ch.fasrv.fanotes.desk.NoteLinkPoint
+import ch.fasrv.fanotes.desk.NoteTextField
+import ch.fasrv.fanotes.desk.NoteTextFieldEditor
+import ch.fasrv.fanotes.desk.NoteTextFieldSurface
+import ch.fasrv.fanotes.desk.parseNoteTextFields
+import ch.fasrv.fanotes.desk.writeNoteTextFieldsAndTombstones
 import ch.fasrv.fanotes.famd.companionPath
+import ch.fasrv.fanotes.ink.PdfInkEditSetup
+import ch.fasrv.fanotes.ink.PdfRenderedPage
+import ch.fasrv.fanotes.ink.preparePdfInkEdit
+import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.ink.InkDocument
 import ch.fasrv.fanotes.ink.InkSession
 import ch.fasrv.fanotes.json.JsonValue
@@ -16,11 +26,15 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-/** Owns drafts and serialized writes across recomposition, rotation, and editor mode changes. */
+/**
+ * Owns drafts and serialized writes across recomposition, rotation, and editor mode changes: the note's text, its ink
+ * (on a Markdown sheet or on the pages of a PDF) and its text boxes. Every save goes through
+ * [ch.fasrv.fanotes.vault.NoteStore.save] with the disk guard; the PDF file itself is never written.
+ */
 class NoteEditorController(private val graph: CompanionGraph, private val scope: CoroutineScope, val path: String,
     /** Runs before a note is parsed: frees the list caches so the parse has the most heap. */
     private val beforeParse: () -> Unit = {},
-) {
+) : TextBoxHost {
     var note by mutableStateOf<OpenNote?>(null); private set
     var markdown by mutableStateOf(""); private set
     var document by mutableStateOf<InkDocument?>(null); private set
@@ -31,11 +45,27 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     var dirty by mutableStateOf(false); private set
     var canUndo by mutableStateOf(false); private set
     var canRedo by mutableStateOf(false); private set
-    /**
-     * Nothing is ever written from this screen: a PDF opens for reading only (its page and the desktop's annotations
-     * cannot be shown together on a phone), and a note whose handwriting is too large or still missing must stay unchanged.
-     */
-    val readOnly: Boolean get() = note?.let { it.kind == NoteKind.PDF || it.inkTooLarge || it.inkPending } == true
+    /** A note whose handwriting is too large or still missing must stay unchanged: nothing is written from this screen. */
+    val readOnly: Boolean get() = note?.let { it.inkTooLarge || it.inkPending } == true
+    val isPdf: Boolean get() = note?.kind == NoteKind.PDF
+    /** The text boxes as edited here (null until the note is read). */
+    private var boxes: NoteTextFieldEditor? = null
+    /** The boxes shown; a new list on every change, so Compose and the ink view redraw. */
+    override var textFields by mutableStateOf<List<NoteTextField>>(emptyList()); private set
+    override var selectedTextField by mutableStateOf<String?>(null); private set
+    /** How the open PDF note is edited (page boxes, frame); null for a Markdown note or before the pages are measured. */
+    var pdfSetup by mutableStateOf<PdfInkEditSetup?>(null); private set
+    private var markdownSurface by mutableStateOf<NoteTextFieldSurface?>(null)
+    override val textSurface: NoteTextFieldSurface?
+        get() = pdfSetup?.let { NoteTextFieldSurface.pdf(it.pages, it.document.sourceWidth, it.document.sourceHeight, it.border) }
+            ?: markdownSurface.takeIf { !isPdf }
+    /** The `pdfFrame` marker the next save adds when the payload has none (decided as the desktop decides it). */
+    private var markerToRecord: Int? = null
+    /** Size of the sheet the boxes were last laid out on, so a grow of the sheet moves them with the paper. */
+    private var sheetWidth = 0.0
+    private var sheetHeight = 0.0
+    private var sheetOriginX = 0.0
+    private var sheetOriginY = 0.0
     private var revision = 0L
     private var savedRevision = 0L
     private var debounce: Job? = null
@@ -65,11 +95,17 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
                 note = loaded
                 // Remove only the ink marker, preserving worksheet markers and surrounding prose.
                 markdown = loaded.markdown.replace(Regex("<!--\\s*fanotes-ink:[a-zA-Z0-9_-]{1,96}\\s*-->"), "").trimEnd()
-                session = InkSession(loaded.document)
+                session = InkSession(loaded.document).also { it.fixedSheet = loaded.kind == NoteKind.PDF }
                 document = loaded.document
+                pdfSetup = null
+                markerToRecord = null
+                boxes = NoteTextFieldEditor(loaded.payload)
+                textFields = boxes!!.fields
+                selectedTextField = null
+                rememberSheet(loaded.document)
                 protected = protected + ".fanotes/assets/${loaded.inkId}.json"
-                // Nothing is edited while the handwriting is missing or too large, or for a PDF, so sync may replace the files meanwhile.
-                if (loaded.inkPending || loaded.inkTooLarge || loaded.kind == NoteKind.PDF) graph.busy.clear(busyOwner) else graph.busy.set(busyOwner, protected)
+                // Nothing is edited while the handwriting is missing or too large, so sync may replace the files meanwhile.
+                if (loaded.inkPending || loaded.inkTooLarge) graph.busy.clear(busyOwner) else graph.busy.set(busyOwner, protected)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: OutOfMemoryError) {
                 // A huge file must not take the app down: say so and leave the note unchanged.
@@ -81,11 +117,108 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
             finally { loading = false }
         }
     }
-    fun editText(value: String) { markdown = value; changed() }
+    /** A PDF note has no text of its own to edit: only its ink and text boxes are written. */
+    fun editText(value: String) { if (isPdf) return; markdown = value; changed() }
     fun inkChanged() {
-        document = session?.document
+        val next = session?.document
+        if (next != null && !isPdf) followSheetGrow(next)
+        document = next
         canUndo = session?.canUndo == true; canRedo = session?.canRedo == true
         changed()
+    }
+
+    private fun rememberSheet(doc: InkDocument) {
+        sheetWidth = doc.sourceWidth; sheetHeight = doc.sourceHeight; sheetOriginX = doc.originX; sheetOriginY = doc.originY
+        markdownSurface = NoteTextFieldSurface.sheet(doc.sourceWidth, doc.sourceHeight)
+    }
+
+    /** The Markdown sheet grew under the pen: every text box keeps its place on the paper (as on the desktop). */
+    private fun followSheetGrow(doc: InkDocument) {
+        if (doc.sourceWidth == sheetWidth && doc.sourceHeight == sheetHeight && doc.originX == sheetOriginX && doc.originY == sheetOriginY) return
+        val grew = doc.sourceWidth >= sheetWidth && doc.sourceHeight >= sheetHeight
+        if (grew) boxes?.let { editor ->
+            if (editor.afterGrow(sheetWidth, sheetHeight, doc.sourceWidth, doc.sourceHeight, (doc.originX - sheetOriginX).coerceAtLeast(0.0), (doc.originY - sheetOriginY).coerceAtLeast(0.0))) {
+                textFields = editor.fields
+            }
+        }
+        rememberSheet(doc)
+    }
+
+    /**
+     * Lays the open PDF note out for writing once every page size is known ([rendered], as PdfRenderer reports them,
+     * with each page's own /Rotate). A blank note takes the desktop's sheet; nothing is written until the first edit.
+     */
+    fun preparePdf(rendered: List<PdfRenderedPage>, sidePagesExist: Boolean): PdfInkEditSetup? {
+        val opened = note ?: return null
+        val ink = session ?: return null
+        if (opened.kind != NoteKind.PDF) return null
+        pdfSetup?.let { return it }
+        val setup = preparePdfInkEdit(ink.document, opened.payload, rendered, sidePagesExist)
+        if (setup.document !== ink.document) {
+            ink.replace(setup.document)
+            ink.fixedSheet = true
+            document = setup.document
+        }
+        markerToRecord = setup.markerToRecord
+        pdfSetup = setup
+        return setup
+    }
+
+    // ---- text boxes ------------------------------------------------------------------------------------------------
+
+    private fun boxesChanged() {
+        val editor = boxes ?: return
+        textFields = editor.fields
+        changed()
+    }
+
+    override fun selectTextField(id: String?) {
+        val previous = selectedTextField
+        if (previous == id) return
+        selectedTextField = id
+        // Leaving a box that stayed empty removes it again (desktop rule).
+        val left = previous?.let { boxes?.field(it) }
+        if (left != null && left.text.isBlank() && boxes?.delete(left.id) == true) boxesChanged()
+    }
+
+    override fun placeTextField(x: Double, y: Double) {
+        if (readOnly) return
+        val editor = boxes ?: return
+        val surface = textSurface ?: return
+        if (editor.full) { graph.notices.tryEmit(t(R.string.text_box_limit, ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_LIMIT)); return }
+        val placed = editor.place(surface, x, y, TextBoxMemory.fontSize) ?: return
+        boxesChanged()
+        selectTextField(placed.id)
+    }
+
+    override fun moveTextField(id: String, point: NoteLinkPoint) {
+        val surface = textSurface ?: return
+        if (boxes?.move(id, point, surface) == true) boxesChanged()
+    }
+
+    override fun resizeTextField(id: String, width: Double) {
+        if (boxes?.resize(id, width) == true) boxesChanged()
+    }
+
+    override fun toggleTextTask(id: String, line: Int) {
+        if (boxes?.toggleTask(id, line) == true) boxesChanged()
+    }
+
+    fun setTextFieldText(id: String, text: String) {
+        if (boxes?.setText(id, text) == true) boxesChanged()
+    }
+
+    /** The desktop toolbar: size (any size 10–48), colour ([setColor] with null: default ink) and bold. */
+    fun restyleTextField(id: String, fontSize: Int? = null, setColor: Boolean = false, color: String? = null, bold: Boolean? = null) {
+        if (boxes?.restyle(id, fontSize, setColor, color, bold) == true) {
+            fontSize?.let { TextBoxMemory.fontSize = it }
+            boxesChanged()
+        }
+    }
+
+    fun deleteTextField(id: String) {
+        if (selectedTextField == id) selectedTextField = null
+        if (boxes?.delete(id) == true) boxesChanged()
     }
     fun undo() { if (session?.undo() == true) inkChanged() }
     fun redo() { if (session?.redo() == true) inkChanged() }
@@ -100,17 +233,38 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         val opened = note ?: return@withLock !loading
         if (savedRevision == revision) return@withLock true
         // Never write a sidecar for a note whose handwriting has not arrived (see OpenNote.inkPending).
-        if (opened.inkPending || opened.inkTooLarge || opened.kind == NoteKind.PDF) return@withLock true
+        if (opened.inkPending || opened.inkTooLarge) return@withLock true
         val target = revision
         val ink = document ?: return@withLock false
         val text = markdown
-        // Only a real edit that removes the prose and the strokes may replace a note with a blank file.
-        if (!noteBlank(opened.markdown, opened.document) && noteBlank(text, ink)) rememberCleared(opened)
+        val editor = boxes
+        val sentBoxes = editor?.fields.orEmpty()
+        val base = editor?.base
+        val marker = markerToRecord
+        // The boxes, tombstones and frame marker as this device has them; the note as read stays the disk-check baseline.
+        val patch: (JsonValue.Obj) -> Unit = { payload ->
+            if (editor != null) {
+                val written = writeNoteTextFieldsAndTombstones(payload, sentBoxes, editor.tombstones)
+                payload.put("textFields", written.fields["textFields"])
+                payload.put("textFieldTombstones", written.fields["textFieldTombstones"])
+            }
+            if (marker != null && payload.double("pdfFrame") == null) payload.put("pdfFrame", jsonNumber(marker.toDouble()))
+        }
+        // Only a real edit that removes the prose, the strokes and the boxes may replace a note with a blank file.
+        if (!noteBlank(opened.markdown, opened.document, parseNoteTextFields(opened.payload.array("textFields"))) && noteBlank(text, ink, sentBoxes)) rememberCleared(opened)
         saving = true
         try {
             // guardDisk: a version written meanwhile by another device is never overwritten (see NoteStore.save).
-            val saved = withContext(Dispatchers.IO) { graph.store.save(opened, ink, text, guardDisk = true).also { graph.engine.notifyLocalChange() } }
+            val saved = withContext(Dispatchers.IO) {
+                graph.store.save(opened, ink, text, textFieldBase = base, guardDisk = true, payloadPatch = patch).also { graph.engine.notifyLocalChange() }
+            }
             note = saved
+            if (editor != null) {
+                editor.saved(sentBoxes, saved.payload)
+                textFields = editor.fields
+                if (selectedTextField != null && editor.field(selectedTextField!!) == null) selectedTextField = null
+            }
+            if (marker != null) markerToRecord = null
             savedRevision = target
             dirty = revision != target
             error = null
@@ -180,20 +334,17 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         }
     }
 
-    private fun noteBlank(text: String, document: InkDocument): Boolean {
+    private fun noteBlank(text: String, document: InkDocument, fields: List<NoteTextField>): Boolean {
         val prose = text.replace(Regex("<!--\\s*fanotes-ink:[a-zA-Z0-9_-]{1,96}\\s*-->"), "").trim()
         if (prose.isNotEmpty()) return false
-        if (document.strokes.any { it.points.isNotEmpty() || it.figurePaths.isNotEmpty() }) return false
-        val fields = document.extras.array("textFields")?.items.orEmpty()
-        return fields.none { field ->
-            val value = (field as? JsonValue.Obj)?.string("text")
-            !value.isNullOrBlank()
-        }
+        if (document.strokes.any { it.pointCount > 0 || it.figurePaths.isNotEmpty() }) return false
+        return fields.none { it.text.isNotBlank() }
     }
 
     suspend fun close(): Boolean {
         debounce?.cancel()
         if (loading) return false
+        selectTextField(null)
         // A refused edit is kept in app storage even when it changed less than 30 seconds ago.
         recoveryAtMs = 0L
         // Repeat if input changed while the IO save was in flight.
@@ -201,4 +352,9 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         graph.busy.clear(busyOwner)
         return true
     }
+}
+
+/** The text box size last chosen on this device: a new box starts at it (desktop `readLastNoteTextFieldFontSize`). */
+object TextBoxMemory {
+    @Volatile var fontSize: Int = ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_FONT
 }

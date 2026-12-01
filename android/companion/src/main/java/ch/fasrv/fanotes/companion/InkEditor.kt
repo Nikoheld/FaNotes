@@ -27,6 +27,33 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     var readOnly = false
     var penColor = DEFAULT_PEN_COLOR
     var penWidth = DEFAULT_PEN_WIDTH
+    /** The pen draws as the desktop's Textmarker: translucent, flat ends, no pressure (an `art` stroke). */
+    var highlighter = false
+    /** The text tool: a tap places or opens a text box, a drag moves or resizes one (see [TextBoxOverlay]). */
+    var textMode = false
+    /** What is drawn under the ink instead of the ruled paper (the pages of a PDF note). */
+    var backdrop: InkBackdrop? = null
+        set(value) { if (field !== value) field?.release(); field = value; invalidate() }
+    /**
+     * The page boxes of a PDF note (sheet px). With them a stroke starts only on a page and is clipped to the page it
+     * started on: where the pen leaves the page the stroke ends on its border, and it goes on where the pen comes back.
+     */
+    var pageClip: List<PdfInkPage>? = null
+    /** The note's text boxes, drawn over the ink; null on a sheet without them. */
+    var textHost: TextBoxHost?
+        get() = textBoxes.host
+        set(value) { textBoxes.host = value }
+    /** Colour of the open text box's outline and grip. */
+    var accentColor = TextBoxPainter.ACCENT
+    internal val textBoxes = TextBoxOverlay { t(R.string.text_box_placeholder) }.also { it.density = context.resources.displayMetrics.density }
+    private var clip: PdfPageStrokeClip? = null
+    /** A pen gesture that started beside every page draws nothing. */
+    private var clipBlocked = false
+    /** A piece of the clipped stroke is under the pen (begun and not yet ended). */
+    private var pieceOpen = false
+    private var liveHighlighter = false
+    private var textGesture: TextGesture? = null
+    private var pendingFocus: FloatArray? = null
     private var camera = InkCamera()
     /** The camera shown (tests). */
     internal val shownCamera: InkCamera get() = camera
@@ -94,39 +121,66 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         camera = clampInkCamera(camera, w.toFloat().coerceAtLeast(1f), h.toFloat().coerceAtLeast(1f), session.document.sourceWidth, session.document.sourceHeight)
+        pendingFocus?.let { focusSheet(it[0], it[1], it[2]) }
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat().coerceAtLeast(1f)
         val h = height.toFloat().coerceAtLeast(1f)
-        canvas.drawRect(0f, 0f, w, h, paperPaint)
         val doc = session.document
         val scale = displayedScale(w, doc.sourceWidth, camera.zoom)
         val pinching = fingers.size >= 2
         if (!navigating && !pinching && scroller.isFinished) snapToPixels(scale)
+        val sheetRight = camera.pageX + w / scale.coerceAtLeast(1e-6f)
+        val sheetBottom = camera.pageY + h / scale.coerceAtLeast(1e-6f)
         canvas.save()
         canvas.translate(-camera.pageX * scale, -camera.pageY * scale)
         canvas.scale(scale, scale)
-        drawRuling(canvas, doc, scale)
+        val under = backdrop
+        if (under != null) {
+            under.draw(canvas, scale, camera.pageX, camera.pageY, sheetRight, sheetBottom, settled = !navigating && !pinching && scroller.isFinished)
+        } else {
+            canvas.drawRect(camera.pageX, camera.pageY, sheetRight, sheetBottom, paperPaint)
+            drawRuling(canvas, doc, scale)
+        }
         canvas.restore()
         // The strokes and the page size always come from the same document, so a grow mid-stroke never misplaces ink.
         tiles.setContent(doc.strokes, doc.sourceWidth, doc.sourceHeight, doc.originX, doc.originY, session.lastDelta)
         tiles.draw(canvas, scale, camera.pageX, camera.pageY, width.coerceAtLeast(1), height.coerceAtLeast(1), settled = !pinching)
         val pending = tiles.pendingStrokes
-        val showLive = drawing && !erasing
-        if (pending.isEmpty() && !showLive) return
+        val showLive = drawing && !erasing && (clip == null || pieceOpen)
+        val boxes = textHost?.textFields?.isNotEmpty() == true
+        if (pending.isEmpty() && !showLive && !boxes) return
         canvas.save()
         canvas.translate(-camera.pageX * scale, -camera.pageY * scale)
         canvas.scale(scale, scale)
         // Strokes just committed whose tiles are still being drawn; then the stroke under the pen.
         for (stroke in pending) painter.draw(canvas, stroke, doc.sourceWidth, doc.sourceHeight)
         if (showLive) {
-            live.sync(session.livePoints, doc.sourceWidth, doc.sourceHeight, penWidth, penPointer >= 0)
-            painter.drawLive(canvas, live, penColor, penWidth)
+            live.sync(session.livePoints, doc.sourceWidth, doc.sourceHeight, penWidth, penPointer >= 0 && !liveHighlighter)
+            painter.drawLive(canvas, live, penColor, penWidth, liveHighlighter)
         }
+        // Text boxes lie over the ink, as on the desktop.
+        if (boxes) textBoxes.draw(canvas, scale, camera.pageX, camera.pageY, sheetRight, sheetBottom, accentColor)
         canvas.restore()
     }
+
+    /**
+     * Shows the sheet from px ([left], [top]) with [width] sheet px filling the view (a PDF page column), once the view
+     * has a size.
+     */
+    fun focusSheet(left: Float, top: Float, width: Float) {
+        if (this.width <= 0 || this.height <= 0) { pendingFocus = floatArrayOf(left, top, width); return }
+        pendingFocus = null
+        val doc = session.document
+        val zoom = (doc.sourceWidth / width.coerceAtLeast(1f).toDouble()).toFloat()
+        camera = clampInkCamera(InkCamera(zoom, left, top), this.width.toFloat(), this.height.toFloat(), doc.sourceWidth, doc.sourceHeight)
+        invalidate()
+    }
+
+    /** The sheet px at the top of the view (where a reader opened from here should start). */
+    val sheetTop: Float get() = camera.pageY
 
     /** Moves the camera (by under a pixel) so tiles land on whole pixels and are blitted without resampling. */
     private fun snapToPixels(scale: Float) {
@@ -173,8 +227,10 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         }
         if (twoFingers) {
             cancelInk()
+            cancelText()
             return handleNav(event)
         }
+        if (!readOnly && textMode && textHost != null) return handleText(event, allowNav || stylus)
         if (!readOnly) {
             val stylusDraw = stylusIndex != null
             val fingerDraw = !sawStylus && !panning && allowNav
@@ -266,7 +322,18 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
                 penPointer = if (stylus) event.getPointerId(index) else -1
                 erasing = eraser || event.getToolType(index) == MotionEvent.TOOL_TYPE_ERASER ||
                     (stylus && event.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY) != 0)
-                if (erasing) session.beginErase() else session.beginStroke()
+                liveHighlighter = highlighter && !erasing
+                clip = null
+                clipBlocked = false
+                pieceOpen = false
+                val pages = pageClip
+                if (!erasing && pages != null) {
+                    val doc = session.document
+                    val (nx, ny) = screenToNormalized(event.getX(index), event.getY(index), camera, width.toFloat(), doc.sourceWidth, doc.sourceHeight)
+                    val at = pdfInkPageAt(pages, nx * doc.sourceWidth, ny * doc.sourceHeight)
+                    if (at < 0) clipBlocked = true else clip = PdfPageStrokeClip(pages[at])
+                }
+                if (erasing) session.beginErase() else if (clip == null && !clipBlocked) session.beginStroke()
                 sample(event, index)
             }
             MotionEvent.ACTION_MOVE -> if (drawing) {
@@ -276,9 +343,17 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (drawing && (penPointer < 0 || event.getPointerId(event.actionIndex) == penPointer || event.actionIndex == index)) {
                 sample(event, index)
-                if (erasing) session.endErase() else session.endStroke(StrokeStyle(color = penColor, baseWidth = penWidth, pressureEnabled = stylus), isoNow())
+                when {
+                    erasing -> session.endErase()
+                    clipBlocked -> session.cancelStroke()
+                    clip != null -> if (pieceOpen) session.endStroke(strokeStyle(stylus), isoNow()) else session.cancelStroke()
+                    else -> session.endStroke(strokeStyle(stylus), isoNow())
+                }
                 drawing = false
                 erasing = false
+                clip = null
+                clipBlocked = false
+                pieceOpen = false
                 live.clear()
                 onChange()
                 performClick()
@@ -302,7 +377,111 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
             pressure.toDouble().coerceIn(0.0, 1.0), tilt.first.toDouble(), tilt.second.toDouble(),
             if (penPointer >= 0) "pen" else if (event.getToolType(index) == MotionEvent.TOOL_TYPE_MOUSE) "mouse" else "touch",
         )
-        if (erasing) { if (session.eraseSamples(listOf(point), 22.0, isoNow())) onChange() } else session.addSample(point)
+        if (erasing) { if (session.eraseSamples(listOf(point), 22.0, isoNow())) onChange(); return }
+        if (clipBlocked) return
+        val pageClip = clip ?: run { session.addSample(point); return }
+        val step = pageClip.add(point.x * doc.sourceWidth, point.y * doc.sourceHeight)
+        val edge = step.edge?.let { (ex, ey) -> point.copy(x = ex / doc.sourceWidth, y = ey / doc.sourceHeight) }
+        if (step.end) {
+            if (edge != null) session.addSample(edge)
+            session.endStroke(strokeStyle(penPointer >= 0), isoNow())
+            pieceOpen = false
+            live.clear()
+            onChange()
+        }
+        if (step.start) {
+            session.beginStroke()
+            pieceOpen = true
+            if (edge != null) session.addSample(edge)
+        }
+        if (step.append) session.addSample(point)
+    }
+
+    /** The stroke the pen draws now: the pen, or the desktop's Textmarker (an `art` stroke, as the desktop writes it). */
+    private fun strokeStyle(stylus: Boolean): StrokeStyle =
+        if (liveHighlighter) StrokeStyle(color = penColor, baseWidth = penWidth, pressureEnabled = false, brush = "highlighter", opacity = 1.0, purpose = "art")
+        else StrokeStyle(color = penColor, baseWidth = penWidth, pressureEnabled = stylus)
+
+    /** One text-tool gesture: what it started on, where, and whether it moved past the touch slop. */
+    private class TextGesture(val hit: TextBoxOverlay.Hit?, val downX: Float, val downY: Float, val grab: ch.fasrv.fanotes.desk.NoteTextFieldGrab?, val startX: Double) {
+        var moved = false
+        var point: ch.fasrv.fanotes.desk.NoteLinkPoint? = null
+        var width: Double? = null
+    }
+
+    private fun sheetPoint(x: Float, y: Float): Pair<Double, Double> {
+        val doc = session.document
+        val scale = displayedScale(width.toFloat(), doc.sourceWidth, camera.zoom).toDouble().coerceAtLeast(1e-6)
+        return camera.pageX + x / scale to camera.pageY + y / scale
+    }
+
+    private fun handleText(event: MotionEvent, allowed: Boolean): Boolean {
+        val host = textHost ?: return true
+        val scale = displayedScale(width.toFloat(), session.document.sourceWidth, camera.zoom)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                abortFling()
+                if (!allowed) { textGesture = null; return true }
+                val (x, y) = sheetPoint(event.x, event.y)
+                val reach = 24.0 * resources.displayMetrics.density / scale
+                val hit = textBoxes.hit(x, y, scale, reach)
+                val field = when (hit) { is TextBoxOverlay.Hit.Box -> hit.field; else -> null }
+                val grab = field?.let { host.textSurface?.grab(it, x, y) }
+                textGesture = TextGesture(hit, event.x, event.y, grab, x)
+                // Free paper: a drag scrolls the sheet, a tap places a box.
+                if (hit == null) handleNav(event)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val gesture = textGesture ?: return true
+                if (!gesture.moved && hypot(event.x - gesture.downX, event.y - gesture.downY) > ViewConfiguration.get(context).scaledTouchSlop) gesture.moved = true
+                val (x, y) = sheetPoint(event.x, event.y)
+                when (val hit = gesture.hit) {
+                    null -> handleNav(event)
+                    is TextBoxOverlay.Hit.Resize -> if (gesture.moved) {
+                        val surface = host.textSurface
+                        if (surface != null) gesture.width = textBoxes.previewWidth(hit.field, surface.resizedWidth(hit.field, hit.field.width, x - gesture.startX))
+                    }
+                    is TextBoxOverlay.Hit.Box -> if (gesture.moved) gesture.grab?.let { gesture.point = textBoxes.previewMove(hit.field, it, x, y) }
+                    is TextBoxOverlay.Hit.Task -> Unit
+                }
+                invalidate()
+            }
+            MotionEvent.ACTION_UP -> {
+                val gesture = textGesture ?: return true
+                textGesture = null
+                val (x, y) = sheetPoint(event.x, event.y)
+                when (val hit = gesture.hit) {
+                    null -> {
+                        handleNav(event)
+                        if (!gesture.moved) {
+                            // A tap beside the open box closes it; otherwise it places a new one.
+                            if (host.selectedTextField != null) host.selectTextField(null) else host.placeTextField(x, y)
+                        }
+                    }
+                    is TextBoxOverlay.Hit.Resize -> gesture.width?.let { host.resizeTextField(hit.field.id, it) }
+                    is TextBoxOverlay.Hit.Box -> {
+                        val target = gesture.point
+                        if (gesture.moved && target != null) host.moveTextField(hit.field.id, target) else if (!gesture.moved) host.selectTextField(hit.field.id)
+                    }
+                    is TextBoxOverlay.Hit.Task -> if (!gesture.moved) host.toggleTextTask(hit.field.id, hit.line)
+                }
+                textBoxes.clearPreview()
+                performClick()
+                invalidate()
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                if (textGesture?.hit == null) handleNav(event)
+                cancelText()
+            }
+        }
+        return true
+    }
+
+    private fun cancelText() {
+        if (textGesture == null) return
+        textGesture = null
+        textBoxes.clearPreview()
+        invalidate()
     }
 
     private fun drawRuling(canvas: Canvas, doc: InkDocument, scale: Float) {
@@ -393,6 +572,9 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         session.endErase()
         drawing = false
         erasing = false
+        clip = null
+        clipBlocked = false
+        pieceOpen = false
         live.clear()
     }
 
@@ -428,6 +610,8 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         super.onDetachedFromWindow()
         removeCallbacks(settleCache)
         tiles.release()
+        backdrop?.release()
+        textBoxes.painter.clear()
         recycleVelocity()
     }
 }

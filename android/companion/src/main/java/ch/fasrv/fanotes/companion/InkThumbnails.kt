@@ -89,7 +89,18 @@ private fun drawInkStroke(canvas: Canvas, document: InkDocument, stroke: InkStro
     if (count == 0) return
     paint.style = Paint.Style.STROKE
     paint.color = inkColor(stroke.color)
-    paint.alpha = ((stroke.opacity ?: 1.0) * 255).toInt().coerceIn(0, 255)
+    paint.alpha = (inkStrokeAlpha(stroke) * 255).toInt().coerceIn(0, 255)
+    if (isHighlighterStroke(stroke) && count > 1 && maxSegments == 0) {
+        // Translucent and flat-ended, one path so its own overlaps never darken (as the tiles draw it).
+        val path = android.graphics.Path()
+        path.moveTo(((stroke.x(0) * document.sourceWidth - offsetX) * scaleX).toFloat(), ((stroke.y(0) * document.sourceHeight - offsetY) * scaleY).toFloat())
+        for (i in 1 until count) path.lineTo(((stroke.x(i) * document.sourceWidth - offsetX) * scaleX).toFloat(), ((stroke.y(i) * document.sourceHeight - offsetY) * scaleY).toFloat())
+        paint.strokeWidth = (stroke.baseWidth * scaleX).toFloat().coerceAtLeast(0.6f)
+        paint.strokeCap = Paint.Cap.BUTT
+        canvas.drawPath(path, paint)
+        paint.strokeCap = Paint.Cap.ROUND
+        return
+    }
     val stride = if (maxSegments > 0) (count / maxSegments).coerceAtLeast(1) else 1
     fun px(x: Double) = ((x * document.sourceWidth - offsetX) * scaleX).toFloat()
     fun py(y: Double) = ((y * document.sourceHeight - offsetY) * scaleY).toFloat()
@@ -171,7 +182,7 @@ internal fun pdfInkGrid(document: InkDocument): StrokeGrid = synchronized(PdfInk
  * The whole page of [document] for the read view, [widthPx] wide, shrunk so the bitmap stays within [maxBytes]
  * (a long handwritten page would otherwise need a bitmap many screens tall). Null when even that does not fit.
  */
-suspend fun rasterizeInkPage(document: InkDocument, widthPx: Int, maxBytes: Long = 16L * 1024 * 1024): Bitmap? = withContext(Dispatchers.Default) {
+suspend fun rasterizeInkPage(document: InkDocument, widthPx: Int, maxBytes: Long = 16L * 1024 * 1024, boxes: List<ch.fasrv.fanotes.desk.NoteTextField> = emptyList()): Bitmap? = withContext(Dispatchers.Default) {
     val ratio = (document.sourceHeight / document.sourceWidth.coerceAtLeast(1.0)).coerceIn(0.05, 400.0)
     var width = widthPx.coerceAtLeast(1)
     while (width > 64 && width.toLong() * (width * ratio).toLong() * 4L > maxBytes) width = (width * 0.8).toInt()
@@ -182,6 +193,19 @@ suspend fun rasterizeInkPage(document: InkDocument, widthPx: Int, maxBytes: Long
         val scale = width / document.sourceWidth.toFloat().coerceAtLeast(1f)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
         document.strokes.forEach { stroke -> drawInkStroke(canvas, document, stroke, scale, scale, 0.0, paint, maxSegments = 0) }
+        if (boxes.isNotEmpty()) {
+            // The note's text boxes over the ink, where the desktop shows them on the sheet.
+            val surface = ch.fasrv.fanotes.desk.NoteTextFieldSurface.sheet(document.sourceWidth, document.sourceHeight)
+            val painter = TextBoxPainter()
+            canvas.save()
+            canvas.scale(scale, scale)
+            for (field in boxes) {
+                val box = surface.box(field) ?: continue
+                val layout = painter.layout(field, box.width.toFloat(), box.fontPx.toFloat(), (ch.fasrv.fanotes.desk.NOTE_TEXT_FIELD_MIN_HEIGHT_EM * box.fontPx).toFloat())
+                painter.draw(canvas, layout, field, box.left.toFloat(), box.top.toFloat(), 1f / scale, "", box.fontPx.toFloat())
+            }
+            canvas.restore()
+        }
         bitmap
     } catch (_: OutOfMemoryError) { null }
 }
