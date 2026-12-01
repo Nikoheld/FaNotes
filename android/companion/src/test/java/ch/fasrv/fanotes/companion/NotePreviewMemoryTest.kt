@@ -35,6 +35,9 @@ import java.io.File
 class NotePreviewMemoryTest {
     @get:Rule val rule = createComposeRule()
 
+    // NoteRow reads its strings through AppLanguage; install it here instead of relying on a test that ran before.
+    @org.junit.Before fun language() = AppLanguage.install(androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>())
+
     private fun bigStrokes(strokes: Int, points: Int) = List(strokes) { s ->
         InkStroke(List(points) { i -> StrokePoint(i / points.toDouble(), s / strokes.toDouble(), i * 8.0, 0.5, 0.0, 0.0, "pen") }, 2.0, true, "#112233", figurePaths = listOf("M0 0"))
     }

@@ -291,8 +291,11 @@ class InkTileCache(
         val live = shown === target
         drawLevel(canvas, shown, scale, cameraX, cameraY, viewW, viewH, if (live) wanted else null, fallback = true)
         if (live) {
-            // Prefetch one ring of tiles around the view, after the visible ones.
-            ring(shown, scale, cameraX, cameraY, viewW, viewH, wanted)
+            // Prefetch one ring of tiles around the view, after the visible ones, when the budget holds the view and
+            // the ring together (otherwise ring tiles would be evicted and drawn again over and over).
+            val outer = tileRange(shown, scale, cameraX, cameraY, viewW, viewH, 1)
+            val ringBytes = (outer[2] - outer[0] + 1).toLong() * (outer[3] - outer[1] + 1) * tileSize * tileSize * 4
+            if (ringBytes <= budgetBytes) ring(shown, scale, cameraX, cameraY, viewW, viewH, wanted)
         }
         schedule(wanted)
         refreshPending(shown, scale, cameraX, cameraY, viewW, viewH)
