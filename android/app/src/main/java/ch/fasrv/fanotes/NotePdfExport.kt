@@ -81,9 +81,7 @@ fun writeNotePdf(
     val frames = if (placements.isNotEmpty()) {
         emptyList()
     } else {
-        backdrops.mapIndexed { index, slice ->
-            PageFrame(index + 1, slice.topPagePx.toDouble(), slice.heightPagePx.toDouble(), slice.widthPagePx.toDouble())
-        }
+        pdfPageFrames(backdrops)
     }
     val paper = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.FILL }
     val ruling = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -250,9 +248,9 @@ private fun drawBackdrop(canvas: Canvas, slice: BackdropSlice, scale: Float) {
     val bitmap: Bitmap = slice.bitmap ?: return
     if (bitmap.isRecycled) return
     val dest = RectF(
-        0f,
+        slice.leftPagePx * scale,
         slice.topPagePx * scale,
-        slice.widthPagePx * scale,
+        (slice.leftPagePx + slice.widthPagePx) * scale,
         (slice.topPagePx + slice.heightPagePx) * scale,
     )
     canvas.drawBitmap(bitmap, null, dest, null)

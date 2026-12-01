@@ -126,7 +126,7 @@ fun noteLinkPointOnSheet(
     }
     val yPx = y * sourceHeight
     val frame = frames.firstOrNull { yPx >= it.top && yPx <= it.top + it.height } ?: frames.first()
-    val localX = if (frame.width <= 0.0 || sourceWidth <= 0.0) x.coerceIn(0.0, 1.0) else ((x * sourceWidth) / frame.width).coerceIn(0.0, 1.0)
+    val localX = if (frame.width <= 0.0 || sourceWidth <= 0.0) x.coerceIn(0.0, 1.0) else ((x * sourceWidth - frame.left) / frame.width).coerceIn(0.0, 1.0)
     val localY = if (frame.height <= 0.0) 0.0 else ((yPx - frame.top) / frame.height).coerceIn(0.0, 1.0)
     return NoteLinkPoint(frame.page.coerceIn(1, 10_000), localX, localY)
 }
@@ -136,7 +136,7 @@ fun noteLinkToSheet(link: NoteLinkMark, frames: List<PageFrame>, sourceWidth: Do
     if (frame == null || sourceWidth <= 0.0 || sourceHeight <= 0.0 || frame.height <= 0.0 || frame.width <= 0.0) {
         return link.x to link.y
     }
-    return (link.x * frame.width) / sourceWidth to (frame.top + link.y * frame.height) / sourceHeight
+    return (frame.left + link.x * frame.width) / sourceWidth to (frame.top + link.y * frame.height) / sourceHeight
 }
 
 private fun sanitizeNoteLink(

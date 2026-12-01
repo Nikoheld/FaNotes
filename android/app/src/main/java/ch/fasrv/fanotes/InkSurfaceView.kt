@@ -205,9 +205,31 @@ class InkSurfaceView @JvmOverloads constructor(
     var onPageFocus: () -> Unit = {}
     var pageFrames: List<ch.fasrv.fanotes.desk.PageFrame> = emptyList()
         set(value) {
+            // A view resting on the sheet's start keeps resting on it when the PDF column arrives or moves.
+            val resting = width > 0 && abs(pageLeft - restLeft()) < 1f && zoom == 1f
             field = value
             reportedPdfPage = 0
+            if (resting) {
+                pageLeft = restLeft()
+                invalidate()
+            }
         }
+
+    /**
+     * The PDF page column in sheet px (left edge, width), border included; null for other notes. The desktop centres
+     * it in the sheet, so the view rests on it and fits its width instead of the sheet's.
+     */
+    private fun pdfColumn(): Pair<Double, Double>? {
+        val first = pageFrames.firstOrNull() ?: return null
+        val border = ch.fasrv.fanotes.ink.DESKTOP_PDF_PAGE_BORDER
+        return (first.left - border).coerceAtLeast(0.0) to first.width + 2 * border
+    }
+
+    /** Sheet px across the view at zoom 1. */
+    private fun unitsAcross(): Double = pdfColumn()?.second ?: PAGE_START_WIDTH
+
+    /** Where the sheet's left edge rests: the page start (or the PDF column) at the left padding. */
+    private fun restLeft(): Float = padding() - ((pdfColumn()?.first ?: 0.0) * pixelsPerPageUnit()).toFloat()
     /** Study annotations ("Lernen" tools): drawing, hit testing and editing live in [StudyController]. */
     private val studyImages = StudyImageCache { postInvalidate() }
     val study = StudyController(
@@ -591,9 +613,9 @@ class InkSurfaceView @JvmOverloads constructor(
         cachedMarkdown = ""
         paperBlocks = emptyList()
         invalidateTiles()
-        pageLeft = padding()
-        pageTop = topStart()
         zoom = 1f
+        pageLeft = restLeft()
+        pageTop = topStart()
         invalidate()
         publishCamera()
     }
@@ -795,8 +817,8 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     private fun measurePdfFit(): ch.fasrv.fanotes.desk.PdfFitZoom {
-        val base = (width - padding() * 2).coerceAtLeast(1f) / ch.fasrv.fanotes.ink.PAGE_START_WIDTH.toFloat()
-        val column = sessionWidth() * base
+        val base = (width - padding() * 2).coerceAtLeast(1f) / unitsAcross().toFloat()
+        val column = (pdfColumn()?.second ?: sessionWidth()) * base
         val frameHeight = pageFrames.firstOrNull()?.height ?: sessionHeight()
         val pageHeight = frameHeight * base
         return ch.fasrv.fanotes.desk.pdfFitZoom(
@@ -827,7 +849,7 @@ class InkSurfaceView @JvmOverloads constructor(
     fun resetView() {
         zoom = 1f
         rotation = 0f
-        pageLeft = padding()
+        pageLeft = restLeft()
         pageTop = topStart()
         settleZoom()
         invalidate()
@@ -903,7 +925,7 @@ class InkSurfaceView @JvmOverloads constructor(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (oldw == 0) {
-            pageLeft = padding()
+            pageLeft = restLeft()
             pageTop = topStart()
         } else if (h != oldh) {
             clampTop()
@@ -2353,11 +2375,15 @@ class InkSurfaceView @JvmOverloads constructor(
     private fun drawBackdrop(canvas: Canvas, scale: Float, placements: List<ch.fasrv.fanotes.desk.WorksheetPlacement>) {
         if (placements.isEmpty()) {
             for (slice in backdrop) {
-                val bitmap = slice.bitmap ?: continue
                 val top = pageTop + slice.topPagePx * scale
                 val destHeight = slice.heightPagePx * scale
+                if (top > height || top + destHeight < 0) continue
+                val left = pageLeft + slice.leftPagePx * scale
                 val destWidth = slice.widthPagePx * scale
-                canvas.drawBitmap(bitmap, null, android.graphics.RectF(pageLeft, top, pageLeft + destWidth, top + destHeight), tilePaint)
+                val bitmap = slice.bitmap
+                // A page past the rendered ones still has its place (and its ink): a blank sheet stands in for it.
+                if (bitmap == null) canvas.drawRect(left, top, left + destWidth, top + destHeight, cardFill)
+                else canvas.drawBitmap(bitmap, null, android.graphics.RectF(left, top, left + destWidth, top + destHeight), tilePaint)
             }
             return
         }
@@ -2536,7 +2562,7 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun pixelsPerPageUnit(): Float {
         val available = (width - padding() * 2).coerceAtLeast(1f)
-        return available / PAGE_START_WIDTH.toFloat() * zoom
+        return available / unitsAcross().toFloat() * zoom
     }
 
     private fun linkHit(x: Double, y: Double): ch.fasrv.fanotes.desk.NoteLinkMark? {
@@ -2618,7 +2644,7 @@ class InkSurfaceView @JvmOverloads constructor(
         val active = ch.fasrv.fanotes.desk.sheetViewAdjusted(
             zoom.toDouble(),
             rotation.toDouble(),
-            (pageLeft - padding()).toDouble(),
+            (pageLeft - restLeft()).toDouble(),
             (pageTop - padding()).toDouble(),
         )
         if (active == reportedSheet) return
@@ -3679,4 +3705,6 @@ data class BackdropSlice(
     val placement: ch.fasrv.fanotes.desk.SheetImagePlacement? = null,
     /** Stored aspect (height / width) of a placed image, null when the record has none. */
     val storedAspect: Double? = null,
+    /** Where a PDF page starts horizontally on the sheet: the desktop centres its page column. */
+    val leftPagePx: Float = 0f,
 )

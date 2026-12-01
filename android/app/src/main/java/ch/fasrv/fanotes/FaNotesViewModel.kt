@@ -136,12 +136,9 @@ import ch.fasrv.fanotes.study.toJson
 import ch.fasrv.fanotes.ink.InkSession
 import ch.fasrv.fanotes.ink.keepMarkOnPage
 import ch.fasrv.fanotes.ink.InkTool
-import ch.fasrv.fanotes.ink.PAGE_START_WIDTH
 import ch.fasrv.fanotes.ink.StrokeStyle
-import ch.fasrv.fanotes.ink.layoutPdfStack
 import ch.fasrv.fanotes.ink.parseInkDocument
 import ch.fasrv.fanotes.ink.newInkDocument
-import ch.fasrv.fanotes.ink.pdfStackHeight
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.deepCopy
 import ch.fasrv.fanotes.json.jsonNumber
@@ -3281,6 +3278,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         backdrop.value.forEach { it.bitmap?.recycle() }
         backdrop.value = emptyList()
         refreshPdfOutline(note)
+        // A PDF note's sheet keeps the size that places its pages (see InkSession.fixedSheet).
+        session.fixedSheet = note.kind == NoteKind.PDF
         if (note.kind == NoteKind.PDF) {
             loadPdfBackdrop(note, generation)
             return
@@ -3331,62 +3330,46 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             openNotePdf(descriptor).use { renderer ->
                                 pdfNeedsPassword.value = false
                                 pdfPasswordRejected.value = false
-                                val aspects = (0 until renderer.pageCount.coerceAtMost(ch.fasrv.fanotes.desk.PDF_NOTE_PAGE_CAP)).map { index ->
-                                    renderer.openPage(index).use { page -> page.height.toDouble() / page.width.toDouble() }
-                                }
-                                val boxes = layoutPdfStack(PAGE_START_WIDTH, aspects)
-                                val stack = pdfStackHeight(boxes)
-                                val scaleY = if (note.document.strokes.isEmpty() || stack <= 0) 1.0 else note.document.sourceHeight / stack
-                                val fullHeight = boxes.lastOrNull()?.let { (it.top * scaleY).toFloat() + (it.height * scaleY).toFloat() }
+                                // Every page is laid out where the desktop shows it, so ink on any page stays on its page;
+                                // bitmaps are drawn for the first pages only (each stays in memory).
+                                val rendered = readRenderedPdfPages(renderer, bytes)
+                                val sideExists = graph.vault.read(pdfSideCompanionPath(note.path)) != null
+                                var setup = ch.fasrv.fanotes.ink.preparePdfNoteInk(note.document, note.payload, rendered, sideExists, isoNow())
+                                val bitmaps = ArrayList<Bitmap?>()
+                                val drawCount = rendered.size.coerceAtMost(ch.fasrv.fanotes.desk.PDF_NOTE_PAGE_CAP)
                                 var outOfMemory = false
-                                for ((position, box) in boxes.withIndex()) {
+                                for (index in 0 until drawCount) {
                                     ensureActive()
-                                    val page = renderer.openPage(box.index)
-                                    try {
-                                        val width = 1200
-                                        val height = (width * (page.height.toFloat() / page.width)).toInt().coerceAtLeast(1)
-                                        // Every page stays in memory (~8 MB each): a long PDF on a small heap shows the
-                                        // pages that fit instead of taking the app down.
-                                        val bitmap = try {
-                                            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                                        } catch (_: OutOfMemoryError) {
-                                            null
-                                        }
-                                        if (bitmap == null) {
-                                            outOfMemory = true
-                                            break
-                                        }
-                                        built += BackdropSlice(
-                                            topPagePx = (box.top * scaleY).toFloat(),
-                                            heightPagePx = (box.height * scaleY).toFloat(),
-                                            widthPagePx = PAGE_START_WIDTH.toFloat(),
-                                            bitmap = bitmap,
-                                        )
-                                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                    } finally {
-                                        page.close()
+                                    // Every page stays in memory (~8 MB each): a long PDF on a small heap shows the
+                                    // pages that fit instead of taking the app down.
+                                    val bitmap = renderer.openPage(index).use { page -> renderPdfPageInFrame(page, 1200, setup.turns[index]) }
+                                    if (bitmap == null) {
+                                        outOfMemory = true
+                                        break
                                     }
-                                    if (!ch.fasrv.fanotes.desk.pdfBackdropPublishDue(position + 1, boxes.size)) continue
-                                    val shown = built.toList()
+                                    bitmaps += bitmap
+                                    built += BackdropSlice(0f, 0f, 0f, bitmap)
+                                    if (!ch.fasrv.fanotes.desk.pdfBackdropPublishDue(index + 1, drawCount)) continue
+                                    val drawn = bitmaps.toList()
                                     val current = withContext(Dispatchers.Main) {
                                         if (generation != backdropGeneration) return@withContext false
-                                        if (published == 0) settlePdfPage(fullHeight)
-                                        backdrop.value = shown
-                                        published = shown.size
+                                        if (published == 0) setup = settlePdfInk(note, setup, rendered, sideExists)
+                                        backdrop.value = placePdfSlices(drawn, setup.pages)
+                                        published = drawn.size
                                         onFirstShown()
                                         true
                                     }
                                     if (!current) return@withContext
                                 }
-                                if (outOfMemory) {
-                                    val shown = built.toList()
+                                val drawn = bitmaps.toList()
+                                if (outOfMemory || published < drawn.size || drawCount == 0) {
                                     withContext(Dispatchers.Main) {
                                         if (generation != backdropGeneration) return@withContext
-                                        if (published == 0) settlePdfPage(fullHeight)
-                                        backdrop.value = shown
-                                        published = shown.size
+                                        if (published == 0) setup = settlePdfInk(note, setup, rendered, sideExists)
+                                        backdrop.value = placePdfSlices(drawn, setup.pages)
+                                        published = drawn.size
                                         onFirstShown()
-                                        message.value = "Nicht genug Speicher für alle Seiten: Es werden die ersten ${shown.size} von ${boxes.size} Seiten gezeigt."
+                                        if (outOfMemory) message.value = "Nicht genug Speicher für alle Seiten: Es werden die ersten ${drawn.size} von ${rendered.size} Seiten gezeigt."
                                     }
                                 }
                             }
@@ -3407,15 +3390,36 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** A blank PDF note takes the height of its page stack, as after a render in one go. */
-    private fun settlePdfPage(height: Float?) {
-        if (height == null || !session.document.strokes.isEmpty()) return
-        if (height > 64) {
-            session.replace(
-                session.document.copy(sourceWidth = PAGE_START_WIDTH, sourceHeight = height.toDouble(), paperStyle = "blank"),
-            )
+    /**
+     * Puts the open PDF note's ink in the desktop frame before its pages are shown: a note without ink gets the
+     * desktop sheet, ink an older tablet build wrote in its own frame is moved once (and saved with the next edit,
+     * carrying the record of the move), and an unmarked note of a PDF with turned pages records its frame on the next
+     * save, decided as the desktop decides it. Runs on the main thread, against the editor's current ink.
+     */
+    private fun settlePdfInk(
+        note: OpenNote,
+        prepared: ch.fasrv.fanotes.ink.PdfNoteInkSetup,
+        rendered: List<ch.fasrv.fanotes.ink.PdfRenderedPage>,
+        sideExists: Boolean,
+    ): ch.fasrv.fanotes.ink.PdfNoteInkSetup {
+        if (open.value?.path != note.path) return prepared
+        // Ink written while the pages were still loading: decide again from what the editor holds now.
+        val setup = if (session.document === note.document) prepared else {
+            ch.fasrv.fanotes.ink.preparePdfNoteInk(session.document, note.payload, rendered, sideExists, isoNow())
         }
+        if (setup.document !== session.document) session.replace(setup.document)
+        val marker = setup.markerToRecord
+        val current = open.value
+        if (marker != null && current != null && current.payload.double("pdfFrame") == null) {
+            val payload = current.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj
+            payload.put("pdfFrame", ch.fasrv.fanotes.json.jsonNumber(marker.toDouble()))
+            open.value = current.copy(payload = payload)
+        }
+        if (setup.moved) canvasToken.value += 1
+        return setup
     }
+
+    private fun pdfSideCompanionPath(path: String) = ".fanotes/pdf-side/${path.trim('/')}.famd"
 
     fun submitPdfPassword(value: String) {
         pdfPassword = value
@@ -5156,11 +5160,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         splitBackdropJob?.cancel()
         splitBackdrop.value.forEach { it.bitmap?.recycle() }
         splitBackdrop.value = emptyList()
+        splitSession.fixedSheet = note?.kind == NoteKind.PDF
         if (note == null || note.kind != NoteKind.PDF) return
         val path = note.path
         splitBackdropJob = viewModelScope.launch {
             val built = ArrayList<BackdropSlice>()
-            var height: Float? = null
+            var rendered: List<ch.fasrv.fanotes.ink.PdfRenderedPage> = emptyList()
+            var prepared: ch.fasrv.fanotes.ink.PdfNoteInkSetup? = null
+            var sideExists = false
             try {
                 withContext(Dispatchers.Default) {
                     val bytes = graph.vault.read(path) ?: return@withContext
@@ -5169,33 +5176,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         file.writeBytes(bytes)
                         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
                             openNotePdf(descriptor).use { renderer ->
-                                val aspects = (0 until renderer.pageCount.coerceAtMost(ch.fasrv.fanotes.desk.PDF_NOTE_PAGE_CAP)).map { index ->
-                                    renderer.openPage(index).use { page -> page.height.toDouble() / page.width.toDouble() }
-                                }
-                                val boxes = layoutPdfStack(PAGE_START_WIDTH, aspects)
-                                val stack = pdfStackHeight(boxes)
-                                val scaleY = if (note.document.strokes.isEmpty() || stack <= 0) 1.0 else note.document.sourceHeight / stack
-                                height = boxes.lastOrNull()?.let { (it.top * scaleY).toFloat() + (it.height * scaleY).toFloat() }
-                                for (box in boxes) {
+                                rendered = readRenderedPdfPages(renderer, bytes)
+                                sideExists = graph.vault.read(pdfSideCompanionPath(path)) != null
+                                prepared = ch.fasrv.fanotes.ink.preparePdfNoteInk(note.document, note.payload, rendered, sideExists, isoNow())
+                                val turns = prepared!!.turns
+                                for (index in 0 until rendered.size.coerceAtMost(ch.fasrv.fanotes.desk.PDF_NOTE_PAGE_CAP)) {
                                     ensureActive()
-                                    renderer.openPage(box.index).use { page ->
-                                        // The second pane is narrower than the main one: a smaller bitmap keeps memory low.
-                                        val width = 900
-                                        val bitmapHeight = (width * (page.height.toFloat() / page.width)).toInt().coerceAtLeast(1)
-                                        val bitmap = try {
-                                            Bitmap.createBitmap(width, bitmapHeight, Bitmap.Config.ARGB_8888)
-                                        } catch (_: OutOfMemoryError) {
-                                            return@use
-                                        }
-                                        android.graphics.Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
-                                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                        built += BackdropSlice(
-                                            topPagePx = (box.top * scaleY).toFloat(),
-                                            heightPagePx = (box.height * scaleY).toFloat(),
-                                            widthPagePx = PAGE_START_WIDTH.toFloat(),
-                                            bitmap = bitmap,
-                                        )
-                                    }
+                                    // The second pane is narrower than the main one: a smaller bitmap keeps memory low.
+                                    val bitmap = renderer.openPage(index).use { page -> renderPdfPageInFrame(page, 900, turns[index]) } ?: break
+                                    built += BackdropSlice(0f, 0f, 0f, bitmap)
                                 }
                             }
                         }
@@ -5207,11 +5196,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     built.forEach { it.bitmap?.recycle() }
                     return@launch
                 }
-                val stackHeight = height
-                if (stackHeight != null && stackHeight > 64 && splitSession.document.strokes.isEmpty()) {
-                    splitSession.replace(splitSession.document.copy(sourceWidth = PAGE_START_WIDTH, sourceHeight = stackHeight.toDouble(), paperStyle = "blank"))
+                // Same frame as the main pane (see settlePdfInk); the second pane records no frame marker of its own.
+                var setup = prepared
+                if (setup != null && splitSession.document !== note.document) {
+                    setup = ch.fasrv.fanotes.ink.preparePdfNoteInk(splitSession.document, note.payload, rendered, sideExists, isoNow())
                 }
-                splitBackdrop.value = built.toList()
+                if (setup != null && setup.document !== splitSession.document) splitSession.replace(setup.document)
+                splitBackdrop.value = placePdfSlices(built.map { it.bitmap }, setup?.pages.orEmpty())
             } catch (error: Exception) {
                 built.forEach { it.bitmap?.recycle() }
                 if (error is kotlinx.coroutines.CancellationException) throw error

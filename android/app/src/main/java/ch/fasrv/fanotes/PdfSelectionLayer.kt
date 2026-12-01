@@ -158,7 +158,7 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
 
     private fun ptToCanvas(frame: PageFrame, size: Pair<Float, Float>, x: Float, y: Float): PointF =
         host.unitToCanvas(
-            x / size.first.coerceAtLeast(1f) * frame.width,
+            frame.left + x / size.first.coerceAtLeast(1f) * frame.width,
             frame.top + y / size.second.coerceAtLeast(1f) * frame.height,
         )
 
@@ -172,10 +172,10 @@ internal class PdfSelectionLayer(private val host: Host, private val pages: PdfT
     private fun pagePoint(x: Float, y: Float, clampTo: Int? = null): Pair<Int, PointF>? {
         val unit = host.screenToUnit(x, y)
         val frames = host.pdfFrames()
-        val frame = if (clampTo != null) frames.firstOrNull { it.page == clampTo } else frames.firstOrNull { unit.y >= it.top && unit.y <= it.top + it.height && unit.x >= 0 && unit.x <= it.width }
+        val frame = if (clampTo != null) frames.firstOrNull { it.page == clampTo } else frames.firstOrNull { unit.y >= it.top && unit.y <= it.top + it.height && unit.x >= it.left && unit.x <= it.left + it.width }
         frame ?: return null
         val size = pageSizes[frame.page] ?: geometry[frame.page]?.let { it.width to it.height } ?: return frame.page to PointF(Float.NaN, Float.NaN)
-        val px = ((unit.x / frame.width) * size.first).toFloat().coerceIn(0f, size.first)
+        val px = (((unit.x - frame.left) / frame.width) * size.first).toFloat().coerceIn(0f, size.first)
         val py = (((unit.y - frame.top) / frame.height) * size.second).toFloat().coerceIn(0f, size.second)
         return frame.page to PointF(px, py)
     }
