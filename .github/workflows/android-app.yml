@@ -102,7 +102,9 @@ jobs:
           version_code="$(node ../fanotes/scripts/android-version-code.mjs "$version")"
           # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures.
           for attempt in 1 2 3 4; do
-            if ./gradlew :core:test :app:assembleGithubRelease :app:bundlePlayRelease -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            # lintVital needs its own tool download, which Maven Central refuses (429) to uncached pull request
+            # runners; the release build still runs it.
+            if ./gradlew :core:test :app:assembleGithubRelease :app:bundlePlayRelease -x lintVitalGithubRelease -x lintVitalPlayRelease -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
             if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
             echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
             sleep $((attempt * 90))
