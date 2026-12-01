@@ -442,14 +442,15 @@ try {
     }
   }
   // Settled: the same places in several frames in a row.
-  const settledPlaces = async (file, label) => {
+  const settledPlaces = async (file, label, nudged = false) => {
     await waitOpen(file)
-    if (file === 'Lang.famd') {
+    if (file === 'Lang.famd' && !nudged) {
       // Known and left for later: when the typed text above the ink is laid out late, the ink slice keeps the
       // rows it was painted for until it is painted again (a few px; the stored strokes are the same). A scroll
       // repaints it, so the ink of this note is compared after one.
+      await settledPlaces(file, label, true)
       await page.evaluate(() => { const view = document.querySelector('.paper-view'); if (view) view.scrollTop += 2000 })
-      await sleep(600)
+      await sleep(800)
     }
     let previous = null
     let stable = 0
