@@ -26,14 +26,14 @@ const val FAMD_V2_SCHEMA = "fanotes-famd-v2"
 private const val FAMD_V2_TOKEN = "fanotes-famd:v2"
 private const val POINT_STRIDE = 36
 private val PACKED_POINT_KEYS = setOf("x", "y", "t", "pressure", "tiltX", "tiltY", "pointerType")
-private val PACKED_STROKE_KEYS = setOf("points", "famdPts", "famdPtExtra", "famdPtr", "famdPtrList", "famdPtrIdx")
+internal val PACKED_STROKE_KEYS = setOf("points", "famdPts", "famdPtExtra", "famdPtr", "famdPtrList", "famdPtrIdx")
 private const val MAX_PAYLOAD_CHARS = MAX_FAMD_PAYLOAD_CHARS
-private const val FAMD85 =
+internal const val FAMD85 =
     "!#\$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvw"
 
 class FamdCorruptException(message: String) : IllegalArgumentException(message)
 
-private val FAMD85_INDEX = IntArray(128) { -1 }.also { table ->
+internal val FAMD85_INDEX = IntArray(128) { -1 }.also { table ->
     check(FAMD85.length == 85)
     FAMD85.forEachIndexed { index, char -> table[char.code] = index }
 }
@@ -101,6 +101,15 @@ fun readV2Payload(
 
 fun encodeV2Document(body: String, payload: JsonValue.Obj): String {
     payload.shape() // Reject cycles/depth/size before packing allocates buffers.
+    val json = v2StoredPayload(payload).stringify()
+    // Every reader refuses a longer payload: writing it would leave a file nobody can open.
+    requirePayloadFits(json)
+    val header = "<!-- fanotes-famd:v2 chars=${json.length} crc=${crcHex(json)} -->\n"
+    return if (body.isEmpty()) "$header$json\n" else "$body\n\n$header$json\n"
+}
+
+/** The stored v2 payload object for [payload]: v2 schema, packed ink, the other keys in their order. */
+internal fun v2StoredPayload(payload: JsonValue.Obj): JsonValue.Obj {
     val stored = JsonValue.Obj()
     stored.put("schema", jsonString(FAMD_V2_SCHEMA))
     stored.put("updatedAt", payload["updatedAt"] ?: jsonString(isoNow()))
@@ -117,11 +126,7 @@ fun encodeV2Document(body: String, payload: JsonValue.Obj): String {
     copyArray(payload, stored, "annotations")
     // Keys of other clients (pdfFrame, officeSource, newer ones) are carried through as they are.
     for ((key, value) in payload.fields) if (key !in OWNED_PAYLOAD_KEYS) stored.put(key, value)
-    val json = stored.stringify()
-    // Every reader refuses a longer payload: writing it would leave a file nobody can open.
-    requirePayloadFits(json)
-    val header = "<!-- fanotes-famd:v2 chars=${json.length} crc=${crcHex(json)} -->\n"
-    return if (body.isEmpty()) "$header$json\n" else "$body\n\n$header$json\n"
+    return stored
 }
 
 private data class LocatedV2(val cut: Int, val jsonStart: Int, val length: Int, val crc: String)
@@ -170,6 +175,8 @@ fun inkHasMarks(value: JsonValue?, depth: Int = 0): Boolean {
     return when (value) {
         is JsonValue.Arr -> value.items.any { inkHasMarks(it, depth + 1) }
         is JsonValue.Obj -> {
+            // A note's ink shell: the strokes are held by its InkDocument (see INK_HELD_KEY).
+            if (value.bool(INK_HELD_KEY) == true) return true
             val packed = value.string("famdPts")
             if (!packed.isNullOrEmpty()) return true
             val points = value.array("points")
@@ -224,7 +231,7 @@ private fun validatePackedInk(ink: JsonValue) {
     }
 }
 
-private fun decode85(value: String): ByteArray {
+internal fun decode85(value: String): ByteArray {
     if (value.length % 5 != 0) throw FamdCorruptException("famd v2 point block")
     val bytes = ByteArray(value.length / 5 * 4)
     var index = 0
@@ -248,7 +255,7 @@ private fun decode85(value: String): ByteArray {
     return bytes
 }
 
-private fun quantizeUnit(value: Double?): Int {
+internal fun quantizeUnit(value: Double?): Int {
     if (value == null || !value.isFinite()) return 0
     return round(value.coerceIn(0.0, 1.0) * 65535.0).toInt()
 }
@@ -327,7 +334,7 @@ private fun packPoints(points: JsonValue.Arr, keepPointer: Boolean): Pair<String
     return encode85(buffer.array()) to if (anyExtra) extras else null
 }
 
-private fun packStroke(stroke: JsonValue): JsonValue {
+internal fun packStroke(stroke: JsonValue): JsonValue {
     val obj = stroke as? JsonValue.Obj ?: return stroke
     val points = obj.array("points") ?: return stroke
     val next = JsonValue.Obj()
@@ -358,7 +365,7 @@ private fun packInk(ink: JsonValue?): JsonValue {
     return next
 }
 
-private fun unpackStroke(stroke: JsonValue): JsonValue {
+internal fun unpackStroke(stroke: JsonValue): JsonValue {
     val obj = stroke as? JsonValue.Obj ?: return stroke
     val packed = obj.string("famdPts") ?: return stroke
     val bytes = decode85(packed)

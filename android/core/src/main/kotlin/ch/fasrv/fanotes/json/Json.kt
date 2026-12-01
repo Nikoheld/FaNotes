@@ -214,8 +214,8 @@ private class JsonParser(private val text: String, private val limits: JsonLimit
     }
 }
 
-fun JsonValue.stringify(): String {
-    shape() // Also rejects cycles before a StringBuilder can grow without bound.
+fun JsonValue.stringify(limits: JsonLimits = JsonLimits()): String {
+    shape(limits) // Also rejects cycles before a StringBuilder can grow without bound.
     return buildString { appendJson(this@stringify) }
 }
 

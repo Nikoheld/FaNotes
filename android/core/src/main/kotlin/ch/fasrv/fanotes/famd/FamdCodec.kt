@@ -132,7 +132,12 @@ fun stripFamdPayload(source: String): String {
     val v2Cut = v2CutIndex(text)
     if (v2Cut >= 0 && v2Cut > cut) cut = v2Cut
     if (cut >= 0) text = text.substring(0, cut)
-    text = text.trimEnd()
+    return finishFamdStrip(text)
+}
+
+/** The note text in front of a payload cut ([text] ends where the payload header began). */
+internal fun finishFamdStrip(cutText: String): String {
+    val text = cutText.trimEnd()
     if (isFamdSidecarJson(text)) return ""
     val trailing = Regex("""\n(\{[\s\S]*\})\s*$""").find(text)
     if (trailing != null && isFamdSidecarJson(trailing.groupValues[1])) {
@@ -196,6 +201,17 @@ private fun jsonObject(vararg pairs: Pair<String, JsonValue>) = JsonValue.Obj().
  */
 fun serializeFamd(markdown: String, payload: JsonValue.Obj, encoding: String = "v1"): String {
     val body = stripFamdPayload(markdown)
+    val next = famdPayloadFor(body, payload)
+    // v2 packs points into a 0–1 grid of fixed fields; a note it cannot hold exactly is written as v1 instead.
+    if (encoding == "v2" && v2PacksLosslessly(next["ink"])) return encodeV2Document(body, next)
+    val json = next.stringify()
+    requirePayloadFits(json)
+    val marker = "<!-- fanotes-famd:v1 chars=${json.length} -->\n$json\n"
+    return if (body.isEmpty()) marker else "$body\n\n$marker"
+}
+
+/** The payload object [serializeFamd] writes for [payload] (desktop key order; [body] is the note text). */
+internal fun famdPayloadFor(body: String, payload: JsonValue.Obj): JsonValue.Obj {
     val worksheets = payload.array("worksheets")?.items
         ?.mapNotNull { (it as? JsonValue.Str)?.value }
         ?.filter { Regex("""^[a-zA-Z0-9_-]{1,96}$""").matches(it) }
@@ -227,12 +243,7 @@ fun serializeFamd(markdown: String, payload: JsonValue.Obj, encoding: String = "
     for ((key, value) in payload.fields) {
         if (key !in OWNED_PAYLOAD_KEYS && key != "__proto__") next.put(key, value)
     }
-    // v2 packs points into a 0–1 grid of fixed fields; a note it cannot hold exactly is written as v1 instead.
-    if (encoding == "v2" && v2PacksLosslessly(next["ink"])) return encodeV2Document(body, next)
-    val json = next.stringify()
-    requirePayloadFits(json)
-    val marker = "<!-- fanotes-famd:v1 chars=${json.length} -->\n$json\n"
-    return if (body.isEmpty()) marker else "$body\n\n$marker"
+    return next
 }
 
 internal val OWNED_PAYLOAD_KEYS = setOf(

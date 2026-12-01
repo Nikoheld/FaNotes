@@ -63,19 +63,41 @@ fun recordNoteHistory(
     createdAt: String = historyTimestamp(System.currentTimeMillis()),
     idSuffix: String = randomHistorySuffix(),
     companion: String? = null,
+) = recordNoteHistoryBytes(io, notePath, content.encodeToByteArray(), createdAt, idSuffix, companion?.encodeToByteArray())
+
+/** True when [bytes] decode to text that is all whitespace (`String.isBlank`), without decoding a large file. */
+internal fun blankBytes(bytes: ByteArray): Boolean {
+    for (b in bytes) {
+        val code = b.toInt() and 0xFF
+        if (code >= 0x80) return bytes.decodeToString().isBlank()
+        if (!(code == 0x20 || code in 0x09..0x0D || code in 0x1C..0x1F)) return false
+    }
+    return true
+}
+
+/**
+ * [recordNoteHistory] for the bytes of the file as it is on disk: a big note is not decoded into a string to be
+ * recorded, and the previous snapshot is compared byte for byte.
+ */
+fun recordNoteHistoryBytes(
+    io: VaultIo,
+    notePath: String,
+    content: ByteArray,
+    createdAt: String = historyTimestamp(System.currentTimeMillis()),
+    idSuffix: String = randomHistorySuffix(),
+    companion: ByteArray? = null,
 ) {
-    val companionText = companion?.takeIf { it.isNotBlank() }.orEmpty()
+    val companionBytes = companion?.takeIf { !blankBytes(it) } ?: ByteArray(0)
     val nowMs = snapshotMillis(createdAt) ?: return
     val directory = historyDirectory(notePath)
     val index = readHistoryIndex(io, directory)
-    if (content.isBlank() && companionText.isEmpty()) {
+    if (blankBytes(content) && companionBytes.isEmpty()) {
         if (io.read("$directory/index.json") == null) return
         val retained = retainHistory(index.snapshots, nowMs)
         commitHistory(io, directory, index, retained.kept, retained.removed)
         return
     }
-    val bytes = content.encodeToByteArray()
-    val companionBytes = companionText.encodeToByteArray()
+    val bytes = content
     val large = bytes.size > HISTORY_MAX_BYTES || companionBytes.size > HISTORY_MAX_BYTES
     if (large && !largeSnapshotFits(io, bytes.size.toLong() + companionBytes.size)) return
     var retained = retainHistory(index.snapshots, nowMs)
@@ -83,16 +105,16 @@ fun recordNoteHistory(
     val last = retained.kept.lastOrNull()
     var changed = true
     if (last != null) {
-        val previous = io.read(snapshotFile(directory, last))?.decodeToString()
+        val previous = io.read(snapshotFile(directory, last))
         val previousCompanion = if (last.companion && last.ext != ".famd") {
-            io.read("$directory/${last.id}.famd")?.decodeToString().orEmpty()
+            io.read("$directory/${last.id}.famd") ?: ByteArray(0)
         } else {
-            ""
+            ByteArray(0)
         }
-        changed = previous == null || previous != content || previousCompanion != companionText
+        changed = previous == null || !previous.contentEquals(bytes) || !previousCompanion.contentEquals(companionBytes)
     }
     val tier = if (changed) nextHistoryTier(retained.kept, nowMs) else null
-    val storeCompanion = ext != ".famd" && companionText.isNotEmpty() && companionBytes.size <= HISTORY_LARGE_MAX_BYTES
+    val storeCompanion = ext != ".famd" && companionBytes.isNotEmpty() && companionBytes.size <= HISTORY_LARGE_MAX_BYTES
     if (!changed || tier == null || (bytes.isEmpty() && !storeCompanion)) {
         if (index.path == null) index.path = notePath.replace('\\', '/')
         commitHistory(io, directory, index, retained.kept, retained.removed)
