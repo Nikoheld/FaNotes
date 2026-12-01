@@ -1,4 +1,5 @@
-// Renders the share images (Open Graph / Twitter) and the touch/logo icons for the public site.
+// Renders the share images (Open Graph / Twitter) for the public site. The touch icon, logo PNG and
+// favicon.ico come from docs/brand/export.py together with every other copy of the FaNotes mark.
 // Usage: PLAYWRIGHT_BROWSERS_PATH=<dir> node scripts/generate-seo-images.mjs
 // Needs playwright (from kanti-web/node_modules) and ImageMagick (`magick`) for PNG compression.
 import { createRequire } from 'node:module'
@@ -47,8 +48,6 @@ ${screen ? `<div class="slip"><img src="${fileUrl(screen)}" alt=""></div>` : ''}
 <div class="url">fanotes.fasrv.ch</div>
 </body></html>`
 
-const squareFanotes = fanotesSvg.replace('<rect width="512" height="512" rx="116"', '<rect width="512" height="512" rx="0"')
-
 const jobs = [
   {
     out: 'assets/og/fanotes-og.png', w: 1200, h: 630,
@@ -65,13 +64,7 @@ const jobs = [
       lines: 'Stundenplan, Noten und Prüfungen <em>auf dem Telefon.</em>',
     }),
   },
-  { out: 'assets/fanotes-logo-512.png', w: 512, h: 512, html: iconPage(fanotesSvg, 512) },
-  { out: 'assets/apple-touch-icon.png', w: 180, h: 180, html: iconPage(squareFanotes, 180), opaque: true },
 ]
-
-function iconPage(svg, size) {
-  return `<!doctype html><html><body style="margin:0;background:transparent"><img src="${dataSvg(svg)}" width="${size}" height="${size}" style="display:block"></body></html>`
-}
 
 const dir = mkdtempSync(join(tmpdir(), 'fanotes-seo-'))
 const browser = await chromium.launch()
@@ -83,10 +76,10 @@ try {
     await page.goto(pathToFileURL(htmlPath).href)
     await page.evaluate(() => document.fonts.ready)
     const target = join(pub, job.out)
-    await page.screenshot({ path: target, omitBackground: !job.opaque && job.w === 512 })
+    await page.screenshot({ path: target })
     await page.close()
     // Quantize to keep share images small; flat brand art survives 128 colours well.
-    execFileSync('magick', [target, '-strip', '-colors', job.w === 1200 ? '160' : '256', '-define', 'png:compression-level=9', target])
+    execFileSync('magick', [target, '-strip', '-colors', '160', '-define', 'png:compression-level=9', target])
     console.log(`${job.out} ${job.w}x${job.h} ${statSync(target).size} bytes`)
   }
 } finally {
