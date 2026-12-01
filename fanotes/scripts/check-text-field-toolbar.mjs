@@ -255,7 +255,11 @@ try {
     assert.ok(await rendered.locator(selector).count() > 0, `reopened box renders <${selector}>`)
   }
   const legacyStored = parseFamd(fs.readFileSync(path.join(vault, 'Alt.famd'), 'utf8')).payload?.textFields ?? []
-  assert.deepEqual(legacyStored[0], legacyBox, 'legacy box is stored unchanged')
+  // Opening may give a box without a sheet basis the settled sheet's basis (`aspect`, with its edit stamp);
+  // everything else of the legacy box stays as stored.
+  const { aspect: legacyAspect, updatedAt: _legacyAt, ...legacyRest } = legacyStored[0] ?? {}
+  assert.deepEqual(legacyRest, legacyBox, 'legacy box is stored unchanged')
+  assert.ok(legacyAspect === undefined || (typeof legacyAspect === 'number' && legacyAspect > 0), 'at most a sheet basis is added')
   assert.deepEqual(pageErrors, [], 'no page errors')
   console.log('ok formatting persists after reopening; legacy box unchanged')
 } catch (error) {
