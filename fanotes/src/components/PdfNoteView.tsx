@@ -89,6 +89,7 @@ import { loadPdfReadingSpot, pdfScrollDeltaForSpot, pdfSpotFromBoxes, savePdfRea
 import { bindHandGestures, pinchFactorFromWheel, shouldTakeSheetZoom } from '../../../src/lib/handGestures'
 import { usePaperView } from './PaperView'
 import { PdfPageOrganizer } from './PdfPageOrganizer'
+import { PDF_PAGES_SIZED_CLASS } from '../lib/watchPaperPages'
 import { pdfSidePageRatio, type PaperBox, type PdfSideLayout, type PdfSidePageSize } from '../lib/pdfSidePages'
 import type { PdfSideLayoutHandle } from './usePdfSidePages'
 import type { PaperStyle } from '../types'
@@ -1570,27 +1571,41 @@ export function PdfNoteView({
     }
     return byPage
   }, [quotesKey]) // eslint-disable-line react-hooks/exhaustive-deps
-  // Side pages: every page's box in points, read once per document, so each
-  // pair has its exact height before the ink board measures it.
-  const [sideSizes, setSideSizes] = useState<{ pdf: PDFDocumentProxy; legacyFrame: boolean; sizes: PdfSidePageSize[] } | null>(null)
-  const pageSizes = sideSizes && sideSizes.pdf === pdf && sideSizes.legacyFrame === legacyFrame ? sideSizes.sizes : null
+  // Every page's box in points, read once per document, so each page (and
+  // each side page pair) has its exact height before the ink board, the text
+  // boxes and the note links measure the sheet. Handwriting is stored as a
+  // fraction of the whole sheet: with a page that only had the first page's
+  // ratio until it scrolled near, the sheet's height depended on which pages
+  // had been seen, and on a slow open the ink was laid out (and rescaled)
+  // against a sheet that changed under it.
+  const [sideSizes, setSideSizes] = useState<{ pdf: PDFDocumentProxy; legacyFrame: boolean; sizes: PdfSidePageSize[] | null } | null>(null)
+  const sizesRead = Boolean(sideSizes && sideSizes.pdf === pdf && sideSizes.legacyFrame === legacyFrame)
+  const pageSizes = sizesRead ? sideSizes?.sizes ?? null : null
   useEffect(() => {
-    if (!sidePages || !pdf || pageSizes) return undefined
+    if (!pdf || sizesRead) return undefined
     let alive = true
     void (async () => {
-      const sizes: PdfSidePageSize[] = []
-      for (let number = 1; number <= pdf.numPages; number += 1) {
-        const page = await pdf.getPage(number)
+      const sizes: PdfSidePageSize[] = new Array(pdf.numPages)
+      // A few pages at a time: one worker round trip each, without queueing hundreds ahead of the visible page.
+      const batch = 16
+      for (let first = 1; first <= pdf.numPages; first += batch) {
+        const numbers = Array.from({ length: Math.min(batch, pdf.numPages - first + 1) }, (_, index) => first + index)
+        const pages = await Promise.all(numbers.map((number) => pdf.getPage(number)))
         if (!alive) return
-        const viewport = page.getViewport({ scale: 1, rotation: pdfViewRotation(page, 0, legacyFrame) })
-        sizes.push({ width: viewport.width, height: viewport.height })
+        pages.forEach((page, index) => {
+          const viewport = page.getViewport({ scale: 1, rotation: pdfViewRotation(page, 0, legacyFrame) })
+          sizes[numbers[index] - 1] = { width: viewport.width, height: viewport.height }
+        })
       }
       if (alive) setSideSizes({ pdf, legacyFrame, sizes })
     })().catch((reason: unknown) => {
-      if (alive) console.error('Seitengrößen für die leeren Seiten konnten nicht gelesen werden.', reason)
+      if (!alive) return
+      console.error('Seitengrößen konnten nicht gelesen werden.', reason)
+      // The pages then take their own ratio as they are painted, as before.
+      setSideSizes({ pdf, legacyFrame, sizes: null })
     })
     return () => { alive = false }
-  }, [legacyFrame, pageSizes, pdf, sidePages])
+  }, [legacyFrame, pdf, sizesRead])
   // A PDF with a page of its own /Rotate is where the two ink frames differ: record the note's frame once, so a
   // note that is blank today is not read as an old one the moment its first stroke is saved.
   useEffect(() => {
@@ -1613,6 +1628,15 @@ export function PdfNoteView({
   }, [frame, frameMode, inputDisabled, path, pdf])
   const sideStep = sidePagePaperStepPercent(sidePaper, sidePaperMm)
   const sideActive = Boolean(sidePages && pdf && pageSizes && pageSizes.length === pdf.numPages)
+  // Marks the sheet once every page has its final box (or the sizes could not be read): only then do the
+  // ink board and the layers that place marks on the pages take its measurements.
+  const pagesSized = Boolean(pdf && sizesRead)
+  useLayoutEffect(() => {
+    const paper = viewRef.current?.closest<HTMLElement>('.unified-paper')
+    if (!pagesSized || !paper) return undefined
+    paper.classList.add(PDF_PAGES_SIZED_CLASS)
+    return () => paper.classList.remove(PDF_PAGES_SIZED_CLASS)
+  }, [pagesSized])
 
   useLayoutEffect(() => {
     const paper = viewRef.current?.closest<HTMLElement>('.unified-paper')
@@ -1859,7 +1883,7 @@ export function PdfNoteView({
           >
             {Array.from({ length: pdf.numPages }, (_, index) => {
               const page = index + 1
-              const size = sideActive ? pageSizes?.[index] : undefined
+              const size = pageSizes?.[index]
               const knownRatio = size ? pdfSidePageRatio(size, rotation) : undefined
               const pdfPage = (
                 <PdfPage

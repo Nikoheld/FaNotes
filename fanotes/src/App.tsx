@@ -354,6 +354,11 @@ import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, Drawi
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
 let loadedDrawingBoard: typeof import('./components/DrawingBoard').DrawingBoard | null = null
+/** Same marks (text boxes or note links), by id and order: a remap of these, not of another note's. */
+const sameMarkIds = (left: readonly { id: string }[], right: readonly { id: string }[]) => (
+  left.length === right.length && left.every((mark, index) => mark.id === right[index].id)
+)
+
 const loadDrawingBoardModule = () => import('./components/DrawingBoard').then((module) => {
   loadedDrawingBoard = module.DrawingBoard
   return module
@@ -1138,6 +1143,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const workspaceAppliedRef = useRef(false)
   const splitContainerRef = useRef<HTMLDivElement>(null)
   const noteLinksRef = useRef<NoteLinkRecord[]>([])
+  /** The note whose stored links `noteLinksRef` holds; null until they are read (or when the read failed). */
+  const noteLinksPathRef = useRef<string | null>(null)
   const noteTextFieldsRef = useRef<NoteTextField[]>([])
   /** The boxes as last read from or written to disk, per note: the common ground of the next per-box merge. */
   const textFieldBasesRef = useRef(new Map<string, NoteTextField[]>())
@@ -1454,6 +1461,9 @@ export default function App({ startupBootstrap }: AppProps) {
   // The overlay renders only the session loaded for the active note; the
   // switch effect below replaces a previous note's session one commit later.
   const noteDrawingSession = overlaySessionForNote(drawingSession, activeTab?.path ?? null)
+  // The note whose handwriting read has come back (with or without ink). Until then its sheet has not taken
+  // its page, so text boxes and note links wait instead of being laid out (and stamped) on the short sheet.
+  const [inkReadPath, setInkReadPath] = useState<string | null>(null)
   // Closures below read these instead of `drawingSession` / `noteDrawingSession`: a variable that any closure
   // captures lives in the render's context, and the stale contexts that memoized callbacks keep alive
   // would then hold every earlier session's whole drawing JSON (one copy per note open, for good).
@@ -1615,6 +1625,7 @@ export default function App({ startupBootstrap }: AppProps) {
       drawingOpenRef.current = false
       setDrawingOpen(false)
       setDrawingSession(EMPTY_DRAWING_SESSION)
+      setInkReadPath(null)
       return
     }
     // Each document returns to the input mode it was last left in; a document
@@ -1642,9 +1653,11 @@ export default function App({ startupBootstrap }: AppProps) {
         ...overlaySessionAfterInkReady(switched.drawingOpen, drawingSessionFromLoad(requestId, prepared.document)),
         path,
       })
+      setInkReadPath(path)
       return
     }
     setDrawingSession({ ...overlaySessionAfterNoteSwitch(switched), path })
+    setInkReadPath(null)
 
     // Saved handwriting loads in both input modes; keyboard mode mounts it
     // inert and only when the note has ink (overlaySessionAfterInkReady).
@@ -1655,6 +1668,7 @@ export default function App({ startupBootstrap }: AppProps) {
           ...overlaySessionAfterInkReady(drawingOpenRef.current, drawingSessionFromLoad(requestId, document)),
           path,
         })
+        setInkReadPath(path)
       })
     }
     // Not prepared in time (a slow read): the ink is read now, not when the
@@ -1680,9 +1694,12 @@ export default function App({ startupBootstrap }: AppProps) {
     textFieldDirtyRef.current = false
     textFieldSavePathRef.current = path
     if (path) textFieldBasesRef.current.delete(path)
+    // The links shown and remapped are the open note's only: the last note's links must not be laid out
+    // on this sheet (nor remapped with it and written into this note) while its own are still being read.
+    noteLinksRef.current = []
+    noteLinksPathRef.current = null
+    setNoteLinks([])
     if (!path) {
-      noteLinksRef.current = []
-      setNoteLinks([])
       textFieldSavePathRef.current = null
       noteBackupsRef.current = []
       noteBackupsReadyPathRef.current = null
@@ -1696,6 +1713,8 @@ export default function App({ startupBootstrap }: AppProps) {
       if (style) setNotePaperByPath((current) => current[path] === style ? current : { ...current, [path]: style })
       const links = Array.isArray(fields?.noteLinks) ? fields.noteLinks : []
       noteLinksRef.current = links
+      // A failed read (null) says nothing about the stored links: nothing may overwrite them from an empty list.
+      noteLinksPathRef.current = fields ? path : null
       setNoteLinks(links)
       // A write that already finished holds a newer copy of the disk than this read.
       if (!textFieldBasesRef.current.has(path)) {
@@ -4118,6 +4137,8 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [flushNoteTextFields, queueNoteTextFields])
 
   const persistNoteLinks = useCallback(async (path: string, links: readonly NoteLinkRecord[]) => {
+    // Every write replaces the note's whole list: only a list read from this note may be written back.
+    if (noteLinksPathRef.current !== path) throw new Error('Die Verlinkungen dieser Notiz sind noch nicht geladen. Es wurde nichts überschrieben.')
     const next = [...links]
     noteLinksRef.current = next
     setNoteLinks(next)
@@ -4125,17 +4146,23 @@ export default function App({ startupBootstrap }: AppProps) {
     await window.fanotes.writeNoteLinks(path, next)
   }, [])
 
+  // A remap (the ink board grew the page, a box got its sheet basis) is written only for the note on screen,
+  // and only as a remap of the very marks this note read from disk. A board or layer that still held the
+  // last note's marks during a switch wrote them, remapped against this note's sheet, into this note.
   const remapPlacedNoteLinks = useCallback((links: readonly NoteLinkRecord[]) => {
     if (isPdfActive) return
     const path = activeTab?.path
     if (!path || links === noteLinksRef.current) return
-    void persistNoteLinks(path, links)
+    if (noteLinksPathRef.current !== path || !sameMarkIds(links, noteLinksRef.current)) return
+    void persistNoteLinks(path, links).catch(() => undefined)
   }, [activeTab?.path, isPdfActive, persistNoteLinks])
 
   const remapPlacedTextFields = useCallback((fields: readonly NoteTextField[]) => {
     if (isPdfActive) return
     const path = activeTab?.path
     if (!path || fields === noteTextFieldsRef.current) return
+    if (textFieldSavePathRef.current !== path || !textFieldBasesRef.current.has(path)) return
+    if (!sameMarkIds(fields, noteTextFieldsRef.current)) return
     rememberNoteTextFields(path, fields, true)
   }, [activeTab?.path, isPdfActive, rememberNoteTextFields])
 
@@ -6613,6 +6640,10 @@ export default function App({ startupBootstrap }: AppProps) {
     onError: (message) => toast(message, 'error'),
   })
   const inkBoard = pdfSide.board ?? noteDrawingSession
+  // Text boxes and note links of a typed note are laid out once its sheet has its handwriting page (a PDF
+  // note's marks wait for its page boxes instead, see paperPagesSized).
+  const marksLayoutReady = isPdfActive || (activeTab !== null && activeTab !== undefined && inkReadPath === activeTab.path)
+  const marksWaitForInkPage = !isPdfActive && Boolean(noteDrawingSession.document)
   // A board mounts with the component itself once the module is loaded (the
   // open prepares it): the lazy wrapper suspends its first render for a turn
   // even then, and the note's first frames showed without its page. Picked
@@ -8780,6 +8811,8 @@ export default function App({ startupBootstrap }: AppProps) {
                     selectedId={selectedNoteLinkId}
                     pdf={isPdfActive}
                     sidePages={pdfSide.available ? pdfSide.shown : undefined}
+                    layoutReady={marksLayoutReady}
+                    inkPage={marksWaitForInkPage}
                     onPlace={(point) => void placeNoteLinkAt(point)}
                     onActivate={(link) => void followPlacedNoteLink(link)}
                     onSelect={(link) => {
@@ -8793,6 +8826,8 @@ export default function App({ startupBootstrap }: AppProps) {
                     placing={textFieldPlacing}
                     pdf={isPdfActive}
                     sidePages={pdfSide.available ? pdfSide.shown : undefined}
+                    layoutReady={marksLayoutReady}
+                    inkPage={marksWaitForInkPage}
                     focusId={textFieldFocusId}
                     onPlace={placeTextFieldAt}
                     onText={changeTextFieldText}

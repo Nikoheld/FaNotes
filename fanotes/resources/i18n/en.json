@@ -2221,6 +2221,7 @@
   "Die Verlinkung konnte nicht geändert werden.": "The link could not be changed.",
   "Die Verlinkung konnte nicht gesetzt werden.": "The link could not be created.",
   "Die Verlinkung muss auf eine neue Markdown-Notiz zeigen.": "The link must point to a new Markdown note.",
+  "Die Verlinkungen dieser Notiz sind noch nicht geladen. Es wurde nichts überschrieben.": "This note's links are not loaded yet. Nothing was overwritten.",
   "die verpflichtende 60-Schreibenden-Regression erreicht für 3.720 Einzelzeichen, 33.480 getrennte Paare und 11.160 vollständig verbundene Paare jeweils 100 Prozent Pfad-, Vollständigkeits- und Besitzerkorrektheit; der produktive Browserpfad, 1.001 persönliche Textbeispiele und acht getrennte NAS-Holdouts mit 0 von 71 Zeichenfehlern bleiben grün": "the mandatory 60-writer regression reaches 100 percent path, completeness, and ownership correctness for 3,720 single characters, 33,480 separated pairs, and 11,160 fully connected pairs; the production browser path, 1,001 personal text samples, and eight separate NAS holdouts with 0 of 71 character errors remain green",
   "Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.": "The existing backups could not be read. Nothing was overwritten.",
   "Die Vorlage existiert in diesem Ordner schon.": "The template already exists in this folder.",

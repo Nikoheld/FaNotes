@@ -208,6 +208,9 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 }
 .theme-oled .paper-blank .unified-paper,
 .theme-oled .unified-paper.is-pdf-note { background-color: #000; }
+/* Handwriting on a PDF is a fraction of the whole sheet: shown only once every page has its final box. */
+.unified-paper.is-pdf-note:not(.is-pdf-sized) > .lw-drawing-board,
+.unified-paper.is-pdf-note:not(.is-pdf-sized) .lw-drawing-board.is-inline { visibility: hidden; }
 .theme-oled .paper-sheet-plane, .theme-oled .unified-note-view { background: #000 !important; }
 .app-shell.theme-oled, .app-shell.theme-oled.background-gradient, .app-shell.theme-oled.background-mesh, .app-shell.theme-oled.background-paper,
 .app-shell.theme-oled.dashboard-shell.background-gradient, .app-shell.theme-oled.dashboard-shell.background-mesh, .app-shell.theme-oled.dashboard-shell.background-paper { background: #000; background-image: none; }

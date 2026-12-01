@@ -8,7 +8,8 @@ import {
   type NoteLinkRecord,
 } from '../lib/noteLink'
 import { readUsedSheetZoom } from '../lib/paperView'
-import { watchPaperPages } from '../lib/watchPaperPages'
+import { paperPagesSized, watchPaperPages } from '../lib/watchPaperPages'
+import { HAS_INK_EXTENT_CLASS } from '../lib/paperGrow'
 
 type MarkerLayout = {
   id: string
@@ -26,6 +27,13 @@ type NoteLinkLayerProps = {
    * side pages do not exist (web), those links show on their PDF page.
    */
   sidePages?: boolean
+  /**
+   * False while the open note's sheet is not final yet (its handwriting is still being read, so the sheet has
+   * not taken its page): the marks wait instead of showing on the short sheet and jumping a moment later.
+   */
+  layoutReady?: boolean
+  /** The note has a handwriting page: the sheet is final once the ink board gave it that page. */
+  inkPage?: boolean
   onPlace: (point: { page: number; x: number; y: number; side?: boolean }) => void
   onActivate: (link: NoteLinkRecord) => void
   onSelect: (link: NoteLinkRecord) => void
@@ -38,6 +46,8 @@ export function NoteLinkLayer({
   selectedId,
   pdf,
   sidePages,
+  layoutReady = true,
+  inkPage = false,
   onPlace,
   onActivate,
   onSelect,
@@ -65,7 +75,9 @@ export function NoteLinkLayer({
       visualWidth: layoutWidth * zoom,
       visualHeight: layoutHeight * zoom,
     }
-    const next = links.flatMap((link) => {
+    // Nothing is laid out on a sheet that is still taking its final size (its handwriting page, a PDF's page boxes).
+    const ready = layoutReady && paperPagesSized(paper) && (!inkPage || Boolean(paper?.classList.contains(HAS_INK_EXTENT_CLASS)))
+    const next = !ready ? [] : links.flatMap((link) => {
       const sidePage = pdf && link.side && sidePages
         ? paper?.querySelector<HTMLElement>(`[data-pdf-side-page="${link.page}"]`)
         : null
@@ -74,6 +86,8 @@ export function NoteLinkLayer({
       const page = pdf
         ? sidePage ?? paper?.querySelector<HTMLElement>(`[data-pdf-page="${link.page}"]`)
         : null
+      // The PDF's pages are not on the sheet yet: no place yet, not a fraction of the whole sheet.
+      if (pdf && !page) return []
       const pageRect = page?.getBoundingClientRect()
       const css = noteLinkMarkerCss(
         link,
@@ -93,7 +107,7 @@ export function NoteLinkLayer({
         ? current
         : next
     ))
-  }, [links, pdf, sidePages])
+  }, [inkPage, layoutReady, links, pdf, sidePages])
 
   useLayoutEffect(() => {
     measure()
@@ -103,7 +117,7 @@ export function NoteLinkLayer({
     // The observer runs after layout and before paint. Rendering the new
     // positions right there keeps a sheet that just took its page (a note
     // opening) from painting one frame of the old layout.
-    const unwatch = watchPaperPages(paper, () => flushSync(measure), measure)
+    const unwatch = watchPaperPages(paper, () => flushSync(measure), () => flushSync(measure))
     window.addEventListener('resize', measure)
     return () => {
       unwatch()
