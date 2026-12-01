@@ -66,12 +66,12 @@ export function NoteLinkLayer({
   const noteKeyRef = useRef(noteKey)
   noteKeyRef.current = noteKey
   /**
-   * The basis links without one are laid out from during this open of this note: the sheet's, taken the first
-   * time the sheet is ready (its handwriting page on it), so they stay where they first showed however the
-   * editor's estimate of the text height changes afterwards. Not written on open (see the edit watcher).
+   * The basis links without one are laid out from, per note for as long as the app runs: the sheet's, taken
+   * the first time the note's sheet is ready (its handwriting read and its saved page box on it), so they stay
+   * where they first showed however the editor's estimate of the text height changes, also when the note is
+   * opened again. Not written on open (see the edit watcher).
    */
-  const shownBasisRef = useRef<{ key: string | undefined; aspect: number } | null>(null)
-  const openedKeyRef = useRef<string | undefined>(undefined)
+  const shownBasisRef = useRef(new Map<string, number>())
   const links = useMemo(
     () => (pdf && sidePages === false ? allLinks.filter((link) => !link.side) : allLinks),
     [allLinks, pdf, sidePages],
@@ -96,17 +96,11 @@ export function NoteLinkLayer({
     // A link with a basis (`aspect`) stays at the same distance from the sheet's top however tall the sheet is.
     const sheetAspect = !pdf && layoutWidth > 1 && layoutHeight > 1 ? layoutHeight / layoutWidth : 0
     const ready = layoutReady && paperPagesSized(paper) && (!inkPage || Boolean(paper?.classList.contains(HAS_INK_EXTENT_CLASS)))
-    // One basis per open: a note opened again (also after a switch that never got ready) takes its own.
-    if (openedKeyRef.current !== noteKey) {
-      openedKeyRef.current = noteKey
-      shownBasisRef.current = null
-    }
-    if (ready && !pdf && (shownBasisRef.current?.key !== noteKey)) {
+    if (ready && !pdf && noteKey && !shownBasisRef.current.has(noteKey)) {
       const aspect = layoutWidth > 1 && layoutHeight > 1 ? clampAspect(layoutHeight / layoutWidth) : undefined
-      shownBasisRef.current = aspect !== undefined ? { key: noteKey, aspect } : null
+      if (aspect !== undefined) shownBasisRef.current.set(noteKey, aspect)
     }
-    const basisNow = shownBasisRef.current
-    const shownBasis = !pdf && basisNow && basisNow.key === noteKey ? basisNow.aspect : undefined
+    const shownBasis = !pdf && noteKey ? shownBasisRef.current.get(noteKey) : undefined
     const next = !ready ? [] : links.flatMap((link) => {
       const sidePage = pdf && link.side && sidePages
         ? paper?.querySelector<HTMLElement>(`[data-pdf-side-page="${link.page}"]`)
@@ -187,10 +181,11 @@ export function NoteLinkLayer({
     const view = layerRef.current?.closest('.unified-note-view, .paper-view') ?? layerRef.current?.closest('.unified-paper')
     if (!view) return undefined
     return watchNoteEdits(view, () => {
-      const basis = shownBasisRef.current
-      if (!basis || basis.key !== noteKeyRef.current) return
+      const key = noteKeyRef.current
+      const basis = key ? shownBasisRef.current.get(key) : undefined
+      if (basis === undefined) return
       const current = linksRef.current
-      const next = noteLinksWithBasis(current, basis.aspect)
+      const next = noteLinksWithBasis(current, basis)
       if (next !== current) onBasisRef.current?.(next)
     })
   }, [pdf])
