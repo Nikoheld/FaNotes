@@ -1,5 +1,21 @@
 # Änderungsverlauf
 
+## 2026.12.1-beta.1
+
+- Request worker: retry git fetch, force the post-merge checkout
+- Open pictures as PDF notes so they can be written on
+- Export the blank side pages of a PDF note
+- Keep calendar and homework notes out of the tag search
+- Add hyperlinks with page numbers to notes, text boxes and PDFs
+- Make long and scanned PDFs lag less
+- Do not select interface text when the pointer moves over it
+- Move handwriting sections upward, in keyboard mode too
+- Touch check: report the page state when no selection appears
+- Touch check: frame the ink with a real loop
+- Android: retry the note-decode memory test before failing
+- Turn the ruler with two fingers
+- Stretch a select-tool selection from all four corners
+
 ## 2026.11.7-beta.2
 
 - Text box toolbar check: look only at the open menu
