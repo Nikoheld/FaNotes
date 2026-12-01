@@ -2,6 +2,16 @@ export class FamdCorruptError extends Error {
   code: 'FAMD_CORRUPT'
 }
 
+export class FamdTooLargeError extends Error {
+  code: 'FAMD_TOO_LARGE'
+  chars: number
+  maxChars: number
+}
+
+export const MAX_PAYLOAD_CHARS: number
+
+export function assertPayloadFits(json: string): void
+
 export const FAMD_V2_SCHEMA: string
 
 export function famdEncodingForSave(existing: string | null | undefined): 'v1' | 'v2'

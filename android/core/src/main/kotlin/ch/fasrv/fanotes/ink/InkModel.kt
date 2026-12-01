@@ -53,6 +53,18 @@ data class StrokePoint(
     val tiltX: Double,
     val tiltY: Double,
     val pointerType: String,
+    /**
+     * Fields of the stored point this client does not use, and the stored value of a known field it could not take
+     * as it is (a pressure outside 0–1, a time that is no number). Written back unchanged; null for nearly every point.
+     */
+    val extras: JsonValue.Obj? = null,
+)
+
+/** A stored stroke this client cannot draw (no points, a point without coordinates, no object). Kept as it is. */
+data class OpaqueStroke(
+    /** Its position in the stored stroke list. */
+    val index: Int,
+    val raw: JsonValue,
 )
 
 data class InkStroke(
@@ -86,45 +98,97 @@ data class InkDocument(
     val originX: Double = 0.0,
     val originY: Double = 0.0,
     val extras: JsonValue.Obj = JsonValue.Obj(),
+    /** Stored strokes this client cannot draw; written back at their place (see [OpaqueStroke]). */
+    val opaqueStrokes: List<OpaqueStroke> = emptyList(),
 ) {
+    /**
+     * A known field whose stored value this client could not take (a frame under 64 px, an unknown paper) was read
+     * with a fallback for drawing; its stored value waits in [extras] and is written back as long as the field still
+     * holds that fallback. A real change (the page grew) writes the new value.
+     */
     fun toJson(): JsonValue.Obj {
-        val obj = extras.deepCopy() as JsonValue.Obj
-        obj.put("schemaVersion", jsonNumber(INK_SCHEMA_VERSION.toDouble()))
+        // Other keys first, then the document's own keys in one fixed order, wherever their value comes from, so a
+        // second save writes the same bytes as the first.
+        val obj = JsonValue.Obj()
+        for ((key, value) in extras.fields) if (key !in INK_KEY_ORDER) obj.fields[key] = value.deepCopy()
+        fun stored(key: String): JsonValue? = extras.fields[key]?.deepCopy()
+        obj.put("schemaVersion", stored("schemaVersion") ?: jsonNumber(INK_SCHEMA_VERSION.toDouble()))
         obj.put("title", jsonString(title))
-        obj.put("paperStyle", jsonString(paperStyle))
-        obj.put("sourceWidth", jsonNumber(sourceWidth))
-        obj.put("sourceHeight", jsonNumber(sourceHeight))
-        if (originX > 0.0) obj.put("sourceOriginX", jsonNumber(originX))
-        if (originY > 0.0) obj.put("sourceOriginY", jsonNumber(originY))
-        obj.put("createdAt", jsonString(createdAt))
+        obj.put("paperStyle", stored("paperStyle")?.takeIf { parsePaper(it, paperStyle) == paperStyle } ?: jsonString(paperStyle))
+        obj.put("sourceWidth", stored("sourceWidth")?.takeIf { parseFrame(it, PAGE_START_WIDTH) == sourceWidth } ?: jsonNumber(sourceWidth))
+        obj.put("sourceHeight", stored("sourceHeight")?.takeIf { parseFrame(it, PAGE_START_HEIGHT) == sourceHeight } ?: jsonNumber(sourceHeight))
+        obj.put("sourceOriginX", if (originX > 0.0) jsonNumber(originX) else stored("sourceOriginX")?.takeIf { parseOrigin(it) == 0.0 })
+        obj.put("sourceOriginY", if (originY > 0.0) jsonNumber(originY) else stored("sourceOriginY")?.takeIf { parseOrigin(it) == 0.0 })
+        obj.put("createdAt", stored("createdAt")?.takeIf { it !is JsonValue.Str } ?: jsonString(createdAt))
         obj.put("updatedAt", jsonString(updatedAt))
-        obj.put("overlayQuality", jsonNumber(OVERLAY_QUALITY))
-        obj.put("overlayQualityZoom", jsonNumber(OVERLAY_QUALITY_ZOOM))
-        obj.put("strokes", JsonValue.Arr(strokes.map { it.toJson() }.toMutableList()))
+        obj.put("overlayQuality", stored("overlayQuality") ?: jsonNumber(OVERLAY_QUALITY))
+        obj.put("overlayQualityZoom", stored("overlayQualityZoom") ?: jsonNumber(OVERLAY_QUALITY_ZOOM))
+        val list = ArrayList<JsonValue>(strokes.size + opaqueStrokes.size)
+        strokes.mapTo(list) { it.toJson() }
+        for (opaque in opaqueStrokes.sortedBy { it.index }) {
+            list.add(opaque.index.coerceIn(0, list.size), opaque.raw.deepCopy())
+        }
+        obj.put("strokes", JsonValue.Arr(list))
         return obj
     }
 }
 
+/** The document keys [InkDocument.toJson] writes itself, in its order. */
+private val INK_KEY_ORDER = setOf(
+    "schemaVersion", "title", "paperStyle", "sourceWidth", "sourceHeight", "sourceOriginX", "sourceOriginY",
+    "createdAt", "updatedAt", "overlayQuality", "overlayQualityZoom", "strokes",
+)
+
+/**
+ * Puts a known field, unless [extras][JsonValue.Obj] already holds its stored value and [unchanged] says the field
+ * still holds what that stored value reads as: then the stored value stays.
+ */
+private inline fun JsonValue.Obj.putKnown(key: String, value: JsonValue, unchanged: (JsonValue) -> Boolean) {
+    val raw = fields[key]
+    if (raw != null && unchanged(raw)) return
+    put(key, value)
+}
+
+/** Drops a stored value that no longer matches its field (the field was cleared on purpose). */
+private inline fun JsonValue.Obj.keepRaw(key: String, unchanged: (JsonValue) -> Boolean) {
+    val raw = fields[key] ?: return
+    if (!unchanged(raw)) fields.remove(key)
+}
+
+private fun parsePaper(raw: JsonValue?, fallback: String): String =
+    (raw as? JsonValue.Str)?.value?.takeIf { isPaperStyle(it) } ?: fallback
+
+private fun parseFrame(raw: JsonValue?, fallback: Double): Double =
+    (raw as? JsonValue.Num)?.value?.takeIf { it >= 64 } ?: fallback
+
+private fun parseOrigin(raw: JsonValue?): Double =
+    (raw as? JsonValue.Num)?.value?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+
+/**
+ * Known fields are written from the stroke. A stored value this client could not take (an unknown art symbol, a width
+ * of 0, figure paths it does not draw) sits in [InkStroke.extras] under its own key and is written back as long as
+ * the field still holds what that value reads as.
+ */
 fun InkStroke.toJson(): JsonValue.Obj {
     val obj = extras.deepCopy() as JsonValue.Obj
-    obj.put("points", JsonValue.Arr(points.map { it.toJson() }.toMutableList()))
-    obj.put("baseWidth", jsonNumber(baseWidth))
-    obj.put("pressureEnabled", jsonBool(pressureEnabled))
-    obj.put("color", jsonString(color))
-    if (purpose != null) obj.put("purpose", jsonString(purpose))
-    if (brush != null) obj.put("brush", jsonString(brush))
-    if (opacity != null) obj.put("opacity", jsonNumber(opacity))
-    if (colorEffect != null) obj.put("colorEffect", jsonString(colorEffect))
+    obj.put("points", JsonValue.Arr(points.mapTo(ArrayList(points.size)) { it.toJson() }))
+    obj.putKnown("baseWidth", jsonNumber(baseWidth)) { strokeBaseWidth(it) == baseWidth }
+    obj.putKnown("pressureEnabled", jsonBool(pressureEnabled)) { strokePressureEnabled(it) == pressureEnabled }
+    obj.putKnown("color", jsonString(color)) { strokeColor(it) == color }
+    if (purpose != null) obj.put("purpose", jsonString(purpose)) else obj.keepRaw("purpose") { it !is JsonValue.Str }
+    if (brush != null) obj.put("brush", jsonString(brush)) else obj.keepRaw("brush") { it !is JsonValue.Str }
+    if (opacity != null) obj.put("opacity", jsonNumber(opacity)) else obj.keepRaw("opacity") { it !is JsonValue.Num }
+    if (colorEffect != null) obj.put("colorEffect", jsonString(colorEffect)) else obj.keepRaw("colorEffect") { it !is JsonValue.Str }
     if (symbolId != null) {
         obj.put("symbolId", jsonString(symbolId))
         obj.put("symbolRotation", jsonNumber(symbolRotation))
     } else if (figurePaths.isNotEmpty() || figureLineWidth != null) {
-        obj.put("symbolRotation", jsonNumber(symbolRotation))
+        obj.putKnown("symbolRotation", jsonNumber(symbolRotation)) { strokeSymbolRotation(it) == symbolRotation }
     }
-    if (figureLineWidth != null) obj.put("figureLineWidth", jsonNumber(figureLineWidth))
+    if (figureLineWidth != null) obj.put("figureLineWidth", jsonNumber(figureLineWidth)) else obj.keepRaw("figureLineWidth") { strokeFigureLineWidth(it) == null }
     // Graph strokes keep their own `graphPaths` (in extras); figurePaths only mirrors them for drawing.
     if (figurePaths.isNotEmpty() && !extras.fields.containsKey("graphPaths") && !extras.fields.containsKey("graphExpression")) {
-        obj.put("figurePaths", JsonValue.Arr(figurePaths.map { jsonString(it) }.toMutableList()))
+        obj.putKnown("figurePaths", JsonValue.Arr(figurePaths.map { jsonString(it) }.toMutableList())) { figurePathsOf(it) == figurePaths }
     }
     return obj
 }
@@ -137,7 +201,29 @@ fun StrokePoint.toJson(): JsonValue.Obj = JsonValue.Obj().also { obj ->
     obj.put("tiltX", jsonNumber(tiltX))
     obj.put("tiltY", jsonNumber(tiltY))
     obj.put("pointerType", jsonString(pointerType))
+    val more = extras ?: return@also
+    for ((key, raw) in more.fields) {
+        val unchanged = when (key) {
+            "t" -> pointNumber(raw, 0.0) == t
+            "pressure" -> pointPressure(raw) == pressure
+            "tiltX" -> pointNumber(raw, 0.0) == tiltX
+            "tiltY" -> pointNumber(raw, 0.0) == tiltY
+            "pointerType" -> pointPointer(raw) == pointerType
+            "x", "y" -> false
+            else -> true
+        }
+        if (unchanged) obj.fields[key] = raw.deepCopy()
+    }
 }
+
+private fun pointNumber(raw: JsonValue?, fallback: Double): Double = (raw as? JsonValue.Num)?.value ?: fallback
+private fun pointPressure(raw: JsonValue?): Double = ((raw as? JsonValue.Num)?.value ?: 0.5).coerceIn(0.0, 1.0)
+private fun pointPointer(raw: JsonValue?): String = (raw as? JsonValue.Str)?.value ?: "pen"
+private fun strokeBaseWidth(raw: JsonValue?): Double = (raw as? JsonValue.Num)?.value?.takeIf { it > 0 } ?: DEFAULT_PEN_WIDTH
+private fun strokePressureEnabled(raw: JsonValue?): Boolean = (raw as? JsonValue.Bool)?.value ?: true
+private fun strokeColor(raw: JsonValue?): String = (raw as? JsonValue.Str)?.value ?: DEFAULT_PEN_COLOR
+private fun strokeSymbolRotation(raw: JsonValue?): Double = (raw as? JsonValue.Num)?.value?.takeIf { it.isFinite() } ?: 0.0
+private fun strokeFigureLineWidth(raw: JsonValue?): Double? = (raw as? JsonValue.Num)?.value?.takeIf { it.isFinite() && it > 0.0 }
 
 private val KNOWN_STROKE_KEYS = setOf(
     "points", "baseWidth", "pressureEnabled", "color", "purpose", "brush", "opacity", "colorEffect",
@@ -146,74 +232,145 @@ private val KNOWN_STROKE_KEYS = setOf(
 
 fun parseInkDocument(value: JsonValue.Obj?, title: String, paperStyle: String, now: String): InkDocument {
     if (value == null) return newInkDocument(title, paperStyle, now)
-    val style = value.string("paperStyle")?.takeIf { isPaperStyle(it) } ?: paperStyle
-    val strokes = (value.array("strokes")?.items ?: emptyList()).mapNotNull { item ->
-        (item as? JsonValue.Obj)?.let(::parseStroke)
+    val style = parsePaper(value["paperStyle"], paperStyle)
+    val strokes = ArrayList<InkStroke>()
+    val opaque = ArrayList<OpaqueStroke>()
+    (value.array("strokes")?.items ?: emptyList()).forEachIndexed { index, item ->
+        val stroke = (item as? JsonValue.Obj)?.let(::parseStroke)
+        // Nothing is dropped: a stroke this client cannot draw stays in the file at its place.
+        if (stroke != null) strokes += stroke else opaque += OpaqueStroke(index, item.deepCopy())
     }
     val extras = JsonValue.Obj()
     for ((key, item) in value.fields) {
         if (key !in DOCUMENT_KEYS) extras.fields[key] = item.deepCopy()
     }
+    // Stored values read with a fallback are kept as they are (see InkDocument.toJson).
+    fun keepIf(key: String, differs: Boolean) {
+        val raw = value[key] ?: return
+        if (differs) extras.fields[key] = raw.deepCopy()
+    }
+    val width = parseFrame(value["sourceWidth"], PAGE_START_WIDTH)
+    val height = parseFrame(value["sourceHeight"], PAGE_START_HEIGHT)
+    val originX = parseOrigin(value["sourceOriginX"])
+    val originY = parseOrigin(value["sourceOriginY"])
+    keepIf("paperStyle", (value["paperStyle"] as? JsonValue.Str)?.value != style)
+    keepIf("sourceWidth", (value["sourceWidth"] as? JsonValue.Num)?.value != width)
+    keepIf("sourceHeight", (value["sourceHeight"] as? JsonValue.Num)?.value != height)
+    // An origin of 0 is not written (see toJson), so any stored value then stays as it is.
+    keepIf("sourceOriginX", originX == 0.0)
+    keepIf("sourceOriginY", originY == 0.0)
+    keepIf("createdAt", value["createdAt"] !is JsonValue.Str)
     return InkDocument(
         title = value.string("title")?.takeIf { it.isNotBlank() } ?: title,
         paperStyle = style,
-        sourceWidth = value.double("sourceWidth")?.takeIf { it >= 64 } ?: PAGE_START_WIDTH,
-        sourceHeight = value.double("sourceHeight")?.takeIf { it >= 64 } ?: PAGE_START_HEIGHT,
+        sourceWidth = width,
+        sourceHeight = height,
         strokes = strokes,
-        originX = value.double("sourceOriginX")?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
-        originY = value.double("sourceOriginY")?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0,
+        originX = originX,
+        originY = originY,
         createdAt = value.string("createdAt") ?: now,
         updatedAt = value.string("updatedAt") ?: now,
         extras = extras,
+        opaqueStrokes = opaque,
     )
 }
 
+/** Fields [InkDocument] holds itself. schemaVersion and the overlay quality stay in extras as stored. */
 private val DOCUMENT_KEYS = setOf(
-    "schemaVersion", "title", "paperStyle", "sourceWidth", "sourceHeight",
+    "title", "paperStyle", "sourceWidth", "sourceHeight",
     "sourceOriginX", "sourceOriginY",
-    "createdAt", "updatedAt", "overlayQuality", "overlayQualityZoom", "strokes",
+    "createdAt", "updatedAt", "strokes",
 )
 
+/**
+ * A stroke, or null when this client cannot draw it: no points, or a point that is no object or has no numeric
+ * x and y. The caller keeps such a stroke as an [OpaqueStroke].
+ */
 internal fun parseStroke(obj: JsonValue.Obj): InkStroke? {
-    val points = obj.array("points")?.items?.mapNotNull { item ->
-        val point = item as? JsonValue.Obj ?: return@mapNotNull null
-        val x = point.double("x") ?: return@mapNotNull null
-        val y = point.double("y") ?: return@mapNotNull null
-        StrokePoint(
+    val items = obj.array("points")?.items ?: return null
+    if (items.isEmpty()) return null
+    val points = ArrayList<StrokePoint>(items.size)
+    for (item in items) {
+        val point = item as? JsonValue.Obj ?: return null
+        val x = point.double("x") ?: return null
+        val y = point.double("y") ?: return null
+        var more: JsonValue.Obj? = null
+        for ((key, raw) in point.fields) {
+            val keep = when (key) {
+                "x", "y" -> false
+                "t", "tiltX", "tiltY" -> raw !is JsonValue.Num
+                "pressure" -> (raw as? JsonValue.Num)?.value?.let { it < 0.0 || it > 1.0 } ?: true
+                "pointerType" -> raw !is JsonValue.Str
+                else -> true
+            }
+            if (keep) (more ?: JsonValue.Obj().also { more = it }).fields[key] = raw.deepCopy()
+        }
+        points += StrokePoint(
             x = x,
             y = y,
-            t = point.double("t") ?: 0.0,
-            pressure = (point.double("pressure") ?: 0.5).coerceIn(0.0, 1.0),
-            tiltX = point.double("tiltX") ?: 0.0,
-            tiltY = point.double("tiltY") ?: 0.0,
-            pointerType = point.string("pointerType") ?: "pen",
+            t = pointNumber(point["t"], 0.0),
+            pressure = pointPressure(point["pressure"]),
+            tiltX = pointNumber(point["tiltX"], 0.0),
+            tiltY = pointNumber(point["tiltY"], 0.0),
+            pointerType = pointPointer(point["pointerType"]),
+            extras = more,
         )
-    }.orEmpty()
-    if (points.isEmpty()) return null
+    }
     val extras = JsonValue.Obj()
     for ((key, item) in obj.fields) {
         if (key !in KNOWN_STROKE_KEYS) extras.fields[key] = item.deepCopy()
     }
+    val rawSymbol = obj["symbolId"]
+    val symbolId = (rawSymbol as? JsonValue.Str)?.value?.takeIf { artSymbol(it) != null }
+    val paths = figurePathsOf(obj).ifEmpty { if (obj.fields.containsKey("graphPaths") || obj.fields.containsKey("graphExpression")) graphPathsOf(obj) else emptyList() }
+    // Stored values this client reads with a fallback stay as they are (see InkStroke.toJson).
+    fun keep(key: String, differs: (JsonValue) -> Boolean) {
+        val raw = obj[key] ?: return
+        if (differs(raw)) extras.fields[key] = raw.deepCopy()
+    }
+    keep("baseWidth") { (it as? JsonValue.Num)?.value?.let { width -> width <= 0 } ?: true }
+    keep("pressureEnabled") { it !is JsonValue.Bool }
+    keep("color") { it !is JsonValue.Str }
+    keep("purpose") { it !is JsonValue.Str }
+    keep("brush") { it !is JsonValue.Str }
+    keep("opacity") { it !is JsonValue.Num }
+    keep("colorEffect") { it !is JsonValue.Str }
+    // An art symbol of a newer client: drawn as plain ink here, written back with its id and rotation.
+    if (rawSymbol != null && symbolId == null) {
+        extras.fields["symbolId"] = rawSymbol.deepCopy()
+        obj["symbolRotation"]?.let { extras.fields["symbolRotation"] = it.deepCopy() }
+    } else {
+        val figureLine = strokeFigureLineWidth(obj["figureLineWidth"])
+        // A plain stroke does not write its rotation, so a stored one stays as it is.
+        val writesRotation = symbolId != null || paths.isNotEmpty() || figureLine != null
+        keep("symbolRotation") { !writesRotation || strokeSymbolRotation(it) != (it as? JsonValue.Num)?.value }
+    }
+    keep("figureLineWidth") { strokeFigureLineWidth(it) == null }
+    val graph = obj.fields.containsKey("graphPaths") || obj.fields.containsKey("graphExpression")
+    // A graph writes its own paths, never figurePaths: a stored list stays as it is, as does one with entries not drawn here.
+    keep("figurePaths") { raw -> graph || figurePathsOf(raw) != (raw as? JsonValue.Arr)?.items?.map { (it as? JsonValue.Str)?.value } }
     return InkStroke(
         points = points,
-        baseWidth = obj.double("baseWidth")?.takeIf { it > 0 } ?: DEFAULT_PEN_WIDTH,
-        pressureEnabled = obj.bool("pressureEnabled") ?: true,
-        color = obj.string("color") ?: DEFAULT_PEN_COLOR,
+        baseWidth = strokeBaseWidth(obj["baseWidth"]),
+        pressureEnabled = strokePressureEnabled(obj["pressureEnabled"]),
+        color = strokeColor(obj["color"]),
         purpose = obj.string("purpose"),
         brush = obj.string("brush"),
         opacity = obj.double("opacity"),
         colorEffect = obj.string("colorEffect"),
-        symbolId = obj.string("symbolId")?.takeIf { artSymbol(it) != null },
-        symbolRotation = obj.double("symbolRotation")?.takeIf { it.isFinite() } ?: 0.0,
-        figureLineWidth = obj.double("figureLineWidth")?.takeIf { it.isFinite() && it > 0.0 },
+        symbolId = symbolId,
+        symbolRotation = strokeSymbolRotation(obj["symbolRotation"]),
+        figureLineWidth = strokeFigureLineWidth(obj["figureLineWidth"]),
         // A desktop function graph has no figurePaths; draw its graph paths the same way.
-        figurePaths = figurePathsOf(obj).ifEmpty { if (obj.fields.containsKey("graphPaths") || obj.fields.containsKey("graphExpression")) graphPathsOf(obj) else emptyList() },
+        figurePaths = paths,
         extras = extras,
     )
 }
 
-private fun figurePathsOf(obj: JsonValue.Obj): List<String> {
-    val items = obj.array("figurePaths")?.items ?: return emptyList()
+private fun figurePathsOf(obj: JsonValue.Obj): List<String> = figurePathsOf(obj["figurePaths"])
+
+private fun figurePathsOf(raw: JsonValue?): List<String> {
+    val items = (raw as? JsonValue.Arr)?.items ?: return emptyList()
     return items.mapNotNull { item ->
         (item as? JsonValue.Str)?.value?.takeIf { it.isNotEmpty() && it.length <= 64_000 }
     }.take(128)
@@ -275,8 +432,9 @@ private fun remapSectionBands(document: InkDocument, prevHeight: Double, nextHei
  * Handwriting synthesis uses this when the typed text is taller than the sheet.
  */
 fun extendPage(document: InkDocument, targetWidth: Double, targetHeight: Double): InkDocument {
-    val width = min(WRITE_CAP_WIDTH, max(document.sourceWidth, targetWidth))
-    val height = min(WRITE_CAP_HEIGHT, max(document.sourceHeight, targetHeight))
+    // Never smaller than the page already is, even past the cap: shrinking would push ink beyond 1.0.
+    val width = max(document.sourceWidth, min(WRITE_CAP_WIDTH, max(document.sourceWidth, targetWidth)))
+    val height = max(document.sourceHeight, min(WRITE_CAP_HEIGHT, max(document.sourceHeight, targetHeight)))
     if (width == document.sourceWidth && height == document.sourceHeight) return document
     return remapSectionBands(
         document.copy(

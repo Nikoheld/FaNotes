@@ -27,6 +27,16 @@ const val HISTORY_SHORT_INTERVAL_MS = 12L * 60L * 60L * 1000L
 const val HISTORY_SHORT_RETENTION_MS = 2L * 24L * 60L * 60L * 1000L
 const val HISTORY_WEEK_INTERVAL_MS = 7L * 24L * 60L * 60L * 1000L
 const val HISTORY_MAX_BYTES = 16 * 1024 * 1024
+
+/**
+ * A note over [HISTORY_MAX_BYTES] (the desktop's per-snapshot cap) still gets snapshots on this device, within a
+ * budget: each file at most [HISTORY_LARGE_MAX_BYTES] (a full 32 Mi-char payload plus text fits), at most
+ * [HISTORY_LARGE_KEEP] large snapshots per note (the oldest large one goes first), and only while the vault keeps
+ * [HISTORY_LARGE_FREE_MARGIN] free beyond the snapshot. The big notes are the ones that hurt most to lose.
+ */
+const val HISTORY_LARGE_MAX_BYTES = 128L * 1024 * 1024
+const val HISTORY_LARGE_KEEP = 2
+const val HISTORY_LARGE_FREE_MARGIN = 512L * 1024 * 1024
 private const val HISTORY_FORMAT = "fanotes-history-v1"
 private val SNAPSHOT_ID = Regex("^[A-Za-z0-9._-]+$")
 private val HISTORY_CLOCK: DateTimeFormatter =
@@ -66,8 +76,9 @@ fun recordNoteHistory(
     }
     val bytes = content.encodeToByteArray()
     val companionBytes = companionText.encodeToByteArray()
-    if (bytes.size > HISTORY_MAX_BYTES) return
-    val retained = retainHistory(index.snapshots, nowMs)
+    val large = bytes.size > HISTORY_MAX_BYTES || companionBytes.size > HISTORY_MAX_BYTES
+    if (large && !largeSnapshotFits(io, bytes.size.toLong() + companionBytes.size)) return
+    var retained = retainHistory(index.snapshots, nowMs)
     val ext = snapshotExtension(notePath)
     val last = retained.kept.lastOrNull()
     var changed = true
@@ -81,12 +92,13 @@ fun recordNoteHistory(
         changed = previous == null || previous != content || previousCompanion != companionText
     }
     val tier = if (changed) nextHistoryTier(retained.kept, nowMs) else null
-    val storeCompanion = ext != ".famd" && companionText.isNotEmpty() && companionBytes.size <= HISTORY_MAX_BYTES
+    val storeCompanion = ext != ".famd" && companionText.isNotEmpty() && companionBytes.size <= HISTORY_LARGE_MAX_BYTES
     if (!changed || tier == null || (bytes.isEmpty() && !storeCompanion)) {
         if (index.path == null) index.path = notePath.replace('\\', '/')
         commitHistory(io, directory, index, retained.kept, retained.removed)
         return
     }
+    if (large) retained = makeRoomForLarge(io, directory, retained)
     if (!SNAPSHOT_ID.matches(idSuffix)) throw IllegalArgumentException("Ungültiger Verlaufseintrag.")
     val id = "${createdAt.replace(':', '-').replace('.', '-')}-$idSuffix"
     if (!SNAPSHOT_ID.matches(id)) throw IllegalArgumentException("Ungültiger Verlaufseintrag.")
@@ -239,6 +251,27 @@ private fun snapshotFile(directory: String, snapshot: HistorySnapshot): String =
     "$directory/${snapshot.id}${storedExtension(snapshot)}"
 
 private data class RetainedHistory(val kept: List<HistorySnapshot>, val removed: List<HistorySnapshot>)
+
+private fun largeSnapshotFits(io: VaultIo, size: Long): Boolean {
+    if (size > HISTORY_LARGE_MAX_BYTES) return false
+    val free = io.freeBytes()
+    return free < 0 || free - size >= HISTORY_LARGE_FREE_MARGIN
+}
+
+/** Bytes a snapshot takes on disk: its note file and its `.famd` companion. */
+private fun snapshotDiskBytes(io: VaultIo, directory: String, snapshot: HistorySnapshot): Long {
+    val primary = io.size(snapshotFile(directory, snapshot)).coerceAtLeast(0)
+    val companion = if (snapshot.companion && snapshot.ext != ".famd") io.size("$directory/${snapshot.id}.famd").coerceAtLeast(0) else 0
+    return primary + companion
+}
+
+/** Keeps at most [HISTORY_LARGE_KEEP] - 1 older large snapshots, so the new one makes [HISTORY_LARGE_KEEP]. */
+private fun makeRoomForLarge(io: VaultIo, directory: String, retained: RetainedHistory): RetainedHistory {
+    val large = retained.kept.filter { snapshotDiskBytes(io, directory, it) > HISTORY_MAX_BYTES }
+    val drop = large.take((large.size - (HISTORY_LARGE_KEEP - 1)).coerceAtLeast(0)).map { it.id }.toSet()
+    if (drop.isEmpty()) return retained
+    return RetainedHistory(retained.kept.filter { it.id !in drop }, retained.removed + retained.kept.filter { it.id in drop })
+}
 
 private fun retainHistory(snapshots: List<HistorySnapshot>, nowMs: Long): RetainedHistory {
     val sorted = snapshots.sortedBy { snapshotMillis(it.createdAt) ?: 0L }
