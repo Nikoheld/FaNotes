@@ -37,7 +37,10 @@ data class NormalizedRect(val x: Double, val y: Double, val width: Double, val h
 }
 
 /**
- * Editable ink page. Undo stores the stroke list before each gesture.
+ * Editable ink page. Each gesture is one undo step, kept as what it changed: the strokes it removed and the strokes it
+ * added, with their places in the list (see [InkChange]). The history is bounded by the memory those strokes take
+ * ([HISTORY_BUDGET_BYTES]), not by a count of copies of the page. A page grow changes no stored point: the strokes are
+ * read through it (see [InkStroke]), and a stroke an undo brings back is read through the grows since it left.
  * Coordinates stay 0–1 of [InkDocument.sourceWidth] × [InkDocument.sourceHeight].
  */
 class InkSession(document: InkDocument) {
@@ -52,11 +55,20 @@ class InkSession(document: InkDocument) {
     val livePoints: List<StrokePoint> get() = liveBuffer
     var selection: Set<Int> = emptySet()
         private set
-    private val undo = ArrayDeque<List<InkStroke>>()
-    private val redo = ArrayDeque<List<InkStroke>>()
-    /** One id per [undo] / [redo] entry, so other histories (PDF marks) can interleave with the ink's. */
-    private val undoIds = ArrayDeque<Long>()
-    private val redoIds = ArrayDeque<Long>()
+    private val undo = ArrayDeque<InkChange>()
+    private val redo = ArrayDeque<InkChange>()
+    /** Heap the strokes of [undo] and [redo] hold (an estimate that counts shared strokes in full). */
+    private var historyBytes = 0L
+    /**
+     * The open undo step: the stroke list before it and its id. It becomes an [InkChange] once the step is over (the
+     * next step, an undo or a redo), so a gesture of many frames (the eraser) is one step.
+     */
+    private var pendingBefore: List<InkStroke>? = null
+    private var pendingEpoch = 0
+    private var pendingId = 0L
+    /** Every page grow of this history, in order; a stroke kept at epoch e is read through `frameLog[e until size]`. */
+    private val frameLog = ArrayList<FrameOp>()
+    /** Ids of [undo] / [redo] entries are the changes' own ids, so other histories (PDF marks) can interleave. */
     private var nextUndoId = 1L
     private var eraseCheckpoint = false
     /** Where the previous [eraseSamples] call of this gesture ended; see [eraserSweep]. */
@@ -67,10 +79,16 @@ class InkSession(document: InkDocument) {
      */
     var erasedBounds: DoubleArray? = null
         private set
-    val canUndo get() = undo.isNotEmpty()
+    val canUndo get() = pendingBefore != null || undo.isNotEmpty()
     val canRedo get() = redo.isNotEmpty()
     /** Id of the newest undo entry (0: none). It changes with every new change, undo and redo. */
-    val undoStamp: Long get() = undoIds.lastOrNull() ?: 0L
+    val undoStamp: Long get() = if (pendingBefore != null) pendingId else undo.lastOrNull()?.id ?: 0L
+
+    /** Undo steps held right now (tests and diagnostics). */
+    val undoDepth: Int get() = undo.size + (if (pendingBefore != null) 1 else 0)
+
+    /** Estimated heap the undo and redo history holds, in bytes (tests and diagnostics). */
+    val historyHeapBytes: Long get() = historyBytes
     /** Count of changes pushed so far; a new change also empties the redo list. */
     val changeCount: Long get() = nextUndoId - 1
     /** Counts [replace] calls: each one starts a new history. */
@@ -90,8 +108,9 @@ class InkSession(document: InkDocument) {
         selection = emptySet()
         undo.clear()
         redo.clear()
-        undoIds.clear()
-        redoIds.clear()
+        historyBytes = 0L
+        pendingBefore = null
+        frameLog.clear()
         generation += 1
         eraseCheckpoint = false
         eraseCarry = null
@@ -117,7 +136,7 @@ class InkSession(document: InkDocument) {
         val pageY = point.y * prevHeight
         val grown = if (fixedSheet) GrownInk(document, 0.0, 0.0) else growDocument(document, pageX, pageY)
         if (grown.document !== document) {
-            remapHistory(prevWidth, prevHeight, grown.document.sourceWidth, grown.document.sourceHeight, grown.padX, grown.padY)
+            frameLog += FrameOp(prevWidth, grown.document.sourceWidth, grown.padX, prevHeight, grown.document.sourceHeight, grown.padY)
             liveBuffer = liveBuffer.mapTo(ArrayList(liveBuffer.size + 64)) { sample ->
                 sample.copy(
                     x = keepMarkOnPage(sample.x, prevWidth, grown.document.sourceWidth, grown.padX),
@@ -150,7 +169,7 @@ class InkSession(document: InkDocument) {
         val prevHeight = document.sourceHeight
         // A fixed sheet (PDF note) keeps its size; text that does not fit is clamped to it.
         val extended = if (fixedSheet) document else extendPage(document, result.pageWidth, result.pageHeight)
-        remapHistory(prevWidth, prevHeight, extended.sourceWidth, extended.sourceHeight, 0.0, 0.0)
+        if (extended !== document) frameLog += FrameOp(prevWidth, extended.sourceWidth, 0.0, prevHeight, extended.sourceHeight, 0.0)
         document = extended
         val scaleX = if (extended.sourceWidth > 0.0) result.pageWidth / extended.sourceWidth else 1.0
         val scaleY = if (extended.sourceHeight > 0.0) result.pageHeight / extended.sourceHeight else 1.0
@@ -184,7 +203,13 @@ class InkSession(document: InkDocument) {
         for (point in points) {
             val normX = keepMarkOnPage(point.x, width0, doc.sourceWidth, doc.originX - originX0)
             val normY = keepMarkOnPage(point.y, height0, doc.sourceHeight, doc.originY - originY0)
-            if (!fixedSheet) doc = growDocument(doc, normX * doc.sourceWidth, normY * doc.sourceHeight).document
+            if (!fixedSheet) {
+                val grown = growDocument(doc, normX * doc.sourceWidth, normY * doc.sourceHeight)
+                if (grown.document !== doc) {
+                    frameLog += FrameOp(doc.sourceWidth, grown.document.sourceWidth, grown.padX, doc.sourceHeight, grown.document.sourceHeight, grown.padY)
+                    doc = grown.document
+                }
+            }
         }
         val mapped = points.map { point ->
             point.copy(
@@ -203,7 +228,6 @@ class InkSession(document: InkDocument) {
             opacity = style.opacity ?: brushOpacity(style.brush) ?: 1.0,
             colorEffect = style.colorEffect,
         )
-        remapHistory(width0, height0, doc.sourceWidth, doc.sourceHeight, doc.originX - originX0, doc.originY - originY0)
         document = doc
         pushUndo()
         document = doc.copy(strokes = doc.strokes + stroke, updatedAt = now)
@@ -381,7 +405,10 @@ class InkSession(document: InkDocument) {
 
     fun selectAt(x: Double, y: Double, slop: Double) {
         val hit = document.strokes.indexOfLast { stroke ->
-            stroke.points.any { point -> hypot(point.x - x, point.y - y) <= slop }
+            val box = stroke.bounds()
+            // Only strokes whose box comes within the slop are walked.
+            (box[0].isNaN() || (box[0] - slop <= x && box[2] + slop >= x && box[1] - slop <= y && box[3] + slop >= y)) &&
+                (0 until stroke.pointCount).any { index -> hypot(stroke.x(index) - x, stroke.y(index) - y) <= slop }
         }
         selection = if (hit >= 0) setOf(hit) else emptySet()
     }
@@ -434,34 +461,85 @@ class InkSession(document: InkDocument) {
     }
 
     fun undo(): Boolean {
-        val previous = undo.removeLastOrNull() ?: return false
-        redo.addLast(document.strokes)
-        redoIds.addLast(undoIds.removeLastOrNull() ?: 0L)
-        document = document.copy(strokes = previous)
+        closeStep()
+        val change = undo.removeLastOrNull() ?: return false
+        // The page as it was before the step: its added strokes out, its removed strokes back at their places.
+        val strokes = rebuild(document.strokes, change.addedAt, change.removedAt, change.removed, change.removedEpoch) ?: return dropHistory()
+        document = document.copy(strokes = strokes)
+        redo.addLast(change)
         selection = emptySet()
         eraseCarry = null
         return true
     }
 
     fun redo(): Boolean {
-        val next = redo.removeLastOrNull() ?: return false
-        undo.addLast(document.strokes)
-        undoIds.addLast(redoIds.removeLastOrNull() ?: 0L)
-        document = document.copy(strokes = next)
+        closeStep()
+        val change = redo.removeLastOrNull() ?: return false
+        val strokes = rebuild(document.strokes, change.removedAt, change.addedAt, change.added, change.addedEpoch) ?: return dropHistory()
+        document = document.copy(strokes = strokes)
+        undo.addLast(change)
         selection = emptySet()
         eraseCarry = null
         return true
     }
 
     private fun pushUndo() {
-        undo.addLast(document.strokes)
-        undoIds.addLast(nextUndoId++)
-        if (undo.size > 100) {
-            undo.removeFirst()
-            undoIds.removeFirst()
-        }
+        closeStep()
+        pendingBefore = document.strokes
+        pendingEpoch = frameLog.size
+        pendingId = nextUndoId++
+        for (change in redo) historyBytes -= change.bytes
         redo.clear()
-        redoIds.clear()
+    }
+
+    /** Forgets every undo and redo step; returns false (nothing was undone). */
+    private fun dropHistory(): Boolean {
+        undo.clear()
+        redo.clear()
+        historyBytes = 0L
+        pendingBefore = null
+        return false
+    }
+
+    /** Turns the open step into an [InkChange] (what it removed and added) and trims the history to its budget. */
+    private fun closeStep() {
+        val before = pendingBefore ?: return
+        pendingBefore = null
+        val change = inkChange(pendingId, before, pendingEpoch, document.strokes, frameLog.size)
+        undo.addLast(change)
+        historyBytes += change.bytes
+        // The newest step always stays, however large (clearing a big page must be undoable).
+        while (undo.size > 1 && (historyBytes > HISTORY_BUDGET_BYTES || undo.size > MAX_UNDO_STEPS)) {
+            historyBytes -= undo.removeFirst().bytes
+        }
+    }
+
+    /**
+     * [current] without the strokes at [dropAt] (sorted indices in [current]), with [insert] at [insertAt] (sorted
+     * indices in the result). Inserted strokes kept at epoch [insertEpoch] are read through the grows since.
+     */
+    private fun rebuild(current: List<InkStroke>, dropAt: IntArray, insertAt: IntArray, insert: Array<InkStroke>, insertEpoch: Int): List<InkStroke>? {
+        val grows = if (insertEpoch < frameLog.size) frameLog.subList(insertEpoch, frameLog.size).toList() else emptyList()
+        val size = current.size - dropAt.size + insertAt.size
+        // A step that no longer fits the page (never expected): the history is dropped rather than the page broken.
+        if (size < 0 || dropAt.any { it !in current.indices } || insertAt.any { it !in 0 until size }) return null
+        val out = ArrayList<InkStroke>(size)
+        var from = 0
+        var dropped = 0
+        var inserted = 0
+        for (at in 0 until size) {
+            if (inserted < insertAt.size && insertAt[inserted] == at) {
+                val stroke = insert[inserted++]
+                out.add(if (grows.isEmpty()) stroke else stroke.reframed(grows))
+                continue
+            }
+            while (dropped < dropAt.size && dropAt[dropped] == from) {
+                from++
+                dropped++
+            }
+            out.add(current[from++])
+        }
+        return out
     }
 
     /**
@@ -491,25 +569,6 @@ class InkSession(document: InkDocument) {
         val transcript = listOf(previous.trim(), line).filter { it.isNotEmpty() }.joinToString("\n")
         extras.put("searchTranscript", jsonString(transcript))
         document = document.copy(extras = extras)
-    }
-
-    /** Older undo snapshots use the page size from when they were stored. */
-    private fun remapHistory(prevWidth: Double, prevHeight: Double, nextWidth: Double, nextHeight: Double, padX: Double, padY: Double) {
-        if (abs(nextWidth - prevWidth) < STAY_PUT_PAD_EPSILON && abs(nextHeight - prevHeight) < STAY_PUT_PAD_EPSILON && padX == 0.0 && padY == 0.0) return
-        fun remap(strokes: List<InkStroke>) = strokes.map { stroke ->
-            stroke.copy(points = stroke.points.map { point ->
-                point.copy(
-                    x = keepMarkOnPage(point.x, prevWidth, nextWidth, padX),
-                    y = keepMarkOnPage(point.y, prevHeight, nextHeight, padY),
-                )
-            })
-        }
-        val nextUndo = undo.map { remap(it) }
-        val nextRedo = redo.map { remap(it) }
-        undo.clear()
-        undo.addAll(nextUndo)
-        redo.clear()
-        redo.addAll(nextRedo)
     }
 
     private fun classify(points: List<StrokePoint>, next: StrokePoint): String {
@@ -551,8 +610,17 @@ fun brushWidthScale(brush: String?): Double = when (brush) {
     else -> 1.0
 }
 
-private fun strokeHitsRect(stroke: InkStroke, rect: NormalizedRect): Boolean =
-    stroke.points.any { it.x >= rect.x && it.x <= rect.right && it.y >= rect.y && it.y <= rect.bottom }
+private fun strokeHitsRect(stroke: InkStroke, rect: NormalizedRect): Boolean {
+    val box = stroke.bounds()
+    // A stroke whose box misses the rectangle has no point in it (NaN bounds: walk the points).
+    if (!box[0].isNaN() && (box[2] < rect.x || box[0] > rect.right || box[3] < rect.y || box[1] > rect.bottom)) return false
+    for (index in 0 until stroke.pointCount) {
+        val x = stroke.x(index)
+        val y = stroke.y(index)
+        if (x >= rect.x && x <= rect.right && y >= rect.y && y <= rect.bottom) return true
+    }
+    return false
+}
 
 /*
  * Erasing. The eraser is a disk swept along the samples of one gesture, and a
@@ -750,7 +818,7 @@ private class EraseStretch(
 
 /** Every stretch of the stroke the eraser path reaches, in order and apart. */
 private fun erasedStretches(
-    points: List<StrokePoint>,
+    stroke: InkStroke,
     sourceWidth: Double,
     sourceHeight: Double,
     pathX: DoubleArray,
@@ -773,11 +841,11 @@ private fun erasedStretches(
     pathBottom += reach
 
     val stretches = ArrayList<EraseStretch>()
-    var ax = points[0].x * sourceWidth
-    var ay = points[0].y * sourceHeight
-    for (index in 1 until points.size) {
-        val bx = points[index].x * sourceWidth
-        val by = points[index].y * sourceHeight
+    var ax = stroke.x(0) * sourceWidth
+    var ay = stroke.y(0) * sourceHeight
+    for (index in 1 until stroke.pointCount) {
+        val bx = stroke.x(index) * sourceWidth
+        val by = stroke.y(index) * sourceHeight
         // Comparisons are written so that a NaN coordinate never passes.
         val spans = if (
             max(ax, bx) >= pathLeft && min(ax, bx) <= pathRight &&
@@ -822,7 +890,6 @@ private fun keptPieces(
     sourceHeight: Double,
     stretches: List<EraseStretch>,
 ): List<InkStroke> {
-    val points = stroke.points
     val minLength = eraseCrumbLength(stroke.baseWidth)
     val pieces = ArrayList<InkStroke>()
     fun vertexAt(position: Double): Int {
@@ -831,7 +898,7 @@ private fun keptPieces(
     }
     fun pointAt(position: Double): StrokePoint {
         val index = floor(position).toInt()
-        return lerpPoint(points[index], points[index + 1], position - index)
+        return lerpPoint(stroke.point(index), stroke.point(index + 1), position - index)
     }
     fun keep(from: Double, to: Double) {
         if (!(to - from > ERASE_VERTEX_SNAP)) return
@@ -842,7 +909,7 @@ private fun keptPieces(
         val inner = if (lastVertex < 0) floor(to).toInt() else lastVertex
         var index = if (firstVertex < 0) ceil(from).toInt() else firstVertex
         while (index <= inner) {
-            kept += points[index]
+            kept += stroke.point(index)
             index += 1
         }
         if (lastVertex < 0) kept += pointAt(to)
@@ -859,7 +926,7 @@ private fun keptPieces(
         keep(start, stretch.from)
         start = stretch.to
     }
-    keep(start, points.lastIndex.toDouble())
+    keep(start, (stroke.pointCount - 1).toDouble())
     return pieces
 }
 
@@ -877,21 +944,20 @@ fun splitStroke(
     sourceWidth: Double,
     sourceHeight: Double,
 ): List<InkStroke>? {
-    val points = stroke.points
-    if (points.isEmpty() || samples.isEmpty()) return null
+    if (stroke.pointCount == 0 || samples.isEmpty()) return null
     val reach = radiusPagePx + stroke.baseWidth / 2.0
     val pathX = DoubleArray(samples.size) { samples[it].x * sourceWidth }
     val pathY = DoubleArray(samples.size) { samples[it].y * sourceHeight }
-    if (points.size == 1) {
-        val x = points[0].x * sourceWidth
-        val y = points[0].y * sourceHeight
+    if (stroke.pointCount == 1) {
+        val x = stroke.x(0) * sourceWidth
+        val y = stroke.y(0) * sourceHeight
         var nearest = hypot(x - pathX[0], y - pathY[0])
         for (index in 1 until pathX.size) {
             nearest = min(nearest, pointToSegment(x, y, pathX[index - 1], pathY[index - 1], pathX[index], pathY[index]))
         }
         return if (nearest <= reach) emptyList() else null
     }
-    val stretches = erasedStretches(points, sourceWidth, sourceHeight, pathX, pathY, reach)
+    val stretches = erasedStretches(stroke, sourceWidth, sourceHeight, pathX, pathY, reach)
     if (stretches.isEmpty()) return null
     return keptPieces(stroke, sourceWidth, sourceHeight, stretches)
 }
@@ -937,66 +1003,72 @@ fun ribbonOutline(
     smoothing: Double = 0.0,
     widthFactor: Double? = null,
 ): FloatArray {
+    // Read straight from the stroke's arrays: no point object per sample.
+    val count = stroke.pointCount
     val scale = widthFactor ?: brushWidthScale(stroke.brush)
-    val widths = stroke.points.map { point ->
-        var width = pressureWidth(stroke.baseWidth, point.pressure, stroke.pressureEnabled) * scale
-        if (stroke.brush == "calligraphy" && stroke.points.size > 1) {
-            width *= 0.45 + abs(kotlin.math.sin(directionOf(stroke.points, point)))
-        }
+    val calligraphy = stroke.brush == "calligraphy" && count > 1
+    val widths = FloatArray(count) { index ->
+        var width = pressureWidth(stroke.baseWidth, stroke.pressure(index), stroke.pressureEnabled) * scale
+        if (calligraphy) width *= 0.45 + abs(kotlin.math.sin(directionAt(stroke, index)))
         width.toFloat()
     }
-    if (stroke.points.size == 1) {
-        return circle(stroke.points[0], widths[0], sourceWidth, sourceHeight)
+    if (count == 1) {
+        return circle(stroke.x(0), stroke.y(0), widths[0], sourceWidth, sourceHeight)
     }
-    val leftX = FloatArray(stroke.points.size)
-    val leftY = FloatArray(stroke.points.size)
-    val rightX = FloatArray(stroke.points.size)
-    val rightY = FloatArray(stroke.points.size)
-    for (index in stroke.points.indices) {
-        val point = stroke.points[index]
-        val (rawDx, rawDy) = tangent(stroke.points, index)
-        val dx = rawDx.toFloat()
-        val dy = rawDy.toFloat()
+    val xs = DoubleArray(count) { stroke.x(it) }
+    val ys = DoubleArray(count) { stroke.y(it) }
+    val leftX = FloatArray(count)
+    val leftY = FloatArray(count)
+    val rightX = FloatArray(count)
+    val rightY = FloatArray(count)
+    val factor = strokeSmoothFactor(smoothing)
+    for (index in 0 until count) {
+        val previous = max(0, index - 1)
+        val next = min(count - 1, index + 1)
+        val dx = (xs[next] - xs[previous]).toFloat()
+        val dy = (ys[next] - ys[previous]).toFloat()
         val length = hypot(dx, dy).coerceAtLeast(0.0001f)
         val nx = -dy / length
         val ny = dx / length
         val half = widths[index] / 2f
-        val x = smoothedPagePoint(stroke.points, index, { it.x * sourceWidth }, smoothing).toFloat()
-        val y = smoothedPagePoint(stroke.points, index, { it.y * sourceHeight }, smoothing).toFloat()
+        val x = smoothed(xs, index, sourceWidth, smoothing, factor).toFloat()
+        val y = smoothed(ys, index, sourceHeight, smoothing, factor).toFloat()
         leftX[index] = x + nx * half
         leftY[index] = y + ny * half
         rightX[index] = x - nx * half
         rightY[index] = y - ny * half
     }
-    val count = stroke.points.size * 2
-    val outline = FloatArray(count * 2)
+    val outline = FloatArray(count * 4)
     var cursor = 0
-    for (index in stroke.points.indices) {
+    for (index in 0 until count) {
         outline[cursor++] = leftX[index]
         outline[cursor++] = leftY[index]
     }
-    for (index in stroke.points.indices.reversed()) {
+    for (index in count - 1 downTo 0) {
         outline[cursor++] = rightX[index]
         outline[cursor++] = rightY[index]
     }
     return outline
 }
 
-private fun directionOf(points: List<StrokePoint>, point: StrokePoint): Double {
-    val index = points.indexOf(point).coerceAtLeast(0)
-    val (dx, dy) = tangent(points, index)
-    return kotlin.math.atan2(dy, dx)
+/** [smoothedPagePoint] on one coordinate array (page px = value × [extent]). */
+private fun smoothed(values: DoubleArray, index: Int, extent: Double, smoothing: Double, factor: Double): Double {
+    val point = values[index] * extent
+    if (smoothing <= 0.0 || index <= 0 || index >= values.size - 1) return point
+    val mid = (point + values[index + 1] * extent) / 2.0
+    return point * (1.0 - factor) + mid * factor
 }
 
-private fun tangent(points: List<StrokePoint>, index: Int): Pair<Double, Double> {
-    val previous = points[max(0, index - 1)]
-    val next = points[min(points.lastIndex, index + 1)]
-    return (next.x - previous.x) to (next.y - previous.y)
+/** Direction of the stroke at its point [index], from the neighbours on either side. */
+private fun directionAt(stroke: InkStroke, index: Int): Double {
+    val previous = max(0, index - 1)
+    val next = min(stroke.pointCount - 1, index + 1)
+    return kotlin.math.atan2(stroke.y(next) - stroke.y(previous), stroke.x(next) - stroke.x(previous))
 }
 
-private fun circle(point: StrokePoint, width: Float, sourceWidth: Double, sourceHeight: Double): FloatArray {
-    val cx = (point.x * sourceWidth).toFloat()
-    val cy = (point.y * sourceHeight).toFloat()
+private fun circle(x: Double, y: Double, width: Float, sourceWidth: Double, sourceHeight: Double): FloatArray {
+    val cx = (x * sourceWidth).toFloat()
+    val cy = (y * sourceHeight).toFloat()
     val radius = width / 2f
     val steps = 12
     val outline = FloatArray(steps * 2)

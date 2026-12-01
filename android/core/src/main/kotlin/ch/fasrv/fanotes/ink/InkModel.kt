@@ -67,8 +67,17 @@ data class OpaqueStroke(
     val raw: JsonValue,
 )
 
-data class InkStroke(
-    val points: List<StrokePoint>,
+/**
+ * One stroke. Its points live in a [PointBlock] (primitive arrays, see `InkPoints.kt`), read with [x], [y], [pressure] …
+ * or, for code that wants objects, through [points]: a read-only view that builds a [StrokePoint] per access and holds
+ * none. A stroke drawn before a page grow keeps its stored numbers plus the grows since ([frames]); every reader sees
+ * the coordinates of the current page, exactly as a rewrite of every point would have stored them.
+ *
+ * Immutable. Equality is by value, as with the data class it replaces.
+ */
+class InkStroke internal constructor(
+    internal val block: PointBlock,
+    internal val frames: Array<FrameOp>,
     val baseWidth: Double,
     val pressureEnabled: Boolean,
     val color: String,
@@ -84,7 +93,190 @@ data class InkStroke(
     val figurePaths: List<String> = emptyList(),
     /** Fields this client does not edit, preserved on save. */
     val extras: JsonValue.Obj = JsonValue.Obj(),
-)
+    /** Stays the same through a page grow (see [reframed]); every other change makes a new id. Used by the undo history. */
+    internal val id: Long = nextStrokeId(),
+) {
+    constructor(
+        points: List<StrokePoint>,
+        baseWidth: Double,
+        pressureEnabled: Boolean,
+        color: String,
+        purpose: String? = "handwriting",
+        brush: String? = null,
+        opacity: Double? = null,
+        colorEffect: String? = null,
+        symbolId: String? = null,
+        symbolRotation: Double = 0.0,
+        figureLineWidth: Double? = null,
+        figurePaths: List<String> = emptyList(),
+        extras: JsonValue.Obj = JsonValue.Obj(),
+    ) : this(
+        blockOf(points), NO_FRAMES, baseWidth, pressureEnabled, color, purpose, brush, opacity, colorEffect, symbolId,
+        symbolRotation, figureLineWidth, figurePaths, extras,
+    )
+
+    /**
+     * Where this stroke's text sits in the note file it was last read from or written to; a save copies that text
+     * instead of encoding the stroke again (see `FamdInkWriter`). Null for a stroke that was drawn or changed here.
+     */
+    @Volatile
+    internal var origin: StrokeOrigin? = null
+
+    private var view: List<StrokePoint>? = null
+
+    /** Read-only view of the points; each access builds a [StrokePoint]. Prefer [x], [y] … in loops over many points. */
+    val points: List<StrokePoint>
+        get() = view ?: PointsView(this).also { view = it }
+
+    /** Number of points. */
+    val pointCount: Int get() = block.size
+
+    fun x(index: Int): Double {
+        var value = block.x(index)
+        for (frame in frames) value = frame.x(value)
+        return value
+    }
+
+    fun y(index: Int): Double {
+        var value = block.y(index)
+        for (frame in frames) value = frame.y(value)
+        return value
+    }
+
+    fun t(index: Int): Double = block.t(index)
+    fun pressure(index: Int): Double = block.pressure(index)
+    fun tiltX(index: Int): Double = block.tiltX(index)
+    fun tiltY(index: Int): Double = block.tiltY(index)
+    fun pointerType(index: Int): String = block.pointerType(index)
+    fun pointExtras(index: Int): JsonValue.Obj? = block.extras(index)
+
+    fun point(index: Int): StrokePoint = StrokePoint(
+        x(index), y(index), block.t(index), block.pressure(index), block.tiltX(index), block.tiltY(index),
+        block.pointerType(index), block.extras(index),
+    )
+
+    /** True when some point carries [StrokePoint.extras]. */
+    val hasPointExtras: Boolean get() = block.hasExtras
+
+    /** The pointer type every point shares, or null when they differ. */
+    val sharedPointerType: String? get() = block.sharedPointerType
+
+    @Volatile
+    private var boundsCache: DoubleArray? = null
+
+    /**
+     * Bounds of the points in 0–1 page coordinates: [minX, minY, maxX, maxY]. NaN when the stroke has no points or a
+     * coordinate that is no finite number. Computed once from the stored bounds (a grow maps them exactly, it is
+     * monotonic), never by walking the points.
+     */
+    fun bounds(): DoubleArray {
+        boundsCache?.let { return it }
+        var left = block.minX
+        var top = block.minY
+        var right = block.maxX
+        var bottom = block.maxY
+        for (frame in frames) {
+            left = frame.x(left); right = frame.x(right); top = frame.y(top); bottom = frame.y(bottom)
+        }
+        return doubleArrayOf(left, top, right, bottom).also { boundsCache = it }
+    }
+
+    /** Approximate heap bytes of the point data (shared with every stroke that has the same block). */
+    val pointBytes: Long get() = block.bytes
+
+    /** The same stroke read through one more page grow (or several). Shares the points; keeps [id]. */
+    internal fun reframed(ops: List<FrameOp>): InkStroke {
+        val live = ops.filterNot { it.identity }
+        if (live.isEmpty()) return this
+        val all = frames + live
+        val next = if (all.size > MAX_PENDING_FRAMES) {
+            InkStroke(materialize(block, all), NO_FRAMES, baseWidth, pressureEnabled, color, purpose, brush, opacity, colorEffect, symbolId, symbolRotation, figureLineWidth, figurePaths, extras, id)
+        } else {
+            InkStroke(block, all, baseWidth, pressureEnabled, color, purpose, brush, opacity, colorEffect, symbolId, symbolRotation, figureLineWidth, figurePaths, extras, id)
+        }
+        return next
+    }
+
+    fun copy(
+        points: List<StrokePoint> = this.points,
+        baseWidth: Double = this.baseWidth,
+        pressureEnabled: Boolean = this.pressureEnabled,
+        color: String = this.color,
+        purpose: String? = this.purpose,
+        brush: String? = this.brush,
+        opacity: Double? = this.opacity,
+        colorEffect: String? = this.colorEffect,
+        symbolId: String? = this.symbolId,
+        symbolRotation: Double = this.symbolRotation,
+        figureLineWidth: Double? = this.figureLineWidth,
+        figurePaths: List<String> = this.figurePaths,
+        extras: JsonValue.Obj = this.extras,
+    ): InkStroke {
+        val samePoints = points === view
+        return InkStroke(
+            if (samePoints) block else blockOf(points),
+            if (samePoints) frames else NO_FRAMES,
+            baseWidth, pressureEnabled, color, purpose, brush, opacity, colorEffect, symbolId, symbolRotation,
+            figureLineWidth, figurePaths, extras,
+        )
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is InkStroke) return false
+        if (baseWidth != other.baseWidth || pressureEnabled != other.pressureEnabled || color != other.color ||
+            purpose != other.purpose || brush != other.brush || opacity != other.opacity ||
+            colorEffect != other.colorEffect || symbolId != other.symbolId || symbolRotation != other.symbolRotation ||
+            figureLineWidth != other.figureLineWidth || figurePaths != other.figurePaths || extras != other.extras
+        ) return false
+        if (block === other.block && frames.contentEquals(other.frames)) return true
+        return points == other.points
+    }
+
+    override fun hashCode(): Int {
+        var result = baseWidth.hashCode()
+        result = 31 * result + color.hashCode()
+        result = 31 * result + pointCount
+        if (pointCount > 0) {
+            result = 31 * result + x(0).hashCode()
+            result = 31 * result + y(0).hashCode()
+        }
+        return result
+    }
+
+    override fun toString(): String =
+        "InkStroke(points=$pointCount, baseWidth=$baseWidth, color=$color, purpose=$purpose, brush=$brush, symbolId=$symbolId)"
+}
+
+/** The read-only point list of a stroke. Holds no points: each [get] builds one. */
+private class PointsView(val stroke: InkStroke) : AbstractList<StrokePoint>(), RandomAccess {
+    override val size: Int get() = stroke.pointCount
+    override fun get(index: Int): StrokePoint {
+        if (index < 0 || index >= stroke.pointCount) throw IndexOutOfBoundsException("$index of ${stroke.pointCount}")
+        return stroke.point(index)
+    }
+}
+
+/** A block for [points]: shared when they are another stroke's unframed view, built otherwise. */
+private fun blockOf(points: List<StrokePoint>): PointBlock {
+    if (points is PointsView && points.stroke.frames.isEmpty()) return points.stroke.block
+    if (points is PointsView) return materialize(points.stroke.block, points.stroke.frames)
+    val builder = PointBlockBuilder(points.size)
+    for (point in points) builder.add(point)
+    return builder.build()
+}
+
+/** [block] with [frames] applied to its coordinates, in order. */
+private fun materialize(block: PointBlock, frames: Array<FrameOp>): PointBlock {
+    val builder = PointBlockBuilder(block.size)
+    for (index in 0 until block.size) {
+        var x = block.x(index)
+        var y = block.y(index)
+        for (frame in frames) { x = frame.x(x); y = frame.y(y) }
+        builder.add(x, y, block.t(index), block.pressure(index), block.tiltX(index), block.tiltY(index), block.pointerType(index), block.extras(index))
+    }
+    return builder.build()
+}
 
 data class InkDocument(
     val title: String,
@@ -107,6 +299,27 @@ data class InkDocument(
      * holds that fallback. A real change (the page grew) writes the new value.
      */
     fun toJson(): JsonValue.Obj {
+        val obj = toJsonShell(JsonValue.Null)
+        val list = ArrayList<JsonValue>(strokes.size + opaqueStrokes.size)
+        for (item in storedOrder()) list.add(if (item is InkStroke) item.toJson() else (item as JsonValue).deepCopy())
+        obj.put("strokes", JsonValue.Arr(list))
+        return obj
+    }
+
+    /**
+     * The strokes in their stored order: each an [InkStroke] or, for an [OpaqueStroke], its raw value, put back at its
+     * place as [toJson] does.
+     */
+    fun storedOrder(): List<Any> {
+        if (opaqueStrokes.isEmpty()) return strokes
+        val list = ArrayList<Any>(strokes.size + opaqueStrokes.size)
+        list.addAll(strokes)
+        for (opaque in opaqueStrokes.sortedBy { it.index }) list.add(opaque.index.coerceIn(0, list.size), opaque.raw)
+        return list
+    }
+
+    /** [toJson] with [strokesValue] as the value of `strokes` (always the last key). */
+    fun toJsonShell(strokesValue: JsonValue): JsonValue.Obj {
         // Other keys first, then the document's own keys in one fixed order, wherever their value comes from, so a
         // second save writes the same bytes as the first.
         val obj = JsonValue.Obj()
@@ -123,12 +336,7 @@ data class InkDocument(
         obj.put("updatedAt", jsonString(updatedAt))
         obj.put("overlayQuality", stored("overlayQuality") ?: jsonNumber(OVERLAY_QUALITY))
         obj.put("overlayQualityZoom", stored("overlayQualityZoom") ?: jsonNumber(OVERLAY_QUALITY_ZOOM))
-        val list = ArrayList<JsonValue>(strokes.size + opaqueStrokes.size)
-        strokes.mapTo(list) { it.toJson() }
-        for (opaque in opaqueStrokes.sortedBy { it.index }) {
-            list.add(opaque.index.coerceIn(0, list.size), opaque.raw.deepCopy())
-        }
-        obj.put("strokes", JsonValue.Arr(list))
+        obj.put("strokes", strokesValue)
         return obj
     }
 }
@@ -169,9 +377,13 @@ private fun parseOrigin(raw: JsonValue?): Double =
  * of 0, figure paths it does not draw) sits in [InkStroke.extras] under its own key and is written back as long as
  * the field still holds what that value reads as.
  */
-fun InkStroke.toJson(): JsonValue.Obj {
+fun InkStroke.toJson(): JsonValue.Obj =
+    toJsonWith(JsonValue.Arr((0 until pointCount).mapTo(ArrayList(pointCount)) { point(it).toJson() }))
+
+/** [toJson] with [points] as the value of `points`. */
+fun InkStroke.toJsonWith(points: JsonValue): JsonValue.Obj {
     val obj = extras.deepCopy() as JsonValue.Obj
-    obj.put("points", JsonValue.Arr(points.mapTo(ArrayList(points.size)) { it.toJson() }))
+    obj.put("points", points)
     obj.putKnown("baseWidth", jsonNumber(baseWidth)) { strokeBaseWidth(it) == baseWidth }
     obj.putKnown("pressureEnabled", jsonBool(pressureEnabled)) { strokePressureEnabled(it) == pressureEnabled }
     obj.putKnown("color", jsonString(color)) { strokeColor(it) == color }
@@ -289,33 +501,49 @@ private val DOCUMENT_KEYS = setOf(
 internal fun parseStroke(obj: JsonValue.Obj): InkStroke? {
     val items = obj.array("points")?.items ?: return null
     if (items.isEmpty()) return null
-    val points = ArrayList<StrokePoint>(items.size)
+    val points = PointBlockBuilder(items.size)
     for (item in items) {
         val point = item as? JsonValue.Obj ?: return null
-        val x = point.double("x") ?: return null
-        val y = point.double("y") ?: return null
-        var more: JsonValue.Obj? = null
-        for ((key, raw) in point.fields) {
-            val keep = when (key) {
-                "x", "y" -> false
-                "t", "tiltX", "tiltY" -> raw !is JsonValue.Num
-                "pressure" -> (raw as? JsonValue.Num)?.value?.let { it < 0.0 || it > 1.0 } ?: true
-                "pointerType" -> raw !is JsonValue.Str
-                else -> true
-            }
-            if (keep) (more ?: JsonValue.Obj().also { more = it }).fields[key] = raw.deepCopy()
-        }
-        points += StrokePoint(
-            x = x,
-            y = y,
-            t = pointNumber(point["t"], 0.0),
-            pressure = pointPressure(point["pressure"]),
-            tiltX = pointNumber(point["tiltX"], 0.0),
-            tiltY = pointNumber(point["tiltY"], 0.0),
-            pointerType = pointPointer(point["pointerType"]),
-            extras = more,
-        )
+        if (!addJsonPoint(points, point)) return null
     }
+    return strokeFromFields(obj, points.build())
+}
+
+/**
+ * Adds a stored point object to [points] the way the model reads it, or returns false when it has no numeric x and y.
+ * Values this client could not take as they are stay in the point's extras (see [StrokePoint.extras]).
+ */
+internal fun addJsonPoint(points: PointBlockBuilder, point: JsonValue.Obj): Boolean {
+    val x = point.double("x") ?: return false
+    val y = point.double("y") ?: return false
+    var more: JsonValue.Obj? = null
+    for ((key, raw) in point.fields) {
+        val keep = when (key) {
+            "x", "y" -> false
+            "t", "tiltX", "tiltY" -> raw !is JsonValue.Num
+            "pressure" -> (raw as? JsonValue.Num)?.value?.let { it < 0.0 || it > 1.0 } ?: true
+            "pointerType" -> raw !is JsonValue.Str
+            else -> true
+        }
+        if (keep) (more ?: JsonValue.Obj().also { more = it }).fields[key] = raw.deepCopy()
+    }
+    points.add(
+        x, y,
+        pointNumber(point["t"], 0.0),
+        pointPressure(point["pressure"]),
+        pointNumber(point["tiltX"], 0.0),
+        pointNumber(point["tiltY"], 0.0),
+        pointPointer(point["pointerType"]),
+        more,
+    )
+    return true
+}
+
+/**
+ * The stroke fields of a stored stroke object [obj] (its points are read separately into [points]). Keys of the
+ * packed v2 form are not fields; the caller passes a stroke without them or one they were removed from.
+ */
+internal fun strokeFromFields(obj: JsonValue.Obj, points: PointBlock): InkStroke {
     val extras = JsonValue.Obj()
     for ((key, item) in obj.fields) {
         if (key !in KNOWN_STROKE_KEYS) extras.fields[key] = item.deepCopy()
@@ -350,7 +578,8 @@ internal fun parseStroke(obj: JsonValue.Obj): InkStroke? {
     // A graph writes its own paths, never figurePaths: a stored list stays as it is, as does one with entries not drawn here.
     keep("figurePaths") { raw -> graph || figurePathsOf(raw) != (raw as? JsonValue.Arr)?.items?.map { (it as? JsonValue.Str)?.value } }
     return InkStroke(
-        points = points,
+        block = points,
+        frames = NO_FRAMES,
         baseWidth = strokeBaseWidth(obj["baseWidth"]),
         pressureEnabled = strokePressureEnabled(obj["pressureEnabled"]),
         color = strokeColor(obj["color"]),
@@ -404,14 +633,8 @@ fun growDocument(document: InkDocument, pageX: Double, pageY: Double): GrownInk 
         sourceHeight = grown.height,
         originX = document.originX + grown.padX.coerceAtLeast(0.0),
         originY = document.originY + grown.padY.coerceAtLeast(0.0),
-        strokes = document.strokes.map { stroke ->
-            stroke.copy(points = stroke.points.map { point ->
-                point.copy(
-                    x = keepMarkOnPage(point.x, width, grown.width, grown.padX),
-                    y = keepMarkOnPage(point.y, height, grown.height, grown.padY),
-                )
-            })
-        },
+        // Every stroke is read through the grow; no point is rewritten (see InkStroke.frames).
+        strokes = reframeAll(document.strokes, FrameOp(width, grown.width, grown.padX, height, grown.height, grown.padY)),
     )
     return GrownInk(keepHiddenSectionInkOnPage(remapSectionBands(remapped, height, grown.height, grown.padY), grown.padX), grown.padX, grown.padY)
 }
@@ -440,19 +663,19 @@ fun extendPage(document: InkDocument, targetWidth: Double, targetHeight: Double)
         document.copy(
             sourceWidth = width,
             sourceHeight = height,
-            strokes = document.strokes.map { stroke ->
-                stroke.copy(points = stroke.points.map { point ->
-                    point.copy(
-                        x = keepMarkOnPage(point.x, document.sourceWidth, width, 0.0),
-                        y = keepMarkOnPage(point.y, document.sourceHeight, height, 0.0),
-                    )
-                })
-            },
+            strokes = reframeAll(document.strokes, FrameOp(document.sourceWidth, width, 0.0, document.sourceHeight, height, 0.0)),
         ),
         document.sourceHeight,
         height,
         0.0,
     )
+}
+
+/** [strokes] read through one more page grow [op]; shares every point. */
+internal fun reframeAll(strokes: List<InkStroke>, op: FrameOp): List<InkStroke> {
+    if (op.identity) return strokes
+    val single = listOf(op)
+    return strokes.map { it.reframed(single) }
 }
 
 fun rescale(document: InkDocument, width: Double, height: Double): InkDocument {

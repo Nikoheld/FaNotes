@@ -87,20 +87,26 @@ fun maxRibbonHalfWidth(stroke: InkStroke): Double {
  * [splitStroke] would leave it alone. True means "look closer", never "it is hit".
  */
 fun strokeMayBeTouched(stroke: InkStroke, sweep: DoubleArray, radiusPagePx: Double, sourceWidth: Double, sourceHeight: Double): Boolean {
-    val points = stroke.points
-    if (points.isEmpty()) return false
-    var left = Double.POSITIVE_INFINITY
-    var top = Double.POSITIVE_INFINITY
-    var right = Double.NEGATIVE_INFINITY
-    var bottom = Double.NEGATIVE_INFINITY
-    for (point in points) {
-        val x = point.x
-        val y = point.y
-        // A NaN coordinate fails every comparison and never widens the box, like the probe walk it replaces.
-        if (x < left) left = x
-        if (x > right) right = x
-        if (y < top) top = y
-        if (y > bottom) bottom = y
+    val count = stroke.pointCount
+    if (count == 0) return false
+    val box = stroke.bounds()
+    var left = box[0]
+    var top = box[1]
+    var right = box[2]
+    var bottom = box[3]
+    if (left.isNaN()) {
+        // A coordinate that is no finite number: walk the points. A NaN fails every comparison and never widens the
+        // box, like the probe walk it replaces.
+        left = Double.POSITIVE_INFINITY; top = Double.POSITIVE_INFINITY
+        right = Double.NEGATIVE_INFINITY; bottom = Double.NEGATIVE_INFINITY
+        for (index in 0 until count) {
+            val x = stroke.x(index)
+            val y = stroke.y(index)
+            if (x < left) left = x
+            if (x > right) right = x
+            if (y < top) top = y
+            if (y > bottom) bottom = y
+        }
     }
     val pad = radiusPagePx + maxRibbonHalfWidth(stroke) + REJECT_SLACK_PX
     return right * sourceWidth >= sweep[0] - pad && left * sourceWidth <= sweep[2] + pad &&
