@@ -1656,6 +1656,7 @@ export default function App({ startupBootstrap }: AppProps) {
         path,
       })
       setInkReadPath(path)
+      setInkPagePath(null)
       return
     }
     setDrawingSession({ ...overlaySessionAfterNoteSwitch(switched), path })

@@ -71,6 +71,7 @@ export function NoteLinkLayer({
    * editor's estimate of the text height changes afterwards. Not written on open (see the edit watcher).
    */
   const shownBasisRef = useRef<{ key: string | undefined; aspect: number } | null>(null)
+  const openedKeyRef = useRef<string | undefined>(undefined)
   const links = useMemo(
     () => (pdf && sidePages === false ? allLinks.filter((link) => !link.side) : allLinks),
     [allLinks, pdf, sidePages],
@@ -95,6 +96,11 @@ export function NoteLinkLayer({
     // A link with a basis (`aspect`) stays at the same distance from the sheet's top however tall the sheet is.
     const sheetAspect = !pdf && layoutWidth > 1 && layoutHeight > 1 ? layoutHeight / layoutWidth : 0
     const ready = layoutReady && paperPagesSized(paper) && (!inkPage || Boolean(paper?.classList.contains(HAS_INK_EXTENT_CLASS)))
+    // One basis per open: a note opened again (also after a switch that never got ready) takes its own.
+    if (openedKeyRef.current !== noteKey) {
+      openedKeyRef.current = noteKey
+      shownBasisRef.current = null
+    }
     if (ready && !pdf && (shownBasisRef.current?.key !== noteKey)) {
       const aspect = layoutWidth > 1 && layoutHeight > 1 ? clampAspect(layoutHeight / layoutWidth) : undefined
       shownBasisRef.current = aspect !== undefined ? { key: noteKey, aspect } : null
