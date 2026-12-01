@@ -453,6 +453,9 @@ class NoteStore(
      *
      * Every file is computed and checked before the first one is replaced, so a refusal ([FamdTooLargeException], a
      * payload that would not read back) leaves the disk as it was; each file is replaced atomically on its own.
+     *
+     * [payloadPatch] changes the payload this save writes (text boxes, the `pdfFrame` marker) while [note]'s payload
+     * stays what was read: the disk check compares the file with that, never with this device's own changes.
      */
     fun save(
         note: OpenNote,
@@ -461,6 +464,7 @@ class NoteStore(
         now: String = isoNow(),
         textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>? = null,
         guardDisk: Boolean = false,
+        payloadPatch: ((JsonValue.Obj) -> Unit)? = null,
     ): OpenNote {
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
         val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
@@ -470,7 +474,10 @@ class NoteStore(
         val plain = markdownNote &&
             noteInkId(markdown) == null &&
             !io.exists(famdPath) &&
-            payloadIsStatsOnly(note.payload, markdown, document.strokes.isNotEmpty(), document.paperStyle)
+            payloadIsStatsOnly(
+                payloadPatch?.let { patch -> (note.payload.deepCopy() as JsonValue.Obj).also(patch) } ?: note.payload,
+                markdown, document.strokes.isNotEmpty(), document.paperStyle,
+            )
         if (plain) return savePlainMarkdown(note, document, markdown, now, guardDisk)
         val withMarker = attachNoteInk(markdown, note.inkId)
         // The ink as written: the document's strokes, the note's title and this save's time.
@@ -484,6 +491,7 @@ class NoteStore(
         val famdOnDiskSha = sha256OrNull(famdOnDisk)
         val mdOnDisk = if (markdownNote) io.read(note.path) else null
         val payload = payloadForSave(note, document, ink, withMarker, now)
+        payloadPatch?.invoke(payload)
         var mergeBase = textFieldBase
         val stamp = note.diskStamp
         if (guardDisk && stamp != null) {

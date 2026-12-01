@@ -42,14 +42,22 @@ private const val DESKTOP_PDF_COLUMN_TOLERANCE = 1.5
  */
 fun desktopPdfColumnWidth(sourceWidth: Double, sourceHeight: Double, heightOverWidth: List<Double>): Double {
     val paper = sourceWidth.takeIf { it.isFinite() && it > 0 } ?: DESKTOP_PDF_COLUMN_DEFAULT
-    val fallback = min(DESKTOP_PDF_COLUMN_DEFAULT, paper)
+    return solvedDesktopPdfColumn(sourceWidth, sourceHeight, heightOverWidth) ?: min(DESKTOP_PDF_COLUMN_DEFAULT, paper)
+}
+
+/**
+ * The column the sheet height gives back (see [desktopPdfColumnWidth]), or null when the height does not land on a
+ * column the desktop setting can produce (write room was added below the pages): then the column is a guess.
+ */
+fun solvedDesktopPdfColumn(sourceWidth: Double, sourceHeight: Double, heightOverWidth: List<Double>): Double? {
+    val paper = sourceWidth.takeIf { it.isFinite() && it > 0 } ?: DESKTOP_PDF_COLUMN_DEFAULT
     val ratios = heightOverWidth.sumOf { it.coerceAtLeast(0.1) }
-    if (ratios <= 0 || !sourceHeight.isFinite()) return fallback
+    if (ratios <= 0 || !sourceHeight.isFinite()) return null
     val solved = (sourceHeight - DESKTOP_PDF_PAPER_TOP - DESKTOP_PDF_PAPER_BOTTOM - PDF_PAGE_GAP * (heightOverWidth.size - 1)) / ratios
     val step = ((solved - DESKTOP_PDF_COLUMN_MIN) / DESKTOP_PDF_COLUMN_STEP).roundToInt()
     val candidate = DESKTOP_PDF_COLUMN_MIN + step * DESKTOP_PDF_COLUMN_STEP
     val valid = candidate in DESKTOP_PDF_COLUMN_MIN..DESKTOP_PDF_COLUMN_MAX && candidate <= paper + 0.5
-    return if (valid && abs(solved - candidate) <= DESKTOP_PDF_COLUMN_TOLERANCE) candidate else fallback
+    return if (valid && abs(solved - candidate) <= DESKTOP_PDF_COLUMN_TOLERANCE) candidate else null
 }
 
 /**
