@@ -19,6 +19,7 @@ import ch.fasrv.fanotes.ink.WRITE_CAP_WIDTH
 import ch.fasrv.fanotes.ink.growDocument
 import ch.fasrv.fanotes.ink.growPageFromMark
 import ch.fasrv.fanotes.ink.newInkDocument
+import ch.fasrv.fanotes.ink.toJson
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonArray
 import ch.fasrv.fanotes.json.jsonObject
@@ -158,7 +159,8 @@ class NoteIntegrityTest {
         val opened = store.readNote(path)
         val desktop = store.readNote(path)
         val boxes = jsonArray(jsonObject("id" to jsonString("tf-1"), "x" to ch.fasrv.fanotes.json.jsonNumber(0.2), "y" to ch.fasrv.fanotes.json.jsonNumber(0.2), "text" to jsonString("Vom Desktop")))
-        val withBox = desktop.copy(payload = JsonValue.Obj(LinkedHashMap(desktop.payload.fields)).put("textFields", boxes))
+        // OpenNote.payload holds the ink as a shell (the strokes live in the document); the desktop writes them all.
+        val withBox = desktop.copy(payload = JsonValue.Obj(LinkedHashMap(desktop.payload.fields)).put("textFields", boxes).put("ink", desktop.document.toJson()))
         val diskText = serializeFamd(desktop.markdown, JsonValue.Obj(LinkedHashMap(withBox.payload.fields)), "v2")
         Files.write(root.resolve("Eigen.famd"), diskText.encodeToByteArray())
         val edit = InkSession(opened.document)

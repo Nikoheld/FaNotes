@@ -2148,7 +2148,7 @@ class InkSurfaceView @JvmOverloads constructor(
     private fun paintIntoTiles(current: InkSession, stroke: InkStroke): Boolean {
         if (ch.fasrv.fanotes.desk.inkMoveAllocatesFullPage) return false
         if (current.document.strokes.lastOrNull() !== stroke) return false
-        val bounds = ch.fasrv.fanotes.desk.strokeSampleBounds(stroke.points) ?: return false
+        val bounds = ch.fasrv.fanotes.desk.strokeSampleBounds(stroke) ?: return false
         val raster = ch.fasrv.fanotes.desk.committedRasterScale(cacheScale)
         val side = ch.fasrv.fanotes.desk.tileBitmapSide(TILE_PAGE, raster)
         val width = current.document.sourceWidth
@@ -2265,16 +2265,12 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     private fun drawSelection(canvas: Canvas, stroke: InkStroke, scale: Float) {
-        var left = Double.POSITIVE_INFINITY
-        var top = Double.POSITIVE_INFINITY
-        var right = Double.NEGATIVE_INFINITY
-        var bottom = Double.NEGATIVE_INFINITY
-        for (point in stroke.points) {
-            left = min(left, point.x)
-            top = min(top, point.y)
-            right = max(right, point.x)
-            bottom = max(bottom, point.y)
-        }
+        // The stroke's stored bounds; no walk over its points.
+        val box = ch.fasrv.fanotes.desk.strokeSampleBounds(stroke) ?: return
+        val left = box[0]
+        val top = box[1]
+        val right = box[2]
+        val bottom = box[3]
         val (x1, y1) = normToScreen(left, top)
         val (x2, y2) = normToScreen(right, bottom)
         canvas.drawRect(x1 - 8f, y1 - 8f, x2 + 8f, y2 + 8f, selectPaint)

@@ -16,7 +16,8 @@ import kotlin.math.hypot
 fun recognizeSchoolScript(input: List<InkStroke>): String {
     val strokes = expandSynthesisTrajectories(input)
     if (strokes.isEmpty()) return ""
-    if (strokes.any { stroke -> stroke.points.any { point -> !point.x.isFinite() || !point.y.isFinite() } }) return ""
+    // Stored bounds are NaN exactly when a coordinate is no finite number; no point is walked.
+    if (strokes.any { stroke -> stroke.pointCount > 0 && stroke.bounds()[0].isNaN() }) return ""
     if (isNonTextFigure(strokes)) return ""
     val lines = splitWritingLines(strokes)
     val parts = ArrayList<String>(lines.size)
@@ -194,50 +195,29 @@ private fun joinHits(hits: List<Hit>): String {
 private fun splitWritingLines(strokes: List<InkStroke>): List<List<InkStroke>> {
     if (strokes.isEmpty()) return emptyList()
     val boxes = strokes.map { stroke ->
-        var minX = Double.POSITIVE_INFINITY
-        var minY = Double.POSITIVE_INFINITY
-        var maxX = Double.NEGATIVE_INFINITY
-        var maxY = Double.NEGATIVE_INFINITY
-        for (point in stroke.points) {
-            if (point.x < minX) minX = point.x
-            if (point.y < minY) minY = point.y
-            if (point.x > maxX) maxX = point.x
-            if (point.y > maxY) maxY = point.y
-        }
-        if (stroke.points.isEmpty()) WritingBox(0.0, 0.0, 0.0, 0.0) else WritingBox(minX, minY, maxX, maxY)
+        // Every coordinate is finite here (checked by the caller), so the stored bounds are the walked box.
+        if (stroke.pointCount == 0) WritingBox(0.0, 0.0, 0.0, 0.0) else stroke.bounds().let { WritingBox(it[0], it[1], it[2], it[3]) }
     }
     val heights = boxes.map { (it.maxY - it.minY).coerceAtLeast(0.0) }.filter { it > 1e-6 }.sorted()
     val medianHeight = if (heights.isEmpty()) 0.0 else heights[heights.size / 2]
     val slack = medianHeight * 0.2
-    val parent = IntArray(strokes.size) { it }
-    fun find(index: Int): Int {
-        var cursor = index
-        while (parent[cursor] != cursor) cursor = parent[cursor]
-        var again = index
-        while (parent[again] != cursor) {
-            val next = parent[again]
-            parent[again] = cursor
-            again = next
+    // Two strokes share a line when their vertical spans overlap (with slack); lines are the connected groups. Swept in
+    // order of top edge: a stroke joins the open group when it starts above the group's lowest bottom plus slack. This
+    // is the pairwise union of before, in O(n log n) instead of O(n²) (a big page has thousands of strokes).
+    val order = strokes.indices.sortedWith(compareBy<Int> { boxes[it].minY }.thenBy { it })
+    val groups = ArrayList<MutableList<Int>>()
+    var reach = Double.NEGATIVE_INFINITY
+    for (index in order) {
+        val box = boxes[index]
+        if (groups.isEmpty() || !(box.minY <= reach + slack)) {
+            groups += ArrayList<Int>()
+            reach = box.maxY
+        } else if (box.maxY > reach) {
+            reach = box.maxY
         }
-        return cursor
+        groups.last() += index
     }
-    fun union(left: Int, right: Int) {
-        val a = find(left)
-        val b = find(right)
-        if (a != b) parent[b] = a
-    }
-    for (left in strokes.indices) {
-        for (right in left + 1 until strokes.size) {
-            val a = boxes[left]
-            val b = boxes[right]
-            if (a.minY <= b.maxY + slack && b.minY <= a.maxY + slack) union(left, right)
-        }
-    }
-    val groups = LinkedHashMap<Int, MutableList<Int>>()
-    for (index in strokes.indices) groups.getOrPut(find(index)) { ArrayList() }.add(index)
-    return groups.values
-        .sortedBy { indexes -> indexes.minOf { boxes[it].minY } }
-        .map { indexes -> indexes.sorted().map { strokes[it] } }
+    return groups.map { indexes -> indexes.sorted().map { strokes[it] } }
 }
 
 private fun normalize(strokes: List<List<Pair<Double, Double>>>): List<List<Pair<Double, Double>>>? {

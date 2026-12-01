@@ -74,26 +74,23 @@ private fun drawThumbnailStroke(canvas: Canvas, document: InkDocument, stroke: I
  * limit, a page of a PDF draws every segment (0).
  */
 private fun drawInkStroke(canvas: Canvas, document: InkDocument, stroke: InkStroke, scaleX: Float, scaleY: Float, offsetY: Double, paint: Paint, maxSegments: Int, offsetX: Double = 0.0) {
-    val points = stroke.points
-    if (points.isEmpty()) return
+    val count = stroke.pointCount
+    if (count == 0) return
     paint.style = Paint.Style.STROKE
     paint.color = runCatching { android.graphics.Color.parseColor(stroke.color) }.getOrDefault(0xFF202333.toInt())
     paint.alpha = ((stroke.opacity ?: 1.0) * 255).toInt().coerceIn(0, 255)
-    val stride = if (maxSegments > 0) (points.size / maxSegments).coerceAtLeast(1) else 1
+    val stride = if (maxSegments > 0) (count / maxSegments).coerceAtLeast(1) else 1
     fun px(x: Double) = ((x * document.sourceWidth - offsetX) * scaleX).toFloat()
     fun py(y: Double) = ((y * document.sourceHeight - offsetY) * scaleY).toFloat()
     var i = stride
-    while (i < points.size) {
-        val a = points[i - stride]
-        val b = points[i]
-        paint.strokeWidth = (pressureWidth(stroke.baseWidth, b.pressure, stroke.pressureEnabled) * scaleX).toFloat().coerceAtLeast(0.6f)
-        canvas.drawLine(px(a.x), py(a.y), px(b.x), py(b.y), paint)
+    while (i < count) {
+        paint.strokeWidth = (pressureWidth(stroke.baseWidth, stroke.pressure(i), stroke.pressureEnabled) * scaleX).toFloat().coerceAtLeast(0.6f)
+        canvas.drawLine(px(stroke.x(i - stride)), py(stroke.y(i - stride)), px(stroke.x(i)), py(stroke.y(i)), paint)
         i += stride
     }
-    if (points.size == 1) {
-        val point = points.first()
+    if (count == 1) {
         paint.style = Paint.Style.FILL
-        canvas.drawCircle(px(point.x), py(point.y), max(1f, (stroke.baseWidth * scaleX).toFloat() / 2), paint)
+        canvas.drawCircle(px(stroke.x(0)), py(stroke.y(0)), max(1f, (stroke.baseWidth * scaleX).toFloat() / 2), paint)
         paint.style = Paint.Style.STROKE
     }
 }
@@ -112,9 +109,16 @@ fun drawInkOnPdfPage(bitmap: Bitmap, document: InkDocument, page: PdfInkPage) {
     document.strokes.forEach { stroke ->
         var low = Double.MAX_VALUE
         var high = -Double.MAX_VALUE
-        for (point in stroke.points) { val y = point.y * document.sourceHeight; if (y < low) low = y; if (y > high) high = y }
+        val box = stroke.bounds()
+        if (!box[1].isNaN()) {
+            // The stroke's stored bounds (no walk); the walk only for a coordinate that is no finite number.
+            low = box[1] * document.sourceHeight
+            high = box[3] * document.sourceHeight
+        } else {
+            for (i in 0 until stroke.pointCount) { val y = stroke.y(i) * document.sourceHeight; if (y < low) low = y; if (y > high) high = y }
+        }
         val margin = stroke.baseWidth * 2
-        if (stroke.points.isNotEmpty() && high + margin >= page.top && low - margin <= bottom) {
+        if (stroke.pointCount > 0 && high + margin >= page.top && low - margin <= bottom) {
             drawInkStroke(canvas, document, stroke, scaleX, scaleY, page.top, paint, maxSegments = 0, offsetX = page.left)
         }
     }

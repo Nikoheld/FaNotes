@@ -45,14 +45,14 @@ private val COMMENT_OPEN = "<!--".encodeToByteArray()
  * a note too large to parse is uploaded.
  */
 fun famdIntegrity(bytes: ByteArray): FamdIntegrity {
-    val v2 = lastIndexOf(bytes, V2_TOKEN)
-    val v1 = lastIndexOf(bytes, V1_TOKEN)
+    val v2 = lastIndexOfBytes(bytes, V2_TOKEN)
+    val v1 = lastIndexOfBytes(bytes, V1_TOKEN)
     if (v2 < 0 && v1 < 0) return FamdIntegrity.NO_PAYLOAD
     return if (v2 > v1) checkV2(bytes, v2) else checkV1(bytes)
 }
 
 private fun checkV2(bytes: ByteArray, tokenAt: Int): FamdIntegrity {
-    val start = lastIndexOf(bytes, COMMENT_OPEN, tokenAt) .takeIf { it >= 0 } ?: return FamdIntegrity.CORRUPT
+    val start = lastIndexOfBytes(bytes, COMMENT_OPEN, tokenAt) .takeIf { it >= 0 } ?: return FamdIntegrity.CORRUPT
     // `<!--\s*fanotes-famd:v2\s+chars=(\d+)\s+crc=([0-9a-fA-F]{8})\s*-->\n`, read from [start].
     var index = start + COMMENT_OPEN.size
     index = skipSpace(bytes, index)
@@ -96,7 +96,7 @@ private val V1_HEADER = Regex("""(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*
 
 private fun checkV1(bytes: ByteArray): FamdIntegrity {
     // The header is ASCII; only its neighbourhood is decoded, never the payload.
-    val tokenAt = lastIndexOf(bytes, V1_TOKEN)
+    val tokenAt = lastIndexOfBytes(bytes, V1_TOKEN)
     val from = maxOf(0, tokenAt - 64)
     val to = minOf(bytes.size, tokenAt + 64)
     val window = String(bytes, from, to - from, Charsets.ISO_8859_1)
@@ -114,7 +114,7 @@ private fun checkV1(bytes: ByteArray): FamdIntegrity {
  * first, a sequence is malformed (the decoder would substitute U+FFFD and the checksum would no longer match), or the
  * last unit would split a surrogate pair.
  */
-private fun utf16End(bytes: ByteArray, start: Int, units: Int): Int? {
+internal fun utf16End(bytes: ByteArray, start: Int, units: Int): Int? {
     var index = start
     var counted = 0
     while (counted < units) {
@@ -168,7 +168,7 @@ private fun matchesAt(bytes: ByteArray, at: Int, token: ByteArray): Boolean {
     return true
 }
 
-private fun lastIndexOf(bytes: ByteArray, token: ByteArray, before: Int = bytes.size): Int {
+private fun lastIndexOfBytes(bytes: ByteArray, token: ByteArray, before: Int = bytes.size): Int {
     var at = minOf(before, bytes.size - token.size)
     while (at >= 0) {
         if (matchesAt(bytes, at, token)) return at
@@ -178,7 +178,7 @@ private fun lastIndexOf(bytes: ByteArray, token: ByteArray, before: Int = bytes.
 }
 
 private val PACKED_POINT_NUMBERS = listOf("t", "pressure", "tiltX", "tiltY")
-private val PACKED_STROKE_ONLY = setOf("famdPts", "famdPtExtra", "famdPtr", "famdPtrList", "famdPtrIdx")
+internal val PACKED_STROKE_ONLY = setOf("famdPts", "famdPtExtra", "famdPtr", "famdPtrList", "famdPtrIdx")
 
 /**
  * True when the v2 packer stores every point of [ink] exactly as it is (up to its 1/65535 coordinate grid). It
@@ -188,23 +188,27 @@ private val PACKED_STROKE_ONLY = setOf("famdPts", "famdPtExtra", "famdPtr", "fam
  */
 fun v2PacksLosslessly(ink: JsonValue?): Boolean {
     val strokes = (ink as? JsonValue.Obj)?.array("strokes") ?: return true
-    for (stroke in strokes.items) {
-        val obj = stroke as? JsonValue.Obj ?: continue
-        val points = obj.array("points") ?: continue
-        if (obj.fields.keys.any { it in PACKED_STROKE_ONLY }) return false
-        for (item in points.items) {
-            val point = item as? JsonValue.Obj ?: return false
-            for (axis in arrayOf("x", "y")) {
-                val value = (point[axis] as? JsonValue.Num)?.value ?: return false
-                if (!(value >= 0.0 && value <= 1.0)) return false
-            }
-            for (key in PACKED_POINT_NUMBERS) {
-                val value = point[key] ?: continue
-                if (value !is JsonValue.Num || !value.value.isFinite()) return false
-            }
-            val pointer = point["pointerType"]
-            if (pointer != null && pointer !is JsonValue.Str) return false
+    for (stroke in strokes.items) if (!strokePacksLosslessly(stroke)) return false
+    return true
+}
+
+/** [v2PacksLosslessly] for one stored stroke. */
+internal fun strokePacksLosslessly(stroke: JsonValue): Boolean {
+    val obj = stroke as? JsonValue.Obj ?: return true
+    val points = obj.array("points") ?: return true
+    if (obj.fields.keys.any { it in PACKED_STROKE_ONLY }) return false
+    for (item in points.items) {
+        val point = item as? JsonValue.Obj ?: return false
+        for (axis in arrayOf("x", "y")) {
+            val value = (point[axis] as? JsonValue.Num)?.value ?: return false
+            if (!(value >= 0.0 && value <= 1.0)) return false
         }
+        for (key in PACKED_POINT_NUMBERS) {
+            val value = point[key] ?: continue
+            if (value !is JsonValue.Num || !value.value.isFinite()) return false
+        }
+        val pointer = point["pointerType"]
+        if (pointer != null && pointer !is JsonValue.Str) return false
     }
     return true
 }

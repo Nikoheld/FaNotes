@@ -197,11 +197,14 @@ fun recordPageSaved(
 
 fun strokeLengthMm(stroke: InkStroke, sourceWidth: Double, sourceHeight: Double): Double {
     var length = 0.0
-    val points = stroke.points
-    for (index in 1 until points.size) {
-        val dx = (points[index].x - points[index - 1].x) * sourceWidth
-        val dy = (points[index].y - points[index - 1].y) * sourceHeight
-        length += hypot(dx, dy)
+    var previousX = if (stroke.pointCount > 0) stroke.x(0) else 0.0
+    var previousY = if (stroke.pointCount > 0) stroke.y(0) else 0.0
+    for (index in 1 until stroke.pointCount) {
+        val x = stroke.x(index)
+        val y = stroke.y(index)
+        length += hypot((x - previousX) * sourceWidth, (y - previousY) * sourceHeight)
+        previousX = x
+        previousY = y
     }
     return length * MM_PER_SOURCE_PX
 }
@@ -432,11 +435,10 @@ private fun summarizeInk(strokes: List<InkStroke>, sourceWidth: Double, sourceHe
     var length = 0.0
     var penDown = 0L
     for (stroke in strokes) {
-        points += stroke.points.size
+        val count = stroke.pointCount
+        points += count
         length += strokeLengthMm(stroke, sourceWidth, sourceHeight)
-        val first = stroke.points.firstOrNull()?.t
-        val last = stroke.points.lastOrNull()?.t
-        if (first != null && last != null) penDown += (last - first).coerceAtLeast(0.0).toLong()
+        if (count > 0) penDown += (stroke.t(count - 1) - stroke.t(0)).coerceAtLeast(0.0).toLong()
     }
     return InkSnapshot(strokes.size, points, round1(length), penDown, null)
 }

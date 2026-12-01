@@ -158,8 +158,9 @@ fun keepHiddenSectionInkOnPage(document: InkDocument, padX: Double): InkDocument
     })
 }
 
-private fun strokeTop(stroke: InkStroke) = stroke.points.minOf { it.y }
-private fun strokeBottom(stroke: InkStroke) = stroke.points.maxOf { it.y }
+/** Stored bounds when every coordinate is finite (no walk); the walk otherwise, as before. */
+private fun strokeTop(stroke: InkStroke) = stroke.bounds()[1].takeUnless { it.isNaN() } ?: stroke.points.minOf { it.y }
+private fun strokeBottom(stroke: InkStroke) = stroke.bounds()[3].takeUnless { it.isNaN() } ?: stroke.points.maxOf { it.y }
 
 private fun shiftStroke(stroke: InkStroke, boundary: Double, delta: Double): InkStroke {
     if (strokeTop(stroke) < boundary) return stroke
