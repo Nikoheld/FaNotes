@@ -4,7 +4,9 @@ name: Ink stays put
 # web build in headless Chrome with pen, mouse and touch input on a Markdown
 # note, a PDF note, a worksheet and an ink-only page, and checks every frame
 # (fanotes/scripts/check-ink-stable.mjs), plus the pen-sample and page-grow
-# logic checks next to it and the fast source/logic check list (npm run check:fast). Never builds or publishes a release.
+# logic checks next to it and the fast source/logic check list (npm run check:fast). Also reopens handwritten PDF
+# notes at other window and content widths and checks the ink stays on its page spot
+# (fanotes/scripts/check-pdf-ink-width.mjs). Never builds or publishes a release.
 on:
   pull_request:
     paths:
@@ -24,6 +26,7 @@ on:
       - 'package-lock.json'
       - 'fanotes/scripts/check-ink-stable.mjs'
       - 'fanotes/scripts/check-pdf-ink-reload.mjs'
+      - 'fanotes/scripts/check-pdf-ink-width.mjs'
       - '.github/workflows/ink-stable.yml'
   workflow_dispatch:
 
@@ -33,7 +36,7 @@ permissions:
 jobs:
   web:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: fanotes
@@ -80,6 +83,15 @@ jobs:
           FANOTES_CHROMIUM: /usr/bin/google-chrome
           PDF_INK_RELOAD_DIST: ${{ runner.temp }}/ink-web
         run: npm run check:pdf-ink-reload
+      - name: PDF ink stays on its page at every window and content width (headless Chrome)
+        env:
+          FANOTES_CHROMIUM: /usr/bin/google-chrome
+          PDF_INK_WIDTH_DIST: ${{ runner.temp }}/ink-web
+          # A smaller matrix than the local default (every write window against every view): same coverage of
+          # wider, narrower, and both content-width directions.
+          PDF_INK_WIDTH_WRITES: '1000:820,1400:1200'
+          PDF_INK_WIDTH_VIEWS: '700:820,1900:820,1400:560,1400:1200'
+        run: npm run check:pdf-ink-width
       - name: Screenshots on failure
         if: failure()
         uses: actions/upload-artifact@v4

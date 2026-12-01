@@ -26,12 +26,15 @@
  *
  * Board frame. While side pages are shown, one ink board covers the PDF pages
  * and the side pages. Its strokes are in paper pixels: a point is
- * (x * sourceWidth, y * sourceHeight) from the paper's top left, and the PDF
- * column sits centred in `max(scroller width, sourceWidth)`. Opening merges
- * the PDF's own ink (moved by the column's shift) and every side page's ink
- * into that frame; each save splits it back.
+ * (x * sourceWidth, y * sourceHeight) from the paper's top left. The PDF's own
+ * ink was saved with its column centred in its `sourceWidth` (and the column
+ * named by `pdfLayout`, see pdfInkSheet.ts). Opening merges that ink (moved
+ * onto the PDF column as laid out now) and every side page's ink into the
+ * board frame; each save splits it back, the PDF ink centred in
+ * `max(scroller width, sourceWidth)` again.
  */
 import { FAMD_SCHEMA, parseFamd, serializeFamd } from './famd'
+import { pdfSheetLayoutRecord, pdfSheetMap, pdfSheetScale, savedPdfSheetFrame, type PdfSheetFrame } from './pdfInkSheet'
 
 export const PDF_SIDE_PAGES_KIND = 'fanotes-pdf-side-pages'
 export const PDF_SIDE_PAGES_DIRECTORY = '.fanotes/pdf-side'
@@ -230,6 +233,24 @@ const sidePageAt = (layout: PdfSideLayout, y: number) => {
 /** Left edge of the PDF column on a paper of the given width without side pages. */
 const plainColumnLeft = (paperWidth: number, columnWidth: number) => Math.max(0, (paperWidth - columnWidth) / 2)
 
+/** The page layout of the side-by-side view (PDF page boxes; the rows are the side page rows). */
+const sideBoardFrame = (layout: PdfSideLayout): { frame: PdfSheetFrame; ratios: number[] } => {
+  const first = layout.pages[0]
+  const second = layout.pages[1]
+  const column = Math.max(1, layout.pdfColumnWidth)
+  return {
+    frame: {
+      left: layout.pdfColumnLeft,
+      column,
+      top: first ? first.top : 18,
+      gap: first && second ? Math.max(0, second.top - first.top - first.height) : PDF_SIDE_PAGE_GAP_PX,
+      border: 1,
+      sideLeft: first ? first.left : null,
+    },
+    ratios: layout.pages.length ? layout.pages.map((box) => box.height / column) : [1],
+  }
+}
+
 type History = { extras: unknown[]; undo: unknown[][]; redo: unknown[][] }
 
 const readHistory = (value: unknown): History | null => {
@@ -290,12 +311,16 @@ export const mergePdfSideInk = (
   const plainHeight = Math.max(1, finite(pdfDrawing?.sourceHeight, layout.paperHeight))
   const paperWidth = Math.max(layout.paperWidth, 1)
   const paperHeight = Math.max(layout.paperHeight, plainHeight, 1)
-  const plainLeft = plainColumnLeft(Math.max(layout.scrollerWidth, plainWidth), layout.pdfColumnWidth)
-  const shift = layout.pdfColumnLeft - plainLeft
-  const movePdf = (stroke: RawStroke) => mapPoints(stroke, (x, y) => [
-    (x * plainWidth + shift) / paperWidth,
-    (y * plainHeight) / paperHeight,
-  ])
+  // The PDF ink keeps its spot on its page: from the column it was saved with (centred in its own sheet) onto the
+  // column laid out now, whatever the window and content width were then.
+  const board = sideBoardFrame(layout)
+  const saved = savedPdfSheetFrame({ sourceWidth: plainWidth, sourceHeight: plainHeight, ink: pdfDrawing, current: { ...board.frame, sideLeft: null }, ratios: board.ratios })
+  const toBoard = pdfSheetMap(saved, { ...board.frame, sideLeft: null }, board.ratios)
+  const pdfScale = pdfSheetScale(saved, board.frame)
+  const movePdf = (stroke: RawStroke) => scaleWidths(mapPoints(stroke, (x, y) => {
+    const [px, py] = toBoard(x * plainWidth, y * plainHeight)
+    return [px / paperWidth, py / paperHeight]
+  }), pdfScale)
   const pdfStrokes = Array.isArray(pdfDrawing?.strokes)
     ? (pdfDrawing.strokes as unknown[]).filter((stroke): stroke is RawStroke => isRecord(stroke) && Array.isArray(stroke.points))
     : []
@@ -331,6 +356,8 @@ export const mergePdfSideInk = (
     sourceOriginX: 0,
     sourceOriginY: 0,
     strokes: [...movedPdf, ...sideStrokes],
+    // In memory only: tells the board its column is not centred (split writes the plain layout back).
+    pdfLayout: pdfSheetLayoutRecord(board.frame, paperWidth),
   }
   delete drawing.inkHistory
   // Undo after reopening: every PDF snapshot keeps the side ink as it is now,
@@ -421,6 +448,8 @@ export const splitPdfSideInk = (
     sourceOriginX: 0,
     sourceOriginY: 0,
     strokes: pdfStrokes,
+    // Written back centred in `plainWidth`, with the column the board shows.
+    pdfLayout: pdfSheetLayoutRecord({ ...sideBoardFrame(layout).frame, left: plainLeft, sideLeft: null }, plainWidth),
   }
   delete pdfDrawing.inkHistory
   const history = readHistory(drawing.inkHistory)
