@@ -314,7 +314,7 @@ fun studyPageBox(
     }
     val frame = frames.firstOrNull { it.page == page } ?: frames.singleOrNull() ?: return null
     if (frame.width <= 0.0 || frame.height <= 0.0) return null
-    return PageBox(sheetLeft, sheetTop + frame.top * scale, frame.width * scale, frame.height * scale)
+    return PageBox(sheetLeft + frame.left * scale, sheetTop + frame.top * scale, frame.width * scale, frame.height * scale)
 }
 
 /** Keeps page-1 annotations of a frameless note on the same spot when the sheet grows (see `keepMarkOnPage`). */

@@ -3246,7 +3246,7 @@ private fun SplitPane(
                     openFollowedLink(view.context, model, target, web, anchor)
                 }
                 if (view.paperImages !== splitImages) view.paperImages = splitImages
-                if (view.backdrop !== splitBackdrop) { view.backdrop = splitBackdrop; view.invalidate() }
+                if (view.backdrop !== splitBackdrop) { view.backdrop = splitBackdrop; view.pageFrames = pdfPageFrames(splitBackdrop); view.invalidate() }
                 view.onCamera = camera@{ _, _, _ ->
                     val current = path ?: return@camera
                     val sample = view.cameraSample() ?: return@camera
@@ -3990,9 +3990,7 @@ private fun PageSurface(
             }
             page.onWorksheetBoxClosed = onCloseBox
             page.syncWorksheetField(editingBox)
-            page.ink.pageFrames = backdrop.filter { it.worksheetId.isEmpty() }.mapIndexed { index, slice ->
-                ch.fasrv.fanotes.desk.PageFrame(index + 1, slice.topPagePx.toDouble(), slice.heightPagePx.toDouble(), slice.widthPagePx.toDouble())
-            }
+            page.ink.pageFrames = pdfPageFrames(backdrop)
             val pen = ch.fasrv.fanotes.desk.penSettings(model.effectiveDesk())
             page.ink.accentColor = android.graphics.Color.parseColor(ch.fasrv.fanotes.desk.normalizeAccent(model.effectiveDesk()["accent"]))
             page.refreshBoxChrome()

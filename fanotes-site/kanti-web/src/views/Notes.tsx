@@ -161,31 +161,34 @@ const NoteBody = ({ backend, note, notes, paths, onOpen, writable }: { backend: 
   return <BinaryNote backend={backend} note={note} paths={paths} fallback={t.fileOpenFailed} />
 }
 
-/** The desktop drawing over a PDF: the `.famd` next to it, when it holds a plain drawing (not side pages). */
-const usePdfInk = (backend: VaultBackend, note: LibNote, paths: Set<string>): InkDoc | null => {
+/**
+ * The desktop drawing over a PDF: the `.famd` next to it, when it holds a plain drawing (not side pages), with the
+ * payload that decides the ink frame (`pdfFrame`, text boxes, annotations).
+ */
+const usePdfInk = (backend: VaultBackend, note: LibNote, paths: Set<string>): { ink: InkDoc | null; payload: Record<string, unknown> | null } => {
   const companion = note.kind === 'pdf' ? note.path.replace(/\.pdf$/iu, '.famd') : ''
   // An empty path reads nothing (no companion in the vault).
   const file = useBytes(backend, companion && paths.has(companion) ? companion : '')
   return useMemo(() => {
-    if (!companion || !file.bytes) return null
+    if (!companion || !file.bytes) return { ink: null, payload: null }
     try {
       const payload = readFamd(textOf(file.bytes) ?? '').payload
-      if ((payload?.ink as { kind?: unknown } | undefined)?.kind === 'fanotes-pdf-side-pages') return null
-      return collectPages(payload)[0]?.doc ?? null
-    } catch { return null }
+      if ((payload?.ink as { kind?: unknown } | undefined)?.kind === 'fanotes-pdf-side-pages') return { ink: null, payload }
+      return { ink: collectPages(payload)[0]?.doc ?? null, payload }
+    } catch { return { ink: null, payload: null } }
   }, [companion, file.bytes])
 }
 
 const BinaryNote = ({ backend, note, paths, fallback }: { backend: VaultBackend; note: LibNote; paths: Set<string>; fallback: string }) => {
   const { t } = useKanti()
   const file = useBytes(backend, note.path)
-  const ink = usePdfInk(backend, note, paths)
+  const { ink, payload } = usePdfInk(backend, note, paths)
   const text = useMemo(() => (note.kind === 'famd' ? textOf(file.bytes) ?? '' : ''), [note.kind, file.bytes])
   const image = useMemo(() => (note.kind === 'image' && file.bytes ? bytesToDataUrl(file.bytes, mimeOf(note.path)) : ''), [note.kind, note.path, file.bytes])
   if (file.loading) return <span className="spinner" aria-hidden="true" />
   if (!file.bytes) return <Banner tone="warning" icon="warning">{fallback}</Banner>
   if (note.kind === 'famd') return <InkPages source={text} />
-  if (note.kind === 'pdf') return <Suspense fallback={<span className="spinner" aria-hidden="true" />}><PdfViewer bytes={file.bytes} ink={ink} /></Suspense>
+  if (note.kind === 'pdf') return <Suspense fallback={<span className="spinner" aria-hidden="true" />}><PdfViewer bytes={file.bytes} ink={ink} payload={payload} /></Suspense>
   if (note.kind === 'image') return <img className="md-image note-image" src={image} alt={note.name} />
   if (note.kind === 'audio' || note.kind === 'video') return <MediaPlayer bytes={file.bytes} path={note.path} kind={note.kind} />
   return (

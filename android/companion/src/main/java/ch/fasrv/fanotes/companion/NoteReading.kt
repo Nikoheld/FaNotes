@@ -54,7 +54,7 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
     if (editor.note?.kind == ch.fasrv.fanotes.vault.NoteKind.PDF) {
         Column(Modifier.fillMaxSize()) {
             if (target != null) Box(Modifier.padding(horizontal = Space.page, vertical = 4.dp)) { HitBanner(editor, target) }
-            PdfReader(model.graph.root.resolve(editor.path), if (target?.label.isNullOrBlank()) target?.page ?: 0 else 0, target?.query.orEmpty(), editor.document, Modifier.weight(1f))
+            PdfReader(model.graph.root.resolve(editor.path), if (target?.label.isNullOrBlank()) target?.page ?: 0 else 0, target?.query.orEmpty(), editor.document, Modifier.weight(1f), payload = editor.note?.payload)
         }
         return
     }

@@ -218,6 +218,7 @@ import {
   liveInkSliceLayoutStyle,
   markdownNoteInkOverlaySize,
   pdfOverlayPointFromClient,
+  pdfOverlayInkNeedsCatchUp,
   pdfOverlaySourceHeight,
   liveInkToolbarHost,
   portalInkToolbar,
@@ -278,6 +279,7 @@ import {
 } from '../lib/tabletButtons'
 import { nextPenEraserHold, penEraserHeldFor, type PenEraserHold } from '../lib/penEraserHold'
 import {
+  keepHiddenSectionInkOnPage,
   type InkSection,
   type SerializedSection,
   SECTION_HEADER_PX,
@@ -4616,6 +4618,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         if (doY && Number.isFinite(y)) point.y = (y * yPrev + yPad) / yNext
       })
     }
+    // Ink of a collapsed section is 0–1 of the sheet it was folded on: a left pad moves it with the paper too.
+    if (addX > 0) keepHiddenSectionInkOnPage(sectionsRef.current, addX)
     const remapPose = <T extends { x: number; y: number }>(pose: T | null): T | null => {
       if (!pose) return pose
       return {
@@ -5138,6 +5142,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const paper = resolvePaperElement()
     if (!paper || !(paper.classList.contains('is-pdf-note') || paper.classList.contains('has-worksheet'))) return false
     if (!paperPagesSized(paper)) return false
+    // Ink first: when the sheet is painted taller than the box the ink was placed in, rescale it so every mark keeps
+    // its paper pixel. Raising sourceHeight first hid that grow from the rescale and moved the ink down the pages.
+    if (pdfOverlayInkNeedsCatchUp(paintedLayoutRef.current.h, paper.offsetHeight)) flushPaintedLayoutGrow()
     const paintedW = Math.max(1, paper.offsetWidth)
     const paintedH = Math.max(1, paper.offsetHeight)
     const overlayH = pdfOverlaySourceHeight(sourceWidthRef.current, paintedW, paintedH)
@@ -5146,7 +5153,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSourceHeight(overlayH)
     applyInkExtentStyles(overlayH, sourceWidthRef.current)
     return true
-  }, [applyInkExtentStyles, resolvePaperElement])
+  }, [applyInkExtentStyles, flushPaintedLayoutGrow, resolvePaperElement])
 
   useLayoutEffect(() => {
     const paper = resolvePaperElement()

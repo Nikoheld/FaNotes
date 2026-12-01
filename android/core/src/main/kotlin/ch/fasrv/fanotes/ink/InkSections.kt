@@ -137,6 +137,27 @@ private fun expand(document: InkDocument, section: InkSection): InkDocument {
     return withSections(document.copy(sourceHeight = grownHeight, strokes = moved + restored), sections)
 }
 
+/**
+ * Paper inserted on the left ([padX] sheet px) while a section is collapsed: its hidden ink is x 0–1 of the sheet
+ * width at collapse, so without this the expand put it back [padX] too far left. Widening the hidden box by the pad
+ * and moving its strokes right keeps the stored format (desktop `HiddenSectionInk`) and the ink on its paper.
+ */
+fun keepHiddenSectionInkOnPage(document: InkDocument, padX: Double): InkDocument {
+    if (!(padX > 0.0) || !padX.isFinite()) return document
+    val sections = sectionsOf(document)
+    if (sections.none { it.hidden != null }) return document
+    return withSections(document, sections.map { section ->
+        val hidden = section.hidden ?: return@map section
+        val width = hidden.widthPx + padX
+        section.copy(hidden = hidden.copy(
+            widthPx = width,
+            strokes = hidden.strokes.map { stroke ->
+                stroke.copy(points = stroke.points.map { it.copy(x = (it.x * hidden.widthPx + padX) / width) })
+            },
+        ))
+    })
+}
+
 private fun strokeTop(stroke: InkStroke) = stroke.points.minOf { it.y }
 private fun strokeBottom(stroke: InkStroke) = stroke.points.maxOf { it.y }
 

@@ -545,6 +545,34 @@ export const expandSection = <S extends SectionStroke>(
   return [...strokes, ...restored]
 }
 
+/**
+ * Paper inserted on the left (`padX` sheet px) while sections are collapsed. Their hidden ink is x 0–1 of the sheet
+ * width at the fold (`widthPx`), so an expand after the pad put it back `padX` too far left. Widening the hidden box
+ * by the pad and moving its strokes right keeps the stored format and the ink on its paper. Mutates in place, like
+ * the other section edits; returns whether anything moved. Android: `keepHiddenSectionInkOnPage` (InkSections.kt).
+ */
+export const keepHiddenSectionInkOnPage = <S extends SectionStroke>(sections: readonly InkSection<S>[], padX: number): boolean => {
+  if (!(padX > 0) || !Number.isFinite(padX)) return false
+  let moved = false
+  const visit = (list: readonly InkSection<S>[]) => {
+    for (const section of list) {
+      const hidden = section.hidden
+      if (!hidden || !(hidden.widthPx > 0)) continue
+      const width = hidden.widthPx + padX
+      for (const stroke of hidden.strokes) {
+        for (const point of stroke.points) {
+          if (Number.isFinite(point.x)) point.x = (point.x * hidden.widthPx + padX) / width
+        }
+      }
+      hidden.widthPx = width
+      moved = true
+      visit(hidden.sections)
+    }
+  }
+  visit(sections)
+  return moved
+}
+
 export type RoomPlan<S extends SectionStroke> = {
   /** Sheet px the page grows by; everything from the next header down moves by it. */
   growPx: number

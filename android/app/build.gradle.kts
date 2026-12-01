@@ -94,6 +94,8 @@ dependencies {
     // on-demand download into app storage (InkModelStore), not part of the APK.
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.31.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    // Plain JVM tests of the tablet's layout code (the shared ink frame fixture of core).
+    testImplementation("junit:junit:4.13.2")
 }
 
 // The writing mode ("Schreiben") runs the shared web editor in a WebView, and handwriting recognition runs

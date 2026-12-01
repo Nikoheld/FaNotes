@@ -413,7 +413,7 @@ fun growDocument(document: InkDocument, pageX: Double, pageY: Double): GrownInk 
             })
         },
     )
-    return GrownInk(remapSectionBands(remapped, height, grown.height, grown.padY), grown.padX, grown.padY)
+    return GrownInk(keepHiddenSectionInkOnPage(remapSectionBands(remapped, height, grown.height, grown.padY), grown.padX), grown.padX, grown.padY)
 }
 
 private fun remapSectionBands(document: InkDocument, prevHeight: Double, nextHeight: Double, padY: Double): InkDocument {

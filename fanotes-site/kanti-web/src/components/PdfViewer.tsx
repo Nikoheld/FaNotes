@@ -6,13 +6,13 @@ import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { renderPdfInkPage } from '../lib/inkRender'
 import type { InkDoc } from '../lib/famd'
-import { desktopPdfInkPages, type PdfInkPage } from '../lib/pdfInk'
+import { pdfFrameViewRotation, pdfNoteInkLayout, resolvePdfInkFrame, type PdfInkFrame, type PdfInkPage, type PdfPageGeometry } from '../lib/pdfInk'
 import { useKanti } from '../state'
 import { IconButton } from './ui'
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl
 
-const PageCanvas = ({ document, number, zoom, width, ink, box }: { document: PDFDocumentProxy; number: number; zoom: number; width: number; ink?: InkDoc | null; box?: PdfInkPage | null }) => {
+const PageCanvas = ({ document, number, zoom, width, frame, ink, box }: { document: PDFDocumentProxy; number: number; zoom: number; width: number; frame: PdfInkFrame; ink?: InkDoc | null; box?: PdfInkPage | null }) => {
   const canvas = useRef<HTMLCanvasElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
   const holder = useRef<HTMLDivElement>(null)
@@ -31,9 +31,11 @@ const PageCanvas = ({ document, number, zoom, width, ink, box }: { document: PDF
     let task: { cancel: () => void; promise: Promise<unknown> } | null = null
     void (async () => {
       const page = await document.getPage(number)
-      const base = page.getViewport({ scale: 1 })
+      // The page is drawn the way the note's ink frame shows it: without its own /Rotate in the legacy frame.
+      const rotation = pdfFrameViewRotation(page, frame)
+      const base = page.getViewport({ scale: 1, rotation })
       const scale = (width * zoom) / base.width
-      const viewport = page.getViewport({ scale })
+      const viewport = page.getViewport({ scale, rotation })
       const ratio = Math.min(window.devicePixelRatio || 1, 2)
       const target = canvas.current
       if (cancelled || !target) return
@@ -56,7 +58,7 @@ const PageCanvas = ({ document, number, zoom, width, ink, box }: { document: PDF
       renderPdfInkPage(top, ink, box)
     })()
     return () => { cancelled = true; task?.cancel() }
-  }, [document, number, zoom, width, near, ink, box])
+  }, [document, number, zoom, width, near, frame, ink, box])
   return (
     <div ref={holder} className="pdf-page" style={size ? { width: size.width, height: size.height, position: 'relative' } : { minHeight: 200, position: 'relative' }}>
       <canvas ref={canvas} role="img" aria-label={`${number}`} />
@@ -67,11 +69,13 @@ const PageCanvas = ({ document, number, zoom, width, ink, box }: { document: PDF
 
 const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3]
 
-export const PdfViewer = ({ bytes, ink }: { bytes: Uint8Array; ink?: InkDoc | null }) => {
+/** [payload] is the note's `.famd` payload (ink, `pdfFrame`, text boxes): it decides the ink frame. */
+export const PdfViewer = ({ bytes, ink, payload }: { bytes: Uint8Array; ink?: InkDoc | null; payload?: Record<string, unknown> | null }) => {
   const { t } = useKanti()
   const [document, setDocument] = useState<PDFDocumentProxy | null>(null)
   const [error, setError] = useState(false)
-  const [aspects, setAspects] = useState<number[] | null>(null)
+  const [geometry, setGeometry] = useState<PdfPageGeometry[] | null>(null)
+  const frame = useMemo(() => resolvePdfInkFrame(payload), [payload])
   const [zoom, setZoom] = useState(1)
   const [width, setWidth] = useState(0)
   const area = useRef<HTMLDivElement>(null)
@@ -83,21 +87,25 @@ export const PdfViewer = ({ bytes, ink }: { bytes: Uint8Array; ink?: InkDoc | nu
     return () => { live = false; void task.destroy() }
   }, [bytes])
   useEffect(() => {
-    // Every page's height/width, needed to place the desktop ink; only read when there is ink.
-    setAspects(null)
+    // Every page's unrotated size and own /Rotate, needed to place the desktop ink; only read when there is ink.
+    setGeometry(null)
     if (!document || !ink) return undefined
     let live = true
     void (async () => {
-      const out: number[] = []
+      const out: PdfPageGeometry[] = []
       for (let number = 1; number <= document.numPages; number += 1) {
-        const view = (await document.getPage(number)).getViewport({ scale: 1 })
-        out.push(view.width > 0 ? view.height / view.width : 1.414)
+        const page = await document.getPage(number)
+        const view = page.getViewport({ scale: 1, rotation: 0 })
+        out.push({ width: view.width, height: view.height, rotate: page.rotate })
       }
-      if (live) setAspects(out)
+      if (live) setGeometry(out)
     })().catch(() => { /* the PDF shows without ink */ })
     return () => { live = false }
   }, [document, ink])
-  const boxes = useMemo(() => (ink && aspects ? desktopPdfInkPages(Number(ink.sourceWidth), Number(ink.sourceHeight), aspects) : []), [ink, aspects])
+  const layout = useMemo(() => (ink && geometry ? pdfNoteInkLayout({ ...(payload ?? {}), ink }, geometry) : null), [ink, geometry, payload])
+  const boxes = layout?.boxes ?? []
+  // Ink an older tablet build wrote sits on the pages as that build drew them: with their own /Rotate.
+  const shownFrame: PdfInkFrame = layout?.layout === 'legacy-tablet' ? 'page' : frame
   useEffect(() => {
     const node = area.current
     if (!node) return undefined
@@ -117,7 +125,7 @@ export const PdfViewer = ({ bytes, ink }: { bytes: Uint8Array; ink?: InkDoc | nu
         {document ? <span className="muted small">{t.pageCount(document.numPages)}</span> : null}
       </div>
       <div className="pdf-pages" ref={area}>
-        {error ? <p className="field-error">{t.pdfFailed}</p> : !document ? <span className="spinner" aria-hidden="true" /> : Array.from({ length: document.numPages }, (_, index) => <PageCanvas key={index} document={document} number={index + 1} zoom={zoom} width={width} ink={ink} box={boxes[index] ?? null} />)}
+        {error ? <p className="field-error">{t.pdfFailed}</p> : !document ? <span className="spinner" aria-hidden="true" /> : Array.from({ length: document.numPages }, (_, index) => <PageCanvas key={index} document={document} number={index + 1} zoom={zoom} width={width} frame={shownFrame} ink={ink} box={boxes[index] ?? null} />)}
       </div>
     </div>
   )

@@ -431,6 +431,20 @@ export const pdfOverlaySourceHeight = (sourceWidth: number, paintedWidth: number
   return paintedHeight * (sourceWidth / column)
 }
 
+/**
+ * True when the painted PDF sheet is taller than the box the 0–1 ink was last placed in (`paintedLayoutRef`): a
+ * saved sheet opened in a taller window (the sheet's min-height follows the viewport), or a sheet another client
+ * saved exactly as tall as its pages. The ink must be rescaled to the taller sheet first (`catchUpPaintedLayout`)
+ * so every mark keeps its paper pixel. Raising `sourceHeight` before that made the rescale see a sheet that already
+ * fit (`layoutGrowAlreadyInSource`) and skip it, which stretched the ink down the pages and saved it there.
+ */
+export const pdfOverlayInkNeedsCatchUp = (placedLayoutHeight: number, paintedHeight: number) => (
+  Number.isFinite(placedLayoutHeight)
+  && placedLayoutHeight > 1
+  && Number.isFinite(paintedHeight)
+  && paintedHeight > placedLayoutHeight + 1
+)
+
 export const shouldSyncPdfOverlaySource = (sourceHeight: number, overlaySourceHeight: number) => (
   Number.isFinite(sourceHeight)
   && Number.isFinite(overlaySourceHeight)
