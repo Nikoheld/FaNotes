@@ -23,7 +23,8 @@ import {
   adjacentNoteTextField,
 } from '../lib/noteTextField'
 import { readUsedSheetZoom } from '../lib/paperView'
-import { watchPaperPages } from '../lib/watchPaperPages'
+import { paperPagesSized, watchPaperPages } from '../lib/watchPaperPages'
+import { HAS_INK_EXTENT_CLASS } from '../lib/paperGrow'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
 import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
 import { NoteTextFieldMarkdown } from './NoteTextFieldMarkdown'
@@ -55,6 +56,13 @@ type NoteTextFieldLayerProps = {
    * ink); left out where side pages do not exist (web), those boxes show on their PDF page.
    */
   sidePages?: boolean
+  /**
+   * False while the open note's sheet is not final yet (its handwriting is still being read, so the sheet has
+   * not taken its page): the marks wait instead of showing on the short sheet and jumping a moment later.
+   */
+  layoutReady?: boolean
+  /** The note has a handwriting page: the sheet is final once the ink board gave it that page. */
+  inkPage?: boolean
   onPlace: (point: { page: number; x: number; y: number; aspect?: number; side?: boolean }) => void
   onText: (id: string, text: string) => void
   onGeometry: (id: string, patch: GeometryPatch, commit: boolean) => void
@@ -224,6 +232,8 @@ export function NoteTextFieldLayer({
   placing,
   pdf,
   sidePages,
+  layoutReady = true,
+  inkPage = false,
   focusId,
   onPlace,
   onText,
@@ -315,7 +325,10 @@ export function NoteTextFieldLayer({
     // height follows the typed text: a box with a basis (`aspect`) is placed from it
     // instead, so it stays at the same distance from the top however tall the sheet is.
     const sheetAspect = !pdf && layoutWidth > 1 && layoutHeight > 1 ? layoutHeight / layoutWidth : 0
-    const next = fields.flatMap((field) => {
+    // Nothing is laid out on a sheet that is still taking its final size (its handwriting page, a PDF's
+    // page boxes): a box placed there showed in the wrong spot and jumped once the sheet was ready.
+    const ready = layoutReady && paperPagesSized(paper) && (!inkPage || Boolean(paper?.classList.contains(HAS_INK_EXTENT_CLASS)))
+    const next = !ready ? [] : fields.flatMap((field) => {
       const sidePage = pdf && field.side && sidePages
         ? paper?.querySelector<HTMLElement>(`[data-pdf-side-page="${field.page}"]`)
         : null
@@ -324,6 +337,9 @@ export function NoteTextFieldLayer({
         : null
       // The side pages are still being laid out: no place yet, rather than a jump over from the PDF page.
       if (pdf && field.side && sidePages && !sidePage) return []
+      // The PDF's pages are not on the sheet yet (a slow load): no place yet. As a fraction of the
+      // whole sheet the box showed somewhere far from its page until the pages came.
+      if (pdf && !page) return []
       const pageRect = page?.getBoundingClientRect()
       const css = noteLinkMarkerCss(
         sheetAspect > 0 && field.aspect !== undefined ? { x: field.x, y: noteTextFieldYOnSheet(field, sheetAspect) } : field,
@@ -359,7 +375,7 @@ export function NoteTextFieldLayer({
         ? current
         : next
     ))
-  }, [fields, pdf, sidePages])
+  }, [fields, inkPage, layoutReady, pdf, sidePages])
 
   useLayoutEffect(() => {
     measure()
@@ -377,8 +393,12 @@ export function NoteTextFieldLayer({
     }
   }, [measure])
 
+  const layoutReadyRef = useRef(layoutReady)
+  layoutReadyRef.current = layoutReady
+
   // A box from an older file has no basis yet. It gets the sheet's the moment the owner starts to edit
-  // the note (before the typing can change the sheet's height), and it is saved with it.
+  // the note (before the typing can change the sheet's height), and it is saved with it. Never from a
+  // sheet that is still taking its page: that basis froze the box where the short sheet had put it.
   useEffect(() => {
     if (pdf) return
     const view = layerRef.current?.closest('.unified-note-view, .paper-view') ?? layerRef.current?.closest('.unified-paper')
@@ -387,6 +407,7 @@ export function NoteTextFieldLayer({
       if (event.target instanceof Element && event.target.closest('.note-text-field')) return
       const current = fieldsRef.current
       if (!current.length || current.every((field) => field.aspect !== undefined)) return
+      if (!layoutReadyRef.current) return
       const sheet = layerRef.current?.closest('.unified-paper') as HTMLElement | null
       const aspect = sheet && sheet.offsetWidth > 1 ? clampAspect(sheet.offsetHeight / sheet.offsetWidth) : undefined
       if (aspect === undefined) return

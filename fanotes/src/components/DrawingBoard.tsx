@@ -350,6 +350,7 @@ import {
 } from '../lib/paperRuling'
 import { noteLinksAfterOriginGrow, type NoteLinkRecord } from '../lib/noteLink'
 import { noteTextFieldsAfterOriginGrow, type NoteTextField } from '../lib/noteTextField'
+import { paperPagesSized } from '../lib/watchPaperPages'
 import {
   applyVisualGrowCorrection,
   lockPaperViewportEditorScroll,
@@ -4264,6 +4265,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (restoringCanvasRef.current) return false
     const paper = resolvePaperElement()
     if (!paper) return false
+    // A PDF whose pages are still being sized is not the sheet the ink was written on: rescaling to it
+    // moved every stroke (and the next save kept that), so the sheet is only adopted once it is final.
+    if (!paperPagesSized(paper)) return false
     let nextW = paper.offsetWidth
     let nextH = paper.offsetHeight
     const prevW = paintedLayoutRef.current.w
@@ -4388,6 +4392,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const observer = new ResizeObserver(scheduleMeasure)
     if (surfaceRef.current) observer.observe(surfaceRef.current)
     if (surfaceRef.current?.parentElement) observer.observe(surfaceRef.current.parentElement)
+    // A PDF's sheet becomes final when its page boxes are (paperPagesSized), which need not change its size.
+    const sizedPaper = resolvePaperElement()
+    let pagesSized = paperPagesSized(sizedPaper)
+    const sizedObserver = sizedPaper ? new MutationObserver(() => {
+      const now = paperPagesSized(sizedPaper)
+      if (now && !pagesSized) scheduleMeasure()
+      pagesSized = now
+    }) : null
+    if (sizedPaper) sizedObserver?.observe(sizedPaper, { attributes: true, attributeFilter: ['class'] })
     const scroller = resolvePaperElement()?.closest('.unified-note-view') as HTMLElement | null
     // The slice follows every scroll frame. The canvases scroll with the
     // sheet, so ink inside the slice never moves; a move only re-slices
@@ -4439,6 +4452,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return () => {
       mountedRef.current = false
       observer.disconnect()
+      sizedObserver?.disconnect()
       scroller?.removeEventListener('scroll', settleInkWindow)
       scroller?.removeEventListener('scrollend', onScrollEnd)
       if (inkWindowIdleRef.current !== null) {
@@ -5127,6 +5141,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const syncPdfOverlaySource = useCallback(() => {
     const paper = resolvePaperElement()
     if (!paper || !(paper.classList.contains('is-pdf-note') || paper.classList.contains('has-worksheet'))) return false
+    if (!paperPagesSized(paper)) return false
     // Ink first: when the sheet is painted taller than the box the ink was placed in, rescale it so every mark keeps
     // its paper pixel. Raising sourceHeight first hid that grow from the rescale and moved the ink down the pages.
     if (pdfOverlayInkNeedsCatchUp(paintedLayoutRef.current.h, paper.offsetHeight)) flushPaintedLayoutGrow()

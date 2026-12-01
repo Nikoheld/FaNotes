@@ -1,0 +1,71 @@
+name: Positions stay put on a laggy open
+
+# Opening notes while the desktop app lags (Electron under Xvfb: renderer CPU
+# throttled, long main-thread tasks, every read from the main process answered
+# late, a note opened while another heavy one is still loading) never moves
+# handwriting, text boxes or note links: no box shows off its place while a
+# note opens, everything settles within 1 px of a calm open, and the stored
+# files are byte-identical afterwards (fanotes/scripts/check-open-lag-positions.mjs,
+# about ten minutes). Plain handwriting notes and PDF notes, with and without
+# blank side pages. Never builds or publishes a release.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/src/App.tsx'
+      - 'fanotes/src/components/PaperView.tsx'
+      - 'fanotes/src/components/DrawingBoard.tsx'
+      - 'fanotes/src/components/MarkdownEditor.tsx'
+      - 'fanotes/src/components/NoteTextFieldLayer.tsx'
+      - 'fanotes/src/components/NoteLinkLayer.tsx'
+      - 'fanotes/src/components/PdfNoteView.tsx'
+      - 'fanotes/src/components/usePdfSidePages.ts'
+      - 'fanotes/src/lib/watchPaperPages.ts'
+      - 'fanotes/src/lib/noteTextField.ts'
+      - 'fanotes/src/lib/noteLink.ts'
+      - 'fanotes/src/lib/pdfSidePages.ts'
+      - 'fanotes/src/lib/paper*.ts'
+      - 'fanotes/src/lib/noteCanvas.ts'
+      - 'fanotes/src/lib/packedInk.ts'
+      - 'fanotes/src/styles.css'
+      - 'fanotes/electron/famd*'
+      - 'fanotes/electron/noteTextFieldMerge.mjs'
+      - 'fanotes/scripts/check-open-lag-positions.mjs'
+      - '.github/workflows/open-lag-positions.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            fanotes/package-lock.json
+      - name: Root packages the renderer imports
+        working-directory: .
+        run: npm ci --no-audit --no-fund --ignore-scripts
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:spelling
+      - run: node scripts/stage-main-i18n.cjs
+      - name: Renderer
+        run: npx vite build
+      - name: Xvfb and playwright-core
+        run: |
+          command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: Opening notes under lag moves nothing, on screen or on disk
+        run: npm run check:open-lag-positions
+        env:
+          OPEN_LAG_ROUNDS: '2'
