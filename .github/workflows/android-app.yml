@@ -23,6 +23,16 @@ on:
       - 'fanotes/scripts/check-release-publish.mjs'
       - '.github/workflows/android-app.yml'
       - '.github/workflows/release.yml'
+  # Runs on main as well, only to write the Gradle cache that pull request runs read (Maven Central rate-limits
+  # uncached runners with HTTP 429).
+  push:
+    branches: [main]
+    paths:
+      - 'android/app/**'
+      - 'android/core/**'
+      - 'android/*.kts'
+      - 'android/gradle/**'
+      - '.github/workflows/android-app.yml'
   workflow_dispatch:
 
 concurrency:
@@ -90,7 +100,13 @@ jobs:
           chmod +x gradlew
           version="$(node -p "require('../fanotes/package.json').version")"
           version_code="$(node ../fanotes/scripts/android-version-code.mjs "$version")"
-          ./gradlew :core:test :app:assembleGithubRelease :app:bundlePlayRelease -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace
+          # Maven Central answers uncached runners with HTTP 429 now and then: retry only network failures.
+          for attempt in 1 2 3 4; do
+            if ./gradlew :core:test :app:assembleGithubRelease :app:bundlePlayRelease -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
+            echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
+            sleep $((attempt * 90))
+          done
           apk="app/build/outputs/apk/github/release/app-github-release-unsigned.apk"
           aab="app/build/outputs/bundle/playRelease/app-play-release.aab"
           "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
