@@ -27,7 +27,7 @@ test('a large sync upload is allowed the same 300 seconds nginx allows', () => {
 
 test('the automatic favicon request is not a JSON 404', () => {
   const server = readFileSync(new URL('./server.mjs', import.meta.url), 'utf8')
-  assert.equal(FAVICON_TARGET, '/assets/fanotes.svg')
+  assert.equal(FAVICON_TARGET, '/assets/favicon.ico')
   assert.match(server, /pathname === '\/favicon\.ico'/u)
   assert.match(server, /FAVICON_TARGET/u)
 })

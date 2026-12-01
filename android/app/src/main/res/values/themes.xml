@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="Theme.FaNotes" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:statusBarColor">#F4F1EA</item>
         <item name="android:navigationBarColor">#FFFCF7</item>
         <item name="android:windowBackground">#E6E1D6</item>
+        <!-- Android 12+ splash: the FaNotes f on paper; older versions ignore these. -->
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">@color/brand_paper</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@drawable/ic_launcher_foreground</item>
     </style>
 </resources>

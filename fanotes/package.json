@@ -501,7 +501,7 @@
         "AppImage"
       ],
       "category": "Education;Office",
-      "icon": "build/icon.png",
+      "icon": "build/icons",
       "executableName": "fanotes",
       "syncDesktopName": true,
       "synopsis": "Markdown-Notizen mit Handschrift für jeden Lebensbereich",

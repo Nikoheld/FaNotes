@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#F4F1EA</color>
+    <!-- FaNotes brand (docs/brand/BRAND.md). The launcher tile stays paper in dark mode too. -->
+    <color name="ic_launcher_background">#F7F5F0</color>
+    <color name="brand_paper">#F7F5F0</color>
 </resources>
