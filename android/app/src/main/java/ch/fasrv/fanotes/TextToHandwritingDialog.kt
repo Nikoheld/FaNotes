@@ -353,23 +353,22 @@ private fun HandwritingPreviewPane(
                 for (stroke in result.strokes) {
                     val paint = runCatching { Color(android.graphics.Color.parseColor(stroke.color)) }.getOrDefault(Color(0xFF202333))
                     val widthScale = size.width / result.pageWidth.toFloat()
-                    if (stroke.points.size <= 1) {
-                        val point = stroke.points.firstOrNull() ?: continue
+                    val count = stroke.pointCount
+                    if (count <= 1) {
+                        if (count == 0) continue
                         drawCircle(
                             paint,
                             radius = (stroke.baseWidth * widthScale / 2.0).toFloat().coerceAtLeast(1.2f),
-                            center = Offset(point.x.toFloat() * size.width, point.y.toFloat() * size.height),
+                            center = Offset(stroke.x(0).toFloat() * size.width, stroke.y(0).toFloat() * size.height),
                         )
                     } else {
-                        for (index in 1 until stroke.points.size) {
-                            val previous = stroke.points[index - 1]
-                            val point = stroke.points[index]
-                            val pressure = (previous.pressure + point.pressure) / 2.0
+                        for (index in 1 until count) {
+                            val pressure = (stroke.pressure(index - 1) + stroke.pressure(index)) / 2.0
                             val nib = if (stroke.pressureEnabled) stroke.baseWidth * (0.4 + max(0.08, pressure) * 1.12) else stroke.baseWidth
                             drawLine(
                                 paint,
-                                Offset(previous.x.toFloat() * size.width, previous.y.toFloat() * size.height),
-                                Offset(point.x.toFloat() * size.width, point.y.toFloat() * size.height),
+                                Offset(stroke.x(index - 1).toFloat() * size.width, stroke.y(index - 1).toFloat() * size.height),
+                                Offset(stroke.x(index).toFloat() * size.width, stroke.y(index).toFloat() * size.height),
                                 strokeWidth = (nib * widthScale).toFloat().coerceAtLeast(1.1f),
                                 cap = StrokeCap.Round,
                             )

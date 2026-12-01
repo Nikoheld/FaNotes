@@ -20,7 +20,9 @@ fun drawCalligraphyStroke(
     sourceHeight: Double,
     color: Int,
 ) {
-    if (stroke.points.isEmpty()) return
+    // Read from the stroke's arrays: no point object per sample.
+    val count = stroke.pointCount
+    if (count == 0) return
     val previousStyle = paint.style
     val previousAlpha = paint.alpha
     val previousColor = paint.color
@@ -28,13 +30,11 @@ fun drawCalligraphyStroke(
     paint.style = Paint.Style.FILL
     paint.color = color
     paint.alpha = (base * 255.0).toInt().coerceIn(0, 255)
-    val points = stroke.points
-    if (points.size == 1) {
-        val point = points[0]
-        val nib = pressureWidth(stroke.baseWidth, point.pressure, stroke.pressureEnabled)
+    if (count == 1) {
+        val nib = pressureWidth(stroke.baseWidth, stroke.pressure(0), stroke.pressureEnabled)
         val (rx, ry) = calligraphyDotRadii(nib)
-        val cx = (point.x * sourceWidth * scale).toFloat()
-        val cy = (point.y * sourceHeight * scale).toFloat()
+        val cx = (stroke.x(0) * sourceWidth * scale).toFloat()
+        val cy = (stroke.y(0) * sourceHeight * scale).toFloat()
         canvas.save()
         canvas.translate(cx, cy)
         canvas.rotate(Math.toDegrees(CALLIGRAPHY_ANGLE).toFloat())
@@ -42,21 +42,19 @@ fun drawCalligraphyStroke(
         canvas.restore()
     } else {
         val path = Path()
-        for (index in 1 until points.size) {
-            val previous = points[index - 1]
-            val point = points[index]
+        for (index in 1 until count) {
             val nib = pressureWidth(
                 stroke.baseWidth,
-                (previous.pressure + point.pressure) / 2.0,
+                (stroke.pressure(index - 1) + stroke.pressure(index)) / 2.0,
                 stroke.pressureEnabled,
             )
             val offset = calligraphyNibOffset(nib)
             val ox = offset.x * scale
             val oy = offset.y * scale
-            val x0 = previous.x * sourceWidth * scale
-            val y0 = previous.y * sourceHeight * scale
-            val x1 = point.x * sourceWidth * scale
-            val y1 = point.y * sourceHeight * scale
+            val x0 = stroke.x(index - 1) * sourceWidth * scale
+            val y0 = stroke.y(index - 1) * sourceHeight * scale
+            val x1 = stroke.x(index) * sourceWidth * scale
+            val y1 = stroke.y(index) * sourceHeight * scale
             path.moveTo((x0 + ox).toFloat(), (y0 + oy).toFloat())
             path.lineTo((x1 + ox).toFloat(), (y1 + oy).toFloat())
             path.lineTo((x1 - ox).toFloat(), (y1 - oy).toFloat())

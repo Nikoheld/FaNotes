@@ -1500,10 +1500,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         val document = session.document
         val length = ch.fasrv.fanotes.desk.strokeLengthMm(stroke, document.sourceWidth, document.sourceHeight)
-        val first = stroke.points.firstOrNull()?.t
-        val last = stroke.points.lastOrNull()?.t
-        val duration = if (first != null && last != null) (last - first).coerceAtLeast(0.0).toLong() else 0L
-        rememberActivity { ch.fasrv.fanotes.desk.recordInkActivity(it, stroke.points.size, length, duration, now, lastStrokeEndedAtMs) }
+        val count = stroke.pointCount
+        val duration = if (count > 0) (stroke.t(count - 1) - stroke.t(0)).coerceAtLeast(0.0).toLong() else 0L
+        rememberActivity { ch.fasrv.fanotes.desk.recordInkActivity(it, count, length, duration, now, lastStrokeEndedAtMs) }
         lastStrokeEndedAtMs = now
         noteChanged()
     }

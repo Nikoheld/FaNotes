@@ -6,7 +6,6 @@ import android.graphics.RenderNode
 import ch.fasrv.fanotes.ink.GrainSegment
 import ch.fasrv.fanotes.ink.InkStroke
 import ch.fasrv.fanotes.ink.LIVE_INK_CHUNK
-import ch.fasrv.fanotes.ink.StrokePoint
 import ch.fasrv.fanotes.ink.liveFrozenSegments
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -31,8 +30,11 @@ const val LIVE_INK_LAYERS_ENABLED = true
 internal class LiveInkLayers {
     private val chunks = ArrayList<RenderNode>()
     private var frozen = 0
-    /** The samples the chunks were built from: 0..frozen+1, compared by identity each frame. */
-    private val frozenPoints = ArrayList<StrokePoint>()
+    /**
+     * The samples the chunks were built from (0..frozen+1), compared by value each frame: the live stroke's points
+     * are read from its arrays, so there is no sample object whose identity could be kept.
+     */
+    private val frozenPoints = FrozenSamples()
     private var key: Key? = null
 
     private data class Key(
@@ -74,21 +76,21 @@ internal class LiveInkLayers {
         smoothing: Double,
         color: Int,
     ) {
-        val points = stroke.points
+        val count = stroke.pointCount
         val next = Key(scale, originX, originY, sourceWidth, sourceHeight, smoothing, color, stroke.baseWidth, stroke.brush, stroke.colorEffect, stroke.opacity, stroke.purpose)
-        if (next != key || !prefixStill(points)) clear()
+        if (next != key || !frozenPoints.prefixOf(stroke)) clear()
         key = next
-        val target = liveFrozenSegments(realPoints.coerceAtMost(points.size), frozen)
+        val target = liveFrozenSegments(realPoints.coerceAtMost(count), frozen)
         while (frozen < target) {
             val last = frozen + LIVE_INK_CHUNK
             record(paint, stroke, frozen + 1, last, originX, originY, sourceWidth, sourceHeight, scale, smoothing, color)
             frozen = last
         }
-        for (index in frozenPoints.size..min(frozen + 1, points.lastIndex)) frozenPoints += points[index]
+        frozenPoints.extend(stroke, min(frozen + 1, count - 1))
         for (chunk in chunks) canvas.drawRenderNode(chunk)
         canvas.save()
         canvas.translate(originX, originY)
-        val tail = passSegmentRange(stroke, sourceWidth, sourceHeight, scale, smoothing, frozen + 1, points.lastIndex)
+        val tail = passSegmentRange(stroke, sourceWidth, sourceHeight, scale, smoothing, frozen + 1, count - 1)
         drawPassSegments(canvas, paint, stroke, sourceWidth, sourceHeight, scale, color, tail)
         canvas.restore()
     }
@@ -104,11 +106,6 @@ internal class LiveInkLayers {
 
     val isEmpty: Boolean get() = chunks.isEmpty()
 
-    private fun prefixStill(points: List<StrokePoint>): Boolean {
-        if (frozenPoints.size > points.size) return false
-        for (index in frozenPoints.indices) if (frozenPoints[index] !== points[index]) return false
-        return true
-    }
 
     private fun record(
         paint: Paint,
@@ -176,4 +173,45 @@ internal class LiveInkLayers {
     private companion object {
         const val MAX_LAYER_PX = 4096
     }
+}
+
+/**
+ * Coordinates, pressure and time of the first samples of a live stroke, in growable arrays. [prefixOf] tells whether
+ * a stroke still starts with exactly these samples (nothing moved, snapped or regrew under them).
+ */
+internal class FrozenSamples {
+    private var values = DoubleArray(64 * 4)
+    var size = 0
+        private set
+
+    fun prefixOf(stroke: InkStroke): Boolean {
+        if (size > stroke.pointCount) return false
+        for (index in 0 until size) {
+            val at = index * 4
+            if (!same(values[at], stroke.x(index)) || !same(values[at + 1], stroke.y(index)) ||
+                !same(values[at + 2], stroke.pressure(index)) || !same(values[at + 3], stroke.t(index))
+            ) return false
+        }
+        return true
+    }
+
+    /** Records samples up to [last] (inclusive) of [stroke]. */
+    fun extend(stroke: InkStroke, last: Int) {
+        if (last + 1 > size && (last + 1) * 4 > values.size) values = values.copyOf(maxOf((last + 1) * 4, values.size * 2))
+        while (size <= last) {
+            val at = size * 4
+            values[at] = stroke.x(size)
+            values[at + 1] = stroke.y(size)
+            values[at + 2] = stroke.pressure(size)
+            values[at + 3] = stroke.t(size)
+            size++
+        }
+    }
+
+    fun clear() {
+        size = 0
+    }
+
+    /** Bit-equal, so a NaN sample matches itself as it did by identity. */
+    private fun same(a: Double, b: Double) = java.lang.Double.doubleToRawLongBits(a) == java.lang.Double.doubleToRawLongBits(b)
 }

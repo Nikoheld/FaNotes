@@ -28,17 +28,17 @@ fun drawBrushPasses(
     smoothing: Double,
     color: Int,
 ) {
-    if (scale <= 0f || stroke.points.isEmpty()) return
+    val count = stroke.pointCount
+    if (scale <= 0f || count == 0) return
     paint.color = color
     val pageWidth = (sourceWidth * scale).toFloat()
     val pageHeight = (sourceHeight * scale).toFloat()
     val baseAlpha = if (stroke.purpose == "art") (stroke.opacity ?: 1.0) else 1.0
-    if (stroke.points.size == 1) {
-        val point = stroke.points.first()
-        val radius = (strokeDotRadius(stroke.baseWidth, point.pressure, stroke.pressureEnabled, scale.toDouble()) * scale).toFloat()
+    if (count == 1) {
+        val radius = (strokeDotRadius(stroke.baseWidth, stroke.pressure(0), stroke.pressureEnabled, scale.toDouble()) * scale).toFloat()
         val factor = if (stroke.brush == "highlighter") 0.32 else 1.0
         drawStyled(canvas, paint, stroke.colorEffect, pageWidth, pageHeight, stroke.baseWidth.toFloat() * scale, (baseAlpha * factor * 255.0).toInt().coerceIn(0, 255), Paint.Style.FILL, Paint.Cap.ROUND) {
-            canvas.drawCircle((point.x * sourceWidth * scale).toFloat(), (point.y * sourceHeight * scale).toFloat(), radius, paint)
+            canvas.drawCircle((stroke.x(0) * sourceWidth * scale).toFloat(), (stroke.y(0) * sourceHeight * scale).toFloat(), radius, paint)
         }
         return
     }
@@ -68,7 +68,7 @@ fun drawBrushPasses(
     }
 }
 
-private fun drawSegments(
+internal fun drawSegments(
     canvas: Canvas,
     paint: Paint,
     stroke: InkStroke,
@@ -124,7 +124,7 @@ private fun paintSegments(canvas: Canvas, paint: Paint, segments: List<GrainSegm
 
 /** True when [drawBrushPasses] paints [stroke] one segment at a time, so a slice of it can be painted alone. */
 fun paintsPerSegment(stroke: InkStroke): Boolean =
-    stroke.pressureEnabled && stroke.points.size >= 2 && stroke.symbolId == null && stroke.figurePaths.isEmpty() &&
+    stroke.pressureEnabled && stroke.pointCount >= 2 && stroke.symbolId == null && stroke.figurePaths.isEmpty() &&
         stroke.brush != "spray" && stroke.brush != "marker" && stroke.brush != "calligraphy"
 
 /**
@@ -186,7 +186,7 @@ fun drawPassSegments(
     }
 }
 
-private fun pathOf(stroke: ConstantStroke, scale: Float): Path {
+internal fun pathOf(stroke: ConstantStroke, scale: Float): Path {
     val path = Path()
     val pixels = scale.toDouble()
     for (command in stroke.commands) {
@@ -204,7 +204,7 @@ private fun pathOf(stroke: ConstantStroke, scale: Float): Path {
     return path
 }
 
-private fun drawStyled(
+internal fun drawStyled(
     canvas: Canvas,
     paint: Paint,
     effect: String?,
