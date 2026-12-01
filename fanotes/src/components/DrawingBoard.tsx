@@ -1004,6 +1004,8 @@ export type DrawingBoardProps = {
   /** Sheet-relative keyboard text fields. Remapped with the ink when the write page grows. */
   textFields?: readonly NoteTextField[]
   onTextFieldsExtent?: (fields: readonly NoteTextField[]) => void
+  /** The saved page box (size, origin pad) of the opened drawing is on the sheet now. */
+  onPageBoxApplied?: () => void
   /** A shared note open for live co-editing: strokes sync as a CRDT and the others' pens show on the sheet. */
   liveNote?: LiveNote | null
 }
@@ -1690,6 +1692,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   onNoteLinksExtent,
   textFields,
   onTextFieldsExtent,
+  onPageBoxApplied,
   onSectionFold,
 }: DrawingBoardProps, forwardedRef) {
   const lineLanguage = settings.recognitionLanguage
@@ -3464,6 +3467,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const textFieldsRef = useRef(textFields ?? [])
   textFieldsRef.current = textFields ?? []
   const onTextFieldsExtentRef = useRef(onTextFieldsExtent)
+  const onPageBoxAppliedRef = useRef(onPageBoxApplied)
+  onPageBoxAppliedRef.current = onPageBoxApplied
   onTextFieldsExtentRef.current = onTextFieldsExtent
 
   /** Every path that adds a finished stroke to the page passes through here. */
@@ -3718,6 +3723,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       inkLoadFailedRef.current = true
       setDirty(false)
       setNotice({ kind: 'error', text: 'Die gespeicherte Zeichnung konnte nicht gelesen werden.' })
+      // No page box will come: the sheet as it is now is the note's.
+      onPageBoxAppliedRef.current?.()
     }
     // The saved page box (size, origin pad, paper) is part of the first frame.
     // A packed page hydrates its strokes over several frames; until then the
@@ -3753,6 +3760,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       pdfSheetFrameRef.current = null
       pdfSavedInkRef.current = { sourceWidth: sourceWidthRef.current, sourceHeight: sourceHeightRef.current, ink: raw }
       applyInkExtentStylesRef.current(sourceHeightRef.current, sourceWidthRef.current)
+      onPageBoxAppliedRef.current?.()
     }
     const applyLoaded = (
       raw: Partial<DrawingDocument>,

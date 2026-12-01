@@ -9,7 +9,7 @@ import {
   type NoteLinkRecord,
 } from '../lib/noteLink'
 import { readUsedSheetZoom } from '../lib/paperView'
-import { paperPagesSized, watchPaperPages, watchSheetSettled } from '../lib/watchPaperPages'
+import { paperPagesSized, watchNoteEdits, watchPaperPages } from '../lib/watchPaperPages'
 import { clampAspect, noteTextFieldYOnSheet } from '../lib/noteTextField'
 import { HAS_INK_EXTENT_CLASS } from '../lib/paperGrow'
 
@@ -34,10 +34,12 @@ type NoteLinkLayerProps = {
    * not taken its page): the marks wait instead of showing on the short sheet and jumping a moment later.
    */
   layoutReady?: boolean
+  /** Identifies the open note; the settled basis of one open never carries over to another note. */
+  noteKey?: string
   /** The note has a handwriting page: the sheet is final once the ink board gave it that page. */
   inkPage?: boolean
   onPlace: (point: { page: number; x: number; y: number; side?: boolean; aspect?: number }) => void
-  /** Typed notes: the links with the settled sheet's basis added (written by the app). */
+  /** Typed notes: the links with the settled sheet's basis added, on the owner's next edit (written by the app). */
   onBasis?: (links: readonly NoteLinkRecord[]) => void
   onActivate: (link: NoteLinkRecord) => void
   onSelect: (link: NoteLinkRecord) => void
@@ -51,6 +53,7 @@ export function NoteLinkLayer({
   pdf,
   sidePages,
   layoutReady = true,
+  noteKey,
   inkPage = false,
   onPlace,
   onBasis,
@@ -60,6 +63,14 @@ export function NoteLinkLayer({
 }: NoteLinkLayerProps) {
   const layerRef = useRef<HTMLDivElement>(null)
   const [layout, setLayout] = useState<MarkerLayout[]>([])
+  const noteKeyRef = useRef(noteKey)
+  noteKeyRef.current = noteKey
+  /**
+   * The basis links without one are laid out from during this open of this note: the sheet's, taken the first
+   * time the sheet is ready (its handwriting page on it), so they stay where they first showed however the
+   * editor's estimate of the text height changes afterwards. Not written on open (see the edit watcher).
+   */
+  const shownBasisRef = useRef<{ key: string | undefined; aspect: number } | null>(null)
   const links = useMemo(
     () => (pdf && sidePages === false ? allLinks.filter((link) => !link.side) : allLinks),
     [allLinks, pdf, sidePages],
@@ -84,6 +95,12 @@ export function NoteLinkLayer({
     // A link with a basis (`aspect`) stays at the same distance from the sheet's top however tall the sheet is.
     const sheetAspect = !pdf && layoutWidth > 1 && layoutHeight > 1 ? layoutHeight / layoutWidth : 0
     const ready = layoutReady && paperPagesSized(paper) && (!inkPage || Boolean(paper?.classList.contains(HAS_INK_EXTENT_CLASS)))
+    if (ready && !pdf && (shownBasisRef.current?.key !== noteKey)) {
+      const aspect = layoutWidth > 1 && layoutHeight > 1 ? clampAspect(layoutHeight / layoutWidth) : undefined
+      shownBasisRef.current = aspect !== undefined ? { key: noteKey, aspect } : null
+    }
+    const basisNow = shownBasisRef.current
+    const shownBasis = !pdf && basisNow && basisNow.key === noteKey ? basisNow.aspect : undefined
     const next = !ready ? [] : links.flatMap((link) => {
       const sidePage = pdf && link.side && sidePages
         ? paper?.querySelector<HTMLElement>(`[data-pdf-side-page="${link.page}"]`)
@@ -97,7 +114,9 @@ export function NoteLinkLayer({
       if (pdf && !page) return []
       const pageRect = page?.getBoundingClientRect()
       const css = noteLinkMarkerCss(
-        sheetAspect > 0 && link.aspect !== undefined ? { x: link.x, y: noteTextFieldYOnSheet(link, sheetAspect) } : link,
+        sheetAspect > 0 && (link.aspect ?? shownBasis) !== undefined
+          ? { x: link.x, y: noteTextFieldYOnSheet({ y: link.y, aspect: link.aspect ?? shownBasis }, sheetAspect) }
+          : link,
         paperBox,
         pageRect
           ? { left: pageRect.left, top: pageRect.top, width: pageRect.width, height: pageRect.height }
@@ -114,7 +133,7 @@ export function NoteLinkLayer({
         ? current
         : next
     ))
-  }, [inkPage, layoutReady, links, pdf, sidePages])
+  }, [inkPage, layoutReady, links, noteKey, pdf, sidePages])
 
   useLayoutEffect(() => {
     measure()
@@ -153,21 +172,22 @@ export function NoteLinkLayer({
   layoutReadyRef.current = layoutReady
   const inkPageRef = useRef(inkPage)
   inkPageRef.current = inkPage
-  // A link without a basis follows the sheet's height, which follows the editor's estimate of the typed text:
-  // once the opened sheet is settled, the link takes its basis at exactly the place it is shown, and keeps it.
-  const needsBasis = !pdf && Boolean(onBasis) && allLinks.some((link) => link.aspect === undefined)
+  // A link without a basis follows the sheet's height, which follows the editor's estimate of the typed text.
+  // Once the opened sheet is settled, the link is laid out from that sheet's basis for the rest of this open.
+  // Opening stays read-only: the basis is written only with the owner's next edit of the note.
+
   useEffect(() => {
-    if (!needsBasis) return undefined
-    const paper = layerRef.current?.closest('.unified-paper') as HTMLElement | null
-    if (!paper) return undefined
-    const ready = () => layoutReadyRef.current && paperPagesSized(paper)
-      && (!inkPageRef.current || paper.classList.contains(HAS_INK_EXTENT_CLASS))
-    return watchSheetSettled(paper, ready, () => {
+    if (pdf) return undefined
+    const view = layerRef.current?.closest('.unified-note-view, .paper-view') ?? layerRef.current?.closest('.unified-paper')
+    if (!view) return undefined
+    return watchNoteEdits(view, () => {
+      const basis = shownBasisRef.current
+      if (!basis || basis.key !== noteKeyRef.current) return
       const current = linksRef.current
-      const next = paper.offsetWidth > 1 ? noteLinksWithBasis(current, paper.offsetHeight / paper.offsetWidth) : current
+      const next = noteLinksWithBasis(current, basis.aspect)
       if (next !== current) onBasisRef.current?.(next)
     })
-  }, [needsBasis, layoutReady, inkPage])
+  }, [pdf])
 
   return (
     <div

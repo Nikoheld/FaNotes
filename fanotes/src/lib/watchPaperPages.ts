@@ -64,33 +64,20 @@ export const watchPaperPages = (paper: Element, onResize: () => void, onPages: (
 }
 
 /**
- * Calls `onSettled` once the sheet has kept its size for `quietMs` and `ready()` holds (the note's handwriting
- * page is on it, a PDF's pages are sized). A sheet that keeps changing (the editor measuring lines it had only
- * estimated, a late page) postpones it. Returns the cleanup.
+ * Calls `onEdit` right before the owner changes the note: typing or deleting in the text or a text box
+ * (`beforeinput`), paste, cut and drop, and a pen or eraser stroke on the active ink board. Opening, clicking,
+ * scrolling and arrow keys are not edits. Returns the cleanup.
  */
-export const watchSheetSettled = (paper: Element, ready: () => boolean, onSettled: () => void, quietMs = 400) => {
-  let timer = 0
-  let done = false
-  const arm = () => {
-    if (done) return
-    if (timer) window.clearTimeout(timer)
-    timer = window.setTimeout(() => {
-      timer = 0
-      if (!ready()) {
-        arm()
-        return
-      }
-      done = true
-      sizes.disconnect()
-      onSettled()
-    }, quietMs)
+export const watchNoteEdits = (view: Element, onEdit: () => void) => {
+  const edit = () => onEdit()
+  const pen = (event: Event) => {
+    if (event.target instanceof Element && event.target.closest('.lw-drawing-board.is-input-active')) onEdit()
   }
-  const sizes = new ResizeObserver(arm)
-  sizes.observe(paper)
-  arm()
+  const events = ['beforeinput', 'paste', 'cut', 'drop']
+  for (const name of events) view.addEventListener(name, edit, true)
+  view.addEventListener('pointerdown', pen, true)
   return () => {
-    done = true
-    if (timer) window.clearTimeout(timer)
-    sizes.disconnect()
+    for (const name of events) view.removeEventListener(name, edit, true)
+    view.removeEventListener('pointerdown', pen, true)
   }
 }

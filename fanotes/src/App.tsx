@@ -1464,6 +1464,8 @@ export default function App({ startupBootstrap }: AppProps) {
   // The note whose handwriting read has come back (with or without ink). Until then its sheet has not taken
   // its page, so text boxes and note links wait instead of being laid out (and stamped) on the short sheet.
   const [inkReadPath, setInkReadPath] = useState<string | null>(null)
+  // The note whose ink board has put its saved page box on the sheet: before that the sheet is not the note's.
+  const [inkPagePath, setInkPagePath] = useState<string | null>(null)
   // Closures below read these instead of `drawingSession` / `noteDrawingSession`: a variable that any closure
   // captures lives in the render's context, and the stale contexts that memoized callbacks keep alive
   // would then hold every earlier session's whole drawing JSON (one copy per note open, for good).
@@ -1658,6 +1660,7 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     setDrawingSession({ ...overlaySessionAfterNoteSwitch(switched), path })
     setInkReadPath(null)
+    setInkPagePath(null)
 
     // Saved handwriting loads in both input modes; keyboard mode mounts it
     // inert and only when the note has ink (overlaySessionAfterInkReady).
@@ -6660,7 +6663,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const inkBoard = pdfSide.board ?? noteDrawingSession
   // Text boxes and note links of a typed note are laid out once its sheet has its handwriting page (a PDF
   // note's marks wait for its page boxes instead, see paperPagesSized).
-  const marksLayoutReady = isPdfActive || (activeTab !== null && activeTab !== undefined && inkReadPath === activeTab.path)
+  const marksLayoutReady = isPdfActive || (activeTab !== null && activeTab !== undefined && inkReadPath === activeTab.path
+    && (!noteDrawingSession.document || inkPagePath === activeTab.path))
   const marksWaitForInkPage = !isPdfActive && Boolean(noteDrawingSession.document)
   // A board mounts with the component itself once the module is loaded (the
   // open prepares it): the lazy wrapper suspends its first render for a turn
@@ -8809,6 +8813,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         onNoteLinksExtent={remapPlacedNoteLinks}
                         textFields={noteTextFields}
                         onTextFieldsExtent={remapPlacedTextFields}
+                        onPageBoxApplied={() => setInkPagePath(activeTab.path)}
                         onInkActivity={handleInkActivity}
                         onTrainingChanged={handleTrainingChanged}
                         foreignErase={isPdfActive ? pdfMarkEraseHost : undefined}
@@ -8831,6 +8836,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     sidePages={pdfSide.available ? pdfSide.shown : undefined}
                     layoutReady={marksLayoutReady}
                     inkPage={marksWaitForInkPage}
+                    noteKey={activeTab.path}
                     onPlace={(point) => void placeNoteLinkAt(point)}
                     onBasis={remapPlacedNoteLinks}
                     onActivate={(link) => void followPlacedNoteLink(link)}
@@ -8847,6 +8853,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     sidePages={pdfSide.available ? pdfSide.shown : undefined}
                     layoutReady={marksLayoutReady}
                     inkPage={marksWaitForInkPage}
+                    noteKey={activeTab.path}
                     focusId={textFieldFocusId}
                     onPlace={placeTextFieldAt}
                     onText={changeTextFieldText}

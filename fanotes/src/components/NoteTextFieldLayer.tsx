@@ -23,7 +23,7 @@ import {
   adjacentNoteTextField,
 } from '../lib/noteTextField'
 import { readUsedSheetZoom } from '../lib/paperView'
-import { paperPagesSized, watchPaperPages, watchSheetSettled } from '../lib/watchPaperPages'
+import { paperPagesSized, watchNoteEdits, watchPaperPages } from '../lib/watchPaperPages'
 import { HAS_INK_EXTENT_CLASS } from '../lib/paperGrow'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
 import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
@@ -61,6 +61,8 @@ type NoteTextFieldLayerProps = {
    * not taken its page): the marks wait instead of showing on the short sheet and jumping a moment later.
    */
   layoutReady?: boolean
+  /** Identifies the open note; the settled basis of one open never carries over to another note. */
+  noteKey?: string
   /** The note has a handwriting page: the sheet is final once the ink board gave it that page. */
   inkPage?: boolean
   onPlace: (point: { page: number; x: number; y: number; aspect?: number; side?: boolean }) => void
@@ -233,6 +235,7 @@ export function NoteTextFieldLayer({
   pdf,
   sidePages,
   layoutReady = true,
+  noteKey,
   inkPage = false,
   focusId,
   onPlace,
@@ -266,6 +269,14 @@ export function NoteTextFieldLayer({
   const fieldsRef = useRef(allFields)
   fieldsRef.current = allFields
   const [layout, setLayout] = useState<FieldLayout[]>([])
+  const noteKeyRef = useRef(noteKey)
+  noteKeyRef.current = noteKey
+  /**
+   * The basis boxes without one are laid out from during this open of this note: the sheet's, taken the first
+   * time the sheet is ready (its handwriting page on it), so they stay where they first showed however the
+   * editor's estimate of the text height changes afterwards. Not written on open (see the edit watcher).
+   */
+  const shownBasisRef = useRef<{ key: string | undefined; aspect: number } | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   useEffect(() => { onSelectedChange?.(selectedId) }, [selectedId, onSelectedChange])
   useEffect(() => () => onSelectedChange?.(null), [onSelectedChange])
@@ -325,9 +336,15 @@ export function NoteTextFieldLayer({
     // height follows the typed text: a box with a basis (`aspect`) is placed from it
     // instead, so it stays at the same distance from the top however tall the sheet is.
     const sheetAspect = !pdf && layoutWidth > 1 && layoutHeight > 1 ? layoutHeight / layoutWidth : 0
+    const ready = layoutReady && paperPagesSized(paper) && (!inkPage || Boolean(paper?.classList.contains(HAS_INK_EXTENT_CLASS)))
+    if (ready && !pdf && (shownBasisRef.current?.key !== noteKey)) {
+      const aspect = layoutWidth > 1 && layoutHeight > 1 ? clampAspect(layoutHeight / layoutWidth) : undefined
+      shownBasisRef.current = aspect !== undefined ? { key: noteKey, aspect } : null
+    }
+    const basisNow = shownBasisRef.current
+    const shownBasis = !pdf && basisNow && basisNow.key === noteKey ? basisNow.aspect : undefined
     // Nothing is laid out on a sheet that is still taking its final size (its handwriting page, a PDF's
     // page boxes): a box placed there showed in the wrong spot and jumped once the sheet was ready.
-    const ready = layoutReady && paperPagesSized(paper) && (!inkPage || Boolean(paper?.classList.contains(HAS_INK_EXTENT_CLASS)))
     const next = !ready ? [] : fields.flatMap((field) => {
       const sidePage = pdf && field.side && sidePages
         ? paper?.querySelector<HTMLElement>(`[data-pdf-side-page="${field.page}"]`)
@@ -342,7 +359,9 @@ export function NoteTextFieldLayer({
       if (pdf && !page) return []
       const pageRect = page?.getBoundingClientRect()
       const css = noteLinkMarkerCss(
-        sheetAspect > 0 && field.aspect !== undefined ? { x: field.x, y: noteTextFieldYOnSheet(field, sheetAspect) } : field,
+        sheetAspect > 0 && (field.aspect ?? shownBasis) !== undefined
+          ? { x: field.x, y: noteTextFieldYOnSheet({ y: field.y, aspect: field.aspect ?? shownBasis }, sheetAspect) }
+          : field,
         paperBox,
         pageRect
           ? { left: pageRect.left, top: pageRect.top, width: pageRect.width, height: pageRect.height }
@@ -375,7 +394,7 @@ export function NoteTextFieldLayer({
         ? current
         : next
     ))
-  }, [fields, inkPage, layoutReady, pdf, sidePages])
+  }, [fields, inkPage, layoutReady, noteKey, pdf, sidePages])
 
   useLayoutEffect(() => {
     measure()
@@ -401,45 +420,23 @@ export function NoteTextFieldLayer({
   // A box without a basis (older desktop builds, moved on Android) is a fraction of the sheet's height, and
   // that height follows the editor's estimate of the typed text: it shifted a few px whenever the editor
   // measured more lines. Once the opened sheet is settled (its page is on it and its size held still), the
-  // box takes that sheet's basis, at exactly the place it is shown, and keeps it.
-  const needsBasis = !pdf && fields.some((field) => field.aspect === undefined)
-  useEffect(() => {
-    if (!needsBasis) return undefined
-    const paper = layerRef.current?.closest('.unified-paper') as HTMLElement | null
-    if (!paper) return undefined
-    const ready = () => layoutReadyRef.current && paperPagesSized(paper)
-      && (!inkPageRef.current || paper.classList.contains(HAS_INK_EXTENT_CLASS))
-    return watchSheetSettled(paper, ready, () => {
-      const current = fieldsRef.current
-      if (current.every((field) => field.aspect !== undefined)) return
-      const aspect = paper.offsetWidth > 1 ? clampAspect(paper.offsetHeight / paper.offsetWidth) : undefined
-      if (aspect === undefined) return
-      const next = noteTextFieldsWithBasis(current, aspect)
-      if (next !== current) onRemapRef.current?.(next)
-    })
-  }, [needsBasis, layoutReady, inkPage])
+  // box is laid out from that sheet's basis, at exactly the place it was shown, for the rest of this open.
+  // Opening stays read-only: the basis is written only with the owner's next edit of the note (a write on
+  // open could race newer edits from another device through sync).
 
-  // A box from an older file has no basis yet. It gets the sheet's the moment the owner starts to edit
-  // the note (before the typing can change the sheet's height), and it is saved with it. Never from a
-  // sheet that is still taking its page: that basis froze the box where the short sheet had put it.
+  // The owner edits the note: boxes without a basis are saved with the one they are shown with.
   useEffect(() => {
-    if (pdf) return
+    if (pdf) return undefined
     const view = layerRef.current?.closest('.unified-note-view, .paper-view') ?? layerRef.current?.closest('.unified-paper')
-    if (!view) return
-    const stamp = (event: Event) => {
-      if (event.target instanceof Element && event.target.closest('.note-text-field')) return
+    if (!view) return undefined
+    return watchNoteEdits(view, () => {
+      const basis = shownBasisRef.current
+      if (!basis || basis.key !== noteKeyRef.current) return
       const current = fieldsRef.current
       if (!current.length || current.every((field) => field.aspect !== undefined)) return
-      if (!layoutReadyRef.current) return
-      const sheet = layerRef.current?.closest('.unified-paper') as HTMLElement | null
-      const aspect = sheet && sheet.offsetWidth > 1 ? clampAspect(sheet.offsetHeight / sheet.offsetWidth) : undefined
-      if (aspect === undefined) return
-      const next = noteTextFieldsWithBasis(current, aspect)
+      const next = noteTextFieldsWithBasis(current, basis.aspect)
       if (next !== current) onRemapRef.current?.(next)
-    }
-    const events = ['keydown', 'beforeinput', 'paste', 'cut', 'drop']
-    for (const name of events) view.addEventListener(name, stamp, true)
-    return () => { for (const name of events) view.removeEventListener(name, stamp, true) }
+    })
   }, [pdf])
 
   useLayoutEffect(() => {
