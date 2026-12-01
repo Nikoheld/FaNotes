@@ -917,6 +917,88 @@
    }
   },
   {
+   "id": "pdf-desktop-written-560-wide",
+   "kind": "pdf",
+   "note": "desktop save: pdfLayout column 560 in a 1614 px sheet; points are on the page, not the sheet edge",
+   "pages": [
+    [
+     595.0,
+     842.0,
+     0
+    ],
+    [
+     595.0,
+     842.0,
+     0
+    ],
+    [
+     612.0,
+     792.0,
+     0
+    ]
+   ],
+   "pdfFrame": null,
+   "holdsContent": true,
+   "ink": {
+    "sourceWidth": 1614.0,
+    "sourceHeight": 3915.0,
+    "pdfLayout": {
+     "column": 560.0,
+     "top": 18.0,
+     "gap": 16.0,
+     "border": 1.0
+    }
+   },
+   "expect": {
+    "frame": "legacy",
+    "layout": "desktop",
+    "column": 560.0,
+    "boxes": [
+     {
+      "left": 528.0,
+      "top": 19.0,
+      "width": 558.0,
+      "height": 790.4705882352941
+     },
+     {
+      "left": 528.0,
+      "top": 827.4705882352941,
+      "width": 558.0,
+      "height": 790.4705882352941
+     },
+     {
+      "left": 528.0,
+      "top": 1635.9411764705883,
+      "width": 558.0,
+      "height": 722.7058823529412
+     }
+    ],
+    "points": [
+     {
+      "x": 0.4308550185873606,
+      "y": 0.04523476823679664,
+      "page": 0,
+      "u": 0.3,
+      "v": 0.2
+     },
+     {
+      "x": 0.5345724907063196,
+      "y": 0.32240853429494404,
+      "page": 1,
+      "u": 0.6,
+      "v": 0.55
+     },
+     {
+      "x": 0.6555762081784386,
+      "y": 0.5840042070468034,
+      "page": 2,
+      "u": 0.95,
+      "v": 0.9
+     }
+    ]
+   }
+  },
+  {
    "id": "pdf-rotated-frame-1",
    "kind": "pdf",
    "note": "legacy frame: the turned page is shown without its /Rotate",

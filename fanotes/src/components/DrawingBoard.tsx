@@ -176,6 +176,17 @@ import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from
 import { recordPenLatency } from '../lib/diagnosticsClient'
 import { boundsOfInkIndexes, copyInkSelection, INK_SELECT_CORNERS, inkEditUndoSnapshot, moveInkSelection, stretchInkRect, stretchInkSelection, type InkSelectCorner } from '../lib/inkSelect'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
+import {
+  measurePdfSheetFrame,
+  pdfSheetLayoutOf,
+  pdfSheetLayoutRecord,
+  pdfSheetMap,
+  pdfSheetScale,
+  samePdfSheetFrame,
+  savedPdfSheetFrame,
+  type PdfSheetFrame,
+  type PdfSheetLayoutRecord,
+} from '../lib/pdfInkSheet'
 import { drawingDocumentJson, warmStrokeJsonWhenIdle } from '../lib/drawingJson'
 import { applyStrokeErase, applyToolErase, type EraserMode } from '../lib/toolErase'
 import {
@@ -876,6 +887,8 @@ type DrawingDocument = {
   sections?: SerializedSection[]
   /** Undo and redo steps, so Ctrl+Z and Ctrl+Y still work after the app was closed. */
   inkHistory?: EncodedInkHistory<InkStroke>
+  /** PDF notes: the page column the ink was placed against (lib/pdfInkSheet.ts, lib/pdfInkLayout.ts). */
+  pdfLayout?: PdfSheetLayoutRecord
 }
 
 export type DrawingSavePayload = {
@@ -1864,6 +1877,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const commitPendingGrowRemapRef = useRef<(layoutW: number, layoutH: number) => boolean>(() => false)
   const applyInkExtentStylesRef = useRef<(height: number, width: number) => void>(() => {})
   const catchUpPaintedLayoutRef = useRef<() => boolean>(() => false)
+  /**
+   * PDF notes: the page layout the ink's sheet pixels belong to (lib/pdfInkSheet.ts), null until the pages were
+   * measured. `pdfSavedInkRef` holds a loaded page whose frame is still to be worked out from its `pdfLayout`.
+   */
+  const pdfSheetFrameRef = useRef<PdfSheetFrame | null>(null)
+  const pdfSavedInkRef = useRef<{ sourceWidth: number; sourceHeight: number; ink: unknown } | null>(null)
+  const reanchorPdfInkRef = useRef<() => boolean>(() => false)
+  const movePdfInkIntoFrameRef = useRef<(documentJson: string, strokes: InkStroke[]) => void>(() => {})
 
   const activePointerTargetRef = useRef<Element | null>(null)
   /** Last pointer id we successfully called setPointerCapture for (may outlive activePointerRef on Wayland glitches). */
@@ -2893,7 +2914,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // after a debounce; a redraw before it (a scroll re-slice, a state change,
     // the effect that added a text line) painted 0–1 of the previous sheet on
     // the grown one, and the ink slid down until the observer put it back.
-    if (paper && !activeStrokeRef.current) catchUpPaintedLayoutRef.current()
+    if (paper && !activeStrokeRef.current) {
+      catchUpPaintedLayoutRef.current()
+      // PDF pages re-centred or resized under the ink: it follows them, in this same paint.
+      reanchorPdfInkRef.current()
+    }
     if (inline && viewportRasterRef.current) {
       committedPatchRef.current = null
       redrawViewportRaster(layoutWidth, layoutHeight, measureLayout)
@@ -3645,6 +3670,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         return { ...stroke, baseWidth: raw.baseWidth ?? raw.width }
       }), initialColorRef.current)
       if (normalized.length) {
+        // PDF: the other window may have saved with another sheet width or page column.
+        movePdfInkIntoFrameRef.current(initialDrawingJson, normalized)
         strokesRef.current = [...strokesRef.current, ...normalized]
         bumpInkRevision({ updateTranscript: false })
       }
@@ -3716,6 +3743,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       paintedLayoutRef.current = { w: sourceWidthRef.current, h: sourceHeightRef.current }
       pendingGrowRemapRef.current = null
       pendingStaleLayoutRef.current = null
+      // On a PDF the saved page also names the page column its ink was placed against; the first
+      // measure of the pages moves the ink from there onto the column shown now (reanchorPdfInk).
+      pdfSheetFrameRef.current = null
+      pdfSavedInkRef.current = { sourceWidth: sourceWidthRef.current, sourceHeight: sourceHeightRef.current, ink: raw }
       applyInkExtentStylesRef.current(sourceHeightRef.current, sourceWidthRef.current)
     }
     const applyLoaded = (
@@ -4256,6 +4287,134 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     } : current)
   }, [forEachTrackedPoint])
 
+  /**
+   * PDF notes: ink belongs to the page it was written on, not to a sheet pixel. The sheet is as wide as the
+   * editor and the page column is centred in it, so a wider window, a narrower one (down to the saved sheet) or
+   * another content width moves and resizes the pages under the ink. This compares the page layout the ink is in
+   * (`pdfSheetFrameRef`, or the one a loaded page was saved with) with the one laid out now and moves every tracked
+   * mark along with its page. It changes the view only: nothing is saved for it, and a later save writes the new
+   * layout as `pdfLayout` together with the moved ink.
+   */
+  const reanchorPdfInk = useCallback(() => {
+    if (!inline || exportingCanvasRef.current || restoringCanvasRef.current) return false
+    if (activeStrokeRef.current || inkHydratingRef.current || inkLoadFailedRef.current || pendingGrowRemapRef.current) return false
+    const paper = resolvePaperElement()
+    if (!paper?.classList.contains('is-pdf-note')) return false
+    // Strokes are 0–1 of the painted box; a sheet that changed size since is caught up first (catchUpPaintedLayout).
+    const sheetW = paintedLayoutRef.current.w
+    const sheetH = paintedLayoutRef.current.h
+    if (!(sheetW > 1) || !(sheetH > 1) || Math.abs(sheetW - paper.offsetWidth) > 1 || Math.abs(sheetH - paper.offsetHeight) > 1) return false
+    const measured = measurePdfSheetFrame(paper)
+    if (!measured) return false
+    const saved = pdfSavedInkRef.current
+    pdfSavedInkRef.current = null
+    const from = saved
+      ? savedPdfSheetFrame({ ...saved, current: measured.frame, ratios: measured.ratios() })
+      : pdfSheetFrameRef.current
+    pdfSheetFrameRef.current = measured.frame
+    if (!from || samePdfSheetFrame(from, measured.frame)) return false
+    const map = pdfSheetMap(from, measured.frame, measured.ratios())
+    const scale = pdfSheetScale(from, measured.frame)
+    const moveX = (x: number) => map(x * sheetW, 0)[0] / sheetW
+    forEachTrackedPoint((point) => {
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+      const [x, y] = map(point.x * sheetW, point.y * sheetH)
+      point.x = x / sheetW
+      point.y = y / sheetH
+    })
+    if (Math.abs(scale - 1) > 1e-6) {
+      // The pen width follows the page, like the writing does.
+      forEachTrackedStroke((stroke) => {
+        if (typeof stroke.baseWidth === 'number') stroke.baseWidth *= scale
+        if (typeof stroke.figureLineWidth === 'number') stroke.figureLineWidth *= scale
+      })
+    }
+    // Bands keep their left and right edge on the page; ink parked in a collapsed one is in px of its own box.
+    const moveSections = (sections: readonly InkSection<InkStroke>[]) => {
+      for (const section of sections) {
+        // A band across the whole sheet stays across it; a narrower one keeps its page edges.
+        if (section.left > 1e-6 || section.left + section.width < 1 - 1e-6) {
+          const left = Math.min(1, Math.max(0, moveX(section.left)))
+          const right = Math.min(1, Math.max(left, moveX(section.left + section.width)))
+          section.left = left
+          section.width = right - left
+        }
+        const hidden = section.hidden
+        if (!hidden) continue
+        for (const stroke of hidden.strokes) {
+          for (const point of stroke.points) point.x = map(point.x * hidden.widthPx, 0)[0] / hidden.widthPx
+          if (Math.abs(scale - 1) > 1e-6 && typeof stroke.baseWidth === 'number') stroke.baseWidth *= scale
+        }
+        hidden.heightPx *= scale
+        moveSections(hidden.sections)
+      }
+    }
+    moveSections(sectionsRef.current)
+    const movePose = <T extends DraftingPose>(pose: T | null): T | null => {
+      if (!pose) return pose
+      const [x, y] = map(pose.x * sheetW, pose.y * sheetH)
+      return { ...pose, x: x / sheetW, y: y / sheetH }
+    }
+    if (rulerPoseRef.current) {
+      const next = movePose(rulerPoseRef.current)
+      rulerPoseRef.current = next
+      setRulerPose(next)
+    }
+    if (setSquarePoseRef.current) {
+      const next = movePose(setSquarePoseRef.current)
+      setSquarePoseRef.current = next
+      setSetSquarePose(next)
+    }
+    if (compassPoseRef.current) {
+      const next = movePose(compassPoseRef.current)
+      compassPoseRef.current = next
+      setCompassPose(next)
+    }
+    setSelectionRect((current) => {
+      if (!current) return current
+      const [x0, y0] = map(current.x * sheetW, current.y * sheetH)
+      const [x1, y1] = map((current.x + current.width) * sheetW, (current.y + current.height) * sheetH)
+      return { x: x0 / sheetW, y: y0 / sheetH, width: (x1 - x0) / sheetW, height: (y1 - y0) / sheetH }
+    })
+    exportCacheRef.current = null
+    canvasQualityKeyRef.current = ''
+    committedCanvasDirtyRef.current = true
+    activeRenderedPointCountRef.current = 0
+    return true
+  }, [forEachTrackedPoint, forEachTrackedStroke, inline, resolvePaperElement])
+  reanchorPdfInkRef.current = reanchorPdfInk
+
+  /** Strokes of another save of this PDF page (a sync pull), moved from that save's page layout onto this board's. */
+  movePdfInkIntoFrameRef.current = (documentJson, strokes) => {
+    const frame = pdfSheetFrameRef.current
+    const paper = resolvePaperElement()
+    if (!frame || pdfSavedInkRef.current || !paper?.classList.contains('is-pdf-note')) return
+    const sheetW = paintedLayoutRef.current.w
+    const sheetH = paintedLayoutRef.current.h
+    const measured = measurePdfSheetFrame(paper)
+    if (!measured || !(sheetW > 1) || !(sheetH > 1)) return
+    let raw: Partial<DrawingDocument>
+    try {
+      raw = JSON.parse(documentJson) as Partial<DrawingDocument>
+    } catch {
+      return
+    }
+    const savedW = typeof raw.sourceWidth === 'number' && raw.sourceWidth > 0 ? raw.sourceWidth : sheetW
+    const savedH = typeof raw.sourceHeight === 'number' && raw.sourceHeight > 0 ? raw.sourceHeight : sheetH
+    const ratios = measured.ratios()
+    const from = savedPdfSheetFrame({ sourceWidth: savedW, sourceHeight: savedH, ink: raw, current: frame, ratios })
+    const map = pdfSheetMap(from, frame, ratios)
+    const scale = pdfSheetScale(from, frame)
+    for (const stroke of strokes) {
+      for (const point of stroke.points) {
+        const [x, y] = map(point.x * savedW, point.y * savedH)
+        point.x = x / sheetW
+        point.y = y / sheetH
+      }
+      if (Math.abs(scale - 1) > 1e-6 && typeof stroke.baseWidth === 'number') stroke.baseWidth *= scale
+    }
+  }
+
   // 0–1 ink follows the painted sheet: when the sheet grew (a text line, a
   // viewport minimum) the strokes are rescaled so every mark keeps its paper
   // pixel. A keyboard line pins one write step of sheet before that scale,
@@ -4660,7 +4819,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // pass grows a still-empty or still-loading page to the sheet; remapping
     // then measured the boxes against a sheet without the note's page and
     // saved that, so every open moved them again.
-    const placedFollowInk = !inkLoadBlocksSave() && (
+    // On a PDF the boxes and links sit on their page (fractions of the page box), never on the sheet.
+    const placedFollowInk = !paper?.classList.contains('is-pdf-note') && !inkLoadBlocksSave() && (
       activeStrokeRef.current !== null || strokesRef.current.length > 0 || sectionsRef.current.length > 0
     )
     const remappedLinks = placedFollowInk ? noteLinksAfterOriginGrow(noteLinksRef.current, placedFrom, placedTo) : noteLinksRef.current
@@ -8088,6 +8248,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     const now = new Date().toISOString()
     const inkHistory = encodeInkHistory(strokesRef.current, undoRef.current, redoRef.current)
+    // PDF notes: the page column the ink is placed against. Pages not measured since the load: the ink is still
+    // where the loaded page had it, so is its layout.
+    const pdfSaved = pdfSavedInkRef.current
+    const pdfLayout = pdfSaved
+      ? pdfSheetLayoutOf(pdfSaved.ink)
+      : pdfSheetFrameRef.current ? pdfSheetLayoutRecord(pdfSheetFrameRef.current, page.width) : null
     const drawing: DrawingDocument = {
       schemaVersion: 1,
       title,
@@ -8110,6 +8276,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       mathSolverHistory: mathSolverHistoryRef.current,
       sections: sectionsRef.current.length ? serializeSections(sectionsRef.current) : undefined,
       ...(inkHistory ? { inkHistory } : {}),
+      ...(pdfLayout ? { pdfLayout } : {}),
     }
     return {
       id: drawingIdRef.current,

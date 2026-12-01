@@ -88,6 +88,7 @@ check-paper-ruling-fill.mjs
 check-paper-ruling-grid.mjs
 check-paper-ruling-ui.mjs
 check-paper-view-memory.mjs
+check-pdf-ink-sheet.mjs
 check-pdf-open-center.mjs
 check-pdf-paint-sharp.mjs
 check-pdf-reading-spot.mjs

@@ -2,6 +2,7 @@
 // `type`, `file` and `sheet`), the upload of its bytes (once per hash, fanotes-site/share-files.mjs) and, for a
 // joiner, the local note made from it. Markdown notes stay on loadShareEntries' own path.
 import { companionNotePath, stripFamdPayload } from '../famd'
+import { pdfSheetLayoutOf } from '../pdfInkSheet'
 import { parsePdfSidePages } from '../pdfSidePages'
 import { registerShareFiles, sharePageFromCompanion, type ShareEntry, type ShareFileRef, type SharePayload, type ShareTextLayout } from './share'
 
@@ -46,6 +47,12 @@ export const sheetOf = (drawing: unknown): Record<string, unknown> => {
   if (!drawing || typeof drawing !== 'object' || Array.isArray(drawing)) return sheet
   const record = drawing as Record<string, unknown>
   for (const key of SHEET_KEYS) if (record[key] !== undefined && (typeof record[key] === 'number' || typeof record[key] === 'string')) sheet[key] = record[key]
+  // PDF notes: the page column the owner's ink sits against, so a joiner's board places it on the same page spot.
+  const layout = pdfSheetLayoutOf(record)
+  if (layout) {
+    delete layout.left
+    sheet.pdfLayout = layout
+  }
   return sheet
 }
 

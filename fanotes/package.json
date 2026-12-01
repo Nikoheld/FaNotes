@@ -376,6 +376,7 @@
     "check:document-open": "node scripts/check-document-open.mjs",
     "check:ink-stable": "node scripts/check-ink-stable.mjs",
     "check:pdf-ink-reload": "node scripts/check-pdf-ink-reload.mjs",
+    "check:pdf-ink-width": "node scripts/check-pdf-ink-width.mjs",
     "check:bug-text-shift": "node scripts/check-bug-text-shift.mjs",
     "check:pen-text-stay": "node scripts/check-pen-text-stay.mjs",
     "check:corner-stay": "node scripts/check-corner-stay.mjs",
