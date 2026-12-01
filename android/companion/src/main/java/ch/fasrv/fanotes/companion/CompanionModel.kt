@@ -272,6 +272,8 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     fun openFolder(path: String) { noteFolder = path; reload() }
     /** Where a search hit should open: a 1-based page and the words to highlight. */
     var editorTarget by mutableStateOf<DocTarget?>(null)
+    /** The mode ("ink") the next opened note starts in instead of reading; taken once by the editor screen. */
+    var pendingEditorMode: String? = null
     var docStatus by mutableStateOf(DocSearchStatus())
     /** The vault file the file viewer shows (an image, audio, video or story folder). */
     var filePath by mutableStateOf<String?>(null)

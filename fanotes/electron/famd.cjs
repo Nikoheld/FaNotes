@@ -14,7 +14,7 @@ const WORKSHEET_MARKER = /<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->/g
 const MARKDOWN_NOTE_EXTENSIONS = Object.freeze(['.md', '.markdown', '.famd'])
 const NOTE_FILE_EXTENSIONS = Object.freeze(['.md', '.markdown', '.famd', '.pdf'])
 const PAPER_STYLES = Object.freeze(['blank', 'dots', 'squares', 'grid', 'lines', 'millimeter'])
-const MAX_FAMD_JSON_CHARS = 32 * 1024 * 1024
+const MAX_FAMD_JSON_CHARS = v2codec.MAX_PAYLOAD_CHARS
 
 function isPaperStyle(value) {
   return typeof value === 'string' && PAPER_STYLES.includes(value)
@@ -495,6 +495,7 @@ function serializeFamd(markdown, payload, encoding) {
   if (payload?.pdfFrame === 1 || payload?.pdfFrame === 2) next.pdfFrame = payload.pdfFrame
   if (encoding === 'v2') return v2codec.encodeV2Document(body, next)
   const json = JSON.stringify(next)
+  v2codec.assertPayloadFits(json)
   return `${body ? `${body}\n\n` : ''}<!-- fanotes-famd:v1 chars=${json.length} -->\n${json}\n`
 }
 
@@ -677,6 +678,7 @@ function convertFamdDirectory(root) {
 }
 
 module.exports = {
+  FamdTooLargeError: v2codec.FamdTooLargeError,
   FAMD_SCHEMA,
   MAX_FAMD_JSON_CHARS,
   MARKDOWN_NOTE_EXTENSIONS,

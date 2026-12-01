@@ -200,6 +200,8 @@ private const val CALENDAR_UNREADABLE = "Kalender.md konnte nicht gelesen werden
 
 /** Shown when a save fails for a reason that has no friendlier text. */
 private const val SAVE_FAILED_NOTICE = "Speichern fehlgeschlagen."
+/** The open note's entry in [AppGraph.busy]. */
+private const val EDITOR_BUSY_OWNER = "editor"
 
 /** A Statistik run that finished this recently is shown as it is when the page opens again. */
 private const val STATS_FRESH_MS = 60_000L
@@ -1649,7 +1651,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     dirty = false
                     unsaved.value = false
                     savePhase.value = "saved"
-                    graph.busyPaths = emptySet()
+                    graph.busy.clear(EDITOR_BUSY_OWNER)
                     graph.engine.notifyLocalChange()
                     refreshTree()
                     recognition.afterSave()
@@ -1659,6 +1661,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     savePhase.value = if (error is kotlinx.coroutines.CancellationException) "saving" else "error"
                     // The moved boxes were not written; keep them pending for the retry.
                     if (boxes.isNotEmpty()) boxesNeedSave = true
+                    // The note grew past what a note file holds: nothing was written, the edit stays open, and a copy
+                    // of it goes to app storage (not the vault) so it survives the app going away.
+                    if (error is ch.fasrv.fanotes.famd.FamdTooLargeException || error is ch.fasrv.fanotes.json.JsonLimitException) {
+                        withContext(Dispatchers.IO) {
+                            // The autosave retries; a large page is stored again at most every 30 seconds.
+                            val kept = graph.noteRecovery.fileFor(note.path)
+                            if (!kept.isFile || System.currentTimeMillis() - kept.lastModified() > 30_000) {
+                                runCatching { graph.noteRecovery.write(note.path, text, document, isoNow()) }
+                            }
+                        }
+                    }
                     throw error
                 }
             }
@@ -3254,7 +3267,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val note = open.value ?: return
         val famd = if (note.path.endsWith(".famd")) note.path else companionPath(note.path, ".famd")
         val asset = ".fanotes/assets/${note.inkId}.json"
-        graph.busyPaths = setOf(note.path, famd, asset)
+        graph.busy.set(EDITOR_BUSY_OWNER, setOf(note.path, famd, asset))
     }
 
     private var backdropGeneration = 0

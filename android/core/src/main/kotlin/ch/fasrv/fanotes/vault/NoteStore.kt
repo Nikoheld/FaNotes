@@ -10,6 +10,8 @@ import ch.fasrv.fanotes.famd.safeWorksheetSource
 import ch.fasrv.fanotes.famd.worksheetRecordPath
 import ch.fasrv.fanotes.famd.companionPath
 import ch.fasrv.fanotes.famd.FamdDocument
+import ch.fasrv.fanotes.famd.FamdIntegrity
+import ch.fasrv.fanotes.famd.famdIntegrity
 import ch.fasrv.fanotes.famd.emptyFamdPayload
 import ch.fasrv.fanotes.famd.famdEncodingForSave
 import ch.fasrv.fanotes.famd.isoNow
@@ -33,7 +35,9 @@ import ch.fasrv.fanotes.json.jsonArray
 import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonString
 import ch.fasrv.fanotes.json.stringify
+import java.nio.channels.FileChannel
 import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.StandardOpenOption
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -86,6 +90,9 @@ interface VaultIo {
     fun list(directory: String): List<VaultEntry>
     fun walkFiles(): List<VaultEntry>
     fun mkdir(path: String)
+
+    /** Bytes free for the vault, or -1 when unknown. Large history snapshots are only kept with room to spare. */
+    fun freeBytes(): Long = -1L
 
     /** An existing file that is flagged read-only (chmod 444): a save must not replace it silently. */
     fun isReadOnly(path: String): Boolean = false
@@ -220,7 +227,31 @@ data class OpenNote(
      * out). The note comes back with an empty document and payload and is never saved: a save would replace the real handwriting.
      */
     val inkTooLarge: Boolean = false,
+    /**
+     * What the note's files held when this note was read or last saved. [NoteStore.save] with `guardDisk` compares it
+     * with the disk and never writes over a version it has not seen. Null: not tracked (no check).
+     */
+    val diskStamp: NoteDiskStamp? = null,
 )
+
+/** SHA-256 (hex) of a note's `.famd` sidecar and of its Markdown file; null when that file was missing. */
+data class NoteDiskStamp(val famd: String?, val markdown: String?)
+
+/**
+ * The note's files changed on disk since it was read (another device, the desktop, a sync), so the edit was not
+ * written over them: it was saved as the conflict copy [conflictPath] beside the note, which stays as it was on disk.
+ */
+class NoteChangedOnDiskException(val conflictPath: String) : IllegalStateException(
+    "This note was changed elsewhere meanwhile. Your version was saved as “${conflictPath.substringAfterLast('/')}”.",
+)
+
+/** Largest `.fanotes/assets/<id>.json` the desktop reads (`MAX_DRAWING_JSON_BYTES` in electron/main.cjs). */
+const val MAX_INK_ASSET_BYTES = 24 * 1024 * 1024
+
+/** Bytes an unpacked point takes in an ink asset at least (`{"x":…,"y":…,"t":…,…}`), for a check before stringify. */
+private const val MIN_ASSET_BYTES_PER_POINT = 80
+
+private fun sha256OrNull(bytes: ByteArray?): String? = bytes?.let { ch.fasrv.fanotes.sync.sha256Hex(it) }
 
 /** The message [NoteStore.save] throws for a note whose handwriting has not arrived yet. */
 const val INK_PENDING_MESSAGE = "This note's handwriting has not reached this device yet. It was left unchanged."
@@ -255,6 +286,8 @@ class NoteStore(
     private val io: VaultIo,
     private val onSaved: (String) -> Unit = {},
     private val noteReadLimit: () -> Long = ::defaultNoteReadLimit,
+    /** Names this device in a conflict copy (`<note> (Konflikt <device> <time>).md`), as the sync does. */
+    private val deviceName: () -> String = { "Android" },
 ) {
     /** [includeFiles] also lists images, audio and video as [NoteKind.IMAGE], [NoteKind.AUDIO] and [NoteKind.VIDEO]. */
     fun tree(includeFiles: Boolean = false): List<VaultNode> = buildTree("", includeFiles)
@@ -337,6 +370,11 @@ class NoteStore(
         val inkId = noteInkId(markdown) ?: UUID.randomUUID().toString()
         // A marker is only written together with its sidecar, so a marker without one means it has not arrived.
         val inkPending = !tooLarge && extension != ".pdf" && extension != FAMD_EXTENSION && famdBytes == null && embedded == null && noteInkId(markdown) != null
+        val markdownNote = extension != ".pdf" && extension != FAMD_EXTENSION
+        val stamp = if (tooLarge) null else NoteDiskStamp(
+            famd = sha256OrNull(famdBytes),
+            markdown = if (markdownNote) sha256OrNull(mdBytes) else null,
+        )
         return OpenNote(
             path = normalized,
             kind = if (extension == ".pdf") NoteKind.PDF else NoteKind.MARKDOWN,
@@ -348,6 +386,7 @@ class NoteStore(
             inkId = inkId,
             inkPending = inkPending,
             inkTooLarge = tooLarge,
+            diskStamp = stamp,
         )
     }
 
@@ -355,6 +394,13 @@ class NoteStore(
      * [textFieldBase] is the list of text boxes as this device last read or saved them. When given and the file on
      * disk holds other boxes (another device or the desktop wrote it meanwhile), the boxes are merged box by box
      * instead of overwritten, the way the desktop merges its windows.
+     *
+     * With [guardDisk], a note whose files changed on disk since [note] was read is never written over: the edit goes
+     * to a conflict copy and [NoteChangedOnDiskException] says where. Only a change of the text boxes (or page
+     * statistics) alone is merged as above.
+     *
+     * Every file is computed and checked before the first one is replaced, so a refusal ([FamdTooLargeException], a
+     * payload that would not read back) leaves the disk as it was; each file is replaced atomically on its own.
      */
     fun save(
         note: OpenNote,
@@ -362,77 +408,211 @@ class NoteStore(
         markdown: String,
         now: String = isoNow(),
         textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>? = null,
+        guardDisk: Boolean = false,
     ): OpenNote {
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
-        val famdPathForPlain = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
-        if (note.inkPending && !io.exists(famdPathForPlain)) throw IllegalStateException(INK_PENDING_MESSAGE)
+        val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
+        if (note.inkPending && !io.exists(famdPath)) throw IllegalStateException(INK_PENDING_MESSAGE)
+        val markdownNote = note.kind == NoteKind.MARKDOWN && !note.path.endsWith(FAMD_EXTENSION)
         // A plain Markdown note that never had ink stays a plain file: no marker, no sidecar, no asset.
-        val plain = note.kind == NoteKind.MARKDOWN &&
-            !note.path.endsWith(FAMD_EXTENSION) &&
+        val plain = markdownNote &&
             noteInkId(markdown) == null &&
-            !io.exists(famdPathForPlain) &&
+            !io.exists(famdPath) &&
             payloadIsStatsOnly(note.payload, markdown, document.strokes.isNotEmpty(), document.paperStyle)
-        if (plain) return savePlainMarkdown(note, document, markdown, now)
+        if (plain) return savePlainMarkdown(note, document, markdown, now, guardDisk)
         val withMarker = attachNoteInk(markdown, note.inkId)
         val ink = document.copy(title = note.title, updatedAt = now).toJson()
-        val payload = (note.payload.deepCopy() as JsonValue.Obj).also { obj ->
-            obj.put("schema", jsonString("fanotes-famd-v1"))
-            obj.put("updatedAt", jsonString(now))
-            obj.put("ink", ink)
-            val sheets = worksheetIdsFromMarkdown(withMarker)
-            obj.put("worksheets", JsonValue.Arr(sheets.map { jsonString(it) }.toMutableList()))
-            obj.put("paperStyle", jsonString(document.paperStyle))
-            val nowMs = runCatching { java.time.Instant.parse(now).toEpochMilli() }.getOrElse { System.currentTimeMillis() }
-            val stats = recordPageSaved(
-                parsePageStats(note.payload.obj("pageStats"), nowMs),
-                stripFamdPayload(withMarker),
-                document.strokes,
-                document.sourceWidth,
-                document.sourceHeight,
-                nowMs,
-            )
-            obj.put("pageStats", mergePageStats(note.payload.obj("pageStats"), stats))
-        }
-        val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
         val historyPath = if (note.kind == NoteKind.PDF || note.path.endsWith(FAMD_EXTENSION)) famdPath else note.path
         // Desktop parity: the temp-file replace would bypass a read-only flag, so refuse instead.
         if (io.isReadOnly(famdPath) || (note.kind == NoteKind.MARKDOWN && io.isReadOnly(note.path))) {
             throw java.nio.file.ReadOnlyFileSystemException()
         }
-        val previous = io.read(historyPath)?.decodeToString()
-        val historyCompanion = if (historyPath == famdPath) null else io.read(famdPath)?.decodeToString()
+        val famdOnDisk = io.read(famdPath)
+        val mdOnDisk = if (markdownNote) io.read(note.path) else null
+        val payload = payloadForSave(note, document, ink, withMarker, now)
+        var mergeBase = textFieldBase
+        val stamp = note.diskStamp
+        if (guardDisk && stamp != null) {
+            val famdChanged = sha256OrNull(famdOnDisk) != stamp.famd
+            val mdChanged = markdownNote && sha256OrNull(mdOnDisk) != stamp.markdown
+            if (mdChanged || (famdChanged && !onlyTextBoxesChanged(note, famdOnDisk))) {
+                throw NoteChangedOnDiskException(writeConflictCopy(note, withMarker, payload, now))
+            }
+            // Only boxes or statistics changed there: merge the boxes against the version this edit started from.
+            if (famdChanged && mergeBase == null) mergeBase = ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
+        }
+        val previousFamd = famdOnDisk?.decodeToString()
+        if (mergeBase != null && previousFamd != null) mergeTextFieldsFromDisk(payload, previousFamd, mergeBase, now)
+        // Everything that can fail is done before the first file is replaced.
+        val famdBytes = serializeFamd(withMarker, payload, famdEncodingForSave(previousFamd)).encodeToByteArray()
+        requireIntact(famdPath, famdBytes)
+        val mdBytes = if (markdownNote) markdownFileText(mdOnDisk, markdownFileBody(withMarker)).encodeToByteArray() else null
+        val assetBytes = inkAssetBytes(ink)
+        val previous = (if (historyPath == famdPath) famdOnDisk else mdOnDisk)?.decodeToString()
+        val historyCompanion = if (historyPath == famdPath) null else previousFamd
         if (previous != null || !historyCompanion.isNullOrBlank()) {
             runCatching { recordNoteHistory(io, historyPath, previous.orEmpty(), companion = historyCompanion) }
         }
-        val previousFamd = if (historyPath == famdPath) previous else io.read(famdPath)?.decodeToString()
-        if (textFieldBase != null && previousFamd != null) mergeTextFieldsFromDisk(payload, previousFamd, textFieldBase, now)
-        io.write(famdPath, serializeFamd(withMarker, payload, famdEncodingForSave(previousFamd)).encodeToByteArray())
-        if (note.kind == NoteKind.MARKDOWN && !note.path.endsWith(FAMD_EXTENSION)) {
-            val body = stripFamdPayload(withMarker)
-            io.write(note.path, markdownFileText(note.path, body).encodeToByteArray())
-        }
-        writeInkAsset(note.inkId, ink)
+        // The sidecar first: it holds the ink. The Markdown file then, and the asset (a copy for the desktop) last.
+        io.write(famdPath, famdBytes)
+        if (mdBytes != null) io.write(note.path, mdBytes)
+        // The asset only mirrors the sidecar; the desktop reads it only for a sidecar whose page is empty, and an empty
+        // page always fits. A missing or failed asset write therefore never fails a save that has already landed.
+        if (assetBytes != null) runCatching { io.write(".fanotes/assets/${note.inkId}.json", assetBytes) }
         onSaved(famdPath)
-        return note.copy(markdown = withMarker, document = document.copy(updatedAt = now), payload = payload, worksheets = worksheetIdsFromMarkdown(withMarker))
+        return note.copy(
+            markdown = withMarker,
+            document = document.copy(updatedAt = now),
+            payload = payload,
+            worksheets = worksheetIdsFromMarkdown(withMarker),
+            diskStamp = NoteDiskStamp(sha256OrNull(famdBytes), if (markdownNote) sha256OrNull(mdBytes) else null),
+        )
     }
 
-    /** The file text of a note body: a final newline, and the line ending the file on disk already has. */
-    private fun markdownFileText(path: String, body: String): String {
+    private fun payloadForSave(note: OpenNote, document: InkDocument, ink: JsonValue.Obj, withMarker: String, now: String): JsonValue.Obj {
+        // The old ink is replaced, so it is not copied (it can be far larger than everything else together).
+        val payload = JsonValue.Obj()
+        for ((key, value) in note.payload.fields) payload.fields[key] = if (key == "ink") JsonValue.Null else value.deepCopy()
+        payload.put("schema", jsonString("fanotes-famd-v1"))
+        payload.put("updatedAt", jsonString(now))
+        payload.put("ink", ink)
+        val sheets = worksheetIdsFromMarkdown(withMarker)
+        payload.put("worksheets", JsonValue.Arr(sheets.map { jsonString(it) }.toMutableList()))
+        payload.put("paperStyle", jsonString(document.paperStyle))
+        val nowMs = runCatching { java.time.Instant.parse(now).toEpochMilli() }.getOrElse { System.currentTimeMillis() }
+        val stats = recordPageSaved(
+            parsePageStats(note.payload.obj("pageStats"), nowMs),
+            stripFamdPayload(withMarker),
+            document.strokes,
+            document.sourceWidth,
+            document.sourceHeight,
+            nowMs,
+        )
+        payload.put("pageStats", mergePageStats(note.payload.obj("pageStats"), stats))
+        return payload
+    }
+
+    /** Refuses bytes whose payload would not read back (header, length, checksum), before anything is replaced. */
+    private fun requireIntact(path: String, bytes: ByteArray) {
+        if (famdIntegrity(bytes) != FamdIntegrity.INTACT) {
+            throw IllegalStateException("The note could not be prepared for saving ($path). The file was left unchanged.")
+        }
+    }
+
+    /**
+     * True when the sidecar on disk differs from the one [note] was read from only in its text boxes, page statistics
+     * and time stamps: the ink, the worksheets and (for a `.famd` note) the text are the same, so merging the boxes
+     * loses nothing. Anything else, or anything that cannot be compared, is a conflict.
+     */
+    private fun onlyTextBoxesChanged(note: OpenNote, famdOnDisk: ByteArray?): Boolean {
+        val disk = famdOnDisk ?: return false
+        return try {
+            val parsed = parseFamd(disk.decodeToString())
+            val payload = parsed.payload ?: return false
+            if (note.path.endsWith(FAMD_EXTENSION) && toLf(parsed.markdown).trimEnd() != note.markdown.trimEnd()) return false
+            comparablePayload(payload) == comparablePayload(note.payload)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun comparablePayload(payload: JsonValue.Obj): String {
+        val copy = JsonValue.Obj(LinkedHashMap(payload.fields))
+        for (key in listOf("schema", "updatedAt", "pageStats", "textFields", "textFieldTombstones")) copy.fields.remove(key)
+        copy.obj("ink")?.let { ink -> copy.put("ink", JsonValue.Obj(LinkedHashMap(ink.fields)).also { it.fields.remove("updatedAt") }) }
+        return copy.stringify()
+    }
+
+    /**
+     * Writes this device's version of [note] beside it as `<name> (Konflikt <device> <time>)` (the sync's naming),
+     * with its own ink id, and returns its path. The note's own files are not touched.
+     */
+    private fun writeConflictCopy(note: OpenNote, withMarker: String, payload: JsonValue.Obj, now: String): String {
+        val at = runCatching { java.time.Instant.parse(now) }.getOrElse { java.time.Instant.now() }
+        val copyPath = freeConflictCopyPath(note.path, at)
+        val copyFamd = if (copyPath.endsWith(FAMD_EXTENSION)) copyPath else companionPath(copyPath, FAMD_EXTENSION)
+        val body = withFreshInkId(withMarker, UUID.randomUUID().toString())
+        val famdBytes = serializeFamd(body, payload, "v2").encodeToByteArray()
+        requireIntact(copyFamd, famdBytes)
+        if (note.kind == NoteKind.PDF) {
+            val pdf = io.read(note.path) ?: throw IllegalStateException("The PDF of this note is missing.")
+            io.write(copyPath, pdf)
+        }
+        io.write(copyFamd, famdBytes)
+        if (note.kind == NoteKind.MARKDOWN && !copyPath.endsWith(FAMD_EXTENSION)) {
+            io.write(copyPath, markdownFileText(null, markdownFileBody(body)).encodeToByteArray())
+        }
+        onSaved(copyFamd)
+        return copyPath
+    }
+
+    private fun freeConflictCopyPath(path: String, at: java.time.Instant): String {
+        val first = ch.fasrv.fanotes.sync.conflictCopyPath(path, deviceName(), at)
+        fun free(candidate: String) = !io.exists(candidate) && !io.exists(companionPath(candidate, FAMD_EXTENSION))
+        if (free(first)) return first
+        val leaf = first.substringAfterLast('/')
+        val dot = leaf.lastIndexOf('.')
+        val extension = if (dot > 0) leaf.substring(dot) else ""
+        val stem = first.removeSuffix(extension).removeSuffix(")")
+        for (number in 2..999) {
+            val candidate = "$stem $number)$extension"
+            if (free(candidate)) return candidate
+        }
+        throw IllegalStateException("No free name for a conflict copy of $path.")
+    }
+
+    /**
+     * The `.fanotes/assets/<id>.json` mirror of the ink, or null when the desktop would refuse it as too large
+     * ([MAX_INK_ASSET_BYTES]); estimated from the point count first, so a huge page is never stringified for it.
+     */
+    private fun inkAssetBytes(ink: JsonValue.Obj): ByteArray? {
+        val points = ink.array("strokes")?.items.orEmpty().sumOf { ((it as? JsonValue.Obj)?.array("points")?.items?.size ?: 0).toLong() }
+        if (points * MIN_ASSET_BYTES_PER_POINT > MAX_INK_ASSET_BYTES) return null
+        val bytes = try {
+            ink.stringify().encodeToByteArray()
+        } catch (_: JsonLimitException) {
+            return null
+        }
+        return bytes.takeIf { it.size <= MAX_INK_ASSET_BYTES }
+    }
+
+    /**
+     * The Markdown file's body for [text]: cut at an embedded payload as before, otherwise kept as it is apart from the
+     * one final newline [markdownFileText] adds back, so reading it again gives the same text (no trimming).
+     */
+    private fun markdownFileBody(text: String): String =
+        if (text.contains("fanotes-famd")) stripFamdPayload(text) else text.removeSuffix("\n")
+
+    /** The file text of a note body: a final newline, and the line ending the file on disk ([existing]) already has. */
+    private fun markdownFileText(existing: ByteArray?, body: String): String {
         val lf = toLf(body)
         val text = if (lf.isEmpty()) lf else "$lf\n"
-        val existing = io.read(path)?.decodeToString()
-        return applyLineEnding(text, if (existing != null) detectLineEnding(existing) else "lf")
+        return applyLineEnding(text, if (existing != null) detectLineEnding(existing.decodeToString()) else "lf")
     }
 
-    private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String): OpenNote {
+    private fun savePlainMarkdown(note: OpenNote, document: InkDocument, markdown: String, now: String, guardDisk: Boolean): OpenNote {
         // Same rule as the sidecar path: a temp-file replace would bypass a read-only flag.
         if (io.isReadOnly(note.path)) throw java.nio.file.ReadOnlyFileSystemException()
         val body = if (markdown.contains("fanotes-famd")) stripFamdPayload(markdown) else markdown
-        val previous = io.read(note.path)?.decodeToString()
+        val onDisk = io.read(note.path)
+        val stamp = note.diskStamp
+        if (guardDisk && stamp != null && sha256OrNull(onDisk) != stamp.markdown) {
+            val at = runCatching { java.time.Instant.parse(now) }.getOrElse { java.time.Instant.now() }
+            val copyPath = freeConflictCopyPath(note.path, at)
+            io.write(copyPath, markdownFileText(null, body).encodeToByteArray())
+            onSaved(copyPath)
+            throw NoteChangedOnDiskException(copyPath)
+        }
+        val bytes = markdownFileText(onDisk, body).encodeToByteArray()
+        val previous = onDisk?.decodeToString()
         if (previous != null) runCatching { recordNoteHistory(io, note.path, previous, companion = null) }
-        io.write(note.path, markdownFileText(note.path, body).encodeToByteArray())
+        io.write(note.path, bytes)
         onSaved(note.path)
-        return note.copy(markdown = markdown, document = document.copy(updatedAt = now))
+        return note.copy(
+            markdown = markdown,
+            document = document.copy(updatedAt = now),
+            diskStamp = NoteDiskStamp(stamp?.famd, sha256OrNull(bytes)),
+        )
     }
 
     private fun mergeTextFieldsFromDisk(payload: JsonValue.Obj, previousFamd: String, base: List<ch.fasrv.fanotes.desk.NoteTextField>, now: String) {
@@ -657,6 +837,24 @@ class NoteStore(
 
     fun importImageWorksheet(directory: String, fileName: String, bytes: ByteArray, mime: String): String =
         importWorksheetNote(directory, fileName, bytes, mime, "blank")
+
+    /**
+     * Makes a handwriting note from a picture that stays where it is: a taken note name becomes "name 2".
+     * Returns the new note's path.
+     */
+    fun importUniqueImageWorksheet(directory: String, fileName: String, bytes: ByteArray, mime: String): String {
+        val stem = worksheetTitle(fileName)
+        val extension = extensionOf(fileName)
+        val folder = directory.trim('/')
+        fun taken(name: String): Boolean {
+            val path = if (folder.isEmpty()) "$name.md" else "$folder/$name.md"
+            return io.exists(path) || noteFamilyTaken(path)
+        }
+        var name = stem
+        var index = 2
+        while (taken(name)) { name = "$stem $index"; index += 1 }
+        return importImageWorksheet(directory, name + extension, bytes, mime)
+    }
 
     fun rename(path: String, title: String): String {
         val parent = path.substringBeforeLast('/', "")
@@ -941,10 +1139,6 @@ class NoteStore(
         }
     }
 
-    private fun writeInkAsset(id: String, ink: JsonValue.Obj) {
-        io.write(".fanotes/assets/$id.json", ink.stringify().encodeToByteArray())
-    }
-
     private fun buildTree(directory: String, includeFiles: Boolean): List<VaultNode> {
         return io.list(directory)
             .filter { !it.path.substringAfterLast('/').startsWith(".") }
@@ -1113,12 +1307,36 @@ class DirectoryVault(val root: Path) : VaultIo {
         return Files.newInputStream(target).use { readHeadFrom(it, maxBytes, Files.size(target)) }
     }
 
+    /**
+     * Test seam: runs after the temp file is complete and synced, before it is checked and moved over the target.
+     * Throwing there is a crash between the two steps; changing the file is a write that did not land as meant.
+     */
+    internal var afterTempWrite: ((Path) -> Unit)? = null
+
+    /**
+     * Temp file, synced to the device, read back and compared with [bytes] (a note's bytes were checked for header,
+     * length and checksum by [NoteStore.save] already, so equal bytes read back intact), then moved over the target
+     * and the directory synced. A crash at any point leaves either
+     * the old file or the new one, never a short one; a temp file that did not read back is deleted and the old file
+     * stays.
+     */
     override fun write(path: String, bytes: ByteArray) {
         val target = resolve(path)
         Files.createDirectories(target.parent)
         // Not "<name>.<uuid>.tmp": a long name plus the suffix passes the 255-byte name limit.
         val temp = target.resolveSibling(".${UUID.randomUUID()}.tmp")
-        Files.write(temp, bytes)
+        try {
+            FileChannel.open(temp, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { channel ->
+                val buffer = java.nio.ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) channel.write(buffer)
+                channel.force(true)
+            }
+            afterTempWrite?.invoke(temp)
+            if (!sameBytes(temp, bytes)) throw java.io.IOException("The new version of $path did not read back intact")
+        } catch (error: Throwable) {
+            runCatching { Files.deleteIfExists(temp) }
+            throw error
+        }
         replaceWithTemp(temp, target)
     }
 
@@ -1127,7 +1345,13 @@ class DirectoryVault(val root: Path) : VaultIo {
         Files.createDirectories(target.parent)
         val temp = target.resolveSibling(".${UUID.randomUUID()}.tmp")
         try {
-            val written = Files.newOutputStream(temp).use { copyBounded(input, it, maxBytes) }
+            val written = java.io.FileOutputStream(temp.toFile()).use { stream ->
+                val count = copyBounded(input, stream, maxBytes)
+                stream.flush()
+                stream.fd.sync()
+                count
+            }
+            if (Files.size(temp) != written) throw java.io.IOException("The new version of $path did not read back intact")
             replaceWithTemp(temp, target)
             return written
         } catch (error: Throwable) {
@@ -1136,11 +1360,39 @@ class DirectoryVault(val root: Path) : VaultIo {
         }
     }
 
+    /** Streams [file] against [expected] without a second full copy in memory. */
+    private fun sameBytes(file: Path, expected: ByteArray): Boolean {
+        if (Files.size(file) != expected.size.toLong()) return false
+        Files.newInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            var offset = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (offset + read > expected.size) return false
+                for (index in 0 until read) if (buffer[index] != expected[offset + index]) return false
+                offset += read
+            }
+            return offset == expected.size
+        }
+    }
+
     private fun replaceWithTemp(temp: Path, target: Path) {
         try {
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } catch (_: AtomicMoveNotSupportedException) {
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+        }
+        syncDirectory(target.parent)
+    }
+
+    /** Makes the rename itself durable. Not every file system lets a directory be opened for this; then it is skipped. */
+    private fun syncDirectory(directory: Path?) {
+        if (directory == null) return
+        try {
+            FileChannel.open(directory, StandardOpenOption.READ).use { it.force(true) }
+        } catch (_: Exception) {
+            // Directory fsync is not supported here (e.g. some FUSE mounts); the file itself is already synced.
         }
     }
 
@@ -1182,6 +1434,8 @@ class DirectoryVault(val root: Path) : VaultIo {
     override fun mkdir(path: String) {
         Files.createDirectories(resolve(path))
     }
+
+    override fun freeBytes(): Long = runCatching { Files.getFileStore(root).usableSpace }.getOrDefault(-1L)
 
     override fun exists(path: String) = Files.exists(resolve(path))
 

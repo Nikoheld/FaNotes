@@ -23,7 +23,7 @@ private val PAPER_STYLES = setOf("blank", "dots", "squares", "grid", "lines", "m
 private val HEADER = Regex("""(?:^|\n)<!--\s*fanotes-famd:v1\s+chars=(\d+)\s*-->\n""")
 private val WORKSHEET_MARKER = Regex("""<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->""")
 private val INK_MARKER = Regex("""<!--\s*fanotes-ink:([a-zA-Z0-9_-]{1,96})\s*-->""")
-private const val MAX_JSON_CHARS = 32 * 1024 * 1024
+private const val MAX_JSON_CHARS = MAX_FAMD_PAYLOAD_CHARS
 
 data class FamdDocument(
     val markdown: String,
@@ -227,8 +227,10 @@ fun serializeFamd(markdown: String, payload: JsonValue.Obj, encoding: String = "
     for ((key, value) in payload.fields) {
         if (key !in OWNED_PAYLOAD_KEYS && key != "__proto__") next.put(key, value)
     }
-    if (encoding == "v2") return encodeV2Document(body, next)
+    // v2 packs points into a 0–1 grid of fixed fields; a note it cannot hold exactly is written as v1 instead.
+    if (encoding == "v2" && v2PacksLosslessly(next["ink"])) return encodeV2Document(body, next)
     val json = next.stringify()
+    requirePayloadFits(json)
     val marker = "<!-- fanotes-famd:v1 chars=${json.length} -->\n$json\n"
     return if (body.isEmpty()) marker else "$body\n\n$marker"
 }

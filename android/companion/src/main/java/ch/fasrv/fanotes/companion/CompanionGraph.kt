@@ -153,9 +153,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     private val secrets = VaultSecrets(context)
     val root: File = File(context.filesDir, "vault").apply { mkdirs() }
     val vault: VaultIo = DirectoryVault(root.toPath())
-    val store = NoteStore(vault)
+    val store = NoteStore(vault, deviceName = ::deviceName)
     val vaultId: String = fingerprint(root.absolutePath)
-    @Volatile var busyPaths: Set<String> = emptySet()
+    /** Paths the sync leaves alone, per owner (open editors, the planner hold); owners never clear each other's. */
+    val busy = ch.fasrv.fanotes.sync.BusyPaths()
+    /** Edits that could not be saved into the vault, kept in app storage (see NoteRecovery). */
+    val noteRecovery = ch.fasrv.fanotes.vault.NoteRecovery(File(context.filesDir, "note-recovery"))
     val snapshot = MutableStateFlow(SchulnetzSnapshot())
     val link = MutableStateFlow(SchulnetzLinkState())
     val mensaStore by lazy { MensaStore(File(context.filesDir, "mensa.json"), client) }
@@ -213,10 +216,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             .putString(DIAGNOSTIC_SCENARIO_PREF, DiagnosticScenario.OFF.id())
             .apply()
     }
+    /** This device in sync and in conflict copies. */
+    fun deviceName(): String = prefs.getString("device-name", null)?.ifBlank { null } ?: "Kanti+"
     fun plannerHold(): Boolean = prefs.getBoolean(PLANNER_HOLD_PREF, false)
     fun setPlannerHold(hold: Boolean) {
         prefs.edit().putBoolean(PLANNER_HOLD_PREF, hold).apply()
-        busyPaths = if (hold) PLANNER_HOLD_PATHS else emptySet()
+        busy.set(PLANNER_HOLD_OWNER, if (hold) PLANNER_HOLD_PATHS else emptySet())
     }
     /**
      * Keep calendar and desk settings on this device until the user agrees to upload them.
@@ -237,9 +242,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         SyncApi(OkHttpSyncTransport(defaultHeaders = { mapOf("Accept-Language" to AppLanguage.acceptLanguage()) })),
         SyncEngineOptions(
             platform = "android-phone",
-            deviceName = { prefs.getString("device-name", null)?.ifBlank { null } ?: "Kanti+" },
+            deviceName = ::deviceName,
             automatic = { true },
-            isPathBusy = { path -> path in busyPaths },
+            isPathBusy = { path -> path in busy },
             onApplied = { _, _ -> vaultChanges.tryEmit(Unit) },
             onDiagnostic = schulnetzLog::info,
         ),
@@ -658,7 +663,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     }
 
     init {
-        if (plannerHold()) busyPaths = PLANNER_HOLD_PATHS
+        if (plannerHold()) busy.set(PLANNER_HOLD_OWNER, PLANNER_HOLD_PATHS)
         engine.attach(host())
         connections.value = loadRegistry()
         scope.launch {
@@ -1008,6 +1013,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val DEMO_PREF = "demo-mode"
         const val DIAGNOSTIC_SCENARIO_PREF = "diagnostic-scenario"
         val PLANNER_HOLD_PATHS = setOf(CALENDAR_NOTE_PATH, DESK_PATH)
+        const val PLANNER_HOLD_OWNER = "planner-hold"
         const val SERVER_POLL_MS = 60_000L
         const val SILENT_AT = "schulnetz-silent-at"
         const val SEEN_CHANGES_PREF = "seen-changes"

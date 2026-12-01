@@ -5,6 +5,14 @@ package ch.fasrv.fanotes.desk
  * The selection is replaced the same way CodeMirror wraps or prefixes lines.
  */
 
+/** Every action [applyMarkdownFormat] knows, in the order of the desktop formatting toolbar. */
+val MARKDOWN_FORMAT_ACTIONS = listOf(
+    "heading1", "heading2", "heading3", "heading4", "heading5", "heading6",
+    "bold", "italic", "strike", "subscript", "superscript", "inlineCode", "link",
+    "bulletList", "numberedList", "checklist", "quote",
+    "table", "mathBlock", "details", "codeBlock", "horizontalRule",
+)
+
 data class MarkdownEdit(val text: String, val selectionStart: Int, val selectionEnd: Int)
 
 /**
@@ -28,6 +36,11 @@ fun applyMarkdownFormat(text: String, rawStart: Int, rawEnd: Int, action: String
         "heading1" -> transformLines(text, start, end) { line, _ -> "# ${stripBlockPrefix(line).trimStart()}" }
         "heading2" -> transformLines(text, start, end) { line, _ -> "## ${stripBlockPrefix(line).trimStart()}" }
         "heading3" -> transformLines(text, start, end) { line, _ -> "### ${stripBlockPrefix(line).trimStart()}" }
+        "heading4" -> transformLines(text, start, end) { line, _ -> "#### ${stripBlockPrefix(line).trimStart()}" }
+        "heading5" -> transformLines(text, start, end) { line, _ -> "##### ${stripBlockPrefix(line).trimStart()}" }
+        "heading6" -> transformLines(text, start, end) { line, _ -> "###### ${stripBlockPrefix(line).trimStart()}" }
+        "subscript" -> wrap(text, start, end, "<sub>", "</sub>", "tiefgestellt")
+        "superscript" -> wrap(text, start, end, "<sup>", "</sup>", "hochgestellt")
         "bold" -> wrap(text, start, end, "**", "**", "fetter Text")
         "italic" -> wrap(text, start, end, "*", "*", "kursiver Text")
         "strike" -> wrap(text, start, end, "~~", "~~", "durchgestrichener Text")

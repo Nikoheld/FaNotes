@@ -35,4 +35,17 @@ class MarkdownFormatTest {
         assertNull(markdownFormatShortcut(true, false, false, true, 'i'))
         assertNull(markdownFormatShortcut(true, false, false, false, 'z'))
     }
+
+    @Test
+    fun everyListedActionChangesTheText() {
+        for (action in MARKDOWN_FORMAT_ACTIONS) {
+            val edit = applyMarkdownFormat("Wort", 0, 4, action)
+            kotlin.test.assertNotEquals("Wort", edit.text, action)
+        }
+        assertEquals("<sub>Wort</sub>", applyMarkdownFormat("Wort", 0, 4, "subscript").text)
+        assertEquals("<sup>Wort</sup>", applyMarkdownFormat("Wort", 0, 4, "superscript").text)
+        assertEquals("#### Wort", applyMarkdownFormat("Wort", 0, 4, "heading4").text)
+        assertEquals("###### Wort", applyMarkdownFormat("- Wort", 0, 6, "heading6").text)
+        assertEquals("Wort", applyMarkdownFormat("Wort", 0, 4, "unknown").text)
+    }
 }

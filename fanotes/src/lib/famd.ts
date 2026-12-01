@@ -8,6 +8,9 @@ import { isPaperStyle } from './paperStyles'
 import type { PaperStyle } from '../types'
 import {
   FAMD_V2_SCHEMA,
+  FamdTooLargeError,
+  MAX_PAYLOAD_CHARS,
+  assertPayloadFits,
   encodeV2Document,
   famdEncodingForSave,
   isActiveV2,
@@ -15,7 +18,7 @@ import {
   v2CutIndex,
 } from '../../electron/famdV2.mjs'
 
-export { famdEncodingForSave }
+export { famdEncodingForSave, FamdTooLargeError }
 
 export const FAMD_EXTENSION = '.famd'
 export const FAMD_SCHEMA = 'fanotes-famd-v1'
@@ -148,7 +151,7 @@ export const parseFamd = (source: string): { markdown: string; payload: FamdPayl
   const match = source.includes(V1_MARKER_TEXT) ? [...source.matchAll(new RegExp(FAMD_HEADER.source, 'gu'))].at(-1) : undefined
   if (!match || match.index === undefined) return { markdown, payload: null }
   const length = Number(match[1])
-  if (!Number.isSafeInteger(length) || length < 2 || length > 32 * 1024 * 1024) {
+  if (!Number.isSafeInteger(length) || length < 2 || length > MAX_PAYLOAD_CHARS) {
     return { markdown, payload: null }
   }
   const start = match.index + match[0].length
@@ -313,5 +316,6 @@ export const serializeFamd = (markdown: string, payload: FamdPayload, encoding?:
   if (payload.pdfFrame === 1 || payload.pdfFrame === 2) next.pdfFrame = payload.pdfFrame
   if (encoding === 'v2') return encodeV2Document(body, next)
   const json = JSON.stringify(next)
+  assertPayloadFits(json)
   return `${body ? `${body}\n\n` : ''}<!-- fanotes-famd:v1 chars=${json.length} -->\n${json}\n`
 }

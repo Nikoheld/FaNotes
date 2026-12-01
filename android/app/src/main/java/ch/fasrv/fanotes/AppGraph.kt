@@ -154,7 +154,10 @@ class AppGraph(context: Context) {
     var store: NoteStore = NoteStore(vault, ::noteSaved)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
-    @Volatile var busyPaths: Set<String> = emptySet()
+    /** Paths the sync leaves alone, per owner; owners never clear each other's (see BusyPaths). */
+    val busy = ch.fasrv.fanotes.sync.BusyPaths()
+    /** Edits the vault refused (a note past what a note file holds), kept in app storage (see NoteRecovery). */
+    val noteRecovery = ch.fasrv.fanotes.vault.NoteRecovery(File(context.filesDir, "note-recovery"))
     /** Stories open in the writing mode: sync waits for their files as the gate says (OpenStoryGate). */
     @Volatile var openStories: Set<ch.fasrv.fanotes.sync.OpenStoryGate> = emptySet()
     val remoteListeners = mutableListOf<(List<String>, List<String>) -> Unit>()
@@ -183,7 +186,7 @@ class AppGraph(context: Context) {
                 platform = "android",
                 deviceName = { prefs.getString("device-name", null)?.ifBlank { null } ?: android.os.Build.MODEL.ifBlank { "Android tablet" } },
                 automatic = { prefs.getBoolean("sync-automatic", true) },
-                isPathBusy = { path -> path in busyPaths || openStories.any { it.isBusy(path) } },
+                isPathBusy = { path -> path in busy || openStories.any { it.isBusy(path) } },
                 excludedPrefixes = { syncPrefixesFromSetting(readDesk()["sync-excluded"]) },
                 includeHistory = { readDesk()["sync-history"] == "on" },
                 onApplied = { written, removed ->

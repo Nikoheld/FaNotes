@@ -27,7 +27,7 @@ private const val FAMD_V2_TOKEN = "fanotes-famd:v2"
 private const val POINT_STRIDE = 36
 private val PACKED_POINT_KEYS = setOf("x", "y", "t", "pressure", "tiltX", "tiltY", "pointerType")
 private val PACKED_STROKE_KEYS = setOf("points", "famdPts", "famdPtExtra", "famdPtr", "famdPtrList", "famdPtrIdx")
-private const val MAX_PAYLOAD_CHARS = 32 * 1024 * 1024
+private const val MAX_PAYLOAD_CHARS = MAX_FAMD_PAYLOAD_CHARS
 private const val FAMD85 =
     "!#\$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvw"
 
@@ -118,6 +118,8 @@ fun encodeV2Document(body: String, payload: JsonValue.Obj): String {
     // Keys of other clients (pdfFrame, officeSource, newer ones) are carried through as they are.
     for ((key, value) in payload.fields) if (key !in OWNED_PAYLOAD_KEYS) stored.put(key, value)
     val json = stored.stringify()
+    // Every reader refuses a longer payload: writing it would leave a file nobody can open.
+    requirePayloadFits(json)
     val header = "<!-- fanotes-famd:v2 chars=${json.length} crc=${crcHex(json)} -->\n"
     return if (body.isEmpty()) "$header$json\n" else "$body\n\n$header$json\n"
 }

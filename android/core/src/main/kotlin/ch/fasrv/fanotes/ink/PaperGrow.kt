@@ -60,19 +60,22 @@ fun growPageFromMark(
     val haveY = max(0.0, if (originY.isFinite()) originY else 0.0)
     val wantX = growWriteOrigin(markX, width, WRITE_MARGIN_X, GROW_STEP_X)
     val wantY = growWriteOrigin(markY, height, WRITE_MARGIN_Y, GROW_STEP_Y)
-    val padX = max(0.0, wantX - haveX)
-    val padY = max(0.0, wantY - haveY)
+    // The pad is paper inserted in front of the old page, so it must fit under the cap together with it. Uncapped,
+    // a pad at the cap pushed existing ink past 1.0 (`keepMarkOnPage` divides by the capped extent).
+    val padX = max(0.0, wantX - haveX).coerceAtMost(max(0.0, WRITE_CAP_WIDTH - width))
+    val padY = max(0.0, wantY - haveY).coerceAtMost(max(0.0, WRITE_CAP_HEIGHT - height))
     val nextWidth = max(
         growWriteExtent(markX, width, WRITE_MARGIN_X, GROW_STEP_X),
-        max(width + padX, width + padX),
+        width + padX,
     )
     val nextHeight = max(
         growWriteExtent(markY, height, WRITE_MARGIN_Y, GROW_STEP_Y),
-        max(height + padY, height + padY),
+        height + padY,
     )
     return GrownPage(
-        width = min(WRITE_CAP_WIDTH, max(width, nextWidth)),
-        height = min(WRITE_CAP_HEIGHT, max(height, nextHeight)),
+        // Never shrinks: a page already past the cap (made elsewhere) keeps its size, so no mark leaves it.
+        width = max(width, min(WRITE_CAP_WIDTH, nextWidth)),
+        height = max(height, min(WRITE_CAP_HEIGHT, nextHeight)),
         padX = padX,
         padY = padY,
     )

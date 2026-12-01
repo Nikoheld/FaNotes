@@ -78,8 +78,11 @@ fun isFamdSyncPath(path: String): Boolean {
 fun noteSyncKind(path: String, bytes: ByteArray): NoteSyncKind {
     if (bytes.isEmpty()) return NoteSyncKind.BLANK
     if (!isFamdSyncPath(path)) return NoteSyncKind.PRESENT
-    // A note this large is not blank. It is not parsed, so it is not judged unreadable either.
-    if (isOpaqueSyncDocument(path, bytes.size.toLong())) return NoteSyncKind.PRESENT
+    // A note this large is not blank and is not parsed, but its payload is still checked in one pass (header, length,
+    // checksum): a cut-off one is unreadable and must never be uploaded over the good copy.
+    if (isOpaqueSyncDocument(path, bytes.size.toLong())) {
+        return if (famdIntegrity(bytes) == FamdIntegrity.CORRUPT) NoteSyncKind.UNREADABLE else NoteSyncKind.PRESENT
+    }
     requireSyncDocumentBudget(path, bytes.size.toLong())
     val text = bytes.toString(Charsets.UTF_8)
     val parsed = try {
@@ -101,7 +104,7 @@ fun noteSyncKind(path: String, bytes: ByteArray): NoteSyncKind {
 /** Bytes compared for "did this note change": page statistics and timestamps are ignored. */
 fun identitySyncBytes(path: String, bytes: ByteArray, onShape: (JsonShape) -> Unit = {}): ByteArray? {
     if (!isFamdSyncPath(path)) return bytes
-    if (isOpaqueSyncDocument(path, bytes.size.toLong())) return bytes
+    if (isOpaqueSyncDocument(path, bytes.size.toLong())) return bytes.takeIf { famdIntegrity(it) != FamdIntegrity.CORRUPT }
     requireSyncDocumentBudget(path, bytes.size.toLong())
     val text = bytes.toString(Charsets.UTF_8)
     val parsed = try {
@@ -171,7 +174,12 @@ fun withLocalPageStats(downloaded: ByteArray, local: ByteArray, path: String): B
     val payload = remote.payload ?: return downloaded
     val copy = JsonValue.Obj(LinkedHashMap(payload.fields))
     copy.put("pageStats", stats)
-    return serializeFamd(remote.markdown, copy, famdEncodingForSave(downloaded.toString(Charsets.UTF_8))).toByteArray(Charsets.UTF_8)
+    return try {
+        serializeFamd(remote.markdown, copy, famdEncodingForSave(downloaded.toString(Charsets.UTF_8))).toByteArray(Charsets.UTF_8)
+    } catch (_: FamdTooLargeException) {
+        // The local statistics would push the payload over what readers accept: keep the download as it came.
+        downloaded
+    }
 }
 
 private fun documentIsBlank(parsed: FamdDocument): Boolean {

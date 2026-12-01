@@ -21,7 +21,28 @@ const FAMD_V2_TOKEN = 'fanotes-famd:v2'
 const POINT_STRIDE = 36
 const PACKED_POINT_KEYS = new Set(['x', 'y', 't', 'pressure', 'tiltX', 'tiltY', 'pointerType'])
 const PACKED_STROKE_KEYS = new Set(['points', 'famdPts', 'famdPtExtra', 'famdPtr', 'famdPtrList', 'famdPtrIdx'])
+/** Largest payload JSON (in chars) every reader accepts; writers use the same cap. */
 const MAX_PAYLOAD_CHARS = 32 * 1024 * 1024
+
+/**
+ * Thrown by a writer when the payload JSON would exceed MAX_PAYLOAD_CHARS.
+ * Readers reject such a file, so writing it would corrupt the note.
+ * The message is a user-facing German sentence (the app's toasts are German).
+ */
+class FamdTooLargeError extends Error {
+  constructor(chars) {
+    super('Diese Notiz ist zu groß zum Speichern (über 32 MB Handschrift). Teile sie in mehrere Notizen auf; deine Änderungen bleiben geöffnet.')
+    this.name = 'FamdTooLargeError'
+    this.code = 'FAMD_TOO_LARGE'
+    this.chars = chars
+    this.maxChars = MAX_PAYLOAD_CHARS
+  }
+}
+
+/** Throws FamdTooLargeError before anything is written when `json` is over the cap. */
+const assertPayloadFits = (json) => {
+  if (json.length > MAX_PAYLOAD_CHARS) throw new FamdTooLargeError(json.length)
+}
 // 85 printable ASCII characters that JSON.stringify leaves unescaped.
 // 4 bytes become 5 characters, and 85^5 covers every uint32.
 const FAMD85 = "!#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]^_`abcdefghijklmnopqrstuvw"
@@ -397,6 +418,7 @@ const encodeV2Document = (body, payload) => {
   if (payload.officeSource) stored.officeSource = payload.officeSource
   if (payload.pdfFrame === 1 || payload.pdfFrame === 2) stored.pdfFrame = payload.pdfFrame
   const json = JSON.stringify(stored)
+  assertPayloadFits(json)
   const header = `<!-- fanotes-famd:v2 chars=${json.length} crc=${crcHex(json)} -->\n`
   const text = typeof body === 'string' ? body : ''
   return `${text ? `${text}\n\n` : ''}${header}${json}\n`
@@ -407,6 +429,9 @@ export {
   FAMD_V2_TOKEN,
   POINT_STRIDE,
   FamdCorruptError,
+  FamdTooLargeError,
+  MAX_PAYLOAD_CHARS,
+  assertPayloadFits,
   crcHex,
   decode85,
   encodeV2Document,
