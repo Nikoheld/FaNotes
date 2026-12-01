@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ (AndroidManifest android:dataExtractionRules). No cloud backup at all (allowBackup is false as
+     well): app storage holds the AI provider key, the homework secret and the share owner id (SharedPreferences),
+     the sealed sync session and vault key (sync-secrets.bin, under an Android keystore key that never leaves the
+     device), sync state, diagnostics ids and caches.
+     A device-to-device transfer (setting up a new tablet) moves only the notes of the tablet vault and the
+     handwriting the app learned. Settings, secrets, the session and the sync state stay behind: the user signs in
+     again, and the first sync uploads the transferred notes without a base, so the server's copy is adopted when
+     equal and a different one is kept as a conflict copy (SyncEngine), never overwritten. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+        <exclude domain="device_root" path="." />
+        <exclude domain="device_file" path="." />
+        <exclude domain="device_database" path="." />
+        <exclude domain="device_sharedpref" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="file" path="vault/" />
+        <include domain="file" path="note-recovery/" />
+        <include domain="file" path="personal-handwriting-v2/" />
+        <include domain="file" path="glyph-samples.json" />
+    </device-transfer>
+</data-extraction-rules>

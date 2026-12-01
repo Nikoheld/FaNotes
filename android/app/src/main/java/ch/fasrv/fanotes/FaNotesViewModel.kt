@@ -3735,6 +3735,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             graph.writeDesk(migrated)
         }
     }
+    // The sideload updater's state (src/github/SelfUpdate.kt). The Play build never sets it.
     val updateLabel = MutableStateFlow("")
     val updateOffer = MutableStateFlow<ch.fasrv.fanotes.desk.AndroidUpdate?>(null)
     val updateBusy = MutableStateFlow(false)
@@ -5967,79 +5968,6 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             ?: text.take(2000)
                     }
                 }.getOrElse { it.message ?: "Die Anfrage ist fehlgeschlagen." }
-            }
-        }
-    }
-
-    fun clearUpdateOffer() {
-        updateOffer.value = null
-        updateLabel.value = ""
-    }
-
-    fun checkUpdate() {
-        if (updateBusy.value) return
-        updateBusy.value = true
-        updateLabel.value = "Suche nach einem Release…"
-        val channel = ch.fasrv.fanotes.desk.updateChannelId(deskSettings.value["update-channel"])
-        val installed = installedVersion
-        viewModelScope.launch {
-            val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val client = okhttp3.OkHttpClient()
-                    // The list is ordered by publication time and capped, so the newest
-                    // stable can sit behind a long prerelease run: also ask for /latest.
-                    // One of the two failing never hides an update; both failing does.
-                    fun fetch(url: String): List<ch.fasrv.fanotes.desk.GithubAndroidRelease> {
-                        val request = okhttp3.Request.Builder()
-                            .url(url)
-                            .header("Accept", "application/vnd.github+json")
-                            .header("User-Agent", "FaNotes-Android")
-                            .build()
-                        return client.newCall(request).execute().use { response ->
-                            if (!response.isSuccessful) error("Release-Liste ${response.code}")
-                            ch.fasrv.fanotes.desk.androidReleasesFromGithub(response.body?.string().orEmpty())
-                        }
-                    }
-                    val listed = runCatching { fetch("https://api.github.com/repos/Nikoheld/FaNotes/releases?per_page=100") }
-                    val latest = runCatching { fetch("https://api.github.com/repos/Nikoheld/FaNotes/releases/latest") }
-                    if (listed.isFailure && latest.isFailure) throw listed.exceptionOrNull() ?: IllegalStateException("Release-Liste")
-                    ch.fasrv.fanotes.desk.chooseAndroidUpdate(
-                        installed,
-                        channel,
-                        listed.getOrDefault(emptyList()) + latest.getOrDefault(emptyList()),
-                    )
-                }
-            }
-            updateBusy.value = false
-            outcome.onSuccess { offer ->
-                updateOffer.value = offer
-                updateLabel.value = if (offer == null) {
-                    if (installed.isBlank()) "Kein neueres Release." else "$installed ist aktuell"
-                } else {
-                    "Neu: ${offer.version}"
-                }
-            }.onFailure {
-                updateOffer.value = null
-                updateLabel.value = "Die Prüfung ist fehlgeschlagen."
-            }
-        }
-    }
-
-    fun downloadAndroidUpdate(onReady: (java.io.File) -> Unit) {
-        val offer = updateOffer.value ?: return
-        if (updateBusy.value) return
-        updateBusy.value = true
-        updateLabel.value = "APK wird geladen…"
-        viewModelScope.launch {
-            val file = withContext(Dispatchers.IO) {
-                runCatching { downloadAndroidApk(getApplication(), offer) }.getOrNull()
-            }
-            updateBusy.value = false
-            if (file == null) {
-                updateLabel.value = "Die APK konnte nicht geladen werden."
-            } else {
-                updateLabel.value = "APK bereit: ${offer.version}"
-                onReady(file)
             }
         }
     }

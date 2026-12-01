@@ -8,11 +8,14 @@
 //   - each platform manifest downloads and verifies with the baked-in public key
 //     (the same verifyManifest the app runs: signature, channel, version, URLs);
 //   - every package named in a manifest exists on GitHub with the signed size;
+//   - the Android sideload APK and the Play App Bundle (.aab) are both published and
+//     match their SHA256SUMS lines byte for byte;
 //   - /releases/latest is the highest published stable (stable clients read it).
 // Nothing is built, signed or written. Usage:
 //   node verify-published-release.mjs --version 2026.12.1 [--repo Nikoheld/FaNotes] [--attempts 3]
 // GH_TOKEN (optional) only raises the API rate limit.
 
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
@@ -70,6 +73,65 @@ const remoteSize = async (fetchImpl, url) => {
   }
 }
 
+/** SHA-256 of a published file, streamed. */
+const remoteSha256 = async (fetchImpl, url) => {
+  const response = await fetchImpl(url, { headers: { 'User-Agent': 'FaNotes-release-verify' }, redirect: 'follow' })
+  if (!response.ok) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new Error(`${url} answered ${response.status}`)
+  }
+  const hash = crypto.createHash('sha256')
+  for await (const chunk of response.body) hash.update(chunk)
+  return hash.digest('hex')
+}
+
+const ANDROID_APK = /^FaNotes-(\d{4}\.\d{1,2}\.\d+(?:-beta\.\d+)?)-android\.apk$/u
+
+/**
+ * The FaNotes Android build of a release: the sideload APK and the Play App Bundle built with it.
+ * A beta that reused an unchanged Android build carries the older beta's two files, so their version
+ * is read from the APK name. Both must be listed in SHA256SUMS and GitHub must serve exactly those bytes.
+ */
+export const verifyAndroidAssets = async ({ row, version, fetchImpl = fetch, log = () => {} }) => {
+  const tag = `v${version}`
+  const assets = Array.isArray(row?.assets) ? row.assets : []
+  const byName = new Map(assets.map((asset) => [asset?.name, asset]))
+  const own = `FaNotes-${version}-android.apk`
+  const apk = byName.has(own) ? own : assets.map((asset) => asset?.name).find((name) => ANDROID_APK.test(name ?? ''))
+  if (!apk) return [`${tag}: no FaNotes Android APK is published.`]
+  const androidVersion = ANDROID_APK.exec(apk)[1]
+  const aab = `FaNotes-${androidVersion}-android.aab`
+  const problems = []
+  if (!byName.has(aab)) problems.push(`${tag}: the Android App Bundle ${aab} is missing next to ${apk}.`)
+  const sumsAsset = byName.get('SHA256SUMS')
+  if (!sumsAsset) return [...problems, `${tag}: SHA256SUMS is missing.`]
+  let sums = ''
+  try {
+    const response = await fetchImpl(sumsAsset.browser_download_url, { headers: { 'User-Agent': 'FaNotes-release-verify' }, redirect: 'follow' })
+    if (!response.ok) throw new Error(`answered ${response.status}`)
+    sums = await response.text()
+  } catch (error) {
+    return [...problems, `${tag}: SHA256SUMS could not be read (${error.message}).`]
+  }
+  for (const name of [apk, aab]) {
+    const asset = byName.get(name)
+    if (!asset) continue
+    const expected = sums.split(/\r?\n/u).find((line) => line.endsWith(`  ${name}`))?.slice(0, 64)
+    if (!expected || !/^[0-9a-f]{64}$/u.test(expected)) {
+      problems.push(`${tag}: ${name} is not listed in SHA256SUMS.`)
+      continue
+    }
+    try {
+      const actual = await remoteSha256(fetchImpl, asset.browser_download_url)
+      if (actual !== expected) problems.push(`${tag}: ${name} on GitHub has SHA-256 ${actual}, SHA256SUMS says ${expected}.`)
+      else log(`${tag} android: ${name} ok (sha256 ${actual.slice(0, 12)}…)`)
+    } catch (error) {
+      problems.push(`${tag}: ${name}: ${error.message}`)
+    }
+  }
+  return problems
+}
+
 /** Returns the list of problems (empty when the release is fine). */
 export const verifyPublishedRelease = async ({
   version,
@@ -125,6 +187,8 @@ export const verifyPublishedRelease = async ({
       problems.push(`${label}: ${error.message}`)
     }
   }
+
+  problems.push(...await verifyAndroidAssets({ row, version, fetchImpl, log }))
 
   const expectedLatest = highestPublishedStable(list)
   let latestTag = null
