@@ -491,7 +491,11 @@ class NoteStore(
         val famdOnDiskSha = sha256OrNull(famdOnDisk)
         val mdOnDisk = if (markdownNote) io.read(note.path) else null
         val payload = payloadForSave(note, document, ink, withMarker, now)
-        payloadPatch?.invoke(payload)
+        if (payloadPatch != null) {
+            payloadPatch(payload)
+            // Boxes written unchanged keep their stored JSON (desktop side-page boxes stay byte for byte).
+            ch.fasrv.fanotes.desk.keepStoredTextFieldItems(payload, note.payload.array("textFields"))
+        }
         var mergeBase = textFieldBase
         val stamp = note.diskStamp
         if (guardDisk && stamp != null) {
@@ -504,6 +508,11 @@ class NoteStore(
             if (famdChanged && mergeBase == null) mergeBase = ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields"))
         }
         if (mergeBase != null && famdOnDisk != null) mergeTextFieldsFromDisk(payload, famdOnDisk, mergeBase, now)
+        // The merge wrote every box again: the unchanged ones get their stored JSON back.
+        if (mergeBase != null && famdOnDisk != null) {
+            val disk = runCatching { readFamdPayloadWithoutInk(famdOnDisk) }.getOrNull()
+            ch.fasrv.fanotes.desk.keepStoredTextFieldItems(payload, disk?.array("textFields"), note.payload.array("textFields"))
+        }
         // Everything that can fail is done before the first file is replaced. Strokes whose text is unchanged in the
         // file on disk are copied from it, not encoded again.
         val written = writeFamdFile(withMarker, payload, ink, famdEncodingForSaveBytes(famdOnDisk), famdOnDisk, famdOnDiskSha)

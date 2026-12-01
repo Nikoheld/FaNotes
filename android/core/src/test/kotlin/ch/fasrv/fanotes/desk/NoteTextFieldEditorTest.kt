@@ -181,4 +181,25 @@ class NoteTextFieldEditorTest {
     }
 
     private fun JsonValue.Obj.deepCopyObj(): JsonValue.Obj = parseJson(stringify()) as JsonValue.Obj
+
+    @Test
+    fun boxesOnDesktopSidePagesAreNeitherShownNorChanged() {
+        val side = NoteTextField("tf-side", 1, 0.2, 0.3, 0.4, "neben dem PDF", 18, updatedAt = 1_700_000_000_000L, side = true)
+        val payload = JsonValue.Obj().also { it.put("textFields", noteTextFieldsJson(listOf(side))) }
+        val editor = NoteTextFieldEditor(payload)
+        val pdf = NoteTextFieldSurface.pdf(pdfPages, 1114.0, 2400.0, 1.0)
+        assertNull(pdf.box(side))
+        assertNull(NoteTextFieldSurface.sheet(900.0, 1800.0).box(side))
+        assertNull(pdf.grab(side, 300.0, 300.0))
+        assertFalse(editor.setText(side.id, "anders", now))
+        assertFalse(editor.move(side.id, NoteLinkPoint(2, 0.5, 0.5), pdf, now))
+        assertFalse(editor.resize(side.id, 0.6, now))
+        assertFalse(editor.restyle(side.id, fontSize = 32, setColor = true, color = "#c62f4a", bold = true, now = now))
+        assertFalse(editor.toggleTask(side.id, 1, now))
+        assertFalse(editor.delete(side.id, now))
+        assertFalse(editor.afterGrow(900.0, 1800.0, 1100.0, 1944.0, 200.0, 144.0))
+        assertEquals(listOf(side), editor.fields)
+        assertTrue(editor.tombstones.isEmpty())
+        assertEquals(1, noteTextFieldsOnSidePages(editor.fields))
+    }
 }

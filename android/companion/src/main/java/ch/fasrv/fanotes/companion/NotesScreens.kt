@@ -350,6 +350,9 @@ fun NoteEditorScreen(model: CompanionModel) {
         val shownMode = if (editor.readOnly) "read" else mode
         if (editor.isPdf) {
             val writing = shownMode == "ink"
+            // Boxes the desktop put on its blank side pages are kept as they are and shown only there.
+            val sideBoxes = ch.fasrv.fanotes.desk.noteTextFieldsOnSidePages(editor.textFields)
+            if (sideBoxes > 0) StatusLine(tp(R.plurals.text_boxes_on_side_pages, sideBoxes, sideBoxes), StateTone.Neutral, Modifier.padding(horizontal = Space.page, vertical = 2.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) { NoteReading(model, editor, model.editorTarget, pdfTools = if (writing) tools else null) {} }
             if (writing) InkToolbar(editor, tools, { tools = it }, pdf = true)
             return

@@ -28,6 +28,9 @@ class NoteTextFieldEditor(payload: JsonValue.Obj) {
 
     fun field(id: String): NoteTextField? = fields.firstOrNull { it.id == id }
 
+    /** A box this client may change: any box except one on a desktop side page (see [NoteTextFieldSurface]). */
+    private fun editable(id: String): Boolean = field(id)?.side == false
+
     /** True when the note already holds [NOTE_TEXT_FIELD_LIMIT] boxes: no new one can be placed. */
     val full: Boolean get() = fields.size >= NOTE_TEXT_FIELD_LIMIT
 
@@ -42,29 +45,29 @@ class NoteTextFieldEditor(payload: JsonValue.Obj) {
     }
 
     fun setText(id: String, text: String, now: Long = System.currentTimeMillis()): Boolean =
-        set(patchNoteTextField(fields, id, text = text, now = now))
+        editable(id) && set(patchNoteTextField(fields, id, text = text, now = now))
 
     /** Moves a box to [point] (a page point of [surface]); the basis follows the surface (none on a PDF page). */
     fun move(id: String, point: NoteLinkPoint, surface: NoteTextFieldSurface, now: Long = System.currentTimeMillis()): Boolean =
-        set(patchNoteTextField(fields, id, page = point.page, x = point.x, y = point.y, now = now, sheetAspect = surface.sheetAspect))
+        editable(id) && set(patchNoteTextField(fields, id, page = point.page, x = point.x, y = point.y, now = now, sheetAspect = surface.sheetAspect))
 
     fun resize(id: String, width: Double, now: Long = System.currentTimeMillis()): Boolean =
-        set(patchNoteTextField(fields, id, width = width, now = now))
+        editable(id) && set(patchNoteTextField(fields, id, width = width, now = now))
 
     /** The desktop toolbar: size, colour (null with [setColor]: default ink) and bold. */
     fun restyle(id: String, fontSize: Int? = null, setColor: Boolean = false, color: String? = null, bold: Boolean? = null, now: Long = System.currentTimeMillis()): Boolean =
-        set(restyleNoteTextField(fields, id, fontSize, setColor, color, bold, now))
+        editable(id) && set(restyleNoteTextField(fields, id, fontSize, setColor, color, bold, now))
 
     /** Ticks or unticks the task on 1-based source [line] of a box. */
     fun toggleTask(id: String, line: Int, now: Long = System.currentTimeMillis()): Boolean {
-        val field = field(id) ?: return false
+        val field = field(id)?.takeIf { !it.side } ?: return false
         val next = toggleNoteTextTask(field.text, line)
         return next != field.text && setText(id, next, now)
     }
 
     /** Deletes a box and records a tombstone so another device's copy of it does not bring it back. */
     fun delete(id: String, now: Long = System.currentTimeMillis()): Boolean {
-        val gone = field(id) ?: return false
+        val gone = field(id)?.takeIf { !it.side } ?: return false
         val stamp = maxOf(now, (gone.updatedAt ?: 0L) + 1)
         val remaining = fields.filter { it.id != id }
         tombstones = (listOf(NoteTextFieldTombstone(id, stamp)) + tombstones.filter { it.id != id }).take(NOTE_TEXT_FIELD_TOMBSTONE_LIMIT)
@@ -79,8 +82,13 @@ class NoteTextFieldEditor(payload: JsonValue.Obj) {
      */
     fun afterGrow(prevWidth: Double, prevHeight: Double, nextWidth: Double, nextHeight: Double, padX: Double, padY: Double): Boolean {
         if (prevWidth == nextWidth && prevHeight == nextHeight && padX == 0.0 && padY == 0.0) return false
-        val moved = noteTextFieldsAfterOriginGrow(fields, prevWidth, prevHeight, nextWidth, nextHeight, padX, padY)
-        return set(moved)
+        // Side-page boxes are not on this sheet: they stay exactly as stored.
+        val sheet = fields.filter { !it.side }
+        if (sheet.isEmpty()) return false
+        val moved = noteTextFieldsAfterOriginGrow(sheet, prevWidth, prevHeight, nextWidth, nextHeight, padX, padY)
+        if (moved === sheet) return false
+        val byId = moved.associateBy { it.id }
+        return set(fields.map { byId[it.id] ?: it })
     }
 
     /** Writes the boxes and tombstones into [payload] (an empty list removes its key, as the desktop does). */

@@ -1,5 +1,8 @@
 package ch.fasrv.fanotes.desk
 
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.deepCopy
+
 import ch.fasrv.fanotes.ink.PdfInkPage
 import kotlin.math.max
 import kotlin.math.min
@@ -11,6 +14,8 @@ import kotlin.math.min
  *    the box's `aspect` basis when it has one. Font size and the 96 px minimum width are sheet px.
  *  - PDF page: x/y are fractions of the page box (the boxes of the shared ink-frame fixture), width a fraction of the
  *    page element's width (the page box and its border), and the font scales with that width over 820 px.
+ *  - A box the desktop placed on its blank side page (`side`) has no place here: phones have no side pages, and
+ *    showing it on the PDF page would put it where it was not written. It is never drawn and never edited.
  */
 
 /** A box's place on the sheet: top-left corner, width and font size in sheet px. [pageWidth] is what width is a fraction of. */
@@ -38,8 +43,12 @@ class NoteTextFieldSurface private constructor(
     /** Height over width of the sheet, the basis a new or moved box on a Markdown sheet records; null on a PDF. */
     val sheetAspect: Double? get() = if (pdf) null else noteTextFieldSheetAspect(sourceWidth, sourceHeight)
 
-    /** Where [field] is drawn; null for a PDF box whose page is not laid out (the desktop does not show it either). */
+    /**
+     * Where [field] is drawn; null for a box on a desktop side page, and for a PDF box whose page is not laid out
+     * (the desktop does not show it either).
+     */
     fun box(field: NoteTextField): NoteTextFieldBox? {
+        if (field.side) return null
         if (pdf) {
             val rect = byPage[field.page] ?: return null
             val pageWidth = rect.width + 2 * border
@@ -123,6 +132,7 @@ fun noteTextFieldPointFromRects(rects: List<NoteTextFieldPageRect>, x: Double, y
 
 /** Desktop `noteTextFieldGrab`. */
 fun noteTextFieldGrab(rects: List<NoteTextFieldPageRect>, field: NoteTextField, x: Double, y: Double): NoteTextFieldGrab? {
+    if (field.side) return null
     val own = rects.firstOrNull { it.page == field.page && it.width > 0 && it.height > 0 }
     if (own != null) return NoteTextFieldGrab((x - own.left) / own.width - field.x, (y - own.top) / own.height - field.y, field.width)
     val point = noteTextFieldPointFromRects(rects, x, y) ?: return null
@@ -150,3 +160,28 @@ fun noteTextFieldMoveTarget(rects: List<NoteTextFieldPageRect>, grab: NoteTextFi
 /** True when two boxes differ in anything drawn or edited (not just their stamp); see [sameNoteTextFieldContent]. */
 fun noteTextFieldsDiffer(left: List<NoteTextField>, right: List<NoteTextField>): Boolean =
     left.size != right.size || left.zip(right).any { (a, b) -> a.id != b.id || !sameNoteTextFieldContent(a, b) }
+
+/** Boxes the desktop placed on its blank side pages: kept as they are, shown and edited only on a computer. */
+fun noteTextFieldsOnSidePages(fields: List<NoteTextField>): Int = fields.count { it.side }
+
+/**
+ * Puts back the stored JSON of every box in [payload]'s `textFields` that a save wrote unchanged: an item whose box
+ * (as read) equals one stored in [sources] (the file on disk, the note as read) is replaced by that stored item, so
+ * keys this client does not know and the stored number spelling survive. Boxes on desktop side pages, which this
+ * client never edits, therefore stay byte for byte as the desktop wrote them.
+ */
+fun keepStoredTextFieldItems(payload: JsonValue.Obj, vararg sources: JsonValue.Arr?) {
+    val written = payload.array("textFields") ?: return
+    val stored = HashMap<String, Pair<NoteTextField, JsonValue>>()
+    for (source in sources) for (item in source?.items.orEmpty()) {
+        val field = parseNoteTextFields(JsonValue.Arr(mutableListOf(item))).singleOrNull() ?: continue
+        if (field.id !in stored) stored[field.id] = field to item
+    }
+    if (stored.isEmpty()) return
+    val items = written.items.map { item ->
+        val field = parseNoteTextFields(JsonValue.Arr(mutableListOf(item))).singleOrNull() ?: return@map item
+        val match = stored[field.id]
+        if (match != null && match.first == field) match.second.deepCopy() else item
+    }
+    payload.put("textFields", JsonValue.Arr(items.toMutableList()))
+}

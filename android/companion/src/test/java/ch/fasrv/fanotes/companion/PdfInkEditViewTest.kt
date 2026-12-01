@@ -293,4 +293,32 @@ class PdfInkEditViewTest {
         val copies = fixture.vault.listFiles()!!.map { it.name }.filter { it.contains("Konflikt") || it.contains("onflict") }
         assertTrue("conflict copy: $copies", copies.any { it.endsWith(".pdf") } && copies.any { it.endsWith(".famd") })
     }
+
+    @Test
+    fun boxesOnDesktopSidePagesAreDrawnNowhere() {
+        val setup = setup(2)
+        val side = NoteTextField("tf-side", 1, 0.2, 0.3, 0.5, "Zusatzseite", 24, color = "#c62f4a", bold = true, side = true)
+        fun blank(bitmap: Bitmap) = (0 until bitmap.width step 4).all { x -> (0 until bitmap.height step 4).all { y -> bitmap.getPixel(x, y) == 0 } }
+        // The reader's page bitmap.
+        val pageBitmap = Bitmap.createBitmap(400, (400 * a4).toInt(), Bitmap.Config.ARGB_8888)
+        drawTextBoxesOnPdfPage(pageBitmap, PdfPageBoxes(setup.pages[0], setup.border, listOf(side)))
+        assertTrue("reader drew a side-page box", blank(pageBitmap))
+        // The handwriting preview of a Markdown sheet.
+        val preview = runBlocking { rasterizeInkPage(newInkDocument("Notiz", "dots", "").copy(sourceWidth = 900.0, sourceHeight = 1200.0), 300, boxes = listOf(side)) }!!
+        assertTrue("preview drew a side-page box", blank(preview))
+        // The editor: not drawn, not hit, so it cannot be opened, moved or resized.
+        val view = pdfView(setup, 0)
+        val host = Boxes(NoteTextFieldSurface.pdf(setup.pages, setup.document.sourceWidth, setup.document.sourceHeight, setup.border))
+        val payload = JsonValue.Obj().also { it.put("textFields", ch.fasrv.fanotes.desk.noteTextFieldsJson(listOf(side))) }
+        val sideHost = object : TextBoxHost by host {
+            val editor = NoteTextFieldEditor(payload)
+            override val textFields: List<NoteTextField> get() = editor.fields
+        }
+        view.textHost = sideHost
+        val (x, y) = setup.pages[0].sheetPoint(0.25, 0.32)
+        assertNull(view.textBoxes.hit(x, y, 1f, 10.0))
+        val canvas = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        view.textBoxes.draw(Canvas(canvas), 1f, 0f, 0f, 2000f, 3000f, 0xFF2563C9.toInt())
+        assertTrue("editor drew a side-page box", blank(canvas))
+    }
 }

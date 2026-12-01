@@ -69,7 +69,7 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
     val lines by produceState<List<DetailsReadingLine>>(emptyList(), editor.markdown) {
         value = withContext(Dispatchers.Default) { aiPreviewReading(editor.markdown) }
     }
-    val boxes = editor.textFields.filter { it.text.isNotBlank() }
+    val boxes = editor.textFields.filter { it.text.isNotBlank() && !it.side }
     val handwriting = editor.document?.takeIf { it.strokes.isNotEmpty() || boxes.isNotEmpty() }
     Box(Modifier.fillMaxSize().textPinchZoom({ textZoom }, { textZoom = it }) { saveReaderTextZoom(context, textZoom) }) {
         SelectionContainer {

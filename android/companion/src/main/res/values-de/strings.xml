@@ -1751,4 +1751,8 @@
     <string name="highlight_green">Hellgrün</string>
     <string name="highlight_pink">Rosa</string>
     <string name="highlight_blue">Hellblau</string>
+    <plurals name="text_boxes_on_side_pages">
+        <item quantity="one">%d Textfeld auf Zusatzseiten (nur am Computer)</item>
+        <item quantity="other">%d Textfelder auf Zusatzseiten (nur am Computer)</item>
+    </plurals>
 </resources>

@@ -493,7 +493,8 @@ fun PdfReaderContent(
     var sizesVersion by remember(source.id) { mutableIntStateOf(0) }
     LaunchedEffect(source.id) { if (!source.aspectsComplete) source.loadAllAspects { sizesVersion += 1 } }
     val sizesComplete = sizesVersion >= 0 && source.aspectsComplete
-    val shownFields = remember(textFields) { textFields.filter { it.text.isNotBlank() } }
+    // Boxes on the desktop's blank side pages are not on these pages: never drawn here.
+    val shownFields = remember(textFields) { textFields.filter { it.text.isNotBlank() && !it.side } }
     val layout = remember(source.id, sizesVersion, ink?.updatedAt, ink?.strokes?.size, ink?.sourceWidth, ink?.sourceHeight, frameKey, payload != null, shownFields.isNotEmpty()) {
         val base = pdfReaderLayout(source, ink.takeIf { sizesComplete }, payload)
         if (shownFields.isEmpty() || !sizesComplete) base else {

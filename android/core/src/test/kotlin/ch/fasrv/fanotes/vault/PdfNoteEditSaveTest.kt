@@ -14,6 +14,8 @@ import ch.fasrv.fanotes.ink.pdfLayoutPin
 import ch.fasrv.fanotes.ink.preparePdfInkEdit
 import ch.fasrv.fanotes.ink.sheetPoint
 import ch.fasrv.fanotes.json.jsonNumber
+import ch.fasrv.fanotes.json.stringify
+import kotlin.test.assertFalse
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
@@ -140,5 +142,39 @@ class PdfNoteEditSaveTest {
         val stored = parseNoteTextFields(saved.payload.array("textFields"))
         assertEquals(setOf("von dort", "von hier"), stored.map { it.text }.toSet())
         assertEquals(stored, parseNoteTextFields(store.readNote("Skript.pdf").payload.array("textFields")))
+    }
+
+    @Test
+    fun aSaveAfterEditingOtherBoxesKeepsSidePageBoxesByteForByte() {
+        val (_, store) = vault()
+        // The desktop wrote a box on a blank side page, with a key this client does not know.
+        val sideJson = """{"id":"tf-side","page":2,"x":0.125,"y":0.5,"width":0.3,"fontSize":18,"text":"Zusatz","updatedAt":1700000000000,"side":true,"futureKey":{"a":[1,2]}}"""
+        val (blank, setup0, session0) = edit(store)
+        draw(session0, setup0, 0, 0.2, 0.2)
+        store.save(blank, session0.document, blank.markdown, now, payloadPatch = { it.put("textFields", ch.fasrv.fanotes.json.parseJson("[$sideJson]")) })
+        fun storedSide(): String = store.readNote("Skript.pdf").payload.array("textFields")!!.items
+            .first { (it as ch.fasrv.fanotes.json.JsonValue.Obj).string("id") == "tf-side" }.stringify()
+        val before = storedSide()
+        assertTrue(before.contains("futureKey"))
+
+        // Kanti+ adds, types into and restyles another box, and saves twice (the second save merges with the disk).
+        val (note, setup, session) = edit(store)
+        val boxes = NoteTextFieldEditor(note.payload)
+        val surface = NoteTextFieldSurface.pdf(setup.pages, setup.document.sourceWidth, setup.document.sourceHeight, setup.border)
+        val mine = assertNotNull(boxes.place(surface, 400.0, 1400.0, 16))
+        boxes.setText(mine.id, "Neu")
+        boxes.restyle(mine.id, fontSize = 24, bold = true)
+        assertFalse(boxes.move("tf-side", ch.fasrv.fanotes.desk.NoteLinkPoint(2, 0.5, 0.5), surface))
+        val saved = store.save(note, session.document, note.markdown, now, textFieldBase = boxes.base, guardDisk = true, payloadPatch = boxes::writeInto)
+        boxes.saved(boxes.fields, saved.payload)
+        assertEquals(before, storedSide())
+
+        val (other, _, _) = edit(store)
+        val theirs = NoteTextFieldEditor(other.payload)
+        theirs.setText(mine.id, "Neu von dort")
+        store.save(other, other.document, other.markdown, now, textFieldBase = theirs.base, guardDisk = true, payloadPatch = theirs::writeInto)
+        boxes.setText(mine.id, "Neu von hier")
+        store.save(saved, session.document, saved.markdown, now, textFieldBase = boxes.base, guardDisk = true, payloadPatch = boxes::writeInto)
+        assertEquals(before, storedSide())
     }
 }
