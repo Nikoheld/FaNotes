@@ -28,6 +28,7 @@ import { loadGithubReleases, pickGithubPackage } from './github-release.mjs'
 import { startSystemdWatchdog } from './systemd-notify.mjs'
 import { readBackupStatus } from './backup-status.mjs'
 import { createReleaseCache, createReleaseListStore } from './release-cache.mjs'
+import { FEED_PATH, buildReleaseFeed } from './release-feed.mjs'
 import { readReleaseShare } from './release-list.mjs'
 import { FAVICON_TARGET, clientAddress, createPublicLimiter, publicCacheControl } from './public-http.mjs'
 import {
@@ -329,6 +330,9 @@ const RELEASE_STATE_DIR = resolve(process.env.FANOTES_RELEASE_STATE_DIR || ANALY
 const releaseCache = createReleaseCache(discoverReleases, 5 * 60 * 1000, Date.now, {
   persist: createReleaseListStore(RELEASE_STATE_DIR, { fs, join }),
 })
+
+// The updater's release list: one GitHub lookup per TTL for every client, the last good list kept while GitHub fails.
+const releaseFeedCache = createReleaseCache(async () => buildReleaseFeed(await loadGithubReleases()), 5 * 60 * 1000, Date.now)
 
 const discoverRelease = async () => {
   const { linux, windows } = await releaseCache.get()
@@ -732,6 +736,21 @@ const server = createServer(async (request, response) => {
     }
     if (url.pathname === '/api/v1/analytics/summary') {
       json(response, 200, await analytics.summary(), {}, false)
+      return
+    }
+    if (url.pathname === FEED_PATH) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        json(response, 405, { error: 'Methode nicht erlaubt.' }, { Allow: 'GET, HEAD' }, false)
+        return
+      }
+      let feed
+      try {
+        feed = await releaseFeedCache.get('github-feed')
+      } catch {
+        json(response, 503, { error: 'Die Release-Liste ist vorübergehend nicht verfügbar.' }, {}, false)
+        return
+      }
+      json(response, 200, feed, { 'Cache-Control': 'public, max-age=60' }, false)
       return
     }
     const updatePlatform = url.pathname === '/api/v1/updates/linux-x64'
