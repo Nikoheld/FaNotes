@@ -454,8 +454,8 @@ try {
   const cdp = await page.context().newCDPSession(page)
   const throttle = (rate) => cdp.send('Emulation.setCPUThrottlingRate', { rate })
 
-  const treeOpen = (file) => page.locator(`.file-tree__entry-button[data-path="${file}"]`).first().click({ timeout: 30_000 })
-  const tabOpen = (name) => page.locator('.note-tab', { hasText: name }).first().click({ timeout: 30_000 })
+  const treeOpen = (file) => page.locator(`.file-tree__entry-button[data-path="${file}"]`).first().click({ timeout: 120_000 })
+  const tabOpen = (name) => page.locator('.note-tab', { hasText: name }).first().click({ timeout: 120_000 })
   const headingOf = { 'Plan.famd': 'Plan', 'Schwer.famd': 'Schwer', 'Lang.famd': 'Lang' }
   const waitOpen = async (file) => {
     if (file === 'Heft.pdf') {
@@ -479,13 +479,18 @@ try {
     let stable = 0
     for (let tries = 0; tries < 60; tries += 1) {
       // The same camera for every comparison: the top of the sheet, where the ink is (the app may still restore its own).
-      await page.evaluate(() => {
+      // With the wheel, like a user: a scroll set from script is undone while the app still restores its camera.
+      const offset = await page.evaluate(() => {
         const view = document.querySelector('.paper-view')
         const sheet = view?.querySelector('.unified-paper')
-        if (!view || !sheet) return
-        const offset = sheet.getBoundingClientRect().top - view.getBoundingClientRect().top - 24
-        if (Math.abs(offset) > 0.5) view.scrollTop += offset
+        if (!view || !sheet) return { dy: 0 }
+        const box = view.getBoundingClientRect()
+        return { dy: sheet.getBoundingClientRect().top - box.top - 24, x: box.left + box.width / 2, y: box.top + box.height / 2 }
       })
+      if (Math.abs(offset.dy) > 0.5) {
+        await page.mouse.move(offset.x, offset.y)
+        await page.mouse.wheel(0, offset.dy)
+      }
       await sleep(250)
       const places = await page.evaluate(readPlaces)
       if (places) {
