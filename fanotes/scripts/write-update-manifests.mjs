@@ -125,7 +125,10 @@ const main = () => {
     delta: null,
     websiteUrl,
   }
-  entry(directory, version, `FaNotes-${version}-android.apk`, sums)
+  // The Android build publishes the sideload APK and the Play App Bundle together; one without the other is a broken build.
+  if (entry(directory, version, `FaNotes-${version}-android.apk`, sums)) {
+    requireEntry(directory, version, `FaNotes-${version}-android.aab`, sums, 'Android App Bundle')
+  }
   entry(directory, version, `Kanti-Plus-${version}-android.apk`, sums)
   entry(directory, version, `Kanti-Plus-${version}-android.aab`, sums)
   entry(directory, version, `Kanti-Plus-${version}-native-debug-symbols.zip`, sums)

@@ -62,6 +62,7 @@ const manifestFor = (version, platform) => sign({
 })
 const manifestName = (version, platform) => `FaNotes-update-${platform}-x64${/-beta\./u.test(version) ? '-beta' : ''}.json`
 
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
 const makeWorld = ({ versions, latestTag, tamper = {} }) => {
   const files = new Map()
   const releases = versions.map((version) => {
@@ -74,6 +75,20 @@ const makeWorld = ({ versions, latestTag, tamper = {} }) => {
       for (const file of Object.values(manifest.packages)) files.set(file.url, tamper.shortFile === file.fileName ? SIZE - 1 : SIZE)
       return { name, browser_download_url: url }
     })
+    // Android: the sideload APK and the Play bundle, from this release or reused from an older beta.
+    const androidVersion = tamper.androidFrom?.[version] ?? version
+    const sums = []
+    for (const name of [`FaNotes-${androidVersion}-android.apk`, `FaNotes-${androidVersion}-android.aab`]) {
+      if (tamper.dropAsset === name) continue
+      const bytes = Buffer.from(`${name} bytes`)
+      const url = githubReleaseAssetUrl(version, name)
+      files.set(url, tamper.corrupt === name ? Buffer.from(`${name} other bytes`) : bytes)
+      if (tamper.unlisted !== name) sums.push(`${sha256(bytes)}  ${name}`)
+      assets.push({ name, browser_download_url: url })
+    }
+    const sumsUrl = githubReleaseAssetUrl(version, 'SHA256SUMS')
+    files.set(sumsUrl, `${sums.join('\n')}\n`)
+    assets.push({ name: 'SHA256SUMS', browser_download_url: sumsUrl })
     return { tag_name: `v${version}`, draft: false, prerelease: /-beta\./u.test(version), assets }
   })
   const fetchImpl = async (input, options = {}) => {
@@ -82,7 +97,7 @@ const makeWorld = ({ versions, latestTag, tamper = {} }) => {
     if (url.endsWith('/releases/latest')) return latestTag ? Response.json({ tag_name: latestTag }) : new Response('{}', { status: 404 })
     const file = files.get(url)
     if (file === undefined) return new Response('missing', { status: 404 })
-    if (typeof file === 'string') return new Response(file)
+    if (typeof file === 'string' || Buffer.isBuffer(file)) return new Response(file)
     return new Response(new Uint8Array(1), { status: 206, headers: { 'content-range': `bytes 0-0/${file}` } })
   }
   return fetchImpl
@@ -103,5 +118,19 @@ const noLatest = await verify('2026.12.1', makeWorld({ versions: ['2026.12.1'], 
 assert.ok(noLatest.some((line) => /releases\/latest/u.test(line)), 'A missing /releases/latest fails the gate.')
 // A re-published older stable that is not the highest: it is fine only while Latest stays on the highest.
 assert.deepEqual(await verify('2026.11.9', makeWorld({ versions: ['2026.11.9', '2026.12.1'], latestTag: 'v2026.12.1' })).then((lines) => lines.filter((line) => !/would not pick/u.test(line))), [])
+// The Android App Bundle sits next to the APK and matches SHA256SUMS; a reused beta build carries the older names.
+const androidOk = makeWorld({ versions: ['2026.12.1'], latestTag: 'v2026.12.1' })
+assert.deepEqual(await verify('2026.12.1', androidOk), [])
+assert.deepEqual(await verify('2026.12.2-beta.2', makeWorld({ versions: ['2026.12.1', '2026.12.2-beta.2'], latestTag: 'v2026.12.1', tamper: { androidFrom: { '2026.12.2-beta.2': '2026.12.2-beta.1' } } })), [], 'A reused Android build is checked under its own names.')
+const noBundle = await verify('2026.12.1', makeWorld({ versions: ['2026.12.1'], latestTag: 'v2026.12.1', tamper: { dropAsset: 'FaNotes-2026.12.1-android.aab' } }))
+assert.ok(noBundle.some((line) => /App Bundle FaNotes-2026\.12\.1-android\.aab is missing/u.test(line)), 'A missing .aab fails the gate.')
+const badBundle = await verify('2026.12.1', makeWorld({ versions: ['2026.12.1'], latestTag: 'v2026.12.1', tamper: { corrupt: 'FaNotes-2026.12.1-android.aab' } }))
+assert.ok(badBundle.some((line) => /android\.aab on GitHub has SHA-256/u.test(line)), 'An .aab that does not match SHA256SUMS fails the gate.')
+const unlistedBundle = await verify('2026.12.1', makeWorld({ versions: ['2026.12.1'], latestTag: 'v2026.12.1', tamper: { unlisted: 'FaNotes-2026.12.1-android.aab' } }))
+assert.ok(unlistedBundle.some((line) => /android\.aab is not listed in SHA256SUMS/u.test(line)), 'An .aab missing from SHA256SUMS fails the gate.')
+const badApk = await verify('2026.12.1', makeWorld({ versions: ['2026.12.1'], latestTag: 'v2026.12.1', tamper: { corrupt: 'FaNotes-2026.12.1-android.apk' } }))
+assert.ok(badApk.some((line) => /android\.apk on GitHub has SHA-256/u.test(line)), 'An APK that does not match SHA256SUMS fails the gate.')
+const noApk = await verify('2026.12.1', makeWorld({ versions: ['2026.12.1'], latestTag: 'v2026.12.1', tamper: { dropAsset: 'FaNotes-2026.12.1-android.apk' } }))
+assert.ok(noApk.some((line) => /no FaNotes Android APK/u.test(line)), 'A release without the Android build fails the gate.')
 
-console.log('Release publishing gates ok: Latest flag only for the highest stable; post-publish gate checks release state, signatures, sizes, picker and /releases/latest.')
+console.log('Release publishing gates ok: Latest flag only for the highest stable; post-publish gate checks release state, signatures, sizes, picker, /releases/latest and the Android APK + App Bundle checksums.')

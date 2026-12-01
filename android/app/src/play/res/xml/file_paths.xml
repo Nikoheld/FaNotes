@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Play build's FileProvider paths: src/main/res/xml/file_paths.xml without "updates/", which only the
+     sideload updater uses to hand the downloaded APK to the installer. Keep the other paths in step with main. -->
+<paths>
+    <cache-path name="study-camera" path="study-camera/" />
+</paths>

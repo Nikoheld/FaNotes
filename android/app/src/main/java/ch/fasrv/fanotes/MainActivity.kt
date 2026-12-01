@@ -713,7 +713,7 @@ fun FaNotesScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (desk["update-check"] != "off") model.checkUpdate()
+        model.checkUpdateOnStart(desk)
     }
 
     // New files from outside: look again on resume and every 60 s while the app is in front (slow
@@ -1606,31 +1606,7 @@ fun FaNotesScreen(
             onDismiss = { firstRun = false; model.updateDesk("welcomed", "yes") },
         )
     }
-    val updateOffer by model.updateOffer.collectAsStateWithLifecycle()
-    val updateBusy by model.updateBusy.collectAsStateWithLifecycle()
-    val updateLabel by model.updateLabel.collectAsStateWithLifecycle()
-    val offered = updateOffer
-    if (offered != null) {
-        AlertDialog(
-            onDismissRequest = { model.clearUpdateOffer() },
-            title = { Text("FaNotes ${offered.version}") },
-            text = {
-                Text(
-                    updateLabel.ifBlank { ui("Eine neuere Version liegt auf GitHub bereit.") },
-                    fontSize = 14.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !updateBusy,
-                    onClick = { model.downloadAndroidUpdate { file -> installAndroidApk(context, file) } },
-                ) { Text(ui(if (updateBusy) "Lädt…" else "Installieren")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { model.clearUpdateOffer() }, enabled = !updateBusy) { Text(ui("Später")) }
-            },
-        )
-    }
+    UpdateOfferDialog(model)
     if (syncOpen && sync.account == null) {
         SyncDialog(model) { syncOpen = false }
     }

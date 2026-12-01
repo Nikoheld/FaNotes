@@ -328,16 +328,43 @@ jobs:
           printf '%s' "$FANOTES_ANDROID_KEYSTORE_B64" | base64 -d > "$keystore"
           export FANOTES_ANDROID_KEYSTORE="$keystore"
           version="$(node -p "require('../fanotes/package.json').version")"
+          # The versionCode comes from the version (android/README.md, "Version codes"), for both builds.
+          version_code="$(node ../fanotes/scripts/android-version-code.mjs "$version")"
           source "$RUNNER_TEMP/retry-network.sh"
-          retry_network ./gradlew :core:test :app:assembleRelease -Pfanotes.version="$version" --stacktrace
-          apk="app/build/outputs/apk/release/app-release.apk"
+          # github: the sideload APK with the in-app updater. play: the App Bundle for Google Play.
+          retry_network ./gradlew :core:test :app:assembleGithubRelease :app:bundlePlayRelease -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace
+          apk="app/build/outputs/apk/github/release/app-github-release.apk"
+          aab="app/build/outputs/bundle/playRelease/app-play-release.aab"
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --min-sdk-version 29 "$apk"
+          badging="$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" | sed -n '1p')"
+          case "$badging" in
+            *"name='ch.fasrv.fanotes' versionCode='${version_code}' versionName='${version}' "*) ;;
+            *) echo "The FaNotes APK must be ch.fasrv.fanotes, versionCode ${version_code}, versionName ${version}." >&2; exit 1 ;;
+          esac
+          # The bundle carries the release key's signature: Play App Signing uses it as the upload key.
+          jarsigner -verify "$aab" > "$RUNNER_TEMP/aab-verify.txt"
+          grep -q '^jar verified\.' "$RUNNER_TEMP/aab-verify.txt" || { echo "The App Bundle is not signed." >&2; exit 1; }
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > "$RUNNER_TEMP/apk-certs.txt"
+          keytool -printcert -jarfile "$aab" > "$RUNNER_TEMP/aab-certs.txt"
+          apk_cert="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$RUNNER_TEMP/apk-certs.txt" | tr -d ':' | tr 'A-F' 'a-f')"
+          aab_cert="$(sed -n 's/^[[:space:]]*SHA256: //p' "$RUNNER_TEMP/aab-certs.txt" | tr -d ':' | tr 'A-F' 'a-f')"
+          if [ -z "$apk_cert" ] || [ "$apk_cert" != "$aab_cert" ]; then
+            echo "The APK and the App Bundle must be signed with the same FaNotes release key." >&2
+            exit 1
+          fi
+          node ../fanotes/scripts/check-android-play-bundle.mjs --aab "$aab" \
+            --manifest app/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml \
+            --github-manifest app/build/intermediates/merged_manifest/githubRelease/processGithubReleaseMainManifest/AndroidManifest.xml \
+            --version "$version" --version-code "$version_code"
           cp "$apk" "FaNotes-${version}-android.apk"
+          cp "$aab" "FaNotes-${version}-android.aab"
       - uses: actions/upload-artifact@v6
         with:
           name: android
           if-no-files-found: error
-          path: android/FaNotes-*-android.apk
+          path: |
+            android/FaNotes-*-android.apk
+            android/FaNotes-*-android.aab
 
   android-companion:
     needs: platform-plan
@@ -580,8 +607,9 @@ jobs:
     # Read-only gate after publishing: a release users cannot update to must
     # fail this workflow loudly instead of going unnoticed. It checks the
     # manifests (signed with the baked-in key), package sizes on GitHub, that
-    # the updater would pick the release, and that /releases/latest is the
-    # highest published stable.
+    # the updater would pick the release, that /releases/latest is the
+    # highest published stable, and that the Android APK and App Bundle (.aab)
+    # are both published and match SHA256SUMS.
     needs: publish
     if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04
@@ -597,7 +625,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
-      - name: Verify manifests, signatures, sizes and the Latest release
+      - name: Verify manifests, signatures, sizes, Android checksums and the Latest release
         env:
           GH_TOKEN: ${{ github.token }}
         run: node fanotes/scripts/verify-published-release.mjs --version "${RELEASE_VERSION#v}" --attempts 4

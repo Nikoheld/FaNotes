@@ -4,6 +4,12 @@ plugins {
 }
 
 val fanotesVersion = providers.gradleProperty("fanotes.version").orElse("2026.12.1-beta.1")
+// Release builds pass the code that fanotes/scripts/android-version-code.mjs derives from fanotes.version
+// (formula in android/README.md, "Version codes"). Without it the build uses the committed versionCode below,
+// which set-version.mjs writes from the same formula for the default version above.
+val fanotesVersionCode = providers.gradleProperty("fanotes.versionCode").map { it.toInt() }
+// The first published code of this app (2026.12.1-beta.1): Android and Play never accept a lower one.
+val minimumVersionCode = 51100051
 
 android {
     namespace = "ch.fasrv.fanotes"
@@ -14,7 +20,25 @@ android {
         minSdk = 29
         targetSdk = 36
         versionCode = 51100051
+        fanotesVersionCode.orNull?.let { versionCode = it }
         versionName = fanotesVersion.get()
+        check(versionCode!! >= minimumVersionCode) { "versionCode $versionCode is below $minimumVersionCode, the first published FaNotes code." }
+    }
+
+    // Two builds of the same app (same applicationId, signing key and versionCode):
+    // - github: the sideload APK on GitHub releases, with the in-app updater (src/github).
+    // - play: the App Bundle for Google Play. Play updates it, so it has no updater, no APK download or
+    //   install code and no REQUEST_INSTALL_PACKAGES (src/play).
+    // Sync, storage and the editor live in src/main and are the same in both.
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            isDefault = true
+        }
+        create("play") {
+            dimension = "distribution"
+        }
     }
 
     val keystorePath = providers.environmentVariable("FANOTES_ANDROID_KEYSTORE")
@@ -47,7 +71,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            signingConfig = signingConfigs.getByName("release")
+            // Unsigned without the keystore (pull request CI, local checks): AGP refuses to bundle with an empty signing
+            // config. The release workflow always has the keystore and verifies both signatures.
+            if (!keystorePath.orNull.isNullOrBlank()) signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -86,6 +112,19 @@ android {
         }
     }
 }
+
+androidComponents {
+    // The OneNote importer's arm64 executables (libone2html.so, lib7za.so) are linked for 4 KB pages; Play rejects
+    // native code that is not 16 KB aligned for apps targeting Android 15+. The Play build leaves them out until they
+    // are relinked with -z max-page-size=16384; its OneNote import then reports the missing tool, as for a broken install.
+    onVariants(selector().withFlavor("distribution" to "play")) { variant ->
+        variant.packaging.jniLibs.excludes.addAll("**/libone2html.so", "**/lib7za.so")
+    }
+}
+
+// Flavor-free names that scripts and docs use (`:app:compileDebugKotlin` in scripts/request-worker) still compile
+// both builds.
+tasks.register("compileDebugKotlin") { dependsOn("compileGithubDebugKotlin", "compilePlayDebugKotlin") }
 
 // android-all-instrumented jars the Robolectric tests need, as in :companion: 14 (@Config(sdk = [34])) and 15 (the
 // target SDK, capped to 35, which Robolectric loads the app package with). One configuration per jar: all versions

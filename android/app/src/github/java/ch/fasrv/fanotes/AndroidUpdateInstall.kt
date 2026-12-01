@@ -1,5 +1,7 @@
 package ch.fasrv.fanotes
 
+// Sideload build only (src/github): the Play build has no APK download or install code.
+
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -9,11 +11,6 @@ import androidx.core.content.FileProvider
 import ch.fasrv.fanotes.desk.AndroidUpdate
 import ch.fasrv.fanotes.desk.androidApkDownloadUrl
 import java.io.File
-
-fun installedAppVersion(context: Context): String = runCatching {
-    @Suppress("DEPRECATION")
-    context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty()
-}.getOrDefault("")
 
 /** Saves the release APK under the app cache. The URL is the canonical GitHub asset, not the API link. */
 fun downloadAndroidApk(context: Context, offer: AndroidUpdate): File {

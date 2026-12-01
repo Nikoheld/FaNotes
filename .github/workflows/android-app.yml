@@ -1,0 +1,105 @@
+name: Android app
+
+# The FaNotes tablet app (android/app, ch.fasrv.fanotes): the core and sync tests, both builds
+# (the GitHub sideload APK and the Google Play App Bundle, unsigned here), the Play bundle checks
+# and the versionCode unit test. Release signing and publishing only happen in release.yml.
+# Kanti+ (android/companion) has its own workflow.
+on:
+  pull_request:
+    paths:
+      - 'android/app/**'
+      - 'android/core/**'
+      - 'android/build.gradle.kts'
+      - 'android/settings.gradle.kts'
+      - 'android/gradle.properties'
+      - 'android/gradle/**'
+      - 'fanotes/scripts/android-version-code.mjs'
+      - 'fanotes/scripts/set-version.mjs'
+      - 'fanotes/scripts/check-android-version-code.mjs'
+      - 'fanotes/scripts/check-android-play-bundle.mjs'
+      - 'fanotes/scripts/write-update-manifests.mjs'
+      - 'fanotes/scripts/beta-platform-assets.mjs'
+      - 'fanotes/scripts/verify-published-release.mjs'
+      - 'fanotes/scripts/check-release-publish.mjs'
+      - '.github/workflows/android-app.yml'
+      - '.github/workflows/release.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: android-app-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    name: versionCode and release asset checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - name: versionCode formula (unit test)
+        run: |
+          node fanotes/scripts/check-android-version-code.mjs
+          node fanotes/scripts/android-version-code.mjs --self-test
+      - name: Play bundle checks, update manifests and the post-publish gate (synthetic data)
+        run: |
+          node fanotes/scripts/check-android-play-bundle.mjs --self-test
+          node fanotes/scripts/write-update-manifests.mjs --self-test
+          node fanotes/scripts/check-release-publish.mjs
+
+  build:
+    name: Test and build both flavors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+      - name: Install Android SDK
+        run: |
+          set -euo pipefail
+          sdk_root="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk_root/cmdline-tools"
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 20 -o "$RUNNER_TEMP/cmdline.zip" https://dl.google.com/android/repository/commandlinetools-linux-14742923_latest.zip
+          unzip -q "$RUNNER_TEMP/cmdline.zip" -d "$sdk_root/cmdline-tools"
+          mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          # sdkmanager closes the license pipe early. pipefail would turn that into a failed job.
+          set +o pipefail
+          yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
+          set -o pipefail
+          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "platforms;android-37.0" "build-tools;36.0.0"
+      - name: Core and sync tests, GitHub APK and Play bundle (release, unsigned)
+        working-directory: android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          version="$(node -p "require('../fanotes/package.json').version")"
+          version_code="$(node ../fanotes/scripts/android-version-code.mjs "$version")"
+          ./gradlew :core:test :app:assembleGithubRelease :app:bundlePlayRelease -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace
+          apk="app/build/outputs/apk/github/release/app-github-release-unsigned.apk"
+          aab="app/build/outputs/bundle/playRelease/app-play-release.aab"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          case "$(sed -n '1p' "$RUNNER_TEMP/badging.txt")" in
+            *"name='ch.fasrv.fanotes' versionCode='${version_code}' versionName='${version}' "*) ;;
+            *) echo "The GitHub APK must be ch.fasrv.fanotes, versionCode ${version_code}, versionName ${version}." >&2; exit 1 ;;
+          esac
+          grep -q "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" "$RUNNER_TEMP/badging.txt" || { echo "The GitHub APK lost its updater permission." >&2; exit 1; }
+          node ../fanotes/scripts/check-android-play-bundle.mjs --aab "$aab" \
+            --manifest app/build/intermediates/merged_manifest/playRelease/processPlayReleaseMainManifest/AndroidManifest.xml \
+            --github-manifest app/build/intermediates/merged_manifest/githubRelease/processGithubReleaseMainManifest/AndroidManifest.xml \
+            --version "$version" --version-code "$version_code"
