@@ -230,11 +230,15 @@ const readJsonBody = async (request) => {
     chunks.push(chunk)
   }
   if (!chunks.length) return {}
+  let parsed
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch {
     fail(400, 'Ungültiges JSON.')
   }
+  // `null`, a number or an array would crash the handlers below with a TypeError.
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(400, 'Ungültiges JSON.')
+  return parsed
 }
 
 const extractSecret = (request) => {
@@ -449,6 +453,9 @@ export const handleHomeworkRequest = async (request, response, url) => {
     }
 
     if (request.method === 'DELETE') {
+      // Each wrong guess costs a scrypt run: limit per client and per channel (a channel id is a capability).
+      rateLimit(`hw-del-channel:${clientAddress(request)}`, 20, 60_000)
+      rateLimit(`hw-del-chan:${channelId}`, 60, 60_000)
       assertPublishOrigin(request)
       const existing = await readRecord(channelId)
       if (existing && !(await matchesHomeworkRecord(existing, collectPublishSecrets(request, {})))) {

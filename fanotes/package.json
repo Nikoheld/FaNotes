@@ -215,6 +215,7 @@
     "check:i18n-translate": "node scripts/check-i18n-translate.mjs",
     "check:i18n-catalog": "node scripts/check-i18n-catalog.mjs",
     "check:i18n-mixed": "node scripts/check-i18n-mixed.mjs",
+    "check:i18n-user-content": "node scripts/check-i18n-user-content.mjs",
     "i18n:sort": "node scripts/sort-i18n.cjs",
     "check:fast": "node scripts/run-fast-checks.mjs",
     "check:qol-shell": "node scripts/check-qol-shell.mjs",

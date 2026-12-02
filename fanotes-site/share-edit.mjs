@@ -269,6 +269,32 @@ export const mergeShareNotes = (base, current, incoming) => {
   })
 }
 
+const isPlain = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * Check the shape of the notes a guest sends with an edit and return them ready to merge, or null when the shape
+ * is wrong (the route answers 400). A field the guest left out means "not changed", so it takes the base note's
+ * value instead of reading as an empty text (which would wipe the note).
+ */
+export const cleanIncomingShareNotes = (notes, base) => {
+  if (!Array.isArray(notes)) return null
+  const cleaned = []
+  for (const note of notes) {
+    if (!isPlain(note) || typeof note.path !== 'string' || !note.path) return null
+    if (note.title !== undefined && typeof note.title !== 'string') return null
+    if (note.content !== undefined && typeof note.content !== 'string') return null
+    if (note.ink !== undefined && (!isPlain(note.ink) || (note.ink.strokes !== undefined && !Array.isArray(note.ink.strokes)) || (note.ink.sections !== undefined && !Array.isArray(note.ink.sections)))) return null
+    if (note.textFields !== undefined && !Array.isArray(note.textFields)) return null
+    const before = byPath(base, note.path)
+    cleaned.push({
+      ...note,
+      title: note.title ?? before?.title ?? '',
+      content: note.content ?? before?.content ?? '',
+    })
+  }
+  return cleaned
+}
+
 export const sanitizeSharePersonName = (value) => {
   if (typeof value !== 'string') return ''
   return value.replace(/[\u0000-\u001f\u007f]/gu, '').trim().slice(0, 80)

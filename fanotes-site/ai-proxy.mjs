@@ -5,8 +5,11 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024
 const MAX_PROVIDER_BYTES = 8 * 1024 * 1024
 const WINDOW_MS = 5 * 60_000
 const MAX_REQUESTS_PER_WINDOW = 24
-const MAX_ACTIVE_REQUESTS = 8
+const MAX_ACTIVE_REQUESTS = 16
+// One client must not hold every slot: a few slow streams from one address leave the rest free for others.
+const MAX_ACTIVE_PER_CLIENT = 3
 const buckets = new Map()
+const activeByClient = new Map()
 let activeRequests = 0
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -32,7 +35,7 @@ const consumeRateLimit = (request) => {
   bucket.count += 1
   buckets.set(key, bucket)
   if (buckets.size > 2000) for (const [address, value] of buckets) if (now - value.startedAt >= WINDOW_MS) buckets.delete(address)
-  return bucket.count <= MAX_REQUESTS_PER_WINDOW && activeRequests < MAX_ACTIVE_REQUESTS
+  return bucket.count <= MAX_REQUESTS_PER_WINDOW && activeRequests < MAX_ACTIVE_REQUESTS && (activeByClient.get(key) ?? 0) < MAX_ACTIVE_PER_CLIENT
 }
 
 const readJson = async (request) => {
@@ -53,7 +56,10 @@ const cleanString = (value, max, label, required = true) => {
 
 const connection = (body) => {
   if (!isObject(body) || !PROVIDERS.has(body.provider)) throw Object.assign(new Error('Dieser Cloud-Anbieter wird nicht unterstützt.'), { status: 400 })
-  return { provider: body.provider, apiKey: cleanString(body.apiKey, 4096, 'Der API-Schlüssel') }
+  const apiKey = cleanString(body.apiKey, 4096, 'Der API-Schlüssel')
+  // A key is sent as an HTTP header value: a line break or any control character is never part of a real key.
+  if (/[\u0000-\u001f\u007f]/u.test(apiKey)) throw Object.assign(new Error('Der API-Schlüssel ist ungültig.'), { status: 400 })
+  return { provider: body.provider, apiKey }
 }
 
 const providerHeaders = ({ provider, apiKey }) => provider === 'anthropic'
@@ -80,15 +86,26 @@ const providerJson = async (url, provider, options = {}) => {
     let data
     try { data = text ? JSON.parse(text) : null } catch { throw new Error('Der Cloud-Anbieter hat keine gültige JSON-Antwort geliefert.') }
     if (!response.ok) {
-      const detail = typeof data?.error?.message === 'string' ? data.error.message : typeof data?.error === 'string' ? data.error : typeof data?.message === 'string' ? data.message : `HTTP ${response.status}`
+      // The provider's own error text is not passed on (it can echo parts of the request or the key, and it is
+      // not translatable): the client gets a fixed message per status class.
       const label = { openai: 'OpenAI', gemini: 'Gemini', anthropic: 'Anthropic', grok: 'Grok' }[provider.provider] ?? 'Cloud'
-      throw Object.assign(new Error(`${label}: ${detail.slice(0, 700)}`), { status: response.status >= 400 && response.status < 500 ? 400 : 502 })
+      throw Object.assign(new Error(`${label}: ${providerFailureText(response.status)}`), { status: response.status >= 400 && response.status < 500 ? 400 : 502 })
     }
     return data
   } catch (error) {
     if (error?.name === 'AbortError') throw Object.assign(new Error('Der Cloud-Anbieter hat nicht rechtzeitig geantwortet.'), { status: 504 })
     throw error
   } finally { clearTimeout(timeout) }
+}
+
+export const providerFailureText = (status) => {
+  if (status === 401 || status === 403) return 'Der Anbieter hat den API-Schlüssel abgelehnt.'
+  if (status === 404) return 'Modell oder Endpunkt wurde nicht gefunden.'
+  if (status === 408 || status === 504) return 'Der Anbieter hat nicht rechtzeitig geantwortet.'
+  if (status === 413) return 'Der Auftrag ist für den Anbieter zu groß.'
+  if (status === 429) return 'Das Kontingent oder Ratenlimit des Anbieters ist erreicht.'
+  if (status >= 500) return 'Der Anbieter ist vorübergehend nicht verfügbar.'
+  return `Der Anbieter hat die Anfrage abgelehnt (HTTP ${status}).`
 }
 
 const aiModel = (provider, key, displayName, metadata = {}) => ({
@@ -155,12 +172,21 @@ export const handleAiProxyRequest = async (request, response, url) => {
   if (origin && origin !== publicOrigin) { sendJson(response, 403, { error: 'Diese Anfrage stammt nicht von FaNotes.' }); return true }
   if (!consumeRateLimit(request)) { sendJson(response, 429, { error: 'Zu viele AI-Anfragen. Warte kurz und versuche es erneut.' }); return true }
   activeRequests += 1
+  const clientKey = clientAddress(request)
+  activeByClient.set(clientKey, (activeByClient.get(clientKey) ?? 0) + 1)
   try {
     const body = await readJson(request)
     const provider = connection(body)
     sendJson(response, 200, url.pathname.endsWith('/models') ? { models: await listModels(provider) } : await transform(provider, body))
   } catch (error) {
-    sendJson(response, Number.isInteger(error?.status) ? error.status : 502, { error: error instanceof Error ? error.message : 'Die AI-Anfrage ist fehlgeschlagen.' })
-  } finally { activeRequests -= 1 }
+    // Only errors raised on purpose carry a user-facing message. A TypeError (bad header, fetch failure) can echo the request.
+    const known = Number.isInteger(error?.status) || (error instanceof Error && !(error instanceof TypeError))
+    sendJson(response, Number.isInteger(error?.status) ? error.status : 502, { error: known ? error.message : 'Die AI-Anfrage ist fehlgeschlagen.' })
+  } finally {
+    activeRequests -= 1
+    const left = (activeByClient.get(clientKey) ?? 1) - 1
+    if (left > 0) activeByClient.set(clientKey, left)
+    else activeByClient.delete(clientKey)
+  }
   return true
 }

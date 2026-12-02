@@ -34,7 +34,7 @@ class ReminderPlanTest {
         assertEquals(listOf("cal:lesson@2026-10-14"), plan.map { it.id })
         assertEquals(at(2026, 10, 14, 15, 45).toInstant().toEpochMilli(), plan[0].triggerAtMs)
         assertEquals("Mathe", plan[0].title)
-        assertEquals("Beginnt um 16:00 (in 15 Min.)", plan[0].text)
+        assertEquals("Beginnt um 16:00", plan[0].text)
     }
 
     @Test
