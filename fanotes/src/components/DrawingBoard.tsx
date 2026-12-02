@@ -395,9 +395,11 @@ import { DraftingGuides, type DraftingReadout } from './DraftingGuides'
 import { DraftingPanel } from './DraftingPanel'
 import {
   asCompassPose,
+  clearThroughPoints,
   compassCentreMarkSegments,
   compassRadiiNorm,
   defaultPoseFor,
+  draftingGeometryChanged,
   draftingToolLabel,
   formatDegrees,
   formatHeading,
@@ -405,14 +407,23 @@ import {
   keepPoseOnSheet,
   loadDraftingSettings,
   magnetThresholdMm,
+  mapDraftingPoints,
   mmToNorm,
+  nearestInkPoint,
   normToMm,
   nudgePose,
+  parallelArrowDirection,
+  placeEdgeThroughPoints,
+  resetParallelReference,
   sampleCompassArc,
   sampleCompassCircle,
   saveDraftingSettings,
+  setParallelMode,
   snapAngle,
   snapToDraftingTools,
+  snapToThroughPoints,
+  stepParallelPose,
+  type SheetPoint,
   type CompassDrawEvent,
   type CompassPose,
   type DraftingDisplay,
@@ -1203,6 +1214,14 @@ const figureLineWidthControl = () => {
   const platform = window.fanotes?.platform
   return platform === 'win32' || platform === 'linux'
 }
+
+/** Parallel shift and "through two points" are desktop features (Windows, Linux); the site keeps the plain tools. */
+const draftingParallelTools = () => {
+  const platform = window.fanotes?.platform
+  return platform === 'win32' || platform === 'linux'
+}
+
+type DraftingPick = { kind: 'ruler' | 'setSquare'; points: SheetPoint[]; tooClose?: boolean }
 
 const figureParamText = (param: MathFigureParam, value: number) => {
   const shown = param.step >= 1 ? String(Math.round(value)) : String(Math.round(value * 100) / 100)
@@ -2156,6 +2175,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const draftingReadoutAtRef = useRef(0)
   const draftingSettingsRef = useRef(draftingSettings)
   const activeDraftingKindRef = useRef<DraftingKind | null>(null)
+  const [draftingPick, setDraftingPickState] = useState<DraftingPick | null>(null)
+  const draftingPickRef = useRef<DraftingPick | null>(null)
+  const parallelTools = draftingParallelTools()
   const lastDiagnosticAtRef = useRef(0)
   rulerPoseRef.current = rulerPose
   setSquarePoseRef.current = setSquarePose
@@ -2172,7 +2194,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [])
 
   /** One setter for all three tools; keeps the refs in step so pointer code sees the pose immediately. */
-  const setDraftingPose = useCallback((kind: DraftingKind, pose: DraftingPose | null) => {
+  const updateDraftingPick = useCallback((next: DraftingPick | null) => {
+    draftingPickRef.current = next
+    setDraftingPickState(next)
+  }, [])
+
+  /**
+   * `keepMarks`: the change is not a move of the tool, so the picked A/B points
+   * stay. Any other change of position, angle or size drops them.
+   */
+  const setDraftingPose = useCallback((kind: DraftingKind, pose: DraftingPose | null, keepMarks = false) => {
+    if (pose && !keepMarks) {
+      const current = kind === 'ruler' ? rulerPoseRef.current : kind === 'setSquare' ? setSquarePoseRef.current : null
+      // Marks only come in with a placement (keepMarks); a stale copy of the pose, such as a drag's grab-time pose, never brings them back.
+      if (current && (draftingGeometryChanged(current, pose) || (!current.throughA && !current.throughB))) pose = clearThroughPoints(pose)
+    }
+    if (!pose && draftingPickRef.current?.kind === kind) updateDraftingPick(null)
     if (kind === 'ruler') {
       rulerPoseRef.current = pose
       setRulerPose(pose)
@@ -2188,7 +2225,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       activeDraftingKindRef.current = null
       setActiveDraftingKind(null)
     }
-  }, [])
+  }, [updateDraftingPick])
 
   const draftingPoseOf = useCallback((kind: DraftingKind): DraftingPose | null => (
     kind === 'ruler' ? rulerPoseRef.current : kind === 'setSquare' ? setSquarePoseRef.current : compassPoseRef.current
@@ -4047,6 +4084,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         x = snapped.x
         y = snapped.y
         draftingLockRef.current = { kind: snapped.kind, edgeIndex: snapped.edgeIndex }
+        if (snapped.kind !== 'compass') {
+          const host = snapped.kind === 'ruler' ? rulerPoseRef.current : setSquarePoseRef.current
+          // A stroke that ends near a picked point lands exactly on it.
+          if (host?.throughA) {
+            const hit = snapToThroughPoints(x, y, host, sourceWidthRef.current, sourceHeightRef.current, magnetThresholdMm(drafting.magnet))
+            if (hit) {
+              x = hit.x
+              y = hit.y
+            }
+          }
+          // The parallel shift reference follows the ruler edge that is being drawn on.
+          if (snapped.kind === 'ruler' && host?.parallel && (host.parallelEdge ?? 0) !== snapped.edgeIndex) {
+            setDraftingPose('ruler', { ...host, parallelEdge: snapped.edgeIndex }, true)
+          }
+        }
         // The Geodreieck base reads from its centre mark, so that reading carries a sign.
         const centred = snapped.kind === 'setSquare' && snapped.edgeIndex === 0
         const text = snapped.kind === 'compass'
@@ -4069,7 +4121,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       x,
       y,
     }
-  }, [inline, readOriginSurface])
+  }, [inline, readOriginSurface, setDraftingPose])
 
   const resolvePaperElement = useCallback((): HTMLElement | null => {
     const surface = surfaceRef.current
@@ -4300,7 +4352,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       point.y *= scaleY
     })
     const scalePose = <T extends DraftingPose>(pose: T | null): T | null => (
-      pose ? { ...pose, x: pose.x * scaleX, y: pose.y * scaleY } : pose
+      pose ? mapDraftingPoints(pose, (x, y) => ({ x: x * scaleX, y: y * scaleY })) : pose
     )
     if (rulerPoseRef.current) {
       const next = scalePose(rulerPoseRef.current)
@@ -4390,8 +4442,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     moveSections(sectionsRef.current)
     const movePose = <T extends DraftingPose>(pose: T | null): T | null => {
       if (!pose) return pose
-      const [x, y] = map(pose.x * sheetW, pose.y * sheetH)
-      return { ...pose, x: x / sheetW, y: y / sheetH }
+      return mapDraftingPoints(pose, (px, py) => {
+        const [x, y] = map(px * sheetW, py * sheetH)
+        return { x: x / sheetW, y: y / sheetH }
+      })
     }
     if (rulerPoseRef.current) {
       const next = movePose(rulerPoseRef.current)
@@ -4818,13 +4872,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     // Ink of a collapsed section is 0–1 of the sheet it was folded on: a left pad moves it with the paper too.
     if (addX > 0) keepHiddenSectionInkOnPage(sectionsRef.current, addX)
-    const remapPose = <T extends { x: number; y: number }>(pose: T | null): T | null => {
+    const remapPose = <T extends DraftingPose>(pose: T | null): T | null => {
       if (!pose) return pose
-      return {
-        ...pose,
-        x: keepMarkOnPage(pose.x, prevPaintW, nextPaintW, addX),
-        y: keepMarkOnPage(pose.y, prevPaintH, nextPaintH, addY),
-      }
+      return mapDraftingPoints(pose, (x, y) => ({
+        x: keepMarkOnPage(x, prevPaintW, nextPaintW, addX),
+        y: keepMarkOnPage(y, prevPaintH, nextPaintH, addY),
+      }))
     }
     if (rulerPoseRef.current) {
       const next = remapPose(rulerPoseRef.current)
@@ -6561,6 +6614,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (!inkReadyRef.current || inkLoadFailedRef.current) return
     if (overlayInert(inline, inputActive) || !overlayHitEnabled(inputActive)) return
     if (hitTestChrome(event.clientX, event.clientY)) return
+    // Picking points for "through two points": a tap marks a point, it never inks or selects.
+    if (draftingPickRef.current && handleDraftingPick(event)) return
     // Palm rejection while the pen hovers in range: the hand lands before the tip does.
     if (event.pointerType === 'touch' && isPenNearPalmWindow(lastPenNearRef.current, performance.now())) {
       if (event.cancelable) event.preventDefault()
@@ -7172,6 +7227,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       activePointerRef.current = cleanup.session.activePointerId
       inkSessionRef.current = null
       activePointerTargetRef.current = null
+      const drawnAlong = draftingLockRef.current
+      if (drawnAlong && drawnAlong.kind !== 'compass') {
+        // The line is drawn: the picked points have done their job.
+        const host = draftingPoseOf(drawnAlong.kind)
+        if (host?.throughA || host?.throughB) setDraftingPose(drawnAlong.kind, clearThroughPoints(host), true)
+      }
       draftingLockRef.current = null
       if (draftingReadoutRef.current) {
         draftingReadoutRef.current = null
@@ -7636,6 +7697,88 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [])
 
+  /** One tap: the angle locks and the tool only slides across its edge, measured from where it stands now. */
+  const toggleParallelShift = useCallback((kind: DraftingKind) => {
+    const pose = draftingPoseOf(kind)
+    if (!pose || kind === 'compass') return
+    setDraftingPose(kind, setParallelMode(pose, !pose.parallel), true)
+    activateDraftingTool(kind)
+  }, [activateDraftingTool, draftingPoseOf, setDraftingPose])
+
+  const resetParallelShift = useCallback((kind: DraftingKind) => {
+    const pose = draftingPoseOf(kind)
+    if (pose) setDraftingPose(kind, resetParallelReference(pose), true)
+  }, [draftingPoseOf, setDraftingPose])
+
+  /** Slides a parallel-shift tool by exactly `stepMm` (default: the step setting). */
+  const stepParallelShift = useCallback((kind: DraftingKind, direction: 1 | -1, stepMm?: number) => {
+    const pose = draftingPoseOf(kind)
+    if (!pose || kind === 'compass' || !pose.parallel || pose.pinned) return
+    const step = stepMm ?? draftingSettingsRef.current.parallelStepMm
+    setDraftingPose(kind, stepParallelPose(pose, step, direction, sourceWidthRef.current, sourceHeightRef.current))
+  }, [draftingPoseOf, setDraftingPose])
+
+  /** One tap, then two taps on the sheet: the tool's edge goes through both points. */
+  const toggleDraftingPick = useCallback((kind: DraftingKind) => {
+    if (kind === 'compass') return
+    const pose = draftingPoseOf(kind)
+    if (!pose) return
+    if (draftingPickRef.current?.kind === kind) {
+      updateDraftingPick(null)
+      return
+    }
+    if (pose.pinned) return
+    updateDraftingPick({ kind, points: [] })
+    activateDraftingTool(kind)
+  }, [activateDraftingTool, draftingPoseOf, updateDraftingPick])
+
+  /** A tap while picking: ink and selections never see it. Returns true when the tap was taken. */
+  const handleDraftingPick = useCallback((event: ReactPointerEvent<HTMLElement>): boolean => {
+    if (!draftingPickRef.current) return false
+    if (event.pointerType === 'mouse' && event.button !== 0) return true
+    if (event.cancelable) event.preventDefault()
+    try { boardRef.current?.focus({ preventScroll: true }) } catch { /* ignore */ }
+    const take = (native: PointerEvent) => {
+      const pick = draftingPickRef.current
+      if (!pick) return
+      const point = pointFromEvent(native, true)
+      if (!point) return
+      const width = sourceWidthRef.current
+      const height = sourceHeightRef.current
+      const radius = magnetThresholdMm(draftingSettingsRef.current.magnet)
+      const picked = nearestInkPoint(point.x, point.y, strokesRef.current, width, height, radius) ?? { x: point.x, y: point.y }
+      if (pick.points.length === 0) {
+        updateDraftingPick({ ...pick, points: [picked] })
+        return
+      }
+      const pose = draftingPoseOf(pick.kind)
+      const placed = pose ? placeEdgeThroughPoints(pick.kind, pose, pick.points[0], picked, width, height) : null
+      if (!placed) {
+        // Same spot twice: keep A and wait for a different second point.
+        updateDraftingPick({ ...pick, tooClose: true })
+        return
+      }
+      setDraftingPose(pick.kind, placed.pose, true)
+      updateDraftingPick(null)
+    }
+    if (event.pointerType === 'touch') {
+      // A finger may be about to pan or pinch: only a tap that stays put counts.
+      if (!event.isPrimary) return true
+      const start = { id: event.pointerId, x: event.clientX, y: event.clientY, native: event.nativeEvent }
+      const settle = (up: PointerEvent) => {
+        if (up.pointerId !== start.id) return
+        window.removeEventListener('pointerup', settle, true)
+        window.removeEventListener('pointercancel', settle, true)
+        if (up.type === 'pointerup' && Math.hypot(up.clientX - start.x, up.clientY - start.y) < 12) take(start.native)
+      }
+      window.addEventListener('pointerup', settle, true)
+      window.addEventListener('pointercancel', settle, true)
+      return true
+    }
+    take(event.nativeEvent)
+    return true
+  }, [draftingPoseOf, pointFromEvent, setDraftingPose, updateDraftingPick])
+
   /** Arrow keys nudge, Q/E turn, F flips — for the tool touched last. */
   const handleDraftingKey = useCallback((event: React.KeyboardEvent): boolean => {
     const kind = activeDraftingKindRef.current
@@ -7652,14 +7795,26 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (nudge) {
       event.preventDefault()
       if (pose.pinned) return true
+      if (pose.parallel && kind !== 'compass') {
+        // Parallel shift: the arrow that points across the edge slides it by one step (Shift: 1 mm).
+        const direction = parallelArrowDirection(pose.rotation, { x: nudge[0], y: nudge[1] })
+        if (direction !== 0) stepParallelShift(kind, direction, event.shiftKey ? 1 : undefined)
+        return true
+      }
       const stepMm = event.shiftKey ? 10 : 1
       setDraftingPose(kind, nudgePose(pose, nudge[0] * stepMm, nudge[1] * stepMm, sourceWidthRef.current, sourceHeightRef.current))
       return true
     }
     const key = event.key.toLowerCase()
+    if (parallelTools && kind !== 'compass' && (key === 'g' || key === 'z')) {
+      event.preventDefault()
+      if (key === 'g') toggleParallelShift(kind)
+      else toggleDraftingPick(kind)
+      return true
+    }
     if ((key === 'q' || key === 'e') && kind !== 'compass') {
       event.preventDefault()
-      if (pose.pinned) return true
+      if (pose.pinned || pose.parallel) return true
       const settingsStep = draftingSettingsRef.current.angleStep
       const stepDeg = event.shiftKey ? 15 : settingsStep || 1
       const direction = key === 'e' ? 1 : -1
@@ -7673,7 +7828,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return true
     }
     return false
-  }, [draftingPoseOf, setDraftingPose])
+  }, [draftingPoseOf, parallelTools, setDraftingPose, stepParallelShift, toggleDraftingPick, toggleParallelShift])
 
   /**
    * Hard-stop any in-progress pen/mouse stroke and scrub leftover pointer capture.
@@ -10106,6 +10261,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       return
     }
+    if (event.key === 'Escape' && draftingPickRef.current) {
+      event.preventDefault()
+      updateDraftingPick(null)
+      return
+    }
     if (event.key === 'Escape' && sectionPlacing) {
       event.preventDefault()
       setSectionPlacing(null)
@@ -10792,7 +10952,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   return (
     <section
       ref={boardRef as React.RefObject<HTMLElement>}
-      className={`lw-drawing-board ${inline ? 'is-inline' : ''} ${inputActive ? INLINE_INK_ACTIVE_CLASS : ''} ${inkMode === 'drawing' ? 'is-art-mode' : 'is-writing-mode'} ${className}`}
+      className={`lw-drawing-board ${inline ? 'is-inline' : ''} ${draftingPick ? 'is-picking-points' : ''} ${inputActive ? INLINE_INK_ACTIVE_CLASS : ''} ${inkMode === 'drawing' ? 'is-art-mode' : 'is-writing-mode'} ${className}`}
       tabIndex={inputActive ? 0 : -1}
       inert={overlayInert(inline, inputActive) || undefined}
       aria-hidden={overlayInert(inline, inputActive) || undefined}
@@ -10805,6 +10965,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       onLostPointerCapture={inline && overlayHitEnabled(inputActive) ? finishPointer : undefined}
     >
       <style>{drawingBoardStyles}</style>
+      {draftingPick && (
+        <div className={`lw-drafting-pick-hint ${draftingPick.tooClose ? 'is-warn' : ''}`} role="status">
+          <span>{draftingPick.tooClose ? 'Zweiter Punkt liegt zu nah am ersten · anderen Punkt antippen' : draftingPick.points.length === 0 ? 'Ersten Punkt antippen' : 'Zweiten Punkt antippen'}</span>
+          <span>· Esc bricht ab</span>
+        </div>
+      )}
       {livePaper && livePeople.some((person) => person.pen) && createPortal(
         <div className="live-pen-layer" aria-hidden="true">
           {livePeople.filter((person) => person.pen).map((person) => (
@@ -11225,6 +11391,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           }}
           onHide={(kind) => setDraftingPose(kind, null)}
           onRecentre={recentreDraftingTool}
+          parallelTools={parallelTools}
+          pickKind={draftingPick?.kind ?? null}
+          onToggleParallel={toggleParallelShift}
+          onTogglePick={toggleDraftingPick}
+          onResetParallel={resetParallelShift}
+          onParallelStep={stepParallelShift}
           onCompassDraw={handleCompassDraw}
           onClose={() => updateDraftingSettings({ panelOpen: false })}
         />,
@@ -11578,6 +11750,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 }}
                 onCompassDraw={handleCompassDraw}
                 onActivate={activateDraftingTool}
+                parallelTools={parallelTools}
+                pickKind={draftingPick?.kind ?? null}
+                pickPoints={draftingPick?.points}
+                onToggleParallel={toggleParallelShift}
+                onTogglePick={toggleDraftingPick}
+                onResetParallel={resetParallelShift}
               />
             )}
             {sectionBands}
@@ -11979,7 +12157,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         onInsert={insertSynthesizedHandwriting}
         onRequestTraining={requestTraining}
       />
-      {lassoOn && inkMode === 'writing' && tool !== 'eraser' && inputActive && (
+      {lassoOn && inkMode === 'writing' && tool !== 'eraser' && inputActive && !draftingPick && (
         <div
           className="lw-lasso-layer"
           onPointerDown={(event) => {
@@ -12169,6 +12347,21 @@ const drawingBoardStyles = `
 .lw-drafting-action-icon{fill:#fff;pointer-events:none}
 .lw-drafting-action-icon-stroke{fill:none;stroke:#fff;stroke-width:1.4;stroke-linejoin:round;pointer-events:none}
 .lw-drafting-action-icon-ring{fill:none;stroke:#fff;stroke-width:1.6;pointer-events:none}
+.lw-drafting-action.is-parallel .lw-drafting-action-bg,.lw-drafting-action.is-through .lw-drafting-action-bg{fill:#5b6578}
+.lw-drafting-action.is-on .lw-drafting-action-bg{fill:#1ea86a}
+.lw-drafting-action-dot{fill:#fff;stroke:none;pointer-events:none}
+.lw-drafting-refline{stroke:#1ea86a;stroke-width:1.2;stroke-dasharray:7 5;opacity:.8;pointer-events:none}
+.lw-drafting-offset{cursor:pointer;pointer-events:auto}
+.lw-drafting-offset-bg{fill:rgba(21,48,90,.92);stroke:rgba(255,255,255,.7);stroke-width:1}
+.lw-drafting-offset-text{fill:#fff;font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}
+.lw-drafting-mark{pointer-events:none}
+.lw-drafting-mark-ring{fill:rgba(255,255,255,.55);stroke:#c45b2d;stroke-width:2}
+.lw-drafting-mark-cross{fill:none;stroke:#c45b2d;stroke-width:1.4;stroke-linecap:round}
+.lw-drafting-mark-label{fill:#c45b2d;stroke:#fff;stroke-width:3;paint-order:stroke;font:800 13px/1 var(--ui-font,system-ui)}
+.lw-drafting-layer.is-picking *{pointer-events:none!important}
+.lw-drawing-board.is-picking-points .lw-tablet-canvas,.lw-drawing-board.is-picking-points .lw-canvas-surface{cursor:crosshair!important}
+.lw-drafting-pick-hint{position:absolute;z-index:14;top:18px;left:50%;display:flex;align-items:center;gap:7px;padding:7px 11px;transform:translateX(-50%);border:1px solid rgba(var(--accent-rgb),.4);border-radius:9px;color:var(--text,#1d2433);background:var(--panel,rgba(255,255,255,.95));box-shadow:var(--shadow,0 8px 24px rgba(0,0,0,.18));font:700 12px/1.2 var(--ui-font,system-ui);pointer-events:none;white-space:nowrap}
+.lw-drafting-pick-hint.is-warn{border-color:#c45b2d}
 .lw-drafting-readout{pointer-events:none}
 .lw-drafting-readout-bg{fill:rgba(21,48,90,.92);stroke:rgba(255,255,255,.7);stroke-width:1}
 .lw-drafting-readout-text{fill:#fff;font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums}
@@ -12234,6 +12427,7 @@ const drawingBoardStyles = `
 .lw-drafting-toggle.is-active{color:var(--text,#fff);border-color:color-mix(in srgb,var(--draw-accent) 45%,var(--draw-border))}
 .lw-drafting-toggle.is-active>i{background:var(--draw-accent)}
 .lw-drafting-toggle.is-active>i::after{transform:translateX(10px)}
+.lw-drafting-toggle.is-icon{padding:0 7px}.lw-drafting-toggle:disabled{opacity:.45;cursor:not-allowed}.lw-drafting-toggle>svg{flex:0 0 auto}.lw-drafting-toggle.is-active>svg{color:var(--draw-accent)}
 .lw-drafting-panel .lw-draw-subtle{height:26px;padding:0 9px;font-size: 12px}
 .lw-drafting-direction-icon{display:grid;place-items:center;color:var(--text-muted,#9999a7)}
 .lw-drafting-panel-foot{color:var(--text-muted,#8b8b99);font-size: 12px;line-height:1.4}
