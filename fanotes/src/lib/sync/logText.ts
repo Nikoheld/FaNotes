@@ -32,6 +32,8 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['„{p1}“ wurde Absatz für Absatz zusammengeführt.', '“{p1}” was merged paragraph by paragraph.'],
   ['Konflikt bei „{p1}“: die neuere Fassung dieses Geräts bleibt, die andere liegt unter „{p2}“.', 'Conflict in “{p1}”: the newer version on this device stays, the other one is saved as “{p2}”.'],
   ['„{p1}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.', '“{p1}” was changed on both devices; the changes were merged.'],
+  ['„{p1}“ wurde auf zwei Geräten neu geschrieben; die neuere Fassung gilt.', '“{p1}” was rewritten on two devices; the newer version applies.'],
+  ['Die Konfliktkopie „{p1}“ wurde in „{p2}“ übernommen und in den Papierkorb gelegt.', 'The conflict copy “{p1}” was merged into “{p2}” and moved to the trash.'],
   ['Konflikt bei „{p1}“: die lokale Fassung liegt jetzt unter „{p2}“.', 'Conflict in “{p1}”: the local version is now saved as “{p2}”.'],
   ['„{p1}“ ist auf diesem Gerät vorhanden, lässt sich aber nicht lesen. Die Fassung vom Server wird nicht darübergeschrieben; der Abgleich versucht es später erneut.', '“{p1}” exists on this device but cannot be read. The server version is not written over it; the sync will try again later.'],
   ['„{p1}“ wurde nicht hochgeladen: {c1}', '“{p1}” was not uploaded: {c1}'],
