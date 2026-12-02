@@ -11,6 +11,7 @@ on:
       - 'fanotes/src/**'
       - 'fanotes/electron/**'
       - 'fanotes/scripts/check-desktop-untested-flows.mjs'
+      - 'fanotes/scripts/check-vault-path-persist.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
       - 'fanotes/scripts/check-spelling-quality-desktop.mjs'
       - 'fanotes/scripts/check-share-presence.mjs'
@@ -74,6 +75,8 @@ jobs:
           command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: Vault path stays in config.json (migration start, SIGKILL, recovery of a null config; QA D-1)
+        run: npm run check:vault-path-persist || { echo "::warning::vault path check failed once; retrying"; npm run check:vault-path-persist; }
       - name: Desktop flows
         run: npm run check:desktop-flows || { echo "::warning::desktop flows failed once; retrying"; npm run check:desktop-flows; }
       - name: Spelling languages (German, French, vocabulary pairs, Italian) while typing

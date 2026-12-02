@@ -21,3 +21,16 @@ dialog.showSaveDialog = async () => {
   const save = answers().save
   return save ? { canceled: false, filePath: save } : { canceled: true }
 }
+// Message boxes are only answered when the answers file has a `message` list (responses in order); every question
+// asked is appended to `<FANOTES_TEST_DIALOGS>.messages`. Without the list the real dialog stays in place.
+const showMessageBox = dialog.showMessageBox.bind(dialog)
+dialog.showMessageBox = async (...args) => {
+  const options = args.find((value) => value && typeof value === 'object' && 'message' in value) ?? {}
+  const queue = answers().message
+  if (!Array.isArray(queue) || !process.env.FANOTES_TEST_DIALOGS) return showMessageBox(...args)
+  const log = `${process.env.FANOTES_TEST_DIALOGS}.messages`
+  let asked = 0
+  try { asked = fs.readFileSync(log, 'utf8').split('\n').filter(Boolean).length } catch { /* first question */ }
+  fs.appendFileSync(log, `${JSON.stringify({ title: options.title, message: options.message, detail: options.detail })}\n`)
+  return { response: Number(queue[asked] ?? options.cancelId ?? 0), checkboxChecked: false }
+}

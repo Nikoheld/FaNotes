@@ -177,6 +177,7 @@
     "check:ai": "node scripts/check-ai-providers.cjs",
     "check:welcome": "node scripts/check-welcome-note.cjs",
     "check:onboarding": "node scripts/check-first-run-onboarding.cjs",
+    "check:vault-path-persist": "node scripts/check-vault-path-persist.mjs",
     "check:glyphenwerk": "node scripts/check-glyphenwerk-integration.cjs",
     "check:glyphenwerk-visible": "node scripts/check-glyphenwerk-visible-recognition.mjs",
     "check:letter-holdout": "node scripts/check-letter-holdout.mjs",

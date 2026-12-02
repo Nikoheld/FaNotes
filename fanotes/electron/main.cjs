@@ -79,6 +79,7 @@ const shellState = require('./shell-state.cjs')
 const hyprlandTheme = require('./hyprland-theme.cjs')
 const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
+const vaultRecovery = require('./vault-recovery.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource, officeSourceMatches, officeSourceNeedsHash, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
 const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
@@ -800,6 +801,11 @@ const currentUiLanguage = () => resolveLanguage(currentSettings.uiLanguage, app.
 const localizedDialog = (options) => localizeDialogOptions(options, currentUiLanguage())
 let currentOnboardingRequired = false
 let configLoadPromise = null
+// The vault config.json named (or the one in use since): persistConfig never writes null over it (QA D-1).
+let lastKnownVaultPath = null
+// config.json existed at startup (a profile that was used before), so a missing vault path is a lost one.
+let configFileFound = false
+let rememberedVaultPath = null
 let startupPreparationError = null
 let startupPreparationPromise = Promise.resolve()
 let configWriteQueue = Promise.resolve()
@@ -1320,6 +1326,7 @@ function setCurrentVaultPath(nextVaultPath) {
     if (app.isReady()) setImmediate(() => { void applyOsSearch() })
   }
   currentVaultPath = nextVaultPath
+  if (nextVaultPath) lastKnownVaultPath = nextVaultPath
   if (['linux', 'win32'].includes(process.platform)) {
     const timer = setTimeout(() => { void assertCurrentVaultRoot().then(root => require('./handwriting-learning.cjs').request(root, app.getPath('userData'), 'scan')).catch(() => {}) }, 12000)
     timer.unref()
@@ -1590,6 +1597,9 @@ async function persistConfig({
   onboardingCompleted = !currentOnboardingRequired,
   preserveProtectedSecrets = true,
 } = {}) {
+  // A caller without a vault (a migration before the path was read, a rollback) must not erase the known one: an
+  // unclean exit would then start the next session in a new empty vault (QA D-1).
+  vaultPath = vaultRecovery.vaultPathForDisk(vaultPath, lastKnownVaultPath)
   vaultExclusions = vaultExclusionLists.recordFor(vaultExclusions, vaultPath, settings)
   const snapshot = JSON.stringify(
     {
@@ -1615,6 +1625,11 @@ async function persistConfig({
       }
       await fsp.mkdir(app.getPath('userData'), { recursive: true, mode: 0o700 })
       await atomicWrite(configPath(), `${snapshot}\n`, { encoding: 'utf8' })
+      if (vaultPath && vaultPath !== rememberedVaultPath) {
+        await vaultRecovery.rememberLastVault(app.getPath('userData'), vaultPath, (file, text) => atomicWrite(file, text, { encoding: 'utf8' }))
+          .then(() => { rememberedVaultPath = vaultPath })
+          .catch((error) => console.warn('FaNotes: letzter Vault konnte nicht gemerkt werden:', error?.message ?? error))
+      }
     })
   return configWriteQueue
 }
@@ -1645,6 +1660,7 @@ function readConfig() {
     configLoadPromise = (async () => {
       try {
         const raw = await fsp.readFile(configPath(), 'utf8')
+        configFileFound = true
         if (Buffer.byteLength(raw, 'utf8') > 2 * 1024 * 1024) throw new Error('Konfiguration ist zu groß.')
         const parsed = JSON.parse(raw)
         if (!isPlainObject(parsed)) throw new Error('Konfiguration hat ein ungültiges Format.')
@@ -1660,27 +1676,12 @@ function readConfig() {
             app.getVersion(),
           )
           applyThemeToShell(currentSettings.theme)
-          if (plaintextSecretsNeedScrub) {
-            plaintextSecretsNeedScrub = false
-            void persistConfig()
-          }
-          if (
-            currentSettings.experimentalHandwritingToTextSeenVersion
-            !== sanitized.experimentalHandwritingToTextSeenVersion
-            || currentSettings.diagnosticsSettingsVersion !== sanitized.diagnosticsSettingsVersion
-            || currentSettings.channelAutoStableDoneAt !== sanitized.channelAutoStableDoneAt
-          ) {
-            void persistConfig()
-          }
-          if (
-            typeof parsed.vaultPath === 'string' &&
-            parsed.vaultPath.length <= 4096 &&
-            path.isAbsolute(parsed.vaultPath)
-          ) {
+          const configVaultPath = vaultRecovery.vaultPathFromConfig(parsed)
+          if (configVaultPath) {
             // Loading the small local config must not wait for a NAS mount.
             // Every operation that reads or writes vault content still goes
             // through ensureBootstrap() and validates the root before I/O.
-            setCurrentVaultPath(path.resolve(parsed.vaultPath))
+            setCurrentVaultPath(configVaultPath)
             // Configurations from FaNotes 2.19 and earlier already belong to
             // existing users and must never trigger a retroactive setup.
             currentOnboardingRequired = onboardingRequiredFromConfig(parsed)
@@ -1693,9 +1694,19 @@ function readConfig() {
             vaultExclusions = vaultExclusionLists.sanitizeMap(parsed.vaultExclusions)
             currentSettings = vaultExclusionLists.applyFor(vaultExclusions, currentVaultPath, currentSettings)
           }
+          // Migrations are written back only now: persistConfig() snapshots the vault path, the onboarding state and
+          // the exclusion lists synchronously, so an earlier call wrote `"vaultPath": null` for the whole session (QA D-1).
+          const migrated = currentSettings.experimentalHandwritingToTextSeenVersion !== sanitized.experimentalHandwritingToTextSeenVersion
+            || currentSettings.diagnosticsSettingsVersion !== sanitized.diagnosticsSettingsVersion
+            || currentSettings.channelAutoStableDoneAt !== sanitized.channelAutoStableDoneAt
+          if (plaintextSecretsNeedScrub || migrated) {
+            plaintextSecretsNeedScrub = false
+            void persistConfig().catch((error) => console.warn('FaNotes-Konfiguration konnte nicht geschrieben werden:', error?.message ?? error))
+          }
         }
       } catch (error) {
         if (error?.code !== 'ENOENT') {
+          configFileFound = true
           console.warn('FaNotes-Konfiguration konnte nicht gelesen werden:', error?.message ?? error)
           // Defaults are written over config.json later; keep what could not be read first.
           const backupPath = await preserveUnreadableConfig(configPath())
@@ -1811,6 +1822,58 @@ function askExistingDefaultVault(defaultPath) {
   return defaultVaultChoicePromise
 }
 
+let previousVaultRecoveryPromise = null
+
+/**
+ * config.json exists but names no vault (an earlier build wrote null, or the file was unreadable): look for the vault
+ * that was in use instead of starting a new empty one (QA D-1). The path this app remembered itself is reopened
+ * directly; any other candidate is only offered. Resolves to { vaultPath, onboardingRequired } or null (default flow).
+ */
+function recoverPreviousVault() {
+  if (!previousVaultRecoveryPromise) {
+    previousVaultRecoveryPromise = (async () => {
+      const home = app.getPath('home')
+      const places = [home, app.getPath('documents'), path.join(home, 'Desktop'), path.join(home, 'OneDrive')]
+      const candidates = await vaultRecovery.recoveryCandidates({ userData: app.getPath('userData'), searchPlaces: places })
+        .catch(() => [])
+      if (!candidates.length) return null
+      let chosen = candidates[0].certain ? candidates[0].vaultPath : null
+      if (!chosen) {
+        const { response } = await dialog.showMessageBox(localizedDialog({
+          type: 'question',
+          title: 'Vault wiederfinden',
+          message: 'FaNotes hat nicht gespeichert, welcher Ordner dein Vault ist. Dieser Ordner enthält FaNotes-Notizen. Möchtest du ihn wieder öffnen?',
+          detail: candidates[0].vaultPath,
+          buttons: ['Diesen Ordner öffnen', 'Anderen Ordner wählen …', 'Neuen Vault anlegen'],
+          defaultId: 0,
+          cancelId: 2,
+          noLink: true,
+        }))
+        if (response === 0) chosen = candidates[0].vaultPath
+        else if (response === 1) {
+          const picked = await dialog.showOpenDialog(localizedDialog({
+            title: 'FaNotes-Vault auswählen',
+            defaultPath: path.dirname(candidates[0].vaultPath),
+            buttonLabel: 'Als Vault verwenden',
+            properties: ['openDirectory', 'createDirectory'],
+          }))
+          if (!picked.canceled && picked.filePaths.length === 1) chosen = picked.filePaths[0]
+        }
+      }
+      if (!chosen) return null
+      try {
+        const vaultPath = await validateVaultRoot(chosen)
+        console.info(`FaNotes hat den bisherigen Vault wiedergefunden: ${vaultPath}`)
+        return { vaultPath, onboardingRequired: onboardingRequiredFromVaultStatus(await readOnboardingStatus(vaultPath)) }
+      } catch (error) {
+        console.warn('FaNotes: der bisherige Vault ist nicht nutzbar:', error?.message ?? error)
+        return null
+      }
+    })().finally(() => { previousVaultRecoveryPromise = null })
+  }
+  return previousVaultRecoveryPromise
+}
+
 async function ensureDefaultVault() {
   let defaultPath = path.join(app.getPath('documents'), 'FaNotes')
   let isNew = false
@@ -1853,7 +1916,7 @@ async function ensureBootstrap({ allowOnboarding = false } = {}) {
   if (startupPreparationError) throw startupPreparationError
   await readConfig()
   if (!currentVaultPath) {
-    const preparedVault = await ensureDefaultVault()
+    const preparedVault = (configFileFound ? await recoverPreviousVault() : null) ?? await ensureDefaultVault()
     await queueConfigMutation(async () => {
       // Another bootstrap/config transaction may have selected a vault while
       // the default directory was being prepared.
@@ -4761,6 +4824,7 @@ function registerIpcHandlers() {
         return bootstrapData()
       } catch (error) {
         currentVaultPath = previousVaultPath
+        if (previousVaultPath) lastKnownVaultPath = previousVaultPath
         currentVaultGeneration = previousVaultGeneration
         currentSettings = previousSettings
         currentOnboardingRequired = previousOnboardingRequired
