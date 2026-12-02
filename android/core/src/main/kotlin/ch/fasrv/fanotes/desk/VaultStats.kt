@@ -205,7 +205,8 @@ data class StatWeek(val start: String, val edited: Int, val created: Int)
 data class StatActivity(val cells: List<StatHeatCell>, val weeks: List<StatWeek>, val streak: StatStreak, val total: Int)
 data class StatWriting(val wordsInNotes: Int, val wordsTyped: Int, val storyWords: Int, val strokes: Int, val penMs: Long)
 data class StatTimeSubject(val name: String, val color: String?, val dwellMs: Long)
-data class StatTime(val dwellMs: Long, val byWeekday: List<Long>, val notesMeasured: Int, val bySubject: List<StatTimeSubject>)
+/** [devices]: the account statistics files summed (AccountStats.kt), null when the per-note page stats were used. */
+data class StatTime(val dwellMs: Long, val byWeekday: List<Long>, val notesMeasured: Int, val bySubject: List<StatTimeSubject>, val devices: Int? = null)
 data class StatCards(val total: Int, val due: Int, val reviewed: Int, val reps: Int, val lapses: Int, val notes: Int, val retention: Double?)
 data class StatHomeworkSubject(val name: String, val done: Int, val open: Int, val overdue: Int)
 data class StatAppointment(val title: String, val subject: String, val date: String, val time: String?, val exam: Boolean)
@@ -241,6 +242,8 @@ data class StatsInput(
     val homework: List<HomeworkTask>? = null,
     val nowMs: Long = System.currentTimeMillis(),
     val zone: ZoneId = ZoneId.systemDefault(),
+    /** Time, typing, pen and opened notes summed over the account's devices; replaces the per-note page stats. */
+    val account: AccountTotals? = null,
 )
 
 private fun level(count: Int, max: Int): Int = when {
@@ -309,7 +312,7 @@ fun aggregateVault(input: StatsInput): VaultStats {
                 cardTotal += it.total; cardDue += it.due; cardReviewed += it.reviewed
                 cardReps += it.reps; cardLapses += it.lapses; cardNotes += 1
             }
-            fact.stats?.let { stats ->
+            fact.stats?.takeIf { input.account == null }?.let { stats ->
                 wordsTyped += stats.wordsTyped
                 strokes += stats.strokes
                 penMs += stats.penMs
@@ -327,6 +330,33 @@ fun aggregateVault(input: StatsInput): VaultStats {
             val day = dayKeyOf(stamp, zone)
             if (day != null && day != modifiedDay) bump(day, 0)
         }
+    }
+    val extraSubjectTime = LinkedHashMap<String, Long>()
+    input.account?.let { account ->
+        wordsTyped = account.wordsTyped.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        strokes = account.strokes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        penMs = account.penMs
+        dwellMs = account.dwellMs
+        account.byWeekday.forEachIndexed { index, ms -> if (index < 7) byWeekday[index] = ms }
+        val subjectOfFile = input.files.associate { it.path to it.subject }
+        fun addSubjectTime(name: String, ms: Long) {
+            if (ms <= 0) return
+            val subject = subjects[name]
+            if (subject != null) subject.dwellMs += ms else extraSubjectTime[name] = (extraSubjectTime[name] ?: 0L) + ms
+        }
+        for ((path, counters) in account.notes) {
+            if (counters[0] <= 0) continue
+            notesMeasured += 1
+            // A note that is gone (deleted, or renamed where no device recorded it) still counts for its folder.
+            addSubjectTime(subjectOfFile[path] ?: subjectOfPath(path), counters[0])
+        }
+        for ((name, counters) in account.other) {
+            if (counters[0] <= 0) continue
+            notesMeasured += 1
+            addSubjectTime(name, counters[0])
+        }
+        for ((day, notes) in account.opensByDay) if (notes > 0) bump(day, 2, notes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+        for (day in account.activeDays) if (day <= todayKey) activeDays.add(day)
     }
     for (perDay in input.stories.values) {
         for ((day, words) in perDay) {
@@ -384,7 +414,9 @@ fun aggregateVault(input: StatsInput): VaultStats {
         writing = StatWriting(wordsInNotes, wordsTyped, storyWords, strokes, penMs),
         time = StatTime(
             dwellMs, byWeekday, notesMeasured,
-            subjectRows.filter { it.dwellMs > 0 }.sortedByDescending { it.dwellMs }.take(6).map { StatTimeSubject(it.name, it.color, it.dwellMs) },
+            (subjectRows.filter { it.dwellMs > 0 }.map { StatTimeSubject(it.name, it.color, it.dwellMs) } + extraSubjectTime.map { (name, ms) -> StatTimeSubject(name, null, ms) })
+                .sortedWith(compareByDescending<StatTimeSubject> { it.dwellMs }.thenBy(java.text.Collator.getInstance(java.util.Locale.GERMAN)) { it.name }).take(6),
+            input.account?.devices,
         ),
         cards = StatCards(
             cardTotal, cardDue, cardReviewed, cardReps, cardLapses, cardNotes,

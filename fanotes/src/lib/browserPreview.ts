@@ -628,6 +628,11 @@ export function createBrowserPreviewApi(): FaNotesApi {
       markdown: `${markdown.trimEnd()}${actions.includes('summary') ? '\n\n## AI-Zusammenfassung\n\n- Erzeugte Vorschau der Notiz.' : ''}${actions.includes('instruction') && instruction ? `\n\n> Freier Auftrag: ${instruction}` : ''}\n`,
       stats: { inputTokens: 128, outputTokens: 64, tokensPerSecond: 42 },
     }),
+    aiAsk: async ({ connection, text, imageDataUrl, question }) => ({
+      provider: connection.provider,
+      model: connection.model,
+      answer: `${question ? `**${question}**\n\n` : ''}Vorschau-Antwort zu ${imageDataUrl ? 'der ausgewählten Handschrift' : `„${(text ?? '').slice(0, 60)}“`}: Die Kernaussage kurz erklärt.`,
+    }),
     grokBuild: async () => { throw new Error('Grok Build verbindest du in der Desktop-App.') },
     saveSettings: async (next: AppSettings) => { settings = next; return settings },
     resetAppData: async () => { settings = { ...DEFAULT_SETTINGS }; return { restarting: false } },

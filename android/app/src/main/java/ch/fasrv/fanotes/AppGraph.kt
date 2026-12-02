@@ -244,6 +244,39 @@ class AppGraph(context: Context) {
             ),
         )
         engine.attach(host())
+        scope.launch { engine.state.collect { updateAccountStatsGate(it) } }
+    }
+
+    /** This install's id for its account statistics file (`.fanotes/stats/<id>.json`, AccountStats.kt). */
+    val statsDevice: String by lazy { ch.fasrv.fanotes.desk.loadOrCreateAccountStatsDevice(File(appContext.noBackupFilesDir, "account-stats-device")) }
+    private var accountStatsRecorder: ch.fasrv.fanotes.desk.AccountStatsRecorder? = null
+    private var accountStatsLastSyncAtStart: String? = null
+
+    /**
+     * The account statistics of the open vault. One recorder per vault: a recorder keeps its vault, so what the
+     * last one collected is written into the vault it belongs to after a switch.
+     */
+    @Synchronized
+    fun accountStats(): ch.fasrv.fanotes.desk.AccountStatsRecorder {
+        val io = vault
+        accountStatsRecorder?.takeIf { it.io === io }?.let { return it }
+        accountStatsRecorder?.let { previous -> scope.launch(Dispatchers.IO) { previous.flush() } }
+        val recorder = ch.fasrv.fanotes.desk.AccountStatsRecorder(io, statsDevice, "tablet", onWritten = { engine.notifyLocalChange() })
+        accountStatsRecorder = recorder
+        accountStatsLastSyncAtStart = engine.state.value.lastSyncAt
+        updateAccountStatsGate(engine.state.value)
+        return recorder
+    }
+
+    /** Signed in, a device creates its stats file only after the first finished cycle; then the old page stats are imported once. */
+    private fun updateAccountStatsGate(state: ch.fasrv.fanotes.sync.SyncPublicState) {
+        val recorder = synchronized(this) { accountStatsRecorder } ?: return
+        if (recorder.canCreate || !ch.fasrv.fanotes.desk.AccountStatsRecorder.mayCreate(state, accountStatsLastSyncAtStart)) return
+        recorder.canCreate = true
+        scope.launch(Dispatchers.IO) {
+            runCatching { recorder.migrate({ ch.fasrv.fanotes.desk.famdPageStatsEntries(recorder.io) }, wordsFromDocument = true) }
+            recorder.flush()
+        }
     }
 
     fun useDirectory(root: File) {

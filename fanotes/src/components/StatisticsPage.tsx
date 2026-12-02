@@ -4,7 +4,8 @@ import { getUiLanguage, getUiLocale } from '../i18n'
 import type { SyncPublicState } from '../lib/sync/engine'
 import type { AppSettings } from '../types'
 import { recordFeature } from '../lib/diagnosticsClient'
-import { loadVaultStats, type StatsProgress } from '../lib/vaultStatsLoader'
+import { loadVaultStats, type StatsHost, type StatsProgress, type StatsScope } from '../lib/vaultStatsLoader'
+import { getAccountStatsStore } from '../lib/accountStatsStore'
 import type { HeatCell, StatsKind, StatsFileRow, VaultStats } from '../lib/vaultStats.mjs'
 import './statistics.css'
 
@@ -139,6 +140,9 @@ export function StatisticsPage({ settings, update, syncState }: {
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
   const [force, setForce] = useState(false)
+  const [scope, setScope] = useState<StatsScope>('all')
+  const accountStore = getAccountStatsStore()
+  const syncedStats = Boolean(accountStore && syncState?.account && syncState.vaultSync && !syncState.foreignVault)
 
   useEffect(() => { recordFeature('view.statistics') }, [])
 
@@ -147,7 +151,9 @@ export function StatisticsPage({ settings, update, syncState }: {
     setError('')
     const host = window.fanotes
     if (!host?.getTree || !host.readFile) { setError('Statistiken sind in dieser Umgebung nicht verfügbar.'); return undefined }
-    loadVaultStats(host, controller.signal, (next, step) => { if (!controller.signal.aborted) { setStats(next); setProgress(step) } }, { force })
+    const store = getAccountStatsStore()
+    const statsHost: StatsHost = store ? { ...host, accountStats: () => store.snapshot() } : host
+    loadVaultStats(statsHost, controller.signal, (next, step) => { if (!controller.signal.aborted) { setStats(next); setProgress(step) } }, { force, scope })
       .catch((reason) => { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : 'Statistik konnte nicht gelesen werden.') })
     return () => controller.abort()
   }, [reload]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -172,7 +178,24 @@ export function StatisticsPage({ settings, update, syncState }: {
           <progress max={Math.max(1, progress.total)} value={progress.done} aria-label={phaseLabel} />
         </div>
       )}
-      {progress && <div className="stat-refresh"><button type="button" className="secondary-button" aria-disabled={working ? true : undefined} onClick={() => { if (working) return; setForce(true); setReload((value) => value + 1) }}>Neu berechnen</button></div>}
+      {progress && (
+        <div className="stat-refresh">
+          {accountStore && (
+            <span className="stat-account-line" role="note">
+              <Cloud size={13} aria-hidden="true" />
+              <span>{syncedStats ? 'Statistik mit deinem Konto synchronisiert' : 'Statistik nur auf diesem Gerät'}</span>
+              {stats?.time.devices ? <span data-i18n-ignore>· {fmt.n(stats.time.devices)} {fmt.en ? (stats.time.devices === 1 ? 'device' : 'devices') : (stats.time.devices === 1 ? 'Gerät' : 'Geräte')}</span> : null}
+            </span>
+          )}
+          {accountStore && (syncedStats || (stats?.time.devices ?? 0) > 1 || scope === 'device') && (
+            <div className="segmented stat-scope" role="group" aria-label={fmt.en ? 'Statistics of' : 'Statistik von'}>
+              <button type="button" className={scope === 'all' ? 'active' : ''} aria-pressed={scope === 'all'} onClick={() => { if (scope !== 'all') { setScope('all'); setForce(false); setReload((value) => value + 1) } }}>Alle Geräte</button>
+              <button type="button" className={scope === 'device' ? 'active' : ''} aria-pressed={scope === 'device'} onClick={() => { if (scope !== 'device') { setScope('device'); setForce(false); setReload((value) => value + 1) } }}>Dieses Gerät</button>
+            </div>
+          )}
+          <button type="button" className="secondary-button" aria-disabled={working ? true : undefined} onClick={() => { if (working) return; setForce(true); setReload((value) => value + 1) }}>Neu berechnen</button>
+        </div>
+      )}
 
       <div className="stat-tiles">
         {stats ? (
@@ -262,7 +285,7 @@ export function StatisticsPage({ settings, update, syncState }: {
                 </ul>
               </div>
             </div>
-          ) : <Empty>Die Zeit wird pro Notiz auf diesem Gerät mitgezählt, sobald du Notizen öffnest.</Empty>
+          ) : <Empty>{stats.time.devices === null ? 'Die Zeit wird pro Notiz auf diesem Gerät mitgezählt, sobald du Notizen öffnest.' : 'Die Zeit wird pro Notiz mitgezählt, sobald du Notizen öffnest.'}</Empty>
         ) : <Skeleton rows={3} />}
       </Card>
 
@@ -325,6 +348,7 @@ export function StatisticsPage({ settings, update, syncState }: {
             <div><dt>Konflikte dieser Sitzung</dt><dd>{fmt.n(syncState.conflicts.length)}</dd></div>
             {syncState.info && <div><dt>Belegt auf dem Server</dt><dd data-i18n-ignore>{fmt.bytes(syncState.info.usage.bytes)} / {fmt.bytes(syncState.info.usage.quotaBytes)}</dd></div>}
             {syncState.info && <div><dt>Geräte</dt><dd data-i18n-ignore>{syncState.info.devices.map((device) => device.name).join(', ') || '–'}</dd></div>}
+            {accountStore && <div><dt>Statistik</dt><dd>{syncedStats ? 'Mit dem Konto synchronisiert' : 'Nur auf diesem Gerät'}</dd></div>}
           </dl>
         ) : <Empty>Sync ist nicht eingerichtet. Melde dich unter Sync an, um hier den Stand zu sehen.</Empty>}
       </Card>

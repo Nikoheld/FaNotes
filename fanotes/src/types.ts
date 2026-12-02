@@ -548,8 +548,11 @@ export type WorksheetHighlight = {
  * Where a picture worksheet floats on the sheet. Optional and additive: a
  * worksheet without it stays a full-width block below the text, as before.
  * x and width are fractions of the paper width, y is paper widths from the top.
+ * On a PDF note the picture belongs to a page (`page`, 1-based; `side`: the
+ * blank page beside it) and the numbers count in that page's width instead
+ * (see lib/pdfSheetImage.ts). Readers that do not know `page` ignore it.
  */
-export type WorksheetPlacement = { x: number; y: number; width: number }
+export type WorksheetPlacement = { x: number; y: number; width: number; page?: number; side?: boolean }
 
 export type WorksheetDocument = {
   schemaVersion: 1
@@ -666,6 +669,19 @@ export type AiModel = LmStudioModel & {
 export type AiTransformResult = LmStudioTransformResult & {
   provider: AiProviderId
 }
+
+/** "Answer with AI" on a selection: selected text, handwriting as a PNG data URL, or both. */
+export type AiAskPayload = {
+  connection: AiConnection
+  source: 'pdf' | 'note' | 'ink'
+  title: string
+  text?: string
+  imageDataUrl?: string
+  /** Optional follow-up question; empty asks for a short answer to the selection itself. */
+  question?: string
+}
+
+export type AiAskResult = { answer: string; provider: AiProviderId; model: string }
 
 export type ServerBackupState = {
   supported: boolean
@@ -837,6 +853,9 @@ export type FaNotesApi = {
   resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
   writePdfSidePages?: (relativePath: string, source: string) => Promise<boolean>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
+  /** Account statistics files of the vault (`.fanotes/stats/<device>.json`), desktop only. */
+  readAccountStats?: () => Promise<Array<{ device: string; text: string }>>
+  writeAccountStats?: (device: string, text: string) => Promise<boolean>
   readNotePaperStyle?: (relativePath: string) => Promise<PaperStyle | null>
   setNotePaperStyle?: (relativePath: string, paperStyle: PaperStyle) => Promise<PaperStyle>
   readNoteLinks?: (relativePath: string) => Promise<NoteLinkRecord[]>
@@ -918,6 +937,7 @@ export type FaNotesApi = {
     instruction: string
     vaultNotes: Array<{ title: string; relativePath: string }>
   }) => Promise<AiTransformResult>
+  aiAsk?: (payload: AiAskPayload) => Promise<AiAskResult>
   grokBuild: (request: {
     action: 'start' | 'status' | 'take' | 'cancel' | 'refresh'
     refreshToken?: string

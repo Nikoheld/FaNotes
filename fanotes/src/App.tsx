@@ -29,6 +29,7 @@ import {
   Files,
   FileText,
   FileUp,
+  ImagePlus,
   History,
   FolderOpen,
   FolderTree,
@@ -90,7 +91,9 @@ import { StudyAnnotationLayer } from './components/StudyAnnotationLayer'
 import type { GlyphenWerkView } from './components/GlyphenWerkWorkspace'
 import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/MarkdownEditor'
 import type { WorksheetLayerHandle } from './components/WorksheetLayer'
-import { hasConnectedAiProvider } from './lib/aiProviderConnection'
+import { activeAiConnection, hasConnectedAiProvider } from './lib/aiProviderConnection'
+import { setAiAskAvailable } from './lib/aiAskInk'
+import { AiSelectionAsk } from './components/AiSelectionAsk'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { watchDevicePixelRatio } from './lib/devicePixelRatio'
 import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
@@ -155,6 +158,8 @@ import {
   type InkSummary,
   type PageStatsSession,
 } from './lib/pageStats'
+import { pageStatsActivity } from './lib/accountStats'
+import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
 import { clearNoteTextFieldRescue, readNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
 import { chooseRestoredNote, collectNotePaths, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
 import { headingFoldKey, headingFoldScope, pruneHeadingFolds, remapHeadingFolds } from './lib/headingFolds'
@@ -292,6 +297,10 @@ import { PaperView } from './components/PaperView'
 import { normalizePaperStyle } from './lib/paperStyles'
 import { clampPaperSquareMm } from './lib/paperSquare'
 import { clampSheetPlacement, measurePaperFrame, placementAround, markFreshSheetImage } from './lib/sheetImage'
+import { isPagePlacement, newPdfImagePlacement, pdfPageRects } from './lib/pdfSheetImage'
+import { preparePicture } from './lib/pictureImport'
+import type { PdfNotePicture } from './lib/noteExport/pdfNote'
+import { PdfPictureMenu } from './components/PdfPictureMenu'
 import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, type PaperViewStore } from './lib/paperView'
 import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
 import { flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
@@ -904,6 +913,13 @@ export default function App({ startupBootstrap }: AppProps) {
   /** The note the last render showed; `updateContent` writes to that one, not to `activePathRef`. */
   const renderedActivePathRef = useRef<string | null>(null)
   const dropImageRef = useRef<((file: File) => Promise<void>) | null>(null)
+  /** PDF notes: the spot of the last click on a page (fractions of it); a paste without a point goes there. */
+  const pdfPastePointRef = useRef<{ page: number; side: boolean; u: number; v: number } | null>(null)
+  /** When the PDF page menu asked for a paste (a paste without a picture then says so). */
+  const pictureMenuPasteRef = useRef(0)
+  const pictureInputRef = useRef<HTMLInputElement>(null)
+  const pdfActiveRef = useRef(false)
+  const [pdfPictureMenu, setPdfPictureMenu] = useState<{ x: number; y: number; canCopy: boolean } | null>(null)
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [tabs, setTabs] = useState<NoteTab[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
@@ -951,6 +967,9 @@ export default function App({ startupBootstrap }: AppProps) {
   const [foldSlot, setFoldSlot] = useState<HTMLElement | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [lmStudioOpen, setLmStudioOpen] = useState(false)
+  // "Mit AI beantworten" on selections: only when a provider and model are connected.
+  const aiAskConnected = activeAiConnection(settings) !== null
+  useEffect(() => { setAiAskAvailable(aiAskConnected) }, [aiAskConnected])
   const [glyphenWerkOpen, setGlyphenWerkOpen] = useState(false)
   /** The `.story` project open in the writing mode (full screen). */
   const [writingPath, setWritingPath] = useState<string | null>(null)
@@ -980,6 +999,36 @@ export default function App({ startupBootstrap }: AppProps) {
   const addonState = useSyncExternalStore(addonRuntime.subscribe, addonRuntime.getState, addonRuntime.getState)
   const syncState = useSyncExternalStore(syncEngine.subscribe, syncEngine.getState, syncEngine.getState)
   const syncAccountId = syncState.account?.accountId ?? null
+  // Account statistics (src/lib/accountStats.ts): this device's file in `.fanotes/stats/`, synced with the vault.
+  const accountStats = useMemo(() => {
+    if (typeof window.fanotes?.writeAccountStats !== 'function') return null
+    const store = createAccountStatsStore({ host: () => window.fanotes, onWritten: () => syncEngine.notifyLocalChange() })
+    setAccountStatsStore(store)
+    return store
+  }, [])
+  const accountStatsRef = useRef(accountStats)
+  accountStatsRef.current = accountStats
+  const accountStatsCycleRef = useRef<{ vault: string | null; lastSyncAt: string | null }>({ vault: null, lastSyncAt: null })
+  useEffect(() => {
+    if (!accountStats) return
+    const vault = bootstrap && !bootstrap.onboardingRequired ? bootstrap.vaultPath || null : null
+    accountStats.setVault(vault)
+    if (accountStatsCycleRef.current.vault !== vault) accountStatsCycleRef.current = { vault, lastSyncAt: syncState.lastSyncAt }
+    // Signed in with cloud sync: the first finished cycle may bring this device's file back; only then may it be created.
+    const local = syncState.status === 'unavailable' || syncState.status === 'signed-out' || !syncState.account || !syncState.vaultSync || Boolean(syncState.foreignVault)
+    const cycled = Boolean(syncState.lastSyncAt) && syncState.lastSyncAt !== accountStatsCycleRef.current.lastSyncAt
+    accountStats.setCanCreate(Boolean(vault) && (local || cycled))
+  }, [accountStats, bootstrap, syncState.status, syncState.account, syncState.vaultSync, syncState.foreignVault, syncState.lastSyncAt])
+  useEffect(() => {
+    if (!accountStats) return undefined
+    const onHide = () => { if (document.hidden) void accountStats.flush() }
+    document.addEventListener('visibilitychange', onHide)
+    window.addEventListener('beforeunload', onHide)
+    return () => {
+      document.removeEventListener('visibilitychange', onHide)
+      window.removeEventListener('beforeunload', onHide)
+    }
+  }, [accountStats])
   const syncApi = window.fanotes?.sync ?? null
   useEffect(() => {
     let cancelled = false
@@ -1518,6 +1567,7 @@ export default function App({ startupBootstrap }: AppProps) {
     })
   }, [popoutBookPath])
   const isPdfActive = Boolean(activeTab && (activeTab.kind === 'pdf' || isPdfNotePath(activeTab.path)))
+  pdfActiveRef.current = isPdfActive
   const activePaper = useMemo(
     () => normalizePaperStyle(activePath ? notePaperByPath[activePath] : undefined, settings.paperStyle),
     [activePath, notePaperByPath, settings.paperStyle],
@@ -1894,6 +1944,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const focused = typeof document === 'undefined' || typeof document.hasFocus !== 'function' ? true : document.hasFocus()
     const next = tickPageStats(session, now, keepActive && visible && activePathRef.current === path, focused)
     pageStatsRef.current.set(path, next)
+    accountStatsRef.current?.record({ path, ...pageStatsActivity(session, next) })
     return snapshotPageStats(next)
   }, [])
 
@@ -1934,7 +1985,9 @@ export default function App({ startupBootstrap }: AppProps) {
   const updatePageStats = useCallback((path: string, update: (session: PageStatsSession) => PageStatsSession) => {
     const session = ensurePageStatsSession(path)
     if (!session) return
-    pageStatsRef.current.set(path, update(session))
+    const next = update(session)
+    pageStatsRef.current.set(path, next)
+    accountStatsRef.current?.record({ path, ...pageStatsActivity(session, next) })
   }, [ensurePageStatsSession])
 
   const recordEditActivityFor = useCallback((path: string, activity: EditActivity) => {
@@ -1976,6 +2029,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const existing = pageStatsRef.current.get(path)
     const opened = openPageStats(existing ?? readPageStatsFromNote(content, now), now)
     pageStatsRef.current.set(path, opened)
+    accountStatsRef.current?.record({ path, opened: true })
     return opened
   }, [flushPageStats])
 
@@ -4330,6 +4384,35 @@ export default function App({ startupBootstrap }: AppProps) {
   // put there (without is-pdf-sized a PDF note's ink and text boxes stayed hidden). Every render, since the sheet
   // element can be replaced; a toggle to the state it already has does not touch the attribute.
   const sheetHasWorksheet = worksheetSession.documents.length > 0
+
+  // A click on a PDF page is where a picture pasted next goes (like a caret in text). A right-click there opens the
+  // page menu: paste a picture, pick one from a file.
+  useEffect(() => {
+    pdfPastePointRef.current = null
+    setPdfPictureMenu(null)
+    const paper = unifiedPaperRef.current
+    if (!isPdfActive || !paper) return
+    const onMenu = (event: MouseEvent) => {
+      if (drawingOpenRef.current || !(event.target instanceof Element)) return
+      if (event.target.closest('.sheet-image, .note-text-field, .note-link, textarea, input, select, [contenteditable="true"], .pdf-note-toolbar, .pdf-note-sidebar')) return
+      const onPage = pdfPageRects(paper).some((item) => event.clientX >= item.left && event.clientX <= item.left + item.width && event.clientY >= item.top && event.clientY <= item.top + item.height)
+      if (!onPage) return
+      event.preventDefault()
+      setPdfPictureMenu({ x: event.clientX, y: event.clientY, canCopy: Boolean(window.getSelection()?.toString().trim()) })
+    }
+    paper.addEventListener('contextmenu', onMenu)
+    const remember = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || event.target.closest('.sheet-image, .note-text-field, .pdf-note-toolbar, .pdf-note-sidebar')) return
+      // The ink board may lie over the pages: the page is the one under the point.
+      const rect = pdfPageRects(paper).find((item) => event.clientX >= item.left && event.clientX <= item.left + item.width && event.clientY >= item.top && event.clientY <= item.top + item.height)
+      pdfPastePointRef.current = rect ? { page: rect.page, side: rect.side, u: (event.clientX - rect.left) / rect.width, v: (event.clientY - rect.top) / rect.height } : null
+    }
+    paper.addEventListener('pointerdown', remember, true)
+    return () => {
+      paper.removeEventListener('pointerdown', remember, true)
+      paper.removeEventListener('contextmenu', onMenu)
+    }
+  }, [activeTab?.path, isPdfActive])
   useLayoutEffect(() => {
     unifiedPaperRef.current?.classList.toggle('has-worksheet', sheetHasWorksheet)
   })
@@ -4797,6 +4880,7 @@ export default function App({ startupBootstrap }: AppProps) {
     vaultStructureRevisionRef.current += 1
     const nextPath = await window.fanotes.renameEntry(path, nextName)
     if (nextPath && nextPath !== path) syncEngine.markDeleted(path)
+    if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
     if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
     if (session !== vaultSessionGenerationRef.current) return
     remapNotePaperPaths(path, nextPath)
@@ -4924,6 +5008,7 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const nextPath = await window.fanotes.moveEntry(path, destFolder)
       if (nextPath !== path) syncEngine.markDeleted(path)
+      if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
       if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
       if (session !== vaultSessionGenerationRef.current) return
       if (nextPath === path) return
@@ -5937,6 +6022,8 @@ export default function App({ startupBootstrap }: AppProps) {
         toast('Vault-Wechsel abgebrochen: Nicht alle Änderungen konnten sicher gespeichert werden.', 'error')
         return
       }
+      // Activity not written yet belongs to the vault being left.
+      await accountStatsRef.current?.flush().catch(() => undefined)
       const selected = await window.fanotes.selectVault()
       if (!selected) return
       vaultSessionGenerationRef.current += 1
@@ -6175,6 +6262,10 @@ export default function App({ startupBootstrap }: AppProps) {
           drawingDirtyRef.current = false
           // The notes are saved without the removed pictures: finish their deletion instead of leaving the files behind.
           await commitPendingWorksheetDeletes()
+          // The time since the last statistics write (best effort; never blocks quitting).
+          const activePath = activePathRef.current
+          if (activePath) flushPageStats(activePath, Date.now(), false)
+          await Promise.race([accountStatsRef.current?.flush().catch(() => undefined), new Promise((resolve) => { window.setTimeout(resolve, 1500) })])
           window.fanotes.confirmClose()
           return
         }
@@ -6187,7 +6278,7 @@ export default function App({ startupBootstrap }: AppProps) {
         window.fanotes.cancelClose()
         toast(error instanceof Error ? error.message : 'Beenden wurde wegen eines Speicherfehlers abgebrochen.', 'error')
       })
-  }), [commitPendingWorksheetDeletes, flushDocumentLayers, flushPendingWrites, flushSettings, toast])
+  }), [commitPendingWorksheetDeletes, flushDocumentLayers, flushPageStats, flushPendingWrites, flushSettings, toast])
 
   // In the browser there is no Main process to hold the window open: hand the
   // coalesced keystrokes to the app, start the writes, and let the browser ask
@@ -6703,7 +6794,14 @@ export default function App({ startupBootstrap }: AppProps) {
     return callback
   }, [handleWorksheetDirtyChange])
 
+  const closePdfPictureMenu = useCallback(() => setPdfPictureMenu(null), [])
+
   const openWorksheetImport = useCallback(() => {
+    // A PDF note is the document itself: the tool puts a picture on the page in view instead.
+    if (pdfActiveRef.current) {
+      pictureInputRef.current?.click()
+      return
+    }
     setSearchOpen(false)
     setOverviewOpen(false)
     setHomeworkOpen(false)
@@ -6780,15 +6878,32 @@ export default function App({ startupBootstrap }: AppProps) {
    * Where a new picture lands on the sheet: centred on the drop point, or on the middle of what the reader sees.
    * Undefined when no sheet is open or the picture's size cannot be read; it then stays a full-width block.
    */
-  const placeNewSheetImage = useCallback(async (file: File, at?: { x: number; y: number }) => {
+  const placeNewSheetImage = useCallback(async (file: Blob, at?: { x: number; y: number }) => {
     const paper = unifiedPaperRef.current
     if (!paper) return null
-    const natural = await createImageBitmap(file).then((bitmap) => {
+    const natural = await createImageBitmap(file, { imageOrientation: 'from-image' }).then((bitmap) => {
       const size = { width: bitmap.width, height: bitmap.height }
       bitmap.close()
       return size
     }).catch(() => null)
     if (!natural || natural.width < 1 || natural.height < 1) return null
+    if (paper.classList.contains('is-pdf-note')) {
+      // A PDF note: on the page under the drop point or the last click (when that spot is still in view), else on
+      // the middle of the page the reader sees.
+      const view = (paper.closest<HTMLElement>('.paper-view') ?? paper).getBoundingClientRect()
+      const toolbar = paper.querySelector<HTMLElement>('.pdf-note-toolbar')?.getBoundingClientRect()
+      const shown = { left: view.left, right: view.right, top: Math.max(view.top, toolbar && toolbar.bottom < view.top + view.height / 3 ? toolbar.bottom : view.top), bottom: view.bottom }
+      let point = at ?? null
+      const spot = pdfPastePointRef.current
+      if (!point && spot) {
+        const node = paper.querySelector<HTMLElement>(spot.side ? `[data-pdf-side-page="${spot.page}"]` : `[data-pdf-page="${spot.page}"]`)
+        const rect = node?.getBoundingClientRect()
+        const candidate = rect ? { x: rect.left + spot.u * rect.width, y: rect.top + spot.v * rect.height } : null
+        if (candidate && candidate.x >= shown.left && candidate.x <= shown.right && candidate.y >= shown.top && candidate.y <= shown.bottom) point = candidate
+      }
+      const frame = measurePaperFrame(paper)
+      return newPdfImagePlacement(pdfPageRects(paper), shown, natural, frame.zoom, point)
+    }
     const frame = measurePaperFrame(paper)
     const layoutPaperPx = frame.unit / Math.max(0.01, frame.zoom)
     if (at) {
@@ -6834,9 +6949,9 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Bilder auf das Blatt legen geht in dieser Version noch nicht.', 'error')
       return
     }
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    let document = await window.fanotes.importWorksheetFromData({ name: file.name || 'Bild.png', mimeType: file.type || 'image/png', bytes })
-    const placed = document.kind === 'image' ? await placeNewSheetImage(file, at) : null
+    const picture = await preparePicture(file)
+    let document = await window.fanotes.importWorksheetFromData(picture)
+    const placed = document.kind === 'image' ? await placeNewSheetImage(new Blob([picture.bytes as BlobPart], { type: picture.mimeType }), at) : null
     if (placed) {
       document = await window.fanotes.saveWorksheet({ ...document, placement: placed.placement, aspect: placed.aspect })
       markFreshSheetImage(document.id)
@@ -6853,14 +6968,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const previous = worksheetSession.documents.find((item) => item.id === id)
     if (!notePath || !previous || !window.fanotes.importWorksheetFromData) return
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer())
-      const created = await window.fanotes.importWorksheetFromData({ name: file.name || 'Bild.png', mimeType: file.type || 'image/png', bytes })
+      const picture = await preparePicture(file)
+      const created = await window.fanotes.importWorksheetFromData(picture)
       if (created.kind !== 'image') {
         await window.fanotes.deleteWorksheet(created.id).catch(() => undefined)
         throw new Error('Bitte wähle eine Bilddatei.')
       }
       const natural = previous.placement
-        ? await createImageBitmap(file).then((bitmap) => {
+        ? await createImageBitmap(new Blob([picture.bytes as BlobPart], { type: picture.mimeType }), { imageOrientation: 'from-image' }).then((bitmap) => {
           const size = bitmap.height / Math.max(1, bitmap.width)
           bitmap.close()
           return size
@@ -7048,6 +7163,22 @@ export default function App({ startupBootstrap }: AppProps) {
     })
   }, [worksheetSession.documents])
 
+  /** The pictures on a PDF note's pages, where the note shows them (a hidden side page's pictures stay out). */
+  const collectPdfPictures = useCallback(async () => {
+    const items = await collectWorksheetExports()
+    const pictures: PdfNotePicture[] = []
+    for (const item of items) {
+      const page = item.pages[0]
+      if (item.kind !== 'image' || !page || page.width < 1 || page.height < 1) continue
+      const raw = window.document.querySelector<HTMLElement>(`[data-worksheet-id="${CSS.escape(item.id)}"]`)?.dataset.pdfPlacement
+      let placement: WorksheetDocument['placement'] = undefined
+      try { placement = raw ? JSON.parse(raw) as WorksheetDocument['placement'] : undefined } catch { placement = undefined }
+      if (!isPagePlacement(placement)) continue
+      pictures.push({ page: placement.page, side: Boolean(placement.side), x: placement.x, y: placement.y, width: placement.width, aspect: page.height / page.width, bytes: page.bytes, mime: page.mime })
+    }
+    return pictures
+  }, [collectWorksheetExports])
+
   // ---- Non-text notes (handwriting, PDF notes) -------------------------------------------------------------
   // A handwriting note becomes a vector PDF (or a DOCX of page pictures plus its text boxes); a PDF note is its
   // original PDF with the user's ink, highlights and text boxes drawn onto the pages (or the untouched original).
@@ -7064,9 +7195,11 @@ export default function App({ startupBootstrap }: AppProps) {
     const folds = kind === 'ink' ? editorRef.current?.captureFolds() ?? [] : null
     try {
       const worksheets = kind === 'ink' ? await collectWorksheetExports() : []
+      const pdfPictures = kind === 'pdf' ? await collectPdfPictures() : undefined
       const bytes = await exportNonTextNoteBytes(kind, format, options, {
         board: drawingBoardRef.current,
         worksheets,
+        pdfPictures,
         pdfPath,
         note: current.note,
         title: current.title,
@@ -7085,7 +7218,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (folds) editorRef.current?.restoreFolds(folds)
       if (kind === 'ink') drawingBoardRef.current?.finishCanvasExport()
     }
-  }, [collectWorksheetExports])
+  }, [collectPdfPictures, collectWorksheetExports])
 
   const [exportDialog, setExportDialog] = useState<{ kind: NoteExportKind; title: string; path: string } | null>(null)
   const exportOpenRef = useRef(false)
@@ -8040,6 +8173,13 @@ export default function App({ startupBootstrap }: AppProps) {
     // A dialog or a plain text field gets its own paste; the picture import only serves the note itself.
     const onPaste = (event: ClipboardEvent) => {
       if (isModalOpen() || isPlainTextField(event.target)) return
+      const asked = Date.now() - pictureMenuPasteRef.current < 3000
+      pictureMenuPasteRef.current = 0
+      // A PDF page takes only pictures: say so instead of doing nothing.
+      if (pdfActiveRef.current && !clipboardImageFile(event.clipboardData) && (asked || !(event.target instanceof Element && event.target.closest('.cm-editor, .note-text-field')))) {
+        toast('In der Zwischenablage ist kein Bild.', 'info')
+        return
+      }
       placeImage(event.clipboardData, event, 'Bild konnte nicht eingefügt werden.')
     }
     const inTree = (event: Event) => event.target instanceof Element && Boolean(event.target.closest('.file-tree'))
@@ -8396,6 +8536,35 @@ export default function App({ startupBootstrap }: AppProps) {
             {tabs.length >= 2 && tabs.some((tab) => !tab.pinned) && <button type="button" className="tabs-menu tabs-close-all" title={uiText('Alle Notizen schließen (Strg+Umschalt+W)', 'Close all notes (Ctrl+Shift+W)')} aria-label={uiText('Alle Notizen schließen', 'Close all notes')} onClick={() => void closeAllTabs()}><ListX aria-hidden="true" size={14} /></button>}
             <button type="button" className="tabs-menu" title="Neue Notiz (Strg+N)" aria-label="Neue Notiz" onClick={() => void createNote()}><Plus size={14} /></button>
           </div>
+          <input
+            ref={pictureInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/bmp,image/avif"
+            hidden
+            tabIndex={-1}
+            aria-hidden="true"
+            data-pdf-picture-file=""
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              if (file) void importImageBytes(file).catch((error) => toast(error instanceof Error ? error.message : 'Bild konnte nicht eingefügt werden.', 'error'))
+            }}
+          />
+          {pdfPictureMenu && (
+            <PdfPictureMenu
+              x={pdfPictureMenu.x}
+              y={pdfPictureMenu.y}
+              canCopy={pdfPictureMenu.canCopy}
+              onClose={closePdfPictureMenu}
+              onCopy={() => { void (window.fanotes.editCommand?.('copy') ?? Promise.resolve(document.execCommand('copy'))) }}
+              onPaste={() => {
+                pictureMenuPasteRef.current = Date.now()
+                if (window.fanotes.editCommand) void window.fanotes.editCommand('paste').catch(() => toast('Mit Strg+V einfügen.', 'info'))
+                else toast('Mit Strg+V einfügen.', 'info')
+              }}
+              onPickFile={() => pictureInputRef.current?.click()}
+            />
+          )}
           {tabMenu && (() => {
             const menuTab = tabs.find((tab) => tab.path === tabMenu.path)
             if (!menuTab) return null
@@ -8622,7 +8791,9 @@ export default function App({ startupBootstrap }: AppProps) {
               >
                 <Type size={14} /><span>Textfeld</span>
               </button>
-              {!isPdfActive && <button type="button" className="toolbar-button" title="Bild oder PDF als Arbeitsblatt importieren" aria-label="Arbeitsblatt importieren" onClick={openWorksheetImport}><FileUp size={14} /><span>Blatt</span></button>}
+              {isPdfActive
+                ? <button type="button" className="toolbar-button" title="Bild auf die PDF-Seite legen (oder Strg+V)" aria-label="Bild einfügen" onClick={() => pictureInputRef.current?.click()}><ImagePlus size={14} /><span>Bild</span></button>
+                : <button type="button" className="toolbar-button" title="Bild oder PDF als Arbeitsblatt importieren" aria-label="Arbeitsblatt importieren" onClick={openWorksheetImport}><FileUp size={14} /><span>Blatt</span></button>}
               {hasConnectedAiProvider(settings) && (
                 <button type="button" className={`toolbar-button ai ${lmStudioOpen ? 'active' : ''}`} title="Mit einem AI-Anbieter bearbeiten" aria-label="AI-Assistent öffnen" onClick={openLmStudio}><Bot size={14} /><span>AI</span></button>
               )}
@@ -8801,7 +8972,8 @@ export default function App({ startupBootstrap }: AppProps) {
                     </SafeBoundary>
                   </div>
                   )}
-                  {!isPdfActive && worksheetSession.documents.map((document) => <Suspense key={document.id} fallback={<div className="worksheet-skeleton" aria-busy="true" aria-label="Arbeitsblatt wird geladen" />}>
+                  {/* On a PDF note only pictures go on the pages (a pasted picture is a picture worksheet). */}
+                  {worksheetSession.documents.filter((document) => !isPdfActive || document.kind === 'image').map((document) => <Suspense key={document.id} fallback={isPdfActive ? null : <div className="worksheet-skeleton" aria-busy="true" aria-label="Arbeitsblatt wird geladen" />}>
                     <SafeBoundary name={`Arbeitsblatt ${document.title}`} fallbackTitle="Das Arbeitsblatt ist abgestürzt">
                       <StableWorksheetLayer
                         ref={worksheetLayerRefFor(document.id)}
@@ -8812,6 +8984,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         onRemove={() => void removeWorksheetFromNote(document.id)}
                         onReplace={(file) => replaceWorksheetImage(document.id, file)}
                         onNotify={toast}
+                        pdfPages={isPdfActive}
                       />
                     </SafeBoundary>
                   </Suspense>)}
@@ -9181,6 +9354,7 @@ export default function App({ startupBootstrap }: AppProps) {
       />
       {workRequestsOpen && <Suspense fallback={null}><SafeBoundary name="Fehler & Wünsche"><WorkRequestsPanel client={workRequestsClient} version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setWorkRequestsOpen(false)} onSent={() => toast('Anfrage wurde gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {bugReportOpen && <Suspense fallback={null}><SafeBoundary name="Fehlerbericht"><BugReportModal version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setBugReportOpen(false)} onSent={() => toast('Fehlerbericht wurde an fanotes.fasrv.ch gesendet.', 'success')} /></SafeBoundary></Suspense>}
+      {aiAskConnected && <AiSelectionAsk settings={settings} title={activeTab?.title ?? ''} getEditorSelectionText={() => editorRef.current?.getSelection()?.text ?? null} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} />}
       {lmStudioOpen && <Suspense fallback={null}><AiPanel settings={settings} note={lmStudioNote} vaultNotes={vaultNoteReferences} pdfPath={isPdfActive && activeTab ? activeTab.path : null} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onApply={applyLmStudioResult} onApplyMarks={(found) => {
         if (!activeTab || !isPdfActive) return
         if (activeEntryMutating) { toast('Diese Notiz ist während der Dateiaktion schreibgeschützt.', 'error'); return }
