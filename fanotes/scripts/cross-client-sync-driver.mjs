@@ -49,7 +49,7 @@ process.env.FANOTES_SYNC_DIR = path.join(temporary, 'server')
 let httpServer = null
 let vite = null
 const cleanup = async () => {
-  for (const device of devices.values()) device.engine.dispose()
+  for (const device of devices.values()) { device.engine.dispose(); device.stats?.setVault(null) }
   await vite?.close().catch(() => undefined)
   httpServer?.close()
   fs.rmSync(temporary, { recursive: true, force: true })
@@ -85,6 +85,8 @@ const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
 const homeworkStore = await vite.ssrLoadModule('/src/lib/homeworkStore.ts')
+const accountStats = await vite.ssrLoadModule('/src/lib/accountStats.ts')
+const { createAccountStatsStore } = await vite.ssrLoadModule('/src/lib/accountStatsStore.ts')
 
 /** One desktop: a vault folder, a user-data folder (sync state, secrets) and the app's settings that sync reads. */
 const createDevice = ({ name, platform = 'linux', attachments = true, excluded = [], mergeBases = false }) => {
@@ -172,9 +174,61 @@ const summary = (device) => {
   }
 }
 
+/** The desktop's account statistics for a device: the real store over the same files electron/main.cjs serves. */
+const statsOf = (device) => {
+  if (device.stats) return device.stats
+  const dir = path.join(device.vault, '.fanotes', 'stats')
+  const host = {
+    readAccountStats: async () => {
+      if (!fs.existsSync(dir)) return []
+      return fs.readdirSync(dir).filter((name) => /^[0-9a-z]{6,40}\.json$/u.test(name))
+        .map((name) => ({ device: name.slice(0, -5), text: fs.readFileSync(path.join(dir, name), 'utf8') }))
+    },
+    writeAccountStats: async (id, text) => {
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(path.join(dir, `${id}.json`), text)
+      return true
+    },
+  }
+  const id = `d${Math.random().toString(36).slice(2, 11).padEnd(9, '0')}`
+  device.stats = createAccountStatsStore({ host: () => host, device: id, onWritten: () => device.engine.notifyLocalChange?.() })
+  device.stats.setVault(device.vault)
+  device.statsSyncAtStart = device.engine.getState().lastSyncAt ?? null
+  return device.stats
+}
+
+/** As the gate in App.tsx: a device creates its stats file when its notes stay local or after a finished cycle. */
+const statsGate = (device) => {
+  const state = device.engine.getState()
+  const local = !state.account || !state.vaultSync || Boolean(state.foreignVault)
+  device.stats.setCanCreate(local || (Boolean(state.lastSyncAt) && state.lastSyncAt !== device.statsSyncAtStart))
+}
+
 const ops = {
+  /** The desktop counts time in a note (as App.tsx does when a note is open) and writes its stats file. */
+  async statsRecord({ device, path: relative, dwellMs = 0, typingMs = 0, wordsTyped = 0, opened = false }) {
+    const target = deviceOf(device)
+    const store = statsOf(target)
+    statsGate(target)
+    store.record({ path: relative, dwellMs, typingMs, wordsTyped, opened })
+    await store.flush()
+    return { device: store.device }
+  },
+  /** What the desktop's Statistik page shows: the sum of every device file (or this device's only). */
+  async statsTotals({ device, scope = 'all' }) {
+    const target = deviceOf(device)
+    const store = statsOf(target)
+    statsGate(target)
+    const snapshot = await store.snapshot()
+    const docs = (snapshot?.docs ?? []).filter((doc) => scope === 'all' || doc.device === store.device)
+    const totals = accountStats.mergeAccountStats(docs)
+    return { device: store.device, dwellMs: totals.dwellMs, typingMs: totals.typingMs, devices: totals.devices, deviceIds: totals.deviceIds }
+  },
+
   async device(request) {
     const device = createDevice(request)
+    // As in App.tsx, the statistics store exists from the start of the app.
+    statsOf(device)
     await device.engine.start()
     return summary(device)
   },

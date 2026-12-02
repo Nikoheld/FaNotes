@@ -121,7 +121,7 @@ sync is on, when the window regains focus or comes back online, and on demand
 
 **Scope.** Settings → Konto & Sync → "Anhänge synchronisieren" (default on). Off, only notes travel: `.md`,
 `.markdown`, `.famd`, PDFs, writing projects (`*.story`) and everything under `.fanotes/` (companions,
-`pdf-side` pages, metadata). Images and other files are attachments. Linked folders (folder locations)
+`pdf-side` pages, metadata, the per-device account statistics in `.fanotes/stats/`, see STATISTICS.md). Images and other files are attachments. Linked folders (folder locations)
 take part: the desktop host walks their real folders and maps files back to the logical path; a file that
 is new on this device is written to the folder's first location. Local-only: other dot folders, history,
 trash, caches, temp and lock files.

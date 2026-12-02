@@ -38,6 +38,11 @@ on:
       - 'fanotes/electron/page-text.cjs'
       - 'fanotes/scripts/check-html-paste.mjs'
       - 'fanotes/scripts/check-vault-stats.mjs'
+      - 'fanotes/src/lib/accountStats*.ts'
+      - 'fanotes/src/lib/pageStats.ts'
+      - 'fanotes/src/lib/vaultStatsLoader.ts'
+      - 'fanotes/scripts/check-account-stats.mjs'
+      - 'fanotes/scripts/check-page-stats.mjs'
       - 'fanotes/scripts/check-search-excerpt.mjs'
       - 'fanotes/scripts/check-transcript-update.mjs'
       - 'fanotes/src/lib/transcriptUpdate.ts'
@@ -118,6 +123,8 @@ jobs:
       - run: node scripts/check-doc-search.mjs
       - run: node scripts/check-html-paste.mjs
       - run: node scripts/check-vault-stats.mjs
+      - run: node scripts/check-account-stats.mjs
+      - run: node scripts/check-page-stats.mjs
       - run: node scripts/check-search-excerpt.mjs
       - run: node scripts/check-transcript-update.mjs
 
