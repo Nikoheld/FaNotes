@@ -52,6 +52,12 @@ export const collectVaultTags = (notes: Array<{ content: string }>): string[] =>
   notes.flatMap((note) => parseNoteTags(note.content)),
 )
 
+/** `#tag` (a single hashtag, nothing else) typed in the sidebar search: the normalized tag, else null. */
+export const tagFromSearchQuery = (query: string): string | null => {
+  const match = /^#([\p{L}\p{N}_-]{1,40})$/u.exec(query.trim())
+  return match ? normalizeTag(match[1]) : null
+}
+
 export const filterTreeByTag = <T extends { kind: 'file' | 'folder'; relativePath: string; children?: T[] }>(
   entries: T[],
   tag: string | null,

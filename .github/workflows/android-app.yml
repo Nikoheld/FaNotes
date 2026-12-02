@@ -30,6 +30,8 @@ on:
       - 'fanotes/src/lib/famd.ts'
       # Account statistics: the Kotlin port writes the same bytes as the desktop (AccountStatsTest, CrossClientSyncTest).
       - 'fanotes/src/lib/accountStats*.ts'
+      # Golden .fanote vectors shared with the TypeScript core (FanoteVectorsTest).
+      - 'fanotes/scripts/fixtures/fanote/**'
       - 'fanotes/electron/sync.cjs'
       - 'fanotes-site/sync-api.mjs'
       - '.github/workflows/android-app.yml'

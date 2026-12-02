@@ -1,9 +1,10 @@
 // Entry point of the text-note export. The dialog imports this module lazily on first use, so none of the
 // Markdown, KaTeX, JSZip or OOXML code is part of the startup path.
-import { exportNoteLatex, exportNotePdf, noteExportBaseName } from '../simpleLatex'
+import { exportNotePdf, noteExportBaseName } from '../simpleLatex'
 import { collectImageSources, parseNoteMarkdown } from './ast'
 import { noteToDocx } from './docx'
 import { printSettings, renderNoteHtml } from './html'
+import { noteToLatex } from './latex'
 import { prepareNoteMarkdown, resolveNoteImages } from './prepare'
 import type { NoteExportInput, NoteExportOptions } from './types'
 
@@ -68,6 +69,18 @@ async function exportMarkdown(input: NoteExportInput, base: string): Promise<Not
   return { filename: `${base}.zip`, blob: toBlob(bytes, 'application/zip') }
 }
 
+/** LaTeX export: the .tex file, or a ZIP with it and an `images` folder when the note has pictures. */
+async function exportLatex(input: NoteExportInput, options: NoteExportOptions, base: string): Promise<NoteExportFile> {
+  const { tex, images } = await noteToLatex(input, options)
+  if (!images.length) return { filename: `${base}.tex`, blob: new Blob([tex], { type: 'text/x-tex;charset=utf-8' }) }
+  const { default: JSZip } = await import('jszip')
+  const zip = new JSZip()
+  zip.file(`${base}/${base}.tex`, tex)
+  for (const image of images) zip.file(`${base}/${image.name}`, image.bytes)
+  const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })
+  return { filename: `${base}.zip`, blob: toBlob(bytes, 'application/zip') }
+}
+
 /** Runs the export of a text note and returns the file to save. */
 export async function exportTextNote(input: NoteExportInput, options: NoteExportOptions): Promise<NoteExportFile> {
   const base = noteExportBaseName(input.title)
@@ -75,7 +88,7 @@ export async function exportTextNote(input: NoteExportInput, options: NoteExport
   switch (options.format) {
     case 'pdf': return { filename: `${base}.pdf`, blob: toBlob(await exportPdf(input, options), 'application/pdf') }
     case 'docx': return { filename: `${base}.docx`, blob: toBlob(await noteToDocx(input, options), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') }
-    case 'latex': return { filename: `${base}.tex`, blob: new Blob([exportNoteLatex(input.markdown, input.title)], { type: 'text/plain;charset=utf-8' }) }
+    case 'latex': return exportLatex(input, options, base)
     case 'markdown': return exportMarkdown(input, base)
   }
 }

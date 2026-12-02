@@ -1,16 +1,23 @@
 /**
  * Markdown basics of a text box as positioned lines: headings, bold, italic,
- * inline code, strike-through, bullet / numbered / task lists, quotes, fenced
+ * inline code, strike-through, the editor's <u>, <mark>, <sup> and <sub>,
+ * bullet / numbered / task lists, quotes, fenced
  * code, rules, and word wrapping inside a width. No DOM: a `measure` callback
  * supplies widths, so the same layout serves PDF and DOCX export and tests.
  */
+import { latexToLinear } from './omml'
 import type { FontFace } from './pdfFonts'
 
 export type TextMeasure = (text: string, face: FontFace, mono: boolean, size: number) => number
 
-export type InlineRun = { text: string; bold: boolean; italic: boolean; mono: boolean; strike: boolean }
+export type InlineRun = { text: string; bold: boolean; italic: boolean; mono: boolean; strike: boolean; underline?: boolean; highlight?: boolean; script?: 'sup' | 'sub' }
 
-export type LaidRun = { x: number; text: string; face: FontFace; mono: boolean; size: number; strike: boolean; width: number }
+/** `rise`: how far the run's baseline sits above the line's (super- and subscript), in the unit of `size`. */
+export type LaidRun = { x: number; text: string; face: FontFace; mono: boolean; size: number; strike: boolean; width: number; underline?: boolean; highlight?: boolean; rise?: number }
+
+/** Super- and subscript: smaller text, raised or lowered like the screen's `vertical-align`. */
+export const SCRIPT_SCALE = 0.72
+const scriptRise = (script: InlineRun['script'], size: number) => (script === 'sup' ? size * 0.36 : script === 'sub' ? -size * 0.16 : 0)
 
 export type LaidLine = {
   /** Distance of the line's top from the box's content top. */
@@ -26,9 +33,26 @@ export type LaidLine = {
 
 export type LaidText = { lines: LaidLine[]; height: number; plain: string }
 
+const TAG_FLAGS: Record<string, 'bold' | 'italic' | 'strike' | 'underline' | 'highlight' | 'sup' | 'sub'> = {
+  b: 'bold', strong: 'bold', i: 'italic', em: 'italic', s: 'strike', del: 'strike', strike: 'strike', u: 'underline', ins: 'underline', mark: 'highlight', sup: 'sup', sub: 'sub',
+}
+
 const faceOf = (bold: boolean, italic: boolean): FontFace => (bold ? (italic ? 'boldItalic' : 'bold') : italic ? 'italic' : 'regular')
 
-const INLINE = /(\*\*\*|___)(.+?)\1|(\*\*|__)(.+?)\3|(\*|_)(?=\S)(.+?)(?<=\S)\5|(`+)(.+?)\7|~~(.+?)~~|\[([^\]]*)\]\(([^)]*)\)|<\/?(?:sub|sup|u|b|i|em|strong|br)\s*\/?>|\\([\\`*_{}[\]()#+\-.!~|<>])/gu
+const INLINE = /(\*\*\*|___)(.+?)\1|(\*\*|__)(.+?)\3|(\*|_)(?=\S)(.+?)(?<=\S)\5|(`+)(.+?)\7|~~(.+?)~~|\[([^\]]*)\]\(([^)]*)\)|<(\/?)(sub|sup|u|ins|mark|b|i|em|strong|s|del|strike|br)\s*\/?>|\\([\\`*_{}[\]()#+\-.!~|<>$])|\$\$([^$\n]+?)\$\$|\$(?![\s$])([^$\n]+?)(?<!\s)\$/gu
+
+/**
+ * The characters a text box draws and the faces they use. Math such as `$\\alpha \\le \\beta$` is drawn as "α ≤ β"
+ * with italic letters, so fonts have to be chosen from the drawn runs, not from the Markdown source.
+ */
+export const drawnFieldText = (source: string): { text: string; faces: Set<FontFace> } => {
+  const faces = new Set<FontFace>()
+  const text = source.split('\n').map((line) => inlineRuns(line.replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)/u, '')).map((run) => {
+    if (!run.mono) faces.add(faceOf(run.bold, run.italic))
+    return run.text
+  }).join('')).join('\n')
+  return { text, faces }
+}
 
 /** Splits one line of Markdown into styled runs. */
 export const inlineRuns = (source: string, base: { bold?: boolean; italic?: boolean } = {}): InlineRun[] => {
@@ -37,7 +61,8 @@ export const inlineRuns = (source: string, base: { bold?: boolean; italic?: bool
     if (!text) return
     runs.push({ text, bold: Boolean(base.bold), italic: Boolean(base.italic), mono: false, strike: false, ...flags })
   }
-  const walk = (text: string, flags: Partial<InlineRun>) => {
+  const walk = (text: string, initial: Partial<InlineRun>) => {
+    let flags = initial
     let last = 0
     for (const match of text.matchAll(INLINE)) {
       const at = match.index ?? 0
@@ -61,8 +86,19 @@ export const inlineRuns = (source: string, base: { bold?: boolean; italic?: bool
         walk(match[9], { ...flags, strike: true })
       } else if (match[10] !== undefined) {
         walk(match[10] || match[11], flags)
-      } else if (match[12] !== undefined) {
-        push(match[12], flags)
+      } else if (match[13] !== undefined) {
+        // An inline tag switches its format on or off for the text after it.
+        const key = TAG_FLAGS[match[13].toLowerCase()]
+        if (key) {
+          const on = !match[12]
+          if (key === 'sup' || key === 'sub') flags = { ...flags, script: on ? key : undefined }
+          else flags = { ...flags, [key]: on }
+        }
+      } else if (match[14] !== undefined) {
+        push(match[14], flags)
+      } else if (match[15] !== undefined || match[16] !== undefined) {
+        // A formula: KaTeX on screen, readable linear text here (fraction a/b, raised exponents, Greek letters).
+        for (const piece of latexToLinear(match[15] ?? match[16])) push(piece.text, { ...flags, italic: Boolean(flags.italic) || Boolean(piece.italic), ...(piece.script ? { script: piece.script } : {}) })
       }
     }
     push(text.slice(last), flags)
@@ -172,14 +208,21 @@ export const layoutMarkdown = (
       line = []
       x = 0
     }
-    const put = (token: { face: FontFace; mono: boolean; strike: boolean }, piece: string) => {
-      const w = measure(piece, token.face, token.mono, block.size)
-      line.push({ x, text: piece, face: token.face, mono: token.mono, size: block.size, strike: token.strike, width: w })
+    type Token = { face: FontFace; mono: boolean; strike: boolean; underline?: boolean; highlight?: boolean; size: number; rise: number }
+    const put = (token: Token, piece: string) => {
+      const w = measure(piece, token.face, token.mono, token.size)
+      line.push({
+        x, text: piece, face: token.face, mono: token.mono, size: token.size, strike: token.strike, width: w,
+        ...(token.underline ? { underline: true } : {}),
+        ...(token.highlight ? { highlight: true } : {}),
+        ...(token.rise ? { rise: token.rise } : {}),
+      })
       x += w
     }
     let any = false
     for (const run of block.runs) {
-      const token = { face: faceOf(run.bold, run.italic), mono: run.mono || Boolean(block.mono), strike: run.strike }
+      const size = run.script ? block.size * SCRIPT_SCALE : block.size
+      const token: Token = { face: faceOf(run.bold, run.italic), mono: run.mono || Boolean(block.mono), strike: run.strike, underline: run.underline, highlight: run.highlight, size, rise: scriptRise(run.script, block.size) }
       for (const part of run.text.split(/( +)/u)) {
         if (!part) continue
         any = true
@@ -187,13 +230,13 @@ export const layoutMarkdown = (
           if (x > 0) put(token, part)
           continue
         }
-        const w = measure(part, token.face, token.mono, block.size)
+        const w = measure(part, token.face, token.mono, token.size)
         if (x + w > room && x > 0) flush()
         if (w > room) {
           // overflow-wrap: anywhere
           let chunk = ''
           for (const char of part) {
-            if (chunk && measure(chunk + char, token.face, token.mono, block.size) > room) {
+            if (chunk && measure(chunk + char, token.face, token.mono, token.size) > room) {
               put(token, chunk)
               flush()
               chunk = ''

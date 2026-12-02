@@ -1,0 +1,379 @@
+{
+  "version": 1,
+  "mimeType": "application/vnd.fasrv.fanote+zip",
+  "deflate": [
+    {
+      "name": "empty",
+      "input": {
+        "text": ""
+      },
+      "inputSize": 0,
+      "outputSize": 12,
+      "sha256": "3d8f5c04c0d262d85188187b9564ef1175014681fbaa3646d7332a57f99a9b0a"
+    },
+    {
+      "name": "one-byte",
+      "input": {
+        "text": "a"
+      },
+      "inputSize": 1,
+      "outputSize": 13,
+      "sha256": "305e791b2fe8faf3df46cfeb700d19b515bcaa9dbd9990aabbeea4c231d51013"
+    },
+    {
+      "name": "text",
+      "input": {
+        "text": "Die Zelle ist die kleinste Einheit des Lebens. Die Zelle teilt sich. Die Zelle wächst. 🧬🧬🧬"
+      },
+      "inputSize": 100,
+      "outputSize": 80,
+      "sha256": "46add8ccab809e0ff165b597c13fd050afafb7be1aa28b247020c3397b32eec8"
+    },
+    {
+      "name": "zeros",
+      "input": {
+        "repeat": {
+          "text": "\u0000",
+          "count": 100000
+        }
+      },
+      "inputSize": 100000,
+      "outputSize": 114,
+      "sha256": "6fcfa597f24d085427a0d075c5c2ed2ced4f1e6a61a5248279d751219b97f3e1"
+    },
+    {
+      "name": "random",
+      "input": {
+        "prng": {
+          "seed": 1,
+          "length": 70000
+        }
+      },
+      "inputSize": 70000,
+      "outputSize": 70221,
+      "sha256": "99f4aec5786a1c2909c1709126ff7ea2d814770f7b7f45c403dea38d1244f495"
+    },
+    {
+      "name": "ink-like",
+      "input": {
+        "prng": {
+          "seed": 42,
+          "length": 250000,
+          "alphabet": "0123456789012345678901234567890123456789,,,,..[]{}\"xyptw:-"
+        }
+      },
+      "inputSize": 250000,
+      "outputSize": 154921,
+      "sha256": "4ffba72bcca780215b67a77426168e3e9fac62c9914d2e43041986b1544a48a9"
+    },
+    {
+      "name": "repeat-long",
+      "input": {
+        "repeat": {
+          "text": "abcabcabcX",
+          "count": 9000
+        }
+      },
+      "inputSize": 90000,
+      "outputSize": 199,
+      "sha256": "97b444bd885b7cddd39e4241f36238e4233026a019596331ab3fac895419768e"
+    }
+  ],
+  "archives": [
+    {
+      "name": "markdown-basic",
+      "file": "markdown-basic.fanote",
+      "write": {
+        "kind": "markdown",
+        "title": "Zellbiologie – Überblick 🧬",
+        "created": "2026-11-30T08:15:00.000Z",
+        "modified": "2026-12-01T17:42:10.500Z",
+        "generator": {
+          "app": "FaNotes",
+          "version": "2026.12.0",
+          "platform": "test"
+        },
+        "entries": {
+          "note.md": {
+            "text": "# Zellbiologie\n\nDie Zelle ist die kleinste Einheit des Lebens. Ähnlich: [[Mitose]], ![Bild](pictures/a1.png)\n\n- Kern\n- Mitochondrien\n"
+          },
+          "note.famd": {
+            "text": "# Zellbiologie\n\n<!-- fanotes-famd:v1 chars=94 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-12-01T17:42:10.500Z\",\"ink\":null,\"worksheets\":[]}\n"
+          },
+          "preview.pdf": {
+            "text": "%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>> endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n"
+          }
+        },
+        "preview": "current"
+      },
+      "contentHash": "0f99e3a7203fe42629800d1bffcd73df601da0f989344cb77c5e251ce65f02e7",
+      "size": 1485,
+      "sha256": "4d7b5a10ac64cceb17df53936446b06244c74d71abbda470ec96d4d298cb8669"
+    },
+    {
+      "name": "famd-sheet",
+      "file": "famd-sheet.fanote",
+      "write": {
+        "kind": "famd",
+        "title": "Skizze",
+        "created": "2026-10-01T00:00:00.000Z",
+        "modified": "2026-10-02T00:00:00.000Z",
+        "generator": {
+          "app": "FaNotes",
+          "version": "2026.12.0",
+          "platform": "android"
+        },
+        "entries": {
+          "note.famd": {
+            "prng": {
+              "seed": 7,
+              "length": 60000,
+              "alphabet": "0123456789012345678901234567890123456789,,,,..[]{}\"xyptw:-"
+            }
+          },
+          "pictures/0f3c9a.png": {
+            "base64": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAEklEQVR4nGP8z8Dwn4GBgYEBAA0DAgEDvFpCAAAAAElFTkSuQmCC"
+          },
+          "pictures/0f3c9a.json": {
+            "text": "{\"id\":\"0f3c9a\",\"x\":0.1,\"y\":0.2,\"width\":0.5}"
+          },
+          "future/unknown.bin": {
+            "prng": {
+              "seed": 99,
+              "length": 300
+            }
+          },
+          "preview.pdf": {
+            "text": "%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>> endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n"
+          }
+        },
+        "preview": {
+          "source": "0000000000000000000000000000000000000000000000000000000000000000"
+        },
+        "unknownKeys": {
+          "futureField": {
+            "list": [
+              1,
+              "zwei",
+              true,
+              null
+            ],
+            "nested": {}
+          }
+        }
+      },
+      "contentHash": "30ec5d66fcc6f3c862e54685e2a4cd29ef9ff3d5ad32314c9a541f23e70ad91d",
+      "size": 39570,
+      "sha256": "56738ac3ed63cc1514d8ebe2c3acd40c66b823b5ff7506ed5af8c403abad3e60"
+    },
+    {
+      "name": "pdf-note",
+      "file": "pdf-note.fanote",
+      "write": {
+        "kind": "pdf",
+        "title": "Arbeitsblatt (Word)",
+        "created": "2026-09-01T12:00:00.000Z",
+        "modified": "2026-09-01T12:30:00.000Z",
+        "generator": {
+          "app": "FaNotes",
+          "version": "2026.12.0",
+          "platform": "win32"
+        },
+        "entries": {
+          "document.pdf": {
+            "text": "%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>> endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n"
+          },
+          "note.famd": {
+            "text": "\n\n<!-- fanotes-famd:v1 chars=104 -->\n{\"schema\":\"fanotes-famd-v1\",\"updatedAt\":\"2026-09-01T12:30:00.000Z\",\"ink\":{\"strokes\":[]},\"worksheets\":[]}\n"
+          },
+          "side-pages.famd": {
+            "repeat": {
+              "text": "{\"page\":1,\"strokes\":[[0.25,0.5,1],[0.26,0.52,1]]},",
+              "count": 400
+            }
+          },
+          "preview.pdf": {
+            "text": "%PDF-1.4\n1 0 obj <</Type/Catalog/Pages 2 0 R>> endobj\n2 0 obj <</Type/Pages/Kids[3 0 R]/Count 1>> endobj\n3 0 obj <</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>> endobj\ntrailer <</Root 1 0 R>>\n%%EOF\n% marks drawn in\n"
+          }
+        },
+        "preview": "current"
+      },
+      "contentHash": "7bbeb5923bbcf2b0aa695081621bd446932a354e752e9350e992c48fd65e7db2",
+      "size": 1838,
+      "sha256": "cf9c7feb7737ec9e41005c5fc8a42907f035288da94528a638c4b89a285657e3"
+    },
+    {
+      "name": "markdown-legacy-no-preview",
+      "file": "markdown-legacy-no-preview.fanote",
+      "write": {
+        "kind": "markdown",
+        "title": "Alt",
+        "created": "2020-01-01T00:00:00.000Z",
+        "modified": "2020-01-01T00:00:00.000Z",
+        "generator": {
+          "app": "FaNotes",
+          "version": "2026.12.0",
+          "platform": "test"
+        },
+        "entries": {
+          "note.md": {
+            "text": ""
+          },
+          "files/Leer.txt": {
+            "text": ""
+          }
+        },
+        "preview": null,
+        "legacyExtension": ".markdown"
+      },
+      "contentHash": "2b5d82189b3b47c8cf1c0c740b95a945e2adc647def184fc50a56d3bbe4beab6",
+      "size": 798,
+      "sha256": "a218de6e531fbb741f99ab20ea32238f2f298ceb70373bf8ab156b2df9d37a34"
+    }
+  ],
+  "invalid": [
+    {
+      "name": "bad-zip-slip",
+      "file": "bad-zip-slip.fanote",
+      "error": "bad-entry-name",
+      "sha256": "0f8e998d899641d296ae9286b5f77e089390a66921b00b8e024b69ff444dd4d7"
+    },
+    {
+      "name": "bad-absolute",
+      "file": "bad-absolute.fanote",
+      "error": "bad-entry-name",
+      "sha256": "de5c3ffeed456a7360d9c8b0a3fdbd4ef075373e88b712811a3f53a17937b704"
+    },
+    {
+      "name": "bad-backslash",
+      "file": "bad-backslash.fanote",
+      "error": "bad-entry-name",
+      "sha256": "0a41156f02523991c3bc87683b9964c66b5120a4224c158dc8e543ed32b79d7f"
+    },
+    {
+      "name": "bad-windows-device",
+      "file": "bad-windows-device.fanote",
+      "error": "bad-entry-name",
+      "sha256": "73e023fea8ca9a885ee5a45bd65363b7f741db10daf302e0d0d102c5dcb3a16f"
+    },
+    {
+      "name": "bad-duplicate",
+      "file": "bad-duplicate.fanote",
+      "error": "duplicate-entry",
+      "sha256": "d5962a3042d0c38dce25f3aaeba3b58562a2588d7ec5f943e59cb3c49ad356d9"
+    },
+    {
+      "name": "bad-case-duplicate",
+      "file": "bad-case-duplicate.fanote",
+      "error": "duplicate-entry",
+      "sha256": "1bcf2ca1e08e1c6b2f2f0657ac802b6c63576baa4c1cd46bf759bd38dfb5e1ac"
+    },
+    {
+      "name": "bad-symlink",
+      "file": "bad-symlink.fanote",
+      "error": "symlink",
+      "sha256": "b33f64a03ec3a626caa3759e3148f7e45a123fc9c38404a8a4760f20621f18e4"
+    },
+    {
+      "name": "bad-overlap",
+      "file": "bad-overlap.fanote",
+      "error": "overlap",
+      "sha256": "6c2cf320da0704bdd4c27eedf46ad63a81d912840eb8f0f82e6611e71fa02916"
+    },
+    {
+      "name": "bad-shared-header",
+      "file": "bad-shared-header.fanote",
+      "error": "duplicate-entry",
+      "sha256": "da0f54a5fee3d70a7fcc4c488278075d412a93fce87594626466a1ad178870bb"
+    },
+    {
+      "name": "bad-bomb",
+      "file": "bad-bomb.fanote",
+      "error": "size-mismatch",
+      "sha256": "236c753e80094e356000b672d51986095d52ac7443642a18feb636d0957b7f11"
+    },
+    {
+      "name": "bad-crc",
+      "file": "bad-crc.fanote",
+      "error": "crc-mismatch",
+      "sha256": "a321045969fc775006095c4ef969e72cb9756a9b57277c92bd709f6c3f383595"
+    },
+    {
+      "name": "bad-encrypted",
+      "file": "bad-encrypted.fanote",
+      "error": "encrypted",
+      "sha256": "1d5776e2f8ab934c5ffcd9a68193a811129bba70e89d74bbb31e8779ed4f0457"
+    },
+    {
+      "name": "bad-method",
+      "file": "bad-method.fanote",
+      "error": "unsupported-method",
+      "sha256": "83a6c2b88711b5eae1ae206c60aea69e25789bf889fa380662b8c97d09ab7dc8"
+    },
+    {
+      "name": "bad-huge-declared",
+      "file": "bad-huge-declared.fanote",
+      "error": "too-large",
+      "sha256": "cc80b0f93e694f2607762a0a608afe0c7d75f8e4676560a4eafc0d80eeb8e66a"
+    },
+    {
+      "name": "bad-no-manifest",
+      "file": "bad-no-manifest.fanote",
+      "error": "manifest-missing",
+      "sha256": "86a9cf6d91c7b83ae72ecaf2825744adcde38b995e10156e13d65696dad9f829"
+    },
+    {
+      "name": "bad-mimetype",
+      "file": "bad-mimetype.fanote",
+      "error": "bad-mimetype",
+      "sha256": "c66cef0e9b307e6322d0f5a138fd3e7e339d19a20e2fdb603e705c5fe038b5b2"
+    },
+    {
+      "name": "bad-manifest-float",
+      "file": "bad-manifest-float.fanote",
+      "error": "manifest-invalid",
+      "sha256": "7e206b66bd5e18abf6f1cfa4a7ba61f0fd519c6427ca863b6bc2b5ed321874a7"
+    },
+    {
+      "name": "bad-manifest-json",
+      "file": "bad-manifest-json.fanote",
+      "error": "manifest-invalid",
+      "sha256": "30cb6a2f6386b9f20aa40d74224ab188bd09fe27c80cec42a19e64678b757a3c"
+    },
+    {
+      "name": "bad-missing-main",
+      "file": "bad-missing-main.fanote",
+      "error": "missing-entry",
+      "sha256": "c11370e5cf58e39ebe20b873a4a3c8bb79bdd56796f01a29a2dc0f978e09bf98"
+    },
+    {
+      "name": "bad-not-zip",
+      "file": "bad-not-zip.fanote",
+      "error": "not-zip",
+      "sha256": "af9d9f94ab1b6766eb78e675e31680d30255cb3cf6a1a9ce42ce25a87f5303ec"
+    },
+    {
+      "name": "bad-trailing-garbage",
+      "file": "bad-trailing-garbage.fanote",
+      "error": "not-zip",
+      "sha256": "512ccf152cc5af9d7f2bde4a70e701d25e10d93260bc90970e5d401de26e71b8"
+    }
+  ],
+  "foreign": [
+    {
+      "name": "foreign-tool",
+      "file": "foreign-tool.fanote",
+      "warnings": [
+        "mimetype-missing"
+      ]
+    },
+    {
+      "name": "hand-edited",
+      "file": "hand-edited.fanote",
+      "warnings": [
+        "hash-mismatch",
+        "content-hash-mismatch"
+      ]
+    }
+  ]
+}

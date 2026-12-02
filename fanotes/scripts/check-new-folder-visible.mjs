@@ -90,7 +90,7 @@ const deferred = () => {
   assert.deepEqual(direct, [], 'every tree result must go through treeSyncRef (found a direct setTree)')
   assert.match(app, /sync\.accept\(ticket, fetchedTree\)/, 'the watcher listener must use the ordering guard')
   const create = app.slice(app.indexOf('const createFolder = useCallback'), app.indexOf('const openFolderPath'))
-  assert.match(create, /setTagFilter\(null\)/, 'creating a folder must clear a tag filter that would hide it')
+  assert.match(create, /clearTagFilter\(\)/, 'creating a folder must clear a tag filter that would hide it')
 }
 
 // ---- 2. Main: the watcher walk is not reusable across an own mutation --------
