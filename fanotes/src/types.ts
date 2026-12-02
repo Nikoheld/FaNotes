@@ -1008,6 +1008,11 @@ export type SyncHostApi = {
   read: (path: string, expectedVaultId?: string) => Promise<Uint8Array>
   write: (path: string, bytes: Uint8Array, mtimeMs: number, expectedVaultId?: string) => Promise<SyncScanEntry>
   remove: (path: string, expectedVaultId?: string) => Promise<void>
+  /**
+   * Folders whose files cannot be reached right now (a linked folder on an unplugged drive). What is missing under
+   * them is not gone: nothing there is restored, deleted or written until they are back. Desktop only.
+   */
+  unavailable?: (expectedVaultId?: string) => Promise<string[]>
   readState: (vaultId: string) => Promise<string | null>
   writeState: (vaultId: string, json: string | null) => Promise<void>
   /** `slot` names a separate secret file ('device-keys'); the default slot holds the account session. */
