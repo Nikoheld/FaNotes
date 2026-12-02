@@ -62,6 +62,7 @@ try {
   require('node:module').enableCompileCache?.(path.join(cacheBase, 'node-compile-cache'))
 } catch { /* a read-only profile or an old runtime starts without the cache */ }
 const { disableUnsafeAccelerators } = require('./shell-accelerators.cjs')
+const { decodeImportedText } = require('./text-decode.cjs')
 const folderLocations = require('./folder-locations.cjs')
 const { preserveUnreadableConfig } = require('./config-recovery.cjs')
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
@@ -6314,7 +6315,7 @@ function registerIpcHandlers() {
       const candidate = await availableName(parentTarget, desiredName, null, { sharedStem: true })
       const absolutePath = path.join(parentTarget, candidate)
       try {
-        const text = isText ? Buffer.from(bytes).toString('utf8') : null
+        const text = isText ? decodeImportedText(Buffer.from(bytes)) : null
         await queueFileWrite(absolutePath, async () => atomicWrite(absolutePath, isText ? text : bytes, { mode: 0o600, exclusive: true, ...(isText ? { encoding: 'utf8' } : {}) }))
         const info = await fsp.lstat(absolutePath)
         const entry = folderLocations.assignLogical(entryFromStat(root, absolutePath, info), normalizedParent, candidate)

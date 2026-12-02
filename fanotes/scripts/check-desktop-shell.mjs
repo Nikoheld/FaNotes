@@ -83,6 +83,50 @@ if (process.platform !== 'win32') {
   assert.match(read('scripts/harden-appimage.cjs'), /linuxAppRunPreamble\(/)
 }
 
+// D-55: the Qwen helper finds python on PATH without spawning the `command` shell builtin.
+if (process.platform !== 'win32') {
+  const { findOnPath } = require('../electron/qwen-vision.cjs')
+  const dir = mkdtempSync(join(tmpdir(), 'fanotes-path-'))
+  try {
+    writeFileSync(join(dir, 'python3'), '#!/bin/sh\n', { mode: 0o755 })
+    writeFileSync(join(dir, 'notexec'), 'x', { mode: 0o644 })
+    assert.equal(findOnPath('python3', `/nonexistent:${dir}`), join(dir, 'python3'))
+    assert.equal(findOnPath('notexec', dir), null)
+    assert.equal(findOnPath('python3', '/nonexistent'), null)
+    assert.equal(findOnPath('../python3', dir), null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// D-54b: a timed-out engine takes its whole process group with it (soffice -> soffice.bin).
+if (process.platform !== 'win32') {
+  const { runProcess } = require('../electron/office-engines.cjs')
+  const dir = mkdtempSync(join(tmpdir(), 'fanotes-pg-'))
+  try {
+    const pidFile = join(dir, 'grandchild.pid')
+    const result = await runProcess({ command: '/bin/sh', args: ['-c', `sleep 30 & echo $! > "${pidFile}"; wait`], timeoutMs: 600 })
+    assert.equal(result.timedOut, true)
+    const grandchild = Number(readFileSync(pidFile, 'utf8').trim())
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    let alive = true
+    try { process.kill(grandchild, 0) } catch { alive = false }
+    assert.equal(alive, false, 'the grandchild process is gone')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// D-54d: imported text files in UTF-8 (with BOM), UTF-16 and Windows-1252.
+{
+  const { decodeImportedText } = require('../electron/text-decode.cjs')
+  assert.equal(decodeImportedText(Buffer.from('\uFEFFGrüße ß', 'utf8')), 'Grüße ß')
+  assert.equal(decodeImportedText(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('Grüße', 'utf16le')])), 'Grüße')
+  assert.equal(decodeImportedText(Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from('Grüße', 'utf16le').swap16()])), 'Grüße')
+  assert.equal(decodeImportedText(Buffer.from([0x47, 0x72, 0xfc, 0xdf, 0x65])), 'Grüße', 'Windows-1252 fallback')
+  assert.equal(decodeImportedText(Buffer.from('plain', 'utf8')), 'plain')
+}
+
 // D-8: NODE_OPTIONS and --inspect fuses are off in packaged builds. RunAsNode stays on because the MCP server and the
 // OS-search entry points run as `ELECTRON_RUN_AS_NODE=1 <app> <script>`.
 {

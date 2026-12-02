@@ -492,6 +492,7 @@
       "!dist/ocr/pylaia-iam-q8.onnx",
       "electron/**/*",
       "!electron/fixtures/**/*",
+      "!electron/**/*.test.cjs",
       "src/lib/personalHandwriting.mjs",
       "src/lib/desktopHandwritingPolicy.mjs",
       "src/lib/schoolScript.mjs",
