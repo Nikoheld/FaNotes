@@ -2149,7 +2149,8 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         markdown({ extensions: noteMarkdownExtensions }),
         compartments.marks.of(showMarksFacet.of(Boolean(settings.showFormattingMarks))),
         wordEditingState(),
-        Prec.highest(keymap.of(wordKeymap)),
+        // Below the highest keymaps (autocorrect undo on Backspace, tables, menus), above the default ones.
+        Prec.high(keymap.of(wordKeymap)),
         wordDomHandlers,
         openLinkFacet.of(onOpenLinkRef.current ? (href: string) => onOpenLinkRef.current?.(href) : null),
         // Before the other handlers: a click on a link opens it instead of moving the caret.
