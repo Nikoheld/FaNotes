@@ -100,7 +100,8 @@ fun planReminders(
         if (isHomeworkEventId(occurrence.eventId) || occurrence.title.startsWith("✓ ")) continue
         val clock = occurrence.start.format(CLOCK)
         val where = occurrence.location.trim().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
-        val text = if (config.calendarLeadMinutes > 0) "Beginnt um $clock (in ${config.calendarLeadMinutes} Min.)$where" else "Beginnt um $clock$where"
+        // No "in N Min.": the text is built when the plan is made, so it would be wrong when the alarm fires late.
+        val text = "Beginnt um $clock$where"
         add("cal:${occurrence.key}", occurrence.start, occurrence.start.minus(lead), occurrence.title, text, ReminderKind.CALENDAR, occurrence.notePath)
     }
 
