@@ -28,7 +28,7 @@ import { dirname, resolve, sep } from 'node:path'
 import { languageForRequest, localizeText } from './i18n.mjs'
 import { hashFile, inspectSyncAccount } from './sync-integrity.mjs'
 import { handleUserShareRoute, removeAccountShares } from './user-shares.mjs'
-import { RESERVED_USERNAMES } from './reserved-usernames.mjs'
+import { RESERVED_USERNAMES, isBrandUsername } from './reserved-usernames.mjs'
 import { diskHasRoom } from './disk-guard.mjs'
 import { rateClientKey } from './rate-limit.mjs'
 
@@ -226,7 +226,7 @@ export const parseUsername = (raw, { allowReserved = false } = {}) => {
   if (!USERNAME_PATTERN.test(display) || /[._-]{2}/u.test(display)) fail(400, 'Der Benutzername braucht 3 bis 32 Zeichen: Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich.')
   const key = display.toLowerCase()
   // A reserved name cannot be taken any more, but an account that already holds it must still find itself (login, lookups).
-  if (!allowReserved && RESERVED_USERNAMES.has(key)) fail(400, 'Dieser Benutzername ist nicht verfügbar.')
+  if (!allowReserved && (RESERVED_USERNAMES.has(key) || isBrandUsername(key))) fail(400, 'Dieser Benutzername ist nicht verfügbar.')
   return { display, key }
 }
 
@@ -514,6 +514,12 @@ const loadAccountByEmail = async (email) => {
 const loadAccountByUsername = async (key) => {
   const accountId = (await fs.readFile(usernameIndexPath(key), 'utf8').catch(() => '')).trim()
   return accountId ? loadAccountById(accountId) : null
+}
+
+/** The account id that owns this username (lowercase key), or null. Read only; used by the public profile pages. */
+export const syncAccountIdForUsername = async (key) => {
+  const account = await loadAccountByUsername(String(key || '').toLowerCase()).catch(() => null)
+  return account?.id ?? null
 }
 
 const loadAccountByIdentifier = (identifier) => (identifier.kind === 'email' ? loadAccountByEmail(identifier.value) : loadAccountByUsername(identifier.value))
@@ -937,7 +943,8 @@ const sendEmpty = (request, response, status, extra = {}) => {
 // ── Handlers ────────────────────────────────────────────────────────────────
 
 const handlePrelogin = async (request, response) => {
-  rateLimit(`sync:prelogin:${clientAddress(request)}`, 60, 15 * 60 * 1000)
+  // A class behind one school address must be able to sign in together: this is only a flood net.
+  rateLimit(`sync:prelogin:${clientAddress(request)}`, Number(process.env.FANOTES_SYNC_PRELOGIN_PER_15MIN || 600), 15 * 60 * 1000)
   const body = await readJsonBody(request)
   sendJson(request, response, 200, { kdf: await preloginKdf(parseIdentifier(body)) })
 }
@@ -992,10 +999,10 @@ const releaseIndex = async (path) => {
 }
 
 const handleRegister = async (request, response) => {
-  const perClient = Number(process.env.FANOTES_SYNC_REGISTER_PER_HOUR || 10)
+  const perClient = Number(process.env.FANOTES_SYNC_REGISTER_PER_HOUR || 100)
   rateLimit(`sync:register:${clientAddress(request)}`, perClient, 60 * 60 * 1000)
   // All clients together: a script rotating addresses cannot open accounts (and their storage) without end.
-  rateLimit('sync:register-all', Number(process.env.FANOTES_SYNC_REGISTER_ALL_PER_HOUR || Math.max(120, perClient)), 60 * 60 * 1000)
+  rateLimit('sync:register-all', Number(process.env.FANOTES_SYNC_REGISTER_ALL_PER_HOUR || Math.max(300, perClient)), 60 * 60 * 1000)
   const body = await readJsonBody(request)
   const hasEmail = typeof body.email === 'string' && body.email.trim() !== ''
   const hasUsername = typeof body.username === 'string' && body.username.trim() !== ''
@@ -1081,7 +1088,11 @@ const handleRegister = async (request, response) => {
 
 const handleLogin = async (request, response) => {
   const address = clientAddress(request)
-  rateLimit(`sync:login:${address}`, 30, 15 * 60 * 1000)
+  // Successful logins from a shared school address must not lock the class out: this is a flood net only.
+  // Guessing is limited by the failure counters below (per identifier and client, and per client overall).
+  rateLimit(`sync:login:${address}`, Number(process.env.FANOTES_SYNC_LOGIN_PER_15MIN || 600), 15 * 60 * 1000)
+  const addressFailureKey = `sync:login-fail-address:${address}`
+  rateBlocked(addressFailureKey, 200)
   const body = await readJsonBody(request)
   const identifier = parseIdentifier(body)
   // Only failed attempts count, and per identifier AND client. A stranger who guesses wrong passwords for someone else's name locks out their own address, not the owner.
@@ -1100,10 +1111,12 @@ const handleLogin = async (request, response) => {
     // Burn the same time as a real check so timing does not reveal unknown names.
     await scryptHash(authKey, randomBytes(16))
     rateFailure(failureKey, 15 * 60 * 1000)
+    rateFailure(addressFailureKey, 15 * 60 * 1000)
     fail(401, wrong)
   }
   if (!await verify(account)) {
     rateFailure(failureKey, 15 * 60 * 1000)
+    rateFailure(addressFailureKey, 15 * 60 * 1000)
     fail(401, wrong)
   }
   rateWindows.delete(failureKey)
@@ -1191,7 +1204,12 @@ const handleSetEmail = async (request, response, auth) => {
       sendJson(request, response, 200, identityFields(account))
       return
     }
-    if (!await claimIndex(emailIndexPath(email), account.id)) fail(409, 'Diese E-Mail-Adresse ist bereits einem Konto zugeordnet.')
+    // Same neutral answer as register and login: a taken address must not reveal that it has an account.
+    // The address simply stays unchanged and the answer shows the account's current e-mail.
+    if (!await claimIndex(emailIndexPath(email), account.id)) {
+      sendJson(request, response, 200, identityFields(account))
+      return
+    }
     const previous = account.email
     try {
       account.email = email
@@ -1443,6 +1461,8 @@ const handleGetFile = async (request, response, auth, fileId) => {
     const stream = handle.createReadStream({ start: 0, end: size - 1 })
     handedOff = true
     stream.on('error', () => { if (!response.destroyed) response.destroy() })
+    // pipe() does not destroy the source when the client aborts: close the file handle with the response.
+    response.once('close', () => stream.destroy())
     stream.pipe(response)
   } finally {
     closeHandle()

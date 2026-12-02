@@ -13,6 +13,7 @@ const dataDirectory = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'fanotes-
 process.env.FANOTES_SYNC_DIR = dataDirectory
 process.env.FANOTES_SYNC_QUOTA_BYTES = '6000'
 process.env.FANOTES_SYNC_NEW_ACCOUNT_QUOTA_BYTES = '3000'
+process.env.FANOTES_SYNC_REGISTER_PER_HOUR = '10'
 process.env.FANOTES_SYNC_REGISTER_ALL_PER_HOUR = '20'
 process.env.FANOTES_MIN_FREE_BYTES = '0'
 process.env.FANOTES_PUBLIC_ORIGIN = 'http://127.0.0.1'

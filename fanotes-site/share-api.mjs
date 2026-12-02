@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
-import { mergeShareNotes, sanitizeSharePersonName } from './share-edit.mjs'
+import { cleanIncomingShareNotes, mergeShareNotes, sanitizeSharePersonName } from './share-edit.mjs'
 import { createShareLive, ShareLiveError } from './share-live.mjs'
 import { verifyProfileOwner } from './profile-api.mjs'
 import { createShareFiles, FILE_HASH, referencedFiles, SHARE_FILE_TYPES, ShareFileError } from './share-files.mjs'
@@ -983,7 +983,9 @@ export const handleShareRequest = async (request, response, url) => {
           ?? (baseRevision === revision ? record.notes : historic)
         if (!baseNotes) fail(409, 'Diese Freigabe kann nicht bearbeitet werden.')
         const previousNotes = Array.isArray(record.notes) ? record.notes : []
-        let merged = keepNoteExtras(mergeShareNotes(baseNotes, record.notes, body.notes), record.notes)
+        const incomingNotes = cleanIncomingShareNotes(body.notes, baseNotes)
+        if (!incomingNotes) fail(400, 'Ungültige Freigabe.')
+        let merged = keepNoteExtras(mergeShareNotes(baseNotes, record.notes, incomingNotes), record.notes)
         if (body.liveText === true) {
           // This client edits the text live; here it only sends handwriting and text boxes.
           merged = merged.map((note) => {

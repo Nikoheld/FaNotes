@@ -18,9 +18,35 @@ export const localizeText = (value, language) => {
   if (catalog[source] !== undefined) return catalog[source]
   let translated = source
   for (const [german, english] of replacements) {
-    if (translated.includes(german)) translated = translated.split(german).join(english)
+    if (!translated.includes(german)) continue
+    translated = replaceWholeWords(translated, german, english)
   }
   return translated
+}
+
+// A catalog entry is replaced only where it is not part of a longer word: "bereit" must not turn "bereits" into
+// "readys". Letters and digits on either side of a hit mean it is inside another word. A hit that starts or ends
+// on a non-word character (for example a trailing colon or a placeholder) needs no boundary on that side.
+const WORD = /[\p{L}\p{N}]/u
+const replaceWholeWords = (text, german, english) => {
+  const startsWord = WORD.test(german[0])
+  const endsWord = WORD.test(german[german.length - 1])
+  let result = ''
+  let from = 0
+  for (let at = text.indexOf(german); at !== -1; at = text.indexOf(german, from)) {
+    const end = at + german.length
+    const before = at > 0 ? text[at - 1] : ''
+    const after = end < text.length ? text[end] : ''
+    const inside = (startsWord && before && WORD.test(before)) || (endsWord && after && WORD.test(after))
+    if (inside) {
+      result += text.slice(from, at + 1)
+      from = at + 1
+    } else {
+      result += text.slice(from, at) + english
+      from = end
+    }
+  }
+  return result + text.slice(from)
 }
 
 export const localizeExactText = (value, language) => {

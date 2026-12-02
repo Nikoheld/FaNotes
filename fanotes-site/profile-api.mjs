@@ -3,8 +3,8 @@ import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { accountFromRequest } from './account-identity.mjs'
-import { RESERVED_USERNAMES } from './reserved-usernames.mjs'
-import { syncAccountGone } from './sync-api.mjs'
+import { RESERVED_USERNAMES, isBrandUsername } from './reserved-usernames.mjs'
+import { syncAccountGone, syncAccountIdForUsername } from './sync-api.mjs'
 import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 // Public usernames and the activity overview. Not vault sync (/api/v1/sync)
@@ -314,6 +314,12 @@ const isReleasableClaim = (record) => !record.accountId && record.public !== tru
 const claimRecord = async (raw, account = null) => {
   const { ownerId, username } = requireOwner(raw)
   let existing = await readRecord(username)
+  // A name that belongs to a FaNotes account, or looks official, cannot be taken by a bare device secret: only the
+  // account itself (signed in) may publish it. Otherwise anyone could squat a registered user's public page.
+  // A device-only record that already exists keeps working for its own secret.
+  if (!account && (!existing || existing.ownerId !== ownerId)) {
+    if (isBrandUsername(username) || await syncAccountIdForUsername(username)) fail(409, 'Dieser Benutzername ist vergeben.', true)
+  }
   // A claim whose account was deleted (before deletion removed profiles) belongs to nobody: free the name.
   if (existing && existing.accountId && existing.accountId !== account?.id && existing.ownerId !== ownerId && await syncAccountGone(existing.accountId)) {
     await removeRecordFiles(username, existing)

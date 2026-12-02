@@ -141,8 +141,42 @@ const writeJson = (response, status, value) => {
   response.end(body)
 }
 
+export const BUG_REPORT_RETENTION_DAYS = Number(process.env.FANOTES_BUG_REPORT_RETENTION_DAYS || 90)
+export const BUG_REPORT_MAX_TOTAL_BYTES = 512 * 1024 ** 2
+const REPORT_FILE = /^(\d{10,16})-[a-f0-9]{12}\.json$/u
+const PRUNE_INTERVAL_MS = 10 * 60 * 1000
+let lastPrune = 0
+
+/** Delete reports older than the retention, then the oldest ones until the folder fits the size cap. Only report files are touched. */
+export const pruneBugReports = async (root = BUG_REPORT_ROOT, { now = Date.now(), maxBytes = BUG_REPORT_MAX_TOTAL_BYTES, maxAgeMs = BUG_REPORT_RETENTION_DAYS * 86_400_000 } = {}) => {
+  const base = resolve(root)
+  let names
+  try { names = await fs.readdir(base) } catch { return 0 }
+  const reports = []
+  for (const name of names) {
+    const match = REPORT_FILE.exec(name)
+    if (!match) continue
+    const stats = await fs.stat(resolve(base, name)).catch(() => null)
+    if (stats?.isFile()) reports.push({ name, at: Number(match[1]), size: stats.size })
+  }
+  reports.sort((left, right) => left.at - right.at)
+  let total = reports.reduce((sum, report) => sum + report.size, 0)
+  let removed = 0
+  for (const report of reports) {
+    if (now - report.at <= maxAgeMs && total <= maxBytes) break
+    await fs.rm(resolve(base, report.name), { force: true })
+    total -= report.size
+    removed += 1
+  }
+  return removed
+}
+
 const persistReport = async (report) => {
   await fs.mkdir(BUG_REPORT_ROOT, { recursive: true, mode: 0o700 })
+  if (Date.now() - lastPrune >= PRUNE_INTERVAL_MS) {
+    lastPrune = Date.now()
+    await pruneBugReports().catch(() => {})
+  }
   const id = `${Date.now()}-${randomBytes(6).toString('hex')}`
   const target = resolve(BUG_REPORT_ROOT, `${id}.json`)
   if (target !== BUG_REPORT_ROOT && !target.startsWith(`${BUG_REPORT_ROOT}${sep}`)) {
