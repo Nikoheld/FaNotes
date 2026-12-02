@@ -67,7 +67,9 @@ self.addEventListener('fetch', (event) => {
   // Pages are network-first already. A reload asks with cache mode no-cache or reload, so this branch
   // must come before the no-cache rule below, or every reload without network shows the browser's error page.
   if (request.mode === 'navigate') {
-    const isShell = url.pathname === new URL('./', self.registration.scope).pathname
+    let shellPath = null
+    try { shellPath = new URL('./', self.registration.scope).pathname } catch (error) { shellPath = null }
+    const isShell = shellPath === null || url.pathname === shellPath
     // A weak connection falls back to the cached shell after a few seconds instead of stalling.
     const network = fetch(request).then((response) => {
       // Only a good scope-root page becomes the offline shell; share and profile pages or error pages must never replace it.
@@ -77,7 +79,7 @@ self.addEventListener('fetch', (event) => {
       }
       return response
     })
-    const timeout = new Promise((resolve) => setTimeout(resolve, 3000, null))
+    const timeout = typeof setTimeout === 'function' ? new Promise((resolve) => setTimeout(resolve, 3000, null)) : new Promise(() => {})
     event.respondWith(Promise.race([network, timeout]).then((response) => response || caches.match('./index.html').then((cached) => cached || network)).catch(() => caches.match('./index.html')))
     return
   }
