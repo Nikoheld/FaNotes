@@ -1,0 +1,123 @@
+package ch.fasrv.fanotes.companion
+
+import android.app.Application
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.desk.HomeworkDocument
+import ch.fasrv.fanotes.desk.HomeworkTask
+import ch.fasrv.fanotes.desk.parseHomeworkMarkdown
+import ch.fasrv.fanotes.desk.serializeHomeworkMarkdown
+import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
+import ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF
+import ch.fasrv.fanotes.fanote.FanoteGenerator
+import ch.fasrv.fanotes.fanote.FanotePreviewInput
+import ch.fasrv.fanotes.fanote.FanoteWriteInput
+import ch.fasrv.fanotes.fanote.openFanote
+import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.vault.FANOTE_READ_ONLY_MESSAGE
+import ch.fasrv.fanotes.vault.newMarkdownFanote
+import ch.fasrv.fanotes.vault.readManagedNote
+import java.io.File
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * `.fanote` in Kanti+ (phase 2): notes open from their archives and edits land there, the planner reads and writes
+ * `Hausaufgaben.fanote`, the flag keeps archives untouched while off, the task and calendar notes stay out of the note
+ * list under both names, a PDF note's reader gets `document.pdf`, and the search index reads archives without a
+ * working copy. No exported activity and no packaging change: this is all inside the graph.
+ */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34], application = Application::class)
+class FanoteCompanionTest {
+    private val fixture = ReaderFixture()
+    private val generator = FanoteGenerator("FaNotes", "2026.12.3", "linux")
+    private val now = "2026-12-01T08:00:00.000Z"
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun file(path: String) = File(fixture.vault, path)
+
+    private fun homeworkArchive(vararg tasks: HomeworkTask) =
+        newMarkdownFanote("Hausaufgaben", serializeHomeworkMarkdown(HomeworkDocument(tasks.toList())).toByteArray(), generator, now)
+
+    @Test
+    fun thePlannerReadsAndWritesHausaufgabenFanote() {
+        fixture.writeBytes("Hausaufgaben.fanote", homeworkArchive(HomeworkTask("t1", "Mathe", updatedAt = now)))
+        val model = fixture.model()
+        model.graph.setFanoteEnabled(true)
+        assertEquals(listOf("t1"), model.graph.homework().tasks.map { it.id })
+        model.graph.setHomeworkDone("t1", true)
+        val stored = parseHomeworkMarkdown(readManagedNote(model.graph.baseVault, "Hausaufgaben.md")!!.decodeToString())
+        assertTrue(stored.tasks.single().done)
+        assertFalse(file("Hausaufgaben.md").exists())
+        assertTrue(model.graph.notes().none { it.path.startsWith("Hausaufgaben") || it.path.startsWith("Kalender") })
+    }
+
+    @Test
+    fun withTheFlagOffNothingIsWrittenIntoAnArchive() {
+        val bytes = homeworkArchive(HomeworkTask("t1", "Mathe", updatedAt = now))
+        fixture.writeBytes("Hausaufgaben.fanote", bytes)
+        fixture.writeBytes("Bio/Zelle.fanote", newMarkdownFanote("Zelle", "# Zelle\n\nalt\n".toByteArray(), generator, now))
+        val model = fixture.model()
+        val error = runCatching { model.graph.setHomeworkDone("t1", true) }.exceptionOrNull()
+        assertEquals(FANOTE_READ_ONLY_MESSAGE, error?.message)
+        assertArrayEquals(bytes, file("Hausaufgaben.fanote").readBytes())
+        val editor = fixture.open(model, "Bio/Zelle.fanote")
+        assertTrue(editor.markdown.contains("alt"))
+        assertTrue("an archive is read-only while the flag is off", editor.readOnly)
+    }
+
+    @Test
+    fun aNoteEditedInKantiPlusLandsInItsArchive() {
+        fixture.writeBytes("Bio/Zelle.fanote", newMarkdownFanote("Zelle", "# Zelle\n\nalt\n".toByteArray(), generator, now))
+        val model = fixture.model()
+        model.graph.setFanoteEnabled(true)
+        assertTrue(model.graph.notes("Bio").any { it.path == "Bio/Zelle.fanote" })
+        val editor = fixture.open(model, "Bio/Zelle.fanote")
+        assertFalse(editor.readOnly)
+        editor.editText("# Zelle\n\nvom Handy\n")
+        editor.flush()
+        val end = System.currentTimeMillis() + 10_000
+        fun packed() = runCatching { openFanote(file("Bio/Zelle.fanote").readBytes()).readText(ENTRY_NOTE_MD).contains("vom Handy") }.getOrDefault(false)
+        while (!packed() && System.currentTimeMillis() < end) { idle(); Thread.sleep(20) }
+        assertTrue("the edit is packed into the archive", packed())
+        assertFalse(file("Bio/Zelle.md").exists())
+    }
+
+    @Test
+    fun aPdfNoteReadsItsDocumentAndSearchReadsArchivesWithoutAWorkingCopy() {
+        val pdf = ByteArray(30_000) { (it % 89).toByte() }.also { "%PDF-1.7\n".toByteArray().copyInto(it) }
+        fixture.writeBytes(
+            "Skript.fanote",
+            writeFanote(
+                FanoteWriteInput(
+                    "pdf", "Skript", now, now, generator,
+                    mapOf(ENTRY_DOCUMENT_PDF to pdf, "note.famd" to ByteArray(0), ENTRY_PREVIEW_PDF to pdf),
+                    FanotePreviewInput.Current,
+                ),
+            ).bytes,
+        )
+        fixture.writeBytes("Chemie.fanote", newMarkdownFanote("Chemie", "# Chemie\n\nTitration\n".toByteArray(), generator, now))
+        val model = fixture.model()
+        val snapshot = ch.fasrv.fanotes.vault.readFanoteNoteSnapshot(model.graph.vault, "Chemie.fanote")!!
+        assertTrue(snapshot.markdown.contains("Titration"))
+        assertTrue("no working copy for the index", model.graph.fanoteWorkspace.openPaths().isEmpty())
+        fixture.open(model, "Skript.fanote")
+        assertArrayEquals(pdf, model.graph.pdfFileOf("Skript.fanote").readBytes())
+    }
+
+    @Test
+    fun kantiPlusKeepsItsPackaging() {
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        assertFalse("no .fanote intent filter in Kanti+", manifest.contains("fanote"))
+    }
+}

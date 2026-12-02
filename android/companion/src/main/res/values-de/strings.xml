@@ -1760,4 +1760,13 @@
         <item quantity="one">%d Textfeld auf Zusatzseiten (nur am Computer)</item>
         <item quantity="other">%d Textfelder auf Zusatzseiten (nur am Computer)</item>
     </plurals>
+    <string name="fanote_format">Neues Notizformat (.fanote)</string>
+    <string name="fanote_format_body">Jede Notiz wird eine Datei mit Text, Handschrift, PDF und Bildern. Vorher wird alles gesichert; die Umwandlung lässt sich rückgängig machen.</string>
+    <string name="fanote_format_off">Aus: .fanote-Notizen lassen sich ansehen, aber nicht bearbeiten.</string>
+    <string name="fanote_format_done">Alle Notizen verwenden das neue Format.</string>
+    <string name="fanote_format_waiting">Der Sync-Server lässt die Umwandlung noch nicht zu.</string>
+    <string name="fanote_format_blocked">Warten auf Geräte, die noch aktualisiert oder abgemeldet werden müssen: %1$s</string>
+    <string name="fanote_format_other">Ein anderes Gerät wandelt die Notizen gerade um.</string>
+    <string name="fanote_format_failed">%1$d Notizen konnten nicht umgewandelt werden; sie bleiben im alten Format.</string>
+    <string name="fanote_format_stopped">Die Umwandlung wurde unterbrochen und läuft beim nächsten Start weiter.</string>
 </resources>

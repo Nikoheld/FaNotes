@@ -46,7 +46,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     var canUndo by mutableStateOf(false); private set
     var canRedo by mutableStateOf(false); private set
     /** A note whose handwriting is too large or still missing must stay unchanged: nothing is written from this screen. */
-    val readOnly: Boolean get() = note?.let { it.inkTooLarge || it.inkPending } == true
+    /** Also a `.fanote` while this device may not write archives (the flag is off): it shows, but is not edited. */
+    val readOnly: Boolean get() = note?.let { it.inkTooLarge || it.inkPending || (ch.fasrv.fanotes.vault.isFanotePath(it.path) && !graph.fanoteWritable()) } == true
     val isPdf: Boolean get() = note?.kind == NoteKind.PDF
     /** The text boxes as edited here (null until the note is read). */
     private var boxes: NoteTextFieldEditor? = null
@@ -228,7 +229,14 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         debounce?.cancel()
         debounce = scope.launch { delay(750); save() }
     }
-    fun flush() { debounce?.cancel(); scope.launch { save() } }
+    /** Saves now; a `.fanote`'s working copy is then packed into its archive (the app may be left or killed next). */
+    fun flush() {
+        debounce?.cancel()
+        scope.launch {
+            save()
+            if (ch.fasrv.fanotes.vault.isFanotePath(path)) graph.scope.launch { graph.packFanotes() }
+        }
+    }
     suspend fun save(): Boolean = mutex.withLock {
         val opened = note ?: return@withLock !loading
         if (savedRevision == revision) return@withLock true

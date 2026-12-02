@@ -1760,4 +1760,13 @@
         <item quantity="one">%d text box on side pages (computer only)</item>
         <item quantity="other">%d text boxes on side pages (computer only)</item>
     </plurals>
+    <string name="fanote_format">New note format (.fanote)</string>
+    <string name="fanote_format_body">Every note becomes one file with its text, handwriting, PDF and pictures. Everything is backed up first; the conversion can be undone.</string>
+    <string name="fanote_format_off">Off: .fanote notes can be viewed but not edited.</string>
+    <string name="fanote_format_done">All notes use the new format.</string>
+    <string name="fanote_format_waiting">The sync server does not allow the conversion yet.</string>
+    <string name="fanote_format_blocked">Waiting for devices that still need an update or to be signed out: %1$s</string>
+    <string name="fanote_format_other">Another device is converting the notes right now.</string>
+    <string name="fanote_format_failed">%1$d notes could not be converted; they stay in the old format.</string>
+    <string name="fanote_format_stopped">The conversion was interrupted and continues at the next start.</string>
 </resources>

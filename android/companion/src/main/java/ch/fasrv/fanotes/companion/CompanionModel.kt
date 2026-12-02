@@ -459,7 +459,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
                 val data = withContext(Dispatchers.IO) {
                     val nextTree = graph.store.tree(includeFiles = true)
                     val folder = if (ch.fasrv.fanotes.vault.folderExists(nextTree, noteFolder)) noteFolder else ""
-                    Reloaded(nextTree, folder, ch.fasrv.fanotes.vault.folderChildren(nextTree, folder).filter { it.path !in setOf(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH, ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH) },
+                    Reloaded(nextTree, folder, ch.fasrv.fanotes.vault.folderChildren(nextTree, folder).filter { it.path !in CompanionGraph.MANAGED_NOTE_PATHS },
                         runCatching { graph.homework().tasks }, runCatching { graph.calendar() }, graph.hypothetical(), graph.gradeBook(), graph.writtenNoteCount(), graph.deskPrefs(), graph.hiddenLessons(), graph.subjectColors(), graph.plannedAbsences())
                 }
                 tree = data.tree; noteFolder = data.folder; notes = data.notes
@@ -501,7 +501,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         // A big note is never parsed for a thumbnail: only its text head is read and the row shows a placeholder.
         val limit = previewParseLimit(graph.store.readLimit())
         try {
-            val note = graph.store.readNote(node.path, limit)
+            val note = graph.store.peekNote(node.path, limit)
             if (note.inkTooLarge) {
                 graph.schulnetzLog.info("notes preview skipped for size id=${shortHash(node.path)} bytes=${graph.store.inkFileBytes(node.path)} previewLimit=$limit ${heapSummary()}")
                 NotePreview(noteExcerpt(note.markdown, note.title), newInkDocument(note.title, "blank", ""), largeInk = true)
@@ -518,7 +518,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
             val cached = searchCache.get(node.path)
             val body = if (cached?.first == node.modifiedAt) cached.second else {
                 // One unreadable or oversized note must not end the whole search.
-                val note = try { graph.store.readNote(node.path) } catch (_: Exception) { return@mapNotNull null } catch (_: OutOfMemoryError) { return@mapNotNull null }
+                val note = try { graph.store.peekNote(node.path) } catch (_: Exception) { return@mapNotNull null } catch (_: OutOfMemoryError) { return@mapNotNull null }
                 searchableNoteText(note.markdown, note.document.extras.string("searchTranscript").orEmpty()).also { searchCache.put(node.path, node.modifiedAt to it) }
             }
             if (node.name.contains(query, true) || body.contains(query, true)) {

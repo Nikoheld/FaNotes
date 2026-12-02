@@ -154,8 +154,129 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     private val prefs = context.getSharedPreferences("fanotes-companion", Context.MODE_PRIVATE)
     private val secrets = VaultSecrets(context)
     val root: File = File(context.filesDir, "vault").apply { mkdirs() }
-    val vault: VaultIo = DirectoryVault(root.toPath())
-    val store = NoteStore(vault, deviceName = ::deviceName)
+    /** The vault's real files: what sync reads and writes. */
+    val baseVault: VaultIo = DirectoryVault(root.toPath())
+
+    /** Working copies of open `.fanote` notes (FANOTE_FORMAT.md 7.2), in app storage that is not backed up. */
+    val fanoteWorkspace = ch.fasrv.fanotes.vault.FanoteWorkspace(
+        baseVault,
+        File(context.noBackupFilesDir, "fanote-work"),
+        ch.fasrv.fanotes.vault.FanoteWorkspaceOptions(
+            generator = fanoteGenerator(),
+            deviceName = { deviceName() },
+            writable = { fanoteWritable() },
+            maxArchiveBytes = { ch.fasrv.fanotes.sync.syncMaxFileBytes },
+            onPacked = { _ ->
+                vaultChanges.tryEmit(Unit)
+                runCatching { engine.notifyLocalChange() }
+            },
+            onProblem = { _, error -> android.util.Log.w("Kanti+", "fanote session: ${error.javaClass.simpleName}") },
+        ),
+    )
+
+    /** The vault as the editors see it: the real files, plus the side pages and pictures of open `.fanote` notes. */
+    val vault: VaultIo = ch.fasrv.fanotes.vault.FanoteOverlayIo(baseVault) { fanoteWorkspace }
+    val store = NoteStore(vault, deviceName = ::deviceName, fanote = fanoteWorkspace)
+
+    fun fanoteGenerator() = ch.fasrv.fanotes.fanote.FanoteGenerator("Kanti+", BuildConfig.VERSION_NAME, "android")
+
+    /** The `.fanote` flag (Einstellungen → Notizen), default off: archives are read-only and nothing is converted. */
+    fun fanoteEnabled(): Boolean = prefs.getBoolean(FANOTE_FORMAT_PREF, false)
+
+    fun setFanoteEnabled(on: Boolean) {
+        prefs.edit().putBoolean(FANOTE_FORMAT_PREF, on).apply()
+        scope.launch { runFanoteRollout() }
+    }
+
+    /** Archives can be edited: the flag is on, or the account already uses `.fanote` (another device converted it). */
+    fun fanoteWritable(): Boolean = fanoteEnabled() || runCatching { engine.state.value.info?.fanote?.usesFanote == true }.getOrDefault(false)
+
+    /** Packs every working copy with edits (leaving a note or the app). */
+    fun packFanotes() {
+        runCatching { fanoteWorkspace.packAll() }
+    }
+
+    /** Packs the working copies that are due (idle 10 s, or open for 2 minutes). */
+    fun packDueFanotes() {
+        for (path in runCatching { fanoteWorkspace.duePacks() }.getOrDefault(emptyList())) {
+            runCatching { fanoteWorkspace.pack(path) }
+        }
+    }
+
+    /** A vault file a viewer loads by path (a worksheet picture): from an open `.fanote` working copy when it lives there. */
+    fun vaultFile(relative: String): File =
+        (vault as? ch.fasrv.fanotes.vault.FanoteOverlayIo)?.sessionFileOf(relative) ?: root.resolve(relative)
+
+    /** The file a PDF viewer reads: the PDF itself, or the `document.pdf` the open working copy holds. */
+    fun pdfFileOf(path: String): File =
+        fanoteWorkspace.sessionIfOpen(path)?.let { it.treeFile(it.pdfTreePath) } ?: root.resolve(path)
+
+    val fanoteRolloutStatus = MutableStateFlow<ch.fasrv.fanotes.sync.FanoteRolloutStatus?>(null)
+    private val fanoteRolloutLock = kotlinx.coroutines.sync.Mutex()
+
+    /** Kanti+'s notes convert like the tablet's (see FanoteRollout): only with the flag on. */
+    suspend fun runFanoteRollout() {
+        if (!fanoteEnabled()) {
+            fanoteRolloutStatus.value = ch.fasrv.fanotes.sync.FanoteRolloutStatus.FlagOff
+            return
+        }
+        if (!fanoteRolloutLock.tryLock()) return
+        try {
+            packFanotes()
+            val signedIn = engine.currentSession() != null
+            val rollout = ch.fasrv.fanotes.sync.FanoteRollout(
+                api = if (signedIn) syncApi else null,
+                session = { engine.currentSession() },
+                migration = { lease ->
+                    ch.fasrv.fanotes.vault.FanoteMigration(
+                        baseVault,
+                        File(context.noBackupFilesDir, "fanote-migration").apply { mkdirs() },
+                        fanoteGenerator(),
+                        deviceName = { deviceName() },
+                        lease = lease,
+                    )
+                },
+                syncCycle = { engine.syncNow("fanote") },
+                flag = { fanoteEnabled() },
+            )
+            fanoteRolloutStatus.value = try {
+                rollout.step()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                ch.fasrv.fanotes.sync.FanoteRolloutStatus.Stopped(error.javaClass.simpleName)
+            }
+            vaultChanges.tryEmit(Unit)
+        } finally {
+            fanoteRolloutLock.unlock()
+        }
+    }
+
+    /** Edits a killed process left in working copies go into their archives; then due packs run every few seconds. */
+    fun startFanoteUpkeep() {
+        scope.launch {
+            runCatching { fanoteWorkspace.recover() }
+            launch {
+                kotlinx.coroutines.delay(20_000)
+                while (true) {
+                    runFanoteRollout()
+                    kotlinx.coroutines.delay(60L * 60_000L)
+                }
+            }
+            while (true) {
+                kotlinx.coroutines.delay(5_000)
+                packDueFanotes()
+            }
+        }
+    }
+
+    private fun managedText(legacy: String): String? = ch.fasrv.fanotes.vault.readManagedNoteText(vault, legacy)
+
+    private fun writeManaged(legacy: String, text: String) {
+        val twin = ch.fasrv.fanotes.vault.fanoteTwinOf(legacy)
+        if (vault.exists(twin)) fanoteWorkspace.close(twin)
+        ch.fasrv.fanotes.vault.writeManagedNoteText(vault, legacy, text, fanoteGenerator(), isoNow(), fanoteWritable())
+    }
     val vaultId: String = fingerprint(root.absolutePath)
     /** Paths the sync leaves alone, per owner (open editors, the planner hold); owners never clear each other's. */
     val busy = ch.fasrv.fanotes.sync.BusyPaths()
@@ -239,9 +360,17 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun releasePlannerHold() = setPlannerHold(false)
     private val stateDir = File(context.filesDir, "sync-state").apply { mkdirs() }
 
+    /**
+     * Kanti+ sends its own UI language, so the server's messages match the app (unless a request sets one), and says
+     * it reads and writes `.fanote` (FANOTE-SERVER-API.md 1).
+     */
+    private val syncApi = SyncApi(
+        OkHttpSyncTransport(defaultHeaders = { mapOf("Accept-Language" to AppLanguage.acceptLanguage()) }),
+        clientHeader = { ch.fasrv.fanotes.sync.syncClientHeader("kantiplus", BuildConfig.VERSION_NAME, "android", listOf(ch.fasrv.fanotes.sync.FANOTE_CAPABILITY)) },
+    )
+
     val engine: SyncEngine = SyncEngine(
-        // Kanti+ sends its own UI language, so the server's messages match the app (unless a request sets one).
-        SyncApi(OkHttpSyncTransport(defaultHeaders = { mapOf("Accept-Language" to AppLanguage.acceptLanguage()) })),
+        syncApi,
         SyncEngineOptions(
             platform = "android-phone",
             deviceName = ::deviceName,
@@ -759,21 +888,21 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun noteFolderExists(folder: String): Boolean = folderExists(store.tree(), folder)
 
     fun notes(folder: String = ""): List<VaultNode> {
-        val skip = setOf(HOMEWORK_NOTE_PATH, CALENDAR_NOTE_PATH)
+        val skip = MANAGED_NOTE_PATHS
         return folderChildren(store.tree(), folder).filter { node ->
             node.kind == NoteKind.FOLDER || node.path !in skip
         }
     }
 
-    fun writtenNoteCount(): Int = censusNotes(store.tree(), setOf(HOMEWORK_NOTE_PATH, CALENDAR_NOTE_PATH)).notes
+    fun writtenNoteCount(): Int = censusNotes(store.tree(), MANAGED_NOTE_PATHS).notes
 
     fun logNoteCensus() {
-        val census = censusNotes(store.tree(), setOf(HOMEWORK_NOTE_PATH, CALENDAR_NOTE_PATH))
+        val census = censusNotes(store.tree(), MANAGED_NOTE_PATHS)
         schulnetzLog.info("notes fetched=${census.notes} folders=${census.folders}")
     }
 
     fun homework(): HomeworkDocument {
-        val text = vault.read(HOMEWORK_NOTE_PATH)?.decodeToString() ?: return HomeworkDocument(emptyList())
+        val text = managedText(HOMEWORK_NOTE_PATH) ?: return HomeworkDocument(emptyList())
         return (loadHomeworkMarkdown(text) as? NoteMarkdownLoad.Ready)?.document
             ?: throw IllegalStateException("${t(R.string.task_file_unreadable)}")
     }
@@ -787,7 +916,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     }
 
     private fun patchHomework(id: String, edit: (HomeworkTask) -> HomeworkTask) {
-        val existing = vault.read(HOMEWORK_NOTE_PATH)?.decodeToString()
+        val existing = managedText(HOMEWORK_NOTE_PATH)
         val loaded = existing?.let(::loadHomeworkMarkdown)
         if (loaded is NoteMarkdownLoad.Unreadable) error("${t(R.string.task_file_unreadable)}")
         val document = (loaded as? NoteMarkdownLoad.Ready)?.document ?: HomeworkDocument(emptyList())
@@ -795,12 +924,12 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val tasks = document.tasks.map { task ->
             if (task.id == id) edit(task).copy(updatedAt = now) else task
         }
-        vault.write(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(document.copy(tasks = tasks)).encodeToByteArray())
+        writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(document.copy(tasks = tasks)))
         engine.notifyLocalChange()
     }
 
     fun importHomework(title: String, subject: String, due: String, notes: String) {
-        val existing = vault.read(HOMEWORK_NOTE_PATH)?.decodeToString()
+        val existing = managedText(HOMEWORK_NOTE_PATH)
         if (existing != null && loadHomeworkMarkdown(existing) is NoteMarkdownLoad.Unreadable) error("${t(R.string.task_file_unreadable)}")
         val document = existing?.let(::parseHomeworkMarkdown) ?: HomeworkDocument(emptyList())
         val dueDate = parseDisplayDate(due)?.toString()
@@ -814,18 +943,18 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             "schulnetz-${java.util.UUID.randomUUID()}",
             now,
         ) ?: return
-        vault.write(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(next).encodeToByteArray())
+        writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(next))
         engine.notifyLocalChange()
     }
 
     fun calendar(): CalendarDocument {
-        val text = vault.read(CALENDAR_NOTE_PATH)?.decodeToString() ?: return emptyCalendar()
+        val text = managedText(CALENDAR_NOTE_PATH) ?: return emptyCalendar()
         return (loadCalendarMarkdown(text) as? NoteMarkdownLoad.Ready)?.document
             ?: throw IllegalStateException("${t(R.string.calendar_file_unreadable)}")
     }
 
     fun importExam(event: AgendaEvent) {
-        val existing = vault.read(CALENDAR_NOTE_PATH)?.decodeToString()
+        val existing = managedText(CALENDAR_NOTE_PATH)
         if (existing != null && loadCalendarMarkdown(existing) is NoteMarkdownLoad.Unreadable) error("${t(R.string.calendar_file_unreadable)}")
         val document = existing?.let(::parseCalendarMarkdown) ?: emptyCalendar()
         val id = "schulnetz-${event.id}"
@@ -841,7 +970,7 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             location = ch.fasrv.fanotes.schulnetz.cleanSchulnetzText(event.room),
             notes = event.comment,
         )
-        vault.write(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(CalendarDocument(calendars, document.events + added)).encodeToByteArray())
+        writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(CalendarDocument(calendars, document.events + added)))
         engine.notifyLocalChange()
     }
 
@@ -850,23 +979,23 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         val now = isoNow()
         val next = task.copy(updatedAt = now, createdAt = task.createdAt.ifBlank { now })
         val tasks = if (current.tasks.any { it.id == task.id }) current.tasks.map { if (it.id == task.id) next else it } else current.tasks + next
-        vault.write(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = tasks)).encodeToByteArray())
+        writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = tasks)))
         engine.notifyLocalChange()
     }
     fun deleteHomeworkTask(id: String) {
         val current = homework()
-        vault.write(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = current.tasks.filterNot { it.id == id })).encodeToByteArray())
+        writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = current.tasks.filterNot { it.id == id })))
         engine.notifyLocalChange()
     }
     fun saveCalendarEvent(event: CalendarEvent) {
         val current = calendar()
         val events = if (current.events.any { it.id == event.id }) current.events.map { if (it.id == event.id) event else it } else current.events + event
-        vault.write(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = events)).encodeToByteArray())
+        writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = events)))
         engine.notifyLocalChange()
     }
     fun deleteCalendarEvent(id: String) {
         val current = calendar()
-        vault.write(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = current.events.filterNot { it.id == id })).encodeToByteArray())
+        writeManaged(CALENDAR_NOTE_PATH, serializeCalendarMarkdown(current.copy(events = current.events.filterNot { it.id == id })))
         engine.notifyLocalChange()
     }
 
@@ -990,13 +1119,13 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     private fun host() = object : SyncHost {
         override suspend fun vaultId(): String = vaultId
-        override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }
-        override suspend fun read(path: String): ByteArray = vault.read(path) ?: throw NoSuchElementException(path)
+        override suspend fun scan(): List<SyncScanEntry> = baseVault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }
+        override suspend fun read(path: String): ByteArray = baseVault.read(path) ?: throw NoSuchElementException(path)
         override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
-            vault.write(path, bytes)
-            return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+            baseVault.write(path, bytes)
+            return SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
-        override suspend fun remove(path: String) { vault.delete(path) }
+        override suspend fun remove(path: String) { baseVault.delete(path) }
         override suspend fun readState(vaultId: String): String? = File(stateDir, fingerprint(vaultId) + ".json").takeIf { it.isFile }?.readText()
         override suspend fun writeState(vaultId: String, json: String?) {
             val file = File(stateDir, fingerprint(vaultId) + ".json")
@@ -1033,7 +1162,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         const val DIAGNOSTIC_MODE_PREF = "diagnostic-mode"
         const val DEMO_PREF = "demo-mode"
         const val DIAGNOSTIC_SCENARIO_PREF = "diagnostic-scenario"
-        val PLANNER_HOLD_PATHS = setOf(CALENDAR_NOTE_PATH, DESK_PATH)
+        val PLANNER_HOLD_PATHS = setOf(CALENDAR_NOTE_PATH, ch.fasrv.fanotes.vault.fanoteTwinOf(CALENDAR_NOTE_PATH), DESK_PATH)
+        /** The task and calendar notes, under their legacy and their `.fanote` names: never listed as notes. */
+        val MANAGED_NOTE_PATHS = setOf(HOMEWORK_NOTE_PATH, CALENDAR_NOTE_PATH, ch.fasrv.fanotes.vault.fanoteTwinOf(HOMEWORK_NOTE_PATH), ch.fasrv.fanotes.vault.fanoteTwinOf(CALENDAR_NOTE_PATH))
+        const val FANOTE_FORMAT_PREF = "fanote-format"
         const val PLANNER_HOLD_OWNER = "planner-hold"
         const val SERVER_POLL_MS = 60_000L
         const val SILENT_AT = "schulnetz-silent-at"
