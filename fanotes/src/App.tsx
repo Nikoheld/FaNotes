@@ -3449,6 +3449,8 @@ export default function App({ startupBootstrap }: AppProps) {
       includeHistory: () => settingsRef.current.syncNoteHistory === true,
       includeAttachments: () => settingsRef.current.syncAttachments !== false,
       isPathBusy: (path) => syncDepsRef.current.isSyncPathBusy(path),
+      fanoteEnabled: () => settingsRef.current.experimentalFanoteFormat === true,
+      appVersion: () => APP_VERSION,
       // Desktop: keep the last synced version of each note so edits on two devices merge instead of clashing.
       mergeBases: window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview',
       onApplied: (change) => { void syncDepsRef.current.applyRemoteChanges(change) },
