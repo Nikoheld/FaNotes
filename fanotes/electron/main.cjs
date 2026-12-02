@@ -3954,6 +3954,10 @@ function validateWorksheetDocument(candidate, expectedId) {
         width: Math.min(1, Math.max(0.08, rawPlacement.width)),
         x: Math.min(1 - Math.min(1, Math.max(0.08, rawPlacement.width)), Math.max(0, rawPlacement.x)),
         y: Math.min(SHEET_IMAGE_MAX_Y, Math.max(0, rawPlacement.y)),
+        // A picture on a PDF note belongs to a page (and maybe the blank page beside it); x, y, width count in
+        // that page's width then (src/lib/pdfSheetImage.ts). Readers that do not know `page` ignore it.
+        ...(Number.isSafeInteger(rawPlacement.page) && rawPlacement.page >= 1 && rawPlacement.page <= 100_000 ? { page: rawPlacement.page } : {}),
+        ...(Number.isSafeInteger(rawPlacement.page) && rawPlacement.side === true ? { side: true } : {}),
       }
     : null
   const aspect = placement && typeof candidate.aspect === 'number' && Number.isFinite(candidate.aspect)
