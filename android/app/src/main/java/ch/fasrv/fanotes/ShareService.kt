@@ -19,6 +19,7 @@ import ch.fasrv.fanotes.share.ShareTransport
 import ch.fasrv.fanotes.share.claimUsername
 import ch.fasrv.fanotes.share.createProfileOwnerId
 import ch.fasrv.fanotes.share.createShareId
+import ch.fasrv.fanotes.share.createShareOwnerKey
 import ch.fasrv.fanotes.share.fetchPublicProfile
 import ch.fasrv.fanotes.share.liveSharesFor
 import ch.fasrv.fanotes.share.markShareStopped
@@ -32,6 +33,7 @@ import ch.fasrv.fanotes.share.serializeShareDirectory
 import ch.fasrv.fanotes.share.shareNoteFrom
 import ch.fasrv.fanotes.share.shareStillActive
 import ch.fasrv.fanotes.share.stopShare
+import ch.fasrv.fanotes.share.withOwnerKeys
 import ch.fasrv.fanotes.share.unpublishProfile
 import ch.fasrv.fanotes.share.usernameProblem
 import kotlinx.coroutines.CoroutineScope
@@ -103,6 +105,12 @@ class ShareService(context: Context, private val graph: AppGraph) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val shares = MutableStateFlow(parseShareDirectory(prefs.getString("directory", null)))
+
+    init {
+        // Links made before owner keys get one now; the server adopts it with the link's next change or stop.
+        val keyed = withOwnerKeys(shares.value)
+        if (keyed != shares.value) saveShares(keyed)
+    }
     val dialog = MutableStateFlow<ShareDialogState?>(null)
     val profile = MutableStateFlow(
         ProfileState(
@@ -155,7 +163,7 @@ class ShareService(context: Context, private val graph: AppGraph) {
         scope.launch {
             val next = try {
                 val notes = collectNotes(state.rootPath, state.isFolder)
-                val record = publishShare(transport, createShareId(), mode, state.rootPath, notes, isoNow())
+                val record = publishShare(transport, createShareId(), mode, state.rootPath, notes, isoNow(), ownerKey = createShareOwnerKey())
                 saveShares(rememberShare(shares.value, record))
                 state.copy(busy = false, created = record)
             } catch (error: ShareException) {
@@ -170,7 +178,7 @@ class ShareService(context: Context, private val graph: AppGraph) {
     fun stop(id: String, onDone: (String) -> Unit = {}) {
         scope.launch {
             val text = try {
-                stopShare(transport, id)
+                stopShare(transport, id, ownerKey = shares.value.firstOrNull { it.id == id }?.ownerKey.orEmpty())
                 saveShares(markShareStopped(shares.value, id))
                 "Freigabe beendet."
             } catch (error: ShareException) {
@@ -221,7 +229,7 @@ class ShareService(context: Context, private val graph: AppGraph) {
         runCatching {
             val notes = collectNotes(share.rootPath, share.kind == "folder")
             if (notes.isEmpty()) return
-            publishShare(transport, share.id, ShareMode.LIVE, share.rootPath, notes, isoNow())
+            publishShare(transport, share.id, ShareMode.LIVE, share.rootPath, notes, isoNow(), ownerKey = share.ownerKey)
         }.onFailure { error ->
             // 410: the link was stopped on another device. Remember it so the list is honest.
             if (error is ShareException && error.status == 410) saveShares(markShareStopped(shares.value, share.id))

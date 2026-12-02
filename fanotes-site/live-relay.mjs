@@ -34,6 +34,7 @@
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
+import { diskHasRoom } from './disk-guard.mjs'
 
 const CHANNEL = /^[a-f0-9]{32}$/u
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u
@@ -53,10 +54,67 @@ const limits = () => ({
   inline: num('FANOTES_LIVE_INLINE_BYTES', 48 * 1024),
   updateRate: num('FANOTES_LIVE_UPDATES_PER_10S', 900),
   presenceRate: num('FANOTES_LIVE_PRESENCE_PER_10S', 300),
+  // Bounds over channels: one share (or room), all live buffers of the shares an account owns (in memory and on
+  // disk), and all buffers in memory together. A sender over the first two is asked to compact (snapshot).
+  state: num('FANOTES_LIVE_MAX_STATE_BYTES', 32 * 1024 * 1024),
+  account: num('FANOTES_LIVE_MAX_ACCOUNT_BYTES', 64 * 1024 * 1024),
+  total: num('FANOTES_LIVE_MAX_TOTAL_BYTES', 256 * 1024 * 1024),
+  /** A buffer nobody used for this long leaves memory (it stays on disk and is read again when needed). */
+  idleMs: num('FANOTES_LIVE_IDLE_MS', 10 * 60_000),
 })
 
 /** @type {Map<string, { seq: number, channels: Map<string, { snap: {q:number,d:string}|null, updates: Array<{q:number,d:string}>, bytes: number }>, dirty: boolean, timer: any, dir: string }>} */
 const shares = new Map()
+
+// What the buffers hold: per state key (share id or room id) its owner account and bytes, the bytes per owner, and
+// the bytes of the states in memory. States on disk that were not read since the start are counted from their file
+// size (seeded once, see seedUsage).
+const usage = new Map()
+const ownerBytes = new Map()
+let loadedBytes = 0
+let seeded = ''
+
+const setUsage = (key, owner, bytes) => {
+  const previous = usage.get(key)
+  if (previous) ownerBytes.set(previous.owner, Math.max(0, (ownerBytes.get(previous.owner) ?? 0) - previous.bytes))
+  if (bytes > 0 && owner) {
+    usage.set(key, { owner, bytes })
+    ownerBytes.set(owner, (ownerBytes.get(owner) ?? 0) + bytes)
+  } else {
+    usage.delete(key)
+  }
+}
+
+const stateBytes = (state) => {
+  let total = 0
+  for (const channel of state.channels.values()) total += channel.bytes
+  return total
+}
+
+/** After a change of the state's channels: keep the counters in step. */
+const recount = (key, state) => {
+  const bytes = stateBytes(state)
+  loadedBytes = Math.max(0, loadedBytes + bytes - (state.bytes ?? 0))
+  state.bytes = bytes
+  setUsage(key, state.owner, bytes)
+}
+
+const dropState = (key) => {
+  const state = shares.get(key)
+  if (!state) return
+  if (state.timer) clearTimeout(state.timer)
+  loadedBytes = Math.max(0, loadedBytes - (state.bytes ?? 0))
+  shares.delete(key)
+}
+
+const evictIdle = (now = Date.now()) => {
+  for (const [key, state] of shares) {
+    if (state.timer || state.dirty || now - (state.usedAt ?? 0) < limits().idleMs) continue
+    dropState(key)
+  }
+}
+const evictTimer = setInterval(() => evictIdle(), 60_000)
+evictTimer.unref?.()
 
 const approxBytes = (base64) => Math.floor((base64.length * 3) / 4)
 
@@ -68,24 +126,53 @@ const validData = (value, minBytes, maxBytes) => {
 
 const liveFile = (dir) => join(dir, 'live.json')
 
-const stateFor = async (dir, shareId) => {
+const stateFor = async (dir, shareId, owner = '') => {
   let state = shares.get(shareId)
-  if (state && state.dir === dir) return state
+  if (state && state.dir === dir) {
+    state.usedAt = Date.now()
+    if (owner && !state.owner) { state.owner = owner; setUsage(shareId, owner, state.bytes ?? 0) }
+    return state
+  }
+  if (state) dropState(shareId)
   let stored = null
   try { stored = JSON.parse(await fs.readFile(liveFile(join(dir, shareId)), 'utf8')) } catch { stored = null }
-  state = { seq: Number(stored?.seq) || 0, channels: new Map(), dirty: false, timer: null, dir }
+  state = { seq: Number(stored?.seq) || 0, channels: new Map(), dirty: false, timer: null, dir, owner, bytes: 0, usedAt: Date.now() }
   for (const [name, value] of Object.entries(stored?.channels ?? {})) {
     if (!CHANNEL.test(name) || !value || !Array.isArray(value.updates)) continue
     const bytes = value.updates.reduce((sum, item) => sum + approxBytes(item.d), 0) + (value.snap ? approxBytes(value.snap.d) : 0)
     state.channels.set(name, { snap: value.snap ?? null, updates: value.updates, bytes })
   }
   shares.set(shareId, state)
+  recount(shareId, state)
   return state
+}
+
+/** Once per data directory: the live buffers on disk, counted for their owners by file size. */
+const seedUsage = async (host) => {
+  const marker = `${host.dir()}|${host.roomDir()}`
+  if (seeded === marker) return
+  seeded = marker
+  const all = await host.allShares()
+  for (const share of all) {
+    if (usage.has(share.id) || shares.has(share.id)) continue
+    const stat = await fs.stat(liveFile(join(host.dir(), share.id))).catch(() => null)
+    if (stat?.isFile()) setUsage(share.id, share.ownerId, Math.floor((stat.size * 3) / 4))
+  }
+  const rooms = await fs.readdir(host.roomDir()).catch(() => [])
+  for (const room of rooms) {
+    if (!CHANNEL.test(room) || usage.has(room) || shares.has(room)) continue
+    const owner = all.find((share) => roomMapping(share, room))?.ownerId
+    const stat = await fs.stat(liveFile(join(host.roomDir(), room))).catch(() => null)
+    if (owner && stat?.isFile()) setUsage(room, owner, Math.floor((stat.size * 3) / 4))
+  }
 }
 
 const persist = (state, shareId) => {
   state.dirty = true
+  recount(shareId, state)
   if (state.timer) return
+  // The file is the whole state: a big one is written less often (750 ms, plus 100 ms per MiB, at most 10 s).
+  const delay = Math.min(10_000, 750 + Math.floor((state.bytes ?? 0) / (1024 * 1024)) * 100)
   state.timer = setTimeout(async () => {
     state.timer = null
     if (!state.dirty) return
@@ -102,21 +189,30 @@ const persist = (state, shareId) => {
       // The share may have been revoked in the meantime (directory removed).
       await fs.rm(temporary, { force: true }).catch(() => {})
     }
-  }, 750)
+  }, delay)
   state.timer.unref?.()
 }
 
 /** The share was revoked or deleted: drop everything buffered for it. */
 export const forgetLiveShare = (shareId) => {
-  const state = shares.get(shareId)
-  if (state?.timer) clearTimeout(state.timer)
-  shares.delete(shareId)
+  dropState(shareId)
+  setUsage(shareId, '', 0)
 }
 
 export const resetLiveForTests = () => {
   for (const state of shares.values()) if (state.timer) clearTimeout(state.timer)
   shares.clear()
+  usage.clear()
+  ownerBytes.clear()
+  loadedBytes = 0
+  seeded = ''
 }
+
+/** Test hook: what the relay holds (bytes in memory, bytes per owner account). */
+export const liveRelayUsage = (owner = '') => ({ loaded: loadedBytes, owner: ownerBytes.get(owner) ?? 0, states: shares.size })
+
+/** Test hook: forget idle buffers now, as the timer does after FANOTES_LIVE_IDLE_MS. */
+export const evictIdleLiveForTests = (now) => evictIdle(now)
 
 const readBody = async (request, limit, fail) => {
   const declared = Number(request.headers['content-length'])
@@ -199,11 +295,12 @@ export const postLive = async ({ auth, deps, request, id, channel: rawChannel },
     return
   }
 
+  await seedUsage(host)
   const result = await host.withLock(target.lock, async () => {
     // Permission is checked again inside the lock: a revoke or a downgrade wins over a queued message.
     const current = await host.authorize(deps, auth, id, true)
     if (target.key !== id && !roomMapping(current.share, channelName)) fail(404, 'Diesen Kanal gibt es nicht.')
-    const state = await stateFor(target.dir, target.key)
+    const state = await stateFor(target.dir, target.key, current.share.ownerId)
     let channel = state.channels.get(channelName)
     if (!channel) {
       if (state.channels.size >= max.channels) fail(413, 'Diese Freigabe hat zu viele offene Notizen.')
@@ -211,6 +308,14 @@ export const postLive = async ({ auth, deps, request, id, channel: rawChannel },
       state.channels.set(channelName, channel)
     }
     const size = approxBytes(body.d)
+    if (kind !== 's') {
+      // Growth: within this share's and its owner's budgets (else the sender compacts), and within memory.
+      if ((state.bytes ?? 0) + size > max.state || (ownerBytes.get(state.owner) ?? 0) + size > max.account) {
+        return kind === 'i' ? { busy: true, seq: state.seq } : { full: true, seq: state.seq }
+      }
+      if (loadedBytes + size > max.total) return { busy: true, seq: state.seq }
+      if (!await diskHasRoom(target.dir, size)) return { busy: true, seq: state.seq }
+    }
     if (kind === 'i') {
       if (channel.snap || channel.updates.length) return { exists: true, seq: state.seq }
       state.seq += 1
@@ -242,6 +347,7 @@ export const postLive = async ({ auth, deps, request, id, channel: rawChannel },
   })
   if (result.exists) { deps.sendJson(409, { error: 'Für diese Notiz läuft bereits eine Sitzung.', exists: true, seq: result.seq }); return }
   if (result.full) { deps.sendJson(413, { error: 'Der Zwischenspeicher ist voll. Bitte zuerst verdichten.', compact: true, seq: result.seq }); return }
+  if (result.busy) { deps.sendJson(503, { error: 'Der Server ist gerade ausgelastet. Bitte später erneut versuchen.', retryAfter: 30, seq: result.seq }); return }
   if (kind !== 's') {
     const inline = approxBytes(body.d) <= max.inline
     const data = { id, c: channelName, k: kind, q: result.q, f: from, ...(inline ? { d: body.d } : { big: true }) }
@@ -259,7 +365,7 @@ export const getLive = async ({ auth, deps, id, channel: rawChannel, url }, host
   rateLimit(`live:get:${auth.account.id}`, 240, 60_000)
   const { share } = await host.authorize(deps, auth, id, false)
   const target = await targetFor(host, share, channelName)
-  const state = await stateFor(target.dir, target.key)
+  const state = await stateFor(target.dir, target.key, share.ownerId)
   const channel = state.channels.get(channelName)
   const since = Math.max(0, Math.trunc(Number(url.searchParams.get('since') || 0)) || 0)
   if (!channel) {

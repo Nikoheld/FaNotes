@@ -55,7 +55,8 @@ test('send-data reports are pruned by age and by total size, and nothing else is
 const eventRequest = (body, headers = {}) => Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
   method: 'POST',
   headers: { 'content-type': 'application/json', 'x-real-ip': '203.0.113.9', ...headers },
-  socket: { remoteAddress: '203.0.113.9' },
+  // As behind nginx: the peer is this machine, the client address comes in X-Real-IP.
+  socket: { remoteAddress: '127.0.0.1' },
 })
 
 test('analytics ignores inherited type names and caps the distinct versions it stores', async () => {

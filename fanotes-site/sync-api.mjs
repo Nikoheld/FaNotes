@@ -29,6 +29,8 @@ import { languageForRequest, localizeText } from './i18n.mjs'
 import { hashFile, inspectSyncAccount } from './sync-integrity.mjs'
 import { handleUserShareRoute, removeAccountShares } from './user-shares.mjs'
 import { RESERVED_USERNAMES, isBrandUsername } from './reserved-usernames.mjs'
+import { diskHasRoom } from './disk-guard.mjs'
+import { rateClientKey } from './rate-limit.mjs'
 
 const syncRoot = () => resolve(process.env.FANOTES_SYNC_DIR || '/var/lib/fanotes-sync')
 let onAccountDeleted = async () => {}
@@ -62,7 +64,12 @@ const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasr
 const API_PREFIX = '/api/v1/sync'
 const MAX_JSON_BYTES = 64 * 1024
 const MAX_BLOB_BYTES = Number(process.env.FANOTES_SYNC_MAX_FILE_BYTES || 100 * 1024 * 1024)
+// Storage per account (4 GiB; existing accounts already use more than 2 GiB). A new account starts smaller for its first days, so registering accounts in a row cannot
+// fill the disk; the store and its backups share the disk with the host. An account whose data is already above its
+// quota (it was lowered) keeps reading, replacing and deleting it: only growth is refused (see requireRoom).
 const QUOTA_BYTES = Number(process.env.FANOTES_SYNC_QUOTA_BYTES || 4 * 1024 * 1024 * 1024)
+const NEW_ACCOUNT_QUOTA_BYTES = Number(process.env.FANOTES_SYNC_NEW_ACCOUNT_QUOTA_BYTES || 1024 * 1024 * 1024)
+const NEW_ACCOUNT_MS = Number(process.env.FANOTES_SYNC_NEW_ACCOUNT_DAYS || 7) * 24 * 60 * 60 * 1000
 // A large note replaced by a few hundred bytes, or by under a quarter of its
 // size, is what a failed load looks like. That net holds whatever the client
 // claims about the body. Short notes are not judged by size: deleting a line
@@ -130,9 +137,31 @@ const fail = (status, message, extra) => { throw new SyncApiError(status, messag
 
 // ── Small utilities ─────────────────────────────────────────────────────────
 
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket?.remoteAddress || 'unknown'
+const clientAddress = (request) => rateClientKey(request)
+
+/** The quota of this account: smaller while the account is new. */
+export const quotaFor = (account, now = Date.now()) => {
+  const created = Date.parse(account?.createdAt ?? '')
+  const young = Number.isFinite(created) && now - created < NEW_ACCOUNT_MS
+  return young ? Math.min(QUOTA_BYTES, NEW_ACCOUNT_QUOTA_BYTES) : QUOTA_BYTES
+}
+
+/** Account usage before and after a write: live notes plus open uploads (`reserved`), and their archived revisions. */
+const usageChange = (table, reserved, { previousBytes = 0, size = 0, historyDelta = 0 } = {}) => {
+  const live = (Number(table.bytes) || 0) + (Number(reserved) || 0)
+  const history = Number(table.historyBytes) || 0
+  return { before: live + history, after: live - previousBytes + size + history + historyDelta, liveBefore: live, liveAfter: live - previousBytes + size }
+}
+
+/**
+ * Refuses a write the account's quota or the server's disk has no room for. Over its quota (lowered after it was
+ * filled), an account may still replace notes with ones of the same or smaller size (their archived revisions are
+ * capped per note); only new bytes are refused. The disk reserve, too, refuses only new notes and bigger ones.
+ */
+const requireRoom = async (account, { before, after, liveBefore, liveAfter }) => {
+  const quota = quotaFor(account)
+  if (after > quota && !(before > quota && liveAfter <= liveBefore)) fail(507, 'Der Speicherplatz dieses Kontos ist voll.')
+  if (liveAfter > liveBefore && !await diskHasRoom(syncRoot(), after - before)) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.')
 }
 
 const rateWindows = new Map()
@@ -970,7 +999,10 @@ const releaseIndex = async (path) => {
 }
 
 const handleRegister = async (request, response) => {
-  rateLimit(`sync:register:${clientAddress(request)}`, Number(process.env.FANOTES_SYNC_REGISTER_PER_HOUR || 100), 60 * 60 * 1000)
+  const perClient = Number(process.env.FANOTES_SYNC_REGISTER_PER_HOUR || 100)
+  rateLimit(`sync:register:${clientAddress(request)}`, perClient, 60 * 60 * 1000)
+  // All clients together: a script rotating addresses cannot open accounts (and their storage) without end.
+  rateLimit('sync:register-all', Number(process.env.FANOTES_SYNC_REGISTER_ALL_PER_HOUR || Math.max(300, perClient)), 60 * 60 * 1000)
   const body = await readJsonBody(request)
   const hasEmail = typeof body.email === 'string' && body.email.trim() !== ''
   const hasUsername = typeof body.username === 'string' && body.username.trim() !== ''
@@ -1112,7 +1144,7 @@ const handleAccount = async (request, response, auth) => {
     ...identityFields(auth.account),
     createdAt: auth.account.createdAt,
     revision: table.revision,
-    usage: { files, bytes: table.bytes + (table.historyBytes || 0), quotaBytes: QUOTA_BYTES, maxFiles: MAX_FILES, maxFileBytes: MAX_BLOB_BYTES },
+    usage: { files, bytes: table.bytes + (table.historyBytes || 0), quotaBytes: quotaFor(auth.account), maxFiles: MAX_FILES, maxFileBytes: MAX_BLOB_BYTES },
     devices: Object.values(auth.account.devices).map((device) => ({ ...device, current: device.id === auth.deviceId })),
   })
 }
@@ -2084,7 +2116,7 @@ const handlePutFile = async (request, response, auth, fileId) => {
     // Partials already reserved their declared size. A direct PUT must not
     // spend that space a second time.
     const reserved = await reservedPartialBytes(auth.account.id)
-    if (table.bytes - previousBytes + incoming.size + (table.historyBytes || 0) + historyDelta + reserved > QUOTA_BYTES) fail(507, 'Der Speicherplatz dieses Kontos ist voll.')
+    await requireRoom(auth.account, usageChange(table, reserved, { previousBytes, size: incoming.size, historyDelta }))
     // A partial that will become a different note already holds that slot.
     if (!await anotherFileFits(auth.account.id, table, current ?? null, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
     if (current && !current.deleted && current.sha256 !== declaredSha) {
@@ -2240,7 +2272,7 @@ const handleRestoreFile = async (request, response, auth, fileId) => {
     const replaces = Boolean(current && !current.deleted && current.sha256 !== digest)
     const historyDelta = replaces ? await unarchivedBytes(auth.account.id, fileId, current, info.size) : 0
     const reserved = await reservedPartialBytes(auth.account.id)
-    if (table.bytes - previousBytes + info.size + (table.historyBytes || 0) + historyDelta + reserved > QUOTA_BYTES) fail(507, 'Der Speicherplatz dieses Kontos ist voll.')
+    await requireRoom(auth.account, usageChange(table, reserved, { previousBytes, size: info.size, historyDelta }))
     if (!await anotherFileFits(auth.account.id, table, current ?? null, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
     if (replaces) {
       table.historyBytes = (table.historyBytes || 0) + await retainPreviousBlob(auth.account.id, fileId, current, info.size, false)
@@ -2519,7 +2551,7 @@ const handleCreateUpload = async (request, response, auth, fileId) => {
     const historyDelta = replaces && current.sha256 !== declaredSha
       ? await unarchivedBytes(auth.account.id, fileId, current, size)
       : 0
-    if (table.bytes - previousBytes + (table.historyBytes || 0) + reserved + historyDelta + size > QUOTA_BYTES) fail(507, 'Der Speicherplatz dieses Kontos ist voll.')
+    await requireRoom(auth.account, usageChange(table, reserved, { previousBytes, size, historyDelta }))
     // A refused upload is not stored, so it cannot reserve bytes the notes still need.
     if (decision === 'accept' && !await anotherFileFits(auth.account.id, table, current, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
     const uploadId = randomBytes(16).toString('hex')
@@ -2605,7 +2637,7 @@ const finishRenamedUpload = async (request, response, auth, fileId, uploadId, ba
     // before the log, and replacing this inode is not archived first.
     if (current.meta !== metaHeader) {
       const reserved = await reservedPartialBytes(auth.account.id)
-      if (table.bytes + (table.historyBytes || 0) + reserved > QUOTA_BYTES) fail(507, 'Der Speicherplatz dieses Kontos ist voll.')
+      await requireRoom(auth.account, usageChange(table, reserved))
       const entry = { id: fileId, revision: table.revision + 1, deleted: false, size: stat.size, sha256: declaredSha, meta: metaHeader, updatedAt: nowIso(), deviceId: auth.deviceId }
       await recordLiveBlob(auth.account.id, table, entry)
       sendJson(request, response, 200, { revision: entry.revision, tableRevision: table.revision, uploadId }, { ETag: `"${entry.revision}"` })
@@ -2618,7 +2650,7 @@ const finishRenamedUpload = async (request, response, auth, fileId, uploadId, ba
   // The archive copy was counted when the table was loaded. Adding it again
   // would reserve the previous note twice.
   const reserved = await reservedPartialBytes(auth.account.id)
-  if (table.bytes - previousBytes + stat.size + (table.historyBytes || 0) + reserved > QUOTA_BYTES) fail(507, 'Der Speicherplatz dieses Kontos ist voll.')
+  await requireRoom(auth.account, usageChange(table, reserved, { previousBytes, size: stat.size }))
   if (!await anotherFileFits(auth.account.id, table, current, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
   const entry = { id: fileId, revision: table.revision + 1, deleted: false, size: stat.size, sha256: declaredSha, meta: metaHeader, updatedAt: nowIso(), deviceId: auth.deviceId }
   await recordLiveBlob(auth.account.id, table, entry)
@@ -2696,7 +2728,7 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
       ? await unarchivedBytes(auth.account.id, fileId, current, Number(meta.size) || 0)
       : 0
     const reserved = await reservedPartialBytes(auth.account.id, uploadId)
-    if (table.bytes - previousBytes + meta.size + (table.historyBytes || 0) + historyDelta + reserved > QUOTA_BYTES) fail(507, 'Der Speicherplatz dieses Kontos ist voll.')
+    await requireRoom(auth.account, usageChange(table, reserved, { previousBytes, size: Number(meta.size) || 0, historyDelta }))
     if (!await anotherFileFits(auth.account.id, table, current ?? null, fileId)) fail(507, 'Dieses Konto hat die maximale Anzahl an Dateien erreicht.')
     if (current && !current.deleted && current.sha256 !== declaredSha) {
       table.historyBytes = (table.historyBytes || 0) + await retainPreviousBlob(auth.account.id, fileId, current, meta.size, false)
