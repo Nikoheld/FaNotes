@@ -382,6 +382,8 @@ const IPC = Object.freeze({
   writePdfSidePages: 'fanotes:write-pdf-side-pages',
   resolvePdfFrame: 'fanotes:resolve-pdf-frame',
   readNotePageStats: 'fanotes:read-note-page-stats',
+  readAccountStats: 'fanotes:read-account-stats',
+  writeAccountStats: 'fanotes:write-account-stats',
   readNotePaperStyle: 'fanotes:read-note-paper-style',
   setNotePaperStyle: 'fanotes:set-note-paper-style',
   readNoteLinks: 'fanotes:read-note-links',
@@ -2317,6 +2319,10 @@ function invalidateFamdCompanion(famdRelativePath) {
   }
   famdCompanionInflight.delete(famdRelativePath)
 }
+
+/** `.fanotes/stats/<device>.json`: the account statistics of one device (src/lib/accountStats.ts). */
+const ACCOUNT_STATS_NAME = /^[0-9a-z]{6,40}\.json$/u
+const ACCOUNT_STATS_MAX_BYTES = 2_000_000
 
 /** relative .famd path -> { signature: mtime:size, pageStats } for the statistics page. */
 const pageStatsByCompanion = new Map()
@@ -6058,6 +6064,49 @@ function registerIpcHandlers() {
     const fromRecord = await recordInkForEmptyCompanion(loaded, markerId)
     if (fromRecord) return fromRecord
     return readCompanionInkDocument(loaded, famdRelative, markerId ?? null)
+  })
+
+  // Account statistics: one file per device in `.fanotes/stats/` (see src/lib/accountStats.ts). Synced like any vault file.
+  handle(IPC.readAccountStats, async () => {
+    await ensureBootstrap()
+    const root = await assertCurrentVaultRoot()
+    const directory = path.join(await ensureInternalVaultDirectory(root), 'stats')
+    let names = []
+    try {
+      names = await fsp.readdir(directory)
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return []
+      throw error
+    }
+    const out = []
+    for (const name of names.filter((entry) => ACCOUNT_STATS_NAME.test(entry)).sort().slice(0, 200)) {
+      try {
+        const text = (await readRegularFileNoFollow(path.join(directory, name), ACCOUNT_STATS_MAX_BYTES)).toString('utf8')
+        out.push({ device: name.slice(0, -'.json'.length), text })
+      } catch {
+        // Too big, a link or unreadable: statistics only, the other devices still count.
+      }
+    }
+    return out
+  })
+
+  handle(IPC.writeAccountStats, async (_event, device, text) => {
+    await ensureBootstrap()
+    if (typeof device !== 'string' || !ACCOUNT_STATS_NAME.test(`${device}.json`)) throw new Error('Ungültige Geräte-ID für die Statistik.')
+    if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > ACCOUNT_STATS_MAX_BYTES) throw new Error('Die Statistik ist zu groß.')
+    let parsed = null
+    try { parsed = JSON.parse(text) } catch { parsed = null }
+    if (!parsed || parsed.format !== 'fanotes-account-stats' || parsed.device !== device) throw new Error('Die Statistik ist ungültig.')
+    const root = await assertCurrentVaultRoot()
+    const directory = path.join(await ensureInternalVaultDirectory(root), 'stats')
+    const info = await fsp.lstat(directory).catch((error) => {
+      if (error?.code === 'ENOENT') return null
+      throw error
+    })
+    if (info && (!info.isDirectory() || info.isSymbolicLink())) throw new Error('Der Statistik-Ordner ist unsicher.')
+    if (!info) await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+    await atomicWrite(path.join(directory, `${device}.json`), text, { encoding: 'utf8', mode: 0o600 })
+    return true
   })
 
   handle(IPC.readNotePageStats, async (_event, relativePath) => {
