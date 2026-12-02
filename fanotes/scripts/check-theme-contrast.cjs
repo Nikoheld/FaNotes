@@ -5,7 +5,7 @@ const path = require('node:path')
 
 const css = fs.readFileSync(path.join(__dirname, '..', 'src', 'styles.css'), 'utf8')
 const themeNames = ['dark', 'light', 'midnight', 'forest', 'aurora', 'sepia', 'snow', 'oled']
-const foregrounds = ['text', 'text-soft', 'text-muted', 'danger', 'success', 'warning']
+const foregrounds = ['text', 'text-soft', 'text-muted', 'danger', 'success', 'warning', 'accent-readable', 'accent-secondary-readable']
 const backgrounds = ['bg', 'bg-elevated', 'panel', 'panel-strong']
 
 function variablesFrom(block) {
@@ -14,7 +14,9 @@ function variablesFrom(block) {
 
 function blockFor(selector) {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return css.match(new RegExp(`${escaped}\\s*\\{([^}]+)\\}`))?.[1] ?? ''
+  // The selector may head a list (".app-shell.theme-light, body.app-theme-light {"); a plain match used to miss
+  // those blocks and silently test the dark defaults for every theme.
+  return css.match(new RegExp(`(?:^|\\n)${escaped}\\s*(?:,[^{}]*)?\\{([^}]+)\\}`))?.[1] ?? ''
 }
 
 function rgb(value) {
