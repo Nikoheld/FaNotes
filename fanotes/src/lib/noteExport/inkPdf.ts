@@ -11,10 +11,10 @@ import { PDFDocument, type PDFImage } from 'pdf-lib'
 import { paperSquareStyleMm } from '../paperSquare'
 import type { PaperStyle } from '../../types'
 import { emitStroke, fmt, parseInkColor, rgbOperands, strokeBox, symbolStampLineWidth, type ExportInkStroke, type StrokeBox } from './inkGeometry'
-import { PdfFontBook, type FontFace, type FontFileLoader } from './pdfFonts'
+import { canvasGlyphRaster, PdfFontBook, type FontFace, type FontFileLoader, type GlyphRaster } from './pdfFonts'
 import { PageSurface } from './pdfSurface'
 import { svgPathOperators } from './svgPath'
-import { layoutMarkdown, type LaidText } from './textLayout'
+import { drawnFieldText, layoutMarkdown, SCRIPT_SCALE, type LaidText } from './textLayout'
 import { NOTE_EXPORT_MARGIN_POINTS, NOTE_EXPORT_PAGE_POINTS } from './pagePoints'
 import type { NoteExportOptions } from './types'
 
@@ -77,7 +77,10 @@ const FIELD_PAD_X = 0.4
 const FIELD_PAD_Y = 0.22
 const FIELD_BORDER = 1
 const DEFAULT_FIELD_INK = '#20222b'
+/** Highlighted text in a text box (<mark>), painted with Multiply under the letters. */
+export const HIGHLIGHT_RGB: [number, number, number] = [1, 0.945, 0.463]
 const TITLE_BAND_PT = 30
+const TITLE_INK = '#1f212e'
 
 const stepForMm = (width: number, millimeters: number) => Math.max(2, Math.round(width * millimeters / 210))
 
@@ -217,6 +220,8 @@ export const exportInkPdfDetailed = async (
   sheet: InkSheet,
   options: NoteExportOptions,
   loadFont: FontFileLoader,
+  /** Draws characters no bundled font has; the default uses the renderer's canvas (none outside a browser). */
+  raster?: GlyphRaster | null,
 ): Promise<InkPdfResult> => {
   const paper = NOTE_EXPORT_PAGE_POINTS[options.pageSize === 'letter' ? 'letter' : 'a4']
   const margin = NOTE_EXPORT_MARGIN_POINTS[options.margins] ?? NOTE_EXPORT_MARGIN_POINTS.normal
@@ -225,7 +230,13 @@ export const exportInkPdfDetailed = async (
   const contentWidthPt = paper.width - margin * 2
   const scale = contentWidthPt / sheetWidth
   const bottomMargin = options.pageNumbers ? Math.max(margin, 34) : margin
-  const bandPt = options.includeTitle && sheet.title.trim() ? TITLE_BAND_PT : 0
+  // A sheet whose first typed line is a heading with the note's title (every new note starts so) already shows it.
+  const comparable = (text: string) => text.normalize('NFC').replace(/\s+/gu, ' ').trim().toLocaleLowerCase('de')
+  const byLine = [...(sheet.body ?? [])].sort((a, b) => a.baseline - b.baseline || a.x - b.x)
+  const firstLine = byLine.filter((text) => byLine[0] && Math.abs(text.baseline - byLine[0].baseline) < byLine[0].size * 0.4)
+  const firstText = firstLine.map((text) => text.text).join(' ').replace(/^\s*#{1,6}\s+/u, '')
+  const titleOnSheet = firstLine.some((text) => text.bold) && comparable(firstText) === comparable(sheet.title)
+  const bandPt = options.includeTitle && sheet.title.trim() && !titleOnSheet ? TITLE_BAND_PT : 0
   const capPx = (paper.height - margin - bottomMargin) / scale
   const firstCapPx = (paper.height - margin - bottomMargin - bandPt) / scale
   const ownPageHeight = sheet.pageHeightPx && sheet.pageHeightPx > 20 ? sheet.pageHeightPx : 0
@@ -235,7 +246,7 @@ export const exportInkPdfDetailed = async (
   doc.setProducer('FaNotes')
   doc.setCreator('FaNotes')
   doc.setCreationDate(new Date())
-  const fonts = new PdfFontBook(doc, loadFont)
+  const fonts = new PdfFontBook(doc, loadFont, raster === undefined ? canvasGlyphRaster() : raster)
 
   // Fonts first: text layout needs measurements.
   const faceSet = new Set<FontFace>()
@@ -248,8 +259,9 @@ export const exportInkPdfDetailed = async (
   }
   if (options.pageNumbers) sansTexts.push('0123456789')
   for (const field of sheet.fields) {
-    for (const face of facesFor(field.text, field.bold)) faceSet.add(face)
-    sansTexts.push(field.text.replace(/[*_`~#>\\[\]()]/gu, ''))
+    const drawn = drawnFieldText(field.text)
+    for (const face of [...facesFor(field.text, field.bold), ...drawn.faces]) faceSet.add(face)
+    sansTexts.push(field.text.replace(/[*_`~#>\\[\]()]/gu, ''), drawn.text)
     if (/`/u.test(field.text)) {
       monoTexts.push(field.text)
       monoSet.add('regular')
@@ -338,6 +350,13 @@ export const exportInkPdfDetailed = async (
     Boolean(ownPageHeight),
   )
 
+  // Characters no bundled font has (CJK, emoji) become pictures drawn with the system fonts.
+  await fonts.prepareRaster([
+    ...(bandPt ? [{ text: sheet.title.trim(), family: 'sans' as const, face: 'bold' as const, color: TITLE_INK }] : []),
+    ...placed.flatMap((item) => item.laid.lines.flatMap((line) => line.runs.map((run) => ({ text: run.text, family: run.mono ? 'mono' as const : 'sans' as const, face: run.face, color: item.field.color ?? DEFAULT_FIELD_INK })))),
+    ...(sheet.body ?? []).map((text) => ({ text: text.text, family: text.mono ? 'mono' as const : 'sans' as const, face: faceOfStyle(text.bold, text.italic), color: text.color ?? DEFAULT_FIELD_INK })),
+  ])
+
   // Pictures once per document.
   const embedded = new Map<SheetImage, PDFImage>()
   for (const image of sheet.images ?? []) {
@@ -392,25 +411,41 @@ export const exportInkPdfDetailed = async (
 
     // Text: each line belongs to the page its baseline is on, and is not clipped.
     const textOps: string[] = []
-    const putText = (text: string, face: Face, mono: boolean, sizePx: number, xPx: number, baselinePx: number, color: string, widthPx?: number, strike = false) => {
+    type Decoration = { strike?: boolean; underline?: boolean; highlight?: boolean; rise?: number }
+    const putText = (text: string, face: Face, mono: boolean, sizePx: number, xPx: number, baselinePx: number, color: string, widthPx?: number, decoration: Decoration = {}) => {
       const family = mono ? 'mono' : 'sans'
-      const pieces = fonts.encode(text, family, face)
+      const pieces = fonts.encode(text, family, face, color)
       if (!pieces.length) return
       let x = margin + xPx * scale
-      const yPt = paper.height - topPt - (baselinePx - y0) * scale
+      const yPt = paper.height - topPt - (baselinePx - (decoration.rise ?? 0) - y0) * scale
       const sizePt = sizePx * scale
       const natural = fonts.width(text, family, face, sizePx)
       const stretch = widthPx && natural > 0 ? Math.max(0.8, Math.min(1.25, widthPx / natural)) : 1
+      if (decoration.highlight) {
+        // The marker sits under the text, from just below the baseline to above the capitals.
+        const lineSizePt = (decoration.rise ? sizePx / SCRIPT_SCALE : sizePx) * scale
+        const width = natural * scale * stretch
+        textOps.push(`q /${surface.gs(1, 'Multiply')} gs ${rgbOperands(HIGHLIGHT_RGB)} rg ${fmt3(x)} ${fmt3(yPt - lineSizePt * 0.24)} ${fmt3(width)} ${fmt3(lineSizePt * 1.12)} re f Q`)
+      }
       textOps.push(`BT ${rgbOperands(parseInkColor(color))} rg`)
+      const pictures: string[] = []
       for (const piece of pieces) {
         const pieceWidth = fonts.width(piece.text, family, face, sizePx) * scale * stretch
-        textOps.push(`/${surface.font(piece.entry.font)} ${fmt3(sizePt)} Tf ${fmt3(stretch * 100)} Tz 1 0 0 1 ${fmt3(x)} ${fmt3(yPt)} Tm ${piece.hex} Tj`)
+        if (piece.raster) {
+          const { image, ascent, descent } = piece.raster
+          pictures.push(`q ${fmt3(pieceWidth)} 0 0 ${fmt3((ascent + descent) * sizePt)} ${fmt3(x)} ${fmt3(yPt - descent * sizePt)} cm /${surface.image(image)} Do Q`)
+        } else {
+          textOps.push(`/${surface.font(piece.entry.font)} ${fmt3(sizePt)} Tf ${fmt3(stretch * 100)} Tz 1 0 0 1 ${fmt3(x)} ${fmt3(yPt)} Tm ${piece.hex} Tj`)
+        }
         x += pieceWidth
       }
-      textOps.push('ET')
-      if (strike) {
-        const startX = margin + xPx * scale
+      textOps.push('ET', ...pictures)
+      const startX = margin + xPx * scale
+      if (decoration.strike) {
         textOps.push(`q ${rgbOperands(parseInkColor(color))} RG ${fmt3(Math.max(0.4, sizePt * 0.05))} w ${fmt3(startX)} ${fmt3(yPt + sizePt * 0.3)} m ${fmt3(x)} ${fmt3(yPt + sizePt * 0.3)} l S Q`)
+      }
+      if (decoration.underline) {
+        textOps.push(`q ${rgbOperands(parseInkColor(color))} RG ${fmt3(Math.max(0.4, sizePt * 0.06))} w ${fmt3(startX)} ${fmt3(yPt - sizePt * 0.12)} m ${fmt3(x)} ${fmt3(yPt - sizePt * 0.12)} l S Q`)
       }
     }
     for (const item of placed) {
@@ -432,7 +467,7 @@ export const exportInkPdfDetailed = async (
         }
         for (const run of line.runs) {
           if (!run.text) continue
-          putText(run.text, run.face, run.mono, run.size, item.contentLeft + run.x, baseline, field.color ?? DEFAULT_FIELD_INK, run.width, run.strike)
+          putText(run.text, run.face, run.mono, run.size, item.contentLeft + run.x, baseline, field.color ?? DEFAULT_FIELD_INK, run.width, run)
         }
       }
       if (onPage || (laid.lines.length === 0 && item.field.top >= y0 && item.field.top < y1)) fieldIds.push(field.id)
@@ -445,15 +480,18 @@ export const exportInkPdfDetailed = async (
 
     // Title and page number sit in the margins.
     if (pageIndex === 0 && bandPt) {
-      const pieces = fonts.encode(sheet.title.trim(), 'sans', 'bold')
+      const pieces = fonts.encode(sheet.title.trim(), 'sans', 'bold', TITLE_INK)
       let x = margin
       const baseline = paper.height - margin - 16
-      surface.push(`BT ${rgbOperands([0.12, 0.13, 0.18])} rg`)
+      const pictures: string[] = []
+      surface.push(`BT ${rgbOperands(parseInkColor(TITLE_INK))} rg`)
       for (const piece of pieces) {
-        surface.push(`/${surface.font(piece.entry.font)} 16 Tf 100 Tz 1 0 0 1 ${fmt3(x)} ${fmt3(baseline)} Tm ${piece.hex} Tj`)
-        x += fonts.width(piece.text, 'sans', 'bold', 16)
+        const width = fonts.width(piece.text, 'sans', 'bold', 16)
+        if (piece.raster) pictures.push(`q ${fmt3(width)} 0 0 ${fmt3((piece.raster.ascent + piece.raster.descent) * 16)} ${fmt3(x)} ${fmt3(baseline - piece.raster.descent * 16)} cm /${surface.image(piece.raster.image)} Do Q`)
+        else surface.push(`/${surface.font(piece.entry.font)} 16 Tf 100 Tz 1 0 0 1 ${fmt3(x)} ${fmt3(baseline)} Tm ${piece.hex} Tj`)
+        x += width
       }
-      surface.push('ET')
+      surface.push('ET', ...pictures)
     }
     if (options.pageNumbers) {
       const label = String(pageIndex + 1)

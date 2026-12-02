@@ -207,6 +207,86 @@ try {
     const fallback = await index.exportTextNote({ markdown: 'x ≤ 1, α→β, 日本', title: 'T' }, { ...types.DEFAULT_NOTE_EXPORT_OPTIONS, format: 'pdf' })
     assert.equal(fallback.filename, 'T.pdf')
   })
+  // ---- Export quality round (2026-12): Word-like formatting, footnotes, title, display math, LaTeX ----
+  const WORD = [
+    '# Quality', '',
+    'Text with <u>under</u>, <mark>marked</mark>, H<sub>2</sub>O, E = mc<sup>2</sup> and **<u>bold under</u>** plus a note[^a] and again[^a] and [^b].', '',
+    '| Head | Value |', '| --- | ---: |', '| <u>cell</u> | x<sup>3</sup> |', '',
+    '- item <mark>hi</mark>', '',
+    '$$\\sum_{i=1}^{n} i$$', '',
+    '<details><summary>Open me</summary>Inside text</details>', '',
+    '[^a]: First **note** with [a link](https://example.org/f).',
+    '[^b]: Second note.', '',
+  ].join('\n')
+  const wordDocx = await JSZip.loadAsync(await docxModule.noteToDocx({ markdown: WORD, title: 'Quality' }, options))
+  const wordXml = await wordDocx.file('word/document.xml').async('string')
+  const runWith = (xml, prop, text) => new RegExp(`<w:r><w:rPr>(?:(?!</w:rPr>).)*${prop}(?:(?!</w:rPr>).)*</w:rPr><w:t xml:space="preserve">${text}</w:t>`, 'u').test(xml)
+  await test('docx: <u>, <mark>, <sup> and <sub> from the Word-like editor become underline, highlight and raised/lowered runs', () => {
+    assert.ok(runWith(wordXml, '<w:u w:val="single"/>', 'under'), 'underline')
+    assert.ok(runWith(wordXml, '<w:highlight w:val="yellow"/>', 'marked'), 'highlight')
+    assert.ok(runWith(wordXml, '<w:vertAlign w:val="subscript"/>', '2'), 'subscript')
+    assert.ok(runWith(wordXml, '<w:vertAlign w:val="superscript"/>', '2'), 'superscript')
+    assert.ok(/<w:b\/><w:bCs\/><w:u w:val="single"\/><\/w:rPr><w:t xml:space="preserve">bold under/u.test(wordXml), 'bold and underline together')
+    assert.ok(runWith(wordXml, '<w:u w:val="single"/>', 'cell') && runWith(wordXml, '<w:vertAlign w:val="superscript"/>', '3'), 'in a table')
+    assert.ok(runWith(wordXml, '<w:highlight w:val="yellow"/>', 'hi'), 'in a list')
+    assert.ok(wordXml.includes('<w:r><w:t xml:space="preserve">, </w:t></w:r>'), 'the format ends at its closing tag')
+    assert.ok(!wordXml.includes('&lt;u&gt;') && !wordXml.includes('&lt;mark'), 'no tag text')
+  })
+  await test('docx: footnotes are real Word footnotes (footnotes.xml, references, styles, links)', async () => {
+    const footnotes = await wordDocx.file('word/footnotes.xml')?.async('string')
+    assert.ok(footnotes, 'word/footnotes.xml')
+    assertWellFormed(footnotes, 'footnotes.xml')
+    assert.ok(footnotes.includes('w:type="separator" w:id="-1"') && footnotes.includes('<w:footnote w:id="1">') && footnotes.includes('<w:footnote w:id="2">'))
+    assert.ok(/<w:footnote w:id="1">.*<w:footnoteRef\/>.*First .*<w:b\/>.*note.*<w:hyperlink r:id="rId\d+"/su.test(footnotes), 'formatted footnote text with its link')
+    assert.equal((wordXml.match(/<w:footnoteReference w:id="1"\/>/gu) ?? []).length, 1)
+    assert.ok(wordXml.includes('<w:footnoteReference w:id="2"/>') && !wordXml.includes('[a]') && !wordXml.includes('[^a]'))
+    assert.ok((await wordDocx.file('[Content_Types].xml').async('string')).includes('/word/footnotes.xml'))
+    assert.ok((await wordDocx.file('word/_rels/document.xml.rels').async('string')).includes('Target="footnotes.xml"'))
+    assert.ok((await wordDocx.file('word/_rels/footnotes.xml.rels').async('string')).includes('https://example.org/f'))
+    assert.ok((await wordDocx.file('word/styles.xml').async('string')).includes('w:styleId="FootnoteText"'))
+    assertWellFormed(await wordDocx.file('word/settings.xml').async('string'), 'settings.xml')
+  })
+  await test('docx: a note starting with "# <title>" shows the title once; one-line $$ is a display equation; <details> text is not glued', () => {
+    assert.equal((wordXml.match(/>Quality</gu) ?? []).length, 1, 'title once')
+    assert.ok(/<w:pStyle w:val="Title"\/><\/w:pPr><w:r><w:t xml:space="preserve">Quality/u.test(wordXml) && !wordXml.includes('w:val="Heading1"'))
+    assert.ok(/<m:oMathPara>.*∑/su.test(wordXml))
+    assert.ok(wordXml.includes('>Open me<') && wordXml.includes('>Inside text<') && !wordXml.includes('Open meInside'))
+  })
+  await test('html: Word-like formats, one-line $$ in display mode, open <details>, title once, unbroken table cells, footnote label', async () => {
+    const { html } = await htmlModule.renderNoteHtml({ markdown: WORD, title: 'Quality' }, types.DEFAULT_NOTE_EXPORT_OPTIONS)
+    for (const tag of ['<u>under</u>', '<mark>marked</mark>', '<sub>2</sub>', '<sup>2</sup>']) assert.ok(html.includes(tag), tag)
+    assert.ok(/class="katex-display"/u.test(html), 'display math')
+    assert.ok(/<details open="">/u.test(html), 'details open')
+    assert.ok(!html.includes('class="note-title"') && (html.match(/>Quality</gu) ?? []).length === 2, `the note heading is the title (plus <title>): ${html.match(/.{40}>Quality<.{10}/gu)}`)
+    assert.ok(/th, td \{[^}]*overflow-wrap: break-word/u.test(html) && /table \{[^}]*overflow-wrap: normal/u.test(html), 'cells do not break inside words')
+    assert.ok(html.includes('Fußnoten') && html.includes('data-footnotes'))
+    assert.ok(/mark \{ background: #fff176/u.test(html) && /input\[type=checkbox\] \{ appearance: none/u.test(html))
+  })
+  await test('latex: real LaTeX (sections, formats, lists, longtable, footnotes, math), no FaNotes markers, compiles-ready preamble', async () => {
+    const latexModule = await load('/src/lib/noteExport/latex.ts')
+    const source = `${WORD}\n\n## Sub\n\n1. one\n2. two\n\n- [x] done\n- [ ] open\n\n> quote\n\n\`\`\`\ncode \\end{verbatim} 100%\n\`\`\`\n\nA [[Wiki|Alias]] 50% & #1 ~ \${x}_1\$\n<!-- fanotes-ink:abc -->\n\n![Bild](img/pic.png)\n`
+    const { tex, images } = await latexModule.noteToLatex({ markdown: source, title: 'Quality', resolveImage }, { ...types.DEFAULT_NOTE_EXPORT_OPTIONS, format: 'latex', landscape: true, pageSize: 'letter' })
+    for (const part of ['\\documentclass[11pt,letterpaper,landscape]{article}', '\\usepackage{fontspec}', '\\usepackage[letterpaper,margin=22mm,landscape]{geometry}', '\\begin{document}', '\\end{document}',
+      '\\uline{under}', '\\fnhighlight{marked}', 'H\\textsubscript{2}O', 'mc\\textsuperscript{2}', '\\textbf{\\uline{bold under}}',
+      '\\footnote{First \\textbf{note} with \\href{https://example.org/f}{a link}.}', '\\begin{longtable}', '\\textbf{Head}', '\\endhead',
+      '\\begin{enumerate}', '\\item one', '\\item[$\\boxtimes$] done', '\\item[$\\square$] open', '\\begin{quote}', '\\begin{verbatim}', '\\[\n\\sum_{i=1}^{n} i\n\\]',
+      '\\fnkeepwithnext\n\\subsection{Sub}', 'Alias 50\\% \\& \\#1 \\textasciitilde{} ${x}_1$', '\\includegraphics[width=1.5pt,height=0.8\\textheight,keepaspectratio]{images/bild-1.png}', 'Open me', 'Inside text']) {
+      assert.ok(tex.includes(part), part)
+    }
+    assert.ok(!tex.includes('fanotes-ink') && !tex.includes('[[') && !tex.includes('**') && !tex.includes('<u>') && !/^\\\\# /mu.test(tex), 'no Markdown or markers left')
+    assert.ok(!tex.includes('code \\end{verbatim}'), 'a verbatim end inside code cannot close the block')
+    // Greek letters and math signs print with any engine and font (Latin Modern has no ≤, pdfLaTeX stops at ∞).
+    const symbols = (await latexModule.noteToLatex({ markdown: 'Wenn α ≤ β und x → ∞ \n\n```\n' + 'x'.repeat(200) + '\n```\n', title: 'S' }, { ...types.DEFAULT_NOTE_EXPORT_OPTIONS, format: 'latex' })).tex
+    assert.ok(symbols.includes('Wenn \\texorpdfstring{\\ensuremath{\\alpha}}{α} \\texorpdfstring{\\ensuremath{\\leq}}{≤}') && symbols.includes('{\\ensuremath{\\infty}}{∞}'), symbols)
+    const codeLines = symbols.slice(symbols.indexOf('\\begin{verbatim}'), symbols.indexOf('\\end{verbatim}')).split('\n').slice(1, -1)
+    assert.ok(codeLines.length > 1 && codeLines.every((line) => line.length <= 90), `long code lines wrap: ${codeLines.map((line) => line.length)}`)
+    assert.equal((tex.match(/Quality/gu) ?? []).length, 2, 'title once in the text (plus pdftitle)')
+    assert.equal(images.length, 1)
+    const zipped = await index.exportTextNote({ markdown: 'A\n\n![x](img/pic.png)\n', title: 'Mit Bild', resolveImage }, { ...types.DEFAULT_NOTE_EXPORT_OPTIONS, format: 'latex' })
+    assert.equal(zipped.filename, 'Mit Bild.zip')
+    const archive = await JSZip.loadAsync(Buffer.from(await zipped.blob.arrayBuffer()))
+    assert.ok(archive.file('Mit Bild/images/bild-1.png') && (await archive.file('Mit Bild/Mit Bild.tex').async('string')).includes('{images/bild-1.png}'))
+  })
   await test('dialog: handwriting and PDF notes offer PDF and Word (plus their own options), text notes offer all four', async () => {
     const dialogModule = await load('/src/components/NoteExportDialog.tsx')
     const render = (kind) => renderToStaticMarkup(createElement(dialogModule.NoteExportDialog, { title: 'N', kind, onExport: async () => undefined, onClose: () => undefined }))

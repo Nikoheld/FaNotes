@@ -61,6 +61,10 @@ const NOTE = [
   '## Code', '',
   '```', 'const answer = 42', '```', '',
   '![Bild](bild.png)', '',
+  '## Formatiert', '',
+  'Wie im Editor: <u>unterstrichen</u>, <mark>markiert</mark>, H<sub>2</sub>O und x<sup>2</sup>.', '',
+  '| Beschreibung | Mitte | Betrag |', '| --- | :---: | ---: |',
+  '| Eine lange Beschreibung, die in ihrer Spalte umbrechen muss, damit die anderen Spalten Platz haben | Zentriert | 333.00 |', '',
 ].join('\n')
 
 const readPdf = async (file) => {
@@ -69,7 +73,7 @@ const readPdf = async (file) => {
   for (let number = 1; number <= document.numPages; number += 1) {
     const page = await document.getPage(number)
     const content = await page.getTextContent()
-    pages.push({ view: page.view, text: content.items.map((item) => item.str).join(' ') })
+    pages.push({ view: page.view, text: content.items.map((item) => item.str).join(' '), items: content.items.map((item) => item.str) })
   }
   return pages
 }
@@ -123,6 +127,9 @@ try {
   const formula = all.slice(all.indexOf('display:'))
   ok('PDF: math is rendered with KaTeX (inline a, b, c and the display sum)', ['a', 'b', 'c', '=', '∑', 'i=1'].every((text) => formula.includes(text)), formula.slice(0, 60))
   ok('PDF: A4 page by default (595 x 842 pt)', Math.abs(pages[0].view[2] - 595) < 3 && Math.abs(pages[0].view[3] - 842) < 3, pages[0].view.join(' '))
+  const items = pages.flatMap((entry) => entry.items)
+  ok('PDF: table cells keep their words whole (no "Zentrier t" or "333.0 0")', ['Zentriert', '333.00', 'Betrag'].every((word) => items.some((item) => item.includes(word))), items.filter((item) => /Zentr|333|Betr/u.test(item)).join(' | '))
+  ok('PDF: underline, highlight, sub- and superscript text is there (no tag text)', ['unterstrichen', 'markiert'].every((word) => all.includes(word)) && !all.includes('<u>') && !all.includes('<mark>'), all.slice(all.indexOf('Wie'), all.indexOf('Wie') + 80))
   ok('PDF: the footer shows the page number', /1\s*\/\s*1/u.test(pages[0].text), pages[0].text.slice(-40))
   const imageOps = await (async () => {
     const document = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise
@@ -144,12 +151,16 @@ try {
   const document = await zip.file('word/document.xml').async('string')
   ok('DOCX: named after the note and unzips with its parts', path.basename(docxFile) === 'Probe.docx' && Boolean(zip.file('[Content_Types].xml')) && Boolean(zip.file('word/styles.xml')))
   ok('DOCX: document.xml has a table, OMML math and Word heading styles', document.includes('<w:tbl>') && document.includes('<m:oMath>') && /<w:pStyle w:val="Heading1"\/>/u.test(document) && /<w:pStyle w:val="Heading2"\/>/u.test(document))
+  ok('DOCX: <u>, <mark>, <sub> and <sup> are Word underline, highlight and sub-/superscript', /<w:u w:val="single"\/><\/w:rPr><w:t xml:space="preserve">unterstrichen/u.test(document) && /<w:highlight w:val="yellow"\/><\/w:rPr><w:t xml:space="preserve">markiert/u.test(document) && document.includes('<w:vertAlign w:val="subscript"/>') && document.includes('<w:vertAlign w:val="superscript"/>'))
   ok('DOCX: the picture is in word/media', Object.keys(zip.files).some((name) => /^word\/media\/image\d+\.png$/u.test(name)))
   ok('DOCX: Unicode and table text survive; Letter page size from the options', ['x ≤ 1, α→β, 日本', 'Alpha', '42'].every((text) => document.includes(text)) && document.includes('w:w="12240" w:h="15840"'))
 
   // ---- LaTeX and Markdown ------------------------------------------------------------------------------
   const texFile = await exportAs('latex')
-  ok('LaTeX stays available as a format', path.basename(texFile) === 'Probe.tex' && fs.readFileSync(texFile, 'utf8').startsWith('\\documentclass'))
+  const texZip = path.basename(texFile) === 'Probe.zip' ? await JSZip.loadAsync(fs.readFileSync(texFile)) : null
+  const tex = await texZip?.file('Probe/Probe.tex')?.async('string') ?? ''
+  ok('LaTeX: a ZIP with the .tex and its picture (the note has one)', Boolean(texZip?.file('Probe/images/bild-1.png')) && tex.includes('\\documentclass') && tex.includes('{images/bild-1.png}'), path.basename(texFile))
+  ok('LaTeX: real LaTeX, not escaped Markdown (sections, longtable, \\uline, display math)', ['\\section{Exportprobe}', '\\begin{longtable}', '\\uline{unterstrichen}', '\\[\n\\sum_{i=1}^{n} \\frac{i}{2}\n\\]'].every((part) => tex.includes(part)) && !tex.includes('\\#'), tex.slice(0, 200))
   const mdFile = await exportAs('markdown')
   ok('Markdown export is a ZIP with the note text and its picture', path.basename(mdFile) === 'Probe.zip' && Boolean((await JSZip.loadAsync(fs.readFileSync(mdFile))).file('Probe/Probe.md')) && Object.keys((await JSZip.loadAsync(fs.readFileSync(mdFile))).files).some((name) => name.startsWith('Probe/images/')))
   await sleep(500)
