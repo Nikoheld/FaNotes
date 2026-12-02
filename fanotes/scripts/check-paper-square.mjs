@@ -4,6 +4,8 @@ import { createServer } from 'vite'
 
 const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
 const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+// The shell's CSS variables (the square size among them) are built in src/lib/appTheme.ts.
+const appTheme = readFileSync(new URL('../src/lib/appTheme.ts', import.meta.url), 'utf8')
 const settingsModal = readFileSync(new URL('../src/components/SettingsModal.tsx', import.meta.url), 'utf8')
 const main = readFileSync(new URL('../electron/settings-sanitize.cjs', import.meta.url), 'utf8') // the stored-settings schema
 
@@ -42,7 +44,7 @@ try {
   assert.match(css, /--paper-square-size, 20px/)
   assert.match(css, /--paper-square-size, 28px/)
   assert.match(css, /background-size:\s*28px 28px/)
-  assert.match(app, /--paper-square-size/)
+  assert.match(appTheme, /--paper-square-size/)
   assert.match(settingsModal, /aria-label="Kästchengrösse"/)
   assert.doesNotMatch(app, /aria-label="Kästchengrösse"/)
   assert.match(main, /paperSquareMm: \{ type: 'number', min: 0, max: 20 \}/)
