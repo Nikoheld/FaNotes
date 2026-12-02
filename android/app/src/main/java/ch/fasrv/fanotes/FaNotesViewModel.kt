@@ -4410,7 +4410,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             ch.fasrv.fanotes.vault.IncomingKind.IMAGE -> importSharedImage(folder, name, bytes, file.mime.orEmpty(), paper)
                             ch.fasrv.fanotes.vault.IncomingKind.MARKDOWN ->
                                 graph.store.importMarkdownNote(folder, name, ch.fasrv.fanotes.vault.incomingMarkdownText(bytes), paper = paper)
-                            ch.fasrv.fanotes.vault.IncomingKind.UNSUPPORTED -> null
+                            // `.fanote` archives are taken in by the tablet's `.fanote` support (its own PR); until then skipped.
+                            ch.fasrv.fanotes.vault.IncomingKind.UNSUPPORTED, ch.fasrv.fanotes.vault.IncomingKind.FANOTE -> null
                         }
                     }
                 } catch (_: Exception) {
