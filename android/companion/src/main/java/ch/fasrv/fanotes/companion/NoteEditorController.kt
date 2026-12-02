@@ -119,8 +119,13 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     }
     /** A PDF note has no text of its own to edit: only its ink and text boxes are written. */
     fun editText(value: String) { if (isPdf) return; markdown = value; changed() }
-    fun inkChanged() {
+    fun inkChanged() = inkChanged(drawn = true)
+
+    private fun inkChanged(drawn: Boolean) {
         val next = session?.document
+        // New strokes go to the account statistics (AccountStats.kt); undo and redo are not new work.
+        val added = (next?.strokes?.size ?: 0) - (document?.strokes?.size ?: 0)
+        if (drawn && added > 0) graph.accountStats.record(ch.fasrv.fanotes.desk.AccountActivity(path, strokes = added.toLong()))
         if (next != null && !isPdf) followSheetGrow(next)
         document = next
         canUndo = session?.canUndo == true; canRedo = session?.canRedo == true
@@ -220,8 +225,8 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         if (selectedTextField == id) selectedTextField = null
         if (boxes?.delete(id) == true) boxesChanged()
     }
-    fun undo() { if (session?.undo() == true) inkChanged() }
-    fun redo() { if (session?.redo() == true) inkChanged() }
+    fun undo() { if (session?.undo() == true) inkChanged(drawn = false) }
+    fun redo() { if (session?.redo() == true) inkChanged(drawn = false) }
     private fun changed() {
         if (readOnly) return
         revision++; dirty = true; error = null

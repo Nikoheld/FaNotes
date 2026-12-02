@@ -155,6 +155,8 @@ import {
   type InkSummary,
   type PageStatsSession,
 } from './lib/pageStats'
+import { pageStatsActivity } from './lib/accountStats'
+import { createAccountStatsStore, setAccountStatsStore } from './lib/accountStatsStore'
 import { clearNoteTextFieldRescue, readNoteTextFieldRescue, writeNoteTextFieldRescue } from './lib/noteTextFieldRescue'
 import { chooseRestoredNote, collectNotePaths, isOpenableNotePath, isTextNotePath } from './lib/lastOpenNote'
 import { headingFoldKey, headingFoldScope, pruneHeadingFolds, remapHeadingFolds } from './lib/headingFolds'
@@ -980,6 +982,36 @@ export default function App({ startupBootstrap }: AppProps) {
   const addonState = useSyncExternalStore(addonRuntime.subscribe, addonRuntime.getState, addonRuntime.getState)
   const syncState = useSyncExternalStore(syncEngine.subscribe, syncEngine.getState, syncEngine.getState)
   const syncAccountId = syncState.account?.accountId ?? null
+  // Account statistics (src/lib/accountStats.ts): this device's file in `.fanotes/stats/`, synced with the vault.
+  const accountStats = useMemo(() => {
+    if (typeof window.fanotes?.writeAccountStats !== 'function') return null
+    const store = createAccountStatsStore({ host: () => window.fanotes, onWritten: () => syncEngine.notifyLocalChange() })
+    setAccountStatsStore(store)
+    return store
+  }, [])
+  const accountStatsRef = useRef(accountStats)
+  accountStatsRef.current = accountStats
+  const accountStatsCycleRef = useRef<{ vault: string | null; lastSyncAt: string | null }>({ vault: null, lastSyncAt: null })
+  useEffect(() => {
+    if (!accountStats) return
+    const vault = bootstrap && !bootstrap.onboardingRequired ? bootstrap.vaultPath || null : null
+    accountStats.setVault(vault)
+    if (accountStatsCycleRef.current.vault !== vault) accountStatsCycleRef.current = { vault, lastSyncAt: syncState.lastSyncAt }
+    // Signed in with cloud sync: the first finished cycle may bring this device's file back; only then may it be created.
+    const local = syncState.status === 'unavailable' || syncState.status === 'signed-out' || !syncState.account || !syncState.vaultSync || Boolean(syncState.foreignVault)
+    const cycled = Boolean(syncState.lastSyncAt) && syncState.lastSyncAt !== accountStatsCycleRef.current.lastSyncAt
+    accountStats.setCanCreate(Boolean(vault) && (local || cycled))
+  }, [accountStats, bootstrap, syncState.status, syncState.account, syncState.vaultSync, syncState.foreignVault, syncState.lastSyncAt])
+  useEffect(() => {
+    if (!accountStats) return undefined
+    const onHide = () => { if (document.hidden) void accountStats.flush() }
+    document.addEventListener('visibilitychange', onHide)
+    window.addEventListener('beforeunload', onHide)
+    return () => {
+      document.removeEventListener('visibilitychange', onHide)
+      window.removeEventListener('beforeunload', onHide)
+    }
+  }, [accountStats])
   const syncApi = window.fanotes?.sync ?? null
   useEffect(() => {
     let cancelled = false
@@ -1894,6 +1926,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const focused = typeof document === 'undefined' || typeof document.hasFocus !== 'function' ? true : document.hasFocus()
     const next = tickPageStats(session, now, keepActive && visible && activePathRef.current === path, focused)
     pageStatsRef.current.set(path, next)
+    accountStatsRef.current?.record({ path, ...pageStatsActivity(session, next) })
     return snapshotPageStats(next)
   }, [])
 
@@ -1934,7 +1967,9 @@ export default function App({ startupBootstrap }: AppProps) {
   const updatePageStats = useCallback((path: string, update: (session: PageStatsSession) => PageStatsSession) => {
     const session = ensurePageStatsSession(path)
     if (!session) return
-    pageStatsRef.current.set(path, update(session))
+    const next = update(session)
+    pageStatsRef.current.set(path, next)
+    accountStatsRef.current?.record({ path, ...pageStatsActivity(session, next) })
   }, [ensurePageStatsSession])
 
   const recordEditActivityFor = useCallback((path: string, activity: EditActivity) => {
@@ -1976,6 +2011,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const existing = pageStatsRef.current.get(path)
     const opened = openPageStats(existing ?? readPageStatsFromNote(content, now), now)
     pageStatsRef.current.set(path, opened)
+    accountStatsRef.current?.record({ path, opened: true })
     return opened
   }, [flushPageStats])
 
@@ -4797,6 +4833,7 @@ export default function App({ startupBootstrap }: AppProps) {
     vaultStructureRevisionRef.current += 1
     const nextPath = await window.fanotes.renameEntry(path, nextName)
     if (nextPath && nextPath !== path) syncEngine.markDeleted(path)
+    if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
     if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
     if (session !== vaultSessionGenerationRef.current) return
     remapNotePaperPaths(path, nextPath)
@@ -4924,6 +4961,7 @@ export default function App({ startupBootstrap }: AppProps) {
     try {
       const nextPath = await window.fanotes.moveEntry(path, destFolder)
       if (nextPath !== path) syncEngine.markDeleted(path)
+      if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
       if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
       if (session !== vaultSessionGenerationRef.current) return
       if (nextPath === path) return
@@ -5937,6 +5975,8 @@ export default function App({ startupBootstrap }: AppProps) {
         toast('Vault-Wechsel abgebrochen: Nicht alle Änderungen konnten sicher gespeichert werden.', 'error')
         return
       }
+      // Activity not written yet belongs to the vault being left.
+      await accountStatsRef.current?.flush().catch(() => undefined)
       const selected = await window.fanotes.selectVault()
       if (!selected) return
       vaultSessionGenerationRef.current += 1
@@ -6175,6 +6215,10 @@ export default function App({ startupBootstrap }: AppProps) {
           drawingDirtyRef.current = false
           // The notes are saved without the removed pictures: finish their deletion instead of leaving the files behind.
           await commitPendingWorksheetDeletes()
+          // The time since the last statistics write (best effort; never blocks quitting).
+          const activePath = activePathRef.current
+          if (activePath) flushPageStats(activePath, Date.now(), false)
+          await Promise.race([accountStatsRef.current?.flush().catch(() => undefined), new Promise((resolve) => { window.setTimeout(resolve, 1500) })])
           window.fanotes.confirmClose()
           return
         }
@@ -6187,7 +6231,7 @@ export default function App({ startupBootstrap }: AppProps) {
         window.fanotes.cancelClose()
         toast(error instanceof Error ? error.message : 'Beenden wurde wegen eines Speicherfehlers abgebrochen.', 'error')
       })
-  }), [commitPendingWorksheetDeletes, flushDocumentLayers, flushPendingWrites, flushSettings, toast])
+  }), [commitPendingWorksheetDeletes, flushDocumentLayers, flushPageStats, flushPendingWrites, flushSettings, toast])
 
   // In the browser there is no Main process to hold the window open: hand the
   // coalesced keystrokes to the app, start the writes, and let the browser ask

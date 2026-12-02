@@ -830,6 +830,9 @@ export type FaNotesApi = {
   resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
   writePdfSidePages?: (relativePath: string, source: string) => Promise<boolean>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
+  /** Account statistics files of the vault (`.fanotes/stats/<device>.json`), desktop only. */
+  readAccountStats?: () => Promise<Array<{ device: string; text: string }>>
+  writeAccountStats?: (device: string, text: string) => Promise<boolean>
   readNotePaperStyle?: (relativePath: string) => Promise<PaperStyle | null>
   setNotePaperStyle?: (relativePath: string, paperStyle: PaperStyle) => Promise<PaperStyle>
   readNoteLinks?: (relativePath: string) => Promise<NoteLinkRecord[]>
