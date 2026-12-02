@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { HAND_GESTURE_CLAIM, penContactHot } from '../../../src/lib/handGestures'
 import {
   PEN_EDGE_ZONE_MM,
@@ -9,14 +9,19 @@ import {
   clampCompassRadius,
   clampRulerLength,
   distanceToDrawingEdgeMm,
+  dragParallelPose,
   draftingChrome,
   draftingLocalToNorm,
   formatArcDegrees,
   formatDegrees,
   formatLength,
+  formatParallelOffset,
   magnetThresholdMm,
   normToLocalMm,
   normalizeAngle,
+  normToMm,
+  parallelEdgeLocalY,
+  parallelOffsetMm,
   penEdgeZoneForWidth,
   pxPerMmOnDisplay,
   radiusMmBetween,
@@ -39,6 +44,7 @@ import {
   type DraftingSettings,
   type DraftingToolState,
   type DraftingUnit,
+  type SheetPoint,
 } from '../lib/draftingTools'
 
 export type DraftingReadout = { text: string; x: number; y: number }
@@ -55,6 +61,15 @@ type DraftingGuidesProps = {
   onCompassDraw?: (event: CompassDrawEvent) => void
   /** The user grabbed a tool: it becomes the keyboard target. */
   onActivate?: (kind: DraftingKind) => void
+  /** Desktop only: parallel shift and "through two points" buttons on the tools. */
+  parallelTools?: boolean
+  /** The tool waiting for point A / point B, if any. */
+  pickKind?: 'ruler' | 'setSquare' | null
+  /** Points already picked for the pending "through two points". */
+  pickPoints?: SheetPoint[]
+  onToggleParallel?: (kind: 'ruler' | 'setSquare') => void
+  onTogglePick?: (kind: 'ruler' | 'setSquare') => void
+  onResetParallel?: (kind: 'ruler' | 'setSquare') => void
 }
 
 type DragMode = 'move' | 'rotate' | 'radius' | 'draw' | 'length' | 'width'
@@ -409,6 +424,40 @@ const lineProps = (a: [number, number], b: [number, number], n: [number, number]
 })
 
 
+/** Round button on a tool: a toggle drawn with a small stroke icon. */
+const ToolToggle = ({ x, y, scale, active, className, title, onPress, children }: {
+  x: number
+  y: number
+  scale: number
+  active: boolean
+  className: string
+  title: string
+  onPress: (event: ReactPointerEvent<SVGElement>) => void
+  children: ReactNode
+}) => (
+  <g
+    className={`lw-drafting-action ${className} ${active ? 'is-on' : ''}`}
+    transform={`translate(${x} ${y}) scale(${scale})`}
+    role="button"
+    aria-pressed={active}
+    onPointerDown={onPress}
+  >
+    <circle className="lw-drafting-action-bg" r="9" />
+    {children}
+    <title>{title}</title>
+  </g>
+)
+
+const ParallelIcon = () => <path className="lw-drafting-action-icon-stroke" d="M -5.2 1.6 L 1.6 -5.2 M -1.6 5.2 L 5.2 -1.6" />
+
+const ThroughIcon = () => (
+  <>
+    <path className="lw-drafting-action-icon-stroke" d="M -4.4 4.4 L 4.4 -4.4" />
+    <circle className="lw-drafting-action-dot" cx="-4.6" cy="4.6" r="2" />
+    <circle className="lw-drafting-action-dot" cx="4.6" cy="-4.6" r="2" />
+  </>
+)
+
 const PinGlyph = ({ x, y }: { x: number; y: number }) => (
   <g className="lw-drafting-pin" transform={`translate(${x} ${y})`}>
     <circle className="lw-drafting-pin-bg" r="8" />
@@ -428,7 +477,14 @@ export function DraftingGuides({
   onMove,
   onCompassDraw,
   onActivate,
+  parallelTools = false,
+  pickKind = null,
+  pickPoints,
+  onToggleParallel,
+  onTogglePick,
+  onResetParallel,
 }: DraftingGuidesProps) {
+  const clipId = useId()
   const svgRef = useRef<SVGSVGElement | null>(null)
   const dragRef = useRef<DragState | null>(null)
   const turnRef = useRef<TurnState | null>(null)
@@ -501,6 +557,17 @@ export function DraftingGuides({
     if (!drag) return
     const { sourceWidth: width, sourceHeight: height, viewport: box, settings: options, onMove: move, onCompassDraw: draw } = latestRef.current
     const point = toNormFromClient(clientX, clientY)
+    if (drag.mode === 'move' && drag.kind !== 'compass' && drag.origin.parallel) {
+      // Parallel shift: only the part of the movement across the edge counts.
+      move(drag.kind, dragParallelPose(
+        drag.origin,
+        { x: normToMm(point.x - drag.startX, width), y: normToMm(point.y - drag.startY, height) },
+        { unit: options.unit, magnet: options.magnet, free: altKey },
+        width,
+        height,
+      ))
+      return
+    }
     if (drag.mode === 'move') {
       let next: DraftingPose = {
         ...drag.origin,
@@ -612,7 +679,7 @@ export function DraftingGuides({
     ownedTouchesRef.current.add(event.pointerId)
     const pose = latestRef.current.ruler
     // A third finger is only kept away from the page.
-    if (turning || !drag || !pose) return
+    if (turning || !drag || !pose || pose.parallel) return
     const second = { x: event.clientX, y: event.clientY }
     dragRef.current = null
     turnRef.current = {
@@ -739,6 +806,8 @@ export function DraftingGuides({
     if (!pose) return
     latestRef.current.onActivate?.(kind)
     if (pose.pinned && mode !== 'draw' && mode !== 'radius') return
+    // A parallel shift keeps its angle.
+    if (pose.parallel && mode === 'rotate' && kind !== 'compass') return
     if (event.pointerType === 'mouse') {
       try { event.currentTarget.setPointerCapture(event.pointerId) } catch { /* ignore */ }
     }
@@ -810,17 +879,76 @@ export function DraftingGuides({
   const rulerEndInset = Math.min(rulerChrome.handle + 3, Math.max(rulerChrome.handle, rulerHalfPx * 0.35))
   const squareSign = setSquare ? setSquareApexSign(setSquare) : -1
   const chromeVars = (scale: number): CSSProperties => ({ '--lw-draft-chrome': String(scale) } as CSSProperties)
+  const markChrome = draftingChrome(pxPerMm, 200)
+  const pickKindActive = pickKind
+  // Room for the two round buttons beside the ruler's handles; small rulers leave them to the options panel.
+  const rulerButtonsFit = rulerLengthPx > 2 * rulerEndInset + 3 * 24 * rulerChrome.scale + 40
+  const squareButtonsFit = squareSizeMm >= 110
+  const offsetText = (kind: 'ruler' | 'setSquare', pose: DraftingPose) => `∥ ${formatParallelOffset(parallelOffsetMm(pose, sourceWidth, sourceHeight), settings.unit)}`
+  /** Dashed line where the shift started: the reference the readout measures from. */
+  const referenceLine = (kind: 'ruler' | 'setSquare', pose: DraftingPose) => {
+    if (!pose.parallel || !pose.parallelRef) return null
+    if (Math.abs(parallelOffsetMm(pose, sourceWidth, sourceHeight)) < 0.05) return null
+    const reach = Math.hypot(viewport.width, viewport.height) * 1.5
+    const localY = mm(parallelEdgeLocalY(kind, pose))
+    const cos = Math.cos(pose.rotation)
+    const sin = Math.sin(pose.rotation)
+    const ox = nx(pose.parallelRef.x) - sin * localY
+    const oy = ny(pose.parallelRef.y) + cos * localY
+    return (
+      <line
+        className="lw-drafting-refline"
+        x1={ox - cos * reach}
+        y1={oy - sin * reach}
+        x2={ox + cos * reach}
+        y2={oy + sin * reach}
+      />
+    )
+  }
+  const offsetChip = (kind: 'ruler' | 'setSquare', pose: DraftingPose, y: number, scale: number) => {
+    const text = offsetText(kind, pose)
+    const width = (text.length * 7.4 + 20) * scale
+    const flip = upsideDown(pose.rotation)
+    return (
+      <g
+        className="lw-drafting-offset"
+        transform={`translate(0 ${y}) scale(${scale})${flip ? ' rotate(180)' : ''}`}
+        onPointerDown={(event) => tapAction(event, () => onResetParallel?.(kind))}
+      >
+        <rect className="lw-drafting-offset-bg" x={-width / scale / 2} y="-11" width={width / scale} height="22" rx="11" />
+        <text className="lw-drafting-offset-text" x="0" y="4.2">{text}</text>
+        <title>Abstand zur Bezugslinie · tippen setzt die Kante als neuen Nullpunkt</title>
+      </g>
+    )
+  }
+  const marker = (point: SheetPoint, label: string, key: string) => (
+    <g key={key} className="lw-drafting-mark" transform={`translate(${nx(point.x)} ${ny(point.y)}) scale(${markChrome.scale})`}>
+      <circle className="lw-drafting-mark-ring" r="6" />
+      <path className="lw-drafting-mark-cross" d="M -9 0 H 9 M 0 -9 V 9" />
+      <text className="lw-drafting-mark-label" x="9" y="-7">{label}</text>
+    </g>
+  )
+  const placedPoints = [ruler, setSquare].flatMap((pose, index) => (
+    pose?.throughA && pose.throughB ? [{ key: `t${index}a`, point: pose.throughA, label: 'A' }, { key: `t${index}b`, point: pose.throughB, label: 'B' }] : []
+  ))
 
   return (
     <svg
       ref={svgRef}
-      className={`lw-drafting-layer ${settings.translucent ? 'is-translucent' : ''}`}
+      className={`lw-drafting-layer ${settings.translucent ? 'is-translucent' : ''} ${pickKindActive ? 'is-picking' : ''}`}
       width="100%"
       height="100%"
       viewBox={`0 0 ${viewport.width} ${viewport.height}`}
       preserveAspectRatio="xMidYMid meet"
       aria-hidden="true"
     >
+      <defs>
+        <clipPath id={clipId}><rect x="0" y="0" width={viewport.width} height={viewport.height} /></clipPath>
+      </defs>
+      <g clipPath={`url(#${clipId})`}>
+        {ruler && referenceLine('ruler', ruler)}
+        {setSquare && referenceLine('setSquare', setSquare)}
+      </g>
       {ruler && (
         <g
           className={`lw-drafting-tool is-ruler ${ruler.pinned ? 'is-pinned' : ''}`}
@@ -831,14 +959,42 @@ export function DraftingGuides({
           </g>
           {!ruler.pinned && (
             <>
-              <g
-                transform={`translate(${rulerHalfPx - rulerEndInset} 0) scale(${rulerChrome.scale})`}
-                onPointerDown={(event) => beginDrag('ruler', 'rotate', event)}
-              >
-                <circle className="lw-drafting-rotate" r="9">
-                  <title>Drehen (Alt: ohne Winkelraster)</title>
-                </circle>
-              </g>
+              {!ruler.parallel && (
+                <g
+                  transform={`translate(${rulerHalfPx - rulerEndInset} 0) scale(${rulerChrome.scale})`}
+                  onPointerDown={(event) => beginDrag('ruler', 'rotate', event)}
+                >
+                  <circle className="lw-drafting-rotate" r="9">
+                    <title>Drehen (Alt: ohne Winkelraster)</title>
+                  </circle>
+                </g>
+              )}
+              {parallelTools && rulerButtonsFit && (
+                <>
+                  <ToolToggle
+                    x={-rulerHalfPx + rulerEndInset + 26 * rulerChrome.scale}
+                    y={0}
+                    scale={rulerChrome.scale}
+                    active={Boolean(ruler.parallel)}
+                    className="is-parallel"
+                    title={ruler.parallel ? 'Parallel verschieben beenden (G)' : 'Parallel verschieben: Winkel gesperrt, das Lineal gleitet nur quer zur Kante (G)'}
+                    onPress={(event) => tapAction(event, () => onToggleParallel?.('ruler'))}
+                  >
+                    <ParallelIcon />
+                  </ToolToggle>
+                  <ToolToggle
+                    x={-rulerHalfPx + rulerEndInset + 52 * rulerChrome.scale}
+                    y={0}
+                    scale={rulerChrome.scale}
+                    active={pickKindActive === 'ruler'}
+                    className="is-through"
+                    title={pickKindActive === 'ruler' ? 'Abbrechen (Esc)' : 'Kante durch zwei Punkte legen: nacheinander zwei Punkte auf dem Blatt antippen (Z)'}
+                    onPress={(event) => tapAction(event, () => onTogglePick?.('ruler'))}
+                  >
+                    <ThroughIcon />
+                  </ToolToggle>
+                </>
+              )}
               <g
                 className="lw-drafting-length"
                 transform={`translate(${-rulerHalfPx + rulerEndInset} 0) scale(${rulerChrome.scale})`}
@@ -864,15 +1020,17 @@ export function DraftingGuides({
               <PinGlyph x={0} y={0} />
             </g>
           )}
-          <text
-            className="lw-drafting-caption"
-            x="0"
-            y={captionSize(rulerChrome.scale) * 0.36}
-            style={{ fontSize: captionSize(rulerChrome.scale) }}
-            transform={flipTransform(0, captionSize(rulerChrome.scale) * 0.36, upsideDown(ruler.rotation))}
-          >
-            {`Lineal · ${formatLength(rulerLengthMm, settings.unit)} × ${formatLength(rulerWidthMm, settings.unit)} · ${formatDegrees(ruler.rotation)}`}
-          </text>
+          {parallelTools && ruler.parallel ? offsetChip('ruler', ruler, 0, rulerChrome.scale) : (
+            <text
+              className="lw-drafting-caption"
+              x="0"
+              y={captionSize(rulerChrome.scale) * 0.36}
+              style={{ fontSize: captionSize(rulerChrome.scale) }}
+              transform={flipTransform(0, captionSize(rulerChrome.scale) * 0.36, upsideDown(ruler.rotation))}
+            >
+              {`Lineal · ${formatLength(rulerLengthMm, settings.unit)} × ${formatLength(rulerWidthMm, settings.unit)} · ${formatDegrees(ruler.rotation)}`}
+            </text>
+          )}
         </g>
       )}
       {setSquare && (
@@ -893,14 +1051,42 @@ export function DraftingGuides({
           </g>
           {!setSquare.pinned && (
             <>
-              <g
-                transform={`translate(0 ${squareSign * (squarePx / 2 - squareChrome.handle - 3)}) scale(${squareChrome.scale})`}
-                onPointerDown={(event) => beginDrag('setSquare', 'rotate', event)}
-              >
-                <circle className="lw-drafting-rotate" r="9">
-                  <title>Drehen (Alt: ohne Winkelraster)</title>
-                </circle>
-              </g>
+              {!setSquare.parallel && (
+                <g
+                  transform={`translate(0 ${squareSign * (squarePx / 2 - squareChrome.handle - 3)}) scale(${squareChrome.scale})`}
+                  onPointerDown={(event) => beginDrag('setSquare', 'rotate', event)}
+                >
+                  <circle className="lw-drafting-rotate" r="9">
+                    <title>Drehen (Alt: ohne Winkelraster)</title>
+                  </circle>
+                </g>
+              )}
+              {parallelTools && squareButtonsFit && (
+                <>
+                  <ToolToggle
+                    x={mm(16)}
+                    y={squareSign * mm(22)}
+                    scale={squareChrome.scale}
+                    active={Boolean(setSquare.parallel)}
+                    className="is-parallel"
+                    title={setSquare.parallel ? 'Parallel verschieben beenden (G)' : 'Parallel verschieben: Winkel gesperrt, das Geodreieck gleitet nur quer zur langen Kante (G)'}
+                    onPress={(event) => tapAction(event, () => onToggleParallel?.('setSquare'))}
+                  >
+                    <ParallelIcon />
+                  </ToolToggle>
+                  <ToolToggle
+                    x={0}
+                    y={squareSign * mm(38)}
+                    scale={squareChrome.scale}
+                    active={pickKindActive === 'setSquare'}
+                    className="is-through"
+                    title={pickKindActive === 'setSquare' ? 'Abbrechen (Esc)' : 'Lange Kante durch zwei Punkte legen: nacheinander zwei Punkte auf dem Blatt antippen (Z)'}
+                    onPress={(event) => tapAction(event, () => onTogglePick?.('setSquare'))}
+                  >
+                    <ThroughIcon />
+                  </ToolToggle>
+                </>
+              )}
               <g
                 className="lw-drafting-action is-flip"
                 transform={`translate(${-mm(16)} ${squareSign * mm(22)}) scale(${squareChrome.scale})`}
@@ -920,15 +1106,17 @@ export function DraftingGuides({
               <PinGlyph x={0} y={0} />
             </g>
           )}
-          <text
-            className="lw-drafting-caption"
-            x="0"
-            y={squareSign * squarePx * 0.31 + captionSize(squareChrome.scale) * 0.36}
-            style={{ fontSize: captionSize(squareChrome.scale) }}
-            transform={flipTransform(0, squareSign * squarePx * 0.31 + captionSize(squareChrome.scale) * 0.36, upsideDown(setSquare.rotation))}
-          >
-            {`Geodreieck · ${formatLength(squareSizeMm, settings.unit)} · ${formatDegrees(setSquare.rotation)}`}
-          </text>
+          {parallelTools && setSquare.parallel ? offsetChip('setSquare', setSquare, squareSign * squarePx * 0.31, squareChrome.scale) : (
+            <text
+              className="lw-drafting-caption"
+              x="0"
+              y={squareSign * squarePx * 0.31 + captionSize(squareChrome.scale) * 0.36}
+              style={{ fontSize: captionSize(squareChrome.scale) }}
+              transform={flipTransform(0, squareSign * squarePx * 0.31 + captionSize(squareChrome.scale) * 0.36, upsideDown(setSquare.rotation))}
+            >
+              {`Geodreieck · ${formatLength(squareSizeMm, settings.unit)} · ${formatDegrees(setSquare.rotation)}`}
+            </text>
+          )}
         </g>
       )}
       {compass && compassGeometry && (
@@ -1047,6 +1235,8 @@ export function DraftingGuides({
           </g>
         </>
       )}
+      {placedPoints.map((entry) => marker(entry.point, entry.label, entry.key))}
+      {(pickPoints ?? []).map((point, index) => marker(point, index === 0 ? 'A' : 'B', `p${index}`))}
       {readout && (
         <g className="lw-drafting-readout" transform={`translate(${nx(readout.x)} ${ny(readout.y) - 24})`}>
           <rect className="lw-drafting-readout-bg" x={-(readout.text.length * 7.1 + 18) / 2} y="-13" width={readout.text.length * 7.1 + 18} height="22" rx="7" />

@@ -352,6 +352,7 @@ import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } fr
 import { bestContrastText, ensureReadableColor } from './lib/colorContrast'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
+import { isPrimaryModifier } from './lib/shortcutModifiers'
 import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
@@ -7854,7 +7855,8 @@ export default function App({ startupBootstrap }: AppProps) {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      const mod = event.ctrlKey || event.metaKey
+      // AltGr (Ctrl+Alt on Windows) types a character; it is never a shortcut.
+      const mod = isPrimaryModifier(event)
       // Letters match the physical key on non-Latin layouts (Russian, Greek), where event.key is not a-z.
       const letterKey = shortcutLetter(event)
       // Behind a dialog (the palette switches its own modes), or in a plain text field, these shortcuts must not act on the note underneath.
@@ -7894,7 +7896,7 @@ export default function App({ startupBootstrap }: AppProps) {
         setPaletteOpen(true)
         return
       }
-      if (mod && (event.key === '\\' || event.code === 'Backslash' || event.code === 'IntlBackslash')) {
+      if (mod && !event.altKey && (event.key === '\\' || event.code === 'Backslash' || event.code === 'IntlBackslash')) {
         event.preventDefault()
         if (event.shiftKey) void swapSplitPanes()
         else toggleSplit()

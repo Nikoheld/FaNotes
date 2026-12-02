@@ -157,7 +157,7 @@ export function FirstRunOnboarding({ subjects, onComplete }: FirstRunOnboardingP
       <header className="first-run-brand">
         <span className="first-run-logo" aria-hidden="true"><Sparkles size={18} /></span>
         <div><strong>FaNotes</strong><small>Dein persönlicher Denkraum</small></div>
-        <span className="first-run-local"><ShieldCheck size={15} /> Bleibt lokal</span>
+        <span className="first-run-local"><ShieldCheck size={15} /> Notizen bleiben lokal</span>
       </header>
 
       <div className="first-run-setup-head">
@@ -165,7 +165,7 @@ export function FirstRunOnboarding({ subjects, onComplete }: FirstRunOnboardingP
         <h1 id="first-run-title" ref={titleRef} tabIndex={-1}>Ein Start. Alles auf einen Blick.</h1>
         <p>Wähle, wofür du FaNotes nutzt, und schalte die Startordner an oder aus.</p>
         <div className="first-run-benefits">
-          <span><ShieldCheck size={15} /> Lokal & privat</span>
+          <span><ShieldCheck size={15} /> Notizen lokal & privat</span>
           <span><PenLine size={15} /> Stift & Tastatur</span>
         </div>
       </div>

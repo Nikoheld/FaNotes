@@ -188,7 +188,9 @@ function runProcess({ command, args, env = {}, timeoutMs = ENGINE_TIMEOUT_MS, cw
       resolve({ output: output.slice(-2000), ...result })
     }
     try {
-      child = spawn(command, args, { cwd, env: { ...process.env, ...env }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      child = spawn(command, args, { cwd, env: { ...process.env, ...env }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+        // Own process group on POSIX so a timeout can end the whole tree (soffice starts soffice.bin as a child).
+        detached: platform !== 'win32' })
     } catch (error) {
       resolve({ code: -1, output: '', error })
       return
@@ -196,6 +198,7 @@ function runProcess({ command, args, env = {}, timeoutMs = ENGINE_TIMEOUT_MS, cw
     const timer = setTimeout(() => {
       try {
         if (platform === 'win32' && child.pid) spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => {})
+        else if (child.pid) { try { process.kill(-child.pid, 'SIGKILL') } catch { child.kill('SIGKILL') } }
         else child.kill('SIGKILL')
         // The PowerShell kill leaves an Office instance it started running: end that one too (never a user's own).
         const officePid = platform === 'win32' && pidFile && imageName ? readOfficePid(pidFile) : null

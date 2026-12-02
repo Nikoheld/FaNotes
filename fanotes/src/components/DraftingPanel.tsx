@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
-import { Compass, DraftingCompass, FlipVertical2, LocateFixed, Pin, PinOff, RotateCcw, RotateCw, Ruler, Triangle, X } from 'lucide-react'
+import { Compass, DraftingCompass, FlipVertical2, LocateFixed, Minus, MoveVertical, Pin, PinOff, Plus, RotateCcw, RotateCw, Ruler, Triangle, Waypoints, X } from 'lucide-react'
 import {
   COMPASS_ARC_PRESETS_DEG,
   COMPASS_MAX_RADIUS_MM,
@@ -7,6 +7,8 @@ import {
   DRAFTING_ANGLE_STEPS,
   DRAFTING_MAGNETS,
   MM_PER_INCH,
+  PARALLEL_STEP_MAX_MM,
+  PARALLEL_STEP_MIN_MM,
   RULER_LENGTH_PRESETS_MM,
   RULER_MAX_LENGTH_MM,
   RULER_MAX_WIDTH_MM,
@@ -51,6 +53,13 @@ type DraftingPanelProps = {
   onRecentre: (kind: DraftingKind) => void
   onCompassDraw: (event: CompassDrawEvent) => void
   onClose: () => void
+  /** Desktop only: parallel shift and "through two points". */
+  parallelTools?: boolean
+  pickKind?: 'ruler' | 'setSquare' | null
+  onToggleParallel?: (kind: 'ruler' | 'setSquare') => void
+  onTogglePick?: (kind: 'ruler' | 'setSquare') => void
+  onResetParallel?: (kind: 'ruler' | 'setSquare') => void
+  onParallelStep?: (kind: 'ruler' | 'setSquare', direction: 1 | -1) => void
 }
 
 const ANGLE_PRESETS_DEG = [0, 30, 45, 60, 90, 135]
@@ -241,6 +250,12 @@ export function DraftingPanel({
   onRecentre,
   onCompassDraw,
   onClose,
+  parallelTools = false,
+  pickKind = null,
+  onToggleParallel,
+  onTogglePick,
+  onResetParallel,
+  onParallelStep,
 }: DraftingPanelProps) {
   const unit = settings.unit
   const lengthStep = unit === 'in' ? 0.25 : 0.5
@@ -271,6 +286,57 @@ export function DraftingPanel({
       </div>
     </div>
   )
+
+  const stepValue = unit === 'in' ? Math.round(settings.parallelStepMm / MM_PER_INCH * 1000) / 1000 : Math.round(settings.parallelStepMm * 100) / 100
+  const parallelRows = (kind: 'ruler' | 'setSquare', pose: DraftingPose) => {
+    if (!parallelTools) return null
+    return (
+      <>
+        <div className="lw-drafting-row">
+          <Toggle
+            label="Parallel verschieben"
+            checked={Boolean(pose.parallel)}
+            title="Winkel sperren: das Werkzeug gleitet nur quer zur Kante, der Abstand zur Bezugslinie wird angezeigt (Taste G)"
+            onChange={() => onToggleParallel?.(kind)}
+          />
+          <button
+            type="button"
+            className={`lw-drafting-toggle ${pickKind === kind ? 'is-active' : ''}`}
+            aria-pressed={pickKind === kind}
+            disabled={Boolean(pose.pinned)}
+            title={pose.pinned ? 'Fixierung lösen, um die Kante zu verlegen' : 'Kante genau durch zwei Punkte legen: danach zwei Punkte auf dem Blatt antippen, sie rasten an Strichenden ein (Taste Z, Esc bricht ab)'}
+            onClick={() => onTogglePick?.(kind)}
+          >
+            <Waypoints size={14} />
+            <span>Durch zwei Punkte</span>
+          </button>
+        </div>
+        {pose.parallel && (
+          <div className="lw-drafting-row">
+            <NumberField
+              label="Schritt"
+              value={String(stepValue)}
+              suffix={unit === 'in' ? 'in' : 'mm'}
+              min={unit === 'in' ? PARALLEL_STEP_MIN_MM / MM_PER_INCH : PARALLEL_STEP_MIN_MM}
+              max={unit === 'in' ? PARALLEL_STEP_MAX_MM / MM_PER_INCH : PARALLEL_STEP_MAX_MM}
+              step={unit === 'in' ? 0.0625 : 1}
+              title="Wie weit ein Druck auf − oder + oder eine Pfeiltaste das Werkzeug verschiebt"
+              onCommit={(value) => onSettingsChange({ parallelStepMm: Math.min(PARALLEL_STEP_MAX_MM, Math.max(PARALLEL_STEP_MIN_MM, unit === 'in' ? value * MM_PER_INCH : value)) })}
+            />
+            <button type="button" className="lw-drafting-toggle is-icon" aria-label="Einen Schritt zurück" title="Einen Schritt zurück (Pfeil nach oben oder links)" onClick={() => onParallelStep?.(kind, -1)}>
+              <Minus size={14} />
+            </button>
+            <button type="button" className="lw-drafting-toggle is-icon" aria-label="Einen Schritt weiter" title="Einen Schritt weiter (Pfeil nach unten oder rechts)" onClick={() => onParallelStep?.(kind, 1)}>
+              <Plus size={14} />
+            </button>
+            <button type="button" className="lw-draw-subtle" title="Die aktuelle Kante wird zur neuen Bezugslinie (Abstand 0)" onClick={() => onResetParallel?.(kind)}>
+              <MoveVertical size={14} /> <span>Nullpunkt hier</span>
+            </button>
+          </div>
+        )}
+      </>
+    )
+  }
 
   return (
     <aside
@@ -403,7 +469,8 @@ export function DraftingPanel({
               ))}
             </div>
           </div>
-          {angleField('ruler', ruler)}
+          {parallelRows('ruler', ruler)}
+          {!ruler.parallel && angleField('ruler', ruler)}
         </ToolSection>
       )}
 
@@ -449,7 +516,8 @@ export function DraftingPanel({
               ))}
             </div>
           </div>
-          {angleField('setSquare', setSquare)}
+          {parallelRows('setSquare', setSquare)}
+          {!setSquare.parallel && angleField('setSquare', setSquare)}
           <div className="lw-drafting-row">
             <button
               type="button"
