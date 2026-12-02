@@ -1,5 +1,92 @@
 # Änderungsverlauf
 
+## 2026.12.1-beta.3
+
+- Android build: more Gradle heap and metaspace
+- Android QA: ink, PDF, image, memory and editor fixes (A-15..A-83 subset)
+- Android PDF notes: first-page trace marker, bench limits, docs
+- WIP: Android PDF notes render pages on demand off the main thread
+- Android: remove the foreground-service permissions WorkManager merges in
+- Android QA: back navigation, WorkManager sync, reminders, legal links, secrets
+- Public share live check runs in strict owner-key mode
+- Make the privacy and account-deletion settings row searchable
+- Keep the 4 GiB sync quota for established accounts
+- Share owner keys: keyless shares stay writable by default during the rollout
+- check-paper-square: read the square size variable from src/lib/appTheme.ts
+- Android: keep sync state on 401, local IO errors, safer share, picker and lifecycle
+- Make the generated service worker work without registration and timers
+- Restore letter-holdout-report.json touched by a local check run
+- Fix CI for renderer QA PR: revert tab roles, update source assertions
+- Server QA security fixes: share owner keys, bounded relays, quotas, linear merge
+- Move the desktop UI check entries away from the other QA branches' lines
+- Move the file-handling check and picker state away from the D-1 branch's lines
+- Android: keep edits safe across start, sync, split and undo (QA round)
+- Book pop-out alone, quiet PDF viewing, safer reset (QA D-5, D-6, D-32, D-40, D-41)
+- bughunt-1 check: the zoom accelerator pin now reads shell-accelerators.cjs
+- Sync data safety: offline linked folders, recoverable remote deletes, account switch hold
+- i18n entries for the new update messages; keep the AppRun script out of the German scan
+- Desktop file handling fixes from the QA round (D-11, D-31, D-33, D-35..D-39, D-52)
+- Drafting keys stay out of text boxes and inputs on the board
+- Desktop shell: Qwen PATH lookup, process-group kill for Office engines, text import encodings, asar test files, Windows delta doc (D-48, D-54, D-55, D-56)
+- Desktop shell: small-screen window minimum, offline update message, fuses, AppRun hints (D-8, D-9, D-10, D-12, D-47, D-49)
+- QA i18n/a11y round: protect user names, search lowercasing, Android reminders and settings search
+- Updater: GitHub fallback for an empty or stale feed, proxy-aware retry, safer Linux install helper (D-13, D-14, D-15, D-16, D-17)
+- Server QA fixes: shutdown, optional backup, school limits, profile squat, privacy flows
+- Fix renderer QA findings D-23..D-27, D-42..D-46, E-31..E-34, E-46
+- Never write the vault path as null; find a lost vault again (QA D-1)
+- Fix reload accelerators, AltGr split shortcut, Office external-link guard, diagnostics re-enable (D-2, D-3, D-4, D-7, D-28)
+- Add parallel shift and edge-through-two-points to the ruler and Geodreieck
+- Keep the shown basis per note while the app runs
+- Privacy page: Google Play build has no updater; no cloud backup
+- One shown basis per open; marks wait for the opened note's page box
+- CI: skip lintVital in the pull request build of the Android app
+- Opening stays read-only: the sheet basis lives in memory until an edit
+- Add Google Play store assets for FaNotes
+- CI: retry the Android app build on Maven rate limits, cache it from main
+- Android: stop the sync service when its dataSync time runs out
+- Android: keep secrets and sync state out of backups
+- Android: github and play flavors, App Bundle on every release
+- New FaNotes logo: a handwritten f with a highlighter crossbar
+- Open lag check: scroll with the wheel, longer click timeout under throttle
+- Site: public FaNotes privacy policy and account deletion pages (German and English)
+- Text box toolbar check: a legacy box may gain a sheet basis on open
+- Camera checks: a remembered PDF fit is fitted again
+- Ink open check: a sheet basis added on open is not a move
+- Update feed: keep the /latest Stable behind a full page of prereleases
+- Stable marks on long notes: link sheet basis, settle repaint, fit camera
+- check-pwa-sw: cover reload and no-cache requests without network
+- i18n: English text for the update-server release list errors
+- Read PDF text sidecars 8 at a time after an exclusion change
+- Updater: read the release list from our server, GitHub API only as fallback
+- Web app: reload without network opens the app again
+- Keep the Office PDF link when the document or the PDF is renamed
+- Text boxes on desktop side pages: never shown, never changed, kept byte for byte
+- Kanti+: write on PDF notes, highlighter and widths, text boxes shown and editable
+- Core: PDF ink editing setup, text box geometry and editor, save payload patch
+- Ink tiles: prefetch ring only within the budget; preview test installs its strings
+- Tablet renderers read stroke points by index
+- Kanti+ PDF reader: lazy page sizes, bitmap pool, zoom buckets, prefetch
+- Kanti+ ink view: committed ink in background-rendered tiles
+- Ink core: stroke grid index, stroke key and undo/redo delta for renderers
+- check-pdf-ink-width: wait for the app's own save, and prove opening writes nothing
+- famd: refuse to write an editing payload whose ink is a stroke-less shell
+- Kanti+ and tablet: large heap, draw and cull strokes from their arrays
+- Ink: renderer helpers and tile bounds read the point arrays; per-stroke cap
+- Big notes: read famd bytes into the model, save copies unchanged strokes
+- Ink model: points in primitive arrays, grows without rewriting, undo as changes
+- PDF ink layout: one shared case for what the desktop writes
+- Desktop: PDF handwriting stays on its page at any window and content width
+- Web: a note's handwriting can no longer be orphaned by a reload
+- Open lag check: compare in sheet units; page watcher measures without flushSync
+- Show PDF ink and text boxes where they were written on every client
+- Note links set before the note's links are read merge with the stored list
+- Core tests: 2 GB test heap so the famd size-cap tests do not run out of memory
+- Open lag check: compare the long note's ink after one repaint
+- Keep handwriting, text boxes and note links in place when a note opens under lag
+- Text file editor: per-owner busy paths
+- Notes cannot corrupt: cap, lossless round trip, durable writes, no lost updates
+- Companion: Markdown formatting bar and editing for text files, pictures and Office files
+
 ## 2026.12.1-beta.2
 
 - Android QA: ink, PDF, image, memory and editor fixes (A-15..A-83 subset)
