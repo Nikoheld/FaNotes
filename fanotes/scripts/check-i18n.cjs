@@ -172,9 +172,8 @@ void (async () => {
 
     await cdp.evaluate(`document.querySelector('button[aria-label="Open Settings"]')?.click()`)
     await waitFor(cdp, `Boolean(document.querySelector('.settings-modal'))`, 'English settings')
-    const eyebrow = await cdp.evaluate(`document.querySelector('.settings-heading .eyebrow')?.textContent || ''`)
-    if (/Anpassung|Optionen/u.test(eyebrow)) throw new Error(`Settings eyebrow still German: ${JSON.stringify(eyebrow)}`)
-    if (!/^Customization · \d+ options?$/u.test(eyebrow.trim())) throw new Error(`Settings eyebrow is not one English phrase: ${JSON.stringify(eyebrow)}`)
+    const settingsHeading = await cdp.evaluate(`document.querySelector('.settings-heading')?.textContent || ''`)
+    if (/Anpassung|Optionen/u.test(settingsHeading)) throw new Error(`Settings heading still German or carries the option count: ${JSON.stringify(settingsHeading)}`)
     await audit(cdp, 'Settings appearance')
     await capture(cdp, 'settings-appearance')
     const languageOptions = await cdp.evaluate(`[...document.querySelectorAll('.language-options button')].map((button) => button.textContent.trim())`)

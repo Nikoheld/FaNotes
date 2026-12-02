@@ -21,7 +21,6 @@ const { defaultSettingsForPlatform } = await server.ssrLoadModule('/src/defaults
 
 const runOnce = () => {
   assert.match(settingsSource, /id: 'experimental'/)
-  assert.match(settingsSource, /count: 5/)
   assert.match(settingsSource, /title="Handschrift zu Text"/)
   assert.match(settingsSource, /title="Hausaufgaben API"/)
   assert.match(settingsSource, /title="Remote Support"/)

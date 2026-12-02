@@ -793,9 +793,33 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * Account statistics (AccountStats.kt): the time notes are open here goes to `.fanotes/stats/<id>.json`, synced
+     * with the FaNotes account; the Statistik screen shows the sum of all devices. Kanti+ had no statistics before,
+     * so there is nothing to import.
+     */
+    val accountStats: ch.fasrv.fanotes.desk.AccountStatsRecorder by lazy {
+        ch.fasrv.fanotes.desk.AccountStatsRecorder(
+            vault,
+            ch.fasrv.fanotes.desk.loadOrCreateAccountStatsDevice(File(context.noBackupFilesDir, "account-stats-device")),
+            "phone",
+            onWritten = { engine.notifyLocalChange() },
+        )
+    }
+    private val accountStatsLastSyncAtStart: String? = engine.state.value.lastSyncAt
+
     init {
         if (plannerHold()) busy.set(PLANNER_HOLD_OWNER, PLANNER_HOLD_PATHS)
         engine.attach(host())
+        scope.launch {
+            engine.state.collect { state ->
+                // Signed in, this device creates its stats file only after a finished cycle (it may come back from the account).
+                if (!accountStats.canCreate && ch.fasrv.fanotes.desk.AccountStatsRecorder.mayCreate(state, accountStatsLastSyncAtStart)) {
+                    accountStats.canCreate = true
+                    accountStats.flush()
+                }
+            }
+        }
         connections.value = loadRegistry()
         scope.launch {
             try {

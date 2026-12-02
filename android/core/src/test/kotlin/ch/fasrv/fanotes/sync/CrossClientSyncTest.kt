@@ -489,5 +489,103 @@ class CrossClientSyncTest {
         assertNull(laptop.bytes("Kaputt.fanote"))
     }
 
+    /** The account statistics of an Android client, as AppGraph (tablet) and CompanionGraph (Kanti+) build them. */
+    private class AndroidStats(val device: AndroidDevice, kind: String) {
+        val recorder = ch.fasrv.fanotes.desk.AccountStatsRecorder(device.vault, ch.fasrv.fanotes.desk.AccountStatsRecorder.newDeviceId(), kind)
+        private val syncAtStart = device.engine.state.value.lastSyncAt
+
+        fun record(path: String, dwellMs: Long) {
+            if (ch.fasrv.fanotes.desk.AccountStatsRecorder.mayCreate(device.engine.state.value, syncAtStart)) recorder.canCreate = true
+            recorder.record(ch.fasrv.fanotes.desk.AccountActivity(path, dwellMs = dwellMs, opened = true))
+            assertTrue(recorder.flush(), "the stats file of ${device.name} is written")
+        }
+
+        fun totals(thisDevice: Boolean = false) = recorder.totals(thisDevice)
+    }
+
+    private fun desktopStats(laptop: Desktop, path: String, dwellMs: Long) = d().call("statsRecord", "device" to laptop.name, "path" to path, "dwellMs" to dwellMs, "opened" to true)
+    private fun desktopTotals(laptop: Desktop, scope: String = "all") = d().call("statsTotals", "device" to laptop.name, "scope" to scope)
+    private fun dwellOf(totals: JsonValue.Obj) = (totals["dwellMs"] as JsonValue.Num).value.toLong()
+    private fun devicesOf(totals: JsonValue.Obj) = (totals["devices"] as JsonValue.Num).value.toInt()
+
+    @Test
+    fun studyTimeOnTheDesktopTheTabletAndKantiPlusAddsUpOnEveryClient() {
+        val laptop = desktop("Laptop")
+        val username = desktopAccount(laptop)
+        laptop.put("Mathe/Algebra.md", "# Algebra\n")
+        laptop.sync()
+        val tablet = tablet()
+        val phone = kantiPlus()
+        // As AppGraph and CompanionGraph: the recorder exists from the start of the app.
+        val tabletStats = AndroidStats(tablet, "tablet")
+        val phoneStats = AndroidStats(phone, "phone")
+        tablet.login(username, password)
+        phone.login(username, password)
+        tablet.sync()
+        phone.sync()
+
+        desktopStats(laptop, "Mathe/Algebra.md", 600_000)
+        laptop.sync()
+        tabletStats.record("Mathe/Algebra.md", 120_000)
+        tablet.sync()
+        phoneStats.record("Mathe/Algebra.md", 300_000)
+        phone.sync()
+        tablet.sync()
+        laptop.sync()
+
+        val sum = 600_000L + 120_000L + 300_000L
+        assertEquals(sum, dwellOf(desktopTotals(laptop)), "the desktop shows the sum")
+        assertEquals(3, devicesOf(desktopTotals(laptop)))
+        assertEquals(600_000L, dwellOf(desktopTotals(laptop, "device")), "Dieses Gerät: the desktop's own time")
+        assertEquals(sum, tabletStats.totals().dwellMs, "the tablet shows the sum")
+        assertEquals(sum, phoneStats.totals().dwellMs, "Kanti+ shows the sum")
+        assertEquals(300_000L, phoneStats.totals(thisDevice = true).dwellMs)
+
+        // More time later: every device only ever changes its own file, so the next round brings no conflict.
+        desktopStats(laptop, "Mathe/Algebra.md", 60_000)
+        laptop.sync()
+        phoneStats.record("Mathe/Algebra.md", 30_000)
+        phone.sync()
+        laptop.sync()
+        assertEquals(sum + 90_000L, dwellOf(desktopTotals(laptop)))
+        assertEquals(sum + 90_000L, phoneStats.totals().dwellMs)
+        assertTrue(phone.engine.state.value.conflicts.isEmpty(), "no conflict copies: ${phone.engine.state.value.conflicts}")
+        val statsFiles = laptop.files().filter { it.startsWith(".fanotes/stats/") }
+        assertEquals(3, statsFiles.size, "one file per device: $statsFiles")
+    }
+
+    @Test
+    fun theStatisticsOfNotesHeldForAnotherAccountAreNotUploadedToIt() {
+        val first = desktop("Laptop")
+        val firstUser = desktopAccount(first)
+        first.put("Erstes Konto.md", "# Erstes\n")
+        first.sync()
+        val second = desktop("Laptop2")
+        val secondUser = desktopAccount(second)
+        desktopStats(second, "Zweites.md", 60_000)
+        second.sync()
+
+        val tablet = tablet()
+        val stats = AndroidStats(tablet, "tablet")
+        tablet.login(firstUser, password)
+        tablet.sync()
+        stats.record("Erstes Konto.md", 240_000)
+        tablet.sync()
+        first.sync()
+        assertEquals(240_000L, dwellOf(desktopTotals(first)), "the first account has the tablet's time")
+
+        tablet.logout()
+        tablet.login(secondUser, password)
+        tablet.sync()
+        assertTrue(tablet.engine.state.value.foreignVault != null)
+        // Time counted while the notes are on hold stays in the file on the tablet; nothing goes to the second account.
+        stats.record("Erstes Konto.md", 60_000)
+        tablet.sync()
+        second.sync()
+        assertTrue(second.files().none { it == ch.fasrv.fanotes.desk.accountStatsPath(stats.recorder.device) }, "the tablet's stats file stays out of the second account")
+        assertEquals(60_000L, dwellOf(desktopTotals(second)), "the second account counts only its own time")
+        assertEquals(300_000L, stats.totals(thisDevice = true).dwellMs, "the tablet keeps its history")
+    }
+
     private fun runBlockingUnit(block: suspend () -> Unit) = kotlinx.coroutines.runBlocking { block() }
 }

@@ -21,6 +21,7 @@ on:
       - 'fanotes/scripts/check-ink-*export.mjs'
       - 'fanotes/scripts/check-sheet-images.mjs'
       - 'fanotes/scripts/check-pdf-text-boxes-worksheet.mjs'
+      - 'fanotes/scripts/check-pdf-pictures*.mjs'
       - 'fanotes/scripts/check-tth-flow.mjs'
       - 'fanotes/scripts/check-office-to-pdf.mjs'
       - 'fanotes/scripts/check-desktop-shell.mjs'
@@ -79,6 +80,7 @@ jobs:
       - name: Xvfb and playwright-core
         run: |
           command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
+          command -v xclip || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xclip) || echo "::warning::no xclip: the X11 clipboard part of the PDF pictures check is skipped"
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: Vault path stays in config.json (migration start, SIGKILL, recovery of a null config; QA D-1)
@@ -109,6 +111,10 @@ jobs:
         run: npm run check:sheet-images || { echo "::warning::sheet images check failed once; retrying"; npm run check:sheet-images; }
       - name: PDF note text boxes and ink stay visible with a pasted picture, after restart and reload
         run: npm run check:pdf-text-boxes-worksheet || { echo "::warning::pdf text boxes with worksheet check failed once; retrying"; npm run check:pdf-text-boxes-worksheet; }
+      - name: Pictures on PDF notes (unit)
+        run: npm run check:pdf-pictures-unit
+      - name: Pictures on PDF notes (paste, X11 clipboard, drop, picture tool, move, resize, undo, restart, legacy, export)
+        run: npm run check:pdf-pictures || { echo "::warning::pdf pictures check failed once; retrying"; npm run check:pdf-pictures; }
       - name: Worksheet follow-ups (export, replace keeps marks, removal on quit)
         run: npm run check:worksheet-followups || { echo "::warning::worksheet follow-ups check failed once; retrying"; npm run check:worksheet-followups; }
       - name: Large PDF notes (opens above 96 MB, readable message above 512 MB)
