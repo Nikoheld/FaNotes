@@ -4648,7 +4648,7 @@ fun FirstRunDialog(
                             val gap = ch.fasrv.fanotes.desk.firstRunColumnGap(3, screenWidth).dp
                             val intro: @Composable () -> Unit = {
                                 Text(ui(ch.fasrv.fanotes.desk.FIRST_RUN_FOLDER_TITLE), fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.052).em, lineHeight = 34.sp, modifier = Modifier.padding(top = 18.dp))
-                                Text(ch.fasrv.fanotes.desk.firstRunFolderIntro(profile?.title ?: "Schule"), fontSize = 12.sp, lineHeight = 21.sp, color = ink.muted, modifier = Modifier.padding(top = 13.dp).widthIn(max = 540.dp))
+                                Text(ui(ch.fasrv.fanotes.desk.firstRunFolderIntro(ui(profile?.title ?: "Schule"))), fontSize = 12.sp, lineHeight = 21.sp, color = ink.muted, modifier = Modifier.padding(top = 13.dp).widthIn(max = 540.dp))
                                 Row(
                                     Modifier.padding(top = 24.dp).heightIn(min = 67.dp).fillMaxWidth().clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(13).dp)).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(13).dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)).padding(horizontal = 13.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -7750,7 +7750,7 @@ private fun SettingsPage(
     }
     var settingsQuery by remember { mutableStateOf("") }
     var scrollTarget by remember { mutableStateOf<String?>(null) }
-    val settingsResults = ch.fasrv.fanotes.desk.searchSettings(settingsQuery).filter { hit -> sections.any { it.id == hit.section } }
+    val settingsResults = ch.fasrv.fanotes.desk.searchSettings(settingsQuery, translate = ch.fasrv.fanotes.desk.ChromeText::ui).filter { hit -> sections.any { it.id == hit.section } }
     val paneScroll = rememberScrollState()
     val navScroll = rememberScrollState()
     val anchorY = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }

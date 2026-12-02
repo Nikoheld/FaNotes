@@ -111,12 +111,23 @@ class ReminderScheduler(private val context: Context, private val graph: AppGrap
     fun ensureChannel() {
         if (Build.VERSION.SDK_INT < 26) return
         val manager = context.getSystemService(NotificationManager::class.java)
-        if (manager.getNotificationChannel(CHANNEL) != null) return
+        // Creating an existing channel only updates its name and description, so a language change is picked up.
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Erinnerungen", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Termine und Hausaufgaben"
+            NotificationChannel(CHANNEL, localized("Erinnerungen"), NotificationManager.IMPORTANCE_HIGH).apply {
+                description = localized("Termine und Hausaufgaben")
             },
         )
+    }
+
+    /** Notification texts are planned in German; they are put into the app language when they fire. */
+    private fun localized(source: String): String {
+        val language = ch.fasrv.fanotes.desk.resolveUiLanguage(graph.readDesk()["ui-language"], listOf(java.util.Locale.getDefault().toLanguageTag()))
+        val catalog = if (language == "en") {
+            runCatching { (context.applicationContext as FaNotesApplication).englishCatalog.get() }.getOrNull().orEmpty()
+        } else {
+            emptyMap()
+        }
+        return ch.fasrv.fanotes.desk.translateChrome(source, language, catalog)
     }
 
     // ---- planning ----
@@ -242,7 +253,7 @@ class ReminderScheduler(private val context: Context, private val graph: AppGrap
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_pen)
             .setContentTitle(title)
-            .setContentText(text)
+            .setContentText(localized(text))
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
