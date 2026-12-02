@@ -8,7 +8,7 @@
  * the way the note showed it. Side pages become extra pages after their PDF
  * page: those with writing on them always, empty ones with `blankSidePages`.
  */
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument, type PDFImage } from 'pdf-lib'
 import { unrotatePagePoint } from '../pdfSidePages'
 import { spanIndexesForQuotes, type PdfTextMark } from '../pdfTextMarks'
 import type { PaperStyle } from '../../types'
@@ -48,6 +48,22 @@ export type PdfNoteMarksSnapshot = {
   squareMm?: number
 }
 
+/**
+ * A picture on a page of the PDF note, as the note shows it (lib/pdfSheetImage.ts): x and width are fractions of the
+ * page width, y is the top edge in page widths, aspect is height / width. The bytes are embedded as they are (a JPEG
+ * stays the original JPEG).
+ */
+export type PdfNotePicture = {
+  page: number
+  side?: boolean
+  x: number
+  y: number
+  width: number
+  aspect: number
+  bytes: Uint8Array
+  mime: 'image/png' | 'image/jpeg'
+}
+
 /** One run of text as pdf.js reports it (`getTextContent` item). */
 export type PdfTextItem = { str: string; transform: number[]; width: number; height: number }
 
@@ -66,6 +82,8 @@ export type AnnotatedPdfInput = {
   title?: string
   /** The note's ink frame (pdfFrame.ts): 'legacy' places ink as if the page had no /Rotate of its own. Default 'page'. */
   frame?: 'legacy' | 'page'
+  /** Pictures on the pages; drawn over the page and its text marks, under the ink and text boxes. */
+  pictures?: readonly PdfNotePicture[]
 }
 
 const fmt3 = (value: number) => {
@@ -106,7 +124,30 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
   const pageCount = doc.getPageCount()
   const plain = () => Array.from({ length: pageCount }, (_unused, index) => ({ page: index + 1, side: false }))
   const addsBlankPages = Boolean(input.blankSidePages && snapshot?.pages.some((box) => box.side))
-  if (!marks.length && !hasInk(snapshot) && !addsBlankPages) return { bytes: await doc.save(), pages: plain() }
+  const pictures = (input.pictures ?? []).filter((picture) => picture.page >= 1 && picture.page <= pageCount && picture.width > 0 && picture.aspect > 0)
+  if (!marks.length && !hasInk(snapshot) && !addsBlankPages && !pictures.length) return { bytes: await doc.save(), pages: plain() }
+
+  const embedded = new Map<PdfNotePicture, PDFImage | null>()
+  for (const picture of pictures) {
+    try {
+      embedded.set(picture, picture.mime === 'image/jpeg' ? await doc.embedJpg(picture.bytes) : await doc.embedPng(picture.bytes))
+    } catch {
+      // A picture that cannot be read is left out; the export still runs.
+      embedded.set(picture, null)
+    }
+  }
+  /** The pictures of one page (or its side page); `toPage` maps fractions of the page as shown (0-1) to page space. */
+  const drawPictures = (surface: PageSurface, number: number, side: boolean, ratio: number, toPage: (u: number, v: number) => [number, number], clip: string) => {
+    for (const picture of pictures) {
+      const image = embedded.get(picture)
+      if (!image || picture.page !== number || Boolean(picture.side) !== side) continue
+      const top = picture.y / ratio
+      const height = (picture.width * picture.aspect) / ratio
+      // The image's unit square (y up) onto its box on the page.
+      const matrix = affineOf((s, t) => toPage(picture.x + s * picture.width, top + (1 - t) * height))
+      surface.push(`q ${clip} W n`, `${affineText(matrix)} cm`, `/${surface.image(image)} Do`, 'Q')
+    }
+  }
 
   const fonts = new PdfFontBook(doc, input.loadFont)
   const fieldFaces = new Set<FontFace>()
@@ -219,6 +260,15 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
       }
     }
 
+    if (pictures.some((picture) => picture.page === number && !picture.side)) {
+      const ratio = quarter % 180 === 90 ? crop.width / crop.height : crop.height / crop.width
+      const toPage = (u: number, v: number): [number, number] => {
+        const [u0, v0] = unrotatePagePoint(u, v, quarter)
+        return [crop.x + u0 * crop.width, crop.y + crop.height - v0 * crop.height]
+      }
+      drawPictures(surface, number, false, ratio, toPage, `${fmt3(crop.x)} ${fmt3(crop.y)} ${fmt3(crop.width)} ${fmt3(crop.height)} re`)
+    }
+
     if (box && snapshot) {
       const map = (x: number, y: number): [number, number] => {
         const [u0, v0] = unrotatePagePoint((x - box.left) / box.width, (y - box.top) / box.height, quarter)
@@ -244,7 +294,8 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
         return bounds && bounds.x1 >= box.left && bounds.x0 <= box.left + box.width && bounds.y1 >= box.top && bounds.y0 <= box.top + box.height
       })
       const hasFields = snapshot.fields.some((field) => field.side && field.page === number)
-      if (!hasMarks && !hasFields && !input.blankSidePages) continue
+      const hasPictures = pictures.some((picture) => picture.side && picture.page === number)
+      if (!hasMarks && !hasFields && !hasPictures && !input.blankSidePages) continue
       added.add(number)
       const page = doc.insertPage(number, [width, height])
       const surface = new PageSurface(doc, page)
@@ -253,6 +304,7 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
       if (input.paperBackground && snapshot.paperStyle) {
         surface.push('q', `${fmt3(k)} 0 0 ${fmt3(-k)} 0 ${fmt3(height)} cm`, ...paperOps(surface, snapshot.paperStyle, snapshot.squareMm ?? 0, box.width, 0, box.height), 'Q')
       }
+      drawPictures(surface, number, true, height / width, (u, v) => [u * width, height - v * height], `0 0 ${fmt3(width)} ${fmt3(height)} re`)
       drawMarks(surface, box, matrix, `0 0 ${fmt3(width)} ${fmt3(height)} re`, number)
       await surface.finish()
     }

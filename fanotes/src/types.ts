@@ -541,8 +541,11 @@ export type WorksheetHighlight = {
  * Where a picture worksheet floats on the sheet. Optional and additive: a
  * worksheet without it stays a full-width block below the text, as before.
  * x and width are fractions of the paper width, y is paper widths from the top.
+ * On a PDF note the picture belongs to a page (`page`, 1-based; `side`: the
+ * blank page beside it) and the numbers count in that page's width instead
+ * (see lib/pdfSheetImage.ts). Readers that do not know `page` ignore it.
  */
-export type WorksheetPlacement = { x: number; y: number; width: number }
+export type WorksheetPlacement = { x: number; y: number; width: number; page?: number; side?: boolean }
 
 export type WorksheetDocument = {
   schemaVersion: 1

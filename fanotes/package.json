@@ -382,6 +382,8 @@
     "check:pdf-camera": "node scripts/check-pdf-camera.mjs",
     "check:pdf-turn-restart": "node scripts/check-pdf-turn-restart.mjs",
     "check:pdf-text-boxes-worksheet": "node scripts/check-pdf-text-boxes-worksheet.mjs",
+    "check:pdf-pictures": "node scripts/check-pdf-pictures.mjs",
+    "check:pdf-pictures-unit": "node scripts/check-pdf-pictures-unit.mjs",
     "check:pdf-reading-spot": "node scripts/check-pdf-reading-spot.mjs",
     "check:document-open": "node scripts/check-document-open.mjs",
     "check:ink-stable": "node scripts/check-ink-stable.mjs",

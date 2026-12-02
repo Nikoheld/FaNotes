@@ -7,6 +7,7 @@
  */
 import { stripFamdPayload } from '../famd'
 import type { WorksheetDocument, WorksheetPlacement } from '../../types'
+import { jpegOrientation } from '../pictureImport'
 import { renderPdfPagesToPng } from './pdfRaster'
 
 export type WorksheetExportPage = {
@@ -93,7 +94,11 @@ export const paintWorksheetMarks = (canvas: HTMLCanvasElement, document: Workshe
   }
 }
 
-/** A picture worksheet page: the original bytes when nothing is drawn over it, else a PNG with the marks painted in. */
+/**
+ * A picture worksheet page: the original bytes when nothing is drawn over it, else a PNG with the marks painted in.
+ * A photo turned by its EXIF orientation is redrawn upright (as a JPEG): PDF and Word ignore that tag, so the original
+ * bytes came out sideways and stretched into the box of the upright picture.
+ */
 export const exportImageWorksheetPage = async (
   document: WorksheetDocument,
   bytes: Uint8Array,
@@ -101,17 +106,26 @@ export const exportImageWorksheetPage = async (
 ): Promise<WorksheetExportPage | null> => {
   let bitmap: ImageBitmap
   try {
-    bitmap = await createImageBitmap(new Blob([bytes as BlobPart]))
+    bitmap = await createImageBitmap(new Blob([bytes as BlobPart]), { imageOrientation: 'from-image' })
   } catch {
     return null
   }
   try {
     const mime = sniff(bytes)
-    if (mime && !hasMarks(document, 1)) return { bytes, mime, width: bitmap.width, height: bitmap.height }
+    const turned = mime === 'image/jpeg' && jpegOrientation(bytes) !== 1
+    const marked = hasMarks(document, 1)
+    if (mime && !marked && !turned) return { bytes, mime, width: bitmap.width, height: bitmap.height }
     const canvas = window.document.createElement('canvas')
     canvas.width = bitmap.width
     canvas.height = bitmap.height
     canvas.getContext('2d')?.drawImage(bitmap, 0, 0)
+    if (turned && !marked) {
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92))
+      canvas.width = 0
+      canvas.height = 0
+      if (!blob) return null
+      return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: 'image/jpeg', width: bitmap.width, height: bitmap.height }
+    }
     paintWorksheetMarks(canvas, document, 1, displayWidth)
     const png = await toBytes(canvas)
     canvas.width = 0

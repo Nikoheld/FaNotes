@@ -2065,7 +2065,8 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
    its heading (and a click mapped to the wrong line). Transparent: the gutter
    used to hide the ruling behind an 82% white strip left of the text. */
 .unified-paper .markdown-editor .cm-gutters { padding-top: 0; background: transparent; }
-.unified-paper.has-worksheet { min-height: calc(100% - 64px); padding-bottom: 24px; }
+/* Not on a PDF note: its pictures float on the pages, and its sheet keeps its own size (the ink is laid out on it). */
+.unified-paper.has-worksheet:not(.is-pdf-note) { min-height: calc(100% - 64px); padding-bottom: 24px; }
 .unified-paper.has-worksheet > .editor-pane { min-height: 0; }
 .unified-paper.has-worksheet .markdown-editor, .unified-paper.has-worksheet .markdown-editor .cm-editor, .unified-paper.has-worksheet .markdown-editor .cm-scroller { min-height: 0; }
 .unified-paper.has-worksheet .markdown-editor .cm-content { min-height: 0; padding-bottom: 34px; }
