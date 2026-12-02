@@ -75,5 +75,5 @@ fun listedFileKind(name: String): NoteKind? = fileKindOf(name) ?: if (isListedUs
 fun isNotePath(path: String): Boolean {
     if (StoryFiles.isStoryFolder(path)) return false
     val extension = extensionOf(path)
-    return extension.isEmpty() || extension in setOf(".md", ".markdown", ".pdf", ".famd")
+    return extension.isEmpty() || extension in setOf(".md", ".markdown", ".pdf", ".famd", ".fanote")
 }

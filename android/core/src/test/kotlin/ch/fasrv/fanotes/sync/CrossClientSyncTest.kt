@@ -431,5 +431,63 @@ class CrossClientSyncTest {
         assertEquals("# Zweites\n", tablet.text("Zweites Konto.md"))
     }
 
+    /**
+     * `.fanote` phase 2: a note the desktop saves as an archive arrives byte for byte on the tablet and on Kanti+, an
+     * edit made in a working copy there goes back as one file the desktop reads (with its preview marked stale), and
+     * an archive that cannot be read never leaves the device. Needs the desktop driver's `.fanote` ops (desktop sync PR).
+     */
+    @Test
+    fun fanoteNotesTravelBetweenDesktopTabletAndKantiPlus() {
+        val laptop = desktop("Laptop")
+        val username = desktopAccount(laptop)
+        assumeTrue(laptop.setFanote(true), "the desktop driver has no .fanote ops yet (desktop .fanote sync PR)")
+        laptop.fanote("Bio/Zelle.fanote", "# Zelle\n\nvom Laptop\n", "Zelle")
+        laptop.sync()
+        val fromLaptop = assertNotNull(laptop.bytes("Bio/Zelle.fanote"))
+
+        val tablet = tablet()
+        tablet.login(username, password)
+        tablet.sync()
+        assertContentEquals(fromLaptop, tablet.vault.read("Bio/Zelle.fanote"))
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        val workspace = ch.fasrv.fanotes.vault.FanoteWorkspace(
+            tablet.vault, temp.resolve(unique("work")).toFile(),
+            ch.fasrv.fanotes.vault.FanoteWorkspaceOptions(generator, writable = { true }),
+        )
+        val store = ch.fasrv.fanotes.vault.NoteStore(tablet.vault, fanote = workspace)
+        val note = store.readNote("Bio/Zelle.fanote")
+        assertTrue(note.markdown.contains("vom Laptop"))
+        store.save(note, note.document, "# Zelle\n\nvom Laptop\nvom Tablet\n", guardDisk = true)
+        assertTrue(workspace.pack("Bio/Zelle.fanote") is ch.fasrv.fanotes.vault.FanotePackResult.Written)
+        tablet.engine.notifyLocalChange()
+        tablet.sync()
+        laptop.sync()
+        val onLaptop = laptop.fanoteInfo("Bio/Zelle.fanote")
+        assertEquals("markdown", onLaptop.string("kind"))
+        assertTrue(onLaptop.string("markdown")!!.contains("vom Tablet"))
+        assertEquals(true, onLaptop.bool("previewStale"), "the desktop renders a fresh preview")
+
+        val phone = kantiPlus()
+        phone.login(username, password)
+        phone.sync()
+        val fromTablet = assertNotNull(phone.vault.read("Bio/Zelle.fanote"))
+        val edited = ch.fasrv.fanotes.vault.replaceFanoteEntries(
+            fromTablet, mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to "# Zelle\n\nvom Laptop\nvom Tablet\nvom Handy\n".toByteArray()),
+            ch.fasrv.fanotes.fanote.FanoteGenerator("Kanti+", "2026.12.3", "android"), "2026-12-02T09:00:00.000Z",
+        )!!
+        phone.put("Bio/Zelle.fanote", edited)
+        phone.sync()
+        laptop.sync()
+        assertTrue(laptop.fanoteInfo("Bio/Zelle.fanote").string("markdown")!!.contains("vom Handy"))
+        tablet.sync()
+        assertContentEquals(edited, tablet.vault.read("Bio/Zelle.fanote"))
+
+        // A damaged archive (cut off by a full disk) stays where it is.
+        tablet.put("Kaputt.fanote", fromLaptop.copyOf(fromLaptop.size / 2))
+        tablet.sync()
+        laptop.sync()
+        assertNull(laptop.bytes("Kaputt.fanote"))
+    }
+
     private fun runBlockingUnit(block: suspend () -> Unit) = kotlinx.coroutines.runBlocking { block() }
 }

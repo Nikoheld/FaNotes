@@ -72,6 +72,8 @@ class DesktopDriver private constructor(private val process: Process, val origin
     companion object {
         /** The repository root (holds fanotes/ and fanotes-site/), found from the Gradle working directory. */
         fun repositoryRoot(): File? {
+            // A checkout of another branch's desktop side (its driver and server), to run this side against it.
+            System.getenv("FANOTES_CROSS_SYNC_ROOT")?.takeIf { it.isNotBlank() }?.let { return File(it).absoluteFile }
             var directory: File? = File(System.getProperty("user.dir")).absoluteFile
             while (directory != null) {
                 if (File(directory, "fanotes/scripts/cross-client-sync-driver.mjs").isFile && File(directory, "fanotes-site/sync-api.mjs").isFile) return directory
@@ -124,6 +126,15 @@ class Desktop(private val driver: DesktopDriver, val name: String, platform: Str
     fun login(who: String, password: String) = driver.call("login", "device" to name, "who" to who, "password" to password)
     fun logout() = driver.call("logout", "device" to name)
     fun setVaultSync(enabled: Boolean) = driver.call("setVaultSync", "device" to name, "enabled" to enabled)
+
+    /** The desktop's `.fanote` setting (driver op of the desktop `.fanote` sync PR); false when the driver lacks it. */
+    fun setFanote(enabled: Boolean): Boolean = runCatching { driver.call("setFanote", "device" to name, "enabled" to enabled) }.isSuccess
+
+    /** The desktop saves a markdown `.fanote` with its own core library. */
+    fun fanote(path: String, markdown: String, title: String) = driver.call("fanote", "device" to name, "path" to path, "markdown" to markdown, "title" to title)
+
+    /** What the desktop reads from a `.fanote`: kind, title, contentHash, entries, previewStale, markdown, syncKind. */
+    fun fanoteInfo(path: String) = driver.call("fanoteInfo", "device" to name, "path" to path)
     fun state() = driver.call("state", "device" to name)
 
     /** One cycle; fails the test unless it ends idle. */
@@ -161,7 +172,11 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     val vault = DirectoryVault(vaultDir)
     @Volatile private var secrets: String? = null
     val engine = SyncEngine(
-        SyncApi(OkHttpSyncTransport(defaultHeaders = { mapOf("Accept-Language" to "de-CH") }), origin),
+        SyncApi(
+            OkHttpSyncTransport(defaultHeaders = { mapOf("Accept-Language" to "de-CH") }),
+            origin,
+            clientHeader = { syncClientHeader(if (platform == "android-phone") "kantiplus" else "tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) },
+        ),
         SyncEngineOptions(platform = platform, deviceName = { name }, automatic = { false }),
     )
 

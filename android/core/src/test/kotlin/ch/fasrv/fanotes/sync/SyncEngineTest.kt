@@ -22,6 +22,8 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.test.assertContentEquals
+import kotlin.test.assertFalse
 
 class SyncEngineTest {
     @Test
@@ -1700,6 +1702,98 @@ class SyncEngineTest {
             engineA.close()
             engineB.close()
         }
+    }
+
+    /** `.fanote` phase 2: every authenticated request names the client and its formats (FANOTE_FORMAT.md 11.2). */
+    @Test
+    fun everyAuthenticatedRequestSendsTheClientHeader() = runBlocking {
+        val server = MemorySyncServer()
+        val seen = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        server.beforeRequestWith = { request ->
+            if (request.headers.containsKey("Authorization")) seen.add(request.headers["X-FaNotes-Client"])
+        }
+        var capable = false
+        val api = SyncApi(server, clientHeader = { syncClientHeader("tablet", "2026.12.3", "android", if (capable) listOf(FANOTE_CAPABILITY) else emptyList()) })
+        val host = MemoryHost("vault")
+        val engine = engine(api, host, "Tablet")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Bio/Zelle.fanote", "PK".encodeToByteArray(), 1_000)
+            engine.syncNow()
+            assertTrue(seen.isNotEmpty())
+            assertTrue(seen.all { it == "tablet/2026.12.3 (android)" }, seen.toString())
+            capable = true
+            seen.clear()
+            host.put("Bio/Neu.md", "neu\n".encodeToByteArray(), 2_000)
+            engine.syncNow()
+            assertTrue(seen.isNotEmpty() && seen.all { it == "tablet/2026.12.3 (android); formats=fanote1" }, seen.toString())
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun theClientHeaderOnlyHoldsWhatTheServerAccepts() {
+        assertEquals("tablet/2026.12.3 (android); formats=fanote1", syncClientHeader("tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)))
+        assertEquals("kantiplus/2.50.0-beta.2 (android)", syncClientHeader("kantiplus", "2.50.0-beta.2 (play)", "android", emptyList()))
+        assertEquals("tablet/0 (android); formats=fanote1", syncClientHeader("tablet", "", "android", listOf("fanote1", "Bad Token!", "fanote1")))
+        val pattern = Regex("""^([a-z][a-z-]{1,15})/(\S{1,64}) \(([a-z0-9]{2,12})\)((?:; ?[^;]{1,96}){0,8})$""")
+        assertTrue(pattern.matches(syncClientHeader("tablet", "2026.12.3+build.7", "android", listOf(FANOTE_CAPABILITY))))
+    }
+
+    /** HTTP 426 (the account uses `.fanote`, this client does not): a clear message, files untouched, no fast retry. */
+    @Test
+    fun upgradeRequiredStopsTheCycleWithAClearMessage() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Notes/Hello.md", "Hello\n".encodeToByteArray(), 1_000)
+            server.failWith(426)
+            engine.syncNow()
+            assertEquals(SyncStatus.ERROR, engine.state.value.status)
+            assertEquals(SYNC_UPGRADE_REQUIRED_MESSAGE, engine.state.value.error)
+            assertEquals("Hello\n", host.read("Notes/Hello.md").decodeToString())
+        } finally {
+            server.failWith(0, 0)
+            engine.close()
+        }
+    }
+
+    /** An unreadable `.fanote` is never uploaded (the guard of 8.2); a readable one syncs as one file. */
+    @Test
+    fun aFanoteSyncsAsOneFileAndAnUnreadableOneStaysLocal() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val engineA = engine(SyncApi(server), hostA, "A")
+        val engineB = engine(SyncApi(server), hostB, "B")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            val good = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".encodeToByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "1", "android"), "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", good, 1_000)
+            hostA.put("Bio/Kaputt.fanote", good.copyOf(good.size / 2), 1_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            assertContentEquals(good, hostB.read("Bio/Zelle.fanote"))
+            assertFalse(hostB.files.containsKey("Bio/Kaputt.fanote"))
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun theAccountCarriesTheServerFileLimitAndTheFormatState() = runBlocking {
+        val transport = SyncTransport { request ->
+            SyncHttpResponse(200, emptyMap(), """{"accountId":"a","email":"e","revision":3,"usage":{"files":1,"bytes":2,"quotaBytes":3,"maxFileBytes":268435456},"devices":[],"formats":{"fanote":{"state":"converting","leader":"d1","leaseUntil":"2026-12-02T10:15:00.000Z"}}}""".encodeToByteArray())
+        }
+        val info = SyncApi(transport).account(SyncSession("a", "d", "t", "", "e"))
+        assertEquals(268435456L, info.maxFileBytes)
+        assertEquals("converting", info.fanote?.state)
+        assertTrue(info.fanote!!.active)
     }
 
     private fun engine(api: SyncApi, host: MemoryHost, name: String): SyncEngine {

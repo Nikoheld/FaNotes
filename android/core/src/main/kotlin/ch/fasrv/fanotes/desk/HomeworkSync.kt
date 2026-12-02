@@ -95,6 +95,27 @@ fun mergeHomeworkMarkdownBytes(local: ByteArray, remote: ByteArray): ByteArray? 
     return serializeHomeworkMarkdown(mergeHomeworkDocuments(ours, theirs)).encodeToByteArray()
 }
 
+/**
+ * [mergeHomeworkMarkdownBytes] for `Hausaufgaben.fanote`: the `note.md` of both archives is merged and written into
+ * the remote archive (its other entries kept, its preview stale). Null when either side does not read: the caller
+ * falls back to the conflict copy.
+ */
+fun mergeHomeworkFanoteBytes(local: ByteArray, remote: ByteArray, nowMs: Long): ByteArray? = try {
+    val ours = ch.fasrv.fanotes.fanote.openFanote(local).read(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD)
+    val remoteArchive = ch.fasrv.fanotes.fanote.openFanote(remote)
+    val theirs = remoteArchive.read(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD)
+    mergeHomeworkMarkdownBytes(ours, theirs)?.let { merged ->
+        ch.fasrv.fanotes.vault.replaceFanoteEntries(
+            remote,
+            mapOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD to merged),
+            remoteArchive.manifest.generator,
+            ch.fasrv.fanotes.vault.isoMillis(nowMs),
+        ) ?: remote
+    }
+} catch (_: Exception) {
+    null
+}
+
 /** What a managed note (`Hausaufgaben.md`, `Kalender.md`) gets when a screen saves its in-memory copy. */
 sealed class ManagedNoteWrite {
     data class Write(val text: String) : ManagedNoteWrite()

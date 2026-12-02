@@ -1,0 +1,346 @@
+package ch.fasrv.fanotes.vault
+
+import ch.fasrv.fanotes.famd.NoteSyncKind
+import ch.fasrv.fanotes.famd.fanoteIdentityBytes
+import ch.fasrv.fanotes.famd.fanoteSyncKind
+import ch.fasrv.fanotes.famd.noteSyncKind
+import ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
+import ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF
+import ch.fasrv.fanotes.fanote.ENTRY_SIDE_PAGES
+import ch.fasrv.fanotes.fanote.FanoteGenerator
+import ch.fasrv.fanotes.fanote.FanoteKind
+import ch.fasrv.fanotes.fanote.FanotePreviewInput
+import ch.fasrv.fanotes.fanote.FanoteWriteInput
+import ch.fasrv.fanotes.fanote.openFanote
+import ch.fasrv.fanotes.fanote.writeFanote
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The working model on Android (FANOTE_FORMAT.md 7.2-7.5): a `.fanote` opens as an unpacked working copy, edits go
+ * there, the archive is written at packs (deterministic, read back, never when nothing changed), the flag keeps
+ * everything read-only when off, a killed app recovers its edits, and a note changed elsewhere is merged entry by entry
+ * or kept as a conflict copy, never lost.
+ */
+class FanoteWorkspaceTest {
+    private var clock = 1_765_000_000_000L
+    private var flag = true
+
+    private class Fixture(val root: Path, val io: DirectoryVault, val workspace: FanoteWorkspace, val store: NoteStore, val work: File)
+
+    private fun fixture(root: Path = converted(), work: File = Files.createTempDirectory("fanote-work").toFile(), afterTemp: ((File) -> Unit)? = null): Fixture {
+        val io = DirectoryVault(root)
+        val workspace = FanoteWorkspace(
+            io, work,
+            FanoteWorkspaceOptions(
+                generator = FanoteTestVault.generator,
+                deviceName = { "Tablet" },
+                writable = { flag },
+                now = { clock },
+                afterTempWrite = afterTemp,
+            ),
+        )
+        return Fixture(root, io, workspace, NoteStore(io, deviceName = { "Tablet" }, fanote = workspace), work)
+    }
+
+    private fun converted(): Path {
+        val root = FanoteTestVault.build()
+        val report = FanoteMigration(DirectoryVault(root), Files.createTempDirectory("mig").toFile(), FanoteTestVault.generator, now = { 1_765_000_000_000L }).run()
+        check(report.finished)
+        return root
+    }
+
+    private fun bytes(f: Fixture, path: String) = Files.readAllBytes(f.root.resolve(path))
+
+    @Test
+    fun aNoteOpensEditsAndPacksIntoItsArchive() {
+        val f = fixture()
+        val before = bytes(f, "Chemie/Säuren.fanote")
+        val note = f.store.readNote("Chemie/Säuren.fanote")
+        assertEquals("Chemie/Säuren.fanote", note.path)
+        assertEquals(NoteKind.MARKDOWN, note.kind)
+        assertEquals("Säuren", note.title)
+        assertTrue(note.markdown.contains("pH < 7"))
+        val saved = f.store.save(note, note.document, note.markdown + "\nBasen: pH > 7", guardDisk = true)
+        assertEquals("Chemie/Säuren.fanote", saved.path)
+        // Nothing is written to the vault before the pack.
+        assertContentEquals(before, bytes(f, "Chemie/Säuren.fanote"))
+        clock += 20_000
+        assertEquals(listOf("Chemie/Säuren.fanote"), f.workspace.duePacks())
+        val packed = f.workspace.pack("Chemie/Säuren.fanote")
+        assertIs<FanotePackResult.Written>(packed)
+        val archive = openFanote(bytes(f, "Chemie/Säuren.fanote"))
+        assertTrue(archive.readText(ENTRY_NOTE_MD).contains("Basen: pH > 7"))
+        // The old preview stays and is marked stale; the desktop renders the new one.
+        assertTrue(archive.manifest.preview!!.stale)
+        assertContentEquals(openFanote(before).read(ENTRY_PREVIEW_PDF), archive.read(ENTRY_PREVIEW_PDF))
+        assertEquals("android", archive.manifest.generator.platform)
+        // A second pack with nothing new writes nothing.
+        val stamp = Files.getLastModifiedTime(f.root.resolve("Chemie/Säuren.fanote"))
+        assertEquals(FanotePackResult.Clean, f.workspace.pack("Chemie/Säuren.fanote", force = true))
+        assertEquals(stamp, Files.getLastModifiedTime(f.root.resolve("Chemie/Säuren.fanote")))
+        // Reading it again gives the edit.
+        f.workspace.close("Chemie/Säuren.fanote")
+        assertTrue(f.store.readNote("Chemie/Säuren.fanote").markdown.contains("Basen: pH > 7"))
+    }
+
+    @Test
+    fun withTheFlagOffANoteOpensButIsNeverWritten() {
+        flag = false
+        val f = fixture()
+        val before = bytes(f, "Bio/Zelle.fanote")
+        val note = f.store.readNote("Bio/Zelle.fanote")
+        assertTrue(note.document.strokes.isNotEmpty())
+        val error = assertFailsWith<IllegalStateException> { f.store.save(note, note.document, note.markdown + "x", guardDisk = true) }
+        assertEquals(FANOTE_READ_ONLY_MESSAGE, error.message)
+        assertEquals(FanotePackResult.Clean, f.workspace.pack("Bio/Zelle.fanote", force = true))
+        f.workspace.packAll()
+        assertContentEquals(before, bytes(f, "Bio/Zelle.fanote"))
+    }
+
+    @Test
+    fun aKilledAppRecoversItsEditsAtTheNextStart() {
+        val work = Files.createTempDirectory("fanote-work").toFile()
+        val first = fixture(work = work)
+        val note = first.store.readNote("Bio/Zelle.fanote")
+        first.store.save(note, note.document, note.markdown + "\nNachtrag", guardDisk = true)
+        // The process dies here: no pack. A new workspace over the same directory recovers it.
+        val second = fixture(root = first.root, work = work)
+        val results = second.workspace.recover()
+        assertIs<FanotePackResult.Written>(results["Bio/Zelle.fanote"])
+        assertTrue(openFanote(bytes(second, "Bio/Zelle.fanote")).readText(ENTRY_NOTE_MD).contains("Nachtrag"))
+        assertEquals(0, work.listFiles()!!.size, "a clean session is removed")
+    }
+
+    @Test
+    fun anUnreadableSessionIsKeptAndReported() {
+        val work = Files.createTempDirectory("fanote-work").toFile()
+        File(work, "broken").mkdirs()
+        File(work, "broken/session.json").writeText("{ not json")
+        val problems = ArrayList<String>()
+        val io = DirectoryVault(converted())
+        val workspace = FanoteWorkspace(io, work, FanoteWorkspaceOptions(FanoteTestVault.generator, writable = { true }, onProblem = { p, _ -> problems.add(p) }))
+        workspace.recover()
+        assertEquals(listOf("broken"), problems)
+        assertTrue(File(work, "broken/session.json").exists())
+    }
+
+    @Test
+    fun entriesChangedOnDifferentSidesAreMerged() {
+        val f = fixture()
+        // This device: the side pages of the PDF note, written where the editor writes them (through the overlay).
+        val overlay = FanoteOverlayIo(f.io) { f.workspace }
+        val note = f.store.readNote("Skript.fanote")
+        assertEquals(NoteKind.PDF, note.kind)
+        val sidePath = ".fanotes/pdf-side/Skript.fanote.famd"
+        assertTrue(overlay.exists(sidePath))
+        val side = overlay.read(sidePath)!!
+        overlay.write(sidePath, side + "\n".toByteArray())
+        // Another device: the note's own companion, synced into the vault meanwhile.
+        val remote = replaceFanoteEntries(bytes(f, "Skript.fanote"), mapOf(ENTRY_NOTE_FAMD to (openFanote(bytes(f, "Skript.fanote")).read(ENTRY_NOTE_FAMD) + " ".toByteArray())), FanoteGenerator("FaNotes", "2026.12.3", "linux"), "2026-12-02T09:00:00.000Z")!!
+        f.io.write("Skript.fanote", remote)
+        val result = f.workspace.pack("Skript.fanote")
+        assertIs<FanotePackResult.Merged>(result)
+        val merged = openFanote(bytes(f, "Skript.fanote"))
+        assertContentEquals(side + "\n".toByteArray(), merged.read(ENTRY_SIDE_PAGES))
+        assertContentEquals(openFanote(remote).read(ENTRY_NOTE_FAMD), merged.read(ENTRY_NOTE_FAMD))
+        assertContentEquals(FanoteTestVault.pdfBytes, merged.read(ENTRY_DOCUMENT_PDF))
+    }
+
+    @Test
+    fun theSameEntryChangedOnBothSidesKeepsBothVersions() {
+        val f = fixture()
+        val note = f.store.readNote("Chemie/Säuren.fanote")
+        f.store.save(note, note.document, note.markdown + "\nlokal", guardDisk = true)
+        val remote = replaceFanoteEntries(bytes(f, "Chemie/Säuren.fanote"), mapOf(ENTRY_NOTE_MD to "# Säuren\n\nentfernt\n".toByteArray()), FanoteTestVault.generator, "2026-12-02T09:00:00.000Z")!!
+        f.io.write("Chemie/Säuren.fanote", remote)
+        val result = f.workspace.pack("Chemie/Säuren.fanote")
+        val copy = assertIs<FanotePackResult.Conflict>(result).copyPath
+        assertTrue(copy.startsWith("Chemie/Säuren (Konflikt Tablet "), copy)
+        assertTrue(copy.endsWith(".fanote"))
+        assertContentEquals(remote, bytes(f, "Chemie/Säuren.fanote"))
+        assertTrue(openFanote(bytes(f, copy)).readText(ENTRY_NOTE_MD).contains("lokal"))
+    }
+
+    @Test
+    fun aNoteDeletedElsewhereWhileEditedHereBecomesAConflictCopy() {
+        val f = fixture()
+        val note = f.store.readNote("Bio/Blatt.fanote")
+        f.store.save(note, note.document, note.markdown + "\nnoch da", guardDisk = true)
+        Files.delete(f.root.resolve("Bio/Blatt.fanote"))
+        val copy = assertIs<FanotePackResult.Conflict>(f.workspace.pack("Bio/Blatt.fanote")).copyPath
+        val archive = openFanote(bytes(f, copy))
+        assertTrue(archive.readText(ENTRY_NOTE_MD).contains("noch da"))
+        assertTrue("pictures/${FanoteTestVault.WORKSHEET_ID}.png" in archive.names)
+    }
+
+    @Test
+    fun aBrokenWriteNeverReplacesTheNote() {
+        val root = converted()
+        val f = fixture(root = root, afterTemp = { temp -> java.io.RandomAccessFile(temp, "rw").use { it.seek(temp.length() / 2); it.write(0x55) } })
+        val before = bytes(f, "Chemie/Säuren.fanote")
+        val note = f.store.readNote("Chemie/Säuren.fanote")
+        f.store.save(note, note.document, note.markdown + "\nX", guardDisk = true)
+        assertFailsWith<Exception> { f.workspace.pack("Chemie/Säuren.fanote") }
+        assertContentEquals(before, bytes(f, "Chemie/Säuren.fanote"))
+        assertTrue(f.workspace.hasChanges("Chemie/Säuren.fanote"), "the edit stays in the working copy")
+    }
+
+    @Test
+    fun thePdfRendererGetsTheExtractedDocumentAndInkSavesIntoTheArchive() {
+        val f = fixture()
+        val note = f.store.readNote("Skript.fanote")
+        val session = f.workspace.open("Skript.fanote")
+        assertContentEquals(FanoteTestVault.pdfBytes, session.treeFile(session.pdfTreePath).readBytes())
+        val strokes = note.document.strokes.size
+        assertTrue(strokes > 0)
+        f.store.save(note, note.document, note.markdown + "Notiz", guardDisk = true)
+        assertIs<FanotePackResult.Written>(f.workspace.close("Skript.fanote"))
+        assertNull(f.workspace.sessionIfOpen("Skript.fanote"))
+        val reread = f.store.readNote("Skript.fanote")
+        assertEquals(strokes, reread.document.strokes.size)
+        assertContentEquals(FanoteTestVault.pdfBytes, openFanote(bytes(f, "Skript.fanote")).read(ENTRY_DOCUMENT_PDF))
+    }
+
+    @Test
+    fun aWorksheetStoredInTheVaultIsPulledIntoTheArchive() {
+        val f = fixture()
+        val stored = f.store.storeImageWorksheet("Bild.png", byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10, 9, 9), "image/png")
+        val note = f.store.readNote("Chemie/Säuren.fanote")
+        f.store.save(note, note.document, note.markdown + "\n<!-- fanotes-worksheet:${stored.id} -->\n", guardDisk = true)
+        assertIs<FanotePackResult.Written>(f.workspace.pack("Chemie/Säuren.fanote"))
+        val archive = openFanote(bytes(f, "Chemie/Säuren.fanote"))
+        assertTrue(archive.names.any { it.startsWith("pictures/${stored.id}.") && !it.endsWith(".json") }, archive.names.toString())
+    }
+
+    @Test
+    fun renameAndTrashPackFirstAndMoveTheOneFile() {
+        val f = fixture()
+        val note = f.store.readNote("Chemie/Säuren.fanote")
+        f.store.save(note, note.document, note.markdown + "\nvor dem Umbenennen", guardDisk = true)
+        val renamed = f.store.rename("Chemie/Säuren.fanote", "Säuren und Basen")
+        assertEquals("Chemie/Säuren und Basen.fanote", renamed)
+        assertTrue(openFanote(bytes(f, renamed)).readText(ENTRY_NOTE_MD).contains("vor dem Umbenennen"))
+        val tree = f.store.tree()
+        val chemie = tree.first { it.name == "Chemie" }
+        assertTrue(chemie.children.any { it.path == renamed && it.kind == NoteKind.MARKDOWN })
+        assertEquals(NoteKind.PDF, tree.first { it.path == "Skript.fanote" }.kind)
+        f.store.trashEntry(renamed, "t1", "2026-12-02T10:00:00.000Z")
+        assertFalse(Files.exists(f.root.resolve(renamed)))
+        assertEquals(renamed, f.store.restoreTrash("t1"))
+        val copy = f.store.duplicateNote(renamed)
+        assertContentEquals(bytes(f, renamed), bytes(f, copy))
+    }
+
+    @Test
+    fun homeworkAndCalendarAreReadAndWrittenInsideTheirArchives() {
+        val f = fixture()
+        assertEquals("Hausaufgaben.fanote", managedNotePath(f.io, "Hausaufgaben.md"))
+        assertEquals("# Hausaufgaben\n", readManagedNote(f.io, "Hausaufgaben.md")!!.decodeToString())
+        val written = writeManagedNote(f.io, "Hausaufgaben.md", "# Hausaufgaben\n\n- [ ] Mathe\n".toByteArray(), FanoteTestVault.generator, "2026-12-02T10:00:00.000Z")
+        assertEquals("Hausaufgaben.fanote", written)
+        assertEquals("# Hausaufgaben\n\n- [ ] Mathe\n", readManagedNote(f.io, "Hausaufgaben.md")!!.decodeToString())
+        assertFalse(Files.exists(f.root.resolve("Hausaufgaben.md")))
+        // A legacy vault keeps its legacy file.
+        val legacy = DirectoryVault(Files.createTempDirectory("legacy"))
+        assertEquals("Hausaufgaben.md", writeManagedNote(legacy, "Hausaufgaben.md", "x".toByteArray(), FanoteTestVault.generator, "2026-12-02T10:00:00.000Z"))
+        assertEquals("x", readManagedNote(legacy, "Hausaufgaben.md")!!.decodeToString())
+    }
+
+    @Test
+    fun syncGuardsJudgeArchivesByTheirContent() {
+        val generator = FanoteTestVault.generator
+        fun archive(entries: Map<String, ByteArray>, kind: String = "markdown", preview: ByteArray = placeholderPreviewPdf(), source: String = UNRENDERED_PREVIEW_SOURCE) =
+            writeFanote(FanoteWriteInput(kind, "T", "2026-12-01T00:00:00.000Z", "2026-12-01T00:00:00.000Z", generator, entries + (ENTRY_PREVIEW_PDF to preview), FanotePreviewInput.Source(source))).bytes
+        val present = archive(mapOf(ENTRY_NOTE_MD to "# Text\n".toByteArray()))
+        val blank = archive(mapOf(ENTRY_NOTE_MD to ByteArray(0)))
+        val pdf = archive(mapOf(ENTRY_DOCUMENT_PDF to FanoteTestVault.pdfBytes, ENTRY_NOTE_FAMD to ByteArray(0)), kind = "pdf")
+        assertEquals(NoteSyncKind.PRESENT, noteSyncKind("a.fanote", present))
+        assertEquals(NoteSyncKind.BLANK, noteSyncKind("a.fanote", blank))
+        assertEquals(NoteSyncKind.PRESENT, fanoteSyncKind(pdf))
+        assertEquals(NoteSyncKind.UNREADABLE, noteSyncKind("a.fanote", "PK\u0003\u0004 not really".toByteArray()))
+        val damaged = present.copyOf().also { it[it.size / 2] = (it[it.size / 2].toInt() xor 0x40).toByte() }
+        assertEquals(NoteSyncKind.UNREADABLE, noteSyncKind("a.fanote", damaged))
+        // A new preview alone is not a new note: the identity is the content hash.
+        val otherPreview = archive(mapOf(ENTRY_NOTE_MD to "# Text\n".toByteArray()), preview = FanoteTestVault.pdfBytes)
+        assertNotEquals(present.toList(), otherPreview.toList())
+        assertContentEquals(fanoteIdentityBytes(present), fanoteIdentityBytes(otherPreview))
+        assertNull(fanoteIdentityBytes(damaged))
+    }
+
+    @Test
+    fun peekingAtNotesNeverUnpacksThemAndOldPathsFindTheirArchive() {
+        val f = fixture()
+        val peeked = f.store.peekNote("Bio/Zelle.fanote")
+        assertTrue(f.workspace.openPaths().isEmpty(), "previews, tags and search open no working copy")
+        assertEquals(NoteKind.PDF, f.store.peekNote("Skript.fanote").kind)
+        val read = f.store.readNote("Bio/Zelle.fanote")
+        assertEquals("Bio/Zelle.fanote", peeked.path)
+        assertEquals(read.markdown, peeked.markdown)
+        assertEquals(read.document.strokes.size, peeked.document.strokes.size)
+        // A link or reminder from before the conversion opens the archive (and the numbered one by its alias).
+        assertEquals("Bio/Zelle.fanote", convertedPathOf(f.io, "Bio/Zelle.md"))
+        assertEquals("Mix (2).fanote", convertedPathOf(f.io, "Mix.md"))
+        assertEquals("Chemie/Säuren.fanote", f.store.readNote("Chemie/Säuren.md").path)
+        assertNull(convertedPathOf(f.io, "Nirgends.md"))
+    }
+
+    @Test
+    fun statisticsAndSearchReadTheEntriesWithoutThePdf() {
+        val f = fixture()
+        val parts = assertNotNull(readFanoteParts(f.io, "Skript.fanote"))
+        assertEquals(FanoteKind.PDF, parts.kind)
+        assertNotNull(parts.famd)
+        assertEquals(FanoteTestVault.pdfBytes.size.toLong(), parts.pdfSize)
+        assertNotNull(parts.pdfRange)
+        assertTrue(fanoteNoteText(f.io, "Chemie/Säuren.fanote")!!.contains("pH < 7"))
+        val entry = f.io.list("").first { it.path == "Skript.fanote" }
+        assertEquals(FanoteKind.PDF, fanoteKindOf(f.io, entry))
+        val sources = ch.fasrv.fanotes.desk.docSources(f.io.walkFiles())
+        assertTrue(sources.any { it.path == "Skript.fanote" && it.fanote })
+    }
+    /**
+     * Measurement (printed, see the PR): opening a PDF note with a 50 MB PDF as a working copy (hash of the archive,
+     * streamed extraction, the editor's read of the companion) and packing an edit. Heap growth stays small.
+     */
+    @Test
+    fun aFiftyMegabytePdfNoteOpensAndPacksWithoutAMemorySpike() {
+        val root = Files.createTempDirectory("fanote-50mb")
+        val chunk = ByteArray(1024 * 1024) { (it * 131 % 251).toByte() }.also { "%PDF-1.7\n".toByteArray().copyInto(it) }
+        java.io.FileOutputStream(root.resolve("Gross.pdf").toFile()).use { out -> repeat(50) { out.write(chunk) } }
+        Files.writeString(root.resolve("Gross.famd"), "Notiz\n")
+        val conversion = FanoteMigration(DirectoryVault(root), Files.createTempDirectory("mig").toFile(), FanoteTestVault.generator).run()
+        check(conversion.finished) { conversion.failed.toString() }
+        val f = fixture(root = root)
+        val runtime = Runtime.getRuntime()
+        System.gc()
+        val before = runtime.totalMemory() - runtime.freeMemory()
+        val openStart = System.nanoTime()
+        val note = f.store.readNote("Gross.fanote")
+        val openMs = (System.nanoTime() - openStart) / 1_000_000
+        val afterOpen = runtime.totalMemory() - runtime.freeMemory()
+        assertEquals(NoteKind.PDF, note.kind)
+        f.store.save(note, note.document, note.markdown + "neu", guardDisk = true)
+        val packStart = System.nanoTime()
+        assertIs<FanotePackResult.Written>(f.workspace.pack("Gross.fanote"))
+        val packMs = (System.nanoTime() - packStart) / 1_000_000
+        val afterPack = runtime.totalMemory() - runtime.freeMemory()
+        val growth = maxOf(afterOpen, afterPack) - before
+        println("FANOTE-MEASURE 50MB pdf note working copy: open=${openMs} ms, pack=${packMs} ms, heap growth=${growth / 1024} KiB, archive=${Files.size(root.resolve("Gross.fanote"))} B")
+        assertTrue(growth < 32L * 1024 * 1024, "heap grew by $growth bytes")
+        root.toFile().deleteRecursively()
+    }
+}

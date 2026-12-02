@@ -6577,5 +6577,18 @@
   "Zweites Stück": "Second piece",
   "Zwischen hell und dunkel wechseln": "Switch between light and dark",
   "Zwischenablage": "Clipboard",
-  "Zwischenüberschrift": "Subheading"
+  "Zwischenüberschrift": "Subheading",
+  "Notizformat": "Note format",
+  "Neues Notizformat (.fanote)": "New note format (.fanote)",
+  "Jede Notiz wird eine Datei mit Text, Handschrift, PDF und Bildern. Vorher wird alles gesichert; die Umwandlung lässt sich rückgängig machen.": "Every note becomes one file with its text, handwriting, PDF and pictures. Everything is backed up first; the conversion can be undone.",
+  "Aus: .fanote-Notizen lassen sich ansehen, aber nicht bearbeiten.": "Off: .fanote notes can be viewed but not edited.",
+  "Alle Notizen verwenden das neue Format.": "All notes use the new format.",
+  "Der Sync-Server lässt die Umwandlung noch nicht zu.": "The sync server does not allow the conversion yet.",
+  "Warten auf Geräte, die noch aktualisiert oder abgemeldet werden müssen:": "Waiting for devices that still need an update or to be signed out:",
+  "Ein anderes Gerät wandelt die Notizen gerade um.": "Another device is converting the notes right now.",
+  "Einige Notizen konnten nicht umgewandelt werden; sie bleiben im alten Format:": "Some notes could not be converted; they stay in the old format:",
+  "Die Umwandlung wurde unterbrochen und läuft beim nächsten Start weiter.": "The conversion was interrupted and continues at the next start.",
+  "Notizen im neuen Format (.fanote) lassen sich erst bearbeiten, wenn unter Einstellungen → Konto & Sync „Neues Notizformat“ eingeschaltet ist.": "Notes in the new format (.fanote) can be edited once “New note format” is on under Settings → Account & Sync.",
+  "Bitte FaNotes aktualisieren: Dieses Konto verwendet das neue Notizformat (.fanote). Die Notizen auf diesem Gerät bleiben unverändert.": "Please update FaNotes: this account uses the new note format (.fanote). The notes on this device stay unchanged.",
+  "Diese Notiz wurde mit einer neueren FaNotes-Version erstellt. Bitte aktualisiere FaNotes, um sie zu öffnen.": "This note was made with a newer FaNotes version. Please update FaNotes to open it."
 }

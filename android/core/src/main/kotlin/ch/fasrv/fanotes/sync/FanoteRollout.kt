@@ -1,0 +1,131 @@
+package ch.fasrv.fanotes.sync
+
+import ch.fasrv.fanotes.vault.FanoteLease
+import ch.fasrv.fanotes.vault.FanoteMigration
+import ch.fasrv.fanotes.vault.MigrationReport
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+
+/** What the conversion of this device's vault is doing (shown in the settings). */
+sealed class FanoteRolloutStatus {
+    /** The `.fanote` flag of this device is off: nothing is converted. */
+    object FlagOff : FanoteRolloutStatus()
+
+    /** The server does not allow conversions yet (its switch is off) or nothing is to be done now. */
+    data class Waiting(val state: String) : FanoteRolloutStatus()
+
+    /** Devices that still have to be updated (or removed) before the account can convert. */
+    data class Blocked(val devices: List<FanoteBlockingDevice>) : FanoteRolloutStatus()
+
+    /** Another device converts the account right now. */
+    data class OtherLeader(val state: String) : FanoteRolloutStatus()
+
+    /** A conversion ran on this device. */
+    data class Ran(val report: MigrationReport, val state: String) : FanoteRolloutStatus()
+
+    /** The server refused a step, or it could not be reached; the journal resumes the conversion next time. */
+    data class Stopped(val reason: String) : FanoteRolloutStatus()
+}
+
+/**
+ * The part of FANOTE-SERVER-API.md 4 a capable Android device plays. Every call of [step] looks at the account's
+ * state once and does what is due:
+ *
+ * - no sync account (a local vault): the vault converts at once (owner decision 8);
+ * - `none`/`pending`, ready: this device claims the lease and leads; not ready: the blocking devices are reported;
+ * - `leader-leased`/`converting` led by this device, or with an expired lease: it (re)claims and continues from the
+ *   journal (handover, 11.3.6);
+ * - `converted`: notes that are still legacy here (written offline) are converted (stragglers, 11.4);
+ * - `reverting` and everything else: nothing.
+ *
+ * The leader runs one full sync cycle first, reports `progress {0, N}` before the first archive is written, then
+ * `progress` with every batch (which renews the lease), syncs again and sends `done`. A lost lease stops the
+ * conversion between two notes; the journal makes the next leader's run continue idempotently.
+ */
+class FanoteRollout(
+    private val api: SyncApi?,
+    private val session: suspend () -> SyncSession?,
+    private val migration: (FanoteLease?) -> FanoteMigration,
+    private val syncCycle: suspend () -> Unit,
+    private val flag: () -> Boolean,
+) {
+    suspend fun step(): FanoteRolloutStatus {
+        if (!flag()) return FanoteRolloutStatus.FlagOff
+        val api = api
+        val active = session()
+        if (api == null || active == null) return FanoteRolloutStatus.Ran(migration(null).run(), "local")
+        val state = api.fanoteState(active)
+        return when (state.state) {
+            "none", "pending" -> when {
+                !state.enabled -> FanoteRolloutStatus.Waiting(state.state)
+                !state.ready -> FanoteRolloutStatus.Blocked(state.blocking)
+                else -> claimAndLead(api, active)
+            }
+            "leader-leased", "converting" ->
+                if (state.youAreLeader || !state.leaseActive) claimAndLead(api, active) else FanoteRolloutStatus.OtherLeader(state.state)
+            "converted" -> {
+                // Stragglers: legacy notes written here while offline. Sync first, so nothing another device converted
+                // is converted twice.
+                syncCycle()
+                val report = migration(null).run()
+                if (report.converted > 0) syncCycle()
+                FanoteRolloutStatus.Ran(report, state.state)
+            }
+            else -> FanoteRolloutStatus.Waiting(state.state)
+        }
+    }
+
+    private suspend fun claimAndLead(api: SyncApi, active: SyncSession): FanoteRolloutStatus {
+        val claimed = api.fanoteStep(active, "claim")
+        if (claimed !is FanoteStepResult.Ok || !claimed.state.youAreLeader) {
+            val refused = claimed as? FanoteStepResult.Refused
+            if (refused?.reason == "not-ready") return FanoteRolloutStatus.Blocked(refused.state?.blocking.orEmpty())
+            return FanoteRolloutStatus.Stopped(refused?.reason ?: "not-leader")
+        }
+        if (claimed.state.state == "converted") return FanoteRolloutStatus.Waiting("converted")
+        // Old clients are refused from the claim on: one full cycle brings everything they sent before (11.3.1).
+        syncCycle()
+        val lostFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val lease = object : FanoteLease {
+            override fun renew(done: Int, total: Int): Boolean {
+                val result = runCatching { runBlocking { api.fanoteProgress(active, done, total) } }.getOrNull()
+                if (result is FanoteStepResult.Refused) lostFlag.set(true)
+                return !lostFlag.get()
+            }
+        }
+        val conversion = migration(lease)
+        val journal = conversion.prepare()
+        val total = journal.items.size
+        // The server learns the size before the first archive is written (this also moves it to `converting`).
+        val started = api.fanoteProgress(active, journal.items.count { it.state == ch.fasrv.fanotes.vault.MigrationItemState.REMOVED }, total)
+        if (started !is FanoteStepResult.Ok) return FanoteRolloutStatus.Stopped((started as FanoteStepResult.Refused).reason)
+        val report = coroutineScope {
+            // The lease is renewed on its own clock too: one big note must not let it run out (heartbeat every leaseMs/3).
+            val beat = launch {
+                while (isActive && !lostFlag.get()) {
+                    delay((claimed.state.leaseMs / 3).coerceIn(10_000L, 300_000L))
+                    val result = runCatching { api.fanoteStep(active, "heartbeat") }.getOrNull()
+                    if (result is FanoteStepResult.Refused) lostFlag.set(true)
+                }
+            }
+            try {
+                withContext(Dispatchers.IO) { conversion.run { !lostFlag.get() } }
+            } finally {
+                beat.cancel()
+            }
+        }
+        if (!report.finished) return FanoteRolloutStatus.Stopped(if (lostFlag.get()) "lease-lost" else "unfinished")
+        api.fanoteProgress(active, total, total)
+        // Everything converted goes up before the account is marked converted.
+        syncCycle()
+        return when (val done = api.fanoteStep(active, "done")) {
+            is FanoteStepResult.Ok -> FanoteRolloutStatus.Ran(report, done.state.state)
+            is FanoteStepResult.Refused -> FanoteRolloutStatus.Stopped(done.reason)
+        }
+    }
+}

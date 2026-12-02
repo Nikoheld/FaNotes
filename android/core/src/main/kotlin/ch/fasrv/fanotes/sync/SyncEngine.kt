@@ -49,6 +49,24 @@ const val TRANSIENT_VISIBLE_FAILURES = 3
 const val TRANSIENT_VISIBLE_AFTER_MS = 120_000L
 val TRANSIENT_RETRY_BACKOFF_MS = listOf(5_000L, 15_000L, 45_000L)
 const val MAX_FILE_BYTES = 100L * 1024L * 1024L
+
+/**
+ * The per-file limit in force: the server's `usage.maxFileBytes` once `GET /account` sent it (256 MiB since the
+ * `.fanote` server release), [MAX_FILE_BYTES] before. Also bounds a download's body.
+ */
+@Volatile
+var syncMaxFileBytes: Long = MAX_FILE_BYTES
+    private set
+
+/** What encryption adds to a file; the server's `maxFileBytes` counts the ciphertext (FANOTE-SERVER-API.md 2). */
+const val SYNC_ENCRYPTION_OVERHEAD_BYTES = 28L
+
+internal fun adoptServerFileLimit(limit: Long?) {
+    if (limit != null && limit > SYNC_ENCRYPTION_OVERHEAD_BYTES) syncMaxFileBytes = minOf(limit - SYNC_ENCRYPTION_OVERHEAD_BYTES, 1024L * 1024 * 1024)
+}
+
+/** How often a cycle asks `GET /account` for the limit and the `.fanote` state. */
+private const val ACCOUNT_REFRESH_MS = 60L * 60_000L
 private const val MAX_LOG = 120
 
 enum class SyncStatus { UNAVAILABLE, SIGNED_OUT, IDLE, SYNCING, OFFLINE, ERROR, PAUSED }
@@ -522,6 +540,7 @@ class SyncEngine(
         val active = session ?: return@onEngine null
         try {
             val info = api.account(active)
+            adoptServerFileLimit(info.maxFileBytes)
             publish(state.value.copy(info = info))
             info
         } catch (error: SyncApiError) {
@@ -648,8 +667,30 @@ class SyncEngine(
         }
     }
 
+    private var accountCheckedAt = 0L
+
+    /** The server's file limit and `.fanote` state, at most hourly; a failure here never fails the cycle. */
+    private suspend fun refreshLimits() {
+        val active = session ?: return
+        val now = options.now()
+        if (now - accountCheckedAt < ACCOUNT_REFRESH_MS && accountCheckedAt != 0L) return
+        accountCheckedAt = now
+        try {
+            val info = api.account(active)
+            adoptServerFileLimit(info.maxFileBytes)
+            publish(state.value.copy(info = info))
+        } catch (error: SyncApiError) {
+            if (error.unauthorized || error.upgradeRequired) throw error
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Keep the last known limit.
+        }
+    }
+
     private suspend fun runCycleBody(reason: String, manual: Boolean) {
         try {
+            refreshLimits()
             var conflicts = pull()
             checkStop()
             val pushed = push()
@@ -720,6 +761,17 @@ class SyncEngine(
      */
     private fun handleCycleFailure(error: Exception, reason: String, manual: Boolean) {
         val api = error as? SyncApiError
+        if (api?.upgradeRequired == true) {
+            // The account converted to .fanote and this client is not allowed to sync it: say so plainly, keep the
+            // local files, and only look again at the normal pace (FANOTE_FORMAT.md 11.2).
+            failureStreak = 0
+            failingSince = 0L
+            diagnostic("sync cycle failed trigger=${safeLogToken(reason)} status=426 rejected=${api.reason?.let(::safeLogToken) ?: "none"}")
+            publish(state.value.copy(status = SyncStatus.ERROR, error = SYNC_UPGRADE_REQUIRED_MESSAGE, progress = null))
+            log("error", SYNC_UPGRADE_REQUIRED_MESSAGE)
+            schedule(AUTO_INTERVAL_MS)
+            return
+        }
         val offline = api?.offline == true
         val transient = api?.transient == true || isNetworkCause(error)
         val now = options.now()
@@ -1020,7 +1072,7 @@ class SyncEngine(
         } catch (error: SyncApiError) {
             // Sign-in, network, rate-limit, and server errors concern the whole cycle. Anything
             // else (a blob the server no longer has) concerns this file only.
-            if (error.unauthorized || error.transient) throw error
+            if (error.unauthorized || error.transient || error.upgradeRequired) throw error
             throw RemoteEntryUnusable("download", path)
         }
         when (val download = response) {
@@ -1050,9 +1102,12 @@ class SyncEngine(
                 // Finish all fallible document transforms before replacing the last good file.
                 val storedIdentity = if (body === plain) plainIdentity else remoteIdentity(path, body, "stored")
                 val storedKind = if (body === plain) remoteKind else noteSyncKind(path, body)
-                val mergedHomework = if (path == HOMEWORK_NOTE_PATH && local != null && changedLocal != null &&
+                val mergedHomework = if (ch.fasrv.fanotes.vault.isManagedNotePath(path, HOMEWORK_NOTE_PATH) && local != null && changedLocal != null &&
                     local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT
-                ) mergeHomeworkMarkdownBytes(local.bytes, plain) else null
+                ) {
+                    if (ch.fasrv.fanotes.vault.isFanotePath(path)) ch.fasrv.fanotes.desk.mergeHomeworkFanoteBytes(local.bytes, plain, options.now())
+                    else mergeHomeworkMarkdownBytes(local.bytes, plain)
+                } else null
                 if (mergedHomework != null) {
                     // Task-by-task merge instead of a conflict copy. The base is the remote revision, so the next push uploads the merge.
                     log("info", "“$path” was merged task by task.")
@@ -1149,7 +1204,7 @@ class SyncEngine(
         // Deletes the user asked for before this scan. One marked while the push runs waits for the next cycle.
         val consideredDeletes = table.pendingDeletes.toSet()
         val changed = entries.filter { entry ->
-            if (entry.size > MAX_FILE_BYTES || pathBusy(entry.path)) return@filter false
+            if (entry.size > syncMaxFileBytes || pathBusy(entry.path)) return@filter false
             val base = table.files[entry.path]
             base == null || base.size != entry.size || base.mtimeMs != entry.mtimeMs || entry.mtimeMs == 0L || base.sha256.isEmpty()
         }

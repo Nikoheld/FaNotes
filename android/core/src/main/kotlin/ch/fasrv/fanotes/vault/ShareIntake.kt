@@ -10,7 +10,10 @@ package ch.fasrv.fanotes.vault
  *
  * Pure rules only; the app reads the content URIs.
  */
-enum class IncomingKind { PDF, IMAGE, MARKDOWN, UNSUPPORTED }
+enum class IncomingKind { PDF, IMAGE, MARKDOWN, FANOTE, UNSUPPORTED }
+
+/** The MIME type of a `.fanote` (FANOTE_FORMAT.md 5). */
+const val FANOTE_MIME = "application/vnd.fasrv.fanote+zip"
 
 /** Largest file taken in. School PDFs are big, but a share must not exhaust the heap (`largeHeap` is ~512 MB). */
 const val INCOMING_MAX_BYTES = 160L * 1024 * 1024
@@ -26,7 +29,7 @@ const val INCOMING_MAX_TOTAL_BYTES = 200L * 1024 * 1024
 
 /** The size limit of one incoming file by kind. */
 fun incomingMaxBytes(kind: IncomingKind): Long = when (kind) {
-    IncomingKind.PDF -> INCOMING_MAX_BYTES
+    IncomingKind.PDF, IncomingKind.FANOTE -> INCOMING_MAX_BYTES
     IncomingKind.IMAGE -> INCOMING_MAX_IMAGE_BYTES
     IncomingKind.MARKDOWN -> INCOMING_MAX_TEXT_BYTES
     IncomingKind.UNSUPPORTED -> INCOMING_MAX_TEXT_BYTES
@@ -42,6 +45,7 @@ fun incomingKind(name: String?, mime: String?): IncomingKind {
     val type = mime.orEmpty().lowercase().substringBefore(';').trim()
     val extension = name.orEmpty().substringAfterLast('.', "").lowercase()
     return when {
+        type == FANOTE_MIME || extension == "fanote" -> IncomingKind.FANOTE
         type == "application/pdf" || extension == "pdf" -> IncomingKind.PDF
         type.startsWith("image/") || extension in IMAGE_EXTENSIONS -> IncomingKind.IMAGE
         type == "text/markdown" || type == "text/x-markdown" || extension in MARKDOWN_EXTENSIONS -> IncomingKind.MARKDOWN
@@ -62,7 +66,7 @@ fun incomingFileName(displayName: String?, mime: String?, kind: IncomingKind, in
     val fallback = when (kind) {
         IncomingKind.PDF -> "Geteiltes PDF"
         IncomingKind.IMAGE -> "Geteiltes Bild"
-        IncomingKind.MARKDOWN -> "Geteilte Notiz"
+        IncomingKind.MARKDOWN, IncomingKind.FANOTE -> "Geteilte Notiz"
         IncomingKind.UNSUPPORTED -> "Geteilte Datei"
     }.let { if (index > 0) "$it ${index + 1}" else it }
     val stem = leaf.substringBeforeLast('.', leaf).trim().ifEmpty { fallback }
@@ -71,6 +75,7 @@ fun incomingFileName(displayName: String?, mime: String?, kind: IncomingKind, in
         IncomingKind.PDF -> "pdf"
         IncomingKind.IMAGE -> current.takeIf { it in IMAGE_EXTENSIONS } ?: imageExtension(mime)
         IncomingKind.MARKDOWN -> "md"
+        IncomingKind.FANOTE -> "fanote"
         IncomingKind.UNSUPPORTED -> current.ifEmpty { "bin" }
     }
     return "$stem.$extension"
