@@ -99,6 +99,44 @@ fun StatsScreen(model: CompanionModel) {
         section("changed", t(R.string.stats_changed)) { ChangedSection(result.gradeChanges) }
         section("exams", t(R.string.stats_exam_load)) { ExamLoadSection(result.examLoad) }
         section("absences", t(R.string.absences)) { AbsenceSection(result.absences) }
+        // FaNotes: the time notes were open, on every device of the account (AccountStats.kt).
+        if (model.notesAccount) section("study", t(R.string.stats_study_time)) { StudyTimeSection(model) }
+    }
+}
+
+/** Per subject (top folder) with the numbers no longer kept per note; the desktop and tablet group the same way. */
+internal fun studyTimeBySubject(totals: ch.fasrv.fanotes.desk.AccountTotals): List<Pair<String, Long>> {
+    val rows = LinkedHashMap<String, Long>()
+    for ((path, counters) in totals.notes) if (counters[0] > 0) rows[ch.fasrv.fanotes.desk.subjectOfPath(path)] = (rows[ch.fasrv.fanotes.desk.subjectOfPath(path)] ?: 0L) + counters[0]
+    for ((subject, counters) in totals.other) if (counters[0] > 0) rows[subject] = (rows[subject] ?: 0L) + counters[0]
+    return rows.entries.sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key }).map { it.key to it.value }
+}
+
+@Composable
+private fun StudyTimeSection(model: CompanionModel) {
+    val thisDevice = model.statsThisDevice
+    val totals by produceState<ch.fasrv.fanotes.desk.AccountTotals?>(null, thisDevice) { value = model.accountTotals(thisDevice) }
+    Column {
+        Row(Modifier.padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !thisDevice, onClick = { model.statsThisDevice = false }, label = { Text(t(R.string.stats_all_devices)) })
+            FilterChip(selected = thisDevice, onClick = { model.statsThisDevice = true }, label = { Text(t(R.string.stats_this_device)) })
+        }
+        val result = totals
+        when {
+            result == null -> LoadingState()
+            result.dwellMs <= 0 -> EmptyLine(t(R.string.stats_time_none))
+            else -> {
+                val subjects = studyTimeBySubject(result).take(6)
+                val peak = subjects.firstOrNull()?.second?.coerceAtLeast(1) ?: 1
+                StatList(
+                    listOf<@Composable () -> Unit>(
+                        { StatRow(t(R.string.stats_time_total), if (thisDevice) "" else tp(R.plurals.stats_synced_devices, result.devices, result.devices), ch.fasrv.fanotes.desk.formatStudyDuration(result.dwellMs)) },
+                    ) + subjects.map { (subject, ms) ->
+                        @Composable { StatRow(if (subject == "Eingang") t(R.string.stats_inbox) else subject, trailing = ch.fasrv.fanotes.desk.formatStudyDuration(ms), bar = ms.toFloat() / peak) }
+                    },
+                )
+            }
+        }
     }
 }
 

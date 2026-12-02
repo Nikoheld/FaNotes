@@ -4,6 +4,7 @@ import { parsePageStats, type PageStats } from './pageStats'
 import { parseStoredCards } from './flashcards'
 import { HOMEWORK_NOTE_PATH, loadHomeworkMarkdown, type HomeworkTask } from './homeworkStore'
 import { sanitizeProgress } from '../writing/model/progress'
+import { mergeAccountStats, type AccountStatsDoc, type AccountTotals } from './accountStats'
 import {
   aggregateVault,
   countWords,
@@ -22,7 +23,12 @@ export type StatsHost = {
   listNoteHistory?: (path: string) => Promise<Array<{ createdAt: string }>>
   storyList?: (path: string) => Promise<string[]>
   storyRead?: (path: string) => Promise<string | null>
+  /** The account statistics files of the vault (this device's with its unsaved activity). Absent: per-note page stats. */
+  accountStats?: () => Promise<{ docs: AccountStatsDoc[]; device: string } | null>
 }
+
+/** 'all': the sum over every device of the account; 'device': only what this device recorded. */
+export type StatsScope = 'all' | 'device'
 
 export type StatsProgress = { phase: 'tree' | 'notes' | 'history' | 'stories' | 'done'; done: number; total: number }
 
@@ -105,7 +111,18 @@ export const factsFromNote = (content: string, now: Date, pageStats?: PageStats 
  * then again as note contents arrive, so the page fills in while it works.
  * Aborting stops all further reads. Nothing is sent anywhere.
  */
-export const loadVaultStats = async (host: StatsHost, signal: AbortSignal, onUpdate: (stats: VaultStats, progress: StatsProgress) => void, options: { force?: boolean; now?: Date } = {}) => {
+/** The account totals for the page, or null when the host keeps no account statistics. */
+export const loadAccountTotals = async (host: StatsHost, files: ReadonlyArray<{ path: string }>, scope: StatsScope = 'all'): Promise<AccountTotals | null> => {
+  if (!host.accountStats) return null
+  let loaded: Awaited<ReturnType<NonNullable<StatsHost['accountStats']>>> = null
+  try { loaded = await host.accountStats() } catch { return null }
+  if (!loaded) return null
+  const known = new Set(files.map((file) => file.path))
+  const docs = scope === 'device' ? loaded.docs.filter((doc) => doc.device === loaded!.device) : loaded.docs
+  return mergeAccountStats(docs, { exists: (path) => known.has(path) })
+}
+
+export const loadVaultStats = async (host: StatsHost, signal: AbortSignal, onUpdate: (stats: VaultStats, progress: StatsProgress) => void, options: { force?: boolean; now?: Date; scope?: StatsScope } = {}) => {
   if (options.force) { factCache.clear(); statsCache.clear(); historyCache.clear(); storyCache.clear() }
   // Injectable so checks do not depend on the day they run.
   const now = options.now ?? new Date()
@@ -116,13 +133,15 @@ export const loadVaultStats = async (host: StatsHost, signal: AbortSignal, onUpd
   const history: Record<string, string[]> = {}
   const stories: Record<string, Record<string, number>> = {}
   let homework: HomeworkTask[] | null = null
+  const account = await loadAccountTotals(host, files, options.scope)
+  if (signal.aborted) return
   let lastEmit = 0
   let emitGapMs = EMIT_MIN_MS
   const emit = (progress: StatsProgress, force = false) => {
     if (signal.aborted) return
     const at = performance.now()
     if (!force && at - lastEmit < emitGapMs) return
-    const result = aggregateVault({ tree, facts, history, stories, homework, now }) as VaultStats
+    const result = aggregateVault({ tree, facts, history, stories, homework, account, now }) as VaultStats
     const finished = performance.now()
     emitGapMs = Math.max(EMIT_MIN_MS, (finished - at) * EMIT_DUTY)
     lastEmit = finished

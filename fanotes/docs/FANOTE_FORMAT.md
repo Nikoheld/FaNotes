@@ -238,7 +238,8 @@ Consequences:
 - **Links to `Name.md` resolve to `Name.fanote`** without any rewrite, because `Name.md` is the logical path.
 - The desktop resolves a logical path to the working copy (7.1) when no legacy file of that name exists; a real
   legacy file always wins its own path. If both a legacy `A/X.md` and a markdown `A/X.fanote` exist (a straggler,
-  11.4), the tree shows the archive as `A/X (FaNote).md` until the straggler is converted.
+  11.4), the tree shows the legacy note as `A/X.md` and the archive under its own name `A/X.fanote` (extension
+  `fanote`, opened like any note) until the straggler is converted.
 - Sync, conflict copies, trash and the file system see the real `.fanote` path. A conflict copy
   `A/X (Konflikt …).fanote` has the logical path `A/X (Konflikt …).md`.
 - Android, Kanti+ and the web apps use the same rule, so synced path-keyed records stay valid across clients.
@@ -422,12 +423,19 @@ with `source` = contentHash: it is accurate for what can be shown.
 
 ### 6.2 When it is regenerated
 
-- **Desktop:**
-  - when the note is closed, if `preview.source != contentHash`, with a 10 s budget before the pack (else pack with
-    the old preview and render again later);
-  - in the background for notes idle ≥ 5 minutes whose preview is stale, at most once per 5 minutes per note;
-  - on explicit export (which also refreshes it);
-  - on quit, only if time remains (7.3).
+- **Desktop** (implemented in phase 2: `electron/fanote-sessions.cjs` `refreshPreview`, `src/lib/fanotePreview.ts`):
+  - while a working copy is open and clean, its preview is stale and it has been idle ≥ 5 minutes, at most once per
+    5 minutes per note. The main process asks the renderer for exactly that `contentHash` and packs the answer only
+    if the content is still the same;
+  - unmarked PDF notes (no ink, text boxes, highlights, body text or side pages): the preview is `document.pdf`
+    itself, made by the main process without the renderer;
+  - text notes without handwriting or worksheet markers: rendered headless from `note.md` with `exportTextNote`
+    (default export options), whether or not the note is on screen;
+  - handwriting notes and marked PDF notes: rendered with the export dialog's code path, only while the note is the
+    active one and the window is unfocused or hidden, so the export never disturbs the view;
+  - closing a note, quit and suspend pack without waiting for a preview: a note closed with a stale preview gets a
+    fresh one the next time it is open and idle;
+  - new notes and conversions start with the placeholder preview (`source` = 64 zeros, stale).
   - **Never when `contentHash` is unchanged**: renderers are not byte-stable (dates, IDs), and a re-render of
     unchanged content would cause an upload.
 - **Android tablet and Kanti+:**
@@ -454,19 +462,31 @@ appears only in archives from a platform that has never been able to render one.
 
 ### 7.1 Desktop (Electron)
 
-- **Working copy.** Opening a `.fanote` creates a session in `<userData>/fanote-work/<vaultKey>/<sessionId>/`:
-  - the extracted entries; big **stored** entries (`document.pdf`, pictures) are not copied but read in place from
-    the archive by offset, since stored data is the file's bytes;
-  - `base/`: the small entries as opened, the merge base for 7.5;
-  - `session.json`: `{ path, archiveSha256, baseContentHash, openedAt, dirty, lastEditAt, lastPackAt }`.
+- **Working copy** (`electron/fanote-sessions.cjs`). Opening a `.fanote` creates a session in
+  `<userData>/fanote-work/<sha1(vault root)[:16]>/<sha1(archive path)[:24]>/`:
+  - `entries/`: every entry, extracted (a 50 MB PDF note opens in about 0.6 s, so in-place reads were not needed);
+  - `base/`: the entries up to 8 MiB as last packed or loaded, the merge base for 7.5 (`baseEntries` keeps the
+    hashes of all of them);
+  - `session.json`: `{ v, archivePath, archiveSha256, baseEntries, manifest, fileState, dirty, openedAt, lastEditAt,
+    lastPackAt }`.
 
-  It lives outside the vault, so the vault watcher and sync never see half-written state.
-- **Path mapping.** Editors keep their IPC (`readFile`, `writeFile`, `readNoteCompanion`, `mutateFamdCompanion`,
-  `read/writePdfSidePages`, worksheets…). The main process maps the logical note path plus role to working-copy
-  files: text → `note.md`, companion → `note.famd`, side pages → `side-pages.famd`, worksheets → `pictures/`. The
-  renderer barely changes.
-- **Packing** writes the archive with the core library and replaces the file atomically (7.4). Then it calls
-  `syncEngine.notifyLocalChange()`, as a save does today.
+  It lives outside the vault, so the vault watcher and sync never see half-written state. At most 16 clean sessions
+  stay open; a clean session closes after 10 minutes without use.
+- **Path mapping** (`electron/fanote-mount.cjs`, `resolveVaultPath` in `main.cjs`). Editors keep their IPC
+  (`readFile`, `writeFile`, companions, `read/writePdfSidePages`, worksheets, story files…). When no plain file
+  holds a logical path, the main process maps it to the working-copy file of the archive (2.7): text → `note.md`,
+  companion → `note.famd`, side pages → `side-pages.famd`, `.fanotes/worksheets/<id>.*` of a worksheet the note
+  holds → `pictures/`, story files → the entries. Rename, move, trash, reveal and duplicate act on the archive file
+  after packing and closing its session. The tree lists archives under their logical names with `archivePath` set.
+  Every write into a working copy runs under the session lock and is announced to the renderer as a changed
+  logical path, as the watcher does for plain files.
+- **Packing** writes the archive with the core library and replaces the file atomically (7.4). Then the renderer is
+  told (`fanotes:fanote-archive-written`) and calls `syncEngine.notifyLocalChange()`, as a save does today. A watcher
+  event for an archive first reloads (clean) or marks for merge (dirty) its open session, then reaches the renderer
+  with the logical path.
+- **When the main process packs:** after the idle and continuous-editing intervals (7.3), before rename/move/trash,
+  on window close and every quit (`before-quit` holds the quit while packing), on system suspend, on vault switch.
+  Leftover working copies of a vault are recovered (7.5) 3 s after it opens, and before a session reopens.
 
 ### 7.2 Android tablet and Kanti+
 
@@ -504,9 +524,11 @@ re-uploads of large archives (risk 0.2).
 - **Verify.** Before the rename, the new archive is read back (`openFanote` + CRC of every entry). A writer bug
   cannot replace a good note with a bad one.
 - **Previous version.** The replaced archive goes to the local history
-  (`.fanotes/history/<sha1(path)>/<id>.fanote`, existing pruning policy) as a **thin snapshot**: every entry except
-  `document.pdf` and `preview.pdf`. `document.pdf` is included only when its hash changed. The index records the
-  document hash so a restore can re-attach it. History stays local (not synced), as today.
+  (`.fanotes/history/<sha1(archive path)>/<id>.fanote-snapshot`, the last 30, listed in `fanote-index.json`) as a
+  **thin snapshot**: every entry except `document.pdf` and `preview.pdf`. `document.pdf` is included only when its
+  hash changed. The index records the document hash so a restore can re-attach it; a pruned snapshot that is the
+  only one carrying a document still needed is kept. History stays local (not synced, unless the existing "sync
+  history" option is on), as today. Saves of the note text also keep recording the existing per-path text history.
 
 ### 7.5 Crash recovery and archive-level conflicts
 
@@ -587,17 +609,25 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
   - fingerprint: size + mtime of the `.fanote`, plus the `pdf-ocr`/`page-text` sidecars;
   - text from `note.md`/`note.famd` (prose, `searchTranscript`, text boxes), `side-pages.famd`, and the PDF text of
     `document.pdf` (read in place, it is stored).
-- **Keys.** Page stats, heading folds, paper view, reading spot, colors and subject books keep their path keys. The
-  path is now the `.fanote` path; the migration rewrites the synced ones and the device-local stores re-key on
-  first open.
+- **Keys.** Page stats, heading folds, paper view, reading spot, colors and subject books keep their path keys: the
+  logical path (2.7), so nothing is re-keyed.
+- **Desktop main search index** (phase 2): an archive is listed under its logical path; its text is read from
+  `note.md`/`note.famd` with positioned reads of just those entries (`fanote-store.cjs` `readFanoteEntries`), never
+  the PDF. Story archives are indexed per `.md` entry.
+- **OCR records** of a PDF inside an archive (`pdf-ocr`, `page-text`) use the PDF's size and a content stamp
+  (the first 48 bits of its SHA-256, `stableDocumentMtime`) instead of the file mtime, which changes on every open of
+  a working copy. The stamp is the same on every device.
+- **AI access (local MCP server):** lists and reads archives under their logical paths (text, handwriting, PDF
+  companions, stories, Hausaufgaben, Kalender) and never writes them; it refuses to create a plain file that would
+  hide an archive.
 - **Calendar.**
   - `notePath` values with legacy extensions resolve through the stem fallback and the alias map (2.3).
   - The migration leader also rewrites them in `Kalender.md`, the only synced data file that holds note paths.
   - Daily notes (`DeskVault.kt` requires `.md`) create `.fanote` after migration.
 - **Trash:** one file. The desktop's system trash and undo copy, and Android's `.fanotes/trash`, need nothing new.
   Worksheet pictures now go with the note instead of being orphaned.
-- **Office originals:** `findLinkedOfficePdf` also looks for `Stem (Word).fanote`; `officeSource` stays in the
-  famd payload.
+- **Office originals:** `findLinkedOfficePdf` also looks at PDF notes stored as archives (by their logical
+  `Stem (Word).pdf` names); `officeSource` stays in the famd payload.
 
 ---
 
@@ -803,3 +833,23 @@ bounded the same way; deflate is the line-by-line port.
 | 3 | write support: working copies, packing, preview, entry-wise merge, conflict copies, history snapshots; new notes as `.fanote` only once the account's state is `on`. **The first capable release ships phases 2 and 3 together, migration off** |
 | 4 | migration: gate, leader, backup, journal, stragglers, convert back, file associations, Android intent filters |
 | 5 | later: entry-level sync, streaming writer for huge archives |
+
+---
+
+## 15. Desktop feature flag (phase 2)
+
+Everything that changes what a desktop writes is behind the setting `experimentalFanoteFormat` (default **off**;
+Settings → Experimentell; `FANOTES_FANOTE_FORMAT=1` turns it on for one run). With it off:
+
+- no note is converted, new notes are plain files, and the sync capability header does not announce `fanote1`;
+- archives that are already in the vault (another device, a test, a double-clicked file) are still listed, opened,
+  edited, packed and synced, because refusing to edit an existing note would be worse.
+
+With it on, the conversion (11.3/11.4) runs for local vaults at the first start and for synced accounts under the
+leader lease, and new text notes are created as `.fanote`. Turning it off again stops new conversions; converted
+notes stay archives until "convert back" (11.5).
+
+Checks (`.github/workflows/fanote-desktop.yml`): `check-fanote-sessions.mjs --big` (working copies, crash and kill
+recovery, merges, conflict copies, 50 MB PDF timings), `check-fanote-readers.mjs` (ranged reads, AI access) and
+`check-fanote-desktop-app.mjs` (the real app under Xvfb with the flag on: tree, open/edit/pack, preview, search,
+stories, new notes, rename, reload on external change, quit and crash recovery).

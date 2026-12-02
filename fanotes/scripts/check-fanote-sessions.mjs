@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -45,6 +45,7 @@ const makeArchive = async (target, { kind = 'markdown', entries, preview = null 
 }
 const manager = (work, extra = {}) => new FanoteSessions({ workRoot: work, appVersion: 'test', deviceName: 'Testgerät', timings: { tickMs: 1_000_000 }, ...extra })
 const readArchive = async (file) => (await store.readFanoteFile(file)).archive
+const { FanoteVault } = require('../electron/fanote-mount.cjs')
 
 await test('open extracts every entry; an edit packs into a verified archive; unchanged content is not rewritten', async () => {
   const { vault, work } = await fresh()
@@ -279,6 +280,46 @@ await test('idle timer: a dirty session packs after the idle pause; close packs 
   assert.equal(await (await readArchive(file)).readText('note.md'), 'c')
   assert.equal(await fsp.lstat(session.directory).then(() => true, () => false), false)
   sessions.stop()
+})
+
+await test('vault mount: logical paths resolve into the working copy; sync hooks pack settled edits and reload pulled archives', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Bio', 'Zelle.fanote')
+  await fsp.mkdir(path.dirname(file), { recursive: true })
+  await makeArchive(file, { entries: { 'note.md': utf8('# Zelle\n') } })
+  let clock = 1_000_000
+  const mount = new FanoteVault({ userDataDir: work, appVersion: 'test', deviceName: () => 'Testgerät', now: () => clock, timings: { tickMs: 1_000_000 } })
+  const resolveArchive = async (relative) => {
+    const target = path.join(vault, ...relative.split('/'))
+    const info = await fsp.lstat(target)
+    if (!info.isFile()) throw Object.assign(new Error('not a file'), { code: 'ENOENT' })
+    return { root: vault, target, relativePath: relative }
+  }
+  const mapped = await mount.resolve('Bio/Zelle.md', resolveArchive)
+  assert.equal(mapped.entry, 'note.md')
+  assert.ok(mount.isWorkPath(mapped.target) && !mapped.target.startsWith(vault))
+  assert.equal(text(await fsp.readFile(mapped.target)), '# Zelle\n')
+  assert.equal(await mount.resolve('Bio/Zelle.pdf', resolveArchive).catch(() => null), null, 'a markdown archive is not a PDF note')
+  // An editor save: under the session lock, then marked dirty.
+  clock += 10
+  await mount.guardWrite(mapped.target, () => fsp.writeFile(mapped.target, '# Zelle\n\nKern\n'))
+  // Before a sync scan only settled edits are packed.
+  assert.deepEqual(await mount.packSettled(vault, 2_000), [])
+  assert.equal(await (await readArchive(file)).readText('note.md'), '# Zelle\n')
+  clock += 2_500
+  const settled = await mount.packSettled(vault, 2_000)
+  assert.equal(settled.length, 1)
+  assert.equal(await (await readArchive(file)).readText('note.md'), '# Zelle\n\nKern\n')
+  // The sync wrote a newer archive: the clean working copy reloads at once.
+  await new Promise((resolve) => setTimeout(resolve, 20))
+  await makeArchive(file, { entries: { 'note.md': utf8('# Zelle\n\nKern und Membran\n') } })
+  assert.equal((await mount.archiveChanged(vault, file)).action, 'reloaded')
+  assert.equal(text(await fsp.readFile(mapped.target)), '# Zelle\n\nKern und Membran\n')
+  // The sync removed it: the clean session closes; nothing is written back.
+  await fsp.rm(file)
+  assert.equal((await mount.archiveChanged(vault, file)).action, 'closed')
+  assert.equal(existsSync(file), false)
+  mount.stop()
 })
 
 await test('hostile archive: a zip-slip entry never leaves the working copy', async () => {

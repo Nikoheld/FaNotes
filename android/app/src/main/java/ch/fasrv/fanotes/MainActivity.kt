@@ -477,10 +477,12 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // The task timer counts the time the app was away (up to its limit) and stops when it was gone for longer.
         model.flushStudyTimer()
+        model.resumeAccountStats()
     }
 
     override fun onPause() {
         model.flushStudyTimer()
+        model.pauseAccountStats()
         model.saveInBackground()
         super.onPause()
     }
