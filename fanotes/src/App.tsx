@@ -79,7 +79,7 @@ import type { DrawingBoardHandle, DrawingSavePayload, InkActivity } from './comp
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { MoveToDialog } from './components/MoveToDialog'
 import { QuickCaptureDialog } from './components/QuickCaptureDialog'
-import { appendCapture, formatCaptureEntry, moveTargets, tagCounts } from './lib/organise'
+import { appendCapture, formatCaptureEntry, moveTargets } from './lib/organise'
 import { ExternalChangeBanner } from './components/ExternalChangeBanner'
 import { FolderPathDialog } from './components/FolderPathDialog'
 import { FANOTES_DRAG_TYPE, FileTree } from './components/FileTree'
@@ -350,7 +350,7 @@ import { SafeBoundary } from './components/SafeBoundary'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
 import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
-import { applyNoteTags, collectVaultTags, filterTreeByTag, isSystemNote, parseNoteTags } from './lib/noteTags'
+import { applyNoteTags, filterTreeByTag, isSystemNote, parseNoteTags, tagFromSearchQuery } from './lib/noteTags'
 import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
@@ -1031,7 +1031,6 @@ export default function App({ startupBootstrap }: AppProps) {
   } | null>(null)
   const [remoteSupportSession, setRemoteSupportSession] = useState<RemoteSupportSession | null>(null)
   const [revealPath, setRevealPath] = useState<string | null>(null)
-  const [tagFilter, setTagFilter] = useState<string | null>(null)
   const [tagIndex, setTagIndex] = useState<Record<string, string[]>>({})
   const [notePaperByPath, setNotePaperByPath] = useState<Record<string, PaperStyle>>({})
   const [noteLinks, setNoteLinks] = useState<NoteLinkRecord[]>([])
@@ -1544,6 +1543,15 @@ export default function App({ startupBootstrap }: AppProps) {
   // A paused tab (file deleted or changed outside) is not saved, whatever the last write said.
   const shownSaveState: SaveState = activeHeld ? 'error' : saveState
   const counts = useMemo(() => countEntries(tree), [tree])
+  // A sidebar search of exactly `#tag` filters the tree to the notes with that tag (no chip strip in the sidebar).
+  // It only acts as a filter when it names a tag the vault knows; a half-typed tag stays a normal search.
+  const knownTagSetRef = useRef(new Set<string>())
+  knownTagSetRef.current = useMemo(() => new Set(Object.values(tagIndex).flat()), [tagIndex])
+  const asTagFilter = (query: string) => { const tag = tagFromSearchQuery(query); return tag && knownTagSetRef.current.has(tag) ? tag : null }
+  const tagFilter = asTagFilter(searchQuery)
+  const clearTagFilterRef = useRef<() => void>(() => undefined)
+  clearTagFilterRef.current = () => setSearchQuery((current) => asTagFilter(current) ? '' : current)
+  const clearTagFilter = useCallback(() => clearTagFilterRef.current(), [])
   const visibleTree = useMemo(() => filterTreeByTag(tree, tagFilter, new Map(Object.entries(tagIndex))), [tagFilter, tagIndex, tree])
   // The tag index used to know only notes opened this session, so the sidebar chips and the filter missed most of the
   // vault. Read the other Markdown notes in the background (small batches, desktop only, capped); open notes stay fresher.
@@ -1579,14 +1587,6 @@ export default function App({ startupBootstrap }: AppProps) {
     const live = filePaths(tree)
     return Object.fromEntries(Object.entries(tagIndex).filter(([path]) => live.has(path)))
   }, [tagIndex, tree])
-  const knownTags = useMemo(() => {
-    const counts = tagCounts(liveTagIndex)
-    const order = new Map(counts.map((item, position) => [item.tag, position]))
-    // Most used tags first; the rest keeps whatever tags the vault index knows.
-    return collectVaultTags(Object.values(liveTagIndex).map((tags) => ({ content: tags.map((tag) => `#${tag}`).join(' ') })))
-      .sort((left, right) => (order.get(left) ?? 1e9) - (order.get(right) ?? 1e9))
-  }, [liveTagIndex])
-  const tagUseCount = useMemo(() => new Map(tagCounts(liveTagIndex).map((item) => [item.tag, item.count])), [liveTagIndex])
   // Whole-text tag parsing waits for a typing pause in huge notes (QA-006).
   const activeTagSource = useSettledValue(activeTab?.content ?? '', activeTab?.content.length ?? 0, activeTab?.path ?? '')
   const inspectorNotes = useMemo(() => tabs.map((tab) => ({ path: tab.path, content: tab.content })), [tabs])
@@ -4551,7 +4551,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (session !== vaultSessionGenerationRef.current) return
       vaultStructureRevisionRef.current += 1
       // An active tag filter hides folders without matching notes: the new folder must stay visible.
-      setTagFilter(null)
+      clearTagFilter()
       setRevealPath(created.relativePath)
       await refreshTree()
       if (startRename) setRenameRequest({ path: created.relativePath, token: Date.now() })
@@ -4574,7 +4574,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const created = await window.fanotes.duplicateFolder!(path)
       if (session !== vaultSessionGenerationRef.current) return
       vaultStructureRevisionRef.current += 1
-      setTagFilter(null)
+      clearTagFilter()
       setRevealPath(created.relativePath)
       await refreshTree()
       toast('Ordner dupliziert.', 'success')
@@ -6087,7 +6087,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const query = searchQuery.trim()
     const session = vaultSessionGenerationRef.current
     const requestId = ++searchRequestRef.current
-    if (query.length < 2) { setSearchHits([]); setSearchFailed(false); setSearchLoading(false); return }
+    if (query.length < 2 || tagFilter) { setSearchHits([]); setSearchFailed(false); setSearchLoading(false); return }
     setSearchLoading(true)
     const timer = window.setTimeout(() => {
       // The main-process index answers in milliseconds; a newer keystroke replaces this request there.
@@ -6109,7 +6109,7 @@ export default function App({ startupBootstrap }: AppProps) {
         })
     }, SEARCH_COALESCE_MS)
     return () => window.clearTimeout(timer)
-  }, [searchQuery])
+  }, [searchQuery, tagFilter])
 
   const setToolbarFullscreenMode = useCallback((on: boolean) => {
     const api = window.fanotes
@@ -8316,18 +8316,10 @@ export default function App({ startupBootstrap }: AppProps) {
             </div>
             <div className="sidebar-search" role="search" title="Notizen und Handschrift durchsuchen">
               <Search aria-hidden="true" size={14} />
-              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(true) }} onFocus={() => setSearchOpen(true)} />
+              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={() => setSearchOpen(!tagFilter)} />
               {searchQuery ? <button className="search-clear" type="button" aria-label="Suche leeren" title="Suche leeren" onMouseDown={(event) => event.preventDefault()} onClick={() => { setSearchQuery(''); setSearchHits([]); setSearchFailed(false) }}><X size={13} /></button> : null}
               <span className="sidebar-fold-slot" ref={setFoldSlot} />
             </div>
-            {knownTags.length > 0 && (
-              <div className="tag-filter" aria-label="Nach Schlagwort filtern">
-                {knownTags.map((tag) => (
-                  <button key={tag} type="button" className={tagFilter === tag ? 'is-active' : ''} title={uiText(`${tagUseCount.get(tag) ?? 0} Notizen mit #${tag}`, `${tagUseCount.get(tag) ?? 0} notes with #${tag}`)} onClick={() => setTagFilter((current) => current === tag ? null : tag)}>#{tag}<small>{tagUseCount.get(tag) ?? 0}</small></button>
-                ))}
-                {tagFilter && <button type="button" className="tag-filter-clear" onClick={() => setTagFilter(null)}>Filter aus</button>}
-              </div>
-            )}
             <SharedWithMePanel onReveal={setRevealPath} onOpen={(path) => { void openNote(path) }} toast={toast} />
             {isDesktopShell && (
               <SidebarQuickAccess

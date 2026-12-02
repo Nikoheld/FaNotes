@@ -1713,9 +1713,6 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .note-tags-popover .note-tags { flex-wrap: wrap; }
 .daily-nav button:hover { color: var(--text); border-color: var(--border-strong); }
 .note-tags input { width: 120px; height: 22px; padding: 0 7px; border: 1px dashed var(--border); border-radius: 999px; background: transparent; color: var(--text); font-size: 12px; }
-.tag-filter { display: flex; flex-wrap: wrap; gap: 5px; padding: 6px 10px 0; }
-.tag-filter > button { height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel); color: var(--text-muted); font-size: 12px; cursor: pointer; }
-.tag-filter > button.is-active { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: color-mix(in srgb, var(--accent) 14%, transparent); }
 @media print {
   html.is-printing .ribbon,
   html.is-printing .sidebar,
@@ -4197,7 +4194,6 @@ label.cal-icon { position: relative; }
 .cal-views button.is-active { background: var(--panel-active); color: var(--text); }
 .cal-primary { background: var(--text); color: var(--bg); border-color: var(--text); }
 .toast { border-radius: 8px; background: var(--panel-strong); box-shadow: var(--shadow); font-size: 13px; backdrop-filter: none; }
-.tag-filter > button.is-active { color: var(--text); border-color: var(--border-strong); background: var(--panel-active); }
 
 /* One dialog, button and type system across the desktop shell. */
 .confirm-dialog,

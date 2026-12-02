@@ -119,11 +119,21 @@ try {
   if (await diagnostics.isVisible().catch(() => false)) await diagnostics.click()
   const shot = async (name) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }) }
 
-  // Tag chips: most used first with counts.
-  await page.waitForSelector('.tag-filter button', { timeout: 20_000 })
-  await page.waitForFunction(() => /^#mathe\\s*2/u.test(document.querySelector('.tag-filter button')?.textContent ?? ''), null, { timeout: 20_000 }).catch(() => undefined)
-  const chips = await page.locator('.tag-filter button').allInnerTexts()
-  ok('tag chips are sorted by use and show counts', /^#mathe\s*2/u.test(chips[0] ?? '') && /^#test\s*1/u.test(chips[1] ?? ''), chips.join(' | '))
+  // No tag chip strip in the sidebar; `#tag` in the search filters the tree instead.
+  const rowNames = async () => (await page.locator('.file-tree__entry-button').allInnerTexts()).map((text) => text.trim())
+  ok('the sidebar has no tag chip strip', (await page.locator('.tag-filter').count()) === 0)
+  const search = page.getByRole('textbox', { name: 'Im ganzen Vault suchen' })
+  await search.fill('#tes')
+  await pause(1200)
+  const partial = await rowNames()
+  ok('a half-typed #tes keeps the tree (normal search)', partial.length >= 2 && partial.some((name) => /Beta/u.test(name)), partial.join(' | '))
+  await search.fill('#test')
+  await page.waitForFunction(() => document.querySelectorAll('.file-tree__entry-button').length > 0 && ![...document.querySelectorAll('.file-tree__entry-button')].some((el) => /Beta/u.test(el.textContent ?? '')), null, { timeout: 20_000 }).catch(() => undefined)
+  const filtered = await rowNames()
+  ok('#tag in the search filters the tree to the tagged notes', filtered.some((name) => /Alpha/u.test(name)) && !filtered.some((name) => /Beta/u.test(name)), filtered.join(' | '))
+  await page.locator('.search-clear').click()
+  await page.waitForFunction(() => [...document.querySelectorAll('.file-tree__entry-button')].some((el) => /Beta/u.test(el.textContent ?? '')), null, { timeout: 10_000 }).catch(() => undefined)
+  ok('clearing the search shows all notes again', (await rowNames()).some((name) => /Beta/u.test(name)))
 
   // Move to ... from the context menu.
   await page.locator('.file-tree__entry-button', { hasText: 'Alpha' }).first().click({ button: 'right' })

@@ -28,6 +28,8 @@ on:
       - 'fanotes/scripts/cross-client-sync-driver.mjs'
       - 'fanotes/src/lib/sync/**'
       - 'fanotes/src/lib/famd.ts'
+      # Golden .fanote vectors shared with the TypeScript core (FanoteVectorsTest).
+      - 'fanotes/scripts/fixtures/fanote/**'
       - 'fanotes/electron/sync.cjs'
       - 'fanotes-site/sync-api.mjs'
       - '.github/workflows/android-app.yml'

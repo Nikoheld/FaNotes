@@ -3,7 +3,7 @@
 // numbering.xml lists, tables, hyperlinks, embedded pictures and OMML equations.
 import JSZip from 'jszip'
 import type { Root, RootContent, PhrasingContent, TableRow, List, ListItem } from 'mdast'
-import { collectImageSources, parseNoteMarkdown } from './ast'
+import { collectImageSources, leadingTitleHeading, parseNoteMarkdown } from './ast'
 import { latexToOmml, latexToOmmlPara, M_NS } from './omml'
 import { parseSheetAlt } from './worksheetExport'
 import { prepareNoteMarkdown, resolveNoteImages } from './prepare'
@@ -26,7 +26,7 @@ const cleanText = (value: string) => value
   .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu, '�')
 const esc = (value: string) => cleanText(value).replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;').replace(/"/gu, '&quot;')
 
-type Marks = { b?: boolean; i?: boolean; s?: boolean; code?: boolean; link?: boolean; sup?: boolean }
+type Marks = { b?: boolean; i?: boolean; s?: boolean; code?: boolean; link?: boolean; sup?: boolean; sub?: boolean; u?: boolean; hl?: boolean }
 
 type Ctx = {
   source: string
@@ -37,7 +37,10 @@ type Ctx = {
   numbering: string[]
   nextNumId: number
   drawingId: number
+  /** Footnote definitions by identifier, and the Word footnote id each referenced one got (in reference order). */
   footnotes: Map<string, RootContent[]>
+  footnoteIds: Map<string, number>
+  footnoteXml: string[]
   contentTwips: number
   maxHeightTwips: number
 }
@@ -76,7 +79,10 @@ const rPr = (marks: Marks, extra = '') => {
     marks.i ? '<w:i/><w:iCs/>' : '',
     marks.s ? '<w:strike/>' : '',
     extra,
-    marks.sup ? '<w:vertAlign w:val="superscript"/>' : '',
+    // Schema order: highlight, then u, then vertAlign.
+    marks.hl ? '<w:highlight w:val="yellow"/>' : '',
+    marks.u && !marks.link ? '<w:u w:val="single"/>' : '',
+    marks.sup ? '<w:vertAlign w:val="superscript"/>' : marks.sub ? '<w:vertAlign w:val="subscript"/>' : '',
   ].join('')
   return parts ? `<w:rPr>${parts}</w:rPr>` : ''
 }
@@ -139,8 +145,35 @@ const imageXml = (ctx: Ctx, source: string, alt: string, maxWidthTwips: number) 
 
 const isSafeLink = (url: string) => /^(?:https?:\/\/|mailto:)/iu.test(url.trim())
 
+/** Inline HTML the note editor writes (Word-like formatting) and its Markdown meaning. */
+const INLINE_TAGS: Record<string, keyof Marks> = {
+  u: 'u', ins: 'u', mark: 'hl', sup: 'sup', sub: 'sub', b: 'b', strong: 'b', i: 'i', em: 'i', s: 's', del: 's', strike: 's', code: 'code', kbd: 'code',
+}
+
 function inlines(nodes: PhrasingContent[], ctx: Ctx, marks: Marks, maxWidth: number): string {
-  return nodes.map((node) => inline(node, ctx, marks, maxWidth)).join('')
+  // `<u>`, `<mark>`, `<sup>` ... arrive as separate opening and closing HTML nodes around their content.
+  let current = marks
+  const open: Array<{ tag: string; before: Marks }> = []
+  return nodes.map((node) => {
+    if (node.type === 'html') {
+      const tag = /^<(\/?)([a-z]+)\s*>$/iu.exec(node.value.trim())
+      const kind = tag ? INLINE_TAGS[tag[2].toLowerCase()] : undefined
+      if (tag && kind) {
+        if (!tag[1]) {
+          open.push({ tag: tag[2].toLowerCase(), before: current })
+          current = kind === 'sup' ? { ...current, sup: true, sub: false } : kind === 'sub' ? { ...current, sub: true, sup: false } : { ...current, [kind]: true }
+        } else {
+          const at = open.map((entry) => entry.tag).lastIndexOf(tag[2].toLowerCase())
+          if (at >= 0) {
+            current = open[at].before
+            open.length = at
+          }
+        }
+        return ''
+      }
+    }
+    return inline(node, ctx, current, maxWidth)
+  }).join('')
 }
 
 function inline(node: PhrasingContent, ctx: Ctx, marks: Marks, maxWidth: number): string {
@@ -163,7 +196,7 @@ function inline(node: PhrasingContent, ctx: Ctx, marks: Marks, maxWidth: number)
       return `<w:hyperlink r:id="${id}" w:history="1">${inlines(node.children, ctx, { ...marks, link: true }, maxWidth)}</w:hyperlink>`
     }
     case 'linkReference': return inlines(node.children, ctx, marks, maxWidth)
-    case 'footnoteReference': return textRuns(`[${node.identifier}]`, { ...marks, sup: true })
+    case 'footnoteReference': return footnoteReference(ctx, node.identifier, marks)
     case 'html': {
       if (/^<br\s*\/?>$/iu.test(node.value.trim())) return '<w:r><w:br/></w:r>'
       return ''
@@ -171,6 +204,49 @@ function inline(node: PhrasingContent, ctx: Ctx, marks: Marks, maxWidth: number)
     case 'imageReference': return textRuns(node.alt ?? '', marks)
     default: return ''
   }
+}
+
+const FOOTNOTE_REF = '<w:rStyle w:val="FootnoteReference"/>'
+
+/** A real Word footnote: the reference mark here, the text at the foot of the page (word/footnotes.xml). */
+function footnoteReference(ctx: Ctx, identifier: string, marks: Marks): string {
+  const key = identifier.toLowerCase()
+  const known = ctx.footnoteIds.get(key)
+  // Word gives every footnote one reference; a second reference to the same note repeats its number.
+  if (known) return `<w:r><w:rPr>${FOOTNOTE_REF}</w:rPr><w:t>${known}</w:t></w:r>`
+  const children = ctx.footnotes.get(key)
+  if (!children) return textRuns(`[^${identifier}]`, marks)
+  const id = ctx.footnoteIds.size + 1
+  ctx.footnoteIds.set(key, id)
+  const paragraphs: string[] = []
+  children.forEach((child, index) => {
+    const mark = index === 0 ? `<w:r><w:rPr>${FOOTNOTE_REF}</w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> </w:t></w:r>` : ''
+    if (child.type === 'paragraph') {
+      paragraphs.push(paragraphXml(mark + inlines(child.children, ctx, {}, ctx.contentTwips), { style: 'FootnoteText' }))
+      return
+    }
+    const rendered = block(child, ctx, { quote: 0, maxWidth: ctx.contentTwips }, {})
+    if (mark) paragraphs.push(paragraphXml(mark, { style: 'FootnoteText' }))
+    paragraphs.push(...rendered)
+  })
+  if (!paragraphs.length) paragraphs.push(paragraphXml(`<w:r><w:rPr>${FOOTNOTE_REF}</w:rPr><w:footnoteRef/></w:r>`, { style: 'FootnoteText' }))
+  ctx.footnoteXml.push(`<w:footnote w:id="${id}">${paragraphs.join('')}</w:footnote>`)
+  return `<w:r><w:rPr>${FOOTNOTE_REF}</w:rPr><w:footnoteReference w:id="${id}"/></w:r>`
+}
+
+/** Footnote definitions anywhere in the tree, by identifier (lower case, as references match them). */
+const collectFootnotes = (tree: Root) => {
+  const found = new Map<string, RootContent[]>()
+  const walk = (node: Root | RootContent) => {
+    if (node.type === 'footnoteDefinition') {
+      const key = node.identifier.toLowerCase()
+      if (!found.has(key)) found.set(key, node.children as RootContent[])
+      return
+    }
+    if ('children' in node) for (const child of node.children as RootContent[]) walk(child)
+  }
+  walk(tree)
+  return found
 }
 
 type BlockState = { quote: number; maxWidth: number }
@@ -218,10 +294,15 @@ function block(node: RootContent, ctx: Ctx, state: BlockState, base: ParaOptions
     case 'list': return listBlocks(node, ctx, state, 0)
     case 'table': return tableBlocks(node, ctx, state)
     case 'html': {
-      const text = node.value.replace(/<!--[\s\S]*?-->/gu, '').replace(/<[^>]+>/gu, '').trim()
-      return text ? [paragraphXml(textRuns(text, {}), quoteOptions(state, base))] : []
+      // Block HTML (e.g. <details><summary>): its text, one line per block element, never glued together.
+      const text = node.value.replace(/<!--[\s\S]*?-->/gu, '')
+        .replace(/<\/?(?:summary|details|div|p|li|tr|h[1-6]|br)\b[^>]*>/giu, '\n')
+        .replace(/<[^>]+>/gu, '')
+        .replace(/&nbsp;/gu, ' ').replace(/&lt;/gu, '<').replace(/&gt;/gu, '>').replace(/&quot;/gu, '"').replace(/&#39;/gu, "'").replace(/&amp;/gu, '&')
+      const lines = text.split('\n').map((line) => line.trim()).filter(Boolean)
+      return lines.map((line) => paragraphXml(textRuns(line, {}), quoteOptions(state, base)))
     }
-    case 'footnoteDefinition': ctx.footnotes.set(node.identifier, node.children); return []
+    case 'footnoteDefinition': return []
     case 'definition': case 'yaml': return []
     default: {
       const text = plainText(node).trim()
@@ -306,6 +387,8 @@ const stylesXml = () => `${XML_HEAD}<w:styles xmlns:w="${W_NS}" xmlns:r="${R_NS}
   + '<w:style w:type="paragraph" w:customStyle="1" w:styleId="CodeBlock"><w:name w:val="Code Block"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:keepLines/><w:pBdr><w:top w:val="single" w:sz="4" w:space="4" w:color="DDDDDD"/><w:left w:val="single" w:sz="4" w:space="4" w:color="DDDDDD"/><w:bottom w:val="single" w:sz="4" w:space="4" w:color="DDDDDD"/><w:right w:val="single" w:sz="4" w:space="4" w:color="DDDDDD"/></w:pBdr><w:shd w:val="clear" w:color="auto" w:fill="F5F5F5"/><w:spacing w:before="60" w:after="160" w:line="252" w:lineRule="auto"/></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="Consolas" w:cs="Consolas"/><w:sz w:val="19"/><w:szCs w:val="19"/></w:rPr></w:style>'
   + '<w:style w:type="paragraph" w:customStyle="1" w:styleId="TableText"><w:name w:val="Table Text"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="0" w:line="252" w:lineRule="auto"/></w:pPr></w:style>'
   + '<w:style w:type="character" w:customStyle="1" w:styleId="CodeChar"><w:name w:val="Code Char"/><w:uiPriority w:val="1"/><w:qFormat/><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:eastAsia="Consolas" w:cs="Consolas"/><w:sz w:val="20"/><w:szCs w:val="20"/><w:shd w:val="clear" w:color="auto" w:fill="F0F0F0"/></w:rPr></w:style>'
+  + '<w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:pPr><w:spacing w:after="40" w:line="240" w:lineRule="auto"/></w:pPr><w:rPr><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:style>'
+  + '<w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style>'
   + '<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:uiPriority w:val="99"/><w:unhideWhenUsed/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>'
   + '<w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:uiPriority w:val="39"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:tblPr><w:tblBorders>' + BORDER + '</w:tblBorders></w:tblPr></w:style>'
   + '</w:styles>'
@@ -351,27 +434,27 @@ export async function noteToDocx(input: NoteExportInput, options: NoteExportOpti
     numbering: [],
     nextNumId: 2,
     drawingId: 0,
-    footnotes: new Map(),
+    footnotes: collectFootnotes(tree),
+    footnoteIds: new Map(),
+    footnoteXml: [],
     contentTwips,
     maxHeightTwips: Math.floor((pageHeight - 2 * margin) * 0.9),
   }
   const title = input.title.trim() || 'FaNotes'
   const body: string[] = []
-  if (options.includeTitle) body.push(paragraphXml(textRuns(title, {}), { style: 'Title' }))
-  body.push(...blocks(tree.children, ctx, { quote: 0, maxWidth: contentTwips }))
-  if (ctx.footnotes.size) {
-    body.push(paragraphXml('', { border: 'bottom' }))
-    for (const [id, children] of ctx.footnotes) {
-      const text = children.map(plainText).join(' ').trim()
-      body.push(paragraphXml(textRuns(`[${id}] ${text}`, {}), {}))
-    }
-  }
+  // A note that starts with "# <title>" (every new note does) gets that heading as its Title, not the title twice.
+  const titleHeading = options.includeTitle ? leadingTitleHeading(tree, title) : null
+  if (titleHeading) body.push(paragraphXml(inlines(titleHeading.children, ctx, {}, contentTwips), { style: 'Title' }))
+  else if (options.includeTitle) body.push(paragraphXml(textRuns(title, {}), { style: 'Title' }))
+  body.push(...blocks(tree.children.filter((node) => node !== titleHeading), ctx, { quote: 0, maxWidth: contentTwips }))
   // A document body must not end with a table, and an empty note still needs one paragraph.
   if (!body.length || body[body.length - 1].startsWith('<w:tbl>')) body.push('<w:p/>')
 
   const sectPr = `<w:sectPr><w:pgSz w:w="${pageWidth}" w:h="${pageHeight}"${options.landscape ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="${margin}" w:right="${margin}" w:bottom="${margin}" w:left="${margin}" w:header="${Math.round(margin / 2)}" w:footer="${Math.round(margin / 2)}" w:gutter="0"/></w:sectPr>`
   const documentXml = `${XML_HEAD}<w:document xmlns:w="${W_NS}" xmlns:r="${R_NS}" xmlns:wp="${WP_NS}" xmlns:a="${A_NS}" xmlns:pic="${PIC_NS}" xmlns:m="${M_NS}"><w:body>${body.join('')}${sectPr}</w:body></w:document>`
 
+  const hasFootnotes = ctx.footnoteXml.length > 0
+  if (hasFootnotes) ctx.relationships.push({ id: 'rIdFootnotes', type: `${REL}/footnotes`, target: 'footnotes.xml' })
   const extensions = new Set([...ctx.media.values()].map((media) => media.name.split('.').pop()!))
   const imageTypes = [...extensions].map((extension) => `<Default Extension="${extension}" ContentType="image/${extension === 'jpeg' ? 'jpeg' : extension}"/>`).join('')
   const created = now.toISOString().replace(/\.\d+Z$/u, 'Z')
@@ -381,14 +464,21 @@ export async function noteToDocx(input: NoteExportInput, options: NoteExportOpti
     + '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>'
     + '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>'
     + '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>'
+    + (hasFootnotes ? '<Override PartName="/word/footnotes.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>' : '')
     + '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>'
     + '<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>')
   zip.file('_rels/.rels', `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="word/document.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/><Relationship Id="rId3" Type="${REL}/extended-properties" Target="docProps/app.xml"/></Relationships>`)
   zip.file('word/document.xml', documentXml)
   zip.file('word/styles.xml', stylesXml())
   zip.file('word/numbering.xml', numberingXml(ctx.numbering))
-  zip.file('word/settings.xml', `${XML_HEAD}<w:settings xmlns:w="${W_NS}" xmlns:m="${M_NS}"><w:defaultTabStop w:val="720"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat><m:mathPr><m:mathFont m:val="Cambria Math"/></m:mathPr></w:settings>`)
+  zip.file('word/settings.xml', `${XML_HEAD}<w:settings xmlns:w="${W_NS}" xmlns:m="${M_NS}">${hasFootnotes ? '<w:footnotePr><w:footnote w:id="-1"/><w:footnote w:id="0"/></w:footnotePr>' : ''}<w:defaultTabStop w:val="720"/><w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="15"/></w:compat><m:mathPr><m:mathFont m:val="Cambria Math"/></m:mathPr></w:settings>`)
   zip.file('word/_rels/document.xml.rels', `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${ctx.relationships.map((rel) => `<Relationship Id="${rel.id}" Type="${rel.type}" Target="${esc(rel.target)}"${rel.external ? ' TargetMode="External"' : ''}/>`).join('')}</Relationships>`)
+  if (hasFootnotes) {
+    const separator = (kind: string, id: number) => `<w:footnote w:type="${kind}" w:id="${id}"><w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:${kind}/></w:r></w:p></w:footnote>`
+    zip.file('word/footnotes.xml', `${XML_HEAD}<w:footnotes xmlns:w="${W_NS}" xmlns:r="${R_NS}" xmlns:wp="${WP_NS}" xmlns:a="${A_NS}" xmlns:pic="${PIC_NS}" xmlns:m="${M_NS}">${separator('separator', -1)}${separator('continuationSeparator', 0)}${ctx.footnoteXml.join('')}</w:footnotes>`)
+    // Links and pictures in a footnote use the same relationship ids as the body.
+    zip.file('word/_rels/footnotes.xml.rels', `${XML_HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${ctx.relationships.filter((rel) => /\/(?:image|hyperlink)$/u.test(rel.type)).map((rel) => `<Relationship Id="${rel.id}" Type="${rel.type}" Target="${esc(rel.target)}"${rel.external ? ' TargetMode="External"' : ''}/>`).join('')}</Relationships>`)
+  }
   for (const media of ctx.media.values()) zip.file(`word/media/${media.name}`, media.bytes)
   zip.file('docProps/core.xml', `${XML_HEAD}<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><dc:title>${esc(title)}</dc:title><dc:creator>FaNotes</dc:creator><cp:lastModifiedBy>FaNotes</cp:lastModifiedBy><dcterms:created xsi:type="dcterms:W3CDTF">${created}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${created}</dcterms:modified></cp:coreProperties>`)
   zip.file('docProps/app.xml', `${XML_HEAD}<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>FaNotes</Application></Properties>`)

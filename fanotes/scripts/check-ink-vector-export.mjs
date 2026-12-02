@@ -402,6 +402,104 @@ await test('performance: 300k points export in seconds and far smaller than a ra
   assert.ok(result.bytes.length < 12 * 1024 * 1024, `${result.bytes.length} bytes`)
 })
 
+// ---- Export quality round (2026-12) ----
+const TINY_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+/** A raster that "draws" any text as a 1x1 picture, 1 em per character wide. */
+const stubRaster = { measure: (text) => [...text].length, render: () => ({ png: new Uint8Array(TINY_PNG), width: 1, ascent: 0.8, descent: 0.2 }) }
+const textOps = async (pdf, number) => {
+  const list = await (await pdf.getPage(number)).getOperatorList()
+  const sizes = []
+  const hScale = []
+  list.fnArray.forEach((fn, index) => {
+    if (fn === pdfjs.OPS.setFont) sizes.push(list.argsArray[index][1])
+    if (fn === pdfjs.OPS.setHScale) hScale.push(list.argsArray[index][0])
+  })
+  return { sizes, hScale }
+}
+
+await test('text box layout: <u>, <mark>, <sup>, <sub> and $math$ become run formats, never tag text', async () => {
+  const { inlineRuns, layoutMarkdown } = await load('/src/lib/noteExport/textLayout.ts')
+  const runs = inlineRuns('<u>unter</u> <mark>hell</mark> H<sub>2</sub>O x<sup>2</sup> ~~weg~~ $\\frac{3}{4} + \\alpha^{2}$')
+  const find = (text) => runs.find((run) => run.text === text)
+  assert.ok(find('unter')?.underline && find('hell')?.highlight, JSON.stringify(runs))
+  assert.equal(find('2')?.script, 'sub')
+  assert.ok(runs.some((run) => run.script === 'sup' && run.text === '2'))
+  assert.ok(!runs.some((run) => /<\/?(?:u|mark|sub|sup)>|\\frac|\$/u.test(run.text)), JSON.stringify(runs))
+  assert.ok(runs.some((run) => run.text.includes('3/4') ) && runs.some((run) => run.text.includes('α')), 'linear math')
+  const laid = layoutMarkdown('x<sup>2</sup>', 500, 20, (text, _face, _mono, size) => text.length * size * 0.5)
+  const sup = laid.lines[0].runs.find((run) => run.text === '2')
+  assert.ok(sup.size < 20 && sup.rise > 0, JSON.stringify(sup))
+})
+
+await test('handwriting PDF: text box formats are drawn (highlight under the text, underline, smaller raised script)', async () => {
+  const { exportInkPdfDetailed } = await load('/src/lib/noteExport/inkPdf.ts')
+  const field = { id: 'f', left: 100, top: 100, width: 600, fontSize: 20, text: '<u>unter</u> <mark>hell</mark> x<sup>2</sup>' }
+  const result = await exportInkPdfDetailed(baseSheet([], { fields: [field] }), options, loadFont, null)
+  const pdf = await openPdf(result.bytes)
+  const text = await pageText(pdf, 1)
+  assert.ok(text.includes('unter') && text.includes('hell') && !text.includes('<mark>') && !text.includes('<u>'), text)
+  const counts = await opCounts(pdf, 1)
+  assert.ok(counts.fill >= 1 && counts.stroke >= 1, JSON.stringify(counts))
+  const { sizes } = await textOps(pdf, 1)
+  assert.ok(new Set(sizes.map((size) => Math.round(size * 10))).size >= 2, `script size: ${sizes}`)
+})
+
+await test('handwriting PDF: math in a text box picks fonts by the drawn characters (α ≤ β from the fallback font, not boxes)', async () => {
+  const { latexToLinear } = await load('/src/lib/noteExport/omml.ts')
+  const linear = latexToLinear('\\frac{3}{4} + x^{2} = \\sqrt{y}')
+  assert.equal(linear.map((piece) => piece.text).join(''), '3/4 + x2 = √y', JSON.stringify(linear))
+  assert.ok(linear.some((piece) => piece.text === 'y' && piece.italic), JSON.stringify(linear))
+  const { exportInkPdfDetailed } = await load('/src/lib/noteExport/inkPdf.ts')
+  const field = { id: 'f', left: 100, top: 100, width: 600, fontSize: 20, text: 'Formel $x \\le \\alpha$' }
+  const bytes = (await exportInkPdfDetailed(baseSheet([], { fields: [field] }), options, loadFont, null)).bytes
+  const doc = await pdfLib.PDFDocument.load(bytes)
+  const fontNames = doc.context.enumerateIndirectObjects()
+    .map(([, object]) => (object instanceof pdfLib.PDFDict ? object.lookup(pdfLib.PDFName.of('BaseFont'))?.toString() : null)).filter(Boolean)
+  assert.ok(fontNames.some((name) => name.includes('LiberationSans')), `fallback font for α ≤ β: ${fontNames}`)
+  assert.ok(fontNames.some((name) => name.includes('Italic')), `italic face for math letters: ${fontNames}`)
+  const text = await pageText(await openPdf(bytes), 1)
+  assert.ok(text.includes('α') && text.includes('≤') && !text.includes('\\alpha'), text)
+})
+
+await test('handwriting PDF: the typed heading that equals the title replaces the title band (no title twice)', async () => {
+  const { exportInkPdfDetailed } = await load('/src/lib/noteExport/inkPdf.ts')
+  const heading = { x: 20, baseline: 60, size: 32, text: 'Test note', bold: true, italic: false, mono: false, color: '#111111', width: 150 }
+  const withHeading = await openPdf((await exportInkPdfDetailed(baseSheet([], { body: [heading] }), { ...options, includeTitle: true }, loadFont, null)).bytes)
+  assert.equal((await pageText(withHeading, 1)).split('Test note').length - 1, 1)
+  const other = await openPdf((await exportInkPdfDetailed(baseSheet([], { body: [{ ...heading, text: 'Something else' }] }), { ...options, includeTitle: true }, loadFont, null)).bytes)
+  const otherText = await pageText(other, 1)
+  assert.ok(otherText.includes('Test note') && otherText.includes('Something else'), otherText)
+})
+
+await test('handwriting PDF: characters without a bundled font (CJK, emoji) are drawn as pictures, the rest stays text', async () => {
+  const { exportInkPdfDetailed } = await load('/src/lib/noteExport/inkPdf.ts')
+  const field = { id: 'f', left: 100, top: 100, width: 600, fontSize: 20, text: 'CJK 日本語 und 😀 hier' }
+  const drawn = await openPdf((await exportInkPdfDetailed(baseSheet([], { fields: [field] }), options, loadFont, stubRaster)).bytes)
+  assert.ok((await opCounts(drawn, 1)).image >= 2, 'CJK and emoji pictures')
+  const text = await pageText(drawn, 1)
+  assert.ok(text.includes('CJK') && text.includes('und') && text.includes('hier'), text)
+  // Without a raster (no browser) the export still works.
+  const plain = await openPdf((await exportInkPdfDetailed(baseSheet([], { fields: [field] }), options, loadFont, null)).bytes)
+  assert.equal((await opCounts(plain, 1)).image, 0)
+})
+
+await test('annotated PDF note: inline code, highlight and CJK in a text box are exported', async () => {
+  const { exportAnnotatedPdfNoteDetailed } = await load('/src/lib/noteExport/pdfNote.ts')
+  const original = await buildTwoPagePdf()
+  const snapshot = {
+    paperWidth: 600, paperHeight: 1632, smoothing: 0.5, strokes: [],
+    pages: [{ page: 1, side: false, left: 0, top: 0, width: 600, height: 800, rotation: 0 }, { page: 2, side: false, left: 0, top: 816, width: 600, height: 800, rotation: 0 }],
+    fields: [{ id: 'f', page: 1, left: 60, top: 300, width: 400, fontSize: 16, text: 'Mit `codewort` und <mark>hell</mark> 日本' }],
+  }
+  const result = await exportAnnotatedPdfNoteDetailed({ original, snapshot, marks: [], loadFont, raster: stubRaster })
+  const pdf = await openPdf(result.bytes)
+  const text = await pageText(pdf, 1)
+  assert.ok(text.includes('codewort'), `inline code is kept: ${text}`)
+  assert.ok(text.includes('hell') && !text.includes('<mark>'), text)
+  const counts = await opCounts(pdf, 1)
+  assert.ok(counts.fill >= 1 && counts.image >= 1, JSON.stringify(counts))
+})
+
 let failed = 0
 for (const [status, name, error] of results) {
   console.log(`${status} ${name}`)
