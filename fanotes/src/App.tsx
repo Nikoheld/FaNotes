@@ -447,6 +447,13 @@ const EXTRA_SHORTCUTS: Array<{ label: string; shortcut: string; group: string; k
   { label: 'Letzten Tab öffnen', shortcut: 'Ctrl 9', group: 'Navigation', keywords: 'tab letzter' },
   { label: 'Tab schließen', shortcut: 'Ctrl W', group: 'Navigation', keywords: 'tab zumachen' },
   { label: 'Blatt vergrößern / verkleinern', shortcut: 'Ctrl + / Ctrl −', group: 'Ansicht', keywords: 'zoom blatt seite' },
+  { label: 'Fett', shortcut: 'Ctrl B', group: 'Text', keywords: 'bold formatieren' },
+  { label: 'Kursiv', shortcut: 'Ctrl I', group: 'Text', keywords: 'italic formatieren' },
+  { label: 'Unterstrichen', shortcut: 'Ctrl U', group: 'Text', keywords: 'underline formatieren' },
+  { label: 'Text hochgestellt', shortcut: 'Ctrl ⇧ +', group: 'Text', keywords: 'superscript hochstellen exponent' },
+  { label: 'Text tiefgestellt', shortcut: 'Ctrl #', group: 'Text', keywords: 'subscript tiefstellen index' },
+  { label: 'Link einfügen', shortcut: 'Ctrl K', group: 'Text', keywords: 'link verlinken url' },
+  { label: 'Formatierungszeichen anzeigen', shortcut: 'Ctrl ⇧ 8', group: 'Text', keywords: 'markdown zeichen absatzmarke pilcrow' },
   { label: 'Blatt auf 100 % zurücksetzen', shortcut: 'Ctrl 0', group: 'Ansicht', keywords: 'zoom blatt seite' },
   { label: 'Einstellungen durchsuchen', shortcut: 'Ctrl F', group: 'Einstellungen', keywords: 'einstellungen suche optionen' },
   { label: 'Dialog oder Werkzeug schließen', shortcut: 'Esc', group: 'FaNotes', keywords: 'abbrechen schließen escape' },
@@ -6075,6 +6082,11 @@ export default function App({ startupBootstrap }: AppProps) {
     setFocusMode(true)
   }, [focusMode, inspectorVisible, sidebarVisible])
 
+  /** ¶ in the toolbar and Ctrl+Shift+8: show the Markdown marks or hide them Word-like. */
+  const toggleFormattingMarks = useCallback(() => {
+    applySettings({ ...settingsRef.current, showFormattingMarks: !settingsRef.current.showFormattingMarks })
+  }, [applySettings])
+
   const formatMarkdown = useCallback((action: MarkdownFormatAction) => {
     if (!activePathRef.current || drawingOpen || overviewOpen || homeworkOpen) {
       toast('Öffne eine Notiz im Editor, um sie zu formatieren.', 'info')
@@ -7900,6 +7912,7 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       if (mod && letterKey === 'p') { event.preventDefault(); setPaletteMode('commands'); setPaletteOpen(true) }
       if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); setSearchOpen(true) }
+      if (mod && event.shiftKey && !event.altKey && event.code === 'Digit8' && !isModalOpen()) { event.preventDefault(); toggleFormattingMarks() }
       if (mod && event.shiftKey && letterKey === 'a') { event.preventDefault(); openLmStudio() }
       if (mod && event.shiftKey && letterKey === 'g') { event.preventDefault(); openGlyphenWerk() }
       if (mod && event.shiftKey && !event.altKey && letterKey === 'b') { event.preventDefault(); openWorkRequestsOrBugReport() }
@@ -7974,7 +7987,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openLmStudio, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openLmStudio, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -8415,7 +8428,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 if (selectedTextField) return <>{pdfSlot}<NoteTextFieldToolbar key="field-bar" field={selectedTextField} hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} onStyle={changeTextFieldStyle} onText={changeTextFieldText} onRemove={removePlacedTextField} onLatexError={(message) => toast(message, 'error')} /></>
                 if (slot === 'ink') return <>{pdfSlot}<div id={INK_TOOLBAR_SLOT_ID} className="ink-toolbar-slot" /></>
                 if (slot === 'pdf') return <>{pdfSlot}</>
-                return <>{pdfSlot}<FormattingToolbar hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} disabled={!activeTab || overviewOpen || homeworkOpen || calendarOpen || glyphenWerkOpen || activeEntryMutating || activeHeld} onFormat={formatMarkdown} onInsertLatex={insertSimpleLatex} onLatexError={(message) => toast(message, 'error')} /></>
+                return <>{pdfSlot}<FormattingToolbar hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} disabled={!activeTab || overviewOpen || homeworkOpen || calendarOpen || glyphenWerkOpen || activeEntryMutating || activeHeld} onFormat={formatMarkdown} onInsertLatex={insertSimpleLatex} onLatexError={(message) => toast(message, 'error')} trackActive showMarks={Boolean(settings.showFormattingMarks)} onToggleMarks={toggleFormattingMarks} /></>
               })()}
             </div>
             <div className="toolbar-group toolbar-end">

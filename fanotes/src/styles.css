@@ -1016,6 +1016,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 }
 .formatting-toolbar button.is-danger { color: var(--danger); }
 .formatting-toolbar button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.formatting-toolbar button.is-active, .editor-toolbar.is-type .formatting-toolbar button.is-active { color: var(--accent-readable, var(--accent)); background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .note-text-field-size { min-width: 22px; text-align: center; font: 600 12px/1 var(--ui-font); color: var(--text-soft, inherit); }
 .note-link-wrap {
   position: absolute;
@@ -2851,6 +2852,14 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .markdown-editor.paper-mode .cm-live-code { padding: .1em .36em; border: 1px solid var(--border); border-radius: 5px; color: color-mix(in srgb, var(--paper-accent-readable) 78%, var(--text)); background: var(--bg-elevated); font-size: .9em; }
 .markdown-editor.paper-mode .cm-live-link { color: var(--paper-accent-readable); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--paper-accent-readable) 38%, transparent); text-underline-offset: 3px; }
 .markdown-editor.paper-mode .cm-live-bullet { color: var(--paper-accent-readable); font-family: var(--ui-font); font-weight: 800; }
+/* Word-like formatting: raised and lowered text keep the line height; "show formatting marks" dims the Markdown. */
+.markdown-editor.paper-mode .cm-live-sup { font-size: .72em; line-height: 0; vertical-align: super; }
+.markdown-editor.paper-mode .cm-live-sub { font-size: .72em; line-height: 0; vertical-align: sub; }
+.markdown-editor.paper-mode .cm-live-underline { text-decoration: underline; text-underline-offset: 2px; }
+.markdown-editor.paper-mode .cm-live-mark { border-radius: 2px; color: inherit; background: color-mix(in srgb, #ffd43b 48%, transparent); box-decoration-break: clone; }
+.markdown-editor.paper-mode .cm-live-syntax { color: var(--text-muted); font-weight: 400; opacity: .8; }
+.markdown-editor.paper-mode .cm-live-number { color: var(--paper-accent-readable); font-family: var(--ui-font); font-variant-numeric: tabular-nums; font-weight: 650; }
+.markdown-editor.paper-mode .cm-word-mode.cm-links-open .cm-live-link { cursor: text; }
 .markdown-editor.paper-mode .cm-live-task { display: inline-flex; align-items: center; vertical-align: middle; }
 .markdown-editor.paper-mode .cm-live-task input { width: 15px; height: 15px; margin: 0 7px 0 0; accent-color: var(--paper-accent-readable); cursor: pointer; }
 .markdown-editor.paper-mode .cm-live-math-inline { display: inline-block; padding-inline: .14em; color: var(--text); vertical-align: -.08em; }
