@@ -205,6 +205,12 @@ writers skip a write whose data did not change (`electron/data-file-write.cjs`; 
 `exportedAt`, the PDF text sidecar `createdAt` and `producer`), and the Android vaults skip a `.fanotes/` JSON
 write whose bytes are already there.
 
+**Homework tombstones.** `Hausaufgaben.md` merges task by task on every client. A task deleted on the desktop
+leaves a tombstone (`deletedTasks: [{ id, deletedAt }]`); the Kotlin apps (tablet, Kanti+) now read, keep and write
+them, record one on their own deletes, and honour them exactly as the desktop does: in the file merge and in the
+merge with the published list a tombstoned task stays deleted unless it was changed after `deletedAt`, and a
+confirmed publish clears them. Before, an Android save dropped them and the Kotlin merge brought the task back.
+
 **Copies left by older versions.** Before each upload the engine looks at `(Konflikt …)` copies of these files
 whose file exists. A **merge** copy is merged into its file (the file's own values win, keys only the copy has are
 added); a **whole** copy is dropped in favour of the file; a **three-way** copy goes only when it holds nothing

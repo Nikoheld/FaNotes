@@ -855,7 +855,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     }
     fun deleteHomeworkTask(id: String) {
         val current = homework()
-        vault.write(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = current.tasks.filterNot { it.id == id })).encodeToByteArray())
+        // With a tombstone, as on the desktop: a merge with another device's list does not bring the task back.
+        val next = ch.fasrv.fanotes.desk.deleteHomeworkTask(current, id) ?: return
+        vault.write(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(next).encodeToByteArray())
         engine.notifyLocalChange()
     }
     fun saveCalendarEvent(event: CalendarEvent) {

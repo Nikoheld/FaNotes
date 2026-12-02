@@ -143,6 +143,12 @@ class Desktop(private val driver: DesktopDriver, val name: String, platform: Str
     fun files(): List<String> = driver.call("list", "device" to name).array("files")!!.items.map { (it as JsonValue.Str).value }
     fun folders(): List<String> = driver.call("folders", "device" to name).array("folders")!!.items.map { (it as JsonValue.Str).value }
     fun remove(path: String) = driver.call("remove", "device" to name, "path" to path)
+    /** The desktop's homework view deletes task [id] (with its tombstone). */
+    fun deleteHomework(id: String) = driver.call("homeworkDelete", "device" to name, "taskId" to id)
+    /** Task ids the desktop's homework view shows, and the ids of its tombstones. */
+    fun homework(): Pair<List<String>, List<String>> = driver.call("homeworkIds", "device" to name).let { result ->
+        result.array("ids")!!.items.map { (it as JsonValue.Str).value } to result.array("deleted")!!.items.map { (it as JsonValue.Str).value }
+    }
     fun rename(from: String, to: String) = driver.call("rename", "device" to name, "from" to from, "to" to to)
 
     companion object {

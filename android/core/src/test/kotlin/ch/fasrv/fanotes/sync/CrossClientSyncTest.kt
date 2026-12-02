@@ -504,5 +504,56 @@ class CrossClientSyncTest {
         assertTrue(phone.text(".fanotes/trash/index.json")!!.contains("folder-colors (Konflikt Alt"), "listed in the trash")
     }
 
+    /**
+     * A homework task deleted on the desktop stays deleted when Kanti+ edits the homework at the same time: the
+     * Kotlin merge and every Android save keep the desktop's tombstone (`deletedTasks`).
+     */
+    @Test
+    fun aHomeworkTaskDeletedOnTheDesktopStaysDeletedWhenKantiPlusEditsTheHomework() {
+        val laptop = desktop("Laptop")
+        val username = desktopAccount(laptop)
+        val phone = kantiPlus()
+        phone.login(username, password)
+        val tablet = tablet()
+        tablet.login(username, password)
+        val path = ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH
+        fun task(id: String) = ch.fasrv.fanotes.desk.HomeworkTask(id, "Aufgabe $id", subject = "Mathe", createdAt = "2026-12-01T10:00:00.000Z", updatedAt = "2026-12-01T10:00:00.000Z")
+        phone.put(path, ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(ch.fasrv.fanotes.desk.HomeworkDocument(listOf(task("a"), task("b"), task("c")))))
+        phone.sync()
+        laptop.sync()
+        tablet.sync()
+        assertEquals(listOf("a", "b", "c"), laptop.homework().first)
+
+        // At the same time: the desktop deletes b, Kanti+ ticks a off (as CompanionGraph.setHomeworkDone saves it).
+        laptop.deleteHomework("b")
+        val onPhone = ch.fasrv.fanotes.desk.parseHomeworkMarkdown(phone.text(path)!!)
+        val ticked = onPhone.copy(tasks = onPhone.tasks.map { if (it.id == "a") it.copy(done = true, updatedAt = ch.fasrv.fanotes.famd.isoNow()) else it })
+        phone.put(path, ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(ticked))
+        laptop.sync()
+        phone.sync()
+        laptop.sync()
+        tablet.sync()
+
+        for ((name, text) in listOf("Kanti+" to phone.text(path), "tablet" to tablet.text(path), "laptop" to laptop.text(path))) {
+            val document = ch.fasrv.fanotes.desk.parseHomeworkMarkdown(assertNotNull(text, name))
+            assertEquals(listOf("a", "c"), document.tasks.map { it.id }.sorted(), "$name: b stays deleted")
+            assertTrue(document.tasks.single { it.id == "a" }.done, "$name: the tick from Kanti+ is kept")
+            assertEquals(listOf("b"), document.deletedTasks.map { it.id }, "$name: the tombstone is kept")
+        }
+        assertEquals(listOf("a", "c"), laptop.homework().first.sorted())
+        assertEquals(listOf("b"), laptop.homework().second, "the desktop still holds its tombstone")
+        assertTrue(copiesOf(phone.files(), laptop.files(), tablet.files()).isEmpty(), "no conflict copy")
+
+        // A later Android save keeps the tombstone, so an old copy of the list elsewhere cannot bring b back either.
+        val again = ch.fasrv.fanotes.desk.parseHomeworkMarkdown(tablet.text(path)!!)
+        tablet.put(path, ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(again.copy(tasks = again.tasks.map { if (it.id == "c") it.copy(notes = "S. 12", updatedAt = ch.fasrv.fanotes.famd.isoNow()) else it })))
+        tablet.sync()
+        laptop.sync()
+        assertEquals(listOf("b"), laptop.homework().second)
+        assertEquals(listOf("a", "c"), laptop.homework().first.sorted())
+    }
+
+    private fun copiesOf(vararg lists: List<String>) = lists.flatMap { it }.filter { "(Konflikt" in it && !it.startsWith(".fanotes/trash/") }
+
     private fun runBlockingUnit(block: suspend () -> Unit) = kotlinx.coroutines.runBlocking { block() }
 }

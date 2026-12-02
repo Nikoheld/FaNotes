@@ -84,6 +84,7 @@ vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error',
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
+const homeworkStore = await vite.ssrLoadModule('/src/lib/homeworkStore.ts')
 
 /** One desktop: a vault folder, a user-data folder (sync state, secrets) and the app's settings that sync reads. */
 const createDevice = ({ name, platform = 'linux', attachments = true, excluded = [], mergeBases = false }) => {
@@ -239,6 +240,23 @@ const ops = {
     const parsed = famd.parseFamd(fs.readFileSync(file, 'utf8'))
     const strokes = parsed.payload?.ink && Array.isArray(parsed.payload.ink.strokes) ? parsed.payload.ink.strokes.length : -1
     return { markdown: parsed.markdown, strokes }
+  },
+  /** The desktop's homework view deletes a task (homeworkStore.removeHomeworkTask: with a tombstone). */
+  async homeworkDelete({ device, taskId: id }) {
+    const target = deviceOf(device)
+    const file = inVault(target, homeworkStore.HOMEWORK_NOTE_PATH)
+    const document = homeworkStore.parseHomeworkMarkdown(fs.readFileSync(file, 'utf8'))
+    const next = homeworkStore.removeHomeworkTask(document, id)
+    if (!next) throw new Error(`no homework task ${id}`)
+    fs.writeFileSync(file, homeworkStore.serializeHomeworkMarkdown(next))
+    target.engine.notifyLocalChange?.()
+    return {}
+  },
+  /** The task ids the desktop's homework view shows. */
+  async homeworkIds({ device }) {
+    const file = inVault(deviceOf(device), homeworkStore.HOMEWORK_NOTE_PATH)
+    const document = homeworkStore.parseHomeworkMarkdown(fs.readFileSync(file, 'utf8'))
+    return { ids: document.tasks.map((task) => task.id), deleted: (document.deletedTasks ?? []).map((entry) => entry.id) }
   },
   async read({ device, path: relative }) {
     const file = inVault(deviceOf(device), relative)
