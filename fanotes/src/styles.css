@@ -5828,3 +5828,6 @@ body[class*="app-theme-"] {
 .ftb-popover .ftb-row kbd { padding: 0; border: 0; background: transparent; }
 .ftb-popover:has(.ftb-switch) { max-width: 380px; }
 .ftb-popover .ftb-row > span { white-space: nowrap; }
+
+/* Vertical side toolbar: the size chip stacks its dot over the number so it fits the 44px rail. */
+.editor-toolbar.is-vertical .ftb-menu.lw-size-chip > button { width: 30px; height: auto; min-height: 32px; margin: 2px 0; padding: 3px 0; flex-direction: column; justify-content: center; gap: 2px; font-size: 10px; }
