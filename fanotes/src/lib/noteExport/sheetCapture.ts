@@ -14,7 +14,9 @@ export const paperZoom = (paper: HTMLElement) => {
 }
 
 const SKIP_CHROME = '.lw-drawing-board, .note-text-layer, .note-link-layer, .cm-cursor, .cm-dropCursor, .lw-draw-notice, .lw-conversion-panel, .lw-art-studio, .lw-selection-hint, script, style, [data-snapshot="hide"]'
-const SKIP = `${SKIP_CHROME}, .katex-mathml, .cm-widgetBuffer, canvas, svg, [aria-hidden="true"]`
+// `.cm-live-syntax`: Markdown markers the editor shows on the line being edited (or with "show formatting marks");
+// the export is the formatted note, not its source.
+const SKIP = `${SKIP_CHROME}, .katex-mathml, .cm-widgetBuffer, .cm-live-syntax, canvas, svg, [aria-hidden="true"]`
 
 const relative = (rect: DOMRect, paperRect: DOMRect, zoom: number) => ({
   left: (rect.left - paperRect.left) / zoom,
@@ -119,7 +121,9 @@ export const captureBodyText = (paper: HTMLElement, roots: readonly Element[], z
       if (!Number.isNaN(lineTop) && Math.abs(rect.top - lineTop) > size * 0.4) flush()
       if (Number.isNaN(lineTop)) lineTop = rect.top
       if (!first) first = rect
-      last = rect
+      // The width ends at the last visible character: trailing spaces are cut from the text below, and a width
+      // that still held them would stretch the text over the next piece ("mit fett" printed as "mitfett").
+      if (/\S/u.test(text[index])) last = rect
       line += text[index]
     }
     flush()

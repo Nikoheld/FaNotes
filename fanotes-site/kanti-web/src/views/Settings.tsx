@@ -15,6 +15,9 @@ const ALERT_GROUPS: (keyof AlertSettings)[][] = [
   ['absences', 'deadlines', 'appointmentNew', 'messageNew'],
 ]
 
+/** Shared with the Android app (AccentColor.kt, ACCENT_COLORS). */
+const ACCENT_COLORS = ['#2a6f97', '#6b7280', '#0f7b6c', '#d9730d', '#c4554d', '#9065b0', '#ba9b4a']
+
 const COMMUTE_ALERTS: (keyof AlertSettings)[] = ['commuteDelay', 'commuteCancelled', 'commuteLessonEnd']
 
 export const Settings = () => {
@@ -39,6 +42,8 @@ export const Settings = () => {
   }
 
   const systemDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches === true
+  const snow = prefs.theme === 'snow'
+  const customAccent = !ACCENT_COLORS.includes(prefs.accent.toLowerCase())
   const appearance = (
       <Group title={t.appearance} body={t.appearanceBody}>
         <div className="setting-block">
@@ -52,14 +57,19 @@ export const Settings = () => {
             ))}
           </div>
         </div>
-        <label className="setting-row">
-          <span className="setting-text">{t.accent}</span>
-          <span className="accent-control"><span className="tabular accent-hex">{prefs.accent.toUpperCase()}</span><input type="color" value={prefs.accent} disabled={prefs.theme === 'snow'} onChange={(event) => setPrefs({ accent: event.target.value })} /></span>
-        </label>
-        <Toggle checked={prefs.snowfall} onChange={(value) => setPrefs({ snowfall: value })} label={t.snowfall} disabled={prefs.theme !== 'snow'} />
-        <Toggle checked={prefs.showWeekend} onChange={(value) => setPrefs({ showWeekend: value })} label={kanti.language === 'de' ? 'Wochenende im Stundenplan' : 'Weekend in the timetable'} />
-        <Toggle checked={prefs.showMensa} onChange={(value) => setPrefs({ showMensa: value })} label={t.mensaSetting} detail={t.mensaSettingBody} />
-        <Toggle checked={prefs.showTeacherAbsences} onChange={(value) => setPrefs({ showTeacherAbsences: value })} label={t.teacherAbsencesSetting} detail={t.teacherAbsencesSettingBody} />
+        <div className="setting-row accent-row">
+          <span className="setting-text" id="accent-label">{t.accent}</span>
+          <span className="accent-swatches" role="radiogroup" aria-labelledby="accent-label">
+            {ACCENT_COLORS.map((color) => (
+              <button type="button" role="radio" key={color} aria-checked={prefs.accent.toLowerCase() === color} aria-label={color} disabled={snow} className={`accent-swatch${prefs.accent.toLowerCase() === color ? ' selected' : ''}`} style={{ '--swatch': color } as CSSProperties} onClick={() => setPrefs({ accent: color })} />
+            ))}
+            <label className={`accent-swatch accent-custom${customAccent ? ' selected' : ''}${snow ? ' disabled' : ''}`} style={customAccent ? { '--swatch': prefs.accent } as CSSProperties : undefined} title={t.accentCustom}>
+              <input type="color" value={prefs.accent} disabled={snow} aria-label={t.accentCustom} onChange={(event) => setPrefs({ accent: event.target.value })} />
+              <span className="accent-custom-label">{t.accentCustom}</span>
+            </label>
+          </span>
+        </div>
+        {prefs.theme === 'snow' ? <Toggle checked={prefs.snowfall} onChange={(value) => setPrefs({ snowfall: value })} label={t.snowfall} /> : null}
         <label className="setting-row">
           <span className="setting-text">{t.language}</span>
           <select value={prefs.language} onChange={(event) => setPrefs({ language: event.target.value as 'auto' | 'de' | 'en' })}>
@@ -68,6 +78,13 @@ export const Settings = () => {
             <option value="en">English</option>
           </select>
         </label>
+      </Group>
+  )
+  const timetableGroup = (
+      <Group title={t.timetableToday} body={t.timetableTodayBody}>
+        <Toggle checked={prefs.showWeekend} onChange={(value) => setPrefs({ showWeekend: value })} label={t.weekendSetting} detail={t.weekendSettingBody} />
+        <Toggle checked={prefs.showMensa} onChange={(value) => setPrefs({ showMensa: value })} label={t.mensaSetting} detail={t.mensaSettingBody} />
+        <Toggle checked={prefs.showTeacherAbsences} onChange={(value) => setPrefs({ showTeacherAbsences: value })} label={t.teacherAbsencesSetting} detail={t.teacherAbsencesSettingBody} />
       </Group>
   )
   const alertGroup = (
@@ -95,8 +112,9 @@ export const Settings = () => {
           <>
             <p className="settings-note"><Icon name="info" size={16} />{t.alertsShared}{active ? ` (${active.label})` : ''}</p>
             <Toggle checked={settings.enabled !== false} onChange={(value) => save({ enabled: value })} label={t.alertNames.enabled} />
-            {ALERT_GROUPS.map((group) => (
+            {ALERT_GROUPS.map((group, at) => (
               <div className="toggle-group" key={group.join()}>
+                <p className="toggle-heading">{[t.grades, t.timetable, t.agenda, t.alertGroupMore][at]}</p>
                 {group.map((name) => <Toggle key={name} checked={settings[name] !== false} disabled={settings.enabled === false} onChange={(value) => save({ [name]: value })} label={t.alertNames[name] || name} />)}
               </div>
             ))}
@@ -155,8 +173,8 @@ export const Settings = () => {
     <div className="view view-settings">
       <div className="columns columns-even">
         {/* A linked account has a long list of alerts: they get a column of their own, the rest balance it. */}
-        <div className="column">{appearance}{linked ? <>{connectionGroup}{accountGroup}</> : null}</div>
-        <div className="column">{linked ? alertGroup : <>{connectionGroup}{alertGroup}{accountGroup}</>}</div>
+        <div className="column">{appearance}{timetableGroup}{linked ? connectionGroup : null}</div>
+        <div className="column">{linked ? <>{alertGroup}{accountGroup}</> : <>{connectionGroup}{alertGroup}{accountGroup}</>}</div>
       </div>
 
       {adding ? <Dialog title={t.addConnection} onClose={() => setAdding(false)} wide><PairingPanel onDone={async () => { setAdding(false); await kanti.start() }} /></Dialog> : null}
