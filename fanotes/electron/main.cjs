@@ -2272,6 +2272,12 @@ function fanoteVault() {
     onConflict: (event) => fanoteArchiveWritten({ ...event, archivePath: event.conflictPath }),
     renderPreview: (root, session, contentHash) => requestFanotePreview(root, session, contentHash),
     timings: fanoteTestTimings(),
+    // A pack reads and replaces the archive in the same per-path queue as saves and sync writes of that path.
+    serializeArchiveWrite: (root, archivePath, operation) => {
+      const relative = toRelativePosix(root, archivePath)
+      if (root !== currentVaultPath || relative.startsWith('..')) return operation()
+      return queueLogicalFileWrite(root, currentVaultGeneration, relative, operation)
+    },
   })
   return fanoteVaultInstance
 }

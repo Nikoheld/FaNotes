@@ -96,6 +96,7 @@ class FanoteVault {
       timings: this.options.timings,
       log: this.options.log,
       now: this.options.now,
+      serializeWrite: this.options.serializeArchiveWrite ? (archivePath, operation) => this.options.serializeArchiveWrite(key, archivePath, operation) : undefined,
       onPacked: (info) => this.options.onPacked?.({ root: key, ...info }),
       onReloaded: (info) => this.options.onReloaded?.({ root: key, ...info }),
       onConflict: (info) => this.options.onConflict?.({ root: key, ...info }),
