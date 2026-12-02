@@ -378,6 +378,182 @@ try {
   assert.ok(compassDraw.includes('commitReadyStrokes'), 'the compass still commits the arc and the circle')
   assert.equal(compassDraw.includes('setNotice'), false, 'drawing with the compass never opens a notice')
   assert.equal(compassDraw.includes('gezeichnet'), false, 'drawing with the compass never announces the arc')
+  {
+  // Parallel shift and "edge through two points".
+  const P = await server.ssrLoadModule('/src/lib/draftingTools.ts')
+  const mmOf = (point) => ({ x: P.normToMm(point.x, W), y: P.normToMm(point.y, H) })
+  const edgeLineDistanceMm = (edge, point) => {
+    const e1 = mmOf({ x: edge.ax, y: edge.ay })
+    const e2 = mmOf({ x: edge.bx, y: edge.by })
+    const p = mmOf(point)
+    const length = Math.hypot(e2.x - e1.x, e2.y - e1.y)
+    return ((p.x - e1.x) * (e2.y - e1.y) - (p.y - e1.y) * (e2.x - e1.x)) / length
+  }
+  const alongEdgeFraction = (edge, point) => {
+    const e1 = mmOf({ x: edge.ax, y: edge.ay })
+    const e2 = mmOf({ x: edge.bx, y: edge.by })
+    const p = mmOf(point)
+    const length = Math.hypot(e2.x - e1.x, e2.y - e1.y)
+    return ((p.x - e1.x) * (e2.x - e1.x) + (p.y - e1.y) * (e2.y - e1.y)) / (length * length)
+  }
+  const mmPoint = (xMm, yMm) => ({ x: mmToNorm(xMm, W), y: mmToNorm(yMm, H) })
+
+  // Normal points down, or right for a vertical edge.
+  near(P.parallelNormal(0).y, 1, 1e-9, 'a level edge shifts down')
+  assert.ok(P.parallelNormal(Math.PI).y > 0.999, 'a half turn still shifts down')
+  assert.ok(P.parallelNormal(Math.PI / 2).x > 0.999, 'a vertical edge shifts right')
+
+  // Dragging only moves across the edge and snaps the distance to whole millimetres.
+  const slider = { ...defaultRulerPose(), x: 0.4, y: 0.3, rotation: 30 * Math.PI / 180, parallel: true, parallelRef: { x: 0.4, y: 0.3 } }
+  const dragged = P.dragParallelPose(slider, { x: 23.4, y: -9.1 }, { unit: 'cm', magnet: 'normal' }, W, H)
+  near(dragged.rotation, slider.rotation, 1e-12, 'the angle stays locked')
+  const shiftMm = { x: P.normToMm(dragged.x - slider.x, W), y: P.normToMm(dragged.y - slider.y, H) }
+  const alongDir = { x: Math.cos(slider.rotation), y: Math.sin(slider.rotation) }
+  near(shiftMm.x * alongDir.x + shiftMm.y * alongDir.y, 0, 1e-9, 'no movement along the edge')
+  const expectedAcross = 23.4 * P.parallelNormal(slider.rotation).x + -9.1 * P.parallelNormal(slider.rotation).y
+  near(P.parallelOffsetMm(dragged, W, H), Math.round(expectedAcross), 1e-9, 'distance snaps to a whole millimetre')
+  const freeDrag = P.dragParallelPose(slider, { x: 23.4, y: -9.1 }, { unit: 'cm', magnet: 'off' }, W, H)
+  near(P.parallelOffsetMm(freeDrag, W, H), expectedAcross, 1e-9, 'magnet off leaves the distance free')
+  const altDrag = P.dragParallelPose(slider, { x: 23.4, y: -9.1 }, { unit: 'cm', magnet: 'strong', free: true }, W, H)
+  near(P.parallelOffsetMm(altDrag, W, H), expectedAcross, 1e-9, 'Alt leaves the distance free')
+  const inchDrag = P.dragParallelPose(slider, { x: 0, y: 20 }, { unit: 'in', magnet: 'normal' }, W, H)
+  const inchOffset = P.parallelOffsetMm(inchDrag, W, H) / (25.4 / 16)
+  near(inchOffset, Math.round(inchOffset), 1e-9, 'inches snap to sixteenths')
+  // A drag that starts off the grid snaps relative to the reference line.
+  const offGrid = P.shiftPoseAcross(slider, 2.4, W, H)
+  const offGridDrag = P.dragParallelPose(offGrid, { x: 0, y: 5 }, { unit: 'cm', magnet: 'normal' }, W, H)
+  near(P.parallelOffsetMm(offGridDrag, W, H) % 1, 0, 1e-9, 'a drag from a loose pose ends on the grid')
+  // Vertical and flipped rulers shift the same way.
+  const upright = { ...defaultRulerPose(), rotation: Math.PI / 2, parallel: true }
+  const uprightDrag = P.dragParallelPose(upright, { x: 12, y: 40 }, { unit: 'cm', magnet: 'normal' }, W, H)
+  near(P.normToMm(uprightDrag.x - upright.x, W), 12, 1e-9, 'a vertical ruler follows the horizontal drag')
+  near(P.normToMm(uprightDrag.y - upright.y, H), 0, 1e-9, 'a vertical ruler ignores the vertical drag')
+
+  // Steps and arrow keys.
+  const stepped = P.stepParallelPose(slider, 5, 1, W, H)
+  near(P.parallelOffsetMm(stepped, W, H), 5, 1e-9, 'a step shifts by exactly its size')
+  near(P.parallelOffsetMm(P.stepParallelPose(stepped, 5, -1, W, H), W, H), 0, 1e-9, 'a step back returns to the reference')
+  assert.equal(P.parallelArrowDirection(0, { x: 0, y: 1 }), 1)
+  assert.equal(P.parallelArrowDirection(0, { x: 0, y: -1 }), -1)
+  assert.equal(P.parallelArrowDirection(0, { x: 1, y: 0 }), 0, 'an arrow along the edge does nothing')
+  assert.equal(P.parallelArrowDirection(Math.PI / 2, { x: 1, y: 0 }), 1)
+
+  // Mode switch and reference.
+  const on = P.setParallelMode({ ...defaultRulerPose(), x: 0.3, y: 0.2 }, true)
+  assert.equal(on.parallel, true)
+  assert.deepEqual(on.parallelRef, { x: 0.3, y: 0.2 })
+  const off = P.setParallelMode(P.shiftPoseAcross(on, 10, W, H), false)
+  assert.equal(off.parallel, undefined)
+  assert.equal(off.parallelRef, undefined)
+  assert.ok(off.y > 0.2, 'turning it off keeps the pose')
+  const rezeroed = P.resetParallelReference(P.shiftPoseAcross(on, 10, W, H))
+  near(P.parallelOffsetMm(rezeroed, W, H), 0, 1e-9, 'reset makes the current edge the zero')
+  assert.equal(P.formatParallelOffset(5, 'cm'), '5 mm')
+  assert.equal(P.formatParallelOffset(-7.5, 'cm'), '7,5 mm')
+  assert.equal(P.formatParallelOffset(15, 'cm'), '1,5 cm')
+  assert.equal(P.formatParallelOffset(100, 'cm'), '10 cm')
+  assert.equal(P.formatParallelOffset(25.4 * 3 / 16, 'in'), '3/16″')
+  assert.equal(P.formatParallelOffset(25.4 * 1.5, 'in'), '1 1/2″')
+  assert.equal(P.formatParallelOffset(0, 'in'), '0″')
+  assert.equal(P.normalizeDraftingSettings({}).parallelStepMm, 5, 'old settings get the default step')
+  assert.equal(P.normalizeDraftingSettings({ parallelStepMm: 12 }).parallelStepMm, 12)
+  assert.equal(P.normalizeDraftingSettings({ parallelStepMm: -3 }).parallelStepMm, 0.5, 'the step is clamped')
+  assert.equal(P.normalizeDraftingSettings({ parallelStepMm: 'x' }).parallelStepMm, 5)
+
+  // Edge through two points: exact for level, upright, diagonal and reversed lines, on a non-square sheet.
+  const lines = [
+    ['level', mmPoint(40, 60), mmPoint(120, 60)],
+    ['upright', mmPoint(70, 30), mmPoint(70, 110)],
+    ['diagonal', mmPoint(30, 40), mmPoint(110, 95)],
+    ['reversed', mmPoint(120, 80), mmPoint(35, 140)],
+  ]
+  for (const [name, a, b] of lines) {
+    for (const kind of ['ruler', 'setSquare']) {
+      const start = kind === 'ruler' ? { ...defaultRulerPose(), x: 0.5, y: 0.5, rotation: 0.4 } : { ...defaultSetSquarePose(), x: 0.5, y: 0.5, rotation: 0.4 }
+      const placed = P.placeEdgeThroughPoints(kind, start, a, b, W, H)
+      assert.ok(placed, `${kind} ${name} placed`)
+      const edges = kind === 'ruler' ? rulerDrawingEdges(placed.pose, W, H) : setSquareDrawingEdges(placed.pose, W, H)
+      const edge = edges[placed.edgeIndex]
+      near(edgeLineDistanceMm(edge, a), 0, 1e-6, `${kind} ${name}: A on the edge`)
+      near(edgeLineDistanceMm(edge, b), 0, 1e-6, `${kind} ${name}: B on the edge`)
+      const tA = alongEdgeFraction(edge, a)
+      const tB = alongEdgeFraction(edge, b)
+      assert.ok(tA >= 0 && tA <= 1 && tB >= 0 && tB <= 1, `${kind} ${name}: both points lie on the drawn part of the edge`)
+      assert.ok(kind === 'setSquare' || tA < tB, `${kind} ${name}: the zero mark is before A`)
+      assert.deepEqual(placed.pose.throughA, a)
+      assert.deepEqual(placed.pose.throughB, b)
+      near(placed.pose.rotation, Math.atan2(P.normToMm(b.y - a.y, H), P.normToMm(b.x - a.x, W)), 1e-12, `${kind} ${name}: the angle is not rounded`)
+    }
+  }
+  // The body keeps its side; ambiguous goes below.
+  const above = P.placeEdgeThroughPoints('ruler', { ...defaultRulerPose(), x: mmToNorm(80, W), y: mmToNorm(30, H) }, mmPoint(40, 60), mmPoint(120, 60), W, H)
+  assert.ok(above.pose.y < mmToNorm(60, H), 'a ruler that was above the line stays above it')
+  assert.equal(above.edgeIndex, 1, 'with the body above, the bottom edge draws')
+  const ambiguous = P.placeEdgeThroughPoints('ruler', { ...defaultRulerPose(), x: mmToNorm(80, W), y: mmToNorm(60, H) }, mmPoint(40, 60), mmPoint(120, 60), W, H)
+  assert.ok(ambiguous.pose.y > mmToNorm(60, H), 'an ambiguous body goes below')
+  const ambiguousVertical = P.placeEdgeThroughPoints('ruler', { ...defaultRulerPose(), x: mmToNorm(70, W), y: mmToNorm(70, H) }, mmPoint(70, 30), mmPoint(70, 110), W, H)
+  assert.ok(ambiguousVertical.pose.x > mmToNorm(70, W), 'an ambiguous body goes right of a vertical line')
+  const flippedSquare = P.placeEdgeThroughPoints('setSquare', { ...defaultSetSquarePose(), x: mmToNorm(80, W), y: mmToNorm(30, H) }, mmPoint(40, 60), mmPoint(120, 60), W, H)
+  assert.equal(flippedSquare.pose.flipped, false, 'the Geodreieck apex stays above the line')
+  const belowSquare = P.placeEdgeThroughPoints('setSquare', { ...defaultSetSquarePose(), x: mmToNorm(80, W), y: mmToNorm(100, H) }, mmPoint(40, 60), mmPoint(120, 60), W, H)
+  assert.equal(belowSquare.pose.flipped, true, 'the Geodreieck apex stays below the line')
+  // Length: a short ruler grows, a long enough one keeps its length, an impossible span centres.
+  const short = P.placeEdgeThroughPoints('ruler', { ...defaultRulerPose(), lengthMm: 50 }, mmPoint(20, 60), mmPoint(170, 60), W, H)
+  assert.ok(short.pose.lengthMm >= 150 + 2 * P.THROUGH_POINTS_MARGIN_MM - 1e-9, 'a short ruler is lengthened past both points')
+  const longEnough = P.placeEdgeThroughPoints('ruler', { ...defaultRulerPose(), lengthMm: 300 }, mmPoint(20, 60), mmPoint(100, 60), W, H)
+  assert.equal(longEnough.pose.lengthMm, 300, 'a long ruler keeps its length')
+  near(alongEdgeFraction(rulerDrawingEdges(longEnough.pose, W, H)[longEnough.edgeIndex], mmPoint(20, 60)), P.THROUGH_POINTS_MARGIN_MM / 300, 1e-9, 'the zero mark sits a margin before A')
+  const huge = P.placeEdgeThroughPoints('ruler', defaultRulerPose(), mmPoint(0, 60), mmPoint(210, 60), W, H)
+  assert.equal(huge.pose.lengthMm, 210 + 2 * P.THROUGH_POINTS_MARGIN_MM, 'the ruler grows to what is needed')
+  const impossible = P.placeEdgeThroughPoints('ruler', defaultRulerPose(), { x: 0, y: 0.1 }, { x: 0.99999, y: 0.1 }, 3000, H)
+  assert.ok(impossible, 'a span past the longest ruler still places it')
+  const wide = P.placeEdgeThroughPoints('ruler', defaultRulerPose(), { x: 0, y: 0.1 }, { x: 1, y: 0.1 }, 3000, 3000)
+  assert.equal(wide.pose.lengthMm, 500, 'the ruler stops at its maximum')
+  near(wide.pose.x, 0.5, 1e-9, 'and is centred on the two points')
+  const bigSquare = P.placeEdgeThroughPoints('setSquare', defaultSetSquarePose(), mmPoint(0, 100), mmPoint(300, 100), W, H)
+  assert.ok(bigSquare.pose.sizeMm >= 300, 'the Geodreieck scales up to reach both points')
+  const hugeSquare = P.placeEdgeThroughPoints('setSquare', defaultSetSquarePose(), { x: 0, y: 0.1 }, { x: 1, y: 0.1 }, 3000, 3000)
+  assert.equal(hugeSquare.pose.sizeMm, 400, 'the Geodreieck stops at its maximum')
+  near(hugeSquare.pose.x, 0.5, 1e-9, 'and is centred on the two points')
+  // Identical or nearly identical points are refused.
+  assert.equal(P.placeEdgeThroughPoints('ruler', defaultRulerPose(), mmPoint(50, 50), mmPoint(50, 50), W, H), null)
+  assert.equal(P.placeEdgeThroughPoints('ruler', defaultRulerPose(), mmPoint(50, 50), mmPoint(50.3, 50), W, H), null)
+  assert.ok(P.placeEdgeThroughPoints('ruler', defaultRulerPose(), mmPoint(50, 50), mmPoint(52, 50), W, H))
+  // Parallel shift after placing uses the placed line as reference.
+  const parallelPlaced = P.placeEdgeThroughPoints('ruler', P.setParallelMode(defaultRulerPose(), true), mmPoint(40, 60), mmPoint(120, 60), W, H)
+  near(P.parallelOffsetMm(parallelPlaced.pose, W, H), 0, 1e-9, 'placing through points re-zeroes an active parallel shift')
+  const shiftedLine = P.shiftPoseAcross(parallelPlaced.pose, 15, W, H)
+  near(edgeLineDistanceMm(rulerDrawingEdges(shiftedLine, W, H)[parallelPlaced.edgeIndex], mmPoint(40, 60)), 15, 1e-6, 'a shift of 15 mm lies 15 mm from the line AB')
+  // Picked points follow the sheet, stay on it, and A/B snap exactly.
+  const mapped = P.mapDraftingPoints({ ...parallelPlaced.pose }, (x, y) => ({ x: x * 0.5, y: y + 0.1 }))
+  near(mapped.throughA.x, parallelPlaced.pose.throughA.x * 0.5, 1e-12, 'page growth moves point A')
+  near(mapped.parallelRef.y, parallelPlaced.pose.parallelRef.y + 0.1, 1e-12, 'page growth moves the reference line')
+  assert.equal(P.clearThroughPoints(mapped).throughA, undefined)
+  assert.equal(P.draftingGeometryChanged(parallelPlaced.pose, { ...parallelPlaced.pose, pinned: true }), false)
+  assert.equal(P.draftingGeometryChanged(parallelPlaced.pose, { ...parallelPlaced.pose, rotation: 1 }), true)
+  const aPoint = mmPoint(40, 60)
+  const closeToA = mmPoint(41.5, 60.8)
+  assert.deepEqual(P.snapToThroughPoints(closeToA.x, closeToA.y, parallelPlaced.pose, W, H, magnetThresholdMm('normal')), aPoint, 'a pen end near A lands exactly on A')
+  assert.equal(P.snapToThroughPoints(closeToA.x, closeToA.y, parallelPlaced.pose, W, H, 0), null, 'magnet off never snaps')
+  const farFromAB = mmPoint(80, 60)
+  assert.equal(P.snapToThroughPoints(farFromAB.x, farFromAB.y, parallelPlaced.pose, W, H, magnetThresholdMm('strong')), null)
+
+  // Nearest ink point: endpoints and corners first, never beyond the radius.
+  const inkLine = { points: [0, 10, 20, 30, 40, 50, 60].map((mm) => mmPoint(30 + mm, 50)) }
+  const inkCorner = { points: [mmPoint(30, 100), mmPoint(40, 100), mmPoint(50, 100), mmPoint(50, 110), mmPoint(50, 120)] }
+  const tapNearEnd = mmPoint(91.5, 51)
+  assert.deepEqual(P.nearestInkPoint(tapNearEnd.x, tapNearEnd.y, [inkLine, inkCorner], W, H, magnetThresholdMm('normal')), mmPoint(90, 50), 'a tap near the end of a line picks its end')
+  const tapNearCorner = mmPoint(51, 99)
+  assert.deepEqual(P.nearestInkPoint(tapNearCorner.x, tapNearCorner.y, [inkLine, inkCorner], W, H, magnetThresholdMm('normal')), mmPoint(50, 100), 'a tap near a corner picks the corner')
+  const tapFar = mmPoint(70, 80)
+  assert.equal(P.nearestInkPoint(tapFar.x, tapFar.y, [inkLine, inkCorner], W, H, magnetThresholdMm('strong')), null, 'no ink in reach, no snap')
+  const tapNearEndOff = mmPoint(91.5, 51)
+  assert.equal(P.nearestInkPoint(tapNearEndOff.x, tapNearEndOff.y, [inkLine], W, H, magnetThresholdMm('off')), null, 'magnet off picks exactly where tapped')
+  const tapMid = mmPoint(60.5, 51)
+  assert.deepEqual(P.nearestInkPoint(tapMid.x, tapMid.y, [inkLine], W, H, magnetThresholdMm('normal')), mmPoint(60, 50), 'with no end or corner in reach, the nearest ink point is used')
+  assert.equal(P.nearestInkPoint(0.5, 0.5, [{ points: [] }, { points: [{ x: Number.NaN, y: 0 }] }], W, H, 5), null, 'empty or broken strokes are skipped')
+
+  }
   const guidesSource = readFileSync(new URL('../src/components/DraftingGuides.tsx', import.meta.url), 'utf8')
   assert.match(guidesSource, /if \(mode === 'move' && pose && penWantsEdge\(kind, pose, event\)\) return/u, 'a pen near an edge draws instead of dragging the body')
   assert.match(guidesSource, /beginDrag\('ruler', 'width'/u, 'the ruler has a grip that changes its width')
@@ -390,6 +566,16 @@ try {
   assert.match(guidesSource, /beginDrag\('compass', 'radius'/u, 'the radius pill still measures and transfers the radius')
   assert.match(guidesSource, /beginDrag\('compass', 'draw'/u, 'the lead still draws arcs')
   const panelSource = readFileSync(new URL('../src/components/DraftingPanel.tsx', import.meta.url), 'utf8')
+  // Parallel shift and "through two points" stay wired: desktop-only buttons, picks never reach the ink, no rotation while shifting.
+  assert.match(guidesSource, /drag\.origin\.parallel/u, 'a parallel shift drag only slides across the edge')
+  assert.match(guidesSource, /pose\.parallel && mode === 'rotate'/u, 'rotation is ignored while shifting')
+  assert.match(guidesSource, /parallelTools && rulerButtonsFit/u, 'the tool buttons are desktop only')
+  assert.match(panelSource, /if \(!parallelTools\) return null/u, 'the panel rows are desktop only')
+  assert.match(boardSource, /platform === 'win32' \|\| platform === 'linux'/u, 'the board gates the new tools to Windows and Linux')
+  assert.match(boardSource, /if \(draftingPickRef\.current && handleDraftingPick\(event\)\) return/u, 'a tap while picking never starts ink')
+  assert.match(boardSource, /event\.key === 'Escape' && draftingPickRef\.current/u, 'Escape cancels the point picking')
+  assert.match(boardSource, /snapToThroughPoints\(/u, 'a stroke end near A or B snaps onto it')
+  assert.match(boardSource, /mapDraftingPoints\(pose/u, 'page growth moves the picked points and the reference line')
   assert.match(panelSource, /rulerWidthMm/u, 'the options panel stores the ruler width')
 
   console.log(JSON.stringify({

@@ -1,5 +1,5 @@
 // QA desktop file handling (findings-d.md): D-11 window load retry, D-31 session-end flush, D-33 folder linking,
-// D-35 saves keep mode and hard links, D-36 large .md saves off the main thread, D-37 hidden names, D-38 name bytes
+// D-35 saves keep the file mode (never write through a hard link), D-36 large .md saves off the main thread, D-37 hidden names, D-38 name bytes
 // and the Windows path budget, D-39 8.3 short names. Node part first; the app part (Electron under Xvfb, temp
 // profile, synthetic vault) covers D-35, D-37 and D-11. FANOTES_QA_FILES_NODE_ONLY=1 runs the node part only.
 import assert from 'node:assert/strict'
@@ -128,7 +128,7 @@ try {
   const page = browser.contexts().flatMap((context) => context.pages()).find((candidate) => !candidate.isClosed() && /index\.html/u.test(candidate.url()))
   ok('app recovered after the renderer died during the first load', Boolean(page) && app.child.exitCode === null, describeApp(app))
 
-  // D-35: a save keeps the permission bits and the hard link.
+  // D-35: a save keeps the permission bits; it never writes through a hard link.
   const saved = await page.evaluate(async () => {
     await window.fanotes.writeFile('Mathe/Geteilt.md', '# Geteilt\n\nneu\n')
     await window.fanotes.writeFile('Mathe/Gruppe.md', '# Gruppe\n\nneu\n')
@@ -137,7 +137,8 @@ try {
   ok('saves ran', saved === true, saved)
   const info = fs.statSync(note)
   ok('mode 0664 kept', (info.mode & 0o777) === 0o664, (info.mode & 0o777).toString(8))
-  ok('hard link kept', info.nlink === 2 && fs.readFileSync(link, 'utf8') === fs.readFileSync(note, 'utf8') && fs.readFileSync(link, 'utf8').includes('neu'), `nlink=${info.nlink}`)
+  // A save is always an atomic replace: a hard link (e.g. in a backup snapshot) keeps the previous version.
+  ok('hard-linked copy keeps the previous version', fs.readFileSync(link, 'utf8') === '# Geteilt\n\nalt\n' && fs.readFileSync(note, 'utf8').includes('neu') && info.nlink === 1, `nlink=${info.nlink}`)
   ok('mode 0664 kept on a plain note', (fs.statSync(plain).mode & 0o777) === 0o664, (fs.statSync(plain).mode & 0o777).toString(8))
   ok('no temporary files left', !fs.readdirSync(path.dirname(note)).some((name) => name.endsWith('.tmp')))
 

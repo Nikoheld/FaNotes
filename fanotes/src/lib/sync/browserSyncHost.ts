@@ -69,6 +69,24 @@ const isStoryFilePath = (path: string) => /\.story\//iu.test(path)
 
 const stableJson = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`
 
+/** FNV-1a over the UTF-16 code units: a cheap fingerprint of the small generated metadata files. */
+const fingerprint = (text: string) => {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16)
+}
+
+const SECRETS_PREFIX = 'webenc1:'
+const toBase64 = (bytes: Uint8Array) => {
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary)
+}
+const fromBase64 = (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0))
+
 export const createBrowserSyncHost = (vault: BrowserSyncVault): SyncHostApi => {
   // Assets carry no modification time in IndexedDB; the first scan stamps them so the engine does not re-hash every PDF each cycle.
   let assetTimes: Record<string, number> | null = null
@@ -82,6 +100,61 @@ export const createBrowserSyncHost = (vault: BrowserSyncVault): SyncHostApi => {
     const times = await loadAssetTimes()
     times[path] = mtimeMs
     await vault.writeMeta('syncAssetTimes', times)
+  }
+
+  // The generated metadata files (folder colours, file colours, subject books) have no modification time. Each gets a
+  // stamp that moves only when its content does, so an unchanged file is not read and hashed on every cycle.
+  let virtualTimes: Record<string, { hash: string; at: number }> | null = null
+  const virtualStamp = async (path: string, content: string) => {
+    if (!virtualTimes) {
+      const stored = await vault.readMeta('syncVirtualTimes')
+      virtualTimes = stored && typeof stored === 'object' ? { ...(stored as Record<string, { hash: string; at: number }>) } : {}
+    }
+    const hash = fingerprint(content)
+    const known = virtualTimes[path]
+    if (known && known.hash === hash && Number.isFinite(known.at) && known.at > 0) return known.at
+    const at = Math.max(Date.now(), (known?.at ?? 0) + 1)
+    virtualTimes[path] = { hash, at }
+    await vault.writeMeta('syncVirtualTimes', virtualTimes)
+    return at
+  }
+  const virtualEntry = async (path: string, content: string): Promise<SyncScanEntry> => ({ path, size: encoder.encode(content).byteLength, mtimeMs: await virtualStamp(path, content) })
+
+  // The session token and the vault secret are sealed with a key the browser keeps non-extractable: a copy of the
+  // IndexedDB files (a backup, another program reading the profile) does not hand out the key that decrypts the vault.
+  let secretsKey: CryptoKey | null = null
+  const subtle = typeof crypto !== 'undefined' ? crypto.subtle : undefined
+  const loadSecretsKey = async (create: boolean) => {
+    if (secretsKey || !subtle) return secretsKey
+    const stored = await vault.readMeta('syncSecretsKey')
+    if (stored && typeof stored === 'object' && (stored as CryptoKey).type === 'secret') secretsKey = stored as CryptoKey
+    else if (create) {
+      secretsKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+      await vault.writeMeta('syncSecretsKey', secretsKey)
+    }
+    return secretsKey
+  }
+  const sealSecrets = async (json: string) => {
+    const key = await loadSecretsKey(true).catch(() => null)
+    if (!key || !subtle) return json
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const body = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, key, encoder.encode(json)))
+    const sealed = new Uint8Array(iv.byteLength + body.byteLength)
+    sealed.set(iv)
+    sealed.set(body, iv.byteLength)
+    return `${SECRETS_PREFIX}${toBase64(sealed)}`
+  }
+  const openSecrets = async (value: string) => {
+    if (!value.startsWith(SECRETS_PREFIX)) return value
+    const key = await loadSecretsKey(false).catch(() => null)
+    if (!key || !subtle) return null
+    try {
+      const sealed = fromBase64(value.slice(SECRETS_PREFIX.length))
+      const plain = await subtle.decrypt({ name: 'AES-GCM', iv: sealed.subarray(0, 12) }, key, sealed.subarray(12))
+      return decoder.decode(plain)
+    } catch {
+      return null
+    }
   }
 
   const drawingPath = (id: string) => `${DRAWING_PREFIX}${id}.json`
@@ -132,9 +205,9 @@ export const createBrowserSyncHost = (vault: BrowserSyncVault): SyncHostApi => {
     for (const document of vault.worksheets.values()) {
       out.push({ path: worksheetPath(document.id), size: encoder.encode(stableJson(document)).byteLength, mtimeMs: Math.round(Date.parse(document.updatedAt) || 0) })
     }
-    if ([...vault.folders.values()].some((folder) => folder.color)) out.push({ path: FOLDER_COLORS_PATH, size: encoder.encode(folderColorsJson()).byteLength, mtimeMs: 0 })
-    if (vault.fileColors?.size) out.push({ path: FILE_COLORS_PATH, size: encoder.encode(fileColorsJson()).byteLength, mtimeMs: 0 })
-    if (vault.getSubjectBooks().length) out.push({ path: SUBJECT_BOOKS_PATH, size: encoder.encode(subjectBooksJson()).byteLength, mtimeMs: 0 })
+    if ([...vault.folders.values()].some((folder) => folder.color)) out.push(await virtualEntry(FOLDER_COLORS_PATH, folderColorsJson()))
+    if (vault.fileColors?.size) out.push(await virtualEntry(FILE_COLORS_PATH, fileColorsJson()))
+    if (vault.getSubjectBooks().length) out.push(await virtualEntry(SUBJECT_BOOKS_PATH, subjectBooksJson()))
     return out
   }
 
@@ -168,7 +241,7 @@ export const createBrowserSyncHost = (vault: BrowserSyncVault): SyncHostApi => {
       }
       await vault.putFolders([...next.values()])
       vault.invalidateTree()
-      return { path, size: bytes.byteLength, mtimeMs: 0 }
+      return virtualEntry(path, folderColorsJson())
     }
     if (path === FILE_COLORS_PATH && vault.putFileColors) {
       const parsed = JSON.parse(decoder.decode(bytes)) as { colors?: Record<string, unknown> }
@@ -179,12 +252,12 @@ export const createBrowserSyncHost = (vault: BrowserSyncVault): SyncHostApi => {
       }
       await vault.putFileColors(next)
       vault.invalidateTree()
-      return { path, size: bytes.byteLength, mtimeMs: 0 }
+      return virtualEntry(path, fileColorsJson())
     }
     if (path === SUBJECT_BOOKS_PATH) {
       const parsed = JSON.parse(decoder.decode(bytes)) as { books?: unknown }
       await vault.setSubjectBooks(parseSubjectBooks(parsed?.books ?? parsed))
-      return { path, size: bytes.byteLength, mtimeMs: 0 }
+      return virtualEntry(path, subjectBooksJson())
     }
     const drawingId = drawingIdFor(path)
     if (drawingId) {
@@ -278,8 +351,12 @@ export const createBrowserSyncHost = (vault: BrowserSyncVault): SyncHostApi => {
     writeState: (vaultId, json) => vault.writeMeta(`syncState:${vaultId}`, json),
     readSecrets: async () => {
       const value = await vault.readMeta('syncSecrets')
-      return typeof value === 'string' ? value : null
+      if (typeof value !== 'string') return null
+      const json = await openSecrets(value)
+      // Stored in the clear by an older version: sealed from now on.
+      if (json !== null && json === value && subtle) await vault.writeMeta('syncSecrets', await sealSecrets(json)).catch(() => undefined)
+      return json
     },
-    writeSecrets: (json) => vault.writeMeta('syncSecrets', json),
+    writeSecrets: async (json) => vault.writeMeta('syncSecrets', json === null ? null : await sealSecrets(json)),
   }
 }

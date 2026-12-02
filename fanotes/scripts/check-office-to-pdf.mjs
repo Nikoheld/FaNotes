@@ -287,6 +287,21 @@ assert.ok(!engines.isOfficeTempName('Ordner/Bericht.docx'))
     assert.equal(convert.hasExternalRelationships(readZip(await withRel(ext(type, target)))), true, type)
   }
   assert.equal(convert.hasExternalRelationships(readZip(await withRel(ext('image', 'x').replace('TargetMode="External"', "targetmode = 'External'")))), true)
+  // D-7 bypasses: '>' inside an attribute value, entity-encoded TargetMode, UTF-16 part, linked fields.
+  const rel = (attrs) => `${head}<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" ${attrs}/></Relationships>`
+  assert.equal(convert.hasExternalRelationships(readZip(await withRel(rel('Target="\\\\attacker\\s\\x>y" TargetMode="External"')))), true, 'gt in attribute')
+  assert.equal(convert.hasExternalRelationships(readZip(await withRel(rel('Target="a" TargetMode="&#69;xternal"')))), true, 'entity TargetMode')
+  assert.equal(convert.hasExternalRelationships(readZip(await withRel(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(rel('Target="//a/b" TargetMode="External"'), 'utf16le')])))), true, 'utf16 rels')
+  assert.equal(convert.hasExternalRelationships(readZip(await withRel(rel('Target="//attacker/x"')))), true, 'network target without TargetMode')
+  const withDoc = async (xml) => {
+    const zip = await JSZip.loadAsync(docx)
+    zip.file('word/document.xml', xml)
+    return zip.generateAsync({ type: 'nodebuffer' })
+  }
+  for (const body of ['<w:instrText> INCLUDEPICTURE "http://x/p.png" </w:instrText>', '<w:fldSimple w:instr="INCLUDETEXT \'\\\\h\\s\\a.docx\'"/>', '<v:imagedata src="http://x/p.png"/>']) {
+    assert.equal(convert.hasExternalRelationships(readZip(await withDoc(`<w:document xmlns:w="w" xmlns:v="v"><w:body>${body}</w:body></w:document>`))), true, body)
+  }
+  assert.equal(convert.hasExternalRelationships(readZip(await withDoc('<w:document xmlns:w="w"><w:body><w:p><w:r><w:t>hello</w:t></w:r></w:p></w:body></w:document>'))), false)
   const attempted = async (bytes) => {
     const tried = []
     await convert.convertOfficeToPdf({ bytes, kind: 'word', title: 'T', scratchDir: temporary, soffice: null, env: {}, platform: 'win32', printHtmlToPdf: async () => Buffer.alloc(0), onEngineFailure: (engine) => tried.push(engine) }).catch(() => {})
@@ -294,6 +309,13 @@ assert.ok(!engines.isOfficeTempName('Ordner/Bericht.docx'))
   }
   convert.resetUnavailableEngines()
   assert.deepEqual(await attempted(await withRel(ext('oleObject', 'file://attacker/share/x.bin'))), ['builtin'])
+  convert.resetUnavailableEngines()
+  {
+    // D-28: LibreOffice is skipped too when a package has external references.
+    const tried = []
+    await convert.convertOfficeToPdf({ bytes: await withRel(ext('image', 'http://canary/p.png')), kind: 'word', title: 'T', scratchDir: temporary, soffice: '/nonexistent/soffice', env: {}, platform: 'linux', printHtmlToPdf: async () => Buffer.alloc(0), onEngineFailure: (engine) => tried.push(engine) }).catch(() => {})
+    assert.deepEqual(tried, ['builtin'], 'no LibreOffice for packages with external references')
+  }
   convert.resetUnavailableEngines()
   assert.deepEqual(await attempted(docx), ['com', 'builtin'])
   convert.resetUnavailableEngines()

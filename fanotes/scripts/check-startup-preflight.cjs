@@ -324,7 +324,7 @@ try {
   assert.deepEqual(launchArgv, ['fanotes', '--ozone-platform=x11', '--ozone-platform-hint=x11'])
   assert.equal(
     linuxOzoneAppRunExecLine('"${APPDIR}/fanotes"'),
-    'export ELECTRON_OZONE_PLATFORM_HINT=x11\nexec "${APPDIR}/fanotes" --ozone-platform=x11 --ozone-platform-hint=x11 "$@"',
+    'export ELECTRON_OZONE_PLATFORM_HINT=x11\nexec "${APPDIR}/fanotes" --ozone-platform=x11 --ozone-platform-hint=x11 ${extra_args[@]+"${extra_args[@]}"} "$@"',
   )
   assert.equal(linuxOzoneDesktopExec(), 'fanotes --ozone-platform=x11 --ozone-platform-hint=x11')
 
