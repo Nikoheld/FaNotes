@@ -64,13 +64,13 @@ object StudyImageImport {
         throw StudyImageTooLarge()
     }
 
-    private fun orientation(bytes: ByteArray): Int = try {
+    internal fun orientation(bytes: ByteArray): Int = try {
         ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
     } catch (_: Exception) {
         ExifInterface.ORIENTATION_NORMAL
     }
 
-    private fun rotated(source: Bitmap, orientation: Int): Bitmap {
+    internal fun rotated(source: Bitmap, orientation: Int): Bitmap {
         val matrix = Matrix()
         when (orientation) {
             ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)

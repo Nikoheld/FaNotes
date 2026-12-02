@@ -3,6 +3,7 @@ package ch.fasrv.fanotes.desk
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class MarkdownEnterTest {
     @Test
@@ -21,6 +22,13 @@ class MarkdownEnterTest {
         assertEquals(MarkdownCaretEdit("\n", 1), continueMarkdownEnter("> \n> ", 5))
         val fenced = "```\n- nicht\n```"
         assertNull(continueMarkdownEnter(fenced, fenced.indexOf("nicht") + 5))
+        // A-80: a tilde fence is a fence too, and a closed one ends it.
+        val tilde = "~~~\n- nicht\n~~~"
+        assertNull(continueMarkdownEnter(tilde, tilde.indexOf("nicht") + 5))
+        val mixed = "```\n~~~\n- nicht\n```"
+        assertNull(continueMarkdownEnter(mixed, mixed.indexOf("nicht") + 5))
+        val closed = "~~~\ncode\n~~~\n- Milch"
+        assertEquals(MarkdownCaretEdit("~~~\ncode\n~~~\n- Milch\n- ", closed.length + 3), continueMarkdownEnter(closed, closed.length))
     }
 
     @Test
@@ -96,5 +104,15 @@ class MarkdownEnterTest {
         val typed = markdownEnterReplacement("- Milch", "- Milch\n")
         assertEquals(MarkdownCaretEdit("- Milch\n- ", 10), typed)
         assertEquals(MarkdownCaretEdit("  Milch", 2), markdownBackspaceReplacement("- Milch", "-Milch"))
+    }
+
+    @Test
+    fun enterInAHugeIndentedNoteDoesNotScanEveryLineAgainstEveryOther() {
+        // A-79: with no parent bullet, every line was checked against all earlier lines (20k lines: 200M checks).
+        val text = (1..20_000).joinToString("\n") { "    * text $it" }
+        val started = System.nanoTime()
+        continueMarkdownEnter(text, text.length)
+        val millis = (System.nanoTime() - started) / 1_000_000
+        assertTrue(millis < 1500, "took $millis ms")
     }
 }

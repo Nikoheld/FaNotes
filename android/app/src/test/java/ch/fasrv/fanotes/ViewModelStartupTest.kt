@@ -324,4 +324,29 @@ class ViewModelStartupTest {
         assertEquals(setOf("t1", "t2"), onDisk().map { it.id }.toSet())
         assertFalse(crashes.toString(), crashes.isNotEmpty())
     }
+
+    @Test
+    fun pickedFilesAreReadInTheBackgroundAndHandedToTheMainThread() {
+        // A-17: the picker callbacks read the whole file on the main thread.
+        write("Mathe/Algebra.md", "# Algebra\n")
+        val model = started(expectOpen = "Mathe/Algebra.md")
+        val uri = android.net.Uri.parse("content://fanotes.test/doc/1")
+        shadowOf(app.contentResolver).registerInputStream(uri, java.io.ByteArrayInputStream(ByteArray(1000) { it.toByte() }))
+        var got: ByteArray? = null
+        var onMain = false
+        model.readUriInBackground(uri) { bytes ->
+            got = bytes
+            onMain = Looper.myLooper() == Looper.getMainLooper()
+        }
+        assertEquals("the read must not happen on the calling thread", null, got)
+        settle("background read") { got != null }
+        assertEquals(1000, got!!.size)
+        assertTrue(onMain)
+
+        val broken = android.net.Uri.parse("content://fanotes.test/doc/missing")
+        var called = false
+        model.readUriInBackground(broken) { called = true }
+        settle("failure notice") { model.message.value != null }
+        assertFalse(called)
+    }
 }

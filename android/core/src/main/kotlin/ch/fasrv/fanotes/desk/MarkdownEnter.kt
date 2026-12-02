@@ -119,20 +119,35 @@ private class EnterScan(val text: String) {
             text.substring(start, end)
         }
         val raw = lines.mapIndexed { index, line -> parseEnterLine(line, index, starts[index]) }
-        parsed = raw.mapIndexed { index, marks ->
-            marks.filter { mark ->
+        parsed = filterAll(raw)
+    }
+
+    /**
+     * The marks of every line that have a parent above, in one pass. A mark needs an earlier non-quote mark with the same
+     * quote prefix that ends at or before its start column; the best candidates per prefix are the smallest end column of
+     * a marker with width and the smallest start column of an empty one (A-79: this was a scan of all earlier lines per line).
+     */
+    private fun filterAll(raw: List<List<EnterMark>>): List<List<EnterMark>> {
+        val minProperEnd = HashMap<String, Int>()
+        val minEmptyStart = HashMap<String, Int>()
+        return raw.map { marks ->
+            val kept = marks.filter { mark ->
                 if (!mark.needsParent) true
-                else (0 until index).any { prev ->
-                    raw[prev].any {
-                        it.kind != EnterKind.QUOTE && it.quotePrefix == mark.quotePrefix &&
-                            it.toCol <= mark.fromCol && it.fromCol < mark.fromCol
-                    }
+                else {
+                    (minProperEnd[mark.quotePrefix]?.let { it <= mark.fromCol } == true) ||
+                        (minEmptyStart[mark.quotePrefix]?.let { it < mark.fromCol } == true)
                 }
             }
+            for (mark in marks) {
+                if (mark.kind == EnterKind.QUOTE) continue
+                if (mark.toCol > mark.fromCol) minProperEnd.merge(mark.quotePrefix, mark.toCol, ::minOf)
+                else minEmptyStart.merge(mark.quotePrefix, mark.fromCol, ::minOf)
+            }
+            kept
         }
     }
 
-    fun lineIndexAt(lineStart: Int): Int = starts.indexOf(lineStart).coerceAtLeast(0)
+    fun lineIndexAt(lineStart: Int): Int = starts.binarySearch(lineStart).coerceAtLeast(0)
 
     fun keptMarks(lineIndex: Int): List<EnterMark> = parsed.getOrElse(lineIndex) { emptyList() }
 
@@ -564,16 +579,21 @@ private fun String.removeQuote(): String {
     return parsed.withoutInnermost() + parsed.body
 }
 
+private val FENCE_LINE = Regex("""^ {0,3}(```|~~~)""")
+
+/** Whether [cursor] is inside a fenced code block (``` or ~~~; a fence is closed by the same kind). */
 private fun insideFence(text: String, cursor: Int): Boolean {
-    val fence = Regex("""^ {0,3}```""")
-    var open = false
+    var open: String? = null
     var index = 0
     while (index < cursor) {
         val end = text.indexOf('\n', index).let { if (it < 0 || it > cursor) cursor else it }
         val line = text.substring(index, end)
-        if (fence.find(line)?.range?.first == 0) open = !open
+        val kind = FENCE_LINE.find(line)?.groupValues?.get(1)
+        if (kind != null) {
+            if (open == null) open = kind else if (open == kind) open = null
+        }
         if (end >= cursor) break
         index = end + 1
     }
-    return open
+    return open != null
 }

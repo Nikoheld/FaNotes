@@ -25,6 +25,16 @@ class NotePdfTest {
     }
 
     @Test
+    fun aLongNoteIsNotCutAtFortyPages() {
+        val slice = pdfPageSlices(PAGE_START_WIDTH, 4000.0).first().sourceHeight
+        val height = slice * 59.5
+        val slices = pdfPageSlices(PAGE_START_WIDTH, height)
+        assertEquals(60, slices.size)
+        val last = slices.last()
+        assertEquals(height, last.sourceTop + last.sourceHeight, 0.01)
+    }
+
+    @Test
     fun paperTextDropsMarkersAndKeepsTheTable() {
         val text = pdfPaperText(
             """

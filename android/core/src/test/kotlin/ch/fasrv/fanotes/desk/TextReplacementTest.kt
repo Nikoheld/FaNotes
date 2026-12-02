@@ -27,4 +27,13 @@ class TextReplacementTest {
         assertEquals(0, mapThroughReplacement(change, 0))
         assertEquals(2 to 8, mapSelectionThroughReplacement(current, next, 4, current.length))
     }
+
+    @Test
+    fun aSuffixNeverStartsInTheMiddleOfASurrogatePair() {
+        // A-83: two emoji that share their low surrogate must be replaced whole.
+        val current = "a\uD83D\uDE00"
+        val next = "a\uD83E\uDE00"
+        val change = minimalReplacement(current, next)
+        assertEquals(TextReplacement(1, 3, "\uD83E\uDE00"), change)
+    }
 }

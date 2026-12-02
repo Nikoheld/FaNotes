@@ -251,6 +251,42 @@ class InkSessionTest {
         }
     }
 
+    @Test
+    fun duplicatingNearTheEdgeKeepsTheShapeAndSelectsTheCopies() {
+        // A-32: each point was clamped to 0.98 on its own, which squashed shapes on the edge.
+        val session = InkSession(newInkDocument("Page", "dots", isoNow(0)))
+        session.beginStroke()
+        listOf(0.90 to 0.40, 0.95 to 0.45, 0.99 to 0.50).forEach { (x, y) -> session.addSample(point(x, y)) }
+        session.endStroke(StrokeStyle(), isoNow(1))
+        session.selectIndices(setOf(0))
+        session.duplicateSelection(isoNow(2))
+        assertEquals(2, session.document.strokes.size)
+        val original = session.document.strokes[0].points
+        val copy = session.document.strokes[1].points
+        val shifts = original.indices.map { copy[it].x - original[it].x }
+        assertTrue(shifts.all { kotlin.math.abs(it - shifts[0]) < 1e-9 }, "all points move by the same offset: $shifts")
+        assertTrue(shifts[0] != 0.0)
+        assertTrue(copy.all { it.x in 0.0..1.0 })
+        assertEquals(setOf(1), session.selection)
+    }
+
+    @Test
+    fun aSelectionCannotBeDraggedOffThePage() {
+        // A-65: strokes dragged past the edge were no longer drawn or reachable.
+        val session = InkSession(newInkDocument("Page", "dots", isoNow(0)))
+        session.beginStroke()
+        listOf(0.40 to 0.40, 0.50 to 0.45).forEach { (x, y) -> session.addSample(point(x, y)) }
+        session.endStroke(StrokeStyle(), isoNow(1))
+        session.selectIndices(setOf(0))
+        session.moveSelection(5.0, 5.0, isoNow(2))
+        val moved = session.document.strokes[0].points
+        assertTrue(moved.all { it.x <= 1.0 + 1e-9 && it.y <= 1.0 + 1e-9 })
+        assertEquals(1.0, moved.maxOf { it.x }, 1e-9)
+        session.moveSelection(-9.0, -9.0, isoNow(3))
+        assertTrue(session.document.strokes[0].points.all { it.x >= -1e-9 && it.y >= -1e-9 })
+        assertEquals(1, session.document.strokes.size)
+    }
+
     private fun point(x: Double, y: Double) = StrokePoint(x, y, 0.0, 0.6, 0.0, 0.0, "pen")
 }
 

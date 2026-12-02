@@ -113,6 +113,32 @@ fun detectScribbleErase(
     return ScribbleEraseMatch(indexes, intersectionCount, reversalCount, pathRatio)
 }
 
+/** Brushes whose strokes are shading or colour, never writing: they neither trigger nor suffer a scribble erase. */
+private val SCRIBBLE_EXEMPT_BRUSHES = setOf("highlighter", "marker", "watercolor", "spray", "paintbrush")
+
+/** Handwriting a scribble may delete: not art, a stamp, a figure, or a highlighter stroke. */
+fun isScribbleErasable(stroke: InkStroke): Boolean =
+    stroke.purpose != "art" && stroke.symbolId.isNullOrEmpty() && stroke.figurePaths.isEmpty() &&
+        stroke.brush !in SCRIBBLE_EXEMPT_BRUSHES
+
+/**
+ * [detectScribbleErase] over the handwriting of the page only (like the desktop), with a gesture drawn by an exempt brush
+ * never counting. The indexes refer to [existing].
+ */
+fun detectScribbleEraseOverHandwriting(
+    gesture: InkStroke,
+    existing: List<InkStroke>,
+    pageWidth: Double,
+    pageHeight: Double,
+    sensitivity: Int = 50,
+): ScribbleEraseMatch? {
+    if (gesture.brush in SCRIBBLE_EXEMPT_BRUSHES) return null
+    val candidates = existing.indices.filter { isScribbleErasable(existing[it]) }
+    if (candidates.isEmpty()) return null
+    val match = detectScribbleErase(gesture, candidates.map { existing[it] }, pageWidth, pageHeight, sensitivity) ?: return null
+    return match.copy(indexes = match.indexes.map { candidates[it] })
+}
+
 private fun Int.isFinite() = true
 
 private fun pixelPoints(points: List<StrokePoint>, width: Double, height: Double) =

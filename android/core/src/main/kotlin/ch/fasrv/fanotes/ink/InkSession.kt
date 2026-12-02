@@ -478,8 +478,26 @@ class InkSession(document: InkDocument) {
         selection = if (hit >= 0) setOf(hit) else emptySet()
     }
 
-    fun moveSelection(dx: Double, dy: Double, now: String) {
-        if (selection.isEmpty() || (dx == 0.0 && dy == 0.0)) return
+    fun moveSelection(wantedDx: Double, wantedDy: Double, now: String) {
+        if (selection.isEmpty() || (wantedDx == 0.0 && wantedDy == 0.0)) return
+        // The selection stays on the page: past the edge its strokes are no longer drawn or reachable (A-65).
+        var minX = Double.POSITIVE_INFINITY
+        var maxX = Double.NEGATIVE_INFINITY
+        var minY = Double.POSITIVE_INFINITY
+        var maxY = Double.NEGATIVE_INFINITY
+        document.strokes.forEachIndexed { index, stroke ->
+            if (index !in selection) return@forEachIndexed
+            for (point in stroke.points) {
+                if (point.x < minX) minX = point.x
+                if (point.x > maxX) maxX = point.x
+                if (point.y < minY) minY = point.y
+                if (point.y > maxY) maxY = point.y
+            }
+        }
+        if (minX > maxX) return
+        val dx = wantedDx.coerceIn(-maxOf(minX, 0.0), maxOf(1.0 - maxX, 0.0))
+        val dy = wantedDy.coerceIn(-maxOf(minY, 0.0), maxOf(1.0 - maxY, 0.0))
+        if (dx == 0.0 && dy == 0.0) return
         // One drag is one step: every touch sample used to open its own, and a long drag pushed older work out of
         // the history budget.
         if (!moving || !moveCheckpoint) pushUndo()
@@ -496,11 +514,27 @@ class InkSession(document: InkDocument) {
     fun duplicateSelection(now: String) {
         if (selection.isEmpty()) return
         pushUndo()
-        val copies = document.strokes.mapIndexedNotNull { index, stroke ->
-            if (index !in selection) null
-            else stroke.copy(points = stroke.points.map { it.copy(x = (it.x + 0.03).coerceAtMost(0.98), y = (it.y + 0.03).coerceAtMost(0.98)) })
+        val chosen = document.strokes.filterIndexed { index, _ -> index in selection }
+        val points = chosen.flatMap { it.points }
+        // One offset for the whole selection (clamped as a whole, so no shape is squashed against the edge); a selection
+        // with no room to the right or below is copied to the left or above instead.
+        val dx = duplicateOffset(points.maxOfOrNull { it.x }, points.minOfOrNull { it.x })
+        val dy = duplicateOffset(points.maxOfOrNull { it.y }, points.minOfOrNull { it.y })
+        val copies = chosen.map { stroke ->
+            stroke.copy(points = stroke.points.map { it.copy(x = it.x + dx, y = it.y + dy) })
         }
+        val first = document.strokes.size
         document = document.copy(strokes = document.strokes + copies, updatedAt = now)
+        selection = copies.indices.map { first + it }.toSet()
+    }
+
+    private fun duplicateOffset(max: Double?, min: Double?): Double {
+        if (max == null || min == null) return 0.0
+        return when {
+            max + DUPLICATE_STEP <= DUPLICATE_LIMIT -> DUPLICATE_STEP
+            min - DUPLICATE_STEP >= 1.0 - DUPLICATE_LIMIT -> -DUPLICATE_STEP
+            else -> (DUPLICATE_LIMIT - max).coerceAtLeast(-DUPLICATE_STEP).coerceAtMost(DUPLICATE_STEP)
+        }
     }
 
     fun clearInk(now: String) {
@@ -1185,3 +1219,6 @@ fun outlineBounds(outline: FloatArray): FloatArray {
     }
     return floatArrayOf(left, top, right, bottom)
 }
+
+private const val DUPLICATE_STEP = 0.03
+private const val DUPLICATE_LIMIT = 0.98

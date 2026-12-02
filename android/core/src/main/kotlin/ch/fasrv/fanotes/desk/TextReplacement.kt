@@ -14,7 +14,7 @@ fun minimalReplacement(current: String, next: String): TextReplacement {
     if (prefix > 0 && prefix < limit && current[prefix].isLowSurrogate()) prefix -= 1
     val suffixLimit = limit - prefix
     var suffix = commonSuffixLength(current, next, suffixLimit)
-    if (suffix > 0 && suffix < suffixLimit && current[current.length - suffix].isHighSurrogate()) suffix -= 1
+    if (suffix > 0 && suffix < suffixLimit && current[current.length - suffix].isLowSurrogate()) suffix -= 1
     return TextReplacement(prefix, current.length - suffix, next.substring(prefix, next.length - suffix))
 }
 

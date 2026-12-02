@@ -40,6 +40,24 @@ class ScribbleEraseTest {
         assertNull(detectScribbleErase(scribble, nextWord, pageWidth, pageHeight))
     }
 
+    @Test
+    fun aHighlighterStrokeOrStampIsNeitherAScribbleNorDeleted() {
+        // A-23
+        val word = listOf(line(190, 190, 190, 228), line(180, 190, 202, 190), line(214, 202, 214, 226), line(214, 202, 232, 202))
+        val scribblePoints = listOf(174 to 202, 278 to 222, 181 to 219, 281 to 199, 179 to 206, 279 to 225, 183 to 216, 276 to 201)
+        val pen = stroke(scribblePoints, 3.5)
+        assertNotNull(detectScribbleEraseOverHandwriting(pen, word, pageWidth, pageHeight))
+        val highlighter = pen.copy(brush = "highlighter")
+        assertNull(detectScribbleEraseOverHandwriting(highlighter, word, pageWidth, pageHeight))
+        val art = word.map { it.copy(purpose = "art") }
+        assertNull(detectScribbleEraseOverHandwriting(pen, art, pageWidth, pageHeight))
+        val neighbour = stroke(listOf(200 to 205, 240 to 210)).copy(brush = "highlighter")
+        val mixed = listOf(neighbour) + word
+        val match = detectScribbleEraseOverHandwriting(pen, mixed, pageWidth, pageHeight)!!
+        assertTrue(0 !in match.indexes)
+        assertEquals(listOf(1, 2, 3, 4), match.indexes)
+    }
+
     private fun line(x1: Int, y1: Int, x2: Int, y2: Int) = stroke(listOf(x1 to y1, x2 to y2))
 
     private fun stroke(pixels: List<Pair<Int, Int>>, width: Double = 4.0) = InkStroke(

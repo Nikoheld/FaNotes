@@ -214,7 +214,7 @@ private class PdfTurnReader(private val bytes: ByteArray) {
             val inflater = Inflater()
             return try {
                 inflater.setInput(bytes, start, length)
-                val out = java.io.ByteArrayOutputStream(length * 4)
+                val out = java.io.ByteArrayOutputStream(minOf(length.toLong() * 4, 1L shl 20).toInt().coerceAtLeast(32))
                 val buffer = ByteArray(64 * 1024)
                 while (!inflater.finished()) {
                     val read = inflater.inflate(buffer)
@@ -226,6 +226,8 @@ private class PdfTurnReader(private val bytes: ByteArray) {
                 }
                 out.toByteArray()
             } catch (_: Exception) {
+                null
+            } catch (_: OutOfMemoryError) {
                 null
             } finally {
                 inflater.end()

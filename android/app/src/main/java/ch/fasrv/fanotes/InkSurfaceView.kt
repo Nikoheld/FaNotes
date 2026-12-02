@@ -70,7 +70,7 @@ import ch.fasrv.fanotes.ink.FORM_TAKEN_NOTICE_TEXT
 import ch.fasrv.fanotes.ink.InkNotice
 import ch.fasrv.fanotes.ink.SCRIBBLE_ERASE_NOTICE_TEXT
 import ch.fasrv.fanotes.ink.ShapeSnapWatch
-import ch.fasrv.fanotes.ink.detectScribbleErase
+import ch.fasrv.fanotes.ink.detectScribbleEraseOverHandwriting
 import ch.fasrv.fanotes.ink.sectionsOf
 import ch.fasrv.fanotes.ink.shapeRecognizedNotice
 import ch.fasrv.fanotes.ink.shapeSnapProfile
@@ -614,6 +614,13 @@ class InkSurfaceView @JvmOverloads constructor(
         paperBlocks = emptyList()
         invalidateTiles()
         zoom = 1f
+        // Another note: nothing of the last one's view or tool drag may carry over.
+        rotation = 0f
+        pendingCamera = null
+        insetFollowsCamera = false
+        selectedSheetId = null
+        sheetDrag = null
+        guideDrag = null
         pageLeft = restLeft()
         pageTop = topStart()
         invalidate()
@@ -1122,6 +1129,7 @@ class InkSurfaceView @JvmOverloads constructor(
                         if (!quickChord.pending) removeCallbacks(quickMenuDue)
                         pageLeft += x - tabletPanX
                         pageTop += y - tabletPanY
+                        clampPan()
                         tabletPanX = x
                         tabletPanY = y
                         invalidate()
@@ -1614,8 +1622,8 @@ class InkSurfaceView @JvmOverloads constructor(
                 shapeSnapped = false
                 val live = current.livePoints
                 val scribble = if (inkTool == InkTool.PEN && style.purpose != "art" && live.size >= 8) {
-                    detectScribbleErase(
-                        InkStroke(live, style.baseWidth, style.pressureEnabled, style.color),
+                    detectScribbleEraseOverHandwriting(
+                        InkStroke(live, style.baseWidth, style.pressureEnabled, style.color, brush = style.brush),
                         current.document.strokes,
                         sessionWidth(),
                         sessionHeight(),
@@ -1671,6 +1679,7 @@ class InkSurfaceView @JvmOverloads constructor(
             if (old != null && index >= 0) {
                 pageLeft += event.getX(index) - old.first
                 pageTop += event.getY(index) - old.second
+                clampPan()
                 fingers[id] = event.getX(index) to event.getY(index)
             }
         }
@@ -1883,7 +1892,7 @@ class InkSurfaceView @JvmOverloads constructor(
         drawTiles(canvas, current, scale)
         val live = current.livePoints
         if (live.isNotEmpty()) {
-            val liveStroke = InkStroke(ch.fasrv.fanotes.ink.joinedPoints(live, predicted), style.baseWidth, style.pressureEnabled, style.color, brush = style.brush, opacity = brushOpacity(style.brush), colorEffect = style.colorEffect)
+            val liveStroke = InkStroke(ch.fasrv.fanotes.ink.joinedPoints(live, predicted), style.baseWidth, style.pressureEnabled, style.color, purpose = style.purpose, brush = style.brush, opacity = style.opacity ?: brushOpacity(style.brush) ?: 1.0, colorEffect = style.colorEffect)
             if (liveLayers.supports(canvas, liveStroke, rotation)) {
                 liveLayers.draw(canvas, inkPaint, liveStroke, live.size, pageLeft, pageTop, sessionWidth(), sessionHeight(), scale, strokeSmoothing.toDouble(), parseColor(liveStroke.color))
             } else {
@@ -2302,8 +2311,8 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun settleZoom() {
         val displayed = pixelsPerPageUnit()
-        val next = ch.fasrv.fanotes.desk.nextCacheScale(cacheScale, displayed)
-        if (cacheScale <= 0f || next > cacheScale + 0.01f) {
+        val next = ch.fasrv.fanotes.desk.settledCacheScale(cacheScale, displayed)
+        if (cacheScale <= 0f || next > cacheScale + 0.01f || next < cacheScale - 0.01f) {
             cacheScale = next
             invalidateTiles()
         }
@@ -2743,6 +2752,17 @@ class InkSurfaceView @JvmOverloads constructor(
     // The saved camera is measured from the page start (left padding, row + gap at the top), not from the view's middle:
     // opening a note after a rotation or in another pane (other view size) then keeps its scroll position from the start.
     private fun topStart() = ch.fasrv.fanotes.desk.pageTopStart(topInsetPx, ch.fasrv.fanotes.desk.PAGE_TOP_GAP_DP * resources.displayMetrics.density)
+    /**
+     * A pan keeps a strip of the page on screen (it could be dragged out of sight, recoverable only by the four-finger reset).
+     * Sideways both ways; downwards only (the page's own height can be more than the sheet's when sheets are placed below).
+     */
+    private fun clampPan() {
+        if (rotation != 0f || width <= 0 || height <= 0) return
+        val margin = 64f * resources.displayMetrics.density
+        pageLeft = ch.fasrv.fanotes.desk.clampPanOffset(pageLeft, width.toFloat(), sessionWidth().toFloat() * pixelsPerPageUnit(), margin)
+        pageTop = minOf(pageTop, height - margin)
+    }
+
     private fun clampTop() {
         pageTop = ch.fasrv.fanotes.desk.clampPageTop(pageTop, topInsetPx, ch.fasrv.fanotes.desk.PAGE_TOP_GAP_DP * resources.displayMetrics.density)
     }
@@ -2764,7 +2784,10 @@ class InkSurfaceView @JvmOverloads constructor(
         val current = session ?: return false
         return current.selection.any { index ->
             val stroke = current.document.strokes.getOrNull(index)
-            stroke != null && (0 until stroke.pointCount).any { i -> hypot(stroke.x(i) - x, stroke.y(i) - y) < 0.03 }
+            val scale = pixelsPerPageUnit().toDouble()
+            stroke != null && ch.fasrv.fanotes.ink.strokeNearPoint(
+                stroke, x, y, sessionWidth() * scale, sessionHeight() * scale, 24.0 * resources.displayMetrics.density,
+            )
         }
     }
 
@@ -2828,6 +2851,12 @@ class InkSurfaceView @JvmOverloads constructor(
         val scale = pixelsPerPageUnit()
         if (padX != 0.0) pageLeft -= (ch.fasrv.fanotes.ink.paperOriginScrollDelta(padX) * scale).toFloat()
         if (padY != 0.0) pageTop -= (ch.fasrv.fanotes.ink.paperOriginScrollDelta(padY) * scale).toFloat()
+        fun grown(kind: DraftingKind, pose: DraftingPose?) = pose?.let {
+            ch.fasrv.fanotes.ink.keepPoseOnGrownPage(kind, it, before.sourceWidth, before.sourceHeight, document.sourceWidth, document.sourceHeight, padX, padY)
+        }
+        rulerPose = grown(DraftingKind.RULER, rulerPose)
+        setSquarePose = grown(DraftingKind.SET_SQUARE, setSquarePose)
+        compassPose = grown(DraftingKind.COMPASS, compassPose)
         invalidateTiles()
         onPageGrew(before.sourceWidth, before.sourceHeight, document.sourceWidth, document.sourceHeight, padX, padY)
     }
@@ -3277,6 +3306,16 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        // A gesture cannot continue on a detached view: end it (a stroke already drawn is kept, as for ACTION_CANCEL) so a
+        // stale pen pointer does not swallow the next stroke, and let go of the tiles and the velocity tracker.
+        if (inkPointer != MotionEvent.INVALID_POINTER_ID) {
+            finishInk(true)
+            inkPointer = MotionEvent.INVALID_POINTER_ID
+        }
+        fingers.clear()
+        velocity?.recycle()
+        velocity = null
+        invalidateTiles()
         fieldShadow.clear()
         removeShadow.clear()
         clearShapeWatch()

@@ -77,3 +77,18 @@ class InkRasterBoundsTest {
         assertNull(cache.table(listOf(empty))[0])
     }
 }
+
+class CacheScaleSettleTest {
+    @Test
+    fun zoomingOutAfterADeepZoomLowersTheTileScale() {
+        // A-20: at 0.5x the visible tiles stayed at the 6x raster (hundreds of MB).
+        assertEquals(0.5f, settledCacheScale(6f, 0.5f))
+    }
+
+    @Test
+    fun smallZoomChangesKeepTheCacheAndZoomingInRaisesIt() {
+        assertEquals(1.5f, settledCacheScale(1.5f, 1f))
+        assertEquals(2f, settledCacheScale(1.5f, 2f))
+        assertEquals(2f, settledCacheScale(0f, 2f))
+    }
+}
