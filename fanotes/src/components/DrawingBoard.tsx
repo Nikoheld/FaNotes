@@ -11075,7 +11075,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             <PenLine size={16} /> <span className="lw-tool-label">Schreiben</span>
           </button>
           <button type="button" className={tool === 'pen' && inkMode === 'drawing' ? 'is-active' : ''} aria-pressed={tool === 'pen' && inkMode === 'drawing'} title="Zeichenstudio mit Pinseln und Spezialfarben öffnen" aria-label="Zeichnen" onClick={activateDrawing}>
-            <Highlighter size={16} /> <span className="lw-tool-label">Zeichnen</span>
+            <Paintbrush size={16} /> <span className="lw-tool-label">Zeichnen</span>
           </button>
           <button type="button" className={tool === 'eraser' ? 'is-active' : ''} aria-pressed={tool === 'eraser'} title="Radierer: löscht den Buchstaben, den er wirklich berührt (E)" aria-label="Radierer" onClick={activateEraser}>
             <Eraser size={16} /> <span className="lw-tool-label">Radierer</span>
@@ -11318,7 +11318,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         <i className="ftb-sep" aria-hidden="true" />
         <ToolbarMenu className="lw-ink-more" label="Mehr Werkzeuge" icon={<MoreHorizontal aria-hidden="true" size={16} strokeWidth={2} />} isolate>
           <span className="ftb-label">Werkzeuge</span>
-          {inkMoreRow(Palette, 'Zeichenstudio', 'Zeichenstudio mit Pinseln und Spezialfarben öffnen', tool === 'pen' && inkMode === 'drawing', activateDrawing)}
           {inkMoreRow(Triangle, 'Geodreieck', 'Geodreieck einblenden: Winkel messen, an drei Kanten zeichnen, Parallelen und Senkrechte am Lineal anlegen', Boolean(setSquarePose), () => toggleDraftingTool('setSquare'))}
           {inkMoreRow(Compass, 'Zirkel', 'Zirkel: Nadel setzen, gelb Radius messen/übertragen, grün Bogen zeichnen, Kreis-Taste für einen ganzen Kreis', Boolean(compassPose), () => toggleDraftingTool('compass'))}
           {(rulerPose || setSquarePose || compassPose) && inkMoreRow(SlidersHorizontal, 'Optionen der Zeichenhilfen', 'Optionen der Zeichenhilfen: Einheit, Winkelraster, Magnet, Länge, Größe, Radius und Bögen', draftingSettings.panelOpen, () => updateDraftingSettings({ panelOpen: !draftingSettings.panelOpen }))}
