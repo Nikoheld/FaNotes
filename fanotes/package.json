@@ -362,6 +362,7 @@
     "check:night-sync-ui-2": "node scripts/check-night-sync-ui-2.mjs",
     "check:sync-conflicts": "node scripts/check-sync-conflicts.mjs",
     "check:sync-fuzz": "node scripts/check-sync-fuzz.mjs",
+    "check:sync-data-safety": "node scripts/check-sync-data-safety.mjs",
     "check:account-share": "node scripts/check-account-share.mjs",
     "check:username": "node scripts/check-username.mjs",
     "check:qol-night-sharing": "node scripts/check-qol-night-sharing.mjs",

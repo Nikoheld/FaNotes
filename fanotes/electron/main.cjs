@@ -62,14 +62,14 @@ try {
   require('node:module').enableCompileCache?.(path.join(cacheBase, 'node-compile-cache'))
 } catch { /* a read-only profile or an old runtime starts without the cache */ }
 const folderLocations = require('./folder-locations.cjs')
-const { preserveUnreadableConfig } = require('./config-recovery.cjs')
+const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
 const { createTreeScanCache, mergeTreeEntries } = require('./tree-scan.cjs')
 const vaultWatch = require('./vault-watch.cjs')
 const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
-const { openWithRetry, renameWithRetry } = require('./fs-retry.cjs')
+const { openWithRetry, renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
 const { isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
 const { defaultPenOnlyForPlatform } = require('./ink-defaults.cjs')
@@ -1644,7 +1644,8 @@ function readConfig() {
   if (!configLoadPromise) {
     configLoadPromise = (async () => {
       try {
-        const raw = await fsp.readFile(configPath(), 'utf8')
+        // Windows: a virus scanner or a backup tool can hold the file for a moment right after it was written.
+        const raw = await retryWhileBusy(() => fsp.readFile(configPath(), 'utf8'))
         if (Buffer.byteLength(raw, 'utf8') > 2 * 1024 * 1024) throw new Error('Konfiguration ist zu groß.')
         const parsed = JSON.parse(raw)
         if (!isPlainObject(parsed)) throw new Error('Konfiguration hat ein ungültiges Format.')
@@ -1697,10 +1698,16 @@ function readConfig() {
       } catch (error) {
         if (error?.code !== 'ENOENT') {
           console.warn('FaNotes-Konfiguration konnte nicht gelesen werden:', error?.message ?? error)
-          // Defaults are written over config.json later; keep what could not be read first.
-          const backupPath = await preserveUnreadableConfig(configPath())
-          if (!backupPath) configOverwriteBlocked = true
-          announceUnreadableConfig(backupPath)
+          if (isTransientConfigReadError(error)) {
+            // Locked or unreachable, not damaged: the file stays as it is and nothing replaces it in this session.
+            configOverwriteBlocked = true
+            announceUnreadableConfig(null)
+          } else {
+            // Defaults are written over config.json later; keep what could not be read first.
+            const backupPath = await preserveUnreadableConfig(configPath())
+            if (!backupPath) configOverwriteBlocked = true
+            announceUnreadableConfig(backupPath)
+          }
         }
       }
       // A fresh install has no config yet: the same one-time migration gives it the "on" default.
@@ -1979,8 +1986,11 @@ function isInsideRoot(root, candidate) {
 let folderLocationStore = null
 
 function folderLocationStoreNow() {
-  if (!folderLocationStore) folderLocationStore = folderLocations.loadStore(app.getPath('userData'))
-  return folderLocationStore
+  if (folderLocationStore) return folderLocationStore
+  const store = folderLocations.loadStore(app.getPath('userData'))
+  // A store that could not be read is not kept: the next call reads the file again.
+  if (!folderLocations.isUnreadableStore(store)) folderLocationStore = store
+  return store
 }
 
 // Notices files added, changed or removed from outside FaNotes (Explorer, other
@@ -2715,21 +2725,49 @@ async function relocatePath(source, destination) {
   await fsp.rm(source, { recursive: true, force: true })
 }
 
-/** Move every prose or `.famd` sibling that belongs to this note. Missing siblings are skipped. */
+/**
+ * Move every prose or `.famd` sibling that belongs to this note. Missing siblings are skipped. A sibling that cannot
+ * be moved (Windows: locked by OneDrive, a virus scanner or the indexer, after the retries) would leave the ink under
+ * the old name, split from its note: the siblings moved so far go back and the error is thrown, so the caller can
+ * undo the note's own move and tell the user.
+ */
 async function relocateNoteCompanions(root, oldRelativePath, nextRelativePath, destinationDir) {
   if (!isNoteExtension(path.extname(oldRelativePath).toLocaleLowerCase('en-US'))) return
+  const moved = []
   for (const oldCompanion of companionPaths(oldRelativePath)) {
     const nextCompanion = companionNotePath(nextRelativePath, path.extname(oldCompanion).toLocaleLowerCase('en-US'))
+    let companion
     try {
-      const companion = await resolveVaultPath(oldCompanion, { expected: 'file' })
-      const companionDest = path.join(destinationDir, path.basename(nextCompanion))
-      if (path.resolve(companion.target) === path.resolve(companionDest)) continue
-      if (physicalAllowed(root, companionDest)) await relocatePath(companion.target, companionDest)
+      companion = await resolveVaultPath(oldCompanion, { expected: 'file' })
     } catch (error) {
-      if (error?.code !== 'ENOENT') {
-        console.warn('FaNotes: Notizbegleiter konnte nicht mit verschoben werden:', error?.message ?? error)
-      }
+      if (error?.code === 'ENOENT') continue
+      throw error
     }
+    const companionDest = path.join(destinationDir, path.basename(nextCompanion))
+    if (path.resolve(companion.target) === path.resolve(companionDest)) continue
+    if (!physicalAllowed(root, companionDest)) continue
+    try {
+      await relocatePath(companion.target, companionDest)
+      moved.push({ from: companion.target, to: companionDest })
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue
+      for (const item of moved.reverse()) await relocatePath(item.to, item.from).catch(() => undefined)
+      throw error
+    }
+  }
+}
+
+/** Runs `relocateNoteCompanions`; when a sibling stays behind, the note goes back to where it was and the user is told. */
+async function relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, destinationDir, source, destination) {
+  try {
+    await relocateNoteCompanions(root, oldRelativePath, nextRelativePath, destinationDir)
+  } catch (error) {
+    console.warn('FaNotes: Notizbegleiter konnte nicht mit verschoben werden:', error?.message ?? error)
+    let undone = true
+    await relocatePath(destination, source).catch(() => { undone = false })
+    throw new Error(undone
+      ? 'Die Tinte oder der Text dieser Notiz ist gerade von einem anderen Programm gesperrt. Die Notiz bleibt, wo sie war; bitte gleich noch einmal versuchen.'
+      : 'Die Tinte oder der Text dieser Notiz ist gerade gesperrt und blieb unter dem alten Namen liegen. Bitte die Notiz zurückbenennen und erneut versuchen.')
   }
 }
 
@@ -5231,7 +5269,7 @@ function registerIpcHandlers() {
       mutationBarrier.invalidateQueuedWrites()
       const oldRelativePath = logicalIdentity(root, target)
       const nextRelativePath = logicalIdentity(root, destination)
-      await relocateNoteCompanions(root, oldRelativePath, nextRelativePath, path.dirname(destination))
+      if (info.isFile()) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, path.dirname(destination), target, destination)
       if (info.isFile()) await retargetOfficeLinks(oldRelativePath, nextRelativePath, false)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
       await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
@@ -5387,7 +5425,7 @@ function registerIpcHandlers() {
       mutationBarrier.invalidateQueuedWrites()
       const nextRelativePath = logicalIdentity(root, destination)
 
-      await relocateNoteCompanions(root, oldRelativePath, nextRelativePath, destDir)
+      if (info.isFile()) await relocateNoteWithCompanions(root, oldRelativePath, nextRelativePath, destDir, target, destination)
       if (info.isFile()) await retargetOfficeLinks(oldRelativePath, nextRelativePath, false)
       await relocatePdfSidePages(root, oldRelativePath, nextRelativePath, info.isDirectory())
       await relocateHistoryFor(root, oldRelativePath, nextRelativePath, info.isDirectory())
@@ -7261,7 +7299,19 @@ function registerIpcHandlers() {
     userDataDirectory: app.getPath('userData'),
     safeStorage,
     trashItem: (target) => shell.trashItem(target),
-    folderLocations: (root) => folderLocationMap(root),
+    folderLocations: (root) => {
+      // Without the folder links, every linked note would look missing and be put back inside the vault folder.
+      if (folderLocations.isUnreadableStore(folderLocationStoreNow())) throw new Error('Die Ordnerzuordnungen konnten nicht gelesen werden. Der Sync wartet.')
+      return folderLocationMap(root)
+    },
+    // A sync write waits for a save of the same note in progress (and the other way round), and the version a pull
+    // replaces or removes is kept in the note's history first.
+    serialize: (root, relativePath, operation) => queueLogicalFileWrite(root, currentVaultGeneration, relativePath, operation),
+    beforeReplace: async (root, relativePath) => {
+      if (root !== currentVaultPath) return
+      if (!['.md', '.markdown', '.famd'].includes(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
+      await snapshotNoteHistory(relativePath)
+    },
   }))
   handle(IPC.uiZoom, (event, action) => {
     const contents = event.sender

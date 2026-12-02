@@ -69,12 +69,18 @@ export type SyncPublicState = {
   failed: SyncFailure[]
   log: SyncLogEntry[]
   info: SyncAccountInfo | null
+  /**
+   * The notes on this device were last synced with another account (its name, or '' when unknown). Cloud sync stays
+   * off for the account signed in now until the user turns it on, so one person's notes are never copied into
+   * another person's account (shared or school computers).
+   */
+  foreignVault?: string | null
 }
 
 type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean }
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[] }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
 type RemoteOutcome = { result: 'written' | 'removed' | 'conflict' | 'skipped' | 'deferred' | 'noop'; path: string | null; unreadable?: true; /** Both sides' edits were merged into the file here; the merge still has to be uploaded. */ merged?: true }
 type Secrets = { v: 1; accountId: string; deviceId: string; token: string; expiresAt: string; email: string; vaultSecret: string; username?: string | null; credential?: SyncCredential }
@@ -296,6 +302,8 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       skipped: Array.isArray(parsed.skipped) ? parsed.skipped.filter((item): item is SkippedEntry => Boolean(item) && typeof item.id === 'string' && typeof item.revision === 'number').slice(-MAX_SKIPPED) : [],
       pendingRenames: Array.isArray(parsed.pendingRenames) ? parsed.pendingRenames.filter((item): item is { from: string; to: string; sent?: true } => Boolean(item) && typeof item.from === 'string' && typeof item.to === 'string' && item.from !== item.to && isSyncablePath(item.from, PERSISTED_SYNC_PATHS) && isSyncablePath(item.to, PERSISTED_SYNC_PATHS)).map((item) => ({ from: item.from, to: item.to, ...(item.sent === true ? { sent: true as const } : {}) })).slice(-500) : [],
       ...(Array.isArray(parsed.excluded) ? { excluded: parsed.excluded.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(0, 500) } : {}),
+      ...(typeof parsed.foreignVault === 'string' ? { foreignVault: parsed.foreignVault.slice(0, 200) } : {}),
+      ...(typeof parsed.foreignVault === 'string' && typeof parsed.foreignAccountId === 'string' ? { foreignAccountId: parsed.foreignAccountId.slice(0, 64) } : {}),
     }
   } catch {
     return emptyState(accountId)
@@ -303,6 +311,18 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
 }
 
 const parseState = loadPersistedSyncState
+
+/** The account the stored state (or the sign-out marker in its place) belongs to, when it holds anything. */
+const formerAccountOf = (raw: string | null): { accountId: string; label: string } | null => {
+  if (!raw) return null
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedState>
+    const marker = parsed.signedOutFrom
+    if (marker && typeof marker.accountId === 'string' && marker.accountId) return { accountId: marker.accountId, label: typeof marker.label === 'string' ? marker.label.slice(0, 200) : '' }
+    if (typeof parsed.accountId === 'string' && parsed.accountId && parsed.files && typeof parsed.files === 'object' && Object.keys(parsed.files).length) return { accountId: parsed.accountId, label: '' }
+  } catch { /* unreadable: nothing known */ }
+  return null
+}
 
 /** Paths that Electron moves or trashes together with this note (see electron/note-companions.cjs). */
 const noteCompanionPaths = (path: string): string[] => {
@@ -658,6 +678,7 @@ export class SyncEngine {
       read: (path) => host.read(path, id()),
       write: (path, bytes, mtimeMs) => host.write(path, bytes, mtimeMs, id()),
       remove: (path) => host.remove(path, id()),
+      ...(host.unavailable ? { unavailable: () => host.unavailable!(id()) } : {}),
     }
     this.options = options
   }
@@ -771,6 +792,7 @@ export class SyncEngine {
       pausedUntil: null,
       trackedFiles: Object.keys(this.state.files).length,
       heldRemote: heldCount(this.state),
+      foreignVault: this.state.foreignVault ?? null,
     })
   }
 
@@ -799,13 +821,21 @@ export class SyncEngine {
 
   /** Cloud sync of the vault: the user's setting, unless a brand-new account has not been through the settings round trip yet. */
   private vaultSyncOn() {
-    return !this.newAccountHold && (this.options?.vaultSync?.() ?? true)
+    // Notes of another account (see `foreignVault`) wait for the user even when the setting says on (an app that
+    // was closed before the setting was saved, a host without the setting).
+    return !this.newAccountHold && this.state?.foreignVault === undefined && (this.options?.vaultSync?.() ?? true)
   }
 
   /** The user switched cloud sync on or off in the settings. */
   vaultSyncChanged() {
     this.newAccountHold = false
-    this.setState({ vaultSync: this.vaultSyncOn() })
+    if ((this.options?.vaultSync?.() ?? true) && this.state?.foreignVault !== undefined) {
+      // Turned on by the user: the notes here belong to this account now.
+      delete this.state.foreignVault
+      delete this.state.foreignAccountId
+      void this.persistState().catch(() => undefined)
+    }
+    this.setState({ vaultSync: this.vaultSyncOn(), foreignVault: null })
     if (this.vaultSyncOn()) void this.syncNow('manual')
     else this.requestStop()
   }
@@ -1041,13 +1071,40 @@ export class SyncEngine {
     this.switching += 1
     try {
       await this.stopAndWait()
+      this.vaultId ??= this.host ? await this.host.vaultId() : null
+      const former = this.host && this.vaultId ? formerAccountOf(await this.host.readState(this.vaultId).catch(() => null)) : null
       if (this.host && this.vaultId) await this.host.writeState(this.vaultId, null)
       await this.persistSecrets(secrets)
       await this.adoptSecrets(secrets)
+      if (former && former.accountId !== secrets.accountId && await this.vaultHoldsFiles()) {
+        // Notes that synced with another account: nothing goes up (and nothing comes down into them) until the user
+        // says they belong to this account. Same hold as for a new account, plus the reason.
+        this.newAccountHold = true
+        this.options?.setVaultSync?.(false)
+        if (this.state) {
+          this.state.foreignVault = former.label
+          this.state.foreignAccountId = former.accountId
+          await this.persistState()
+        }
+        this.setState({ vaultSync: false, foreignVault: former.label })
+        this.log('warn', former.label
+          ? `Die Notizen auf diesem Gerät wurden zuletzt mit dem Konto „${former.label}“ synchronisiert. Cloud-Sync bleibt aus, bis du ihn für dieses Konto einschaltest.`
+          : 'Die Notizen auf diesem Gerät wurden zuletzt mit einem anderen Konto synchronisiert. Cloud-Sync bleibt aus, bis du ihn für dieses Konto einschaltest.')
+      }
     } finally {
       this.switching -= 1
     }
     this.schedule(0)
+  }
+
+  /** Whether the vault holds anything that would sync. A vault that cannot be listed counts as full. */
+  private async vaultHoldsFiles() {
+    if (!this.host) return false
+    try {
+      return (await this.host.scan()).some((entry) => this.acceptsPath(entry.path))
+    } catch {
+      return true
+    }
   }
 
   async logout() {
@@ -1073,6 +1130,10 @@ export class SyncEngine {
   private async forgetSession() {
     // The merge bases of this session are named from its account and vault, so their slots are worked out first.
     const baseSlots = this.sessionBaseSlots()
+    // An account that never took these notes over (the hold above was not lifted) leaves them with their owner.
+    const former = this.state?.foreignVault !== undefined && this.state.foreignAccountId
+      ? { accountId: this.state.foreignAccountId, label: this.state.foreignVault }
+      : this.session ? { accountId: this.session.accountId, label: this.session.username || this.session.email || '' } : null
     this.session = null
     this.keys = null
     this.pendingBases.clear()
@@ -1090,8 +1151,13 @@ export class SyncEngine {
     while (this.baseWriter) await this.baseWriter.catch(() => undefined)
     await this.removeBaseSlots(await baseSlots)
     await this.persistSecrets(null)
-    if (this.host && this.vaultId) await this.host.writeState(this.vaultId, null)
-    this.setState({ status: 'signed-out', account: null, info: null, progress: null, pausedUntil: null, pendingLocal: 0, trackedFiles: 0, heldRemote: 0, conflicts: [], openConflicts: 0, error: null })
+    // The state goes; what stays is which account these notes synced with, so the next sign-in with another account
+    // does not upload them there without asking.
+    if (this.host && this.vaultId && former) {
+      const marker = { ...emptyState(''), signedOutFrom: former }
+      await this.host.writeState(this.vaultId, JSON.stringify(marker))
+    }
+    this.setState({ status: 'signed-out', account: null, info: null, progress: null, pausedUntil: null, pendingLocal: 0, trackedFiles: 0, heldRemote: 0, conflicts: [], openConflicts: 0, error: null, foreignVault: null })
   }
 
   /**
@@ -1320,6 +1386,8 @@ export class SyncEngine {
       gate()
       const pushed = await this.push()
       gate()
+      // Conflicts the push settled itself (a refused upload kept beside the note) count like the pull's.
+      conflicts += pushed.conflicts
       if (pushed.conflicts > 0 || pushed.refused > 0) conflicts += await this.pull()
       gate()
       state.lastSyncAt = new Date(this.options?.now?.() ?? Date.now()).toISOString()
@@ -1391,6 +1459,7 @@ export class SyncEngine {
   private async pull(): Promise<number> {
     if (!this.session || !this.host || !this.state || !this.keys) return 0
     this.followExcludedFolders()
+    await this.refreshOfflineFolders()
     let conflicts = 0
     const written: string[] = []
     const removed: string[] = []
@@ -1505,6 +1574,8 @@ export class SyncEngine {
         return { result: 'noop', path: knownPath }
       }
       if (this.options?.isPathBusy?.(knownPath)) return { result: 'deferred', path: knownPath }
+      // On a drive that is not connected: the delete waits until the note can be looked at again.
+      if (this.offlineFolderOf(knownPath)) return { result: 'deferred', path: knownPath }
       const local = await this.localSnapshot(knownPath)
       if (!local && (await this.presentHere(knownPath))) return this.unreadableHere(knownPath)
       if (!local) {
@@ -1554,6 +1625,9 @@ export class SyncEngine {
     // We already hold this or a newer revision (our own upload, or a re-fetch after a held cursor).
     if (base && base.id === entry.id && entry.revision <= base.revision) return { result: 'noop', path }
     if (this.options?.isPathBusy?.(path)) return { result: 'deferred', path }
+    // On a drive that is not connected: written beside it, the file would hide the real one, and that older copy
+    // would be uploaded over this version once the drive is back. The change waits until the folder is reachable.
+    if (this.offlineFolderOf(path)) return { result: 'deferred', path }
     const local = await this.localSnapshot(path)
     // A file that is here but cannot be read (permissions, locked, too large) is not
     // "missing": writing the server's version would replace it without a copy.
@@ -1698,6 +1772,10 @@ export class SyncEngine {
         if (merged) localChanged = false
       }
     }
+    if (!local && base && this.isPendingDelete(path)) {
+      // Deleted here, changed on another device in the meantime: the newer edit wins and the note comes back.
+      this.log('warn', `„${path}“ wurde hier gelöscht, auf einem anderen Gerät aber inzwischen geändert. Die neuere Fassung ist wieder da.`)
+    }
     let newCopy: SyncConflict | null = null
     if (local && !storyAdopt && (localChanged || (remoteKind === 'blank' && local.kind !== 'blank'))) {
       // The download took a while: an editor may have started on this file meanwhile (writing mode). Ask before the
@@ -1746,6 +1824,30 @@ export class SyncEngine {
   }
 
   private scanCache: Map<string, SyncScanEntry> | null = null
+  /** Folders the host cannot reach now (see `SyncHostApi.unavailable`), refreshed by every pull and push. */
+  private offlineFolders: string[] = []
+  private offlineLogged = new Set<string>()
+
+  private async refreshOfflineFolders() {
+    let folders: string[] = []
+    try {
+      folders = (await this.host?.unavailable?.()) ?? []
+    } catch {
+      // The host could not tell: keep the last answer rather than treating every folder as reachable.
+      return
+    }
+    this.offlineFolders = folders.filter((folder) => typeof folder === 'string' && folder.length > 0)
+    for (const folder of this.offlineFolders) {
+      if (this.offlineLogged.has(folder)) continue
+      this.offlineLogged.add(folder)
+      this.log('warn', `Der verknüpfte Ordner „${folder}“ ist nicht erreichbar. Seine Notizen werden erst wieder abgeglichen, wenn er zurück ist; nichts darin gilt als gelöscht.`)
+    }
+    for (const folder of [...this.offlineLogged]) if (!this.offlineFolders.includes(folder)) this.offlineLogged.delete(folder)
+  }
+
+  private offlineFolderOf(path: string) {
+    return this.offlineFolders.find((folder) => path === folder || path.startsWith(`${folder}/`)) ?? null
+  }
 
   /**
    * True when the file no longer holds the bytes this cycle based its decision on. A download can take seconds; a save
@@ -1788,6 +1890,7 @@ export class SyncEngine {
   private async push(): Promise<{ uploads: number; deletes: number; conflicts: number; refused: number }> {
     if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0, refused: 0 }
     this.setState({ progress: { phase: 'scan', done: 0, total: 0 } })
+    await this.refreshOfflineFolders()
     const scanned = await this.host.scan()
     await this.refreshBlockedSidecars(scanned)
     const entries = scanned.filter((entry) => this.acceptsPath(entry.path))
@@ -1813,7 +1916,10 @@ export class SyncEngine {
       else if (entry.ctimeMs) ctimes[entry.path] ??= entry.ctimeMs
     }
     for (const path of Object.keys(ctimes)) if (!present.has(path)) delete ctimes[path]
-    const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !present.has(path) && !this.options?.isPathBusy?.(path))
+    // A file in a linked folder that is offline is not missing: it is neither restored (that would write a second
+    // copy beside the drive) nor deleted.
+    const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !present.has(path) && !this.options?.isPathBusy?.(path) && !this.offlineFolderOf(path))
+    for (const folder of this.offlineFolders) this.failures.set(folder, 'Der verknüpfte Ordner ist nicht erreichbar. Änderungen darin werden abgeglichen, sobald er wieder da ist.')
     const deleted = missing.filter((path) => this.isPendingDelete(path))
     const vanished = missing.filter((path) => !this.isPendingDelete(path))
     // A rename made outside the app (file manager, shell) looks like a vanished file plus a new one. When the new
