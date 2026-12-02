@@ -448,6 +448,7 @@ const IPC = Object.freeze({
   updateInstall: 'fanotes:update-install',
   updateInstallLater: 'fanotes:update-install-later',
   revealInFolder: 'fanotes:reveal-in-folder',
+  showFanoteContents: 'fanotes:fanote-show-contents',
   openExternal: 'fanotes:open-external',
   beforeClose: 'fanotes:before-close',
   shareOpen: 'fanotes:share-open',
@@ -7436,6 +7437,20 @@ function registerIpcHandlers() {
     shell.showItemInFolder(target)
   })
 
+  // "Inhalt anzeigen" of a .fanote note in the vault (logical path in).
+  handle(IPC.showFanoteContents, async (_event, relativePath) => {
+    await ensureBootstrap()
+    const archiveRelative = fanoteOpen().archivePathForLogical(relativePath)
+    if (!archiveRelative) throw new Error(localizeText('Das ist keine .fanote-Notiz.', currentUiLanguage()))
+    let target
+    try {
+      ;({ target } = await resolveVaultPath(archiveRelative, { expected: 'file', asContent: true }))
+    } catch {
+      throw new Error(localizeText('Zu dieser Notiz gibt es keine .fanote-Datei.', currentUiLanguage()))
+    }
+    await showFanoteContentsOf(target)
+  })
+
   handle(IPC.openExternal, async (_event, url) => openExternalSafely(url))
   registerAddonIpc(handle, createAddonStore(path.join(app.getPath('userData'), 'addons')))
   registerSyncIpc(handle, createSyncHost({
@@ -7940,6 +7955,121 @@ async function queueNoteLinkFromArgv(argv) {
   }
 }
 
+const fanoteOpen = () => require('./fanote-open.cjs')
+
+/** The German message for a file that cannot be opened as a note, from the format core's error. */
+function fanoteProblemText(error) {
+  if (error?.code === 'ENOENT') return ['Die Datei wurde nicht gefunden.', 'Sie wurde verschoben oder gelöscht.']
+  return ['Die Datei lässt sich nicht öffnen.', 'Sie ist keine gültige FaNotes-Notiz oder ist beschädigt.']
+}
+
+function showFanoteMessage(type, text) {
+  const language = currentUiLanguage()
+  const options = { type, message: localizeText(text[0], language), detail: text[1] ? localizeText(text[1], language) : undefined }
+  if (text.name) options.detail = `${text.name}\n\n${options.detail ?? ''}`.trim()
+  return mainWindow && !mainWindow.isDestroyed() ? dialog.showMessageBox(mainWindow, options) : dialog.showMessageBox(options)
+}
+
+/** Extracts a read-only copy of one archive and opens it in the file manager. */
+async function showFanoteContentsOf(archivePath) {
+  const { directory } = await fanoteOpen().prepareContents(archivePath)
+  const failure = await shell.openPath(directory)
+  if (failure) throw new Error(localizeText('Der Ordner mit dem Inhalt ließ sich nicht öffnen.', currentUiLanguage()))
+}
+
+/**
+ * A .fanote file from the OS (double-click, "Open with", --show-contents). Validated before anything is shown; inside the
+ * vault it opens as its logical note, outside it is offered for import or viewing.
+ */
+async function handleFanoteLaunch(file, { showContents }) {
+  const name = path.basename(file)
+  const tell = (type, text) => showFanoteMessage(type, Object.assign([...text], { name }))
+  if (showContents) {
+    try {
+      await showFanoteContentsOf(file)
+    } catch (error) {
+      await tell('error', error?.code ? fanoteProblemText(error) : ['Der Inhalt ließ sich nicht anzeigen.', String(error?.message ?? '')])
+    }
+    return
+  }
+  let loaded
+  try {
+    loaded = await require('./fanote-store.cjs').readFanoteFile(file)
+  } catch (error) {
+    await tell('error', fanoteProblemText(error))
+    return
+  }
+  if (loaded.archive.readOnly) {
+    await tell('info', ['Diese Notiz braucht eine neuere FaNotes-Version.', 'Aktualisiere FaNotes, um sie zu öffnen. Ihren Inhalt kannst du über „Inhalt anzeigen“ ansehen.'])
+    return
+  }
+  const vault = currentVaultPath
+  const layout = require('./fanote-layout.cjs')
+  if (vault) {
+    const inside = await fanoteOpen().relativeInside(vault, file)
+    const identity = inside ?? folderLocations.identityPath(vault, file, folderLocationMap(vault))
+    if (identity && !identity.startsWith('.fanotes/')) {
+      const logical = layout.logicalPathFor(identity, loaded.archive.kind, loaded.archive.manifest.legacyExtension)
+      if (logical) {
+        pendingNoteOpenPath = logical
+        pendingNoteOpenVault = vault
+        deliverNoteOpen()
+        return
+      }
+    }
+  }
+  const language = currentUiLanguage()
+  const buttons = vault ? ['In Tresor übernehmen', 'Inhalt anzeigen', 'Abbrechen'] : ['Inhalt anzeigen', 'Abbrechen']
+  const answer = await dialog.showMessageBox(mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, {
+    type: 'question',
+    message: localizeText('Diese Notiz liegt nicht in deinem Tresor.', language),
+    detail: `${name}\n\n${localizeText(vault ? 'Du kannst sie in deinen Tresor übernehmen oder nur ihren Inhalt anzeigen.' : 'Es ist kein Tresor geöffnet. Du kannst nur ihren Inhalt anzeigen.', language)}`,
+    buttons: buttons.map((label) => localizeText(label, language)),
+    defaultId: 0,
+    cancelId: buttons.length - 1,
+    noLink: true,
+  })
+  const choice = buttons[answer.response]
+  if (choice === 'Inhalt anzeigen') {
+    try {
+      await showFanoteContentsOf(file)
+    } catch (error) {
+      await tell('error', ['Der Inhalt ließ sich nicht anzeigen.', String(error?.message ?? '')])
+    }
+  } else if (choice === 'In Tresor übernehmen') {
+    try {
+      // The validated bytes are copied, not the file again: what was checked is what lands in the vault.
+      const target = await fanoteOpen().importIntoDirectory(vault, name, loaded.bytes)
+      treeScanCache.bump()
+      vaultSearchIndex?.markDirty()
+      vaultWatcher?.nudge()
+      const identity = path.basename(target)
+      const logical = layout.logicalPathFor(identity, loaded.archive.kind, loaded.archive.manifest.legacyExtension)
+      if (logical && currentVaultPath === vault) {
+        pendingNoteOpenPath = logical
+        pendingNoteOpenVault = vault
+        deliverNoteOpen()
+      }
+    } catch (error) {
+      await tell('error', ['Die Notiz ließ sich nicht in den Tresor übernehmen.', String(error?.message ?? '')])
+    }
+  }
+}
+
+/** .fanote paths in the launch arguments (first start and second-instance). Only the first plain open is acted on. */
+async function queueFanoteFilesFromArgv(argv, workingDirectory) {
+  try {
+    const launch = fanoteOpen().parseLaunchArguments(argv, { cwd: workingDirectory || process.cwd() })
+    if (!launch.open.length && !launch.showContents.length) return
+    await startupPreparationPromise
+    await readConfig()
+    for (const file of launch.showContents) await handleFanoteLaunch(file, { showContents: true })
+    if (launch.open.length) await handleFanoteLaunch(launch.open[0], { showContents: false })
+  } catch (error) {
+    console.warn('FaNotes-Notizdatei:', error?.message ?? error)
+  }
+}
+
 // Only an argument that is exactly fanotes://share/<32 hex> counts (protocol-handler.cjs).
 const shareOpenIdFromArgv = (argv) => shareIdFromArgv(argv)
 
@@ -7963,10 +8093,11 @@ if (!app.requestSingleInstanceLock()) {
     startupPreparationError = error
   })
 
-  app.on('second-instance', (_event, argv) => {
+  app.on('second-instance', (_event, argv, workingDirectory) => {
     const id = shareOpenIdFromArgv(argv)
     if (id) pendingShareOpenId = id
     void queueNoteLinkFromArgv(argv)
+    void queueFanoteFilesFromArgv(argv, workingDirectory)
     if (!mainWindow) return
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
@@ -8010,6 +8141,15 @@ if (!app.requestSingleInstanceLock()) {
           void registerLinuxUrlHandler({ appImagePath: process.env.APPIMAGE, home: os.homedir(), dataHome: process.env.XDG_DATA_HOME })
         }, 5_000).unref?.()
       }
+      // .fanote notes (docs/FANOTE_FORMAT.md 12): the Arch package installs the MIME file and the .desktop entry; the AppImage
+      // and the tar.gz write them for this user (the tar.gz gets the same hidden handler entry, pointing at its executable).
+      const systemInstall = process.platform === 'linux' && /^\/(usr|opt\/fanotes)\//u.test(process.execPath)
+      if (process.platform === 'linux' && !systemInstall) {
+        setTimeout(() => {
+          void fanoteOpen().registerLinuxMimeType({ home: os.homedir(), dataHome: process.env.XDG_DATA_HOME })
+          if (!appImageLinux) void registerLinuxUrlHandler({ appImagePath: process.execPath, home: os.homedir(), dataHome: process.env.XDG_DATA_HOME })
+        }, 6_000).unref?.()
+      }
     }
     installModelProtocol()
     installSecurityPolicy()
@@ -8019,6 +8159,7 @@ if (!app.requestSingleInstanceLock()) {
     void readConfig().then(() => {
       void applyOsSearch()
       void queueNoteLinkFromArgv(process.argv)
+      void queueFanoteFilesFromArgv(process.argv, process.cwd())
       if (currentSettings.mcpEnabled === true && currentSettings.mcpHttpEnabled === true) return localMcpHost().apply(currentSettings)
     }).catch(() => {})
 

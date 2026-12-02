@@ -41,6 +41,7 @@ import {
   FolderPlus,
   Link2,
   MoreHorizontal,
+  PackageOpen,
   Palette,
   Pencil,
   Plus,
@@ -114,6 +115,8 @@ export type FileTreeProps = {
   onExportFolder?: (relativePath: string) => MaybePromise
   onCopyWikiLink?: (relativePath: string) => MaybePromise
   onCopyPath?: (relativePath: string) => MaybePromise
+  /** Desktop only: extracts a read-only copy of a .fanote note (entries with `archivePath`) and opens the folder. */
+  onShowContents?: (relativePath: string) => MaybePromise
   /** Upload this note, or every note in this folder, as a frozen copy, a live link, or an editable share. */
   onShare?: (relativePath: string, mode: 'copy' | 'live' | 'edit') => MaybePromise
   /** Share this note or folder end-to-end encrypted with a FaNotes username (desktop). */
@@ -316,6 +319,7 @@ export const FileTree = memo(function FileTree({
   onDuplicateFolder,
   onCopyWikiLink,
   onCopyPath,
+  onShowContents,
   onExportFolder,
   onShare,
   onShareWithUser,
@@ -1517,7 +1521,7 @@ export const FileTree = memo(function FileTree({
               Verschieben nach …
             </button>
           )}
-          {(onDuplicate || onDuplicateFolder || onCopyWikiLink || onCopyPath) && (
+          {(onDuplicate || onDuplicateFolder || onCopyWikiLink || onCopyPath || onShowContents) && (
             <>
               <span className="file-tree__menu-label">Kopieren</span>
               {contextMenu.entry.kind === 'file' && onDuplicate && !isPdfEntry(contextMenu.entry) && !officeKindOf(contextMenu.entry) && !isStoryEntry(contextMenu.entry) && (
@@ -1588,6 +1592,20 @@ export const FileTree = memo(function FileTree({
                 >
                   <Copy aria-hidden="true" size={15} />
                   Pfad kopieren
+                </button>
+              )}
+              {contextMenu.entry.kind === 'file' && contextMenu.entry.archivePath && onShowContents && (
+                <button
+                  onClick={() => {
+                    const path = contextMenu.entry.relativePath
+                    setContextMenu(null)
+                    void Promise.resolve(onShowContents(path))
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <PackageOpen aria-hidden="true" size={15} />
+                  Inhalt anzeigen
                 </button>
               )}
               <span className="file-tree__menu-separator" role="separator" />

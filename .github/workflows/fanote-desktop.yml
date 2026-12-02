@@ -12,6 +12,11 @@ on:
       - 'fanotes/electron/sync.cjs'
       - 'fanotes/src/lib/sync/**'
       - 'fanotes/scripts/check-fanote-*.mjs'
+      - 'fanotes/scripts/build-fanote-icon.mjs'
+      - 'fanotes/electron/protocol-handler.cjs'
+      - 'fanotes/packaging/**'
+      - 'fanotes/build/**'
+      - 'fanotes/package.json'
       - 'fanotes/scripts/build-fanote-core.mjs'
       - 'fanotes/scripts/fanote-electron-entry.ts'
       - '.github/workflows/fanote-desktop.yml'
@@ -41,3 +46,5 @@ jobs:
         run: node scripts/build-fanote-core.mjs --check
       - name: Working copies
         run: node --expose-gc scripts/check-fanote-sessions.mjs --big
+      - name: File association and Inhalt anzeigen
+        run: node scripts/check-fanote-open.mjs

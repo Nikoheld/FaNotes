@@ -46,6 +46,7 @@
     "check:pdf-page-order": "node --experimental-strip-types scripts/check-pdf-page-order.mjs",
     "check:famd-v2": "node scripts/check-famd-v2.cjs",
     "check:fanote": "node scripts/check-fanote.mjs",
+    "check:fanote-open": "node scripts/check-fanote-open.mjs",
     "check:a11y": "node scripts/check-a11y.mjs",
     "check:dialog-shell": "node scripts/check-dialog-shell-desktop.mjs",
     "check:settings-nav": "node scripts/check-settings-nav-desktop.mjs",
@@ -509,6 +510,16 @@
       "resources/i18n/**/*",
       "resources/onenote/**/*",
       "package.json"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "fanote",
+        "name": "FaNotes.Note",
+        "description": "FaNotes-Notiz",
+        "mimeType": "application/vnd.fasrv.fanote+zip",
+        "icon": "build/fanote.ico",
+        "role": "Editor"
+      }
     ],
     "linux": {
       "target": [

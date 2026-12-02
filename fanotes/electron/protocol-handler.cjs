@@ -12,6 +12,9 @@ const { execFile } = require('node:child_process')
 const SHARE_LINK = /^fanotes:\/\/share\/([a-f0-9]{32})\/?$/iu
 const HANDLER_NAME = 'fanotes-url-handler.desktop'
 const SCHEME_MIME = 'x-scheme-handler/fanotes'
+// .fanote notes (docs/FANOTE_FORMAT.md 12); the shared-mime-info file comes from fanote-open.cjs.
+const FANOTE_MIME = 'application/vnd.fasrv.fanote+zip'
+const MIME_LINE = `MimeType=${SCHEME_MIME};${FANOTE_MIME};`
 
 /** The share id of one exact deep link, lower case, or ''. Surrounding quotes and spaces are ignored; anything else is not. */
 function parseShareLink(value) {
@@ -51,7 +54,7 @@ function buildUrlHandlerDesktopEntry(appImagePath) {
     'Icon=fanotes',
     'Terminal=false',
     'NoDisplay=true',
-    `MimeType=${SCHEME_MIME};`,
+    MIME_LINE,
     '',
   ].join('\n')
 }
@@ -79,7 +82,7 @@ async function registerLinuxUrlHandler({ appImagePath, home, dataHome, runComman
     const target = path.join(directory, HANDLER_NAME)
     const text = buildUrlHandlerDesktopEntry(appImagePath)
     const existing = await fs.promises.readFile(target, 'utf8').catch(() => '')
-    const unchanged = Boolean(existing) && execLine(existing) === execLine(text) && existing.includes(`MimeType=${SCHEME_MIME};`)
+    const unchanged = Boolean(existing) && execLine(existing) === execLine(text) && existing.includes(MIME_LINE)
     if (!unchanged) {
       await fs.promises.mkdir(directory, { recursive: true })
       const temporary = `${target}.${process.pid}.tmp`
@@ -90,6 +93,7 @@ async function registerLinuxUrlHandler({ appImagePath, home, dataHome, runComman
     // Always re-assert the default: another tool (or Electron's own xdg-settings call in an older build) may
     // have reset it even though the entry itself is still right.
     await runCommand('xdg-mime', ['default', HANDLER_NAME, SCHEME_MIME])
+    await runCommand('xdg-mime', ['default', HANDLER_NAME, FANOTE_MIME])
     return !unchanged
   } catch {
     return false
