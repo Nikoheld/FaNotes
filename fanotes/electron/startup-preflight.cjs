@@ -162,7 +162,7 @@ function linuxOzoneAppRunExecLine(binaryExpression) {
  *    the default stays X11 because pen input and the Hyprland scale handling are verified there.
  */
 function linuxAppRunPreamble(binaryExpression) {
-  return `fanotes_userns_restricted() {
+  const script = `fanotes_userns_restricted() {
   local proc restricted max clone
   proc="\${FANOTES_PROC_ROOT:-/proc}"
   restricted="$(cat "$proc/sys/kernel/apparmor_restrict_unprivileged_userns" 2>/dev/null || echo 0)"
@@ -185,6 +185,7 @@ if [[ "\${FANOTES_OZONE_PLATFORM:-}" == wayland && -n "\${WAYLAND_DISPLAY:-}" ]]
   export ELECTRON_OZONE_PLATFORM_HINT=wayland
   exec ${binaryExpression} --ozone-platform=wayland --ozone-platform-hint=wayland \${extra_args[@]+"\${extra_args[@]}"} "$@"
 fi`
+  return script
 }
 
 function applyLinuxOzoneLaunchEnvironment(environment = process.env, argv = process.argv) {
