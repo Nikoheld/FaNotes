@@ -172,7 +172,7 @@ const MAX_PENDING_BASE_BYTES = 64 * 1024 * 1024
 
 const INTERNAL_DIRECTORY = '.fanotes'
 const SIDECAR_PATH = /^\.fanotes\/(?:pdf-ocr|page-text)\/[^/]+\.json$/u
-const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash'])
+const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash', 'legacy-backup', 'fanote-migration.json'])
 const SKIPPED_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
 
 export type SyncPathOptions = {

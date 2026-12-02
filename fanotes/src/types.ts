@@ -977,6 +977,8 @@ export type FaNotesApi = {
   renderPdfPage?: (request: PdfiumRasterRequest) => Promise<PdfiumRasterResult>
   addons?: AddonsHostApi
   sync?: SyncHostApi
+  /** Desktop only: conversion of the vault to .fanote and back (docs/FANOTE_FORMAT.md 11). */
+  fanoteConvert?: FanoteConvertHostApi
   /** An editable share opened from fanotes://share/<id>. Missing until the desktop build that registers the protocol. */
   /** Files added, changed or removed outside FaNotes. Desktop only. */
   onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean }) => void) => () => void
@@ -1026,6 +1028,53 @@ export type SyncHostApi = {
   writeSecrets: (json: string | null, slot?: string) => Promise<void>
   /** True when secrets are protected by the OS keychain (Electron). Accounts without a password need this. */
   secretsProtected?: boolean
+}
+
+export type FanoteBackupInfo = {
+  id: string
+  createdAt: string | null
+  device: string | null
+  notes: number | null
+  files: number
+  bytes: number
+  ageDays: number
+  /** 90 days old or more: Settings offers to delete it (never deleted silently). */
+  offerDelete: boolean
+  reverted: boolean
+  inProgress: boolean
+}
+export type FanoteConvertStatus = {
+  enabled: boolean
+  phase: 'none' | 'running' | 'finished' | 'reverted'
+  migrationId: string | null
+  total: number
+  done: number
+  failed: number
+  pending: number
+  backups: FanoteBackupInfo[]
+}
+export type FanoteBatchResult = {
+  migrationId: string | null
+  total: number
+  done: number
+  failed: number
+  pending: number
+  finished: boolean
+  converted: number
+  deferred: number
+  stopped: boolean
+  empty: boolean
+}
+export type FanoteConvertError = { error: { code: string; message: string; needed?: number; free?: number } }
+export type FanoteConvertHostApi = {
+  status: () => Promise<FanoteConvertStatus | FanoteConvertError>
+  /** `limit: 0` only plans (journal, backup folder) and reports the total. */
+  batch: (options?: { limit?: number; stragglers?: boolean }) => Promise<FanoteBatchResult | FanoteConvertError>
+  stragglers: () => Promise<{ converted: number; skipped?: string } | FanoteConvertError>
+  revert: (migrationId?: string | null) => Promise<{ migrationId: string; restored: number; rewritten: number; failed: Array<{ path: string; error: string }>; total: number } | FanoteConvertError>
+  backups: () => Promise<FanoteBackupInfo[] | FanoteConvertError>
+  deleteBackup: (id: string) => Promise<{ deleted: string } | FanoteConvertError>
+  exportLegacy: (archivePath: string) => Promise<{ canceled: true } | { directory: string; written: string[]; skipped: string[] } | FanoteConvertError>
 }
 
 export type AddonsHostApi = {

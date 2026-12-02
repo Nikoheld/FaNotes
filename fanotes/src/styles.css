@@ -3256,6 +3256,24 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .settings-inline-button { min-height: 31px; display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 0 11px; border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border)); border-radius: 8px; color: var(--text); background: color-mix(in srgb, var(--accent) 10%, var(--bg-elevated)); font: 650 12px/1 var(--ui-font); cursor: pointer; }
 .settings-inline-button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 58%, var(--border)); background: color-mix(in srgb, var(--accent) 16%, var(--bg-elevated)); }
 .settings-inline-button:disabled { opacity: .55; cursor: not-allowed; }
+.fanote-format-status { display: flex; align-items: center; gap: 8px; padding: 8px 15px; color: var(--text-muted); font-size: 12px; line-height: 1.45; }
+.fanote-format-status svg { flex: none; color: var(--accent-readable); }
+.fanote-format-status strong { margin-left: auto; color: var(--text); font-variant-numeric: tabular-nums; }
+.fanote-format-devices { display: grid; gap: 8px; padding: 4px 15px 12px; color: var(--text-muted); font-size: 12px; }
+.fanote-format-devices ul, .fanote-format-backups ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.fanote-format-devices li { display: grid; gap: 2px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated); }
+.fanote-format-devices li b { color: var(--text); font-size: 12px; }
+.fanote-format-devices .settings-inline-button, .fanote-format-actions .settings-inline-button { justify-self: start; }
+.fanote-format-actions { padding: 0 15px 10px; }
+.fanote-format-backups { display: grid; gap: 6px; padding: 8px 15px 12px; font-size: 12px; }
+.fanote-format-backups__title { color: var(--text); font-weight: 580; }
+.fanote-format-backups li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated); }
+.fanote-format-backups li > span:first-child { display: grid; gap: 2px; min-width: 0; }
+.fanote-format-backups small { color: var(--text-muted); }
+.fanote-format-backups__actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.settings-inline-button.is-armed { border-color: var(--accent); color: var(--accent-readable); }
+.settings-inline-button.is-offered { border-color: color-mix(in srgb, var(--accent) 58%, var(--border)); }
+@media (pointer: coarse) { .fanote-format-backups .settings-inline-button, .fanote-format-devices .settings-inline-button, .fanote-format-actions .settings-inline-button { min-height: 40px; } }
 .settings-ink-personal { display: grid; }
 .settings-ink-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 15px; }
 .setting-control .settings-ink-actions { padding: 0; justify-content: flex-end; }

@@ -36,6 +36,7 @@ import {
   FileImage,
   FileType2,
   Folder,
+  FileArchive,
   FolderInput,
   FolderOpen,
   FolderPlus,
@@ -108,6 +109,8 @@ export type FileTreeProps = {
   onDuplicate?: (relativePath: string) => MaybePromise
   /** Opens the searchable "Verschieben nach …" dialog for these entries. */
   onMoveTo?: (relativePaths: string[]) => void
+  /** Desktop: writes the legacy files of a note stored as .fanote (`archivePath`) into a folder the user picks. */
+  onExportLegacy?: (archivePath: string) => void
   /** Copies a folder with everything in it (desktop only). */
   onDuplicateFolder?: (relativePath: string) => MaybePromise
   /** Saves every text note of this folder as Markdown files in one ZIP. */
@@ -313,6 +316,7 @@ export const FileTree = memo(function FileTree({
   onOfficeShowPdf,
   onDuplicate,
   onMoveTo,
+  onExportLegacy,
   onDuplicateFolder,
   onCopyWikiLink,
   onCopyPath,
@@ -1515,6 +1519,20 @@ export const FileTree = memo(function FileTree({
             >
               <FolderInput aria-hidden="true" size={15} />
               Verschieben nach …
+            </button>
+          )}
+          {onExportLegacy && contextMenu.entry.kind === 'file' && contextMenu.entry.archivePath && (
+            <button
+              onClick={() => {
+                const archivePath = contextMenu.entry.archivePath
+                setContextMenu(null)
+                if (archivePath) onExportLegacy(archivePath)
+              }}
+              role="menuitem"
+              type="button"
+            >
+              <FileArchive aria-hidden="true" size={15} />
+              Im alten Format exportieren
             </button>
           )}
           {(onDuplicate || onDuplicateFolder || onCopyWikiLink || onCopyPath) && (

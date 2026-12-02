@@ -1,0 +1,566 @@
+// .fanote conversion (electron/fanote-convert.cjs, docs/FANOTE_FORMAT.md section 11): every note kind converted and
+// converted back byte for byte, resume after SIGKILL at many points (result equals an uninterrupted run), idempotent
+// re-runs, stragglers, whole-vault revert (unchanged and edited), hard-link backup, locks/busy/stop hooks, the free
+// space precondition, and a 50 MB PDF note (time + memory). Synthetic data in temp directories only.
+// Run: node scripts/check-fanote-convert.mjs [--big]
+// Child mode (internal): node scripts/check-fanote-convert.mjs --child <vault> <faultJson>
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const convert = require('../electron/fanote-convert.cjs')
+const store = require('../electron/fanote-store.cjs')
+const famd = require('../electron/famd.cjs')
+const { core } = store
+
+const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
+const utf8 = (text) => Buffer.from(text, 'utf8')
+const CHILD_FILE = fileURLToPath(import.meta.url)
+const T0 = Date.parse('2026-03-01T10:00:00.000Z')
+
+/** Deterministic pseudo random bytes (a PDF stand-in that does not deflate away). */
+const noise = (length, seed) => {
+  const out = Buffer.alloc(length)
+  let state = (seed * 2654435761) >>> 0 || 1
+  for (let i = 0; i < length; i += 1) { state = (Math.imul(state, 1664525) + 1013904223) >>> 0; out[i] = state >>> 24 }
+  return out
+}
+const fakePdf = (length, seed) => Buffer.concat([Buffer.from('%PDF-1.4\n'), noise(length, seed), Buffer.from('\n%%EOF\n')])
+
+const ink = (n) => ({ version: 1, strokes: [{ id: `s${n}`, points: [[0, 0], [n, n]] }] })
+const famdFor = (markdown, payload) => famd.serializeFamd(markdown, { updatedAt: '2026-03-01T10:00:00.000Z', ...payload })
+
+const write = async (root, relative, data, ageDays = 0) => {
+  const target = path.join(root, ...relative.split('/'))
+  await fsp.mkdir(path.dirname(target), { recursive: true })
+  await fsp.writeFile(target, data)
+  const when = new Date(T0 - ageDays * 86_400_000 - (relative.length % 7) * 1000)
+  await fsp.utimes(target, when, when)
+}
+
+/** One vault with every kind of note. Same call, same bytes and times (the reference runs depend on it). */
+const buildVault = async (root, { big = 0 } = {}) => {
+  await fsp.mkdir(root, { recursive: true })
+  const ws = 'aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa'
+  const ws2 = 'bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb'
+  await write(root, 'Zelle.md', utf8('# Zelle\n\nMembran und Kern.\n'), 9)
+  await write(root, 'Zelle.famd', famdFor('# Zelle\n\nMembran und Kern.\n', { ink: ink(3) }), 8)
+  await write(root, 'Aufsatz.markdown', utf8(`# Aufsatz\n\n<!-- fanotes-worksheet:${ws} -->\n\n<!-- fanotes-ink:ink-1 -->\n`), 7)
+  await write(root, 'Zweit.md', utf8(`# Zweit\n\n<!-- fanotes-worksheet:${ws} -->\n`), 7)
+  await write(root, `.fanotes/worksheets/${ws}.png`, noise(3000, 1), 20)
+  await write(root, `.fanotes/worksheets/${ws}.json`, utf8('{"x":1}'), 20)
+  await write(root, `.fanotes/worksheets/${ws2}.png`, noise(500, 2), 20)
+  await write(root, '.fanotes/assets/ink-1.json', utf8('{"strokes":[]}'), 30)
+  await write(root, '.fanotes/assets/ink-1.png', noise(800, 3), 30)
+  await write(root, '.fanotes/assets/unused.json', utf8('{}'), 30)
+  await write(root, 'Skizze.famd', famdFor('', { ink: ink(5), worksheets: [ws2] }), 6)
+  await write(root, 'Fach/Bio.pdf', fakePdf(big || 20_000, 4), 5)
+  await write(root, 'Fach/Bio.famd', famdFor('Notiz zum PDF', { ink: ink(7) }), 5)
+  await write(root, '.fanotes/pdf-side/Fach/Bio.pdf.famd', famdFor('', { ink: ink(8) }), 5)
+  await write(root, 'Roman.story/story.json', utf8('{"title":"Roman"}'), 4)
+  await write(root, 'Roman.story/scenes/a1.md', utf8('Erste Szene\n'), 4)
+  await write(root, 'Roman.story/bible/figur.md', utf8('Figur\n'), 4)
+  await write(root, 'Roman.story/snapshots/s1.json', utf8('{"s":1}'), 4)
+  await write(root, 'Hausaufgaben.md', utf8('# Hausaufgaben\n```json\n{"items":[]}\n```\n'), 3)
+  await write(root, 'Kalender.md', utf8('# Kalender\n'), 3)
+  await write(root, 'Mit mir geteilt/Geteilt.md', utf8('# Geteilt\n'), 3)
+  await write(root, 'Zelle (Konflikt Laptop 2026-01-01 10-00).md', utf8('# Zelle alt\n'), 2)
+  // Collisions: X.md + X.pdf (+ X.famd that mirrors the prose), and an existing X.fanote.
+  await write(root, 'Dup.md', utf8('# Dup\n\nText\n'), 2)
+  await write(root, 'Dup.pdf', fakePdf(900, 9), 2)
+  await write(root, 'Dup.famd', famdFor('# Dup\n\nText\n', { ink: ink(9) }), 2)
+  await write(root, 'Alt.md', utf8('# Alt (legacy)\n'), 2)
+  const existing = await core.writeFanote({
+    kind: 'markdown', title: 'Alt', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z',
+    generator: { app: 'FaNotes', version: 'x', platform: 'linux' },
+    entries: new Map([['note.md', utf8('# Alt (archive)\n')], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE },
+  })
+  await write(root, 'Alt.fanote', existing.bytes, 1)
+  await write(root, 'Ordner/Tief/Notiz.md', utf8('Tief\n'), 1)
+  // Never converted: attachments, hidden and temp files, trash, orphans.
+  await write(root, 'bild.png', noise(400, 11), 1)
+  await write(root, '.versteckt.md', utf8('hidden\n'), 1)
+  await write(root, '~$Sperre.md', utf8('lock\n'), 1)
+  await write(root, 'x.md.tmp', utf8('tmp\n'), 1)
+  await write(root, '.trash/alt.md', utf8('trash\n'), 1)
+  return { ws, ws2 }
+}
+
+const walkFiles = async (root, relDir = '', skip = () => false) => {
+  const out = []
+  for (const entry of await fsp.readdir(path.join(root, relDir), { withFileTypes: true })) {
+    const relative = relDir ? `${relDir}/${entry.name}` : entry.name
+    if (skip(relative)) continue
+    if (entry.isDirectory()) out.push(...await walkFiles(root, relative, skip))
+    else if (entry.isFile()) out.push(relative)
+  }
+  return out.sort()
+}
+const BOOKKEEPING = (relative) => relative.startsWith('.fanotes/legacy-backup') || relative.startsWith('.fanotes/fanote-migration.json') || relative === '.fanotes/fanote-aliases.json' || relative.endsWith('.tmp')
+const snapshot = async (root, skip = BOOKKEEPING) => {
+  const result = {}
+  for (const relative of await walkFiles(root, '', skip)) result[relative] = sha(await fsp.readFile(path.join(root, relative)))
+  return result
+}
+const LEGACY_FAMILY = (relative) => /\.(?:md|markdown|famd|pdf)$/u.test(relative) || relative.startsWith('.fanotes/worksheets/') || relative.startsWith('.fanotes/pdf-side/') || /\.story\//u.test(relative)
+const exportRoot = path.join(process.env.TMPDIR || tmpdir())
+const converterFor = (extra = {}) => convert.createConverter({ appVersion: 'test', deviceName: 'Testgerät', now: () => T0 + 86_400_000, ...extra })
+
+// ── child process (killed by SIGKILL at a chosen point) ─────────────────────────────────────────────────────────
+if (process.argv[2] === '--child') {
+  const [, , , root, faultJson] = process.argv
+  const fault = JSON.parse(faultJson)
+  const counters = {}
+  const hit = (name, phase) => {
+    if (fault.fn !== name || fault.when !== phase) return
+    counters[`${name}:${phase}`] = (counters[`${name}:${phase}`] || 0) + 1
+    if (counters[`${name}:${phase}`] === fault.n) process.kill(process.pid, 'SIGKILL')
+  }
+  for (const name of ['link', 'unlink', 'rename', 'open', 'copyFile', 'writeFile', 'rmdir']) {
+    const original = fsp[name].bind(fsp)
+    fsp[name] = async (...args) => {
+      hit(name, 'before')
+      const result = await original(...args)
+      hit(name, 'after')
+      return result
+    }
+  }
+  let previews = 0
+  const converter = converterFor({
+    batchSize: 3,
+    renderPreview: async () => { previews += 1; if (fault.fn === 'preview' && previews === fault.n) process.kill(process.pid, 'SIGKILL'); return null },
+    onBatch: async () => { counters.batch = (counters.batch || 0) + 1; if (fault.fn === 'batch' && counters.batch === fault.n) process.kill(process.pid, 'SIGKILL') },
+  })
+  await converter.convertVault(root)
+  process.exit(0)
+}
+
+// ── tests ────────────────────────────────────────────────────────────────────────────────────────────────────────
+const results = []
+const test = async (name, body) => {
+  const started = Date.now()
+  try { await body(); results.push(['PASS', `${name} (${Date.now() - started} ms)`]) } catch (error) { results.push(['FAIL', name, error]) }
+}
+const scratch = mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanote-convert-'))
+let counter = 0
+const fresh = async (options) => {
+  counter += 1
+  const root = path.join(scratch, `vault-${counter}`)
+  const info = await buildVault(root, options)
+  return { root, ...info }
+}
+const big = process.argv.includes('--big')
+
+await test('every note kind converts: archives written, legacy files gone, backup holds every original', async () => {
+  const { root } = await fresh()
+  const before = await snapshot(root)
+  const converter = converterFor()
+  const result = await converter.convertVault(root)
+  assert.equal(result.finished, true)
+  assert.equal(result.failed, 0)
+  const after = await snapshot(root)
+  const archives = Object.keys(after).filter((file) => file.endsWith('.fanote')).sort()
+  assert.deepEqual(archives, [
+    'Alt (2).fanote', 'Alt.fanote', 'Aufsatz.fanote', 'Dup (2).fanote', 'Dup.fanote', 'Fach/Bio.fanote', 'Hausaufgaben.fanote', 'Kalender.fanote',
+    'Mit mir geteilt/Geteilt.fanote', 'Ordner/Tief/Notiz.fanote', 'Roman.fanote', 'Skizze.fanote', 'Zelle (Konflikt Laptop 2026-01-01 10-00).fanote', 'Zelle.fanote', 'Zweit.fanote',
+  ])
+  // Nothing of the legacy families is left; attachments, hidden, temp, trash and orphans are untouched.
+  assert.deepEqual(Object.keys(after).filter((file) => LEGACY_FAMILY(file) && !/(^|\/)(\.|~\$)/u.test(file.replace(/^\.fanotes\//u, '')) && !file.startsWith('.fanotes/worksheets/aaaa') && !file.includes('worksheets/bbbb') && !file.startsWith('.trash')), [])
+  for (const untouched of ['bild.png', '.versteckt.md', '~$Sperre.md', 'x.md.tmp', '.trash/alt.md', '.fanotes/assets/unused.json', '.fanotes/assets/ink-1.json']) assert.equal(after[untouched], before[untouched], untouched)
+  // Referenced worksheets are gone from the vault (both notes were converted), orphans stay.
+  assert.equal(after['.fanotes/worksheets/aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa.png'], undefined)
+  // Backup: every removed file, byte for byte.
+  const status = await converter.listBackups(root)
+  assert.equal(status.length, 1)
+  for (const [file, hash] of Object.entries(before)) {
+    if (after[file] !== undefined || file.endsWith('.fanote')) continue
+    const backup = path.join(root, '.fanotes/legacy-backup', status[0].id, ...file.split('/'))
+    assert.equal(sha(await fsp.readFile(backup)), hash, `backup of ${file}`)
+  }
+  // The pre-existing archive was not touched and the collisions are in the alias map.
+  assert.equal(after['Alt.fanote'], before['Alt.fanote'])
+  const aliases = JSON.parse(await fsp.readFile(path.join(root, '.fanotes/fanote-aliases.json'), 'utf8'))
+  assert.deepEqual(aliases, { v: 1, aliases: { 'Alt.md': 'Alt (2).fanote', 'Dup.pdf': 'Dup (2).fanote' } })
+  // Kinds, entries and the placeholder preview.
+  const read = async (file) => (await store.readFanoteFile(path.join(root, file))).archive
+  const zelle = await read('Zelle.fanote')
+  assert.equal(zelle.kind, 'markdown')
+  assert.deepEqual(zelle.names.sort(), ['note.famd', 'note.md', 'preview.pdf'])
+  assert.equal(zelle.manifest.preview.stale, true)
+  assert.equal(zelle.manifest.created, new Date(T0 - 9 * 86_400_000 - ('Zelle.md'.length % 7) * 1000).toISOString())
+  const aufsatz = await read('Aufsatz.fanote')
+  assert.equal(aufsatz.manifest.legacyExtension, '.markdown')
+  assert.deepEqual(aufsatz.names.sort(), ['assets/ink-1.json', 'assets/ink-1.png', 'note.md', 'pictures/aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa.json', 'pictures/aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa.png', 'preview.pdf'])
+  assert.equal((await read('Zweit.fanote')).has('pictures/aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa.png'), true)
+  assert.equal((await read('Skizze.fanote')).kind, 'famd')
+  assert.equal((await read('Skizze.fanote')).has('pictures/bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb.png'), true)
+  const bio = await read('Fach/Bio.fanote')
+  assert.equal(bio.kind, 'pdf')
+  assert.deepEqual(bio.names.sort(), ['document.pdf', 'note.famd', 'preview.pdf', 'side-pages.famd'])
+  const story = await read('Roman.fanote')
+  assert.equal(story.kind, 'story')
+  assert.deepEqual(story.names.sort(), ['bible/figur.md', 'preview.pdf', 'scenes/a1.md', 'snapshots/s1.json', 'story.json'])
+  assert.equal((await read('Dup.fanote')).kind, 'markdown')
+  assert.equal((await read('Dup.fanote')).has('note.famd'), true)
+  assert.equal((await read('Dup (2).fanote')).kind, 'pdf')
+  assert.equal((await read('Dup (2).fanote')).has('note.famd'), false)
+  assert.equal((await read('Alt (2).fanote')).kind, 'markdown')
+})
+
+await test('convert back: exportLegacy gives every original file byte for byte (per note, no vault involved)', async () => {
+  const { root } = await fresh()
+  const before = await snapshot(root)
+  await converterFor().convertVault(root)
+  const converter = converterFor()
+  const out = path.join(scratch, `export-${++counter}`)
+  const families = {
+    'Zelle.fanote': ['Zelle.md', 'Zelle.famd'],
+    'Aufsatz.fanote': ['Aufsatz.markdown', '.fanotes/worksheets/aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa.png', '.fanotes/worksheets/aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa.json', '.fanotes/assets/ink-1.json', '.fanotes/assets/ink-1.png'],
+    'Skizze.fanote': ['Skizze.famd', '.fanotes/worksheets/bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb.png'],
+    'Fach/Bio.fanote': ['Fach/Bio.pdf', 'Fach/Bio.famd', '.fanotes/pdf-side/Fach/Bio.pdf.famd'],
+    'Roman.fanote': ['Roman.story/story.json', 'Roman.story/scenes/a1.md', 'Roman.story/bible/figur.md', 'Roman.story/snapshots/s1.json'],
+    'Hausaufgaben.fanote': ['Hausaufgaben.md'],
+    'Kalender.fanote': ['Kalender.md'],
+    'Mit mir geteilt/Geteilt.fanote': ['Mit mir geteilt/Geteilt.md'],
+    'Zelle (Konflikt Laptop 2026-01-01 10-00).fanote': ['Zelle (Konflikt Laptop 2026-01-01 10-00).md'],
+    'Dup.fanote': ['Dup.md', 'Dup.famd'],
+    'Dup (2).fanote': ['Dup.pdf'],
+    'Ordner/Tief/Notiz.fanote': ['Ordner/Tief/Notiz.md'],
+  }
+  for (const [archive, files] of Object.entries(families)) {
+    const target = path.join(out, archive.replace(/[/ ()]/gu, '_'))
+    const written = await converter.exportLegacy(path.join(root, archive), target)
+    assert.ok(written.written.length >= files.length, archive)
+    for (const file of files) {
+      // Notes of a collision or a folder export under the archive's file name (the name is the stem of the archive).
+      const base = path.basename(archive, '.fanote')
+      const exported = file.includes('.story/') ? file : file.startsWith('.fanotes/pdf-side/') ? `.fanotes/pdf-side/${path.basename(file)}` : file.startsWith('.fanotes/') ? file : file.replace(/^(?:.*\/)?[^/]*?(\.[A-Za-z]+|\.story\/.*)$/u, (_whole, tail) => `${base}${tail}`)
+      assert.equal(sha(await fsp.readFile(path.join(target, exported))), before[file], `${archive} -> ${exported}`)
+    }
+    // Never overwrites: a second export lands under a numbered name.
+    const again = await converter.exportLegacy(path.join(root, archive), target)
+    assert.ok(again.written.filter((file) => !file.startsWith('.fanotes/')).every((file) => !written.written.includes(file)), archive)
+  }
+})
+
+await test('convert back: revertVault restores the vault byte for byte (unchanged notes)', async () => {
+  const { root } = await fresh()
+  const before = await snapshot(root)
+  const converter = converterFor()
+  const converted = await converter.convertVault(root)
+  const result = await converter.revertVault(root, converted.migrationId)
+  assert.deepEqual(result.failed, [])
+  assert.equal(result.restored, result.total)
+  assert.deepEqual(await snapshot(root), before)
+  assert.deepEqual(JSON.parse(await fsp.readFile(path.join(root, '.fanotes/fanote-aliases.json'), 'utf8')), { v: 1, aliases: {} })
+  assert.equal((await converter.status(root)).phase, 'reverted')
+  // And it can be converted again, to the same bytes.
+  const again = await converter.convertVault(root)
+  assert.equal(again.finished, true)
+  assert.notEqual(again.migrationId, converted.migrationId)
+})
+
+await test('revertVault: a note edited since the conversion is written from the archive, the archive goes into the backup', async () => {
+  const { root } = await fresh()
+  const before = await snapshot(root)
+  const converter = converterFor()
+  const converted = await converter.convertVault(root)
+  const file = path.join(root, 'Zelle.fanote')
+  const { archive } = await store.readFanoteFile(file)
+  const entries = await archive.readAll()
+  entries.set('note.md', utf8('# Zelle\n\nNEU bearbeitet\n'))
+  const edited = await core.writeFanote({ kind: 'markdown', title: 'Zelle', created: archive.manifest.created, modified: '2026-04-01T00:00:00.000Z', generator: { app: 'FaNotes', version: 'y', platform: 'linux' }, entries, preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })
+  await fsp.writeFile(file, edited.bytes)
+  const result = await converter.revertVault(root, converted.migrationId)
+  assert.deepEqual(result.failed, [])
+  assert.equal(result.rewritten, 1)
+  const after = await snapshot(root)
+  assert.equal((await fsp.readFile(path.join(root, 'Zelle.md'), 'utf8')), '# Zelle\n\nNEU bearbeitet\n')
+  assert.equal(after['Zelle.famd'], before['Zelle.famd'])
+  assert.equal(await fsp.stat(file).then(() => true, () => false), false)
+  assert.equal(await fsp.stat(path.join(root, '.fanotes/legacy-backup', converted.migrationId, 'edited-archives/Zelle.fanote')).then(() => true, () => false), true)
+  const backedUp = await fsp.readFile(path.join(root, '.fanotes/legacy-backup', converted.migrationId, 'Zelle.md'), 'utf8')
+  assert.equal(backedUp, '# Zelle\n\nMembran und Kern.\n')
+  for (const [name, hash] of Object.entries(before)) if (name !== 'Zelle.md') assert.equal(after[name], hash, name)
+})
+
+await test('hard-link backup: no copies are made, the link count holds until the originals are gone; the copy fallback works too', async () => {
+  const { root } = await fresh()
+  const copyFile = fsp.copyFile
+  let copies = 0
+  fsp.copyFile = async (...args) => { copies += 1; return copyFile(...args) }
+  try {
+    const converter = converterFor()
+    let linked = 0
+    const link = fsp.link
+    fsp.link = async (...args) => { if (String(args[1]).includes('legacy-backup')) linked += 1; return link(...args) }
+    try { await converter.convertVault(root) } finally { fsp.link = link }
+    assert.equal(copies, 0)
+    assert.ok(linked >= 20, `linked ${linked}`)
+    const id = (await converter.listBackups(root))[0].id
+    const info = await fsp.stat(path.join(root, '.fanotes/legacy-backup', id, 'Zelle.md'))
+    assert.equal(info.nlink, 1)
+    // No hard links (another volume, FAT, some network shares): a verified copy.
+    const second = await fresh()
+    const before = await snapshot(second.root)
+    fsp.link = async (from, to) => { if (String(to).includes('legacy-backup')) throw Object.assign(new Error('x'), { code: 'EXDEV' }); return link(from, to) }
+    try { await converterFor().convertVault(second.root) } finally { fsp.link = link }
+    assert.ok(copies >= 20, `copies ${copies}`)
+    const secondConverter = converterFor()
+    const revert = await secondConverter.revertVault(second.root)
+    assert.deepEqual(revert.failed, [])
+    assert.deepEqual(await snapshot(second.root), before)
+  } finally {
+    fsp.copyFile = copyFile
+  }
+})
+
+await test('idempotent: a second run changes nothing; a lost journal plus restored files re-adopts the archives with identical bytes', async () => {
+  const { root } = await fresh()
+  const converter = converterFor()
+  const first = await converter.convertVault(root)
+  const done = await snapshot(root)
+  const again = await converter.convertVault(root)
+  assert.equal(again.converted, 0)
+  assert.deepEqual(await snapshot(root), done)
+  // The journal is lost and the legacy files come back from the backup: the archives are accepted, not rewritten.
+  await fsp.rm(path.join(root, '.fanotes/fanote-migration.json'))
+  for (const file of await walkFiles(path.join(root, '.fanotes/legacy-backup', first.migrationId))) {
+    if (file.startsWith('.backup-info') || file.startsWith('edited-archives')) continue
+    const target = path.join(root, ...file.split('/'))
+    await fsp.mkdir(path.dirname(target), { recursive: true })
+    await fsp.copyFile(path.join(root, '.fanotes/legacy-backup', first.migrationId, ...file.split('/')), target)
+  }
+  const rerun = await converterFor().convertVault(root)
+  assert.equal(rerun.failed, 0)
+  const rerunSnapshot = await snapshot(root)
+  const differing = [...new Set([...Object.keys(done), ...Object.keys(rerunSnapshot)])].filter((file) => done[file] !== rerunSnapshot[file])
+  assert.deepEqual(differing, [])
+})
+
+await test('stragglers: a duplicate is removed (backup first), a different legacy note becomes a Konflikt archive, new notes convert', async () => {
+  const { root } = await fresh()
+  const converter = converterFor()
+  await converter.convertVault(root)
+  const before = await snapshot(root)
+  // 1. the old content comes back (a device re-uploaded the legacy file)
+  await write(root, 'Hausaufgaben.md', utf8('# Hausaufgaben\n```json\n{"items":[]}\n```\n'), 3)
+  // 2. an old device edited Kalender.md
+  await write(root, 'Kalender.md', utf8('# Kalender\n\nvon altem Gerät\n'), 0)
+  // 3. a note that only exists as a legacy file
+  await write(root, 'Neu.md', utf8('# Neu\n'), 0)
+  const result = await converter.convertStragglers(root)
+  assert.equal(result.finished, true)
+  const after = await snapshot(root)
+  assert.equal(after['Hausaufgaben.md'], undefined)
+  assert.equal(after['Hausaufgaben.fanote'], before['Hausaufgaben.fanote'])
+  assert.equal(after['Kalender.md'], undefined)
+  assert.equal(after['Kalender.fanote'], before['Kalender.fanote'])
+  const konflikt = Object.keys(after).filter((file) => /^Kalender \(Konflikt Testgerät .*\)\.fanote$/u.test(file))
+  assert.equal(konflikt.length, 1)
+  const archive = (await store.readFanoteFile(path.join(root, konflikt[0]))).archive
+  assert.equal(await archive.readText('note.md'), '# Kalender\n\nvon altem Gerät\n')
+  assert.ok(after['Neu.fanote'])
+  assert.equal(after['Neu.md'], undefined)
+  const ids = (await converter.listBackups(root)).map((entry) => entry.id)
+  assert.equal(ids.length, 2)
+  // Backups of the straggler run hold the removed legacy files.
+  const contents = []
+  for (const id of ids) contents.push(await fsp.readFile(path.join(root, '.fanotes/legacy-backup', id, 'Kalender.md'), 'utf8').catch(() => null))
+  assert.ok(contents.includes('# Kalender\n\nvon altem Gerät\n'))
+  // Nothing to do the second time.
+  assert.equal((await converter.convertStragglers(root)).converted, 0)
+})
+
+await test('hooks: a busy note is deferred and converts later; shouldStop stops between notes; onBatch runs between batches; withNoteLock wraps every note', async () => {
+  const { root } = await fresh()
+  let busy = true
+  const locks = []
+  let batches = 0
+  const converter = converterFor({
+    batchSize: 4,
+    isBusy: async (relative) => busy && relative === 'Zelle.md',
+    withNoteLock: async (paths, operation) => { locks.push(paths[0]); return operation() },
+    onBatch: async () => { batches += 1 },
+  })
+  const first = await converter.convertVault(root)
+  assert.equal(first.finished, false)
+  assert.equal(first.pending, 1)
+  assert.ok(batches >= 2, `batches ${batches}`)
+  assert.ok(locks.includes('Dup.md') && !locks.includes('Zelle.md'))
+  assert.equal(await fsp.readFile(path.join(root, 'Zelle.md'), 'utf8'), '# Zelle\n\nMembran und Kern.\n')
+  busy = false
+  const second = await converter.convertVault(root)
+  assert.equal(second.finished, true)
+  assert.ok(await fsp.stat(path.join(root, 'Zelle.fanote')))
+  // shouldStop
+  const other = await fresh()
+  let calls = 0
+  const stopping = converterFor({ shouldStop: () => { calls += 1; return calls > 3 } })
+  const part = await stopping.runBatch(other.root, { limit: 100 })
+  assert.equal(part.stopped, true)
+  assert.equal(part.converted, 3)
+  assert.equal((await converterFor().convertVault(other.root)).finished, true)
+})
+
+await test('free space: refuses before anything is touched; a legacy file edited after planning is converted with its new content', async () => {
+  const { root } = await fresh()
+  const before = await snapshot(root)
+  await assert.rejects(converterFor({ freeBytes: async () => 1000 }).convertVault(root), (error) => error.code === 'no-space')
+  assert.deepEqual(await snapshot(root), before)
+  // Edit after the journal was planned (the user keeps typing): the run re-plans that note.
+  const converter = converterFor()
+  await converter.prepare(root)
+  await write(root, 'Zelle.md', utf8('# Zelle\n\nGeändert nach dem Plan\n'), 0)
+  const result = await converter.convertVault(root)
+  assert.equal(result.finished, true)
+  const archive = (await store.readFanoteFile(path.join(root, 'Zelle.fanote'))).archive
+  assert.equal(await archive.readText('note.md'), '# Zelle\n\nGeändert nach dem Plan\n')
+  assert.equal(await fsp.stat(path.join(root, 'Zelle.md')).then(() => true, () => false), false)
+})
+
+await test('an edit between write and removal keeps the legacy file and the new content becomes a Konflikt archive (nothing lost)', async () => {
+  const { root } = await fresh()
+  let edited = false
+  const converter = converterFor({
+    renderPreview: async (family) => {
+      if (!edited && family.logicalPath === 'Zelle.md') {
+        edited = true
+        await write(root, 'Zelle.md', utf8('# Zelle\n\nWährend der Umwandlung\n'), 0)
+      }
+      return null
+    },
+  })
+  const result = await converter.convertVault(root)
+  assert.equal(result.finished, true)
+  const files = await walkFiles(root, '', BOOKKEEPING)
+  const copies = files.filter((file) => /^Zelle \(Konflikt Testgerät .*\)\.fanote$/u.test(file))
+  assert.equal(copies.length >= 1, true)
+  const texts = []
+  for (const file of [...copies, 'Zelle.fanote']) texts.push(await (await store.readFanoteFile(path.join(root, file))).archive.readText('note.md'))
+  assert.ok(texts.includes('# Zelle\n\nWährend der Umwandlung\n'))
+  assert.ok(texts.includes('# Zelle\n\nMembran und Kern.\n'))
+})
+
+await test('preview hook: a rendered preview is used and current; a failing or slow hook gives the placeholder', async () => {
+  const { root } = await fresh()
+  const rendered = Buffer.from('%PDF-1.4\nrendered\n%%EOF\n')
+  const converter = converterFor({
+    previewBudgetMs: 200,
+    renderPreview: async (family) => {
+      if (family.logicalPath === 'Zelle.md') return rendered
+      if (family.logicalPath === 'Kalender.md') throw new Error('boom')
+      if (family.logicalPath === 'Hausaufgaben.md') return new Promise(() => {})
+      return null
+    },
+  })
+  assert.equal((await converter.convertVault(root)).finished, true)
+  const read = async (file) => (await store.readFanoteFile(path.join(root, file))).archive
+  const zelle = await read('Zelle.fanote')
+  assert.equal(zelle.manifest.preview.stale, false)
+  assert.equal(sha(await zelle.read('preview.pdf')), sha(rendered))
+  for (const file of ['Kalender.fanote', 'Hausaufgaben.fanote']) {
+    const archive = await read(file)
+    assert.equal(archive.manifest.preview.stale, true)
+    assert.equal(sha(await archive.read('preview.pdf')), sha(store.placeholderPreviewPdf()))
+  }
+})
+
+// Resume after SIGKILL ------------------------------------------------------------------------------------------------
+const reference = await fresh()
+await converterFor().convertVault(reference.root)
+const referenceSnapshot = await snapshot(reference.root)
+let killed = 0
+const FAULTS = [
+  { fn: 'link', when: 'before', n: 1 }, { fn: 'link', when: 'after', n: 3 }, { fn: 'link', when: 'before', n: 11 }, { fn: 'link', when: 'after', n: 25 },
+  { fn: 'open', when: 'before', n: 2 }, { fn: 'open', when: 'after', n: 7 }, { fn: 'open', when: 'before', n: 20 },
+  { fn: 'rename', when: 'before', n: 1 }, { fn: 'rename', when: 'after', n: 2 }, { fn: 'rename', when: 'before', n: 5 },
+  { fn: 'preview', n: 1 }, { fn: 'preview', n: 4 }, { fn: 'preview', n: 9 },
+  { fn: 'unlink', when: 'before', n: 1 }, { fn: 'unlink', when: 'after', n: 1 }, { fn: 'unlink', when: 'before', n: 6 }, { fn: 'unlink', when: 'after', n: 14 }, { fn: 'unlink', when: 'after', n: 30 },
+  { fn: 'rmdir', when: 'before', n: 1 }, { fn: 'rmdir', when: 'after', n: 1 },
+  { fn: 'batch', n: 1 }, { fn: 'batch', n: 3 },
+]
+for (const fault of FAULTS) {
+  await test(`SIGKILL at ${JSON.stringify(fault)}: resume loses nothing and equals an uninterrupted run`, async () => {
+    const { root } = await fresh()
+    const before = await snapshot(root)
+    const child = spawnSync(process.execPath, [CHILD_FILE, '--child', root, JSON.stringify(fault)], { encoding: 'utf8', timeout: 60_000, env: { ...process.env } })
+    if (child.signal === 'SIGKILL') killed += 1
+    else {
+      // The fault point was never reached for this vault (fewer calls than n): the run simply completed.
+      assert.equal(child.status, 0, child.stderr)
+    }
+    // Nothing is lost at the kill point: every original file is either still there or in the backup, and archives are valid.
+    const backupRoot = path.join(root, '.fanotes/legacy-backup')
+    const backups = await fsp.readdir(backupRoot).catch(() => [])
+    for (const [file, hash] of Object.entries(before)) {
+      if (file.endsWith('.fanote') || !LEGACY_FAMILY(file)) continue
+      const present = await fsp.readFile(path.join(root, ...file.split('/'))).then((bytes) => sha(bytes) === hash, () => false)
+      let backedUp = false
+      for (const id of backups) backedUp = backedUp || await fsp.readFile(path.join(backupRoot, id, ...file.split('/'))).then((bytes) => sha(bytes) === hash, () => false)
+      let archived = false
+      for (const archiveFile of (await walkFiles(root, '', BOOKKEEPING)).filter((name) => name.endsWith('.fanote'))) {
+        const opened = await store.readFanoteFile(path.join(root, archiveFile)).catch(() => null)
+        if (!opened) continue
+        for (const [, bytes] of await opened.archive.readAll()) archived = archived || sha(bytes) === hash
+        if (archived) break
+      }
+      assert.ok(present || backedUp || archived, `${file} lost at ${JSON.stringify(fault)}`)
+    }
+    const resumed = await converterFor().convertVault(root)
+    assert.equal(resumed.finished, true, JSON.stringify(resumed))
+    assert.equal(resumed.failed, 0)
+    assert.deepEqual(await snapshot(root), referenceSnapshot)
+    // A second resume is a no-op.
+    assert.equal((await converterFor().convertVault(root)).converted, 0)
+    // Every original is in a backup of this vault.
+    const ids = await fsp.readdir(backupRoot)
+    for (const [file, hash] of Object.entries(before)) {
+      if (file.endsWith('.fanote') || !LEGACY_FAMILY(file) || file.startsWith('.trash')) continue
+      if (referenceSnapshot[file] !== undefined) continue
+      let found = false
+      for (const id of ids) found = found || await fsp.readFile(path.join(backupRoot, id, ...file.split('/'))).then((bytes) => sha(bytes) === hash, () => false)
+      assert.ok(found, `backup of ${file} after ${JSON.stringify(fault)}`)
+    }
+    // And the whole thing can still be undone byte for byte.
+    const revert = await converterFor().revertVault(root)
+    assert.deepEqual(revert.failed, [])
+    assert.deepEqual(await snapshot(root), before)
+  })
+}
+
+await test('the kill points were really reached (the child died by SIGKILL)', async () => { assert.ok(killed >= FAULTS.length - 2, `killed ${killed} of ${FAULTS.length}`) })
+
+if (big) {
+  await test('50 MB PDF note: convert, verify, revert (time and memory)', async () => {
+    const { root } = await fresh({ big: 50 * 1024 * 1024 })
+    const before = await snapshot(root)
+    let peak = process.memoryUsage().rss
+    const timer = setInterval(() => { peak = Math.max(peak, process.memoryUsage().rss) }, 20)
+    const started = Date.now()
+    const converter = converterFor()
+    const result = await converter.convertVault(root)
+    const convertMs = Date.now() - started
+    const revertStarted = Date.now()
+    const revert = await converter.revertVault(root)
+    const revertMs = Date.now() - revertStarted
+    clearInterval(timer)
+    assert.equal(result.finished, true)
+    assert.deepEqual(revert.failed, [])
+    assert.deepEqual(await snapshot(root), before)
+    console.log(`  big note: convert ${convertMs} ms (whole vault incl. a 50 MB PDF), revert ${revertMs} ms, peak RSS ${Math.round(peak / 1048576)} MB`)
+  })
+}
+
+rmSync(scratch, { recursive: true, force: true })
+for (const [status, name, error] of results) console.log(`${status} ${name}${error ? `\n    ${String(error.stack || error).split('\n').slice(0, 6).join('\n    ')}` : ''}`)
+const failed = results.filter(([status]) => status === 'FAIL').length
+console.log(`\n${results.length - failed}/${results.length} passed`)
+process.exit(failed ? 1 : 0)

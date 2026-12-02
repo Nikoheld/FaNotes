@@ -1,0 +1,1137 @@
+'use strict'
+
+// Conversion of a vault to .fanote and back (docs/FANOTE_FORMAT.md section 11). Plain Node, no Electron: everything
+// the app has to provide (preview rendering, note locks, busy notes, sync between batches, free space) is injected.
+//
+// Safety rules (owner, absolute): never lose a note or ink. Every legacy file is backed up (hard link, else copy)
+// before anything is removed; a legacy file is removed only after the archive was written, read back from disk and
+// every entry compared with the SHA-256 of the legacy file; the journal (`.fanotes/fanote-migration.json`) makes the
+// run resumable after a kill at any point, and an existing archive whose entries equal the legacy bytes is accepted
+// as written, so a re-run changes nothing.
+//
+// Files (all local, never synced, except the alias map):
+//   .fanotes/fanote-migration.json        journal (this device only)
+//   .fanotes/fanote-aliases.json          { v: 1, aliases } renamed collisions (synced)
+//   .fanotes/legacy-backup/<id>/<path>    every legacy file that was removed or moved into an archive
+
+const crypto = require('node:crypto')
+const fs = require('node:fs')
+const fsp = require('node:fs/promises')
+const path = require('node:path')
+const store = require('./fanote-store.cjs')
+const layout = require('./fanote-layout.cjs')
+
+const { core } = store
+const INTERNAL = '.fanotes'
+const JOURNAL_PATH = `${INTERNAL}/fanote-migration.json`
+const ALIASES_PATH = `${INTERNAL}/fanote-aliases.json`
+const BACKUP_ROOT = `${INTERNAL}/legacy-backup`
+const BACKUP_INFO = '.backup-info.json'
+const BATCH_SIZE = 50
+const PREVIEW_BUDGET_MS = 30_000
+const BACKUP_OFFER_DELETE_DAYS = 90
+const SPACE_FACTOR = 1.2
+const FINAL_STATES = new Set(['removed', 'reverted', 'superseded'])
+const OPEN_STATES = new Set(['planned', 'written', 'verified'])
+
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
+const sleepTick = () => new Promise((resolve) => { setImmediate(resolve) })
+const abs = (root, relative) => path.join(root, ...relative.split('/'))
+const fold = (value) => value.normalize('NFC').toLowerCase()
+const errorOf = (code, message, extra = {}) => Object.assign(new Error(message), { code }, extra)
+const exists = (target) => fsp.lstat(target).then(() => true, () => false)
+
+/** Names that are never notes: hidden files, lock files, temp files. */
+const skippedName = (name) => name.startsWith('.') || name.startsWith('~$') || /\.(?:tmp|part|crdownload|lock)$/iu.test(name) || name.endsWith('~')
+
+const newMigrationId = () => crypto.randomBytes(16).toString('hex')
+
+// ── Atomic JSON (journal, aliases) ───────────────────────────────────────────────────────────────────────────────
+
+const writeJsonAtomic = async (target, value) => {
+  await fsp.mkdir(path.dirname(target), { recursive: true })
+  const temporary = `${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+  const handle = await fsp.open(temporary, 'wx', 0o600)
+  try {
+    await handle.writeFile(JSON.stringify(value))
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+  try {
+    await fsp.rename(temporary, target)
+  } catch (error) {
+    await fsp.rm(temporary, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+const readJson = async (target) => {
+  let text
+  try { text = await fsp.readFile(target, 'utf8') } catch (error) { if (error?.code === 'ENOENT') return null; throw error }
+  try { return JSON.parse(text) } catch {
+    // A damaged journal must not block the vault: keep it aside and plan again (existing archives are re-adopted).
+    await fsp.rename(target, `${target}.damaged-${Date.now()}`).catch(() => {})
+    return null
+  }
+}
+
+// ── Scan ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const statOf = (info) => ({ size: info.size, mtimeMs: Math.floor(info.mtimeMs), birthtimeMs: Math.floor(info.birthtimeMs || 0) })
+
+/** `.fanotes-<pid>.<hex>.tmp` (store.writeFanoteFile): left behind by a killed writer. */
+const STALE_TEMP = /^\.fanotes-(\d+)\.[0-9a-f]{20}\.tmp$/u
+const sweepStaleTemp = async (target, name) => {
+  const pid = Number(STALE_TEMP.exec(name)[1])
+  let alive = pid === process.pid
+  if (!alive) {
+    try { process.kill(pid, 0); alive = true } catch (error) { alive = error?.code === 'EPERM' }
+  }
+  const info = await fsp.lstat(target).catch(() => null)
+  if (info && (!alive || Date.now() - info.mtimeMs > 3_600_000)) await fsp.rm(target, { force: true }).catch(() => {})
+}
+
+/** Walks the vault: note files by relative path, story folders with all their files, existing archives. */
+const scanVault = async (root) => {
+  const files = new Map()
+  const stories = new Map()
+  const archives = new Set()
+  const collectStory = async (relative) => {
+    const list = []
+    const walk = async (relDir, prefix) => {
+      let entries
+      try { entries = await fsp.readdir(abs(root, relDir), { withFileTypes: true }) } catch { return }
+      entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      for (const entry of entries) {
+        if (/\.tmp$/iu.test(entry.name) || entry.name.startsWith('~$')) continue
+        const child = `${relDir}/${entry.name}`
+        if (entry.isDirectory()) await walk(child, `${prefix}${entry.name}/`)
+        else if (entry.isFile()) {
+          const info = await fsp.lstat(abs(root, child)).catch(() => null)
+          if (info?.isFile()) list.push({ path: child, entry: `${prefix}${entry.name}`, ...statOf(info) })
+        }
+      }
+    }
+    await walk(relative, '')
+    return list
+  }
+  const walkDir = async (relDir) => {
+    let entries
+    try { entries = await fsp.readdir(relDir ? abs(root, relDir) : root, { withFileTypes: true }) } catch { return }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const entry of entries) {
+      const relative = relDir ? `${relDir}/${entry.name}` : entry.name
+      if (entry.isFile() && STALE_TEMP.test(entry.name)) { await sweepStaleTemp(abs(root, relative), entry.name); continue }
+      if (skippedName(entry.name)) continue
+      if (entry.isDirectory()) {
+        if (/\.story$/iu.test(entry.name) && entry.name.length > '.story'.length) stories.set(relative, await collectStory(relative))
+        else await walkDir(relative)
+      } else if (entry.isFile()) {
+        if (layout.isFanotePath(relative)) { archives.add(relative); continue }
+        const lower = entry.name.toLowerCase()
+        if (!/\.(?:md|markdown|famd|pdf)$/u.test(lower)) continue
+        const info = await fsp.lstat(abs(root, relative)).catch(() => null)
+        if (info?.isFile()) files.set(relative, statOf(info))
+      }
+    }
+  }
+  await walkDir('')
+  return { files, stories, archives }
+}
+
+const listDirFiles = async (root, relDir) => {
+  let entries
+  try { entries = await fsp.readdir(abs(root, relDir), { withFileTypes: true }) } catch { return [] }
+  const result = []
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name.startsWith('.') || /\.tmp$/iu.test(entry.name)) continue
+    const info = await fsp.lstat(abs(root, `${relDir}/${entry.name}`)).catch(() => null)
+    if (info?.isFile()) result.push({ name: entry.name, path: `${relDir}/${entry.name}`, ...statOf(info) })
+  }
+  return result.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+}
+
+const idOfFile = (name) => name.slice(0, name.includes('.') ? name.indexOf('.') : name.length)
+const indexById = (list) => {
+  const map = new Map()
+  for (const file of list) {
+    const id = idOfFile(file.name)
+    if (!map.has(id)) map.set(id, [])
+    map.get(id).push(file)
+  }
+  return map
+}
+
+// ── Plan ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const splitStem = (relative) => {
+  const { dir, name } = layout.splitPath(relative)
+  const dot = name.lastIndexOf('.')
+  return { dir, name, stem: name.slice(0, dot), extension: name.slice(dot) }
+}
+
+/** Does the companion's prose mirror this markdown note? Decides which of X.md / X.pdf keeps the shared X.famd. */
+const famdMirrorsMarkdown = (famdText, markdownText) => {
+  try {
+    const { parseFamd } = require('./famd.cjs')
+    const body = String(parseFamd(famdText).markdown || '').replace(/\r\n/gu, '\n').trim()
+    return body.length > 0 && body === String(markdownText).replace(/\r\n/gu, '\n').trim()
+  } catch {
+    return false
+  }
+}
+
+const markerIds = (text, payloadWorksheets) => {
+  const worksheets = new Set([...layout.worksheetIdsIn(text), ...payloadWorksheets])
+  return { worksheets: [...worksheets], ink: layout.inkIdsIn(text) }
+}
+
+const worksheetsOfFamd = (text) => {
+  try {
+    const { parseFamd } = require('./famd.cjs')
+    const parsed = parseFamd(text)
+    return Array.isArray(parsed?.payload?.worksheets) ? parsed.payload.worksheets : []
+  } catch {
+    return []
+  }
+}
+
+const hashFileStreaming = (target) => new Promise((resolve, reject) => {
+  const hash = crypto.createHash('sha256')
+  fs.createReadStream(target).on('data', (chunk) => hash.update(chunk)).on('error', reject).on('end', () => resolve(hash.digest('hex')))
+})
+
+/**
+ * The families of the vault (11.3 step 2), without hashes or targets yet. `claimed` = legacy paths that already
+ * belong to a journal item and are not planned again.
+ */
+const findFamilies = async (root, scan, claimed) => {
+  const groups = new Map()
+  const group = (dir, stem) => {
+    const key = `${dir}\0${stem}`
+    if (!groups.has(key)) groups.set(key, { dir, stem, markdown: [], pdf: null, famd: null, story: null })
+    return groups.get(key)
+  }
+  for (const [relative, info] of scan.files) {
+    if (claimed.has(relative)) continue
+    const { dir, stem, extension } = splitStem(relative)
+    const lower = extension.toLowerCase()
+    const entry = { path: relative, ...info }
+    if (lower === '.md' || lower === '.markdown') group(dir, stem).markdown.push({ ...entry, extension })
+    else if (lower === '.pdf') group(dir, stem).pdf = entry
+    else if (lower === '.famd') group(dir, stem).famd = entry
+  }
+  for (const [relative, list] of scan.stories) {
+    if (list.some((file) => claimed.has(file.path))) continue
+    const { dir, name } = layout.splitPath(relative)
+    const stem = name.slice(0, name.lastIndexOf('.'))
+    group(dir, stem).story = { path: relative, files: list }
+  }
+  const notes = []
+  const skipped = []
+  for (const key of [...groups.keys()].sort()) {
+    const g = groups.get(key)
+    g.markdown.sort((a, b) => (a.extension === '.md' ? -1 : b.extension === '.md' ? 1 : a.extension < b.extension ? -1 : 1))
+    const mains = [...g.markdown.map((file) => ({ kind: 'markdown', file })), ...(g.pdf ? [{ kind: 'pdf', file: g.pdf }] : [])]
+    let companionOwner = -1
+    if (g.famd && mains.length === 1) companionOwner = 0
+    else if (g.famd && mains.length > 1) {
+      companionOwner = mains.length - 1
+      const firstMarkdown = mains.findIndex((main) => main.kind === 'markdown')
+      if (firstMarkdown >= 0) {
+        const famdText = await fsp.readFile(abs(root, g.famd.path), 'utf8').catch(() => '')
+        const markdownText = await fsp.readFile(abs(root, mains[firstMarkdown].file.path), 'utf8').catch(() => '')
+        if (famdMirrorsMarkdown(famdText, markdownText)) companionOwner = firstMarkdown
+      }
+    }
+    const ordered = mains.map((main, index) => ({ main, companion: index === companionOwner }))
+    ordered.sort((a, b) => Number(b.companion) - Number(a.companion))
+    for (const { main, companion } of ordered) {
+      notes.push({ dir: g.dir, stem: g.stem, kind: main.kind, main: main.file, famd: companion ? g.famd : null })
+    }
+    if (g.story) notes.push({ dir: g.dir, stem: g.stem, kind: 'story', main: g.story, famd: null })
+    if (g.famd && mains.length === 0) notes.push({ dir: g.dir, stem: g.stem, kind: 'famd', main: g.famd, famd: null })
+  }
+  return { notes, skipped }
+}
+
+/** Builds the journal item of a family: reads and hashes every legacy file once. */
+const buildItem = async (root, note, indexes, migrationId) => {
+  const legacy = {}
+  const entries = {}
+  const keep = []
+  const times = { births: [], mtimes: [] }
+  const addFile = async (relative, entry, info, { keepCopy = false } = {}) => {
+    const problem = core.entryNameProblem(entry)
+    if (problem) throw errorOf('bad-entry-name', `${relative}: ${problem}`)
+    legacy[relative] = await hashFileStreaming(abs(root, relative))
+    entries[entry] = relative
+    if (keepCopy) keep.push(relative)
+    else {
+      if (info.birthtimeMs > 0) times.births.push(info.birthtimeMs)
+      times.mtimes.push(info.mtimeMs)
+    }
+  }
+  let legacyExtension
+  let markerText = ''
+  let famdTexts = []
+  const { dir, stem } = note
+  if (note.kind === 'story') {
+    for (const file of note.main.files) await addFile(file.path, file.entry, file)
+    if (!entries[core.ENTRY_STORY_JSON]) throw errorOf('no-story-json', `${note.main.path}: story.json is missing`)
+  } else {
+    if (note.kind === 'markdown') {
+      await addFile(note.main.path, layout.ENTRY.noteMd, note.main)
+      if (note.main.extension !== '.md') legacyExtension = note.main.extension
+      markerText += await fsp.readFile(abs(root, note.main.path), 'utf8')
+    } else if (note.kind === 'pdf') {
+      await addFile(note.main.path, layout.ENTRY.documentPdf, note.main)
+      const mainName = layout.splitPath(note.main.path).name
+      const sideCandidates = [`${layout.PDF_SIDE_PREFIX}${dir}${mainName}.famd`, `${layout.PDF_SIDE_PREFIX}${dir}${stem}.pdf.famd`]
+      for (const side of new Set(sideCandidates)) {
+        const info = await fsp.lstat(abs(root, side)).catch(() => null)
+        if (info?.isFile()) { await addFile(side, layout.ENTRY.sidePages, statOf(info)); break }
+      }
+    }
+    const famd = note.kind === 'famd' ? note.main : note.famd
+    if (famd) {
+      await addFile(famd.path, layout.ENTRY.noteFamd, famd)
+      const text = await fsp.readFile(abs(root, famd.path), 'utf8')
+      famdTexts.push(text)
+      markerText += `\n${text}`
+    }
+    const ids = markerIds(markerText, famdTexts.flatMap(worksheetsOfFamd))
+    for (const id of ids.worksheets) {
+      for (const file of indexes.worksheets.get(id) || []) await addFile(file.path, `${layout.ENTRY.pictures}${file.name}`, file)
+    }
+    for (const id of ids.ink) {
+      for (const file of indexes.assets.get(id) || []) await addFile(file.path, `${layout.ENTRY.assets}${file.name}`, file, { keepCopy: true })
+    }
+  }
+  const all = [...times.births, ...times.mtimes]
+  const mtimes = times.mtimes.length ? times.mtimes : [0]
+  return {
+    migrationId,
+    kind: note.kind,
+    mainPath: note.main.path,
+    desired: layout.archivePathForStem(dir, stem),
+    target: layout.archivePathForStem(dir, stem),
+    naming: 'numbered',
+    legacy,
+    entries,
+    keep,
+    legacyExtension,
+    created: new Date(all.length ? Math.min(...all) : 0).toISOString(),
+    modified: new Date(Math.max(...mtimes)).toISOString(),
+    state: 'planned',
+  }
+}
+
+// ── Converter ────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * `config`:
+ *   appVersion, deviceName, now() -> ms
+ *   renderPreview(family) -> Promise<Uint8Array|null>   (null / failure / budget -> placeholder, marked stale)
+ *   withNoteLock(paths, op), isBusy(path)               (an open or dirty note is skipped and retried)
+ *   onBatch({ done, total }), shouldStop()              (sync + lease heartbeat between batches)
+ *   freeBytes(root) -> Promise<number>, log(message, data)
+ *   previewBudgetMs, batchSize, journalEvery
+ */
+const createConverter = (config = {}) => {
+  const cfg = {
+    appVersion: config.appVersion || '0.0.0',
+    deviceName: config.deviceName || 'Gerät',
+    now: config.now || (() => Date.now()),
+    renderPreview: config.renderPreview || null,
+    withNoteLock: config.withNoteLock || (async (_paths, operation) => operation()),
+    isBusy: config.isBusy || (async () => false),
+    onBatch: config.onBatch || (async () => {}),
+    shouldStop: config.shouldStop || (() => false),
+    freeBytes: config.freeBytes || (async (root) => {
+      const info = await fsp.statfs(root)
+      return Number(info.bavail) * Number(info.bsize)
+    }),
+    log: config.log || (() => {}),
+    previewBudgetMs: config.previewBudgetMs ?? PREVIEW_BUDGET_MS,
+    batchSize: config.batchSize || BATCH_SIZE,
+    journalEvery: config.journalEvery || 20,
+  }
+  const running = new Set()
+
+  // Journal ----------------------------------------------------------------------------------------------------------
+
+  class Journal {
+    constructor(root, data) {
+      this.root = root
+      this.data = data
+      this.dirty = 0
+      this.queue = Promise.resolve()
+    }
+
+    get items() { return this.data.items }
+    get migration() { return this.data.migrations[this.data.id] }
+    touch() { this.dirty += 1 }
+    flush() {
+      this.dirty = 0
+      const snapshot = JSON.stringify(this.data)
+      this.queue = this.queue.then(() => writeJsonAtomic(abs(this.root, JOURNAL_PATH), JSON.parse(snapshot)))
+      return this.queue
+    }
+
+    async maybeFlush(every) { if (this.dirty >= every) await this.flush() }
+  }
+
+  const loadJournal = async (root) => {
+    const data = await readJson(abs(root, JOURNAL_PATH))
+    if (!data || data.v !== 1 || !Array.isArray(data.items) || !data.migrations || !data.migrations[data.id]) return null
+    return new Journal(root, data)
+  }
+
+  const migrationOpen = (journal) => Boolean(journal) && !journal.migration.finishedAt && !journal.migration.revertedAt
+
+  // Aliases ----------------------------------------------------------------------------------------------------------
+
+  const readAliases = async (root) => {
+    const data = await readJson(abs(root, ALIASES_PATH))
+    return data && data.v === 1 && data.aliases && typeof data.aliases === 'object' ? data : { v: 1, aliases: {} }
+  }
+
+  const setAlias = async (root, from, to) => {
+    const data = await readAliases(root)
+    if (to === null) delete data.aliases[from]
+    else if (data.aliases[from] === to) return
+    else data.aliases[from] = to
+    const sorted = Object.fromEntries(Object.entries(data.aliases).sort(([a], [b]) => (a < b ? -1 : 1)))
+    await writeJsonAtomic(abs(root, ALIASES_PATH), { v: 1, aliases: sorted })
+  }
+
+  // Backup -----------------------------------------------------------------------------------------------------------
+
+  const backupDirOf = (root, id) => abs(root, `${BACKUP_ROOT}/${id}`)
+
+  /** Hard link where the file system allows it, else a verified copy. Never overwrites an existing backup file. */
+  const backupFile = async (root, id, relative, expectedSha) => {
+    const source = abs(root, relative)
+    const destination = path.join(backupDirOf(root, id), ...relative.split('/'))
+    if (await exists(destination)) return 'present'
+    await fsp.mkdir(path.dirname(destination), { recursive: true })
+    try {
+      await fsp.link(source, destination)
+      return 'link'
+    } catch (error) {
+      if (error?.code === 'EEXIST') return 'present'
+      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS', 'EACCES'].includes(error?.code)) throw error
+    }
+    const temporary = `${destination}.${process.pid}.tmp`
+    try {
+      await fsp.copyFile(source, temporary, fs.constants.COPYFILE_EXCL)
+      if (expectedSha && await hashFileStreaming(temporary) !== expectedSha) throw errorOf('backup-mismatch', `Backup of ${relative} does not match`)
+      const info = await fsp.stat(source)
+      await fsp.utimes(temporary, info.atime, info.mtime).catch(() => {})
+      await fsp.rename(temporary, destination)
+    } catch (error) {
+      await fsp.rm(temporary, { force: true }).catch(() => {})
+      throw error
+    }
+    return 'copy'
+  }
+
+  const writeBackupInfo = async (root, id, patch) => {
+    const file = path.join(backupDirOf(root, id), BACKUP_INFO)
+    await fsp.mkdir(path.dirname(file), { recursive: true })
+    const previous = await readJson(file) || {}
+    await writeJsonAtomic(file, { ...previous, id, ...patch })
+  }
+
+  // Plan -------------------------------------------------------------------------------------------------------------
+
+  const planItems = async (root, journal, migrationId, naming, claimed) => {
+    const scan = await scanVault(root)
+    const { notes } = await findFamilies(root, scan, claimed)
+    const worksheets = indexById(await listDirFiles(root, `${INTERNAL}/worksheets`))
+    const assets = indexById(await listDirFiles(root, `${INTERNAL}/assets`))
+    // Names that exist on disk are decided when the note is written (equal content is re-adopted), not here.
+    const taken = new Set()
+    for (const item of journal ? journal.items : []) if (item.state !== 'reverted') taken.add(fold(item.target))
+    const skipped = []
+    const items = []
+    for (const note of notes) {
+      let item
+      try {
+        item = await buildItem(root, note, { worksheets, assets }, migrationId)
+      } catch (error) {
+        skipped.push({ path: note.main.path, reason: String(error?.message || error) })
+        continue
+      }
+      item.naming = naming
+      // Two families of one stem (X.md and X.pdf): the first keeps X.fanote, the others get a numbered name now.
+      // A name that exists on disk is decided at write time (equal content is accepted, anything else is renamed).
+      const planned = items.some((other) => fold(other.target) === fold(item.target))
+      if (planned) {
+        item.target = freeNumberedName(item.desired, taken, items)
+        item.alias = true
+      }
+      items.push(item)
+    }
+    return { items, skipped }
+  }
+
+  const freeNumberedName = (desired, taken, planned) => {
+    const base = desired.slice(0, -layout.FANOTE_EXTENSION.length)
+    const used = new Set([...taken, ...planned.map((item) => fold(item.target))])
+    for (let number = 2; number < 10_000; number += 1) {
+      const candidate = `${base} (${number})${layout.FANOTE_EXTENSION}`
+      if (!used.has(fold(candidate))) return candidate
+    }
+    throw errorOf('no-free-name', `No free name for ${desired}`)
+  }
+
+  const conflictName = (desired, at) => {
+    const { dir, name } = layout.splitPath(desired)
+    const stem = name.slice(0, -layout.FANOTE_EXTENSION.length)
+    const pad = (value) => String(value).padStart(2, '0')
+    const stamp = `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}-${pad(at.getMinutes())}`
+    const device = cfg.deviceName.replace(/[\\/:*?"<>|\0-\x1f]/gu, ' ').replace(/\s+/gu, ' ').trim().slice(0, 40) || 'Gerät'
+    const suffix = ` (Konflikt ${device} ${stamp})${layout.FANOTE_EXTENSION}`
+    let shortened = stem
+    while (Buffer.byteLength(shortened + suffix) > 255 && shortened.length > 1) shortened = shortened.slice(0, -1)
+    return `${dir}${shortened}${suffix}`
+  }
+
+  const checkSpace = async (root, items, hardLinks) => {
+    let bytes = 0
+    for (const item of items) {
+      for (const relative of Object.keys(item.legacy)) {
+        const info = await fsp.lstat(abs(root, relative)).catch(() => null)
+        if (info) bytes += info.size
+      }
+    }
+    const needed = Math.ceil(bytes * (SPACE_FACTOR + (hardLinks ? 0 : 1)))
+    const free = await cfg.freeBytes(root)
+    if (free < needed) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.', { needed, free })
+    return { needed, free, bytes }
+  }
+
+  const hardLinksWork = async (root) => {
+    const dir = abs(root, `${BACKUP_ROOT}`)
+    await fsp.mkdir(dir, { recursive: true })
+    const probe = path.join(dir, `.probe-${process.pid}-${crypto.randomBytes(4).toString('hex')}`)
+    try {
+      await fsp.writeFile(probe, 'x')
+      await fsp.link(probe, `${probe}.l`)
+      return true
+    } catch {
+      return false
+    } finally {
+      await fsp.rm(probe, { force: true }).catch(() => {})
+      await fsp.rm(`${probe}.l`, { force: true }).catch(() => {})
+    }
+  }
+
+  /**
+   * Opens the journal for a run: resumes an unfinished migration, or plans a new one when legacy notes exist.
+   * `stragglers` forces the Konflikt naming for notes whose archive already exists (11.4).
+   */
+  const prepare = async (root, { stragglers = false } = {}) => {
+    const journal = await loadJournal(root)
+    if (migrationOpen(journal)) {
+      for (const item of journal.items) if (item.migrationId === journal.data.id && item.state === 'failed') item.state = 'planned'
+      return { journal, resumed: true, skipped: [], created: false }
+    }
+    const afterFinished = Boolean(journal) && !journal.migration.revertedAt
+    const naming = stragglers || afterFinished ? 'konflikt' : 'numbered'
+    const migrationId = newMigrationId()
+    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set())
+    if (!items.length) return { journal, resumed: false, skipped, created: false, empty: true }
+    const hardLinks = await hardLinksWork(root)
+    await checkSpace(root, items, hardLinks)
+    const data = journal ? journal.data : { v: 1, id: migrationId, startedAt: new Date(cfg.now()).toISOString(), device: cfg.deviceName, migrations: {}, items: [] }
+    data.id = migrationId
+    data.device = cfg.deviceName
+    data.migrations[migrationId] = {
+      startedAt: new Date(cfg.now()).toISOString(), mode: naming === 'konflikt' ? 'straggler' : 'initial', device: cfg.deviceName, appVersion: cfg.appVersion, notes: items.length,
+    }
+    data.startedAt = data.migrations[migrationId].startedAt
+    data.items.push(...items)
+    const fresh = journal || new Journal(root, data)
+    await fresh.flush()
+    await writeBackupInfo(root, migrationId, { createdAt: data.startedAt, device: cfg.deviceName, mode: data.migrations[migrationId].mode, notes: items.length })
+    for (const item of items) {
+      if (item.alias) await setAlias(root, item.mainPath, item.target)
+    }
+    return { journal: fresh, resumed: false, skipped, created: true }
+  }
+
+  // Per note ---------------------------------------------------------------------------------------------------------
+
+  const lockPathsOf = (item) => [...new Set([item.mainPath, ...Object.keys(item.entries).filter((entry) => entry === layout.ENTRY.noteFamd).map((entry) => item.entries[entry])])]
+
+  const entriesMatch = async (archivePath, item) => {
+    try {
+      const { archive } = await store.readFanoteFile(archivePath)
+      if (archive.kind !== item.kind || archive.readOnly) return false
+      const all = await archive.readAll()
+      const names = [...all.keys()].filter((name) => name !== layout.ENTRY.preview)
+      const wanted = Object.keys(item.entries)
+      if (names.length !== wanted.length) return false
+      return wanted.every((entry) => all.has(entry) && sha256(all.get(entry)) === item.legacy[item.entries[entry]])
+    } catch {
+      return false
+    }
+  }
+
+  /** Reads every legacy file of the item (from the vault, else from the backup) and checks the journal's hash. */
+  const loadBytes = async (root, item, backupId) => {
+    const bytes = new Map()
+    for (const relative of Object.keys(item.legacy)) {
+      let data = null
+      try { data = await fsp.readFile(abs(root, relative)) } catch (error) { if (error?.code !== 'ENOENT') throw error }
+      if (data) {
+        if (sha256(data) !== item.legacy[relative]) return { changed: relative }
+      } else {
+        try { data = await fsp.readFile(path.join(backupDirOf(root, backupId), ...relative.split('/'))) } catch { return { missing: relative } }
+        if (sha256(data) !== item.legacy[relative]) return { missing: relative }
+      }
+      bytes.set(relative, data)
+    }
+    return { bytes }
+  }
+
+  /**
+   * Where the archive goes. A free name is used as is; an existing archive with the same entries is accepted as
+   * written (resume, re-run); any other existing name is skipped: numbered `X (2)` in the conversion, `X (Konflikt ...)`
+   * for stragglers and re-planned notes.
+   */
+  const resolveTarget = async (root, journal, item) => {
+    const taken = new Set(journal.items.filter((other) => other !== item && other.state !== 'reverted').map((other) => fold(other.target)))
+    const base = item.desired.slice(0, -layout.FANOTE_EXTENSION.length)
+    const stamped = conflictName(item.desired, new Date(cfg.now()))
+    const nameFor = (number) => (item.naming === 'konflikt'
+      ? (number === 2 ? stamped : stamped.replace(/\.fanote$/u, ` (${number}).fanote`))
+      : `${base} (${number})${layout.FANOTE_EXTENSION}`)
+    for (let number = 1; number < 1000; number += 1) {
+      const name = number === 1 ? item.target : nameFor(number)
+      if (number > 1 && (taken.has(fold(name)) || fold(name) === fold(item.target))) continue
+      if (!await exists(abs(root, name))) return { target: name, existing: false }
+      if (await entriesMatch(abs(root, name), item)) return { target: name, existing: true }
+    }
+    throw errorOf('no-free-name', `No free name for ${item.desired}`)
+  }
+
+  const renderFamilyPreview = async (root, item, entries) => {
+    if (!cfg.renderPreview) return null
+    const family = { kind: item.kind, title: path.basename(item.target, layout.FANOTE_EXTENSION), logicalPath: item.mainPath, target: item.target, entries, root }
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => resolve(null), cfg.previewBudgetMs)
+      Promise.resolve().then(() => cfg.renderPreview(family)).then(
+        (bytes) => { clearTimeout(timer); resolve(bytes && bytes.length ? bytes : null) },
+        () => { clearTimeout(timer); resolve(null) },
+      )
+    })
+  }
+
+  const referencedElsewhere = (journal, item, relative) => journal.items.some((other) => other !== item
+    && !FINAL_STATES.has(other.state) && other.legacy[relative] !== undefined && !other.keep.includes(relative))
+
+  const removeEmptyDirs = async (root, relative, stopAt) => {
+    let current = path.posix.dirname(relative)
+    while (current.length > stopAt.length) {
+      try { await fsp.rmdir(abs(root, current)) } catch { return }
+      current = path.posix.dirname(current)
+    }
+    await fsp.rmdir(abs(root, stopAt)).catch(() => {})
+  }
+
+  /** The locked part of one note. Returns 'removed' | 'replan' | 'failed'. */
+  const convertLocked = async (root, journal, item) => {
+    const backupId = item.migrationId
+    const removable = Object.keys(item.legacy).filter((relative) => !item.keep.includes(relative))
+    // 1. bytes of the legacy files (or of the backup for files an interrupted run already removed)
+    let bytes = null
+    if (item.state === 'planned') {
+      const loaded = await loadBytes(root, item, backupId)
+      if (loaded.changed) return 'replan'
+      if (loaded.missing) { item.error = `legacy file missing: ${loaded.missing}`; return 'failed' }
+      bytes = loaded.bytes
+      // 2. backup before anything is touched
+      for (const relative of removable) {
+        if (await exists(abs(root, relative))) await backupFile(root, backupId, relative, item.legacy[relative])
+      }
+      // 3. write the archive
+      const resolved = await resolveTarget(root, journal, item)
+      if (resolved.target !== item.target) {
+        item.target = resolved.target
+        item.alias = item.naming === 'numbered'
+        await journal.flush()
+        if (item.alias) await setAlias(root, item.mainPath, item.target)
+      }
+      if (!resolved.existing) {
+        const entries = new Map()
+        for (const [entry, relative] of Object.entries(item.entries)) entries.set(entry, new Uint8Array(bytes.get(relative).buffer, bytes.get(relative).byteOffset, bytes.get(relative).byteLength))
+        const previewBytes = await renderFamilyPreview(root, item, entries)
+        let preview
+        if (previewBytes) { entries.set(layout.ENTRY.preview, previewBytes); preview = 'current' } else {
+          entries.set(layout.ENTRY.preview, store.placeholderPreviewPdf())
+          preview = { source: store.PLACEHOLDER_PREVIEW_SOURCE }
+        }
+        const { bytes: archiveBytes, manifest } = await core.writeFanote({
+          kind: item.kind,
+          title: path.basename(item.target, layout.FANOTE_EXTENSION),
+          created: item.created,
+          modified: item.modified,
+          generator: store.generatorFor(cfg.appVersion),
+          entries,
+          preview,
+          ...(item.legacyExtension ? { legacyExtension: item.legacyExtension } : {}),
+        })
+        await fsp.mkdir(path.dirname(abs(root, item.target)), { recursive: true })
+        try {
+          await store.writeFanoteFile(abs(root, item.target), archiveBytes, { exclusive: true, expectedEntries: entries })
+        } catch (error) {
+          // Someone created the name between the check and the publish: decide again on the next pass.
+          if (error?.code === 'EEXIST') return 'retry'
+          throw error
+        }
+        item.contentHash = manifest.contentHash
+      }
+      item.state = 'written'
+      journal.touch()
+    }
+    // 4. verify what is on disk against the legacy hashes
+    if (item.state === 'written') {
+      const { archive } = await store.readFanoteFile(abs(root, item.target))
+      const all = await archive.readAll()
+      if (archive.warnings.length) throw errorOf('verify-failed', `${item.target}: ${archive.warnings.map((w) => w.code).join(',')}`)
+      const names = [...all.keys()].filter((name) => name !== layout.ENTRY.preview)
+      if (names.length !== Object.keys(item.entries).length) throw errorOf('verify-failed', `${item.target}: entry set differs`)
+      for (const [entry, relative] of Object.entries(item.entries)) {
+        const got = all.get(entry)
+        if (!got || sha256(got) !== item.legacy[relative]) throw errorOf('verify-failed', `${item.target}: ${entry} differs from the legacy file`)
+      }
+      item.contentHash = archive.manifest.contentHash
+      item.state = 'verified'
+      journal.touch()
+    }
+    // 5. remove the legacy files (the backup holds them)
+    for (const relative of removable) {
+      if (referencedElsewhere(journal, item, relative)) continue
+      const target = abs(root, relative)
+      if (!await exists(target)) continue
+      const backup = path.join(backupDirOf(root, backupId), ...relative.split('/'))
+      if (!await exists(backup)) await backupFile(root, backupId, relative, item.legacy[relative])
+      if (await hashFileStreaming(target) !== item.legacy[relative]) return 'replan'
+      await fsp.unlink(target)
+      if (item.kind === 'story') await removeEmptyDirs(root, relative, item.mainPath)
+    }
+    item.state = 'removed'
+    delete item.error
+    journal.touch()
+    return 'removed'
+  }
+
+  const replanItems = async (root, journal, replans) => {
+    for (const item of replans) item.state = 'superseded'
+    const claimed = new Set()
+    for (const item of journal.items) if (item.migrationId === journal.data.id && !FINAL_STATES.has(item.state)) for (const relative of Object.keys(item.legacy)) claimed.add(relative)
+    const { items: fresh } = await planItems(root, journal, journal.data.id, 'numbered', claimed)
+    const useNaming = (item) => (journal.items.some((old) => old.state === 'superseded' && old.mainPath === item.mainPath) ? 'konflikt' : journal.migration.mode === 'straggler' ? 'konflikt' : 'numbered')
+    for (const item of fresh) {
+      item.naming = useNaming(item)
+      if (item.alias) await setAlias(root, item.mainPath, item.target)
+    }
+    journal.items.push(...fresh)
+    journal.migration.notes = journal.items.filter((item) => item.migrationId === journal.data.id && item.state !== 'superseded').length
+    return fresh.length
+  }
+
+  // Run --------------------------------------------------------------------------------------------------------------
+
+  const summarize = (journal) => {
+    const own = journal ? journal.items.filter((item) => item.migrationId === journal.data.id && item.state !== 'superseded') : []
+    const count = (state) => own.filter((item) => item.state === state).length
+    const done = count('removed')
+    const failed = count('failed')
+    return {
+      migrationId: journal ? journal.data.id : null,
+      mode: journal ? journal.migration.mode : null,
+      total: own.length,
+      done,
+      failed,
+      pending: own.length - done - failed,
+      finished: Boolean(journal?.migration.finishedAt),
+      reverted: Boolean(journal?.migration.revertedAt),
+    }
+  }
+
+  /**
+   * Converts up to `limit` notes of the current migration (planning it first when needed). Safe to call repeatedly:
+   * the renderer calls it once per batch of 50 and syncs in between. Returns the progress summary plus
+   * `{ converted, deferred, stopped, empty, skipped }`.
+   */
+  const runBatch = async (root, { limit = BATCH_SIZE, stragglers = false } = {}) => {
+    if (running.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
+    running.add(root)
+    try {
+      const prepared = await prepare(root, { stragglers })
+      if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped }
+      const { journal } = prepared
+      const every = Math.max(cfg.journalEvery, Math.ceil(journal.items.length / 250))
+      let converted = 0
+      let deferred = 0
+      let stopped = false
+      const deferredItems = new Set()
+      for (let pass = 0; pass < 4; pass += 1) {
+        const pending = journal.items.filter((item) => item.migrationId === journal.data.id && OPEN_STATES.has(item.state) && !deferredItems.has(item))
+        const replans = []
+        for (const item of pending) {
+          if (converted >= limit) break
+          if (cfg.shouldStop()) { stopped = true; break }
+          let outcome
+          try {
+            let busy = false
+            for (const lockPath of lockPathsOf(item)) busy = busy || Boolean(await cfg.isBusy(lockPath))
+            if (busy) outcome = 'deferred'
+            else outcome = await cfg.withNoteLock(lockPathsOf(item), () => convertLocked(root, journal, item))
+          } catch (error) {
+            cfg.log('fanote conversion failed for a note', { path: item.mainPath, error: String(error?.message || error) })
+            if (error?.code === 'ENOSPC') { await journal.flush(); throw error }
+            item.state = 'failed'
+            item.error = String(error?.message || error)
+            journal.touch()
+            outcome = 'failed'
+          }
+          if (outcome === 'deferred') { deferredItems.add(item); deferred += 1 } else if (outcome === 'replan') replans.push(item)
+          else if (outcome === 'retry') { /* decided again next pass */ } else if (outcome === 'removed') converted += 1
+          await journal.maybeFlush(every)
+          await sleepTick()
+        }
+        if (replans.length) await replanItems(root, journal, replans)
+        else if (!stopped && converted < limit) {
+          // New legacy notes that appeared during the run join the migration.
+          const added = await replanItems(root, journal, [])
+          if (!added) break
+        }
+        if (stopped || converted >= limit) break
+      }
+      const open = journal.items.some((item) => item.migrationId === journal.data.id && OPEN_STATES.has(item.state))
+      if (!open && !stopped) {
+        journal.migration.finishedAt = new Date(cfg.now()).toISOString()
+        await writeBackupInfo(root, journal.data.id, { finishedAt: journal.migration.finishedAt, notes: summarize(journal).total }).catch(() => {})
+      }
+      await journal.flush()
+      return { ...summarize(journal), converted, deferred, stopped, empty: false, skipped: prepared.skipped }
+    } finally {
+      running.delete(root)
+    }
+  }
+
+  /** The whole conversion: batches of 50 with `onBatch` (sync, lease heartbeat) between them. */
+  const convertVault = async (root, { stragglers = false } = {}) => {
+    let last
+    let total = 0
+    for (let round = 0; round < 100_000; round += 1) {
+      last = await runBatch(root, { limit: cfg.batchSize, stragglers })
+      total += last.converted
+      if (last.empty || last.finished || last.stopped) break
+      if (!last.converted) break
+      await cfg.onBatch({ done: last.done, total: last.total })
+    }
+    return { ...last, converted: total }
+  }
+
+  /** Legacy notes that appear after the conversion (11.4). Does nothing while a conversion is still in progress. */
+  const convertStragglers = async (root) => {
+    const journal = await loadJournal(root)
+    if (migrationOpen(journal)) return { skipped: 'in-progress', converted: 0 }
+    return convertVault(root, { stragglers: true })
+  }
+
+  const status = async (root) => {
+    const journal = await loadJournal(root)
+    if (!journal) return { phase: 'none', total: 0, done: 0, failed: 0, pending: 0, migrationId: null }
+    const summary = summarize(journal)
+    return { ...summary, phase: summary.reverted ? 'reverted' : summary.finished ? 'finished' : 'running', startedAt: journal.migration.startedAt, finishedAt: journal.migration.finishedAt || null }
+  }
+
+  // Convert back -----------------------------------------------------------------------------------------------------
+
+  const writeExclusive = async (target, data) => {
+    await fsp.mkdir(path.dirname(target), { recursive: true })
+    const handle = await fsp.open(target, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0), 0o600)
+    try {
+      await handle.writeFile(data)
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+  }
+
+  /** The note's legacy family in `targetDir`, in the vault layout (section 3). Existing files are never overwritten. */
+  const exportLegacy = async (archivePath, targetDir) => {
+    const { archive } = await store.readFanoteFile(archivePath)
+    if (!archive.kind) throw errorOf('unknown-kind', 'Dieses Notizformat kennt diese Version nicht.')
+    const all = await archive.readAll()
+    const base = path.basename(archivePath)
+    let stem = base.slice(0, -layout.FANOTE_EXTENSION.length)
+    const legacyExtension = archive.manifest.legacyExtension
+    const plan = (name) => layout.legacyPathsForArchive(`${name}${layout.FANOTE_EXTENSION}`, archive.kind, archive.names, legacyExtension)
+    // One free name for the whole family, so a partial overlap with existing files never mixes two notes.
+    const mainPaths = (name) => plan(name).filter((entry) => entry.legacyPath && !entry.sharedAsset && !entry.legacyPath.startsWith(`${INTERNAL}/`)).map((entry) => entry.legacyPath)
+    for (let number = 2; (await Promise.all(mainPaths(stem).map((relative) => exists(abs(targetDir, relative))))).some(Boolean); number += 1) {
+      stem = `${base.slice(0, -layout.FANOTE_EXTENSION.length)} (${number})`
+    }
+    await fsp.mkdir(targetDir, { recursive: true })
+    const written = []
+    const skipped = []
+    for (const { entry, legacyPath, sharedAsset } of plan(stem)) {
+      const data = all.get(entry)
+      const relative = legacyPath || `${INTERNAL}/fanote-extras/${stem}/${entry}`
+      const target = abs(targetDir, relative)
+      if (await exists(target)) {
+        if (sharedAsset || legacyPath?.startsWith(`${INTERNAL}/`)) { skipped.push(relative); continue }
+        throw errorOf('exists', `${relative} existiert bereits.`)
+      }
+      await writeExclusive(target, data)
+      if (sha256(await fsp.readFile(target)) !== sha256(data)) throw errorOf('verify-failed', `${relative} wurde nicht korrekt geschrieben.`)
+      written.push(relative)
+    }
+    return { directory: targetDir, written, skipped }
+  }
+
+  const listBackups = async (root) => {
+    let names
+    try { names = await fsp.readdir(abs(root, BACKUP_ROOT), { withFileTypes: true }) } catch { return [] }
+    const journal = await loadJournal(root)
+    const result = []
+    for (const entry of names) {
+      if (!entry.isDirectory() || !/^[a-z0-9-]{8,64}$/u.test(entry.name)) continue
+      const directory = path.join(backupDirOf(root, entry.name))
+      const info = await readJson(path.join(directory, BACKUP_INFO)) || {}
+      const stat = await fsp.stat(directory).catch(() => null)
+      let files = 0
+      let bytes = 0
+      const walk = async (dir) => {
+        for (const child of await fsp.readdir(dir, { withFileTypes: true }).catch(() => [])) {
+          if (child.isDirectory()) await walk(path.join(dir, child.name))
+          else if (child.isFile() && child.name !== BACKUP_INFO) { files += 1; bytes += (await fsp.stat(path.join(dir, child.name)).catch(() => ({ size: 0 }))).size }
+        }
+      }
+      await walk(directory)
+      const createdAt = info.createdAt || (stat ? new Date(stat.mtimeMs).toISOString() : null)
+      const ageDays = createdAt ? Math.floor((cfg.now() - Date.parse(createdAt)) / 86_400_000) : 0
+      const migration = journal?.data.migrations[entry.name]
+      result.push({
+        id: entry.name,
+        createdAt,
+        device: info.device || null,
+        notes: info.notes ?? migration?.notes ?? null,
+        files,
+        bytes,
+        ageDays,
+        offerDelete: ageDays >= BACKUP_OFFER_DELETE_DAYS,
+        reverted: Boolean(migration?.revertedAt),
+        inProgress: Boolean(migration && !migration.finishedAt && !migration.revertedAt),
+      })
+    }
+    return result.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
+  }
+
+  const deleteBackup = async (root, id) => {
+    if (!/^[a-z0-9-]{8,64}$/u.test(String(id))) throw errorOf('bad-id', 'Ungültige Sicherung.')
+    const journal = await loadJournal(root)
+    if (journal && journal.data.migrations[id] && !journal.data.migrations[id].finishedAt && !journal.data.migrations[id].revertedAt) {
+      throw errorOf('in-progress', 'Die Umwandlung läuft noch; ihre Sicherung bleibt erhalten.')
+    }
+    await fsp.rm(backupDirOf(root, id), { recursive: true, force: true })
+    if (journal?.data.migrations[id]) { journal.data.migrations[id].backupDeleted = true; await journal.flush() }
+    return { deleted: id }
+  }
+
+  const archiveMatchesJournal = async (archivePath, item) => {
+    if (!await exists(archivePath)) return { present: false }
+    try {
+      const { archive } = await store.readFanoteFile(archivePath)
+      const all = await archive.readAll()
+      const unchanged = await entriesMatch(archivePath, item)
+      return { present: true, archive, all, unchanged }
+    } catch {
+      return { present: true, unreadable: true, unchanged: false }
+    }
+  }
+
+  const moveAside = async (root, id, relative) => {
+    const destination = path.join(backupDirOf(root, id), 'edited-archives', ...relative.split('/'))
+    await fsp.mkdir(path.dirname(destination), { recursive: true })
+    let final = destination
+    for (let number = 2; await exists(final); number += 1) final = `${destination}.${number}`
+    try { await fsp.rename(abs(root, relative), final) } catch (error) {
+      if (error?.code !== 'EXDEV') throw error
+      await fsp.copyFile(abs(root, relative), final, fs.constants.COPYFILE_EXCL)
+      await fsp.unlink(abs(root, relative))
+    }
+  }
+
+  /**
+   * Whole-vault undo (11.5). Per note: unchanged since the conversion -> restore the backup files and remove the
+   * archive; edited since -> write the legacy family from the current archive and move the archive into the backup.
+   * Anything that cannot be done safely (a legacy name taken by other content, a missing backup) is reported and the
+   * archive stays.
+   */
+  const revertVault = async (root, migrationId = null) => {
+    if (running.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
+    running.add(root)
+    try {
+      const journal = await loadJournal(root)
+      if (!journal) throw errorOf('no-journal', 'Es gibt keine Umwandlung, die rückgängig gemacht werden kann.')
+      const id = migrationId || journal.data.id
+      const items = journal.items.filter((item) => item.migrationId === id && item.state !== 'reverted' && item.state !== 'superseded')
+      const result = { migrationId: id, restored: 0, rewritten: 0, failed: [], total: items.length }
+      let handled = 0
+      const every = Math.max(cfg.journalEvery, Math.ceil(items.length / 250))
+      for (const item of items.reverse()) {
+        if (cfg.shouldStop()) { result.stopped = true; break }
+        const removable = Object.keys(item.legacy).filter((relative) => !item.keep.includes(relative))
+        const outcome = await cfg.withNoteLock([item.mainPath], async () => {
+          const target = abs(root, item.target)
+          const state = await archiveMatchesJournal(target, item)
+          const edited = state.present && !state.unchanged && !state.unreadable
+          const backup = (relative) => path.join(backupDirOf(root, id), ...relative.split('/'))
+          if (!edited) {
+            // Restore the backup files (an interrupted conversion may have left some in place).
+            for (const relative of removable) {
+              const destination = abs(root, relative)
+              if (await exists(destination)) {
+                if (await hashFileStreaming(destination) !== item.legacy[relative]) return { error: `${relative} exists with different content` }
+                continue
+              }
+              if (!await exists(backup(relative))) return { error: `backup missing: ${relative}` }
+              await fsp.mkdir(path.dirname(destination), { recursive: true })
+              await fsp.copyFile(backup(relative), destination, fs.constants.COPYFILE_EXCL)
+              if (await hashFileStreaming(destination) !== item.legacy[relative]) { await fsp.rm(destination, { force: true }); return { error: `${relative} was not restored correctly` } }
+            }
+            if (state.present) {
+              if (state.unreadable) await moveAside(root, id, item.target)
+              else await fsp.unlink(target)
+            }
+            return { restored: true }
+          }
+          // Edited since: the current archive wins; the backup keeps the original files.
+          const mapped = layout.legacyPathsForArchive(item.desired, state.archive.kind, state.archive.names, state.archive.manifest.legacyExtension)
+          const planned = []
+          for (const { entry, legacyPath, sharedAsset } of mapped) {
+            const relative = item.entries[entry] || legacyPath || `${INTERNAL}/fanote-extras/${path.posix.basename(item.desired, layout.FANOTE_EXTENSION)}/${entry}`
+            planned.push({ entry, relative, sharedAsset })
+          }
+          for (const { entry, relative, sharedAsset } of planned) {
+            const destination = abs(root, relative)
+            if (await exists(destination)) {
+              if (sha256(await fsp.readFile(destination)) === sha256(state.all.get(entry))) continue
+              if (sharedAsset) continue
+              return { error: `${relative} exists with different content` }
+            }
+          }
+          for (const { entry, relative } of planned) {
+            const destination = abs(root, relative)
+            if (await exists(destination)) continue
+            await writeExclusive(destination, state.all.get(entry))
+            if (sha256(await fsp.readFile(destination)) !== sha256(state.all.get(entry))) return { error: `${relative} was not written correctly` }
+          }
+          await moveAside(root, id, item.target)
+          return { rewritten: true }
+        }).catch((error) => ({ error: String(error?.message || error) }))
+        if (outcome.error) result.failed.push({ path: item.mainPath, error: outcome.error })
+        else {
+          item.state = 'reverted'
+          if (outcome.restored) result.restored += 1
+          else result.rewritten += 1
+          journal.touch()
+          if (item.alias) await setAlias(root, item.mainPath, null)
+        }
+        handled += 1
+        await journal.maybeFlush(every)
+        if (handled % cfg.batchSize === 0) await cfg.onBatch({ done: handled, total: items.length })
+      }
+      if (!result.failed.length && !result.stopped) {
+        journal.data.migrations[id].revertedAt = new Date(cfg.now()).toISOString()
+        await writeBackupInfo(root, id, { revertedAt: journal.data.migrations[id].revertedAt }).catch(() => {})
+      }
+      await journal.flush()
+      return result
+    } finally {
+      running.delete(root)
+    }
+  }
+
+  return { runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare }
+}
+
+// ── IPC ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+const CONVERT_CHANNELS = Object.freeze({
+  status: 'fanotes:fanote-convert-status',
+  batch: 'fanotes:fanote-convert-batch',
+  stragglers: 'fanotes:fanote-convert-stragglers',
+  revert: 'fanotes:fanote-convert-revert',
+  backups: 'fanotes:fanote-convert-backups',
+  deleteBackup: 'fanotes:fanote-convert-delete-backup',
+  exportLegacy: 'fanotes:fanote-convert-export',
+})
+
+/** IPC errors lose their `code`; the renderer gets `{ error: { code, message, ... } }` instead of a rejection. */
+const wrapIpc = async (operation) => {
+  try {
+    return await operation()
+  } catch (error) {
+    return { error: { code: error?.code || 'failed', message: String(error?.message || error), needed: error?.needed, free: error?.free } }
+  }
+}
+
+/**
+ * Registers the conversion IPC. `host`:
+ *   vaultRoot()            -> absolute vault path (throws when none)
+ *   isEnabled()            -> the feature flag (setting or FANOTES_FANOTE_FORMAT=1); conversion refuses while off
+ *   chooseDirectory()      -> absolute folder or null (the "Im alten Format exportieren" dialog)
+ *   converter or the createConverter() options (appVersion, deviceName, renderPreview, withNoteLock, isBusy, ...)
+ * Undo, backups and per-note export work with the flag off: a user must always be able to get the old files back.
+ */
+function registerFanoteConversionIpc({ handle, host }) {
+  const converter = host.converter || createConverter(host)
+  const root = () => host.vaultRoot()
+  const enabled = () => Boolean(host.isEnabled())
+  handle(CONVERT_CHANNELS.status, () => wrapIpc(async () => ({ enabled: enabled(), ...await converter.status(await root()), backups: await converter.listBackups(await root()) })))
+  handle(CONVERT_CHANNELS.batch, (_event, options) => wrapIpc(async () => {
+    if (!enabled()) throw errorOf('disabled', 'Das neue Notizformat ist ausgeschaltet.')
+    const requested = Number(options?.limit)
+    const limit = Number.isFinite(requested) ? Math.max(0, Math.min(200, Math.floor(requested))) : BATCH_SIZE
+    return converter.runBatch(await root(), { limit, stragglers: options?.stragglers === true })
+  }))
+  handle(CONVERT_CHANNELS.stragglers, () => wrapIpc(async () => {
+    if (!enabled()) return { skipped: 'disabled', converted: 0 }
+    return converter.convertStragglers(await root())
+  }))
+  handle(CONVERT_CHANNELS.revert, (_event, migrationId) => wrapIpc(async () => converter.revertVault(await root(), typeof migrationId === 'string' && migrationId ? migrationId : null)))
+  handle(CONVERT_CHANNELS.backups, () => wrapIpc(async () => converter.listBackups(await root())))
+  handle(CONVERT_CHANNELS.deleteBackup, (_event, id) => wrapIpc(async () => converter.deleteBackup(await root(), id)))
+  handle(CONVERT_CHANNELS.exportLegacy, (_event, archivePath) => wrapIpc(async () => {
+    const vault = await root()
+    const normalized = path.posix.normalize(String(archivePath || '').replace(/\\/gu, '/'))
+    if (!layout.isFanotePath(normalized) || normalized.startsWith('../') || normalized.startsWith('/') || normalized.split('/').includes('..')) throw errorOf('bad-path', 'Ungültiger Notizpfad.')
+    const directory = await host.chooseDirectory()
+    if (!directory) return { canceled: true }
+    return converter.exportLegacy(abs(vault, normalized), directory)
+  }))
+  return converter
+}
+
+module.exports = {
+  ALIASES_PATH,
+  CONVERT_CHANNELS,
+  registerFanoteConversionIpc,
+  BACKUP_ROOT,
+  BATCH_SIZE,
+  JOURNAL_PATH,
+  createConverter,
+  scanVault,
+}

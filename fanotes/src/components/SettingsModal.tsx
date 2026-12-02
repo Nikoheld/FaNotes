@@ -1,4 +1,5 @@
 import { settingsSearchTargetAvailable } from '../lib/settingsSearch'
+import { FanoteFormatSettings } from './FanoteFormatSettings'
 import { SETTINGS_PAGE_KEYS, changedSettingCount, changedSettingKeys, describeDefault, resetSettingKeys } from '../lib/settingsReset'
 import { defaultSettingsForPlatform } from '../defaults'
 import {
@@ -158,7 +159,7 @@ const SECTIONS: { id: SettingsSection; label: string; description: string; icon:
   { id: 'share', label: 'Teilen', description: 'Link, Kopie oder Live', icon: Share2, count: 3 },
   { id: 'addons', label: 'Add-ons', description: 'Store, Quelle und Updates', icon: Puzzle, count: 2 },
   { id: 'updates', label: 'Updates', description: 'Stable, Beta und Sicherheit', icon: RefreshCw, count: 4 },
-  { id: 'experimental', label: 'Experimentell', description: 'Unfertige Funktionen, standardmässig aus', icon: FlaskConical, count: 4 },
+  { id: 'experimental', label: 'Experimentell', description: 'Unfertige Funktionen, standardmässig aus', icon: FlaskConical, count: 5 },
   { id: 'advanced', label: 'Erweitert', description: 'Ressourcen, Datenschutz und App-Daten', icon: Code2, count: 8 },
 ]
 
@@ -203,7 +204,7 @@ const settingsOptionCount = (
     case 'addons': return 2
     case 'updates': return input.isWeb ? 2 : 4
     case 'accessibility': return 3
-    case 'experimental': return 4
+    case 'experimental': return 5
     case 'advanced': return input.isWeb ? 6 : 8
     default: return 0
   }
@@ -258,6 +259,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Persönliche Handschrift', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-ink-personal', keywords: 'handschrift stil wortschatz training export import persönliches modell desktop unsichtbarer suchindex zeichnung nach einfügen behalten' },
   { label: 'Randtranskript', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'transkript rand erkennung wort korrigieren handschrift tinte unsichtbar' },
   { label: 'Lokales Kontextlernen', detail: 'Stift & Erkennung', section: 'drawing', target: 'settings-recognition', keywords: 'kontext lernen wortschatz konvertierung stiftbreite neigung handschrift lokal' },
+  { label: 'Neues Notizformat (.fanote)', detail: 'Experimentell', section: 'experimental', target: 'settings-experimental', keywords: 'fanote notizformat format umwandeln sicherung rückgängig exportieren archiv' },
   { label: 'Handschrift zu Text', detail: 'Experimentell', section: 'experimental', target: 'settings-experimental', keywords: 'experimentell ocr konvertieren mathe korrigierer löser suchindex qwen vision handschrift text' },
   { label: 'Hausaufgaben API', detail: 'Experimentell', section: 'experimental', target: 'settings-homework-api', keywords: 'hausaufgaben api fasrv passwort auth termine liste erledigt patch post delete' },
   { label: 'Remote Support', detail: 'Experimentell', section: 'experimental', target: 'settings-remote-support', keywords: 'remote support sitzung debug test code token fernwartung' },
@@ -1743,6 +1745,7 @@ export function SettingsModal({
                   <span>Experimentelle Funktionen</span>
                   <small className="settings-feature-badge">Standard aus</small>
                 </div>
+                {!isWeb && window.fanotes.fanoteConvert && <FanoteFormatSettings settings={settings} onToggle={(value) => update('experimentalFanoteFormat', value)} />}
                 <SettingRow
                   title="Handschrift zu Text"
                   description="Schaltet Konvertieren, Bereichserkennung, den unsichtbaren Suchindex sowie Mathe-Löser und Mathe-Korrigierer ein. Nach jedem Update bleibt der Schalter aus, bis du ihn hier wieder aktivierst. Die Erkennung bleibt lokal auf diesem Gerät."

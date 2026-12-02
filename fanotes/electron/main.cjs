@@ -160,6 +160,7 @@ const {
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
 const { createSyncHost, registerSyncIpc } = require('./sync.cjs')
+const { registerFanoteConversionIpc } = require('./fanote-convert.cjs')
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'fanotes-model',
@@ -7457,6 +7458,22 @@ function registerIpcHandlers() {
       await snapshotNoteHistory(relativePath)
     },
   }))
+  // .fanote conversion (docs/FANOTE_FORMAT.md 11). `renderPreview` (placeholder when absent) and `isBusy` (open or dirty
+  // notes) are where the working-copy layer plugs in; the note lock is the same queue sync writes use.
+  registerFanoteConversionIpc({
+    handle,
+    host: {
+      vaultRoot: () => assertCurrentVaultRoot(),
+      isEnabled: () => currentSettings.experimentalFanoteFormat === true || process.env.FANOTES_FANOTE_FORMAT === '1',
+      appVersion: app.getVersion(),
+      deviceName: os.hostname(),
+      withNoteLock: (paths, operation) => paths.reduceRight((inner, relativePath) => () => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, relativePath, inner), operation)(),
+      chooseDirectory: async () => {
+        const picked = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
+        return picked.canceled ? null : picked.filePaths[0] || null
+      },
+    },
+  })
   handle(IPC.uiZoom, (event, action) => {
     const contents = event.sender
     const factor = shellState.nextZoomFactor(contents.getZoomFactor(), action === 'in' || action === 'out' ? action : 'reset')
