@@ -51,6 +51,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +85,11 @@ internal fun StatisticsSection(model: FaNotesViewModel, viewportWidth: Int, anch
     val stats by model.vaultStats.collectAsStateWithLifecycle()
     val progress by model.vaultStatsProgress.collectAsStateWithLifecycle()
     val failed by model.vaultStatsFailed.collectAsStateWithLifecycle()
+    val thisDevice by model.statsThisDevice.collectAsStateWithLifecycle()
+    val sync by model.sync.collectAsStateWithLifecycle()
+    // The statistics travel with the account (AccountStats.kt) while cloud sync runs for these notes.
+    val synced = sync.account != null && sync.foreignVault == null
+    val devices = stats?.time?.devices
     // Compute when the page opens, stop when it closes.
     DisposableEffect(Unit) {
         model.diagnostics.recordFeature("view.statistics")
@@ -104,12 +110,17 @@ internal fun StatisticsSection(model: FaNotesViewModel, viewportWidth: Int, anch
                 when {
                     failed -> t("Statistik konnte nicht gelesen werden. Tippe auf „Neu berechnen“.")
                     busy && status != null -> t(status) + " …" + progressCount(progress)
-                    else -> t("Nur auf diesem Gerät berechnet")
+                    else -> t(if (synced) "Statistik mit deinem Konto synchronisiert" else "Statistik nur auf diesem Gerät") +
+                        (if (devices != null && devices > 0) " · ${count(devices)} " + deviceWord(devices) else "")
                 },
                 fontSize = 12.sp,
                 color = if (failed) MaterialTheme.colorScheme.error else ink.muted,
                 modifier = Modifier.weight(1f),
             )
+            if (synced || (devices ?: 0) > 1 || thisDevice) {
+                StatsScopeChip("Alle Geräte", !thisDevice) { model.showStatsOfThisDevice(false) }
+                StatsScopeChip("Dieses Gerät", thisDevice) { model.showStatsOfThisDevice(true) }
+            }
             Text(
                 t("Neu berechnen"),
                 fontSize = 12.sp,
@@ -174,6 +185,9 @@ private fun Empty(text: String) {
 }
 
 private fun count(value: Int) = ch.fasrv.fanotes.desk.statCount(value, ChromeText.language)
+
+/** "2 Geräte" / "2 devices", lowercase in English as on the desktop. */
+private fun deviceWord(value: Int) = if (ChromeText.language == "en") (if (value == 1) "device" else "devices") else (if (value == 1) "Gerät" else "Geräte")
 
 /** " 1’234 / 20’000" while the loader reports how far it is, else nothing. */
 private fun progressCount(progress: StatsProgress?): String = when {
@@ -297,6 +311,25 @@ private fun WritingCard(data: VaultStats) {
     }
 }
 
+/** One half of the "Alle Geräte / Dieses Gerät" switch: text only, the chosen one tinted, as the desktop's segmented control. */
+@Composable
+private fun StatsScopeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val ink = LocalStatusInk.current
+    Text(
+        t(label),
+        fontSize = 12.sp,
+        fontWeight = FontWeight(if (selected) 600 else 400),
+        color = if (selected) MaterialTheme.colorScheme.primary else ink.muted,
+        modifier = Modifier
+            .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp))
+            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable(enabled = !selected, onClick = onClick)
+            .semantics { this.selected = selected }
+            .heightIn(min = 32.dp)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+    )
+}
+
 @Composable
 private fun TimeCard(data: VaultStats) {
     val accent = MaterialTheme.colorScheme.primary
@@ -304,7 +337,7 @@ private fun TimeCard(data: VaultStats) {
     SettingCard("Lernzeit", Icons.Filled.Timer) {
         StatLine("Zeit in Notizen", ch.fasrv.fanotes.desk.formatStudyDuration(time.dwellMs), "${count(time.notesMeasured)} " + t("Notizen"))
         if (time.dwellMs <= 0) {
-            Empty("Die Zeit wird pro Notiz auf diesem Gerät mitgezählt, sobald du Notizen öffnest.")
+            Empty(if (time.devices == null) "Die Zeit wird pro Notiz auf diesem Gerät mitgezählt, sobald du Notizen öffnest." else "Die Zeit wird pro Notiz mitgezählt, sobald du Notizen öffnest.")
             return@SettingCard
         }
         Column(Modifier.fillMaxWidth().padding(15.dp)) {
@@ -394,7 +427,8 @@ private fun SyncStatsCard(model: FaNotesViewModel) {
         StatLine("Letzte Synchronisierung", ch.fasrv.fanotes.sync.syncDeviceSeenLabel(sync.lastSyncAt))
         StatLine("Verfolgte Dateien", count(sync.trackedFiles))
         StatLine("Wartet auf Upload", count(sync.pendingLocal))
-        StatLine("Offene Konflikte", count(sync.conflicts.size), divider = sync.info != null)
+        StatLine("Offene Konflikte", count(sync.conflicts.size))
+        StatLine("Statistik", t(if (sync.foreignVault == null) "Mit dem Konto synchronisiert" else "Nur auf diesem Gerät"), divider = sync.info != null)
         sync.info?.let { info ->
             StatLine("Belegt auf dem Server", ch.fasrv.fanotes.sync.syncUsageLabel(info.files, info.bytes, info.quotaBytes), divider = false)
         }

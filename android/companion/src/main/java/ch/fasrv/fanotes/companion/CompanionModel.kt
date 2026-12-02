@@ -71,6 +71,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import android.webkit.CookieManager
 import java.io.File
@@ -653,6 +656,62 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     fun declineUpload() { offerUpload = false }
 
     /** Cold start and every return to the foreground: cached data is on screen; sync behind it (debounced). */
+    // Account statistics: the open note's time on screen, booked on every note change and every two minutes.
+    private var accountNotePath: String? = null
+    private var accountDwellFromMs = 0L
+    private var accountTicker: Job? = null
+    /** Statistik: only this phone instead of every device of the account. */
+    var statsThisDevice by mutableStateOf(false)
+
+    init {
+        viewModelScope.launch { snapshotFlow { editorPath }.distinctUntilChanged().collect { accountNoteChanged(it) } }
+    }
+
+    private fun bookAccountDwell(now: Long = System.currentTimeMillis()) {
+        val path = accountNotePath ?: return
+        val from = accountDwellFromMs
+        accountDwellFromMs = if (from > 0L) now else 0L
+        if (from <= 0L) return
+        val elapsed = (now - from).coerceIn(0L, 4 * 60 * 60_000L)
+        if (elapsed > 0) graph.accountStats.record(ch.fasrv.fanotes.desk.AccountActivity(path, dwellMs = elapsed))
+    }
+
+    private fun accountNoteChanged(path: String?) {
+        val now = System.currentTimeMillis()
+        bookAccountDwell(now)
+        accountNotePath = path
+        accountDwellFromMs = if (path != null && accountTicker?.isActive == true) now else 0L
+        if (path != null) graph.accountStats.record(ch.fasrv.fanotes.desk.AccountActivity(path, opened = true))
+    }
+
+    /** The app is in front: the open note's time counts. */
+    fun resumeAccountStats() {
+        if (accountNotePath != null) accountDwellFromMs = System.currentTimeMillis()
+        accountTicker?.cancel()
+        accountTicker = viewModelScope.launch {
+            while (true) {
+                delay(120_000)
+                bookAccountDwell()
+                if (graph.accountStats.hasPending()) graph.scope.launch { graph.accountStats.flush() }
+            }
+        }
+    }
+
+    /** The app went to the background: the time so far is booked and written. */
+    fun pauseAccountStats() {
+        bookAccountDwell()
+        accountDwellFromMs = 0L
+        accountTicker?.cancel()
+        accountTicker = null
+        if (graph.accountStats.hasPending()) graph.scope.launch { graph.accountStats.flush() }
+    }
+
+    /** The study time of the FaNotes notes, summed over the account's devices (or this phone only). */
+    suspend fun accountTotals(thisDevice: Boolean): ch.fasrv.fanotes.desk.AccountTotals = withContext(Dispatchers.IO) {
+        bookAccountDwell()
+        graph.accountStats.totals(thisDevice) { graph.vault.exists(it) }
+    }
+
     fun onForeground() {
         if (demo) return
         // The app's process scope: leaving the app right away does not cancel a sync half way.

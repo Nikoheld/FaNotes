@@ -664,6 +664,19 @@ export type AiTransformResult = LmStudioTransformResult & {
   provider: AiProviderId
 }
 
+/** "Answer with AI" on a selection: selected text, handwriting as a PNG data URL, or both. */
+export type AiAskPayload = {
+  connection: AiConnection
+  source: 'pdf' | 'note' | 'ink'
+  title: string
+  text?: string
+  imageDataUrl?: string
+  /** Optional follow-up question; empty asks for a short answer to the selection itself. */
+  question?: string
+}
+
+export type AiAskResult = { answer: string; provider: AiProviderId; model: string }
+
 export type ServerBackupState = {
   supported: boolean
   enabled: boolean
@@ -834,6 +847,9 @@ export type FaNotesApi = {
   resolvePdfFrame?: (relativePath: string, record?: 'legacy' | 'page') => Promise<{ frame: 'legacy' | 'page'; marked: boolean }>
   writePdfSidePages?: (relativePath: string, source: string) => Promise<boolean>
   readNotePageStats?: (relativePath: string) => Promise<unknown>
+  /** Account statistics files of the vault (`.fanotes/stats/<device>.json`), desktop only. */
+  readAccountStats?: () => Promise<Array<{ device: string; text: string }>>
+  writeAccountStats?: (device: string, text: string) => Promise<boolean>
   readNotePaperStyle?: (relativePath: string) => Promise<PaperStyle | null>
   setNotePaperStyle?: (relativePath: string, paperStyle: PaperStyle) => Promise<PaperStyle>
   readNoteLinks?: (relativePath: string) => Promise<NoteLinkRecord[]>
@@ -915,6 +931,7 @@ export type FaNotesApi = {
     instruction: string
     vaultNotes: Array<{ title: string; relativePath: string }>
   }) => Promise<AiTransformResult>
+  aiAsk?: (payload: AiAskPayload) => Promise<AiAskResult>
   grokBuild: (request: {
     action: 'start' | 'status' | 'take' | 'cancel' | 'refresh'
     refreshToken?: string

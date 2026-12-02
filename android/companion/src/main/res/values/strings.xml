@@ -1635,6 +1635,16 @@
     <string name="removed_grades">Removed grades</string>
     <string name="removed_grades_help">Schulnetz no longer lists these grades. They do not count in any average.</string>
     <string name="grade_removed_on">Removed %1$s</string>
+    <string name="stats_study_time">Study time in notes</string>
+    <string name="stats_all_devices">All devices</string>
+    <string name="stats_this_device">This device</string>
+    <string name="stats_time_total">Time in notes</string>
+    <string name="stats_time_none">Time is counted per note as soon as you open notes. It is synced with your FaNotes account.</string>
+    <string name="stats_inbox">Inbox</string>
+    <plurals name="stats_synced_devices">
+        <item quantity="one">Synced with your account · %d device</item>
+        <item quantity="other">Synced with your account · %d devices</item>
+    </plurals>
     <string name="stats_title">Statistics</string>
     <string name="stats_subtitle">Cancelled lessons, grading time and tests waiting for a grade</string>
     <string name="stats_cancellations">Cancelled lessons</string>

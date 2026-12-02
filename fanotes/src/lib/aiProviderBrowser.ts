@@ -1,7 +1,8 @@
-import type { AiConnection, AiModel, AiProviderId, AiTransformResult, LmStudioAction } from '../types'
+import type { AiAskPayload, AiAskResult, AiConnection, AiModel, AiProviderId, AiTransformResult, LmStudioAction } from '../types'
 import { isPdfImportantAction, PDF_IMPORTANT_SYSTEM } from './pdfImportantMarks'
 import { listBrowserLmStudioModels, transformWithBrowserLmStudio } from './lmStudioBrowser'
 import { isLocalAiHostname } from '../../electron/localAiHost.mjs'
+import { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, buildAskPrompt, cleanAskAnswer, validateAskRequest } from '../../electron/aiAsk.mjs'
 
 type JsonObject = Record<string, unknown>
 type TransformPayload = {
@@ -38,7 +39,7 @@ const basicAuth = (connection: AiConnection) => connection.apiKey
 const localJson = async (connection: AiConnection, endpoint: string, options: { method?: string; body?: unknown; timeoutMs?: number } = {}) => {
   const controller = new AbortController()
   const timeout = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 20_000)
-  const providerLabel = connection.provider === 'ollama' ? 'Ollama' : 'OpenCode'
+  const providerLabel = connection.provider === 'ollama' ? 'Ollama' : connection.provider === 'lmstudio' ? 'LM Studio' : 'OpenCode'
   try {
     const response = await fetch(`${normalizeLocalUrl(connection.baseUrl, connection.provider)}${endpoint}`, {
       method: options.method ?? 'GET',
@@ -170,5 +171,44 @@ export const transformWithBrowserAi = async (payload: TransformPayload): Promise
     const response = await localJson(connection, `/session/${encodeURIComponent(session.id)}/message`, { method: 'POST', timeoutMs: 10 * 60_000, body: { model: { providerID, modelID }, system: systemPrompt, tools: { bash: false, edit: false, write: false, patch: false, read: false, glob: false, grep: false, webfetch: false, websearch: false, task: false }, parts: [{ type: 'text', text: prompt }] } })
     const markdown = isObject(response) && Array.isArray(response.parts) ? response.parts.filter((part) => isObject(part) && part.type === 'text' && typeof part.text === 'string').map((part) => String((part as JsonObject).text)).join('\n\n') : ''
     return { provider: 'opencode', model: connection.model, markdown: unwrap(markdown), stats: {} }
+  } finally { await localJson(connection, `/session/${encodeURIComponent(session.id)}`, { method: 'DELETE' }).catch(() => undefined) }
+}
+
+/** "Answer with AI" in the browser: local servers directly, cloud providers through the FaNotes proxy (text and picture). */
+export const askBrowserAi = async (payload: AiAskPayload): Promise<AiAskResult> => {
+  const { connection } = payload
+  rejectGrokBuildInBrowser(connection)
+  if (!connection.model.trim()) throw new Error('Wähle zuerst ein AI-Modell.')
+  const request = validateAskRequest(payload)
+  const prompt = buildAskPrompt(request)
+  const { image } = request
+  const done = (answer: unknown): AiAskResult => ({ answer: cleanAskAnswer(answer), provider: connection.provider, model: connection.model })
+  if (CLOUD.has(connection.provider)) {
+    const response = await cloudProxy<AiTransformResult>('transform', {
+      provider: connection.provider, apiKey: connection.apiKey, model: connection.model, systemPrompt: ASK_SYSTEM_PROMPT, prompt,
+      maxTokens: ASK_MAX_OUTPUT_TOKENS, temperature: 0.2, ...(image ? { image: { mediaType: image.mediaType, data: image.data } } : {}),
+    })
+    return done(response.markdown)
+  }
+  if (connection.provider === 'lmstudio') {
+    const content = image ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: image.dataUrl } }] : prompt
+    const response = await localJson(connection, '/v1/chat/completions', { method: 'POST', timeoutMs: 3 * 60_000, body: { model: connection.model, messages: [{ role: 'system', content: ASK_SYSTEM_PROMPT }, { role: 'user', content }], stream: false, temperature: 0.2, max_tokens: ASK_MAX_OUTPUT_TOKENS } })
+    const choice = isObject(response) && Array.isArray(response.choices) && isObject(response.choices[0]) ? response.choices[0] : null
+    return done(choice && isObject(choice.message) ? choice.message.content : '')
+  }
+  if (connection.provider === 'ollama') {
+    const response = await localJson(connection, '/api/chat', { method: 'POST', timeoutMs: 3 * 60_000, body: { model: connection.model, messages: [{ role: 'system', content: ASK_SYSTEM_PROMPT }, { role: 'user', content: prompt, ...(image ? { images: [image.data] } : {}) }], stream: false, think: false, options: { temperature: 0.2, num_predict: ASK_MAX_OUTPUT_TOKENS } } })
+    return done(isObject(response) && isObject(response.message) ? response.message.content : '')
+  }
+  if (connection.provider !== 'opencode') throw new Error('Dieser AI-Anbieter wird nicht unterstützt.')
+  const [providerID, ...parts] = connection.model.split('/')
+  const modelID = parts.join('/')
+  if (!providerID || !modelID) throw new Error('Das OpenCode-Modell besitzt keine gültige Anbieterkennung.')
+  const session = await localJson(connection, '/session', { method: 'POST', body: { title: 'FaNotes · AI answer' } })
+  if (!isObject(session) || typeof session.id !== 'string') throw new Error('OpenCode konnte keine kurzlebige Sitzung erstellen.')
+  try {
+    const messageParts = [{ type: 'text', text: prompt }, ...(image ? [{ type: 'file', mime: image.mediaType, filename: 'handschrift.png', url: image.dataUrl }] : [])]
+    const response = await localJson(connection, `/session/${encodeURIComponent(session.id)}/message`, { method: 'POST', timeoutMs: 3 * 60_000, body: { model: { providerID, modelID }, system: ASK_SYSTEM_PROMPT, tools: { bash: false, edit: false, write: false, patch: false, read: false, glob: false, grep: false, webfetch: false, websearch: false, task: false }, parts: messageParts } })
+    return done(isObject(response) && Array.isArray(response.parts) ? response.parts.filter((part) => isObject(part) && part.type === 'text' && typeof part.text === 'string').map((part) => String((part as JsonObject).text)).join('\n\n') : '')
   } finally { await localJson(connection, `/session/${encodeURIComponent(session.id)}`, { method: 'DELETE' }).catch(() => undefined) }
 }
