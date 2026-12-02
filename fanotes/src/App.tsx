@@ -1531,8 +1531,14 @@ export default function App({ startupBootstrap }: AppProps) {
   const shownSaveState: SaveState = activeHeld ? 'error' : saveState
   const counts = useMemo(() => countEntries(tree), [tree])
   // A sidebar search of exactly `#tag` filters the tree to the notes with that tag (no chip strip in the sidebar).
-  const tagFilter = useMemo(() => tagFromSearchQuery(searchQuery), [searchQuery])
-  const clearTagFilter = useCallback(() => setSearchQuery((current) => tagFromSearchQuery(current) ? '' : current), [])
+  // It only acts as a filter when it names a tag the vault knows; a half-typed tag stays a normal search.
+  const knownTagSetRef = useRef(new Set<string>())
+  knownTagSetRef.current = useMemo(() => new Set(Object.values(tagIndex).flat()), [tagIndex])
+  const asTagFilter = (query: string) => { const tag = tagFromSearchQuery(query); return tag && knownTagSetRef.current.has(tag) ? tag : null }
+  const tagFilter = asTagFilter(searchQuery)
+  const clearTagFilterRef = useRef<() => void>(() => undefined)
+  clearTagFilterRef.current = () => setSearchQuery((current) => asTagFilter(current) ? '' : current)
+  const clearTagFilter = useCallback(() => clearTagFilterRef.current(), [])
   const visibleTree = useMemo(() => filterTreeByTag(tree, tagFilter, new Map(Object.entries(tagIndex))), [tagFilter, tagIndex, tree])
   // The tag index used to know only notes opened this session, so the sidebar chips and the filter missed most of the
   // vault. Read the other Markdown notes in the background (small batches, desktop only, capped); open notes stay fresher.
@@ -6039,7 +6045,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const query = searchQuery.trim()
     const session = vaultSessionGenerationRef.current
     const requestId = ++searchRequestRef.current
-    if (query.length < 2 || tagFromSearchQuery(query)) { setSearchHits([]); setSearchFailed(false); setSearchLoading(false); return }
+    if (query.length < 2 || tagFilter) { setSearchHits([]); setSearchFailed(false); setSearchLoading(false); return }
     setSearchLoading(true)
     const timer = window.setTimeout(() => {
       // The main-process index answers in milliseconds; a newer keystroke replaces this request there.
@@ -6061,7 +6067,7 @@ export default function App({ startupBootstrap }: AppProps) {
         })
     }, SEARCH_COALESCE_MS)
     return () => window.clearTimeout(timer)
-  }, [searchQuery])
+  }, [searchQuery, tagFilter])
 
   const setToolbarFullscreenMode = useCallback((on: boolean) => {
     const api = window.fanotes
@@ -8219,7 +8225,7 @@ export default function App({ startupBootstrap }: AppProps) {
             </div>
             <div className="sidebar-search" role="search" title="Notizen und Handschrift durchsuchen">
               <Search aria-hidden="true" size={14} />
-              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(!tagFromSearchQuery(event.target.value)) }} onFocus={() => setSearchOpen(!tagFilter)} />
+              <input value={searchQuery} placeholder="Im Vault suchen …" aria-label="Im ganzen Vault suchen" onChange={(event) => { setSearchQuery(event.target.value); setSearchOpen(!asTagFilter(event.target.value)) }} onFocus={() => setSearchOpen(!tagFilter)} />
               {searchQuery ? <button className="search-clear" type="button" aria-label="Suche leeren" title="Suche leeren" onMouseDown={(event) => event.preventDefault()} onClick={() => { setSearchQuery(''); setSearchHits([]); setSearchFailed(false) }}><X size={13} /></button> : null}
               <span className="sidebar-fold-slot" ref={setFoldSlot} />
             </div>
