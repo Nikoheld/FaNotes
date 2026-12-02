@@ -61,6 +61,7 @@ try {
   const cacheBase = userDataSwitch && path.isAbsolute(userDataSwitch) ? userDataSwitch : path.join(app.getPath('appData'), 'FaNotes')
   require('node:module').enableCompileCache?.(path.join(cacheBase, 'node-compile-cache'))
 } catch { /* a read-only profile or an old runtime starts without the cache */ }
+const { disableUnsafeAccelerators } = require('./shell-accelerators.cjs')
 const folderLocations = require('./folder-locations.cjs')
 const { preserveUnreadableConfig } = require('./config-recovery.cjs')
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
@@ -1643,6 +1644,7 @@ function announceUnreadableConfig(backupPath) {
 function readConfig() {
   if (!configLoadPromise) {
     configLoadPromise = (async () => {
+      let configUnreadable = false
       try {
         const raw = await fsp.readFile(configPath(), 'utf8')
         if (Buffer.byteLength(raw, 'utf8') > 2 * 1024 * 1024) throw new Error('Konfiguration ist zu groß.')
@@ -1696,6 +1698,7 @@ function readConfig() {
         }
       } catch (error) {
         if (error?.code !== 'ENOENT') {
+          configUnreadable = true
           console.warn('FaNotes-Konfiguration konnte nicht gelesen werden:', error?.message ?? error)
           // Defaults are written over config.json later; keep what could not be read first.
           const backupPath = await preserveUnreadableConfig(configPath())
@@ -1704,7 +1707,11 @@ function readConfig() {
         }
       }
       // A fresh install has no config yet: the same one-time migration gives it the "on" default.
-      currentSettings = migrateBetaToStable(diagnostics.migrateDiagnosticsSettings(currentSettings), app.getVersion())
+      currentSettings = migrateBetaToStable(
+        // An unreadable config hides the user's choice: keep sending off instead of running the force-on migration.
+        configUnreadable ? diagnostics.diagnosticsAfterUnreadableConfig(currentSettings) : diagnostics.migrateDiagnosticsSettings(currentSettings),
+        app.getVersion(),
+      )
       diagnosticsService()?.applySettings(currentSettings)
       void sweepTrashUndo()
     })()
@@ -7760,19 +7767,13 @@ if (!app.requestSingleInstanceLock()) {
     await coordinateWithBackgroundUpdater()
     void refreshLinuxMonitorScale()
     void trashUndo.purgeOld(trashUndoDir())
-    // The default menu (hidden, but its accelerators still fire) zooms the page with Ctrl+Plus/Minus/0 and bypasses
-    // the persisted UI zoom (ui-zoom IPC). Disable just those items; the other accelerators stay as they were.
+    // The default menu is hidden, but its accelerators still fire (zoom bypasses the persisted UI zoom; reload and
+    // dev-tools lose unsaved typing). See shell-accelerators.cjs.
     try {
-      const disableZoomItems = (items) => {
-        for (const item of items) {
-          if (item.submenu) disableZoomItems(item.submenu.items)
-          if (/^(?:resetzoom|zoomin|zoomout)$/iu.test(item.role || '')) item.enabled = false
-        }
-      }
       const defaultMenu = Menu.getApplicationMenu()
-      if (defaultMenu) disableZoomItems(defaultMenu.items)
+      if (defaultMenu) disableUnsafeAccelerators(defaultMenu.items, { packaged: app.isPackaged })
     } catch (error) {
-      console.warn('FaNotes: Zoom-Kurzbefehle des Standardmenüs ließen sich nicht abschalten:', error?.message ?? error)
+      console.warn('FaNotes: Kurzbefehle des Standardmenüs ließen sich nicht abschalten:', error?.message ?? error)
     }
     pendingShareOpenId = pendingShareOpenId || shareOpenIdFromArgv(process.argv)
     // Only the installed, packaged app owns the fanotes:// handler (QA-019).

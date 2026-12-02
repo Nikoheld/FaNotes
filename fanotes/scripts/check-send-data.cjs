@@ -108,6 +108,16 @@ const main = async () => {
   assert.equal(d.migrateDiagnosticsSettings(loaded).diagnosticsEnabled, false)
 }
 
+// ---- 2b. D-4: an unreadable config must not re-enable sending the user had switched off ---------------------
+{
+  const unknown = d.diagnosticsAfterUnreadableConfig({ theme: 'light', ...d.DIAGNOSTICS_SETTING_DEFAULTS })
+  assert.equal(unknown.diagnosticsEnabled, false)
+  assert.deepEqual([unknown.diagnosticsCrashes, unknown.diagnosticsLogs, unknown.diagnosticsPerf, unknown.diagnosticsUsage], [false, false, false, false])
+  assert.equal(d.migrateDiagnosticsSettings(unknown), unknown, 'the migration never runs again over it')
+  assert.equal(d.policyFromSettings(unknown).any, false)
+  assert.match(require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'electron', 'main.cjs'), 'utf8'), /configUnreadable \? diagnostics\.diagnosticsAfterUnreadableConfig/)
+}
+
 // ---- 3. Master switch gates every category ---------------------------------------------------------------
 {
   assert.equal(d.policyFromSettings(OFF).any, false)
