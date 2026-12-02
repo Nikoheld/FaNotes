@@ -90,7 +90,9 @@ import { StudyAnnotationLayer } from './components/StudyAnnotationLayer'
 import type { GlyphenWerkView } from './components/GlyphenWerkWorkspace'
 import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/MarkdownEditor'
 import type { WorksheetLayerHandle } from './components/WorksheetLayer'
-import { hasConnectedAiProvider } from './lib/aiProviderConnection'
+import { activeAiConnection, hasConnectedAiProvider } from './lib/aiProviderConnection'
+import { setAiAskAvailable } from './lib/aiAskInk'
+import { AiSelectionAsk } from './components/AiSelectionAsk'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { watchDevicePixelRatio } from './lib/devicePixelRatio'
 import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
@@ -951,6 +953,9 @@ export default function App({ startupBootstrap }: AppProps) {
   const [foldSlot, setFoldSlot] = useState<HTMLElement | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [lmStudioOpen, setLmStudioOpen] = useState(false)
+  // "Mit AI beantworten" on selections: only when a provider and model are connected.
+  const aiAskConnected = activeAiConnection(settings) !== null
+  useEffect(() => { setAiAskAvailable(aiAskConnected) }, [aiAskConnected])
   const [glyphenWerkOpen, setGlyphenWerkOpen] = useState(false)
   /** The `.story` project open in the writing mode (full screen). */
   const [writingPath, setWritingPath] = useState<string | null>(null)
@@ -9157,6 +9162,7 @@ export default function App({ startupBootstrap }: AppProps) {
       />
       {workRequestsOpen && <Suspense fallback={null}><SafeBoundary name="Fehler & Wünsche"><WorkRequestsPanel client={workRequestsClient} version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setWorkRequestsOpen(false)} onSent={() => toast('Anfrage wurde gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {bugReportOpen && <Suspense fallback={null}><SafeBoundary name="Fehlerbericht"><BugReportModal version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setBugReportOpen(false)} onSent={() => toast('Fehlerbericht wurde an fanotes.fasrv.ch gesendet.', 'success')} /></SafeBoundary></Suspense>}
+      {aiAskConnected && <AiSelectionAsk settings={settings} title={activeTab?.title ?? ''} getEditorSelectionText={() => editorRef.current?.getSelection()?.text ?? null} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} />}
       {lmStudioOpen && <Suspense fallback={null}><AiPanel settings={settings} note={lmStudioNote} vaultNotes={vaultNoteReferences} pdfPath={isPdfActive && activeTab ? activeTab.path : null} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onApply={applyLmStudioResult} onApplyMarks={(found) => {
         if (!activeTab || !isPdfActive) return
         if (activeEntryMutating) { toast('Diese Notiz ist während der Dateiaktion schreibgeschützt.', 'error'); return }

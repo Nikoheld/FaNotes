@@ -437,6 +437,7 @@ const IPC = Object.freeze({
   lmStudioTransform: 'fanotes:lm-studio-transform',
   aiListModels: 'fanotes:ai-list-models',
   aiTransform: 'fanotes:ai-transform',
+  aiAsk: 'fanotes:ai-ask',
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
@@ -7284,6 +7285,12 @@ function registerIpcHandlers() {
     await ensureBootstrap()
     aiProviderModule ??= require('./ai-provider.cjs')
     return aiProviderModule.transformWithAi(payload)
+  })
+
+  handle(IPC.aiAsk, async (_event, payload) => {
+    await ensureBootstrap()
+    aiProviderModule ??= require('./ai-provider.cjs')
+    return aiProviderModule.askAi(payload)
   })
 
   handle(IPC.grokBuild, async (_event, request) => {

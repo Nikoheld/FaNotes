@@ -3,6 +3,7 @@
 const { Buffer } = require('node:buffer')
 const { completeGrokBuild, listGrokBuildModels } = require('./grok-build.cjs')
 const { isLocalAiHostname } = require('./localAiHost.mjs')
+const { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, askUserContent, buildAskPrompt, cleanAskAnswer, validateAskRequest } = require('./aiAsk.mjs')
 
 const PROVIDERS = new Set(['lmstudio', 'ollama', 'openai', 'gemini', 'anthropic', 'grok', 'opencode'])
 const LOCAL_PROVIDERS = new Set(['lmstudio', 'ollama', 'opencode'])
@@ -299,4 +300,67 @@ async function transformWithAi(rawPayload) {
   return { markdown: unwrapMarkdown(markdown), model: connection.model, provider: connection.provider, stats: cleanStats }
 }
 
-module.exports = { PDF_IMPORTANT_SYSTEM, PROVIDERS, LOCAL_PROVIDERS, buildPrompt, isPdfImportantAction, listAiModels, normalizeLocalUrl, transformWithAi, validateConnection }
+const outputText = (response) => typeof response?.output_text === 'string'
+  ? response.output_text
+  : Array.isArray(response?.output) ? response.output.flatMap((item) => Array.isArray(item?.content) ? item.content : []).filter((part) => part?.type === 'output_text' && typeof part.text === 'string').map((part) => part.text).join('\n\n') : ''
+
+/**
+ * "Answer with AI": a short answer about selected text or handwriting (a picture).
+ * Uses the provider and model the user connected in the AI settings.
+ */
+async function askAi(rawPayload) {
+  if (!isObject(rawPayload)) throw new Error('Die AI-Frage ist ungültig.')
+  const connection = validateConnection(rawPayload.connection, { requireModel: true })
+  const request = validateAskRequest(rawPayload)
+  const prompt = buildAskPrompt(request)
+  const { image } = request
+  const system = ASK_SYSTEM_PROMPT
+  const maxTokens = ASK_MAX_OUTPUT_TOKENS
+  const timeoutMs = 3 * 60_000
+  const temperature = 0.2
+  const chatMessages = [{ role: 'system', content: system }, { role: 'user', content: askUserContent(connection.provider, prompt, image) }]
+  let answer = ''
+  if (connection.provider === 'lmstudio') {
+    const response = await requestJson(`${connection.baseUrl}/v1/chat/completions`, connection, { method: 'POST', timeoutMs, body: { model: connection.model, messages: chatMessages, stream: false, temperature, max_tokens: maxTokens } })
+    answer = response?.choices?.[0]?.message?.content
+  } else if (connection.provider === 'ollama') {
+    const response = await requestJson(`${connection.baseUrl}/api/chat`, connection, { method: 'POST', timeoutMs, body: { model: connection.model, messages: [{ role: 'system', content: system }, { role: 'user', content: prompt, ...(image ? { images: [image.data] } : {}) }], stream: false, think: false, options: { temperature, num_predict: maxTokens } } })
+    answer = response?.message?.content
+  } else if (connection.provider === 'openai') {
+    const response = await requestJson('https://api.openai.com/v1/responses', connection, { method: 'POST', timeoutMs, body: { model: connection.model, instructions: system, input: [{ role: 'user', content: askUserContent('openai', prompt, image) }], max_output_tokens: maxTokens, store: false } })
+    answer = outputText(response)
+  } else if (connection.provider === 'gemini') {
+    const parts = image ? askUserContent('gemini', prompt, image) : [{ text: prompt }]
+    const response = await requestJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(connection.model)}:generateContent`, connection, { method: 'POST', timeoutMs, body: { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts }], generationConfig: { temperature, maxOutputTokens: maxTokens } } })
+    answer = Array.isArray(response?.candidates?.[0]?.content?.parts) ? response.candidates[0].content.parts.filter((part) => typeof part?.text === 'string').map((part) => part.text).join('\n\n') : ''
+  } else if (connection.provider === 'anthropic') {
+    const response = await requestJson('https://api.anthropic.com/v1/messages', connection, { method: 'POST', timeoutMs, body: { model: connection.model, max_tokens: maxTokens, system, messages: [{ role: 'user', content: askUserContent('anthropic', prompt, image) }] } })
+    answer = Array.isArray(response?.content) ? response.content.filter((part) => part?.type === 'text' && typeof part.text === 'string').map((part) => part.text).join('\n\n') : ''
+  } else if (connection.provider === 'grok' && connection.grokUsage === 'build') {
+    const result = await completeGrokBuild({ accessToken: connection.apiKey, model: connection.model, systemPrompt: system, prompt: askUserContent('chat', prompt, image) })
+    answer = result.markdown
+  } else if (connection.provider === 'grok') {
+    const response = await requestJson('https://api.x.ai/v1/responses', connection, { method: 'POST', timeoutMs, body: { model: connection.model, input: [{ role: 'system', content: system }, { role: 'user', content: askUserContent('grok', prompt, image) }], temperature, max_output_tokens: maxTokens, store: false } })
+    answer = outputText(response)
+  } else {
+    const [providerID, ...modelParts] = connection.model.split('/')
+    const modelID = modelParts.join('/')
+    if (!providerID || !modelID) throw new Error('Das OpenCode-Modell besitzt keine gültige Anbieterkennung.')
+    const session = await requestJson(`${connection.baseUrl}/session`, connection, { method: 'POST', body: { title: 'FaNotes · Mit AI beantworten' } })
+    if (typeof session?.id !== 'string') throw new Error('OpenCode konnte keine kurzlebige Sitzung erstellen.')
+    try {
+      const parts = [{ type: 'text', text: prompt }, ...(image ? [{ type: 'file', mime: image.mediaType, filename: 'handschrift.png', url: image.dataUrl }] : [])]
+      const response = await requestJson(`${connection.baseUrl}/session/${encodeURIComponent(session.id)}/message`, connection, {
+        method: 'POST',
+        timeoutMs,
+        body: { model: { providerID, modelID }, system, tools: { bash: false, edit: false, write: false, patch: false, read: false, glob: false, grep: false, webfetch: false, websearch: false, task: false }, parts },
+      })
+      answer = Array.isArray(response?.parts) ? response.parts.filter((part) => part?.type === 'text' && typeof part.text === 'string').map((part) => part.text).join('\n\n') : ''
+    } finally {
+      await requestJson(`${connection.baseUrl}/session/${encodeURIComponent(session.id)}`, connection, { method: 'DELETE', timeoutMs: 20_000 }).catch(() => undefined)
+    }
+  }
+  return { answer: cleanAskAnswer(answer), model: connection.model, provider: connection.provider }
+}
+
+module.exports = { PDF_IMPORTANT_SYSTEM, askAi, PROVIDERS, LOCAL_PROVIDERS, buildPrompt, isPdfImportantAction, listAiModels, normalizeLocalUrl, transformWithAi, validateConnection }

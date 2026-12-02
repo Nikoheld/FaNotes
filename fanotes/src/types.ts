@@ -660,6 +660,19 @@ export type AiTransformResult = LmStudioTransformResult & {
   provider: AiProviderId
 }
 
+/** "Answer with AI" on a selection: selected text, handwriting as a PNG data URL, or both. */
+export type AiAskPayload = {
+  connection: AiConnection
+  source: 'pdf' | 'note' | 'ink'
+  title: string
+  text?: string
+  imageDataUrl?: string
+  /** Optional follow-up question; empty asks for a short answer to the selection itself. */
+  question?: string
+}
+
+export type AiAskResult = { answer: string; provider: AiProviderId; model: string }
+
 export type ServerBackupState = {
   supported: boolean
   enabled: boolean
@@ -911,6 +924,7 @@ export type FaNotesApi = {
     instruction: string
     vaultNotes: Array<{ title: string; relativePath: string }>
   }) => Promise<AiTransformResult>
+  aiAsk?: (payload: AiAskPayload) => Promise<AiAskResult>
   grokBuild: (request: {
     action: 'start' | 'status' | 'take' | 'cancel' | 'refresh'
     refreshToken?: string
