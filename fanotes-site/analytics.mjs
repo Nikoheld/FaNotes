@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { VERSION_PATTERN } from './releaseVersion.mjs'
+import { rateClientKey } from './rate-limit.mjs'
 
 const SCHEMA_VERSION = 1
 const MAX_STORE_BYTES = 8 * 1024 * 1024
@@ -90,7 +91,7 @@ const countryForRequest = (request) => {
   return COUNTRY_PATTERN.test(raw) && raw !== 'XX' ? raw : 'ZZ'
 }
 
-const clientAddressForRateLimit = (request) => String(request.headers['x-real-ip'] || request.socket?.remoteAddress || 'unknown').slice(0, 200)
+const clientAddressForRateLimit = (request) => rateClientKey(request)
 
 const readJsonBody = async (request) => {
   const advertised = Number(request.headers['content-length'])

@@ -72,6 +72,10 @@ function composeFile(filePath, markdown, paperStyle, maxChars, inkJson) {
   return ask({ op: 'compose', filePath, markdown, paperStyle, maxChars, ...(typeof inkJson === 'string' ? { inkJson } : {}) })
 }
 
+function composeMarkdown(existing, content) {
+  return ask({ op: 'composeMarkdown', existing, content })
+}
+
 function rewriteText(filePath, markdown, maxChars) {
   return ask({ op: 'rewriteText', filePath, markdown, maxChars })
 }
@@ -87,4 +91,5 @@ module.exports = {
   inspectDrawing,
   openFile,
   rewriteText,
+  composeMarkdown,
 }

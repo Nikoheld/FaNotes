@@ -151,7 +151,7 @@ try {
 
   // N1-SH1: the record is stored, then the file upload fails (too big, network): the owner key never reaches the
   // share list, so the share would stay on the server with nobody able to stop it.
-  const failedId = 'c1'.repeat(16)
+  const failedId = createHash('sha256').update('a share whose file upload fails').digest('hex').slice(0, 32)
   const seen = []
   const watching = { exchange: async (request) => { const response = await share.createFetchSharePort().exchange(request); seen.push(`${request.method} ${response.status}`); return response } }
   const failure = await share.publishShare({

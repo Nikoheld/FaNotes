@@ -156,7 +156,15 @@ export function createShareFiles({ root }) {
         if (!ok) await fs.rm(temporary, { force: true }).catch(() => undefined)
       }
       try {
-        await guard(() => fs.rename(temporary, pathOf(id, hash)))
+        await guard(async () => {
+          // Under the share's lock: uploads that ran side by side cannot together pass the share's caps.
+          const present = await list(id)
+          if (!present.some((file) => file.hash === hash)) {
+            if (present.length >= limits.filesPerShare) fail(413, 'Die Freigabe hat zu viele Dateien.')
+            if (present.reduce((sum, file) => sum + file.size, 0) + size > limits.shareBytes) fail(413, 'Die Freigabe ist zu groß.')
+          }
+          await fs.rename(temporary, pathOf(id, hash))
+        })
       } catch (error) {
         await fs.rm(temporary, { force: true }).catch(() => undefined)
         if (error?.code === 'ENOENT') fail(410, 'Diese Freigabe wurde beendet.')

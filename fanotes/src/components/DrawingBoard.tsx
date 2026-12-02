@@ -2329,7 +2329,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         throwOnError: false,
         strict: false,
         trust: false,
-        maxExpand: 1000,
+        maxExpand: 1000, maxSize: 50,
         output: 'htmlAndMathml',
       })
     } catch {
@@ -9881,7 +9881,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         throwOnError: false,
         strict: false,
         trust: false,
-        maxExpand: 1000,
+        maxExpand: 1000, maxSize: 50,
         output: 'htmlAndMathml',
       })
     } catch {
@@ -10401,6 +10401,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return
     }
     if (!(event.ctrlKey || event.metaKey)) {
+      // Brackets typed into a field (conversion panel, math solver) are text, not a view rotation.
+      if (typing) return
       if (event.key === '[') {
         event.preventDefault()
         forceEndActivePointer('view-gesture')

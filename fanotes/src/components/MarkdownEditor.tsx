@@ -12,7 +12,8 @@ import {
   history,
   historyKeymap,
   redo,
-  indentWithTab,
+  indentMore,
+  indentLess,
 } from '@codemirror/commands'
 import { markdown } from '@codemirror/lang-markdown'
 import { desktopThemeUsable, useDesktopTheme } from '../lib/desktopTheme'
@@ -60,6 +61,7 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from '@codemirror/view'
+import { editorDefaultKeymap, editorSearchKeymap, rememberHistoryState, restoreHistoryState } from '../lib/editorHistoryCache'
 import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
 import { wikiLinkExtension } from '../lib/cmWikiLinkParser'
 import { isCodeBlockAt, linkOpening, openLinkAtCursor, openLinkFacet } from '../lib/cmLinkOpening'
@@ -569,7 +571,7 @@ export const editorMathKatexOptions = (display: boolean, throwOnError: boolean) 
   strict: false as const,
   throwOnError,
   trust: false as const,
-  maxExpand: 1000,
+  maxExpand: 1000, maxSize: 50,
 })
 
 /** The math span the live editor would hand to KaTeX, taken from stored note text. */
@@ -2001,9 +2003,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       if (effects.length) target.dispatch({ effects })
     }
 
-    const state = EditorState.create({
-      doc: content,
-      extensions: [
+    // Plain Tab indents; after Escape the next Tab leaves the editor (keyboard users are not trapped).
+    let tabEscape = false
+    const stateExtensions = [
         highlightSpecialChars(),
         compartments.history.of(history()),
         compartments.live.of([]),
@@ -2047,11 +2049,13 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           { key: 'Alt-Enter', run: openLinkAtCursor },
           { key: 'ArrowDown', run: enterTableByArrow(1) },
           { key: 'ArrowUp', run: enterTableByArrow(-1) },
-          indentWithTab,
+          { key: 'Escape', run: () => { tabEscape = true; return false } },
+          { key: 'Tab', run: (target) => { if (tabEscape) { tabEscape = false; return false } return indentMore(target) } },
+          { key: 'Shift-Tab', run: (target) => { if (tabEscape) { tabEscape = false; return false } return indentLess(target) } },
           ...closeBracketsKeymap,
-          ...defaultKeymap,
+          ...editorDefaultKeymap,
           { key: 'Mod-h', preventDefault: true, run: openFindAndReplace },
-          ...searchKeymap,
+          ...editorSearchKeymap,
           ...historyKeymap,
           ...foldKeymap,
           ...completionKeymap,
@@ -2076,6 +2080,10 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           : []),
         spellingCorrections({
           autocorrectEnabled: () => autocorrectEnabledRef.current,
+        }),
+        EditorView.domEventHandlers({
+          keydown: (event) => { if (event.key !== 'Escape' && event.key !== 'Tab') tabEscape = false },
+          blur: () => { tabEscape = false },
         }),
         EditorView.updateListener.of((update) => {
           if (foldPath) {
@@ -2103,8 +2111,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
             }
           }
         }),
-      ],
-    })
+    ]
+    const state = restoreHistoryState(notePath, content, stateExtensions)
+      ?? EditorState.create({ doc: content, extensions: stateExtensions })
 
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
@@ -2124,6 +2133,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       changeScheduler.flush()
       changeSchedulerRef.current = null
       viewRef.current = null
+      rememberHistoryState(notePath, view.state)
       view.destroy()
     }
     // Editor state is configured through compartments after initial creation.

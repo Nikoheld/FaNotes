@@ -5,8 +5,15 @@
 
 const linesOf = (value) => String(value ?? '').replace(/\r\n/gu, '\n').replace(/\r/gu, '\n').split('\n')
 
+// One POST /edit may run many line diffs (every changed note and text box). They share this budget of table cells,
+// so a request cannot keep the server busy: past it, a text keeps both copies (as for one table over 250,000 cells).
+const MERGE_LCS_CELLS = 6_000_000
+let lcsBudget = Infinity
+
 const lcsTable = (left, right) => {
-  if (left.length * right.length > 250_000) return null
+  const cells = left.length * right.length
+  if (cells > 250_000 || cells > lcsBudget) return null
+  lcsBudget -= cells
   const rows = left.length + 1
   const columns = right.length + 1
   const table = Array.from({ length: rows }, () => new Uint16Array(columns))
@@ -88,8 +95,9 @@ const applyHunks = (baseLines, leftHunks, rightHunks) => {
     else if (leftLines.join('\n') === rightLines.join('\n')) out.push(...leftLines)
     else {
       out.push(...leftLines)
+      const leftSet = new Set(leftLines)
       for (const line of rightLines) {
-        if (!leftLines.includes(line)) out.push(line)
+        if (!leftSet.has(line)) out.push(line)
       }
     }
     cursor = end
@@ -119,17 +127,21 @@ const strokeKey = (stroke) => JSON.stringify([
   Array.isArray(stroke?.points) ? stroke.points.map((point) => [point?.x, point?.y]) : [],
 ])
 
+// Every merge below keys its items once and looks them up in a Set or Map: a request with thousands of strokes
+// or fields costs linear time (the lookups used to scan the lists again for every item).
 const mergeStrokes = (base, current, incoming) => {
   const baseKeys = new Set((base || []).map(strokeKey))
-  const currentKeys = new Set((current || []).map(strokeKey))
+  const currentKeyed = (current || []).map((stroke) => [strokeKey(stroke), stroke])
+  const incomingKeyed = (incoming || []).map((stroke) => [strokeKey(stroke), stroke])
+  const currentKeys = new Set(currentKeyed.map(([key]) => key))
+  const incomingKeys = new Set(incomingKeyed.map(([key]) => key))
   const seen = new Set()
   const result = []
-  for (const stroke of [...(current || []), ...(incoming || [])]) {
-    const key = strokeKey(stroke)
+  for (const [key, stroke] of [...currentKeyed, ...incomingKeyed]) {
     if (seen.has(key)) continue
     seen.add(key)
     const inCurrent = currentKeys.has(key)
-    const inIncoming = (incoming || []).some((item) => strokeKey(item) === key)
+    const inIncoming = incomingKeys.has(key)
     if (inCurrent && inIncoming) {
       result.push(stroke)
       continue
@@ -143,6 +155,16 @@ const mergeStrokes = (base, current, incoming) => {
   return result
 }
 
+/** The first item of each key, like `list.find(...)` gave. */
+const firstByKey = (list, keyOf) => {
+  const map = new Map()
+  for (const item of list || []) {
+    const key = keyOf(item)
+    if (!map.has(key)) map.set(key, item)
+  }
+  return map
+}
+
 const fieldKey = (field) => [
   field?.page ?? 1,
   Math.round((Number(field?.x) || 0) * 1000),
@@ -150,20 +172,14 @@ const fieldKey = (field) => [
 ].join(':')
 
 const mergeFields = (base, current, incoming) => {
-  const lists = [base || [], current || [], incoming || []]
-  const keys = []
-  for (const list of lists) {
-    for (const field of list) {
-      const key = fieldKey(field)
-      if (!keys.includes(key)) keys.push(key)
-    }
-  }
-  const find = (list, key) => (list || []).find((field) => fieldKey(field) === key)
+  const byKey = [base, current, incoming].map((list) => firstByKey(list, fieldKey))
+  const keys = new Set()
+  for (const map of byKey) for (const key of map.keys()) keys.add(key)
   const result = []
   for (const key of keys) {
-    const baseField = find(base, key)
-    const currentField = find(current, key)
-    const incomingField = find(incoming, key)
+    const baseField = byKey[0].get(key)
+    const currentField = byKey[1].get(key)
+    const incomingField = byKey[2].get(key)
     if (!currentField && !incomingField) continue
     if (currentField && !incomingField) {
       if (!baseField || JSON.stringify(currentField) !== JSON.stringify(baseField)) result.push(currentField)
@@ -184,20 +200,14 @@ const mergeFields = (base, current, incoming) => {
 const sectionKey = (section) => String(section?.id || '')
 
 const mergeSections = (base, current, incoming) => {
-  const lists = [base || [], current || [], incoming || []]
-  const keys = []
-  for (const list of lists) {
-    for (const section of list) {
-      const key = sectionKey(section)
-      if (key && !keys.includes(key)) keys.push(key)
-    }
-  }
-  const find = (list, key) => (list || []).find((section) => sectionKey(section) === key)
+  const byKey = [base, current, incoming].map((list) => firstByKey(list, sectionKey))
+  const keys = new Set()
+  for (const map of byKey) for (const key of map.keys()) if (key) keys.add(key)
   const result = []
   for (const key of keys) {
-    const baseSection = find(base, key)
-    const currentSection = find(current, key)
-    const incomingSection = find(incoming, key)
+    const baseSection = byKey[0].get(key)
+    const currentSection = byKey[1].get(key)
+    const incomingSection = byKey[2].get(key)
     if (!currentSection && !incomingSection) continue
     if (currentSection && !incomingSection) {
       result.push(currentSection)
@@ -237,24 +247,43 @@ const mergeInk = (base, current, incoming) => {
   }
 }
 
-const byPath = (notes, path) => (Array.isArray(notes) ? notes.find((note) => note && note.path === path) : undefined)
+/** Notes by path (the first note of a path, as a search would find it). */
+const notesByPath = (notes) => {
+  const map = new Map()
+  if (!Array.isArray(notes)) return map
+  for (const note of notes) if (note && !map.has(note.path)) map.set(note.path, note)
+  return map
+}
 
 const noteOrBase = (note, base, path) => note || base || { path, title: '', content: '' }
 
 /** Merge every note on the share. A missing note on one side means that side did not change it. */
 export const mergeShareNotes = (base, current, incoming) => {
-  const paths = []
+  const outer = lcsBudget
+  lcsBudget = Math.min(outer, MERGE_LCS_CELLS)
+  try {
+    return mergeNotes(base, current, incoming)
+  } finally {
+    lcsBudget = outer
+  }
+}
+
+const mergeNotes = (base, current, incoming) => {
+  const unique = new Set()
   for (const list of [base, current, incoming]) {
     if (!Array.isArray(list)) continue
     for (const note of list) {
-      if (note && typeof note.path === 'string' && !paths.includes(note.path)) paths.push(note.path)
+      if (note && typeof note.path === 'string') unique.add(note.path)
     }
   }
-  paths.sort((left, right) => left.localeCompare(right, 'de'))
+  const paths = [...unique].sort((left, right) => left.localeCompare(right, 'de'))
+  const baseByPath = notesByPath(base)
+  const currentByPath = notesByPath(current)
+  const incomingByPath = notesByPath(incoming)
   return paths.map((path) => {
-    const baseNote = byPath(base, path)
-    const currentNote = noteOrBase(byPath(current, path), baseNote, path)
-    const incomingNote = noteOrBase(byPath(incoming, path), baseNote, path)
+    const baseNote = baseByPath.get(path)
+    const currentNote = noteOrBase(currentByPath.get(path), baseNote, path)
+    const incomingNote = noteOrBase(incomingByPath.get(path), baseNote, path)
     const ink = mergeInk(baseNote?.ink, currentNote.ink, incomingNote.ink)
     const textFields = mergeFields(baseNote?.textFields, currentNote.textFields, incomingNote.textFields)
     const textColumn = currentNote.textColumn || incomingNote.textColumn || baseNote?.textColumn
@@ -278,6 +307,7 @@ const isPlain = (value) => Boolean(value) && typeof value === 'object' && !Array
  */
 export const cleanIncomingShareNotes = (notes, base) => {
   if (!Array.isArray(notes)) return null
+  const baseByPath = notesByPath(base)
   const cleaned = []
   for (const note of notes) {
     if (!isPlain(note) || typeof note.path !== 'string' || !note.path) return null
@@ -285,7 +315,7 @@ export const cleanIncomingShareNotes = (notes, base) => {
     if (note.content !== undefined && typeof note.content !== 'string') return null
     if (note.ink !== undefined && (!isPlain(note.ink) || (note.ink.strokes !== undefined && !Array.isArray(note.ink.strokes)) || (note.ink.sections !== undefined && !Array.isArray(note.ink.sections)))) return null
     if (note.textFields !== undefined && !Array.isArray(note.textFields)) return null
-    const before = byPath(base, note.path)
+    const before = baseByPath.get(note.path)
     cleaned.push({
       ...note,
       title: note.title ?? before?.title ?? '',

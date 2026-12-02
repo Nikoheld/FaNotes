@@ -219,6 +219,38 @@ async function validateLocation(vaultPath, candidate, accepted, map, logicalFold
   return real
 }
 
+const POSIX_SYSTEM_DIRECTORIES = ['/etc', '/usr', '/bin', '/sbin', '/lib', '/lib32', '/lib64', '/boot', '/dev', '/proc', '/sys', '/root']
+
+/**
+ * Why `real` (a resolved directory) must not become a vault folder, or null (QA D-33): a file-system or drive root,
+ * the home folder itself, system folders, the app's own data, and hidden folders in the home folder (~/.ssh,
+ * ~/.config) or AppData on Windows. Linking one would let note reads and writes reach them.
+ */
+function sensitiveLocationReason(real, { home = '', userData = '', platform = process.platform, env = process.env } = {}) {
+  const pathModule = platform === 'win32' ? path.win32 : path.posix
+  const same = (a, b) => samePhysicalPath(a, b, platform)
+  const inside = (root, candidate) => {
+    if (!root) return false
+    const relative = pathModule.relative(root, candidate)
+    const folded = platform === 'win32' ? relative.toLowerCase() : relative
+    return folded === '' || (!folded.startsWith('..') && !pathModule.isAbsolute(folded))
+  }
+  const resolved = pathModule.resolve(real)
+  const uncShare = platform === 'win32' && resolved.startsWith('\\\\')
+  if (!uncShare && (pathModule.parse(resolved).root === resolved || same(pathModule.dirname(resolved), resolved))) return 'Ein Laufwerk oder das Wurzelverzeichnis kann kein FaNotes-Ordner sein.'
+  if (home && same(resolved, home)) return 'Der persönliche Ordner selbst kann kein FaNotes-Ordner sein. Wähle einen Unterordner.'
+  if (userData && (inside(userData, resolved) || inside(resolved, userData))) return 'Die App-Daten von FaNotes können kein FaNotes-Ordner sein.'
+  const system = platform === 'win32'
+    ? [env.SystemRoot || env.windir || 'C:\\Windows', env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramData, home && pathModule.join(home, 'AppData')].filter(Boolean)
+    : POSIX_SYSTEM_DIRECTORIES
+  if (system.some((directory) => inside(directory, resolved))) return 'Systemordner können kein FaNotes-Ordner sein.'
+  if (home && inside(home, resolved)) {
+    const first = pathModule.relative(home, resolved).split(/[\\/]/u)[0]
+    if (first.startsWith('.')) return 'Versteckte Ordner wie .ssh oder .config können kein FaNotes-Ordner sein.'
+  }
+  return null
+}
+
 async function resolveLocated({ vault, logical, map, allowMissing = false, expected = null, asContent = false }) {
   if (!logical || logical === '.fanotes' || logical.startsWith('.fanotes/')) return null
   const exact = exactPaths(map, logical)
@@ -473,6 +505,7 @@ module.exports = {
   resolveLocated,
   retargetMap,
   saveStore,
+  sensitiveLocationReason,
   validateLocation,
   writeMap,
 }

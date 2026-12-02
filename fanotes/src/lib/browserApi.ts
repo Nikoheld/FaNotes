@@ -146,7 +146,11 @@ const openDatabase = () => new Promise<IDBDatabase>((resolve, reject) => {
     if (!database.objectStoreNames.contains('drawings')) database.createObjectStore('drawings', { keyPath: 'id' })
     if (!database.objectStoreNames.contains('worksheets')) database.createObjectStore('worksheets', { keyPath: 'id' })
   }
-  request.onsuccess = () => resolve(request.result)
+  request.onsuccess = () => {
+    // A newer FaNotes tab upgrades the database: release this connection so the upgrade is not blocked.
+    request.result.onversionchange = () => request.result.close()
+    resolve(request.result)
+  }
   request.onerror = () => reject(request.error ?? new Error('Der lokale Web-Vault konnte nicht geöffnet werden.'))
   request.onblocked = () => reject(new Error('Eine ältere FaNotes-Webseite blockiert den lokalen Speicher. Schließe andere FaNotes-Tabs und lade neu.'))
 })
@@ -2167,7 +2171,8 @@ export function createBrowserApi(): FaNotesApi {
     },
     openExternal: async (rawUrl) => {
       const url = new URL(rawUrl, location.href)
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Dieser externe Link ist nicht erlaubt.')
+      if (!['http:', 'https:', 'mailto:'].includes(url.protocol) || url.username || url.password) throw new Error('Dieser externe Link ist nicht erlaubt.')
+      if (url.protocol === 'mailto:') { location.href = url.href; return }
       window.open(url.href, '_blank', 'noopener,noreferrer')
     },
     onBeforeClose: () => () => undefined,

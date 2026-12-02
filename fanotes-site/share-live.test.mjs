@@ -9,6 +9,9 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import * as Y from './vendor/yjs.mjs'
 
+// These tests check the strict owner-key mode (the server default is the transition mode for older apps).
+process.env.FANOTES_SHARE_KEYLESS_WRITES = '0'
+
 const scratch = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'share-live-'))
 const shareDir = join(scratch, 'shares')
 const profileDir = join(scratch, 'profiles')
@@ -291,12 +294,15 @@ test('the browser watch answers on a change, and stopping ends polls and deletes
   assert.ok(idle.body.unchanged === true || idle.body.revision !== changed.body.revision)
   const waiting = fetch(`${origin}/api/v1/share/${id}/live/poll?since=${(await api('GET', `${id}/live/state?c=${encodeURIComponent(PATH)}&since=0`)).body.seq}&p=0&f=y`)
   await sleep(80)
-  assert.equal((await api('DELETE', id)).status, 200)
+  // A share stored before owner keys: whoever only has the link cannot end it; the owner's key adopts it.
+  assert.equal((await api('DELETE', id)).status, 403)
+  assert.equal((await api('DELETE', id, undefined, { 'X-FaNotes-Share-Owner': 'legacyOwnerKey-0123456789abcdefghijklmnop' })).status, 200)
   const ended = await waiting
   assert.equal(ended.status, 410)
   assert.ok(!existsSync(join(shareDir, `${id}.live.json`)) && !existsSync(join(shareDir, `${id}.live.log`)))
   const stored = JSON.parse(readFileSync(join(shareDir, `${id}.json`), 'utf8'))
-  assert.deepEqual([stored.notes.length, stored.history.length, stored.stopped], [0, 0, true])
+  assert.deepEqual(Object.keys(stored).sort(), ['id', 'schemaVersion', 'stopped', 'stoppedAt'], 'only a tombstone stays: no title, paths, editors or keys')
+  assert.equal(stored.stopped, true)
   assert.equal((await fabio.send((ytext) => ytext.insert(0, 'late'))).status, 410)
 })
 

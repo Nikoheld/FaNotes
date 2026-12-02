@@ -72,7 +72,7 @@ const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
-const { isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
+const { exceedsWindowsPathBudget, isWindowsShortAlias, isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
 const { defaultPenOnlyForPlatform } = require('./ink-defaults.cjs')
 const officeConvert = require('./office-convert.cjs')
@@ -81,6 +81,7 @@ const shellState = require('./shell-state.cjs')
 const hyprlandTheme = require('./hyprland-theme.cjs')
 const trashUndo = require('./trash-undo.cjs')
 const vaultExclusionLists = require('./vault-exclusions.cjs')
+const vaultRecovery = require('./vault-recovery.cjs')
 const { printOfficeHtmlToPdf } = require('./office-print.cjs')
 const { parseOfficeSource, officeSourceMatches, officeSourceNeedsHash, retargetOfficeSource, isImageSourcePath } = require('./officeSource.mjs')
 const { payloadHoldsPlacedText } = require('./noteAnnotation.mjs')
@@ -108,7 +109,6 @@ const {
   isPdfNoteExtension,
   FAMD_ASYNC_CHARS,
   composeFamdCompanion,
-  famdLooksStored,
   payloadIsStatsOnly,
   inkHasMarks,
   convertFamdDirectory,
@@ -127,7 +127,7 @@ const {
 } = require('./famd.cjs')
 const { createLocalPageStats } = require('./page-stats-local.cjs')
 const { createExcerpt } = require('./search-ink.cjs')
-const { detectLineEnding, toLf, applyLineEnding, hasBom, stripBom } = require('./line-endings.cjs')
+const { toLf, stripBom } = require('./line-endings.cjs')
 const { companionInkNeedsRecord, isUnexplainedEmptyPage, recordDocumentForEmptyCompanion, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
 const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { isLocalAiHostname } = require('./localAiHost.mjs')
@@ -149,8 +149,10 @@ const lazyModule = (load) => {
 }
 const pdfOcrStore = lazyModule(() => require('./pdf-ocr.cjs'))
 const pageTextStore = lazyModule(() => require('./page-text.cjs'))
+const { composeMarkdownSave, incomingPayload } = require('./markdown-save.cjs')
 const {
   composeFile: composeFamdOffThread,
+  composeMarkdown: composeMarkdownOffThread,
   inspectDrawing: inspectDrawingOffThread,
   openFile: openFamdOffThread,
   rewriteText: rewriteFamdTextOffThread,
@@ -795,6 +797,7 @@ let closeFallbackTimer = null
 let closeWarningDialogOpen = false
 let closeWarningDialogAbortController = null
 let closeWarningCycle = 0
+let sessionShutdownHandlerInstalled = false
 let currentVaultPath = null
 let currentVaultGeneration = 0
 let historyPrunedGeneration = -1
@@ -807,6 +810,11 @@ const currentUiLanguage = () => resolveLanguage(currentSettings.uiLanguage, app.
 const localizedDialog = (options) => localizeDialogOptions(options, currentUiLanguage())
 let currentOnboardingRequired = false
 let configLoadPromise = null
+// The vault config.json named (or the one in use since): persistConfig never writes null over it (QA D-1).
+let lastKnownVaultPath = null
+// config.json existed at startup (a profile that was used before), so a missing vault path is a lost one.
+let configFileFound = false
+let rememberedVaultPath = null
 let startupPreparationError = null
 let startupPreparationPromise = Promise.resolve()
 let configWriteQueue = Promise.resolve()
@@ -1327,6 +1335,7 @@ function setCurrentVaultPath(nextVaultPath) {
     if (app.isReady()) setImmediate(() => { void applyOsSearch() })
   }
   currentVaultPath = nextVaultPath
+  if (nextVaultPath) lastKnownVaultPath = nextVaultPath
   if (['linux', 'win32'].includes(process.platform)) {
     const timer = setTimeout(() => { void assertCurrentVaultRoot().then(root => require('./handwriting-learning.cjs').request(root, app.getPath('userData'), 'scan')).catch(() => {}) }, 12000)
     timer.unref()
@@ -1344,12 +1353,21 @@ function queueConfigMutation(operation) {
   return next
 }
 
+/**
+ * Replaces `targetPath` through a synced temporary file. With `keepAttributes` (user files in the vault) an existing
+ * file keeps its permission bits and, where possible, its owner (QA D-35). Every save is an atomic replace, also for
+ * a file with hard links: writing through the link would silently change hard-link backup snapshots (rsync
+ * --link-dest, Back In Time), so another link keeps pointing at the previous version instead.
+ */
 async function atomicWrite(targetPath, data, options = {}) {
   const directory = path.dirname(targetPath)
   const temporaryPath = path.join(
     directory,
     `.fanotes-${process.pid}.${crypto.randomBytes(10).toString('hex')}.tmp`,
   )
+  const keep = options.keepAttributes && !options.exclusive && process.platform !== 'win32'
+    ? await fsp.lstat(targetPath).then((info) => (info.isFile() && !info.isSymbolicLink() ? info : null), () => null)
+    : null
   let handle
   try {
     handle = await fsp.open(
@@ -1358,6 +1376,13 @@ async function atomicWrite(targetPath, data, options = {}) {
       options.mode ?? 0o600,
     )
     await handle.writeFile(data, options.encoding ? { encoding: options.encoding } : undefined)
+    if (keep) {
+      // chmod is not reduced by the umask, unlike the mode given to open().
+      await handle.chmod(keep.mode & 0o777).catch(() => {})
+      if (typeof process.getuid === 'function' && (keep.uid !== process.getuid() || keep.gid !== process.getgid())) {
+        await handle.chown(keep.uid, keep.gid).catch(() => {})
+      }
+    }
     await handle.sync()
     await handle.close()
     handle = null
@@ -1597,6 +1622,9 @@ async function persistConfig({
   onboardingCompleted = !currentOnboardingRequired,
   preserveProtectedSecrets = true,
 } = {}) {
+  // A caller without a vault (a migration before the path was read, a rollback) must not erase the known one: an
+  // unclean exit would then start the next session in a new empty vault (QA D-1).
+  vaultPath = vaultRecovery.vaultPathForDisk(vaultPath, lastKnownVaultPath)
   vaultExclusions = vaultExclusionLists.recordFor(vaultExclusions, vaultPath, settings)
   const snapshot = JSON.stringify(
     {
@@ -1622,6 +1650,11 @@ async function persistConfig({
       }
       await fsp.mkdir(app.getPath('userData'), { recursive: true, mode: 0o700 })
       await atomicWrite(configPath(), `${snapshot}\n`, { encoding: 'utf8' })
+      if (vaultPath && vaultPath !== rememberedVaultPath) {
+        await vaultRecovery.rememberLastVault(app.getPath('userData'), vaultPath, (file, text) => atomicWrite(file, text, { encoding: 'utf8' }))
+          .then(() => { rememberedVaultPath = vaultPath })
+          .catch((error) => console.warn('FaNotes: letzter Vault konnte nicht gemerkt werden:', error?.message ?? error))
+      }
     })
   return configWriteQueue
 }
@@ -1654,6 +1687,7 @@ function readConfig() {
       try {
         // Windows: a virus scanner or a backup tool can hold the file for a moment right after it was written.
         const raw = await retryWhileBusy(() => fsp.readFile(configPath(), 'utf8'))
+        configFileFound = true
         if (Buffer.byteLength(raw, 'utf8') > 2 * 1024 * 1024) throw new Error('Konfiguration ist zu groß.')
         const parsed = JSON.parse(raw)
         if (!isPlainObject(parsed)) throw new Error('Konfiguration hat ein ungültiges Format.')
@@ -1669,27 +1703,12 @@ function readConfig() {
             app.getVersion(),
           )
           applyThemeToShell(currentSettings.theme)
-          if (plaintextSecretsNeedScrub) {
-            plaintextSecretsNeedScrub = false
-            void persistConfig()
-          }
-          if (
-            currentSettings.experimentalHandwritingToTextSeenVersion
-            !== sanitized.experimentalHandwritingToTextSeenVersion
-            || currentSettings.diagnosticsSettingsVersion !== sanitized.diagnosticsSettingsVersion
-            || currentSettings.channelAutoStableDoneAt !== sanitized.channelAutoStableDoneAt
-          ) {
-            void persistConfig()
-          }
-          if (
-            typeof parsed.vaultPath === 'string' &&
-            parsed.vaultPath.length <= 4096 &&
-            path.isAbsolute(parsed.vaultPath)
-          ) {
+          const configVaultPath = vaultRecovery.vaultPathFromConfig(parsed)
+          if (configVaultPath) {
             // Loading the small local config must not wait for a NAS mount.
             // Every operation that reads or writes vault content still goes
             // through ensureBootstrap() and validates the root before I/O.
-            setCurrentVaultPath(path.resolve(parsed.vaultPath))
+            setCurrentVaultPath(configVaultPath)
             // Configurations from FaNotes 2.19 and earlier already belong to
             // existing users and must never trigger a retroactive setup.
             currentOnboardingRequired = onboardingRequiredFromConfig(parsed)
@@ -1702,9 +1721,19 @@ function readConfig() {
             vaultExclusions = vaultExclusionLists.sanitizeMap(parsed.vaultExclusions)
             currentSettings = vaultExclusionLists.applyFor(vaultExclusions, currentVaultPath, currentSettings)
           }
+          // Migrations are written back only now: persistConfig() snapshots the vault path, the onboarding state and
+          // the exclusion lists synchronously, so an earlier call wrote `"vaultPath": null` for the whole session (QA D-1).
+          const migrated = currentSettings.experimentalHandwritingToTextSeenVersion !== sanitized.experimentalHandwritingToTextSeenVersion
+            || currentSettings.diagnosticsSettingsVersion !== sanitized.diagnosticsSettingsVersion
+            || currentSettings.channelAutoStableDoneAt !== sanitized.channelAutoStableDoneAt
+          if (plaintextSecretsNeedScrub || migrated) {
+            plaintextSecretsNeedScrub = false
+            void persistConfig().catch((error) => console.warn('FaNotes-Konfiguration konnte nicht geschrieben werden:', error?.message ?? error))
+          }
         }
       } catch (error) {
         if (error?.code !== 'ENOENT') {
+          configFileFound = true
           configUnreadable = true
           console.warn('FaNotes-Konfiguration konnte nicht gelesen werden:', error?.message ?? error)
           if (isTransientConfigReadError(error)) {
@@ -1831,6 +1860,58 @@ function askExistingDefaultVault(defaultPath) {
   return defaultVaultChoicePromise
 }
 
+let previousVaultRecoveryPromise = null
+
+/**
+ * config.json exists but names no vault (an earlier build wrote null, or the file was unreadable): look for the vault
+ * that was in use instead of starting a new empty one (QA D-1). The path this app remembered itself is reopened
+ * directly; any other candidate is only offered. Resolves to { vaultPath, onboardingRequired } or null (default flow).
+ */
+function recoverPreviousVault() {
+  if (!previousVaultRecoveryPromise) {
+    previousVaultRecoveryPromise = (async () => {
+      const home = app.getPath('home')
+      const places = [home, app.getPath('documents'), path.join(home, 'Desktop'), path.join(home, 'OneDrive')]
+      const candidates = await vaultRecovery.recoveryCandidates({ userData: app.getPath('userData'), searchPlaces: places })
+        .catch(() => [])
+      if (!candidates.length) return null
+      let chosen = candidates[0].certain ? candidates[0].vaultPath : null
+      if (!chosen) {
+        const { response } = await dialog.showMessageBox(localizedDialog({
+          type: 'question',
+          title: 'Vault wiederfinden',
+          message: 'FaNotes hat nicht gespeichert, welcher Ordner dein Vault ist. Dieser Ordner enthält FaNotes-Notizen. Möchtest du ihn wieder öffnen?',
+          detail: candidates[0].vaultPath,
+          buttons: ['Diesen Ordner öffnen', 'Anderen Ordner wählen …', 'Neuen Vault anlegen'],
+          defaultId: 0,
+          cancelId: 2,
+          noLink: true,
+        }))
+        if (response === 0) chosen = candidates[0].vaultPath
+        else if (response === 1) {
+          const picked = await dialog.showOpenDialog(localizedDialog({
+            title: 'FaNotes-Vault auswählen',
+            defaultPath: path.dirname(candidates[0].vaultPath),
+            buttonLabel: 'Als Vault verwenden',
+            properties: ['openDirectory', 'createDirectory'],
+          }))
+          if (!picked.canceled && picked.filePaths.length === 1) chosen = picked.filePaths[0]
+        }
+      }
+      if (!chosen) return null
+      try {
+        const vaultPath = await validateVaultRoot(chosen)
+        console.info(`FaNotes hat den bisherigen Vault wiedergefunden: ${vaultPath}`)
+        return { vaultPath, onboardingRequired: onboardingRequiredFromVaultStatus(await readOnboardingStatus(vaultPath)) }
+      } catch (error) {
+        console.warn('FaNotes: der bisherige Vault ist nicht nutzbar:', error?.message ?? error)
+        return null
+      }
+    })().finally(() => { previousVaultRecoveryPromise = null })
+  }
+  return previousVaultRecoveryPromise
+}
+
 async function ensureDefaultVault() {
   let defaultPath = path.join(app.getPath('documents'), 'FaNotes')
   let isNew = false
@@ -1873,7 +1954,7 @@ async function ensureBootstrap({ allowOnboarding = false } = {}) {
   if (startupPreparationError) throw startupPreparationError
   await readConfig()
   if (!currentVaultPath) {
-    const preparedVault = await ensureDefaultVault()
+    const preparedVault = (configFileFound ? await recoverPreviousVault() : null) ?? await ensureDefaultVault()
     await queueConfigMutation(async () => {
       // Another bootstrap/config transaction may have selected a vault while
       // the default directory was being prepared.
@@ -1985,7 +2066,9 @@ function normalizeRelativePath(value, { allowRoot = false, allowInternal = false
     throw new Error('Pfad-Traversal ist nicht erlaubt.')
   }
   if (process.platform === 'win32' && isWindowsUnsafePath(trimmed)) throw new Error('Dieser Name ist unter Windows nicht erlaubt.')
-  if (!allowInternal && PROTECTED_INTERNAL_VAULT_DIRECTORIES.has(segments[0].toLocaleLowerCase('en-US'))) {
+  // An 8.3 short name (FANOTE~1) can reach the internal folder without naming it (QA D-39).
+  if (!allowInternal && (PROTECTED_INTERNAL_VAULT_DIRECTORIES.has(segments[0].toLocaleLowerCase('en-US'))
+    || (process.platform === 'win32' && isWindowsShortAlias(segments[0])))) {
     throw new Error('Interne FaNotes-Dateien sind geschützt.')
   }
   return segments.join(path.sep)
@@ -1997,6 +2080,8 @@ function isInsideRoot(root, candidate) {
 }
 
 let folderLocationStore = null
+// Folders the user chose in the native folder picker for a vault folder's locations (QA D-33).
+const pickedFolderLocations = new Set()
 
 function folderLocationStoreNow() {
   if (folderLocationStore) return folderLocationStore
@@ -2454,8 +2539,8 @@ function localPageStats() {
  */
 async function keepStatsLocal(markdownRelativePath, famdRelativePath, target, content) {
   if (typeof content !== 'string' || !currentVaultPath) return false
-  const incoming = parseFamd(content)
-  if (!payloadIsStatsOnly(incoming.payload, incoming.markdown)) return false
+  const payload = incomingPayload(content)
+  if (!payloadIsStatsOnly(payload, payload ? stripFamdPayload(content) : '')) return false
   const exists = await fsp.lstat(target).then(() => true).catch((error) => {
     if (error?.code === 'ENOENT') return false
     throw error
@@ -2463,7 +2548,7 @@ async function keepStatsLocal(markdownRelativePath, famdRelativePath, target, co
   if (exists) return false
   invalidateFamdCompanion(famdRelativePath)
   const notePath = markdownRelativePath.split(path.sep).join('/')
-  if (incoming.payload?.pageStats) localPageStats().set(currentVaultPath, notePath, incoming.payload.pageStats)
+  if (payload?.pageStats) localPageStats().set(currentVaultPath, notePath, payload.pageStats)
   return true
 }
 
@@ -2513,7 +2598,7 @@ async function mutateFamdCompanion(notePath, mutate) {
     const sameInk = JSON.stringify(nextPayload.ink ?? null) === JSON.stringify(existing.payload?.ink ?? null)
     const sameText = nextBody === stripFamdPayload(existing.markdown || '')
     if (sameInk && sameText && existing.payload?.updatedAt) nextPayload.updatedAt = existing.payload.updatedAt
-    await atomicWrite(target, serializeFamd(nextBody, nextPayload, famdEncodingForSave(existingSource)), { encoding: 'utf8', mode: 0o600 })
+    await atomicWrite(target, serializeFamd(nextBody, nextPayload, famdEncodingForSave(existingSource)), { encoding: 'utf8', mode: 0o600, keepAttributes: true })
     return next.result
   })
 }
@@ -2534,7 +2619,8 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
   if (ink === undefined) {
     try {
       const info = await statRegularFileNoFollow(target, MAX_FAMD_BYTES)
-      if (info.size >= FAMD_ASYNC_CHARS) {
+      // A large companion, or a large note text going into a small one (QA D-36).
+      if (info.size >= FAMD_ASYNC_CHARS || (typeof markdown === 'string' && markdown.length >= FAMD_ASYNC_CHARS)) {
         text = await composeFamdOffThread(target, typeof markdown === 'string' ? markdown : '', currentSettings.paperStyle, MAX_FAMD_BYTES)
       }
     } catch (error) {
@@ -2550,13 +2636,13 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     text = composeFamdCompanion(await readOptionalNoteFile(famdRelativePath), markdown, ink, currentSettings.paperStyle)
   }
   const body = stripFamdPayload(text)
-  await atomicWrite(target, text, { encoding: 'utf8', mode: 0o600 })
+  await atomicWrite(target, text, { encoding: 'utf8', mode: 0o600, keepAttributes: true })
   if (extension === '.famd') {
     const prose = body.endsWith('\n') ? body : `${body}\n`
     for (const proseRelative of companionPaths(markdownRelativePath)) {
       const proseTarget = (await resolveVaultPath(proseRelative, { allowMissing: true, expected: 'file' })).target
       const proseExists = await fsp.lstat(proseTarget).then((info) => info.isFile() && !info.isSymbolicLink()).catch(() => false)
-      if (proseExists) await atomicWrite(proseTarget, prose, { encoding: 'utf8', mode: 0o600 })
+      if (proseExists) await atomicWrite(proseTarget, prose, { encoding: 'utf8', mode: 0o600, keepAttributes: true })
     }
   }
 }
@@ -4197,7 +4283,8 @@ async function openExternalSafely(rawUrl) {
   } catch {
     throw new Error('Ungültiger externer Link.')
   }
-  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+  // mailto: is accepted by the note link parser, so it must open too (no credentials; the address is the opaque path).
+  if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol) || parsed.username || parsed.password) {
     throw new Error('Nur sichere HTTP(S)-Links ohne Zugangsdaten sind erlaubt.')
   }
   await shell.openExternal(parsed.href, { activate: true })
@@ -4834,6 +4921,7 @@ function registerIpcHandlers() {
         return bootstrapData()
       } catch (error) {
         currentVaultPath = previousVaultPath
+        if (previousVaultPath) lastKnownVaultPath = previousVaultPath
         currentVaultGeneration = previousVaultGeneration
         currentSettings = previousSettings
         currentOnboardingRequired = previousOnboardingRequired
@@ -4967,7 +5055,6 @@ function registerIpcHandlers() {
             throw Object.assign(new Error('EPERM: Die Datei ist schreibgeschützt.'), { code: 'EPERM' })
           }
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
-          const markdownBody = stripFamdPayload(content)
           if (path.extname(normalizedRelativePath).toLocaleLowerCase('en-US') === '.famd') {
             invalidateFamdCompanion(normalizedRelativePath)
           }
@@ -4987,6 +5074,7 @@ function registerIpcHandlers() {
           const isFamdFile = path.extname(normalizedRelativePath).toLocaleLowerCase('en-US') === '.famd'
           let written
           if (isFamdFile) {
+            const markdownBody = stripFamdPayload(content)
             // A large note is rewritten in the famd worker. This thread also
             // forwards pen and key input to the window, so a long rewrite here
             // was a stall on every autosave.
@@ -5001,31 +5089,18 @@ function registerIpcHandlers() {
               : rewriteFamdText(await readOptionalNoteFile(normalizedRelativePath), markdownBody)
           } else {
             const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
-            if (existingMd && famdLooksStored(existingMd) && inkHasMarks(parseFamd(existingMd).payload) && !inkHasMarks(parseFamd(content).payload)) {
-              const parsedExisting = parseFamd(existingMd)
-              if (!parsedExisting.payload) throw new Error('Die Notiz konnte nicht gelesen werden und wurde nicht überschrieben.')
-              const textChanged = markdownBody !== stripFamdPayload(parsedExisting.markdown || '')
-              written = serializeFamd(markdownBody, {
-                ...parsedExisting.payload,
-                updatedAt: textChanged ? new Date().toISOString() : (parsedExisting.payload.updatedAt || new Date().toISOString()),
-                worksheets: worksheetIdsFromMarkdown(markdownBody),
-              }, famdEncodingForSave(existingMd))
-            } else {
-              const lfBody = toLf(markdownBody)
-              const lfText = lfBody.endsWith('\n') || lfBody.length === 0 ? lfBody : `${lfBody}\n`
-              // Keep the ending the file already has (CRLF notes stay CRLF).
-              written = applyLineEnding(lfText, existingMd ? detectLineEnding(existingMd) : 'lf')
-              // A note that began with a byte order mark keeps it.
-              if (hasBom(existingMd)) written = `\uFEFF${written}`
-            }
+            // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
+            written = content.length >= FAMD_ASYNC_CHARS
+              ? await composeMarkdownOffThread(existingMd, content)
+              : composeMarkdownSave(existingMd, content)
           }
-          await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600 })
+          await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true })
           // A failed companion write has to fail the save. The markdown is
           // already on disk; the renderer stays dirty and writes it again.
           // A page-stats save carries ink:null and must leave the companion
           // handwriting alone. A real ink object (the note-standard upgrade)
           // is the new handwriting and has to replace it.
-          const incomingInk = parseFamd(content).payload?.ink
+          const incomingInk = incomingPayload(content)?.ink
           const companionInk = incomingInk && typeof incomingInk === 'object' ? incomingInk : undefined
           await writeFamdCompanion(normalizedRelativePath, content, companionInk, { heldQueueTarget: target })
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
@@ -5063,6 +5138,7 @@ function registerIpcHandlers() {
     let candidate = await availableName(noteRoots.mapped ? noteRoots.roots : parentTarget, desiredName)
     for (let attempt = 0; attempt < 10000; attempt += 1) {
       const absolutePath = path.join(parentTarget, candidate)
+      if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
       let fileHandle
       let created = false
       try {
@@ -5110,6 +5186,7 @@ function registerIpcHandlers() {
     let candidate = await availableName(folderRoots.mapped ? folderRoots.roots : parentTarget, desiredName)
     for (let attempt = 0; attempt < 10000; attempt += 1) {
       const absolutePath = path.join(parentTarget, candidate)
+      if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
       try {
         await fsp.mkdir(absolutePath, { mode: 0o700 })
         const info = await fsp.lstat(absolutePath)
@@ -5233,6 +5310,7 @@ function registerIpcHandlers() {
       properties: ['openDirectory', 'createDirectory'],
     }))
     if (result.canceled || result.filePaths.length !== 1) return null
+    pickedFolderLocations.add(path.resolve(result.filePaths[0]))
     return result.filePaths[0]
   })
 
@@ -5250,7 +5328,29 @@ function registerIpcHandlers() {
     const previous = Array.isArray(map[logical]) ? map[logical] : []
     const validated = []
     for (const candidate of rawPaths) {
-      validated.push(await folderLocations.validateLocation(root, candidate, validated, map, logical))
+      const real = await folderLocations.validateLocation(root, candidate, validated, map, logical)
+      // A new folder must be a sensible one, and a path the renderer only typed is confirmed in a native dialog
+      // the page cannot answer itself (QA D-33). Paths already linked and paths from the folder picker pass.
+      const known = previous.some((entry) => samePhysicalPath(entry, real))
+      if (!known) {
+        const reason = folderLocations.sensitiveLocationReason(real, { home: app.getPath('home'), userData: app.getPath('userData') })
+        if (reason) throw new Error(reason)
+        const picked = pickedFolderLocations.has(path.resolve(candidate)) || pickedFolderLocations.has(real)
+        if (!picked) {
+          const { response } = await dialog.showMessageBox(...[mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, localizedDialog({
+            type: 'question',
+            title: 'Ordner verbinden?',
+            message: 'FaNotes soll diesen Ordner als Speicherort eines Vault-Ordners verwenden und darin Notizen lesen und schreiben.',
+            detail: real,
+            buttons: ['Ordner verbinden', 'Abbrechen'],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+          })].filter(Boolean))
+          if (response !== 0) throw new Error('Der Ordnerpfad wurde nicht verbunden.')
+        }
+      }
+      validated.push(real)
     }
     const oldPrimary = previous[0] || target
     const newPrimary = validated[0] || target
@@ -5306,6 +5406,7 @@ function registerIpcHandlers() {
       } : null)
       const destination = path.join(parentTarget, uniqueName)
       if (!physicalAllowed(root, destination)) throw new Error('Das Umbenennungsziel liegt außerhalb des Vaults.')
+      if (exceedsWindowsPathBudget(destination)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
       await relocatePath(target, destination)
       mutationBarrier.invalidateQueuedWrites()
       const oldRelativePath = logicalIdentity(root, target)
@@ -5761,7 +5862,7 @@ function registerIpcHandlers() {
     await ensureBootstrap()
     if (!isPlainObject(payload)) throw new Error('Ungültige Zeichnung.')
     const id = safeDrawingId(payload.id)
-    const title = safeEntryName(payload.title, 'Zeichnung')
+    const title = safeEntryName(payload.title, 'Zeichnung', { hidden: 'strip' })
     const png = payload.imageData === undefined ? null : decodePngDataUrl(payload.imageData)
     // A large drawing is parsed in the famd worker; only its top-level fields
     // come back. Parsing 320k samples here took about 0.25 s per save.
@@ -6150,7 +6251,7 @@ function registerIpcHandlers() {
     if (!source.length) throw new Error('Die ausgewählte PDF-Datei ist leer.')
     validateWorksheetBytes(source, '.pdf')
     const { root, target: parentTarget } = await resolveVaultPath(subjectPath, { expected: 'directory', asContent: true })
-    const title = safeEntryName(splitName(fileNameHint).stem, localizeText('Buch', currentUiLanguage()))
+    const title = safeEntryName(splitName(fileNameHint).stem, localizeText('Buch', currentUiLanguage()), { hidden: 'strip' })
     const desiredName = `${title}.pdf`
     const occupied = await siblingNames(parentTarget)
     let candidate = desiredName
@@ -6261,7 +6362,7 @@ function registerIpcHandlers() {
     if (!source.length) throw new Error('Das ausgewählte Arbeitsblatt ist leer.')
     validateWorksheetBytes(source, extension)
     const id = crypto.randomUUID()
-    const title = safeEntryName(splitName(path.basename(selectedPath)).stem, 'Arbeitsblatt')
+    const title = safeEntryName(splitName(path.basename(selectedPath)).stem, 'Arbeitsblatt', { hidden: 'strip' })
     const { root, worksheetsDirectory } = await ensureInternalWorksheetsDirectory()
     const sourcePath = path.join(worksheetsDirectory, `${id}${extension}`)
     const dataPath = path.join(worksheetsDirectory, `${id}.json`)
@@ -6296,7 +6397,7 @@ function registerIpcHandlers() {
     if (!source.length) throw new Error('Das ausgewählte Arbeitsblatt ist leer.')
     validateWorksheetBytes(source, extension)
     const id = crypto.randomUUID()
-    const title = safeEntryName(splitName(titleHint || `Bild-${id.slice(0, 8)}`).stem, 'Arbeitsblatt')
+    const title = safeEntryName(splitName(titleHint || `Bild-${id.slice(0, 8)}`).stem, 'Arbeitsblatt', { hidden: 'strip' })
     const { root, worksheetsDirectory } = await ensureInternalWorksheetsDirectory()
     const sourcePath = path.join(worksheetsDirectory, `${id}${extension}`)
     const dataPath = path.join(worksheetsDirectory, `${id}.json`)
@@ -6381,7 +6482,7 @@ function registerIpcHandlers() {
     const normalizedParent = parentPath ? normalizeRelativePath(parentPath, { allowRoot: true }).split(path.sep).join('/') : ''
     const { root, target: parentTarget } = await resolveVaultPath(normalizedParent, { allowRoot: true, expected: 'directory', asContent: true })
     const stem = splitName(path.basename(rawName)).stem
-    const desiredName = safeEntryName(`${stem}${extension === '.txt' ? '.md' : extension}`, localizeText('Unbenannte Notiz', currentUiLanguage()))
+    const desiredName = safeEntryName(`${stem}${extension === '.txt' ? '.md' : extension}`, localizeText('Unbenannte Notiz', currentUiLanguage()), { hidden: 'strip' })
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const candidate = await availableName(parentTarget, desiredName, null, { sharedStem: true })
       const absolutePath = path.join(parentTarget, candidate)
@@ -6407,7 +6508,7 @@ function registerIpcHandlers() {
       expected: 'directory',
       asContent: true,
     })
-    const title = safeEntryName(splitName(fileNameHint).stem, localizeText('PDF-Notiz', currentUiLanguage()))
+    const title = safeEntryName(splitName(fileNameHint).stem, localizeText('PDF-Notiz', currentUiLanguage()), { hidden: 'strip' })
     const desiredName = `${title}.pdf`
     const occupied = await siblingNames(parentTarget)
     let candidate = desiredName
@@ -7742,6 +7843,22 @@ async function createWindow() {
     mainWindow.webContents.send(IPC.beforeClose)
     scheduleCloseWarning()
   })
+  // Logging off or shutting down saves the way closing the window does: the renderer flushes pending notes and
+  // settings, then confirms (QA D-31). Windows reports the session end per window; Linux asks through logind.
+  const closeForSessionEnd = () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !allowWindowClose) mainWindow.close()
+  }
+  mainWindow.on('query-session-end', closeForSessionEnd)
+  mainWindow.on('session-end', closeForSessionEnd)
+  if (!sessionShutdownHandlerInstalled && process.platform === 'linux') {
+    sessionShutdownHandlerInstalled = true
+    powerMonitor.on('shutdown', (event) => {
+      if (!mainWindow || mainWindow.isDestroyed() || allowWindowClose) return
+      // Delays the shutdown (logind inhibitor) until the flush is done and the window has closed.
+      event.preventDefault()
+      closeForSessionEnd()
+    })
+  }
   // Keeps the toolbar-only fullscreen layout in step when the OS leaves fullscreen (F11, Alt+Enter).
   for (const [eventName, state] of [['enter-full-screen', true], ['leave-full-screen', false]]) {
     mainWindow.on(eventName, () => {
@@ -7756,8 +7873,20 @@ async function createWindow() {
   })
 
   const devUrl = trustedDevUrl()
-  if (devUrl) await mainWindow.loadURL(devUrl)
-  else await mainWindow.loadURL(pathToFileURL(rendererFilePath()).href)
+  const pageUrl = devUrl || pathToFileURL(rendererFilePath()).href
+  // The renderer can die during the first load (an OOM killer on a low-memory laptop): loadURL then rejects
+  // although the window is fine. Load again instead of failing the whole start (QA D-11).
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await mainWindow.loadURL(pageUrl)
+      return
+    } catch (error) {
+      if (!mainWindow || mainWindow.isDestroyed() || attempt >= 3) throw error
+      console.warn(`FaNotes: Fenster konnte nicht geladen werden (${error?.code ?? error?.message ?? error}), neuer Versuch ${attempt + 1}.`)
+      await new Promise((resolve) => setTimeout(resolve, 400 * attempt))
+      if (!mainWindow || mainWindow.isDestroyed()) throw error
+    }
+  }
 }
 
 let pendingShareOpenId = ''

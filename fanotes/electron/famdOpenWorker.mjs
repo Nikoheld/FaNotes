@@ -8,6 +8,7 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
 const { composeFamdCompanion, openFamdFile, rewriteFamdText } = require('./famd.cjs')
+const { composeMarkdownSave } = require('./markdown-save.cjs')
 
 const readOptional = (filePath) => {
   try {
@@ -51,6 +52,11 @@ parentPort.on('message', (message) => {
         throw new Error('Die Datei ist zu groß.')
       }
       parentPort.postMessage({ id, ok: true, result: rewriteFamdText(existing, message.markdown) })
+      return
+    }
+    if (message?.op === 'composeMarkdown') {
+      // A large `.md` save: the main thread already read the file and only writes the result.
+      parentPort.postMessage({ id, ok: true, result: composeMarkdownSave(message.existing ?? null, message.content) })
       return
     }
     if (message?.op === 'inspectDrawing') {

@@ -137,7 +137,7 @@ for (const file of ['sync.cjs', 'note-history.cjs', 'onenote-importer.cjs', 'loc
 // Linked folders compare like NTFS does, and a remote name Windows cannot hold is recorded once, not retried.
 const locations = readFileSync(join(appRoot, 'electron/folder-locations.cjs'), 'utf8')
 assert.ok(!/(real|previous|otherReal|absolute|fromReal) === (vault|real|base|toReal)/u.test(locations), 'no case-sensitive path equality left')
-assert.equal((locations.match(/samePhysicalPath\(/gu) ?? []).length, 5)
+assert.equal((locations.match(/samePhysicalPath\(/gu) ?? []).length, 6)
 const engine = readFileSync(join(appRoot, 'src/lib/sync/engine.ts'), 'utf8')
 assert.match(engine, /if \(!this\.unsupportedNames\.has\(path\)\) \{[\s\S]*?\}\s*\/\/ Final, not "skipped"[\s\S]*?return \{ result: 'noop', path: null \}/u, 'logged once and not left on the retry list')
 assert.match(engine, /\[\.\.\.this\.failures, \.\.\.this\.unsupportedNames\]/u, 'shown in the failure list')

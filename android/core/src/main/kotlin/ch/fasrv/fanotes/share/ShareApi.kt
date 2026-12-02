@@ -19,6 +19,8 @@ import kotlin.math.roundToInt
  * Public note links, matching `fanotes/src/lib/sync/share.ts` and the server `fanotes-site/share-api.mjs`.
  * This is not vault sync: the link id (32 hex characters) is the capability, the body is readable on purpose.
  * Android uploads copies and live links. Editable shares (mode "edit") are not offered here yet.
+ * Every link has an owner key (X-FaNotes-Share-Owner), kept only in this device's link list: the server takes
+ * changes and the stop of a link only with it, so somebody who has the link can read it but not rewrite or end it.
  */
 
 const val SHARE_ORIGIN = "https://fanotes.fasrv.ch"
@@ -105,6 +107,20 @@ fun shareApiUrl(id: String, origin: String = SHARE_ORIGIN) =
     "${origin.trimEnd('/')}$SHARE_API_PATH/${java.net.URLEncoder.encode(id, "UTF-8")}"
 
 private val SHARE_HEADERS = mapOf("Accept" to "application/json", "X-FaNotes-Share" to "1")
+
+const val SHARE_OWNER_HEADER = "X-FaNotes-Share-Owner"
+private val OWNER_KEY = Regex("^[A-Za-z0-9_-]{32,64}$")
+
+fun isShareOwnerKey(value: String) = OWNER_KEY.matches(value)
+
+/** A new owner key: 32 random bytes, base64url without padding (as the desktop's createShareOwnerKey). */
+fun createShareOwnerKey(random: java.util.Random = SecureRandom()): String {
+    val bytes = ByteArray(32)
+    random.nextBytes(bytes)
+    return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+}
+
+private fun ownerHeader(ownerKey: String) = if (isShareOwnerKey(ownerKey)) mapOf(SHARE_OWNER_HEADER to ownerKey) else emptyMap()
 
 /** Title the viewer shows: the first Markdown heading, else the file name without `.md`. */
 fun shareNoteTitle(path: String, content: String): String {
@@ -305,16 +321,17 @@ fun sharePayloadJson(id: String, mode: ShareMode, rootPath: String, title: Strin
     ).stringify()
 }
 
-fun buildShareUpload(id: String, body: String, origin: String = SHARE_ORIGIN) = ShareHttpRequest(
+fun buildShareUpload(id: String, body: String, origin: String = SHARE_ORIGIN, ownerKey: String = "") = ShareHttpRequest(
     "PUT",
     shareApiUrl(id, origin),
-    SHARE_HEADERS + ("Content-Type" to "application/json"),
+    SHARE_HEADERS + ("Content-Type" to "application/json") + ownerHeader(ownerKey),
     body,
 )
 
 fun buildShareFetch(id: String, origin: String = SHARE_ORIGIN) = ShareHttpRequest("GET", shareApiUrl(id, origin), SHARE_HEADERS, "")
 
-fun buildShareRevoke(id: String, origin: String = SHARE_ORIGIN) = ShareHttpRequest("DELETE", shareApiUrl(id, origin), SHARE_HEADERS, "")
+fun buildShareRevoke(id: String, origin: String = SHARE_ORIGIN, ownerKey: String = "") =
+    ShareHttpRequest("DELETE", shareApiUrl(id, origin), SHARE_HEADERS + ownerHeader(ownerKey), "")
 
 /** What the person sees for a refused request. The server's own German message is used when it sent one. */
 fun shareErrorMessage(status: Int, body: String): String {
@@ -338,6 +355,8 @@ data class ShareLinkRecord(
     val kind: String,
     val createdAt: String,
     val stopped: Boolean = false,
+    /** Empty for a link made before owner keys; [withOwnerKeys] gives it one, which the server adopts on the next change. */
+    val ownerKey: String = "",
 )
 
 fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
@@ -356,9 +375,17 @@ fun parseShareDirectory(raw: String?): List<ShareLinkRecord> {
             kind = if (obj.string("kind") == "folder") "folder" else "note",
             createdAt = obj.string("createdAt").orEmpty(),
             stopped = obj.bool("stopped") == true,
+            ownerKey = obj.string("ownerKey")?.takeIf(::isShareOwnerKey).orEmpty(),
         )
     }.take(200)
 }
+
+/**
+ * Links of this device that have no owner key yet (made by an app version without keys) get one. The server stores
+ * it with the next change or stop of the link; until then the link is read-only for everybody.
+ */
+fun withOwnerKeys(shares: List<ShareLinkRecord>, newKey: () -> String = { createShareOwnerKey() }): List<ShareLinkRecord> =
+    shares.map { if (!it.stopped && !isShareOwnerKey(it.ownerKey)) it.copy(ownerKey = newKey()) else it }
 
 fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
     "shares" to JsonValue.Arr(
@@ -372,6 +399,7 @@ fun serializeShareDirectory(shares: List<ShareLinkRecord>): String = jsonObject(
                 "kind" to jsonString(it.kind),
                 "createdAt" to jsonString(it.createdAt),
                 "stopped" to JsonValue.Bool(it.stopped),
+                "ownerKey" to jsonString(it.ownerKey),
             ) as JsonValue
         }.toMutableList(),
     ),
@@ -402,13 +430,17 @@ fun publishShare(
     notes: List<ShareNote>,
     now: String,
     origin: String = SHARE_ORIGIN,
+    ownerKey: String = "",
 ): ShareLinkRecord {
     shareProblem(notes)?.let { throw ShareException(it) }
     val title = if (notes.size == 1) notes[0].title else rootPath.trim('/').substringAfterLast('/')
     val body = sharePayloadJson(id, mode, rootPath, title, notes, now)
     if (body.toByteArray(Charsets.UTF_8).size > SHARE_MAX_BODY_BYTES) throw ShareException("Die Freigabe ist zu gross.")
-    val response = transport.exchange(buildShareUpload(id, body, origin))
+    val response = transport.exchange(buildShareUpload(id, body, origin, ownerKey))
     if (response.status !in 200..299) throw ShareException(shareErrorMessage(response.status, response.body), response.status)
+    // Sent without a key, the server makes one and answers it: keep it, or this device could not stop the link.
+    val issued = runCatching { (parseJson(response.body) as? JsonValue.Obj)?.string("ownerKey") }.getOrNull()
+    val key = if (isShareOwnerKey(ownerKey)) ownerKey else issued?.takeIf(::isShareOwnerKey).orEmpty()
     return ShareLinkRecord(
         id = id,
         link = shareViewUrl(id, origin),
@@ -417,11 +449,12 @@ fun publishShare(
         mode = mode,
         kind = if (notes.size == 1 && notes[0].path == rootPath.trim('/')) "note" else "folder",
         createdAt = now,
+        ownerKey = key,
     )
 }
 
-fun stopShare(transport: ShareTransport, id: String, origin: String = SHARE_ORIGIN) {
-    val response = transport.exchange(buildShareRevoke(id, origin))
+fun stopShare(transport: ShareTransport, id: String, origin: String = SHARE_ORIGIN, ownerKey: String = "") {
+    val response = transport.exchange(buildShareRevoke(id, origin, ownerKey))
     if (response.status >= 400) throw ShareException("Freigabe konnte nicht beendet werden (${response.status}).", response.status)
 }
 
