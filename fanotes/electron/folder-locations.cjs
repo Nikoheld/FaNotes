@@ -23,21 +23,64 @@ function isInsideRoot(root, candidate) {
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
 }
 
-function loadStore(userData) {
+const BUSY_READ_CODES = new Set(['EBUSY', 'EPERM', 'EACCES', 'EAGAIN', 'EMFILE', 'ENFILE', 'EIO'])
+const READ_RETRY_DELAYS_MS = [20, 40, 80, 160, 320]
+
+const pause = (ms) => {
   try {
-    const info = fs.lstatSync(storePath(userData))
-    if (!info.isFile() || info.isSymbolicLink() || info.size > 512 * 1024) return emptyStore()
-    const parsed = JSON.parse(fs.readFileSync(storePath(userData), 'utf8'))
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  } catch { /* no Atomics.wait here: retry at once */ }
+}
+
+/**
+ * A store that could not be read (the file is locked by a virus scanner or a backup tool, or a damaged file that
+ * could not be backed up). It maps nothing, is not cached, and `saveStore` refuses to write over the file with it:
+ * one failed read must never replace every folder link with the few made afterwards.
+ */
+function unreadableStore() {
+  const store = emptyStore()
+  Object.defineProperty(store, 'unreadable', { value: true, enumerable: false })
+  return store
+}
+
+function isUnreadableStore(store) {
+  return Boolean(store && store.unreadable)
+}
+
+function loadStore(userData, { wait = pause, now = Date.now } = {}) {
+  const file = storePath(userData)
+  let raw = null
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const info = fs.lstatSync(file)
+      if (!info.isFile() || info.isSymbolicLink() || info.size > 512 * 1024) return emptyStore()
+      raw = fs.readFileSync(file, 'utf8')
+      break
+    } catch (error) {
+      if (error?.code === 'ENOENT') return emptyStore()
+      if (!BUSY_READ_CODES.has(error?.code) || attempt >= READ_RETRY_DELAYS_MS.length) return unreadableStore()
+      wait(READ_RETRY_DELAYS_MS[attempt])
+    }
+  }
+  try {
+    const parsed = JSON.parse(raw)
     if (!parsed || parsed.version !== 1 || !parsed.vaults || typeof parsed.vaults !== 'object' || Array.isArray(parsed.vaults)) {
-      return emptyStore()
+      throw new Error('invalid folder-locations.json')
     }
     return { version: 1, vaults: parsed.vaults }
   } catch {
-    return emptyStore()
+    // Damaged: kept as a copy before an empty store may replace it. Without a copy nothing replaces it.
+    try {
+      fs.copyFileSync(file, `${file}.corrupt-${new Date(now()).toISOString().replace(/[:.]/gu, '-')}`, fs.constants.COPYFILE_EXCL)
+      return emptyStore()
+    } catch {
+      return unreadableStore()
+    }
   }
 }
 
 function saveStore(userData, store) {
+  if (isUnreadableStore(store)) throw new Error('Die Ordnerzuordnungen konnten nicht gelesen werden und werden darum nicht überschrieben. Bitte später erneut versuchen.')
   const file = storePath(userData)
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
   const snapshot = `${JSON.stringify({ version: 1, vaults: store.vaults }, null, 2)}\n`
@@ -58,11 +101,19 @@ function saveStore(userData, store) {
     throw error
   }
   fs.closeSync(fd)
-  try {
-    fs.renameSync(temporary, file)
-  } catch (error) {
-    fs.rmSync(temporary, { force: true })
-    throw error
+  // A locked target (Windows: a virus scanner, a backup tool) is retried before the save gives up.
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      fs.renameSync(temporary, file)
+      return
+    } catch (error) {
+      if (BUSY_READ_CODES.has(error?.code) && attempt < READ_RETRY_DELAYS_MS.length) {
+        pause(READ_RETRY_DELAYS_MS[attempt])
+        continue
+      }
+      fs.rmSync(temporary, { force: true })
+      throw error
+    }
   }
 }
 
@@ -413,6 +464,7 @@ module.exports = {
   restoreEntries,
   identityPath,
   isInsideRoot,
+  isUnreadableStore,
   loadStore,
   longestPrefix,
   mapFor,

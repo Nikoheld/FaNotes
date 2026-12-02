@@ -231,6 +231,16 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
                 <button type="button" className="primary-button" disabled={syncState.status === 'syncing' || syncState.status === 'stopping'} onClick={() => void run('sync', () => engine.syncNow('manual'))}><RefreshCw className={syncState.status === 'syncing' ? 'spin' : ''} size={15} /> Jetzt synchronisieren</button>
               </div>
             </div>
+            {syncState.foreignVault != null && (
+              <div className="setting-row sync-foreign-vault" role="alert">
+                <div className="setting-copy">
+                  <span><TriangleAlert size={14} /> Notizen eines anderen Kontos</span>
+                  <small data-i18n-ignore>{syncState.foreignVault
+                    ? uiText(`Die Notizen auf diesem Gerät wurden zuletzt mit dem Konto „${syncState.foreignVault}“ synchronisiert. Cloud-Sync bleibt aus, damit sie nicht in dieses Konto kopiert werden. Schalte ihn nur ein, wenn sie in dieses Konto gehören.`, `The notes on this device were last synced with the account “${syncState.foreignVault}”. Cloud sync stays off so they are not copied into this account. Only turn it on if they belong to this account.`)
+                    : uiText('Die Notizen auf diesem Gerät wurden zuletzt mit einem anderen Konto synchronisiert. Cloud-Sync bleibt aus, damit sie nicht in dieses Konto kopiert werden. Schalte ihn nur ein, wenn sie in dieses Konto gehören.', 'The notes on this device were last synced with another account. Cloud sync stays off so they are not copied into this account. Only turn it on if they belong to this account.')}</small>
+                </div>
+              </div>
+            )}
             <div className="setting-row">
               <div className="setting-copy"><span>Notizen in der Cloud synchronisieren</span><small>Aus: nichts aus deinem Vault wird hochgeladen; Freigaben an andere funktionieren trotzdem. Ein: alle Notizen werden verschlüsselt mit deinen anderen Geräten abgeglichen.</small></div>
               <div className="setting-control"><button type="button" className={`toggle ${settings.syncVaultEnabled ? 'is-on' : ''}`} role="switch" aria-checked={settings.syncVaultEnabled} aria-label="Notizen in der Cloud synchronisieren" onClick={toggleVaultSync}><span /></button></div>

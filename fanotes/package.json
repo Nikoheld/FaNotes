@@ -169,6 +169,7 @@
     "check:live-translucent-ink": "node scripts/check-live-translucent-ink.mjs",
     "check:shape-snap": "node scripts/check-shape-snap-hold.mjs",
     "check:menus": "node scripts/check-menu-ux.cjs",
+    "check:desktop-shell": "node scripts/check-desktop-shell.mjs",
     "check:keyboard-toolbar": "node scripts/check-keyboard-toolbar.mjs",
     "check:toolbar-unified": "node scripts/check-toolbar-unified.mjs",
     "check:fullscreen-layout": "node scripts/check-fullscreen-layout.mjs",
@@ -214,6 +215,7 @@
     "check:i18n-translate": "node scripts/check-i18n-translate.mjs",
     "check:i18n-catalog": "node scripts/check-i18n-catalog.mjs",
     "check:i18n-mixed": "node scripts/check-i18n-mixed.mjs",
+    "check:i18n-user-content": "node scripts/check-i18n-user-content.mjs",
     "i18n:sort": "node scripts/sort-i18n.cjs",
     "check:fast": "node scripts/run-fast-checks.mjs",
     "check:qol-shell": "node scripts/check-qol-shell.mjs",
@@ -362,6 +364,7 @@
     "check:night-sync-ui-2": "node scripts/check-night-sync-ui-2.mjs",
     "check:sync-conflicts": "node scripts/check-sync-conflicts.mjs",
     "check:sync-fuzz": "node scripts/check-sync-fuzz.mjs",
+    "check:sync-data-safety": "node scripts/check-sync-data-safety.mjs",
     "check:account-share": "node scripts/check-account-share.mjs",
     "check:username": "node scripts/check-username.mjs",
     "check:qol-night-sharing": "node scripts/check-qol-night-sharing.mjs",
@@ -460,6 +463,10 @@
     "productName": "FaNotes",
     "artifactName": "FaNotes-${version}-x86_64.${ext}",
     "asar": true,
+    "electronFuses": {
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false
+    },
     "asarUnpack": [
       "dist/ocr/pylaia-iam.onnx",
       "dist/ocr/fanotes-ink/ink.onnx"
@@ -487,6 +494,7 @@
       "!dist/ocr/pylaia-iam-q8.onnx",
       "electron/**/*",
       "!electron/fixtures/**/*",
+      "!electron/**/*.test.cjs",
       "src/lib/personalHandwriting.mjs",
       "src/lib/desktopHandwritingPolicy.mjs",
       "src/lib/schoolScript.mjs",

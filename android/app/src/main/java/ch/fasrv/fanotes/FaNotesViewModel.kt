@@ -351,7 +351,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     runCatching { graph.store.createMarkdown("", "Welcome") }.getOrNull()
                 }
                 if (path != null) {
-                    val welcome = "# Willkommen\n\nDer Stift schreibt. Ein Finger blättert, zwei Finger zoomen, und ein Wisch wechselt die Notiz.\n"
+                    val english = runCatching {
+                        ch.fasrv.fanotes.desk.resolveUiLanguage(graph.readDesk()["ui-language"], listOf(java.util.Locale.getDefault().toLanguageTag())) == "en"
+                    }.getOrDefault(false)
+                    val welcome = if (english) "# Welcome\n\nThe pen writes. One finger scrolls, two fingers zoom, and a swipe switches the note.\n"
+                    else "# Willkommen\n\nDer Stift schreibt. Ein Finger blättert, zwei Finger zoomen, und ein Wisch wechselt die Notiz.\n"
                     withContext(Dispatchers.IO) {
                         runCatching {
                             val note = graph.store.readNote(path)

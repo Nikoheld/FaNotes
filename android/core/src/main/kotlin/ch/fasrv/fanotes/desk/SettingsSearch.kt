@@ -67,11 +67,16 @@ fun normalizeSettingsSearch(value: String): String {
  * Every typed word must appear in the label, the group, or the keywords.
  * A blank query lists nothing, the same way the desktop nav stays on sections.
  */
-fun searchSettings(query: String, items: List<SettingsSearchItem> = SETTINGS_SEARCH_ITEMS): List<SettingsSearchItem> {
+fun searchSettings(
+    query: String,
+    items: List<SettingsSearchItem> = SETTINGS_SEARCH_ITEMS,
+    /** Puts a German label into the language the UI shows, so words from the visible English label match too. */
+    translate: (String) -> String = { it },
+): List<SettingsSearchItem> {
     val terms = normalizeSettingsSearch(query).split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (terms.isEmpty()) return emptyList()
     return items.filter { item ->
-        val haystack = normalizeSettingsSearch("${item.label} ${item.detail} ${item.keywords}")
+        val haystack = normalizeSettingsSearch("${item.label} ${item.detail} ${item.keywords} ${translate(item.label)} ${translate(item.detail)}")
         terms.all { term -> haystack.contains(term) }
     }
 }

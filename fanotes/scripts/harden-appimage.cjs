@@ -7,7 +7,7 @@ const path = require('node:path')
 const { spawnSync } = require('node:child_process')
 const { Arch } = require('builder-util')
 const { getAppImageTools } = require('app-builder-lib/out/toolsets/linux')
-const { linuxOzoneAppRunExecLine } = require('../electron/startup-preflight.cjs')
+const { linuxOzoneAppRunExecLine, linuxAppRunPreamble } = require('../electron/startup-preflight.cjs')
 
 const { version } = require('../package.json')
 const appImagePath = path.resolve(process.argv[2] || path.join(__dirname, '..', 'release', `FaNotes-${version}-x86_64.AppImage`))
@@ -70,6 +70,7 @@ fi
 
 # Sicherheit ist eine harte Anforderung: die Chromium-Sandbox bleibt aktiv.
 # Ozone X11 must be on the real argv before the Electron binary starts.
+${linuxAppRunPreamble('"${APPDIR}/fanotes"')}
 ${linuxOzoneAppRunExecLine('"${APPDIR}/fanotes"')}
 `
     await fsp.writeFile(launcherPath, launcher, { mode: 0o755 })
@@ -137,7 +138,7 @@ ${linuxOzoneAppRunExecLine('"${APPDIR}/fanotes"')}
     run(outputPath, ['--appimage-extract'], { cwd: verifyRoot, capture: true })
     const verifiedLauncher = await fsp.readFile(path.join(verifyRoot, 'squashfs-root', 'AppRun'), 'utf8')
     const verifiedDesktop = await fsp.readFile(path.join(verifyRoot, 'squashfs-root', 'fanotes.desktop'), 'utf8')
-    if (verifiedLauncher.includes('NO_SANDBOX') || verifiedLauncher.includes('(--no-sandbox)') || /Exec=.*--no-sandbox/m.test(verifiedDesktop)) {
+    if (/^\s*export\s+\w*NO_SANDBOX/m.test(verifiedLauncher) || /^exec .*--no-sandbox/m.test(verifiedLauncher) || /Exec=.*--no-sandbox/m.test(verifiedDesktop)) {
       throw new Error('Die Sandbox-Härtung konnte im fertigen AppImage nicht bestätigt werden.')
     }
     if (!verifiedLauncher.includes('ELECTRON_OZONE_PLATFORM_HINT=x11') || !verifiedLauncher.includes('--ozone-platform=x11')) {

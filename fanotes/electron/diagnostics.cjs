@@ -78,6 +78,21 @@ const migrateDiagnosticsSettings = (settings) => {
   }
 }
 
+/**
+ * The config could not be read, so the user's choice is unknown: stay off (and never re-run the force-on migration,
+ * which would re-enable data sending for someone who had turned it off). The unreadable file is kept as a backup.
+ */
+const diagnosticsAfterUnreadableConfig = (settings) => ({
+  ...settings,
+  diagnosticsEnabled: false,
+  diagnosticsCrashes: false,
+  diagnosticsLogs: false,
+  diagnosticsPerf: false,
+  diagnosticsUsage: false,
+  diagnosticsSettingsVersion: Math.max(SETTINGS_VERSION, Number(settings?.diagnosticsSettingsVersion) || 0),
+  diagnosticsNoticeSeen: true,
+})
+
 /** A save from a renderer must never lower the version (that would let the migration run again). */
 const keepDiagnosticsVersion = (next, previous) => (
   Number(next?.diagnosticsSettingsVersion) < Number(previous?.diagnosticsSettingsVersion)
@@ -577,6 +592,7 @@ module.exports = {
   SETTINGS_VERSION,
   DIAGNOSTICS_SETTING_DEFAULTS,
   migrateDiagnosticsSettings,
+  diagnosticsAfterUnreadableConfig,
   keepDiagnosticsVersion,
   policyFromSettings,
   scrubStack,

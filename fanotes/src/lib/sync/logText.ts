@@ -54,6 +54,10 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['„{p1}“: beide Fassungen bleiben als eigene Dateien.', '“{p1}”: both versions stay as separate files.'],
   ['„{p1}“ konnte nach dem Abbruch nicht zurückgesetzt werden ({c1}). Die Konfliktkopie bleibt erhalten.', '“{p1}” could not be restored after the cancellation ({c1}). The conflict copy is kept.'],
   ['„{p1}“ wurde auf einem anderen Gerät geändert und bleibt erhalten.', '“{p1}” was changed on another device and is kept.'],
+  ['Der verknüpfte Ordner „{p1}“ ist nicht erreichbar. Seine Notizen werden erst wieder abgeglichen, wenn er zurück ist; nichts darin gilt als gelöscht.', 'The linked folder “{p1}” cannot be reached. Its notes are synced again once it is back; nothing in it counts as deleted.'],
+  ['„{p1}“ wurde hier gelöscht, auf einem anderen Gerät aber inzwischen geändert. Die neuere Fassung ist wieder da.', '“{p1}” was deleted here but changed on another device in the meantime. The newer version is back.'],
+  ['Die Notizen auf diesem Gerät wurden zuletzt mit dem Konto „{p1}“ synchronisiert. Cloud-Sync bleibt aus, bis du ihn für dieses Konto einschaltest.', 'The notes on this device were last synced with the account “{p1}”. Cloud sync stays off until you turn it on for this account.'],
+  ['Die Notizen auf diesem Gerät wurden zuletzt mit einem anderen Konto synchronisiert. Cloud-Sync bleibt aus, bis du ihn für dieses Konto einschaltest.', 'The notes on this device were last synced with another account. Cloud sync stays off until you turn it on for this account.'],
 ]
 
 const COMPILED = compileTemplateRules(RULES)

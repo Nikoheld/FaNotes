@@ -19,6 +19,7 @@ on:
       - 'fanotes/scripts/check-sheet-images.mjs'
       - 'fanotes/scripts/check-tth-flow.mjs'
       - 'fanotes/scripts/check-office-to-pdf.mjs'
+      - 'fanotes/scripts/check-desktop-shell.mjs'
       - 'fanotes/scripts/check-qol-shell.mjs'
       - 'fanotes/scripts/check-bughunt-1.mjs'
       - 'fanotes/scripts/check-tree-sidecars.mjs'
@@ -62,6 +63,8 @@ jobs:
           cache: npm
           cache-dependency-path: fanotes/package-lock.json
       - run: npm ci --no-audit --no-fund
+      - name: Desktop shell checks (accelerators, updater and packaging guards)
+        run: node scripts/check-desktop-shell.mjs
       - run: npm run build:spelling
       - run: node scripts/stage-main-i18n.cjs
       - name: Root packages the renderer imports (hershey)
@@ -131,7 +134,7 @@ jobs:
       - name: Theme consistency (no new hard-coded colours)
         run: npm run check:theme-consistency
       - name: Desktop (Hyprland) scheme (unit tests for every palette source, contrast)
-        run: npm run check:hyprland-theme-unit && npm run check:themes && npm run check:settings-search
+        run: npm run check:hyprland-theme-unit && npm run check:themes && npm run check:i18n-user-content && npm run check:settings-search
       - name: Desktop (Hyprland) scheme in the real app (live switch of Omarchy theme and Lua dotfiles)
         run: npm run check:hyprland-theme || { echo "::warning::hyprland theme check failed once; retrying"; npm run check:hyprland-theme; }
       - name: Bug hunt 4 regressions (sync vault binding, per-vault lists, PDF rotation, add-on lockdown in a real worker)

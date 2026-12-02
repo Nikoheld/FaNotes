@@ -45,6 +45,7 @@ const EXACT_ONLY_REPLACEMENTS = new Set(['Frei', 'Breite', 'Pinsel', 'Farben', '
   'Frage', 'Ergebnis', 'Zweig', 'Merkmal', 'Gruppe', 'Gruppen', 'Nummer', 'Mischen', 'Boxen', 'Pfeile', 'Pfeil', 'Auftrag', 'Aufträge', 'Begriff', 'Stapel', 'Beispiel', 'Beispiel:', 'Zeit', 'Spalten', 'Vergleich', 'Minuten', 'Tabelle', 'Markierungen', 'Ursache', 'Wirkung', 'Fortschritt', 'Sortieren', 'Reihenfolge', 'Bildtafel', 'Beschriftung', 'Gruppenname', 'Schliessen', 'Bearbeiten', 'Entfernen', 'Hinzufügen', 'Übernehmen', 'Begriffsnetz', 'Quelle'])
 
 /** Composed chrome strings join catalog phrases with punctuation (Sync · Zuletzt, Name: Wert, Titel (2)). */
+const QUOTED_NAME = /[„“”«»"]/u
 const COMPOSED_SEPARATOR = /[·–—:;,()|/]|\s-\s|[.!?]\s/u
 
 const textSnapshots = new WeakMap<Text, { source: string; translated: string }>()
@@ -110,12 +111,13 @@ export function warmUiTranslator() {
 function scheduleReplacementIndex() {
   if (replacementPreparationScheduled || replacementExpression || activeLanguage !== 'en') return
   replacementPreparationScheduled = true
+  // Built right after the catalog is loaded (a one-time build): composed strings must not stay German for long.
   window.setTimeout(() => {
     window.requestIdleCallback(() => {
       replacementPreparationScheduled = false
       prepareReplacementIndex()
-    }, { timeout: 30_000 })
-  }, 15_000)
+    }, { timeout: 1_500 })
+  }, 50)
 }
 
 const preserveOuterWhitespace = (source: string, translated: string) => {
@@ -158,6 +160,9 @@ function translateCore(source: string): string {
   // A bare name ("Fach A", "Ebene 3 mit Leerzeichen") has no separator: it is user data or a plain
   // phrase that belongs in the catalog, never something to patch word by word.
   if (!COMPOSED_SEPARATOR.test(source)) return rememberDerived(source, source)
+  // Quotation marks wrap a user-chosen name (note, folder, file): patching around it would rewrite the name
+  // or garble the sentence, so a quoted string must match a catalog entry or a template as a whole.
+  if (QUOTED_NAME.test(source)) return rememberDerived(source, source)
   return rememberDerived(source, replaceCatalogFragments(source, replacementExpression, catalog))
 }
 
