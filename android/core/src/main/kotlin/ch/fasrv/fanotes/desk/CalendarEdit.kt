@@ -32,6 +32,25 @@ fun calendarInstanceStart(origin: LocalDateTime, step: Int, recurrence: String):
     return date.atTime(origin.toLocalTime())
 }
 
+/**
+ * The first repeat that can still reach into a window starting at [windowStart]: the loops over repeats begin here
+ * instead of at the original start, so a daily event that began years ago still has today's occurrence (B-15).
+ * Stays two repeats short of the estimate, which covers month-end clamping, time zones and the event's length.
+ */
+fun calendarFirstStep(origin: LocalDateTime, windowStart: LocalDateTime, duration: java.time.Duration, recurrence: String): Int {
+    if (recurrence == "none" || recurrence.isBlank()) return 0
+    val from = origin.toLocalDate()
+    val to = windowStart.toLocalDate().minusDays(duration.toDays() + 1)
+    if (!to.isAfter(from)) return 0
+    val estimate = when (recurrence) {
+        "weekly" -> java.time.temporal.ChronoUnit.WEEKS.between(from, to)
+        "monthly" -> java.time.temporal.ChronoUnit.MONTHS.between(from, to)
+        "yearly" -> java.time.temporal.ChronoUnit.YEARS.between(from, to)
+        else -> java.time.temporal.ChronoUnit.DAYS.between(from, to)
+    }
+    return (estimate - 2).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+}
+
 fun deleteCalendarEvent(document: CalendarDocument, eventId: String): CalendarDocument =
     document.copy(events = document.events.filter { it.id != eventId })
 
@@ -417,8 +436,8 @@ private fun occurrenceSpans(document: CalendarDocument, rangeStart: LocalDateTim
         val until = event.recurrenceUntil?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         val untilEnd = until?.plusDays(1)?.atStartOfDay()
         val skipped = event.exceptionDates.toSet()
-        var step = 0
-        var cursor = bounds.first
+        var step = calendarFirstStep(bounds.first, rangeStart, duration, event.recurrence)
+        var cursor = calendarInstanceStart(bounds.first, step, event.recurrence)
         var guard = 0
         while (cursor.isBefore(rangeEnd) && guard < 500) {
             if (untilEnd != null && !cursor.isBefore(untilEnd)) break

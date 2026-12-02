@@ -12,7 +12,7 @@ Native tablet client (Kotlin, Jetpack Compose) for the FaNotes vault. The writin
 - Local spellcheck, on by default. German, English and French are told apart per note and per passage (sentence, list item, table cell, side of a vocabulary pair, quotation), as on the desktop; Italian and other languages without a dictionary are left alone. German, English and French typos get the same red wavy underline as the desktop. Code, math, and the word under the cursor stay clear. A long-press or Ctrl+. offers corrections, Ignore, and Add to dictionary. Autocorrect replaces one clear typo when the word is finished, but only in a passage whose language is certain and for a word no dictionary knows; Backspace immediately afterwards restores what was typed. The dictionaries never leave the tablet.
 - Text → Handschrift learns style and joining motions locally from ordinary handwritten pages, with automatic WorkManager updates. Confident local matches supply word/context trajectories; unknown letter shapes use the school script. GlyphenWerk imports are optional. Preview generation runs off the UI thread; insertion remains native editable ink in one undo step. See [the engine design and limitations](../fanotes/docs/PERSONAL_HANDWRITING.md).
 - Account login and bidirectional sync with `https://fanotes.fasrv.ch`. Offline writes sync when the network returns. Conflicts keep both copies under the desktop name `Konflikt`.
-- Updates follow the desktop channels. Stable, Beta, and Nightly use the same version order. A newer release can be downloaded from GitHub and handed to the Android installer.
+- Updates follow the desktop channels. Stable, Beta, and Nightly use the same version order. A newer release can be downloaded from GitHub and handed to the Android installer (GitHub build; the Google Play build is updated by Play).
 
 Handwriting recognition is a `HandwritingRecognizer` seam. The stroke JSON already matches the desktop, so a later NDK build of GlyphenWerk can plug in without a format change. Math editing and collapsible sections are preserved in the file and not edited here yet.
 
@@ -32,15 +32,41 @@ From `android/`:
 export ANDROID_HOME="$HOME/Android/Sdk"
 
 ./gradlew :core:test
-./gradlew :app:assembleDebug
+./gradlew :app:assembleGithubDebug
 ./gradlew :companion:assembleDebug
 ```
 
-`:app:assembleDebug` needs network access: the ONNX Runtime dependency (`onnxruntime-android`) is not in an offline Gradle cache, so `--offline` fails to resolve it. `:core:test` and `:app:compileDebugKotlin` do work with `--offline`. The writing mode bundle (`assets/writing/`) is built from `fanotes/` and needs Node plus `fanotes/node_modules` (and the git-ignored `fanotes/public/` assets); without them the build succeeds and the writing screen shows a "not included in this build" page.
+`:app:assembleGithubDebug` needs network access: the ONNX Runtime dependency (`onnxruntime-android`) is not in an offline Gradle cache, so `--offline` fails to resolve it. `:core:test` and `:app:compileDebugKotlin` (both flavors) do work with `--offline`. The writing mode bundle (`assets/writing/`) is built from `fanotes/` and needs Node plus `fanotes/node_modules` (and the git-ignored `fanotes/public/` assets); without them the build succeeds and the writing screen shows a "not included in this build" page.
 
-The debug APK is `android/app/build/outputs/apk/debug/app-debug.apk`. The phone companion is `android/companion/build/outputs/apk/debug/companion-debug.apk`. Install either with `adb install -r`. Android Studio can open the `android/` directory directly; the Gradle wrapper is 9.6 and the Android Gradle Plugin is 9.4 (built-in Kotlin 2.2.10).
+The debug APK is `android/app/build/outputs/apk/github/debug/app-github-debug.apk`. The phone companion is `android/companion/build/outputs/apk/debug/companion-debug.apk`. Install either with `adb install -r`. Android Studio can open the `android/` directory directly; the Gradle wrapper is 9.6 and the Android Gradle Plugin is 9.4 (built-in Kotlin 2.2.10).
 
 `:core:test` does not need a device. It checks the FAMD codec, the ink JSON shape, palm rejection, vault round-trips, the WebCrypto sync vectors, and a two-device sync against an in-memory server.
+
+## GitHub and Google Play builds
+
+`:app` has two product flavors (dimension `distribution`) of the same app: applicationId `ch.fasrv.fanotes`, the same release key and the same versionCode.
+
+| Flavor | Output | Updates | Differences |
+| --- | --- | --- | --- |
+| `github` (default) | `FaNotes-<version>-android.apk` on every GitHub release | The in-app updater (Settings → Updates) downloads the release APK and hands it to the Android installer. | Has `REQUEST_INSTALL_PACKAGES`, the updater (`src/github`), and the `updates/` FileProvider path. |
+| `play` | `FaNotes-<version>-android.aab` on every GitHub release, uploaded to Google Play by hand | Google Play | `src/play`: no updater code, no Updates page, no update check, no `REQUEST_INSTALL_PACKAGES` (removed with `tools:node="remove"`), no `updates/` FileProvider path. The OneNote importer's two arm64 executables are left out until they are relinked for 16 KB pages (Play rejects 4 KB-aligned native code for Android 15+ targets), so OneNote import reports a missing tool there. |
+
+**Backups (both flavors):** `android:allowBackup="false"`, so nothing goes to a cloud backup. On Android 12+ a device-to-device transfer moves only the tablet vault's notes, note recovery copies and the learned handwriting (`res/xml/data_extraction_rules.xml`; `backup_rules.xml` says the same for Android 11 and older). Settings (they hold the AI provider key and the homework secret), the sealed sync session and vault key, the sync state, diagnostics ids and caches never leave the device; after a transfer the user signs in again and the first sync keeps both copies where they differ.
+
+Everything else (sync, vault, editor, reminders) is `src/main` and identical in both. Build them with `:app:assembleGithubRelease` and `:app:bundlePlayRelease`; the release workflow signs both with the FaNotes release keystore (`FANOTES_ANDROID_KEYSTORE*`), which is also the Play upload key under Play App Signing. Existing sideload installs keep updating from GitHub because the APK keeps its key, name and version codes. `node fanotes/scripts/check-android-play-bundle.mjs --aab <bundle> --manifest <merged play manifest>` checks a Play bundle: 64-bit and 16 KB aligned native libraries, the reviewed permission list, no installer or dynamic-code-loading code, targetSdk 35 or newer.
+
+## Version codes
+
+The versionCode follows the version name, so every release (beta or stable) has a higher code than every earlier one. For `YYYY.M.N` and `YYYY.M.N-beta.B`:
+
+```text
+stable = 50000000 + ((YYYY - 2026) * 12 + (M - 1)) * 100000 + N * 100
+beta B = stable - 50 + B        (B = 1 … 49)
+```
+
+So `2026.12.1-beta.1` is 51100051 (the lowest code this app ever shipped), `2026.12.1-beta.2` is 51100052, `2026.12.1` is 51100100 and `2026.12.2-beta.1` is 51100151. The 49 betas of a stable sit just below it, the stable is above all of its betas, the next stable's first beta is above that stable, and each month adds 100000 (`N` up to 900). A 50th beta or a version outside the pattern fails the build instead of reusing a code. The highest code Play accepts (2100000000) is about 1700 years away.
+
+The formula is `fanotes/scripts/android-version-code.mjs` (shared with Kanti+). The release workflow passes its result as `-Pfanotes.versionCode` together with `-Pfanotes.version`; without them Gradle uses the default version and the `versionCode` that `set-version.mjs` commits for it, and it refuses any code below 51100051. `node fanotes/scripts/check-android-version-code.mjs` is the unit test (CI: `.github/workflows/android-app.yml`).
 
 ## Use
 
@@ -52,7 +78,7 @@ The app starts in a private vault on the tablet and creates a welcome note. **Va
 
 ```text
 android/core        Vault codec, ink model, palm policy, sync crypto and engine, Schulnetz parsers
-android/app         Tablet UI, ink surface, storage, OkHttp, foreground sync
+android/app         Tablet UI, ink surface, storage, OkHttp, WorkManager sync
 android/companion   Phone UI: notes, ink, calendar, homework, Schulnetz
 ```
 

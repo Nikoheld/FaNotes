@@ -4,7 +4,8 @@ import { createHash, createPrivateKey, createPublicKey, sign } from 'node:crypto
 import { assertReleaseFileName, hashRegularFile, parseChecksumMap, verifyChecksumSignature } from './release-trust.mjs'
 import { extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { handleBackupRequest, initializeBackupService } from './backup-service.mjs'
+import { disableBackupService, handleBackupRequest, initializeBackupService } from './backup-service.mjs'
+import { createShutdown } from './graceful-shutdown.mjs'
 import { handleHomeworkRequest } from './homework-api.mjs'
 import { flushShareLive, handleShareRequest, releaseShareLive } from './share-api.mjs'
 import { publicFailure } from './public-error.mjs'
@@ -30,7 +31,7 @@ import { readBackupStatus } from './backup-status.mjs'
 import { createReleaseCache, createReleaseListStore } from './release-cache.mjs'
 import { FEED_PATH, buildReleaseFeed } from './release-feed.mjs'
 import { readReleaseShare } from './release-list.mjs'
-import { FAVICON_TARGET, clientAddress, createPublicLimiter, publicCacheControl } from './public-http.mjs'
+import { FAVICON_TARGET, clientAddress, cleanPageFile, createPublicLimiter, publicCacheControl } from './public-http.mjs'
 import {
   DELTA_ROUTE_PATTERN,
   DOWNLOAD_ROUTE_PATTERN,
@@ -554,9 +555,9 @@ const staticPathFor = (pathname) => {
   try { decoded = decodeURIComponent(pathname) } catch { return BAD_PATH }
   const requested = decoded === '/'
     ? 'index.html'
-    : decoded.endsWith('/')
+    : cleanPageFile(decoded) ?? (decoded.endsWith('/')
       ? `${decoded.replace(/^\/+/, '')}index.html`
-      : decoded.replace(/^\/+/, '')
+      : decoded.replace(/^\/+/, ''))
   const candidate = resolve(PUBLIC_DIR, normalize(requested))
   if (candidate !== PUBLIC_DIR && !candidate.startsWith(`${PUBLIC_DIR}${sep}`)) return null
   return candidate
@@ -609,6 +610,8 @@ const serveStatic = async (request, response, pathname) => {
       console.warn(`Statische Datei konnte nicht gelesen werden (${pathname}):`, error?.message ?? error)
       if (!response.destroyed) response.destroy()
     })
+    // pipe() does not destroy the source when the client goes away: without this the descriptor stays open until GC.
+    response.once('close', () => stream.destroy())
     stream.pipe(response)
   }
   return true
@@ -721,12 +724,15 @@ const server = createServer(async (request, response) => {
         readBackupStatus(process.env.FANOTES_SYNC_BACKUP_DIR || '/var/lib/fanotes-sync-backups').catch(() => null),
         new Promise((resolve) => setTimeout(() => resolve(null), 2_000)),
       ])
+      // Public callers (everything that came through the reverse proxy) get the status and the version only.
+      // The grade poller and backup details are for the operator who asks the loopback port directly.
+      const viaProxy = Boolean(request.headers['x-real-ip'] || request.headers['x-forwarded-for'] || request.headers['cf-connecting-ip'])
       json(response, 200, {
         status: 'ok',
         version: releases?.linux?.version ?? null,
         windowsVersion: releases?.windows?.version ?? null,
-        backup,
-        ...(kanti ? { schulnetz: { status: kanti.status, reason: kanti.reason, needsReauth: kanti.gradeChecks.needsReauth, gradeCheckMaxAgeSeconds: kanti.gradeChecks.maxAgeSeconds, overdue: kanti.gradeChecks.overdue, slaSeconds: kanti.slaSeconds, pollErrors: kanti.pollErrors, push: { p50LatencyMs: kanti.pushes24h.p50LatencyMs, p95LatencyMs: kanti.pushes24h.p95LatencyMs, maxLatencyMs: kanti.pushes24h.maxLatencyMs, overdue: kanti.pushes24h.overdue } } } : {}),
+        ...(viaProxy ? {} : { backup }),
+        ...(kanti && !viaProxy ? { schulnetz: { status: kanti.status, reason: kanti.reason, needsReauth: kanti.gradeChecks.needsReauth, gradeCheckMaxAgeSeconds: kanti.gradeChecks.maxAgeSeconds, overdue: kanti.gradeChecks.overdue, slaSeconds: kanti.slaSeconds, pollErrors: kanti.pollErrors, push: { p50LatencyMs: kanti.pushes24h.p50LatencyMs, p95LatencyMs: kanti.pushes24h.p95LatencyMs, maxLatencyMs: kanti.pushes24h.maxLatencyMs, overdue: kanti.pushes24h.overdue } } } : {}),
       })
       return
     }
@@ -789,8 +795,10 @@ const server = createServer(async (request, response) => {
     if (await serveNotFoundPage(request, response)) return
     json(response, 404, { error: 'Nicht gefunden.' })
   } catch (error) {
-    console.error(new Date().toISOString(), request.method, request.url, error)
-    json(response, 503, { error: 'Der aktuelle FaNotes-Release ist vorübergehend nicht verfügbar.' })
+    // A fault with an HTTP status keeps it; anything else is a server fault: 500 with a generic message, details in the log only.
+    const failure = publicFailure(error, `${request.method} ${request.url?.split('?')[0]}`)
+    if (!response.headersSent) json(response, failure.status, { error: failure.message })
+    else response.destroy()
   }
 })
 
@@ -802,21 +810,38 @@ server.requestTimeout = 300_000
 
 startSystemdWatchdog()
 
-const backupService = await initializeBackupService()
+// The backup service needs a token, scanners and a local store. If any of them is missing, only that feature is
+// switched off (its routes answer 503); sync, accounts, /privacy and /delete-account must still start.
+let backupService = null
+try {
+  backupService = await initializeBackupService()
+} catch (error) {
+  disableBackupService()
+  console.warn(`Backup service disabled, the site starts without it: ${error instanceof Error ? error.message : error}`)
+}
 
 server.listen(PORT, HOST, () => {
   console.log(`FaNotes website listening on http://${HOST}:${PORT}`)
   console.log(`Release source: ${RELEASE_DIR}`)
-  console.log(`Protected backup store: ${backupService.root}`)
+  console.log(backupService ? `Protected backup store: ${backupService.root}` : 'Protected backup store: disabled')
   schulnetz.start()
 })
 
-// Live share text goes into the records and open long polls are answered, so close() does not wait for them.
-const shutdown = () => {
-  void flushShareLive().catch(() => undefined).finally(() => {
-    releaseShareLive()
-    server.close(() => process.exit(0))
-  })
-}
+// Live share text goes into the records and open event streams and long polls are cut after a short grace, so
+// systemd never has to SIGKILL the service.
+const shutdown = createShutdown({
+  server,
+  flush: flushShareLive,
+  release: releaseShareLive,
+})
 process.on('SIGTERM', shutdown)
 process.on('SIGINT', shutdown)
+
+// One missed await in any module must not take the whole site down: log it and keep serving. A real uncaught
+// exception still ends the process and systemd restarts it (state may be inconsistent).
+let processFaults = 0
+const logProcessFault = (kind) => (error) => {
+  processFaults += 1
+  console.error(new Date().toISOString(), `${kind} (#${processFaults})`, error)
+}
+process.on('unhandledRejection', logProcessFault('unhandledRejection'))

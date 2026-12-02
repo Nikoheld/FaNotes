@@ -11,7 +11,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
 const css = read('src/styles.css')
 const stats = read('src/components/statistics.css')
-const app = read('src/App.tsx')
+const app = read('src/lib/appTheme.ts')
 const settings = read('src/components/SettingsModal.tsx')
 
 const THEMES = ['dark', 'midnight', 'forest', 'aurora', 'light', 'sepia', 'snow']
@@ -57,7 +57,7 @@ try {
 // Same surfaces the app uses to derive --accent-readable at run time.
 const surfaceBlock = /THEME_CONTRAST_SURFACES[^=]*=\s*\{([^}]+)\}/.exec(app)?.[1] ?? ''
 const surfaces = Object.fromEntries([...surfaceBlock.matchAll(/(\w+):\s*\[([^\]]+)\]/g)].map((match) => [match[1], [...match[2].matchAll(/#[\da-f]{6}/gi)].map((hex) => hex[0])]))
-for (const theme of THEMES) if (!surfaces[theme]?.length) fail(`could not read THEME_CONTRAST_SURFACES.${theme} from App.tsx`)
+for (const theme of THEMES) if (!surfaces[theme]?.length) fail(`could not read THEME_CONTRAST_SURFACES.${theme} from src/lib/appTheme.ts`)
 const accents = [...(/const ACCENTS = \[([^\]]+)\]/.exec(settings)?.[1] ?? '').matchAll(/#[\da-f]{6}/gi)].map((match) => match[0])
 if (accents.length < 5) fail('could not read the accent presets from SettingsModal.tsx')
 

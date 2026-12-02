@@ -1224,7 +1224,9 @@ class NotePageView(context: Context) : FrameLayout(context) {
                         }
                     if (bracket != null) {
                         writing = true
-                        editor.setText(bracket.text)
+                        // Only the changed range is replaced: a whole-note setText re-laid the note out, dropped the
+                        // preview styling and restarted the keyboard's composing text (A-51).
+                        replaceEditorText(next, bracket.text)
                         editor.setSelection(bracket.selectionStart, bracket.selectionEnd)
                         writing = false
                         closedBrackets.clear()
@@ -1240,7 +1242,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                             ?: (if (next.length == editBefore.length - 1) ch.fasrv.fanotes.desk.markdownBackspaceReplacement(editBefore, next) else null)
                         if (replacement != null) {
                             writing = true
-                            editor.setText(replacement.text)
+                            replaceEditorText(next, replacement.text)
                             editor.setSelection(replacement.cursor.coerceIn(0, replacement.text.length))
                             writing = false
                             closedBrackets.clear()
@@ -1263,7 +1265,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
                             val corrected = editor.spelling.autocorrectEdit(editBefore, next, changeStart, changeDeleted)
                             if (corrected != null) {
                                 writing = true
-                                editor.setText(corrected.text)
+                                replaceEditorText(next, corrected.text)
                                 editor.setSelection(corrected.cursor.coerceIn(0, corrected.text.length))
                                 writing = false
                                 val origin = editBefore
@@ -1710,7 +1712,16 @@ class NotePageView(context: Context) : FrameLayout(context) {
         )
     }
 
+    /** The note whose view is shown now; written out when the window goes away so a killed process keeps the view (A-70). */
+    private var cameraPath = ""
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) rememberCamera(cameraPath)
+    }
+
     fun restoreCamera(path: String, proportional: Boolean) {
+        cameraPath = path
         val entry = onRecallCamera(path) ?: return
         ink.restoreCamera(entry.zoom, entry.rotation, entry.centreX, entry.centreY, entry.pageWidth, proportional)
         val anchor = entry.anchor ?: return
@@ -1898,7 +1909,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
         latestStyle = style
         applyPenTool(tool, style)
         ink.fingerDraws = fingerDraws
-        ink.editorFontPx = metrics.fontSizePx.toFloat()
+        // The size is a CSS-like px value; the system font size setting scales it (A-55).
+        ink.editorFontPx = metrics.fontSizePx * context.resources.configuration.fontScale
         ink.editorLineHeight = metrics.lineHeight.toFloat()
         ink.contentWidthPx = metrics.contentWidthPx.toFloat()
         ink.readableLineLength = metrics.readableLineLength
@@ -1928,8 +1940,15 @@ class NotePageView(context: Context) : FrameLayout(context) {
                 )
             }
             pendingCursor = null
-            if (path != boundPath || shown != visible) editor.resetHistory()
+            if (path != boundPath || folded != boundFolds) {
+                // Another note, or folds that hide or show lines: the old steps no longer fit the text.
+                editor.resetHistory()
+            } else if (shown != visible) {
+                // A change made by the app (replace all, AI, a reload) is one undo step, not the end of the history (A-8).
+                editor.rememberChange(shown, visible, editor.selectionEnd.coerceAtLeast(0), selection.second)
+            }
             boundPath = path
+            boundFolds = folded
             writing = true
             batchingPreview = true
             try {
@@ -1975,6 +1994,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
     }
 
     private var textRevision = 0
+    private var boundFolds: Set<Int> = emptySet()
     private var typedText: String? = null
     private var typedTextRevision = -1
     private var toolSignature = ""
@@ -2845,8 +2865,9 @@ class NotePageView(context: Context) : FrameLayout(context) {
         fmt("table", "Tabelle", "table")
         icon("graduation-cap", "Lernblock einfügen") { onToolbarAction("study-insert") }
         tools.addView(penKit.divider())
-        icon("undo-2", "Rückgängig", canUndo) { onUndo() }
-        icon("redo-2", "Wiederholen", canRedo) { onRedo() }
+        // Keyboard mode: the buttons undo the typed text first (A-7); ink and marks follow once the text has no step.
+        icon("undo-2", "Rückgängig") { if (!editor.undoTyping()) onUndo() }
+        icon("redo-2", "Wiederholen") { if (!editor.redoTyping()) onRedo() }
     }
 
     private fun addPdfTools() {

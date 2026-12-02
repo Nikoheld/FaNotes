@@ -314,6 +314,17 @@ fun defaultNoteReadLimit(): Long {
 
 private const val PDF_SIDE_ROOT = ".fanotes/pdf-side"
 
+const val NOT_A_PDF_MESSAGE = "Die Datei ist kein gültiges PDF."
+
+/** A PDF starts with `%PDF` within its first kilobyte (readers accept a short junk header). */
+fun looksLikePdf(bytes: ByteArray): Boolean {
+    val limit = minOf(bytes.size, 1024) - 4
+    for (index in 0..limit) {
+        if (bytes[index] == 0x25.toByte() && bytes[index + 1] == 0x50.toByte() && bytes[index + 2] == 0x44.toByte() && bytes[index + 3] == 0x46.toByte()) return true
+    }
+    return false
+}
+
 class NoteStore(
     private val io: VaultIo,
     private val onSaved: (String) -> Unit = {},
@@ -816,6 +827,8 @@ class NoteStore(
     }
 
     fun importPdf(directory: String, fileName: String, bytes: ByteArray): String {
+        // A text, empty or cut-off file named .pdf would become a broken note that syncs to every device (A-42).
+        if (!looksLikePdf(bytes)) throw IllegalArgumentException(NOT_A_PDF_MESSAGE)
         val stem = safeNoteName(fileName.substringBeforeLast('.').ifBlank { "Document" })
         val folder = directory.trim('/')
         val path = if (folder.isEmpty()) "$stem.pdf" else "$folder/$stem.pdf"

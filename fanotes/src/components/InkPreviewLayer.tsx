@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { watchDevicePixelRatio } from '../lib/devicePixelRatio'
 import { createMarkerCoverage, drawInkStroke, type InkPaintStroke } from '../lib/inkStrokePaint'
 import { expandPackedStroke, frameBudgetOpen, INK_OPEN_ONE_PASS_POINTS, packedInkPoints } from '../lib/packedInk'
 import { readFunctionGraphStamp } from '../lib/functionGraph'
@@ -261,14 +262,13 @@ export function InkPreviewLayer({ load, smoothing, reloadKey, initial }: {
         paint()
       }, PREVIEW_ZOOM_SETTLE_MS)
     })
-    const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
-    media.addEventListener('change', repaint)
+    const stopDpr = watchDevicePixelRatio(repaint)
     canvas.addEventListener('contextrestored', repaint)
     return () => {
       alive = false
       if (settleTimer) window.clearTimeout(settleTimer)
       unsubscribeZoom?.()
-      media.removeEventListener('change', repaint)
+      stopDpr()
       canvas.removeEventListener('contextrestored', repaint)
     }
   }, [page, paperView, smoothing])

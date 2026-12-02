@@ -112,7 +112,12 @@ class WritingActivity : ComponentActivity() {
         setContentView(container)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             // The editor saves and then calls close(); a second press while it saves is ignored.
-            override fun handleOnBackPressed() { if (webGone) finish() else web.evaluateJavascript("window.dispatchEvent(new Event('fanotes-writing-close'))", null) }
+            // A page without the editor (the build has no bundle, the page failed to load) answers nothing: Back
+            // closes the writing mode then instead of doing nothing (B-12).
+            override fun handleOnBackPressed() {
+                if (webGone) return finish()
+                web.evaluateJavascript(CLOSE_REQUEST) { answer -> if (answer?.contains("sent") != true && !isFinishing) finish() }
+            }
         })
         if (savedInstanceState == null) web.loadUrl(startUrl(intent)) else web.restoreState(savedInstanceState)
     }
@@ -212,6 +217,9 @@ class WritingActivity : ComponentActivity() {
     companion object {
         private const val HOST = "writing.fanotes.local"
         private const val ORIGIN = "https://$HOST"
+        /** Back asks the editor to save and close; "none" when no editor listens (see WritingMode.tsx). */
+        private const val CLOSE_REQUEST =
+            "(function(){if(!window.fanotesWritingCloses)return 'none';window.dispatchEvent(new Event('fanotes-writing-close'));return 'sent'})()"
         private const val EXTRA_PATH = "path"
         private const val EXTRA_CREATE = "create"
         private const val EXTRA_IMPORT = "import"

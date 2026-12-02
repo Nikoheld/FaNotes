@@ -140,21 +140,47 @@ async function scanDirectory(root, directories, logical, depth, out, linkedFolde
   }
 }
 
-/** Linked folders of this vault: `{ 'Logical/Folder': [real directories] }`, validated as real directories. */
-async function linkedFolderMap(raw) {
-  const result = {}
+/**
+ * Linked folders of this vault. `map` is `{ 'Logical/Folder': [reachable real directories] }`. `offline` lists the
+ * linked folders with at least one location that is not reachable now (an unplugged drive, a network share that is
+ * down, a folder that was moved away). Their notes are not missing: nothing is restored into the vault folder in
+ * their place, and nothing from the server is written or removed there until every location is back. A file that
+ * was written beside an offline location would hide the real one, and once the drive returned the older copy on it
+ * would be uploaded over the newer version.
+ */
+async function linkedFolderState(raw) {
+  const map = {}
+  const offline = []
   for (const [folder, locations] of Object.entries(raw || {})) {
-    if (!Array.isArray(locations)) continue
+    if (!Array.isArray(locations) || !locations.length) continue
     const good = []
+    let unreachable = 0
     for (const location of locations) {
       try {
         const info = await fsp.lstat(location)
         if (info.isDirectory() && !info.isSymbolicLink()) good.push(location)
-      } catch { /* a linked location that is gone is skipped */ }
+        else unreachable += 1
+      } catch {
+        unreachable += 1
+      }
     }
-    if (good.length) result[folder] = good
+    if (good.length) map[folder] = good
+    if (unreachable) offline.push(folder)
   }
-  return result
+  return { map, offline }
+}
+
+async function linkedFolderMap(raw) {
+  return (await linkedFolderState(raw)).map
+}
+
+const underFolder = (folders, relativePath) => folders.find((folder) => relativePath === folder || relativePath.startsWith(`${folder}/`)) ?? null
+
+const unavailableError = (folder) => {
+  const error = new Error('Der verknüpfte Ordner dieser Datei ist gerade nicht erreichbar.')
+  error.code = 'EUNAVAILABLE'
+  error.folder = folder
+  return error
 }
 
 /**
@@ -227,8 +253,12 @@ async function atomicWriteBytes(target, bytes, mtimeMs) {
  * @param {import('electron').SafeStorage} deps.safeStorage
  * @param {(absolutePath: string) => Promise<void>} [deps.trashItem]
  * @param {() => Record<string, string[]>} [deps.folderLocations]  linked folders of the active vault (logical folder -> real folders)
+ * @param {(root: string, relativePath: string, operation: () => Promise<any>) => Promise<any>} [deps.serialize]
+ *   runs a sync write or removal in the app's per-note write queue, so it never interleaves with the user's own save
+ * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeReplace]
+ *   called before sync overwrites or removes an existing file (the app keeps a version-history snapshot of notes)
  */
-function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), platform = process.platform }) {
+function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
     if (typeof vaultId !== 'string' || !/^[a-f0-9]{16,64}$/u.test(vaultId)) throw new Error('Ungültige Vault-ID.')
@@ -285,10 +315,33 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
     }
   }
 
-  /** Vault path or linked-folder path to the real file. */
-  const locate = async (root, relativePath, options) => {
-    const linked = await resolveLinked(await linkedFolderMap(folderLocations(root)), relativePath, options)
+  /** Vault path or linked-folder path to the real file. `forChange`: refused inside a linked folder that is offline. */
+  const locate = async (root, relativePath, options = {}) => {
+    const { map, offline } = await linkedFolderState(folderLocations(root))
+    if (options.forChange) {
+      const folder = underFolder(offline, normalizeRelative(relativePath).join('/'))
+      if (folder) throw unavailableError(folder)
+    }
+    const linked = await resolveLinked(map, relativePath, options)
     return linked ?? resolveInside(root, relativePath, options)
+  }
+
+  /**
+   * Last resort for a removal when the desktop has no trash (network shares, some Linux setups): the file is moved
+   * under the user-data directory instead of being deleted, so a delete from another device can always be undone.
+   */
+  const keepRemoved = async (root, relativePath, target) => {
+    const stamp = new Date().toISOString().replace(/[:.]/gu, '-')
+    const destination = path.join(stateDirectory, 'removed', vaultIdOf(root), stamp, ...normalizeRelative(relativePath))
+    await fsp.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 })
+    try {
+      await renameWithRetry(target, destination)
+    } catch (error) {
+      if (error?.code !== 'EXDEV') throw error
+      await fsp.copyFile(target, destination, fs.constants.COPYFILE_EXCL)
+      await fsp.unlink(target)
+    }
+    return destination
   }
 
   const encryptionAvailable = () => {
@@ -315,6 +368,11 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
       await scanDirectory(root, [root], '', 0, out, await linkedFolderMap(folderLocations(root)))
       return out
     },
+    /** Linked folders that are offline now: what is missing under them is not gone, and nothing may be written there. */
+    async unavailable(expectedVaultId) {
+      const root = await currentRoot(expectedVaultId)
+      return (await linkedFolderState(folderLocations(root))).offline
+    },
     async read(relativePath, expectedVaultId) {
       const root = await currentRoot(expectedVaultId)
       const { target } = await locate(root, relativePath)
@@ -333,26 +391,34 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
       if (!(bytes instanceof Uint8Array)) throw new Error('Der Sync-Inhalt muss binär sein.')
       if (bytes.byteLength > MAX_FILE_BYTES) throw new Error('Die Datei ist zu groß für den Sync.')
       const root = await currentRoot(expectedVaultId)
-      const { target, relativePath: normalized } = await locate(root, relativePath, { allowMissing: true })
-      await atomicWriteBytes(target, bytes, Number(mtimeMs))
-      const info = await fsp.lstat(target)
-      return { path: normalized, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) }
+      const normalizedPath = normalizeRelative(relativePath).join('/')
+      return serialize(root, normalizedPath, async () => {
+        const { target, relativePath: normalized, exists } = await locate(root, relativePath, { allowMissing: true, forChange: true })
+        if (exists) await beforeReplace(root, normalized)
+        await atomicWriteBytes(target, bytes, Number(mtimeMs))
+        const info = await fsp.lstat(target)
+        return { path: normalized, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) }
+      })
     },
     async remove(relativePath, expectedVaultId) {
       const root = await currentRoot(expectedVaultId)
-      const { target, exists } = await locate(root, relativePath, { allowMissing: true })
-      if (!exists) return
-      const info = await fsp.lstat(target)
-      if (!info.isFile()) throw new Error('Nur Dateien können über den Sync entfernt werden.')
-      if (trashItem) {
-        try {
-          await trashItem(target)
-          return
-        } catch {
-          // No trash on this desktop: fall through to a plain unlink.
+      const normalizedPath = normalizeRelative(relativePath).join('/')
+      return serialize(root, normalizedPath, async () => {
+        const { target, exists } = await locate(root, relativePath, { allowMissing: true, forChange: true })
+        if (!exists) return
+        const info = await fsp.lstat(target)
+        if (!info.isFile()) throw new Error('Nur Dateien können über den Sync entfernt werden.')
+        await beforeReplace(root, normalizedPath)
+        if (trashItem) {
+          try {
+            await trashItem(target)
+            return
+          } catch {
+            // No trash on this desktop: the file is kept under the user-data directory instead.
+          }
         }
-      }
-      await fsp.unlink(target)
+        await keepRemoved(root, normalizedPath, target)
+      })
     },
     async readState(vaultId) {
       try {
@@ -424,6 +490,7 @@ const SYNC_CHANNELS = Object.freeze({
   read: 'fanotes:sync-read',
   write: 'fanotes:sync-write',
   remove: 'fanotes:sync-remove',
+  unavailable: 'fanotes:sync-unavailable',
   readState: 'fanotes:sync-read-state',
   writeState: 'fanotes:sync-write-state',
   readSecrets: 'fanotes:sync-read-secrets',
@@ -436,6 +503,7 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.read, (_event, relativePath, expectedVaultId) => host.read(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId))
   handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId) => host.remove(relativePath, expectedVaultId))
+  handle(SYNC_CHANNELS.unavailable, (_event, expectedVaultId) => host.unavailable(expectedVaultId))
   handle(SYNC_CHANNELS.readState, (_event, vaultId) => host.readState(vaultId))
   handle(SYNC_CHANNELS.writeState, (_event, vaultId, json) => host.writeState(vaultId, json))
   handle(SYNC_CHANNELS.readSecrets, (_event, slot) => host.readSecrets(slot))

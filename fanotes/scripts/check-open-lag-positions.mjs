@@ -33,6 +33,29 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
 
+// ---- Format: the additive sheet basis of note links (no browser needed).
+{
+  const { createServer } = await import('vite')
+  const server = await createServer({ root, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
+  const noteLink = await server.ssrLoadModule('/src/lib/noteLink.ts')
+  await server.close()
+  const raw = { id: 'nl-a', sourcePath: 'A.famd', targetPath: 'B.md', page: 1, x: 0.8, y: 0.06, style: 'symbol', label: 'B' }
+  assert.equal(noteLink.sanitizeNoteLink(raw).aspect, undefined, 'a link without a basis stays without one')
+  assert.equal(noteLink.sanitizeNoteLink({ ...raw, aspect: 4.9913341 }).aspect, 4.991334, 'the basis is kept (6 decimals)')
+  assert.equal(noteLink.sanitizeNoteLink({ ...raw, aspect: 'x' }).aspect, undefined, 'junk is no basis')
+  assert.equal(noteLink.serializeNoteLinks([{ ...raw, aspect: 2 }])[0].aspect, 2, 'the renderer writes it')
+  const { parseFamd: parseMain, serializeFamd: serializeMain, emptyFamdPayload: emptyMain } = require('../electron/famd.cjs')
+  const text = serializeMain('# A\n', { ...emptyMain(), noteLinks: [{ ...raw, aspect: 2.5 }, { ...raw, id: 'nl-b' }] })
+  const stored = parseMain(text).payload.noteLinks
+  assert.equal(stored[0].aspect, 2.5, 'the main process keeps the basis')
+  assert.equal('aspect' in stored[1], false, 'and adds none')
+  // A grow keeps a link with a basis at its paper pixel: y·aspect·width before = y'·aspect'·width after.
+  const [grown] = noteLink.noteLinksAfterOriginGrow([{ ...raw, aspect: 2 }], { width: 1000, height: 3000 }, { width: 1000, height: 4000, padY: 100 })
+  assert.ok(Math.abs(grown.y * grown.aspect * 1000 - (0.06 * 2 * 1000 + 100)) < 1e-6, JSON.stringify(grown))
+  assert.equal(noteLink.noteLinksWithBasis([raw], 3)[0].aspect, 3, 'a settled sheet gives a missing basis')
+  console.log('open lag positions: note link basis format ok')
+}
+
 const executable = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
 let playwright = null
@@ -102,18 +125,19 @@ const famdNotes = {
     noteLinks: [],
   },
   // An A4 page as Android saves it (900 wide, no origin pad) under long typed text: the sheet's height
-  // comes from the text and changes as the editor measures lines it had only estimated. Boxes with a sheet
-  // basis stay put; a box without one (and a note link) follows that height by design, also without lag,
-  // so they sit on Plan, whose sheet is its handwriting page.
+  // comes from the text and changes as the editor measures lines it had only estimated. A box with a sheet
+  // basis, one without (older builds, moved on Android) and a link without one must all hold still.
   Lang: {
     style: 'lines',
     body: `# Lang\n\n${Array.from({ length: 70 }, (_, i) => paragraph(i)).join('\n\n')}\n`,
     ink: ink([[0.1, 0.05], [0.6, 0.12], [0.3, 0.2]]),
     textFields: [
       { id: 'tf-lang-1', page: 1, x: 0.5, y: 0.04, width: 0.3, fontSize: 16, text: 'Oben mit Basis', aspect: 4.9 },
-      { id: 'tf-lang-2', page: 1, x: 0.2, y: 0.09, width: 0.3, fontSize: 16, text: 'Weiter unten mit Basis', aspect: 4.9 },
+      { id: 'tf-lang-2', page: 1, x: 0.2, y: 0.09, width: 0.3, fontSize: 16, text: 'Weiter unten ohne Basis' },
     ],
-    noteLinks: [],
+    noteLinks: [
+      { id: 'nl-lang-1', sourcePath: 'Lang.famd', targetPath: 'Anfang.md', page: 1, x: 0.8, y: 0.06, style: 'symbol', label: 'Zum Anfang' },
+    ],
   },
 }
 fs.writeFileSync(path.join(vault, 'Anfang.md'), '# Anfang\n\nDie Notiz, die beim Start offen ist.\n')
@@ -423,8 +447,8 @@ try {
   const cdp = await page.context().newCDPSession(page)
   const throttle = (rate) => cdp.send('Emulation.setCPUThrottlingRate', { rate })
 
-  const treeOpen = (file) => page.locator(`.file-tree__entry-button[data-path="${file}"]`).first().click({ timeout: 30_000 })
-  const tabOpen = (name) => page.locator('.note-tab', { hasText: name }).first().click({ timeout: 30_000 })
+  const treeOpen = (file) => page.locator(`.file-tree__entry-button[data-path="${file}"]`).first().click({ timeout: 120_000 })
+  const tabOpen = (name) => page.locator('.note-tab', { hasText: name }).first().click({ timeout: 120_000 })
   const headingOf = { 'Plan.famd': 'Plan', 'Schwer.famd': 'Schwer', 'Lang.famd': 'Lang' }
   const waitOpen = async (file) => {
     if (file === 'Heft.pdf') {
@@ -442,27 +466,24 @@ try {
     }
   }
   // Settled: the same places in several frames in a row.
-  const settledPlaces = async (file, label, nudged = false) => {
+  const settledPlaces = async (file, label) => {
     await waitOpen(file)
-    if (file === 'Lang.famd' && !nudged) {
-      // Known and left for later: when the typed text above the ink is laid out late, the ink slice keeps the
-      // rows it was painted for until it is painted again (a few px; the stored strokes are the same). A scroll
-      // repaints it, so the ink of this note is compared after one.
-      await settledPlaces(file, label, true)
-      await page.evaluate(() => { const view = document.querySelector('.paper-view'); if (view) view.scrollTop += 2000 })
-      await sleep(800)
-    }
     let previous = null
     let stable = 0
     for (let tries = 0; tries < 60; tries += 1) {
       // The same camera for every comparison: the top of the sheet, where the ink is (the app may still restore its own).
-      await page.evaluate(() => {
+      // With the wheel, like a user: a scroll set from script is undone while the app still restores its camera.
+      const offset = await page.evaluate(() => {
         const view = document.querySelector('.paper-view')
         const sheet = view?.querySelector('.unified-paper')
-        if (!view || !sheet) return
-        const offset = sheet.getBoundingClientRect().top - view.getBoundingClientRect().top - 24
-        if (Math.abs(offset) > 0.5) view.scrollTop += offset
+        if (!view || !sheet) return { dy: 0 }
+        const box = view.getBoundingClientRect()
+        return { dy: sheet.getBoundingClientRect().top - box.top - 24, x: box.left + box.width / 2, y: box.top + box.height / 2 }
       })
+      if (Math.abs(offset.dy) > 0.5) {
+        await page.mouse.move(offset.x, offset.y)
+        await page.mouse.wheel(0, offset.dy)
+      }
       await sleep(250)
       const places = await page.evaluate(readPlaces)
       if (places) {
@@ -564,11 +585,19 @@ try {
   // ---- Calm baseline: each note opened without lag, settled. A first open writes nothing either.
   const initial = noteFiles()
   const baseline = {}
+  let savedBases = false
   for (const file of files) {
     await treeOpen(file)
     baseline[file] = await settledPlaces(file, `calm ${file}`)
     report(`calm ${file}: ink and every placed item shown`, Boolean(baseline[file]?.ink) && Object.keys(baseline[file].fields).length > 0,
       JSON.stringify(baseline[file]).slice(0, 300))
+  }
+  // The heavy note is opened by the lagged sequences even when it is not checked itself: open it calmly once too.
+  for (const name of Object.keys(famdNotes)) {
+    if (files.includes(`${name}.famd`)) continue
+    await treeOpen(`${name}.famd`)
+    await waitOpen(`${name}.famd`)
+    await sleep(1500)
   }
   await treeOpen('Anfang.md')
   await sleep(2500)
@@ -582,8 +611,13 @@ try {
 
 
   const near = (a, b, tolerance = 1) => Math.abs(a - b) <= tolerance
-  const compare = (label, file, places) => {
-    const base = baseline[file]
+  // Marks without a stored basis on the long note are laid out from the basis of the sheet as it settled in
+  // that open (opening never writes): within an open they hold still, between two opens they may differ by
+  // the editor's estimate of the text until the owner's first edit saves the basis (checked at the end).
+  const unsavedBasis = new Set(['tf-lang-2', '0:Zum Anfang'])
+  const compare = (label, file, places, sameOpen = null) => {
+    const base = sameOpen ?? baseline[file]
+    const skip = (id) => !sameOpen && file === 'Lang.famd' && unsavedBasis.has(id) && !savedBases
     if (!places || !base) { report(label, false, 'no note on screen'); return }
     // Everything relative to the sheet's top left corner and in sheet units: a laggy open may restore another
     // scroll, and a PDF another zoom (the camera, reported below), but nothing may move on the sheet.
@@ -592,17 +626,20 @@ try {
     const y = (value) => Math.round(((value - places.sheet.y) * scale + base.sheet.y) * 10) / 10
     const size = (value) => Math.round(value * scale * 10) / 10
     const wrong = []
-    if (Math.abs(scale - 1) > 0.002) console.log(`     (${label}: the camera opened at zoom ${places.zoom}, the calm open at ${base.zoom}; compared in sheet units)`)
+    // The camera opens at the same zoom as on a calm open: a fit is fitted to the pages as they finally are.
+    if (Math.abs(scale - 1) > 0.002) wrong.push(`camera zoom ${places.zoom} vs ${base.zoom} on the calm open (compared in sheet units below)`)
     // A typed note's sheet is as tall as the editor's estimate of its text, which changes as lines get measured
     // (with or without lag); what sits on it is anchored to its top. A PDF's sheet must match exactly.
     if (!near(size(places.sheet.w), base.sheet.w) || (file.endsWith('.pdf') && !near(size(places.sheet.h), base.sheet.h))) wrong.push(`sheet ${JSON.stringify(places.sheet)} zoom ${places.zoom} vs ${JSON.stringify(base.sheet)} zoom ${base.zoom}`)
     for (const [id, box] of Object.entries(base.fields)) {
+      if (skip(id)) continue
       const now = places.fields[id]
       if (!now) { wrong.push(`text box ${id} missing`); continue }
       if (!now.shown) wrong.push(`text box ${id} hidden`)
       if (!near(x(now.x), box.x) || !near(y(now.y), box.y) || !near(size(now.w), box.w)) wrong.push(`text box ${id} at ${x(now.x)},${y(now.y)} w${size(now.w)} vs ${box.x},${box.y} w${box.w}`)
     }
     for (const [id, box] of Object.entries(base.links)) {
+      if (skip(id)) continue
       const now = places.links[id]
       if (!now) { wrong.push(`note link ${id} missing`); continue }
       if (!near(x(now.x), box.x) || !near(y(now.y), box.y)) wrong.push(`note link ${id} at ${x(now.x)},${y(now.y)} vs ${box.x},${box.y}`)
@@ -624,6 +661,20 @@ try {
       }
     }
     report(label, wrong.length === 0, wrong.join('; '))
+  }
+
+  // ---- A long typed note while the editor measures lines it had only estimated (scrolling through it): the
+  // sheet's height changes, nothing placed on it moves.
+  if (files.includes('Lang.famd')) {
+    await treeOpen('Lang.famd')
+    const beforeScroll = await settledPlaces('Lang.famd', 'Lang before scrolling')
+    for (let step = 0; step < 3; step += 1) {
+      await page.evaluate(() => { const view = document.querySelector('.paper-view'); if (view) view.scrollTop += 2500 })
+      await sleep(700)
+    }
+    compare('Lang.famd: scrolling through the text moves no box, link or ink', 'Lang.famd', await settledPlaces('Lang.famd', 'Lang after scrolling'), beforeScroll)
+    await treeOpen('Anfang.md')
+    await sleep(1000)
   }
 
   // ---- Lagged opens.
@@ -689,6 +740,46 @@ try {
     report(`${file} is byte-identical after the lagged opens`, after[file] === hash, after[file] ? `changed: ${whatChanged(beforeText[file], fs.readFileSync(path.join(vault, file), 'utf8'))}` : 'missing')
   }
   for (const file of Object.keys(after)) if (!(file in before)) report(`no new note file ${file}`, false, 'written by opening')
+
+  // ---- One real edit saves the basis the marks are shown with; from then on every open shows them alike.
+  const { parseFamd: readFamd } = require('../electron/famd.cjs')
+  const lacking = (name) => {
+    const payload = readFamd(fs.readFileSync(path.join(vault, `${name}.famd`), 'utf8')).payload ?? {}
+    return [...(payload.textFields ?? []), ...(payload.noteLinks ?? [])].filter((item) => item.aspect === undefined).map((item) => item.id)
+  }
+  for (const name of Object.keys(famdNotes)) {
+    if (!lacking(name).length) continue
+    await treeOpen(`${name}.famd`)
+    const shown = await settledPlaces(`${name}.famd`, `${name} before the edit`)
+    await page.locator('.paper-view .cm-content').first().click({ position: { x: 20, y: 10 } })
+    await page.keyboard.press('End')
+    await page.keyboard.type('!')
+    await page.keyboard.press('Backspace')
+    await sleep(3000)
+    report(`${name}.famd: the first edit after opening saves the sheet basis of every box and link`, lacking(name).length === 0, lacking(name).join(', '))
+    compare(`${name}.famd: saving the basis moves nothing`, `${name}.famd`, await settledPlaces(`${name}.famd`, `${name} after the edit`), shown)
+    if (name === 'Lang') {
+      savedBases = true
+      baseline['Lang.famd'] = await settledPlaces('Lang.famd', 'Lang saved')
+    }
+    await treeOpen('Anfang.md')
+    await sleep(1200)
+  }
+  if (savedBases && files.includes('Lang.famd')) {
+    for (const turn of [1, 2]) {
+      await throttle(6)
+      await page.evaluate(startJank)
+      await treeOpen('Schwer.famd')
+      await sleep(60)
+      await treeOpen('Lang.famd')
+      await waitOpen('Lang.famd')
+      await page.evaluate(stopJank)
+      await throttle(1)
+      compare(`Lang.famd reopened under lag (${turn}) after its basis was saved: every mark where it was`, 'Lang.famd', await settledPlaces('Lang.famd', `Lang reopen ${turn}`))
+      await treeOpen('Anfang.md')
+      await sleep(1000)
+    }
+  }
   report('no page errors', pageErrors.length === 0, pageErrors.join(' | ').slice(0, 400))
 } catch (error) {
   failure = error

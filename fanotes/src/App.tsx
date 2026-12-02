@@ -92,6 +92,8 @@ import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/Ma
 import type { WorksheetLayerHandle } from './components/WorksheetLayer'
 import { hasConnectedAiProvider } from './lib/aiProviderConnection'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
+import { watchDevicePixelRatio } from './lib/devicePixelRatio'
+import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
 import { clipboardImageFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
 import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
@@ -123,7 +125,8 @@ import { WorkRequestsClient } from './lib/workRequests'
 import { failedLabel, syncStatusLabel } from './lib/sync/status'
 import { SharePresence, type SharePeople } from './components/SharePresence'
 import type { SettingsSection } from './components/SettingsModal'
-import { desktopThemeUsable, useDesktopTheme } from './lib/desktopTheme'
+import { useDesktopTheme } from './lib/desktopTheme'
+import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
 import { ProfileOverviewPublisher } from './components/ProfileOverviewPublisher'
 import { createAddonFetchText, createAddonStoragePort } from './lib/addons/storagePort'
 import type { AddonPromptRequest } from './components/addons/AddonPromptDialog'
@@ -277,7 +280,7 @@ import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
 import { defaultSettingsForPlatform } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
-import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, type ShareTextField } from './lib/sync/share'
+import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
 import { legacyShareIdentity, shareIdentityFor, deviceUsernameOf, deviceUsernameProblem } from './lib/username'
 import { publicShareLive, ShareNameTakenError, type PublicShareBinding, type PublicShareIdentity } from './lib/collab/publicShareLive'
@@ -287,7 +290,7 @@ import { findRunningShare } from './lib/sync/shareUx'
 import { PaperStylePicker } from './components/PaperStylePicker'
 import { PaperView } from './components/PaperView'
 import { normalizePaperStyle } from './lib/paperStyles'
-import { clampPaperSquareMm, paperSheetPx, paperSquarePx } from './lib/paperSquare'
+import { clampPaperSquareMm } from './lib/paperSquare'
 import { clampSheetPlacement, measurePaperFrame, placementAround, markFreshSheetImage } from './lib/sheetImage'
 import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, type PaperViewStore } from './lib/paperView'
 import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
@@ -332,7 +335,7 @@ import { parseRecognitionBundle, serializeRecognitionBundle, emptyRecognitionBun
 import { polishRecognizedText } from './lib/recognitionPolish'
 import { sanitizeAddonStrokes, inkDocumentWithStrokes } from './lib/addonInk'
 import { sanitizeCalendarDocument, serializeCalendarMarkdown, emptyCalendarDocument, isMissingNoteError, loadCalendarMarkdown, CALENDAR_NOTE_PATH } from './lib/calendarModel'
-import { templatesToSeed, localizeTemplate, templatesFolderName, NOTE_TEMPLATES, type NoteProfileId } from './lib/noteTemplates'
+import { templatesToSeed, localizeTemplate, startNoteAfterOnboarding, templatesFolderName, NOTE_TEMPLATES, type NoteProfileId } from './lib/noteTemplates'
 import { backlinksFor } from './lib/backlinks'
 import { highlightPdfImportantMarks } from './lib/pdfImportantMarks'
 import { readPdfMarks, writePdfMarks, addPdfMark } from './lib/pdfTextMarks'
@@ -347,9 +350,9 @@ import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
 import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } from './i18n'
-import { bestContrastText, ensureReadableColor } from './lib/colorContrast'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
+import { isPrimaryModifier } from './lib/shortcutModifiers'
 import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
@@ -838,31 +841,8 @@ const filePaths = (entries: VaultEntry[]): Set<string> => {
 
 const formatDate = (pattern: string, date = new Date()) => formatNoteStamp(pattern, date)
 
-const hexRgb = (hex: string) => {
-  const value = hex.replace('#', '')
-  const full = value.length === 3 ? value.split('').map((part) => part + part).join('') : value
-  const parsed = Number.parseInt(full, 16)
-  if (!Number.isFinite(parsed)) return '42, 111, 151'
-  return `${(parsed >> 16) & 255}, ${(parsed >> 8) & 255}, ${parsed & 255}`
-}
-
-const effectiveTheme = (settings: AppSettings, systemDark: boolean, desktop?: DesktopThemeState | null) => {
-  if (settings.theme === 'hyprland') return desktopThemeUsable(desktop) ? 'hyprland' : (systemDark ? 'dark' : 'light')
-  return settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
-}
 const isLightTheme = (theme: string, desktop?: DesktopThemeState | null) =>
   theme === 'hyprland' ? Boolean(desktop && !desktop.dark) : LIGHT_THEMES.includes(theme)
-
-const THEME_CONTRAST_SURFACES: Record<string, string[]> = {
-  dark: ['#191919', '#202020', '#202020', '#2f2f2f', '#3a3a3a'],
-  light: ['#ffffff', '#f7f6f3', '#f7f6f3', '#ffffff', '#e3e2de'],
-  midnight: ['#17181b', '#1e1f23', '#1e1f23', '#2a2c31'],
-  forest: ['#171a18', '#1e221f', '#1e221f', '#2a2f2c'],
-  aurora: ['#18181c', '#1f1f24', '#1f1f24', '#2c2c33'],
-  sepia: ['#fbfaf7', '#f4f1ea', '#f4f1ea', '#fffdf8'],
-  snow: ['#eef5fc', '#dfecf8', '#e1edf8', '#fafdff'],
-  oled: ['#000000', '#000000', '#000000', '#000000'],
-}
 
 const saveExportFile = (filename: string, blob: Blob) => {
   const url = URL.createObjectURL(blob)
@@ -874,17 +854,6 @@ const saveExportFile = (filename: string, blob: Blob) => {
   anchor.click()
   anchor.remove()
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
-}
-
-const useSystemDark = () => {
-  const [dark, setDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true)
-  useEffect(() => {
-    const media = window.matchMedia('(prefers-color-scheme: dark)')
-    const update = () => setDark(media.matches)
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
-  return dark
 }
 
 /** Keystrokes closer together than this share one vault search request. */
@@ -1293,11 +1262,10 @@ export default function App({ startupBootstrap }: AppProps) {
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(container)
-    const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
-    media.addEventListener('change', measure)
+    const stopDpr = watchDevicePixelRatio(measure)
     return () => {
       observer.disconnect()
-      media.removeEventListener('change', measure)
+      stopDpr()
     }
   }, [splitLayout, splitPath])
 
@@ -1464,6 +1432,8 @@ export default function App({ startupBootstrap }: AppProps) {
   // The note whose handwriting read has come back (with or without ink). Until then its sheet has not taken
   // its page, so text boxes and note links wait instead of being laid out (and stamped) on the short sheet.
   const [inkReadPath, setInkReadPath] = useState<string | null>(null)
+  // The note whose ink board has put its saved page box on the sheet: before that the sheet is not the note's.
+  const [inkPagePath, setInkPagePath] = useState<string | null>(null)
   // Closures below read these instead of `drawingSession` / `noteDrawingSession`: a variable that any closure
   // captures lives in the render's context, and the stale contexts that memoized callbacks keep alive
   // would then hold every earlier session's whole drawing JSON (one copy per note open, for good).
@@ -1654,10 +1624,12 @@ export default function App({ startupBootstrap }: AppProps) {
         path,
       })
       setInkReadPath(path)
+      setInkPagePath(null)
       return
     }
     setDrawingSession({ ...overlaySessionAfterNoteSwitch(switched), path })
     setInkReadPath(null)
+    setInkPagePath(null)
 
     // Saved handwriting loads in both input modes; keyboard mode mounts it
     // inert and only when the note has ink (overlaySessionAfterInkReady).
@@ -2782,7 +2754,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const onboardingSync = treeSyncRef.current!
     let onboardingTicket = onboardingSync.begin()
     let initialTree = await window.fanotes.getTree()
-    let initialNote = firstNote(initialTree)
+    let initialNote = startNoteAfterOnboarding(initialTree, firstNote)
     if (!initialNote) {
       const created = await window.fanotes.createNote(undefined, translateUiText('Erste Notiz'))
       onboardingTicket = onboardingSync.begin()
@@ -4443,7 +4415,7 @@ export default function App({ startupBootstrap }: AppProps) {
     await removePlacedNoteLink(selected)
   }, [removePlacedNoteLink, selectedNoteLinkId])
 
-  const placeNoteLinkAt = useCallback(async (point: { page: number; x: number; y: number; side?: boolean }) => {
+  const placeNoteLinkAt = useCallback(async (point: { page: number; x: number; y: number; side?: boolean; aspect?: number }) => {
     const sourcePath = activePathRef.current
     if (!sourcePath) return
     const session = vaultSessionGenerationRef.current
@@ -4467,6 +4439,7 @@ export default function App({ startupBootstrap }: AppProps) {
         x: point.x,
         y: point.y,
         side: point.side,
+        aspect: point.aspect,
         style: noteLinkStyle,
       }, { targetPath: created.relativePath })
       await persistNoteLinks(sourcePath, [...noteLinksRef.current, link])
@@ -5483,6 +5456,13 @@ export default function App({ startupBootstrap }: AppProps) {
     })
     return () => { cancelled = true }
   }, [applySettings, bootstrap?.vaultPath, liveEnabled, settings.shareRecent, settings.profileUsername, settings.profileOwnerId, settings.deviceUsername, syncState.account?.username])
+
+  // Links made before owner keys get one: the server adopts it with the link's next upload or stop.
+  useEffect(() => {
+    const directory = parseShareDirectory(settings.shareRecent)
+    const keyed = withShareOwnerKeys(directory)
+    if (keyed !== directory) applySettings({ ...settingsRef.current, shareRecent: serializeShareDirectory(withShareOwnerKeys(parseShareDirectory(settingsRef.current.shareRecent))) })
+  }, [applySettings, settings.shareRecent])
 
   // Handwriting and text boxes of a live-bound note keep the share's own merge (the text is live).
   useEffect(() => {
@@ -6659,7 +6639,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const inkBoard = pdfSide.board ?? noteDrawingSession
   // Text boxes and note links of a typed note are laid out once its sheet has its handwriting page (a PDF
   // note's marks wait for its page boxes instead, see paperPagesSized).
-  const marksLayoutReady = isPdfActive || (activeTab !== null && activeTab !== undefined && inkReadPath === activeTab.path)
+  const marksLayoutReady = isPdfActive || (activeTab !== null && activeTab !== undefined && inkReadPath === activeTab.path
+    && (!noteDrawingSession.document || inkPagePath === activeTab.path))
   const marksWaitForInkPage = !isPdfActive && Boolean(noteDrawingSession.document)
   // A board mounts with the component itself once the module is loaded (the
   // open prepares it): the lazy wrapper suspends its first render for a turn
@@ -7420,10 +7401,11 @@ export default function App({ startupBootstrap }: AppProps) {
       { id: 'ui-zoom-reset', label: 'Oberfläche auf 100 % zurücksetzen', group: 'Ansicht', keywords: 'zoom zurücksetzen standard oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('reset') } },
     ] : []),
     { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Ctrl ,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
-    ...SETTINGS_DEEP_LINKS.filter((link) => !(isWeb && link.desktopOnly)).map((link) => ({ id: `settings-${link.target}`, label: link.label, detail: link.detail, group: 'Einstellungen', keywords: `einstellungen optionen ${link.keywords}`, icon: <Settings size={15} />, run: () => openSettings(link.section, link.target) })),
+    ...SETTINGS_DEEP_LINKS.filter((link) => !(isWeb && (link.desktopOnly || link.section === 'addons'))).map((link) => ({ id: `settings-${link.target}`, label: link.label, detail: link.detail, group: 'Einstellungen', keywords: `einstellungen optionen ${link.keywords}`, icon: <Settings size={15} />, run: () => openSettings(link.section, link.target) })),
     ...(syncApi && syncState.account ? [{ id: 'sync-now', label: 'Jetzt synchronisieren', detail: syncStatusLabel(syncState), group: 'FaNotes', keywords: 'sync synchronisieren cloud server geräte', icon: <Cloud size={15} />, run: () => { void syncEngine.syncNow('manual') } }] : []),
     ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Konto & Sync' : 'Anmelden & Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login profil benutzername username', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
-    { id: 'addon-store', label: 'Add-on-Store', detail: 'Add-ons aus GitHub entdecken, installieren und verwalten', group: 'FaNotes', keywords: 'addon add-on plugin erweiterung store extension', icon: <Puzzle size={15} />, run: () => setAddonStoreOpen(true) },
+    // Web build: add-ons cannot start under the /notes CSP (no blob: module imports), so the store stays desktop-only.
+    ...(isWeb ? [] : [{ id: 'addon-store', label: 'Add-on-Store', detail: 'Add-ons aus GitHub entdecken, installieren und verwalten', group: 'FaNotes', keywords: 'addon add-on plugin erweiterung store extension', icon: <Puzzle size={15} />, run: () => setAddonStoreOpen(true) }]),
     ...addonPaletteActions,
     { id: 'reveal', label: isWeb ? 'Notiz herunterladen' : 'Im Dateimanager zeigen', detail: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der geöffneten Notiz öffnen', group: 'Dateien', keywords: 'ordner explorer finder dateimanager download export', icon: isWeb ? <Download size={15} /> : <FolderOpen size={15} />, run: () => { if (activePath) void window.fanotes.revealInFolder(activePath) } },
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
@@ -7846,8 +7828,19 @@ export default function App({ startupBootstrap }: AppProps) {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      const mod = event.ctrlKey || event.metaKey
-      if (whatsNewOpenRef.current && mod && event.key.toLowerCase() !== 'q') return
+      // AltGr (Ctrl+Alt on Windows) types a character; it is never a shortcut.
+      const mod = isPrimaryModifier(event)
+      // Letters match the physical key on non-Latin layouts (Russian, Greek), where event.key is not a-z.
+      const letterKey = shortcutLetter(event)
+      // Behind a dialog (the palette switches its own modes), or in a plain text field, these shortcuts must not act on the note underneath.
+      if (mod && !event.altKey && (event.key === 'Tab' || event.key === ',' || letterKey === 'n' || letterKey === 'o' || letterKey === 'p' || letterKey === 'd')) {
+        const behindDialog = isModalOpen() && !document.querySelector('.palette-backdrop')
+        if (behindDialog || (!event.shiftKey && (letterKey === 'd' || letterKey === 'n') && isPlainTextField(event.target))) {
+          if (event.key === 'Tab') event.preventDefault()
+          return
+        }
+      }
+      if (whatsNewOpenRef.current && mod && letterKey !== 'q') return
       // The export dialog is pinned to its note: no tab or history switch while it is open.
       if (mod && event.key === 'Tab') { event.preventDefault(); if (!exportOpenRef.current) cycleTabs(event.shiftKey ? -1 : 1); return }
       if (event.altKey && !mod && !event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
@@ -7860,36 +7853,36 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!exportOpenRef.current) void navigateHistory(event.key === 'ArrowLeft' ? -1 : 1)
         return
       }
-      if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) {
+      if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key) && !isModalOpen()) {
         event.preventDefault()
         openTabByDigit(Number(event.key))
         return
       }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 't') {
+      if (mod && event.shiftKey && letterKey === 't') {
         event.preventDefault()
         void reopenClosedTab()
         return
       }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 'o') {
+      if (mod && !event.shiftKey && letterKey === 'o') {
         event.preventDefault()
         setPaletteMode('notes')
         setPaletteOpen(true)
         return
       }
-      if (mod && (event.key === '\\' || event.code === 'Backslash' || event.code === 'IntlBackslash')) {
+      if (mod && !event.altKey && (event.key === '\\' || event.code === 'Backslash' || event.code === 'IntlBackslash')) {
         event.preventDefault()
         if (event.shiftKey) void swapSplitPanes()
         else toggleSplit()
         return
       }
       // Closing tabs never acts behind an open dialog or from a field inside one.
-      if (mod && event.key.toLowerCase() === 'w' && !event.altKey && isModalOpen()) return
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'w') {
+      if (mod && letterKey === 'w' && !event.altKey && isModalOpen()) return
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'w') {
         event.preventDefault()
         void closeAllTabs()
         return
       }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 'w') {
+      if (mod && !event.shiftKey && letterKey === 'w') {
         event.preventDefault()
         const active = activePathRef.current
         if (!active) return
@@ -7900,21 +7893,21 @@ export default function App({ startupBootstrap }: AppProps) {
         void closeTab(active)
         return
       }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 's' && !event.defaultPrevented) {
+      if (mod && !event.shiftKey && letterKey === 's' && !event.defaultPrevented) {
         event.preventDefault()
         void saveCurrentWork()
         return
       }
-      if (mod && event.key.toLowerCase() === 'p') { event.preventDefault(); setPaletteMode('commands'); setPaletteOpen(true) }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'f') { event.preventDefault(); setSearchOpen(true) }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'a') { event.preventDefault(); openLmStudio() }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'g') { event.preventDefault(); openGlyphenWerk() }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') { event.preventDefault(); openWorkRequestsOrBugReport() }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); openWorksheetImport() }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); void createNote() }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') { event.preventDefault(); setQuickCaptureOpen(true) }
+      if (mod && letterKey === 'p') { event.preventDefault(); setPaletteMode('commands'); setPaletteOpen(true) }
+      if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); setSearchOpen(true) }
+      if (mod && event.shiftKey && letterKey === 'a') { event.preventDefault(); openLmStudio() }
+      if (mod && event.shiftKey && letterKey === 'g') { event.preventDefault(); openGlyphenWerk() }
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'b') { event.preventDefault(); openWorkRequestsOrBugReport() }
+      if (mod && event.shiftKey && letterKey === 'i') { event.preventDefault(); openWorksheetImport() }
+      if (mod && !event.shiftKey && letterKey === 'n') { event.preventDefault(); void createNote() }
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'n') { event.preventDefault(); setQuickCaptureOpen(true) }
       if (mod && event.key === ',') { event.preventDefault(); openSettings() }
-      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen() && !window.document.querySelector('section.cal')) {
+      if (mod && !event.shiftKey && !event.altKey && letterKey === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen() && !window.document.querySelector('section.cal')) {
         const target = event.target as HTMLElement | null
         // Editors, text fields, the ink canvas and the calendar (own undo history) keep their own undo; only a neutral focus restores the trash.
         if (!isTextEntryTarget(target) && !target?.closest('canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field')) {
@@ -7923,10 +7916,10 @@ export default function App({ startupBootstrap }: AppProps) {
           return
         }
       }
-      if (mod && !event.altKey && event.key === '/') { event.preventDefault(); setPaletteMode('shortcuts'); setPaletteOpen(true) }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'e') { event.preventDefault(); toggleFocusMode() }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'x') { event.preventDefault(); if (!exportOpenRef.current && !isModalOpen()) openExportDialog() }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd') {
+      if (mod && !event.altKey && event.key === '/' && !event.defaultPrevented) { event.preventDefault(); setPaletteMode('shortcuts'); setPaletteOpen(true) }
+      if (mod && event.shiftKey && letterKey === 'e') { event.preventDefault(); toggleFocusMode() }
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'x') { event.preventDefault(); if (!exportOpenRef.current && !isModalOpen()) openExportDialog() }
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'd') {
         const target = event.target as HTMLElement | null
         if (target?.closest('textarea, input, [contenteditable="true"]') && !target.closest('.cm-editor, .markdown-editor')) return
         event.preventDefault()
@@ -7942,8 +7935,8 @@ export default function App({ startupBootstrap }: AppProps) {
         else toast('Öffne zuerst eine Notiz.', 'info')
         return
       }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 'd') { event.preventDefault(); toggleDrawing() }
-      if (mod && event.key.toLowerCase() === 'q') { event.preventDefault(); window.fanotes.requestClose() }
+      if (mod && !event.shiftKey && letterKey === 'd' && !event.defaultPrevented) { event.preventDefault(); toggleDrawing() }
+      if (mod && letterKey === 'q') { event.preventDefault(); window.fanotes.requestClose() }
       if ((event.key === 'Delete' || event.key === 'Backspace') && selectedNoteLinkId) {
         const target = event.target as HTMLElement | null
         if (target?.closest('textarea, input, [contenteditable="true"], .cm-editor, .markdown-editor, .worksheet-textbox, .note-text-field')) return
@@ -7991,7 +7984,11 @@ export default function App({ startupBootstrap }: AppProps) {
       event.stopPropagation()
       void importImageBytes(file, at).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
     }
-    const onPaste = (event: ClipboardEvent) => placeImage(event.clipboardData, event, 'Bild konnte nicht eingefügt werden.')
+    // A dialog or a plain text field gets its own paste; the picture import only serves the note itself.
+    const onPaste = (event: ClipboardEvent) => {
+      if (isModalOpen() || isPlainTextField(event.target)) return
+      placeImage(event.clipboardData, event, 'Bild konnte nicht eingefügt werden.')
+    }
     const inTree = (event: Event) => event.target instanceof Element && Boolean(event.target.closest('.file-tree'))
     const onDrop = (event: DragEvent) => {
       // The tree turns dropped pictures into notes itself.
@@ -8010,11 +8007,29 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!done) toast('Der Link konnte nicht eingefügt werden.', 'error')
         return
       }
+      if (isModalOpen()) return
+      if (event.dataTransfer?.files?.length && !clipboardImageFile(event.dataTransfer)) {
+        // Not a picture: the drop must not navigate the window, and the tree is the place that imports files.
+        event.preventDefault()
+        event.stopPropagation()
+        toast('Zum Importieren zieh die Datei in den Dateibaum.', 'info')
+        return
+      }
       placeImage(event.dataTransfer, event, 'Bild konnte nicht abgelegt werden.', { x: event.clientX, y: event.clientY })
     }
     const onDragOver = (event: DragEvent) => {
       const types = [...(event.dataTransfer?.types ?? [])]
-      if (types.includes('Files')) event.preventDefault()
+      if (types.includes('Files')) {
+        if (inTree(event)) { event.preventDefault(); return }
+        // Only pictures can land in the note: show the no-drop cursor for everything else.
+        const items = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === 'file')
+        if (items.length > 0 && !items.some((item) => item.type.startsWith('image/'))) {
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
+          event.preventDefault()
+          return
+        }
+        event.preventDefault()
+      }
       else if (types.includes(FANOTES_DRAG_TYPE) && event.target instanceof Element && event.target.closest('.cm-editor')) event.preventDefault()
     }
     window.addEventListener('paste', onPaste, true)
@@ -8029,32 +8044,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const theme = effectiveTheme(settings, systemDark, desktopTheme)
   const desktopVars = theme === 'hyprland' ? desktopTheme?.vars ?? null : null
-  const cssVars = useMemo(() => {
-    const contrastSurface = THEME_CONTRAST_SURFACES[theme] ?? THEME_CONTRAST_SURFACES.dark
-    return {
-      '--accent': settings.accent,
-      '--accent-rgb': hexRgb(settings.accent),
-      '--accent-secondary': settings.accentSecondary,
-      '--accent-readable': ensureReadableColor(settings.accent, contrastSurface, 5),
-      '--accent-secondary-readable': ensureReadableColor(settings.accentSecondary, contrastSurface),
-      '--paper-accent-readable': ensureReadableColor(settings.accent, ['#ffffff', '#f7f7fa']),
-      '--paper-accent-secondary-readable': ensureReadableColor(settings.accentSecondary, ['#ffffff', '#f7f7fa']),
-      '--on-accent': bestContrastText(settings.accent),
-      '--sidebar-width': sidebarVisible ? `${settings.sidebarWidth}px` : '0px',
-      '--right-panel-width': `${settings.rightPanelWidth}px`,
-      '--content-width': settings.readableLineLength ? `${settings.contentWidth}px` : '100%',
-      '--editor-size': `${settings.editorFontSize}px`,
-      '--preview-size': `${settings.previewFontSize}px`,
-      '--line-height': String(settings.lineHeight),
-      '--ui-font': settings.uiFont,
-      '--editor-font': settings.editorFont,
-      ...(clampPaperSquareMm(settings.paperSquareMm) > 0
-        ? { '--paper-square-size': `${paperSquarePx(paperSheetPx(settings.contentWidth, settings.readableLineLength), clampPaperSquareMm(settings.paperSquareMm))}px` }
-        : {}),
-      // "Desktop (Hyprland)": the palette of the desktop replaces the accent and every colour token of the theme.
-      ...(desktopVars ?? {}),
-    } as React.CSSProperties
-  }, [settings, sidebarVisible, theme, desktopVars])
+  const cssVars = useMemo(() => appCssVars(settings, theme, desktopVars, sidebarVisible), [settings, sidebarVisible, theme, desktopVars])
 
   // Remembered for public/boot-theme.js so the next start paints the right background before React mounts.
   useEffect(() => {
@@ -8762,7 +8752,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   ) : (
                   <div className="editor-pane">
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} notePath={activeTab.path} onOpenLink={isWeb ? undefined : (href) => { void openHyperlink(href, activeTab.path) }} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} />
                     </SafeBoundary>
                   </div>
                   )}
@@ -8808,6 +8798,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         onNoteLinksExtent={remapPlacedNoteLinks}
                         textFields={noteTextFields}
                         onTextFieldsExtent={remapPlacedTextFields}
+                        onPageBoxApplied={() => setInkPagePath(activeTab.path)}
                         onInkActivity={handleInkActivity}
                         onTrainingChanged={handleTrainingChanged}
                         foreignErase={isPdfActive ? pdfMarkEraseHost : undefined}
@@ -8830,7 +8821,9 @@ export default function App({ startupBootstrap }: AppProps) {
                     sidePages={pdfSide.available ? pdfSide.shown : undefined}
                     layoutReady={marksLayoutReady}
                     inkPage={marksWaitForInkPage}
+                    noteKey={activeTab.path}
                     onPlace={(point) => void placeNoteLinkAt(point)}
+                    onBasis={remapPlacedNoteLinks}
                     onActivate={(link) => void followPlacedNoteLink(link)}
                     onSelect={(link) => {
                       setSelectedNoteLinkId(link.id)
@@ -8845,6 +8838,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     sidePages={pdfSide.available ? pdfSide.shown : undefined}
                     layoutReady={marksLayoutReady}
                     inkPage={marksWaitForInkPage}
+                    noteKey={activeTab.path}
                     focusId={textFieldFocusId}
                     onPlace={placeTextFieldAt}
                     onText={changeTextFieldText}
@@ -8855,7 +8849,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     onFocusHandled={clearTextFieldFocus}
                     onRemap={remapPlacedTextFields}
                     onSelectedChange={setSelectedTextFieldId}
-                    onOpenLink={isWeb ? undefined : (href) => { void openHyperlink(href, activeTab.path) }}
+                    onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }}
                   />
                   <StudyAnnotationLayer
                     path={activeTab.path}
@@ -8946,7 +8940,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           onEditActivity={(activity) => recordEditActivityFor(splitTab.path, activity)}
                           foldKey={headingFoldKey(headingFoldScopeRef.current, splitTab.path)}
                           notePath={splitTab.path}
-                          onOpenLink={isWeb ? undefined : (href) => { void openHyperlink(href, splitTab.path) }}
+                          onOpenLink={(href) => { void openHyperlink(href, splitTab.path) }}
                           settings={settings}
                           paperMode
                           readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path])}

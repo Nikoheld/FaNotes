@@ -100,8 +100,10 @@ fun planReminders(
         if (isHomeworkEventId(occurrence.eventId) || occurrence.title.startsWith("✓ ")) continue
         val clock = occurrence.start.format(CLOCK)
         val where = occurrence.location.trim().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
-        val text = if (config.calendarLeadMinutes > 0) "Beginnt um $clock (in ${config.calendarLeadMinutes} Min.)$where" else "Beginnt um $clock$where"
-        add("cal:${occurrence.key}", occurrence.start, occurrence.start.minus(lead), occurrence.title, text, ReminderKind.CALENDAR, occurrence.notePath)
+        // No "in N Min.": the text is built when the plan is made, so it would be wrong when the alarm fires late.
+        val text = "Beginnt um $clock$where"
+        // The start time is part of the id: an event moved later on the same day is a new reminder, not a fired one (B-30).
+        add("cal:${occurrence.key}T$clock", occurrence.start, occurrence.start.minus(lead), occurrence.title, text, ReminderKind.CALENDAR, occurrence.notePath)
     }
 
     if (config.homework) {
@@ -175,6 +177,15 @@ fun notificationAccess(sdk: Int, granted: Boolean, askedBefore: Boolean, shouldS
 /** Exact alarms need the "Alarms & reminders" access from Android 12; without it the alarms are inexact. */
 fun alarmMode(sdk: Int, canScheduleExact: Boolean): AlarmMode = if (sdk < 31 || canScheduleExact) AlarmMode.EXACT else AlarmMode.INEXACT
 
+/** What turning the reminder switch on does, given the notification access (B-10: never on without permission). */
+enum class ReminderSwitchAction { ASK_PERMISSION, OPEN_SETTINGS, ENABLE }
+
+fun reminderSwitchAction(sdk: Int, access: NotificationAccess): ReminderSwitchAction = when {
+    access == NotificationAccess.GRANTED -> ReminderSwitchAction.ENABLE
+    access == NotificationAccess.CAN_ASK && sdk >= 33 -> ReminderSwitchAction.ASK_PERMISSION
+    else -> ReminderSwitchAction.OPEN_SETTINGS
+}
+
 data class ReminderReadiness(
     val access: NotificationAccess,
     val mode: AlarmMode,
@@ -192,7 +203,8 @@ fun reminderReadiness(sdk: Int, access: NotificationAccess, canScheduleExact: Bo
         mode == AlarmMode.INEXACT -> "Erinnerungen kommen, können sich aber um einige Minuten verspäten. Mit „Genaue Alarme“ kommen sie pünktlich."
         else -> "Erinnerungen kommen pünktlich."
     }
-    return ReminderReadiness(access, mode, offerExactAlarmSwitch = sdk >= 31 && mode == AlarmMode.INEXACT, summary = summary)
+    return ReminderReadiness(access, mode, // Notifications come first: the exact-alarm button is offered only once they are allowed.
+        offerExactAlarmSwitch = sdk >= 31 && mode == AlarmMode.INEXACT && access == NotificationAccess.GRANTED, summary = summary)
 }
 
 /** Hash to the int an alarm's PendingIntent uses as request code. Stable across runs. */

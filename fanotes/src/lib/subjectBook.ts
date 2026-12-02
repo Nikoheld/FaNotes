@@ -294,3 +294,10 @@ export const subjectBookNotesTarget = (bookPath: unknown, otherPath: unknown) =>
   const other = otherPath.replace(/\\/gu, '/').replace(/^\/+/u, '').trim()
   return other === book || other === subjectBookCompanionPath(book)
 }
+
+/** The book path of a pop-out window (`index.html#subject-book=<path>`), or '' for the main window. */
+export const subjectBookPopoutPath = (hash: string) => {
+  const match = /^#subject-book=(.+)$/u.exec(hash)
+  if (!match) return ''
+  try { return decodeURIComponent(match[1]) } catch { return '' }
+}

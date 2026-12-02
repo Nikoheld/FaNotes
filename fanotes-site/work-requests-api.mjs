@@ -19,6 +19,7 @@ import { join, resolve } from 'node:path'
 import { scrubText } from './diagnostics-api.mjs'
 import { authenticateSyncRequest } from './sync-api.mjs'
 import { publicFailure } from './public-error.mjs'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 export const REQUESTS_MAX_BODY_BYTES = 3_600_000
 export const REQUESTS_MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024
@@ -28,6 +29,7 @@ export const REQUESTS_MAX_DESCRIPTION = 4_000
 export const REQUESTS_MAX_MESSAGE = 2_000
 export const REQUESTS_MAX_PROGRESS_TEXT = 300
 export const REQUESTS_MAX_TOTAL = 500
+export const REQUESTS_RETENTION_DAYS = Number(process.env.FANOTES_REQUESTS_RETENTION_DAYS || 90)
 export const REQUESTS_MAX_OPEN_PER_ACCOUNT = 20
 export const REQUESTS_MAX_EVENTS_PER_REQUEST = 5_000
 export const REQUESTS_CREATE_PER_HOUR = 10
@@ -76,6 +78,7 @@ export const createWorkRequestsStore = (directory, options = {}) => {
   const root = resolve(directory)
   const now = options.now ?? (() => Date.now())
   const autoApprove = Boolean(options.autoApprove)
+  const retentionMs = options.retentionMs ?? REQUESTS_RETENTION_DAYS * 86_400_000
   const bus = new EventEmitter()
   bus.setMaxListeners(0)
   const requestPath = (id) => join(root, 'requests', `${id}.json`)
@@ -144,7 +147,15 @@ export const createWorkRequestsStore = (directory, options = {}) => {
     async create(accountId, input) {
       await ensure()
       return locked(async () => {
-        const all = await loadAll()
+        let all = await loadAll()
+        // Finished requests are purged after the retention (with their events and attachments), so the store never fills up for good.
+        const stale = all.filter((item) => TERMINAL.has(item.status) && now() - (item.updatedAt ?? item.createdAt) > retentionMs)
+        for (const item of stale) {
+          await fs.rm(requestPath(item.id), { force: true })
+          await fs.rm(eventsPath(item.id), { force: true })
+          await fs.rm(join(root, 'attachments', item.id), { recursive: true, force: true })
+        }
+        if (stale.length) all = all.filter((item) => !stale.includes(item))
         if (all.length >= REQUESTS_MAX_TOTAL) fail(507, 'Speicher voll.')
         if (all.filter((item) => item.accountId === accountId && !TERMINAL.has(item.status)).length >= REQUESTS_MAX_OPEN_PER_ACCOUNT) fail(429, 'Es sind bereits zu viele Anfragen offen.')
         const id = `r${randomBytes(8).toString('hex')}`
@@ -271,10 +282,8 @@ const readJson = async (request) => {
     throw Object.assign(new Error('Ungültiges JSON.'), { status: 400 })
   }
 }
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+// Keyed per client, an IPv6 /64 as one (rate-limit.mjs).
+const clientAddress = (request) => rateClientKey(request)
 const view = (request) => {
   const { accountId, ...rest } = request
   return rest
@@ -314,12 +323,11 @@ export const createWorkRequestsHandler = (store, options = {}) => {
   const authenticate = options.authenticate ?? authenticateSyncRequest
   const now = options.now ?? (() => Date.now())
   const heartbeatMs = options.heartbeatMs ?? REQUESTS_HEARTBEAT_MS
-  const windows = new Map()
+  const windows = new RateWindows()
   const limit = (key, maximum, windowMs) => {
     const at = now()
     const current = windows.get(key)
     if (!current || current.until <= at) {
-      if (windows.size > 5_000) windows.clear()
       windows.set(key, { count: 1, until: at + windowMs })
       return true
     }

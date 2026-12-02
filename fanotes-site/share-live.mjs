@@ -1254,6 +1254,30 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
       await fs.rm(logPath(id), { force: true })
     },
 
+    /**
+     * Notes left the share (the owner's upload no longer lists them, or the share is no longer edited live): their
+     * documents and logged updates are deleted. `keepPaths` are the notes that stay. Caller holds the lock.
+     */
+    async dropNotes(id, keepPaths) {
+      const keep = new Set(keepPaths)
+      const cached = shares.get(id)
+      if (!cached || cached.unloaded) {
+        try { await fs.access(jsonPath(id)) } catch { try { await fs.access(logPath(id)) } catch { return } }
+      }
+      const state = await load(id)
+      if (state.stopped) return
+      let dropped = false
+      for (const [path, entry] of [...state.docs]) {
+        if (keep.has(path)) continue
+        entry.doc.destroy()
+        state.docs.delete(path)
+        dropped = true
+      }
+      for (const path of Object.keys(state.stored)) if (!keep.has(path)) { delete state.stored[path]; dropped = true }
+      for (const path of [...state.pendingLog.keys()]) if (!keep.has(path)) { state.pendingLog.delete(path); dropped = true }
+      if (dropped) await compactNow(state)
+    },
+
     /** People in the note right now, for the session poll of older clients. */
     presentNames(id) {
       const state = shares.get(id)

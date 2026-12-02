@@ -90,6 +90,8 @@ internal class InkColorPickerView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> dragging = if (event.y >= strip.top - 8 * density) 2 else 1
             MotionEvent.ACTION_CANCEL -> {
+                // A cancelled drag (a parent takes the gesture, a palm) counts as a lift: the previewed colour is applied (A-58).
+                if (dragging != 0) onColor(hex(), true)
                 dragging = 0
                 return true
             }

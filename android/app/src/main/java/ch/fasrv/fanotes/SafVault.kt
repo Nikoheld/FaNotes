@@ -81,12 +81,22 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
         WriteJournal.forDirectory(java.io.File(context.noBackupFilesDir, "vault-writes/$key"))
     }
 
+    /**
+     * Folders and files are made under one lock: the editor and the sync creating the same missing folder at once made
+     * the provider name the second one "x (1)", which no other client reads (A-71).
+     */
+    private val createLock = Any()
+    /** One writer per document at a time, so two writes never interleave truncate, write and verify (A-11). */
+    private val writeLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
     override fun write(path: String, bytes: ByteArray) {
         val normal = normalize(path)
-        val file = locate(normal, create = true) ?: error("Could not create $path")
-        journal.begin(normal, bytes, WriteJournal.Previous(file.length(), file.lastModified()))
-        writeVerified(file.uri, bytes, path)
-        journal.finish(normal)
+        synchronized(writeLocks.computeIfAbsent(normal) { Any() }) {
+            val file = locate(normal, create = true) ?: error("Could not create $path")
+            journal.begin(normal, bytes, WriteJournal.Previous(file.length(), file.lastModified()))
+            writeVerified(file.uri, bytes, path)
+            journal.finish(normal)
+        }
     }
 
     /**
@@ -202,7 +212,7 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
         if (!moved.renameTo(targetName)) error("Umbenennen ist fehlgeschlagen.")
     }
 
-    override fun mkdir(path: String) {
+    override fun mkdir(path: String) = synchronized(createLock) {
         var current = root
         for (part in normalize(path).split('/')) {
             val child = current.findFile(part)
@@ -231,7 +241,10 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
         return documents.walkFiles()
     }
 
-    private fun locate(path: String, create: Boolean): DocumentFile? {
+    private fun locate(path: String, create: Boolean): DocumentFile? =
+        if (create) synchronized(createLock) { walk(path, true) } else walk(path, false)
+
+    private fun walk(path: String, create: Boolean): DocumentFile? {
         var current = root
         val parts = path.split('/')
         for ((index, part) in parts.withIndex()) {

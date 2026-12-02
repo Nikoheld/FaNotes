@@ -7,7 +7,7 @@ This note is the compatibility contract for the tablet app. The desktop and web 
 | Piece | Path | Role |
 | --- | --- | --- |
 | JVM core | `android/core` | FAMD, ink, palm policy, vault files, sync crypto, sync engine. Unit-tested on the host JDK. |
-| App | `android/app` | Jetpack Compose shell, stylus surface, SAF vault, OkHttp transport, foreground sync. |
+| App | `android/app` | Jetpack Compose shell, stylus surface, SAF vault, OkHttp transport, WorkManager background sync. |
 | Desktop codec | `fanotes/src/lib/famd.ts`, `fanotes/electron/famd.cjs` | `fanotes-famd-v1` |
 | Ink | `fanotes/src/components/DrawingBoard.tsx`, `inkStrokePaint.ts`, `inkSampleMap.ts`, `paperGrow.ts` | Stroke document and pointer rules |
 | Sync | `fanotes/docs/SYNC.md`, `fanotes/src/lib/sync/*`, `fanotes-site/sync-api.mjs` | Account, crypto, change feed |
@@ -105,7 +105,7 @@ blob = 12-byte IV ‖ AES-GCM(plaintext), AAD = file id as UTF-8, 128-bit tag
 
 The cursor advances with `max(cursor, min(since, holdCursor))`. A path that is busy (the open note, its `.famd`, and its asset JSON while the editor is dirty) is deferred and holds the cursor at `revision - 1`, so a remote edit cannot pass a note that has not been saved yet.
 
-Local changes debounce for 2.5 s. A signed-in client also syncs every 60 s, and 30 s after an offline failure. A foreground data-sync service registers for the default network and calls `syncNow` when connectivity returns. GET and prelogin retry once. Mutations do not. HTTP 401 signs out and keeps the local files. HTTP 507 is logged and that file is skipped.
+Local changes debounce for 2.5 s. A signed-in client also syncs every 60 s, and 30 s after an offline failure. While the app is closed, a periodic WorkManager job (`SyncWork`, every 15 min, network required) runs one cycle; there is no foreground service. The job starts the engine from the stored session, stops itself when there is none, and WorkManager keeps it across reboots; sign-out cancels it. GET and prelogin retry once. Mutations do not. HTTP 401 signs out and keeps the local files. HTTP 507 is logged and that file is skipped.
 
 Conflicts match the desktop rule: the server copy wins the original path, and the local bytes are kept as `<stem> (Konflikt <device> <YYYY-MM-DD HH-MM>).<ext>` in local time, then uploaded. Markdown can also be merged by keeping the remote text and appending local paragraphs that are not already present (`markdownConflict.ts`); the engine's default for a byte conflict is the conflict copy, which is the same outcome as the desktop cycle.
 

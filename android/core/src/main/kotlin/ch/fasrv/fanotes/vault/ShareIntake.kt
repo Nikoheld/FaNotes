@@ -15,6 +15,23 @@ enum class IncomingKind { PDF, IMAGE, MARKDOWN, UNSUPPORTED }
 /** Largest file taken in. School PDFs are big, but a share must not exhaust the heap (`largeHeap` is ~512 MB). */
 const val INCOMING_MAX_BYTES = 160L * 1024 * 1024
 
+/** Text is decoded and copied several times on import, so a text file is capped far lower than a PDF (A-41). */
+const val INCOMING_MAX_TEXT_BYTES = 5L * 1024 * 1024
+
+/** A photo is decoded to a bitmap and re-encoded. */
+const val INCOMING_MAX_IMAGE_BYTES = 32L * 1024 * 1024
+
+/** All files of one share together: the import holds them in memory, so many big files must not add up past the heap. */
+const val INCOMING_MAX_TOTAL_BYTES = 200L * 1024 * 1024
+
+/** The size limit of one incoming file by kind. */
+fun incomingMaxBytes(kind: IncomingKind): Long = when (kind) {
+    IncomingKind.PDF -> INCOMING_MAX_BYTES
+    IncomingKind.IMAGE -> INCOMING_MAX_IMAGE_BYTES
+    IncomingKind.MARKDOWN -> INCOMING_MAX_TEXT_BYTES
+    IncomingKind.UNSUPPORTED -> INCOMING_MAX_TEXT_BYTES
+}
+
 /** At most this many files of one share are imported. */
 const val INCOMING_MAX_FILES = 20
 

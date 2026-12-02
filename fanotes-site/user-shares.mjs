@@ -21,6 +21,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { diskHasRoom } from './disk-guard.mjs'
 import { forgetLiveShare, getLive, getLiveRoom, listLiveRooms, postLive, putLiveRoom, resetLiveForTests, sweepLiveRoom } from './live-relay.mjs'
 
 const root = () => resolve(process.env.FANOTES_SYNC_DIR || '/var/lib/fanotes-sync')
@@ -33,16 +34,26 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u
 const MAX_FILE_BYTES = Number(process.env.FANOTES_SHARE_MAX_FILE_BYTES || 50 * 1024 * 1024)
 const MAX_SHARE_FILES = 3000
 const MAX_SHARE_BYTES = Number(process.env.FANOTES_SHARE_MAX_BYTES || 512 * 1024 * 1024)
+// All shares an account owns together (files of every party count for the owner). Data already above it stays and
+// can be read, replaced and deleted; only growth is refused.
+const maxAccountShareBytes = () => Number(process.env.FANOTES_SHARE_MAX_ACCOUNT_BYTES || 1024 * 1024 * 1024)
+// Uploads stream to a temporary file; these caps bound how many run at once (and so the temporary bytes).
+const MAX_UPLOADS_PER_ACCOUNT = 4
+const MAX_UPLOADS = 32
 const MAX_META_BYTES = 8 * 1024
 const MAX_OUTGOING = 200
 const MAX_PENDING_PER_RECIPIENT = 50
 const MAX_PER_PAIR = 100
-const MAX_STREAMS_PER_ACCOUNT = 4
+// A stream per signed-in device (sync allows 20 devices), plus a few for a second window or a reconnect.
+const MAX_STREAMS_PER_ACCOUNT = 24
+// A stream whose client stopped reading is closed once this much waits in its buffer.
+const MAX_STREAM_BACKLOG = 1024 * 1024
 // Idle streams carry one keep-alive comment every 30 s and nothing else.
 const HEARTBEAT_MS = 30_000
 const SESSION_CHECK_MS = 60_000
 
 const PERMISSIONS = new Set(['read', 'edit'])
+const DELETED_ACCOUNT_NAME = 'Gelöschtes Konto'
 const KINDS = new Set(['note', 'folder'])
 
 const nowIso = () => new Date().toISOString()
@@ -139,9 +150,11 @@ export const pushToAccount = (accountId, type, data = {}) => {
   if (!set) return 0
   const payload = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`
   let delivered = 0
-  for (const stream of set) {
+  for (const stream of [...set]) {
     try {
       stream.response.write(payload)
+      // A client that does not read its stream: the server would buffer every event for it.
+      if ((stream.response.writableLength ?? 0) > MAX_STREAM_BACKLOG) { closeStream(stream); continue }
       delivered += 1
     } catch {
       closeStream(stream)
@@ -187,7 +200,13 @@ const handleEvents = async ({ request, response, auth, deps }) => {
   deps.rateLimit(`share:events:${auth.account.id}`, 60, 60_000)
   const set = streams.get(auth.account.id) ?? new Set()
   streams.set(auth.account.id, set)
-  while (set.size >= MAX_STREAMS_PER_ACCOUNT) closeStream([...set][0])
+  // Room for every device (four streams used to evict each other in a loop once five devices were online). When
+  // full, an older stream of the same device goes first (most likely a dead connection), else the oldest.
+  while (set.size >= MAX_STREAMS_PER_ACCOUNT) {
+    const list = [...set]
+    closeStream(list.find((stream) => auth.deviceId && stream.deviceId === auth.deviceId) ?? list[0])
+  }
+  if (!streams.has(auth.account.id)) streams.set(auth.account.id, set)
   response.writeHead(200, {
     ...deps.baseHeaders(),
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -255,15 +274,50 @@ const parseShareId = (fail, raw) => {
   return raw
 }
 
-const bodyBuffer = async (request, limit, fail) => {
-  const chunks = []
+/** Streams the request body into `target` (a new file); returns its size. Nothing larger than `limit` is kept. */
+const bodyToFile = async (request, target, limit, fail) => {
   let size = 0
-  for await (const chunk of request) {
-    size += chunk.length
-    if (size > limit) fail(413, 'Die Datei ist zu groß für die Freigabe.')
-    chunks.push(chunk)
+  const handle = await fs.open(target, 'wx', 0o600)
+  try {
+    for await (const chunk of request) {
+      size += chunk.length
+      if (size > limit) fail(413, 'Die Datei ist zu groß für die Freigabe.')
+      await handle.write(chunk)
+    }
+  } finally {
+    await handle.close()
   }
-  return Buffer.concat(chunks)
+  return size
+}
+
+const uploads = { total: 0, byAccount: new Map() }
+
+const takeUploadSlot = (fail, accountId) => {
+  const mine = uploads.byAccount.get(accountId) ?? 0
+  if (mine >= MAX_UPLOADS_PER_ACCOUNT || uploads.total >= MAX_UPLOADS) fail(429, 'Zu viele Anfragen. Bitte später erneut versuchen.')
+  uploads.byAccount.set(accountId, mine + 1)
+  uploads.total += 1
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    uploads.total -= 1
+    const left = (uploads.byAccount.get(accountId) ?? 1) - 1
+    if (left > 0) uploads.byAccount.set(accountId, left)
+    else uploads.byAccount.delete(accountId)
+  }
+}
+
+const liveBytes = (table) => Object.values(table.entries).reduce((sum, entry) => sum + (entry.deleted ? 0 : Number(entry.size) || 0), 0)
+
+/** Bytes of every share the account owns (the files of all parties). */
+const ownedShareBytes = async (ownerId) => {
+  let total = 0
+  for (const item of (await load()).shares.values()) {
+    if (item.ownerId !== ownerId || item.status === 'revoked') continue
+    total += liveBytes(await tableFor(item))
+  }
+  return total
 }
 
 // ── Handlers ────────────────────────────────────────────────────────────────
@@ -423,9 +477,11 @@ const respond = async ({ auth, deps, id }) => {
       }
       return { share, change: 'accepted' }
     }
-    share.status = share.status === 'accepted' ? 'left' : 'declined'
+    const leaving = share.status === 'accepted'
+    share.status = leaving ? 'left' : 'declined'
     touch(share)
     await saveShare(share)
+    if (leaving && !block) await forgetTrust(share)
     const changed = [share]
     if (block) {
       if (!prefs.blocked.includes(share.ownerId)) prefs.blocked.push(share.ownerId)
@@ -445,6 +501,17 @@ const respond = async ({ auth, deps, id }) => {
   })
   for (const item of result.changed ?? [result.share]) notifyBoth(item, result.change)
   deps.sendJson(200, { share: recipientView(result.share) })
+}
+
+/**
+ * The recipient left an accepted share: the owner's later shares need approval again (being trusted came from
+ * accepting). Caller holds the index lock.
+ */
+const forgetTrust = async (share) => {
+  const prefs = await prefsFor(share.recipientId)
+  if (!prefs.trusted.includes(share.ownerId)) return
+  prefs.trusted = prefs.trusted.filter((entry) => entry !== share.ownerId)
+  await savePrefs(share.recipientId, prefs)
 }
 
 const updateShare = async ({ auth, deps, id }) => {
@@ -476,9 +543,11 @@ const removeShare = async ({ auth, deps, id }) => {
       return { share, change: 'revoked' }
     }
     if (!RECIPIENT_VISIBLE.has(share.status)) deps.fail(404, 'Diese Freigabe gibt es nicht.')
-    share.status = share.status === 'accepted' ? 'left' : 'declined'
+    const leaving = share.status === 'accepted'
+    share.status = leaving ? 'left' : 'declined'
     touch(share)
     await saveShare(share)
+    if (leaving) await forgetTrust(share)
     return { share, change: share.status }
   })
   notifyBoth(result.share, result.change)
@@ -586,28 +655,41 @@ const putFile = async ({ auth, deps, id, fileId, request }) => {
   if (typeof sha !== 'string' || !/^[a-f0-9]{64}$/u.test(sha)) fail(400, 'Die Prüfsumme der Datei fehlt.')
   const declared = Number(request.headers['content-length'])
   if (Number.isFinite(declared) && declared > MAX_FILE_BYTES) fail(413, 'Die Datei ist zu groß für die Freigabe.')
-  const blob = await bodyBuffer(request, MAX_FILE_BYTES, fail)
-  if (blob.length < 28) fail(400, 'Der verschlüsselte Inhalt ist ungültig.')
-  const result = await withLock(`share:${id}`, async () => {
-    const { share } = await authorize(deps, auth, id, true)
-    const table = await tableFor(share)
-    const current = table.entries[fileId]
-    const currentRevision = current?.revision ?? 0
-    if (currentRevision !== base) return { conflict: publicEntry(fileId, current ?? { revision: 0, size: 0, seq: 0 }) }
-    const live = Object.values(table.entries).filter((entry) => !entry.deleted)
-    if (!current && live.length >= MAX_SHARE_FILES) fail(413, 'Diese Freigabe enthält zu viele Dateien.')
-    const used = live.reduce((sum, entry) => sum + entry.size, 0) - (current && !current.deleted ? current.size : 0)
-    if (used + blob.length > MAX_SHARE_BYTES) fail(413, 'Diese Freigabe ist zu groß.')
-    await fs.mkdir(join(sharesDir(), share.id, 'blobs'), { recursive: true, mode: 0o700 })
-    const target = blobPath(share.id, fileId)
-    const temporary = `${target}.${hex(6)}.tmp`
-    await fs.writeFile(temporary, blob, { mode: 0o600 })
-    await fs.rename(temporary, target)
-    table.rev += 1
-    table.entries[fileId] = { revision: currentRevision + 1, size: blob.length, sha256: sha, meta, deleted: false, updatedAt: nowIso(), seq: table.rev, by: auth.account.id }
-    await saveTable(share, table)
-    return { share, revision: currentRevision + 1, rev: table.rev }
-  })
+  // Cheap checks first: the share exists and this account may write to it before a byte of the body is read.
+  const { share: known } = await authorize(deps, auth, id, true)
+  if (!await diskHasRoom(sharesDir(), Number.isFinite(declared) ? declared : 0)) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.')
+  const release = takeUploadSlot(fail, auth.account.id)
+  const blobs = join(sharesDir(), known.id, 'blobs')
+  const temporary = join(blobs, `${fileId}.${hex(6)}.upload`)
+  let result
+  try {
+    await fs.mkdir(blobs, { recursive: true, mode: 0o700 })
+    const size = await bodyToFile(request, temporary, MAX_FILE_BYTES, fail)
+    if (size < 28) fail(400, 'Der verschlüsselte Inhalt ist ungültig.')
+    result = await withLock(`share:${id}`, async () => {
+      // Permission is checked again inside the lock: a revoke or a downgrade during the upload wins.
+      const { share } = await authorize(deps, auth, id, true)
+      const table = await tableFor(share)
+      const current = table.entries[fileId]
+      const currentRevision = current?.revision ?? 0
+      if (currentRevision !== base) return { conflict: publicEntry(fileId, current ?? { revision: 0, size: 0, seq: 0 }) }
+      const live = Object.values(table.entries).filter((entry) => !entry.deleted)
+      if (!current && live.length >= MAX_SHARE_FILES) fail(413, 'Diese Freigabe enthält zu viele Dateien.')
+      const replaced = current && !current.deleted ? current.size : 0
+      const used = live.reduce((sum, entry) => sum + entry.size, 0) - replaced
+      if (used + size > MAX_SHARE_BYTES) fail(413, 'Diese Freigabe ist zu groß.')
+      const growth = size - replaced
+      if (growth > 0 && await ownedShareBytes(share.ownerId) + growth > maxAccountShareBytes()) fail(413, 'Die Freigaben dieses Kontos sind zu groß.')
+      await fs.rename(temporary, blobPath(share.id, fileId))
+      table.rev += 1
+      table.entries[fileId] = { revision: currentRevision + 1, size, sha256: sha, meta, deleted: false, updatedAt: nowIso(), seq: table.rev, by: auth.account.id }
+      await saveTable(share, table)
+      return { share, revision: currentRevision + 1, rev: table.rev }
+    })
+  } finally {
+    release()
+    await fs.rm(temporary, { force: true }).catch(() => {})
+  }
   if (result.conflict) {
     deps.sendJson(409, { error: 'Die Datei wurde inzwischen geändert.', entry: result.conflict })
     return
@@ -714,7 +796,10 @@ export const removeAccountShares = async (accountId) => {
         await destroyShare(share)
         events.push([share.recipientId, share, 'revoked'])
       } else if (share.recipientId === accountId) {
+        // The owner's list keeps the share as left, without the deleted account's name or id.
         share.status = 'left'
+        share.recipientName = DELETED_ACCOUNT_NAME
+        delete share.recipientId
         touch(share)
         await saveShare(share)
         events.push([share.ownerId, share, 'left'])

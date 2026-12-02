@@ -454,8 +454,8 @@ private fun expandOccurrences(document: CalendarDocument, rangeStart: ZonedDateT
         val until = event.recurrenceUntil?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         val untilEnd = until?.plusDays(1)?.atStartOfDay(zone)
         val skipped = event.exceptionDates.toSet()
-        var step = 0
-        var cursor = bounds.first
+        var step = calendarFirstStep(bounds.first.toLocalDateTime(), rangeStart.toLocalDateTime(), duration, event.recurrence)
+        var cursor = nextInstance(bounds.first, step, event.recurrence)
         var guard = 0
         while (cursor.isBefore(rangeEnd) && guard < 500) {
             if (untilEnd != null && !cursor.isBefore(untilEnd)) break

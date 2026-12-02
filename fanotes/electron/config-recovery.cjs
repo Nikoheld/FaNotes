@@ -17,4 +17,12 @@ async function preserveUnreadableConfig(file, now = Date.now()) {
   }
 }
 
-module.exports = { preserveUnreadableConfig }
+/**
+ * A file-system error (locked by a virus scanner or a backup tool, no access, I/O) is not a damaged config: its
+ * content may be fine, so it must never be replaced by defaults. Damage is a parse or shape error (no error code).
+ */
+function isTransientConfigReadError(error) {
+  return typeof error?.code === 'string' && error.code !== 'ENOENT'
+}
+
+module.exports = { isTransientConfigReadError, preserveUnreadableConfig }

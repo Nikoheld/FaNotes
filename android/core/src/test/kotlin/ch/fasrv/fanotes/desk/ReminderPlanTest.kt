@@ -31,10 +31,10 @@ class ReminderPlanTest {
             ),
         )
         val plan = planReminders(calendar, HomeworkDocument(emptyList()), at(2026, 10, 14, 12), on)
-        assertEquals(listOf("cal:lesson@2026-10-14"), plan.map { it.id })
+        assertEquals(listOf("cal:lesson@2026-10-14T16:00"), plan.map { it.id })
         assertEquals(at(2026, 10, 14, 15, 45).toInstant().toEpochMilli(), plan[0].triggerAtMs)
         assertEquals("Mathe", plan[0].title)
-        assertEquals("Beginnt um 16:00 (in 15 Min.)", plan[0].text)
+        assertEquals("Beginnt um 16:00", plan[0].text)
     }
 
     @Test
@@ -65,7 +65,7 @@ class ReminderPlanTest {
         val calendar = emptyCalendar().copy(events = listOf(event("daily", "2026-10-10T07:30", "2026-10-10T08:00", "Frühstück", recurrence = "daily")))
         val plan = planReminders(calendar, HomeworkDocument(emptyList()), at(2026, 10, 14, 12), on)
         assertEquals(7, plan.size)
-        assertEquals("cal:daily@2026-10-15", plan.first().id)
+        assertEquals("cal:daily@2026-10-15T07:30", plan.first().id)
         assertEquals(plan.map { it.triggerAtMs }.sorted(), plan.map { it.triggerAtMs })
     }
 
@@ -157,5 +157,37 @@ class ReminderPlanTest {
         assertEquals(reminderRequestCode("cal:a@2026-10-14"), reminderRequestCode("cal:a@2026-10-14"))
         assertTrue(reminderRequestCode("hw:t1@2026-10-16") >= 0)
         assertTrue(reminderRequestCode("a") != reminderRequestCode("b"))
+    }
+
+    @Test
+    fun aDailyEventThatStartedYearsAgoStillRemindsToday() {
+        // B-15: the loop used to count 500 repeats from the original start and never reached today.
+        val calendar = emptyCalendar().copy(events = listOf(event("old", "2022-01-03T16:00", "2022-01-03T17:00", "Training", recurrence = "daily")))
+        val plan = planReminders(calendar, HomeworkDocument(emptyList()), at(2026, 10, 14, 12), on)
+        assertEquals(listOf("cal:old@2026-10-14T16:00"), plan.take(1).map { it.id })
+        val weekly = emptyCalendar().copy(events = listOf(event("w", "2008-01-02T16:00", "2008-01-02T17:00", recurrence = "weekly")))
+        assertEquals(1, planReminders(weekly, HomeworkDocument(emptyList()), at(2026, 10, 14, 12), on).count { it.id.startsWith("cal:w@2026-10-14") })
+        val monthly = emptyCalendar().copy(events = listOf(event("m", "2001-01-15T16:00", "2001-01-15T17:00", recurrence = "monthly")))
+        assertTrue(planReminders(monthly, HomeworkDocument(emptyList()), at(2026, 10, 14, 12), on).isNotEmpty())
+    }
+
+    @Test
+    fun anEventMovedLaterOnTheSameDayGetsANewReminderId() {
+        val early = emptyCalendar().copy(events = listOf(event("e", "2026-10-14T16:00", "2026-10-14T17:00")))
+        val late = emptyCalendar().copy(events = listOf(event("e", "2026-10-14T18:00", "2026-10-14T19:00")))
+        val now = at(2026, 10, 14, 12)
+        val a = planReminders(early, HomeworkDocument(emptyList()), now, on).single().id
+        val b = planReminders(late, HomeworkDocument(emptyList()), now, on).single().id
+        assertTrue(a != b, "$a vs $b")
+    }
+
+    @Test
+    fun theSwitchNeverTurnsOnWithoutNotificationPermission() {
+        assertEquals(ReminderSwitchAction.ENABLE, reminderSwitchAction(34, NotificationAccess.GRANTED))
+        assertEquals(ReminderSwitchAction.ASK_PERMISSION, reminderSwitchAction(34, NotificationAccess.CAN_ASK))
+        assertEquals(ReminderSwitchAction.OPEN_SETTINGS, reminderSwitchAction(34, NotificationAccess.NEEDS_SETTINGS))
+        assertEquals(ReminderSwitchAction.OPEN_SETTINGS, reminderSwitchAction(30, NotificationAccess.NEEDS_SETTINGS))
+        // Allow notifications before alarms: the exact-alarm button waits for the permission.
+        assertTrue(!reminderReadiness(34, NotificationAccess.NEEDS_SETTINGS, false).offerExactAlarmSwitch)
     }
 }

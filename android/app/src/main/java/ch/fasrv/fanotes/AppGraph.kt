@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.security.MessageDigest
 
-class FaNotesApplication : Application() {
+open class FaNotesApplication : Application() {
     lateinit var graph: AppGraph
         private set
 
@@ -31,6 +31,11 @@ class FaNotesApplication : Application() {
      */
     val englishCatalog = java.util.concurrent.FutureTask { ch.fasrv.fanotes.desk.loadEnglishCatalogResource() }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::graph.isInitialized) graph.trimMemory(level)
+    }
+
     override fun onCreate() {
         super.onCreate()
         Thread(englishCatalog, "english-catalog").start()
@@ -39,6 +44,13 @@ class FaNotesApplication : Application() {
         graph.installDiagnosticsHook()
         graph.reminders.ensureChannel()
         graph.reminders.onSystemChange()
+        graph.scope.launch(Dispatchers.IO) {
+            // A process killed during an import leaves its unpacked archive and tool logs behind (A-78).
+            val now = System.currentTimeMillis()
+            runCatching {
+                cacheDir.listFiles()?.filter { ch.fasrv.fanotes.desk.isStaleImportTemp(it.name, now - it.lastModified()) }?.forEach { it.deleteRecursively() }
+            }
+        }
         graph.scope.launch {
             // The search index and the public overview wait until the first screen is up.
             delay(8_000)
@@ -46,17 +58,34 @@ class FaNotesApplication : Application() {
             graph.shares.refreshPublicOverview()
         }
         if (Build.VERSION.SDK_INT >= 26) {
-            val manager = getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(
-                NotificationChannel(SYNC_CHANNEL, "Sync", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "Keeps the FaNotes vault in sync"
-                },
-            )
+            // The always-on sync service is gone (B-6): drop its channel from the system settings.
+            getSystemService(NotificationManager::class.java).deleteNotificationChannel(LEGACY_SYNC_CHANNEL)
         }
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityStarted(activity: android.app.Activity) {
+                // The app came to the front: a background job may have paused the automatic timer.
+                if (startedActivities.getAndIncrement() == 0) graph.engine.resumeAutomaticSyncIfPaused()
+            }
+
+            override fun onActivityStopped(activity: android.app.Activity) {
+                startedActivities.decrementAndGet()
+            }
+
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
+            override fun onActivityResumed(activity: android.app.Activity) = Unit
+            override fun onActivityPaused(activity: android.app.Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) = Unit
+            override fun onActivityDestroyed(activity: android.app.Activity) = Unit
+        })
     }
 
+    private val startedActivities = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** True while any screen of the app is started (visible). */
+    val appVisible: Boolean get() = startedActivities.get() > 0
+
     companion object {
-        const val SYNC_CHANNEL = "fanotes-sync"
+        const val LEGACY_SYNC_CHANNEL = "fanotes-sync"
     }
 }
 
@@ -132,7 +161,18 @@ class AppGraph(context: Context) {
 
     /** Handwriting recognition (work package 4): the on-demand ink model and the desktop recognizers. */
     val inkModels by lazy { InkModelStore(appContext, scope).also { it.refresh() } }
-    val inkRecognizer by lazy { WebInkRecognizer(appContext, inkModels, OnnxInkModel { inkModels.modelFile() }) }
+    private val inkRecognizerLazy = lazy { WebInkRecognizer(appContext, inkModels, OnnxInkModel { inkModels.modelFile() }) }
+    val inkRecognizer by inkRecognizerLazy
+
+    /**
+     * The system asks for memory back (B-22). Once the app is in the background list, or the device is critically low,
+     * the recognizer page and its model session go; the next recognition loads them again.
+     */
+    fun trimMemory(level: Int) {
+        val backgrounded = level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        val critical = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        if ((backgrounded || critical) && inkRecognizerLazy.isInitialized()) runCatching { inkRecognizer.destroy() }
+    }
 
     private fun touchesReminderFiles(paths: Collection<String>) = paths.any {
         it.startsWith("Kalender.") || it.startsWith("Hausaufgaben.")
@@ -154,6 +194,9 @@ class AppGraph(context: Context) {
     var store: NoteStore = NoteStore(vault, ::noteSaved)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
+    /** A folder was chosen, but its permission is gone (revoked, provider data cleared): the tablet vault stands in. */
+    var vaultPermissionLost: Boolean = false
+        private set
     /** Paths the sync leaves alone, per owner; owners never clear each other's (see BusyPaths). */
     val busy = ch.fasrv.fanotes.sync.BusyPaths()
     /** Edits the vault refused (a note past what a note file holds), kept in app storage (see NoteRecovery). */
@@ -178,6 +221,9 @@ class AppGraph(context: Context) {
                 store = NoteStore(vault, ::noteSaved)
                 vaultId = fingerprint(savedUri)
                 initialVaultLabel = "Ausgewählter Ordner"
+            } else {
+                // The stored folder stays remembered; the user is told to choose it again (B-17).
+                vaultPermissionLost = true
             }
         }
         engine = SyncEngine(
@@ -206,6 +252,12 @@ class AppGraph(context: Context) {
         engine.attach(host())
         handwritingLearning.attach()
         docIndex.changed()
+        replanRemindersForNewVault()
+    }
+
+    /** The alarms of the vault just left must not fire, and the new vault's events get planned now (B-14). */
+    private fun replanRemindersForNewVault() {
+        if (reminders.settings.value.enabled) reminders.requestReplan(0)
     }
 
     fun useSaf(io: VaultIo, id: String) {
@@ -215,6 +267,7 @@ class AppGraph(context: Context) {
         engine.attach(host())
         handwritingLearning.attach()
         docIndex.changed()
+        replanRemindersForNewVault()
     }
 
     /**
@@ -230,6 +283,16 @@ class AppGraph(context: Context) {
 
     fun savedTree(): String? = prefs.getString("vault-uri", null)
 
+    /** Gives back the lasting permission of a folder that is no longer the vault, so grants do not pile up. */
+    fun releaseTree(uri: String) {
+        runCatching {
+            appContext.contentResolver.releasePersistableUriPermission(
+                android.net.Uri.parse(uri),
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+    }
+
     fun setDeviceName(name: String) {
         prefs.edit().putString("device-name", name.take(80)).apply()
     }
@@ -242,13 +305,29 @@ class AppGraph(context: Context) {
 
     fun automatic(): Boolean = prefs.getBoolean("sync-automatic", true)
 
-    fun readDesk(): Map<String, String> = prefs.getString("desk-settings", null).orEmpty()
-        .lineSequence()
-        .mapNotNull { line ->
-            val cut = line.indexOf('=')
-            if (cut <= 0) null else line.substring(0, cut) to line.substring(cut + 1)
+    private val deskSealer = KeystoreDeskSealer()
+    private var deskCache: Pair<String, Map<String, String>>? = null
+
+    /** The desk settings; the AI keys and the homework secret are opened from their keystore-sealed form (B-26). */
+    fun readDesk(): Map<String, String> {
+        val raw = prefs.getString("desk-settings", null).orEmpty()
+        deskCache?.takeIf { it.first == raw }?.let { return it.second }
+        val stored = raw
+            .lineSequence()
+            .mapNotNull { line ->
+                val cut = line.indexOf('=')
+                if (cut <= 0) null else line.substring(0, cut) to line.substring(cut + 1)
+            }
+            .toMap()
+        val opened = ch.fasrv.fanotes.desk.openDeskSecrets(stored, deskSealer)
+        // Secrets saved by an older version are plain: write them back sealed (sealing keeps the plain value if it fails).
+        if (opened.needsRewrite) {
+            writeDesk(opened.values)
+        } else {
+            deskCache = raw to opened.values
         }
-        .toMap()
+        return opened.values
+    }
 
     fun readCustomCss(): String = prefs.getString("custom-css", null).orEmpty()
 
@@ -257,8 +336,10 @@ class AppGraph(context: Context) {
     }
 
     fun writeDesk(values: Map<String, String>) {
-        val text = values.entries.joinToString("\n") { (key, value) -> "$key=${value.replace("\n", " ")}" }
+        val sealed = ch.fasrv.fanotes.desk.sealDeskSecrets(values, deskSealer)
+        val text = sealed.entries.joinToString("\n") { (key, value) -> "$key=${value.replace("\n", " ")}" }
         prefs.edit().putString("desk-settings", text).apply()
+        deskCache = text to values
     }
 
     fun readWorkspace(vaultId: String): String? = prefs.getString("workspace-$vaultId", null)
@@ -299,12 +380,17 @@ class AppGraph(context: Context) {
         }
     }
 
-    private fun host() = IoSyncHost(
-        io = { vault },
-        currentVaultId = { vaultId },
-        stateFile = { File(stateDir, fingerprint(it) + ".json") },
-        secrets = secrets,
-    )
+    /** Bound to the vault of this moment: a cycle that runs while the vault changes finishes on its own vault (B-18). */
+    private fun host(): IoSyncHost {
+        val boundVault = vault
+        val boundId = vaultId
+        return IoSyncHost(
+            io = { boundVault },
+            currentVaultId = { boundId },
+            stateFile = { File(stateDir, fingerprint(it) + ".json") },
+            secrets = secrets,
+        )
+    }
 }
 
 private fun fingerprint(value: String): String {

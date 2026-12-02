@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 const HOMEWORK_ROOT = resolve(process.env.FANOTES_HOMEWORK_DIR || '/var/lib/fanotes-homework')
 const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch'
@@ -12,7 +13,7 @@ const TASK_FIELDS = Object.freeze([
   'id', 'title', 'notes', 'subject', 'dueDate', 'dueTime', 'done', 'kind', 'priority', 'createdAt', 'updatedAt',
 ])
 
-const rateWindows = new Map()
+const rateWindows = new RateWindows()
 // One write at a time per channel: every change reads the record, edits it and writes it back, so two overlapping
 // requests would lose one of the changes (or put an old secret record back).
 const channelLocks = new Map()
@@ -45,10 +46,8 @@ const fail = (status, publicMessage) => {
 
 const denyBody = (error) => ({ error })
 
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+// Keyed per client, an IPv6 /64 as one (rate-limit.mjs).
+const clientAddress = (request) => rateClientKey(request)
 
 const rateLimit = (key, maximum, windowMs) => {
   const now = Date.now()
@@ -230,11 +229,15 @@ const readJsonBody = async (request) => {
     chunks.push(chunk)
   }
   if (!chunks.length) return {}
+  let parsed
   try {
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
   } catch {
     fail(400, 'Ungültiges JSON.')
   }
+  // `null`, a number or an array would crash the handlers below with a TypeError.
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) fail(400, 'Ungültiges JSON.')
+  return parsed
 }
 
 const extractSecret = (request) => {
@@ -449,6 +452,9 @@ export const handleHomeworkRequest = async (request, response, url) => {
     }
 
     if (request.method === 'DELETE') {
+      // Each wrong guess costs a scrypt run: limit per client and per channel (a channel id is a capability).
+      rateLimit(`hw-del-channel:${clientAddress(request)}`, 20, 60_000)
+      rateLimit(`hw-del-chan:${channelId}`, 60, 60_000)
       assertPublishOrigin(request)
       const existing = await readRecord(channelId)
       if (existing && !(await matchesHomeworkRecord(existing, collectPublishSecrets(request, {})))) {

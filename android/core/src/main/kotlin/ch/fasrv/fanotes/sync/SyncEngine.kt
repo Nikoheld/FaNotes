@@ -142,6 +142,37 @@ interface SyncHost {
     fun unfinishedWrite(path: String): Boolean = false
 }
 
+/**
+ * The device's own storage failed (full, read-only, the folder gone), not the network: the cycle reports it at once
+ * instead of retrying it quickly as "offline" and downloading the same files again (B-19).
+ */
+class LocalVaultIoFailure(cause: java.io.IOException) : IllegalStateException(
+    if (cause is java.nio.file.AccessDeniedException || cause.message.orEmpty().contains("EROFS") || cause.message.orEmpty().contains("Read-only", ignoreCase = true)) {
+        "Der Vault-Ordner kann nicht beschrieben werden."
+    } else if (cause.message.orEmpty().contains("ENOSPC") || cause.message.orEmpty().contains("No space left", ignoreCase = true)) {
+        "Der Speicher des Geräts ist voll."
+    } else {
+        "Der Vault-Ordner konnte nicht gelesen oder beschrieben werden."
+    },
+    cause,
+)
+
+/** [SyncHost] whose storage errors come out as [LocalVaultIoFailure], so they never pass for network trouble. */
+private class LocalIoGuardHost(private val inner: SyncHost) : SyncHost by inner {
+    private inline fun <T> local(block: () -> T): T = try {
+        block()
+    } catch (error: java.io.IOException) {
+        throw LocalVaultIoFailure(error)
+    }
+
+    override suspend fun scan(): List<SyncScanEntry> = local { inner.scan() }
+    override suspend fun read(path: String): ByteArray = local { inner.read(path) }
+    override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry = local { inner.write(path, bytes, mtimeMs) }
+    override suspend fun remove(path: String) = local { inner.remove(path) }
+    override suspend fun readState(vaultId: String): String? = local { inner.readState(vaultId) }
+    override suspend fun writeState(vaultId: String, json: String?) = local { inner.writeState(vaultId, json) }
+}
+
 class SyncEngineOptions(
     val platform: String = "android",
     val deviceName: () -> String = { "Android tablet" },
@@ -251,18 +282,29 @@ class SyncEngine(
     @Volatile private var phase = "auth"
 
     fun attach(host: SyncHost) {
-        this.host = host
+        this.host = LocalIoGuardHost(host)
     }
 
-    suspend fun start() = onEngine {
-        val current = host ?: return@onEngine
+    suspend fun start() = onEngine { startOnEngine() }
+
+    /**
+     * Loads the stored session when this process has none yet: a background job (WorkManager) runs without the
+     * screen that normally starts the engine. A running engine is left alone. Returns whether a session exists.
+     */
+    suspend fun startIfNeeded(): Boolean = onEngine {
+        if (session == null) startOnEngine()
+        session != null
+    }
+
+    private suspend fun startOnEngine() {
+        val current = host ?: return
         disposed = false
         autoPaused = false
         vaultId = current.vaultId()
         val secrets = parseSecrets(current.readSecrets())
         if (secrets == null) {
             publish(state.value.copy(status = SyncStatus.SIGNED_OUT, vaultId = vaultId))
-            return@onEngine
+            return
         }
         adoptSecrets(secrets)
         log("info", "Signed in as ${secrets.email}.")
@@ -276,6 +318,11 @@ class SyncEngine(
         timer = null
         debounce?.cancel()
         debounce = null
+    }
+
+    /** The app came to the front: re-arms the timer only if a background job had paused it. */
+    fun resumeAutomaticSyncIfPaused() {
+        if (autoPaused) resumeAutomaticSync()
     }
 
     fun resumeAutomaticSync() {
@@ -320,7 +367,18 @@ class SyncEngine(
         val normal = path.trim().trim('/')
         if (normal.isEmpty() || normal.split('/').any { it.isEmpty() || it == "." || it == ".." }) return
         onEngine {
-            val table = engineState ?: return@onEngine
+            val table = engineState
+            if (table == null) {
+                // Signed out because the session expired: the kept state takes the delete for the next sign-in (B-16).
+                val current = host ?: return@onEngine
+                val id = vaultId ?: current.vaultId()
+                val raw = current.readState(id)
+                val account = stateAccountId(raw) ?: return@onEngine
+                val kept = parseState(raw, account)
+                if (normal !in kept.pendingDeletes) kept.pendingDeletes += normal
+                current.writeState(id, encodeState(kept))
+                return@onEngine
+            }
             if (normal !in table.pendingDeletes) table.pendingDeletes += normal
             persistState()
         }
@@ -652,6 +710,7 @@ class SyncEngine(
         var cause: Throwable? = error
         var depth = 0
         while (cause != null && depth < 6) {
+            if (cause is LocalVaultIoFailure) return false
             if (cause is java.io.IOException) return true
             cause = cause.cause
             depth += 1
@@ -1524,7 +1583,17 @@ class SyncEngine(
     private suspend fun signInWith(secrets: Secrets) {
         val current = host
         val id = vaultId ?: current?.vaultId()
-        if (current != null && id != null) current.writeState(id, null)
+        if (current != null && id != null) {
+            val kept = current.readState(id)
+            // Signing in again to the account the kept bases belong to (after a session expired) resumes with them:
+            // offline edits upload as edits and offline deletes stay deleted (B-16). Another account starts fresh.
+            if (stateAccountId(kept) != secrets.accountId) {
+                if (kept != null && stateAccountId(kept) != null) {
+                    log("warn", "Signed in to another account than before: this device's notes are uploaded to it.")
+                }
+                current.writeState(id, null)
+            }
+        }
         persistSecrets(secrets)
         adoptSecrets(secrets)
         schedule(0)
@@ -1552,7 +1621,8 @@ class SyncEngine(
         )
     }
 
-    private suspend fun forgetSession() {
+    /** [keepState]: the vault's bases, cursor and pending deletes stay for a sign-in to the same account. */
+    private suspend fun forgetSession(keepState: Boolean = false) {
         failureStreak = 0
         failingSince = 0L
         session = null
@@ -1565,13 +1635,14 @@ class SyncEngine(
         persistSecrets(null)
         val current = host
         val id = vaultId
-        if (current != null && id != null) current.writeState(id, null)
+        if (current != null && id != null && !keepState) current.writeState(id, null)
         publish(SyncPublicState(status = SyncStatus.SIGNED_OUT, vaultId = id, log = state.value.log))
     }
 
     private suspend fun handleUnauthorized() {
         val reason = "This sign-in expired or was ended from another device."
-        forgetSession()
+        // Only the session ends: nothing about the vault changed on the server (B-16).
+        forgetSession(keepState = true)
         publish(state.value.copy(error = reason))
         log("warn", reason)
         options.onSignedOut(reason)
@@ -1718,6 +1789,12 @@ private fun encodeState(state: EngineState): String {
             )
         }.toMutableList()),
     ).stringify()
+}
+
+/** The account a stored sync state belongs to; null when there is none or it does not read. */
+private fun stateAccountId(raw: String?): String? {
+    if (raw.isNullOrBlank()) return null
+    return runCatching { (parseJson(raw) as? JsonValue.Obj)?.string("accountId") }.getOrNull()
 }
 
 private fun parseState(raw: String?, accountId: String): EngineState {

@@ -146,7 +146,11 @@ const openDatabase = () => new Promise<IDBDatabase>((resolve, reject) => {
     if (!database.objectStoreNames.contains('drawings')) database.createObjectStore('drawings', { keyPath: 'id' })
     if (!database.objectStoreNames.contains('worksheets')) database.createObjectStore('worksheets', { keyPath: 'id' })
   }
-  request.onsuccess = () => resolve(request.result)
+  request.onsuccess = () => {
+    // A newer FaNotes tab upgrades the database: release this connection so the upgrade is not blocked.
+    request.result.onversionchange = () => request.result.close()
+    resolve(request.result)
+  }
   request.onerror = () => reject(request.error ?? new Error('Der lokale Web-Vault konnte nicht geöffnet werden.'))
   request.onblocked = () => reject(new Error('Eine ältere FaNotes-Webseite blockiert den lokalen Speicher. Schließe andere FaNotes-Tabs und lade neu.'))
 })
@@ -1603,9 +1607,13 @@ export function createBrowserApi(): FaNotesApi {
         const companionTranscript = companionInk && typeof companionInk.searchTranscript === 'string' ? companionInk.searchTranscript : ''
         const transcript = (ownTranscript || companionTranscript).slice(0, 500_000)
         const words = readableTranscript(transcript)
-        const pathMatch = germanIndexOf(visiblePath.toLocaleLowerCase('de'), needle) >= 0 || germanIndexOf(record.path.toLocaleLowerCase('de'), needle) >= 0
-        const contentMatch = germanIndexOf(content.toLocaleLowerCase('de'), needle) >= 0
-        const transcriptMatch = germanIndexOf(words.toLocaleLowerCase('de'), needle) >= 0
+        // Lowercase each part exactly once per keystroke (a note body can be large); the hit path reuses them.
+        const lowerRecordPath = record.path.toLocaleLowerCase('de')
+        const lowerContent = content.toLocaleLowerCase('de')
+        const lowerWords = words ? words.toLocaleLowerCase('de') : ''
+        const pathMatch = germanIndexOf(visiblePath.toLocaleLowerCase('de'), needle) >= 0 || germanIndexOf(lowerRecordPath, needle) >= 0
+        const contentMatch = germanIndexOf(lowerContent, needle) >= 0
+        const transcriptMatch = lowerWords !== '' && germanIndexOf(lowerWords, needle) >= 0
         if (!contentMatch && !pathMatch && !transcriptMatch) return []
         const excerpt = noteSearchExcerpt({
           relativePath: visiblePath,
@@ -1615,7 +1623,7 @@ export function createBrowserApi(): FaNotesApi {
           queryLength: needle.length,
           excerpt: (text, index, length) => text.slice(Math.max(0, index - 60), Math.min(text.length, index + length + 120)).replace(/[#*_`]/gu, ''),
         })
-        const lower = `${record.path}\n${content}\n${words}`.toLocaleLowerCase('de')
+        const lower = `${lowerRecordPath}\n${lowerContent}\n${lowerWords}`
         const inkAnchor = inkAnchorForQuery(transcript || content, query)
         return [{ relativePath: visiblePath, title: stem(fileName(record.path)), excerpt, matches: germanCount(lower, needle), kind: 'note' as const, ...(inkAnchor ? { inkAnchor } : {}) }]
       })
@@ -2163,7 +2171,8 @@ export function createBrowserApi(): FaNotesApi {
     },
     openExternal: async (rawUrl) => {
       const url = new URL(rawUrl, location.href)
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Dieser externe Link ist nicht erlaubt.')
+      if (!['http:', 'https:', 'mailto:'].includes(url.protocol) || url.username || url.password) throw new Error('Dieser externe Link ist nicht erlaubt.')
+      if (url.protocol === 'mailto:') { location.href = url.href; return }
       window.open(url.href, '_blank', 'noopener,noreferrer')
     },
     onBeforeClose: () => () => undefined,

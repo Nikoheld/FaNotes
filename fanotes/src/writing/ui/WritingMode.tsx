@@ -270,8 +270,14 @@ export function WritingMode({ path, onClose, onSaved }: Props) {
   // The Android app asks the editor to close (back button): save first, like the arrow does.
   useEffect(() => {
     const onRequest = () => { void close() }
+    // Tells the app that Back is answered here; a page without the editor is closed by the app itself.
+    const flags = window as unknown as { fanotesWritingCloses?: number }
+    flags.fanotesWritingCloses = (flags.fanotesWritingCloses ?? 0) + 1
     window.addEventListener('fanotes-writing-close', onRequest)
-    return () => window.removeEventListener('fanotes-writing-close', onRequest)
+    return () => {
+      flags.fanotesWritingCloses = Math.max(0, (flags.fanotesWritingCloses ?? 1) - 1)
+      window.removeEventListener('fanotes-writing-close', onRequest)
+    }
   }, [close])
 
   // ── Writing assistance ────────────────────────────────────────────────

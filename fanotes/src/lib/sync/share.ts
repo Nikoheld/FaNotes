@@ -653,6 +653,17 @@ export const createShareOwnerKey = () => {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '')
 }
 
+/**
+ * Links made before owner keys (no `ownerKey`) get one. The server refuses changes without a key and stores the
+ * first key sent with a change or stop of such a link. Returns the same directory when every open link has a key.
+ */
+export const withShareOwnerKeys = (directory: ShareDirectory, newKey: () => string = createShareOwnerKey): ShareDirectory => {
+  if (directory.shares.every((share) => share.stopped || (share.ownerKey && OWNER_KEY.test(share.ownerKey)))) return directory
+  return {
+    shares: directory.shares.map((share) => (share.stopped || (share.ownerKey && OWNER_KEY.test(share.ownerKey)) ? share : { ...share, ownerKey: newKey() })),
+  }
+}
+
 const shareNoteFrom = (path: string, content: string, entry: ShareEntry): ShareNote => {
   // A companion that loadShareEntries already opened carries its text column.
   // A raw drawing still opens here, so a direct publish keeps hidden ink.
@@ -977,7 +988,8 @@ export async function stopShare(input: {
   // so that upload cannot put the notes back on this link.
   cancelQueuedLiveShareRefresh()
   const origin = input.origin ?? resolveShareOrigin()
-  const ownerKey = input.directory?.shares.find((share) => share.id === input.id)?.ownerKey ?? ''
+  // A link made before owner keys: a fresh key adopts it on the server and ends it at once.
+  const ownerKey = input.directory?.shares.find((share) => share.id === input.id)?.ownerKey || createShareOwnerKey()
   const response = await input.port.exchange(buildShareRevoke(input.id, origin, ownerKey))
   if (response.status >= 400) throw new Error(`Freigabe konnte nicht beendet werden (${response.status}).`)
   return markShareStopped(input.directory ?? emptyShareDirectory(), input.id)

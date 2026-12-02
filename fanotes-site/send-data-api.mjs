@@ -1,7 +1,10 @@
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
+import { scrubReportNoteId } from './bug-report-api.mjs'
+import { scrubText } from './diagnostics-api.mjs'
 import { publicFailure } from './public-error.mjs'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 const SEND_DATA_ROOT = resolve(process.env.FANOTES_SEND_DATA_DIR || '/var/lib/fanotes-send-data')
 export const SEND_DATA_MAX_BODY_BYTES = 48 * 1024
@@ -10,7 +13,7 @@ export const SEND_DATA_MAX_TOTAL_BYTES = 1024 ** 3
 export const SEND_DATA_RETENTION_DAYS = 90
 const PRUNE_INTERVAL_MS = 10 * 60 * 1000
 const REPORT_FILE = /^(\d{10,16})-[a-f0-9]{12}\.json$/u
-const rateWindows = new Map()
+const rateWindows = new RateWindows()
 const lastPrune = new Map()
 
 const clipText = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '')
@@ -23,7 +26,8 @@ const sanitizeLog = (raw) => {
   return {
     at,
     kind,
-    noteId: typeof raw.noteId === 'string' ? raw.noteId.slice(0, 240) : undefined,
+    // Same scrubbing as bug reports: a note id can be a file path, so it is keyed (HMAC) and never stored raw.
+    noteId: typeof raw.noteId === 'string' && raw.noteId ? scrubReportNoteId(raw.noteId.slice(0, 240)) : undefined,
     x: typeof raw.x === 'number' && Number.isFinite(raw.x) ? raw.x : undefined,
     y: typeof raw.y === 'number' && Number.isFinite(raw.y) ? raw.y : undefined,
     pointerType: typeof raw.pointerType === 'string' ? raw.pointerType.slice(0, 24) : undefined,
@@ -31,7 +35,7 @@ const sanitizeLog = (raw) => {
     version: typeof raw.version === 'string' ? raw.version.slice(0, 40) : undefined,
     platform: typeof raw.platform === 'string' ? raw.platform.slice(0, 40) : undefined,
     where: typeof raw.where === 'string' ? raw.where.slice(0, 80) : undefined,
-    message: typeof raw.message === 'string' ? raw.message.slice(0, 400) : undefined,
+    message: typeof raw.message === 'string' ? scrubText(raw.message.slice(0, 400), {}, 160) : undefined,
   }
 }
 
@@ -107,10 +111,8 @@ export const acceptSendDataPayload = (body) => {
   }
 }
 
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+// Keyed per client, an IPv6 /64 as one (rate-limit.mjs).
+const clientAddress = (request) => rateClientKey(request)
 
 const rateLimit = (key, maximum, windowMs) => {
   const now = Date.now()

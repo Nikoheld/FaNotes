@@ -201,6 +201,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
@@ -1139,6 +1140,9 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                         due = date
                         dueTime = ""
                         priority = ch.fasrv.fanotes.desk.HOMEWORK_DEFAULT_PRIORITY
+                    } else if (title.isNotBlank()) {
+                        // A wrong date or time used to give a task without a reminder, silently (B-32).
+                        model.message.value = "Datum als JJJJ-MM-TT und Uhrzeit als HH:MM eingeben."
                     }
                 },
             )
@@ -1182,6 +1186,7 @@ fun HomeworkScreen(model: FaNotesViewModel) {
                     { model.updateDesk("homework-secret", it.trim()) },
                     label = { Text(ui("Geheimnis")) },
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = PasswordKeyboard,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -1633,8 +1638,8 @@ private fun HomeworkComposerFields(
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
             HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_SUBJECT_LABEL, subject, onSubject, ch.fasrv.fanotes.desk.HOMEWORK_SUBJECT_PLACEHOLDER, modifier = Modifier.weight(ch.fasrv.fanotes.desk.HOMEWORK_GROW_FR))
-            HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_DATE_LABEL, due, onDue, modifier = Modifier.weight(ch.fasrv.fanotes.desk.HOMEWORK_TRACK_FR))
-            HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_TIME_LABEL, dueTime, onDueTime, modifier = Modifier.weight(ch.fasrv.fanotes.desk.HOMEWORK_TRACK_FR))
+            HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_DATE_LABEL, due, onDue, "JJJJ-MM-TT", modifier = Modifier.weight(ch.fasrv.fanotes.desk.HOMEWORK_TRACK_FR))
+            HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_TIME_LABEL, dueTime, onDueTime, "HH:MM", modifier = Modifier.weight(ch.fasrv.fanotes.desk.HOMEWORK_TRACK_FR))
             HomeworkSelect(
                 ch.fasrv.fanotes.desk.HOMEWORK_PRIORITY_FIELD,
                 priority,
@@ -1663,10 +1668,10 @@ private fun HomeworkComposerFields(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
                 HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_SUBJECT_LABEL, subject, onSubject, ch.fasrv.fanotes.desk.HOMEWORK_SUBJECT_PLACEHOLDER, modifier = Modifier.weight(1f))
-                HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_DATE_LABEL, due, onDue, modifier = Modifier.weight(1f))
+                HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_DATE_LABEL, due, onDue, "JJJJ-MM-TT", modifier = Modifier.weight(1f))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap), verticalAlignment = Alignment.Top) {
-                HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_TIME_LABEL, dueTime, onDueTime, modifier = Modifier.weight(1f))
+                HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_TIME_LABEL, dueTime, onDueTime, "HH:MM", modifier = Modifier.weight(1f))
                 HomeworkSelect(
                     ch.fasrv.fanotes.desk.HOMEWORK_PRIORITY_FIELD,
                     priority,
@@ -1693,8 +1698,8 @@ private fun HomeworkComposerFields(
                 Modifier.fillMaxWidth(),
             )
             HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_SUBJECT_LABEL, subject, onSubject, ch.fasrv.fanotes.desk.HOMEWORK_SUBJECT_PLACEHOLDER, modifier = Modifier.fillMaxWidth())
-            HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_DATE_LABEL, due, onDue, modifier = Modifier.fillMaxWidth())
-            HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_TIME_LABEL, dueTime, onDueTime, modifier = Modifier.fillMaxWidth())
+            HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_DATE_LABEL, due, onDue, "JJJJ-MM-TT", modifier = Modifier.fillMaxWidth())
+            HomeworkTextField(ch.fasrv.fanotes.desk.HOMEWORK_TIME_LABEL, dueTime, onDueTime, "HH:MM", modifier = Modifier.fillMaxWidth())
             HomeworkSelect(
                 ch.fasrv.fanotes.desk.HOMEWORK_PRIORITY_FIELD,
                 priority,
@@ -4326,6 +4331,7 @@ fun BookPane(model: FaNotesViewModel, modifier: Modifier = Modifier, onOpen: (St
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = PasswordKeyboard,
                     label = { Text(ui("Passwort")) },
                 )
                 if (rejected) Text(ui(ch.fasrv.fanotes.desk.PDF_PASSWORD_WRONG), fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
@@ -4648,7 +4654,7 @@ fun FirstRunDialog(
                             val gap = ch.fasrv.fanotes.desk.firstRunColumnGap(3, screenWidth).dp
                             val intro: @Composable () -> Unit = {
                                 Text(ui(ch.fasrv.fanotes.desk.FIRST_RUN_FOLDER_TITLE), fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.052).em, lineHeight = 34.sp, modifier = Modifier.padding(top = 18.dp))
-                                Text(ch.fasrv.fanotes.desk.firstRunFolderIntro(profile?.title ?: "Schule"), fontSize = 12.sp, lineHeight = 21.sp, color = ink.muted, modifier = Modifier.padding(top = 13.dp).widthIn(max = 540.dp))
+                                Text(ui(ch.fasrv.fanotes.desk.firstRunFolderIntro(ui(profile?.title ?: "Schule"))), fontSize = 12.sp, lineHeight = 21.sp, color = ink.muted, modifier = Modifier.padding(top = 13.dp).widthIn(max = 540.dp))
                                 Row(
                                     Modifier.padding(top = 24.dp).heightIn(min = 67.dp).fillMaxWidth().clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(13).dp)).border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(13).dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)).padding(horizontal = 13.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -5733,14 +5739,14 @@ private fun SyncPasswordCards(model: FaNotesViewModel) {
     val mask = PasswordVisualTransformation()
     SettingCard("Passwort ändern", Icons.Filled.Key) {
         SettingRow("Aktuelles Passwort") {
-            OutlinedTextField(current, { current = it }, modifier = Modifier.widthIn(min = 170.dp), singleLine = true, visualTransformation = mask)
+            OutlinedTextField(current, { current = it }, modifier = Modifier.widthIn(min = 170.dp), singleLine = true, visualTransformation = mask, keyboardOptions = PasswordKeyboard)
         }
         SettingRow("Neues Passwort") {
-            OutlinedTextField(next, { next = it }, modifier = Modifier.widthIn(min = 170.dp), singleLine = true, visualTransformation = mask)
+            OutlinedTextField(next, { next = it }, modifier = Modifier.widthIn(min = 170.dp), singleLine = true, visualTransformation = mask, keyboardOptions = PasswordKeyboard)
         }
         SettingRow("Neues Passwort wiederholen", "Der Vault-Schlüssel wird nur neu verpackt. Keine Datei muss neu hochgeladen werden.", divider = false) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(repeatPassword, { repeatPassword = it }, modifier = Modifier.widthIn(min = 170.dp), singleLine = true, visualTransformation = mask)
+                OutlinedTextField(repeatPassword, { repeatPassword = it }, modifier = Modifier.widthIn(min = 170.dp), singleLine = true, visualTransformation = mask, keyboardOptions = PasswordKeyboard)
                 TextButton(onClick = { model.changeSyncPassword(current, next, repeatPassword) }, enabled = current.isNotEmpty() && next.isNotEmpty()) {
                     Text(ui("Passwort ändern"))
                 }
@@ -5748,19 +5754,23 @@ private fun SyncPasswordCards(model: FaNotesViewModel) {
         }
     }
     SettingCard("Konto löschen", Icons.Filled.Delete) {
-        SettingRow("Konto und alle Daten auf dem Server löschen", "Die Notizen auf deinen Geräten bleiben erhalten. Andere Geräte werden abgemeldet.", divider = false) {
+        SettingRow("Konto und alle Daten auf dem Server löschen", "Die Notizen auf deinen Geräten bleiben erhalten. Andere Geräte werden abgemeldet.", divider = true) {
             if (!deleteOpen) {
                 TextButton(onClick = { deleteOpen = true }) { Text(ui("Konto löschen")) }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(ui("Zur Bestätigung dein Passwort:"), fontSize = 12.sp, color = LocalStatusInk.current.muted)
-                    OutlinedTextField(deletePassword, { deletePassword = it }, modifier = Modifier.widthIn(min = 170.dp), singleLine = true, visualTransformation = mask)
+                    OutlinedTextField(deletePassword, { deletePassword = it }, modifier = Modifier.widthIn(min = 170.dp), singleLine = true, visualTransformation = mask, keyboardOptions = PasswordKeyboard)
                     Row {
                         TextButton(onClick = { deleteOpen = false; deletePassword = "" }) { Text(ui("Abbrechen")) }
                         TextButton(onClick = { model.deleteSyncAccount(deletePassword) }, enabled = deletePassword.isNotEmpty()) { Text(ui("Endgültig löschen")) }
                     }
                 }
             }
+        }
+        val legalContext = LocalContext.current
+        SettingRow(ch.fasrv.fanotes.desk.LEGAL_DELETE_ACCOUNT_HINT, divider = false) {
+            TextButton(onClick = { openLegalPage(legalContext, ch.fasrv.fanotes.desk.LEGAL_DELETE_ACCOUNT_URL) }) { Text(ui(ch.fasrv.fanotes.desk.LEGAL_DELETE_ACCOUNT_LABEL)) }
         }
     }
 }
@@ -5919,6 +5929,7 @@ private fun AiField(
             singleLine = minLines == 1,
             minLines = minLines,
             visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            keyboardOptions = if (password) PasswordKeyboard else KeyboardOptions.Default,
             textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp, lineHeight = 17.4.sp),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             modifier = Modifier
@@ -6056,7 +6067,7 @@ fun AiScreen(model: FaNotesViewModel) {
                             modifier = Modifier.padding(top = 12.dp),
                         )
                         Text(
-                            ui(if (definition.local) "Deine Notiz bleibt im lokalen Netzwerk." else "Die Notiz wird zur Verarbeitung an den gewählten Anbieter übertragen."),
+                            ui(if (definition.local) "Deine Notiz bleibt im lokalen Netzwerk." else "Die Notiz wird zur Verarbeitung an den gewählten Anbieter übertragen. Nur bei „Notizen intelligent verlinken“ gehen auch Titel und Pfade deiner anderen Notizen mit."),
                             fontSize = 12.sp,
                             color = LocalStatusInk.current.muted,
                         )
@@ -7590,18 +7601,20 @@ internal fun SyncModeSwitch(register: Boolean, onRegister: (Boolean) -> Unit) {
 @Composable
 internal fun SyncSignInFields(model: FaNotesViewModel, register: Boolean) {
     val busy by model.syncAccountBusy.collectAsStateWithLifecycle()
-    var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    // The typed values live in the ViewModel: closing and reopening Settings must not clear the form (B-11).
+    val email by model.syncDraftEmail.collectAsStateWithLifecycle()
+    val password by model.syncDraftPassword.collectAsStateWithLifecycle()
     var repeat by remember { mutableStateOf("") }
     var device by remember { mutableStateOf(model.syncDeviceName()) }
     var localError by remember { mutableStateOf<String?>(null) }
+    val accountError by model.syncAccountError.collectAsStateWithLifecycle()
     val canSubmit = ch.fasrv.fanotes.sync.syncAccountCanSubmit(email, password, busy)
     Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SyncFormField(ch.fasrv.fanotes.sync.SYNC_ACCOUNT_EMAIL, email, { email = it }, ch.fasrv.fanotes.sync.SYNC_ACCOUNT_EMAIL_HINT)
+        SyncFormField(ch.fasrv.fanotes.sync.SYNC_ACCOUNT_EMAIL, email, { model.syncDraftEmail.value = it }, ch.fasrv.fanotes.sync.SYNC_ACCOUNT_EMAIL_HINT, email = true)
         SyncFormField(
             ch.fasrv.fanotes.sync.SYNC_ACCOUNT_PASSWORD,
             password,
-            { password = it },
+            { model.syncDraftPassword.value = it },
             if (register) ch.fasrv.fanotes.sync.SYNC_ACCOUNT_PASSWORD_HINT else "",
             password = true,
         )
@@ -7612,8 +7625,10 @@ internal fun SyncSignInFields(model: FaNotesViewModel, register: Boolean) {
             device = it.take(80)
             model.setSyncDeviceName(device)
         }, ch.fasrv.fanotes.sync.SYNC_ACCOUNT_DEVICE_HINT)
-        val problem = localError
-        if (!problem.isNullOrBlank()) Text(ui(problem), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+        // The sign-in result shows here: the toast would sit under the Settings dialog (B-11).
+        val problem = localError ?: accountError
+        if (busy) Text(ui(ch.fasrv.fanotes.sync.syncAccountButtonLabel(register, true)), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+        else if (!problem.isNullOrBlank()) Text(ui(problem), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
             val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(6).dp)
             Box(
@@ -7648,6 +7663,7 @@ private fun SyncFormField(
     onChange: (String) -> Unit,
     placeholder: String = "",
     password: Boolean = false,
+    email: Boolean = false,
 ) {
     val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.sync.SYNC_FORM_FIELD_RADIUS_DP).dp)
     val strong = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.PREVIEW_BORDER_STRONG_ALPHA)
@@ -7658,6 +7674,7 @@ private fun SyncFormField(
             onValueChange = onChange,
             singleLine = true,
             visualTransformation = if (password) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
+            keyboardOptions = if (password) PasswordKeyboard else if (email) KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false) else KeyboardOptions.Default,
             textStyle = TextStyle(color = MaterialTheme.colorScheme.onSurface, fontSize = 12.sp),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
             modifier = Modifier.fillMaxWidth().height(ch.fasrv.fanotes.sync.SYNC_FORM_FIELD_DP.dp),
@@ -7736,23 +7753,21 @@ private fun SettingsPage(
     val sync by model.sync.collectAsStateWithLifecycle()
     val syncDeviceNote by model.syncDeviceNote.collectAsStateWithLifecycle()
     val css by model.customCss.collectAsStateWithLifecycle()
-    val update by model.updateLabel.collectAsStateWithLifecycle()
-    val updateOffer by model.updateOffer.collectAsStateWithLifecycle()
-    val updateBusy by model.updateBusy.collectAsStateWithLifecycle()
-    val settingsContext = androidx.compose.ui.platform.LocalContext.current
-    val sections = ch.fasrv.fanotes.desk.SETTINGS_NAV
+    // The Play build has no updater, so no Updates page (SELF_UPDATE, src/github and src/play).
+    val sections = ch.fasrv.fanotes.desk.SETTINGS_NAV.filter { SELF_UPDATE || it.id != "updates" }
+    val shownSection = { id: String -> if (sections.any { it.id == id }) id else "appearance" }
     val requestedSection by model.settingsSection.collectAsStateWithLifecycle()
     val settingsSectionRequest by model.settingsSectionRequest.collectAsStateWithLifecycle()
-    var section by remember { mutableStateOf(requestedSection) }
+    var section by remember { mutableStateOf(shownSection(requestedSection)) }
     LaunchedEffect(settingsSectionRequest) {
-        section = ch.fasrv.fanotes.desk.settingsSectionToOpen(model.settingsSection.value)
+        section = shownSection(ch.fasrv.fanotes.desk.settingsSectionToOpen(model.settingsSection.value))
     }
     LaunchedEffect(section, sync.account?.accountId) {
         if (section == "sync" && sync.account != null) model.refreshSyncDevices()
     }
     var settingsQuery by remember { mutableStateOf("") }
     var scrollTarget by remember { mutableStateOf<String?>(null) }
-    val settingsResults = ch.fasrv.fanotes.desk.searchSettings(settingsQuery)
+    val settingsResults = ch.fasrv.fanotes.desk.searchSettings(settingsQuery, translate = ch.fasrv.fanotes.desk.ChromeText::ui).filter { hit -> sections.any { it.id == hit.section } }
     val paneScroll = rememberScrollState()
     val navScroll = rememberScrollState()
     val anchorY = remember { androidx.compose.runtime.mutableStateMapOf<String, Int>() }
@@ -7875,7 +7890,7 @@ private fun SettingsPage(
                 }
             } else if (navCollapsed) {
                 Column(verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SETTINGS_NAV_GROUP_GAP_DP.dp)) {
-                    ch.fasrv.fanotes.desk.settingsNavGroups().forEach { (_, items) ->
+                    ch.fasrv.fanotes.desk.settingsNavGroups(sections).forEach { (_, items) ->
                         Column(verticalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SETTINGS_NAV_ITEM_GAP_DP.dp)) {
                             items.forEach { item ->
                                 SettingsNavIconButton(settingsSectionIcon(item.id), item.label, section == item.id) {
@@ -7888,7 +7903,7 @@ private fun SettingsPage(
             } else {
                 // One compact line per page (icon + title). Groups are told apart by a thin divider; the page's own
                 // header shows what it covers, so neither category headers nor subtitles take rows here.
-                ch.fasrv.fanotes.desk.settingsNavGroups().forEachIndexed { groupIndex, (_, items) ->
+                ch.fasrv.fanotes.desk.settingsNavGroups(sections).forEachIndexed { groupIndex, (_, items) ->
                     if (groupIndex > 0) {
                         HorizontalDivider(
                             Modifier.padding(vertical = ch.fasrv.fanotes.desk.SETTINGS_NAV_DIVIDER_PAD_DP.dp),
@@ -8475,54 +8490,7 @@ private fun SettingsPage(
                         modifier = Modifier.padding(horizontal = 15.dp, vertical = 12.dp),
                     )
                 }
-                "updates" -> {
-                    val channel = ch.fasrv.fanotes.desk.updateChannelId(settings["update-channel"])
-                    val copy = ch.fasrv.fanotes.desk.updateChannelCopy(channel)
-                    val offer = updateOffer
-                    val busy = updateBusy
-                    val context = settingsContext
-                    SettingCard("Updates", Icons.Filled.SystemUpdate, Modifier.settingsAnchor("updates", "settings-updates", anchorY)) {
-                        SettingRow("Installiert", copy.small) {
-                            Column {
-                                Text(model.installedVersion.ifBlank { "—" }, fontSize = 12.sp)
-                                if (update.isNotBlank()) Text(ui(update), fontSize = 12.sp, color = LocalStatusInk.current.muted)
-                            }
-                        }
-                        SettingRow("Update-Kanal", copy.description) {
-                            Column {
-                                listOf("stable" to "Stable", "beta" to "Beta", "nightly" to "Nightly").forEach { (id, label) ->
-                                    Text(
-                                        ui(label),
-                                        fontSize = 12.sp,
-                                        fontWeight = if (channel == id) FontWeight.SemiBold else FontWeight.Normal,
-                                        color = if (channel == id) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.soft,
-                                        modifier = Modifier.clickable {
-                                            model.updateDesk("update-channel", id)
-                                            model.clearUpdateOffer()
-                                        }.padding(vertical = 4.dp),
-                                    )
-                                }
-                            }
-                        }
-                        SettingRow("Automatisch nach Updates suchen", copy.auto) {
-                            Switch(
-                                checked = settings["update-check"] != "off",
-                                onCheckedChange = { model.updateDesk("update-check", if (it) "on" else "off") },
-                            )
-                        }
-                        SettingRow("Release", divider = false) {
-                            Column {
-                                TextButton(onClick = { model.checkUpdate() }, enabled = !busy) { Text(ui("Nach einem Release suchen")) }
-                                if (offer != null) {
-                                    TextButton(
-                                        onClick = { model.downloadAndroidUpdate { file -> installAndroidApk(context, file) } },
-                                        enabled = !busy,
-                                    ) { Text(ui("APK laden und installieren")) }
-                                }
-                            }
-                        }
-                    }
-                }
+                "updates" -> UpdatesSettings(model, settings, Modifier.settingsAnchor("updates", "settings-updates", anchorY))
                 "accessibility" -> {
                     val calm = ch.fasrv.fanotes.desk.reduceMotion(settings["reduce-motion"])
                     SettingCard("Komfort & Fokus", Icons.Filled.Accessibility, Modifier.settingsAnchor("accessibility", "settings-comfort", anchorY)) {
@@ -8572,6 +8540,7 @@ private fun SettingsPage(
                 }
             }
             TextButton(onClick = { model.openBugReport() }) { Text(ui("Fehler melden")) }
+            LegalLinks()
             Text(ui("Die letzten fünf Minuten (Stift, Notiz, Werkzeug) werden an fanotes.fasrv.ch geschickt."), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
             }
             Box(
@@ -9033,6 +9002,7 @@ fun PdfPasswordPrompt(model: FaNotesViewModel) {
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
             visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    keyboardOptions = PasswordKeyboard,
             label = { Text(ui("Passwort")) },
         )
         if (rejected) Text(ui(ch.fasrv.fanotes.desk.PDF_PASSWORD_WRONG), fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
@@ -9453,7 +9423,10 @@ fun CommandPalette(
     androidx.compose.runtime.LaunchedEffect(notesOnly) { runCatching { paletteFocus.requestFocus() } }
     val keyboardHints = hasHardwareKeyboard()
     val notes = if (notesOnly) rankNotes(query, 40) else if (query.isBlank()) emptyList() else rankNotes(query, 6)
-    val actions = ch.fasrv.fanotes.desk.paletteCommands(penOpen, bookOpen, splitOpen, splitRows, focus, dailyFolder, workRequests)
+    val actions = ch.fasrv.fanotes.desk.withoutUnavailableCommands(
+        ch.fasrv.fanotes.desk.paletteCommands(penOpen, bookOpen, splitOpen, splitRows, focus, dailyFolder, workRequests),
+        DESKTOP_ONLY_TOOLS,
+    )
     val commands = if (notesOnly) emptyList() else actions.filter { ch.fasrv.fanotes.desk.paletteCommandMatches(it, query) }
     val rows = commands.map { PaletteRow.Command(it) } + notes.map { PaletteRow.Note(it.path, it.title, it.folder) }
     androidx.compose.runtime.LaunchedEffect(query, notesOnly) { selected = 0 }
@@ -9719,3 +9692,6 @@ private sealed class PaletteRow {
     data class Command(val command: ch.fasrv.fanotes.desk.PaletteCommand) : PaletteRow()
     data class Note(val path: String, val title: String, val folder: String) : PaletteRow()
 }
+
+/** Password fields: the password keyboard, no autocorrect or suggestions that would learn the text (B-31). */
+private val PasswordKeyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false)

@@ -227,7 +227,7 @@ export function MarkdownPreview({
           rehypeRaw,
           rehypeHeadingIds,
           [rehypeSanitize, markdownSanitizeSchema],
-          [rehypeKatex, { output: 'htmlAndMathml', strict: false, trust: false, maxExpand: 1000 }],
+          [rehypeKatex, { output: 'htmlAndMathml', strict: false, trust: false, maxExpand: 1000, maxSize: 50 }],
         ]}
         remarkPlugins={[remarkGfm, remarkMath]}
         urlTransform={secureUrlTransform}

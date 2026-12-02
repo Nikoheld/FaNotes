@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { scrubText } from './diagnostics-api.mjs'
 import { publicFailure } from './public-error.mjs'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 const BUG_REPORT_ROOT = resolve(process.env.FANOTES_BUG_REPORT_DIR || '/var/lib/fanotes-bug-reports')
 export const BUG_REPORT_MAX_DESCRIPTION = 2_000
@@ -11,7 +12,7 @@ export const BUG_REPORT_MAX_BODY_BYTES = 256 * 1024
 const MAX_DESCRIPTION = BUG_REPORT_MAX_DESCRIPTION
 const MAX_EVENTS = BUG_REPORT_MAX_EVENTS
 const MAX_BODY_BYTES = BUG_REPORT_MAX_BODY_BYTES
-const rateWindows = new Map()
+const rateWindows = new RateWindows()
 
 export const acceptBugReportPayload = (body) => {
   const description = typeof body?.description === 'string' ? body.description.trim() : ''
@@ -85,10 +86,8 @@ const sanitizeEvent = (raw) => {
   }
 }
 
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+// Keyed per client, an IPv6 /64 as one (rate-limit.mjs).
+const clientAddress = (request) => rateClientKey(request)
 
 const rateLimit = (key, maximum, windowMs) => {
   const now = Date.now()
@@ -142,8 +141,42 @@ const writeJson = (response, status, value) => {
   response.end(body)
 }
 
+export const BUG_REPORT_RETENTION_DAYS = Number(process.env.FANOTES_BUG_REPORT_RETENTION_DAYS || 90)
+export const BUG_REPORT_MAX_TOTAL_BYTES = 512 * 1024 ** 2
+const REPORT_FILE = /^(\d{10,16})-[a-f0-9]{12}\.json$/u
+const PRUNE_INTERVAL_MS = 10 * 60 * 1000
+let lastPrune = 0
+
+/** Delete reports older than the retention, then the oldest ones until the folder fits the size cap. Only report files are touched. */
+export const pruneBugReports = async (root = BUG_REPORT_ROOT, { now = Date.now(), maxBytes = BUG_REPORT_MAX_TOTAL_BYTES, maxAgeMs = BUG_REPORT_RETENTION_DAYS * 86_400_000 } = {}) => {
+  const base = resolve(root)
+  let names
+  try { names = await fs.readdir(base) } catch { return 0 }
+  const reports = []
+  for (const name of names) {
+    const match = REPORT_FILE.exec(name)
+    if (!match) continue
+    const stats = await fs.stat(resolve(base, name)).catch(() => null)
+    if (stats?.isFile()) reports.push({ name, at: Number(match[1]), size: stats.size })
+  }
+  reports.sort((left, right) => left.at - right.at)
+  let total = reports.reduce((sum, report) => sum + report.size, 0)
+  let removed = 0
+  for (const report of reports) {
+    if (now - report.at <= maxAgeMs && total <= maxBytes) break
+    await fs.rm(resolve(base, report.name), { force: true })
+    total -= report.size
+    removed += 1
+  }
+  return removed
+}
+
 const persistReport = async (report) => {
   await fs.mkdir(BUG_REPORT_ROOT, { recursive: true, mode: 0o700 })
+  if (Date.now() - lastPrune >= PRUNE_INTERVAL_MS) {
+    lastPrune = Date.now()
+    await pruneBugReports().catch(() => {})
+  }
   const id = `${Date.now()}-${randomBytes(6).toString('hex')}`
   const target = resolve(BUG_REPORT_ROOT, `${id}.json`)
   if (target !== BUG_REPORT_ROOT && !target.startsWith(`${BUG_REPORT_ROOT}${sep}`)) {

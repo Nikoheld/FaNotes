@@ -25,7 +25,14 @@ const walk = async (directory) => {
 }
 
 const files = (await walk(output)).filter((file) => file !== 'sw.js').sort()
-const fingerprint = createHash('sha256').update(files.join('\n')).digest('hex').slice(0, 16)
+// Names and contents: unhashed files (boot-theme.js, manifests, pdfjs/*) change without a rename, and sw.js must change with them.
+const contentHash = createHash('sha256')
+for (const file of files) {
+  contentHash.update(`${file}\0`)
+  contentHash.update(await fs.readFile(path.join(output, file)))
+  contentHash.update('\0')
+}
+const fingerprint = contentHash.digest('hex').slice(0, 16)
 // The neural OCR runtime is intentionally fetched only when handwriting is
 // converted. Pre-caching it would add more than 30 MB to the first page load.
 // The writing mode's fonts (about 2 MB) load when a story is opened.
@@ -60,14 +67,20 @@ self.addEventListener('fetch', (event) => {
   // Pages are network-first already. A reload asks with cache mode no-cache or reload, so this branch
   // must come before the no-cache rule below, or every reload without network shows the browser's error page.
   if (request.mode === 'navigate') {
-    event.respondWith(fetch(request).then((response) => {
-      // Only a good page becomes the offline shell; an error page must never replace it.
-      if (response.ok && response.type === 'basic') {
+    let shellPath = null
+    try { shellPath = new URL('./', self.registration.scope).pathname } catch (error) { shellPath = null }
+    const isShell = shellPath === null || url.pathname === shellPath
+    // A weak connection falls back to the cached shell after a few seconds instead of stalling.
+    const network = fetch(request).then((response) => {
+      // Only a good scope-root page becomes the offline shell; share and profile pages or error pages must never replace it.
+      if (isShell && response.ok && response.type === 'basic') {
         const copy = response.clone()
         void caches.open(CACHE).then((cache) => cache.put('./index.html', copy))
       }
       return response
-    }).catch(() => caches.match('./index.html')))
+    })
+    const timeout = typeof setTimeout === 'function' ? new Promise((resolve) => setTimeout(resolve, 3000, null)) : new Promise(() => {})
+    event.respondWith(Promise.race([network, timeout]).then((response) => response || caches.match('./index.html').then((cached) => cached || network)).catch(() => caches.match('./index.html')))
     return
   }
   // An explicit no-cache request wants fresh data; without network the cached copy still beats an error.

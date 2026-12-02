@@ -922,6 +922,23 @@ fun highlightFromDrag(
 
 const val FOLDER_COLORS_PATH = ".fanotes/folder-colors.json"
 
+/**
+ * [parse] of a synced vault metadata file (a JSON file under `.fanotes`), or null when it throws: a truncated, hand-edited or
+ * foreign-format copy must read as "unreadable", never end the app.
+ */
+fun <T> parseVaultMetaOrNull(raw: String, parse: (String) -> T): T? = try {
+    parse(raw)
+} catch (error: Exception) {
+    null
+} catch (error: StackOverflowError) {
+    null
+}
+
+/** A vault metadata file exists but cannot be read; it is left as it is instead of being replaced. */
+class UnreadableVaultFileException(val path: String) : java.io.IOException(
+    "${path.substringAfterLast('/')} konnte nicht gelesen werden. Die Datei bleibt unverändert.",
+)
+
 /** Swatches from the desktop file tree. */
 const val FOLDER_COLOR_MENU = "Darstellung"
 const val FOLDER_COLOR_CLEAR = "Standardfarbe"

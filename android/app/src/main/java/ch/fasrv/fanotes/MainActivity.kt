@@ -191,13 +191,13 @@ class MainActivity : ComponentActivity() {
     private val openTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@registerForActivityResult
         // A provider that offers no persistable grant throws; the folder still works until the app restarts.
-        runCatching {
+        val granted = runCatching {
             contentResolver.takePersistableUriPermission(
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
-        }
-        model.useTree(uri)
+        }.isSuccess
+        model.useTree(uri, granted)
     }
     private var bookImportFolder: String? = null
     private var pdfNoteFolder: String? = null
@@ -214,7 +214,7 @@ class MainActivity : ComponentActivity() {
     private var sheetIntoCurrent = true
     private val importSheet = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "Arbeitsblatt"
+        val name = documentDisplayName(uri) ?: "Arbeitsblatt"
         val mime = contentResolver.getType(uri).orEmpty()
         val bytes = model.readUri(uri) ?: return@registerForActivityResult
         model.importWorksheetFile(name, bytes, mime, sheetIntoCurrent)
@@ -252,7 +252,7 @@ class MainActivity : ComponentActivity() {
     private val exportIcs = registerForActivityResult(ActivityResultContracts.CreateDocument("text/calendar")) { uri ->
         if (uri == null) return@registerForActivityResult
         runCatching {
-            contentResolver.openOutputStream(uri)?.use { stream ->
+            contentResolver.openOutputStream(uri, "wt")?.use { stream ->
                 stream.write(model.calendarIcs().toByteArray(Charsets.UTF_8))
             }
         }.onFailure { model.reportFileFailure() }
@@ -265,6 +265,11 @@ class MainActivity : ComponentActivity() {
         val path = pendingDownload
         pendingDownload = null
         if (uri != null && path != null) model.saveNoteCopy(path, uri)
+        else if (uri != null) {
+            // The picker made the file, but which note it was for is gone: do not leave an empty file behind.
+            runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) }
+            model.message.value = "Download abgebrochen. Bitte versuche es noch einmal."
+        }
     }
 
     /** A reminder notification opens the calendar or the homework list. */
@@ -298,18 +303,53 @@ class MainActivity : ComponentActivity() {
         Thread({
             val files = paths.mapIndexed { index, path ->
                 val file = path.takeIf { it.isNotEmpty() }?.let { java.io.File(it).canonicalFile }
-                val bytes = if (file != null && file.parentFile == inbox && file.isFile) runCatching { file.readBytes() }.getOrNull() else null
-                file?.takeIf { it.parentFile == inbox }?.delete()
-                FaNotesViewModel.IncomingFile(names.getOrNull(index), mimes.getOrNull(index), bytes)
+                val own = file?.takeIf { it.parentFile == inbox }
+                val bytes = if (own != null && own.isFile) runCatching { own.readBytes() }.getOrNull() else null
+                // The copy stays until its note is written (the import deletes it); a failed import leaves it for a day.
+                FaNotesViewModel.IncomingFile(names.getOrNull(index), mimes.getOrNull(index), bytes, own)
             }
-            // Copies left by an interrupted share are not kept.
+            // Copies left by an interrupted or failed share are not kept longer than a day.
             inbox.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 24L * 60 * 60 * 1000) it.delete() }
             runOnUiThread { model.importIncoming(files, text?.let { subject to it }) }
         }, "fanotes-share-import").start()
     }
 
+    /**
+     * What an open system picker is for survives the process being killed behind it (B-9): the download target, the
+     * subject of a book import and where a worksheet goes.
+     */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        bookImportFolder?.let { outState.putString(STATE_BOOK_FOLDER, it) }
+        pdfNoteFolder?.let { outState.putString(STATE_PDF_FOLDER, it) }
+        outState.putBoolean(STATE_SHEET_CURRENT, sheetIntoCurrent)
+        pendingDownload?.let { outState.putString(STATE_DOWNLOAD, it) }
+    }
+
+    /**
+     * Dark mode, font size, display size and language no longer recreate the window (B-8): open dialogs and typed text
+     * stay. Compose follows the new configuration by itself; the UI language is read once per window, so a change
+     * of it still builds the window again.
+     */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        paintWindowChrome()
+        val deviceLanguages = listOf(newConfig.locales[0].toLanguageTag())
+        val language = ch.fasrv.fanotes.desk.resolveUiLanguage(model.deskSettings.value["ui-language"], deviceLanguages)
+        if (language != ch.fasrv.fanotes.desk.ChromeText.language) recreate()
+    }
+
+    private fun restorePickerState(state: Bundle?) {
+        if (state == null) return
+        bookImportFolder = state.getString(STATE_BOOK_FOLDER)
+        pdfNoteFolder = state.getString(STATE_PDF_FOLDER)
+        sheetIntoCurrent = state.getBoolean(STATE_SHEET_CURRENT, true)
+        pendingDownload = state.getString(STATE_DOWNLOAD)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        restorePickerState(savedInstanceState)
         if (ch.fasrv.fanotes.desk.ChromeText.catalog.isEmpty()) {
             val catalog = runCatching { (application as FaNotesApplication).englishCatalog.get() }.getOrNull().orEmpty()
             if (catalog.isNotEmpty()) ch.fasrv.fanotes.desk.ChromeText.catalog = catalog
@@ -325,7 +365,7 @@ class MainActivity : ComponentActivity() {
             if (best != null) window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
         }
         // The notification permission (Android 13+) is asked for where it is needed: Settings -> Bedienung -> Erinnerungen.
-        handleOpenIntent(intent)
+        if (savedInstanceState == null) handleOpenIntent(intent)
         if (savedInstanceState == null) handleSharedImport(intent)
         // A share that arrived while the writing mode was open and no editor window existed.
         ShareIntakeActivity.takeParked()?.let { handleSharedImport(it) }
@@ -447,6 +487,10 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val STATE_BOOK_FOLDER = "picker.bookFolder"
+        private const val STATE_PDF_FOLDER = "picker.pdfFolder"
+        private const val STATE_SHEET_CURRENT = "picker.sheetIntoCurrent"
+        private const val STATE_DOWNLOAD = "picker.download"
         private var live: java.lang.ref.WeakReference<MainActivity>? = null
 
         /**
@@ -463,21 +507,21 @@ class MainActivity : ComponentActivity() {
 
     private fun importPdfNote(uri: Uri?, folder: String?) {
         if (uri == null) return
-        val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "PDF-Notiz.pdf"
+        val name = documentDisplayName(uri) ?: "PDF-Notiz.pdf"
         val bytes = model.readUri(uri) ?: return
         model.importPdfNote(folder, name, bytes)
     }
 
     private fun importBook(uri: Uri?, folder: String) {
         if (uri == null) return
-        val name = uri.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "Buch.pdf"
+        val name = documentDisplayName(uri) ?: "Buch.pdf"
         val bytes = model.readUri(uri) ?: return
         model.importSubjectBook(folder, name, bytes)
     }
 
     private fun import(uri: Uri?, pdf: Boolean) {
         if (uri == null) return
-        val name = uri.lastPathSegment?.substringAfterLast('/') ?: if (pdf) "Document.pdf" else "Image.jpg"
+        val name = documentDisplayName(uri) ?: if (pdf) "Document.pdf" else "Image.jpg"
         val bytes = model.readUri(uri) ?: return
         model.importBytes(name, bytes, pdf, contentResolver.getType(uri).orEmpty())
     }
@@ -645,6 +689,7 @@ fun FaNotesScreen(
     val tagFilter by model.tagFilter.collectAsStateWithLifecycle()
     val pinned by model.pinnedTabs.collectAsStateWithLifecycle()
     val trail by model.noteTrail.collectAsStateWithLifecycle()
+    val editorMenuId by model.editorMenu.collectAsStateWithLifecycle()
     val rawDesk by model.deskSettings.collectAsStateWithLifecycle()
     val spellingLanguage by model.spellingLanguage.collectAsStateWithLifecycle()
     val css by model.customCss.collectAsStateWithLifecycle()
@@ -713,7 +758,7 @@ fun FaNotesScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (desk["update-check"] != "off") model.checkUpdate()
+        model.checkUpdateOnStart(desk)
     }
 
     // New files from outside: look again on resume and every 60 s while the app is in front (slow
@@ -731,12 +776,15 @@ fun FaNotesScreen(
         }
     }
 
+    var seenSignedIn by remember { mutableStateOf(false) }
     LaunchedEffect(signedIn) {
-        if (!signedIn) return@LaunchedEffect
-        try {
-            ContextCompat.startForegroundService(context, Intent(context, SyncService::class.java))
-        } catch (_: Exception) {
-            // Background limits can refuse a foreground service. Sync still runs while the app is open.
+        // Background sync is a periodic WorkManager job while signed in (no always-on foreground service, B-6).
+        // Sign-out cancels it; the session is still loading when the screen first appears, which is not a sign-out.
+        if (signedIn) {
+            seenSignedIn = true
+            SyncWork.schedule(context.applicationContext)
+        } else if (seenSignedIn) {
+            SyncWork.cancel(context.applicationContext)
         }
     }
 
@@ -843,6 +891,95 @@ fun FaNotesScreen(
         else window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
+    val currentEscapeLayer: () -> ch.fasrv.fanotes.desk.EscapeLayer = {
+        ch.fasrv.fanotes.desk.EscapeLayer(
+            confirm = confirm != null,
+            bugReport = bugReportOpen,
+            workRequests = workRequestsOpen,
+            history = historyOpen,
+            gotoLine = gotoLine != null,
+            math = mathOpen,
+            handwriting = textHandOpen,
+            textBox = editingBox != null,
+            firstRun = firstRun,
+            sync = syncOpen,
+            createNote = createNote,
+            createFolder = createFolder,
+            renaming = renaming != null,
+            moving = moving != null,
+            placingText = textFieldPlacing,
+            placingLink = linkPlacing,
+            placingSection = placingSection,
+            selectedLink = linkSelected,
+            worksheetImport = worksheetImport,
+            palette = palette,
+            ai = aiOpen,
+            settings = settingsOpen,
+            destination = destination,
+            selection = model.session.selection.isNotEmpty(),
+            sheet = model.sheetAdjusted.value && !showText,
+            pen = !showText,
+            focus = focus,
+                )
+    }
+    val dismissLayer: (String) -> Unit = { target ->
+        when (target) {
+            "confirm" -> model.dismissConfirm()
+            "bug-report" -> model.closeBugReport()
+            "work-requests" -> model.closeWorkRequests()
+            "history" -> model.closeHistory()
+            "goto-line" -> model.closeGotoLine()
+            "math" -> mathOpen = false
+            "handwriting" -> model.closeTextHand()
+            "text-box" -> editingBox = null
+            "first-run" -> {
+                // Back and Escape go one step back; only on the first step do they skip the setup (B-7).
+                val earlier = ch.fasrv.fanotes.desk.firstRunBack(firstDraft)
+                if (earlier != null) {
+                    firstDraft = earlier
+                } else {
+                    firstRun = false
+                    model.updateDesk("welcomed", "yes")
+                }
+            }
+            "sync" -> syncOpen = false
+            "create-note" -> {
+                createNote = false
+                createParent = ""
+            }
+            "create-folder" -> {
+                createFolder = false
+                createParent = ""
+            }
+            "rename" -> renaming = null
+            "move" -> moving = null
+            "placing-text" -> model.cancelTextFieldPlacement()
+            "placing-link", "selected-link" -> model.requestClearLink()
+            "placing-section" -> model.setPlacingSection(false)
+            "worksheet" -> onDismissWorksheet()
+            "palette" -> model.paletteOpen.value = false
+            "search", "calendar", "tasks", "overview" -> model.showDestination("notes")
+            "settings" -> {
+                model.closeSettings()
+                if (destination == "settings") model.showDestination("notes")
+            }
+            "ai" -> {
+                model.closeAi()
+                if (destination == "ai") model.showDestination("notes")
+            }
+            "selection" -> {
+                model.session.clearSelection()
+                model.message.value = ch.fasrv.fanotes.ink.SELECT_CLEARED_NOTICE
+            }
+            "sheet" -> model.resetSheet()
+            "pen" -> model.showText.value = true
+            "focus" -> model.updateDesk("focus", "off")
+            "destination" -> model.showDestination("notes")
+            "tabs" -> tabsOpen = false
+            "editor-menu" -> model.openEditorMenu(null)
+            "history-back" -> model.navigateHistory(-1)
+        }
+    }
     val chromeBackground = ch.fasrv.fanotes.desk.workspaceBackground(desk["background"])
     val compact = ch.fasrv.fanotes.desk.compactChrome(desk["compact"])
     val glass = ch.fasrv.fanotes.desk.glassChrome(desk["glass"])
@@ -852,83 +989,8 @@ fun FaNotesScreen(
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 if (event.key == Key.Escape && !event.isCtrlPressed && !event.isAltPressed && !event.isMetaPressed) {
-                    val target = ch.fasrv.fanotes.desk.escapeDismisses(
-                        ch.fasrv.fanotes.desk.EscapeLayer(
-                            confirm = confirm != null,
-                            bugReport = bugReportOpen,
-                            workRequests = workRequestsOpen,
-                            history = historyOpen,
-                            gotoLine = gotoLine != null,
-                            math = mathOpen,
-                            handwriting = textHandOpen,
-                            textBox = editingBox != null,
-                            firstRun = firstRun,
-                            sync = syncOpen,
-                            createNote = createNote,
-                            createFolder = createFolder,
-                            renaming = renaming != null,
-                            moving = moving != null,
-                            placingText = textFieldPlacing,
-                            placingLink = linkPlacing,
-                            placingSection = placingSection,
-                            selectedLink = linkSelected,
-                            worksheetImport = worksheetImport,
-                            palette = palette,
-                            ai = aiOpen,
-                            settings = settingsOpen,
-                            destination = destination,
-                            selection = model.session.selection.isNotEmpty(),
-                            sheet = model.sheetAdjusted.value && !showText,
-                            pen = !showText,
-                            focus = focus,
-                        ),
-                    ) ?: return@onPreviewKeyEvent false
-                    when (target) {
-                        "confirm" -> model.dismissConfirm()
-                        "bug-report" -> model.closeBugReport()
-                        "work-requests" -> model.closeWorkRequests()
-                        "history" -> model.closeHistory()
-                        "goto-line" -> model.closeGotoLine()
-                        "math" -> mathOpen = false
-                        "handwriting" -> model.closeTextHand()
-                        "text-box" -> editingBox = null
-                        "first-run" -> {
-                            firstRun = false
-                            model.updateDesk("welcomed", "yes")
-                        }
-                        "sync" -> syncOpen = false
-                        "create-note" -> {
-                            createNote = false
-                            createParent = ""
-                        }
-                        "create-folder" -> {
-                            createFolder = false
-                            createParent = ""
-                        }
-                        "rename" -> renaming = null
-                        "move" -> moving = null
-                        "placing-text" -> model.cancelTextFieldPlacement()
-                        "placing-link", "selected-link" -> model.requestClearLink()
-                        "placing-section" -> model.setPlacingSection(false)
-                        "worksheet" -> onDismissWorksheet()
-                        "palette" -> model.paletteOpen.value = false
-                        "search", "calendar", "tasks", "overview" -> model.showDestination("notes")
-                        "settings" -> {
-                            model.closeSettings()
-                            if (destination == "settings") model.showDestination("notes")
-                        }
-                        "ai" -> {
-                            model.closeAi()
-                            if (destination == "ai") model.showDestination("notes")
-                        }
-                        "selection" -> {
-                            model.session.clearSelection()
-                            model.message.value = ch.fasrv.fanotes.ink.SELECT_CLEARED_NOTICE
-                        }
-                        "sheet" -> model.resetSheet()
-                        "pen" -> model.showText.value = true
-                        "focus" -> model.updateDesk("focus", "off")
-                    }
+                    val target = ch.fasrv.fanotes.desk.escapeDismisses(currentEscapeLayer()) ?: return@onPreviewKeyEvent false
+                    dismissLayer(target)
                     return@onPreviewKeyEvent true
                 }
                 val name = when (event.key) {
@@ -1094,6 +1156,13 @@ fun FaNotesScreen(
             windowConfig.screenHeightDp - 150,
         )
         LaunchedEffect(splitRowsNow) { model.splitRowsAuto.value = splitRowsNow }
+        // System Back (and the predictive back gesture) closes what Escape closes, then the other full-screen
+        // destinations, the tab strip, the More panel and focus mode, and walks the note history. Only when nothing
+        // is left does the system leave the app. Registered before the drawer handler, which therefore wins.
+        val backTarget = ch.fasrv.fanotes.desk.backDismisses(
+            ch.fasrv.fanotes.desk.BackLayer(currentEscapeLayer(), tabsOpen, editorMenuId != null && open?.path != null, canGoBack(trail)),
+        )
+        androidx.activity.compose.BackHandler(enabled = backTarget != null) { backTarget?.let(dismissLayer) }
         androidx.activity.compose.BackHandler(enabled = drawerShown || panels.inspectorOverlay) {
             if (drawerShown) model.setDrawerOpen(false) else model.toggleInspector()
         }
@@ -1603,34 +1672,11 @@ fun FaNotesScreen(
                 firstRun = false
                 model.applyProfile(draft.profile, draft.selected)
             },
-            onDismiss = { firstRun = false; model.updateDesk("welcomed", "yes") },
+            // Back goes one step back; only on the first step does it skip the setup (B-7).
+            onDismiss = { dismissLayer("first-run") },
         )
     }
-    val updateOffer by model.updateOffer.collectAsStateWithLifecycle()
-    val updateBusy by model.updateBusy.collectAsStateWithLifecycle()
-    val updateLabel by model.updateLabel.collectAsStateWithLifecycle()
-    val offered = updateOffer
-    if (offered != null) {
-        AlertDialog(
-            onDismissRequest = { model.clearUpdateOffer() },
-            title = { Text("FaNotes ${offered.version}") },
-            text = {
-                Text(
-                    updateLabel.ifBlank { ui("Eine neuere Version liegt auf GitHub bereit.") },
-                    fontSize = 14.sp,
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !updateBusy,
-                    onClick = { model.downloadAndroidUpdate { file -> installAndroidApk(context, file) } },
-                ) { Text(ui(if (updateBusy) "Lädt…" else "Installieren")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { model.clearUpdateOffer() }, enabled = !updateBusy) { Text(ui("Später")) }
-            },
-        )
-    }
+    UpdateOfferDialog(model)
     if (syncOpen && sync.account == null) {
         SyncDialog(model) { syncOpen = false }
     }
@@ -3163,6 +3209,7 @@ private fun SplitPane(
     val spellPaper = MaterialTheme.colorScheme.surface.toArgb()
     val title = path?.let { ch.fasrv.fanotes.vault.titleOf(it) }.orEmpty()
     var typing by remember(path) { mutableStateOf(false) }
+    val splitHistory = remember(path) { ch.fasrv.fanotes.desk.EditorHistory() }
     var splitEditor by remember(path) { mutableStateOf<SplitEditorView?>(null) }
     val splitImages by model.splitPaperImages.collectAsStateWithLifecycle()
     val splitBackdrop by model.splitBackdrop.collectAsStateWithLifecycle()
@@ -3203,7 +3250,7 @@ private fun SplitPane(
             update = { view ->
                 view.session = model.splitSession
                 val metrics = ch.fasrv.fanotes.desk.editorMetrics(model.effectiveDesk())
-                view.editorFontPx = metrics.fontSizePx.toFloat()
+                view.editorFontPx = metrics.fontSizePx * view.resources.configuration.fontScale
                 view.editorLineHeight = metrics.lineHeight.toFloat()
                 view.contentWidthPx = metrics.contentWidthPx.toFloat()
                 view.readableLineLength = metrics.readableLineLength
@@ -3282,7 +3329,10 @@ private fun SplitPane(
             AndroidView(
                 modifier = Modifier.fillMaxSize().background(Color(0xFFF7F6F3)).padding(16.dp),
                 factory = { context ->
-                    SplitEditorView(context).also { splitEditor = it }
+                    SplitEditorView(context).also {
+                        it.history = splitHistory
+                        splitEditor = it
+                    }
                 },
                 update = { editor ->
                     splitEditor = editor
@@ -3308,9 +3358,10 @@ private fun SplitPane(
                         { model.spellingDeclined(it) },
                         { model.declineAutocorrectWord(it) },
                     )
-                    editor.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, metrics.fontSizePx.toFloat())
+                    val fontPx = metrics.fontSizePx * editor.resources.configuration.fontScale
+                    editor.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, fontPx)
                     editor.setLineSpacing(0f, metrics.lineHeight.toFloat())
-                    applyPaperCaret(editor, editor.accent, metrics.fontSizePx.toFloat())
+                    applyPaperCaret(editor, editor.accent, fontPx)
                     editor.foldMarkers = ch.fasrv.fanotes.desk.foldMarkerGlyphs(markdown, folded)
                     editor.foldSource = markdown
                     editor.foldState = folded
@@ -3573,7 +3624,8 @@ private fun EditorMoreMenu(
         MoreAction("Blatt", onImportSheet)
     }
     MoreGroup("Teilen und Exportieren") {
-        MoreAction("Link teilen") { model.open.value?.path?.let { model.shares.openDialog(it) } }
+        // The share link uploads the note's text and ink, not the PDF: a PDF note would reach the reader as ink on a blank page (A-46).
+        if (noteKind != NoteKind.PDF) MoreAction("Link teilen") { model.open.value?.path?.let { model.shares.openDialog(it) } }
         MoreAction("Als PDF exportieren", onExportPdf)
         MoreAction("Herunterladen", onDownload)
         MoreAction("Notiz als LaTeX-Code exportieren") { model.performDesktopCommand("export-latex") }
@@ -3584,7 +3636,7 @@ private fun EditorMoreMenu(
         }
         MoreAction("GlyphenWerk öffnen") { model.performDesktopCommand("glyphenwerk") }
     }
-    MoreGroup("Importieren") {
+    if (DESKTOP_ONLY_TOOLS) MoreGroup("Importieren") {
         MoreAction("Microsoft OneNote importieren") { model.performDesktopCommand("onenote-import") }
         MoreAction("Add-on-Store") { model.performDesktopCommand("addon-store") }
     }

@@ -26,8 +26,23 @@ internal class InkChange(
     val addedAt: IntArray,
     val added: Array<InkStroke>,
     val addedEpoch: Int,
+    /** Set for a step of [InkSession.updateDocument]: the whole page on the other side of the step. */
+    val swap: PageSwap? = null,
 ) {
-    val bytes: Long = removed.sumOf { it.pointBytes + STROKE_REF_BYTES } + added.sumOf { it.pointBytes + STROKE_REF_BYTES } + 64L
+    val bytes: Long = removed.sumOf { it.pointBytes + STROKE_REF_BYTES } + added.sumOf { it.pointBytes + STROKE_REF_BYTES } + 64L +
+        (swap?.bytes ?: 0L)
+}
+
+/** The page (and its grow log) an [InkSession.updateDocument] step brings back; undo and redo trade it with the current one. */
+internal class PageSwap(var document: InkDocument, var frameLog: List<FrameOp>) {
+    var bytes: Long = 0L
+}
+
+/** Heap a swapped-out page holds beyond the page in use: its strokes that the other page does not share. */
+internal fun pageSwapBytes(kept: InkDocument, current: InkDocument): Long {
+    val shared = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<InkStroke, Boolean>())
+    shared.addAll(current.strokes)
+    return kept.strokes.sumOf { if (it in shared) STROKE_REF_BYTES else it.pointBytes + STROKE_REF_BYTES } + 64L
 }
 
 /**
