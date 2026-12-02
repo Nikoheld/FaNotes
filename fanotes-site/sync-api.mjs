@@ -27,9 +27,10 @@ import { constants as fsConstants, promises as fs } from 'node:fs'
 import { dirname, resolve, sep } from 'node:path'
 import { languageForRequest, localizeText } from './i18n.mjs'
 import { hashFile, inspectSyncAccount } from './sync-integrity.mjs'
-import { handleUserShareRoute, removeAccountShares } from './user-shares.mjs'
+import { handleUserShareRoute, pushToAccount, removeAccountShares, userShareLimits } from './user-shares.mjs'
 import { RESERVED_USERNAMES, isBrandUsername } from './reserved-usernames.mjs'
-import { diskHasRoom } from './disk-guard.mjs'
+import { diskHasRoom, reserveSpool } from './disk-guard.mjs'
+import { ClientHeaderError, accountFanoteSummary, applyFanoteAction, clientHasFanote, clientRecord, fanoteGateActive, fanoteNow, fanoteState, parseClientHeader, publicFanote, releaseMissingLeader, sameClient } from './fanote-migration.mjs'
 import { rateClientKey } from './rate-limit.mjs'
 
 const syncRoot = () => resolve(process.env.FANOTES_SYNC_DIR || '/var/lib/fanotes-sync')
@@ -63,7 +64,13 @@ export const syncAccountGone = async (accountId) => {
 const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch'
 const API_PREFIX = '/api/v1/sync'
 const MAX_JSON_BYTES = 64 * 1024
-const MAX_BLOB_BYTES = Number(process.env.FANOTES_SYNC_MAX_FILE_BYTES || 100 * 1024 * 1024)
+// Ciphertext bytes of one synced file (a note's plaintext plus 28 bytes of AES-GCM). 256 MiB lets a `.fanote` of a
+// large PDF (the PDF plus its preview) sync. Clients read it from GET /limits or GET /account (usage.maxFileBytes).
+const DEFAULT_MAX_BLOB_BYTES = 256 * 1024 * 1024
+const MAX_BLOB_BYTES = (() => {
+  const configured = Number(process.env.FANOTES_SYNC_MAX_FILE_BYTES)
+  return Number.isInteger(configured) && configured >= 1024 ? configured : DEFAULT_MAX_BLOB_BYTES
+})()
 // Storage per account (4 GiB; existing accounts already use more than 2 GiB). A new account starts smaller for its first days, so registering accounts in a row cannot
 // fill the disk; the store and its backups share the disk with the host. An account whose data is already above its
 // quota (it was lowered) keeps reading, replacing and deleting it: only growth is refused (see requireRoom).
@@ -303,10 +310,22 @@ const readJsonBody = async (request) => {
 
 // The body is hashed and written as it arrives. A 100 MB note must not sit in
 // the heap, and a short or extra-long body is deleted before it can replace one.
+// While the body arrives, its declared size is reserved on the disk (disk-guard.mjs), so many large uploads at once
+// cannot fill it before any of them is judged.
 const spoolUpload = async (directory, request, limit) => {
   const declared = Number(request.headers['content-length'])
   if (!Number.isInteger(declared) || declared < 0) fail(400, 'Die Datei kam unvollständig an.')
   if (declared > limit) fail(413, 'Die Datei ist zu groß für den Sync.')
+  const release = await reserveSpool(syncRoot(), declared)
+  if (!release) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.')
+  try {
+    return await spoolBody(directory, request, declared)
+  } finally {
+    release()
+  }
+}
+
+const spoolBody = async (directory, request, declared) => {
   const existing = await fs.lstat(directory).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
   await fs.mkdir(directory, { recursive: true, mode: 0o700 })
   if (!existing) {
@@ -850,7 +869,7 @@ const corsHeaders = (request) => {
   return {
     ...(allowed ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-Match, Upload-Offset, X-Request-Id, X-FaNotes-Account, X-Kanti-Guest, X-FaNotes-Meta, X-FaNotes-Sha256, X-FaNotes-Blank, X-FaNotes-Clear, X-FaNotes-Delete',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-Match, Upload-Offset, X-Request-Id, X-FaNotes-Account, X-FaNotes-Client, X-Kanti-Guest, X-FaNotes-Meta, X-FaNotes-Sha256, X-FaNotes-Blank, X-FaNotes-Clear, X-FaNotes-Delete',
     'Access-Control-Expose-Headers': 'ETag, Upload-Offset, X-Request-Id, X-FaNotes-Meta, X-FaNotes-Revision, X-FaNotes-Deleted, X-FaNotes-Rejected',
     'Access-Control-Max-Age': '600',
   }
@@ -1038,6 +1057,7 @@ const handleRegister = async (request, response) => {
     sessions: {},
   }
   const deviceId = registerDevice(account, device)
+  if (request.fanoteClient) account.devices[deviceId].client = clientRecord(request.fanoteClient, nowIso())
   const session = issueSession(account, deviceId)
   await fs.mkdir(safeJoin(accountDirectory(id), 'blobs'), { recursive: true, mode: 0o700 })
   // Link the new account before an index points at it. A crash must not reserve
@@ -1129,6 +1149,9 @@ const handleLogin = async (request, response) => {
     const unchanged = fresh.auth.salt === account.auth.salt && fresh.auth.hash === account.auth.hash
     if (!unchanged && !await verify(fresh)) fail(401, wrong)
     const deviceId = registerDevice(fresh, device)
+    if (request.fanoteClient) fresh.devices[deviceId].client = clientRecord(request.fanoteClient, nowIso())
+    // Signing in can evict the oldest device; when that was the .fanote leader, its lease is dropped at once.
+    releaseMissingLeader(fresh, fanoteNow())
     const session = issueSession(fresh, deviceId)
     await saveAccount(fresh)
     const table = await loadTable(fresh.id)
@@ -1146,6 +1169,80 @@ const handleAccount = async (request, response, auth) => {
     revision: table.revision,
     usage: { files, bytes: table.bytes + (table.historyBytes || 0), quotaBytes: quotaFor(auth.account), maxFiles: MAX_FILES, maxFileBytes: MAX_BLOB_BYTES },
     devices: Object.values(auth.account.devices).map((device) => ({ ...device, current: device.id === auth.deviceId })),
+    formats: { fanote: accountFanoteSummary(auth.account, auth.deviceId, fanoteNow()) },
+  })
+}
+
+// ── .fanote capability and migration (fanote-migration.mjs) ─────────────────
+
+/** The limits a client needs before it signs in. Ciphertext bytes: a file's plaintext may be 28 bytes smaller. */
+const handleLimits = async (request, response) => {
+  rateLimit(`sync:limits:${clientAddress(request)}`, 120, 60 * 1000)
+  sendJson(request, response, 200, {
+    maxFileBytes: MAX_BLOB_BYTES,
+    encryptionOverheadBytes: EMPTY_CIPHERTEXT_BYTES,
+    maxFiles: MAX_FILES,
+    quotaBytes: QUOTA_BYTES,
+    newAccountQuotaBytes: Math.min(QUOTA_BYTES, NEW_ACCOUNT_QUOTA_BYTES),
+    shareMaxFileBytes: userShareLimits.maxFileBytes,
+  })
+}
+
+/** Parsed X-FaNotes-Client of this request: null without the header, 400 when it is malformed. */
+const parseRequestClient = (request) => {
+  try {
+    return parseClientHeader(request.headers['x-fanotes-client'])
+  } catch (error) {
+    if (error instanceof ClientHeaderError) fail(400, 'Die Client-Kennung (X-FaNotes-Client) ist ungültig.', { reason: 'client-header' })
+    throw error
+  }
+}
+
+/** Keeps the device's client record in step with its header. Writes only when product, version, platform or formats change. */
+const recordDeviceClient = async (auth, client) => {
+  if (!client || sameClient(auth.account.devices[auth.deviceId]?.client, client)) return
+  await withAccountLock(auth.account.id, async () => {
+    const fresh = await loadAccountById(auth.account.id)
+    const device = fresh?.devices?.[auth.deviceId]
+    if (!device || sameClient(device.client, client)) return
+    device.client = clientRecord(client, nowIso())
+    await saveAccount(fresh)
+    auth.account.devices[auth.deviceId] = { ...auth.account.devices[auth.deviceId], client: device.client }
+  })
+}
+
+// File sync of an account whose conversion has started is for .fanote-capable clients only. An old app gets 426 with
+// a sentence it shows as its sync error ("please update"); its files stay untouched. /account, sign-in, sign-out,
+// devices and shares are not gated, so the old app can still show the account and remove devices.
+const requireFanoteClient = (request, auth) => {
+  if (!fanoteGateActive(auth.account) || clientHasFanote(request.fanoteClient)) return
+  fail(426, 'Dieses Konto verwendet das neue Notizformat. Bitte FaNotes aktualisieren, um weiter zu synchronisieren.', {
+    reason: 'format',
+    required: 'fanote1',
+    state: fanoteState(auth.account),
+  })
+}
+
+const handleFanoteState = async (request, response, auth) => {
+  sendJson(request, response, 200, publicFanote(auth.account, auth.deviceId, fanoteNow()))
+}
+
+const FANOTE_RATE = 240
+
+const handleFanoteAction = async (request, response, auth, action) => {
+  rateLimit(`sync:fanote:${auth.account.id}`, FANOTE_RATE, 60 * 60 * 1000)
+  const body = await readJsonBody(request)
+  await withAccountLock(auth.account.id, async () => {
+    const account = await loadAccountById(auth.account.id)
+    if (!account?.devices?.[auth.deviceId]) fail(401, 'Bitte erneut anmelden.')
+    const now = fanoteNow()
+    const before = fanoteState(account)
+    const changed = applyFanoteAction({ account, deviceId: auth.deviceId, action, body, capable: clientHasFanote(request.fanoteClient), fail, now })
+    if (changed) await saveAccount(account)
+    const view = publicFanote(account, auth.deviceId, now)
+    // The account's other devices learn a new state at once over their share event stream (GET /events).
+    if (view.state !== before || (changed && action !== 'heartbeat' && action !== 'progress')) pushToAccount(account.id, 'formats', { fanote: { state: view.state, leader: view.leader?.deviceId ?? null, epoch: view.epoch } })
+    sendJson(request, response, 200, view)
   })
 }
 
@@ -1229,6 +1326,7 @@ const handleLogout = async (request, response, auth) => {
     const account = await loadAccountById(auth.account.id)
     delete account.sessions[auth.tokenHash]
     if (!Object.values(account.sessions).some((session) => session.deviceId === auth.deviceId)) delete account.devices[auth.deviceId]
+    releaseMissingLeader(account, fanoteNow())
     await saveAccount(account)
   })
   sendEmpty(request, response, 204)
@@ -1241,6 +1339,7 @@ const handleRemoveDevice = async (request, response, auth, deviceId) => {
     if (!account.devices[deviceId]) fail(404, 'Dieses Gerät ist nicht bekannt.')
     delete account.devices[deviceId]
     for (const [hash, session] of Object.entries(account.sessions)) if (session.deviceId === deviceId) delete account.sessions[hash]
+    releaseMissingLeader(account, fanoteNow())
     await saveAccount(account)
   })
   sendEmpty(request, response, 204)
@@ -1266,6 +1365,7 @@ const handlePassword = async (request, response, auth) => {
     account.credential = 'password'
     account.sessions = { [auth.tokenHash]: account.sessions[auth.tokenHash] }
     for (const id of Object.keys(account.devices)) if (id !== auth.deviceId) delete account.devices[id]
+    releaseMissingLeader(account, fanoteNow())
     await saveAccount(account)
   })
   sendEmpty(request, response, 204)
@@ -2901,6 +3001,8 @@ export const handleSyncRequest = async (request, response, url) => {
       sendEmpty(request, response, 204)
       return true
     }
+    request.fanoteClient = parseRequestClient(request)
+    if (route === '/limits' && method === 'GET') { await handleLimits(request, response); return true }
     if (route === '/prelogin' && method === 'POST') { await handlePrelogin(request, response); return true }
     if (route === '/register' && method === 'POST') { await handleRegister(request, response); return true }
     if (route === '/login' && method === 'POST') { await handleLogin(request, response); return true }
@@ -2909,8 +3011,19 @@ export const handleSyncRequest = async (request, response, url) => {
     accountId = auth.account.id
     rateLimit(`sync:account:${auth.account.id}`, 1200, 60 * 1000)
     await touchSession(auth.account, auth.tokenHash)
+    await recordDeviceClient(auth, request.fanoteClient)
+    if (route === '/changes' || route.startsWith('/files/')) requireFanoteClient(request, auth)
 
     if (route === '/account' && method === 'GET') { await handleAccount(request, response, auth); return true }
+    if (route === '/formats/fanote' && method === 'GET') { await handleFanoteState(request, response, auth); return true }
+    if (route === '/formats/fanote/request' && method === 'POST') { await handleFanoteAction(request, response, auth, 'request'); return true }
+    if (route === '/formats/fanote/claim' && method === 'POST') { await handleFanoteAction(request, response, auth, 'claim'); return true }
+    if (route === '/formats/fanote/heartbeat' && method === 'POST') { await handleFanoteAction(request, response, auth, 'heartbeat'); return true }
+    if (route === '/formats/fanote/progress' && method === 'POST') { await handleFanoteAction(request, response, auth, 'progress'); return true }
+    if (route === '/formats/fanote/release' && method === 'POST') { await handleFanoteAction(request, response, auth, 'release'); return true }
+    if (route === '/formats/fanote/done' && method === 'POST') { await handleFanoteAction(request, response, auth, 'done'); return true }
+    if (route === '/formats/fanote/abort' && method === 'POST') { await handleFanoteAction(request, response, auth, 'abort'); return true }
+    if (route === '/formats/fanote/revert' && method === 'POST') { await handleFanoteAction(request, response, auth, 'revert'); return true }
     if (route === '/username' && method === 'POST') { await handleSetUsername(request, response, auth); return true }
     if (route === '/email' && method === 'POST') { await handleSetEmail(request, response, auth); return true }
     if (route === '/userkey' && method === 'POST') { await handleSetUserKey(request, response, auth); return true }
@@ -2986,7 +3099,8 @@ export const handleSyncRequest = async (request, response, url) => {
       return true
     }
     if (error instanceof SyncApiError) {
-      sendJson(request, response, error.status, { error: error.publicMessage, ...error.extra }, error.status === 429 && error.extra?.retryAfter ? { 'Retry-After': String(error.extra.retryAfter) } : {})
+      const extraHeaders = error.status === 429 && error.extra?.retryAfter ? { 'Retry-After': String(error.extra.retryAfter) } : error.status === 426 ? { 'X-FaNotes-Rejected': 'format' } : {}
+      sendJson(request, response, error.status, { error: error.publicMessage, ...error.extra }, extraHeaders)
     } else {
       failureCode = syncFailureCode(error)
       sendJson(request, response, 500, { error: 'Der Sync-Server hat einen internen Fehler.' })
