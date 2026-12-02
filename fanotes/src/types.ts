@@ -9,6 +9,9 @@ import type { SubjectBookRecord } from './lib/subjectBook'
 export type OfficeImportResult = { pdfPath: string; created: boolean; changed: boolean; engine: 'word' | 'powerpoint' | 'libreoffice' | 'builtin' | 'image'; fallback: boolean }
 export type OfficeSourceStatus = { sourcePath: string; engine: OfficeImportResult['engine']; fallback: boolean; missing: boolean; changed: boolean }
 
+/** Main process -> renderer: render preview.pdf of a .fanote note for exactly this content (docs/FANOTE_FORMAT.md 6). */
+export type FanotePreviewRequest = { requestId: number; path: string; kind: 'markdown' | 'famd' | 'pdf' | 'story'; contentHash: string }
+
 export type VaultEntry = {
   name: string
   relativePath: string
@@ -980,6 +983,11 @@ export type FaNotesApi = {
   /** An editable share opened from fanotes://share/<id>. Missing until the desktop build that registers the protocol. */
   /** Files added, changed or removed outside FaNotes. Desktop only. */
   onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean }) => void) => () => void
+  /** Desktop: a .fanote archive was written (packed); sync should look at the vault. */
+  onFanoteArchiveWritten?: (callback: (change: { archivePath: string }) => void) => () => void
+  /** Desktop: the main process asks for preview.pdf of a .fanote note (logical path); answer with fanotePreviewResult. */
+  onFanotePreviewRequest?: (callback: (request: FanotePreviewRequest) => void) => () => void
+  fanotePreviewResult?: (requestId: number, bytes: Uint8Array | null) => Promise<boolean>
   onShareOpen?: (callback: (id: string) => void) => () => void
   /** Desktop only: the share id a fanotes://share/<id> link started FaNotes with, once ('' when none). */
   takePendingShareOpen?: () => Promise<string>
