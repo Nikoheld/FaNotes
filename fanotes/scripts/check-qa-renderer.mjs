@@ -63,8 +63,8 @@ try {
   assert.match(app, /behindDialog = isModalOpen\(\)/, 'D-23 guard')
   assert.match(app, /if \(isModalOpen\(\) \|\| isPlainTextField\(event\.target\)\) return/, 'D-45 paste guard')
   assert.match(app, /dropEffect = 'none'/, 'D-44 no-drop cursor')
-  assert.match(app, /role="tablist"/, 'D-46 tablist')
-  assert.match(app, /role="tab"/, 'D-46 tab role')
+  // D-46 tab roles were reverted: close buttons inside the tab bar make a tablist fail axe aria-required-children.
+  assert.doesNotMatch(app, /role="tablist"\n\s+aria-label="Offene Notizen"/, 'tab bar stays a group')
   assert.doesNotMatch(app, /onOpenLink=\{isWeb \? undefined/, 'E-33 links open on the web')
   assert.match(app, /\.\.\.\(isWeb \? \[\] : \[\{ id: 'addon-store'/, 'E-31 store hidden on the web')
   assert.match(read('src/components/DrawingBoard.tsx'), /if \(typing\) return\n\s+if \(event\.key === '\['\)/, 'D-26 brackets typed in fields')

@@ -48,7 +48,7 @@ try {
   await test('W6 the service worker never caches a failed navigation as the offline shell', () => {
     const source = read('scripts/build-web-pwa.mjs')
     const navigation = /request\.mode === 'navigate'[\s\S]*?\.catch\(/u.exec(source)?.[0] ?? ''
-    assert.match(navigation, /if \(response\.ok/u)
+    assert.match(navigation, /(?:if \(|isShell && )response\.ok/u)
     assert.ok(navigation.indexOf('response.ok') < navigation.indexOf("put('./index.html'"))
   })
 

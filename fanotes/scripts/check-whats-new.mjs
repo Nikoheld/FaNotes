@@ -19,7 +19,7 @@ test('a disabled gate (unpackaged run) neither shows nor records', () => assert.
 test('global shortcuts are blocked while the card is open (it sits above every other surface)', () => {
   const app = fs.readFileSync(path.join(root, 'src', 'App.tsx'), 'utf8')
   assert.match(app, /whatsNewOpenRef\.current = Boolean\(whatsNew\.openVersion\)/u)
-  assert.match(app, /if \(whatsNewOpenRef\.current && mod && event\.key\.toLowerCase\(\) !== 'q'\) return/u)
+  assert.match(app, /if \(whatsNewOpenRef\.current && mod && letterKey !== 'q'\) return/u)
 })
 test('the main process gates the card on packaged builds or FANOTES_QA_VERSION', () => {
   const main = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')

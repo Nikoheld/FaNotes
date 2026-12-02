@@ -527,8 +527,6 @@ const NoteTabButton = memo(function NoteTabButton({
       <button
         type="button"
         className="note-tab-main"
-        role="tab"
-        aria-selected={active}
         aria-current={active ? 'true' : undefined}
         aria-keyshortcuts={shortcut ?? undefined}
         aria-label={`${title}${pinned ? uiText(', angeheftet', ', pinned') : ''}${inSplit ? uiText(', in der zweiten Spalte', ', in the second pane') : ''}${dirty ? uiText(', nicht gespeicherte Änderungen', ', unsaved changes') : ''}${hold === 'deleted' ? uiText(', Datei wurde ausserhalb von FaNotes gelöscht', ', file was deleted outside FaNotes') : hold === 'conflict' ? uiText(', Datei wurde ausserhalb von FaNotes geändert', ', file was changed outside FaNotes') : ''}`}
@@ -8358,7 +8356,7 @@ export default function App({ startupBootstrap }: AppProps) {
             </div>
             <div
               className="tabs-scroll"
-              role="tablist"
+              role="group"
               aria-label="Offene Notizen"
               onDragOver={(event) => {
                 if (!event.dataTransfer.types.includes(NOTE_TAB_DRAG_TYPE)) return
