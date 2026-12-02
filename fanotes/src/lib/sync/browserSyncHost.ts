@@ -283,8 +283,10 @@ export const createBrowserSyncHost = (vault: BrowserSyncVault): SyncHostApi => {
     if (worksheetId) {
       const parsed = JSON.parse(decoder.decode(bytes)) as WorksheetDocument
       if (!parsed || parsed.id !== worksheetId || parsed.schemaVersion !== 1) throw new Error('Das Arbeitsblatt-Dokument ist ungültig.')
-      await vault.putWorksheet({ ...parsed, updatedAt: when })
-      return { path, size: bytes.byteLength, mtimeMs: Math.round(Date.parse(when)) }
+      // The record keeps its own time: a new `updatedAt` would make the next scan see an edit and upload it again.
+      const updatedAt = typeof parsed.updatedAt === 'string' && Number.isFinite(Date.parse(parsed.updatedAt)) ? parsed.updatedAt : when
+      await vault.putWorksheet({ ...parsed, updatedAt })
+      return { path, size: encoder.encode(stableJson({ ...parsed, updatedAt })).byteLength, mtimeMs: Math.round(Date.parse(updatedAt)) }
     }
     if (path === RECOGNITION_MODEL_PATH || (isTextNotePath(path) && !isStoryFilePath(path))) {
       const record = { path, content: decoder.decode(bytes), modifiedAt: when }

@@ -123,7 +123,7 @@ const searchTargets = [
 for (const needle of searchTargets) {
   if (!settings.includes(needle)) throw new Error(`Suchziel fehlt: ${needle}`)
 }
-if (!settings.includes('`Anpassung · ${section.count} Optionen`')) throw new Error('Die Optionszahl wird nicht mehr aus section.count gelesen.')
+if (settings.includes('Anpassung · ')) throw new Error('Der Anpassung-Titel mit Optionszahl ist zurück im Einstellungskopf.')
 
 console.log(`Menüprüfung erfolgreich: Notizmenü, Datei-Kontextmenü, Zeichenstudio und ${preservedSettings.length} vorhandene Einstellungen sind gruppiert, durchsuchbar, zugänglich und responsiv.`)
 console.log('Gruppen Schreiben & Arbeitsbereich|Sync & Verbindungen|Konto & Daten|App')

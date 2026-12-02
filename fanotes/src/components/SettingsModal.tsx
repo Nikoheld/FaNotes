@@ -144,22 +144,22 @@ export type SettingsModalProps = {
   onRemoteSupportStop?: () => void
 }
 
-const SECTIONS: { id: SettingsSection; label: string; description: string; icon: typeof Palette; count: number }[] = [
-  { id: 'appearance', label: 'Darstellung', description: 'Farben, Schriften und Dichte', icon: Palette, count: 12 },
-  { id: 'editor', label: 'Editor', description: 'Markdown und Schreiben', icon: FileText, count: 10 },
-  { id: 'accessibility', label: 'Bedienung', description: 'Bewegung und Lesbarkeit', icon: Accessibility, count: 3 },
-  { id: 'drawing', label: 'Stift & Erkennung', description: 'Tablet, Papier und Handschrift', icon: Brush, count: 18 },
-  { id: 'files', label: 'Dateien & Vault', description: 'Import, Ordner und Speichern', icon: FolderOpen, count: 5 },
-  { id: 'sync', label: 'Konto & Sync', description: 'Benutzername, Synchronisierung, Geräte und Profil', icon: Cloud, count: 1 },
-  { id: 'mcp', label: 'MCP-Server', description: 'Claude, Cursor und andere KI-Programme', icon: Bot, count: 3 },
-  { id: 'conflicts', label: 'Konflikte', description: 'Zwei Fassungen vergleichen und eine behalten', icon: GitCompareArrows, count: 0 },
-  { id: 'statistics', label: 'Statistik', description: 'Vault, Aktivität und Schule', icon: BarChart3, count: 0 },
-  { id: 'senddata', label: 'Daten senden', description: 'Absturzberichte, Fehler- und Leistungsdaten', icon: ShieldCheck, count: 5 },
-  { id: 'share', label: 'Teilen', description: 'Link, Kopie oder Live', icon: Share2, count: 3 },
-  { id: 'addons', label: 'Add-ons', description: 'Store, Quelle und Updates', icon: Puzzle, count: 2 },
-  { id: 'updates', label: 'Updates', description: 'Stable, Beta und Sicherheit', icon: RefreshCw, count: 4 },
-  { id: 'experimental', label: 'Experimentell', description: 'Unfertige Funktionen, standardmässig aus', icon: FlaskConical, count: 4 },
-  { id: 'advanced', label: 'Erweitert', description: 'Ressourcen, Datenschutz und App-Daten', icon: Code2, count: 8 },
+const SECTIONS: { id: SettingsSection; label: string; description: string; icon: typeof Palette }[] = [
+  { id: 'appearance', label: 'Darstellung', description: 'Farben, Schriften und Dichte', icon: Palette },
+  { id: 'editor', label: 'Editor', description: 'Markdown und Schreiben', icon: FileText },
+  { id: 'accessibility', label: 'Bedienung', description: 'Bewegung und Lesbarkeit', icon: Accessibility },
+  { id: 'drawing', label: 'Stift & Erkennung', description: 'Tablet, Papier und Handschrift', icon: Brush },
+  { id: 'files', label: 'Dateien & Vault', description: 'Import, Ordner und Speichern', icon: FolderOpen },
+  { id: 'sync', label: 'Konto & Sync', description: 'Benutzername, Synchronisierung, Geräte und Profil', icon: Cloud },
+  { id: 'mcp', label: 'MCP-Server', description: 'Claude, Cursor und andere KI-Programme', icon: Bot },
+  { id: 'conflicts', label: 'Konflikte', description: 'Zwei Fassungen vergleichen und eine behalten', icon: GitCompareArrows },
+  { id: 'statistics', label: 'Statistik', description: 'Vault, Aktivität und Schule', icon: BarChart3 },
+  { id: 'senddata', label: 'Daten senden', description: 'Absturzberichte, Fehler- und Leistungsdaten', icon: ShieldCheck },
+  { id: 'share', label: 'Teilen', description: 'Link, Kopie oder Live', icon: Share2 },
+  { id: 'addons', label: 'Add-ons', description: 'Store, Quelle und Updates', icon: Puzzle },
+  { id: 'updates', label: 'Updates', description: 'Stable, Beta und Sicherheit', icon: RefreshCw },
+  { id: 'experimental', label: 'Experimentell', description: 'Unfertige Funktionen, standardmässig aus', icon: FlaskConical },
+  { id: 'advanced', label: 'Erweitert', description: 'Ressourcen, Datenschutz und App-Daten', icon: Code2 },
 ]
 
 // Page rows in the nav are one compact line each. Groups are separated by a thin divider and carry no visible
@@ -170,44 +170,6 @@ const SECTION_GROUPS: Array<{ label: string; sections: SettingsSection[] }> = [
   { label: 'Konto & Daten', sections: ['statistics', 'senddata', 'share'] },
   { label: 'App', sections: ['addons', 'updates', 'experimental', 'advanced'] },
 ]
-
-const settingsOptionCount = (
-  id: SettingsSection,
-  input: {
-    isWeb: boolean
-    hasSync: boolean
-    syncUnavailable: boolean
-    syncSignedIn: boolean
-    syncDeviceRows: number
-    syncConflictRows: number
-    syncOpenConflicts: number
-  },
-) => {
-  switch (id) {
-    case 'appearance': return 12
-    case 'editor': return 10
-    case 'drawing': return input.isWeb ? 16 : 18
-    case 'files': return 5
-    case 'sync':
-      if (!input.hasSync || input.syncUnavailable) return 3
-      // Signed out: the device username and the public overview's two rows.
-      if (!input.syncSignedIn) return 3
-      // Konto (username, e-mail), Synchronisierung (five switches, excluded folders), Geräte (name + list),
-      // Teilen & Profil (shares, public overview) and the account deletion.
-      return 13 + input.syncDeviceRows + input.syncConflictRows
-    case 'conflicts': return input.syncOpenConflicts
-    case 'mcp': return input.isWeb ? 0 : 6
-    case 'statistics': return 2
-    case 'senddata': return 5
-    case 'share': return 3
-    case 'addons': return 2
-    case 'updates': return input.isWeb ? 2 : 4
-    case 'accessibility': return 3
-    case 'experimental': return 4
-    case 'advanced': return input.isWeb ? 6 : 8
-    default: return 0
-  }
-}
 
 type SettingsSearchItem = {
   label: string
@@ -416,10 +378,13 @@ const SettingRow = ({
   title,
   description,
   keys,
+  more,
   children,
 }: {
   title: string
   description?: string
+  /** Secondary detail, folded into a native "Mehr erfahren" disclosure under the description. */
+  more?: string
   /** AppSettings keys this row edits: enables the per-setting "back to default" button and the changed marker. */
   keys?: ReadonlyArray<keyof AppSettings>
   children: React.ReactNode
@@ -444,6 +409,7 @@ const SettingRow = ({
           )}
         </span>
         {description && <small>{description}</small>}
+        {more && <details className="setting-more"><summary>Mehr erfahren</summary><small>{more}</small></details>}
       </div>
       <div className="setting-control" ref={(node) => labelRowControls(node, titleId)}>{children}</div>
     </div>
@@ -566,21 +532,7 @@ export function SettingsModal({
   const trainingInputRef = useRef<HTMLInputElement>(null)
   const modalRef = useRef<HTMLElement>(null)
   useModalFocus(modalRef)
-  const section = useMemo(() => {
-    const found = SECTIONS.find((candidate) => candidate.id === active)!
-    return {
-      ...found,
-      count: settingsOptionCount(found.id, {
-        isWeb,
-        hasSync: Boolean(syncEngine && syncState),
-        syncUnavailable: syncState?.status === 'unavailable',
-        syncSignedIn: Boolean(syncState?.account),
-        syncDeviceRows: syncState?.info ? syncState.info.devices.length : 1,
-        syncConflictRows: syncState?.openConflicts ? 1 : 0,
-        syncOpenConflicts: syncState?.openConflicts ?? 0,
-      }),
-    }
-  }, [active, isWeb, syncEngine, syncState])
+  const section = SECTIONS.find((candidate) => candidate.id === active)!
   const ActiveSectionIcon = section.icon
   const searchResults = useMemo(() => {
     const terms = normalizeSearch(searchQuery).split(/\s+/u).filter(Boolean)
@@ -614,6 +566,7 @@ export function SettingsModal({
   const resetKeys = useCallback((keys: ReadonlyArray<keyof AppSettings>) => onChange(resetSettingKeys(settings, defaults, keys)), [defaults, onChange, settings])
   const resetContext = useMemo(() => ({ settings, defaults, reset: resetKeys }), [settings, defaults, resetKeys])
   const pageChangedKeys = changedSettingKeys(settings, defaults, SETTINGS_PAGE_KEYS[active] ?? [])
+  const headingNote = active === 'conflicts' ? `${syncState?.openConflicts ?? 0} offen` : active === 'statistics' ? 'Nur auf diesem Gerät berechnet' : ''
   const [pageResetArmed, setPageResetArmed] = useState(false)
   const [fullResetArmed, setFullResetArmed] = useState(false)
   useEffect(() => {
@@ -921,7 +874,6 @@ export function SettingsModal({
                       <span><b>{item.label}</b></span>
                       {item.id === 'conflicts' && (syncState?.openConflicts ?? 0) > 0 && <em className="settings-nav-badge" aria-hidden="true">{syncState?.openConflicts}</em>}
                       {changedSettingCount(settings, defaults, item.id) > 0 && <i className="settings-nav-changed" title={`${changedSettingCount(settings, defaults, item.id)} geändert`} aria-hidden="true" />}
-                      <ChevronRight size={12} />
                     </button>
                   )
                 })}
@@ -940,7 +892,7 @@ export function SettingsModal({
           <header>
             <div className="settings-heading">
               <span className="settings-heading-icon"><ActiveSectionIcon size={17} /></span>
-              <div>{active === 'conflicts' ? <span className="eyebrow">{`Sync · ${section.count} offen`}</span> : <span className="eyebrow">{active === 'statistics' ? 'Nur auf diesem Gerät berechnet' : `Anpassung · ${section.count} Optionen`}{active !== 'statistics' && pageChangedKeys.length > 0 && <> · <span className="settings-changed-count">{`${pageChangedKeys.length} geändert`}</span></>}</span>}<h2>{section.label}</h2><p>{section.description}</p></div>
+              <div><h2>{section.label}</h2><p>{section.description}{headingNote && <> · <span className="settings-heading-note">{headingNote}</span></>}</p></div>
             </div>
             {pageChangedKeys.length > 0 && (
               <button
@@ -948,7 +900,7 @@ export function SettingsModal({
                 className={`settings-page-reset${pageResetArmed ? ' is-armed' : ''}`}
                 title="Alle geänderten Einstellungen dieser Seite auf ihren Standard setzen"
                 onClick={() => { if (pageResetArmed) { resetKeys(pageChangedKeys); setPageResetArmed(false) } else setPageResetArmed(true) }}
-              ><RotateCcw size={13} /> {pageResetArmed ? `${pageChangedKeys.length} zurücksetzen?` : 'Seite zurücksetzen'}</button>
+              >{pageResetArmed ? `${pageChangedKeys.length} zurücksetzen?` : <><span className="settings-changed-count">{`${pageChangedKeys.length} geändert`}</span> · <span className="settings-page-reset-action">Zurücksetzen</span></>}</button>
             )}
             <button type="button" className="icon-button" onClick={onClose} aria-label="Schließen"><X size={19} /></button>
           </header>
@@ -979,7 +931,6 @@ export function SettingsModal({
                             <b style={{ background: theme.accent }} />
                           </span>
                           <span><strong>{theme.label}</strong><small>{theme.detail}</small></span>
-                          {settings.theme === theme.id && <Check size={13} />}
                         </button>
                       ))}
                       {desktopChoiceVisible && (
@@ -994,7 +945,6 @@ export function SettingsModal({
                             <b style={desktopPreview ? { background: desktopPreview.accent } : undefined} />
                           </span>
                           <span><strong>Desktop (Hyprland)</strong><small>Farben deines Desktops</small></span>
-                          {settings.theme === 'hyprland' && <Check size={13} />}
                         </button>
                       )}
                     </div>
@@ -1071,20 +1021,20 @@ export function SettingsModal({
               <>
                 <div id="settings-editor" className="setting-card">
                   <div className="setting-card-title"><FileText size={16} /><span>Markdown-Arbeitsbereich</span></div>
-                  <SettingRow title="Live-Ansicht" description="Markdown wird direkt auf der Seite bearbeitet und formatiert – ohne getrennte Vorschau."><span>Immer aktiv</span></SettingRow>
+                  <SettingRow title="Live-Ansicht" description="Markdown wird direkt auf der Seite bearbeitet und formatiert – ohne getrennte Vorschau."><span className="setting-static-pill">Immer aktiv</span></SettingRow>
                   <SettingRow title="Lesbare Zeilenlänge" keys={['readableLineLength']} description="Begrenzt lange Textzeilen für angenehmes Lesen.">
                     <Toggle label="Lesbare Zeilenlänge" checked={settings.readableLineLength} onChange={(value) => update('readableLineLength', value)} />
                   </SettingRow>
                   <SettingRow title="Maximale Inhaltsbreite" keys={['contentWidth']} description="Breite der Textspalte im Editor."><Range value={settings.contentWidth} min={560} max={1200} step={20} suffix=" px" onChange={(value) => update('contentWidth', value)} /></SettingRow>
-                  <SettingRow title="Zoom-Geschwindigkeit" keys={['viewZoomSpeed']} description="Wie weit Strg+Mausrad oder Trackpad-Pinch das Blatt verändert. 1 ist langsam, 5 normal, 10 schnell.">
+                  <SettingRow title="Zoom-Geschwindigkeit" keys={['viewZoomSpeed']} description="Wie stark Strg+Mausrad oder Pinch zoomt: 1 langsam, 5 normal, 10 schnell.">
                     <Range value={settings.viewZoomSpeed ?? 5} min={1} max={10} onChange={(value) => update('viewZoomSpeed', value)} />
                   </SettingRow>
-                  <SettingRow title="Zoom-Limit" keys={['viewZoomMax']} description="Wie weit du das Blatt hereinzoomen kannst. 50 % ist kaum näher, 325 % ist der bisherige Höchstwert, 600 % ist sehr nah.">
+                  <SettingRow title="Zoom-Limit" keys={['viewZoomMax']} description="Wie nah du ans Blatt heranzoomen kannst. 325 % war bisher der Höchstwert, 600 % ist sehr nah.">
                     <Range value={settings.viewZoomMax ?? 325} min={50} max={600} step={5} suffix=" %" onChange={(value) => update('viewZoomMax', value)} />
                   </SettingRow>
                   <SettingRow title="Zeilennummern" keys={['showLineNumbers']} description="Nummeriert die Zeilen am linken Rand des Editors."><Toggle label="Zeilennummern" checked={settings.showLineNumbers} onChange={(value) => update('showLineNumbers', value)} /></SettingRow>
                   <SettingRow title="Rechtschreibprüfung" keys={['spellcheck']} description="Unterstreicht Tippfehler lokal rot und erkennt Deutsch, Englisch und Französisch automatisch, auch gemischt in einer Notiz. Mathematik und Code bleiben unberührt."><Toggle label="Rechtschreibprüfung" checked={settings.spellcheck} onChange={(value) => update('spellcheck', value)} /></SettingRow>
-                  <SettingRow title="Autokorrektur" keys={['autocorrect']} description="Ersetzt einen eindeutigen Tippfehler, sobald du das Wort mit Leerzeichen, Satzzeichen oder Enter abschliesst. Rückschritt direkt danach stellt dein Wort wieder her; Rechtsklick oder Strg+. auf ein unterstrichenes Wort zeigt Vorschläge, „Ignorieren“ und „Zum Wörterbuch hinzufügen“."><Toggle label="Autokorrektur" checked={settings.autocorrect} onChange={(value) => update('autocorrect', value)} disabled={!settings.spellcheck} /></SettingRow>
+                  <SettingRow title="Autokorrektur" keys={['autocorrect']} description="Ersetzt eindeutige Tippfehler beim Abschliessen des Wortes. Rückschritt direkt danach stellt dein Wort wieder her." more="Rechtsklick oder Strg+. auf ein unterstrichenes Wort zeigt Vorschläge, „Ignorieren“ und „Zum Wörterbuch hinzufügen“."><Toggle label="Autokorrektur" checked={settings.autocorrect} onChange={(value) => update('autocorrect', value)} disabled={!settings.spellcheck} /></SettingRow>
                   <SettingRow title="Wortzahl in Statusleiste" keys={['showWordCount']} description="Zeigt Wörter und Zeichen unten in der Statusleiste."><Toggle label="Wortzahl" checked={settings.showWordCount} onChange={(value) => update('showWordCount', value)} /></SettingRow>
                   <SettingRow title="Werkzeugleiste" keys={['toolbarPosition']} description="Legt die Werkzeugleiste des Editors oben (horizontal) oder am linken Rand (vertikal) ab.">
                     <select aria-label="Werkzeugleiste" value={settings.toolbarPosition === 'side' ? 'side' : 'top'} onChange={(event) => update('toolbarPosition', event.target.value === 'side' ? 'side' : 'top')}>
@@ -1151,9 +1101,12 @@ export function SettingsModal({
                   <SettingRow title="Stiftfarbe" keys={['penColor']} description="Farbe für neue Striche."><input className="color-input" type="color" value={settings.penColor} onChange={(event) => update('penColor', event.target.value)} /></SettingRow>
                   <SettingRow title="Stiftbreite" keys={['penWidth']} description="Strichstärke für neue Striche."><Range value={settings.penWidth} min={1} max={18} step={0.5} suffix=" px" onChange={(value) => update('penWidth', value)} /></SettingRow>
                   <SettingRow title="Druckempfindlichkeit" keys={['pressureEnabled']} description="Nutzt den Druckwert deines Stifts."><Toggle label="Druckempfindlichkeit" checked={settings.pressureEnabled} onChange={(value) => update('pressureEnabled', value)} /></SettingRow>
-                  <SettingRow title="Nur Stift" keys={['penOnly']} description="Im Handschriftmodus schreiben nur echte Stifte (pointerType pen). Finger, Handfläche und Maus zeichnen nicht. Ein Finger verschiebt das Blatt. Zoom und Tasten bleiben nutzbar. Unter Windows standardmäßig an."><Toggle label="Nur Stift" checked={settings.penOnly} onChange={(value) => update('penOnly', value)} /></SettingRow>
+                  <SettingRow title="Nur Stift" keys={['penOnly']} description="Im Handschriftmodus schreiben nur echte Stifte; ein Finger verschiebt das Blatt. Unter Windows standardmäßig an." more="Finger, Handfläche und Maus zeichnen nicht (pointerType pen). Zoom und Tasten bleiben nutzbar."><Toggle label="Nur Stift" checked={settings.penOnly} onChange={(value) => update('penOnly', value)} /></SettingRow>
                   <div id="settings-tablet-buttons" className="tablet-button-map">
-                    <p className="tablet-button-note">Belegt die Tasten, die FaNotes vom Stift und vom Tablett wirklich empfängt. ExpressKeys, die nur der Wacom-Treiber sieht, stellst du weiter in Wacom Center ein.</p>
+                    <div className="tablet-button-head">
+                      <strong>Stift- und Tablett-Tasten</strong>
+                      <p className="tablet-button-note">Belegt die Tasten, die FaNotes vom Stift und vom Tablett wirklich empfängt. ExpressKeys, die nur der Wacom-Treiber sieht, stellst du weiter in Wacom Center ein.</p>
+                    </div>
                     {(['pen', 'tablet'] as const).map((group) => (
                       <div key={group} className={`tablet-button-group is-${group}`}>
                         <div className="tablet-button-group-label">{group === 'pen' ? 'Stift' : 'Tablett'}</div>
@@ -1291,9 +1244,9 @@ export function SettingsModal({
                   <SettingRow title="Randtranskript" keys={['marginTranscript']} description="Nach dem Schreiben steht die unsichtbare Erkennung am Rand. Ein Wort antippen korrigiert es, die Tinte bleibt.">
                     <button type="button" className={`toggle ${settings.marginTranscript ? 'is-on' : ''}`} role="switch" aria-checked={settings.marginTranscript} aria-label="Randtranskript" onClick={() => update('marginTranscript', !settings.marginTranscript)}><span /></button>
                   </SettingRow>
-                  <SettingRow title="Lokales Kontextlernen" description="Bestätigte Konvertierungen erweitern lokal den Wortschatz. Ab acht Zeilen passt die Desktop-App Stiftbreite, Neigung und Grösse an die eigene Schrift an."><span>Automatisch aktiv</span></SettingRow>
+                  <SettingRow title="Lokales Kontextlernen" description="Bestätigte Konvertierungen erweitern lokal den Wortschatz. Ab acht Zeilen passt die Desktop-App Stiftbreite, Neigung und Grösse an die eigene Schrift an."><span className="setting-static-pill">Automatisch aktiv</span></SettingRow>
                   {!isWeb && <div id="settings-ink-personal"><InkPersonalizationCard /></div>}
-                  <SettingRow title="Unsichtbarer Suchindex" keys={['experimentalHandwritingToText']} description="Nur aktiv, wenn „Handschrift zu Text“ unter Experimentell eingeschaltet ist. Die Seite bleibt Handschrift; die Vault-Suche nutzt dann im Hintergrund eine lokale Transkription."><span>{settings.experimentalHandwritingToText ? 'Lokal aktiv' : 'Experimentell aus'}</span></SettingRow>
+                  <SettingRow title="Unsichtbarer Suchindex" keys={['experimentalHandwritingToText']} description="Nur aktiv, wenn „Handschrift zu Text“ unter Experimentell eingeschaltet ist. Die Seite bleibt Handschrift; die Vault-Suche nutzt dann im Hintergrund eine lokale Transkription."><span className="setting-static-pill">{settings.experimentalHandwritingToText ? 'Lokal aktiv' : 'Experimentell aus'}</span></SettingRow>
                   <SettingRow title="Zeichnung nach Einfügen behalten" keys={['keepDrawingAfterInsert']} description="Behält die Handschrift, nachdem der erkannte Text eingefügt wurde."><Toggle label="Zeichnung behalten" checked={settings.keepDrawingAfterInsert} onChange={(value) => update('keepDrawingAfterInsert', value)} /></SettingRow>
                   {!isWeb && <div id="settings-enhanced-math">
                     <SettingRow
@@ -1403,29 +1356,36 @@ export function SettingsModal({
                   <p>{isWeb ? 'Notizen, Handschrift und Arbeitsblätter werden dauerhaft im privaten Browser-Speicher dieses Geräts abgelegt. Einzelne Notizen kannst du über die Download-Schaltfläche als Markdown exportieren.' : 'Alle Notizen sind normale Markdown-Dateien. Du kannst den Ordner jederzeit mit Git, Syncthing oder deinem NAS synchronisieren.'}</p>
                 </div>
                 {!isWeb && <OsSearchSettingsSection settings={settings} update={update} />}
-                <div id="settings-onenote" className="setting-card onenote-import-card">
-                  <div className="setting-card-title"><NotebookTabs size={16} /><span>Microsoft OneNote Import</span><small className="settings-feature-badge">Seiten wählen</small></div>
-                  <div className="onenote-import-intro">
-                    <span><NotebookTabs size={20} /></span>
-                    <div><strong>Ein Notizbuch, vollständig in deinem Vault</strong><p>Wähle Seiten und Zielordner. Jede OneNote-Seite wird eine normale FaNotes-Notiz mit Überschriften, Listen, Tabellen, Aufgaben, Links, Formeln und Bildern; Handschrift wird zu .famd-Ink.</p></div>
+                {isWeb ? (
+                  <div id="settings-onenote" className="setting-card onenote-import-card is-desktop-only">
+                    <div className="setting-card-title"><NotebookTabs size={16} /><span>Microsoft OneNote Import</span></div>
+                    <p className="setting-desktop-only">Nur in der Desktop-App verfügbar.</p>
                   </div>
-                  <div className="onenote-preservation-grid">
-                    <div><b>Struktur</b><small>Notizbuch · Gruppen · Abschnitte · Seiten</small></div>
-                    <div><b>Normale Notizen</b><small>Markdown · Tabellen · Formeln · Bilder</small></div>
-                    <div><b>Handschrift</b><small>Wird zu .famd-Ink, wo die Datei sie enthält</small></div>
+                ) : (
+                  <div id="settings-onenote" className="setting-card onenote-import-card">
+                    <div className="setting-card-title"><NotebookTabs size={16} /><span>Microsoft OneNote Import</span><small className="settings-feature-badge">Seiten wählen</small></div>
+                    <div className="onenote-import-intro">
+                      <span><NotebookTabs size={20} /></span>
+                      <div><strong>Ein Notizbuch, vollständig in deinem Vault</strong><p>Wähle Seiten und Zielordner. Jede OneNote-Seite wird eine normale FaNotes-Notiz mit Überschriften, Listen, Tabellen, Aufgaben, Links, Formeln und Bildern; Handschrift wird zu .famd-Ink.</p></div>
+                    </div>
+                    <div className="onenote-preservation-grid">
+                      <div><b>Struktur</b><small>Notizbuch · Gruppen · Abschnitte · Seiten</small></div>
+                      <div><b>Normale Notizen</b><small>Markdown · Tabellen · Formeln · Bilder</small></div>
+                      <div><b>Handschrift</b><small>Wird zu .famd-Ink, wo die Datei sie enthält</small></div>
+                    </div>
+                    <div className="onenote-import-actions">
+                      <div><strong>.one · .onetoc2 · .onepkg · OneDrive-ZIP</strong><small>Für aktuelle OneNote- und OneDrive-Exporte unter Linux und Windows.</small></div>
+                      <button type="button" className="primary-button" disabled={!onImportOneNote || oneNoteImportBusy} onClick={() => void handleOneNoteImport()}>
+                        {oneNoteImportBusy ? <LoaderCircle className="spin" size={15} /> : <FileInput size={15} />}
+                        {oneNoteImportBusy ? 'Wird gelesen …' : 'OneNote öffnen'}
+                      </button>
+                    </div>
+                    {oneNoteImportStatus && <div className={`setting-import-status is-${oneNoteImportStatus.kind}`} role={oneNoteImportStatus.kind === 'error' ? 'alert' : 'status'}>
+                      {oneNoteImportStatus.kind === 'success' ? <Check size={15} /> : <X size={15} />}
+                      <span>{oneNoteImportStatus.text}</span>
+                    </div>}
                   </div>
-                  <div className="onenote-import-actions">
-                    <div><strong>.one · .onetoc2 · .onepkg · OneDrive-ZIP</strong><small>Für aktuelle OneNote- und OneDrive-Exporte unter Linux und Windows.</small></div>
-                    <button type="button" className="primary-button" disabled={isWeb || !onImportOneNote || oneNoteImportBusy} onClick={() => void handleOneNoteImport()}>
-                      {oneNoteImportBusy ? <LoaderCircle className="spin" size={15} /> : <FileInput size={15} />}
-                      {oneNoteImportBusy ? 'Wird gelesen …' : isWeb ? 'In der Desktop-App' : 'OneNote öffnen'}
-                    </button>
-                  </div>
-                  {oneNoteImportStatus && <div className={`setting-import-status is-${oneNoteImportStatus.kind}`} role={oneNoteImportStatus.kind === 'error' ? 'alert' : 'status'}>
-                    {oneNoteImportStatus.kind === 'success' ? <Check size={15} /> : <X size={15} />}
-                    <span>{oneNoteImportStatus.text}</span>
-                  </div>}
-                </div>
+                )}
                 {isWeb && <div id="settings-backup" className="setting-card server-backup-card">
                   <div className="setting-card-title"><Cloud size={16} /><span>Optionales Server-Backup</span><small className={`backup-state-badge is-${backupState.status}`}>{backupState.status === 'syncing' ? 'Sichert …' : backupState.enabled ? backupState.automatic ? 'Automatisch' : 'Verbunden' : 'Aus'}</small></div>
                   {!backupState.enabled ? <div className="server-backup-body">
@@ -1664,8 +1624,8 @@ export function SettingsModal({
                 <div id="settings-update-automation" className="setting-card">
                   <div className="setting-card-title"><RefreshCw size={16} /><span>Automatisierung</span></div>
                   {isWeb ? <>
-                    <SettingRow title="Automatische Web-Updates" description="Neue FaNotes-Versionen werden im Hintergrund vorgeladen und beim nächsten Öffnen aktiv."><span>Immer aktiv</span></SettingRow>
-                    <SettingRow title="Offline verfügbar" description="Die installierbare Web-App behält Oberfläche, Schriften, Mathematik und Erkennungsengine sicher im lokalen Cache."><span>Service Worker</span></SettingRow>
+                    <SettingRow title="Automatische Web-Updates" description="Neue FaNotes-Versionen werden im Hintergrund vorgeladen und beim nächsten Öffnen aktiv."><span className="setting-static-pill">Immer aktiv</span></SettingRow>
+                    <SettingRow title="Offline verfügbar" description="Die installierbare Web-App behält Oberfläche, Schriften, Mathematik und Erkennungsengine sicher im lokalen Cache."><span className="setting-static-pill">Service Worker</span></SettingRow>
                   </> : <>
                     <SettingRow title="Update-Kanal" keys={['updateChannel']} description={updateChannelCopy(settings.updateChannel).description}>
                       <select id="settings-update-channel" value={settings.updateChannel} disabled={updateState.status === 'downloading' || updateState.status === 'installing'} onChange={(event) => update('updateChannel', event.target.value as AppSettings['updateChannel'])}>
@@ -1745,7 +1705,8 @@ export function SettingsModal({
                 </div>
                 <SettingRow
                   title="Handschrift zu Text"
-                  description="Schaltet Konvertieren, Bereichserkennung, den unsichtbaren Suchindex sowie Mathe-Löser und Mathe-Korrigierer ein. Nach jedem Update bleibt der Schalter aus, bis du ihn hier wieder aktivierst. Die Erkennung bleibt lokal auf diesem Gerät."
+                  description="Schaltet Konvertieren, Bereichserkennung, Suchindex und Mathe-Werkzeuge ein. Die Erkennung bleibt lokal auf diesem Gerät."
+                  more="Dazu gehören der unsichtbare Suchindex sowie Mathe-Löser und Mathe-Korrigierer. Nach jedem Update bleibt der Schalter aus, bis du ihn hier wieder aktivierst."
                 >
                   <Toggle
                     label="Handschrift zu Text"
@@ -1762,7 +1723,8 @@ export function SettingsModal({
                 </div>
                 <SettingRow
                   title="Hausaufgaben API"
-                  description="Steuert Hausaufgaben und Termine über die API auf fanotes.fasrv.ch: abfragen, anlegen, ändern, als erledigt markieren und löschen. Standard aus. Ohne Passwort und ohne diesen Schalter gibt die API keine Einträge zurück."
+                  description="Steuert Hausaufgaben und Termine über die API auf fanotes.fasrv.ch. Standard aus; ohne Passwort und Schalter gibt die API nichts zurück."
+                  more="Die API kann Einträge abfragen, anlegen, ändern, als erledigt markieren und löschen."
                 >
                   <Toggle
                     label="Hausaufgaben API"
@@ -1814,7 +1776,8 @@ export function SettingsModal({
                 <div id="settings-send-data">
                 <SettingRow
                   title="Laufende Logs senden"
-                  description="Zusätzlich zu den Diagnosedaten unter „Daten senden“: schickt laufend gebündelte Logs, Laufzeit-Nutzerdaten und Linux/Hyprland-Kontext an fanotes.fasrv.ch. Ist dieser Schalter an, nutzt FaNotes denselben Hyprland-Kontext lokal: Löschfragen bleiben im Fenster statt als Hyprland-Dialog oben in der Ecke. Standard aus. Es geht nicht der ganze Vault mit; Intervalle und Grösse sind begrenzt, damit der Akku nicht leidet."
+                  description="Schickt laufend gebündelte Logs und Linux/Hyprland-Kontext an fanotes.fasrv.ch. Standard aus; der Vault geht nie ganz mit."
+                  more="Zusätzlich zu den Diagnosedaten unter „Daten senden“, inklusive Laufzeit-Nutzerdaten. Ist der Schalter an, nutzt FaNotes denselben Hyprland-Kontext lokal: Löschfragen bleiben im Fenster. Intervalle und Grösse sind begrenzt, damit der Akku nicht leidet."
                 >
                   <Toggle
                     label="Laufende Logs senden"
@@ -1825,7 +1788,8 @@ export function SettingsModal({
                 </div>
                 <SettingRow
                   title="Remote Support"
-                  description="Erlaubt einer Support-Sitzung, FaNotes auf diesem Gerät zu prüfen und zu steuern: Version, Einstellungen, geöffnete Notiz, Vault-Namen, Werkzeug, Bild und Testeingaben. Standard aus. Ohne Start gibt es keine Sitzung."
+                  description="Erlaubt einer Support-Sitzung, FaNotes auf diesem Gerät zu prüfen und zu steuern. Standard aus; ohne Start gibt es keine Sitzung."
+                  more="Sichtbar für die Sitzung: Version, Einstellungen, geöffnete Notiz, Vault-Namen, Werkzeug, Bild und Testeingaben."
                 >
                   <Toggle
                     label="Remote Support"
@@ -1884,7 +1848,7 @@ export function SettingsModal({
                       </select>
                     </SettingRow>
                   ) : (
-                    <SettingRow title="RAM-Limit" description="Im Web bestimmt der Browser das Prozesslimit. Die Modellhaltezeit unten steuert weiterhin, wie schnell FaNotes den grossen OCR-Speicher freigibt."><span>Vom Browser verwaltet</span></SettingRow>
+                    <SettingRow title="RAM-Limit" description="Im Web bestimmt der Browser das Prozesslimit. Die Modellhaltezeit unten steuert weiterhin, wie schnell FaNotes den grossen OCR-Speicher freigibt."><span className="setting-static-pill">Vom Browser verwaltet</span></SettingRow>
                   )}
                   <SettingRow title="OCR-Rechenkerne" keys={['ocrThreadLimit']} description={isWeb ? 'Begrenzt die CPU-Threads der lokalen WASM-Erkennung. Im Browser verwendet FaNotes maximal zwei Kerne.' : 'Begrenzt die CPU-Threads der nativen ONNX-Erkennung. Automatisch nutzt höchstens die Hälfte der logischen Kerne und maximal vier.'}>
                     <select value={settings.ocrThreadLimit} onChange={(event) => update('ocrThreadLimit', Number(event.target.value))}>
@@ -1925,7 +1889,7 @@ export function SettingsModal({
                 </div>
                 <div id="settings-privacy" className="setting-card">
                   <div className="setting-card-title"><ShieldCheck size={16} /><span>Anonyme Nutzungsstatistik</span></div>
-                  <SettingRow title="Tägliche Summen" description="FaNotes zählt Website-Sitzungen, Downloads und App-Starts nach Land, Plattform und Version. Es werden keine IP-Adressen, Cookies, Gerätekennungen oder einzelnen Rohereignisse in der Statistik gespeichert."><span>Keine Kennung</span></SettingRow>
+                  <SettingRow title="Tägliche Summen" description="FaNotes zählt Website-Sitzungen, Downloads und App-Starts nach Land, Plattform und Version. Es werden keine IP-Adressen, Cookies, Gerätekennungen oder einzelnen Rohereignisse in der Statistik gespeichert."><span className="setting-static-pill">Keine Kennung</span></SettingRow>
                   <SettingRow title="Datenschutz und Konto löschen" description="Die Datenschutzerklärung und die Seite zum Löschen deines Kontos, auch ohne Anmeldung.">
                     <button type="button" className="secondary-button" onClick={() => { void window.fanotes.openExternal('https://fanotes.fasrv.ch/privacy').catch(() => undefined) }}>Datenschutzerklärung</button>
                     <button type="button" className="secondary-button" onClick={() => { void window.fanotes.openExternal('https://fanotes.fasrv.ch/delete-account').catch(() => undefined) }}>Konto löschen (ohne Anmeldung)</button>

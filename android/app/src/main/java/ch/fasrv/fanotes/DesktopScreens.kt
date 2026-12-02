@@ -7273,7 +7273,7 @@ private fun ThemeChoiceButton(
     val border = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.48f) else MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
     Row(
         modifier
-            .heightIn(min = ch.fasrv.fanotes.desk.THEME_CHOICE_MIN_DP.dp)
+            .heightIn(min = LocalTouch.current.hitDp(ch.fasrv.fanotes.desk.THEME_CHOICE_MIN_DP).dp)
             .clip(shape)
             .border(1.dp, border, shape)
             .background(MaterialTheme.colorScheme.surface)
@@ -7396,7 +7396,7 @@ private fun SettingsSearchField(query: String, onQuery: (String) -> Unit) {
             .fillMaxWidth()
             .padding(horizontal = 2.dp)
             .padding(bottom = 12.dp)
-            .height(ch.fasrv.fanotes.desk.SETTINGS_SEARCH_DP.dp)
+            .height(LocalTouch.current.hitDp(ch.fasrv.fanotes.desk.SETTINGS_SEARCH_DP).dp)
             .clip(shape)
             .border(
                 1.dp,
@@ -7449,7 +7449,7 @@ private fun SettingsSearchField(query: String, onQuery: (String) -> Unit) {
             val hot by clear.collectIsHoveredAsState()
             Box(
                 Modifier
-                    .size(ch.fasrv.fanotes.desk.SETTINGS_SEARCH_CLEAR_DP.dp)
+                    .size(LocalTouch.current.hitDp(ch.fasrv.fanotes.desk.SETTINGS_SEARCH_CLEAR_DP).dp)
                     .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_SEARCH_CLEAR_RADIUS_DP).dp))
                     .background(if (hot) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
                     .hoverable(clear)
@@ -7492,9 +7492,9 @@ private fun SettingsNavIconButton(
     Box(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = ch.fasrv.fanotes.desk.SETTINGS_NAV_ROW_DP.dp)
+            .heightIn(min = LocalTouch.current.hitDp(ch.fasrv.fanotes.desk.SETTINGS_NAV_ROW_DP).dp)
             .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_NAV_RADIUS_DP).dp))
-            .background(if (active) LocalStatusInk.current.panelActive else Color.Transparent)
+            .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = ch.fasrv.fanotes.desk.SETTINGS_ACTIVE_TINT_ALPHA) else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(ch.fasrv.fanotes.desk.SETTINGS_NAV_NARROW_BUTTON_PAD_DP.dp),
         contentAlignment = Alignment.Center,
@@ -7503,7 +7503,7 @@ private fun SettingsNavIconButton(
             icon,
             contentDescription = ui(label),
             modifier = Modifier.size(iconDp.dp),
-            tint = if (active) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.muted,
+            tint = if (active) Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f)) else LocalStatusInk.current.muted,
         )
     }
 }
@@ -7921,9 +7921,9 @@ private fun SettingsPage(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = ch.fasrv.fanotes.desk.SETTINGS_NAV_PAGE_ROW_DP.dp)
+                                .heightIn(min = LocalTouch.current.hitDp(ch.fasrv.fanotes.desk.SETTINGS_NAV_PAGE_ROW_DP).dp)
                                 .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_NAV_RADIUS_DP).dp))
-                                .background(if (active) LocalStatusInk.current.panelActive else Color.Transparent)
+                                .background(if (active) MaterialTheme.colorScheme.primary.copy(alpha = ch.fasrv.fanotes.desk.SETTINGS_ACTIVE_TINT_ALPHA) else Color.Transparent)
                                 .clickable { section = item.id }
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -7933,7 +7933,7 @@ private fun SettingsPage(
                                 settingsSectionIcon(item.id),
                                 contentDescription = null,
                                 modifier = Modifier.size(ch.fasrv.fanotes.desk.SETTINGS_NAV_ICON_DP.dp),
-                                tint = if (active) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.muted,
+                                tint = if (active) Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f)) else LocalStatusInk.current.muted,
                             )
                             Text(
                                 ui(item.label),
@@ -7941,7 +7941,7 @@ private fun SettingsPage(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontWeight = FontWeight(ch.fasrv.fanotes.desk.SETTINGS_NAV_LABEL_WEIGHT),
-                                color = if (active) MaterialTheme.colorScheme.onSurface else LocalStatusInk.current.muted,
+                                color = if (active) Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f)) else LocalStatusInk.current.muted,
                             )
                         }
                     }
@@ -7971,20 +7971,20 @@ private fun SettingsPage(
                         Modifier
                             .size(ch.fasrv.fanotes.desk.SETTINGS_HEADING_ICON_DP.dp)
                             .clip(RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(ch.fasrv.fanotes.desk.SETTINGS_HEADING_ICON_RADIUS_DP).dp))
-                            .background(MaterialTheme.colorScheme.onSurface),
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = ch.fasrv.fanotes.desk.SETTINGS_ACTIVE_TINT_ALPHA)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             settingsSectionIcon(current.id),
                             contentDescription = null,
                             modifier = Modifier.size(ch.fasrv.fanotes.desk.SETTINGS_HEADING_ICON_GLYPH_DP.dp),
-                            tint = MaterialTheme.colorScheme.background,
+                            tint = Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f)),
                         )
                     }
                 }
                 Column(Modifier.weight(1f)) {
                     Text(
-                        if (current.id == "statistics") ch.fasrv.fanotes.desk.ChromeText.ui(ch.fasrv.fanotes.desk.SETTINGS_STATISTICS_EYEBROW) else if (current.id == "addons") ch.fasrv.fanotes.desk.ChromeText.ui(ch.fasrv.fanotes.desk.SETTINGS_ADDONS_EYEBROW) else ch.fasrv.fanotes.desk.settingsEyebrow(current.count),
+                        if (current.id == "statistics") ch.fasrv.fanotes.desk.ChromeText.ui(ch.fasrv.fanotes.desk.SETTINGS_STATISTICS_EYEBROW) else if (current.id == "addons") ch.fasrv.fanotes.desk.ChromeText.ui(ch.fasrv.fanotes.desk.SETTINGS_ADDONS_EYEBROW) else ch.fasrv.fanotes.desk.ChromeText.ui(current.group),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = ch.fasrv.fanotes.desk.SETTINGS_EYEBROW_TRACKING.em,
@@ -8509,7 +8509,7 @@ private fun SettingsPage(
                         SettingRow("Bewegung reduzieren", "Deaktiviert dekorative Übergänge und Animationen.") {
                             Switch(checked = calm, onCheckedChange = { model.updateDesk("reduce-motion", if (it) "on" else "off") })
                         }
-                        SettingRow("Touch-Bedienung gross", "Grössere Tippflächen für Leiste, Tabs und Statuszeile (ab 48 dp). Standardmässig an auf Geräten mit Touchscreen.") {
+                        SettingRow("Grosse Touch-Bedienung", "Grössere Tippflächen für Leiste, Tabs und Statuszeile (ab 48 dp). Standardmässig an auf Geräten mit Touchscreen.") {
                             Switch(
                                 checked = LocalTouch.current.large,
                                 onCheckedChange = { model.updateDesk("touch-large", if (it) "on" else "off") },
