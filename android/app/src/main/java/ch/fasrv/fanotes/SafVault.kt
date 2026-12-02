@@ -178,6 +178,8 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
 
     override fun hasUnfinishedWrite(path: String): Boolean = journal.isPending(normalize(path))
 
+    override fun holdsName(path: String): Boolean = ch.fasrv.fanotes.sync.fitsSharedStorageNames(path)
+
     override fun delete(path: String) {
         val normal = normalize(path)
         recoverWrites()
@@ -253,8 +255,17 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
             current = when {
                 child != null -> child
                 !create -> return null
-                !last -> current.createDirectory(part) ?: return null
-                else -> current.createFile(mimeFor(part), part) ?: return null
+                else -> {
+                    val made = (if (last) current.createFile(mimeFor(part), part) else current.createDirectory(part)) ?: return null
+                    // The provider may store another name (`a:b` as `a_b`, or "x (1)" when that exists). Such a file
+                    // can never be found under its path again, and a sync would upload it as a new note: refuse it.
+                    val stored = made.name
+                    if (stored != null && stored != part) {
+                        runCatching { made.delete() }
+                        throw java.io.IOException("The folder cannot store the name “$part”.")
+                    }
+                    made
+                }
             }
         }
         return current

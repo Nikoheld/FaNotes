@@ -7610,7 +7610,12 @@ internal fun SyncSignInFields(model: FaNotesViewModel, register: Boolean) {
     val accountError by model.syncAccountError.collectAsStateWithLifecycle()
     val canSubmit = ch.fasrv.fanotes.sync.syncAccountCanSubmit(email, password, busy)
     Column(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SyncFormField(ch.fasrv.fanotes.sync.SYNC_ACCOUNT_EMAIL, email, { model.syncDraftEmail.value = it }, ch.fasrv.fanotes.sync.SYNC_ACCOUNT_EMAIL_HINT, email = true)
+        if (register) {
+            SyncFormField(ch.fasrv.fanotes.sync.SYNC_ACCOUNT_EMAIL, email, { model.syncDraftEmail.value = it }, ch.fasrv.fanotes.sync.SYNC_ACCOUNT_EMAIL_HINT, email = true)
+        } else {
+            // Accounts made on the desktop have a username and often no address: sign-in takes either.
+            SyncFormField(ch.fasrv.fanotes.sync.SYNC_ACCOUNT_LOGIN_NAME, email, { model.syncDraftEmail.value = it })
+        }
         SyncFormField(
             ch.fasrv.fanotes.sync.SYNC_ACCOUNT_PASSWORD,
             password,
@@ -8371,6 +8376,13 @@ private fun SettingsPage(
                                 )
                                 if (!sync.error.isNullOrBlank()) {
                                     Text(sync.error.orEmpty(), fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
+                                }
+                                // Notes of another account: nothing moves until the user takes them over (desktop: E-22).
+                                val foreign = sync.foreignVault
+                                if (foreign != null) {
+                                    Text(ui("Notizen eines anderen Kontos"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp))
+                                    Text(ch.fasrv.fanotes.sync.foreignVaultNotice(foreign, ch.fasrv.fanotes.desk.ChromeText.language == "en"), fontSize = 12.sp, color = LocalStatusInk.current.muted)
+                                    TextButton(onClick = { model.adoptForeignVault() }) { Text(ui("Mit diesem Konto synchronisieren")) }
                                 }
                                 val info = sync.info
                                 if (info != null) {

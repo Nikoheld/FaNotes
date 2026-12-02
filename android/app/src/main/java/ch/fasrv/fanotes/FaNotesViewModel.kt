@@ -1745,6 +1745,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             if (id.isNotEmpty() && group.isNotEmpty()) writeMovedBoxes(id, group.map { it.box })
                         }
                         val base = noteTextFieldBase?.takeIf { it.first == note.path }?.second
+                        // The user emptied the note: tell the sync, or it takes the blank file for damage and puts the
+                        // server copy back (Kanti+ and the desktop do the same).
+                        if (ch.fasrv.fanotes.sync.noteIsBlank(text, document, ch.fasrv.fanotes.desk.parseNoteTextFields(note.payload.array("textFields")))) {
+                            ch.fasrv.fanotes.sync.clearedSyncPaths(note.path).forEach(graph.engine::markCleared)
+                        }
                         // guardDisk: a note whose files changed since this editor read them (sync, another app, the
                         // desktop over a shared folder, a delete) is never written over; the edit goes to a conflict copy.
                         val written = graph.store.save(note, document, text, textFieldBase = base, guardDisk = true)
@@ -2676,6 +2681,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun syncNow() {
         viewModelScope.launch { graph.engine.syncNow() }
+    }
+
+    /** The notes on this tablet were synced with another account; the user takes them over into the one signed in now. */
+    fun adoptForeignVault() {
+        viewModelScope.launch { runCatching { graph.engine.adoptForeignVault() } }
     }
 
     val syncDeviceNote = MutableStateFlow<String?>(null)

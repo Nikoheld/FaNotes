@@ -319,27 +319,11 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         }
     }
     private fun rememberCleared(opened: OpenNote) {
-        val path = opened.path
-        val lower = path.lowercase()
-        when {
-            lower.endsWith(".pdf") -> graph.engine.markCleared(companionPath(path, ".famd"))
-            lower.endsWith(".famd") -> {
-                graph.engine.markCleared(path)
-                graph.engine.markCleared(companionPath(path, ".md"))
-            }
-            else -> {
-                graph.engine.markCleared(path)
-                graph.engine.markCleared(companionPath(path, ".famd"))
-            }
-        }
+        ch.fasrv.fanotes.sync.clearedSyncPaths(opened.path).forEach(graph.engine::markCleared)
     }
 
-    private fun noteBlank(text: String, document: InkDocument, fields: List<NoteTextField>): Boolean {
-        val prose = text.replace(Regex("<!--\\s*fanotes-ink:[a-zA-Z0-9_-]{1,96}\\s*-->"), "").trim()
-        if (prose.isNotEmpty()) return false
-        if (document.strokes.any { it.pointCount > 0 || it.figurePaths.isNotEmpty() }) return false
-        return fields.none { it.text.isNotBlank() }
-    }
+    private fun noteBlank(text: String, document: InkDocument, fields: List<NoteTextField>): Boolean =
+        ch.fasrv.fanotes.sync.noteIsBlank(text, document, fields)
 
     suspend fun close(): Boolean {
         debounce?.cancel()

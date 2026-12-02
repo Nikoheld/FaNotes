@@ -169,6 +169,19 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                     }
                 }
                 sync.error?.let { error -> item(key = "sync-error") { Spacer(Modifier.height(12.dp)); InfoBanner(t(R.string.sync_needs_attention), shownText(error), t(R.string.try_again), true, onAction = model::sync) } }
+                // The notes here were synced with another account: nothing moves until the user takes them over.
+                sync.foreignVault?.let { owner ->
+                    item(key = "foreign-vault") {
+                        Spacer(Modifier.height(12.dp))
+                        InfoBanner(
+                            t(R.string.notes_of_another_account),
+                            if (owner.isNotBlank()) t(R.string.notes_of_another_account_named, owner) else t(R.string.notes_of_another_account_body),
+                            t(R.string.sync_with_this_account),
+                            tone = StateTone.Warning,
+                            onAction = model::adoptForeignVault,
+                        )
+                    }
+                }
                 if (sync.conflicts.isNotEmpty()) item(key = "conflicts") { Spacer(Modifier.height(12.dp)); InfoBanner(t(R.string.conflict_copies_kept), tp(R.plurals.conflict_copies, sync.conflicts.size, sync.conflicts.size), tone = StateTone.Warning) }
             }
             // Every connection: show it, rename it, sign in again or remove it; add another one.

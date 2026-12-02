@@ -3,7 +3,9 @@ name: Android app
 # The FaNotes tablet app (android/app, ch.fasrv.fanotes): the core and sync tests, both builds
 # (the GitHub sideload APK and the Google Play App Bundle, unsigned here), the Play bundle checks
 # the versionCode unit test and the PDF scrolling guards (core: PdfPageCacheTest, PdfNoteInkPersistenceTest;
-# app: PdfPageStoreTest). Release signing and publishing only happen in release.yml.
+# app: PdfPageStoreTest), the app's start-up and save tests (ViewModelStartupTest) and the cross-client sync test
+# (core: CrossClientSyncTest, the desktop engine and the real sync server against the Kotlin engine; it needs
+# fanotes/node_modules). Release signing and publishing only happen in release.yml.
 # Kanti+ (android/companion) has its own workflow.
 on:
   pull_request:
@@ -22,6 +24,12 @@ on:
       - 'fanotes/scripts/beta-platform-assets.mjs'
       - 'fanotes/scripts/verify-published-release.mjs'
       - 'fanotes/scripts/check-release-publish.mjs'
+      # The cross-client sync test drives the desktop engine and the server module.
+      - 'fanotes/scripts/cross-client-sync-driver.mjs'
+      - 'fanotes/src/lib/sync/**'
+      - 'fanotes/src/lib/famd.ts'
+      - 'fanotes/electron/sync.cjs'
+      - 'fanotes-site/sync-api.mjs'
       - '.github/workflows/android-app.yml'
       - '.github/workflows/release.yml'
   # Runs on main as well, only to write the Gradle cache that pull request runs read (Maven Central rate-limits
@@ -72,6 +80,13 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - name: Desktop dependencies for the cross-client sync test
+        working-directory: fanotes
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        run: npm ci --no-audit --no-fund
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -94,8 +109,11 @@ jobs:
           yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
           set -o pipefail
           "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "platforms;android-37.0" "build-tools;36.0.0"
-      - name: Core and sync tests, PDF page store test, GitHub APK and Play bundle (release, unsigned)
+      - name: Core and sync tests, app start-up and PDF page store tests, GitHub APK and Play bundle (release, unsigned)
         working-directory: android
+        env:
+          # The cross-client sync test fails instead of skipping when node or fanotes/node_modules is missing.
+          FANOTES_CROSS_SYNC: required
         run: |
           set -euo pipefail
           chmod +x gradlew
@@ -105,7 +123,7 @@ jobs:
           for attempt in 1 2 3 4; do
             # lintVital needs its own tool download, which Maven Central refuses (429) to uncached pull request
             # runners; the release build still runs it.
-            if ./gradlew :core:test :app:testGithubDebugUnitTest --tests 'ch.fasrv.fanotes.PdfPageStoreTest' :app:assembleGithubRelease :app:bundlePlayRelease -x lintVitalGithubRelease -x lintVitalPlayRelease -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            if ./gradlew :core:test :app:testGithubDebugUnitTest --tests 'ch.fasrv.fanotes.PdfPageStoreTest' --tests 'ch.fasrv.fanotes.ViewModelStartupTest' :app:assembleGithubRelease :app:bundlePlayRelease -x lintVitalGithubRelease -x lintVitalPlayRelease -x writingBundle -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
             if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
             echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
             sleep $((attempt * 90))

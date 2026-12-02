@@ -39,8 +39,9 @@ fun AccountScreen(model: CompanionModel, onboarding: Boolean = false, modifier: 
         Text(if (register) t(R.string.a_place_for_your_work) else t(R.string.your_day_your_notes), style = MaterialTheme.typography.headlineLarge)
         Text(if (register) t(R.string.create_your_fanotes_account) else t(R.string.a_calmer_school_day_with_everything_you_need_clo),
             style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, bottom = 28.dp))
-        OutlinedTextField(model.email, { model.email = it }, Modifier.fillMaxWidth(), label = { Text(t(R.string.email)) }, singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, imeAction = ImeAction.Next), shape = MaterialTheme.shapes.medium)
+        OutlinedTextField(model.email, { model.email = it }, Modifier.fillMaxWidth(), label = { Text(if (register) t(R.string.email) else t(R.string.username_or_email)) }, singleLine = true,
+            // Accounts made on the desktop have a username and often no address: sign-in takes either.
+            keyboardOptions = KeyboardOptions(keyboardType = if (register) KeyboardType.Email else KeyboardType.Text, imeAction = ImeAction.Next), shape = MaterialTheme.shapes.medium)
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(model.password, { model.password = it }, Modifier.fillMaxWidth(), label = { Text(t(R.string.password)) }, singleLine = true,
             visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),

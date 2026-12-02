@@ -15,13 +15,14 @@ guarantees and where the code lives. User-facing surfaces are listed in `USER_SU
 | Engine | `src/lib/sync/engine.ts` | Scan → pull → push cycle, conflict handling, cursors, an external store for React. |
 | Host (desktop) | `electron/sync.cjs` + `preload.cjs` | Raw vault file access and `safeStorage`-encrypted secrets over IPC. |
 | Host (web) | `src/lib/sync/browserSyncHost.ts` | Maps IndexedDB stores to a virtual file tree; secrets and state live in the `meta` store. |
-| Host (Android) | `android/` | Native tablet client. Same account, crypto, and `/api/v1/sync` routes. The device platform token is `android`. |
+| Host (Android) | `android/core/.../sync/` (`SyncEngine.kt`), wired in `android/app/.../AppGraph.kt` and `android/companion/.../CompanionGraph.kt` | The tablet app (`android`) and Kanti+ (`android-phone`) share one Kotlin engine. Same account, crypto, path rules and `/api/v1/sync` routes. |
 | UI | `src/components/SyncSettingsSection.tsx`, `src/App.tsx` | Settings → Konto & Sync, status-bar item, palette commands, remote-change application. |
 | Shares | `fanotes-site/user-shares.mjs`, `src/lib/sync/userShares.ts` | End-to-end encrypted shares to a username and the push channel (see "Accounts without e-mail" and "Shares between users"). |
 | Check | `scripts/check-sync-all-notes.mjs` (`npm run check:sync-all-notes`): a synthetic vault (nested, linked, Unicode, long names, side pages, closed-app changes, failures, reconciliation, scopes). `scripts/check-sync.mjs` (`npm run check:sync`) | Crypto unit tests, path rules, transport retry, and a three-device end-to-end run against the real server module. |
 | Live co-editing | `fanotes-site/live-relay.mjs`, `src/lib/collab/` | Real-time text (Yjs), ink and presence for shared notes (see "Live co-editing"). |
 | Check | `scripts/check-live-collab.mjs` (`npm run check:live-collab`), `fanotes-site/live-relay.test.mjs` | Two and three simulated devices against the real server: concurrent text and ink, presence, latency, idle silence, offline, permissions, ciphertext only. |
 | Check | `scripts/check-account-share.mjs` (`npm run check:account-share`) | Username-only accounts, device-key sign-in, cloud sync off by default, username shares, push and revoke. |
+| Check | `android/core/src/test/.../sync/CrossClientSyncTest.kt` with `scripts/cross-client-sync-driver.mjs` | Every client against one account: the desktop engine (real Electron host, Linux and Windows names) and the Kotlin engine as the tablet app and Kanti+ build it, all against the real server module. Notes, ink (v1 and v2), PDFs with annotations, pictures, `.fanotes/` metadata, homework, umlauts and emoji, CRLF, a 6 MB file, renames, moves, folder deletes, restores, offline edits on two clients, blank saves, NFD names, names Windows cannot hold, another account on the same tablet. Runs in `android-app.yml` (needs `fanotes/node_modules`; skipped elsewhere unless `FANOTES_CROSS_SYNC=required`). |
 
 ## Keys
 
@@ -199,6 +200,32 @@ converge, no second 409 from the same base, nothing uploaded for app-internal wr
 for a long run), `scripts/check-sync-storm-desktop.mjs` (the storm in the real desktop app under Xvfb, counted
 from the local server's log), `fanotes-site/sync-conflict-log.test.mjs`.
 
+## Android clients
+
+The tablet app and Kanti+ follow the desktop's rules (paths, conflicts, guards); the differences are where the apps
+run:
+
+- **Sign-in** takes the username or the e-mail address, as on the desktop (`SyncApi.prelogin`/`login` send
+  `username` when there is no `@`). Up to 2026.12 both apps sent every name as `email`, so an account made on the
+  desktop by username could not sign in on Android at all ("Bitte eine gültige E-Mail-Adresse angeben."). An
+  account without a password (device key, desktop only) still needs a password added on the desktop first.
+- **When it runs:** right after sign-in, 2.5 s after a local change, every 60 s while the app is open, at once when
+  the app comes back to the front and the last cycle is older than 20 s (`RESUME_SYNC_AFTER_MS`), and every 15
+  minutes in the background through WorkManager while signed in (tablet: `SyncWork`, Kanti+: `NotesSyncWork`,
+  both with a network constraint). Leaving the app right after an edit syncs that edit instead of dropping the
+  waiting debounce.
+- **Another account on the same device** (E-22, as on the desktop): sign-out leaves the `signedOutFrom` marker in
+  place of the state; a sign-in with another account while the vault holds files keeps the notes on hold
+  (`foreignVault`/`foreignAccountId` in the state, nothing pulled or pushed) and says whose notes they are, until
+  the user taps "Mit diesem Konto synchronisieren" (`SyncEngine.adoptForeignVault`).
+- **A note emptied in the editor** is marked as cleared (`noteIsBlank`, `clearedSyncPaths`) in both apps, as the
+  desktop does; otherwise the blank file would be taken for damage and the server copy put back.
+- **A folder picked through the system file picker** (tablet, SAF) cannot store `" * : < > ? \ |` or control
+  characters in names: the provider would write `a_b.md` for `a:b.md`, and that copy would travel back as a new
+  note. Such notes wait on the server (`VaultIo.holdsName`, logged with the reason) until renamed elsewhere; the
+  app-private vault and Kanti+ keep every name Linux keeps. Windows desktops skip the same names (`windowsNames`)
+  and list them as not synced.
+
 ## Failure behaviour
 
 - A request that fails before any response is repeated once when repeating is side-effect
@@ -249,7 +276,9 @@ exclusive hard link like the e-mail index). E-mail and password are optional.
   claims one in Settings → Konto & Sync, which also creates their sharing key.
 - **Cloud sync is off for new accounts** (`syncVaultEnabled`, default `true` only for settings that
   already existed). The account stays signed in for sharing; the engine skips pull, scan and push until
-  the user turns the switch on. Existing users' setting is not changed.
+  the user turns the switch on. Existing users' setting is not changed. **Signing in** to an existing account
+  turns it on (2026.12): a device where it was off would otherwise never get the account's notes. Another
+  account's notes on the device still wait (see "Android clients", which hold them the same way).
 
 ## One username per person
 

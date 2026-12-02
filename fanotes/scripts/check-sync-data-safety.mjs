@@ -302,6 +302,31 @@ try {
     ownEngine.dispose()
   }
 
+  // ── Signing in to an existing account turns cloud sync on (2026-12 cross-client sync) ──
+  // A device where cloud sync was off (an account was made here once, or the switch was turned off) signs in to the
+  // account the person uses on the phone or tablet: its notes must arrive without a hidden switch.
+  {
+    const phone = createMemoryHost('phone-like')
+    phone.put('Vom Handy.md', '# Vom Handy\n')
+    const phoneEngine = createEngine(phone, 'Kanti+')
+    await phoneEngine.start()
+    await phoneEngine.register('handy@example.com', PASSWORD)
+    await syncOk(phoneEngine, 'the phone uploads its note')
+
+    const laptop = createMemoryHost('laptop-off')
+    const settings = { vaultSync: false }
+    const engine = new SyncEngine(new SyncApi(ORIGIN))
+    engine.attach(laptop, { platform: 'linux', deviceName: () => 'Laptop', automatic: () => false, mergeBases: false, vaultSync: () => settings.vaultSync, setVaultSync: (enabled) => { settings.vaultSync = enabled } })
+    await engine.start()
+    await engine.login('handy@example.com', PASSWORD)
+    await syncOk(engine, 'the laptop signs in')
+    assert.equal(settings.vaultSync, true, 'signing in to an account turns its cloud sync on')
+    assert.equal(engine.getState().vaultSync, true)
+    assert.equal(laptop.text('Vom Handy.md'), '# Vom Handy\n', 'the account\'s notes arrive on the laptop')
+    engine.dispose()
+    phoneEngine.dispose()
+  }
+
   // ── C-8 / C-11: the web host ──
   {
     const meta = new Map()

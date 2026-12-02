@@ -307,6 +307,29 @@ class ViewModelStartupTest {
     }
 
     @Test
+    fun emptyingANoteTellsTheSyncItWasClearedOnPurpose() {
+        // Without the mark the sync took the blank file for damage and put the server copy back over the user's edit.
+        write("Leer.md", "# Leer\n\nText\n")
+        graph.writeDesk(mapOf("last-open" to "Leer.md"))
+        val model = started(expectOpen = "Leer.md")
+        model.updateMarkdown("")
+        advance(1_500)
+        settle("cleared save") { graph.engine.markedCleared("Leer.md") }
+        assertTrue(graph.engine.markedCleared("Leer.famd"))
+    }
+
+    @Test
+    fun aNoteWithTextIsNotMarkedCleared() {
+        write("Voll.md", "# Voll\n\nText\n")
+        graph.writeDesk(mapOf("last-open" to "Voll.md"))
+        val model = started(expectOpen = "Voll.md")
+        model.updateMarkdown("# Voll\n")
+        advance(1_500)
+        settle("save") { !file("Voll.md").readText().contains("Text") }
+        assertFalse(graph.engine.markedCleared("Voll.md"))
+    }
+
+    @Test
     fun taskScreenKeepsTasksAddedElsewhere() {
         // B-3: toggling a task wrote the screen's stale list over a file sync had changed.
         val first = ch.fasrv.fanotes.desk.HomeworkTask("t1", "Mine", updatedAt = "2026-12-01T10:00:00Z")
