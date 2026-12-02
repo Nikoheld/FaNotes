@@ -802,8 +802,6 @@ const currentUiLanguage = () => resolveLanguage(currentSettings.uiLanguage, app.
 const localizedDialog = (options) => localizeDialogOptions(options, currentUiLanguage())
 let currentOnboardingRequired = false
 let configLoadPromise = null
-// Folders the user chose in the native folder picker for a vault folder's locations (QA D-33).
-const pickedFolderLocations = new Set()
 let startupPreparationError = null
 let startupPreparationPromise = Promise.resolve()
 let configWriteQueue = Promise.resolve()
@@ -2024,6 +2022,8 @@ function isInsideRoot(root, candidate) {
 }
 
 let folderLocationStore = null
+// Folders the user chose in the native folder picker for a vault folder's locations (QA D-33).
+const pickedFolderLocations = new Set()
 
 function folderLocationStoreNow() {
   if (!folderLocationStore) folderLocationStore = folderLocations.loadStore(app.getPath('userData'))
