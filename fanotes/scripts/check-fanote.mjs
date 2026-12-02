@@ -332,7 +332,8 @@ try {
   await test('writer refuses inconsistent input', async () => {
     const base = { kind: 'markdown', title: 't', created: 'c', modified: 'm', generator: GENERATOR, entries: { 'note.md': utf8('x') } }
     assert.equal(await codeOf(() => f.writeFanote({ ...base, kind: 'pdf' })), 'missing-entry')
-    assert.equal(await codeOf(() => f.writeFanote({ ...base, kind: 'story' })), 'invalid-input')
+    assert.equal(await codeOf(() => f.writeFanote({ ...base, kind: 'story' })), 'missing-entry')
+    assert.equal(await codeOf(() => f.writeFanote({ ...base, kind: 'mindmap' })), 'invalid-input')
     assert.equal(await codeOf(() => f.writeFanote({ ...base, entries: { 'note.md': utf8('x'), 'manifest.json': utf8('{}') } })), 'invalid-input')
     assert.equal(await codeOf(() => f.writeFanote({ ...base, entries: { 'note.md': utf8('x'), 'Note.md': utf8('y') } })), 'duplicate-entry')
     assert.equal(await codeOf(() => f.writeFanote({ ...base, entries: { 'note.md': utf8('x'), '../x': utf8('y') } })), 'bad-entry-name')

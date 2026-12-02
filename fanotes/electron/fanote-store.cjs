@@ -1,0 +1,275 @@
+'use strict'
+
+// Reading and writing .fanote files on disk for the main process (docs/FANOTE_FORMAT.md 5 and 7.4):
+// - peekFanote: kind, title and hashes from the first bytes, cached by size + mtime (tree listing, search);
+// - readFanoteFile: the whole archive, validated by the format core (every edit path uses this);
+// - writeFanoteFile: temp file in the same folder (O_EXCL|O_NOFOLLOW), fsync, read back from disk and verified with
+//   openFanote + CRC of every entry, then rename over the target (or exclusive publish) and fsync of the folder.
+// The format core itself is the TypeScript library bundled to fanote-core.bundle.cjs.
+
+const crypto = require('node:crypto')
+const fs = require('node:fs')
+const fsp = require('node:fs/promises')
+const path = require('node:path')
+const core = require('./fanote-core.bundle.cjs')
+const { renameWithRetry } = require('./fs-retry.cjs')
+const { publishNewFile } = require('./exclusive-publish.cjs')
+
+/** Largest archive the desktop opens (the core refuses more than 1 GiB anyway). */
+const MAX_ARCHIVE_BYTES = core.DEFAULT_FANOTE_LIMITS.maxArchiveBytes
+const PEEK_PREFIX_BYTES = 64 * 1024
+const PEEK_CACHE_LIMIT = 20_000
+
+const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
+
+const fileIdentity = (info) => `${info.size}:${Math.trunc(info.mtimeMs)}:${info.ino ?? 0}`
+
+/** Opens a regular file without following a final symlink. */
+const openRegular = async (target, flags = fs.constants.O_RDONLY) => {
+  const handle = await fsp.open(target, flags | (fs.constants.O_NOFOLLOW || 0))
+  try {
+    const info = await handle.stat()
+    if (!info.isFile()) throw Object.assign(new Error('Die Notiz ist keine reguläre Datei.'), { code: 'EISDIR' })
+    return { handle, info }
+  } catch (error) {
+    await handle.close().catch(() => {})
+    throw error
+  }
+}
+
+const readU16 = (bytes, at) => bytes[at] | (bytes[at + 1] << 8)
+const readU32 = (bytes, at) => (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0
+
+/**
+ * The manifest from the archive's first local entries (mimetype, then manifest.json, as every FaNotes writer puts
+ * them). Null when the archive is laid out differently (repacked by a tool): callers then read the whole file.
+ * Only used for listing; anything that edits validates the whole archive.
+ */
+const manifestFromPrefix = (prefix) => {
+  let at = 0
+  for (let index = 0; index < 2; index += 1) {
+    if (prefix.length < at + 30 || readU32(prefix, at) !== 0x04034b50) return null
+    const flags = readU16(prefix, at + 6)
+    const method = readU16(prefix, at + 8)
+    const compressedSize = readU32(prefix, at + 18)
+    const size = readU32(prefix, at + 22)
+    const nameLength = readU16(prefix, at + 26)
+    const extraLength = readU16(prefix, at + 28)
+    if (flags & 0x0008 || flags & 0x0001) return null
+    const name = Buffer.from(prefix.subarray(at + 30, at + 30 + nameLength)).toString('utf8')
+    const dataStart = at + 30 + nameLength + extraLength
+    const dataEnd = dataStart + compressedSize
+    if (name === 'manifest.json') {
+      if (dataEnd > prefix.length || size > core.DEFAULT_FANOTE_LIMITS.maxManifestBytes) return { needMore: dataEnd }
+      const data = prefix.subarray(dataStart, dataEnd)
+      const raw = method === 0 ? data : method === 8 ? core.inflateRaw(data, size) : null
+      if (!raw || raw.length !== size || core.crc32(raw) !== readU32(prefix, at + 14)) return null
+      return { manifest: core.parseManifest(raw) }
+    }
+    if (index === 0 && name !== 'mimetype') return null
+    at = dataEnd
+  }
+  return null
+}
+
+const peekCache = new Map()
+
+const summaryOf = (manifest, readOnly) => {
+  const kind = core.isFanoteKind(manifest.kind) ? manifest.kind : null
+  return {
+    kind,
+    readOnly: readOnly || kind === null || manifest.minReaderVersion > core.FANOTE_READER_VERSION,
+    title: manifest.title,
+    legacyExtension: typeof manifest.legacyExtension === 'string' ? manifest.legacyExtension : undefined,
+    contentHash: manifest.contentHash,
+    previewSource: manifest.preview?.source ?? null,
+    modified: manifest.modified,
+    entries: Object.keys(manifest.entries),
+  }
+}
+
+/**
+ * Kind and summary of an archive, from its first bytes when possible. Cached per path by size, mtime and inode.
+ * Returns `{ error }` for a file that is not a readable .fanote (the tree shows it, editing refuses it).
+ */
+const peekFanote = async (absolutePath, knownInfo = null) => {
+  let opened
+  try {
+    opened = await openRegular(absolutePath)
+  } catch (error) {
+    return { error: error?.code || 'unreadable' }
+  }
+  const { handle, info } = opened
+  try {
+    const identity = fileIdentity(knownInfo && knownInfo.size === info.size && knownInfo.mtimeMs === info.mtimeMs ? knownInfo : info)
+    const cached = peekCache.get(absolutePath)
+    if (cached && cached.identity === identity) return cached.summary
+    let summary
+    try {
+      if (info.size > MAX_ARCHIVE_BYTES) throw new core.FanoteError('too-large', 'archive too large')
+      let length = Math.min(info.size, PEEK_PREFIX_BYTES)
+      let prefix = Buffer.alloc(length)
+      await handle.read(prefix, 0, length, 0)
+      let found = manifestFromPrefix(prefix)
+      if (found?.needMore && found.needMore <= Math.min(info.size, core.DEFAULT_FANOTE_LIMITS.maxManifestBytes + 4096)) {
+        length = found.needMore
+        prefix = Buffer.alloc(length)
+        await handle.read(prefix, 0, length, 0)
+        found = manifestFromPrefix(prefix)
+      }
+      if (found?.manifest) summary = summaryOf(found.manifest, false)
+      else {
+        const bytes = Buffer.alloc(info.size)
+        await handle.read(bytes, 0, info.size, 0)
+        const archive = core.openFanote(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+        summary = summaryOf(archive.manifest, archive.readOnly)
+      }
+    } catch (error) {
+      summary = { error: error?.code || 'unreadable' }
+    }
+    if (peekCache.size >= PEEK_CACHE_LIMIT) peekCache.delete(peekCache.keys().next().value)
+    peekCache.set(absolutePath, { identity, summary })
+    return summary
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+const forgetPeek = (absolutePath) => { peekCache.delete(absolutePath) }
+
+/** The whole archive, opened and validated by the core. Throws FanoteError (with `.code`) on a damaged file. */
+const readFanoteFile = async (absolutePath) => {
+  const { handle, info } = await openRegular(absolutePath)
+  try {
+    if (info.size > MAX_ARCHIVE_BYTES) throw new core.FanoteError('too-large', 'Die Notiz ist zu groß.')
+    const bytes = Buffer.alloc(info.size)
+    let offset = 0
+    while (offset < info.size) {
+      const { bytesRead } = await handle.read(bytes, offset, info.size - offset, offset)
+      if (!bytesRead) break
+      offset += bytesRead
+    }
+    if (offset !== info.size) throw new core.FanoteError('corrupt', 'Die Notiz wurde während des Lesens verändert.')
+    const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const archive = core.openFanote(view)
+    return { bytes: view, archive, info, sha256: sha256(view) }
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+/** Reads every entry (CRC-checked by the core) and compares it with the manifest. Throws when anything is off. */
+const verifyArchiveBytes = async (bytes, expectedEntries = null) => {
+  const archive = core.openFanote(bytes)
+  if (archive.readOnly) throw new core.FanoteError('manifest-invalid', 'written archive is read-only')
+  const all = await archive.readAll()
+  const actual = await archive.actualContentHash()
+  if (actual !== archive.manifest.contentHash) throw new core.FanoteError('corrupt', 'content hash mismatch after write')
+  if (archive.warnings.length) throw new core.FanoteError('corrupt', `written archive has warnings: ${archive.warnings.map((w) => w.code).join(',')}`)
+  if (expectedEntries) {
+    const expected = expectedEntries instanceof Map ? expectedEntries : new Map(Object.entries(expectedEntries))
+    if (expected.size !== all.size) throw new core.FanoteError('corrupt', 'entry count changed while writing')
+    for (const [name, data] of expected) {
+      const got = all.get(name)
+      if (!got || got.length !== data.length || Buffer.compare(Buffer.from(got.buffer, got.byteOffset, got.byteLength), Buffer.from(data.buffer, data.byteOffset, data.byteLength)) !== 0) {
+        throw new core.FanoteError('corrupt', `entry ${name} differs after write`)
+      }
+    }
+  }
+  return archive
+}
+
+const syncDirectory = async (directory) => {
+  try {
+    const handle = await fsp.open(directory, fs.constants.O_RDONLY)
+    try { await handle.sync() } finally { await handle.close() }
+  } catch {
+    // Some file systems cannot sync a directory handle.
+  }
+}
+
+/**
+ * Atomic, verified archive write (7.4). `exclusive` refuses to replace an existing file (conversion, new notes).
+ * `expectedEntries` (name -> bytes) is compared with what was read back from disk. `onReplace(previousPath)` runs
+ * before the rename while the previous archive is still in place (history snapshot).
+ */
+const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedEntries = null, mode = 0o600, beforeReplace = null } = {}) => {
+  const directory = path.dirname(targetPath)
+  const temporaryPath = path.join(directory, `.fanotes-${process.pid}.${crypto.randomBytes(10).toString('hex')}.tmp`)
+  let handle
+  try {
+    handle = await fsp.open(
+      temporaryPath,
+      fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW || 0),
+      mode,
+    )
+    await handle.writeFile(bytes)
+    await handle.sync()
+    // Read back from the file, not from memory: a short write or a bad disk must not replace a good note.
+    const info = await handle.stat()
+    if (info.size !== bytes.length) throw new core.FanoteError('corrupt', 'short write')
+    const back = Buffer.alloc(info.size)
+    await handle.read(back, 0, info.size, 0)
+    await handle.close()
+    handle = null
+    await verifyArchiveBytes(new Uint8Array(back.buffer, back.byteOffset, back.byteLength), expectedEntries)
+    if (beforeReplace) await beforeReplace()
+    if (exclusive) await publishNewFile(temporaryPath, targetPath)
+    else await renameWithRetry(temporaryPath, targetPath)
+    await syncDirectory(directory)
+    forgetPeek(targetPath)
+    return { sha256: sha256(back) }
+  } catch (error) {
+    if (handle) await handle.close().catch(() => {})
+    await fsp.rm(temporaryPath, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
+/** The generator record of this app (`manifest.generator`). */
+const generatorFor = (version) => ({ app: 'FaNotes', version: String(version || '0.0.0'), platform: process.platform })
+
+/** A deterministic one-page PDF that says the preview is not rendered yet (6.3). Same bytes every time. */
+const PLACEHOLDER_PREVIEW_SOURCE = '0'.repeat(64)
+let placeholderBytes = null
+const placeholderPreviewPdf = () => {
+  if (placeholderBytes) return placeholderBytes
+  const lines = ['FaNotes', 'Die Vorschau dieser Notiz wird beim nächsten Öffnen in FaNotes erstellt.', 'The preview of this note is created the next time it is opened in FaNotes.']
+  // WinAnsi text in the standard Helvetica font: no font embedding, no dates, no IDs.
+  const escape = (text) => Buffer.from(text, 'latin1').toString('latin1').replace(/[\\()]/gu, (char) => `\\${char}`)
+  const stream = `BT /F1 18 Tf 56 760 Td (${escape(lines[0])}) Tj ET\nBT /F1 11 Tf 56 730 Td (${escape(lines[1])}) Tj ET\nBT /F1 11 Tf 56 712 Td (${escape(lines[2])}) Tj ET\n`
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>',
+    `<< /Length ${Buffer.byteLength(stream, 'latin1')} >>\nstream\n${stream}endstream`,
+  ]
+  let body = '%PDF-1.4\n'
+  const offsets = []
+  objects.forEach((object, index) => {
+    offsets.push(Buffer.byteLength(body, 'latin1'))
+    body += `${index + 1} 0 obj\n${object}\nendobj\n`
+  })
+  const xref = Buffer.byteLength(body, 'latin1')
+  body += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}`
+  body += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  placeholderBytes = new Uint8Array(Buffer.from(body, 'latin1'))
+  return placeholderBytes
+}
+
+module.exports = {
+  MAX_ARCHIVE_BYTES,
+  PLACEHOLDER_PREVIEW_SOURCE,
+  core,
+  fileIdentity,
+  forgetPeek,
+  generatorFor,
+  manifestFromPrefix,
+  peekFanote,
+  placeholderPreviewPdf,
+  readFanoteFile,
+  sha256,
+  verifyArchiveBytes,
+  writeFanoteFile,
+}
