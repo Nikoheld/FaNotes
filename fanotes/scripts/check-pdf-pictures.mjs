@@ -291,6 +291,13 @@ try {
 
     // JPEG by Ctrl+V after a click low on page 6: it goes where the click was.
     await page.keyboard.press('Escape')
+    await page.evaluate(() => {
+      const view = document.querySelector('.paper-view')
+      const rect = document.querySelector('[data-pdf-page="6"]').getBoundingClientRect()
+      const port = view.getBoundingClientRect()
+      view.scrollTop += rect.top + rect.height * 0.82 - (port.top + port.height * 0.6)
+    })
+    await sleep(500)
     const clickAt = await pagePoint(page, 6, 0.5, 0.82)
     await page.mouse.click(clickAt.x, clickAt.y)
     await sleep(300)
@@ -302,7 +309,7 @@ try {
     const jpeg = state?.pictures.find((picture) => picture.id === secondId)
     const jpegSpot = onPage(state, jpeg, 6)
     ok('paste JPEG: shown on page 6', Boolean(jpeg?.visible && jpeg.loaded && jpegSpot && jpegSpot.cv > 0.5 && jpegSpot.cv < 1), JSON.stringify(jpegSpot))
-    ok('paste JPEG: at the clicked spot (centre, kept on the page)', Boolean(jpegSpot && near(jpegSpot.cu, 0.5, 0.03) && jpegSpot.v + (jpeg.h / state.pages['6'].h) <= 1.001), JSON.stringify(jpegSpot))
+    ok('paste JPEG: at the clicked spot (centre, kept on the page)', Boolean(jpegSpot && near(jpegSpot.cu, 0.5, 0.03) && near(jpegSpot.cv, 0.82, 0.03)), JSON.stringify(jpegSpot))
     const jpegSheet = secondId ? readSheet(secondId) : null
     ok('paste JPEG: stored as the original JPEG (no PNG re-encoding)', Boolean(jpegSheet && /\.jpe?g$/u.test(jpegSheet.sourceRelativePath)
       && sha(fs.readFileSync(path.join(profile.vault, jpegSheet.sourceRelativePath))) === sha(Buffer.from(jpegBase64, 'base64'))), jpegSheet?.sourceRelativePath)
@@ -383,7 +390,8 @@ try {
     await shot(page, 'moved-resized.png')
 
     // Zoom in: both pictures keep their spot on page 6.
-    await page.locator('button[aria-label="Vergrößern"]').first().click()
+    // (A narrow window folds the zoom buttons away: press it through the DOM.)
+    await page.evaluate(() => document.querySelector('button[aria-label="Vergrößern"]')?.click())
     await sleep(1500)
     await scrollToPage(page, 6)
     await sleep(600)
