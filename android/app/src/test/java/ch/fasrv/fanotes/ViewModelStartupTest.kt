@@ -1,0 +1,323 @@
+package ch.fasrv.fanotes
+
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import ch.fasrv.fanotes.vault.DirectoryVault
+import ch.fasrv.fanotes.vault.NoteStore
+import ch.fasrv.fanotes.vault.VaultEntry
+import ch.fasrv.fanotes.vault.VaultIo
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/** WorkManager has no startup initializer under Robolectric; the app's own start needs it. */
+class TestFaNotesApplication : FaNotesApplication() {
+    override fun onCreate() {
+        // One WorkManager per test JVM: Robolectric makes a new application per test, WorkManager stays.
+        runCatching { androidx.work.WorkManager.initialize(this, androidx.work.Configuration.Builder().setExecutor { it.run() }.build()) }
+        super.onCreate()
+    }
+}
+
+/** A vault whose reads and writes of one path can be held, to land an edit while the editor reads or writes. */
+class GatedVault(private val inner: VaultIo) : VaultIo by inner {
+    @Volatile var holdRead: String? = null
+    @Volatile var holdWrite: String? = null
+    @Volatile var failWrites: (String) -> Boolean = { false }
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+
+    override fun read(path: String): ByteArray? {
+        if (path == holdRead) hold()
+        return inner.read(path)
+    }
+
+    override fun write(path: String, bytes: ByteArray) {
+        if (failWrites(path)) throw java.io.IOException("No space left on device")
+        if (path == holdWrite) hold()
+        inner.write(path, bytes)
+    }
+
+    private fun hold() {
+        entered.countDown()
+        release.await(10, TimeUnit.SECONDS)
+    }
+}
+
+class UnreachableVault : VaultIo {
+    private fun gone(): Nothing = throw java.io.IOException("Der Ordner konnte nicht gelesen werden.")
+    override fun read(path: String): ByteArray? = gone()
+    override fun write(path: String, bytes: ByteArray) = gone()
+    override fun delete(path: String) = gone()
+    override fun move(from: String, to: String) = gone()
+    override fun exists(path: String): Boolean = gone()
+    override fun mtime(path: String): Long = gone()
+    override fun size(path: String): Long = gone()
+    override fun list(directory: String): List<VaultEntry> = gone()
+    override fun walkFiles(): List<VaultEntry> = gone()
+    override fun mkdir(path: String) = gone()
+}
+
+/** The view model against a real (temporary) vault: startup, saving, the split pane and the task screen. */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34], application = TestFaNotesApplication::class)
+class ViewModelStartupTest {
+    private val app get() = ApplicationProvider.getApplicationContext<FaNotesApplication>()
+    private val graph get() = app.graph
+    private val crashes = java.util.Collections.synchronizedList(ArrayList<Throwable>())
+    private var previousHandler: Thread.UncaughtExceptionHandler? = null
+
+    @Before
+    fun catchCrashes() {
+        previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val capture = Thread.UncaughtExceptionHandler { _, error -> crashes += error }
+        Thread.setDefaultUncaughtExceptionHandler(capture)
+        Thread.currentThread().uncaughtExceptionHandler = capture
+    }
+
+    @After
+    fun restore() {
+        FaNotesViewModel.vaultIo = Dispatchers.IO
+        Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+        Thread.currentThread().uncaughtExceptionHandler = null
+    }
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun advance(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(ms))
+
+    private fun settle(what: String, timeoutMs: Long = 8_000, until: () -> Boolean) {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            idle()
+            if (until()) return
+            Thread.sleep(10)
+        }
+        idle()
+        assertTrue("timed out waiting for $what; crashes: $crashes", until())
+    }
+
+    private fun file(path: String) = java.io.File(graph.defaultRoot, path)
+
+    private fun write(path: String, text: String) {
+        file(path).parentFile?.mkdirs()
+        file(path).writeText(text)
+    }
+
+    private fun gate(): GatedVault {
+        val gated = GatedVault(DirectoryVault(graph.defaultRoot.toPath()))
+        graph.vault = gated
+        graph.store = NoteStore(gated, graph::noteSaved)
+        return gated
+    }
+
+    private fun started(expectOpen: String? = null): FaNotesViewModel {
+        val model = FaNotesViewModel(app)
+        settle("tree") { model.tree.value.isNotEmpty() }
+        if (expectOpen != null) settle("open $expectOpen") { model.open.value?.path == expectOpen }
+        return model
+    }
+
+    @Test
+    fun startupNeverRunsInsideTheConstructor() {
+        // A-1: a vault read that is done before the launching thread suspends let the start reach fields that were
+        // still null. An immediate dispatcher makes every read that fast.
+        write(".fanotes/folder-colors.json", """{"colors":{"Mathe":"#12aa34"}}""")
+        write("Mathe/Algebra.md", "# Algebra\n")
+        FaNotesViewModel.vaultIo = Dispatchers.Unconfined
+        val model = FaNotesViewModel(app)
+        settle("tree") { model.tree.value.isNotEmpty() }
+        assertEquals(mapOf("Mathe" to "#12aa34"), model.folderColors.value)
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun corruptVaultMetadataDoesNotCrashTheStart() {
+        // B-1: a truncated, synced metadata file ended every start.
+        write("Mathe/Algebra.md", "# Algebra\n")
+        write(".fanotes/folder-colors.json", """{"colors":{"Mathe":"#12""")
+        write(".fanotes/subject-books.json", """[{"subjectPath":"Ma""")
+        write(".fanotes/worksheets/sheet.json", """{"textBoxes":[{"id":""")
+        val model = started(expectOpen = "Mathe/Algebra.md")
+        settle("book pane") { true }
+        model.turnBook(1)
+        idle()
+        assertTrue(crashes.toString(), crashes.isEmpty())
+        assertEquals(emptyMap<String, String>(), model.folderColors.value)
+        // Writers leave an unreadable file alone instead of replacing it.
+        model.attachSubjectBook("Mathe", "Mathe/Buch.pdf")
+        settle("refusal notice") { model.message.value?.contains("subject-books.json") == true }
+        assertEquals("""[{"subjectPath":"Ma""", file(".fanotes/subject-books.json").readText())
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun unreachableVaultFolderDoesNotCrashTheStart() {
+        // B-4: a chosen folder that went away (SD card, provider offline) threw out of the start.
+        val gone = UnreachableVault()
+        graph.vault = gone
+        graph.store = NoteStore(gone, graph::noteSaved)
+        val model = FaNotesViewModel(app)
+        settle("notice") { model.message.value?.contains("nicht erreichbar") == true }
+        model.refreshTree()
+        idle()
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun typingDuringASyncReloadIsKept() {
+        // A-10: the reload of a note that sync wrote replaced what was typed while the file was read.
+        write("N.md", "# N\n\nold\n")
+        val model = started(expectOpen = "N.md")
+        val gated = gate()
+        gated.holdRead = "N.md"
+        model.openPath("N.md", force = true, replacesChangedFile = true)
+        assertTrue(gated.entered.await(5, TimeUnit.SECONDS))
+        model.updateMarkdown("# N\n\nold typed\n")
+        gated.holdRead = null
+        gated.release.countDown()
+        settle("reload done") { true }
+        Thread.sleep(200)
+        idle()
+        assertEquals("# N\n\nold typed\n", model.markdown.value)
+        advance(2_000)
+        settle("saved") { file("N.md").readText().contains("old typed") }
+    }
+
+    @Test
+    fun inkAndTextEnteredWhileTheNextNoteLoadsAreSaved() {
+        // A-9: an edit that arrived while the next note was read was dropped when that note was shown.
+        write("A.md", "# A\n\nfirst\n")
+        write("B.md", "# B\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        val gated = gate()
+        gated.holdRead = "B.md"
+        model.openPath("B.md")
+        assertTrue(gated.entered.await(5, TimeUnit.SECONDS))
+        model.updateMarkdown("# A\n\nfirst late\n")
+        gated.holdRead = null
+        gated.release.countDown()
+        settle("B open") { model.open.value?.path == "B.md" }
+        assertTrue(file("A.md").readText(), file("A.md").readText().contains("first late"))
+    }
+
+    @Test
+    fun aSaveCancelledByTypingStillRecordsWhatItWrote() {
+        // A-11: a newer keystroke cancelled the save in flight; the write went on, but the editor never learned what it
+        // left on disk, so the next save took its own file for a change from elsewhere.
+        write("N.md", "# N\n")
+        val model = started(expectOpen = "N.md")
+        val gated = gate()
+        gated.holdWrite = "N.md"
+        model.updateMarkdown("# N\n\none\n")
+        advance(1_500)
+        assertTrue(gated.entered.await(5, TimeUnit.SECONDS))
+        model.updateMarkdown("# N\n\none two\n")
+        gated.holdWrite = null
+        gated.release.countDown()
+        settle("first write") { file("N.md").readText().contains("one") }
+        advance(2_000)
+        settle("second write") { file("N.md").readText().contains("one two") }
+        val copies = graph.defaultRoot.listFiles().orEmpty().map { it.name }.filter { it.contains("Konflikt") }
+        assertEquals(emptyList<String>(), copies)
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    @Test
+    fun aChangeFromElsewhereGoesToAConflictCopyNotOverTheFile() {
+        // A-38: the editor wrote over a file another app or a synced folder had changed.
+        write("N.md", "# N\n")
+        val model = started(expectOpen = "N.md")
+        write("N.md", "# N\n\nfrom the desktop\n")
+        model.updateMarkdown("# N\n\nfrom the tablet\n")
+        advance(1_500)
+        settle("conflict copy") { graph.defaultRoot.listFiles().orEmpty().any { it.name.contains("Konflikt") } }
+        assertEquals("# N\n\nfrom the desktop\n", file("N.md").readText())
+        val copy = graph.defaultRoot.listFiles().orEmpty().first { it.name.contains("Konflikt") }
+        assertTrue(copy.readText().contains("from the tablet"))
+    }
+
+    @Test
+    fun splitSaveErrorIsReportedNotACrash() {
+        // A-12: a failing split save (full storage, folder gone) was uncaught and ended the app.
+        write("A.md", "# A\n")
+        write("B.md", "# B\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.loadSplit("B.md")
+        settle("split") { model.splitMarkdown.value.startsWith("# B") }
+        val gated = gate()
+        gated.failWrites = { it.startsWith("B") }
+        model.updateSplitMarkdown("# B\n\nmore\n")
+        advance(1_500)
+        settle("notice") { model.message.value != null }
+        assertTrue(crashes.toString(), crashes.isEmpty())
+        assertTrue(model.splitUnsaved.value)
+        // The pending edit is flushed on pause, too.
+        gated.failWrites = { false }
+        model.saveInBackground()
+        settle("flushed") { file("B.md").readText().contains("more") }
+    }
+
+    @Test
+    fun closingAnUnchangedSplitDoesNotWriteItBack() {
+        // A-13: closing the split wrote the copy it had loaded over the newer synced file.
+        write("A.md", "# A\n")
+        write("B.md", "# B\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.loadSplit("B.md")
+        settle("split") { model.splitMarkdown.value.startsWith("# B") }
+        write("B.md", "# B\n\nsynced\n")
+        model.closeSplit()
+        Thread.sleep(300)
+        idle()
+        assertEquals("# B\n\nsynced\n", file("B.md").readText())
+    }
+
+    @Test
+    fun aRestoredSplitLoadsItsNote() {
+        // A-14: the restored split named its note before reading it, and the read was then skipped.
+        write("A.md", "# A\n")
+        write("B.md", "# B\n\nbody\n")
+        graph.writeDesk(mapOf("last-open" to "A.md"))
+        val model = started(expectOpen = "A.md")
+        model.splitPath.value = "B.md"
+        model.loadSplit("B.md")
+        settle("split note") { model.splitMarkdown.value.contains("body") }
+        model.updateSplitMarkdown("# B\n\nbody typed\n")
+        advance(1_500)
+        settle("split saved") { file("B.md").readText().contains("typed") }
+    }
+
+    @Test
+    fun taskScreenKeepsTasksAddedElsewhere() {
+        // B-3: toggling a task wrote the screen's stale list over a file sync had changed.
+        val first = ch.fasrv.fanotes.desk.HomeworkTask("t1", "Mine", updatedAt = "2026-12-01T10:00:00Z")
+        val second = ch.fasrv.fanotes.desk.HomeworkTask("t2", "ADDED-BY-OTHER-DEVICE", updatedAt = "2026-12-01T11:00:00Z")
+        fun homework(vararg tasks: ch.fasrv.fanotes.desk.HomeworkTask) =
+            ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(ch.fasrv.fanotes.desk.HomeworkDocument(tasks.toList()))
+        fun onDisk() = ch.fasrv.fanotes.desk.parseHomeworkMarkdown(file("Hausaufgaben.md").readText()).tasks
+        write("Hausaufgaben.md", homework(first))
+        val model = started()
+        model.loadHomework()
+        settle("tasks") { model.homework.value.tasks.size == 1 }
+        write("Hausaufgaben.md", homework(first, second))
+        model.toggleHomework("t1")
+        settle("written") { onDisk().any { it.id == "t1" && it.done } }
+        assertEquals(setOf("t1", "t2"), onDisk().map { it.id }.toSet())
+        assertFalse(crashes.toString(), crashes.isNotEmpty())
+    }
+}

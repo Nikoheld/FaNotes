@@ -1434,6 +1434,7 @@ class InkSurfaceView @JvmOverloads constructor(
             inkTool == InkTool.SELECT -> {
                 selecting = true
                 movingSelection = hitSelection(x, y)
+                if (movingSelection) current.beginMove()
                 anchorX = x
                 anchorY = y
                 selectRect = floatArrayOf(x.toFloat(), y.toFloat(), x.toFloat(), y.toFloat())
@@ -1588,6 +1589,7 @@ class InkSurfaceView @JvmOverloads constructor(
                         }
                     }
                 }
+                if (movingSelection) current.endMove()
                 movingSelection = false
                 selectRect = null
                 onSelection(current.selection.size)

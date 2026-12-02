@@ -78,7 +78,10 @@ class SplitEditorView(context: Context) : EditText(context) {
             invalidate()
         }
     private var tabFocusMode = false
-    private val history = ch.fasrv.fanotes.desk.EditorHistory()
+    /** Kept by the screen per split note, so switching the pane to the pen and back keeps the steps (A-85). */
+    var history = ch.fasrv.fanotes.desk.EditorHistory()
+    private var filled = false
+    private var shownFolds: Set<Int>? = null
     private var cursorBeforeEdit = 0
     private var applyingHistory = false
     private val activeLinePaint = Paint()
@@ -148,7 +151,7 @@ class SplitEditorView(context: Context) : EditText(context) {
                         }
                     if (bracket != null) {
                         writing = true
-                        setText(bracket.text)
+                        replaceText(next, bracket.text)
                         setSelection(bracket.selectionStart, bracket.selectionEnd)
                         writing = false
                         closedBrackets.clear()
@@ -162,7 +165,7 @@ class SplitEditorView(context: Context) : EditText(context) {
                             ?: ch.fasrv.fanotes.desk.markdownBackspaceReplacement(editBefore, next)
                         if (replacement != null) {
                             writing = true
-                            setText(replacement.text)
+                            replaceText(next, replacement.text)
                             setSelection(replacement.cursor.coerceIn(0, replacement.text.length))
                             writing = false
                             closedBrackets.clear()
@@ -183,7 +186,7 @@ class SplitEditorView(context: Context) : EditText(context) {
                             val corrected = spelling.autocorrectEdit(editBefore, next, changeStart, changeDeleted)
                             if (corrected != null) {
                                 writing = true
-                                setText(corrected.text)
+                                replaceText(next, corrected.text)
                                 setSelection(corrected.cursor.coerceIn(0, corrected.text.length))
                                 writing = false
                                 val origin = editBefore
@@ -262,14 +265,32 @@ class SplitEditorView(context: Context) : EditText(context) {
         return true
     }
 
+    /** Replaces only the changed range (A-51): setText re-laid out the note and restarted the keyboard. */
+    private fun replaceText(current: String, next: String) {
+        val editable = text
+        val change = ch.fasrv.fanotes.desk.minimalReplacement(current, next)
+        if (editable == null || change.from == 0 && change.to == current.length) setText(next)
+        else editable.replace(change.from, change.to.coerceAtMost(editable.length), change.insert)
+    }
+
     fun show(markdown: String) {
         val pending = pendingCursor
         if (text?.toString() == markdown && pending == null) {
+            filled = true
+            shownFolds = foldState
             paintPreview()
             return
         }
-        history.reset()
         val current = text?.toString().orEmpty()
+        when {
+            // A new view of the same note (pen and back) keeps the history it was given.
+            !filled -> Unit
+            foldState != shownFolds -> history.reset()
+            // A change made by the app (replace all, a reload) is one undo step (A-8).
+            else -> history.record(current, markdown, selectionEnd.coerceAtLeast(0), selectionEnd.coerceAtLeast(0), System.currentTimeMillis())
+        }
+        filled = true
+        shownFolds = foldState
         val selection = if (pending != null) {
             val cursor = pending.coerceIn(0, markdown.length)
             cursor to cursor

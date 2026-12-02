@@ -191,13 +191,13 @@ class MainActivity : ComponentActivity() {
     private val openTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri == null) return@registerForActivityResult
         // A provider that offers no persistable grant throws; the folder still works until the app restarts.
-        runCatching {
+        val granted = runCatching {
             contentResolver.takePersistableUriPermission(
                 uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
-        }
-        model.useTree(uri)
+        }.isSuccess
+        model.useTree(uri, granted)
     }
     private var bookImportFolder: String? = null
     private var pdfNoteFolder: String? = null
@@ -3139,6 +3139,7 @@ private fun SplitPane(
     val spellPaper = MaterialTheme.colorScheme.surface.toArgb()
     val title = path?.let { ch.fasrv.fanotes.vault.titleOf(it) }.orEmpty()
     var typing by remember(path) { mutableStateOf(false) }
+    val splitHistory = remember(path) { ch.fasrv.fanotes.desk.EditorHistory() }
     var splitEditor by remember(path) { mutableStateOf<SplitEditorView?>(null) }
     val splitImages by model.splitPaperImages.collectAsStateWithLifecycle()
     val splitBackdrop by model.splitBackdrop.collectAsStateWithLifecycle()
@@ -3258,7 +3259,10 @@ private fun SplitPane(
             AndroidView(
                 modifier = Modifier.fillMaxSize().background(Color(0xFFF7F6F3)).padding(16.dp),
                 factory = { context ->
-                    SplitEditorView(context).also { splitEditor = it }
+                    SplitEditorView(context).also {
+                        it.history = splitHistory
+                        splitEditor = it
+                    }
                 },
                 update = { editor ->
                     splitEditor = editor

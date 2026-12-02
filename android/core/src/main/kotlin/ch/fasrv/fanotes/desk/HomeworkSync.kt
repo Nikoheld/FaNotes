@@ -94,3 +94,35 @@ fun mergeHomeworkMarkdownBytes(local: ByteArray, remote: ByteArray): ByteArray? 
     val theirs = (loadHomeworkMarkdown(remote.decodeToString()) as? NoteMarkdownLoad.Ready)?.document ?: return null
     return serializeHomeworkMarkdown(mergeHomeworkDocuments(ours, theirs)).encodeToByteArray()
 }
+
+/** What a managed note (`Hausaufgaben.md`, `Kalender.md`) gets when a screen saves its in-memory copy. */
+sealed class ManagedNoteWrite {
+    data class Write(val text: String) : ManagedNoteWrite()
+    /** The file on disk does not parse: it is left alone. */
+    data object Unreadable : ManagedNoteWrite()
+    /** The file changed since the screen read it (sync, another app) and the two cannot be merged: nothing is written. */
+    data object Stale : ManagedNoteWrite()
+}
+
+/**
+ * Decides how to save [text], computed from an in-memory copy that was read as [base] (null: not read yet), over
+ * [disk]. A file that changed meanwhile is never overwritten with the stale copy: [merge] (local, disk) unites them,
+ * and without a merge nothing is written.
+ */
+fun <T> planManagedNoteWrite(
+    disk: String?,
+    base: String?,
+    text: String,
+    load: (String) -> NoteMarkdownLoad<T>,
+    merge: ((String, String) -> String?)?,
+): ManagedNoteWrite {
+    if (disk == null) return ManagedNoteWrite.Write(text)
+    if (load(disk) is NoteMarkdownLoad.Unreadable) return ManagedNoteWrite.Unreadable
+    if (base != null && disk == base) return ManagedNoteWrite.Write(text)
+    val merged = merge?.invoke(text, disk) ?: return ManagedNoteWrite.Stale
+    return ManagedNoteWrite.Write(merged)
+}
+
+/** [mergeHomeworkMarkdownBytes] on text: tasks united by id, the newer edit of a task wins. Null when one side does not parse. */
+fun mergeHomeworkMarkdownText(local: String, disk: String): String? =
+    mergeHomeworkMarkdownBytes(local.encodeToByteArray(), disk.encodeToByteArray())?.decodeToString()

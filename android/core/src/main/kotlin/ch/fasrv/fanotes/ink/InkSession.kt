@@ -71,6 +71,9 @@ class InkSession(document: InkDocument) {
     /** Ids of [undo] / [redo] entries are the changes' own ids, so other histories (PDF marks) can interleave. */
     private var nextUndoId = 1L
     private var eraseCheckpoint = false
+    /** A drag of the selection is running ([beginMove]); its first frame opened the undo step ([moveCheckpoint]). */
+    private var moving = false
+    private var moveCheckpoint = false
     /** Where the previous [eraseSamples] call of this gesture ended; see [eraserSweep]. */
     private var eraseCarry: EraserCarry? = null
     /**
@@ -121,6 +124,61 @@ class InkSession(document: InkDocument) {
         lastDelta = null
         eraseCheckpoint = false
         eraseCarry = null
+        moving = false
+        moveCheckpoint = false
+    }
+
+    /**
+     * Puts [next] in place of the page and keeps the history (a section folded or inserted, a transcript word
+     * corrected). [replace] is for loading another note. A change of the strokes or the page size is one undo step
+     * that restores the whole page as it was; anything else (the transcript) is no step of its own.
+     */
+    fun updateDocument(next: InkDocument) {
+        if (next === document) return
+        if (next.strokes === document.strokes && next.sourceWidth == document.sourceWidth && next.sourceHeight == document.sourceHeight) {
+            document = next
+            return
+        }
+        closeStep()
+        val swap = PageSwap(document, frameLog.toList())
+        val step = InkChange(nextUndoId++, IntArray(0), emptyArray(), frameLog.size, IntArray(0), emptyArray(), frameLog.size, swap)
+        swap.bytes = pageSwapBytes(swap.document, next)
+        for (change in redo) historyBytes -= change.bytes
+        redo.clear()
+        undo.addLast(step)
+        historyBytes += step.bytes
+        trimHistory()
+        val before = document.strokes
+        document = next
+        lastDelta = deltaAt(before, next.strokes, IntArray(before.size) { it }, IntArray(next.strokes.size) { it })
+        selection = emptySet()
+        eraseCarry = null
+    }
+
+    /** Undo or redo of an [updateDocument] step: the page and its grow log trade places with the ones in the step. */
+    private fun swapPage(swap: PageSwap) {
+        val before = document.strokes
+        val other = swap.document
+        val otherLog = swap.frameLog
+        swap.document = document
+        swap.frameLog = frameLog.toList()
+        document = other
+        frameLog.clear()
+        frameLog.addAll(otherLog)
+        lastDelta = deltaAt(before, other.strokes, IntArray(before.size) { it }, IntArray(other.strokes.size) { it })
+        selection = emptySet()
+        eraseCarry = null
+    }
+
+    /** A selection drag starts: all its frames ([moveSelection]) become one undo step. */
+    fun beginMove() {
+        moving = true
+        moveCheckpoint = false
+    }
+
+    fun endMove() {
+        moving = false
+        moveCheckpoint = false
     }
 
     fun beginStroke() {
@@ -422,7 +480,10 @@ class InkSession(document: InkDocument) {
 
     fun moveSelection(dx: Double, dy: Double, now: String) {
         if (selection.isEmpty() || (dx == 0.0 && dy == 0.0)) return
-        pushUndo()
+        // One drag is one step: every touch sample used to open its own, and a long drag pushed older work out of
+        // the history budget.
+        if (!moving || !moveCheckpoint) pushUndo()
+        if (moving) moveCheckpoint = true
         document = document.copy(
             strokes = document.strokes.mapIndexed { index, stroke ->
                 if (index !in selection) stroke
@@ -470,6 +531,11 @@ class InkSession(document: InkDocument) {
     fun undo(): Boolean {
         closeStep()
         val change = undo.removeLastOrNull() ?: return false
+        change.swap?.let { swap ->
+            swapPage(swap)
+            redo.addLast(change)
+            return true
+        }
         // The page as it was before the step: its added strokes out, its removed strokes back at their places.
         val before = document.strokes
         val strokes = rebuild(before, change.addedAt, change.removedAt, change.removed, change.removedEpoch) ?: return dropHistory()
@@ -484,6 +550,11 @@ class InkSession(document: InkDocument) {
     fun redo(): Boolean {
         closeStep()
         val change = redo.removeLastOrNull() ?: return false
+        change.swap?.let { swap ->
+            swapPage(swap)
+            undo.addLast(change)
+            return true
+        }
         val before = document.strokes
         val strokes = rebuild(before, change.removedAt, change.addedAt, change.added, change.addedEpoch) ?: return dropHistory()
         document = document.copy(strokes = strokes)
@@ -495,6 +566,7 @@ class InkSession(document: InkDocument) {
     }
 
     private fun pushUndo() {
+        moveCheckpoint = false
         closeStep()
         pendingBefore = document.strokes
         pendingEpoch = frameLog.size
@@ -519,6 +591,10 @@ class InkSession(document: InkDocument) {
         val change = inkChange(pendingId, before, pendingEpoch, document.strokes, frameLog.size)
         undo.addLast(change)
         historyBytes += change.bytes
+        trimHistory()
+    }
+
+    private fun trimHistory() {
         // The newest step always stays, however large (clearing a big page must be undoable).
         while (undo.size > 1 && (historyBytes > HISTORY_BUDGET_BYTES || undo.size > MAX_UNDO_STEPS)) {
             historyBytes -= undo.removeFirst().bytes
