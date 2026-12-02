@@ -1126,10 +1126,10 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   display: flex;
   align-items: center;
   min-width: 0;
-  min-height: 30px;
-  height: 30px;
-  padding: 0 8px;
-  gap: 6px;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+  gap: 2px;
   border-bottom: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
@@ -1141,64 +1141,25 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .editor-toolbar.is-type {
   display: flex;
   align-items: center;
-  min-height: 30px;
-  height: 30px;
-  padding: 0 8px;
-  gap: 6px;
+  min-height: 36px;
+  height: 36px;
+  padding: 0 10px;
+  gap: 2px;
   background: var(--bg);
   color: var(--text);
   border-bottom: 1px solid var(--border);
 }
-.editor-toolbar.is-type .mode-switch {
-  height: 24px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--panel);
-}
-.editor-toolbar.is-type .mode-switch button {
-  width: 22px;
-  height: 20px;
-  padding: 0;
-  justify-content: center;
-  border-radius: 5px;
-  color: var(--text-muted);
-  background: transparent;
-  font-size: 12px;
-  font-weight: 650;
-}
-.editor-toolbar.is-type .mode-switch button:hover {
-  color: var(--text);
-  background: var(--panel-hover);
-}
-.editor-toolbar.is-type .mode-switch button.is-active {
-  color: var(--text);
-  background: var(--panel-active);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
-}
 .editor-toolbar.is-type .formatting-toolbar {
   min-width: 0;
   flex: 1 1 auto;
-  height: 24px;
+  height: 28px;
   gap: 2px;
   padding: 0;
   overflow: hidden;
   mask-image: none;
 }
-.editor-toolbar.is-type .formatting-toolbar button {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  color: var(--text-soft);
-  background: transparent;
-}
-.editor-toolbar.is-type .formatting-toolbar button:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--panel-hover);
-  transform: none;
-}
 .editor-toolbar.is-type .toolbar-end {
-  height: 24px;
+  height: 28px;
   padding-left: 6px;
   border-left: 1px solid var(--border);
   background: var(--bg);
@@ -1224,56 +1185,6 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   height: 24px;
   padding: 0 5px;
 }
-.mode-switch {
-  flex: none;
-  display: flex;
-  align-items: center;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--panel) 86%, transparent);
-}
-.mode-switch button {
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0;
-  border: 0;
-  border-radius: 7px;
-  color: var(--text-muted);
-  background: transparent;
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 650;
-}
-.mode-switch button span { display: none; }
-.mode-switch button:hover { color: var(--text); background: var(--panel-hover); }
-.mode-switch button.is-active {
-  color: var(--text);
-  background: color-mix(in srgb, var(--bg) 55%, var(--panel-hover));
-  box-shadow: 0 1px 0 color-mix(in srgb, var(--text) 6%, transparent), inset 0 0 0 1px color-mix(in srgb, var(--border-strong) 70%, transparent);
-}
-.editor-toolbar.is-ink .mode-switch {
-  height: 24px;
-  padding: 2px;
-  border-radius: 7px;
-}
-.editor-toolbar.is-ink .mode-switch button {
-  width: 22px;
-  height: 20px;
-  padding: 0;
-  justify-content: center;
-  border-radius: 5px;
-  font-size: 12px;
-}
-.editor-toolbar.is-ink .mode-switch button.is-active {
-  color: var(--on-accent);
-  background: var(--accent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--on-accent) 35%, transparent);
-}
 .pdf-toolbar-hint {
   min-width: 0;
   overflow: hidden;
@@ -1292,22 +1203,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   align-items: stretch;
   overflow: hidden;
 }
-.toolbar-context .pdf-note-toolbar {
-  position: static;
-  top: auto;
-  z-index: auto;
-  flex: 1;
-  flex-wrap: nowrap;
-  width: auto;
-  min-width: 0;
-  margin: 0;
-  padding: 0 4px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: none;
-}
+.toolbar-context .pdf-note-toolbar { flex: 1; width: auto; min-width: 0; }
 /* Keyboard mode portals this bar into the ribbon. The paper chrome below is
    painted for a white sheet, so its chips and fields stay light unless the
    ribbon restyles them. */
@@ -1315,32 +1211,6 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .toolbar-context .pdf-note-identity svg { color: var(--accent-readable); }
 .toolbar-context .pdf-note-identity small,
 .toolbar-context .pdf-note-pager span { color: var(--text-muted); }
-.toolbar-context .pdf-note-toolbar button {
-  height: 24px;
-  min-width: 24px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 7px;
-  color: var(--text-muted);
-  background: transparent;
-}
-.toolbar-context .pdf-note-toolbar button:hover:not(:disabled) {
-  color: var(--text);
-  background: var(--panel-hover);
-  border-color: transparent;
-}
-.toolbar-context .pdf-note-toolbar button.is-active {
-  color: var(--text);
-  background: var(--panel-active);
-  border-color: transparent;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 34%, transparent);
-}
-.toolbar-context .pdf-note-pager input {
-  height: 22px;
-  color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--border);
-}
 .toolbar-group { display: flex; align-items: center; gap: 2px; }
 .toolbar-end {
   position: relative;
@@ -1368,14 +1238,8 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 }
 .editor-toolbar .paper-picker__trigger > span:not(.paper-picker__swatch),
 .editor-toolbar .paper-picker__trigger > svg { display: none; }
-.formatting-toolbar { min-width: 0; flex: 1 1 0; display: flex; align-items: center; gap: 2px; padding: 0 2px; overflow: hidden; mask-image: none; }
+.formatting-toolbar { min-width: 0; flex: 1 1 0; display: flex; align-items: center; gap: 2px; padding: 0; overflow: hidden; mask-image: none; }
 .formatting-toolbar::-webkit-scrollbar { display: none; }
-.formatting-toolbar button { width: 26px; height: 26px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; color: var(--text-muted); background: transparent; cursor: pointer; }
-.formatting-toolbar button:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); transform: translateY(-1px); }
-.formatting-toolbar button:active:not(:disabled) { transform: translateY(0); background: var(--panel-active); }
-.formatting-toolbar button:disabled { cursor: default; opacity: .48; }
-.formatting-toolbar button.has-divider { margin-left: 5px; position: relative; }
-.formatting-toolbar button.has-divider::before { content: ''; position: absolute; left: -4px; width: 1px; height: 16px; background: var(--border); }
 .simple-latex-tools { flex: none; display: flex; align-items: center; gap: 2px; margin-left: 6px; padding-left: 6px; border-left: 1px solid var(--border); }
 .simple-latex-tools input { width: 84px; height: 22px; margin: 0; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--panel); font: 11px/1.2 var(--font-ui, inherit); }
 .simple-latex-tools input:disabled { opacity: .48; }
@@ -1409,13 +1273,13 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   width: 100%;
   min-width: 0;
   max-width: 100%;
-  height: 26px;
-  max-height: 26px;
+  height: 36px;
+  max-height: 36px;
   min-height: 0;
   align-self: center;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   padding: 0;
   border: 0;
   overflow: auto hidden;
@@ -1426,54 +1290,15 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .lw-draw-toolbar.is-docked-chrome::-webkit-scrollbar { display: none; }
 .lw-draw-toolbar.is-docked-chrome > * { flex: none; }
 .lw-draw-toolbar.is-docked-chrome .lw-draw-toolgroup { display: flex; align-items: center; gap: 2px; }
-.lw-draw-toolbar.is-docked-chrome .lw-segmented {
-  padding: 0;
-  gap: 0;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--panel) 82%, transparent);
-}
-.lw-draw-toolbar.is-docked-chrome .lw-segmented button {
-  width: 24px;
-  height: 24px;
-  flex: none;
-  padding: 0;
-  gap: 0;
-  border-radius: 6px;
-  color: var(--text-muted);
-  font-size: 0;
-  overflow: visible;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-segmented button.is-active {
-  color: var(--text);
-  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent);
-}
+/* The tools sit on the bar like the markdown buttons: no segmented box, just the shared 28 px buttons. */
+.lw-draw-toolbar.is-docked-chrome .lw-segmented { padding: 0; gap: 2px; border: 0; border-radius: 0; background: transparent; }
 .lw-draw-toolbar.is-docked-chrome .lw-tool-label { display: none; }
 .lw-draw-toolbar.is-docked-chrome .lw-colors {
   flex: none;
   padding: 0;
-  gap: 4px;
+  gap: 2px;
   display: flex;
   align-items: center;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-colors > button,
-.lw-draw-toolbar.is-docked-chrome .lw-color-custom {
-  width: 16px;
-  height: 16px;
-  flex: none;
-  border-width: 1px;
-  box-shadow: none;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-color-custom {
-  border: 0;
-  box-shadow: inset 0 0 0 1px rgba(15, 18, 28, .28);
-}
-.lw-draw-toolbar.is-docked-chrome .lw-colors > button:nth-of-type(n + 5) { display: block; }
-.lw-draw-toolbar.is-docked-chrome .lw-colors > button.is-active {
-  border-width: 2px;
-  border-color: var(--text);
-  box-shadow: none;
 }
 .lw-draw-toolbar.is-docked-chrome .lw-draw-range {
   display: flex;
@@ -1485,138 +1310,41 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   color: var(--text-muted);
 }
 .lw-draw-toolbar.is-docked-chrome .lw-draw-range span { display: none; }
-.lw-draw-toolbar.is-docked-chrome .lw-draw-range input {
-  width: 56px;
-  height: 16px;
-  flex: none;
-  margin: 0;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-draw-range output {
-  flex: none;
-  width: auto;
-  margin: 0;
-  padding: 0;
-  text-align: left;
-  font-size: 12px;
-  line-height: 1;
-}
-.lw-paper-select .lw-paper-swatch { display: none; }
-.lw-draw-toolbar.is-docked-chrome .lw-paper-select {
-  width: 24px;
-  height: 24px;
-  flex: none;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: color-mix(in srgb, var(--panel) 88%, transparent);
-  overflow: hidden;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-paper-select select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-radius: 7px;
-  opacity: 0;
-  cursor: pointer;
-  font-size: 12px;
-  color: CanvasText;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-paper-select svg { display: none; }
-.lw-draw-toolbar.is-docked-chrome .lw-paper-select .lw-paper-swatch {
-  display: block;
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-draw-icon {
-  width: 24px;
-  height: 24px;
-  flex: none;
-  padding: 0;
-  border-radius: 7px;
-  color: var(--text-muted);
-}
-.lw-draw-toolbar.is-docked-chrome .lw-draw-icon:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
-.lw-draw-toolbar.is-docked-chrome .lw-draw-icon.lw-danger:hover:not(:disabled) { color: var(--danger); }
-.lw-draw-toolbar.is-docked-chrome .lw-draw-icon.is-active { color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent); }
-.lw-draw-toolbar.is-docked-chrome .lw-view-controls {
-  gap: 2px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
+.lw-draw-toolbar.is-docked-chrome .lw-draw-range input { width: 56px; height: 16px; flex: none; margin: 0; }
+.lw-draw-toolbar.is-docked-chrome .lw-draw-range output { flex: none; width: auto; margin: 0; padding: 0; text-align: left; font-size: 12px; line-height: 1; }
+.lw-draw-toolbar.is-docked-chrome .lw-view-controls { gap: 2px; padding: 0; border: 0; background: transparent; }
 .lw-draw-toolbar.is-docked-chrome .lw-view-reset {
   min-width: 0;
   width: auto;
-  height: 24px;
+  height: 28px;
   padding: 0 6px;
-  font-size: 12px;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-draw-subtle,
-.lw-draw-toolbar.is-docked-chrome .lw-convert-action {
-  height: 24px;
-  min-height: 0;
-  width: auto;
-  max-width: none;
-  flex: none;
-  padding: 0 6px;
+  border: 0;
   border-radius: 7px;
+  color: var(--text-soft);
+  background: transparent;
   font-size: 12px;
-  overflow: visible;
+  font-variant-numeric: tabular-nums;
   box-shadow: none;
 }
-.lw-draw-toolbar.is-docked-chrome .lw-ink-actions .lw-draw-subtle:has(svg),
-.lw-draw-toolbar.is-docked-chrome .lw-convert-action {
-  width: 24px;
-  padding: 0;
-  gap: 0;
-  font-size: 0;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-convert-action {
-  color: var(--on-accent);
-  background: var(--accent);
-}
-.lw-draw-toolbar.is-docked-chrome .lw-history,
-.lw-draw-toolbar.is-docked-chrome .lw-ink-actions {
-  position: static;
-  margin-left: 0;
-  padding-left: 0;
-  background: transparent;
-  z-index: auto;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-writing-actions button {
-  width: 24px;
-  max-width: none;
-  overflow: visible;
-  padding: 0;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-writing-actions button > svg { flex: none; }
+.lw-draw-toolbar.is-docked-chrome .lw-view-reset:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
+.lw-draw-toolbar.is-docked-chrome .lw-view-reset:disabled { opacity: .48; }
 .lw-draw-toolbar.is-docked-chrome .lw-art-studio-trigger {
-  height: 24px;
+  height: 28px;
   flex: none;
   grid-template-columns: 16px auto 16px;
-  gap: 4px;
-  padding: 0 6px;
+  gap: 6px;
+  padding: 0 8px;
   border-radius: 7px;
 }
 .lw-draw-toolbar.is-docked-chrome .lw-art-studio-trigger strong { font-size: 12px; }
 .lw-draw-toolbar.is-docked-chrome .lw-art-studio-trigger small { display: none; }
 .lw-draw-toolbar.is-docked-chrome .lw-art-studio-trigger > i { width: 16px; height: 16px; border-radius: 5px; }
-/* Keep the strip at its content width so color chips scroll instead of painting over the next label. */
+/* Keep the strip at its content width so colour dots scroll instead of painting over the next control. */
 .lw-draw-toolbar.is-docked-chrome .lw-pen-strip {
   flex: none;
-  height: 24px;
-  max-height: 24px;
-  gap: 4px;
+  height: 28px;
+  max-height: 28px;
+  gap: 2px;
   min-width: max-content;
 }
 .lw-draw-toolbar.is-docked-chrome .lw-pen-strip-brushes button,
@@ -2348,22 +2076,17 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   outline: none;
 }
 .pdf-note-toolbar {
-  position: sticky;
-  z-index: 8;
-  top: 10px;
   box-sizing: border-box;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 8px 12px;
-  width: min(calc(100% - 28px), 900px);
-  margin: 0 auto 12px;
-  padding: 6px 8px 6px 12px;
-  border: 1px solid rgba(40,43,56,.17);
-  border-radius: 12px;
-  background: rgba(249,249,252,.96);
-  box-shadow: 0 9px 28px rgba(25,28,39,.16);
-  backdrop-filter: blur(13px);
+  gap: 2px;
+  width: 100%;
+  min-height: 36px;
+  margin: 0;
+  padding: 0 10px;
+  color: var(--text);
+  background: transparent;
 }
 .pdf-note-identity,
 .pdf-note-pager,
@@ -2381,30 +2104,42 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .pdf-zoom-menu button:hover { background: var(--panel-hover); }
 .pdf-zoom-menu button.is-active { color: var(--accent); font-weight: 600; }
 .pdf-note-identity { flex: 1 1 160px; }
-.pdf-note-identity svg { flex: none; color: var(--paper-accent-readable); }
+.pdf-note-identity svg { flex: none; color: var(--accent-readable, var(--accent)); }
 .pdf-note-identity strong { overflow: hidden; max-width: 220px; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .pdf-note-identity small,
-.pdf-note-pager span { color: #696d7a; font-size: 12px; white-space: nowrap; }
+.pdf-note-pager span { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
 .pdf-note-toolbar button {
-  height: 29px;
-  min-width: 29px;
+  height: 28px;
+  min-width: 28px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 0 8px;
-  border: 1px solid rgba(40,43,56,.15);
-  border-radius: 8px;
-  color: #565a68;
-  background: #f1f2f6;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--text-soft);
+  background: transparent;
   cursor: pointer;
   font-size: 12px;
 }
-.pdf-note-toolbar button:hover:not(:disabled),
-.pdf-note-toolbar button.is-active { color: #242631; border-color: color-mix(in srgb, var(--paper-accent-readable) 40%, rgba(40,43,56,.15)); background: color-mix(in srgb, var(--paper-accent-readable) 10%, #fff); }
-.pdf-note-toolbar button:disabled { cursor: default; opacity: .4; }
+.pdf-note-toolbar button svg { width: 16px; height: 16px; }
+.pdf-note-toolbar button:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
+.pdf-note-toolbar button.is-active { color: var(--accent-readable, var(--accent)); background: var(--toolbar-active-bg); }
+.pdf-note-toolbar button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.pdf-note-toolbar button:disabled { cursor: default; opacity: .48; }
 .pdf-note-pager form { display: flex; }
-.pdf-note-pager input,
+.pdf-note-pager input {
+  width: 42px;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--text);
+  background: var(--panel);
+  text-align: center;
+  font-size: 12px;
+}
 .pdf-note-password input {
   width: 46px;
   height: 29px;
@@ -2755,7 +2490,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   }
   .unified-paper .markdown-editor .cm-content { padding: var(--paper-text-pad-y) var(--paper-text-pad-x) var(--paper-write-slack); }
   .worksheet-layer { width: min(calc(100% - 16px), 900px); max-width: 900px; margin: 0 8px 26px; }
-  .pdf-note-toolbar, .pdf-note-body { width: min(calc(100% - 12px), 900px); }
+  .pdf-note-body { width: min(calc(100% - 12px), 900px); }
   .pdf-note-sidebar:not(.is-docked) { display: none; }
 }
 .editor-pane { min-width: 0; min-height: 0; flex: 1; position: relative; overflow: hidden; }
@@ -4166,14 +3901,6 @@ label.cal-icon { position: relative; }
 .note-tab.active::after, .note-tab.in-split:not(.active)::after { content: none; }
 .note-nav-back, .note-nav-forward { font-size: 12px; font-weight: 500; }
 .editor-toolbar, .editor-toolbar.is-type, .editor-toolbar.is-ink { background: var(--bg); }
-.mode-switch button.is-active,
-.editor-toolbar.is-type .mode-switch button.is-active,
-.editor-toolbar.is-ink .mode-switch button.is-active {
-  color: var(--text);
-  background: var(--panel-strong);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, .06);
-}
-.formatting-toolbar button:hover:not(:disabled) { transform: none; }
 .primary-button { border: 1px solid var(--text); color: var(--bg); background: var(--text); box-shadow: none; border-radius: 6px; font-weight: 500; }
 .primary-button:hover { filter: none; transform: none; background: color-mix(in srgb, var(--text) 88%, var(--bg)); box-shadow: none; }
 .secondary-button { border-radius: 6px; font-weight: 500; box-shadow: none; }
@@ -5406,13 +5133,7 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 }
 
 /* ---- Formatting bar redesign: one compact icon bar for notes and text boxes, rare actions in "Mehr" ---- */
-.formatting-toolbar button { width: 24px; height: 24px; }
 .ftb-menu { flex: none; display: inline-flex; }
-.ftb-menu > button { width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px; color: var(--text-soft); background: transparent; cursor: pointer; }
-.ftb-menu > button:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
-.ftb-menu > button.is-open { color: var(--accent-readable, var(--accent)); background: var(--panel-active); }
-.ftb-menu > button:disabled { cursor: default; opacity: .48; }
-.ftb-sep { flex: none; width: 1px; height: 16px; margin: 0 4px; background: var(--border-strong); }
 .ftb-popover {
   position: fixed;
   z-index: 400;
@@ -5448,7 +5169,6 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .ftb-popover .note-text-field-swatch::before { content: ''; width: 16px; height: 16px; border-radius: 50%; background: var(--swatch); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .25), 0 0 0 1px rgba(0, 0, 0, .25); }
 .ftb-popover .note-text-field-swatch.is-on { box-shadow: 0 0 0 2px var(--accent); }
 @media (pointer: coarse) {
-  .formatting-toolbar button, .ftb-menu > button { width: 32px; height: 32px; }
   .ftb-popover .ftb-row { min-height: 40px; }
   .ftb-popover .note-text-field-swatch { width: 32px; height: 32px; }
 }
@@ -5904,3 +5624,207 @@ body .lw-draw-notice.is-viewport-chrome { left: max(calc(anchor(--side-toolbar r
 .cal-empty-action { margin: 0 0 0 4px; }
 .empty-mini-action:hover, .cal-empty-action:hover { color: var(--text); border-color: var(--border-strong); }
 .palette-empty small { display: block; margin-top: 6px; opacity: .8; }
+
+/* ---- Unified editing toolbars (markdown, ink, PDF, writing mode): one 36 px docked bar, 28 px buttons, 16 px icons ---- */
+:root,
+.app-shell,
+body[class*="app-theme-"] {
+  --toolbar-active-bg: light-dark(color-mix(in srgb, var(--accent) 16%, transparent), color-mix(in srgb, var(--accent) 24%, transparent));
+}
+.formatting-toolbar button,
+.ftb-menu > button,
+.lw-draw-toolbar.is-docked-chrome .lw-segmented button,
+.lw-draw-toolbar.is-docked-chrome .lw-draw-icon {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  color: var(--text-soft);
+  background: transparent;
+  box-shadow: none;
+  font-size: 0;
+  cursor: pointer;
+}
+.formatting-toolbar button svg,
+.ftb-menu > button svg,
+.lw-draw-toolbar.is-docked-chrome .lw-segmented button svg,
+.lw-draw-toolbar.is-docked-chrome .lw-draw-icon svg { width: 16px; height: 16px; }
+.formatting-toolbar button:hover:not(:disabled),
+.ftb-menu > button:hover:not(:disabled),
+.lw-draw-toolbar.is-docked-chrome .lw-segmented button:hover:not(:disabled),
+.lw-draw-toolbar.is-docked-chrome .lw-draw-icon:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); transform: none; }
+.formatting-toolbar button:active:not(:disabled) { transform: none; background: var(--panel-active); }
+.formatting-toolbar button.is-active,
+.editor-toolbar.is-type .formatting-toolbar button.is-active,
+.ftb-menu > button.is-open,
+.lw-draw-toolbar.is-docked-chrome .lw-segmented button.is-active,
+.lw-draw-toolbar.is-docked-chrome .lw-draw-icon.is-active {
+  color: var(--accent-readable, var(--accent));
+  background: var(--toolbar-active-bg);
+  box-shadow: none;
+}
+.formatting-toolbar button:disabled,
+.ftb-menu > button:disabled,
+.lw-draw-toolbar.is-docked-chrome .lw-segmented button:disabled { cursor: default; opacity: .48; }
+.formatting-toolbar button:focus-visible,
+.ftb-menu > button:focus-visible,
+.lw-draw-toolbar.is-docked-chrome button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* Group dividers: 1 px, 16 px tall, 6 px either side. */
+.formatting-toolbar button.has-divider { position: relative; margin-left: 13px; }
+.formatting-toolbar button.has-divider::before { content: ''; position: absolute; left: -8px; top: 50%; width: 1px; height: 16px; margin-top: -8px; background: var(--border-strong); }
+.ftb-sep { flex: none; width: 1px; height: 16px; margin: 0 6px; background: var(--border-strong); }
+.editor-toolbar.is-vertical .ftb-sep { width: 16px; height: 1px; margin: 4px 0; }
+
+/* Mode switch (Keyboard / Pen): segmented control, selected segment is a raised surface. */
+.mode-switch {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+}
+.mode-switch button {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  color: var(--text-soft);
+  background: transparent;
+  cursor: pointer;
+  font-size: 0;
+}
+.mode-switch button span { display: none; }
+.mode-switch button svg { width: 16px; height: 16px; }
+.mode-switch button:hover { color: var(--text); background: var(--panel-hover); }
+.mode-switch button.is-active,
+.editor-toolbar.is-type .mode-switch button.is-active,
+.editor-toolbar.is-ink .mode-switch button.is-active {
+  color: var(--accent-readable, var(--accent));
+  background: var(--panel-strong, var(--bg));
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .14);
+}
+.mode-switch button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Ink colour dots: 14 px dot in a 22 px target, selected = 2 px accent ring. */
+.lw-draw-toolbar.is-docked-chrome .lw-colors > button,
+.lw-draw-toolbar.is-docked-chrome .lw-color-custom {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+.lw-draw-toolbar.is-docked-chrome .lw-colors > button::before,
+.lw-draw-toolbar.is-docked-chrome .lw-color-custom::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--ink-color, conic-gradient(from 0deg in hsl longer hue, #ff2d2d 0deg, #ff2d2d 360deg));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 38%, transparent);
+}
+.lw-draw-toolbar.is-docked-chrome .lw-color-custom span { inset: 7px; }
+.lw-draw-toolbar.is-docked-chrome .lw-colors > button.is-active { border: 0; box-shadow: 0 0 0 2px var(--accent); }
+.lw-draw-toolbar.is-docked-chrome .lw-colors > button:nth-of-type(n + 5) { display: grid; }
+/* Eraser modes lose their word labels on the bar. */
+.lw-draw-toolbar.is-docked-chrome .lw-eraser-modes { display: flex; gap: 2px; padding: 0; border: 0; background: transparent; }
+.lw-draw-toolbar.is-docked-chrome .lw-eraser-modes button {
+  width: 28px; height: 28px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 7px; color: var(--text-soft); background: transparent; box-shadow: none; font-size: 0;
+}
+.lw-draw-toolbar.is-docked-chrome .lw-eraser-modes button span { display: none; }
+.lw-draw-toolbar.is-docked-chrome .lw-eraser-modes button:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
+.lw-draw-toolbar.is-docked-chrome .lw-eraser-modes button.is-active { color: var(--accent-readable, var(--accent)); background: var(--toolbar-active-bg); box-shadow: none; }
+
+/* Pen size chip (dot + number); the slider lives in its popover. */
+.ftb-menu.lw-size-chip > button {
+  width: auto;
+  height: 24px;
+  padding: 0 8px;
+  gap: 6px;
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  color: var(--text-soft);
+  background: var(--panel);
+  font: 12px/1 var(--font-ui, inherit);
+  font-variant-numeric: tabular-nums;
+}
+.ftb-menu.lw-size-chip > button.is-open { color: var(--accent-readable, var(--accent)); background: var(--toolbar-active-bg); }
+.lw-size-chip .lw-size-dotbox { width: 12px; height: 12px; flex: none; display: grid; place-items: center; }
+.lw-size-chip .lw-size-dot { display: block; border-radius: 50%; background: currentColor; }
+.lw-size-pop { display: grid; gap: 8px; width: 244px; padding: 4px 6px 8px; color: var(--text); font: 12px/1.2 var(--font-ui, inherit); }
+.lw-size-slider { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; padding: 0 4px; }
+.lw-size-slider input { width: 100%; accent-color: var(--accent); }
+.lw-size-dot { display: inline-block; flex: none; border-radius: 50%; background: var(--text); }
+.lw-size-dot.is-min { width: 3px; height: 3px; }
+.lw-size-dot.is-max { width: 10px; height: 10px; }
+.lw-size-presets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; }
+.lw-size-presets button { height: 30px; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 0; border: 0; border-radius: 8px; color: var(--text-soft); background: var(--panel); font: 12px/1 var(--font-ui, inherit); font-variant-numeric: tabular-nums; cursor: pointer; }
+.lw-size-presets button:hover { color: var(--text); background: var(--panel-hover); }
+.lw-size-presets button.is-active { color: var(--accent-readable, var(--accent)); background: var(--toolbar-active-bg); }
+.lw-size-presets button.is-active .lw-size-dot { background: currentColor; }
+.lw-size-palette { display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.lw-size-palette .lw-colors { display: flex; flex-wrap: wrap; gap: 4px; padding: 0 2px; }
+.lw-size-palette .lw-colors > button,
+.lw-size-palette .lw-color-custom { position: relative; width: 24px; height: 24px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: transparent; box-shadow: none; cursor: pointer; }
+.lw-size-palette .lw-colors > button::before { content: ''; width: 16px; height: 16px; border-radius: 50%; background: var(--ink-color); box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 38%, transparent); }
+.lw-size-palette .lw-colors > button.is-active { box-shadow: 0 0 0 2px var(--accent); }
+.lw-size-palette .lw-color-custom { overflow: visible; }
+.lw-size-palette .lw-color-custom::before { content: ''; position: absolute; inset: 1px; border: 1px dashed var(--border-strong); border-radius: 50%; }
+.lw-size-palette .lw-color-custom::after { content: '+'; position: relative; color: var(--text-soft); font-size: 14px; line-height: 1; }
+.lw-size-palette .lw-color-custom span { display: none; }
+.lw-size-palette .lw-color-custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.ftb-label { display: block; padding: 6px 9px 3px; color: var(--text-muted); font: 600 11px/1.2 var(--font-ui, inherit); letter-spacing: .02em; }
+.lw-size-pop .ftb-label { padding: 2px 4px 0; }
+.ftb-switch { margin-left: auto; position: relative; flex: none; width: 28px; height: 16px; border-radius: 99px; background: var(--border-strong); }
+.ftb-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--bg); box-shadow: 0 1px 2px rgba(0, 0, 0, .25); transition: transform .14s ease; }
+.ftb-switch.is-on { background: var(--accent); }
+.ftb-switch.is-on::after { transform: translateX(12px); }
+.ftb-insert { display: grid; gap: 1px; }
+.ftb-insert .ftb-table-picker { margin-top: 0; padding-top: 0; border-top: 0; }
+.ftb-popover .ftb-row[aria-checked="true"].is-active { color: var(--text); background: transparent; }
+
+/* Overflow menu rows (ink bar) */
+.ftb-popover .ftb-row.is-active { color: var(--accent-readable, var(--accent)); background: var(--toolbar-active-bg); }
+.ftb-popover .ftb-row.is-active svg { color: inherit; }
+.ftb-rawrows { display: contents; }
+.ftb-popover .ftb-rawrows button { width: 100%; min-height: 28px; display: flex; align-items: center; justify-content: flex-start; gap: 9px; padding: 4px 9px; border: 0; border-radius: 6px; color: var(--text); background: transparent; box-shadow: none; text-align: left; font: 12.5px/1.25 var(--font-ui, inherit); cursor: pointer; }
+.ftb-popover .ftb-rawrows button:hover:not(:disabled) { background: var(--panel-hover); }
+.ftb-popover .ftb-rawrows button.is-active { color: var(--accent-readable, var(--accent)); background: var(--toolbar-active-bg); }
+.ftb-field { display: grid; gap: 4px; padding: 4px 9px 6px; color: var(--text-muted); font: 11px/1.2 var(--font-ui, inherit); }
+.ftb-field select { height: 28px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 7px; color: var(--text); background: var(--panel); font: 12.5px var(--font-ui, inherit); }
+
+/* PDF bar: group dividers (the title and pager sit directly on the bar). */
+.editor-toolbar:not(.is-vertical) .pdf-note-toolbar :is(.pdf-note-pager, .pdf-note-zoom, .pdf-note-tools) { position: relative; margin-left: 7px; padding-left: 7px; }
+.editor-toolbar:not(.is-vertical) .pdf-note-toolbar :is(.pdf-note-pager, .pdf-note-zoom, .pdf-note-tools)::before { content: ''; position: absolute; left: 0; top: 50%; width: 1px; height: 16px; margin-top: -8px; background: var(--border-strong); }
+
+@media (pointer: coarse) {
+  .formatting-toolbar button,
+  .ftb-menu > button,
+  .lw-draw-toolbar.is-docked-chrome .lw-segmented button,
+  .lw-draw-toolbar.is-docked-chrome .lw-draw-icon { width: 32px; height: 32px; }
+  .pdf-note-toolbar button { min-width: 32px; height: 32px; }
+  .ftb-menu.lw-size-chip > button { width: auto; height: 32px; }
+}
+.editor-toolbar:not(.is-vertical) .mode-switch { position: relative; margin-right: 13px; }
+.editor-toolbar:not(.is-vertical) .mode-switch::after { content: ''; position: absolute; right: -8px; top: 50%; width: 1px; height: 16px; margin-top: -8px; background: var(--border-strong); }
+.ftb-popover .ftb-row kbd { padding: 0; border: 0; background: transparent; }
+.ftb-popover:has(.ftb-switch) { max-width: 380px; }
+.ftb-popover .ftb-row > span { white-space: nowrap; }
