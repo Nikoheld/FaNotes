@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 
+// These tests check the strict owner-key mode (the server default is the transition mode for older apps).
+process.env.FANOTES_SHARE_KEYLESS_WRITES = '0'
+
 const scratch = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'share-security-'))
 const shareDir = join(scratch, 'shares')
 mkdirSync(shareDir, { recursive: true })
@@ -102,7 +105,7 @@ test('a share made without a key gets one from the server; the transition switch
     assert.equal((await api('PUT', legacy, payload(legacy))).status, 200)
     assert.equal((await api('DELETE', legacy)).status, 200)
   } finally {
-    delete process.env.FANOTES_SHARE_KEYLESS_WRITES
+    process.env.FANOTES_SHARE_KEYLESS_WRITES = '0'
   }
 })
 

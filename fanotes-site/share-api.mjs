@@ -560,10 +560,12 @@ const hashEquals = (left, right) => {
 }
 
 /**
- * Transition switch for the rollout (FANOTES_SHARE_KEYLESS_WRITES=1): shares made without an owner key stay
- * writable without one, as before. Off by default: then whoever only has the link cannot change or end a share.
+ * Transition switch for the rollout: shares made without an owner key stay writable without one, as before, so
+ * released apps that do not send owner keys yet (desktop 2026.11.6, Android before 2026.12) can still update and
+ * end their own shares. Shares that have an owner key are always protected. Set FANOTES_SHARE_KEYLESS_WRITES=0 once
+ * those versions are gone: then whoever only has the link cannot change or end a keyless share either.
  */
-const keylessWritesAllowed = () => process.env.FANOTES_SHARE_KEYLESS_WRITES === '1'
+const keylessWritesAllowed = () => process.env.FANOTES_SHARE_KEYLESS_WRITES !== '0'
 
 /** Ids and keys the client chose: a random one has many different characters, `000…01` or `aaaa…` has not. */
 const distinctCharacters = (value) => new Set(String(value)).size

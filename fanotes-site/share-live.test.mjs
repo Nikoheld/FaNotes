@@ -9,6 +9,9 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import * as Y from './vendor/yjs.mjs'
 
+// These tests check the strict owner-key mode (the server default is the transition mode for older apps).
+process.env.FANOTES_SHARE_KEYLESS_WRITES = '0'
+
 const scratch = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'share-live-'))
 const shareDir = join(scratch, 'shares')
 const profileDir = join(scratch, 'profiles')
