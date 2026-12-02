@@ -92,6 +92,8 @@ import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/Ma
 import type { WorksheetLayerHandle } from './components/WorksheetLayer'
 import { hasConnectedAiProvider } from './lib/aiProviderConnection'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
+import { watchDevicePixelRatio } from './lib/devicePixelRatio'
+import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
 import { clipboardImageFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
 import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
@@ -525,6 +527,8 @@ const NoteTabButton = memo(function NoteTabButton({
       <button
         type="button"
         className="note-tab-main"
+        role="tab"
+        aria-selected={active}
         aria-current={active ? 'true' : undefined}
         aria-keyshortcuts={shortcut ?? undefined}
         aria-label={`${title}${pinned ? uiText(', angeheftet', ', pinned') : ''}${inSplit ? uiText(', in der zweiten Spalte', ', in the second pane') : ''}${dirty ? uiText(', nicht gespeicherte Änderungen', ', unsaved changes') : ''}${hold === 'deleted' ? uiText(', Datei wurde ausserhalb von FaNotes gelöscht', ', file was deleted outside FaNotes') : hold === 'conflict' ? uiText(', Datei wurde ausserhalb von FaNotes geändert', ', file was changed outside FaNotes') : ''}`}
@@ -1293,11 +1297,10 @@ export default function App({ startupBootstrap }: AppProps) {
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(container)
-    const media = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
-    media.addEventListener('change', measure)
+    const stopDpr = watchDevicePixelRatio(measure)
     return () => {
       observer.disconnect()
-      media.removeEventListener('change', measure)
+      stopDpr()
     }
   }, [splitLayout, splitPath])
 
@@ -7426,10 +7429,11 @@ export default function App({ startupBootstrap }: AppProps) {
       { id: 'ui-zoom-reset', label: 'Oberfläche auf 100 % zurücksetzen', group: 'Ansicht', keywords: 'zoom zurücksetzen standard oberfläche interface', icon: <ZoomIn size={15} />, run: () => { void window.fanotes.uiZoom?.('reset') } },
     ] : []),
     { id: 'settings', label: 'Einstellungen öffnen', shortcut: 'Ctrl ,', group: 'FaNotes', icon: <Settings size={15} />, run: () => openSettings() },
-    ...SETTINGS_DEEP_LINKS.filter((link) => !(isWeb && link.desktopOnly)).map((link) => ({ id: `settings-${link.target}`, label: link.label, detail: link.detail, group: 'Einstellungen', keywords: `einstellungen optionen ${link.keywords}`, icon: <Settings size={15} />, run: () => openSettings(link.section, link.target) })),
+    ...SETTINGS_DEEP_LINKS.filter((link) => !(isWeb && (link.desktopOnly || link.section === 'addons'))).map((link) => ({ id: `settings-${link.target}`, label: link.label, detail: link.detail, group: 'Einstellungen', keywords: `einstellungen optionen ${link.keywords}`, icon: <Settings size={15} />, run: () => openSettings(link.section, link.target) })),
     ...(syncApi && syncState.account ? [{ id: 'sync-now', label: 'Jetzt synchronisieren', detail: syncStatusLabel(syncState), group: 'FaNotes', keywords: 'sync synchronisieren cloud server geräte', icon: <Cloud size={15} />, run: () => { void syncEngine.syncNow('manual') } }] : []),
     ...(syncApi ? [{ id: 'sync-settings', label: syncState.account ? 'Konto & Sync' : 'Anmelden & Sync einrichten', detail: syncState.account ? (syncState.account.username || syncState.account.email) : 'Konto erstellen oder anmelden – Notizen auf allen Geräten', group: 'FaNotes', keywords: 'sync konto anmelden cloud geräte account login profil benutzername username', icon: <Cloud size={15} />, run: () => openSettings('sync') }] : []),
-    { id: 'addon-store', label: 'Add-on-Store', detail: 'Add-ons aus GitHub entdecken, installieren und verwalten', group: 'FaNotes', keywords: 'addon add-on plugin erweiterung store extension', icon: <Puzzle size={15} />, run: () => setAddonStoreOpen(true) },
+    // Web build: add-ons cannot start under the /notes CSP (no blob: module imports), so the store stays desktop-only.
+    ...(isWeb ? [] : [{ id: 'addon-store', label: 'Add-on-Store', detail: 'Add-ons aus GitHub entdecken, installieren und verwalten', group: 'FaNotes', keywords: 'addon add-on plugin erweiterung store extension', icon: <Puzzle size={15} />, run: () => setAddonStoreOpen(true) }]),
     ...addonPaletteActions,
     { id: 'reveal', label: isWeb ? 'Notiz herunterladen' : 'Im Dateimanager zeigen', detail: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der geöffneten Notiz öffnen', group: 'Dateien', keywords: 'ordner explorer finder dateimanager download export', icon: isWeb ? <Download size={15} /> : <FolderOpen size={15} />, run: () => { if (activePath) void window.fanotes.revealInFolder(activePath) } },
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
@@ -7853,7 +7857,17 @@ export default function App({ startupBootstrap }: AppProps) {
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
       const mod = event.ctrlKey || event.metaKey
-      if (whatsNewOpenRef.current && mod && event.key.toLowerCase() !== 'q') return
+      // Letters match the physical key on non-Latin layouts (Russian, Greek), where event.key is not a-z.
+      const letterKey = shortcutLetter(event)
+      // Behind a dialog (the palette switches its own modes), or in a plain text field, these shortcuts must not act on the note underneath.
+      if (mod && !event.altKey && (event.key === 'Tab' || event.key === ',' || letterKey === 'n' || letterKey === 'o' || letterKey === 'p' || letterKey === 'd')) {
+        const behindDialog = isModalOpen() && !document.querySelector('.palette-backdrop')
+        if (behindDialog || (!event.shiftKey && (letterKey === 'd' || letterKey === 'n') && isPlainTextField(event.target))) {
+          if (event.key === 'Tab') event.preventDefault()
+          return
+        }
+      }
+      if (whatsNewOpenRef.current && mod && letterKey !== 'q') return
       // The export dialog is pinned to its note: no tab or history switch while it is open.
       if (mod && event.key === 'Tab') { event.preventDefault(); if (!exportOpenRef.current) cycleTabs(event.shiftKey ? -1 : 1); return }
       if (event.altKey && !mod && !event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
@@ -7866,17 +7880,17 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!exportOpenRef.current) void navigateHistory(event.key === 'ArrowLeft' ? -1 : 1)
         return
       }
-      if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key)) {
+      if (mod && !event.shiftKey && !event.altKey && /^[1-9]$/.test(event.key) && !isModalOpen()) {
         event.preventDefault()
         openTabByDigit(Number(event.key))
         return
       }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 't') {
+      if (mod && event.shiftKey && letterKey === 't') {
         event.preventDefault()
         void reopenClosedTab()
         return
       }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 'o') {
+      if (mod && !event.shiftKey && letterKey === 'o') {
         event.preventDefault()
         setPaletteMode('notes')
         setPaletteOpen(true)
@@ -7889,13 +7903,13 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       // Closing tabs never acts behind an open dialog or from a field inside one.
-      if (mod && event.key.toLowerCase() === 'w' && !event.altKey && isModalOpen()) return
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'w') {
+      if (mod && letterKey === 'w' && !event.altKey && isModalOpen()) return
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'w') {
         event.preventDefault()
         void closeAllTabs()
         return
       }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 'w') {
+      if (mod && !event.shiftKey && letterKey === 'w') {
         event.preventDefault()
         const active = activePathRef.current
         if (!active) return
@@ -7906,21 +7920,21 @@ export default function App({ startupBootstrap }: AppProps) {
         void closeTab(active)
         return
       }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 's' && !event.defaultPrevented) {
+      if (mod && !event.shiftKey && letterKey === 's' && !event.defaultPrevented) {
         event.preventDefault()
         void saveCurrentWork()
         return
       }
-      if (mod && event.key.toLowerCase() === 'p') { event.preventDefault(); setPaletteMode('commands'); setPaletteOpen(true) }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'f') { event.preventDefault(); setSearchOpen(true) }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'a') { event.preventDefault(); openLmStudio() }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'g') { event.preventDefault(); openGlyphenWerk() }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') { event.preventDefault(); openWorkRequestsOrBugReport() }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); openWorksheetImport() }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 'n') { event.preventDefault(); void createNote() }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'n') { event.preventDefault(); setQuickCaptureOpen(true) }
+      if (mod && letterKey === 'p') { event.preventDefault(); setPaletteMode('commands'); setPaletteOpen(true) }
+      if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); setSearchOpen(true) }
+      if (mod && event.shiftKey && letterKey === 'a') { event.preventDefault(); openLmStudio() }
+      if (mod && event.shiftKey && letterKey === 'g') { event.preventDefault(); openGlyphenWerk() }
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'b') { event.preventDefault(); openWorkRequestsOrBugReport() }
+      if (mod && event.shiftKey && letterKey === 'i') { event.preventDefault(); openWorksheetImport() }
+      if (mod && !event.shiftKey && letterKey === 'n') { event.preventDefault(); void createNote() }
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'n') { event.preventDefault(); setQuickCaptureOpen(true) }
       if (mod && event.key === ',') { event.preventDefault(); openSettings() }
-      if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen() && !window.document.querySelector('section.cal')) {
+      if (mod && !event.shiftKey && !event.altKey && letterKey === 'z' && !event.defaultPrevented && trashUndoRef.current && !drawingOpenRef.current && !isModalOpen() && !window.document.querySelector('section.cal')) {
         const target = event.target as HTMLElement | null
         // Editors, text fields, the ink canvas and the calendar (own undo history) keep their own undo; only a neutral focus restores the trash.
         if (!isTextEntryTarget(target) && !target?.closest('canvas, .lw-drawing-board, .worksheet-textbox, .note-text-field')) {
@@ -7929,10 +7943,10 @@ export default function App({ startupBootstrap }: AppProps) {
           return
         }
       }
-      if (mod && !event.altKey && event.key === '/') { event.preventDefault(); setPaletteMode('shortcuts'); setPaletteOpen(true) }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'e') { event.preventDefault(); toggleFocusMode() }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'x') { event.preventDefault(); if (!exportOpenRef.current && !isModalOpen()) openExportDialog() }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd') {
+      if (mod && !event.altKey && event.key === '/' && !event.defaultPrevented) { event.preventDefault(); setPaletteMode('shortcuts'); setPaletteOpen(true) }
+      if (mod && event.shiftKey && letterKey === 'e') { event.preventDefault(); toggleFocusMode() }
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'x') { event.preventDefault(); if (!exportOpenRef.current && !isModalOpen()) openExportDialog() }
+      if (mod && event.shiftKey && !event.altKey && letterKey === 'd') {
         const target = event.target as HTMLElement | null
         if (target?.closest('textarea, input, [contenteditable="true"]') && !target.closest('.cm-editor, .markdown-editor')) return
         event.preventDefault()
@@ -7948,8 +7962,8 @@ export default function App({ startupBootstrap }: AppProps) {
         else toast('Öffne zuerst eine Notiz.', 'info')
         return
       }
-      if (mod && !event.shiftKey && event.key.toLowerCase() === 'd') { event.preventDefault(); toggleDrawing() }
-      if (mod && event.key.toLowerCase() === 'q') { event.preventDefault(); window.fanotes.requestClose() }
+      if (mod && !event.shiftKey && letterKey === 'd' && !event.defaultPrevented) { event.preventDefault(); toggleDrawing() }
+      if (mod && letterKey === 'q') { event.preventDefault(); window.fanotes.requestClose() }
       if ((event.key === 'Delete' || event.key === 'Backspace') && selectedNoteLinkId) {
         const target = event.target as HTMLElement | null
         if (target?.closest('textarea, input, [contenteditable="true"], .cm-editor, .markdown-editor, .worksheet-textbox, .note-text-field')) return
@@ -7997,7 +8011,11 @@ export default function App({ startupBootstrap }: AppProps) {
       event.stopPropagation()
       void importImageBytes(file, at).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
     }
-    const onPaste = (event: ClipboardEvent) => placeImage(event.clipboardData, event, 'Bild konnte nicht eingefügt werden.')
+    // A dialog or a plain text field gets its own paste; the picture import only serves the note itself.
+    const onPaste = (event: ClipboardEvent) => {
+      if (isModalOpen() || isPlainTextField(event.target)) return
+      placeImage(event.clipboardData, event, 'Bild konnte nicht eingefügt werden.')
+    }
     const inTree = (event: Event) => event.target instanceof Element && Boolean(event.target.closest('.file-tree'))
     const onDrop = (event: DragEvent) => {
       // The tree turns dropped pictures into notes itself.
@@ -8016,11 +8034,29 @@ export default function App({ startupBootstrap }: AppProps) {
         if (!done) toast('Der Link konnte nicht eingefügt werden.', 'error')
         return
       }
+      if (isModalOpen()) return
+      if (event.dataTransfer?.files?.length && !clipboardImageFile(event.dataTransfer)) {
+        // Not a picture: the drop must not navigate the window, and the tree is the place that imports files.
+        event.preventDefault()
+        event.stopPropagation()
+        toast('Zum Importieren zieh die Datei in den Dateibaum.', 'info')
+        return
+      }
       placeImage(event.dataTransfer, event, 'Bild konnte nicht abgelegt werden.', { x: event.clientX, y: event.clientY })
     }
     const onDragOver = (event: DragEvent) => {
       const types = [...(event.dataTransfer?.types ?? [])]
-      if (types.includes('Files')) event.preventDefault()
+      if (types.includes('Files')) {
+        if (inTree(event)) { event.preventDefault(); return }
+        // Only pictures can land in the note: show the no-drop cursor for everything else.
+        const items = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === 'file')
+        if (items.length > 0 && !items.some((item) => item.type.startsWith('image/'))) {
+          if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
+          event.preventDefault()
+          return
+        }
+        event.preventDefault()
+      }
       else if (types.includes(FANOTES_DRAG_TYPE) && event.target instanceof Element && event.target.closest('.cm-editor')) event.preventDefault()
     }
     window.addEventListener('paste', onPaste, true)
@@ -8322,7 +8358,7 @@ export default function App({ startupBootstrap }: AppProps) {
             </div>
             <div
               className="tabs-scroll"
-              role="group"
+              role="tablist"
               aria-label="Offene Notizen"
               onDragOver={(event) => {
                 if (!event.dataTransfer.types.includes(NOTE_TAB_DRAG_TYPE)) return
@@ -8768,7 +8804,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   ) : (
                   <div className="editor-pane">
                     <SafeBoundary name="Editor" fallbackTitle="Der Editor ist abgestürzt">
-                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} notePath={activeTab.path} onOpenLink={isWeb ? undefined : (href) => { void openHyperlink(href, activeTab.path) }} />
+                      <MarkdownEditor ref={editorRef} key={activeTab.path} content={activeTab.content} onChange={(content) => updateContentFor(activeTab.path, content)} onSave={async (content) => { await saveContent(activeTab.path, content) }} settings={settings} focusToken={focusToken} readOnly={activeEntryMutating || activeHeld || (drawingOpen && focusedPane === 'main') || live.connecting || (live.note !== null && !live.note.canWrite)} paperMode onEditActivity={(activity) => recordEditActivityFor(activeTab.path, activity)} foldKey={headingFoldKey(headingFoldScopeRef.current, activeTab.path)} liveNote={live.note} notePath={activeTab.path} onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }} />
                     </SafeBoundary>
                   </div>
                   )}
@@ -8865,7 +8901,7 @@ export default function App({ startupBootstrap }: AppProps) {
                     onFocusHandled={clearTextFieldFocus}
                     onRemap={remapPlacedTextFields}
                     onSelectedChange={setSelectedTextFieldId}
-                    onOpenLink={isWeb ? undefined : (href) => { void openHyperlink(href, activeTab.path) }}
+                    onOpenLink={(href) => { void openHyperlink(href, activeTab.path) }}
                   />
                   <StudyAnnotationLayer
                     path={activeTab.path}
@@ -8956,7 +8992,7 @@ export default function App({ startupBootstrap }: AppProps) {
                           onEditActivity={(activity) => recordEditActivityFor(splitTab.path, activity)}
                           foldKey={headingFoldKey(headingFoldScopeRef.current, splitTab.path)}
                           notePath={splitTab.path}
-                          onOpenLink={isWeb ? undefined : (href) => { void openHyperlink(href, splitTab.path) }}
+                          onOpenLink={(href) => { void openHyperlink(href, splitTab.path) }}
                           settings={settings}
                           paperMode
                           readOnly={(drawingOpen && focusedPane === 'split') || Boolean(tabHolds[splitTab.path])}

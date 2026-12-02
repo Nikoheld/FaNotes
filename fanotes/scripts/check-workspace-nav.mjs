@@ -240,7 +240,7 @@ try {
   assert.match(css, /grid-template-columns: minmax\(0, min\(var\(--split-first, calc\(\(100% - var\(--split-divider\)\) \* var\(--split-ratio\)\)\)/, 'the snapped track wins over the percentage')
   assert.match(css, /\.unified-paper \.markdown-editor \.cm-gutters \{ padding-top: 0; background: transparent; \}/, 'the fold gutter is aligned with its lines (CodeMirror pads it itself) and lets the ruling through')
   assert.match(app, /await restoreWorkspace\(data\.vaultPath, initialTree\)/, 'a fresh vault starts remembering its workspace')
-  for (const shortcut of ["event.key === 'Tab'", "/^[1-9]$/.test(event.key)", "event.key.toLowerCase() === 't'", "event.key.toLowerCase() === 'o'", "event.code === 'Backslash'", "event.key === 'ArrowLeft' || event.key === 'ArrowRight'"]) {
+  for (const shortcut of ["event.key === 'Tab'", "/^[1-9]$/.test(event.key)", "letterKey === 't'", "letterKey === 'o'", "event.code === 'Backslash'", "event.key === 'ArrowLeft' || event.key === 'ArrowRight'"]) {
     assert.ok(app.includes(shortcut), `keyboard: ${shortcut}`)
   }
   assert.match(app, /const successor = wasActive \? closeTabSuccessor\(/, 'closeTab picks the successor with the split-aware helper')

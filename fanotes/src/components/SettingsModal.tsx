@@ -584,7 +584,7 @@ export function SettingsModal({
     const terms = normalizeSearch(searchQuery).split(/\s+/u).filter(Boolean)
     if (!terms.length) return []
     return SETTINGS_SEARCH_ITEMS.filter((item) => {
-      if (isWeb && item.section === 'senddata') return false
+      if (isWeb && (item.section === 'senddata' || item.section === 'addons')) return false
       if (!settingsSearchTargetAvailable(item.target, Boolean(syncState?.account))) return false
       const haystack = normalizeSearch(settingsSearchText(item))
       return terms.every((term) => haystack.includes(term))
@@ -908,7 +908,7 @@ export function SettingsModal({
                 })}
                 {!searchResults.length && <p>Versuche zum Beispiel „Schrift“, „Backup“ oder „Handschrift“.</p>}
               </div>
-            ) : SECTION_GROUPS.filter((group) => !(isWeb && group.sections.includes('senddata'))).map((group) => (
+            ) : SECTION_GROUPS.map((group) => ({ ...group, sections: isWeb ? group.sections.filter((id) => id !== 'addons') : group.sections })).filter((group) => !(isWeb && group.sections.includes('senddata'))).map((group) => (
               <div className="settings-nav-group" key={group.label} role="group" aria-label={group.label}>
                 {group.sections.map((sectionId) => {
                   const item = SECTIONS.find((candidate) => candidate.id === sectionId)!
@@ -1923,6 +1923,10 @@ export function SettingsModal({
                 <div id="settings-privacy" className="setting-card">
                   <div className="setting-card-title"><ShieldCheck size={16} /><span>Anonyme Nutzungsstatistik</span></div>
                   <SettingRow title="Tägliche Summen" description="FaNotes zählt Website-Sitzungen, Downloads und App-Starts nach Land, Plattform und Version. Es werden keine IP-Adressen, Cookies, Gerätekennungen oder einzelnen Rohereignisse in der Statistik gespeichert."><span>Keine Kennung</span></SettingRow>
+                  <SettingRow title="Datenschutz und Konto löschen" description="Die Datenschutzerklärung und die Seite zum Löschen deines Kontos, auch ohne Anmeldung.">
+                    <button type="button" className="secondary-button" onClick={() => { void window.fanotes.openExternal('https://fanotes.fasrv.ch/privacy').catch(() => undefined) }}>Datenschutzerklärung</button>
+                    <button type="button" className="secondary-button" onClick={() => { void window.fanotes.openExternal('https://fanotes.fasrv.ch/delete-account').catch(() => undefined) }}>Konto löschen (ohne Anmeldung)</button>
+                  </SettingRow>
                 </div>
                 <div id="settings-bug-report" className="setting-card">
                   <div className="setting-card-title"><Bug size={16} /><span>Fehler melden</span></div>
