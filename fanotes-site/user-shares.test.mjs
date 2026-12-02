@@ -169,7 +169,10 @@ test('optional e-mail and password can be added later; legacy e-mail accounts ke
   // The same address cannot be claimed twice.
   const other = await register('other_user')
   const taken = await call('POST', '/api/v1/sync/email', { session: other.session, body: { email: 'later@example.org', authKey: other.authKey } })
-  assert.equal(taken.status, 409)
+  // A taken address answers like a free one (no account enumeration, QA E-6) and stays unchanged.
+  assert.equal(taken.status, 200)
+  assert.equal(taken.json.email, null)
+  assert.equal((await call('POST', '/api/v1/sync/login', { body: { email: 'later@example.org', authKey: other.authKey, device } })).status, 401)
   // Adding a password turns it into a normal account.
   const newKey = b64(32)
   const changed = await call('POST', '/api/v1/sync/password', { session, body: { authKey, newAuthKey: newKey, kdf: kdf(), vaultKeyWrap: { iv: b64(12), data: b64(48) } } })
