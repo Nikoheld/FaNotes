@@ -1011,6 +1011,10 @@ export function PdfNoteView({
         setError(/failed to fetch/iu.test(message)
           ? 'PDF konnte nicht gelesen werden. Bitte erneut importieren oder eine kleinere Datei wählen.'
           : friendlyFileError(message, 'Das PDF konnte nicht geöffnet werden.'))
+        // The counter must not keep the previous PDF's page and count (QA D-41).
+        setPageCount(0)
+        setCurrentPage(1)
+        setPageDraft('0')
         setLoading(false)
       })
     }
@@ -1813,7 +1817,7 @@ export function PdfNoteView({
             />
           </form>
           <button type="button" aria-label="Auswahl markieren" title="Markiert die ausgewählte PDF-Textstelle und macht sie suchbar. Auf einer Markierung entfernt es sie wieder (Strg+Umschalt+H)." onClick={markSelection}><Highlighter size={14} /></button>
-          <span>/ {pageCount || '…'}</span>
+          <span>/ {pageCount || (error ? 0 : '…')}</span>
           <button type="button" aria-label="Nächste Seite" title="Nächste Seite (Bild ab, Leertaste)" disabled={!pdf || currentPage >= pageCount} onClick={() => scrollToPage(currentPage + 1)}><ChevronDown size={14} /></button>
         </span>
         <span className="pdf-note-zoom">

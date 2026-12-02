@@ -1943,6 +1943,7 @@ export function SettingsModal({
                     <div>
                       <strong>FaNotes auf den Ausgangszustand setzen</strong>
                       <p>Löscht Einstellungen, das persönliche Handschrifttraining, lokale Browserdaten, Caches und heruntergeladene Updates. Deine Markdown-Notizen, Bilder, PDFs und Zeichnungen im Vault bleiben erhalten.</p>
+                      {!isWeb && <p>Dein Sync-Konto mit dem Geräteschlüssel und die verknüpften Ordnerpfade bleiben erhalten. Zum Entfernen des Kontos melde dich vorher unter Sync ab.</p>}
                     </div>
                     {!resetConfirmOpen ? (
                       <button type="button" className="danger-button" onClick={() => { setResetConfirmOpen(true); setResetError(null) }}><Trash2 size={15} /> App-Daten zurücksetzen</button>

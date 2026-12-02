@@ -188,6 +188,11 @@ function completePendingAppDataReset() {
   const userDataPath = path.resolve(app.getPath('userData'))
   const markerPath = pendingAppDataResetPath()
   try {
+    require('./app-data-reset.cjs').restoreKeptAppData(userDataPath)
+  } catch (error) {
+    console.warn('FaNotes: behaltene App-Daten konnten nicht zurückgelegt werden:', error?.message ?? error)
+  }
+  try {
     const markerInfo = fs.lstatSync(markerPath)
     if (!markerInfo.isFile() || markerInfo.isSymbolicLink() || markerInfo.size > 4096) {
       fs.rmSync(markerPath, { force: true })
@@ -205,9 +210,9 @@ function completePendingAppDataReset() {
     }
 
     // This runs in the relaunched process before Chromium opens its profile.
-    // The vault lives outside userData and is deliberately never touched.
-    fs.rmSync(userDataPath, { recursive: true, force: true })
-    fs.mkdirSync(userDataPath, { recursive: true, mode: 0o700 })
+    // The vault lives outside userData and is deliberately never touched. The sync account (device key) and the
+    // linked folder paths are kept (QA D-6).
+    require('./app-data-reset.cjs').resetAppDataKeeping(userDataPath)
     fs.writeFileSync(path.join(userDataPath, APP_DATA_RESET_COMPLETE), `${new Date().toISOString()}\n`, { mode: 0o600 })
     fs.rmSync(markerPath, { force: true })
     console.info('FaNotes: App-Daten wurden vollständig zurückgesetzt; der Vault blieb erhalten.')
@@ -2388,6 +2393,28 @@ async function snapshotNoteHistory(relativePath) {
       console.warn('FaNotes: Verlauf konnte nicht gesichert werden:', error?.message ?? error)
     }
   }
+}
+
+/**
+ * A first `.famd` save for a PDF that only carries page statistics is kept in the local statistics store, keyed by
+ * the PDF like the read paths expect. Returns the save result (the PDF's own time, so the tree order stays) or null
+ * when the `.famd` has to be written.
+ */
+async function keepPdfViewStatsLocal(famdRelativePath, content) {
+  if (typeof content !== 'string' || !currentVaultPath) return null
+  if (stripFamdPayload(content).trim()) return null
+  const payload = parseFamd(content).payload
+  if (!payloadIsStatsOnly(payload, '') || payload?.officeSource || payload?.pdfFrame) return null
+  const pdfRelative = companionNotePath(famdRelativePath, '.pdf')
+  let pdfInfo
+  try {
+    const { target } = await resolveVaultPath(pdfRelative, { expected: 'file' })
+    pdfInfo = await fsp.stat(target)
+  } catch {
+    return null
+  }
+  if (payload?.pageStats) localPageStats().set(currentVaultPath, pdfRelative, payload.pageStats)
+  return { modifiedAt: pdfInfo.mtime.toISOString() }
 }
 
 let localPageStatsStore = null
@@ -4881,6 +4908,12 @@ function registerIpcHandlers() {
           })
           if (existing && (!existing.isFile() || existing.isSymbolicLink())) {
             throw new Error('Die Notiz ist keine sichere reguläre Datei.')
+          }
+          // Only viewing a PDF (page statistics, no ink, no text) must not create a `.famd` beside it that is then
+          // synced and shared (QA D-40): the statistics go to the local store until the first real annotation.
+          if (!existing && allowCreateFamd) {
+            const kept = await keepPdfViewStatsLocal(normalizedRelativePath, content)
+            if (kept) return kept
           }
           // Saving replaces the file through a temporary file in its folder, which would silently
           // bypass a read-only flag (chmod 444 / the Windows read-only attribute): refuse instead.

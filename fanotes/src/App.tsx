@@ -123,7 +123,8 @@ import { WorkRequestsClient } from './lib/workRequests'
 import { failedLabel, syncStatusLabel } from './lib/sync/status'
 import { SharePresence, type SharePeople } from './components/SharePresence'
 import type { SettingsSection } from './components/SettingsModal'
-import { desktopThemeUsable, useDesktopTheme } from './lib/desktopTheme'
+import { useDesktopTheme } from './lib/desktopTheme'
+import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
 import { ProfileOverviewPublisher } from './components/ProfileOverviewPublisher'
 import { createAddonFetchText, createAddonStoragePort } from './lib/addons/storagePort'
 import type { AddonPromptRequest } from './components/addons/AddonPromptDialog'
@@ -287,7 +288,7 @@ import { findRunningShare } from './lib/sync/shareUx'
 import { PaperStylePicker } from './components/PaperStylePicker'
 import { PaperView } from './components/PaperView'
 import { normalizePaperStyle } from './lib/paperStyles'
-import { clampPaperSquareMm, paperSheetPx, paperSquarePx } from './lib/paperSquare'
+import { clampPaperSquareMm } from './lib/paperSquare'
 import { clampSheetPlacement, measurePaperFrame, placementAround, markFreshSheetImage } from './lib/sheetImage'
 import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, type PaperViewStore } from './lib/paperView'
 import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
@@ -332,7 +333,7 @@ import { parseRecognitionBundle, serializeRecognitionBundle, emptyRecognitionBun
 import { polishRecognizedText } from './lib/recognitionPolish'
 import { sanitizeAddonStrokes, inkDocumentWithStrokes } from './lib/addonInk'
 import { sanitizeCalendarDocument, serializeCalendarMarkdown, emptyCalendarDocument, isMissingNoteError, loadCalendarMarkdown, CALENDAR_NOTE_PATH } from './lib/calendarModel'
-import { templatesToSeed, localizeTemplate, templatesFolderName, NOTE_TEMPLATES, type NoteProfileId } from './lib/noteTemplates'
+import { templatesToSeed, localizeTemplate, startNoteAfterOnboarding, templatesFolderName, NOTE_TEMPLATES, type NoteProfileId } from './lib/noteTemplates'
 import { backlinksFor } from './lib/backlinks'
 import { highlightPdfImportantMarks } from './lib/pdfImportantMarks'
 import { readPdfMarks, writePdfMarks, addPdfMark } from './lib/pdfTextMarks'
@@ -347,7 +348,6 @@ import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
 import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } from './i18n'
-import { bestContrastText, ensureReadableColor } from './lib/colorContrast'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
 import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
@@ -838,31 +838,8 @@ const filePaths = (entries: VaultEntry[]): Set<string> => {
 
 const formatDate = (pattern: string, date = new Date()) => formatNoteStamp(pattern, date)
 
-const hexRgb = (hex: string) => {
-  const value = hex.replace('#', '')
-  const full = value.length === 3 ? value.split('').map((part) => part + part).join('') : value
-  const parsed = Number.parseInt(full, 16)
-  if (!Number.isFinite(parsed)) return '42, 111, 151'
-  return `${(parsed >> 16) & 255}, ${(parsed >> 8) & 255}, ${parsed & 255}`
-}
-
-const effectiveTheme = (settings: AppSettings, systemDark: boolean, desktop?: DesktopThemeState | null) => {
-  if (settings.theme === 'hyprland') return desktopThemeUsable(desktop) ? 'hyprland' : (systemDark ? 'dark' : 'light')
-  return settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
-}
 const isLightTheme = (theme: string, desktop?: DesktopThemeState | null) =>
   theme === 'hyprland' ? Boolean(desktop && !desktop.dark) : LIGHT_THEMES.includes(theme)
-
-const THEME_CONTRAST_SURFACES: Record<string, string[]> = {
-  dark: ['#191919', '#202020', '#202020', '#2f2f2f', '#3a3a3a'],
-  light: ['#ffffff', '#f7f6f3', '#f7f6f3', '#ffffff', '#e3e2de'],
-  midnight: ['#17181b', '#1e1f23', '#1e1f23', '#2a2c31'],
-  forest: ['#171a18', '#1e221f', '#1e221f', '#2a2f2c'],
-  aurora: ['#18181c', '#1f1f24', '#1f1f24', '#2c2c33'],
-  sepia: ['#fbfaf7', '#f4f1ea', '#f4f1ea', '#fffdf8'],
-  snow: ['#eef5fc', '#dfecf8', '#e1edf8', '#fafdff'],
-  oled: ['#000000', '#000000', '#000000', '#000000'],
-}
 
 const saveExportFile = (filename: string, blob: Blob) => {
   const url = URL.createObjectURL(blob)
@@ -874,17 +851,6 @@ const saveExportFile = (filename: string, blob: Blob) => {
   anchor.click()
   anchor.remove()
   window.setTimeout(() => URL.revokeObjectURL(url), 30_000)
-}
-
-const useSystemDark = () => {
-  const [dark, setDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true)
-  useEffect(() => {
-    const media = window.matchMedia('(prefers-color-scheme: dark)')
-    const update = () => setDark(media.matches)
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
-  return dark
 }
 
 /** Keystrokes closer together than this share one vault search request. */
@@ -2786,7 +2752,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const onboardingSync = treeSyncRef.current!
     let onboardingTicket = onboardingSync.begin()
     let initialTree = await window.fanotes.getTree()
-    let initialNote = firstNote(initialTree)
+    let initialNote = startNoteAfterOnboarding(initialTree, firstNote)
     if (!initialNote) {
       const created = await window.fanotes.createNote(undefined, translateUiText('Erste Notiz'))
       onboardingTicket = onboardingSync.begin()
@@ -8035,32 +8001,7 @@ export default function App({ startupBootstrap }: AppProps) {
 
   const theme = effectiveTheme(settings, systemDark, desktopTheme)
   const desktopVars = theme === 'hyprland' ? desktopTheme?.vars ?? null : null
-  const cssVars = useMemo(() => {
-    const contrastSurface = THEME_CONTRAST_SURFACES[theme] ?? THEME_CONTRAST_SURFACES.dark
-    return {
-      '--accent': settings.accent,
-      '--accent-rgb': hexRgb(settings.accent),
-      '--accent-secondary': settings.accentSecondary,
-      '--accent-readable': ensureReadableColor(settings.accent, contrastSurface, 5),
-      '--accent-secondary-readable': ensureReadableColor(settings.accentSecondary, contrastSurface),
-      '--paper-accent-readable': ensureReadableColor(settings.accent, ['#ffffff', '#f7f7fa']),
-      '--paper-accent-secondary-readable': ensureReadableColor(settings.accentSecondary, ['#ffffff', '#f7f7fa']),
-      '--on-accent': bestContrastText(settings.accent),
-      '--sidebar-width': sidebarVisible ? `${settings.sidebarWidth}px` : '0px',
-      '--right-panel-width': `${settings.rightPanelWidth}px`,
-      '--content-width': settings.readableLineLength ? `${settings.contentWidth}px` : '100%',
-      '--editor-size': `${settings.editorFontSize}px`,
-      '--preview-size': `${settings.previewFontSize}px`,
-      '--line-height': String(settings.lineHeight),
-      '--ui-font': settings.uiFont,
-      '--editor-font': settings.editorFont,
-      ...(clampPaperSquareMm(settings.paperSquareMm) > 0
-        ? { '--paper-square-size': `${paperSquarePx(paperSheetPx(settings.contentWidth, settings.readableLineLength), clampPaperSquareMm(settings.paperSquareMm))}px` }
-        : {}),
-      // "Desktop (Hyprland)": the palette of the desktop replaces the accent and every colour token of the theme.
-      ...(desktopVars ?? {}),
-    } as React.CSSProperties
-  }, [settings, sidebarVisible, theme, desktopVars])
+  const cssVars = useMemo(() => appCssVars(settings, theme, desktopVars, sidebarVisible), [settings, sidebarVisible, theme, desktopVars])
 
   // Remembered for public/boot-theme.js so the next start paints the right background before React mounts.
   useEffect(() => {

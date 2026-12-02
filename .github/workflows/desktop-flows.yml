@@ -11,6 +11,7 @@ on:
       - 'fanotes/src/**'
       - 'fanotes/electron/**'
       - 'fanotes/scripts/check-desktop-untested-flows.mjs'
+      - 'fanotes/scripts/check-qa-desktop-ui.mjs'
       - 'fanotes/scripts/check-spelling-languages-desktop.mjs'
       - 'fanotes/scripts/check-spelling-quality-desktop.mjs'
       - 'fanotes/scripts/check-share-presence.mjs'
@@ -74,6 +75,8 @@ jobs:
           command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: Book pop-out alone, PDF view writes no sidecar, broken PDF counter, reset keeps sync (QA D-5/D-6/D-32/D-40/D-41)
+        run: npm run check:qa-desktop-ui || { echo "::warning::desktop ui check failed once; retrying"; npm run check:qa-desktop-ui; }
       - name: Desktop flows
         run: npm run check:desktop-flows || { echo "::warning::desktop flows failed once; retrying"; npm run check:desktop-flows; }
       - name: Spelling languages (German, French, vocabulary pairs, Italian) while typing
