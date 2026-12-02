@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.security.MessageDigest
 
-class FaNotesApplication : Application() {
+open class FaNotesApplication : Application() {
     lateinit var graph: AppGraph
         private set
 
@@ -154,6 +154,9 @@ class AppGraph(context: Context) {
     var store: NoteStore = NoteStore(vault, ::noteSaved)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
+    /** A folder was chosen, but its permission is gone (revoked, provider data cleared): the tablet vault stands in. */
+    var vaultPermissionLost: Boolean = false
+        private set
     /** Paths the sync leaves alone, per owner; owners never clear each other's (see BusyPaths). */
     val busy = ch.fasrv.fanotes.sync.BusyPaths()
     /** Edits the vault refused (a note past what a note file holds), kept in app storage (see NoteRecovery). */
@@ -178,6 +181,9 @@ class AppGraph(context: Context) {
                 store = NoteStore(vault, ::noteSaved)
                 vaultId = fingerprint(savedUri)
                 initialVaultLabel = "Ausgewählter Ordner"
+            } else {
+                // The stored folder stays remembered; the user is told to choose it again (B-17).
+                vaultPermissionLost = true
             }
         }
         engine = SyncEngine(
@@ -229,6 +235,16 @@ class AppGraph(context: Context) {
     }
 
     fun savedTree(): String? = prefs.getString("vault-uri", null)
+
+    /** Gives back the lasting permission of a folder that is no longer the vault, so grants do not pile up. */
+    fun releaseTree(uri: String) {
+        runCatching {
+            appContext.contentResolver.releasePersistableUriPermission(
+                android.net.Uri.parse(uri),
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+    }
 
     fun setDeviceName(name: String) {
         prefs.edit().putString("device-name", name.take(80)).apply()
@@ -299,12 +315,17 @@ class AppGraph(context: Context) {
         }
     }
 
-    private fun host() = IoSyncHost(
-        io = { vault },
-        currentVaultId = { vaultId },
-        stateFile = { File(stateDir, fingerprint(it) + ".json") },
-        secrets = secrets,
-    )
+    /** Bound to the vault of this moment: a cycle that runs while the vault changes finishes on its own vault (B-18). */
+    private fun host(): IoSyncHost {
+        val boundVault = vault
+        val boundId = vaultId
+        return IoSyncHost(
+            io = { boundVault },
+            currentVaultId = { boundId },
+            stateFile = { File(stateDir, fingerprint(it) + ".json") },
+            secrets = secrets,
+        )
+    }
 }
 
 private fun fingerprint(value: String): String {

@@ -1243,6 +1243,76 @@ class SyncEngineTest {
         }
     }
 
+    /** B-16: a session that expired offline must not turn the offline edits into conflict copies or undo deletes. */
+    @Test
+    fun signingInAgainAfterA401KeepsOfflineEditsAndDeletes() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Notes/Edited.md", "before\n".encodeToByteArray(), 1_000)
+            host.put("Notes/Gone.md", "delete me\n".encodeToByteArray(), 1_000)
+            engine.syncNow()
+            // Offline for a while: one note edited, one deleted; the session expires meanwhile.
+            host.put("Notes/Edited.md", "edited offline\n".encodeToByteArray(), 2_000)
+            synchronized(host.files) { host.files.remove("Notes/Gone.md") }
+            server.failWith(401, times = 1)
+            engine.syncNow("timer")
+            assertEquals(SyncStatus.SIGNED_OUT, engine.state.value.status)
+            // The app reports the delete (the trash) while the device is signed out.
+            engine.markDeleted("Notes/Gone.md")
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            engine.syncNow()
+            val names = synchronized(host.files) { host.files.keys.toSet() }
+            assertEquals(setOf("Notes/Edited.md"), names.filter { it.startsWith("Notes/") }.toSet())
+            assertEquals("edited offline\n", host.read("Notes/Edited.md").decodeToString())
+            // Another device sees the edit and the delete.
+            val otherHost = MemoryHost("other")
+            val other = engine(SyncApi(server), otherHost, "Laptop")
+            try {
+                other.loginAndSettle("ada@example.com", "correct horse")
+                other.syncNow()
+                val otherNames = synchronized(otherHost.files) { otherHost.files.keys.filter { it.startsWith("Notes/") }.toSet() }
+                assertEquals(setOf("Notes/Edited.md"), otherNames)
+                assertEquals("edited offline\n", otherHost.read("Notes/Edited.md").decodeToString())
+            } finally {
+                other.close()
+            }
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** B-19: a full disk is reported at once, not retried quickly as if the network were gone. */
+    @Test
+    fun aFullDiskIsNotTreatedAsOffline() = runBlocking {
+        val server = MemorySyncServer()
+        val writer = MemoryHost("writer")
+        val source = engine(SyncApi(server), writer, "Laptop")
+        val host = MemoryHost("vault")
+        val engine = SyncEngine(
+            SyncApi(server),
+            SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, retryBackoffMs = listOf(20L, 20L, 20L)),
+        )
+        engine.attach(host)
+        try {
+            source.registerAndSettle("ada@example.com", "correct horse")
+            writer.put("Notes/Remote.md", "from the laptop\n".encodeToByteArray(), 1_000)
+            source.syncNow()
+            engine.loginAndSettle("ada@example.com", "correct horse")
+            writer.put("Notes/Remote2.md", "more\n".encodeToByteArray(), 2_000)
+            source.syncNow()
+            host.failWritesWithIo = true
+            engine.syncNow("timer")
+            assertEquals(SyncStatus.ERROR, engine.state.value.status)
+            assertTrue(engine.state.value.error.orEmpty().contains("voll"), engine.state.value.error)
+        } finally {
+            source.close()
+            engine.close()
+        }
+    }
+
     @Test
     fun theFailureDiagnosticNamesTheReasonClassButNoPaths() = runBlocking {
         val server = MemorySyncServer()
@@ -1448,6 +1518,7 @@ private class MemoryHost(private val id: String) : SyncHost {
     /** Paths whose last write was cut off and is not completed yet (SafVault's write journal). */
     val unfinished: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
     var failWritesWithOom = false
+    var failWritesWithIo = false
     private var secrets: String? = null
     private var state: String? = null
 
@@ -1464,6 +1535,7 @@ private class MemoryHost(private val id: String) : SyncHost {
     }
     override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry = synchronized(files) {
         if (failWritesWithOom) throw OutOfMemoryError("synthetic")
+        if (failWritesWithIo) throw java.io.IOException("write failed: ENOSPC (No space left on device)")
         files[path] = bytes to mtimeMs
         SyncScanEntry(path, bytes.size.toLong(), mtimeMs)
     }
