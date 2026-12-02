@@ -93,6 +93,7 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   experimentalHomeworkApi: false,
   experimentalRemoteSupport: false,
   experimentalNoteBackup: false,
+  experimentalFanoteFormat: false,
   experimentalSendData: false,
   diagnosticsEnabled: true,
   diagnosticsCrashes: true,

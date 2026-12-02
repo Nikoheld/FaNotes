@@ -22,6 +22,8 @@ export type VaultEntry = {
   /** Absolute directories on the desktop, or other vault folders in the browser, whose files appear in this folder. */
   locations?: string[]
   children?: VaultEntry[]
+  /** Desktop: the note is stored in this .fanote archive (vault path); `relativePath` is its logical path (docs/FANOTE_FORMAT.md 2.7). */
+  archivePath?: string
 }
 
 export type DesktopThemeState = {
@@ -243,6 +245,8 @@ export type AppSettings = {
   experimentalRemoteSupport: boolean
   /** Experimental: explicit Backup of the current note in the top bar. Off by default. */
   experimentalNoteBackup: boolean
+  /** The .fanote note format (docs/FANOTE_FORMAT.md): conversion, new notes as archives, the capability header. Off until the lead enables it. */
+  experimentalFanoteFormat: boolean
   /** Experimental: ongoing batched diagnostics to fasrv. Off by default. */
   experimentalSendData: boolean
   /** Send data: master switch. On by default (migrated once, see diagnosticsSettingsVersion). */

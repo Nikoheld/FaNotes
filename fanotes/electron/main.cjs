@@ -561,6 +561,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   experimentalHomeworkApi: false,
   experimentalRemoteSupport: false,
   experimentalNoteBackup: false,
+  experimentalFanoteFormat: false,
   experimentalSendData: false,
   ...diagnostics.DIAGNOSTICS_SETTING_DEFAULTS,
   lastOpenNotePath: '',
