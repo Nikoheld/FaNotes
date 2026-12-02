@@ -153,6 +153,7 @@ class FanoteSessions {
     this.onConflict = options.onConflict || (() => {})
     this.renderPreview = options.renderPreview || null
     this.snapshotPrevious = options.snapshotPrevious || null
+    this.prepareEntries = options.prepareEntries || null
     this.log = options.log || (() => {})
     this.now = options.now || (() => Date.now())
     this.timings = { ...DEFAULT_TIMINGS, ...(options.timings || {}) }
@@ -221,7 +222,7 @@ class FanoteSessions {
   }
 
   async extract(archivePath, { readOnlyOk = false } = {}) {
-    const { archive, sha256: archiveSha256 } = await store.readFanoteFile(archivePath)
+    const { archive, sha256: archiveSha256, info: archiveInfo } = await store.readFanoteFile(archivePath)
     if (archive.readOnly && !readOnlyOk) throw Object.assign(new Error('Diese Notiz braucht eine neuere FaNotes-Version.'), { code: 'fanote-read-only' })
     const directory = this.sessionDir(archivePath)
     await fsp.rm(directory, { recursive: true, force: true })
@@ -246,6 +247,7 @@ class FanoteSessions {
       baseDir,
       archivePath,
       archiveSha256,
+      archiveIdentity: store.fileIdentity(archiveInfo),
       kind: archive.kind,
       readOnly: archive.readOnly,
       manifest: {
@@ -352,6 +354,13 @@ class FanoteSessions {
     const session = this.get(archivePath)
     if (!session) return { written: false, reason: 'no-session' }
     if (session.readOnly) return { written: false, reason: 'read-only' }
+    if (this.prepareEntries) {
+      try {
+        await this.prepareEntries(session)
+      } catch (error) {
+        this.log('fanote: preparing entries failed', { archivePath, error: String(error?.message || error) })
+      }
+    }
     const { entries: working, state } = await this.readWorkingCopy(session)
     let entries = working
 
@@ -461,6 +470,7 @@ class FanoteSessions {
       await fsp.rename(temporary, target)
     }
     session.archiveSha256 = archiveSha256
+    session.archiveIdentity = await fsp.lstat(session.archivePath).then((info) => store.fileIdentity(info), () => null)
     session.manifest = {
       ...session.manifest,
       title: manifest.title,
@@ -570,6 +580,9 @@ class FanoteSessions {
     return this.withLock(archivePath, async () => {
       const live = this.get(archivePath)
       if (!live) return { action: 'none' }
+      // Cheap first: an archive with the size, time and inode of our own last write did not change.
+      const info = await fsp.lstat(archivePath).catch(() => null)
+      if (info && live.archiveIdentity && store.fileIdentity(info) === live.archiveIdentity) return { action: 'none' }
       await this.refreshDirty(live)
       let onDisk = null
       try {
@@ -582,7 +595,10 @@ class FanoteSessions {
         }
         return { action: 'unreadable' }
       }
-      if (onDisk.sha256 === live.archiveSha256) return { action: 'none' }
+      if (onDisk.sha256 === live.archiveSha256) {
+        live.archiveIdentity = store.fileIdentity(onDisk.info)
+        return { action: 'none' }
+      }
       if (live.dirty) return { action: 'pending' }
       await this.reloadLocked(live, onDisk)
       return { action: 'reloaded' }

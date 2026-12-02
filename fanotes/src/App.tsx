@@ -29,6 +29,7 @@ import {
   Files,
   FileText,
   FileUp,
+  ImagePlus,
   History,
   FolderOpen,
   FolderTree,
@@ -296,6 +297,10 @@ import { PaperView } from './components/PaperView'
 import { normalizePaperStyle } from './lib/paperStyles'
 import { clampPaperSquareMm } from './lib/paperSquare'
 import { clampSheetPlacement, measurePaperFrame, placementAround, markFreshSheetImage } from './lib/sheetImage'
+import { isPagePlacement, newPdfImagePlacement, pdfPageRects } from './lib/pdfSheetImage'
+import { preparePicture } from './lib/pictureImport'
+import type { PdfNotePicture } from './lib/noteExport/pdfNote'
+import { PdfPictureMenu } from './components/PdfPictureMenu'
 import { clampViewZoom, createPaperViewStore, resolvePaperZoomScroller, sharedPaperViewStore, writeSharedZoomMaxPercent, writeSharedZoomSpeed, type PaperViewStore } from './lib/paperView'
 import { remapSavedPdfTurns } from './lib/pdfTurnMemory'
 import { flushPaperViewMemory, loadPaperViewMemory, remapSavedPaperViewMemory, paperViewMemoryKey, recallPaperView, recallPaperViewForWidth } from './lib/paperViewMemory'
@@ -908,6 +913,13 @@ export default function App({ startupBootstrap }: AppProps) {
   /** The note the last render showed; `updateContent` writes to that one, not to `activePathRef`. */
   const renderedActivePathRef = useRef<string | null>(null)
   const dropImageRef = useRef<((file: File) => Promise<void>) | null>(null)
+  /** PDF notes: the spot of the last click on a page (fractions of it); a paste without a point goes there. */
+  const pdfPastePointRef = useRef<{ page: number; side: boolean; u: number; v: number } | null>(null)
+  /** When the PDF page menu asked for a paste (a paste without a picture then says so). */
+  const pictureMenuPasteRef = useRef(0)
+  const pictureInputRef = useRef<HTMLInputElement>(null)
+  const pdfActiveRef = useRef(false)
+  const [pdfPictureMenu, setPdfPictureMenu] = useState<{ x: number; y: number; canCopy: boolean } | null>(null)
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [tabs, setTabs] = useState<NoteTab[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
@@ -1555,6 +1567,7 @@ export default function App({ startupBootstrap }: AppProps) {
     })
   }, [popoutBookPath])
   const isPdfActive = Boolean(activeTab && (activeTab.kind === 'pdf' || isPdfNotePath(activeTab.path)))
+  pdfActiveRef.current = isPdfActive
   const activePaper = useMemo(
     () => normalizePaperStyle(activePath ? notePaperByPath[activePath] : undefined, settings.paperStyle),
     [activePath, notePaperByPath, settings.paperStyle],
@@ -3332,7 +3345,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [flushDocumentLayers, prepareDocumentOpen, saveContent, tabHoldsRef])
 
   /** True while this device holds unsaved work for a path – the sync engine then leaves that file alone until the next cycle. */
-  const isSyncPathBusy = useCallback((path: string) => {
+  const isLogicalSyncPathBusy = useCallback((path: string) => {
     // The open story's files: the writing mode holds them in memory and saves from there.
     // Its other files wait until it is closed (the sync then merges them paragraph by paragraph).
     // Its scenes and manifest may be written while nothing is unsaved there; the editor then merges them live.
@@ -3348,6 +3361,17 @@ export default function App({ startupBootstrap }: AppProps) {
     if (path.endsWith('.famd') && activePathRef.current === notePath && (drawingOpenRef.current || drawingDirtyRef.current)) return true
     return false
   }, [tabHoldsRef])
+
+  const isSyncPathBusy = useCallback((path: string): boolean => {
+    // A .fanote archive is busy when the note it holds is (its logical paths, docs/FANOTE_FORMAT.md 2.7). An edit
+    // that is already in its working copy is merged entry by entry when the archive is packed.
+    if (/\.fanote$/iu.test(path)) {
+      const stem = path.slice(0, -'.fanote'.length)
+      if (writingPathRef.current === `${stem}.story`) return true
+      return ['.md', '.markdown', '.famd', '.pdf'].some((extension) => isLogicalSyncPathBusy(`${stem}${extension}`))
+    }
+    return isLogicalSyncPathBusy(path)
+  }, [isLogicalSyncPathBusy])
 
   /**
    * A file changed under an open tab (another device through the sync, another
@@ -4373,6 +4397,35 @@ export default function App({ startupBootstrap }: AppProps) {
   // put there (without is-pdf-sized a PDF note's ink and text boxes stayed hidden). Every render, since the sheet
   // element can be replaced; a toggle to the state it already has does not touch the attribute.
   const sheetHasWorksheet = worksheetSession.documents.length > 0
+
+  // A click on a PDF page is where a picture pasted next goes (like a caret in text). A right-click there opens the
+  // page menu: paste a picture, pick one from a file.
+  useEffect(() => {
+    pdfPastePointRef.current = null
+    setPdfPictureMenu(null)
+    const paper = unifiedPaperRef.current
+    if (!isPdfActive || !paper) return
+    const onMenu = (event: MouseEvent) => {
+      if (drawingOpenRef.current || !(event.target instanceof Element)) return
+      if (event.target.closest('.sheet-image, .note-text-field, .note-link, textarea, input, select, [contenteditable="true"], .pdf-note-toolbar, .pdf-note-sidebar')) return
+      const onPage = pdfPageRects(paper).some((item) => event.clientX >= item.left && event.clientX <= item.left + item.width && event.clientY >= item.top && event.clientY <= item.top + item.height)
+      if (!onPage) return
+      event.preventDefault()
+      setPdfPictureMenu({ x: event.clientX, y: event.clientY, canCopy: Boolean(window.getSelection()?.toString().trim()) })
+    }
+    paper.addEventListener('contextmenu', onMenu)
+    const remember = (event: PointerEvent) => {
+      if (!(event.target instanceof Element) || event.target.closest('.sheet-image, .note-text-field, .pdf-note-toolbar, .pdf-note-sidebar')) return
+      // The ink board may lie over the pages: the page is the one under the point.
+      const rect = pdfPageRects(paper).find((item) => event.clientX >= item.left && event.clientX <= item.left + item.width && event.clientY >= item.top && event.clientY <= item.top + item.height)
+      pdfPastePointRef.current = rect ? { page: rect.page, side: rect.side, u: (event.clientX - rect.left) / rect.width, v: (event.clientY - rect.top) / rect.height } : null
+    }
+    paper.addEventListener('pointerdown', remember, true)
+    return () => {
+      paper.removeEventListener('pointerdown', remember, true)
+      paper.removeEventListener('contextmenu', onMenu)
+    }
+  }, [activeTab?.path, isPdfActive])
   useLayoutEffect(() => {
     unifiedPaperRef.current?.classList.toggle('has-worksheet', sheetHasWorksheet)
   })
@@ -6754,7 +6807,14 @@ export default function App({ startupBootstrap }: AppProps) {
     return callback
   }, [handleWorksheetDirtyChange])
 
+  const closePdfPictureMenu = useCallback(() => setPdfPictureMenu(null), [])
+
   const openWorksheetImport = useCallback(() => {
+    // A PDF note is the document itself: the tool puts a picture on the page in view instead.
+    if (pdfActiveRef.current) {
+      pictureInputRef.current?.click()
+      return
+    }
     setSearchOpen(false)
     setOverviewOpen(false)
     setHomeworkOpen(false)
@@ -6831,15 +6891,32 @@ export default function App({ startupBootstrap }: AppProps) {
    * Where a new picture lands on the sheet: centred on the drop point, or on the middle of what the reader sees.
    * Undefined when no sheet is open or the picture's size cannot be read; it then stays a full-width block.
    */
-  const placeNewSheetImage = useCallback(async (file: File, at?: { x: number; y: number }) => {
+  const placeNewSheetImage = useCallback(async (file: Blob, at?: { x: number; y: number }) => {
     const paper = unifiedPaperRef.current
     if (!paper) return null
-    const natural = await createImageBitmap(file).then((bitmap) => {
+    const natural = await createImageBitmap(file, { imageOrientation: 'from-image' }).then((bitmap) => {
       const size = { width: bitmap.width, height: bitmap.height }
       bitmap.close()
       return size
     }).catch(() => null)
     if (!natural || natural.width < 1 || natural.height < 1) return null
+    if (paper.classList.contains('is-pdf-note')) {
+      // A PDF note: on the page under the drop point or the last click (when that spot is still in view), else on
+      // the middle of the page the reader sees.
+      const view = (paper.closest<HTMLElement>('.paper-view') ?? paper).getBoundingClientRect()
+      const toolbar = paper.querySelector<HTMLElement>('.pdf-note-toolbar')?.getBoundingClientRect()
+      const shown = { left: view.left, right: view.right, top: Math.max(view.top, toolbar && toolbar.bottom < view.top + view.height / 3 ? toolbar.bottom : view.top), bottom: view.bottom }
+      let point = at ?? null
+      const spot = pdfPastePointRef.current
+      if (!point && spot) {
+        const node = paper.querySelector<HTMLElement>(spot.side ? `[data-pdf-side-page="${spot.page}"]` : `[data-pdf-page="${spot.page}"]`)
+        const rect = node?.getBoundingClientRect()
+        const candidate = rect ? { x: rect.left + spot.u * rect.width, y: rect.top + spot.v * rect.height } : null
+        if (candidate && candidate.x >= shown.left && candidate.x <= shown.right && candidate.y >= shown.top && candidate.y <= shown.bottom) point = candidate
+      }
+      const frame = measurePaperFrame(paper)
+      return newPdfImagePlacement(pdfPageRects(paper), shown, natural, frame.zoom, point)
+    }
     const frame = measurePaperFrame(paper)
     const layoutPaperPx = frame.unit / Math.max(0.01, frame.zoom)
     if (at) {
@@ -6885,9 +6962,9 @@ export default function App({ startupBootstrap }: AppProps) {
       toast('Bilder auf das Blatt legen geht in dieser Version noch nicht.', 'error')
       return
     }
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    let document = await window.fanotes.importWorksheetFromData({ name: file.name || 'Bild.png', mimeType: file.type || 'image/png', bytes })
-    const placed = document.kind === 'image' ? await placeNewSheetImage(file, at) : null
+    const picture = await preparePicture(file)
+    let document = await window.fanotes.importWorksheetFromData(picture)
+    const placed = document.kind === 'image' ? await placeNewSheetImage(new Blob([picture.bytes as BlobPart], { type: picture.mimeType }), at) : null
     if (placed) {
       document = await window.fanotes.saveWorksheet({ ...document, placement: placed.placement, aspect: placed.aspect })
       markFreshSheetImage(document.id)
@@ -6904,14 +6981,14 @@ export default function App({ startupBootstrap }: AppProps) {
     const previous = worksheetSession.documents.find((item) => item.id === id)
     if (!notePath || !previous || !window.fanotes.importWorksheetFromData) return
     try {
-      const bytes = new Uint8Array(await file.arrayBuffer())
-      const created = await window.fanotes.importWorksheetFromData({ name: file.name || 'Bild.png', mimeType: file.type || 'image/png', bytes })
+      const picture = await preparePicture(file)
+      const created = await window.fanotes.importWorksheetFromData(picture)
       if (created.kind !== 'image') {
         await window.fanotes.deleteWorksheet(created.id).catch(() => undefined)
         throw new Error('Bitte wähle eine Bilddatei.')
       }
       const natural = previous.placement
-        ? await createImageBitmap(file).then((bitmap) => {
+        ? await createImageBitmap(new Blob([picture.bytes as BlobPart], { type: picture.mimeType }), { imageOrientation: 'from-image' }).then((bitmap) => {
           const size = bitmap.height / Math.max(1, bitmap.width)
           bitmap.close()
           return size
@@ -7099,6 +7176,22 @@ export default function App({ startupBootstrap }: AppProps) {
     })
   }, [worksheetSession.documents])
 
+  /** The pictures on a PDF note's pages, where the note shows them (a hidden side page's pictures stay out). */
+  const collectPdfPictures = useCallback(async () => {
+    const items = await collectWorksheetExports()
+    const pictures: PdfNotePicture[] = []
+    for (const item of items) {
+      const page = item.pages[0]
+      if (item.kind !== 'image' || !page || page.width < 1 || page.height < 1) continue
+      const raw = window.document.querySelector<HTMLElement>(`[data-worksheet-id="${CSS.escape(item.id)}"]`)?.dataset.pdfPlacement
+      let placement: WorksheetDocument['placement'] = undefined
+      try { placement = raw ? JSON.parse(raw) as WorksheetDocument['placement'] : undefined } catch { placement = undefined }
+      if (!isPagePlacement(placement)) continue
+      pictures.push({ page: placement.page, side: Boolean(placement.side), x: placement.x, y: placement.y, width: placement.width, aspect: page.height / page.width, bytes: page.bytes, mime: page.mime })
+    }
+    return pictures
+  }, [collectWorksheetExports])
+
   // ---- Non-text notes (handwriting, PDF notes) -------------------------------------------------------------
   // A handwriting note becomes a vector PDF (or a DOCX of page pictures plus its text boxes); a PDF note is its
   // original PDF with the user's ink, highlights and text boxes drawn onto the pages (or the untouched original).
@@ -7115,9 +7208,11 @@ export default function App({ startupBootstrap }: AppProps) {
     const folds = kind === 'ink' ? editorRef.current?.captureFolds() ?? [] : null
     try {
       const worksheets = kind === 'ink' ? await collectWorksheetExports() : []
+      const pdfPictures = kind === 'pdf' ? await collectPdfPictures() : undefined
       const bytes = await exportNonTextNoteBytes(kind, format, options, {
         board: drawingBoardRef.current,
         worksheets,
+        pdfPictures,
         pdfPath,
         note: current.note,
         title: current.title,
@@ -7136,7 +7231,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (folds) editorRef.current?.restoreFolds(folds)
       if (kind === 'ink') drawingBoardRef.current?.finishCanvasExport()
     }
-  }, [collectWorksheetExports])
+  }, [collectPdfPictures, collectWorksheetExports])
 
   const [exportDialog, setExportDialog] = useState<{ kind: NoteExportKind; title: string; path: string } | null>(null)
   const exportOpenRef = useRef(false)
@@ -7152,47 +7247,53 @@ export default function App({ startupBootstrap }: AppProps) {
     setExportDialog({ kind, title: current.title, path: pdfPath ?? '' })
   }, [readExportNote, toast])
 
+  /** The export file of a note (the export dialog, and preview.pdf of .fanote notes). */
+  const buildNoteExportFile = useCallback(async (options: NoteExportOptions, signal: AbortSignal, notePath: string, kind: NoteExportKind) => {
+    const current = readExportNote(notePath)
+    if (!current) throw new Error('Öffne eine Notiz im Editor, um sie zu exportieren.')
+    const stillActive = notePath === activePathRef.current
+    if (kind !== 'text' && !stillActive) throw new Error('Die Notiz ist nicht mehr geöffnet. Öffne sie und exportiere erneut.')
+    let file: { filename: string; blob: Blob }
+    let message = 'Export gespeichert.'
+    if (kind === 'text') {
+      // Loaded on first use: Markdown, KaTeX, OOXML and JSZip stay off the startup path.
+      const { exportTextNote, createVaultImageResolver } = await import('./lib/noteExport')
+      const sheetItems = stillActive && (options.format === 'pdf' || options.format === 'docx') ? await collectWorksheetExports() : []
+      let markdown = current.note
+      let resolveImage = createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath))
+      if (sheetItems.length) {
+        const { placeWorksheetPagesInMarkdown, withWorksheetImages } = await import('./lib/noteExport/worksheetExport')
+        const { paperZoom } = await import('./lib/noteExport/sheetCapture')
+        const paper = document.querySelector<HTMLElement>('.unified-paper')
+        const zoom = paper ? paperZoom(paper) : 1
+        markdown = placeWorksheetPagesInMarkdown(markdown, sheetItems, (item) => {
+          const frame = document.querySelector<HTMLElement>(`[data-worksheet-id="${CSS.escape(item.id)}"] .sheet-image`)
+          return frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null
+        })
+        resolveImage = withWorksheetImages(sheetItems, resolveImage)
+      }
+      file = await exportTextNote({
+        markdown,
+        title: current.title,
+        signal,
+        resolveImage,
+      }, options)
+      message = options.format === 'pdf' ? 'PDF gespeichert.' : options.format === 'docx' ? 'Word-Dokument gespeichert.' : options.format === 'latex' ? 'LaTeX-Code exportiert.' : 'Markdown exportiert.'
+    } else {
+      const result = await exportNonTextNote(kind, options.format === 'docx' ? 'docx' : 'pdf', options, current, notePath)
+      if (!result) throw new Error('Der Export ist fehlgeschlagen.')
+      file = result
+      message = result.message
+    }
+    return { file, message }
+  }, [collectWorksheetExports, exportNonTextNote, readExportNote])
+
   const runNoteExport = useCallback(async (options: NoteExportOptions, signal: AbortSignal) => {
     // The note the dialog was opened for, not whichever note is active now.
     const notePath = exportDialog?.path ?? activePathRef.current ?? ''
-    const current = readExportNote(notePath)
-    if (!current) throw new Error('Öffne eine Notiz im Editor, um sie zu exportieren.')
     const kind = exportDialog?.kind ?? 'text'
-    const stillActive = notePath === activePathRef.current
-    if (kind !== 'text' && !stillActive) throw new Error('Die Notiz ist nicht mehr geöffnet. Öffne sie und exportiere erneut.')
     try {
-      let file: { filename: string; blob: Blob }
-      let message = 'Export gespeichert.'
-      if (kind === 'text') {
-        // Loaded on first use: Markdown, KaTeX, OOXML and JSZip stay off the startup path.
-        const { exportTextNote, createVaultImageResolver } = await import('./lib/noteExport')
-        const sheetItems = stillActive && (options.format === 'pdf' || options.format === 'docx') ? await collectWorksheetExports() : []
-        let markdown = current.note
-        let resolveImage = createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath))
-        if (sheetItems.length) {
-          const { placeWorksheetPagesInMarkdown, withWorksheetImages } = await import('./lib/noteExport/worksheetExport')
-          const { paperZoom } = await import('./lib/noteExport/sheetCapture')
-          const paper = document.querySelector<HTMLElement>('.unified-paper')
-          const zoom = paper ? paperZoom(paper) : 1
-          markdown = placeWorksheetPagesInMarkdown(markdown, sheetItems, (item) => {
-            const frame = document.querySelector<HTMLElement>(`[data-worksheet-id="${CSS.escape(item.id)}"] .sheet-image`)
-            return frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null
-          })
-          resolveImage = withWorksheetImages(sheetItems, resolveImage)
-        }
-        file = await exportTextNote({
-          markdown,
-          title: current.title,
-          signal,
-          resolveImage,
-        }, options)
-        message = options.format === 'pdf' ? 'PDF gespeichert.' : options.format === 'docx' ? 'Word-Dokument gespeichert.' : options.format === 'latex' ? 'LaTeX-Code exportiert.' : 'Markdown exportiert.'
-      } else {
-        const result = await exportNonTextNote(kind, options.format === 'docx' ? 'docx' : 'pdf', options, current, notePath)
-        if (!result) throw new Error('Der Export ist fehlgeschlagen.')
-        file = result
-        message = result.message
-      }
+      const { file, message } = await buildNoteExportFile(options, signal, notePath, kind)
       if (signal.aborted) throw new DOMException('Der Export wurde abgebrochen.', 'AbortError')
       saveExportFile(file.filename, file.blob)
       toast(message, kind === 'pdf' ? 'info' : 'success')
@@ -7201,7 +7302,33 @@ export default function App({ startupBootstrap }: AppProps) {
       if (signal.aborted) throw new DOMException('Der Export wurde abgebrochen.', 'AbortError')
       throw error
     }
-  }, [collectWorksheetExports, exportDialog?.kind, exportDialog?.path, exportNonTextNote, readExportNote, toast])
+  }, [buildNoteExportFile, exportDialog?.kind, exportDialog?.path, toast])
+
+  // .fanote notes: packed archives wake sync, and preview.pdf is rendered with the export code (docs/FANOTE_FORMAT.md 6).
+  useEffect(() => window.fanotes?.onFanoteArchiveWritten?.(() => syncEngine.notifyLocalChange()), [])
+  useEffect(() => {
+    if (!window.fanotes?.onFanotePreviewRequest) return undefined
+    let dispose: (() => void) | null = null
+    let cancelled = false
+    void import('./lib/fanotePreview').then(({ installFanotePreviewRenderer }) => {
+      if (cancelled) return
+      dispose = installFanotePreviewRenderer({
+        activePath: () => activePathRef.current ?? null,
+        renderActive: async (notePath) => {
+          const current = readExportNote(notePath)
+          if (!current) return null
+          const kind: NoteExportKind = isPdfNotePath(notePath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
+          const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./lib/noteExport/types')
+          const { file } = await buildNoteExportFile({ ...DEFAULT_NOTE_EXPORT_OPTIONS, format: 'pdf' }, new AbortController().signal, notePath, kind)
+          return new Uint8Array(await file.blob.arrayBuffer())
+        },
+      })
+    })
+    return () => {
+      cancelled = true
+      dispose?.()
+    }
+  }, [buildNoteExportFile, readExportNote])
 
   /**
    * Folder context menu: every note below the folder in one ZIP. Text notes are Markdown files (with the pictures they
@@ -8059,6 +8186,13 @@ export default function App({ startupBootstrap }: AppProps) {
     // A dialog or a plain text field gets its own paste; the picture import only serves the note itself.
     const onPaste = (event: ClipboardEvent) => {
       if (isModalOpen() || isPlainTextField(event.target)) return
+      const asked = Date.now() - pictureMenuPasteRef.current < 3000
+      pictureMenuPasteRef.current = 0
+      // A PDF page takes only pictures: say so instead of doing nothing.
+      if (pdfActiveRef.current && !clipboardImageFile(event.clipboardData) && (asked || !(event.target instanceof Element && event.target.closest('.cm-editor, .note-text-field')))) {
+        toast('In der Zwischenablage ist kein Bild.', 'info')
+        return
+      }
       placeImage(event.clipboardData, event, 'Bild konnte nicht eingefügt werden.')
     }
     const inTree = (event: Event) => event.target instanceof Element && Boolean(event.target.closest('.file-tree'))
@@ -8415,6 +8549,35 @@ export default function App({ startupBootstrap }: AppProps) {
             {tabs.length >= 2 && tabs.some((tab) => !tab.pinned) && <button type="button" className="tabs-menu tabs-close-all" title={uiText('Alle Notizen schließen (Strg+Umschalt+W)', 'Close all notes (Ctrl+Shift+W)')} aria-label={uiText('Alle Notizen schließen', 'Close all notes')} onClick={() => void closeAllTabs()}><ListX aria-hidden="true" size={14} /></button>}
             <button type="button" className="tabs-menu" title="Neue Notiz (Strg+N)" aria-label="Neue Notiz" onClick={() => void createNote()}><Plus size={14} /></button>
           </div>
+          <input
+            ref={pictureInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml,image/bmp,image/avif"
+            hidden
+            tabIndex={-1}
+            aria-hidden="true"
+            data-pdf-picture-file=""
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0]
+              event.currentTarget.value = ''
+              if (file) void importImageBytes(file).catch((error) => toast(error instanceof Error ? error.message : 'Bild konnte nicht eingefügt werden.', 'error'))
+            }}
+          />
+          {pdfPictureMenu && (
+            <PdfPictureMenu
+              x={pdfPictureMenu.x}
+              y={pdfPictureMenu.y}
+              canCopy={pdfPictureMenu.canCopy}
+              onClose={closePdfPictureMenu}
+              onCopy={() => { void (window.fanotes.editCommand?.('copy') ?? Promise.resolve(document.execCommand('copy'))) }}
+              onPaste={() => {
+                pictureMenuPasteRef.current = Date.now()
+                if (window.fanotes.editCommand) void window.fanotes.editCommand('paste').catch(() => toast('Mit Strg+V einfügen.', 'info'))
+                else toast('Mit Strg+V einfügen.', 'info')
+              }}
+              onPickFile={() => pictureInputRef.current?.click()}
+            />
+          )}
           {tabMenu && (() => {
             const menuTab = tabs.find((tab) => tab.path === tabMenu.path)
             if (!menuTab) return null
@@ -8641,7 +8804,9 @@ export default function App({ startupBootstrap }: AppProps) {
               >
                 <Type size={14} /><span>Textfeld</span>
               </button>
-              {!isPdfActive && <button type="button" className="toolbar-button" title="Bild oder PDF als Arbeitsblatt importieren" aria-label="Arbeitsblatt importieren" onClick={openWorksheetImport}><FileUp size={14} /><span>Blatt</span></button>}
+              {isPdfActive
+                ? <button type="button" className="toolbar-button" title="Bild auf die PDF-Seite legen (oder Strg+V)" aria-label="Bild einfügen" onClick={() => pictureInputRef.current?.click()}><ImagePlus size={14} /><span>Bild</span></button>
+                : <button type="button" className="toolbar-button" title="Bild oder PDF als Arbeitsblatt importieren" aria-label="Arbeitsblatt importieren" onClick={openWorksheetImport}><FileUp size={14} /><span>Blatt</span></button>}
               {hasConnectedAiProvider(settings) && (
                 <button type="button" className={`toolbar-button ai ${lmStudioOpen ? 'active' : ''}`} title="Mit einem AI-Anbieter bearbeiten" aria-label="AI-Assistent öffnen" onClick={openLmStudio}><Bot size={14} /><span>AI</span></button>
               )}
@@ -8820,7 +8985,8 @@ export default function App({ startupBootstrap }: AppProps) {
                     </SafeBoundary>
                   </div>
                   )}
-                  {!isPdfActive && worksheetSession.documents.map((document) => <Suspense key={document.id} fallback={<div className="worksheet-skeleton" aria-busy="true" aria-label="Arbeitsblatt wird geladen" />}>
+                  {/* On a PDF note only pictures go on the pages (a pasted picture is a picture worksheet). */}
+                  {worksheetSession.documents.filter((document) => !isPdfActive || document.kind === 'image').map((document) => <Suspense key={document.id} fallback={isPdfActive ? null : <div className="worksheet-skeleton" aria-busy="true" aria-label="Arbeitsblatt wird geladen" />}>
                     <SafeBoundary name={`Arbeitsblatt ${document.title}`} fallbackTitle="Das Arbeitsblatt ist abgestürzt">
                       <StableWorksheetLayer
                         ref={worksheetLayerRefFor(document.id)}
@@ -8831,6 +8997,7 @@ export default function App({ startupBootstrap }: AppProps) {
                         onRemove={() => void removeWorksheetFromNote(document.id)}
                         onReplace={(file) => replaceWorksheetImage(document.id, file)}
                         onNotify={toast}
+                        pdfPages={isPdfActive}
                       />
                     </SafeBoundary>
                   </Suspense>)}

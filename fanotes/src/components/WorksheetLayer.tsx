@@ -7,6 +7,8 @@ import { pdfJsDocumentOptions } from '../lib/pdfDocument'
 import { WORKSHEET_INKING_CLASS } from '../lib/pdfInkHit'
 import { clampSheetAspect, clampSheetPlacement, measurePaperFrame, sheetImageBottom, takeFreshSheetImage } from '../lib/sheetImage'
 import { createPdfPagePainter, type PdfPagePainter } from '../lib/pdfPagePainter'
+import { clampPagePlacement, isPagePlacement, legacyPlacementBox, pagePlacementBox, pageRectFor, pdfPageRects, placementOnPages, type PdfPageRect } from '../lib/pdfSheetImage'
+import { paperPagesSized, watchPaperPages } from '../lib/watchPaperPages'
 import { resolvePaperZoomScroller, SHEET_ZOOM_REPAINT_DEBOUNCE_MS, watchSheetZoom } from '../lib/paperView'
 
 export type WorksheetLayerHandle = {
@@ -86,7 +88,27 @@ type WorksheetLayerProps = {
   /** Swaps a picture worksheet for another image file; the host keeps its place on the sheet. */
   onReplace?: (file: File) => void | Promise<void>
   onNotify?: (message: string, kind?: 'success' | 'error' | 'info') => void
+  /** On a PDF note: the picture belongs to a PDF page and is laid out on it (lib/pdfSheetImage.ts). */
+  pdfPages?: boolean
 }
+
+/** A picture's page on a PDF note: its placement there and the page's box in the layer's layout px. */
+type PageAnchor = { placement: WorksheetPlacement; left: number; top: number; width: number; height: number }
+
+const sameAnchor = (a: PageAnchor | null, b: PageAnchor | null) => {
+  if (!a || !b) return a === b
+  const close = (x: number, y: number) => Math.abs(x - y) < 0.01
+  return a.placement === b.placement && close(a.left, b.left) && close(a.top, b.top) && close(a.width, b.width) && close(a.height, b.height)
+}
+
+/** Screen px per layout px of a node (the zoomed paper plane scales it). */
+const layoutZoom = (node: HTMLElement) => {
+  const width = node.offsetWidth
+  return width > 0 ? (node.getBoundingClientRect().width / width) || 1 : 1
+}
+
+type PlacementHistory = { undo: Array<WorksheetPlacement | undefined>; redo: Array<WorksheetPlacement | undefined> }
+const HISTORY_LIMIT = 50
 
 function PdfPageCanvas({
   pdf,
@@ -316,17 +338,25 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
   onRemove,
   onReplace,
   onNotify,
+  pdfPages = false,
 }, forwardedRef) {
   const [document, setDocument] = useState(initialDocument)
+  // A picture pasted a moment ago starts selected, and Ctrl+Z before any other change takes the paste back.
+  const freshRef = useRef<boolean | null>(null)
+  if (freshRef.current === null) freshRef.current = takeFreshSheetImage(initialDocument.id)
   const [source, setSource] = useState('')
   const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [selected, setSelected] = useState(() => takeFreshSheetImage(initialDocument.id))
+  const [selected, setSelected] = useState(() => freshRef.current === true)
   const [draft, setDraft] = useState<WorksheetPlacement | null>(null)
   const [natural, setNatural] = useState<{ width: number; height: number } | null>(null)
   const [oneNoteScale, setOneNoteScale] = useState(1)
   const [pageRatio, setPageRatio] = useState(DEFAULT_PAGE_RATIO)
+  const [anchor, setAnchor] = useState<PageAnchor | null>(null)
+  const anchorRef = useRef<PageAnchor | null>(null)
+  const legacyRef = useRef<{ from: WorksheetPlacement | undefined; to: WorksheetPlacement } | null>(null)
+  const historyRef = useRef<PlacementHistory>({ undo: [], redo: [] })
   const layerRef = useRef<HTMLElement>(null)
   const frameRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
@@ -486,23 +516,93 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
 
   // --- Picture geometry -----------------------------------------------------------------------------------------
 
-  const placement = draft ?? document.placement ?? null
-  const floating = isImage && Boolean(placement)
   const aspect = clampSheetAspect(document.aspect ?? (natural ? natural.height / Math.max(1, natural.width) : 0.75))
+  const aspectRef = useRef(aspect)
+  aspectRef.current = aspect
+  const placement = draft ?? (pdfPages ? anchor?.placement ?? null : document.placement ?? null)
+  const floating = isImage && (pdfPages || Boolean(placement))
 
-  // A floating picture reserves its room on the sheet, so the paper is long enough to scroll to it.
+  /**
+   * PDF notes: the picture's page placement. A legacy one (paper widths from the sheet's top, written by builds
+   * before pictures were shown on PDF notes) is read where it points on the sheet now, once, and held in memory;
+   * nothing is written until the picture is moved. A picture without any placement starts on page 1.
+   */
+  const pagePlacementNow = useCallback((paper: HTMLElement, rects: readonly PdfPageRect[]): WorksheetPlacement | null => {
+    const stored = documentRef.current.placement
+    if (isPagePlacement(stored)) return stored
+    const held = legacyRef.current
+    if (held && held.from === stored) return held.to
+    const shape = aspectRef.current
+    let to: WorksheetPlacement | null
+    if (stored) to = placementOnPages(rects, legacyPlacementBox(stored, measurePaperFrame(paper)), shape)
+    else {
+      const first = rects.find((rect) => !rect.side)
+      to = first ? clampPagePlacement({ page: first.page, x: 0.2, y: 0.05, width: 0.6 }, shape, first.height / first.width) : null
+    }
+    if (!to) return null
+    legacyRef.current = { from: stored, to }
+    return to
+  }, [])
+
+  const measureAnchor = useCallback(() => {
+    if (!pdfPages || !isImage) return
+    const layer = layerRef.current
+    const paper = layer?.closest<HTMLElement>('.unified-paper')
+    if (!layer || !paper) return
+    let next: PageAnchor | null = null
+    // Nothing is laid out while the PDF's pages still take their size: a picture shown there jumped a moment later.
+    if (paperPagesSized(paper)) {
+      const rects = pdfPageRects(paper)
+      const page = rects.length ? pagePlacementNow(paper, rects) : null
+      const rect = page ? pageRectFor(rects, page.page ?? 1, Boolean(page.side)) : null
+      if (page && rect) {
+        const origin = layer.getBoundingClientRect()
+        const zoom = layoutZoom(layer)
+        next = { placement: page, left: (rect.left - origin.left) / zoom, top: (rect.top - origin.top) / zoom, width: rect.width / zoom, height: rect.height / zoom }
+      }
+    }
+    if (sameAnchor(anchorRef.current, next)) return
+    anchorRef.current = next
+    setAnchor(next)
+  }, [isImage, pagePlacementNow, pdfPages])
+
+  // Follows its page: the PDF's pages taking their size, zoom, the window, side pages coming or going.
+  useLayoutEffect(() => {
+    if (!pdfPages || !isImage) return
+    const paper = layerRef.current?.closest<HTMLElement>('.unified-paper')
+    if (!paper) return
+    let frame = 0
+    const later = () => {
+      if (!frame) frame = window.requestAnimationFrame(() => { frame = 0; measureAnchor() })
+    }
+    measureAnchor()
+    const stop = watchPaperPages(paper, measureAnchor, later)
+    window.addEventListener('resize', later)
+    return () => {
+      stop()
+      window.removeEventListener('resize', later)
+      if (frame) window.cancelAnimationFrame(frame)
+    }
+  }, [isImage, measureAnchor, pdfPages])
+
+  useLayoutEffect(() => {
+    measureAnchor()
+  }, [document.placement, aspect, measureAnchor])
+
+  // A floating picture reserves its room on the sheet, so the paper is long enough to scroll to it. On a PDF note
+  // the pages are the sheet: nothing to reserve.
   useLayoutEffect(() => {
     const layer = layerRef.current
     const paper = layer?.closest<HTMLElement>('.unified-paper') ?? null
     if (!layer || !paper) return
-    if (floating && placement) layer.dataset.sheetExtent = String(sheetImageBottom(placement, aspect) + 0.3)
+    if (floating && placement && !pdfPages) layer.dataset.sheetExtent = String(sheetImageBottom(placement, aspect) + 0.3)
     else delete layer.dataset.sheetExtent
     syncSheetExtent(paper)
     return () => {
       delete layer.dataset.sheetExtent
       syncSheetExtent(paper)
     }
-  }, [floating, placement, aspect])
+  }, [floating, placement, aspect, pdfPages])
 
   // The contextual bar sits above the picture, or below / inside it when there is no room, and never leaves the view.
   useLayoutEffect(() => {
@@ -606,13 +706,53 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     return () => globalThis.document.removeEventListener('pointerdown', onPointerDown, true)
   }, [selected])
 
+  /** The placement as it stands now (on a PDF note: the page placement, also when the stored one is legacy). */
+  const shownPlacement = useCallback(() => (pdfPages ? anchorRef.current?.placement : documentRef.current.placement), [pdfPages])
+
+  const applyPlacement = useCallback((next: WorksheetPlacement | undefined) => {
+    updateDocument((current) => {
+      const { placement: _previous, ...rest } = current
+      return next ? { ...rest, placement: next, aspect: clampSheetAspect(current.aspect ?? aspectRef.current) } : rest
+    })
+  }, [updateDocument])
+
   const commitPlacement = useCallback((next: WorksheetPlacement) => {
-    const clamped = clampSheetPlacement(next)
-    updateDocument((current) => ({ ...current, placement: clamped, aspect: clampSheetAspect(current.aspect ?? aspect) }))
-  }, [aspect, updateDocument])
+    let clamped: WorksheetPlacement | null = clampSheetPlacement(next)
+    if (pdfPages) {
+      // Drawn against the page the gesture started on; it lands on the page under its middle now.
+      const paper = layerRef.current?.closest<HTMLElement>('.unified-paper')
+      const rects = paper ? pdfPageRects(paper) : []
+      const rect = pageRectFor(rects, next.page ?? 1, Boolean(next.side))
+      clamped = rect ? placementOnPages(rects, pagePlacementBox(next, aspect, rect), aspect) : null
+    }
+    if (!clamped) return
+    const history = historyRef.current
+    history.undo.push(shownPlacement())
+    if (history.undo.length > HISTORY_LIMIT) history.undo.shift()
+    history.redo = []
+    freshRef.current = false
+    applyPlacement(clamped)
+  }, [applyPlacement, aspect, pdfPages, shownPlacement])
+
+  /** Ctrl+Z / Ctrl+Shift+Z on a selected picture: its moves and resizes. Undo right after a paste takes the paste back. */
+  const stepHistory = useCallback((redo: boolean) => {
+    const history = historyRef.current
+    const from = redo ? history.redo : history.undo
+    if (!from.length) return false
+    const target = from.pop()
+    ;(redo ? history.undo : history.redo).push(shownPlacement())
+    applyPlacement(target)
+    return true
+  }, [applyPlacement, shownPlacement])
 
   /** A picture that still sits in the flow becomes a floating one where it stands now. */
   const currentPlacement = useCallback((): { placement: WorksheetPlacement; unit: number } | null => {
+    if (pdfPages) {
+      const current = anchorRef.current
+      const layer = layerRef.current
+      if (!current || !layer) return null
+      return { placement: current.placement, unit: current.width * layoutZoom(layer) }
+    }
     const frame = frameRef.current
     const paper = layerRef.current?.closest<HTMLElement>('.unified-paper')
     if (!frame || !paper) return null
@@ -628,7 +768,7 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
         width: rect.width / paperFrame.unit,
       }),
     }
-  }, [])
+  }, [pdfPages])
 
   const beginGesture = (kind: Gesture['kind'], corner: Corner, event: ReactPointerEvent<HTMLElement>) => {
     if (inputDisabled || event.button !== 0) return false
@@ -664,9 +804,13 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     if (!gesture.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return
     gesture.moved = true
     const start = gesture.start
+    // On a PDF page the picture may be pulled onto the next page while it moves; it settles there on release.
+    const clampDraft = pdfPages
+      ? (value: WorksheetPlacement): WorksheetPlacement => ({ ...value, page: start.page, ...(start.side ? { side: true } : {}), x: Math.min(1 - value.width, Math.max(0, value.x)) })
+      : clampSheetPlacement
     let next: WorksheetPlacement
     if (gesture.kind === 'move') {
-      next = clampSheetPlacement({ ...start, x: start.x + dx / gesture.unit, y: start.y + dy / gesture.unit })
+      next = clampDraft({ ...start, x: start.x + dx / gesture.unit, y: start.y + dy / gesture.unit })
     } else {
       // Aspect-locked: the horizontal pull sets the width, the opposite corner stays where it is.
       const west = gesture.corner === 'nw' || gesture.corner === 'sw'
@@ -675,7 +819,7 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
       // The opposite corner stays put, so the picture can only grow until it meets the sheet's edge.
       const width = Math.min(west ? right : 1 - start.x, Math.max(0.08, start.width + (west ? -dx : dx) / gesture.unit))
       const bottom = start.y + start.width * aspect
-      next = clampSheetPlacement({
+      next = clampDraft({
         width,
         x: west ? right - width : start.x,
         y: north ? bottom - width * aspect : start.y,
@@ -722,11 +866,23 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     const width = fitted ? 1 : original
     // Grow or shrink around the picture's centre, so it does not jump out of sight.
     const centre = current.placement.x + current.placement.width / 2
-    commitPlacement({ width, x: fitted ? 0 : centre - width / 2, y: current.placement.y })
+    commitPlacement({ ...current.placement, width, x: fitted ? 0 : centre - width / 2, y: current.placement.y })
   }
 
   const onFrameKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (inputDisabled || event.target !== event.currentTarget) return
+    const letter = event.key.length === 1 ? event.key.toLowerCase() : ''
+    if (isImage && (event.ctrlKey || event.metaKey) && !event.altKey && (letter === 'z' || letter === 'y')) {
+      // The picture's own history; the note's undo (text, trash) must not run on top of it.
+      event.preventDefault()
+      event.stopPropagation()
+      const redo = letter === 'y' || event.shiftKey
+      if (!stepHistory(redo) && !redo && freshRef.current && onRemove) {
+        freshRef.current = false
+        removeObject()
+      }
+      return
+    }
     if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault()
       event.stopPropagation()
@@ -889,7 +1045,14 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
       role="group"
       aria-label="Bild auf dem Blatt"
       tabIndex={inputDisabled ? -1 : 0}
-      style={floating && placement
+      style={pdfPages
+        ? (anchor && placement
+          ? (() => {
+              const box = pagePlacementBox(placement, aspect, anchor)
+              return { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, aspectRatio: source ? undefined : `1 / ${aspect}` }
+            })()
+          : { left: 0, top: 0, width: 0, visibility: 'hidden' as const })
+        : floating && placement
         ? {
             left: `calc(var(--paper-width, 900px) * ${placement.x})`,
             top: `calc(var(--paper-width, 900px) * ${placement.y})`,
@@ -940,6 +1103,8 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
     <section
       ref={layerRef}
       data-worksheet-id={document.id}
+      // PDF notes: the page placement as shown (a legacy one already read onto its page), for the export.
+      data-pdf-placement={pdfPages && anchor ? JSON.stringify(anchor.placement) : undefined}
       className={layerClass}
       aria-label={`Arbeitsblatt ${document.title}`}
       onPointerEnter={isImage ? undefined : () => setChromeActive(true)}

@@ -17,7 +17,7 @@ const { publishNewFile } = require('./exclusive-publish.cjs')
 
 /** Largest archive the desktop opens (the core refuses more than 1 GiB anyway). */
 const MAX_ARCHIVE_BYTES = core.DEFAULT_FANOTE_LIMITS.maxArchiveBytes
-const PEEK_PREFIX_BYTES = 64 * 1024
+const PEEK_PREFIX_BYTES = 16 * 1024
 const PEEK_CACHE_LIMIT = 20_000
 
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
@@ -85,6 +85,8 @@ const summaryOf = (manifest, readOnly) => {
     previewSource: manifest.preview?.source ?? null,
     modified: manifest.modified,
     entries: Object.keys(manifest.entries),
+    documentSha256: manifest.entries['document.pdf']?.sha256 ?? null,
+    documentSize: manifest.entries['document.pdf']?.size ?? null,
   }
 }
 
@@ -137,6 +139,9 @@ const peekFanote = async (absolutePath, knownInfo = null) => {
 
 const forgetPeek = (absolutePath) => { peekCache.delete(absolutePath) }
 
+/** The last summary peeked for a path, even if the file changed or is gone since (for removal events). */
+const lastKnownSummary = (absolutePath) => peekCache.get(absolutePath)?.summary ?? null
+
 /** The whole archive, opened and validated by the core. Throws FanoteError (with `.code`) on a damaged file. */
 const readFanoteFile = async (absolutePath) => {
   const { handle, info } = await openRegular(absolutePath)
@@ -153,6 +158,67 @@ const readFanoteFile = async (absolutePath) => {
     const view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     const archive = core.openFanote(view)
     return { bytes: view, archive, info, sha256: sha256(view) }
+  } finally {
+    await handle.close().catch(() => {})
+  }
+}
+
+/**
+ * Reads only some entries of an archive with positioned reads (central directory from the end of the file, then each
+ * entry's local header and data), CRC-checked. For readers that need the text of a big note but not its PDF (search,
+ * statistics). Anything unusual (ZIP64, encryption, odd methods, a bad name) throws; callers then use readFanoteFile.
+ * Returns Map<name, Uint8Array> of the names that exist, plus the entry list.
+ */
+const readFanoteEntries = async (absolutePath, wanted) => {
+  const { handle, info } = await openRegular(absolutePath)
+  try {
+    if (info.size > MAX_ARCHIVE_BYTES || info.size < 22) throw new core.FanoteError('not-zip', 'not an archive')
+    const tailLength = Math.min(info.size, 22 + 65_535)
+    const tail = Buffer.alloc(tailLength)
+    await handle.read(tail, 0, tailLength, info.size - tailLength)
+    let eocd = -1
+    for (let at = tailLength - 22; at >= 0; at -= 1) if (readU32(tail, at) === 0x06054b50) { eocd = at; break }
+    if (eocd < 0) throw new core.FanoteError('not-zip', 'no end record')
+    const count = readU16(tail, eocd + 10)
+    const directorySize = readU32(tail, eocd + 12)
+    const directoryOffset = readU32(tail, eocd + 16)
+    if (count > core.DEFAULT_FANOTE_LIMITS.maxEntries || directoryOffset + directorySize > info.size) throw new core.FanoteError('corrupt', 'bad central directory')
+    const directory = Buffer.alloc(directorySize)
+    await handle.read(directory, 0, directorySize, directoryOffset)
+    const names = []
+    const found = new Map()
+    let at = 0
+    for (let index = 0; index < count; index += 1) {
+      if (readU32(directory, at) !== 0x02014b50) throw new core.FanoteError('corrupt', 'bad central entry')
+      const flags = readU16(directory, at + 8)
+      const method = readU16(directory, at + 10)
+      const crc = readU32(directory, at + 16)
+      const compressedSize = readU32(directory, at + 20)
+      const size = readU32(directory, at + 24)
+      const nameLength = readU16(directory, at + 28)
+      const extraLength = readU16(directory, at + 30)
+      const commentLength = readU16(directory, at + 32)
+      const localOffset = readU32(directory, at + 42)
+      const name = directory.subarray(at + 46, at + 46 + nameLength).toString('utf8')
+      at += 46 + nameLength + extraLength + commentLength
+      if (name.endsWith('/')) continue
+      names.push(name)
+      if (!wanted.includes(name)) continue
+      if (flags & 0x0001) throw new core.FanoteError('encrypted', 'encrypted entry')
+      if (method !== 0 && method !== 8) throw new core.FanoteError('unsupported-method', 'unsupported method')
+      if (size > core.DEFAULT_FANOTE_LIMITS.maxEntryBytes || compressedSize > info.size) throw new core.FanoteError('too-large', 'entry too large')
+      const header = Buffer.alloc(30)
+      await handle.read(header, 0, 30, localOffset)
+      if (readU32(header, 0) !== 0x04034b50) throw new core.FanoteError('corrupt', 'bad local header')
+      const dataOffset = localOffset + 30 + readU16(header, 26) + readU16(header, 28)
+      if (dataOffset + compressedSize > directoryOffset) throw new core.FanoteError('corrupt', 'entry runs into the directory')
+      const data = Buffer.alloc(compressedSize)
+      await handle.read(data, 0, compressedSize, dataOffset)
+      const raw = method === 0 ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : core.inflateRaw(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), size)
+      if (raw.length !== size || core.crc32(raw) !== crc) throw new core.FanoteError('crc-mismatch', `entry ${name} is damaged`)
+      found.set(name, raw)
+    }
+    return { entries: found, names, info }
   } finally {
     await handle.close().catch(() => {})
   }
@@ -226,6 +292,12 @@ const writeFanoteFile = async (targetPath, bytes, { exclusive = false, expectedE
   }
 }
 
+/**
+ * The modification stamp path-keyed PDF records (pdf-ocr, page-text) use for a PDF inside an archive: the first
+ * 48 bits of its SHA-256 as a number. It is the same on every device and changes only with the PDF's bytes.
+ */
+const stableDocumentMtime = (sha256Hex) => Number.parseInt(String(sha256Hex).slice(0, 12), 16)
+
 /** The generator record of this app (`manifest.generator`). */
 const generatorFor = (version) => ({ app: 'FaNotes', version: String(version || '0.0.0'), platform: process.platform })
 
@@ -264,12 +336,15 @@ module.exports = {
   core,
   fileIdentity,
   forgetPeek,
+  lastKnownSummary,
   generatorFor,
   manifestFromPrefix,
   peekFanote,
   placeholderPreviewPdf,
+  readFanoteEntries,
   readFanoteFile,
   sha256,
+  stableDocumentMtime,
   verifyArchiveBytes,
   writeFanoteFile,
 }

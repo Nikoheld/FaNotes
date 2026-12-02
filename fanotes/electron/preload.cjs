@@ -164,6 +164,9 @@ const CHANNELS = Object.freeze({
   setFullscreen: 'fanotes:window-fullscreen',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
+  fanoteArchiveWritten: 'fanotes:fanote-archive-written',
+  fanotePreviewRequest: 'fanotes:fanote-preview-request',
+  fanotePreviewResult: 'fanotes:fanote-preview-result',
 })
 
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
@@ -330,6 +333,20 @@ const api = Object.freeze({
     ipcRenderer.on(CHANNELS.vaultChanged, listener)
     return () => ipcRenderer.removeListener(CHANNELS.vaultChanged, listener)
   },
+  // .fanote notes (docs/FANOTE_FORMAT.md 6, 7): an archive was written (sync should look), and preview renders.
+  onFanoteArchiveWritten: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, change) => callback(change)
+    ipcRenderer.on(CHANNELS.fanoteArchiveWritten, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.fanoteArchiveWritten, listener)
+  },
+  onFanotePreviewRequest: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, request) => callback(request)
+    ipcRenderer.on(CHANNELS.fanotePreviewRequest, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.fanotePreviewRequest, listener)
+  },
+  fanotePreviewResult: (requestId, bytes) => invoke(CHANNELS.fanotePreviewResult, requestId, bytes ?? null),
   onBeforeClose: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = () => callback()
