@@ -461,6 +461,10 @@
     "productName": "FaNotes",
     "artifactName": "FaNotes-${version}-x86_64.${ext}",
     "asar": true,
+    "electronFuses": {
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false
+    },
     "asarUnpack": [
       "dist/ocr/pylaia-iam.onnx",
       "dist/ocr/fanotes-ink/ink.onnx"

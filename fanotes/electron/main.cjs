@@ -7539,12 +7539,17 @@ async function createWindow() {
   applyThemeToShell(themeHint)
   allowWindowClose = false
   invalidateCloseWarningState()
+  // The 940x640 minimum is cut to the work area so the bottom of the UI is never off-screen on small laptops.
+  let primaryWorkArea = null
+  try { primaryWorkArea = require('electron').screen.getPrimaryDisplay().workArea } catch { /* defaults below */ }
+  const minimumSize = shellState.minimumWindowSize(primaryWorkArea)
+  const fitToWorkArea = (value, available) => (available > 0 ? Math.min(value, available) : value)
   mainWindow = new BrowserWindow({
-    width: savedWindow?.width ?? 1480,
-    height: savedWindow?.height ?? 940,
+    width: Math.max(minimumSize.width, fitToWorkArea(savedWindow?.width ?? 1480, primaryWorkArea?.width ?? 0)),
+    height: Math.max(minimumSize.height, fitToWorkArea(savedWindow?.height ?? 940, primaryWorkArea?.height ?? 0)),
     ...(savedWindow && 'x' in savedWindow ? { x: savedWindow.x, y: savedWindow.y } : {}),
-    minWidth: 940,
-    minHeight: 640,
+    minWidth: minimumSize.width,
+    minHeight: minimumSize.height,
     show: false,
     backgroundColor: windowBackgroundForTheme(themeHint),
     title: 'FaNotes',

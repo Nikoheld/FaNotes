@@ -55,6 +55,15 @@ function createProxyAwareFetch({ primary = (...args) => globalThis.fetch(...args
   }
 }
 
+function defaultIsOnline() {
+  try {
+    const electron = require('electron')
+    return typeof electron?.net?.isOnline === 'function' && electron.app?.isReady?.() ? electron.net.isOnline() : true
+  } catch {
+    return true
+  }
+}
+
 function defaultElectronNet() {
   try {
     const electron = require('electron')
@@ -549,6 +558,7 @@ while kill -0 "$parent_pid" 2>/dev/null; do
   wait_count=$((wait_count + 1))
   if [ "$wait_count" -gt 600 ]; then
     echo "application did not stop within 120 seconds"
+    write_result false app-did-not-quit || true
     exit 12
   fi
   sleep 0.2
@@ -1024,6 +1034,7 @@ const diagnoseUpdateFailure = ({
   response = null,
   bodyText = '',
   resolvedAddress = null,
+  offline = false,
 } = {}) => {
   const host = hostOf(url) || 'fanotes.fasrv.ch'
   const status = Number.isInteger(response?.status) && response.status > 0 ? response.status : null
@@ -1068,6 +1079,11 @@ const diagnoseUpdateFailure = ({
     kind = 'tls-intercept'
     summary = 'HTTPS-Proxy / TLS-Prüfung'
     message = `Die HTTPS-Verbindung zu ${host} scheiterte (${code || 'Zertifikatfehler'}). Ein Schul-Proxy prüft den Datenverkehr und tauscht das Zertifikat — FaNotes bricht das zum Schutz ab.`
+  } else if (offline && !response && (/ENOTFOUND|EAI_AGAIN|ENODATA|ERR_NAME_NOT_RESOLVED|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|TIMEOUT/iu.test(code) || error?.name === 'AbortError' || /fetch failed/iu.test(String(error?.message)))) {
+    // The device is simply offline: do not blame a school network.
+    kind = 'offline'
+    summary = 'Keine Internetverbindung'
+    message = 'Keine Internetverbindung. FaNotes prüft später automatisch erneut auf Updates.'
   } else if (resolvedAddress && isPrivateAddress(resolvedAddress)) {
     kind = 'dns-hijack'
     summary = 'DNS zeigt ins Schulnetz'
@@ -1151,7 +1167,9 @@ const describeInstallFailure = (reason) => {
     case 'self-test-failed': return 'Die neue Version ließ sich nicht starten.'
     case 'installed-self-test-failed': return 'Die neue Version ist installiert, hat den Start-Test aber nicht bestanden. Die bisherige Version konnte nicht wiederhergestellt werden.'
     case 'checksum': case 'staged-missing': return 'Die heruntergeladene Datei war beschädigt oder fehlte.'
-    case 'replace-failed': case 'symlink': return 'Die Programmdatei konnte nicht ersetzt werden.'
+    case 'replace-failed': case 'symlink': case 'backup-failed': return 'Die Programmdatei konnte nicht ersetzt werden.'
+    case 'copy-failed': case 'install-dir': return 'Die Update-Datei konnte nicht neben die installierte Version geschrieben werden (Speicherplatz oder Schreibrechte). Die bisherige Version bleibt erhalten.'
+    case 'app-did-not-quit': return 'FaNotes wurde nicht rechtzeitig beendet. Das Update wurde nicht installiert.'
     case 'installer-failed': case 'helper-failed': return 'Der Installationshelfer ist fehlgeschlagen.'
     case 'helper-did-not-start': return 'Der Installationshelfer ist nicht gestartet.'
     case 'install-incomplete': return 'Die Installation wurde nicht abgeschlossen.'
@@ -1202,6 +1220,7 @@ function createUpdateManager({
   getSettings,
   logger = console,
   fetchImpl = createProxyAwareFetch(),
+  isOnline = defaultIsOnline,
   forceSupported = false,
   platform = process.platform,
   resourcesPath = process.resourcesPath,
@@ -1222,6 +1241,7 @@ function createUpdateManager({
   helperStartTimeoutMs = HELPER_START_TIMEOUT_MS,
   isAlive = isPidAlive,
 }) {
+  const isOffline = () => { try { return isOnline() === false } catch { return false } }
   const currentVersion = app.getVersion()
   const relaunchArgs = collectRelaunchArgs(launchArgv)
   const platformConfig = PLATFORM_RELEASES[platform] ?? null
@@ -1697,6 +1717,7 @@ function createUpdateManager({
         response: extras.response || null,
         bodyText: extras.bodyText || '',
         resolvedAddress,
+        offline: isOffline(),
       })
     }
     await logUpdateFailure(diagnosis)
@@ -1822,6 +1843,7 @@ function createUpdateManager({
           url: listUrl,
           error,
           resolvedAddress,
+          offline: isOffline(),
         }))
       }
       throw error

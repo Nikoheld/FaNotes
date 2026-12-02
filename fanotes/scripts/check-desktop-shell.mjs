@@ -45,6 +45,78 @@ const read = (relative) => readFileSync(join(appRoot, relative), 'utf8')
   assert.match(app, /mod && !event\.altKey && \(event\.key === '\\\\' \|\| event\.code === 'Backslash'/, 'split shortcut ignores Alt combos')
 }
 
+// D-9 / D-10: AppRun preamble never blocks a start; it explains a restricted user namespace and offers opt-ins.
+if (process.platform !== 'win32') {
+  const { linuxAppRunPreamble, linuxOzoneAppRunExecLine } = require('../electron/startup-preflight.cjs')
+  const root = mkdtempSync(join(tmpdir(), 'fanotes-apprun-'))
+  try {
+    const bin = join(root, 'fanotes')
+    writeFileSync(bin, '#!/bin/sh\nprintf "%s\\n" "$*" "${ELECTRON_OZONE_PLATFORM_HINT:-}"\n', { mode: 0o755 })
+    const launcher = join(root, 'AppRun')
+    writeFileSync(launcher, `#!/usr/bin/env bash\nset -euo pipefail\n${linuxAppRunPreamble(`"${bin}"`)}\n${linuxOzoneAppRunExecLine(`"${bin}"`)}\n`, { mode: 0o755 })
+    const proc = join(root, 'proc'); mkdirSync(join(proc, 'sys/kernel'), { recursive: true })
+    const launch = (env, ...args) => spawnSync('bash', [launcher, ...args], { env: { PATH: process.env.PATH, FANOTES_PROC_ROOT: proc, ...env }, encoding: 'utf8' })
+    // Unrestricted system: unchanged X11 start.
+    let done = launch({}, 'a.md')
+    assert.equal(done.status, 0, done.stderr)
+    assert.match(done.stdout, /^--ozone-platform=x11 --ozone-platform-hint=x11 a\.md\nx11\n/)
+    assert.equal(done.stderr, '')
+    // Restricted (Ubuntu 24.04): the app still starts, with a clear message and no --no-sandbox.
+    writeFileSync(join(proc, 'sys/kernel/apparmor_restrict_unprivileged_userns'), '1\n')
+    done = launch({}, 'a.md')
+    assert.equal(done.status, 0)
+    assert.match(done.stderr, /apparmor_restrict_unprivileged_userns=0/)
+    assert.doesNotMatch(done.stdout, /no-sandbox/)
+    // Explicit opt-in only.
+    done = launch({ FANOTES_ALLOW_NO_SANDBOX: '1' }, 'a.md')
+    assert.match(done.stdout, /--no-sandbox a\.md/)
+    done = launch({ FANOTES_ALLOW_NO_SANDBOX: '1' })
+    assert.equal(done.status, 0, 'no arguments under set -u')
+    // Wayland is opt-in and needs a Wayland session.
+    done = launch({ FANOTES_OZONE_PLATFORM: 'wayland', WAYLAND_DISPLAY: 'wayland-0' })
+    assert.match(done.stdout, /^--ozone-platform=wayland --ozone-platform-hint=wayland\nwayland\n/)
+    done = launch({ FANOTES_OZONE_PLATFORM: 'wayland' })
+    assert.match(done.stdout, /^--ozone-platform=x11/, 'no WAYLAND_DISPLAY: stays on X11')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+  assert.match(read('scripts/harden-appimage.cjs'), /linuxAppRunPreamble\(/)
+}
+
+// D-8: NODE_OPTIONS and --inspect fuses are off in packaged builds. RunAsNode stays on because the MCP server and the
+// OS-search entry points run as `ELECTRON_RUN_AS_NODE=1 <app> <script>`.
+{
+  const { build } = JSON.parse(read('package.json'))
+  assert.equal(build.electronFuses?.enableNodeOptionsEnvironmentVariable, false)
+  assert.equal(build.electronFuses?.enableNodeCliInspectArguments, false)
+  assert.notEqual(build.electronFuses?.runAsNode, false, 'MCP and OS search need ELECTRON_RUN_AS_NODE')
+  assert.match(read('electron/os-search-linux.cjs'), /ELECTRON_RUN_AS_NODE=1/)
+}
+
+// D-12: the minimum window size follows a small work area.
+{
+  const shell = require('../electron/shell-state.cjs')
+  assert.deepEqual(shell.minimumWindowSize({ width: 1093, height: 582 }), { width: 940, height: 582 })
+  assert.deepEqual(shell.minimumWindowSize({ width: 800, height: 400 }), { width: 800, height: 440 })
+  assert.deepEqual(shell.minimumWindowSize({ width: 300, height: 200 }), { width: 640, height: 440 })
+  assert.deepEqual(shell.minimumWindowSize({ width: 1920, height: 1040 }), { width: 940, height: 640 })
+  assert.deepEqual(shell.minimumWindowSize(null), { width: 940, height: 640 })
+  const restored = shell.restoreWindowState({ width: 1480, height: 940 }, [{ x: 0, y: 0, width: 1093, height: 582 }])
+  assert.equal(restored.height, 582, 'a restored window is clamped to a small work area')
+  assert.match(read('electron/main.cjs'), /minWidth: minimumSize\.width/)
+}
+
+// D-49: an offline device is told so instead of blaming the school network.
+{
+  const { diagnoseUpdateFailure } = require('../electron/updater.cjs')
+  const dnsError = Object.assign(new Error('getaddrinfo ENOTFOUND api.github.com'), { code: 'ENOTFOUND' })
+  const offline = diagnoseUpdateFailure({ phase: 'check', url: 'https://api.github.com/x', error: dnsError, offline: true })
+  assert.equal(offline.kind, 'offline')
+  assert.doesNotMatch(offline.message, /Schul/)
+  const online = diagnoseUpdateFailure({ phase: 'check', url: 'https://api.github.com/x', error: dnsError, offline: false })
+  assert.equal(online.kind, 'dns')
+}
+
 // D-13: when Node's fetch fails at the network level the updater retries through Electron's net stack.
 {
   const { createProxyAwareFetch } = require('../electron/updater.cjs')

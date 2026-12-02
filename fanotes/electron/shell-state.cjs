@@ -5,6 +5,9 @@
 
 const MIN_WIDTH = 940
 const MIN_HEIGHT = 640
+// Never below this: the layout stays usable down to about 800x560 DIP.
+const HARD_MIN_WIDTH = 640
+const HARD_MIN_HEIGHT = 440
 const ZOOM_STEPS = Object.freeze([0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2])
 
 function nearestZoomIndex(factor) {
@@ -13,6 +16,19 @@ function nearestZoomIndex(factor) {
     if (Math.abs(ZOOM_STEPS[index] - factor) < Math.abs(ZOOM_STEPS[best] - factor)) best = index
   }
   return best
+}
+
+/**
+ * Minimum window size that still fits a small work area (1366x768 at 125 % is about 1093x582 DIP usable): the
+ * default 940x640 is cut to the work area, but never below 640x440.
+ */
+function minimumWindowSize(workArea) {
+  const width = Number.isFinite(workArea?.width) && workArea.width > 0 ? workArea.width : MIN_WIDTH
+  const height = Number.isFinite(workArea?.height) && workArea.height > 0 ? workArea.height : MIN_HEIGHT
+  return {
+    width: Math.max(HARD_MIN_WIDTH, Math.min(MIN_WIDTH, Math.floor(width))),
+    height: Math.max(HARD_MIN_HEIGHT, Math.min(MIN_HEIGHT, Math.floor(height))),
+  }
 }
 
 /** Next zoom factor for 'in' | 'out' | 'reset'. Unknown input stays at 100 %. */
@@ -49,9 +65,10 @@ function restoreWindowState(raw, workAreas, defaults = { width: 1480, height: 94
   const height = num(raw.height)
   if (width === null || height === null) return null
   const largest = workAreas.reduce((max, area) => ({ width: Math.max(max.width, area.width), height: Math.max(max.height, area.height) }), { width: 0, height: 0 })
+  const minimum = minimumWindowSize(largest.width ? largest : null)
   const options = {
-    width: Math.max(MIN_WIDTH, Math.min(width, largest.width || defaults.width)),
-    height: Math.max(MIN_HEIGHT, Math.min(height, largest.height || defaults.height)),
+    width: Math.max(minimum.width, Math.min(width, largest.width || defaults.width)),
+    height: Math.max(minimum.height, Math.min(height, largest.height || defaults.height)),
     maximized: raw.maximized === true,
   }
   const x = num(raw.x)
@@ -63,4 +80,4 @@ function restoreWindowState(raw, workAreas, defaults = { width: 1480, height: 94
   return options
 }
 
-module.exports = { MIN_WIDTH, MIN_HEIGHT, ZOOM_STEPS, nextZoomFactor, sanitizeZoomFactor, isVisibleOnSomeDisplay, restoreWindowState }
+module.exports = { minimumWindowSize, MIN_WIDTH, MIN_HEIGHT, ZOOM_STEPS, nextZoomFactor, sanitizeZoomFactor, isVisibleOnSomeDisplay, restoreWindowState }
