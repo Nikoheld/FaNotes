@@ -646,8 +646,19 @@ const deleteBackup = async (response, auth) => withVaultLock(auth.id, async () =
   response.end()
 })
 
+let backupDisabled = false
+/** Called when initialisation failed: the routes answer 503 and no enrollment token stays active. */
+export const disableBackupService = () => {
+  backupDisabled = true
+  enrollmentToken = null
+}
+
 export const handleBackupRequest = async (request, response, url) => {
   if (!url.pathname.startsWith('/api/v1/backups')) return false
+  if (backupDisabled) {
+    writeJson(response, 503, { error: 'Der sichere Backup-Dienst ist vorübergehend nicht verfügbar.' })
+    return true
+  }
   try {
     rateLimit(`all:${clientAddress(request)}`, 120, 60 * 1_000)
     assertMutationOrigin(request)

@@ -70,7 +70,7 @@
         <article>
           <p class="kicker">FaNotes für Android, Desktop und Browser</p>
           <h1>Datenschutzerklärung</h1>
-          <p class="meta">Apps: FaNotes für Android (<code>ch.fasrv.fanotes</code>), FaNotes für Windows und Linux, FaNotes im Browser (<code>fanotes.fasrv.ch/notes</code>) · Stand: 1. Dezember 2026 · <a href="#english">English version</a></p>
+          <p class="meta">Apps: FaNotes für Android (<code>ch.fasrv.fanotes</code>), FaNotes für Windows und Linux, FaNotes im Browser (<code>fanotes.fasrv.ch/notes</code>) · Stand: 2. Dezember 2026 · <a href="#english">English version</a></p>
 
           <div class="note">
             <p><strong>Kanti+ ist eine eigene App</strong> mit eigener <a href="/kantiplus/datenschutz/">Datenschutzerklärung</a>. Diese Seite gilt für FaNotes. Benutzt du zusätzlich Kanti+ mit deinem FaNotes-Konto, gelten für die Schuldaten die Angaben der Kanti+-Seite.</p>
@@ -83,6 +83,7 @@
             <li><a href="#konto">Konto und Sync</a></li>
             <li><a href="#links">Links, Profil, Hausaufgaben</a></li>
             <li><a href="#diagnose">Diagnose und Fehlerberichte</a></li>
+            <li><a href="#weitere">Weitere Server-Funktionen</a></li>
             <li><a href="#drittanbieter">Dritte</a></li>
             <li><a href="#desktop">Desktop und Browser</a></li>
             <li><a href="#protokolle">Server-Protokolle</a></li>
@@ -94,7 +95,7 @@
           <h2 id="kurz">Kurz gesagt</h2>
           <ul>
             <li>FaNotes arbeitet «local first»: Notizen, Zeichnungen, PDFs und Anhänge liegen in einem Ordner auf deinem Gerät. Ohne Konto und ohne dass du eine der unten genannten Funktionen einschaltest, verlassen sie dein Gerät nicht.</li>
-            <li>Ein FaNotes-Konto ist freiwillig. Es dient dem Abgleich zwischen deinen Geräten. Notizen werden auf deinem Gerät verschlüsselt, bevor sie hochgeladen werden (Ende-zu-Ende). Der Server speichert nur verschlüsselte Daten und kann sie nicht lesen.</li>
+            <li>Ein FaNotes-Konto ist freiwillig. Es dient dem Abgleich zwischen deinen Geräten. Notizen werden auf deinem Gerät verschlüsselt, bevor sie hochgeladen werden (Ende-zu-Ende). Der Sync-Speicher enthält nur verschlüsselte Daten, die der Server nicht lesen kann. Ausnahmen sind Funktionen, die du ausdrücklich einschaltest und die unten als lesbar beschrieben sind (öffentliche Links, Hausaufgaben, Fehler &amp; Wünsche, Notiz-Backup, Fernhilfe).</li>
             <li>Die Android-App enthält keine Werbung, kein Tracking, keine Analyse- oder Absturz-SDKs und keine Push-Dienste von Google. Sie verlangt keine Berechtigung für Standort, Kontakte, Mikrofon oder Kamera und keinen allgemeinen Speicherzugriff. Es gibt keinen Verkauf von Daten.</li>
             <li>Diagnosedaten sendet die Android-App nur, wenn du es einschaltest (standardmässig aus). Die Desktop-App sendet sie standardmässig und lässt sich abschalten.</li>
             <li>Du kannst dein Konto und die Daten auf dem Server jederzeit löschen: in der App oder ohne App per E-Mail, siehe <a href="/delete-account/">Konto und Daten löschen</a>.</li>
@@ -153,7 +154,7 @@
           <h2 id="links">Öffentliche Links, Profil und Hausaufgaben (freiwillig)</h2>
           <p>Diese Funktionen sind <strong>nicht</strong> Ende-zu-Ende verschlüsselt und nicht an dein Konto gebunden. Du schaltest sie ausdrücklich selbst ein.</p>
           <ul>
-            <li><strong>Freigabe-Link («Link erstellen»):</strong> Die App lädt Titel, Text und sichtbare Handschrift (bei PDF und Bildnotizen die Datei) der Notiz lesbar auf den Server hoch. Wer den Link kennt, kann sie lesen. Der Verlauf wird nicht hochgeladen. Mit «Freigabe beenden» löscht der Server Inhalt und Dateien der Freigabe, und der Link funktioniert nicht mehr.</li>
+            <li><strong>Freigabe-Link («Link erstellen»):</strong> Die App lädt Titel, Text und sichtbare Handschrift (bei PDF und Bildnotizen die Datei) der Notiz lesbar auf den Server hoch. Wer den Link kennt, kann sie lesen; dazu gehören auch der Name des freigegebenen Ordners und der Pfad jeder Notiz innerhalb dieses Ordners. Der Verlauf wird nicht hochgeladen. Mit «Freigabe beenden» löscht der Server Inhalt und Dateien der Freigabe, und der Link funktioniert nicht mehr.</li>
             <li><strong>Öffentlicher Benutzername und Übersicht:</strong> Der Benutzername ist öffentlich. Schaltest du die Übersicht ein, zeigt <code>fanotes.fasrv.ch/user/&lt;name&gt;</code> Anzahl Notizen, Zeit in FaNotes, aktive Tage und deine Farbwahl. Keine Titel, keine Texte. Schaltest du sie aus, löscht der Server die Übersicht; der Name bleibt reserviert.</li>
             <li><strong>Hausaufgaben veröffentlichen:</strong> Mit «Veröffentlichen» lädt die App deine Aufgabenliste (Titel, Notizen, Fach, Termin, Status) lesbar in einen Kanal, der durch eine zufällige Kanal-ID und ein Geheimnis geschützt ist, das nur auf deinen Geräten liegt. Die Daten liegen dort, bis der Kanal gelöscht wird.</li>
           </ul>
@@ -169,7 +170,16 @@
           <p>Nie gesendet werden Notiztexte, Titel, Dateinamen, Pfade, E-Mail-Adressen, Schlüssel und Inhalte. Die Vorschau zeigt, was gesendet würde. «Jetzt Logs senden» schickt einmalig die letzten Fehler, auch wenn die Schalter aus sind; ein optionaler Kommentar wird vorher von Pfaden, Namen und Zugangsdaten bereinigt. «Meine Daten löschen» entfernt alles zu deiner Installations-ID vom Server und erzeugt eine neue ID. Der Server speichert diese Daten ohne IP-Adresse und ohne User-Agent und löscht sie nach 90 Tagen.</p>
 
           <h3>Fehler melden (nur auf deinen Knopfdruck)</h3>
-          <p>«Fehler melden» sendet deine Beschreibung und die Ereignisse der letzten fünf Minuten (Stift-Position und -Art, Notiz-Kennung als zufälliger Code, Werkzeug, App-Version, Plattform) an den Server. Die Notiz-Kennung lässt keinen Rückschluss auf Titel oder Pfad zu. Der Bericht ist nicht mit deinem Konto verknüpft. Schreibe keine persönlichen Daten in die Beschreibung. Es gibt derzeit keine automatische Löschfrist für Fehlerberichte; auf Anfrage löschen wir sie (siehe <a href="/delete-account/">Konto und Daten löschen</a>).</p>
+          <p>«Fehler melden» sendet deine Beschreibung und die Ereignisse der letzten fünf Minuten (Stift-Position und -Art, Notiz-Kennung als zufälliger Code, Werkzeug, App-Version, Plattform) an den Server. Die Notiz-Kennung lässt keinen Rückschluss auf Titel oder Pfad zu. Der Bericht ist nicht mit deinem Konto verknüpft. Schreibe keine persönlichen Daten in die Beschreibung. Die Beschreibung wird so gespeichert, wie du sie schreibst. Fehlerberichte werden nach 90 Tagen automatisch gelöscht; auf Anfrage löschen wir sie früher (siehe <a href="/delete-account/">Konto und Daten löschen</a>).</p>
+
+          <h2 id="weitere">Weitere Server-Funktionen (nur wenn du sie benutzt)</h2>
+          <p>Diese Funktionen sind <strong>nicht</strong> Ende-zu-Ende verschlüsselt. Sie sind nur aktiv, wenn du sie in der App einschaltest oder aufrufst.</p>
+          <ul>
+            <li><strong>Fernhilfe (Einstellungen → Experimentell):</strong> Für eine Hilfesitzung läuft über den Server der Pfad der geöffneten Datei, die Dateiliste des Ordners (Dateinamen), Einstellungen, Schnappschüsse der Ansicht sowie Zeiger- und Tastenbefehle. Der Server hält das nur im Arbeitsspeicher: Sitzungen enden nach höchstens 4 Stunden, Antworten nach 10 Minuten. Es wird nichts auf die Platte geschrieben. Du schaltest die Fernhilfe ein und aus; ohne den Sitzungscode kann niemand die Sitzung sehen.</li>
+            <li><strong>Fehler &amp; Wünsche (mit Konto):</strong> Titel, Beschreibung, Priorität und optional ein Screenshot (bis etwa 2 MB) und Logs, werden lesbar gespeichert und nur deinem Konto angezeigt. Erledigte, abgelehnte oder fehlgeschlagene Anfragen werden mit Screenshot und Logs nach 90 Tagen gelöscht, offene bleiben bis dahin.</li>
+            <li><strong>Notiz-Backup auf dem Server (experimentell, nur mit einem Einrichtungs-Code, den der Betreiber ausgibt):</strong> Markdown-Notizen, PDFs und Bilder werden hier lesbar gespeichert, nicht verschlüsselt, getrennt vom Sync-Speicher. Du löschst dein Backup in der App; der Server löscht es dann sofort.</li>
+            <li><strong>Experimenteller Kanal «Daten senden» (standardmässig aus):</strong> Eingeschaltet sendet er Ereignisprotokolle (Stift-Position und -Art, Werkzeug, App-Version, Plattform, Kurzmeldungen). Notiz-Kennungen werden als zufälliger Code gespeichert, Meldungstexte werden von Pfaden, Adressen und Zugangsdaten bereinigt. Aufbewahrung: 90 Tage, höchstens 1 GiB insgesamt.</li>
+          </ul>
 
           <h2 id="drittanbieter">Dritte</h2>
           <ul>
@@ -183,7 +193,7 @@
           <h2 id="desktop">Desktop und Browser (kurz)</h2>
           <p>Die Desktop-App (Windows, Linux) und die Web-App verwenden dasselbe Konto und denselben Sync wie oben. Zusätzlich:</p>
           <ul>
-            <li><strong>Daten senden:</strong> Die Desktop-App sendet standardmässig anonyme Absturzberichte, Fehlerdiagnose, Leistungsdaten und Nutzungsstatistik an fanotes.fasrv.ch (zufällige Installations-ID, höchstens einmal am Tag, 90 Tage Aufbewahrung, kein Text und keine Namen). Alles lässt sich unter Einstellungen → «Daten senden» ausschalten und mit «Meine Daten löschen» vom Server entfernen. Ein zusätzlicher experimenteller Kanal (Einstellungen → Experimentell) ist standardmässig aus.</li>
+            <li><strong>Daten senden:</strong> Die Desktop-App sendet standardmässig anonyme Absturzberichte, Fehlerdiagnose, Leistungsdaten und Nutzungsstatistik an fanotes.fasrv.ch (zufällige Installations-ID, höchstens einmal am Tag, 90 Tage Aufbewahrung, kein Text und keine Namen). Alles lässt sich unter Einstellungen → «Daten senden» ausschalten und mit «Meine Daten löschen» vom Server entfernen. Ein zusätzlicher experimenteller Kanal (Einstellungen → Experimentell) ist standardmässig aus; was er sendet und wie lange es bleibt, steht unter «Weitere Server-Funktionen».</li>
             <li><strong>Anonyme Tageszähler:</strong> Seitenaufrufe der Website, Öffnungen der Web-App und Downloads werden pro Tag gezählt, nach Land (aus dem Cloudflare-Header), Plattform und Version. Der Start-Zähler der Desktop-App folgt dem Schalter «Nutzungsstatistik». Es werden keine IP-Adresse, keine Kennung und keine Cookies gespeichert.</li>
             <li><strong>Updates:</strong> Die Desktop-App prüft bei fanotes.fasrv.ch (Release-Liste, signierte Update-Information) und bei GitHub, ob es eine neue Version gibt. Dabei sehen diese Server deine IP-Adresse.</li>
             <li><strong>KI:</strong> In der Desktop-App gehen KI-Anfragen direkt vom Gerät zum Anbieter. In der Web-App leitet der FaNotes-Server die Anfrage samt deinem API-Schlüssel an den Anbieter weiter, weil Browser das nicht direkt dürfen; er speichert Schlüssel und Inhalt nicht.</li>
@@ -203,7 +213,7 @@
             <li><strong>Sicherungskopien des Sync-Speichers:</strong> die letzten 7 täglichen Kopien. Nach einer Kontolöschung verschwinden deine Daten daraus, sobald die Kopien weitergedreht sind (etwa 7 Tage).</li>
             <li><strong>Sitzungen:</strong> 90 Tage nach der letzten Nutzung.</li>
             <li><strong>Freigabe-Links, Hausaufgaben-Kanäle, öffentliche Namen:</strong> bis du sie beendest oder löschen lässt.</li>
-            <li><strong>Diagnosedaten:</strong> 90 Tage. <strong>Fehlerberichte:</strong> bis zur Löschung auf Anfrage.</li>
+            <li><strong>Diagnosedaten:</strong> 90 Tage. <strong>Fehlerberichte:</strong> 90 Tage (oder bis zur Löschung auf Anfrage).</li>
             <li><strong>Protokolle:</strong> Webserver 14 Tage, Dienstprotokoll höchstens 30 Tage.</li>
             <li><strong>Daten auf dem Gerät:</strong> bis du sie in der App löschst oder die App entfernst.</li>
           </ul>
@@ -222,7 +232,7 @@
           <hr />
           <section id="english" lang="en">
             <h2>Privacy policy (English)</h2>
-            <p class="meta">Apps: FaNotes for Android (<code>ch.fasrv.fanotes</code>), FaNotes for Windows and Linux, FaNotes in the browser (<code>fanotes.fasrv.ch/notes</code>) · As of: 1 December 2026 · <a href="#main">Deutsche Version</a></p>
+            <p class="meta">Apps: FaNotes for Android (<code>ch.fasrv.fanotes</code>), FaNotes for Windows and Linux, FaNotes in the browser (<code>fanotes.fasrv.ch/notes</code>) · As of: 2 December 2026 · <a href="#main">Deutsche Version</a></p>
 
             <div class="note">
               <p><strong>Kanti+ is a separate app</strong> with its own <a href="/kantiplus/datenschutz/#english">privacy policy</a>. This page covers FaNotes. If you also use Kanti+ with your FaNotes account, the Kanti+ page governs the school data.</p>
@@ -231,7 +241,7 @@
             <h3>In short</h3>
             <ul>
               <li>FaNotes is local first: notes, drawings, PDFs and attachments live in a folder on your device. Without an account, and unless you switch on one of the features below, they never leave it.</li>
-              <li>A FaNotes account is optional and only syncs your devices. Notes are encrypted on your device before upload (end-to-end). The server stores encrypted data only and cannot read it.</li>
+              <li>A FaNotes account is optional and only syncs your devices. Notes are encrypted on your device before upload (end-to-end). The sync store holds encrypted data only, which the server cannot read. Exceptions are features you switch on yourself and that are described below as readable (public links, homework, bugs and wishes, note backup, remote support).</li>
               <li>The Android app has no ads, no tracking, no analytics or crash-reporting SDKs and no Google push services. It asks for no permission for location, contacts, microphone or camera and for no general storage access. Data is never sold.</li>
               <li>The Android app sends diagnostics only if you switch them on (off by default). The desktop app sends them by default and you can switch them off.</li>
               <li>You can delete your account and server data at any time, in the app or without the app by email: see <a href="/delete-account/#english">Delete your account and data</a>.</li>
@@ -272,14 +282,23 @@
             <h3>Public links, profile and homework (optional)</h3>
             <p>These features are <strong>not</strong> end-to-end encrypted and are not tied to your account. You switch them on yourself.</p>
             <ul>
-              <li><strong>Share link ("Link erstellen"):</strong> the app uploads title, text and visible handwriting of the note (the file for PDF and image notes) in readable form. Anyone with the link can read it. The history is not uploaded. "Freigabe beenden" makes the server delete the share's content and files, and the link stops working.</li>
+              <li><strong>Share link ("Link erstellen"):</strong> the app uploads title, text and visible handwriting of the note (the file for PDF and image notes) in readable form. Anyone with the link can read it, including the name of the shared folder and the path of each note inside it. The history is not uploaded. "Freigabe beenden" makes the server delete the share's content and files, and the link stops working.</li>
               <li><strong>Public username and overview:</strong> the username is public. If you switch the overview on, <code>fanotes.fasrv.ch/user/&lt;name&gt;</code> shows number of notes, time in FaNotes, active days and your colour choice. No titles, no texts. Switching it off deletes the overview on the server; the name stays reserved.</li>
               <li><strong>Publish homework:</strong> "Veröffentlichen" uploads your task list (title, notes, subject, due date, status) in readable form to a channel protected by a random channel ID and a secret kept on your devices. The data stays there until the channel is deleted.</li>
             </ul>
 
             <h3>Diagnostics and error reports</h3>
             <p><strong>Android, "Diagnose &amp; Verbesserung" (off until you switch it on):</strong> Settings → Statistik has two switches, "Anonyme Nutzungsstatistik senden" and "Logs mitsenden". When on, the app sends to fanotes.fasrv.ch at most once a day: a random installation ID (not linked to account, email or device), app version, platform "android", CPU architecture, language; usage statistics (how often tools and views were used, error counts, start time, number of notes and folder size in coarse steps); logs (error class, error code, up to three code locations of the app and a grouping hash; the text of an error message is never sent). Never sent: note text, titles, file names, paths, email addresses, keys, content. A preview shows what would be sent. "Jetzt Logs senden" sends the latest errors once even when the switches are off; an optional comment is scrubbed of paths, names and credentials first. "Meine Daten löschen" removes everything for your installation ID from the server and creates a new ID. The server stores this data without IP address and user agent and deletes it after 90 days.</p>
-            <p><strong>Report a bug ("Fehler melden"), only when you press the button:</strong> it sends your description and the events of the last five minutes (pen position and type, note identifier as a random code, tool, app version, platform) to the server. The note identifier reveals neither title nor path. The report is not linked to your account. Do not put personal data in the description. There is currently no automatic deletion period for bug reports; we delete them on request (see <a href="/delete-account/#english">Delete your account and data</a>).</p>
+            <p><strong>Report a bug ("Fehler melden"), only when you press the button:</strong> it sends your description and the events of the last five minutes (pen position and type, note identifier as a random code, tool, app version, platform) to the server. The note identifier reveals neither title nor path. The report is not linked to your account. Do not put personal data in the description. The description is stored as you write it. Bug reports are deleted automatically after 90 days; we delete them earlier on request (see <a href="/delete-account/#english">Delete your account and data</a>).</p>
+
+            <h3>Further server features (only if you use them)</h3>
+            <p>These features are <strong>not</strong> end-to-end encrypted. They are active only when you switch them on or open them in the app.</p>
+            <ul>
+              <li><strong>Remote support (Settings → Experimentell):</strong> for a help session the path of the open file, the folder's file list (file names), settings, view snapshots, and pointer and key commands pass through the server. The server keeps this in memory only: sessions end after at most 4 hours, answers after 10 minutes. Nothing is written to disk. You switch remote support on and off; without the session code nobody can see the session.</li>
+              <li><strong>Bugs and wishes ("Fehler &amp; Wünsche", with an account):</strong> title, description, priority and optionally a screenshot (up to about 2 MB) and logs are stored in readable form and shown only to your account. Finished, rejected or failed requests are deleted with their screenshot and logs after 90 days; open ones stay until then.</li>
+              <li><strong>Server note backup (experimental, only with a setup code issued by the operator):</strong> Markdown notes, PDFs and images are stored here in readable, unencrypted form, separate from the sync store. You delete your backup in the app and the server removes it at once.</li>
+              <li><strong>Experimental "Daten senden" channel (off by default):</strong> when on, it sends event logs (pen position and type, tool, app version, platform, short messages). Note identifiers are stored as a random code and message texts are scrubbed of paths, addresses and credentials. Retention: 90 days, at most 1 GiB in total.</li>
+            </ul>
 
             <h3>Third parties</h3>
             <ul>
@@ -293,7 +312,7 @@
             <h3>Desktop and browser (short)</h3>
             <p>The desktop app (Windows, Linux) and the web app use the same account and sync as above. In addition:</p>
             <ul>
-              <li><strong>Send data:</strong> by default the desktop app sends anonymous crash reports, error diagnostics, performance data and usage statistics to fanotes.fasrv.ch (random installation ID, at most once a day, kept 90 days, no text, no names). All of it can be switched off under Settings → "Daten senden" and removed from the server with "Meine Daten löschen". An additional experimental channel (Settings → Experimentell) is off by default.</li>
+              <li><strong>Send data:</strong> by default the desktop app sends anonymous crash reports, error diagnostics, performance data and usage statistics to fanotes.fasrv.ch (random installation ID, at most once a day, kept 90 days, no text, no names). All of it can be switched off under Settings → "Daten senden" and removed from the server with "Meine Daten löschen". An additional experimental channel (Settings → Experimentell) is off by default; what it sends and how long it stays is listed under "Further server features".</li>
               <li><strong>Anonymous daily counters:</strong> website views, web app opens and downloads are counted per day, by country (from the Cloudflare header), platform and version. The desktop app's start counter follows the "usage statistics" switch. No IP address, identifier or cookie is stored.</li>
               <li><strong>Updates:</strong> the desktop app checks fanotes.fasrv.ch (release list, signed update information) and GitHub for a new version. These servers see your IP address.</li>
               <li><strong>AI:</strong> in the desktop app AI requests go straight from the device to the provider. In the web app the FaNotes server forwards the request with your API key to the provider because browsers cannot call it directly; it does not store key or content.</li>
@@ -313,7 +332,7 @@
               <li><strong>Backup copies of the sync store:</strong> the last 7 daily copies. After an account deletion your data leaves them once the copies have rotated (about 7 days).</li>
               <li><strong>Sessions:</strong> 90 days after last use.</li>
               <li><strong>Share links, homework channels, public names:</strong> until you end them or have them deleted.</li>
-              <li><strong>Diagnostics:</strong> 90 days. <strong>Bug reports:</strong> until deleted on request.</li>
+              <li><strong>Diagnostics:</strong> 90 days. <strong>Bug reports:</strong> 90 days (or until deleted on request).</li>
               <li><strong>Logs:</strong> web server 14 days, service log at most 30 days.</li>
               <li><strong>Data on the device:</strong> until you delete it in the app or remove the app.</li>
             </ul>

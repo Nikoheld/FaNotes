@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
+import { scrubReportNoteId } from './bug-report-api.mjs'
+import { scrubText } from './diagnostics-api.mjs'
 import { publicFailure } from './public-error.mjs'
 
 const SEND_DATA_ROOT = resolve(process.env.FANOTES_SEND_DATA_DIR || '/var/lib/fanotes-send-data')
@@ -23,7 +25,8 @@ const sanitizeLog = (raw) => {
   return {
     at,
     kind,
-    noteId: typeof raw.noteId === 'string' ? raw.noteId.slice(0, 240) : undefined,
+    // Same scrubbing as bug reports: a note id can be a file path, so it is keyed (HMAC) and never stored raw.
+    noteId: typeof raw.noteId === 'string' && raw.noteId ? scrubReportNoteId(raw.noteId.slice(0, 240)) : undefined,
     x: typeof raw.x === 'number' && Number.isFinite(raw.x) ? raw.x : undefined,
     y: typeof raw.y === 'number' && Number.isFinite(raw.y) ? raw.y : undefined,
     pointerType: typeof raw.pointerType === 'string' ? raw.pointerType.slice(0, 24) : undefined,
@@ -31,7 +34,7 @@ const sanitizeLog = (raw) => {
     version: typeof raw.version === 'string' ? raw.version.slice(0, 40) : undefined,
     platform: typeof raw.platform === 'string' ? raw.platform.slice(0, 40) : undefined,
     where: typeof raw.where === 'string' ? raw.where.slice(0, 80) : undefined,
-    message: typeof raw.message === 'string' ? raw.message.slice(0, 400) : undefined,
+    message: typeof raw.message === 'string' ? scrubText(raw.message.slice(0, 400), {}, 160) : undefined,
   }
 }
 
