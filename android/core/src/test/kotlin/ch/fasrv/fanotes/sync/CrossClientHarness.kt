@@ -114,9 +114,9 @@ class DesktopDriver private constructor(private val process: Process, val origin
 }
 
 /** A desktop device of the driver, named [name]. */
-class Desktop(private val driver: DesktopDriver, val name: String, platform: String = "linux") {
+class Desktop(private val driver: DesktopDriver, val name: String, platform: String = "linux", mergeBases: Boolean = false) {
     init {
-        driver.call("device", "name" to name, "platform" to platform)
+        driver.call("device", "name" to name, "platform" to platform, "mergeBases" to mergeBases)
     }
 
     fun createAccount(username: String, password: String) = driver.call("createAccount", "device" to name, "username" to username, "password" to password)
@@ -175,6 +175,9 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
                 return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
             }
             override suspend fun remove(path: String) { vault.delete(path) }
+            override suspend fun trash(path: String) {
+                ch.fasrv.fanotes.vault.trashVaultFile(vault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
+            }
             override suspend fun readState(vaultId: String): String? = stateDir.resolve("state.json").toFile().takeIf { it.isFile }?.readText()
             override suspend fun writeState(vaultId: String, json: String?) {
                 val file = stateDir.resolve("state.json").toFile()

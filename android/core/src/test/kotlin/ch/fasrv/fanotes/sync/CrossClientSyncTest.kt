@@ -6,6 +6,7 @@ import ch.fasrv.fanotes.famd.serializeFamd
 import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.jsonNumber
 import ch.fasrv.fanotes.json.jsonString
+import ch.fasrv.fanotes.json.parseJson
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
@@ -429,6 +430,78 @@ class CrossClientSyncTest {
         second.sync()
         assertEquals("# Erstes\n", second.text("Erstes Konto.md"))
         assertEquals("# Zweites\n", tablet.text("Zweites Konto.md"))
+    }
+
+    /**
+     * The owner's report ("way too many sync conflicts with .fanotes/ files"): folder colours recoloured on all three
+     * clients at once, a subject book's page turned on the laptop and the tablet, a derived file written twice, and a
+     * conflict copy an older version left behind. Every client ends with the same merged data and no conflict copy.
+     */
+    @Test
+    fun metadataChangedOnEveryClientAtOnceMergesWithoutConflictCopies() {
+        val laptop = Desktop(d(), unique("Laptop"), mergeBases = true)
+        val username = desktopAccount(laptop)
+        val tablet = tablet()
+        tablet.login(username, password)
+        val phone = kantiPlus()
+        phone.login(username, password)
+        val colors = ".fanotes/folder-colors.json"
+        val books = ".fanotes/subject-books.json"
+        val snapshot = ".fanotes/schulnetz/snapshot.json"
+        fun book(page: Int) = """{"version":1,"books":[{"subjectPath":"Bio","bookPath":"Bio/Buch.pdf","lastPage":$page}]}"""
+        laptop.put(colors, "{\n  \"version\": 1,\n  \"colors\": {\n    \"Bio\": \"#ff0000\",\n    \"Chemie\": \"#00ff00\",\n    \"Physik\": \"#0000ff\"\n  }\n}\n")
+        laptop.put(books, book(1))
+        laptop.sync()
+        tablet.sync()
+        phone.sync()
+
+        // All at once, each in its own layout: the laptop pretty-prints, the Kotlin apps write compact JSON.
+        laptop.put(colors, "{\n  \"version\": 1,\n  \"colors\": {\n    \"Bio\": \"#111111\",\n    \"Chemie\": \"#00ff00\",\n    \"Physik\": \"#0000ff\"\n  }\n}\n")
+        tablet.put(colors, """{"version":1,"colors":{"Bio":"#ff0000","Chemie":"#222222","Physik":"#0000ff"}}""")
+        phone.put(colors, """{"version":1,"colors":{"Bio":"#ff0000","Chemie":"#00ff00","Physik":"#333333","Geo":"#444444"}}""")
+        laptop.put(books, book(12))
+        Thread.sleep(50)
+        tablet.put(books, book(30))
+        phone.put(snapshot, """{"version":1,"fetchedAt":"2026-12-02T08:00:00.000Z","lessons":[]}""")
+        Thread.sleep(50)
+        tablet.put(snapshot, """{"version":1,"fetchedAt":"2026-12-02T08:05:00.000Z","lessons":[]}""")
+        repeat(2) {
+            laptop.sync()
+            tablet.sync()
+            phone.sync()
+        }
+
+        fun colorsOf(text: String?) = canonicalMetaJson((parseJson(assertNotNull(text)) as JsonValue.Obj).obj("colors"))
+        fun pageOf(text: String?) = ((parseJson(assertNotNull(text)) as JsonValue.Obj).array("books")!!.items.single() as JsonValue.Obj).double("lastPage")
+        val merged = """{"Bio":"#111111","Chemie":"#222222","Geo":"#444444","Physik":"#333333"}"""
+        assertEquals(merged, colorsOf(laptop.text(colors)), "laptop")
+        assertEquals(merged, colorsOf(tablet.text(colors)), "tablet")
+        assertEquals(merged, colorsOf(phone.text(colors)), "Kanti+")
+        assertEquals(30.0, pageOf(laptop.text(books)), "the later page turn wins")
+        assertEquals(30.0, pageOf(tablet.text(books)))
+        assertEquals(30.0, pageOf(phone.text(books)))
+        assertTrue(phone.text(snapshot)!!.contains("08:05"), "the newer timetable snapshot wins whole")
+        assertEquals(laptop.text(snapshot), phone.text(snapshot))
+        fun copies(files: List<String>) = files.filter { "(Konflikt" in it && !it.startsWith(".fanotes/trash/") }
+        assertEquals(emptyList(), copies(laptop.files()), "laptop: no conflict copy")
+        assertEquals(emptyList(), copies(tablet.files()), "tablet: no conflict copy")
+        assertEquals(emptyList(), copies(phone.files()), "Kanti+: no conflict copy")
+        assertEquals(0.0, laptop.state().double("openConflicts"))
+        assertTrue(tablet.engine.state.value.conflicts.isEmpty(), tablet.log())
+        assertTrue(phone.engine.state.value.conflicts.isEmpty(), phone.log())
+
+        // A copy an older version left: merged into the file and moved to the vault's trash, not deleted.
+        val leftover = ".fanotes/folder-colors (Konflikt Alt 2026-11-30 10-00).json"
+        phone.put(leftover, """{"version":1,"colors":{"Musik":"#555555"}}""")
+        phone.sync()
+        laptop.sync()
+        tablet.sync()
+        for (text in listOf(laptop.text(colors), tablet.text(colors), phone.text(colors))) {
+            assertEquals("""{"Bio":"#111111","Chemie":"#222222","Geo":"#444444","Musik":"#555555","Physik":"#333333"}""", colorsOf(text))
+        }
+        assertEquals(emptyList(), copies(phone.files()) + copies(laptop.files()) + copies(tablet.files()))
+        assertTrue(phone.files().any { it.startsWith(".fanotes/trash/") && it.endsWith("(Konflikt Alt 2026-11-30 10-00).json") }, "kept in the trash")
+        assertTrue(phone.text(".fanotes/trash/index.json")!!.contains("folder-colors (Konflikt Alt"), "listed in the trash")
     }
 
     private fun runBlockingUnit(block: suspend () -> Unit) = kotlinx.coroutines.runBlocking { block() }

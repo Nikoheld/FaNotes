@@ -997,6 +997,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
         override suspend fun remove(path: String) { vault.delete(path) }
+        override suspend fun trash(path: String) {
+            // A merged conflict copy goes to the trash, where it can be restored.
+            ch.fasrv.fanotes.vault.trashVaultFile(vault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
+        }
         override suspend fun readState(vaultId: String): String? = File(stateDir, fingerprint(vaultId) + ".json").takeIf { it.isFile }?.readText()
         override suspend fun writeState(vaultId: String, json: String?) {
             val file = File(stateDir, fingerprint(vaultId) + ".json")

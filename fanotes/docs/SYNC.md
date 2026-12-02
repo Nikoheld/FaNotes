@@ -174,6 +174,50 @@ behind the cycle, only for `.md`/`.markdown`/`.famd` up to 8 MB, and used only w
 the manifest. A device without it (an older build, the web app, a fresh sign-in) keeps the conflict copy.
 The manifest format is unchanged.
 
+### `.fanotes/` metadata
+
+The small JSON files under `.fanotes/` are written by every client, often on their own (a page turn, a colour,
+a timetable poll), so a whole-file conflict copy was the usual outcome of two devices touching the same file.
+They now settle by path (`src/lib/sync/metaMerge.ts`, Kotlin twin `android/core/.../sync/MetaMerge.kt`):
+
+| Files | Policy on a clash |
+|---|---|
+| `folder-colors.json`, `file-colors.json`, `subject-books.json`, `recognition-model.json`, `onenote/imports.json`, `stats/*.json`, `schulnetz/**` user data (desk, colours, hidden lessons, planned absences, grade book, hypothetical) and every other `.fanotes/**/*.json` not listed below | **merge**: per key three-way with the common version; without one, a union (a value only one side has is kept) |
+| `assets/*.json` (ink mirrors of a note), `worksheets/*.json` | **three-way**: merged only with the common version; without it the conflict copy as before |
+| `page-text/*.json`, `pdf-ocr/*.json`, `schulnetz/(connections/<slot>/)?{snapshot,lease,link}.json`, `assets/*.png` | **whole**: derived or polled; the newer file wins whole, no copy |
+| `history/`, `trash/`, `tree-cache/`, `onboarding.json` (not synced), conflict copies, other files | unchanged |
+
+Merge rules (identical in both languages, checked byte for byte against the shared vectors in
+`scripts/fixtures/meta-merge-vectors.json`): objects merge per key; lists whose items all carry a unique string
+`id` merge per id; lists of flat records without an id (a subject book) merge per the text fields every item has;
+other lists of strings or objects are sets (an item one side removed and the other kept is removed). A value
+changed on both sides goes to the newer entry (`updatedAt`, `modifiedAt`, `changedAt`, `savedAt`, `mtimeMs` of
+the nearest object), then the newer file, then the larger device id. A key deleted on one side and untouched on
+the other stays deleted. The result keeps the local file's indent and final newline and JavaScript key order, so
+the desktop and the Kotlin apps write the same bytes. Files over 4 MB, or that are not both JSON objects or both
+arrays, are not merged.
+
+The common version is kept by the desktop as for notes (merge-base slots, now also for these paths) and by the
+Kotlin engine inside its state (`metaBases`: revision, hash, text; up to 256 KB per file and 2 MB in all; older
+versions ignore the field). The identity a sync compares for these files is their canonical JSON (sorted keys,
+no layout), so a rewrite of the same data in another layout is neither an upload nor a clash. The desktop
+writers skip a write whose data did not change (`electron/data-file-write.cjs`; the handwriting model ignores
+`exportedAt`, the PDF text sidecar `createdAt` and `producer`), and the Android vaults skip a `.fanotes/` JSON
+write whose bytes are already there.
+
+**Copies left by older versions.** Before each upload the engine looks at `(Konflikt …)` copies of these files
+whose file exists. A **merge** copy is merged into its file (the file's own values win, keys only the copy has are
+added); a **whole** copy is dropped in favour of the file; a **three-way** copy goes only when it holds nothing
+new (for an ink mirror: no stroke the file lacks; for a worksheet: the same data). The copy is then moved to the
+trash (desktop: the system trash; Android and Kanti+: the vault trash, `.fanotes/trash/`) and deleted on the
+server, so the other devices drop their copy too; the open-conflict count no longer includes it. A copy that is
+not JSON, holds something new, or whose file is gone stays and stays listed. Log: "Die Konfliktkopie „…“ wurde
+in „…“ übernommen und in den Papierkorb gelegt."
+
+Checks: `npm run check:sync-meta` (vectors, policy, desktop writers, web host, two desktops against the server),
+`MetaMergeTest`, `SyncEngineTest` (Kotlin), `CrossClientSyncTest.metadataChangedOnEveryClientAtOnceMergesWithoutConflictCopies`
+(desktop, tablet and Kanti+ at once).
+
 **A 409 is settled once.** When the newer revision cannot be applied now (the note is open with unsaved
 work, the pen mode holds the `.famd`, the server copy cannot be read here), it waits on the retry list,
 and the file is not uploaded again until the pull has applied it: an upload from the old base can only

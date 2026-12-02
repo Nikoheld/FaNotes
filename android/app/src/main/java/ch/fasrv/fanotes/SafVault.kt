@@ -10,6 +10,7 @@ import ch.fasrv.fanotes.vault.DocumentTree
 import ch.fasrv.fanotes.vault.VaultEntry
 import ch.fasrv.fanotes.vault.VaultHead
 import ch.fasrv.fanotes.vault.VaultIo
+import ch.fasrv.fanotes.vault.holdsSameDataFile
 import ch.fasrv.fanotes.vault.WriteJournal
 import ch.fasrv.fanotes.vault.normalize
 
@@ -91,6 +92,7 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
 
     override fun write(path: String, bytes: ByteArray) {
         val normal = normalize(path)
+        if (holdsSameDataFile(normal, bytes)) return
         synchronized(writeLocks.computeIfAbsent(normal) { Any() }) {
             val file = locate(normal, create = true) ?: error("Could not create $path")
             journal.begin(normal, bytes, WriteJournal.Previous(file.length(), file.lastModified()))

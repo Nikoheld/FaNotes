@@ -178,6 +178,91 @@ class SyncEngineTest {
     }
 
     @Test
+    fun folderColoursChangedOnTwoDevicesMergeWithoutAConflictCopy() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), hostB, "FaNotes")
+        val path = ".fanotes/folder-colors.json"
+        fun colors(vararg pairs: Pair<String, String>) =
+            "{\"version\":1,\"colors\":{${pairs.joinToString(",") { "\"${it.first}\":\"${it.second}\"" }}}}".encodeToByteArray()
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            hostA.put(path, colors("Bio" to "#f00", "Chemie" to "#0f0", "Physik" to "#00f"), 1_000)
+            engineA.syncNow()
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            engineB.syncNow()
+            // A recolours Bio and removes Physik; B recolours Chemie and adds Geo.
+            hostA.put(path, colors("Bio" to "#111", "Chemie" to "#0f0"), 2_000)
+            hostB.put(path, colors("Bio" to "#f00", "Chemie" to "#222", "Physik" to "#00f", "Geo" to "#333"), 3_000)
+            engineA.syncNow()
+            val mark = server.callCount()
+            engineB.syncNow()
+            assertEquals(1, server.callsSince(mark).count { it.method == "PUT" && it.status in 200..299 }, "B uploads the merge in the same cycle")
+            engineA.syncNow()
+            for (host in listOf(hostA, hostB)) {
+                val merged = canonicalMetaJson((parseJson(host.read(path).decodeToString()) as JsonValue.Obj).obj("colors"))
+                assertEquals("{\"Bio\":\"#111\",\"Chemie\":\"#222\",\"Geo\":\"#333\"}", merged)
+            }
+            assertTrue(hostA.files.keys.none { it.contains("Konflikt") })
+            assertTrue(hostB.files.keys.none { it.contains("Konflikt") })
+            assertTrue(engineA.state.value.conflicts.isEmpty() && engineB.state.value.conflicts.isEmpty())
+            // The same data in another layout (the desktop pretty-prints) is not a new version.
+            val quiet = server.callCount()
+            hostB.put(path, "{\n  \"colors\": {\"Bio\": \"#111\", \"Chemie\": \"#222\", \"Geo\": \"#333\"},\n  \"version\": 1\n}\n".encodeToByteArray(), 9_000)
+            engineB.syncNow()
+            assertEquals(0, server.callsSince(quiet).count { it.method == "PUT" }, "a layout-only rewrite is not uploaded")
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aDerivedFileWrittenOnTwoDevicesKeepsTheNewerWholeAndLeftoverCopiesAreMergedIntoTheTrash() = runBlocking {
+        val server = MemorySyncServer()
+        val hostA = MemoryHost("vault-a")
+        val hostB = MemoryHost("vault-b")
+        val engineA = engine(SyncApi(server), hostA, "Kanti+")
+        val engineB = engine(SyncApi(server), hostB, "Tablet")
+        val snapshot = ".fanotes/schulnetz/snapshot.json"
+        val colors = ".fanotes/folder-colors.json"
+        val copy = ".fanotes/folder-colors (Konflikt Alt 2026-11-30 10-00).json"
+        val broken = ".fanotes/file-colors (Konflikt Alt 2026-11-30 10-00).json"
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            hostA.put(snapshot, "{\"fetchedAt\":\"08:00\"}".encodeToByteArray(), 1_000)
+            hostB.put(snapshot, "{\"fetchedAt\":\"08:05\"}".encodeToByteArray(), 2_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            engineA.syncNow()
+            assertEquals("{\"fetchedAt\":\"08:05\"}", hostA.read(snapshot).decodeToString())
+            assertEquals("{\"fetchedAt\":\"08:05\"}", hostB.read(snapshot).decodeToString())
+            assertTrue(hostA.files.keys.none { it.contains("Konflikt") } && hostB.files.keys.none { it.contains("Konflikt") })
+
+            // Copies an older version left: one merges into its file, one is not JSON and stays listed.
+            hostB.put(colors, "{\"version\":1,\"colors\":{\"Bio\":\"#111\"}}".encodeToByteArray(), 3_000)
+            hostB.put(copy, "{\"version\":1,\"colors\":{\"Bio\":\"#f00\",\"Geo\":\"#333\"}}".encodeToByteArray(), 3_000)
+            hostB.put(".fanotes/file-colors.json", "{\"version\":1,\"colors\":{}}".encodeToByteArray(), 3_000)
+            hostB.put(broken, "{\"version\":".encodeToByteArray(), 3_000)
+            engineB.syncNow()
+            engineA.syncNow()
+            for (host in listOf(hostA, hostB)) {
+                assertEquals("{\"Bio\":\"#111\",\"Geo\":\"#333\"}", canonicalMetaJson((parseJson(host.read(colors).decodeToString()) as JsonValue.Obj).obj("colors")))
+                assertTrue(copy !in host.files.keys)
+            }
+            assertTrue(hostB.files.keys.any { it.startsWith("$SYNC_TRASH_DIRECTORY/") && it.endsWith(copy) }, "the merged copy is kept in the trash")
+            assertTrue(broken in hostB.files.keys, "a copy that cannot be merged stays")
+            assertTrue(hostB.files.keys.none { it.startsWith("$SYNC_TRASH_DIRECTORY/") && it.endsWith(broken) })
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
     fun aTimestampOnlySaveIsNotUploaded() = runBlocking {
         val server = MemorySyncServer()
         val apiA = SyncApi(server)
