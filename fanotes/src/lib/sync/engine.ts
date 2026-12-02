@@ -962,6 +962,10 @@ export class SyncEngine {
     const result = await this.api.login({ ...identifier, authKey, device: this.deviceInfo() })
     const secret = await unwrapVaultSecret(result.vaultKeyWrap, wrappingKey)
     const label = result.username || result.email || normalized
+    // Signing in to an existing account means "sync my notes here": cloud sync turns on even where it was off (an
+    // account made on this device once, the switch turned off earlier). Another account's notes still wait (below).
+    this.newAccountHold = false
+    this.options?.setVaultSync?.(true)
     await this.signInWith({ v: 1, accountId: result.accountId, deviceId: result.deviceId, token: result.token, expiresAt: result.expiresAt, email: result.email ?? '', username: result.username ?? null, credential: result.credential, vaultSecret: toBase64(secret) })
     secret.fill(0)
     this.log('info', `Angemeldet als ${label}. Die Notizen des Kontos werden geholt.`)

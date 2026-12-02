@@ -63,6 +63,16 @@ fun toggleSyncPrefix(value: String, folder: String): String {
     return list.joinToString("\n")
 }
 
+/**
+ * Characters the shared storage of an Android device (a folder picked through the system file picker, served by
+ * the external-storage provider) does not keep in a name: it replaces them with `_` (FileUtils.buildValidFatFilename)
+ * and adds " (1)" when that name exists. Linux, the desktop and the app-private vault keep them.
+ */
+private val SHARED_STORAGE_UNSAFE = Regex("""[\u0000-\u001F\u007F"*:<>?\\|]""")
+
+/** True when every name in [path] is stored as it is in a folder picked through the system file picker. */
+fun fitsSharedStorageNames(path: String): Boolean = path.split('/').none { SHARED_STORAGE_UNSAFE.containsMatchIn(it) }
+
 /** Linux and Android allow 255 bytes (UTF-8) per file or folder name. */
 const val MAX_NAME_BYTES = 255
 

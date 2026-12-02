@@ -1137,6 +1137,180 @@ class SyncEngineTest {
         }
     }
 
+
+    /** Accounts made on the desktop by username (its default since 2026.11) sign in on Android by that name. */
+    @Test
+    fun aUsernameAccountSignsInAndCanChangeItsPassword() = runBlocking {
+        val server = MemorySyncServer()
+        val desktopHost = MemoryHost("desktop")
+        // The fake server keys accounts by one identifier; this one has no address, like a desktop username account.
+        val desktop = engine(SyncApi(server), desktopHost, "Laptop")
+        val tabletHost = MemoryHost("tablet")
+        val tablet = engine(SyncApi(server), tabletHost, "Tablet")
+        try {
+            desktop.registerAndSettle("ada.lovelace", "correct horse")
+            desktopHost.put("Mathe.md", "# Mathe\n".encodeToByteArray(), 1_000)
+            desktop.syncNow()
+            tablet.loginAndSettle("Ada.Lovelace", "correct horse")
+            tablet.syncNow()
+            assertEquals("# Mathe\n", tabletHost.read("Mathe.md").decodeToString())
+            tablet.changePassword("correct horse", "brand new secret")
+        } finally {
+            desktop.close()
+            tablet.close()
+        }
+    }
+
+    @Test
+    fun theSignInNamesTheAccountByUsernameOrAddress() {
+        assertEquals("\"username\":\"Ada.Lovelace\"", identifierField(" Ada.Lovelace "))
+        assertEquals("\"email\":\"ada@example.com\"", identifierField("Ada@Example.com"))
+    }
+
+    /** E-22 on Android: another person signs in on the same tablet. Nothing crosses between the two accounts. */
+    @Test
+    fun signingInToAnotherAccountHoldsTheNotesUntilTheUserTakesThemOver() = runBlocking {
+        val server = MemorySyncServer()
+        val otherHost = MemoryHost("other")
+        val other = engine(SyncApi(server), otherHost, "Other")
+        val host = MemoryHost("shared")
+        val tablet = engine(SyncApi(server), host, "Schultablet")
+        try {
+            other.registerAndSettle("zweite@example.com", "correct horse")
+            otherHost.put("Eigene.md", "# Eigene\n".encodeToByteArray(), 1_000)
+            other.syncNow()
+            tablet.registerAndSettle("erste@example.com", "correct horse")
+            host.put("Erste.md", "# Erste\n".encodeToByteArray(), 1_000)
+            tablet.syncNow()
+            tablet.logout()
+            tablet.login("zweite@example.com", "correct horse")
+            tablet.syncNow()
+            assertEquals("erste@example.com", tablet.state.value.foreignVault, "the tablet says whose notes these are")
+            assertTrue(tablet.state.value.log.any { it.text.contains("zuletzt mit dem Konto „erste@example.com“") })
+            other.syncNow()
+            assertTrue(otherHost.files.keys.none { it == "Erste.md" }, "the first account's note never reaches the second account")
+            assertTrue(host.files.keys.none { it == "Eigene.md" }, "nothing of the second account is mixed in")
+
+            // The hold survives an app restart.
+            val restarted = engine(SyncApi(server), host, "Schultablet")
+            try {
+                restarted.start()
+                restarted.syncNow()
+                assertEquals("erste@example.com", restarted.state.value.foreignVault)
+            } finally {
+                restarted.close()
+            }
+
+            // The first person again: no question, the notes are theirs.
+            tablet.logout()
+            tablet.loginAndSettle("erste@example.com", "correct horse")
+            assertEquals(null, tablet.state.value.foreignVault)
+            tablet.logout()
+
+            // Taken over on purpose: the notes go up to the second account.
+            tablet.login("zweite@example.com", "correct horse")
+            assertEquals("erste@example.com", tablet.state.value.foreignVault)
+            tablet.adoptForeignVault()
+            assertEquals(null, tablet.state.value.foreignVault)
+            other.syncNow()
+            assertEquals("# Erste\n", otherHost.read("Erste.md").decodeToString())
+            assertEquals("# Eigene\n", host.read("Eigene.md").decodeToString())
+        } finally {
+            other.close()
+            tablet.close()
+        }
+    }
+
+    /**
+     * A folder picked through the system file picker stores `a:b.md` as `a_b.md`; that copy came back as a new note
+     * and multiplied. Such a note now waits on the server, and everything else still syncs.
+     */
+    @Test
+    fun aNameTheFolderCannotStoreWaitsOnTheServerAndNothingIsRenamed() = runBlocking {
+        val server = MemorySyncServer()
+        val desktopHost = MemoryHost("desktop")
+        val desktop = engine(SyncApi(server), desktopHost, "Laptop")
+        val safHost = SafLikeHost()
+        val tablet = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true })).also { it.attach(safHost) }
+        try {
+            desktop.registerAndSettle("ada@example.com", "correct horse")
+            desktopHost.put("Mathe: Kapitel 1?.md", "# Doppelpunkt\n".encodeToByteArray(), 1_000)
+            desktopHost.put("Bio/Zelle.md", "# Zelle\n".encodeToByteArray(), 1_000)
+            desktop.syncNow()
+            tablet.loginAndSettle("ada@example.com", "correct horse")
+            tablet.syncNow()
+            tablet.syncNow()
+            assertEquals(listOf("Bio/Zelle.md"), safHost.files.keys.toList(), "only the name the folder can hold is written")
+            assertTrue(tablet.state.value.log.any { "Mathe: Kapitel 1?.md" in it.text && "cannot store" in it.text }, tablet.state.value.log.joinToString { it.text })
+            assertEquals(SyncStatus.IDLE, tablet.state.value.status)
+            desktop.syncNow()
+            assertEquals("# Doppelpunkt\n", desktopHost.read("Mathe: Kapitel 1?.md").decodeToString(), "the note stays on the server and the desktop")
+            assertEquals(2, desktopHost.files.size)
+        } finally {
+            desktop.close()
+            tablet.close()
+        }
+    }
+
+    @Test
+    fun sharedStorageNamesFollowTheProvidersRules() {
+        assertTrue(fitsSharedStorageNames("Fächer/Grüße 🎉 (1).md"))
+        assertTrue(fitsSharedStorageNames("a;b,c=d+e[f]#g&h'i.md"))
+        for (bad in listOf("a:b.md", "Ordner?/x.md", "x*.md", "\"zitat\".md", "a<b>.md", "a|b.md", "a\\b.md", "tab\tname.md")) {
+            assertTrue(!fitsSharedStorageNames(bad), bad)
+        }
+    }
+
+    /** Coming back to the app shows what other devices changed at once, not after the next one-minute tick. */
+    @Test
+    fun comingBackToTheAppSyncsAtOnceWhenTheLastCycleIsOld() = runBlocking {
+        val server = MemorySyncServer()
+        var clock = 1_000_000L
+        val host = MemoryHost("vault")
+        val engine = SyncEngine(
+            SyncApi(server),
+            SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, autoIntervalMs = 3_600_000L, now = { clock }),
+        )
+        engine.attach(host)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            engine.pauseAutomaticSync()
+            host.put("Notiz.md", "# Notiz\n".encodeToByteArray(), 2_000)
+            // A quick switch to another app and back: no extra cycle.
+            val mark = server.callCount()
+            engine.resumeAutomaticSync()
+            delay(300)
+            assertEquals(mark, server.callCount(), "a resume right after a cycle does not sync again")
+            engine.pauseAutomaticSync()
+            clock += RESUME_SYNC_AFTER_MS + 1
+            engine.resumeAutomaticSync()
+            engine.waitFor("the resume cycle") { server.callCount { it.method == "PUT" } > 0 }
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** Leaving the app right after an edit: the waiting change goes up now, not when the app is opened again. */
+    @Test
+    fun leavingTheAppRightAfterAnEditStillUploadsIt() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = SyncEngine(
+            SyncApi(server),
+            SyncEngineOptions(platform = "android-phone", deviceName = { "Kanti+" }, automatic = { true }, autoIntervalMs = 3_600_000L),
+        )
+        engine.attach(host)
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Notiz.md", "# Notiz\n".encodeToByteArray(), 2_000)
+            engine.notifyLocalChange()
+            engine.pauseAutomaticSync()
+            withTimeout(LOCAL_DEBOUNCE_MS - 500) { while (server.callCount { it.method == "PUT" } == 0) delay(5) }
+        } finally {
+            engine.close()
+        }
+    }
+
     /**
      * register/login schedule an immediate background cycle (schedule(0)) even when `automatic` is false.
      * Wait for that cycle to finish so it cannot interleave with the test's own syncNow() and the state it asserts.
@@ -1535,6 +1709,25 @@ class SyncEngineTest {
     }
 }
 
+/** A user-picked (SAF) folder: [MemoryHost] that refuses the names the shared storage would rename. */
+private class SafLikeHost : SyncHost {
+    private val inner = MemoryHost("saf-files")
+    val files get() = inner.files
+    override suspend fun vaultId() = "saf"
+    override suspend fun scan() = inner.scan()
+    override suspend fun read(path: String) = inner.read(path)
+    override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
+        check(fitsSharedStorageNames(path)) { "the provider would rename $path" }
+        return inner.write(path, bytes, mtimeMs)
+    }
+    override suspend fun remove(path: String) = inner.remove(path)
+    override suspend fun readState(vaultId: String) = inner.readState(vaultId)
+    override suspend fun writeState(vaultId: String, json: String?) = inner.writeState(vaultId, json)
+    override suspend fun readSecrets() = inner.readSecrets()
+    override suspend fun writeSecrets(json: String?) = inner.writeSecrets(json)
+    override fun holdsName(path: String) = fitsSharedStorageNames(path)
+}
+
 private class MemoryHost(private val id: String) : SyncHost {
     val files = linkedMapOf<String, Pair<ByteArray, Long>>()
     val reportedSizes = mutableMapOf<String, Long>()
@@ -1664,8 +1857,24 @@ private class MemorySyncServer : SyncTransport {
         }
     }
 
+    /** As the real server (`parseIdentifier`): `email` must be an address; `username` names the account otherwise. */
+    private fun identifierOf(body: JsonValue.Obj): String? {
+        val email = body.string("email")
+        if (email != null) {
+            if (!email.contains('@')) throw BadRequest("Bitte eine gültige E-Mail-Adresse angeben.")
+            return email
+        }
+        return body.string("username")?.lowercase()
+    }
+
+    private class BadRequest(message: String) : Exception(message)
+
     private fun prelogin(request: SyncHttpRequest): SyncHttpResponse {
-        val email = (parseJson(request.body!!.decodeToString()) as JsonValue.Obj).string("email")
+        val email = try {
+            identifierOf(parseJson(request.body!!.decodeToString()) as JsonValue.Obj)
+        } catch (error: BadRequest) {
+            return json(400, """{"error":${ch.fasrv.fanotes.json.escapeJson(error.message.orEmpty())}}""")
+        }
         val account = accounts.values.firstOrNull { it.email == email }
         val kdf = account?.kdf ?: SyncKdf(KDF_ALGORITHM, 600_000, "BwcHBwcHBwcHBwcHBwcHBw==")
         return json(200, """{"kdf":{"algorithm":"${kdf.algorithm}","iterations":${kdf.iterations},"salt":${ch.fasrv.fanotes.json.escapeJson(kdf.salt)}}}""")
@@ -1710,7 +1919,11 @@ private class MemorySyncServer : SyncTransport {
 
     private fun login(request: SyncHttpRequest): SyncHttpResponse {
         val body = parseJson(request.body!!.decodeToString()) as JsonValue.Obj
-        val email = body.string("email")
+        val email = try {
+            identifierOf(body)
+        } catch (error: BadRequest) {
+            return json(400, """{"error":${ch.fasrv.fanotes.json.escapeJson(error.message.orEmpty())}}""")
+        }
         val account = accounts.values.firstOrNull { it.email == email && it.authKey == body.string("authKey") }
             ?: return json(401, """{"error":"unauthorized"}""")
         val device = openDevice(account, body.obj("device")?.string("name") ?: "device")

@@ -63,8 +63,9 @@ open class FaNotesApplication : Application() {
         }
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: android.app.Activity) {
-                // The app came to the front: a background job may have paused the automatic timer.
-                if (startedActivities.getAndIncrement() == 0) graph.engine.resumeAutomaticSyncIfPaused()
+                // The app came to the front: re-arm the timer a background job may have paused, and sync now when the
+                // last cycle is old, so what other devices changed meanwhile shows up at once.
+                if (startedActivities.getAndIncrement() == 0) graph.engine.resumeAutomaticSync()
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {

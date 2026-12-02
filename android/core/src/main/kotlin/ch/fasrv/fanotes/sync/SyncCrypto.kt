@@ -193,6 +193,8 @@ const val SYNC_ACCOUNT_FAILED = "Das hat nicht geklappt."
 const val SYNC_ACCOUNT_BUSY = "Schlüssel wird berechnet …"
 const val SYNC_ACCOUNT_EMAIL = "E-Mail-Adresse"
 const val SYNC_ACCOUNT_EMAIL_HINT = "du@example.com"
+/** Sign-in takes the username (accounts made on the desktop) or the address. */
+const val SYNC_ACCOUNT_LOGIN_NAME = "Benutzername oder E-Mail-Adresse"
 const val SYNC_ACCOUNT_PASSWORD = "Passwort"
 const val SYNC_ACCOUNT_PASSWORD_HINT = "Mindestens 10 Zeichen"
 const val SYNC_ACCOUNT_REPEAT = "Passwort wiederholen"

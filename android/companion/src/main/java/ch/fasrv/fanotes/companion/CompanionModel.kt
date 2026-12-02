@@ -556,6 +556,23 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         }
     }
 
+    /** The notes on this phone were synced with another account; the user takes them over into the one signed in now. */
+    fun adoptForeignVault() {
+        busy = true
+        viewModelScope.launch {
+            try {
+                graph.engine.adoptForeignVault()
+                reload()
+                message = syncDescription(graph.engine.state.value.status)
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                message = error.message?.takeIf { it.isNotBlank() }?.let(::shownText) ?: t(R.string.sync_failed_local)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
     /** "Sync now" in a note whose handwriting has not arrived: one sync, then the note opens again. */
     fun syncThenReopen(editor: NoteEditorController) {
         busy = true

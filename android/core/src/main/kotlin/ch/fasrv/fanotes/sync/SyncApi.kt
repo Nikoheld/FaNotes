@@ -146,8 +146,9 @@ class SyncApi(
         for (gate in inFlight.toList()) gate.complete(Unit)
     }
 
-    suspend fun prelogin(email: String): SyncKdf {
-        val json = post("/prelogin", """{"email":${ch.fasrv.fanotes.json.escapeJson(email)}}""", retry = true)
+    /** [who] is a username or an e-mail address (an `@` means e-mail), as on the desktop (`engine.ts` login). */
+    suspend fun prelogin(who: String): SyncKdf {
+        val json = post("/prelogin", "{${identifierField(who)}}", retry = true)
         val kdf = (json as JsonValue.Obj).obj("kdf") ?: throw SyncApiError(500, "The server sent no key parameters.")
         return SyncKdf(
             kdf.string("algorithm") ?: "",
@@ -168,8 +169,8 @@ class SyncApi(
         )
     }
 
-    suspend fun login(email: String, authKey: String, deviceName: String, platform: String): LoginResult {
-        val body = """{"email":${ch.fasrv.fanotes.json.escapeJson(email)},"authKey":${ch.fasrv.fanotes.json.escapeJson(authKey)},"device":{"name":${ch.fasrv.fanotes.json.escapeJson(deviceName)},"platform":${ch.fasrv.fanotes.json.escapeJson(platform)}}}"""
+    suspend fun login(who: String, authKey: String, deviceName: String, platform: String): LoginResult {
+        val body = """{${identifierField(who)},"authKey":${ch.fasrv.fanotes.json.escapeJson(authKey)},"device":{"name":${ch.fasrv.fanotes.json.escapeJson(deviceName)},"platform":${ch.fasrv.fanotes.json.escapeJson(platform)}}}"""
         val json = post("/login", body) as JsonValue.Obj
         val kdf = json.obj("kdf")
         val wrap = json.obj("vaultKeyWrap")
@@ -181,6 +182,8 @@ class SyncApi(
             kdf = SyncKdf(kdf?.string("algorithm") ?: "", kdf?.double("iterations")?.toInt() ?: 0, kdf?.string("salt") ?: ""),
             vaultKeyWrap = SyncKeyWrap(wrap?.string("iv") ?: "", wrap?.string("data") ?: ""),
             revision = json.double("revision")?.toLong() ?: 0L,
+            username = json.string("username"),
+            email = json.string("email"),
         )
     }
 
@@ -407,7 +410,25 @@ data class LoginResult(
     val kdf: SyncKdf,
     val vaultKeyWrap: SyncKeyWrap,
     val revision: Long,
+    /** The account's username; null for an account made before usernames (or a server from before them). */
+    val username: String? = null,
+    /** The account's e-mail address; null for an account without one. */
+    val email: String? = null,
 )
+
+/**
+ * The JSON field that names the account in `/prelogin` and `/login`: `"email"` when [who] holds an `@`, otherwise
+ * `"username"`. Up to 2026.12 the apps always sent `"email"`, so an account made on the desktop by username (the
+ * desktop's default since 2026.11) could not sign in here ("Bitte eine gültige E-Mail-Adresse angeben.").
+ */
+internal fun identifierField(who: String): String {
+    val trimmed = who.trim()
+    return if (trimmed.contains('@')) {
+        "\"email\":${ch.fasrv.fanotes.json.escapeJson(trimmed.lowercase())}"
+    } else {
+        "\"username\":${ch.fasrv.fanotes.json.escapeJson(trimmed)}"
+    }
+}
 
 sealed class DownloadResult {
     data class Deleted(val revision: Long) : DownloadResult()

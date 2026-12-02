@@ -211,6 +211,11 @@
     <string name="edit_event">Edit event</string>
     <string name="edit_your_mark">Edit your mark</string>
     <string name="email">Email</string>
+    <string name="username_or_email">Username or email</string>
+    <string name="notes_of_another_account">Notes of another account</string>
+    <string name="notes_of_another_account_named">The notes on this phone were last synced with the account “%1$s”. Nothing is uploaded to or downloaded from this account until you sync them with it.</string>
+    <string name="notes_of_another_account_body">The notes on this phone were last synced with another account. Nothing is uploaded to or downloaded from this account until you sync them with it.</string>
+    <string name="sync_with_this_account">Sync with this account</string>
     <string name="end_must_be_after_the_start">End must be after the start.</string>
     <string name="enter_an_average_from_1_6_and_a_positive_weight">Enter an average from 1–6 and a positive weight.</string>
     <string name="enter_marks_until_you_find_it_higher_is_better">Enter marks until you find it. Higher is better.</string>

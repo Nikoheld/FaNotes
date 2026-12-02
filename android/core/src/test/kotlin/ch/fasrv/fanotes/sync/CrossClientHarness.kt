@@ -1,0 +1,237 @@
+package ch.fasrv.fanotes.sync
+
+import ch.fasrv.fanotes.json.JsonValue
+import ch.fasrv.fanotes.json.jsonBool
+import ch.fasrv.fanotes.json.jsonNumber
+import ch.fasrv.fanotes.json.jsonString
+import ch.fasrv.fanotes.json.parseJson
+import ch.fasrv.fanotes.json.stringify
+import ch.fasrv.fanotes.vault.DirectoryVault
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Base64
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+
+/**
+ * The desktop side of the cross-client sync tests: `fanotes/scripts/cross-client-sync-driver.mjs` runs the real
+ * sync server and the real desktop engine (Electron host on temp vaults) and takes one JSON command per line.
+ * Null when the repository's desktop dependencies are not installed (see [CrossClientSyncTest]).
+ */
+class DesktopDriver private constructor(private val process: Process, val origin: String, private val lines: LinkedBlockingQueue<String>) : AutoCloseable {
+    private val writer = OutputStreamWriter(process.outputStream, StandardCharsets.UTF_8)
+    private var nextId = 1
+
+    fun call(op: String, vararg args: Pair<String, Any?>): JsonValue.Obj {
+        val id = nextId++
+        val request = JsonValue.Obj()
+        request.put("id", jsonNumber(id.toDouble()))
+        request.put("op", jsonString(op))
+        for ((key, value) in args) {
+            request.put(
+                key,
+                when (value) {
+                    null -> JsonValue.Null
+                    is String -> jsonString(value)
+                    is Boolean -> jsonBool(value)
+                    is Number -> jsonNumber(value.toDouble())
+                    is List<*> -> JsonValue.Arr(value.map { jsonString(it.toString()) }.toMutableList())
+                    else -> error("unsupported argument $key")
+                },
+            )
+        }
+        synchronized(writer) {
+            writer.write(request.stringify())
+            writer.write("\n")
+            writer.flush()
+        }
+        while (true) {
+            val line = lines.poll(180, TimeUnit.SECONDS) ?: error("The desktop driver did not answer $op within 180 s.")
+            val parsed = runCatching { parseJson(line) as? JsonValue.Obj }.getOrNull() ?: continue
+            // The server's request log shares stdout; only answers carry an id and ok.
+            if (parsed.double("id")?.toInt() != id || parsed["ok"] == null) continue
+            if (parsed.bool("ok") != true) throw AssertionError("desktop $op failed: ${parsed.string("error")}")
+            return parsed.obj("result") ?: JsonValue.Obj()
+        }
+    }
+
+    override fun close() {
+        runCatching { call("exit") }
+        runCatching { writer.close() }
+        if (!process.waitFor(20, TimeUnit.SECONDS)) process.destroyForcibly()
+    }
+
+    companion object {
+        /** The repository root (holds fanotes/ and fanotes-site/), found from the Gradle working directory. */
+        fun repositoryRoot(): File? {
+            var directory: File? = File(System.getProperty("user.dir")).absoluteFile
+            while (directory != null) {
+                if (File(directory, "fanotes/scripts/cross-client-sync-driver.mjs").isFile && File(directory, "fanotes-site/sync-api.mjs").isFile) return directory
+                directory = directory.parentFile
+            }
+            return null
+        }
+
+        /** Why the driver cannot run here, or null when it can. */
+        fun unavailableReason(): String? {
+            val root = repositoryRoot() ?: return "repository root with fanotes/ not found"
+            if (!File(root, "fanotes/node_modules/vite/package.json").isFile) return "fanotes/node_modules is not installed (npm ci in fanotes/)"
+            val node = runCatching { ProcessBuilder("node", "--version").redirectErrorStream(true).start().let { it.waitFor(20, TimeUnit.SECONDS); it.exitValue() } }.getOrNull()
+            if (node != 0) return "node is not on PATH"
+            return null
+        }
+
+        fun start(): DesktopDriver {
+            val root = repositoryRoot() ?: error("repository root not found")
+            val builder = ProcessBuilder("node", "scripts/cross-client-sync-driver.mjs")
+                .directory(File(root, "fanotes"))
+                .redirectError(ProcessBuilder.Redirect.INHERIT)
+            val process = builder.start()
+            val lines = LinkedBlockingQueue<String>()
+            Thread({
+                BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
+                    while (true) lines.put(reader.readLine() ?: break)
+                }
+            }, "desktop-driver-out").apply { isDaemon = true }.start()
+            while (true) {
+                val line = lines.poll(180, TimeUnit.SECONDS) ?: run {
+                    process.destroyForcibly()
+                    error("The desktop driver did not start within 180 s.")
+                }
+                val parsed = runCatching { parseJson(line) as? JsonValue.Obj }.getOrNull() ?: continue
+                if (parsed.bool("ready") == true) return DesktopDriver(process, parsed.string("origin")!!, lines)
+            }
+        }
+    }
+}
+
+/** A desktop device of the driver, named [name]. */
+class Desktop(private val driver: DesktopDriver, val name: String, platform: String = "linux") {
+    init {
+        driver.call("device", "name" to name, "platform" to platform)
+    }
+
+    fun createAccount(username: String, password: String) = driver.call("createAccount", "device" to name, "username" to username, "password" to password)
+    fun register(email: String, password: String) = driver.call("register", "device" to name, "email" to email, "password" to password)
+    fun login(who: String, password: String) = driver.call("login", "device" to name, "who" to who, "password" to password)
+    fun logout() = driver.call("logout", "device" to name)
+    fun setVaultSync(enabled: Boolean) = driver.call("setVaultSync", "device" to name, "enabled" to enabled)
+    fun state() = driver.call("state", "device" to name)
+
+    /** One cycle; fails the test unless it ends idle. */
+    fun sync(): JsonValue.Obj {
+        val state = driver.call("sync", "device" to name)
+        if (state.string("status") != "idle") throw AssertionError("desktop $name sync ended ${state.string("status")}: ${state.string("error")}\n${log(state)}")
+        return state
+    }
+
+    fun put(path: String, bytes: ByteArray, mtimeMs: Long? = null) {
+        driver.call("write", "device" to name, "path" to path, "base64" to Base64.getEncoder().encodeToString(bytes), "mtimeMs" to mtimeMs)
+    }
+
+    fun put(path: String, text: String) = put(path, text.toByteArray(StandardCharsets.UTF_8))
+    fun bytes(path: String): ByteArray? = driver.call("read", "device" to name, "path" to path).string("base64")?.let { Base64.getDecoder().decode(it) }
+    fun text(path: String): String? = bytes(path)?.toString(StandardCharsets.UTF_8)
+    fun files(): List<String> = driver.call("list", "device" to name).array("files")!!.items.map { (it as JsonValue.Str).value }
+    fun folders(): List<String> = driver.call("folders", "device" to name).array("folders")!!.items.map { (it as JsonValue.Str).value }
+    fun remove(path: String) = driver.call("remove", "device" to name, "path" to path)
+    fun rename(from: String, to: String) = driver.call("rename", "device" to name, "from" to from, "to" to to)
+
+    companion object {
+        fun log(state: JsonValue.Obj) = state.array("log")?.items.orEmpty().joinToString("\n") { (it as? JsonValue.Str)?.value.orEmpty() }
+    }
+}
+
+/**
+ * An Android client exactly as the apps build it: the shared [SyncEngine] over OkHttp, a [DirectoryVault] (Kanti+'s
+ * vault; the tablet's app-private vault is the same class) and the host the apps pass (CompanionGraph.host()).
+ * [platform] is `android` for the tablet app and `android-phone` for Kanti+.
+ */
+class AndroidDevice(origin: String, val name: String, platform: String, root: Path) : AutoCloseable {
+    val vaultDir: Path = Files.createDirectories(root.resolve("vault"))
+    private val stateDir: Path = Files.createDirectories(root.resolve("sync-state"))
+    val vault = DirectoryVault(vaultDir)
+    @Volatile private var secrets: String? = null
+    val engine = SyncEngine(
+        SyncApi(OkHttpSyncTransport(defaultHeaders = { mapOf("Accept-Language" to "de-CH") }), origin),
+        SyncEngineOptions(platform = platform, deviceName = { name }, automatic = { false }),
+    )
+
+    init {
+        engine.attach(object : SyncHost {
+            override suspend fun vaultId(): String = "vault-$name"
+            override suspend fun scan(): List<SyncScanEntry> = vault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }
+            override suspend fun read(path: String): ByteArray = vault.read(path) ?: throw NoSuchElementException(path)
+            override suspend fun write(path: String, bytes: ByteArray, mtimeMs: Long): SyncScanEntry {
+                vault.write(path, bytes)
+                return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
+            }
+            override suspend fun remove(path: String) { vault.delete(path) }
+            override suspend fun readState(vaultId: String): String? = stateDir.resolve("state.json").toFile().takeIf { it.isFile }?.readText()
+            override suspend fun writeState(vaultId: String, json: String?) {
+                val file = stateDir.resolve("state.json").toFile()
+                if (json == null) file.delete() else file.writeText(json)
+            }
+            override suspend fun readSecrets(): String? = secrets
+            override suspend fun writeSecrets(json: String?) { secrets = json }
+        })
+        runBlocking { engine.start() }
+    }
+
+    fun login(who: String, password: String) = runBlocking { engine.login(who, password); settle() }
+    fun register(email: String, password: String) = runBlocking { engine.register(email, password); settle() }
+    fun logout() = runBlocking { engine.logout() }
+
+    /** Lets the cycle a sign-in schedules on its own finish, so it never interleaves with the test's next step. */
+    private suspend fun settle() {
+        withTimeout(120_000) { while (engine.state.value.status == SyncStatus.SYNCING || (engine.state.value.lastSyncAt == null && engine.state.value.error == null && engine.state.value.status != SyncStatus.IDLE)) delay(10) }
+        delay(50)
+        withTimeout(120_000) { while (engine.state.value.status == SyncStatus.SYNCING) delay(10) }
+    }
+
+    /** One cycle; fails the test unless it ends idle. */
+    fun sync(): SyncPublicState = runBlocking {
+        withTimeout(180_000) { engine.syncNow("manual") }
+        val state = engine.state.value
+        if (state.status != SyncStatus.IDLE) throw AssertionError("android $name sync ended ${state.status}: ${state.error}\n${log()}")
+        state
+    }
+
+    fun log() = engine.state.value.log.joinToString("\n") { "${it.level}: ${it.text}" }
+
+    /** The app saves a note (NoteStore / the editors write through the vault, then tell the engine). */
+    fun put(path: String, bytes: ByteArray) {
+        vault.write(path, bytes)
+        engine.notifyLocalChange()
+    }
+
+    fun put(path: String, text: String) = put(path, text.toByteArray(StandardCharsets.UTF_8))
+    fun bytes(path: String): ByteArray? = vault.read(path)
+    fun text(path: String): String? = bytes(path)?.toString(StandardCharsets.UTF_8)
+    fun files(): List<String> = vault.walkFiles().map { it.path }.sorted()
+    fun folders(): List<String> = Files.walk(vaultDir).use { stream ->
+        stream.filter { Files.isDirectory(it) && it != vaultDir }.map { vaultDir.relativize(it).toString().replace('\\', '/') }.sorted().toList()
+    }
+
+    /** The app deletes a note or folder and tells the engine (FaNotesViewModel / Kanti+ file screen). */
+    fun remove(path: String) = runBlocking {
+        vault.delete(path)
+        engine.markDeleted(path)
+    }
+
+    /** The app renames or moves a note or folder. */
+    fun rename(from: String, to: String) = runBlocking {
+        vault.move(from, to)
+        engine.markDeleted(from)
+    }
+
+    override fun close() = engine.close()
+}

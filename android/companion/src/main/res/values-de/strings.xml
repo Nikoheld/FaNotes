@@ -211,6 +211,11 @@
     <string name="edit_event">Termin bearbeiten</string>
     <string name="edit_your_mark">Deine Note bearbeiten</string>
     <string name="email">E-Mail</string>
+    <string name="username_or_email">Benutzername oder E-Mail</string>
+    <string name="notes_of_another_account">Notizen eines anderen Kontos</string>
+    <string name="notes_of_another_account_named">Die Notizen auf diesem Handy wurden zuletzt mit dem Konto „%1$s“ synchronisiert. Bis du sie mit diesem Konto synchronisierst, wird nichts hoch- oder heruntergeladen.</string>
+    <string name="notes_of_another_account_body">Die Notizen auf diesem Handy wurden zuletzt mit einem anderen Konto synchronisiert. Bis du sie mit diesem Konto synchronisierst, wird nichts hoch- oder heruntergeladen.</string>
+    <string name="sync_with_this_account">Mit diesem Konto synchronisieren</string>
     <string name="end_must_be_after_the_start">Das Ende muss nach dem Start liegen.</string>
     <string name="enter_an_average_from_1_6_and_a_positive_weight">Gib einen Schnitt von 1–6 und ein Gewicht grösser als 0 ein.</string>
     <string name="enter_marks_until_you_find_it_higher_is_better">Gib Noten ein, bis du sie triffst. Höher ist besser.</string>

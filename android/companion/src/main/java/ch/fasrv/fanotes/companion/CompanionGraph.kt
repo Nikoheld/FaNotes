@@ -130,6 +130,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -901,6 +903,25 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         }
         configurePushDelivery(context)
         armTamRefresh(context, connections.value.connections.any { it.provider == SchoolProvider.TAM })
+        watchNotesSyncJob()
+    }
+
+    private var notesSyncWatch: kotlinx.coroutines.Job? = null
+
+    /** The periodic notes sync runs while a FaNotes account is signed in (see [NotesSyncWork]). */
+    private fun watchNotesSyncJob() {
+        if (notesSyncWatch != null) return
+        notesSyncWatch = scope.launch {
+            var seenSignedIn = false
+            engine.state.map { it.account != null }.distinctUntilChanged().collect { signedIn ->
+                when (NotesSyncWork.action(signedIn, seenSignedIn)) {
+                    NotesSyncWork.Action.SCHEDULE -> runCatching { NotesSyncWork.schedule(context) }
+                    NotesSyncWork.Action.CANCEL -> runCatching { NotesSyncWork.cancel(context) }
+                    NotesSyncWork.Action.NONE -> Unit
+                }
+                if (signedIn) seenSignedIn = true
+            }
+        }
     }
 
     suspend fun awaitBoot() {

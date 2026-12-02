@@ -34,6 +34,8 @@ import kotlin.math.roundToInt
 
 const val AUTO_INTERVAL_MS = 60_000L
 const val LOCAL_DEBOUNCE_MS = 2_500L
+/** Coming back to the app syncs at once when the last cycle is at least this old; a quick app switch does not. */
+const val RESUME_SYNC_AFTER_MS = 20_000L
 const val OFFLINE_RETRY_MS = 30_000L
 
 /**
@@ -86,6 +88,13 @@ data class SyncPublicState(
     val info: SyncAccountInfo? = null,
     /** A logout or vault switch asked the running cycle to stop; it ends after the file in flight. */
     val stopping: Boolean = false,
+    /**
+     * The notes on this device were last synced with another account (its name, or "" when unknown). Nothing is
+     * uploaded to or downloaded from the account signed in now until the user takes the notes over
+     * ([SyncEngine.adoptForeignVault]), so one person's notes never land in another person's account. Desktop
+     * `SyncPublicState.foreignVault`.
+     */
+    val foreignVault: String? = null,
 )
 
 /** Desktop `syncStatusLabel` for the account card and the status line. */
@@ -140,6 +149,9 @@ interface SyncHost {
      * It is treated like a note open in the editor: not uploaded, not deleted on the server, not written over.
      */
     fun unfinishedWrite(path: String): Boolean = false
+
+    /** Whether the vault stores a file under exactly this name ([ch.fasrv.fanotes.vault.VaultIo.holdsName]). */
+    fun holdsName(path: String): Boolean = true
 }
 
 /**
@@ -216,6 +228,10 @@ private data class EngineState(
     val skipped: MutableList<SyncRemoteEntry> = mutableListOf(),
     /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Null: none (or an older build). */
     var excluded: List<String>? = null,
+    /** See [SyncPublicState.foreignVault]; same field as the desktop's state. Older builds ignore it. */
+    var foreignVault: String? = null,
+    /** The account [foreignVault] names. */
+    var foreignAccountId: String? = null,
 )
 
 private data class Secrets(
@@ -279,6 +295,8 @@ class SyncEngine(
     private var failureStreak = 0
     private var failingSince = 0L
     private var userRequested = false
+    /** When the last cycle ended (any outcome), from [SyncEngineOptions.now]. */
+    @Volatile private var lastCycleAt = 0L
     @Volatile private var phase = "auth"
 
     fun attach(host: SyncHost) {
@@ -311,13 +329,19 @@ class SyncEngine(
         schedule(0)
     }
 
-    /** Stop the automatic timer so a background process does not keep syncing every minute. */
+    /**
+     * Stop the automatic timer so a background process does not keep syncing every minute. A local change that was
+     * still waiting for its debounce (the user left the app right after an edit) is synced now instead of being
+     * dropped until the app is opened again.
+     */
     fun pauseAutomaticSync() {
         autoPaused = true
         cancelTimer()
         timer = null
+        val pendingEdit = debounce?.isActive == true
         debounce?.cancel()
         debounce = null
+        if (pendingEdit && session != null && !memoryPaused && !memoryCooling) scope.launch { syncNowOnEngine("local-change") }
     }
 
     /** The app came to the front: re-arms the timer only if a background job had paused it. */
@@ -325,12 +349,17 @@ class SyncEngine(
         if (autoPaused) resumeAutomaticSync()
     }
 
+    /**
+     * The app came to the front: re-arms the timer and, with automatic sync on, syncs at once when the last cycle is
+     * older than [RESUME_SYNC_AFTER_MS] (changes made on other devices meanwhile show up right away, not a minute later).
+     */
     fun resumeAutomaticSync() {
         autoPaused = false
         scope.launch {
             val retry = memoryPaused || memoryCooling
             if (retry) clearMemoryHold()
-            schedule(if (retry) 0L else options.autoIntervalMs)
+            val due = options.automatic() && session != null && !cycleLock.isLocked && options.now() - lastCycleAt >= RESUME_SYNC_AFTER_MS
+            schedule(if (retry || due) 0L else options.autoIntervalMs)
         }
     }
 
@@ -341,7 +370,7 @@ class SyncEngine(
         val active = session
         if (active != null) {
             engineState = parseState(current.readState(vaultId!!), active.accountId)
-            publish(state.value.copy(vaultId = vaultId, lastSyncAt = engineState?.lastSyncAt, trackedFiles = engineState?.files?.size ?: 0, conflicts = engineState?.conflicts?.toList() ?: emptyList()))
+            publish(state.value.copy(vaultId = vaultId, lastSyncAt = engineState?.lastSyncAt, trackedFiles = engineState?.files?.size ?: 0, conflicts = engineState?.conflicts?.toList() ?: emptyList(), foreignVault = engineState?.foreignVault))
             schedule(0)
         } else {
             publish(state.value.copy(vaultId = vaultId))
@@ -359,8 +388,11 @@ class SyncEngine(
 
     /** The editor cleared this note on purpose. A blank file is not uploaded without it. */
     fun markCleared(path: String) {
-        cleared += path
+        synchronized(cleared) { cleared += path }
     }
+
+    /** Whether [markCleared] was called for [path] and its blank file is not uploaded yet. */
+    fun markedCleared(path: String): Boolean = synchronized(cleared) { path in cleared }
 
     /** The user deleted or renamed this path. A missing file is not a delete. */
     suspend fun markDeleted(path: String) {
@@ -388,20 +420,24 @@ class SyncEngine(
     /** Runs one cycle. Overlapping calls collapse into a single follow-up cycle. */
     suspend fun syncNow(reason: String = "manual") = onEngine { syncNowOnEngine(reason) }
 
-    suspend fun login(email: String, password: String) = onEngine {
+    /** [who] is the account's username or e-mail address (an `@` means e-mail), as on the desktop. */
+    suspend fun login(who: String, password: String) = onEngine {
         requireHost()
-        val normalized = email.trim().lowercase()
+        val normalized = who.trim().let { if (it.contains('@')) it.lowercase() else it }
         val kdf = api.prelogin(normalized)
         if (!isValidKdf(kdf)) throw IllegalArgumentException("The server sent unsupported key parameters.")
         val derived = deriveFromPassword(password, kdf)
         val result = api.login(normalized, derived.authKey, deviceInfo().first, deviceInfo().second)
         val secret = unwrapVaultSecret(result.vaultKeyWrap, derived.wrappingKey)
+        // The name the account is shown and signed in with later (password change, account removal): its username
+        // when it has one, as on the desktop, else the address.
+        val label = result.username?.takeIf { it.isNotBlank() } ?: result.email?.takeIf { it.isNotBlank() } ?: normalized
         try {
-            signInWith(Secrets(result.accountId, result.deviceId, result.token, result.expiresAt, normalized, toBase64(secret)))
+            signInWith(Secrets(result.accountId, result.deviceId, result.token, result.expiresAt, label, toBase64(secret)))
         } finally {
             secret.fill(0)
         }
-        log("info", "Signed in as $normalized.")
+        log("info", "Signed in as $label.")
     }
 
     suspend fun register(email: String, password: String) = onEngine {
@@ -596,9 +632,23 @@ class SyncEngine(
 
     private suspend fun runCycle(reason: String, manual: Boolean = isUserReason(reason)) {
         if (session == null || host == null || engineState == null || keys == null || leaving) return
+        val held = engineState?.foreignVault
+        if (held != null) {
+            // Another account's notes: nothing is pulled into them and nothing of them is pushed (see adoptForeignVault).
+            publish(state.value.copy(status = SyncStatus.IDLE, progress = null, pendingLocal = 0, error = null, foreignVault = held))
+            return
+        }
         stopRequested = false
         phase = "auth"
         publish(state.value.copy(status = SyncStatus.SYNCING, error = null, progress = null))
+        try {
+            runCycleBody(reason, manual)
+        } finally {
+            lastCycleAt = options.now()
+        }
+    }
+
+    private suspend fun runCycleBody(reason: String, manual: Boolean) {
         try {
             var conflicts = pull()
             checkStop()
@@ -929,6 +979,9 @@ class SyncEngine(
         if (!acceptsPath(path)) return ApplyResult("skipped", null)
         // A name over 255 bytes cannot be stored here. Only this file waits; the rest of the sync runs.
         if (!fitsNameLimit(path)) throw RemoteEntryUnusable("name", path)
+        // A folder picked through the system file picker renames `a:b.md` to `a_b.md`; that copy would come back as a
+        // new note and multiply every cycle. The note waits on the server, listed in the log, until renamed elsewhere.
+        if (!currentHost.holdsName(path)) throw RemoteEntryUnusable("characters", path)
         diagnostic("sync applyRemote declaredBytes=${meta.size} deepCopyDepth=0")
         requireSyncDocumentBudget(path, meta.size)
         val base = table.files[path]
@@ -1538,6 +1591,7 @@ class SyncEngine(
             "checksum" -> "its checksum did not match"
             "unreadable" -> "it could not be read as a note"
             "name" -> "its name is too long for this device; shorten it on the other device"
+            "characters" -> "its name holds a character this folder cannot store (\" * : < > ? \\ |); rename it on the other device"
             "size" -> "it is too large for this device's memory right now"
             else -> "the server could not provide it"
         }
@@ -1583,20 +1637,54 @@ class SyncEngine(
     private suspend fun signInWith(secrets: Secrets) {
         val current = host
         val id = vaultId ?: current?.vaultId()
+        var former: FormerAccount? = null
         if (current != null && id != null) {
             val kept = current.readState(id)
+            former = formerAccountOf(kept)
             // Signing in again to the account the kept bases belong to (after a session expired) resumes with them:
             // offline edits upload as edits and offline deletes stay deleted (B-16). Another account starts fresh.
-            if (stateAccountId(kept) != secrets.accountId) {
-                if (kept != null && stateAccountId(kept) != null) {
-                    log("warn", "Signed in to another account than before: this device's notes are uploaded to it.")
-                }
-                current.writeState(id, null)
-            }
+            if (stateAccountId(kept) != secrets.accountId) current.writeState(id, null)
         }
         persistSecrets(secrets)
         adoptSecrets(secrets)
+        val table = engineState
+        if (former != null && former.accountId != secrets.accountId && table != null && table.foreignVault == null && vaultHoldsFiles()) {
+            // Notes that synced with another account: nothing goes up (and nothing comes down into them) until the
+            // user says they belong to this account. The desktop holds them the same way (engine.ts signInWith).
+            table.foreignVault = former.label
+            table.foreignAccountId = former.accountId
+            persistState()
+            publish(state.value.copy(foreignVault = former.label))
+            log("warn", foreignVaultMessage(former.label))
+        }
         schedule(0)
+    }
+
+    /** Whether the vault holds anything that would sync. A vault that cannot be listed counts as full. */
+    private suspend fun vaultHoldsFiles(): Boolean {
+        val current = host ?: return false
+        return try {
+            current.scan().any { acceptsPath(it.path) }
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    /**
+     * The user takes the notes on this device over into the account signed in now (they were last synced with
+     * another account, see [SyncPublicState.foreignVault]): the hold ends and they sync with this account.
+     */
+    suspend fun adoptForeignVault() {
+        onEngine {
+            val table = engineState ?: return@onEngine
+            if (table.foreignVault == null) return@onEngine
+            table.foreignVault = null
+            table.foreignAccountId = null
+            persistState()
+            publish(state.value.copy(foreignVault = null))
+            log("info", "Die Notizen auf diesem Gerät gehören jetzt zu diesem Konto und werden synchronisiert.")
+        }
+        syncNow("manual")
     }
 
     private suspend fun adoptSecrets(secrets: Secrets) {
@@ -1617,6 +1705,7 @@ class SyncEngine(
                 conflicts = engineState?.conflicts?.toList() ?: emptyList(),
                 error = null,
                 trackedFiles = engineState?.files?.size ?: 0,
+                foreignVault = engineState?.foreignVault,
             ),
         )
     }
@@ -1625,6 +1714,9 @@ class SyncEngine(
     private suspend fun forgetSession(keepState: Boolean = false) {
         failureStreak = 0
         failingSince = 0L
+        // An account that never took these notes over (the hold was not lifted) leaves them with their owner.
+        val held = engineState?.takeIf { it.foreignVault != null && it.foreignAccountId != null }
+        val former = if (held != null) FormerAccount(held.foreignAccountId!!, held.foreignVault!!) else session?.let { FormerAccount(it.accountId, it.email) }
         session = null
         keys = null
         vaultSecretBase64 = null
@@ -1635,7 +1727,9 @@ class SyncEngine(
         persistSecrets(null)
         val current = host
         val id = vaultId
-        if (current != null && id != null && !keepState) current.writeState(id, null)
+        // The state goes; what stays is which account these notes synced with, so the next sign-in with another
+        // account does not upload them there without asking (the desktop writes the same marker).
+        if (current != null && id != null && !keepState) current.writeState(id, former?.let { encodeSignedOutMarker(it) })
         publish(SyncPublicState(status = SyncStatus.SIGNED_OUT, vaultId = id, log = state.value.log))
     }
 
@@ -1776,6 +1870,7 @@ private fun encodeState(state: EngineState): String {
         "conflicts" to conflicts,
         "pendingDeletes" to JsonValue.Arr(state.pendingDeletes.map { jsonString(it) }.toMutableList()),
         "excluded" to (state.excluded?.let { list -> JsonValue.Arr(list.map { jsonString(it) }.toMutableList()) } ?: ch.fasrv.fanotes.json.jsonNull()),
+        *foreignFields(state),
         "skipped" to JsonValue.Arr(state.skipped.map { entry ->
             jsonObject(
                 "id" to jsonString(entry.id),
@@ -1794,7 +1889,63 @@ private fun encodeState(state: EngineState): String {
 /** The account a stored sync state belongs to; null when there is none or it does not read. */
 private fun stateAccountId(raw: String?): String? {
     if (raw.isNullOrBlank()) return null
-    return runCatching { (parseJson(raw) as? JsonValue.Obj)?.string("accountId") }.getOrNull()
+    return runCatching { (parseJson(raw) as? JsonValue.Obj)?.string("accountId") }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
+private fun foreignFields(state: EngineState): Array<Pair<String, JsonValue>> {
+    val label = state.foreignVault ?: return emptyArray()
+    val account = state.foreignAccountId ?: return emptyArray()
+    return arrayOf("foreignVault" to jsonString(label), "foreignAccountId" to jsonString(account))
+}
+
+private data class FormerAccount(val accountId: String, val label: String)
+
+/**
+ * Which account the notes of this vault synced with last: the marker a sign-out leaves (`signedOutFrom`, desktop
+ * and Android), a held state's [EngineState.foreignAccountId], or a kept state that tracks files.
+ */
+private fun formerAccountOf(raw: String?): FormerAccount? {
+    if (raw.isNullOrBlank()) return null
+    return try {
+        val parsed = parseJson(raw) as? JsonValue.Obj ?: return null
+        val marker = parsed.obj("signedOutFrom")
+        val markerId = marker?.string("accountId")
+        if (!markerId.isNullOrBlank()) return FormerAccount(markerId, marker.string("label").orEmpty().take(200))
+        val heldId = parsed.string("foreignAccountId")
+        if (!heldId.isNullOrBlank()) return FormerAccount(heldId, parsed.string("foreignVault").orEmpty().take(200))
+        val accountId = parsed.string("accountId")
+        if (!accountId.isNullOrBlank() && (parsed.obj("files")?.fields?.isNotEmpty() == true)) FormerAccount(accountId, "") else null
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/** What a sign-out leaves of the state: an empty state that only names the account (desktop `forgetSession`). */
+private fun encodeSignedOutMarker(former: FormerAccount): String = jsonObject(
+    "version" to jsonNumber(1.0),
+    "accountId" to jsonString(""),
+    "cursor" to jsonNumber(0.0),
+    "lastSyncAt" to ch.fasrv.fanotes.json.jsonNull(),
+    "files" to JsonValue.Obj(),
+    "conflicts" to JsonValue.Arr(),
+    "pendingDeletes" to JsonValue.Arr(),
+    "skipped" to JsonValue.Arr(),
+    "signedOutFrom" to jsonObject("accountId" to jsonString(former.accountId), "label" to jsonString(former.label)),
+).stringify()
+
+/** The settings card's explanation of the hold, the desktop's words (SyncSettingsSection.tsx), in German or English. */
+fun foreignVaultNotice(label: String, english: Boolean): String = when {
+    english && label.isNotBlank() -> "The notes on this device were last synced with the account “$label”. Nothing is uploaded or downloaded so they are not copied into this account. Only sync them if they belong to this account."
+    english -> "The notes on this device were last synced with another account. Nothing is uploaded or downloaded so they are not copied into this account. Only sync them if they belong to this account."
+    label.isNotBlank() -> "Die Notizen auf diesem Gerät wurden zuletzt mit dem Konto „$label“ synchronisiert. Nichts wird hoch- oder heruntergeladen, damit sie nicht in dieses Konto kopiert werden. Synchronisiere sie nur, wenn sie in dieses Konto gehören."
+    else -> "Die Notizen auf diesem Gerät wurden zuletzt mit einem anderen Konto synchronisiert. Nichts wird hoch- oder heruntergeladen, damit sie nicht in dieses Konto kopiert werden. Synchronisiere sie nur, wenn sie in dieses Konto gehören."
+}
+
+/** The explanation of the hold in the sync log, word for word the desktop's (engine.ts signInWith). */
+fun foreignVaultMessage(label: String): String = if (label.isNotBlank()) {
+    "Die Notizen auf diesem Gerät wurden zuletzt mit dem Konto „$label“ synchronisiert. Cloud-Sync bleibt aus, bis du ihn für dieses Konto einschaltest."
+} else {
+    "Die Notizen auf diesem Gerät wurden zuletzt mit einem anderen Konto synchronisiert. Cloud-Sync bleibt aus, bis du ihn für dieses Konto einschaltest."
 }
 
 private fun parseState(raw: String?, accountId: String): EngineState {
@@ -1858,6 +2009,8 @@ private fun parseState(raw: String?, accountId: String): EngineState {
             pendingDeletes,
             skipped,
             excluded,
+            parsed.string("foreignAccountId")?.takeIf { it.isNotBlank() }?.let { parsed.string("foreignVault")?.take(200) },
+            parsed.string("foreignAccountId")?.takeIf { it.isNotBlank() && parsed.string("foreignVault") != null }?.take(64),
         )
     } catch (_: Exception) {
         EngineState(accountId, 0, null, linkedMapOf(), mutableListOf())

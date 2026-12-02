@@ -38,6 +38,8 @@ class IoSyncHost(
 
     override fun unfinishedWrite(path: String): Boolean = io().hasUnfinishedWrite(path)
 
+    override fun holdsName(path: String): Boolean = io().holdsName(path)
+
     override suspend fun readState(vaultId: String): String? = stateFile(vaultId).takeIf { it.isFile }?.readText()
 
     override suspend fun writeState(vaultId: String, json: String?) {

@@ -108,6 +108,13 @@ interface VaultIo {
     fun isReadOnly(path: String): Boolean = false
 
     /**
+     * Whether a file can be stored under exactly this path. A provider that changes names it cannot hold (the shared
+     * storage replaces `:` `?` `*` ... with `_`) says no, so sync leaves such a note on the server instead of writing a
+     * renamed copy that would travel back as a new note.
+     */
+    fun holdsName(path: String): Boolean = true
+
+    /**
      * A write of this file was cut off and is not completed yet (see [WriteJournal]): the file may be short. The
      * sync neither uploads it nor writes over it meanwhile. A vault with atomic writes never has one.
      */

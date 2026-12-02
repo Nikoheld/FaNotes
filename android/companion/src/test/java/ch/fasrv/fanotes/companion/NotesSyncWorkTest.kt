@@ -1,0 +1,32 @@
+package ch.fasrv.fanotes.companion
+
+import android.app.Application
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.work.NetworkType
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
+import java.util.concurrent.TimeUnit
+
+/** Kanti+ syncs notes in the background like the tablet app: every 15 minutes with a network, while signed in. */
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34], application = Application::class)
+class NotesSyncWorkTest {
+    @Test
+    fun theJobRunsEveryFifteenMinutesWithANetwork() {
+        val spec = NotesSyncWork.request().workSpec
+        assertEquals(TimeUnit.MINUTES.toMillis(15), spec.intervalDuration)
+        assertEquals(NetworkType.CONNECTED, spec.constraints.requiredNetworkType)
+        assertEquals(NotesSyncWorker::class.java.name, spec.workerClassName)
+    }
+
+    @Test
+    fun signingInSchedulesAndOnlyASignOutSeenHereCancels() {
+        assertEquals(NotesSyncWork.Action.SCHEDULE, NotesSyncWork.action(signedIn = true, seenSignedIn = false))
+        assertEquals(NotesSyncWork.Action.SCHEDULE, NotesSyncWork.action(signedIn = true, seenSignedIn = true))
+        // The process (maybe started by the job itself) has not loaded the session yet: that is no sign-out.
+        assertEquals(NotesSyncWork.Action.NONE, NotesSyncWork.action(signedIn = false, seenSignedIn = false))
+        assertEquals(NotesSyncWork.Action.CANCEL, NotesSyncWork.action(signedIn = false, seenSignedIn = true))
+    }
+}
