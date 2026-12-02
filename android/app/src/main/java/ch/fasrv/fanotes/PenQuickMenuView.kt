@@ -37,6 +37,7 @@ internal class PenQuickMenuView(context: Context) : View(context) {
     private var cy = 0f
     private var hover: QuickMenuHit? = null
     private var opened = false
+    private var backCallback: androidx.activity.OnBackPressedCallback? = null
     private val density = resources.displayMetrics.density
     private val disc = Paint(Paint.ANTI_ALIAS_FLAG)
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -66,6 +67,13 @@ internal class PenQuickMenuView(context: Context) : View(context) {
         cy = clampedY
         hover = null
         opened = true
+        // Predictive back no longer delivers KEYCODE_BACK to views: close through the activity's back dispatcher.
+        (context as? androidx.activity.OnBackPressedDispatcherOwner)?.let { owner ->
+            backCallback?.remove()
+            backCallback = object : androidx.activity.OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() = close()
+            }.also { owner.onBackPressedDispatcher.addCallback(it) }
+        }
         visibility = VISIBLE
         alpha = 0f
         scaleX = 0.92f
@@ -81,6 +89,8 @@ internal class PenQuickMenuView(context: Context) : View(context) {
     fun close() {
         if (!opened) return
         opened = false
+        backCallback?.remove()
+        backCallback = null
         hover = null
         animate().cancel()
         visibility = GONE
@@ -160,6 +170,12 @@ internal class PenQuickMenuView(context: Context) : View(context) {
             }
         }
         return true
+    }
+
+    override fun onDetachedFromWindow() {
+        backCallback?.remove()
+        backCallback = null
+        super.onDetachedFromWindow()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

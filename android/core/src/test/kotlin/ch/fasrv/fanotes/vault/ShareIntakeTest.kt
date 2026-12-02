@@ -97,4 +97,12 @@ class IncomingUriGuardTest {
         kotlin.test.assertFalse(isAcceptableIncomingUri("content", "x@ch.fasrv.fanotes.files", own))
         kotlin.test.assertFalse(isAcceptableIncomingUri("content", null, own))
     }
+
+    @Test
+    fun everyKindHasItsOwnSizeLimitAndTheTotalIsBounded() {
+        assertTrue(incomingMaxBytes(IncomingKind.MARKDOWN) <= 5L * 1024 * 1024)
+        assertTrue(incomingMaxBytes(IncomingKind.IMAGE) < incomingMaxBytes(IncomingKind.PDF))
+        assertTrue(INCOMING_MAX_TOTAL_BYTES < INCOMING_MAX_FILES * INCOMING_MAX_BYTES)
+        assertTrue(INCOMING_MAX_TOTAL_BYTES >= INCOMING_MAX_BYTES)
+    }
 }

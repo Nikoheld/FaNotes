@@ -23,6 +23,9 @@ android {
         fanotesVersionCode.orNull?.let { versionCode = it }
         versionName = fanotesVersion.get()
         check(versionCode!! >= minimumVersionCode) { "versionCode $versionCode is below $minimumVersionCode, the first published FaNotes code." }
+        // Handwriting recognition (ONNX Runtime) and the OneNote tools exist for arm64 only. Listing the other ABIs
+        // would let Play install the app on 32-bit ARM and x86 devices where those features fail (B-23, A-87).
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     // Two builds of the same app (same applicationId, signing key and versionCode):
@@ -106,8 +109,8 @@ android {
         jniLibs {
             // Extract libone2html.so and lib7za.so so the importer can exec them.
             useLegacyPackaging = true
-            // The importer binaries are arm64-v8a only, so the APK already installs on arm64 only. ONNX Runtime
-            // (handwriting recognition) ships the same ABI; the other three would add ~45 MB of unused libraries.
+            // The importer binaries and ONNX Runtime (handwriting recognition) are arm64-v8a only, and defaultConfig
+            // limits the ABIs to arm64-v8a. Libraries that bundle other ABIs are dropped here as well.
             excludes += listOf("**/armeabi-v7a/libonnxruntime*.so", "**/x86/libonnxruntime*.so", "**/x86_64/libonnxruntime*.so")
         }
     }

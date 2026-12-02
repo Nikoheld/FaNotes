@@ -163,4 +163,15 @@ class BugReportTest {
         log.recordPen(BugReportEvent(1_400, "pen", x = 0.5, y = 0.6), 1_400)
         assertEquals(2, log.snapshot(1_400).size)
     }
+
+    @Test
+    fun theReportNamesNoFileOnlyAStableHashOfIt() {
+        val ref = bugReportNoteRef("Schule/Mathe-Pruefung Keller.md")
+        assertEquals(12, ref?.length)
+        assertTrue(ref!!.matches(Regex("[0-9a-f]{12}")))
+        assertEquals(ref, bugReportNoteRef("Schule/Mathe-Pruefung Keller.md"))
+        assertTrue(ref != bugReportNoteRef("Schule/Anderes.md"))
+        assertEquals(null, bugReportNoteRef(null))
+        assertEquals(null, bugReportNoteRef(""))
+    }
 }

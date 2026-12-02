@@ -185,6 +185,16 @@ fun bugReportShadowFavorsDown(frame: BugReportShadowFrame, heightPx: Float): Boo
     return frame.shapeTopPx > panelTop && bottomSpill > topSpill
 }
 
+/**
+ * What a bug report says about the open note: a short one-way hash of its path, never the path itself, so the
+ * report can still show that several events belong to one note without naming a file (B-25).
+ */
+fun bugReportNoteRef(path: String?): String? {
+    if (path.isNullOrEmpty()) return null
+    val digest = java.security.MessageDigest.getInstance("SHA-256").digest(path.toByteArray(Charsets.UTF_8))
+    return digest.take(6).joinToString("") { "%02x".format(it) }
+}
+
 data class BugReportEvent(
     val at: Long,
     val kind: String,

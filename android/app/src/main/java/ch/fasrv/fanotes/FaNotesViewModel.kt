@@ -211,6 +211,17 @@ private const val SPLIT_BUSY_OWNER = "split"
 private const val STATS_FRESH_MS = 60_000L
 
 class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
+    // Registered with the process-wide graph in init and removed in onCleared: a finished screen's ViewModel must not
+    // stay reachable through the sync listener (B-22).
+    private val remoteListener: (List<String>, List<String>) -> Unit = { written, removed ->
+        viewModelScope.launch { remoteFilesApplied(written, removed) }
+    }
+
+    override fun onCleared() {
+        synchronized(graph.remoteListeners) { graph.remoteListeners -= remoteListener }
+        super.onCleared()
+    }
+
     /** Opens a `.story` folder in the writing mode (a WebView with the shared editor). */
     fun openStory(path: String) {
         viewModelScope.launch { saveNow() }
@@ -329,11 +340,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             color = pen.color,
             colorEffect = ch.fasrv.fanotes.ink.normalizeInkEffect(graph.readDesk()["ink-effect"]),
         )
-        synchronized(graph.remoteListeners) {
-            graph.remoteListeners += { written, removed ->
-                viewModelScope.launch { remoteFilesApplied(written, removed) }
-            }
-        }
+        synchronized(graph.remoteListeners) { graph.remoteListeners += remoteListener }
         viewModelScope.launch {
             glyphSamples.value = withContext(Dispatchers.IO) {
                 runCatching { decodeGlyphLibrary(graph.readGlyphLibrary()) }.getOrDefault(emptyList())
@@ -1965,7 +1972,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             message.value = withContext(Dispatchers.IO) {
                 runCatching {
                     val bytes = graph.vault.read(path) ?: error(NOTE_DOWNLOAD_MISSING)
-                    val stream = getApplication<Application>().contentResolver.openOutputStream(uri)
+                    val stream = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
                         ?: error(NOTE_DOWNLOAD_MISSING)
                     stream.use { it.write(bytes) }
                     NOTE_DOWNLOAD_SAVED
@@ -1991,7 +1998,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             message.value = withContext(Dispatchers.IO) {
                 runCatching {
-                    val stream = getApplication<Application>().contentResolver.openOutputStream(uri)
+                    val stream = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
                         ?: error(PDF_EXPORT_FAILED)
                     val metrics = ch.fasrv.fanotes.desk.editorMetrics(effectiveDesk())
                     stream.use {
@@ -2601,15 +2608,26 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     val syncAccountBusy = MutableStateFlow(false)
 
+    /** The last sign-in or registration failure, shown inside the sign-in form; the toast is hidden behind Settings (B-11). */
+    val syncAccountError = MutableStateFlow<String?>(null)
+
+    /** What was typed into the sign-in form survives closing Settings. Cleared after a successful sign-in. */
+    val syncDraftEmail = MutableStateFlow("")
+    val syncDraftPassword = MutableStateFlow("")
+
     fun login(email: String, password: String, register: Boolean) {
         if (syncAccountBusy.value) return
         syncAccountBusy.value = true
+        syncAccountError.value = null
         viewModelScope.launch {
             try {
                 if (register) graph.engine.register(email, password) else graph.engine.login(email, password)
                 message.value = if (register) ch.fasrv.fanotes.sync.SYNC_ACCOUNT_REGISTERED else ch.fasrv.fanotes.sync.SYNC_ACCOUNT_SIGNED_IN
+                syncDraftPassword.value = ""
             } catch (error: Exception) {
-                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, ch.fasrv.fanotes.sync.SYNC_ACCOUNT_FAILED)
+                val text = ch.fasrv.fanotes.desk.userVisibleFailure(error, ch.fasrv.fanotes.sync.SYNC_ACCOUNT_FAILED)
+                syncAccountError.value = text
+                message.value = text
             } finally {
                 syncAccountBusy.value = false
             }
@@ -3219,7 +3237,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             ch.fasrv.fanotes.desk.BugReportEvent(
                 at = now,
                 kind = "pen",
-                noteId = open.value?.path,
+                noteId = ch.fasrv.fanotes.desk.bugReportNoteRef(open.value?.path),
                 x = ch.fasrv.fanotes.desk.compactCoord(x),
                 y = ch.fasrv.fanotes.desk.compactCoord(y),
                 pointerType = "pen",
@@ -3308,7 +3326,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             ch.fasrv.fanotes.desk.BugReportEvent(
                 at = now,
                 kind = kind,
-                noteId = noteId,
+                noteId = ch.fasrv.fanotes.desk.bugReportNoteRef(noteId),
                 tool = tool,
                 version = installedVersion,
                 platform = "android",
@@ -6190,7 +6208,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     aiPreview.value = text
                     aiStatus.value = "Vorschau bereit."
                 }.onFailure { error ->
-                    aiStatus.value = error.message ?: "Die Anfrage ist fehlgeschlagen."
+                    aiStatus.value = ch.fasrv.fanotes.desk.aiErrorText(error, "Die Anfrage ist fehlgeschlagen.")
                 }
             } finally {
                 aiBusy.value = false
@@ -6218,7 +6236,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 aiStatus.value = if (models.isEmpty()) "Keine Modelle gefunden." else "${models.size} Modelle."
             }.onFailure { error ->
                 aiModels.value = emptyList()
-                aiStatus.value = error.message ?: "Die Modellliste ist fehlgeschlagen."
+                aiStatus.value = ch.fasrv.fanotes.desk.aiErrorText(error, "Die Modellliste ist fehlgeschlagen.")
             }
         }
     }

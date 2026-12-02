@@ -21,3 +21,8 @@ internal fun UpdateOfferDialog(model: FaNotesViewModel) = Unit
 @Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun UpdatesSettings(model: FaNotesViewModel, settings: Map<String, String>, modifier: Modifier) = Unit
+
+/**
+ * Whether the OneNote importer and the add-on store are offered. The Play build leaves the OneNote tools out (16 KB page size) and never runs add-ons, so both are hidden. (B-24)
+ */
+internal const val DESKTOP_ONLY_TOOLS = false

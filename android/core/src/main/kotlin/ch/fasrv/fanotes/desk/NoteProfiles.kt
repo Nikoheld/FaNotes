@@ -196,6 +196,9 @@ fun firstRunStart(): FirstRunDraft {
 fun firstRunStep(draft: FirstRunDraft, step: Int): FirstRunDraft =
     draft.copy(step = step.coerceIn(0, FIRST_RUN_STEPS.lastIndex))
 
+/** Back inside the welcome flow: the previous step, or null on the first step (the flow is then skipped). */
+fun firstRunBack(draft: FirstRunDraft): FirstRunDraft? = if (draft.step > 0) firstRunStep(draft, draft.step - 1) else null
+
 fun firstRunChooseProfile(draft: FirstRunDraft, profile: String): FirstRunDraft {
     val known = firstRunProfiles().any { it.id == profile }
     val id = if (known) profile else "school"

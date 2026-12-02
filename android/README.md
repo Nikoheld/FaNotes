@@ -78,7 +78,7 @@ The app starts in a private vault on the tablet and creates a welcome note. **Va
 
 ```text
 android/core        Vault codec, ink model, palm policy, sync crypto and engine, Schulnetz parsers
-android/app         Tablet UI, ink surface, storage, OkHttp, foreground sync
+android/app         Tablet UI, ink surface, storage, OkHttp, WorkManager sync
 android/companion   Phone UI: notes, ink, calendar, homework, Schulnetz
 ```
 

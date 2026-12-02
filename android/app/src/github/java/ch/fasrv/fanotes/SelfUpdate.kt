@@ -193,3 +193,8 @@ internal fun UpdatesSettings(model: FaNotesViewModel, settings: Map<String, Stri
         }
     }
 }
+
+/**
+ * Whether the OneNote importer and the add-on store are offered. The sideload build ships the OneNote tools. (B-24)
+ */
+internal const val DESKTOP_ONLY_TOOLS = true

@@ -71,3 +71,29 @@ fun escapeDismisses(layer: EscapeLayer): String? {
     if (layer.focus) return "focus"
     return null
 }
+
+/** What the Android system Back gesture still has to close, beyond the Escape layers. */
+data class BackLayer(
+    val escape: EscapeLayer = EscapeLayer(),
+    val tabsOpen: Boolean = false,
+    val editorMenu: Boolean = false,
+    val canGoBack: Boolean = false,
+)
+
+/**
+ * What system Back closes, most specific first. The dialogs and destinations Escape closes come first, then any other
+ * full-screen destination (Cards, Subject book, Study time, Conflicts), the tab strip, the More panel, a selection,
+ * focus mode and finally the note history. The pen-to-keyboard switch and the sheet reset are Escape-only: Back must
+ * never silently change the input mode. Null means nothing is left to close and the system may leave the app.
+ */
+fun backDismisses(layer: BackLayer): String? {
+    val e = layer.escape
+    escapeDismisses(e.copy(pen = false, sheet = false, focus = false, selection = false))?.let { return it }
+    if (e.destination != "notes") return "destination"
+    if (layer.tabsOpen) return "tabs"
+    if (layer.editorMenu) return "editor-menu"
+    if (e.selection) return "selection"
+    if (e.focus) return "focus"
+    if (layer.canGoBack) return "history-back"
+    return null
+}

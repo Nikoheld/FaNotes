@@ -30,9 +30,7 @@ const argument = (name) => {
 export const REVIEWED_PERMISSIONS = Object.freeze({
   'android.permission.INTERNET': 'Account login and end-to-end encrypted sync with fanotes.fasrv.ch; on-demand handwriting model download.',
   'android.permission.ACCESS_NETWORK_STATE': 'Sync waits while offline and resumes when the network returns (also used by WorkManager).',
-  'android.permission.POST_NOTIFICATIONS': 'Calendar and homework reminders the user sets, and the ongoing sync notification.',
-  'android.permission.FOREGROUND_SERVICE': 'The sync service runs as a foreground service while signed in.',
-  'android.permission.FOREGROUND_SERVICE_DATA_SYNC': 'Foreground service type dataSync: uploads and downloads the user\'s notes to their account.',
+  'android.permission.POST_NOTIFICATIONS': 'Calendar and homework reminders the user sets.',
   'android.permission.SCHEDULE_EXACT_ALARM': 'User-set calendar and homework reminders at the chosen minute; inexact alarms are used when denied.',
   'android.permission.RECEIVE_BOOT_COMPLETED': 'Re-plans reminders after a reboot (alarms do not survive one) and restarts WorkManager jobs.',
   'android.permission.WAKE_LOCK': 'WorkManager keeps the CPU awake while a background job (reminder planning, handwriting learning) runs.',
