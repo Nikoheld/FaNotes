@@ -395,6 +395,24 @@ fun keepPoseOnSheet(kind: DraftingKind, pose: DraftingPose, sourceWidth: Double,
     return pose.copy(x = mmToNorm(x, sourceWidth), y = mmToNorm(y, sourceHeight))
 }
 
+/** The tool after the sheet grew from [prevWidth] x [prevHeight]: it stays over the same ink, like marks ([keepMarkOnPage]). */
+fun keepPoseOnGrownPage(
+    kind: DraftingKind,
+    pose: DraftingPose,
+    prevWidth: Double,
+    prevHeight: Double,
+    nextWidth: Double,
+    nextHeight: Double,
+    padX: Double,
+    padY: Double,
+): DraftingPose {
+    val moved = pose.copy(
+        x = keepMarkOnPage(pose.x, prevWidth, nextWidth, padX),
+        y = keepMarkOnPage(pose.y, prevHeight, nextHeight, padY),
+    )
+    return keepPoseOnSheet(kind, moved, nextWidth, nextHeight)
+}
+
 fun scaleTicks(lengthMm: Double): List<ScaleTick> {
     val count = floor(lengthMm + 1e-6).toInt()
     return (0..count).map { index ->

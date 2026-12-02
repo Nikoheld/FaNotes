@@ -368,7 +368,8 @@ class SplitEditorView(context: Context) : EditText(context) {
         if ((id == android.R.id.paste || id == android.R.id.pasteAsPlainText) && applyPastedLink(clipboardPlainText(context))) {
             return true
         }
-        return super.onTextContextMenuItem(id)
+        // The note is Markdown: formatting spans of pasted rich text would show but never be saved (A-54).
+        return super.onTextContextMenuItem(if (id == android.R.id.paste) android.R.id.pasteAsPlainText else id)
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -779,7 +780,7 @@ class SplitEditorView(context: Context) : EditText(context) {
     }
 
     private fun applyPastedLink(pasted: String?): Boolean {
-        if (pasted.isNullOrEmpty() || writing) return false
+        if (pasted.isNullOrEmpty() || writing || selectionStart == selectionEnd) return false
         val edit = pasteUrlAsMarkdownLink(text?.toString().orEmpty(), selectionStart, selectionEnd, pasted) ?: return false
         val origin = text?.toString().orEmpty()
         val cursor = selectionEnd.coerceAtLeast(0)

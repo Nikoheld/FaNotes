@@ -6,6 +6,9 @@ import kotlin.math.min
 /** Pages the PDF text search and the thumbnail strip read. The note itself draws every page on demand. */
 const val PDF_NOTE_PAGE_CAP = 40
 
+/** Pages the PDF text search reads (its text is read off the main thread; a longer book is searched up to here). */
+const val PDF_SEARCH_PAGE_CAP = 400
+
 /** Desktop thumbnail sidebar: at most 80 pages, 76px wide, at least 48px tall. */
 const val PDF_THUMB_MAX = 80
 const val PDF_THUMB_WIDTH = 76

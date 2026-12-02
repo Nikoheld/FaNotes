@@ -216,18 +216,17 @@ class MainActivity : ComponentActivity() {
         if (uri == null) return@registerForActivityResult
         val name = documentDisplayName(uri) ?: "Arbeitsblatt"
         val mime = contentResolver.getType(uri).orEmpty()
-        val bytes = model.readUri(uri) ?: return@registerForActivityResult
-        model.importWorksheetFile(name, bytes, mime, sheetIntoCurrent)
+        val intoCurrent = sheetIntoCurrent
+        model.readUriInBackground(uri) { bytes -> model.importWorksheetFile(name, bytes, mime, intoCurrent) }
     }
     private val importGlyph = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        val bytes = model.readUri(uri) ?: return@registerForActivityResult
-        model.importGlyphBytes(bytes)
+        model.readUriInBackground(uri) { bytes -> model.importGlyphBytes(bytes) }
     }
     private val importOneNote = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
-        val bytes = model.readUri(uri) ?: return@registerForActivityResult
-        model.importOneNoteBytes(bytes, documentDisplayName(uri))
+        val name = documentDisplayName(uri)
+        model.readUriInBackground(uri) { bytes -> model.importOneNoteBytes(bytes, name) }
     }
 
     private fun documentDisplayName(uri: Uri): String? {
@@ -508,22 +507,20 @@ class MainActivity : ComponentActivity() {
     private fun importPdfNote(uri: Uri?, folder: String?) {
         if (uri == null) return
         val name = documentDisplayName(uri) ?: "PDF-Notiz.pdf"
-        val bytes = model.readUri(uri) ?: return
-        model.importPdfNote(folder, name, bytes)
+        model.readUriInBackground(uri) { bytes -> model.importPdfNote(folder, name, bytes) }
     }
 
     private fun importBook(uri: Uri?, folder: String) {
         if (uri == null) return
         val name = documentDisplayName(uri) ?: "Buch.pdf"
-        val bytes = model.readUri(uri) ?: return
-        model.importSubjectBook(folder, name, bytes)
+        model.readUriInBackground(uri) { bytes -> model.importSubjectBook(folder, name, bytes) }
     }
 
     private fun import(uri: Uri?, pdf: Boolean) {
         if (uri == null) return
         val name = documentDisplayName(uri) ?: if (pdf) "Document.pdf" else "Image.jpg"
-        val bytes = model.readUri(uri) ?: return
-        model.importBytes(name, bytes, pdf, contentResolver.getType(uri).orEmpty())
+        val mime = contentResolver.getType(uri).orEmpty()
+        model.readUriInBackground(uri) { bytes -> model.importBytes(name, bytes, pdf, mime) }
     }
 
     private fun paintWindowChrome() {

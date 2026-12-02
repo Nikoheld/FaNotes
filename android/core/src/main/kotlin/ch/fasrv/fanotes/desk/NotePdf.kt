@@ -17,6 +17,9 @@ const val PDF_EXPORT_NEEDS_NOTE = "Öffne zuerst eine Notiz."
 const val PDF_EXPORT_SAVED = "PDF gespeichert."
 const val PDF_EXPORT_FAILED = "PDF-Export fehlgeschlagen."
 
+/** Safety bound only (a 2000-page note is ~1.7 km of paper); no real note is cut. */
+const val PDF_EXPORT_MAX_PAGES = 2000
+
 data class PdfPageSlice(val index: Int, val sourceTop: Double, val sourceHeight: Double)
 
 /**
@@ -29,7 +32,7 @@ fun pdfPageSlices(
     pageWidth: Double = PDF_PAGE_WIDTH_PT,
     pageHeight: Double = PDF_PAGE_HEIGHT_PT,
     margin: Double = PDF_PAGE_MARGIN_PT,
-    maxPages: Int = 40,
+    maxPages: Int = PDF_EXPORT_MAX_PAGES,
 ): List<PdfPageSlice> {
     val width = sourceWidth.coerceAtLeast(1.0)
     val height = sourceHeight.coerceAtLeast(1.0)

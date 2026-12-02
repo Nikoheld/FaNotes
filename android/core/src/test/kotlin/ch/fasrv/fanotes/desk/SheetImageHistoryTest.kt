@@ -26,6 +26,16 @@ class SheetImageHistoryTest {
     }
 
     @Test
+    fun aRemovedSheetLeavesNoDeadUndoStep() {
+        val history = SheetImageHistory()
+        history.record(SheetImageHistory.Step("gone", a, b), inkStamp = 4)
+        history.record(SheetImageHistory.Step("kept", a, c), inkStamp = 4)
+        history.purge("gone")
+        assertEquals("kept", history.undo(4)?.worksheetId)
+        assertNull(history.undo(4))
+    }
+
+    @Test
     fun inkChangeBlocksUndoAndRedo() {
         val history = SheetImageHistory()
         history.record(SheetImageHistory.Step("w", a, b), inkStamp = 4)

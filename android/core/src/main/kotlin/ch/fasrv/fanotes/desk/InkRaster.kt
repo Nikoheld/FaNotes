@@ -24,6 +24,19 @@ fun nextCacheScale(cache: Float, displayedPixelsPerPageUnit: Float): Float {
     return cache
 }
 
+/**
+ * The cache scale once the fingers lift. It rises with the zoom ([nextCacheScale]) and falls back to the displayed scale
+ * once the tiles are more than [OVERSAMPLE_LIMIT] times sharper than shown, so zooming out after a deep zoom does not keep
+ * every visible tile at the highest resolution ever seen (hundreds of MB).
+ */
+fun settledCacheScale(cache: Float, displayedPixelsPerPageUnit: Float): Float {
+    val shown = committedRasterScale(displayedPixelsPerPageUnit)
+    if (cache <= 0f || shown > cache) return shown
+    return if (cache > shown * OVERSAMPLE_LIMIT) shown else cache
+}
+
+const val OVERSAMPLE_LIMIT = 2f
+
 /** Bitmap edge in pixels. Not clamped below the displayed tile. */
 fun tileBitmapSide(tilePage: Int, rasterScale: Float): Int {
     val side = ceil(tilePage.toDouble() * rasterScale.toDouble()).toInt()

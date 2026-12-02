@@ -207,3 +207,14 @@ fun roundedDp(radiusDp: Int): Int = when {
 /** A moved picture only needs its own backdrop slice patched when it is a placed image whose placement really changed. */
 fun canPatchSheetPlacement(before: SheetImagePlacement?, after: SheetImagePlacement): Boolean =
     before != null && sheetPlacementChanged(before, after)
+
+/**
+ * [offset] of the page's near edge (px) kept so that at least [margin] px of a page [pageExtent] long stay inside a view
+ * [viewExtent] long, on one axis. An offset already inside the range, or a view too small for the margin, is returned as is.
+ */
+fun clampPanOffset(offset: Float, viewExtent: Float, pageExtent: Float, margin: Float): Float {
+    val low = margin - pageExtent
+    val high = viewExtent - margin
+    if (!offset.isFinite() || low > high) return offset
+    return offset.coerceIn(low, high)
+}

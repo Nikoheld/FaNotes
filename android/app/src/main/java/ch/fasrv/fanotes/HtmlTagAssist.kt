@@ -169,10 +169,8 @@ class HtmlTagAssist(
 
     private fun composing(): Boolean {
         val text = editor.text ?: return false
-        for (span in text.getSpans(0, text.length, Any::class.java)) {
-            if (text.getSpanFlags(span) and Spanned.SPAN_COMPOSING != 0) return true
-        }
-        return false
+        // The composing region is a single known span: one lookup, not a walk over every preview span per keystroke (A-82).
+        return android.view.inputmethod.BaseInputConnection.getComposingSpanStart(text) >= 0
     }
 
     private companion object {

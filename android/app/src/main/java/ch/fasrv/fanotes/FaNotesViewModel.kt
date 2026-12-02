@@ -380,8 +380,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             graph.engine.start()
         }
         viewModelScope.launch {
-            combine(open, markdown) { note, text -> note?.path.orEmpty() to text }
-                .distinctUntilChanged()
+            // Only a changed note or a changed set of picture sources reloads the pictures: typing text decodes nothing (A-29).
+            combine(open, markdown) { note, text -> note to paperImageSourceKey(text) }
+                .distinctUntilChanged { old, new -> old.first === new.first && old.second == new.second }
                 .collect { reloadPaperImages() }
         }
     }
@@ -416,6 +417,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (touches(written, current.path)) openPath(current.path, force = true, replacesChangedFile = true)
     }
+
+    private fun paperImageSourceKey(text: String): List<String> =
+        if (text.isEmpty()) emptyList()
+        else (ch.fasrv.fanotes.text.paperImageSources(text) + ch.fasrv.fanotes.study.studyImageRefs(text)).distinct()
 
     private fun reloadPaperImages() {
         val ticket = ++paperImageTicket
@@ -862,10 +867,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         pdfSearchJob = viewModelScope.launch {
             pdfSearchBusy.value = true
             kotlinx.coroutines.delay(180)
-            val snapshot = withContext(Dispatchers.IO) { pdfTextSnapshot(note.path, ch.fasrv.fanotes.desk.PDF_NOTE_PAGE_CAP) }
+            val snapshot = withContext(Dispatchers.IO) { pdfTextSnapshot(note.path, ch.fasrv.fanotes.desk.PDF_SEARCH_PAGE_CAP) }
             if (pdfSearchQuery.value.trim() != query.trim()) return@launch
-            explainPdfSearch(note.path, snapshot?.let { ch.fasrv.fanotes.study.pdfTextProblem(it, ch.fasrv.fanotes.desk.PDF_NOTE_PAGE_CAP) } ?: ch.fasrv.fanotes.study.PdfTextProblem.UNREADABLE)
-            val pages = snapshot?.let { ch.fasrv.fanotes.study.searchPageTexts(it, ch.fasrv.fanotes.desk.PDF_NOTE_PAGE_CAP) }.orEmpty()
+            explainPdfSearch(note.path, snapshot?.let { ch.fasrv.fanotes.study.pdfTextProblem(it, ch.fasrv.fanotes.desk.PDF_SEARCH_PAGE_CAP) } ?: ch.fasrv.fanotes.study.PdfTextProblem.UNREADABLE)
+            val pages = snapshot?.let { ch.fasrv.fanotes.study.searchPageTexts(it, ch.fasrv.fanotes.desk.PDF_SEARCH_PAGE_CAP) }.orEmpty()
             val hits = ch.fasrv.fanotes.desk.searchPdfPages(pages, query)
             pdfSearchHits.value = hits
             pdfSearchIndex.value = 0
@@ -2525,6 +2530,34 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Reads a picked document on the IO thread (a slow provider must not freeze the UI) with a size cap and hands the bytes
+     * to [onBytes] on the main thread. A file over [IMPORT_MAX_BYTES], a refusing provider or low memory gives a notice.
+     */
+    fun readUriInBackground(uri: Uri, onBytes: (ByteArray) -> Unit) {
+        viewModelScope.launch {
+            var tooLarge = false
+            val bytes = withContext(Dispatchers.IO) {
+                try {
+                    readUriCapped(uri, IMPORT_MAX_BYTES)
+                } catch (_: StudyImageTooLarge) {
+                    tooLarge = true
+                    null
+                } catch (_: OutOfMemoryError) {
+                    tooLarge = true
+                    null
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            when {
+                bytes != null -> onBytes(bytes)
+                tooLarge -> message.value = "Die Datei ist zu gross (höchstens ${IMPORT_MAX_BYTES / (1024 * 1024)} MB)."
+                else -> reportFileFailure()
+            }
+        }
+    }
+
     /** The bytes behind a picked document, or null (with a notice) when the provider refuses, vanished or ran dry. */
     fun readUri(uri: Uri): ByteArray? = try {
         getApplication<Application>().contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -2959,6 +2992,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (current.path != note.path || id !in current.worksheets) return@launch
                 val next = ch.fasrv.fanotes.famd.detachWorksheet(markdown.value, id)
                 markdown.value = next
+                sheetImageHistory().purge(id)
                 val updated = current.copy(markdown = next, worksheets = ch.fasrv.fanotes.famd.worksheetIdsFromMarkdown(next))
                 open.value = updated
                 // Mark the note and detach before the IO suspends, so a note switch cannot separate them.
@@ -3150,12 +3184,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 openBookPdf(descriptor, record.bookPath).use { renderer ->
                     if (renderer.pageCount == 0) return null
                     val index = (record.lastPage - 1).coerceIn(0, renderer.pageCount - 1)
-                    val page = renderer.openPage(index)
-                    val width = 900
-                    val height = (width * page.height.toFloat() / page.width.toFloat()).toInt().coerceAtLeast(1)
-                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                    page.render(bitmap, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    page.close()
+                    val bitmap = renderer.openPage(index).use { page ->
+                        val width = 900
+                        val height = (width * page.height.toFloat() / page.width.toFloat()).toInt().coerceAtLeast(1)
+                        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+                            it.eraseColor(android.graphics.Color.WHITE)
+                            try {
+                                page.render(it, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            } catch (error: Throwable) {
+                                it.recycle()
+                                throw error
+                            }
+                        }
+                    }
                     BookPaneState(record.bookPath, record.subjectPath, index + 1, renderer.pageCount, bitmap, record.bookPath.substringAfterLast('/'))
                 }
                 } catch (error: Exception) {
@@ -3760,7 +3801,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (kind == "pdf" || source.endsWith(".pdf", true)) {
                 slices += renderWorksheetPdf(id, title, bytes)
             } else {
-                val bitmap = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: continue
+                val bitmap = SampledImage.decode(bytes) ?: continue
                 slices += BackdropSlice(
                     topPagePx = 0f,
                     heightPagePx = bitmap.height.toFloat(),
@@ -3789,9 +3830,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     for (index in 0 until count) {
                         val page = renderer.openPage(index)
                         try {
-                            val width = 1200
-                            val height = (width * (page.height.toFloat() / page.width.toFloat().coerceAtLeast(1f))).toInt().coerceAtLeast(1)
-                            val bitmap = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+                            val (width, height) = ch.fasrv.fanotes.desk.worksheetPdfPageSize(page.width, page.height, count)
+                            val bitmap = try {
+                                android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+                            } catch (_: OutOfMemoryError) {
+                                break
+                            }
+                            android.graphics.Canvas(bitmap).drawColor(android.graphics.Color.WHITE)
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                             built += BackdropSlice(
                                 topPagePx = 0f,
@@ -3810,6 +3855,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
             built
         } catch (_: Exception) {
+            built.forEach { it.bitmap?.recycle() }
+            emptyList()
+        } catch (_: OutOfMemoryError) {
             built.forEach { it.bitmap?.recycle() }
             emptyList()
         } finally {
@@ -4386,6 +4434,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Reads a picked image off the main thread, shrinks it to the note's budget and adds it to [page]. */
     private val STUDY_IMAGE_INPUT_MAX_BYTES = 40 * 1024 * 1024
+    private val IMPORT_MAX_BYTES = 160 * 1024 * 1024
 
     fun importStudyImage(uri: Uri, page: Int, title: String? = null, afterRead: () -> Unit = {}) {
         val resolver = getApplication<Application>().contentResolver

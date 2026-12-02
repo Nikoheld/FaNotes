@@ -135,6 +135,9 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
                     status.value = status.value.copy(full = true)
                     break
                 }
+                // A PDF that crashes the native renderer would be retried at every start: the placeholder goes to the journal
+                // first, and the real entry (appended later, so it wins) replaces it when the extraction survives (A-77).
+                if (source.type == DOC_INDEX_PDF) append(file, docIndexLine(placeholder(source)) + "\n")
                 val made = runCatching { extract(source, sizes[source.path] ?: 0) }.getOrElse { if (it is CancellationException) throw it else emptyList() }
                 val forPath = made.ifEmpty { listOf(placeholder(source)) }
                 for (entry in forPath) {

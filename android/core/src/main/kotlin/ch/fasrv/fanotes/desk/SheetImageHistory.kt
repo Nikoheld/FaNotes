@@ -29,6 +29,12 @@ class SheetImageHistory(private val limit: Int = 50) {
         if (undo.size > limit) undo.removeFirst()
     }
 
+    /** Drops every entry of a worksheet that was removed: its undo would do nothing and use up a press (A-66). */
+    fun purge(worksheetId: String) {
+        undo.removeAll { it.step.worksheetId == worksheetId }
+        redo.removeAll { it.step.worksheetId == worksheetId }
+    }
+
     fun canUndo(inkStamp: Long): Boolean = undo.lastOrNull()?.inkStamp == inkStamp
 
     fun canRedo(inkStamp: Long, inkChanges: Long): Boolean =

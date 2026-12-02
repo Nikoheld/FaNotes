@@ -46,7 +46,7 @@ private val URLS = Regex(
     """https?://[^\s)>]+|www\.[^\s)>]+|[\p{L}\d._%+-]+@[\p{L}\d.-]+\.[\p{L}]{2,}""",
     RegexOption.IGNORE_CASE,
 )
-private val TAGS = Regex("<[^>]+>")
+private val TAGS = Regex("<[^>\\n]+>")
 private val LINK_DEST = Regex("""\]\([^)]*\)""")
 private val DISPLAY_MATH = Regex("""\$\$[\s\S]*?\$\$""")
 private val FENCE = Regex("""^\s*(```|~~~)""")
@@ -498,7 +498,11 @@ fun checkNoteSpelling(
     return checkSpelling(segments, dictionaries, ignored, cursors, acceptedWords, documentLines = parts)
 }
 
+/** Lines longer than this are not scanned for code, formulas and links: those scans are quadratic on a line of stray `<`. */
+const val SPELLING_LINE_SCAN_LIMIT = 4000
+
 fun automaticIgnoredRanges(segment: SpellingSegment): List<SpellingRange> {
+    if (segment.text.length > SPELLING_LINE_SCAN_LIMIT) return emptyList()
     val ranges = ArrayList<SpellingRange>()
     for (pattern in listOf(INLINE_CODE, MATH, URLS, TAGS, LINK_DEST)) {
         for (match in pattern.findAll(segment.text)) {

@@ -113,4 +113,17 @@ class NoteSearchTest {
         val regexHit = searchNoteText("a1 b2", "[a-z]\\d", options = NoteSearchOptions(regexp = true)).last()
         assertEquals("a1 b2", replaceNoteMatch("a1 c2", regexHit, "X", regexp = true).replace("c2", "b2"))
     }
+
+    @Test
+    fun aRunawayRegexpIsStoppedInsteadOfFreezingTheSearch() {
+        // A-52: (a+)+$ on a long run of a's followed by "!" backtracks for hours.
+        val text = "a".repeat(60) + "!"
+        val started = System.nanoTime()
+        val hits = searchNoteText(text, "(a+)+$", options = NoteSearchOptions(regexp = true))
+        val seconds = (System.nanoTime() - started) / 1e9
+        assertTrue(seconds < 10, "took $seconds s")
+        assertTrue(hits.isEmpty())
+        // An ordinary pattern still works after it.
+        assertEquals(1, searchNoteText("x a1 y", "a\\d", options = NoteSearchOptions(regexp = true)).size)
+    }
 }

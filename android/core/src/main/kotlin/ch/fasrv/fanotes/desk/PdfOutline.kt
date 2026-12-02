@@ -504,7 +504,7 @@ internal class PdfObjects(private val data: ByteArray) {
         val inflater = Inflater()
         return try {
             inflater.setInput(input)
-            val out = java.io.ByteArrayOutputStream(input.size * 3)
+            val out = java.io.ByteArrayOutputStream(minOf(input.size.toLong() * 3, 1L shl 20).toInt().coerceAtLeast(32))
             val buffer = ByteArray(64 * 1024)
             while (!inflater.finished()) {
                 val count = inflater.inflate(buffer)
@@ -516,6 +516,8 @@ internal class PdfObjects(private val data: ByteArray) {
             }
             out.toByteArray()
         } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
             null
         } finally {
             inflater.end()

@@ -191,20 +191,53 @@ private fun searchRegexp(
         return emptyList()
     }
     val hits = ArrayList<NoteSearchHit>()
+    val deadline = System.nanoTime() + REGEXP_BUDGET_NANOS
+    try {
+        searchRegexpLines(compiled, content, pattern, limit, options, hits, deadline)
+    } catch (_: RegexpTimeout) {
+        // A pattern that backtracks without end (ReDoS) gives what it found, not a frozen screen (A-52).
+    }
+    return hits
+}
+
+private const val REGEXP_BUDGET_NANOS = 1_500_000_000L
+
+private class RegexpTimeout : RuntimeException(null, null, false, false)
+
+/** Characters of [base] that give up once the deadline has passed, so a runaway match can be stopped from outside. */
+private class DeadlineChars(private val base: String, private val deadline: Long) : CharSequence {
+    private var reads = 0
+    override val length: Int get() = base.length
+    override fun get(index: Int): Char {
+        if (++reads and 0x3ff == 0 && System.nanoTime() > deadline) throw RegexpTimeout()
+        return base[index]
+    }
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = base.substring(startIndex, endIndex)
+    override fun toString(): String = base
+}
+
+private fun searchRegexpLines(
+    compiled: Pattern,
+    content: String,
+    pattern: String,
+    limit: Int,
+    options: NoteSearchOptions,
+    hits: ArrayList<NoteSearchHit>,
+    deadline: Long,
+) {
     if (multilineRegexp.containsMatchIn(pattern)) {
-        collectRegexp(compiled, content, 0, content, limit, options, hits)
-        return hits
+        collectRegexp(compiled, content, 0, content, limit, options, hits, deadline)
+        return
     }
     var lineStart = 0
     while (lineStart <= content.length && hits.size < limit) {
         var lineEnd = lineStart
         while (lineEnd < content.length && content[lineEnd] != '\n' && content[lineEnd] != '\r') lineEnd += 1
-        collectRegexp(compiled, content.substring(lineStart, lineEnd), lineStart, content, limit, options, hits)
+        collectRegexp(compiled, content.substring(lineStart, lineEnd), lineStart, content, limit, options, hits, deadline)
         if (lineEnd >= content.length) break
         lineStart = lineEnd + 1
         if (content[lineEnd] == '\r' && lineStart < content.length && content[lineStart] == '\n') lineStart += 1
     }
-    return hits
 }
 
 private fun collectRegexp(
@@ -215,8 +248,9 @@ private fun collectRegexp(
     limit: Int,
     options: NoteSearchOptions,
     hits: ArrayList<NoteSearchHit>,
+    deadline: Long = Long.MAX_VALUE,
 ) {
-    val matcher = pattern.matcher(region)
+    val matcher = pattern.matcher(DeadlineChars(region, deadline))
     var cursor = 0
     while (cursor <= region.length && hits.size < limit) {
         if (!matcher.find(cursor)) break

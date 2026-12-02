@@ -89,4 +89,15 @@ class DraftingToolsTest {
         assertTrue(kept.x > 0.0)
         assertTrue(kept.x < 1.0)
     }
+
+    @Test
+    fun aToolStaysOverTheSameInkWhenThePageGrows() {
+        // A-33: poses were never remapped when the sheet grew.
+        val pose = DraftingPose(0.5, 0.5, 0.0, radiusMm = 35.0)
+        val grown = keepPoseOnGrownPage(DraftingKind.COMPASS, pose, 900.0, 1273.0, 1200.0, 1273.0, 0.0, 0.0)
+        assertEquals(450.0, grown.x * 1200.0, 1e-6)
+        assertEquals(0.5, grown.y, 1e-9)
+        val padded = keepPoseOnGrownPage(DraftingKind.COMPASS, pose, 900.0, 1273.0, 1100.0, 1273.0, 200.0, 0.0)
+        assertEquals(650.0, padded.x * 1100.0, 1e-6)
+    }
 }

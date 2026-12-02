@@ -191,4 +191,16 @@ class SpellingTest {
         val bloom by lazy { loadBundledSpelling(includeCandidates = false) }
         val full by lazy { loadBundledSpelling(includeCandidates = true) }
     }
+
+    @Test
+    fun aPathologicalLineDoesNotBlockTheIgnoreScan() {
+        // A-81: 300 KB of stray "<" made the tag regex quadratic.
+        val line = "<".repeat(300_000)
+        val started = System.nanoTime()
+        val ranges = automaticIgnoredRanges(SpellingSegment(0, line))
+        assertTrue((System.nanoTime() - started) / 1e9 < 5)
+        assertTrue(ranges.isEmpty())
+        val ordinary = automaticIgnoredRanges(SpellingSegment(0, "see <b>bold</b> and `code`"))
+        assertTrue(ordinary.size >= 3)
+    }
 }
