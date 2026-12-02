@@ -53,6 +53,8 @@ const CHANNELS = Object.freeze({
   writePdfSidePages: 'fanotes:write-pdf-side-pages',
   resolvePdfFrame: 'fanotes:resolve-pdf-frame',
   readNotePageStats: 'fanotes:read-note-page-stats',
+  readAccountStats: 'fanotes:read-account-stats',
+  writeAccountStats: 'fanotes:write-account-stats',
   readNotePaperStyle: 'fanotes:read-note-paper-style',
   setNotePaperStyle: 'fanotes:set-note-paper-style',
   readNoteLinks: 'fanotes:read-note-links',
@@ -109,6 +111,7 @@ const CHANNELS = Object.freeze({
   lmStudioTransform: 'fanotes:lm-studio-transform',
   aiListModels: 'fanotes:ai-list-models',
   aiTransform: 'fanotes:ai-transform',
+  aiAsk: 'fanotes:ai-ask',
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
@@ -168,6 +171,9 @@ const CHANNELS = Object.freeze({
   setFullscreen: 'fanotes:window-fullscreen',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
+  fanoteArchiveWritten: 'fanotes:fanote-archive-written',
+  fanotePreviewRequest: 'fanotes:fanote-preview-request',
+  fanotePreviewResult: 'fanotes:fanote-preview-result',
 })
 
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
@@ -224,6 +230,8 @@ const api = Object.freeze({
   writePdfSidePages: (relativePath, source) => invoke(CHANNELS.writePdfSidePages, relativePath, source),
   resolvePdfFrame: (relativePath, record) => invoke(CHANNELS.resolvePdfFrame, relativePath, record),
   readNotePageStats: (relativePath) => invoke(CHANNELS.readNotePageStats, relativePath),
+  readAccountStats: () => invoke(CHANNELS.readAccountStats),
+  writeAccountStats: (device, text) => invoke(CHANNELS.writeAccountStats, device, text),
   readNotePaperStyle: (relativePath) => invoke(CHANNELS.readNotePaperStyle, relativePath),
   setNotePaperStyle: (relativePath, paperStyle) => invoke(CHANNELS.setNotePaperStyle, relativePath, paperStyle),
   readNoteLinks: (relativePath) => invoke(CHANNELS.readNoteLinks, relativePath),
@@ -290,6 +298,7 @@ const api = Object.freeze({
   lmStudioTransform: (payload) => invoke(CHANNELS.lmStudioTransform, payload),
   aiListModels: (connection) => invoke(CHANNELS.aiListModels, connection),
   aiTransform: (payload) => invoke(CHANNELS.aiTransform, payload),
+  aiAsk: (payload) => invoke(CHANNELS.aiAsk, payload),
   grokBuild: (request) => invoke(CHANNELS.grokBuild, request),
   mcpLocal: (request) => invoke(CHANNELS.mcpLocal, request),
   loadSecureSettings: () => invoke(CHANNELS.loadSecureSettings),
@@ -331,6 +340,20 @@ const api = Object.freeze({
     ipcRenderer.on(CHANNELS.vaultChanged, listener)
     return () => ipcRenderer.removeListener(CHANNELS.vaultChanged, listener)
   },
+  // .fanote notes (docs/FANOTE_FORMAT.md 6, 7): an archive was written (sync should look), and preview renders.
+  onFanoteArchiveWritten: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, change) => callback(change)
+    ipcRenderer.on(CHANNELS.fanoteArchiveWritten, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.fanoteArchiveWritten, listener)
+  },
+  onFanotePreviewRequest: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, request) => callback(request)
+    ipcRenderer.on(CHANNELS.fanotePreviewRequest, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.fanotePreviewRequest, listener)
+  },
+  fanotePreviewResult: (requestId, bytes) => invoke(CHANNELS.fanotePreviewResult, requestId, bytes ?? null),
   onBeforeClose: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = () => callback()

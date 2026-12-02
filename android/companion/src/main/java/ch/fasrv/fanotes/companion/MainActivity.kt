@@ -135,9 +135,11 @@ class MainActivity : ComponentActivity() {
         if (model.notesAccount) model.graph.docSearch.request()
         // Cold start and every return to the foreground: the cached data is already shown; sync behind it.
         model.onForeground()
+        model.resumeAccountStats()
     }
 
     override fun onStop() {
+        model.pauseAccountStats()
         model.graph.inForeground = false
         model.graph.engine.pauseAutomaticSync()
         // Long OCR continues in WorkManager, within Android's background limits.
