@@ -7783,6 +7783,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const handleDraftingKey = useCallback((event: React.KeyboardEvent): boolean => {
     const kind = activeDraftingKindRef.current
     if (!kind || event.ctrlKey || event.metaKey || event.altKey) return false
+    // Letters and arrows typed into a text box, field or input belong to that text, not to the tool.
+    const target = event.target
+    if (target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))) return false
     const pose = draftingPoseOf(kind)
     if (!pose) return false
     const nudges: Record<string, [number, number]> = {
