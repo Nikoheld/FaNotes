@@ -2493,9 +2493,12 @@ const FANOTE_PREVIEW_TIMEOUT_MS = 30_000
 /** True when a PDF note's working copy holds no marks: no ink, text boxes, highlights, body text or side pages. */
 async function fanotePdfIsUnmarked(session) {
   const read = (name) => fsp.readFile(path.join(session.entriesDir, name), 'utf8').catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
-  if (await read('side-pages.famd') !== null) return false
-  const famd = await read('note.famd')
-  if (famd === null) return true
+  return fanotePdfEntriesUnmarked(await read('side-pages.famd'), await read('note.famd'))
+}
+
+function fanotePdfEntriesUnmarked(sidePages, famd) {
+  if (sidePages !== null && sidePages !== undefined) return false
+  if (famd === null || famd === undefined) return true
   const parsed = parseFamd(famd, { unpack: false })
   if (String(parsed.markdown ?? '').trim()) return false
   const payload = parsed.payload
@@ -2512,10 +2515,16 @@ async function requestFanotePreview(root, session, contentHash) {
   if (session.manifest.kind === 'pdf' && await fanotePdfIsUnmarked(session)) {
     return new Uint8Array(await fsp.readFile(path.join(session.entriesDir, 'document.pdf')))
   }
-  if (session.manifest.kind === 'story' || !mainWindow || mainWindow.isDestroyed()) return null
+  if (session.manifest.kind === 'story') return null
   const archiveRelative = toRelativePosix(root, session.archivePath)
   const logicalPath = fanoteLayout.logicalPathFor(archiveRelative, session.manifest.kind, session.manifest.legacyExtension)
   if (!logicalPath) return null
+  return askRendererForPreview({ path: logicalPath, kind: session.manifest.kind, contentHash })
+}
+
+/** One preview render by the renderer (30 s at most); null when it cannot render now. */
+function askRendererForPreview(request) {
+  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve(null)
   fanotePreviewCounter += 1
   const requestId = fanotePreviewCounter
   return new Promise((resolve) => {
@@ -2525,8 +2534,51 @@ async function requestFanotePreview(root, session, contentHash) {
     }, FANOTE_PREVIEW_TIMEOUT_MS)
     timer.unref?.()
     fanotePreviewWaiters.set(requestId, { resolve, timer })
-    mainWindow.webContents.send(IPC.fanotePreviewRequest, { requestId, path: logicalPath, kind: session.manifest.kind, contentHash })
+    mainWindow.webContents.send(IPC.fanotePreviewRequest, { requestId, ...request })
   })
+}
+
+/**
+ * Hooks the conversion (`fanote-convert.cjs`) takes from the mount:
+ * - `renderPreview(family)`: an unmarked PDF note's preview is its document; a text note is rendered headless from
+ *   its legacy file, which still exists while its family is converted; anything else keeps the placeholder;
+ * - `isBusy(legacyPath)`: a note saved in the last 15 s is being edited and is converted in a later batch;
+ * - `releaseSessions(root)`: packs and closes every working copy before archives are converted back.
+ */
+const recentNoteWrites = new Map()
+const NOTE_BUSY_MS = 15_000
+function rememberNoteWrite(relativePath) {
+  recentNoteWrites.set(relativePath, Date.now())
+  if (recentNoteWrites.size > 2000) {
+    for (const [key, at] of recentNoteWrites) if (Date.now() - at > NOTE_BUSY_MS) recentNoteWrites.delete(key)
+  }
+}
+function fanoteConversionHooks() {
+  return {
+    renderPreview: async (family) => {
+      if (family?.root !== currentVaultPath || !(family.entries instanceof Map)) return null
+      const text = (name) => (family.entries.has(name) ? Buffer.from(family.entries.get(name)).toString('utf8') : null)
+      if (family.kind === 'pdf') {
+        return fanotePdfEntriesUnmarked(text('side-pages.famd'), text('note.famd')) ? family.entries.get('document.pdf') ?? null : null
+      }
+      if (family.kind !== 'markdown' || typeof family.logicalPath !== 'string') return null
+      return askRendererForPreview({ path: family.logicalPath, kind: 'markdown', contentHash: '' })
+    },
+    isBusy: async (legacyPath) => {
+      const at = recentNoteWrites.get(legacyPath)
+      return at !== undefined && Date.now() - at < NOTE_BUSY_MS
+    },
+    releaseSessions: async (root) => {
+      if (!fanoteVaultInstance) return
+      await fanoteVaultInstance.release(root, root)
+    },
+  }
+}
+
+/** Packs the open working copy of an archive, if any (file association: before "Inhalt anzeigen" extracts it). */
+async function fanoteFlushArchive(archiveAbsolutePath) {
+  if (!fanoteVaultInstance || !currentVaultPath || typeof archiveAbsolutePath !== 'string') return
+  await fanoteVaultInstance.flush(currentVaultPath, path.resolve(archiveAbsolutePath), 'show-contents')
 }
 
 /** A new text note as `<stem>.fanote` (kind markdown, placeholder preview), returned under its logical path. */
@@ -5559,6 +5611,7 @@ function registerIpcHandlers() {
               : composeMarkdownSave(existingMd, content)
           }
           await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true })
+          rememberNoteWrite(normalizedRelativePath)
           // A failed companion write has to fail the save. The markdown is
           // already on disk; the renderer stays dirty and writes it again.
           // A page-stats save carries ink:null and must leave the companion
