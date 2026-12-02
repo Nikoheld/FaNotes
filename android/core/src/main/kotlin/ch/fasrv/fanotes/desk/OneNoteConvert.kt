@@ -210,8 +210,16 @@ private fun htmlFiles(root: Path): List<Path> {
     }
 }
 
-private fun assertListingSafe(listing: String) {
+/** Largest unpacked size, and most entries, of an OneNote archive (a zip bomb must not fill the cache disk, A-48). */
+internal const val ONE_NOTE_MAX_UNPACKED_BYTES = 1L * 1024 * 1024 * 1024
+internal const val ONE_NOTE_MAX_ENTRIES = 20_000
+
+private val SYMLINK_ATTRIBUTES = Regex("""(^|\s)l[r-][w-][x-][r-][w-][x-][r-][w-][x-]""")
+
+internal fun assertListingSafe(listing: String) {
     val text = listing.replace("\r\n", "\n")
+    var entries = 0
+    var unpacked = 0L
     for (record in text.split("\n\n")) {
         val fields = HashMap<String, String>()
         for (line in record.lineSequence()) {
@@ -224,6 +232,14 @@ private fun assertListingSafe(listing: String) {
         val value = entry.replace('\\', '/')
         if (value.startsWith("/") || value.startsWith("../") || "/../" in value || value == "..") {
             throw OneNoteFailure("Das OneNote-Archiv enthält einen unsicheren Pfad.")
+        }
+        if (!fields["Symbolic Link"].isNullOrBlank() || SYMLINK_ATTRIBUTES.containsMatchIn(fields["Attributes"].orEmpty())) {
+            throw OneNoteFailure("Das OneNote-Archiv enthält einen Verweis auf eine andere Datei.")
+        }
+        entries += 1
+        unpacked += fields["Size"]?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        if (entries > ONE_NOTE_MAX_ENTRIES || unpacked > ONE_NOTE_MAX_UNPACKED_BYTES) {
+            throw OneNoteFailure("Das OneNote-Archiv ist zu gross zum Entpacken.")
         }
     }
 }
@@ -408,3 +424,7 @@ private fun sha256File(path: Path): String {
     }
     return digest.digest().joinToString("") { "%02x".format(it) }
 }
+
+/** Temp data of the OneNote import and its tools that a killed process leaves behind (A-78). */
+fun isStaleImportTemp(name: String, ageMs: Long): Boolean =
+    (name.startsWith("fanotes-onenote-") || name.startsWith("fanotes-tool-")) && ageMs > 60L * 60 * 1000

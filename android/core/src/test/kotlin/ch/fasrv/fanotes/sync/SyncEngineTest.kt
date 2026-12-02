@@ -960,6 +960,29 @@ class SyncEngineTest {
     }
 
     @Test
+    fun aBackgroundJobLoadsTheStoredSessionOnceAndNeverInventsOne() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val first = engine(SyncApi(server), host, "Phone")
+        val restarted = engine(SyncApi(server), host, "Phone")
+        val signedOut = engine(SyncApi(server), MemoryHost("empty"), "Phone")
+        try {
+            first.registerAndSettle("ada@example.com", "correct horse")
+            // A restarted process (WorkManager job without the app screen) finds the session in the host.
+            assertTrue(restarted.startIfNeeded())
+            restarted.pauseAutomaticSync()
+            assertTrue(restarted.startIfNeeded(), "a second call keeps the session")
+            // Without a session the job learns that and can stop itself: nothing is signed in on its own.
+            assertTrue(!signedOut.startIfNeeded())
+            assertEquals(SyncStatus.SIGNED_OUT, signedOut.state.value.status)
+        } finally {
+            signedOut.close()
+            restarted.close()
+            first.close()
+        }
+    }
+
+    @Test
     fun cancellingARunningCycleDoesNotPublishOffline() = runBlocking {
         val server = MemorySyncServer()
         val engine = engine(SyncApi(server), MemoryHost("vault"), "Phone")

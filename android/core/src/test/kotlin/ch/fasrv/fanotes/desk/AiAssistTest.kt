@@ -10,7 +10,7 @@ class AiAssistTest {
     fun thePromptNamesEverySelectedActionAndKeepsTheNoteAsData() {
         val prompt = aiNotePrompt(
             markdown = "Hallo Welt",
-            actions = listOf("spelling", "summary"),
+            actions = listOf("spelling", "summary", "links"),
             instruction = "",
             title = "Algebra",
             relativePath = "Schule/Algebra.md",
@@ -22,6 +22,15 @@ class AiAssistTest {
         assertTrue(prompt.contains("- Mechanik → Schule/Mechanik"))
         assertEquals("# Algebra", unwrapAiMarkdown("```markdown\n# Algebra\n```"))
         assertEquals("Fertig", unwrapAiMarkdown("<think>geheim</think>\nFertig"))
+    }
+
+    @Test
+    fun otherNoteTitlesAndPathsLeaveTheDeviceOnlyForTheLinksAction() {
+        val notes = listOf("Mathe-Pruefung Frau Keller" to "Schule/Mathe-Pruefung.md")
+        val spelling = aiNotePrompt("Text", listOf("spelling"), "", "A", "A.md", notes)
+        assertTrue(!spelling.contains("Mathe-Pruefung") && !spelling.contains("VAULT-NOTIZEN"), spelling)
+        val links = aiNotePrompt("Text", listOf("spelling", "links"), "", "A", "A.md", notes)
+        assertTrue(links.contains("Mathe-Pruefung Frau Keller → Schule/Mathe-Pruefung"))
     }
 
     @Test
@@ -137,5 +146,13 @@ class AiAssistTest {
         assertEquals(AiPanelSize(1230, 620, 12), aiPanelSize(1600, 400))
         assertEquals(AiPanelSize(1230, 850, 12), aiPanelSize(1600, 1200))
         assertEquals(620, AI_PANEL_MIN_HEIGHT_DP)
+    }
+
+    @Test
+    fun theRawCleartextRefusalBecomesAnExplanation() {
+        val raw = java.net.UnknownServiceException("CLEARTEXT communication to 192.168.1.20 not permitted by network security policy")
+        assertEquals(AI_CLEARTEXT_BLOCKED, aiErrorText(raw, "x"))
+        assertEquals("kaputt", aiErrorText(IllegalStateException("kaputt"), "x"))
+        assertEquals("x", aiErrorText(IllegalStateException(), "x"))
     }
 }

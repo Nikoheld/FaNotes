@@ -281,3 +281,9 @@ fun paletteCommandMatches(command: PaletteCommand, query: String): Boolean {
     val haystack = "${command.label} ${command.detail} ${command.group} ${command.keywords}".lowercase(Locale.GERMAN)
     return terms.all { term -> haystack.contains(term) }
 }
+
+/** Commands the Play build cannot run (OneNote import tools are left out, add-ons never run): hidden there (B-24). */
+val DESKTOP_ONLY_COMMAND_IDS: Set<String> = setOf("onenote-import", "addon-store")
+
+fun withoutUnavailableCommands(commands: List<PaletteCommand>, desktopOnlyToolsAvailable: Boolean): List<PaletteCommand> =
+    if (desktopOnlyToolsAvailable) commands else commands.filter { it.id !in DESKTOP_ONLY_COMMAND_IDS }

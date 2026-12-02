@@ -285,15 +285,26 @@ class SyncEngine(
         this.host = LocalIoGuardHost(host)
     }
 
-    suspend fun start() = onEngine {
-        val current = host ?: return@onEngine
+    suspend fun start() = onEngine { startOnEngine() }
+
+    /**
+     * Loads the stored session when this process has none yet: a background job (WorkManager) runs without the
+     * screen that normally starts the engine. A running engine is left alone. Returns whether a session exists.
+     */
+    suspend fun startIfNeeded(): Boolean = onEngine {
+        if (session == null) startOnEngine()
+        session != null
+    }
+
+    private suspend fun startOnEngine() {
+        val current = host ?: return
         disposed = false
         autoPaused = false
         vaultId = current.vaultId()
         val secrets = parseSecrets(current.readSecrets())
         if (secrets == null) {
             publish(state.value.copy(status = SyncStatus.SIGNED_OUT, vaultId = vaultId))
-            return@onEngine
+            return
         }
         adoptSecrets(secrets)
         log("info", "Signed in as ${secrets.email}.")
@@ -307,6 +318,11 @@ class SyncEngine(
         timer = null
         debounce?.cancel()
         debounce = null
+    }
+
+    /** The app came to the front: re-arms the timer only if a background job had paused it. */
+    fun resumeAutomaticSyncIfPaused() {
+        if (autoPaused) resumeAutomaticSync()
     }
 
     fun resumeAutomaticSync() {

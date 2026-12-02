@@ -122,4 +122,18 @@ class NoteStoreTest {
         assertTrue(record.contains(".pdf"))
         assertEquals("lines", note.document.paperStyle)
     }
+
+    @Test
+    fun aFileNamedPdfThatIsNotAPdfIsRefusedAndLeavesNothingBehind() {
+        val root = Files.createTempDirectory("fanotes-notpdf")
+        val io = DirectoryVault(root)
+        val store = NoteStore(io)
+        for (bytes in listOf(ByteArray(0), "fake pdf text".toByteArray(), "%PD".toByteArray())) {
+            val failure = kotlin.test.assertFailsWith<IllegalArgumentException> { store.importUniquePdf("Schule", "fake.pdf", bytes) }
+            assertEquals(NOT_A_PDF_MESSAGE, failure.message)
+        }
+        assertTrue(io.walkFiles().isEmpty(), "no note, no pdf: ${io.walkFiles().map { it.path }}")
+        assertTrue(looksLikePdf("%PDF-1.7\n".toByteArray()))
+        assertTrue(looksLikePdf(ByteArray(300) + "%PDF-1.4".toByteArray()))
+    }
 }

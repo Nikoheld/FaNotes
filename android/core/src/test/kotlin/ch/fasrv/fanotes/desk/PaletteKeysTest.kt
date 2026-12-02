@@ -107,4 +107,14 @@ class PaletteKeysTest {
         assertEquals("Schnell zu einer Notiz springen", opener.detail)
         assertTrue(paletteCommandMatches(opener, "switcher"))
     }
+
+    @Test
+    fun theUnavailableCommandsAreHiddenWhenTheToolsAreMissing() {
+        val all = paletteCommands()
+        assertTrue(all.any { it.id == "onenote-import" } && all.any { it.id == "addon-store" })
+        val play = withoutUnavailableCommands(all, desktopOnlyToolsAvailable = false)
+        assertTrue(play.none { it.id == "onenote-import" || it.id == "addon-store" })
+        assertEquals(all.size - 2, play.size)
+        assertEquals(all, withoutUnavailableCommands(all, desktopOnlyToolsAvailable = true))
+    }
 }

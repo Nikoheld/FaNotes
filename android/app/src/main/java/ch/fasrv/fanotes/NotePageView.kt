@@ -1712,7 +1712,16 @@ class NotePageView(context: Context) : FrameLayout(context) {
         )
     }
 
+    /** The note whose view is shown now; written out when the window goes away so a killed process keeps the view (A-70). */
+    private var cameraPath = ""
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility != VISIBLE) rememberCamera(cameraPath)
+    }
+
     fun restoreCamera(path: String, proportional: Boolean) {
+        cameraPath = path
         val entry = onRecallCamera(path) ?: return
         ink.restoreCamera(entry.zoom, entry.rotation, entry.centreX, entry.centreY, entry.pageWidth, proportional)
         val anchor = entry.anchor ?: return
@@ -1900,7 +1909,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
         latestStyle = style
         applyPenTool(tool, style)
         ink.fingerDraws = fingerDraws
-        ink.editorFontPx = metrics.fontSizePx.toFloat()
+        // The size is a CSS-like px value; the system font size setting scales it (A-55).
+        ink.editorFontPx = metrics.fontSizePx * context.resources.configuration.fontScale
         ink.editorLineHeight = metrics.lineHeight.toFloat()
         ink.contentWidthPx = metrics.contentWidthPx.toFloat()
         ink.readableLineLength = metrics.readableLineLength

@@ -91,11 +91,17 @@ fun ReminderSettingsCard(model: FaNotesViewModel, modifier: Modifier = Modifier)
                 onCheckedChange = { on ->
                     if (!on) {
                         scheduler.update { it.copy(enabled = false) }
-                    } else if (readiness.access == NotificationAccess.CAN_ASK && Build.VERSION.SDK_INT >= 33) {
-                        scheduler.markPermissionAsked()
-                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        scheduler.update { it.copy(enabled = true) }
+                    } else when (ch.fasrv.fanotes.desk.reminderSwitchAction(Build.VERSION.SDK_INT, readiness.access)) {
+                        ch.fasrv.fanotes.desk.ReminderSwitchAction.ASK_PERMISSION -> {
+                            scheduler.markPermissionAsked()
+                            permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        // Denied for good: the switch stays off until the user allows notifications in the system settings.
+                        ch.fasrv.fanotes.desk.ReminderSwitchAction.OPEN_SETTINGS -> {
+                            model.message.value = "Erlaube Benachrichtigungen in den Systemeinstellungen, dann schalte die Erinnerungen ein."
+                            openNotificationSettings(context)
+                        }
+                        ch.fasrv.fanotes.desk.ReminderSwitchAction.ENABLE -> scheduler.update { it.copy(enabled = true) }
                     }
                 },
             )

@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
-import ch.fasrv.fanotes.vault.INCOMING_MAX_BYTES
 import ch.fasrv.fanotes.vault.INCOMING_MAX_FILES
 import java.io.File
 import java.util.UUID
@@ -28,7 +27,12 @@ class ShareIntakeActivity : Activity() {
         Thread({
             val handoff = runCatching { copyIncoming(source) }.getOrNull()
             runOnUiThread {
-                if (handoff != null) deliver(handoff)
+                if (handoff != null) {
+                    deliver(handoff)
+                } else {
+                    // Nothing could be read (no grant, a provider error): say so instead of closing without a word (A-57).
+                    android.widget.Toast.makeText(applicationContext, ch.fasrv.fanotes.desk.ChromeText.ui(SHARE_UNREADABLE), android.widget.Toast.LENGTH_LONG).show()
+                }
                 finish()
             }
         }, "fanotes-share-intake").start()
@@ -72,12 +76,18 @@ class ShareIntakeActivity : Activity() {
         val paths = ArrayList<String>()
         val names = ArrayList<String>()
         val mimes = ArrayList<String>()
+        var copied = 0L
         for (uri in uris) {
             val name = displayName(uri)
             val mime = contentResolver.getType(uri) ?: source.type.orEmpty()
             val copy = File(folder, UUID.randomUUID().toString())
-            val ok = runCatching { copyCapped(uri, copy) }.getOrDefault(false)
-            if (!ok) copy.delete()
+            // Per-kind and per-share limits keep a big share from exhausting the heap on import (A-41).
+            val limit = minOf(
+                ch.fasrv.fanotes.vault.incomingMaxBytes(ch.fasrv.fanotes.vault.incomingKind(name, mime)),
+                ch.fasrv.fanotes.vault.INCOMING_MAX_TOTAL_BYTES - copied,
+            )
+            val ok = runCatching { copyCapped(uri, copy, limit) }.getOrDefault(false)
+            if (ok) copied += copy.length() else copy.delete()
             // An empty path marks a file that was too large or unreadable; the summary counts it.
             paths += if (ok) copy.path else ""
             names += name.orEmpty()
@@ -96,7 +106,8 @@ class ShareIntakeActivity : Activity() {
         }
     }
 
-    private fun copyCapped(uri: Uri, target: File): Boolean {
+    private fun copyCapped(uri: Uri, target: File, limit: Long): Boolean {
+        if (limit <= 0) return false
         val input = contentResolver.openInputStream(uri) ?: return false
         input.use { stream ->
             target.outputStream().use { out ->
@@ -106,7 +117,7 @@ class ShareIntakeActivity : Activity() {
                     val read = stream.read(buffer)
                     if (read < 0) break
                     total += read
-                    if (total > INCOMING_MAX_BYTES) return false
+                    if (total > limit) return false
                     out.write(buffer, 0, read)
                 }
             }
@@ -137,6 +148,7 @@ class ShareIntakeActivity : Activity() {
         const val EXTRA_TEXT = "ch.fasrv.fanotes.extra.SHARED_TEXT"
         const val EXTRA_SUBJECT = "ch.fasrv.fanotes.extra.SHARED_SUBJECT"
         const val INCOMING_DIR = "incoming"
+        const val SHARE_UNREADABLE = "Die geteilte Datei konnte nicht gelesen werden."
         const val SHARED_WHILE_WRITING = "In FaNotes importiert. Die Notiz ist offen, sobald du den Schreibmodus schliesst."
 
         /** A hand-off that arrived with the writing mode open but no editor window; the next one imports it. */

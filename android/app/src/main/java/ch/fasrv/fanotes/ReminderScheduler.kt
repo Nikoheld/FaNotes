@@ -141,6 +141,10 @@ class ReminderScheduler(private val context: Context, private val graph: AppGrap
             return
         }
         val vault = graph.vault
+        // A vault that cannot be listed (folder unmounted, grant gone) reads as "no calendar": keep the alarms already
+        // planned instead of cancelling all of them (B-14).
+        val planVault = prefs.getString("plan-vault", null)
+        if (planVault == graph.vaultId && scheduledIds().isNotEmpty() && runCatching { vault.list("").isEmpty() }.getOrDefault(true)) return
         val calendar = when (val loaded = vault.read(CALENDAR_NOTE_PATH)?.decodeToString()?.let(::loadCalendarMarkdown)) {
             null -> emptyCalendar()
             is NoteMarkdownLoad.Ready -> loaded.document
@@ -157,7 +161,7 @@ class ReminderScheduler(private val context: Context, private val graph: AppGrap
         for (stale in staleReminderIds(scheduledIds(), wanted)) cancel(stale)
         val exact = alarmMode(Build.VERSION.SDK_INT, canScheduleExact()) == AlarmMode.EXACT
         for (reminder in wanted) schedule(reminder, exact)
-        prefs.edit().putStringSet("scheduled", wanted.map { it.id }.toSet()).apply()
+        prefs.edit().putStringSet("scheduled", wanted.map { it.id }.toSet()).putString("plan-vault", graph.vaultId).apply()
         upcoming.value = wanted
     }
 
@@ -246,8 +250,12 @@ class ReminderScheduler(private val context: Context, private val graph: AppGrap
     fun notify(id: String, title: String, text: String, kind: ReminderKind) {
         ensureChannel()
         if (!notificationGranted()) return
+        // CLEAR_TOP delivers the destination to the running main screen (B-13). While the writing mode is open it would
+        // destroy that WebView in the middle of its save (see ShareIntakeActivity.deliver), so the tap then only brings
+        // the task forward and the writing mode stays as it is.
+        val clearTop = if (WritingActivity.openCount > 0) 0 else Intent.FLAG_ACTIVITY_CLEAR_TOP
         val open = Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or clearTop)
             .putExtra(EXTRA_DESTINATION, if (kind == ReminderKind.HOMEWORK) "tasks" else "calendar")
         val content = PendingIntent.getActivity(context, reminderRequestCode("open:$id"), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = NotificationCompat.Builder(context, CHANNEL)
