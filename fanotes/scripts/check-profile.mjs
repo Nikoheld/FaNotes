@@ -633,10 +633,8 @@ try {
     syncState: extra.syncState,
   }))
   const optionRows = (markup) => {
-    const count = Number(markup.match(/Anpassung · (\d+) Optionen/u)?.[1])
-    const rows = markup.match(/class="setting-row(?: [^"]*)?"/gu)?.length ?? 0
-    assert.equal(count, rows, `${initialSectionLabel(markup)} shows ${count} options and ${rows} rows`)
-    return rows
+    assert.doesNotMatch(markup, /Anpassung · /u, `${initialSectionLabel(markup)} still shows the option-count eyebrow`)
+    return markup.match(/class="setting-row(?: [^"]*)?"/gu)?.length ?? 0
   }
   const initialSectionLabel = (markup) => markup.match(/<h2>([^<]+)<\/h2>/u)?.[1] ?? 'settings'
   const html = renderSettingsPage('profile')
@@ -717,11 +715,8 @@ try {
       },
     },
   })
-  const syncOptions = Number(signedInSyncHtml.match(/Anpassung · (\d+) Optionen/u)?.[1])
   const syncRows = signedInSyncHtml.match(/class="setting-row(?: [^"]*)?"/gu)?.length ?? 0
   assert.equal(syncRows, 7, `signed-in sync rendered ${syncRows} rows`)
-  assert.equal(syncOptions, syncRows)
-  assert.equal(syncOptions, 7)
   assert.doesNotMatch(signedInSyncHtml, /settings-mcp-remote/u)
   const settingsLog = [
     `groups ${groups.join('|')}`,
@@ -730,7 +725,6 @@ try {
     'toggle Die öffentliche Aktivitätsübersicht zeigen',
     'visibility setProfileVisibility',
     `desktopSanitize ${restartedProfile.profileOwnerId} ${restartedProfile.profileUsername} ${restartedProfile.profilePublic}`,
-    `syncGrantHeading Anpassung · ${syncOptions} Optionen`,
     `syncGrantRows ${syncRows}`,
   ].join('\n')
   writeScratch('profile-settings.log', `${settingsLog}\nprofile-settings ok\n`)

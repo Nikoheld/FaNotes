@@ -20,7 +20,7 @@ export type VaultStats = {
   recent: StatsFileRow[]
   activity: { cells: HeatCell[]; weeks: Array<{ start: string; edited: number; created: number }>; streak: { current: number; longest: number; activeDays: number }; total: number }
   writing: { wordsInNotes: number; wordsTyped: number; storyWords: number; strokes: number; penMs: number }
-  time: { dwellMs: number; byWeekday: number[]; notesMeasured: number; bySubject: Array<{ name: string; color: string | null; dwellMs: number }> }
+  time: { dwellMs: number; byWeekday: number[]; notesMeasured: number; bySubject: Array<{ name: string; color: string | null; dwellMs: number }>; /** Device files summed (account statistics), null without them. */ devices: number | null }
   cards: { total: number; due: number; reviewed: number; reps: number; lapses: number; correct: number; answered: number; notes: number; retention: number | null }
   school: null | {
     done: number; open: number; overdue: number
@@ -41,5 +41,6 @@ export function aggregateVault(input: {
   history?: Record<string, string[]>
   stories?: Record<string, Record<string, number>>
   homework?: Array<{ title: string; subject: string; dueDate: string | null; dueTime: string | null; done: boolean; kind: string }> | null
+  account?: import('./accountStats').AccountTotals | null
   now?: Date
 }): VaultStats

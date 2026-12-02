@@ -382,6 +382,8 @@ const IPC = Object.freeze({
   writePdfSidePages: 'fanotes:write-pdf-side-pages',
   resolvePdfFrame: 'fanotes:resolve-pdf-frame',
   readNotePageStats: 'fanotes:read-note-page-stats',
+  readAccountStats: 'fanotes:read-account-stats',
+  writeAccountStats: 'fanotes:write-account-stats',
   readNotePaperStyle: 'fanotes:read-note-paper-style',
   setNotePaperStyle: 'fanotes:set-note-paper-style',
   readNoteLinks: 'fanotes:read-note-links',
@@ -437,6 +439,7 @@ const IPC = Object.freeze({
   lmStudioTransform: 'fanotes:lm-studio-transform',
   aiListModels: 'fanotes:ai-list-models',
   aiTransform: 'fanotes:ai-transform',
+  aiAsk: 'fanotes:ai-ask',
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
@@ -2317,6 +2320,10 @@ function invalidateFamdCompanion(famdRelativePath) {
   famdCompanionInflight.delete(famdRelativePath)
 }
 
+/** `.fanotes/stats/<device>.json`: the account statistics of one device (src/lib/accountStats.ts). */
+const ACCOUNT_STATS_NAME = /^[0-9a-z]{6,40}\.json$/u
+const ACCOUNT_STATS_MAX_BYTES = 2_000_000
+
 /** relative .famd path -> { signature: mtime:size, pageStats } for the statistics page. */
 const pageStatsByCompanion = new Map()
 
@@ -3947,6 +3954,10 @@ function validateWorksheetDocument(candidate, expectedId) {
         width: Math.min(1, Math.max(0.08, rawPlacement.width)),
         x: Math.min(1 - Math.min(1, Math.max(0.08, rawPlacement.width)), Math.max(0, rawPlacement.x)),
         y: Math.min(SHEET_IMAGE_MAX_Y, Math.max(0, rawPlacement.y)),
+        // A picture on a PDF note belongs to a page (and maybe the blank page beside it); x, y, width count in
+        // that page's width then (src/lib/pdfSheetImage.ts). Readers that do not know `page` ignore it.
+        ...(Number.isSafeInteger(rawPlacement.page) && rawPlacement.page >= 1 && rawPlacement.page <= 100_000 ? { page: rawPlacement.page } : {}),
+        ...(Number.isSafeInteger(rawPlacement.page) && rawPlacement.side === true ? { side: true } : {}),
       }
     : null
   const aspect = placement && typeof candidate.aspect === 'number' && Number.isFinite(candidate.aspect)
@@ -6059,6 +6070,49 @@ function registerIpcHandlers() {
     return readCompanionInkDocument(loaded, famdRelative, markerId ?? null)
   })
 
+  // Account statistics: one file per device in `.fanotes/stats/` (see src/lib/accountStats.ts). Synced like any vault file.
+  handle(IPC.readAccountStats, async () => {
+    await ensureBootstrap()
+    const root = await assertCurrentVaultRoot()
+    const directory = path.join(await ensureInternalVaultDirectory(root), 'stats')
+    let names = []
+    try {
+      names = await fsp.readdir(directory)
+    } catch (error) {
+      if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return []
+      throw error
+    }
+    const out = []
+    for (const name of names.filter((entry) => ACCOUNT_STATS_NAME.test(entry)).sort().slice(0, 200)) {
+      try {
+        const text = (await readRegularFileNoFollow(path.join(directory, name), ACCOUNT_STATS_MAX_BYTES)).toString('utf8')
+        out.push({ device: name.slice(0, -'.json'.length), text })
+      } catch {
+        // Too big, a link or unreadable: statistics only, the other devices still count.
+      }
+    }
+    return out
+  })
+
+  handle(IPC.writeAccountStats, async (_event, device, text) => {
+    await ensureBootstrap()
+    if (typeof device !== 'string' || !ACCOUNT_STATS_NAME.test(`${device}.json`)) throw new Error('Ungültige Geräte-ID für die Statistik.')
+    if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > ACCOUNT_STATS_MAX_BYTES) throw new Error('Die Statistik ist zu groß.')
+    let parsed = null
+    try { parsed = JSON.parse(text) } catch { parsed = null }
+    if (!parsed || parsed.format !== 'fanotes-account-stats' || parsed.device !== device) throw new Error('Die Statistik ist ungültig.')
+    const root = await assertCurrentVaultRoot()
+    const directory = path.join(await ensureInternalVaultDirectory(root), 'stats')
+    const info = await fsp.lstat(directory).catch((error) => {
+      if (error?.code === 'ENOENT') return null
+      throw error
+    })
+    if (info && (!info.isDirectory() || info.isSymbolicLink())) throw new Error('Der Statistik-Ordner ist unsicher.')
+    if (!info) await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+    await atomicWrite(path.join(directory, `${device}.json`), text, { encoding: 'utf8', mode: 0o600 })
+    return true
+  })
+
   handle(IPC.readNotePageStats, async (_event, relativePath) => {
     await ensureBootstrap()
     if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
@@ -7284,6 +7338,12 @@ function registerIpcHandlers() {
     await ensureBootstrap()
     aiProviderModule ??= require('./ai-provider.cjs')
     return aiProviderModule.transformWithAi(payload)
+  })
+
+  handle(IPC.aiAsk, async (_event, payload) => {
+    await ensureBootstrap()
+    aiProviderModule ??= require('./ai-provider.cjs')
+    return aiProviderModule.askAi(payload)
   })
 
   handle(IPC.grokBuild, async (_event, request) => {

@@ -32,7 +32,7 @@ const ViewLoading = () => <div className="loading"><span className="spinner" /><
 /** Where a new group starts in the sidebar: school, on the way, then the settings at the bottom. */
 const NAV_CLASS: Partial<Record<View, string>> = { timetable: 'nav-group', commute: 'nav-group', settings: 'nav-end' }
 
-const ICONS: Record<View, IconName> = { today: 'today', timetable: 'timetable', grades: 'grades', agenda: 'agenda', absences: 'absences', updates: 'updates', mensa: 'restaurant', commute: 'train', notes: 'note', settings: 'settings', stats: 'grades' }
+const ICONS: Record<View, IconName> = { today: 'navToday', timetable: 'navTimetable', grades: 'navGrades', agenda: 'navAgenda', absences: 'navAbsences', updates: 'navUpdates', mensa: 'navMensa', commute: 'navCommute', notes: 'navNotes', settings: 'navSettings', stats: 'navStats' }
 
 /** The theme as CSS variables on the root, following the system light/dark switch for "system". */
 const useTheme = () => {
@@ -145,7 +145,7 @@ const CommandPalette = ({ onClose }: { onClose: () => void }) => {
           {hits.length ? hits.map((hit, position) => (
             <li key={`${hit.type}:${hit.key}`} role="option" aria-selected={position === index}>
               <button type="button" className={position === index ? 'selected' : ''} onMouseEnter={() => setIndex(position)} onClick={() => open(hit)}>
-                <Icon name={hit.type === 'course' ? 'grades' : hit.type === 'entry' ? (hit.kind === 'exam' ? 'agenda' : 'timetable') : hit.type === 'message' ? 'updates' : ICONS[hit.key as View] || 'right'} size={18} />
+                <Icon name={hit.type === 'course' ? 'navGrades' : hit.type === 'entry' ? (hit.kind === 'exam' ? 'navAgenda' : 'navTimetable') : hit.type === 'message' ? 'navUpdates' : ICONS[hit.key as View] || 'right'} size={18} />
                 <span className="palette-title">{hit.title}</span>
                 <span className="palette-detail">{hit.type === 'entry' ? `${dateLabel(hit.day, language)} ${hit.detail}` : hit.detail}</span>
               </button>
@@ -207,6 +207,50 @@ const Sidebar = () => {
         </span>
         <a href="/about/">{t.aboutKanti}</a>
       </div>
+    </nav>
+  )
+}
+
+/** Phone tab bar: four main destinations plus "More", a sheet with the rest (settings included). */
+const MAIN_TABS: View[] = ['today', 'timetable', 'grades', 'agenda']
+
+const BottomBar = () => {
+  const kanti = useKanti()
+  const { t, route, prefs } = kanti
+  const [open, setOpen] = useState(false)
+  const bar = useRef<HTMLElement>(null)
+  const rest = [...visibleViews(prefs.showMensa).filter((view) => !MAIN_TABS.includes(view)), 'stats' as View]
+  useEffect(() => { setOpen(false) }, [route.view])
+  useEffect(() => {
+    if (!open) return
+    const onDown = (event: Event) => { if (!bar.current?.contains(event.target as Node)) setOpen(false) }
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false) }
+    document.addEventListener('pointerdown', onDown)
+    document.addEventListener('keydown', onKey)
+    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey) }
+  }, [open])
+  const moreActive = rest.includes(route.view)
+  return (
+    <nav className="bottombar" aria-label="Kanti+" ref={bar}>
+      {open ? (
+        <ul className="more-sheet" id="more-sheet">
+          {rest.map((view) => (
+            <li key={view}>
+              <button type="button" className={route.view === view ? 'active' : ''} aria-current={route.view === view ? 'page' : undefined} onClick={() => { setOpen(false); kanti.navigate(view) }}>
+                <Icon name={ICONS[view]} size={20} /><span>{t[view]}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {MAIN_TABS.map((view) => (
+        <button type="button" key={view} className={route.view === view ? 'active' : ''} aria-current={route.view === view ? 'page' : undefined} onClick={() => kanti.navigate(view)} aria-label={t[view]}>
+          <Icon name={ICONS[view]} /><span>{view === 'agenda' ? t.agendaShort : t[view]}</span>
+        </button>
+      ))}
+      <button type="button" className={moreActive || open ? 'active' : ''} aria-current={moreActive ? 'page' : undefined} aria-expanded={open} aria-controls="more-sheet" onClick={() => setOpen(!open)} aria-label={t.more}>
+        <Icon name="navMore" /><span>{t.more}</span>
+      </button>
     </nav>
   )
 }
@@ -306,13 +350,7 @@ export const App = () => {
         </footer>
         </div>
       </main>
-      <nav className="bottombar" aria-label="Kanti+">
-        {visibleViews(false).filter((view) => view !== 'absences' && view !== 'updates').map((view) => (
-          <button type="button" key={view} className={route.view === view ? 'active' : ''} onClick={() => kanti.navigate(view)} aria-label={t[view]}>
-            <Icon name={ICONS[view]} /><span>{t[view]}</span>
-          </button>
-        ))}
-      </nav>
+      <BottomBar />
       {palette ? <CommandPalette onClose={() => setPalette(false)} /> : null}
       {help ? <ShortcutHelp onClose={() => setHelp(false)} /> : null}
     </div>

@@ -126,6 +126,8 @@ const top = (list, limit, by) => [...list].sort(by).slice(0, limit)
  * @param input.history     path -> ISO timestamps of note-history snapshots
  * @param input.stories     path -> { 'YYYY-MM-DD': words written that day } (summed over devices)
  * @param input.homework    HomeworkTask[] | null
+ * @param input.account     AccountTotals | null: time, typing, pen and opened notes summed over the devices of the
+ *                          account (`accountStats.ts`). When given it replaces the per-note page statistics.
  * @param input.now         Date
  */
 export const aggregateVault = (input) => {
@@ -175,7 +177,7 @@ export const aggregateVault = (input) => {
         cards.answered += Number.isFinite(fact.cards.answered) ? fact.cards.answered : fact.cards.reps + fact.cards.lapses
         cards.notes += 1
       }
-      const stats = fact.stats
+      const stats = input.account ? null : fact.stats
       if (stats) {
         writing.wordsTyped += stats.wordsTyped || 0
         writing.strokes += stats.strokes || 0
@@ -193,6 +195,36 @@ export const aggregateVault = (input) => {
       const day = keyOfTime(stamp)
       if (day && day !== keyOfTime(file.mtime)) bump(day, 'edited')
     }
+  }
+  const account = input.account ?? null
+  if (account) {
+    // Recorded on every device of the account (or this device only), summed: see accountStats.ts.
+    writing.wordsTyped = account.wordsTyped
+    writing.strokes = account.strokes
+    writing.penMs = account.penMs
+    time.dwellMs = account.dwellMs
+    time.byWeekday = account.byWeekday.slice(0, 7)
+    const subjectOfFile = new Map(files.map((file) => [file.path, file.subject]))
+    const addSubjectTime = (name, ms) => {
+      if (!(ms > 0)) return
+      const subject = subjects.get(name)
+      if (subject) subject.dwellMs += ms
+      else time.bySubject.set(name, (time.bySubject.get(name) ?? 0) + ms)
+    }
+    for (const [path, counters] of Object.entries(account.notes ?? {})) {
+      if (!(counters.t > 0)) continue
+      time.notesMeasured += 1
+      // A note that is gone (deleted, or renamed where no device recorded it) still counts for its folder.
+      const top = path.indexOf('/') > 0 ? path.slice(0, path.indexOf('/')) : NO_SUBJECT
+      addSubjectTime(subjectOfFile.get(path) ?? top, counters.t)
+    }
+    for (const [name, counters] of Object.entries(account.other ?? {})) {
+      if (!(counters.t > 0)) continue
+      time.notesMeasured += 1
+      addSubjectTime(name, counters.t)
+    }
+    for (const [day, notes] of Object.entries(account.opensByDay ?? {})) if (notes > 0) bump(day, 'opened', notes)
+    for (const day of account.activeDays ?? []) activeDays.add(day)
   }
   for (const [, perDay] of Object.entries(input.stories ?? {})) {
     for (const [day, words] of Object.entries(perDay)) {
@@ -272,7 +304,14 @@ export const aggregateVault = (input) => {
     recent: top(sized.filter((file) => file.mtime), 8, (a, b) => b.mtime - a.mtime).map(slim),
     activity: { cells, weeks, streak: streaks(activeDays, now), total: cells.reduce((sum, cell) => sum + cell.count, 0) },
     writing,
-    time: { dwellMs: time.dwellMs, byWeekday: time.byWeekday, notesMeasured: time.notesMeasured, bySubject: subjectRows.filter((row) => row.dwellMs > 0).sort((a, b) => b.dwellMs - a.dwellMs).slice(0, 6).map((row) => ({ name: row.name, color: row.color, dwellMs: row.dwellMs })) },
+    time: {
+      dwellMs: time.dwellMs,
+      byWeekday: time.byWeekday,
+      notesMeasured: time.notesMeasured,
+      bySubject: [...subjectRows.filter((row) => row.dwellMs > 0), ...[...time.bySubject].map(([name, dwellMs]) => ({ name, color: null, dwellMs }))]
+        .sort((a, b) => b.dwellMs - a.dwellMs || a.name.localeCompare(b.name, 'de')).slice(0, 6).map((row) => ({ name: row.name, color: row.color, dwellMs: row.dwellMs })),
+      devices: account ? account.devices : null,
+    },
     cards: { ...cards, retention: cards.answered > 0 ? Math.min(1, cards.correct / cards.answered) : null },
     school,
   }

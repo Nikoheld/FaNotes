@@ -1635,6 +1635,16 @@
     <string name="removed_grades">Entfernte Noten</string>
     <string name="removed_grades_help">Schulnetz führt diese Noten nicht mehr. Sie zählen in keinem Schnitt.</string>
     <string name="grade_removed_on">Entfernt am %1$s</string>
+    <string name="stats_study_time">Lernzeit in Notizen</string>
+    <string name="stats_all_devices">Alle Geräte</string>
+    <string name="stats_this_device">Dieses Gerät</string>
+    <string name="stats_time_total">Zeit in Notizen</string>
+    <string name="stats_time_none">Die Zeit wird pro Notiz mitgezählt, sobald du Notizen öffnest. Sie wird mit deinem FaNotes-Konto synchronisiert.</string>
+    <string name="stats_inbox">Eingang</string>
+    <plurals name="stats_synced_devices">
+        <item quantity="one">Mit deinem Konto synchronisiert · %d Gerät</item>
+        <item quantity="other">Mit deinem Konto synchronisiert · %d Geräte</item>
+    </plurals>
     <string name="stats_title">Statistik</string>
     <string name="stats_subtitle">Ausfälle, Korrekturdauer und Tests, die auf eine Note warten</string>
     <string name="stats_cancellations">Ausfälle</string>
