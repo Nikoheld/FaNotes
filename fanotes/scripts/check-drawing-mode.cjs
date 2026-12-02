@@ -111,7 +111,7 @@ const safeguards = [
   ['inkWindowGuardHit(', 'Tintenfenster folgt Scroll und Stiftkante im selben Ereignis'],
   ['const shiftInkWindowBitmap', 'Fensterwechsel kopiert die Bitmap statt alles neu zu malen'],
   ['const handleWheel = useCallback', 'Strg/Alt-Mausrad für Zoom und Rotation'],
-  ["inkMoreRow(RotateCcw, 'Zoom und Drehung zurücksetzen'", 'Toolbar-Steuerung für Zoom und Drehung (Menü „…“)'],
+  ["aria-label=\"Blattansicht\"", 'Toolbar-Steuerung für Zoom und Drehung'],
   ['// Use layout size (offset*), not getBoundingClientRect: CSS zoom/rotation of the', 'Bitmap-Größe unabhängig vom Ansichtszoom'],
   ['WRITE_SLACK_HEIGHT', 'Papier wächst nur mit Tinte plus Absatz-Puffer, nicht durch Scrollen'],
   ['growPageFromMark', 'Wachstumsschwelle kommt aus dem OneNote-Canvas-Helper'],

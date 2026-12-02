@@ -19,7 +19,6 @@ import {
   Hand,
   Lasso,
   MoreHorizontal,
-  RotateCcw,
   LoaderCircle,
   ListChecks,
   ListCollapse,
@@ -11333,7 +11332,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             {sectionsEnabled && inkMode === 'writing' && inkMoreRow(ListTree, 'Unterabschnitt', 'Unterabschnitt in den Abschnitt einfügen · die Breite am rechten Rand ziehen, der Text bleibt stehen', sectionPlacing === 'subsection', () => beginBandPlacement('subsection'))}
             <div className="ftb-rawrows">{mergeActions(false)}</div>
           </>}
-          {inkMoreRow(RotateCcw, 'Zoom und Drehung zurücksetzen', 'Zoom und Drehung zurücksetzen (Strg+0 · Esc)', false, resetView, viewZoom === 1 && viewRotation === 0 && viewPan.x === 0 && viewPan.y === 0, { kbd: 'Strg+0' })}
           <label className="ftb-field">
             <span>Papierart</span>
             <select value={paperStyle} title={paperLabel[paperStyle]} onChange={(event) => changePaper(event.target.value as PaperStyle)}>
@@ -11359,6 +11357,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           )}
           {inline && inkMode === 'writing' && knownTrainingSampleCount === 0 && inkMoreRow(isImporting ? LoaderCircle : Sparkles, 'GlyphenWerk öffnen', 'GlyphenWerk öffnen', false, requestTraining, isImporting || isResettingTraining)}
         </ToolbarMenu>
+        <div className="lw-draw-toolgroup lw-view-controls" aria-label="Blattansicht">
+          <button type="button" className="lw-draw-subtle lw-view-reset" aria-label="Ansicht zurücksetzen" title="Zoom und Drehung zurücksetzen (Strg+0 · Esc)" onClick={resetView} disabled={viewZoom === 1 && viewRotation === 0 && viewPan.x === 0 && viewPan.y === 0}>
+            <PaperZoomPercent controller={paperView} zoom={viewZoom} />{viewRotation ? ` · ${viewRotation}°` : ''}
+          </button>
+        </div>
       </div>
         )
         if (inline) return portalInkToolbar(createPortal, toolbar, inkToolbarHost, inputActive)
