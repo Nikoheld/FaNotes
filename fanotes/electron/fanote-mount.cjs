@@ -95,6 +95,7 @@ class FanoteVault {
       deviceName: this.options.deviceName?.(),
       timings: this.options.timings,
       log: this.options.log,
+      now: this.options.now,
       onPacked: (info) => this.options.onPacked?.({ root: key, ...info }),
       onReloaded: (info) => this.options.onReloaded?.({ root: key, ...info }),
       onConflict: (info) => this.options.onConflict?.({ root: key, ...info }),
@@ -204,6 +205,26 @@ class FanoteVault {
   async flush(root, archivePath, reason = 'flush') {
     const sessions = this.byRoot.get(path.resolve(root))
     return sessions ? sessions.flush(archivePath, reason) : { written: false }
+  }
+
+  /**
+   * Before a sync scan: pack the small working copies whose last edit is at least `minIdleMs` old, so the scan
+   * uploads the edit now instead of the archive from before it (and again after the idle pack).
+   */
+  async packSettled(root, minIdleMs = 2_000) {
+    const sessions = this.byRoot.get(path.resolve(root))
+    if (!sessions) return []
+    const results = []
+    for (const session of sessions.list()) {
+      try {
+        await sessions.refreshDirty(session)
+        if (!session.dirty || session.large || sessions.now() - session.lastEditAt < minIdleMs) continue
+        results.push({ archivePath: session.archivePath, ...(await sessions.pack(session.archivePath, { reason: 'sync' })) })
+      } catch (error) {
+        results.push({ archivePath: session.archivePath, error: String(error?.message || error) })
+      }
+    }
+    return results
   }
 
   /** Quit, suspend, vault switch: pack every dirty working copy of every vault within the budget. */

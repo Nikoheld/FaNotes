@@ -3345,7 +3345,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [flushDocumentLayers, prepareDocumentOpen, saveContent, tabHoldsRef])
 
   /** True while this device holds unsaved work for a path – the sync engine then leaves that file alone until the next cycle. */
-  const isSyncPathBusy = useCallback((path: string) => {
+  const isLogicalSyncPathBusy = useCallback((path: string) => {
     // The open story's files: the writing mode holds them in memory and saves from there.
     // Its other files wait until it is closed (the sync then merges them paragraph by paragraph).
     // Its scenes and manifest may be written while nothing is unsaved there; the editor then merges them live.
@@ -3361,6 +3361,17 @@ export default function App({ startupBootstrap }: AppProps) {
     if (path.endsWith('.famd') && activePathRef.current === notePath && (drawingOpenRef.current || drawingDirtyRef.current)) return true
     return false
   }, [tabHoldsRef])
+
+  const isSyncPathBusy = useCallback((path: string): boolean => {
+    // A .fanote archive is busy when the note it holds is (its logical paths, docs/FANOTE_FORMAT.md 2.7). An edit
+    // that is already in its working copy is merged entry by entry when the archive is packed.
+    if (/\.fanote$/iu.test(path)) {
+      const stem = path.slice(0, -'.fanote'.length)
+      if (writingPathRef.current === `${stem}.story`) return true
+      return ['.md', '.markdown', '.famd', '.pdf'].some((extension) => isLogicalSyncPathBusy(`${stem}${extension}`))
+    }
+    return isLogicalSyncPathBusy(path)
+  }, [isLogicalSyncPathBusy])
 
   /**
    * A file changed under an open tab (another device through the sync, another

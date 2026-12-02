@@ -2575,6 +2575,23 @@ function fanoteConversionHooks() {
   }
 }
 
+/**
+ * Hooks of the sync host (`createSyncHost` in sync.cjs) for archives: settled edits are packed before a scan, and an
+ * archive the sync wrote or removed reloads (clean) or waits to merge (dirty) in its open working copy at once,
+ * before the watcher notices.
+ */
+function fanoteSyncHooks() {
+  const changed = async (relativePath) => {
+    if (!fanoteVaultInstance || !currentVaultPath || typeof relativePath !== 'string') return
+    await fanoteVaultInstance.archiveChanged(currentVaultPath, path.join(currentVaultPath, ...relativePath.split('/')))
+  }
+  return {
+    beforeScan: async (root) => { if (fanoteVaultInstance) await fanoteVaultInstance.packSettled(root) },
+    afterWrite: changed,
+    afterRemove: changed,
+  }
+}
+
 /** Packs the open working copy of an archive, if any (file association: before "Inhalt anzeigen" extracts it). */
 async function fanoteFlushArchive(archiveAbsolutePath) {
   if (!fanoteVaultInstance || !currentVaultPath || typeof archiveAbsolutePath !== 'string') return
