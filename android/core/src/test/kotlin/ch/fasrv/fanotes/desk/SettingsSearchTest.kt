@@ -10,14 +10,14 @@ class SettingsSearchTest {
         assertEquals(emptyList(), searchSettings("   "))
         assertEquals("grosse", normalizeSettingsSearch("Größe"))
         assertEquals("grossen", normalizeSettingsSearch("Größen"))
-        assertTrue(searchSettings("Größe").any { it.label == "Schriften & Textgrößen" })
+        assertTrue(searchSettings("Größe").any { it.label == "Typografie" })
         assertEquals("editor", searchSettings("zoom limit").single { it.label == "Zoom-Limit" }.section)
         assertEquals("editor", searchSettings("Rechtschreibung").single().section)
         assertEquals("settings-editor", searchSettings("Rechtschreibung").single().target)
         assertEquals("editor", searchSettings("Autokorrektur").single().section)
         assertEquals("updates", searchSettings("Nightly").single().section)
         assertEquals("settings-zoom", searchSettings("zoom limit").single { it.label == "Zoom-Limit" }.target)
-        assertEquals("settings-typography", searchSettings("Größe").single { it.label == "Schriften & Textgrößen" }.target)
+        assertEquals("settings-typography", searchSettings("Größe").single { it.label == "Typografie" }.target)
         assertEquals("settings-note-backup", searchSettings("Backup").single().target)
         assertEquals("experimental", searchSettings("Backup").single().section)
         assertEquals("drawing", searchSettings("Handschrift").single { it.label == "Papier & Stift" }.section)
@@ -52,9 +52,8 @@ class SettingsSearchTest {
         assertEquals(47, SETTINGS_FOOTER_DP)
         assertEquals("Fertig", SETTINGS_DONE)
         assertEquals("Änderungen werden automatisch lokal gespeichert.", SETTINGS_SAVED)
-        assertEquals(12, SETTINGS_NAV.first { it.id == "appearance" }.count)
-        assertEquals(8, SETTINGS_NAV.first { it.id == "editor" }.count)
-        assertEquals("Anpassung · 12 Optionen", settingsEyebrow(12))
+        // The eyebrow is the nav group; no hard-coded option counts that drift from the real rows.
+        assertEquals("Aussehen & Schreiben", SETTINGS_NAV.first { it.id == "appearance" }.group)
         assertEquals("Einstellungen", SETTINGS_BRAND)
         assertEquals("FaNotes an dich anpassen", SETTINGS_BRAND_DETAIL)
         assertEquals("Einstellungen suchen", SETTINGS_SEARCH_PLACEHOLDER)
@@ -87,5 +86,34 @@ class SettingsSearchTest {
         assertEquals(true, themeSwatch("system").split)
         assertEquals("#17181b", themeSwatch("midnight").background)
         assertEquals("#fbfaf7", themeSwatch("sepia").background)
+    }
+
+    @Test
+    fun searchLabelsMatchTheRowLabelsAndKeepOldWordsAsKeywords() {
+        val labels = SETTINGS_SEARCH_ITEMS.map { it.label }
+        listOf("Farbschema", "Akzentfarbe", "Typografie", "Automatisch speichern", "Notiz-Sicherungen", "Grosse Touch-Bedienung").forEach {
+            assertTrue(it in labels, it)
+        }
+        listOf("Farbschema & Themes", "Akzentfarben", "Schriften & Textgrößen", "Automatisches Speichern", "Notiz-Backup", "Touch-Bedienung gross").forEach {
+            assertTrue(it !in labels, it)
+        }
+        assertEquals("Akzentfarbe", searchSettings("Akzentfarben").single().label)
+        assertEquals("Typografie", searchSettings("Schriften").single().label)
+        assertEquals("Notiz-Sicherungen", searchSettings("Notiz-Backup").single().label)
+        assertEquals("Automatisch speichern", searchSettings("Automatisches Speichern").single().label)
+        assertEquals("Grosse Touch-Bedienung", searchSettings("Touch-Bedienung gross").single().label)
+        assertEquals("Farbschema", searchSettings("Themes").single().label)
+    }
+
+    @Test
+    fun touchLayerRaisesSettingsControlsToFortyEightDp() {
+        val touch = TouchMetrics(large = true)
+        val desktop = TouchMetrics(large = false)
+        listOf(SETTINGS_NAV_PAGE_ROW_DP, SETTINGS_SEARCH_DP, SETTINGS_SEARCH_CLEAR_DP, THEME_CHOICE_MIN_DP).forEach {
+            assertEquals(TOUCH_MIN_DP, touch.hitDp(it))
+            assertEquals(it, desktop.hitDp(it))
+        }
+        assertEquals(60, touch.hitDp(60))
+        assertEquals(0.16f, SETTINGS_ACTIVE_TINT_ALPHA)
     }
 }

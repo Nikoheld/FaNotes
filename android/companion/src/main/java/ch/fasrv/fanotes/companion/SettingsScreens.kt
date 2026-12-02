@@ -12,8 +12,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -83,9 +85,9 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
             item(key = "identity") {
                 Group(Modifier.padding(top = 4.dp)) {
                     Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        IconTile(if (model.notesAccount) Icons.Outlined.PersonOutline else Icons.Outlined.School, StateTone.Accent, 48.dp)
+                        IconTile(if (model.notesAccount) Icons.Outlined.PersonOutline else Icons.Outlined.School, StateTone.Accent)
                         Column(Modifier.weight(1f)) {
-                            Text(sync.account?.email ?: if (model.notesAccount) t(R.string.your_fanotes) else t(R.string.kanti), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(sync.account?.email ?: if (model.notesAccount) t(R.string.your_fanotes) else t(R.string.settings_school_account), style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             Text(if (model.notesAccount) syncDescription(sync.status) else t(R.string.grades_timetable_and_school_updates), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
@@ -203,7 +205,7 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                 Group {
                     Column(Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            IconTile(Icons.Outlined.School, StateTone.Accent, 44.dp)
+                            IconTile(Icons.Outlined.School, StateTone.Accent)
                             Column {
                                 Text(model.connections.active?.label ?: t(R.string.schulnetz), style = MaterialTheme.typography.titleLarge)
                                 val expiresSoon = signInExpiresSoon(model.link.signInExpiresAt, System.currentTimeMillis())
@@ -247,8 +249,6 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                     if (model.link.linked && !model.demo) SettingRow(Icons.Outlined.LinkOff, t(R.string.disconnect_school), "", chevron = false) { confirm = "unlink" }
                     if (!model.notesAccount && !model.demo) {
                         if (model.link.linked) FineDivider()
-                        SettingRow(Icons.Outlined.EditNote, t(R.string.sync_notes_with_fanotes), "") { model.navigate(Page.Auth) }
-                        FineDivider()
                         SettingRow(Icons.Outlined.DeleteOutline, t(R.string.delete_my_kanti_data), "", tone = StateTone.Error, chevron = false) { confirm = "delete-kanti" }
                     }
                 }
@@ -353,7 +353,7 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                         }
                     }
                 }
-                item(key = "delivery-head") { SectionLabel(t(R.string.delivery)) }
+                item(key = "delivery-head") { SectionLabel(t(R.string.diagnostic_delivery_tests)) }
                 item(key = "delivery") {
                     Text(t(R.string.diagnostic_remote_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
                     Text(t(R.string.diagnostic_remote_prefs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 10.dp))
@@ -648,16 +648,48 @@ private fun AppearanceSettings(model: CompanionModel) {
         item(key = "accent") {
             Group {
                 Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                    ColorChoices(listOf("#2a6f97", "#7f6df2", "#3d8bfd", "#2f9e6b", "#e15b64"), model.desk.accent, enabled = !semantics.fixedAccent) { model.updateDesk(model.desk.copy(accent = it)) }
+                    AccentChoices(ch.fasrv.fanotes.desk.ACCENT_COLORS, model.desk.accent, enabled = !semantics.fixedAccent) { model.updateDesk(model.desk.copy(accent = it)) }
                     Text(if (semantics.fixedAccent) t(R.string.snow_accent_note) else t(R.string.accent_contrast_adjusts_to_your_theme), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp, top = 4.dp, bottom = 4.dp))
                 }
             }
         }
         item(key = "icon-head") { SectionLabel(t(R.string.home_screen_icon)) }
         item(key = "icon") { ChoiceRow(listOf("standard" to t(R.string.kanti), "schule" to t(R.string.school), "notiz" to t(R.string.notebook)), model.iconChoice, { model.chooseIcon(context, it) }) }
-        item(key = "nav-head") { SectionLabel(t(R.string.navigation)) }
-        item(key = "nav") { Group { SettingRow(Icons.Outlined.ViewWeek, t(R.string.navigation_bar), t(R.string.choose_tabs_and_their_order)) { model.navigate(Page.Navigation) } } }
     }
+}
+
+/** Accent swatches from the shared core palette. The chosen swatch gets a ring, no check mark. */
+@Composable
+private fun AccentChoices(colors: List<String>, selected: String, enabled: Boolean = true, onSelect: (String) -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        colors.forEach { color ->
+            val chosen = selected.equals(color, ignoreCase = true)
+            val swatch = paletteColor(color)
+            Box(
+                Modifier.size(52.dp).clip(CircleShape).selectable(chosen, enabled = enabled, role = Role.RadioButton, onClick = { onSelect(color) })
+                    .semantics { contentDescription = t(R.string.text_3, accentName(color), if (chosen) t(R.string.selected_suffix) else "") },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(40.dp)
+                        .then(if (chosen) Modifier.border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier)
+                        .padding(if (chosen) 4.dp else 2.dp)
+                        .background(if (enabled) swatch else swatch.copy(alpha = 0.35f), CircleShape),
+                )
+            }
+        }
+    }
+}
+
+private fun accentName(color: String): String = when (color.lowercase()) {
+    "#2a6f97" -> t(R.string.color_ocean)
+    "#6b7280" -> t(R.string.color_slate)
+    "#0f7b6c" -> t(R.string.color_green)
+    "#d9730d" -> t(R.string.color_orange)
+    "#c4554d" -> t(R.string.color_coral)
+    "#9065b0" -> t(R.string.color_violet)
+    "#ba9b4a" -> t(R.string.color_gold)
+    else -> colorName(color)
 }
 
 @Composable
@@ -733,7 +765,7 @@ private fun NotificationSettings(model: CompanionModel) {
             Group(Modifier.padding(top = 4.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconTile(if (allowed) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff, if (allowed) StateTone.Accent else StateTone.Warning, 44.dp)
+                        IconTile(if (allowed) Icons.Outlined.NotificationsActive else Icons.Outlined.NotificationsOff, if (allowed) StateTone.Accent else StateTone.Warning)
                         Column(Modifier.padding(start = 14.dp)) {
                             Text(if (allowed) t(R.string.notifications_are_allowed) else t(R.string.choose_what_reaches_you), style = MaterialTheme.typography.titleMedium)
                             Text(t(R.string.android_permission), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -758,7 +790,7 @@ private fun NotificationSettings(model: CompanionModel) {
                 FineDivider()
                 ToggleRow(t(R.string.guess_the_grade), t(R.string.hide_new_marks_until_you_reveal_them_notificatio), model.settings.guessGrades) { model.toggleSetting("guessGrades") }
                 FineDivider()
-                ToggleRow(t(R.string.hold_to_reveal), t(R.string.with_guess_the_grade_a_long_press_opens_a_hidden), model.desk.revealLongPress) { model.updateDesk(model.desk.copy(revealLongPress = it)) }
+                ToggleRow(t(R.string.hold_to_reveal), t(R.string.with_guess_the_grade_a_long_press_opens_a_hidden), model.desk.revealLongPress, enabled = model.settings.guessGrades) { model.updateDesk(model.desk.copy(revealLongPress = it)) }
             }
         }
         item(key = "exams-head") { SectionLabel(t(R.string.exams)) }
@@ -788,9 +820,9 @@ private fun NotificationSettings(model: CompanionModel) {
                 FineDivider()
                 ToggleRow(t(R.string.notify_message_new), t(R.string.notify_message_new_body), model.settings.messageNew, on) { model.toggleSetting("messageNew") }
                 FineDivider()
-                ToggleRow(t(R.string.absences), checked = model.settings.absences, enabled = on) { model.toggleSetting("absences") }
+                ToggleRow(t(R.string.absences), t(R.string.notify_absences_body), checked = model.settings.absences, enabled = on) { model.toggleSetting("absences") }
                 FineDivider()
-                ToggleRow(t(R.string.excuse_deadlines), checked = model.settings.deadlines, enabled = on) { model.toggleSetting("deadlines") }
+                ToggleRow(t(R.string.excuse_deadlines), t(R.string.notify_deadlines_body), checked = model.settings.deadlines, enabled = on) { model.toggleSetting("deadlines") }
             }
         }
         item(key = "commute-head") { SectionLabel(t(R.string.commute_notify_section)) }
@@ -872,7 +904,7 @@ private fun WebAccessSettings(model: CompanionModel) {
             Group(Modifier.padding(top = 4.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        IconTile(Icons.Outlined.Laptop, StateTone.Accent, 44.dp)
+                        IconTile(Icons.Outlined.Laptop, StateTone.Accent)
                         Text(t(R.string.web_access), style = MaterialTheme.typography.titleLarge)
                     }
                     Text(t(R.string.web_access_body, WEB_APP_HOST), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 14.dp))
