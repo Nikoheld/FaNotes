@@ -2,7 +2,8 @@ name: Android app
 
 # The FaNotes tablet app (android/app, ch.fasrv.fanotes): the core and sync tests, both builds
 # (the GitHub sideload APK and the Google Play App Bundle, unsigned here), the Play bundle checks
-# and the versionCode unit test. Release signing and publishing only happen in release.yml.
+# the versionCode unit test and the PDF scrolling guards (core: PdfPageCacheTest, PdfNoteInkPersistenceTest;
+# app: PdfPageStoreTest). Release signing and publishing only happen in release.yml.
 # Kanti+ (android/companion) has its own workflow.
 on:
   pull_request:
@@ -93,7 +94,7 @@ jobs:
           yes | "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" --licenses >/dev/null
           set -o pipefail
           "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$sdk_root" "platforms;android-37.0" "build-tools;36.0.0"
-      - name: Core and sync tests, GitHub APK and Play bundle (release, unsigned)
+      - name: Core and sync tests, PDF page store test, GitHub APK and Play bundle (release, unsigned)
         working-directory: android
         run: |
           set -euo pipefail
@@ -104,7 +105,7 @@ jobs:
           for attempt in 1 2 3 4; do
             # lintVital needs its own tool download, which Maven Central refuses (429) to uncached pull request
             # runners; the release build still runs it.
-            if ./gradlew :core:test :app:assembleGithubRelease :app:bundlePlayRelease -x lintVitalGithubRelease -x lintVitalPlayRelease -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
+            if ./gradlew :core:test :app:testGithubDebugUnitTest --tests 'ch.fasrv.fanotes.PdfPageStoreTest' :app:assembleGithubRelease :app:bundlePlayRelease -x lintVitalGithubRelease -x lintVitalPlayRelease -Pfanotes.version="$version" -Pfanotes.versionCode="$version_code" --stacktrace 2>&1 | tee "$RUNNER_TEMP/gradle.log"; then break; fi
             if [ "$attempt" -eq 4 ] || ! grep -Eq 'status code (429|50[234])|Could not (GET|HEAD|download)|Read timed out|Connection reset' "$RUNNER_TEMP/gradle.log"; then exit 1; fi
             echo "::warning::Network error during the build (attempt ${attempt}/4). Retrying in $((attempt * 90)) s."
             sleep $((attempt * 90))

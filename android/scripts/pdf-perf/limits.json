@@ -1,0 +1,5 @@
+{
+ "text-200": {"open_ms": 5000, "scroll_ui_p90_ms": 4, "scroll_ui_p99_ms": 16, "scroll_ui_over8_pct": 3, "peak_native_mb": 150},
+ "scan-200": {"open_ms": 5000, "scroll_ui_p90_ms": 4, "scroll_ui_p99_ms": 16, "scroll_ui_over8_pct": 3, "peak_native_mb": 230},
+ "ink-30": {"open_ms": 6000, "scroll_ui_p90_ms": 10, "scroll_ui_p99_ms": 32, "scroll_ui_over8_pct": 12, "peak_native_mb": 160}
+}

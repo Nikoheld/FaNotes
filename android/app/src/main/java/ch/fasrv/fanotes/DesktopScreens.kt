@@ -9018,7 +9018,7 @@ fun PdfNoteToolbar(model: FaNotesViewModel) {
     val zoom by model.pdfZoom.collectAsStateWithLifecycle()
     val mode by model.pdfZoomMode.collectAsStateWithLifecycle()
     val desk by model.deskSettings.collectAsStateWithLifecycle()
-    val count = backdrop.count { it.bitmap != null && it.worksheetId.isEmpty() }
+    val count = backdrop.count { it.isPdfPage() }
     val zoomMax = ch.fasrv.fanotes.desk.editorMetrics(desk).zoomMax
     var draft by remember(open?.path) { mutableStateOf(page.toString()) }
     androidx.compose.runtime.LaunchedEffect(page) { draft = page.toString() }

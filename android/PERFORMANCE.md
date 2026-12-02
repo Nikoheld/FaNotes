@@ -49,13 +49,24 @@ What changed:
 
 ## Notes and PDFs
 
-- **PDF notes show their first page at once** (`FaNotesViewModel.loadPdfBackdrop`). Every page (up to 40)
-  was rendered at 1200 px before anything was shown, which took seconds on a long PDF, and opening the note
-  (autosave state, the trail, the timer) waited for it. Pages now appear as they are drawn (pages 1 and 2 at
-  once, then in batches of four), opening continues after the first page, and the rest renders in the
-  background. A newer load (another note, a sheet attached) cancels the old render and frees its unshown
-  bitmaps; an older render can no longer replace a newer note's pages. Sizes, layout and the blank-PDF page
-  height are the same as before.
+- **PDF notes draw only the pages near the view** (`PdfPageStore`, `ch.fasrv.fanotes.desk.PdfPageCache`).
+  Before, opening a PDF note rendered up to 40 pages at 1200 px ARGB (~7.4 MB each) and kept all of them:
+  300-450 MB of native heap on a 200-page PDF, and pages after 40 stayed blank. Now one worker thread per
+  document (PdfRenderer is not thread-safe) draws what the view asks for on each frame, in this order: a
+  quarter-width placeholder for a visible page that has nothing yet, the visible pages at screen width, then
+  one screen of prefetch above and below (nearest first). A page that left the window is simply never picked,
+  so a fast fling or a jump does not draw the pages in between. The cache is an LRU sized from the memory
+  class (a quarter of it, 24-96 MB) that never drops a page drawn in the last 4 frames or inside two screens
+  of the view; dropped software bitmaps are reused for the next render. Each finished page is copied to a
+  `HARDWARE` bitmap on the worker, so its texture upload no longer lands on the RenderThread during a scroll.
+  The render width is stepped (multiples of 128 px) and frozen during a pinch, so zooming scales what is
+  there and the sharp pages follow when the fingers lift. The PDF export renders its own 1200 px copies.
+- **Ink tiles off the main thread while scrolling** (`TileRaster`). Only the tiles on screen are rasterized
+  in `onDraw`; the ring around them (one tile on each side, three rows up and down) is rasterized on a
+  background thread and dropped if the ink, the note or the scale changed meanwhile. A pinch no longer
+  raises the tile scale on every frame (which re-rasterized every tile per frame); it does once the fingers
+  lift. Page lookups on scroll (`pdfPageAt`, `pdfPagesIn`) are binary searches over cached arrays instead of
+  a list built per move event.
 - **The PDF thumbnail strip is lazy** (`PdfThumbStrip`): a page change recomposes only the visible
   thumbnails, not all 80.
 
@@ -90,8 +101,6 @@ default, so unstable list parameters already skip when the same instance is pass
   view either way.
 - **Moving a selection** drops all tiles on every move event and re-rasterizes the visible page each frame.
   Drawing the selected strokes live and leaving them out of the tiles during the drag would fix it.
-- **PDF memory.** All pages stay in memory as 1200 px ARGB bitmaps (~8 MB per A4 page, up to 40 pages).
-  Rendering only the pages near the viewport, with an LRU, would cap that.
 - **Opening a note** still reads every note of the vault in the background for backlinks (and again for the
   tag index). It is off the main thread but competes with the note's own reads on SAF; an index cached by
   modification time would avoid it.
@@ -128,7 +137,21 @@ adb pull /data/misc/perfetto-traces/ink.pftrace
 Open it in ui.perfetto.dev and look at the app's `Choreographer#doFrame` / `draw` slices on the main
 thread and `DrawFrames` on the RenderThread during a long stroke: they should stay flat instead of growing
 with the stroke length. Pen lift should no longer show a long `draw` with tile rasterization. For a PDF
-note, the time from tapping it to the first page is the gap to the first `DrawFrames` showing the page.
+note, the time from tapping it to the first page is the gap to the `fanotes:pdf-first-page` slice (traced
+with `-a ch.fasrv.fanotes`).
+
+PDF scrolling benchmark (emulator, manual): `scripts/pdf-perf/bench.sh APK OUT [--check]` writes its
+synthetic fixtures to `OUT/fixtures` (`make_pdfs.py`: a 200-page text PDF, a 200-page scanned PDF and a
+30-page PDF with ~3,000 FaNotes ink strokes; needs Python with Pillow). It installs the APK on the one
+device in `ANDROID_SERIAL`, clears the app (do not point it at a device with real notes), opens each note
+from a cold start, swipes 24 x 1200 px, pinches in and out, and prints frame percentiles (`gfxinfo`), the
+main-thread and RenderThread work per frame from atrace (UI = `Choreographer#doFrame` minus the wait for
+the RenderThread, RT = `DrawFrames` minus `eglSwapBuffers`), GCs, the open time and peak PSS/Java/native
+memory. `--check` fails on the limits in `scripts/pdf-perf/limits.json`. On a swiftshader emulator every
+frame spends ~30 ms in `eglSwapBuffers`, so its gfxinfo percentiles cannot reach 16 ms whatever the app
+does; compare the UI/RT work columns, or run it on a real device. In CI, `PdfPageCacheTest`,
+`PdfPageStoreTest` and `PdfNoteInkPersistenceTest` guard the render order, the cache bound, redraw counts
+and that ink on every page of a long PDF survives open and save.
 
 Start-up and the baseline profile:
 

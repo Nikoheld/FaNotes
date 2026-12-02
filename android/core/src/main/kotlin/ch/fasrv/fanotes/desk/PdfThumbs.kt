@@ -3,7 +3,7 @@ package ch.fasrv.fanotes.desk
 import kotlin.math.max
 import kotlin.math.min
 
-/** Full PDF pages drawn on the note. Thumbnails stay inside this stack. */
+/** Pages the PDF text search and the thumbnail strip read. The note itself draws every page on demand. */
 const val PDF_NOTE_PAGE_CAP = 40
 
 /** Desktop thumbnail sidebar: at most 80 pages, 76px wide, at least 48px tall. */
@@ -41,9 +41,25 @@ fun pdfPageAt(centerPagePx: Double, frames: List<Pair<Double, Double>>): Int {
 }
 
 /**
- * Whether the note PDF publishes its pages after [rendered] of [total] are drawn. The first pages show at once,
- * so a long PDF opens without waiting for its last page; later pages arrive in batches of four to keep
- * recompositions few.
+ * [pdfPageAt] over page boxes given as arrays ([tops] ascending, all [heights] above 0): a binary search and no list
+ * of pairs, since the view asks on every move event of a scroll.
  */
-fun pdfBackdropPublishDue(rendered: Int, total: Int): Boolean =
-    rendered > 0 && (rendered >= total || rendered <= 2 || rendered % 4 == 0)
+fun pdfPageAt(centerPagePx: Double, tops: DoubleArray, heights: DoubleArray): Int {
+    val count = minOf(tops.size, heights.size)
+    if (count == 0 || !centerPagePx.isFinite()) return 1
+    // First page whose bottom is below the centre.
+    var lo = 0
+    var hi = count
+    while (lo < hi) {
+        val mid = (lo + hi) ushr 1
+        if (tops[mid] + heights[mid] <= centerPagePx) lo = mid + 1 else hi = mid
+    }
+    if (lo < count && centerPagePx >= tops[lo]) return lo + 1
+    // In a gap (or above the first / below the last page): the nearer page centre, the earlier page on a tie.
+    val before = lo - 1
+    if (before < 0) return lo + 1
+    if (lo >= count) return count
+    val upper = kotlin.math.abs(tops[before] + heights[before] / 2.0 - centerPagePx)
+    val lower = kotlin.math.abs(tops[lo] + heights[lo] / 2.0 - centerPagePx)
+    return if (lower < upper) lo + 1 else before + 1
+}

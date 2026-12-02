@@ -8,7 +8,7 @@ import ch.fasrv.fanotes.ink.PdfRenderedPage
 
 /*
  * The pages of a PDF note on the tablet, placed where the desktop shows them (see ch.fasrv.fanotes.ink.PdfInkFrame):
- * every page is laid out for the ink, whatever the page count; bitmaps are drawn for the first pages only.
+ * every page is laid out for the ink, whatever the page count, and a [PdfPageStore] draws the pages near the view.
  */
 
 /** Every page's size as PdfRenderer measures it, with the page's own /Rotate from the file (0 when it cannot be read). */
@@ -46,17 +46,28 @@ fun renderPdfPageInFrame(page: PdfRenderer.Page, width: Int, turn: Int): Bitmap?
     }
 }
 
-/** One backdrop slice per page box, in sheet px. Pages without a bitmap are laid out all the same. */
-fun placePdfSlices(bitmaps: List<Bitmap?>, pages: List<PdfInkPage>): List<BackdropSlice> = pages.mapIndexed { index, page ->
-    BackdropSlice(
-        topPagePx = page.top.toFloat(),
-        heightPagePx = page.height.toFloat(),
-        widthPagePx = page.width.toFloat(),
-        bitmap = bitmaps.getOrNull(index),
-        leftPagePx = page.left.toFloat(),
-        page = index + 1,
-    )
-}
+/**
+ * One backdrop slice per page box, in sheet px. Pages without a bitmap are laid out all the same; with [store], a
+ * view draws each page from it on demand instead.
+ */
+fun placePdfSlices(bitmaps: List<Bitmap?>, pages: List<PdfInkPage>, store: PdfPageStore? = null): List<BackdropSlice> =
+    pages.mapIndexed { index, page ->
+        BackdropSlice(
+            topPagePx = page.top.toFloat(),
+            heightPagePx = page.height.toFloat(),
+            widthPagePx = page.width.toFloat(),
+            bitmap = bitmaps.getOrNull(index),
+            leftPagePx = page.left.toFloat(),
+            page = index + 1,
+            pdf = store,
+        )
+    }
+
+/** Height over width of every page box: the shape [PdfPageStore] draws each page in. */
+fun pdfPageAspects(pages: List<PdfInkPage>): List<Double> = pages.map { it.height / it.width.coerceAtLeast(1.0) }
+
+/** True for a page of the note PDF (drawn or drawn on demand), false for a worksheet card. */
+fun BackdropSlice.isPdfPage(): Boolean = worksheetId.isEmpty() && (bitmap != null || pdf != null)
 
 /** The page frames of a PDF backdrop (worksheet cards excluded), with each page's left edge. */
 fun pdfPageFrames(backdrop: List<BackdropSlice>): List<PageFrame> =
