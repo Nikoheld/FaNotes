@@ -6,6 +6,7 @@ import { parseAnnotations, payloadHoldsPlacedText, type NoteAnnotation } from '.
 import { parseOfficeSource, type OfficeSource } from '../../electron/officeSource.mjs'
 import { parsePageStats, type PageStats } from './pageStats'
 import { isPaperStyle } from './paperStyles'
+import { canonicalMetaBytes, isMetaJsonPath } from './sync/metaMerge'
 import type { PaperStyle } from '../types'
 import {
   FAMD_V2_SCHEMA,
@@ -340,6 +341,8 @@ export const noteSyncKind = (path: string, bytes: Uint8Array): NoteSyncKind => {
 export const identitySyncBytes = (path: string, bytes: Uint8Array): Uint8Array | null => {
   if (isFanoteSyncPath(path)) return noteSyncKind(path, bytes) === 'unreadable' ? null : fanoteIdentityBytes(bytes)
   if (noteSyncKind(path, bytes) === 'unreadable') return null
+  // A `.fanotes/` data file is the same when its data is: another writer's layout or key order is not an edit.
+  if (isMetaJsonPath(path)) return bytes.byteLength ? canonicalMetaBytes(bytes) ?? bytes : bytes
   if (!isFamdSyncPath(path)) return bytes
   const text = syncTextDecoder.decode(bytes)
   const parsed = parseFamd(text)

@@ -2,9 +2,19 @@
 // sync-api.mjs, so a new route shows up here instead of in a second list.
 import { readFileSync } from 'node:fs'
 
-const PUBLIC = new Set(['POST /prelogin', 'POST /register', 'POST /login'])
+const PUBLIC = new Set(['GET /limits', 'POST /prelogin', 'POST /register', 'POST /login'])
 
 const SUMMARY = {
+  'GET /limits': 'Return the per-file and account limits. No sign-in needed.',
+  'GET /formats/fanote': 'Return the .fanote migration state, the lease, and which live devices report fanote1.',
+  'POST /formats/fanote/request': 'Mark the account as wanting to convert (none to pending). Needs fanote1.',
+  'POST /formats/fanote/claim': 'Take, renew, or hand over the leader lease. From none or pending this starts the conversion when every live device reports fanote1.',
+  'POST /formats/fanote/heartbeat': 'Renew the leader lease.',
+  'POST /formats/fanote/progress': 'Report converted notes and renew the lease. The first call moves leader-leased to converting.',
+  'POST /formats/fanote/release': 'Give up the lease. A bare lease (leader-leased) goes back to pending.',
+  'POST /formats/fanote/done': 'Finish: converting to converted, or reverting to none.',
+  'POST /formats/fanote/abort': 'Cancel before any note was converted (pending or leader-leased to none).',
+  'POST /formats/fanote/revert': 'Start converting back (converting or converted to reverting) with this device as leader.',
   'POST /prelogin': 'Return the KDF parameters for a username or an email.',
   'POST /register': 'Create an account and a device session.',
   'POST /login': 'Open a device session.',
@@ -83,7 +93,7 @@ const errorResponse = (description) => ({
 
 const operationObject = (operation) => {
   const key = `${operation.method} ${operation.path}`
-  const parameters = [...pathParameters(operation.path), parameter('requestId')]
+  const parameters = [...pathParameters(operation.path), parameter('requestId'), parameter('client')]
   if (operation.path === '/changes') parameters.push(parameter('since'))
   if (['PUT', 'DELETE'].includes(operation.method) && operation.path === '/files/{fileId}') parameters.push(parameter('ifMatch'))
   if (operation.method === 'POST' && (operation.path.endsWith('/restore') || operation.path.endsWith('/complete'))) parameters.push(parameter('ifMatch'))
@@ -121,11 +131,27 @@ const operationObject = (operation) => {
   if (operation.method === 'DELETE' && operation.path === '/account') {
     spec.requestBody = { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/AuthKeyBody' } } } }
   }
+  if (operation.method === 'POST' && operation.path === '/formats/fanote/progress') {
+    spec.requestBody = { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/FanoteProgress' } } } }
+  }
   if (operation.path.endsWith('/restore')) {
     spec.requestBody = { required: true, content: { 'application/json': { schema: { $ref: '#/components/schemas/RestoreRequest' } } } }
   }
   const success = successResponse(operation)
   spec.responses[success.status] = success.body
+  if (operation.path === '/changes' || operation.path.startsWith('/files/')) {
+    spec.responses['426'] = {
+      description: 'format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.',
+      headers: { 'X-FaNotes-Rejected': { schema: { type: 'string', enum: ['format'] } } },
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/FormatRejected' } } },
+    }
+  }
+  if (operation.path.startsWith('/formats/fanote/')) {
+    spec.responses['409'] = {
+      description: 'The step is not allowed now. reason: not-capable, disabled, not-ready (with blocking), lease-held, not-leader, no-lease, use-revert, or reverting. fanote holds the current state.',
+      content: { 'application/json': { schema: { $ref: '#/components/schemas/FanoteRefused' } } },
+    }
+  }
   if (operation.method === 'PUT' || operation.method === 'PATCH' || operation.path.endsWith('/complete') || operation.path.endsWith('/restore') || operation.method === 'DELETE' && operation.path === '/files/{fileId}') {
     spec.responses['409'] = {
       description: 'stale: the base revision is not current. guard: the body would replace a note with an empty or collapsed one. The live blob is unchanged.',
@@ -148,6 +174,12 @@ const successResponse = (operation) => {
   }
   if (operation.method === 'GET' && operation.path === '/integrity') {
     return { status: '200', body: { description: 'A read-only integrity report. It contains hashes and ids, not note bytes or metadata.', content: { 'application/json': { schema: { $ref: '#/components/schemas/IntegrityReport' } } } } }
+  }
+  if (operation.method === 'GET' && operation.path === '/limits') {
+    return { status: '200', body: { description: 'Limits in bytes. maxFileBytes counts ciphertext.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Limits' } } } } }
+  }
+  if (operation.path.startsWith('/formats/fanote')) {
+    return { status: '200', body: { description: 'The migration state after this call. A repeated call that changes nothing answers the same.', content: { 'application/json': { schema: { $ref: '#/components/schemas/FanoteState' } } } } }
   }
   if (operation.method === 'GET' && operation.path === '/account') {
     return { status: '200', body: { description: 'The account summary.', content: { 'application/json': { schema: { $ref: '#/components/schemas/Account' } } } } }
@@ -225,6 +257,7 @@ export const buildSyncOpenApi = (operations) => {
         fileId: hexParam('fileId', 64, 'HMAC of the file path, as 64 hex characters.'),
         uploadId: hexParam('uploadId', 32, 'Id of one partial upload.'),
         deviceId: hexParam('deviceId', 24, 'Id of one device.'),
+        client: headerParam('X-FaNotes-Client', 'Optional: <product>/<version> (<platform>); formats=fanote1. product is desktop, tablet, android, kantiplus, web, or kanti-web; platform is linux, windows, win32, macos, darwin, android, ios, or web. A malformed value is refused with 400 (reason client-header).'),
         requestId: headerParam('X-Request-Id', 'Optional client id, 8 to 64 characters of letters, digits, dot, underscore, or hyphen. A value that repeats the token or metadata is ignored.'),
         since: { name: 'since', in: 'query', required: false, description: 'Return entries with a higher revision.', schema: { type: 'integer', minimum: 0 } },
         ifMatch: headerParam('If-Match', 'The file revision this write is based on.', true),
@@ -306,6 +339,40 @@ export const buildSyncOpenApi = (operations) => {
         },
         Changes: { type: 'object', properties: { revision: { type: 'integer' }, entries: { type: 'array', items: { $ref: '#/components/schemas/FileEntry' } }, more: { type: 'boolean' }, nextSince: { type: 'integer' } } },
         Conflict: { type: 'object', required: ['reason'], properties: { error: { type: 'string' }, reason: { type: 'string', enum: ['stale', 'guard', 'offset', 'incomplete'] }, entry: { $ref: '#/components/schemas/FileEntry' }, offset: { type: 'integer' }, size: { type: 'integer' } } },
+        Limits: {
+          type: 'object',
+          properties: {
+            maxFileBytes: { type: 'integer' },
+            encryptionOverheadBytes: { type: 'integer' },
+            maxFiles: { type: 'integer' },
+            quotaBytes: { type: 'integer' },
+            newAccountQuotaBytes: { type: 'integer' },
+            shareMaxFileBytes: { type: 'integer' },
+          },
+        },
+        FanoteProgress: { type: 'object', required: ['done', 'total'], properties: { done: { type: 'integer', minimum: 0 }, total: { type: 'integer', minimum: 0 } } },
+        FanoteState: {
+          type: 'object',
+          properties: {
+            state: { type: 'string', enum: ['none', 'pending', 'leader-leased', 'converting', 'converted', 'reverting'] },
+            migrationId: { type: 'string', nullable: true },
+            epoch: { type: 'integer' },
+            enabled: { type: 'boolean' },
+            gate: { type: 'boolean' },
+            leader: { type: 'object', nullable: true, additionalProperties: true },
+            leaseUntil: { type: 'string', nullable: true },
+            leaseActive: { type: 'boolean' },
+            youAreLeader: { type: 'boolean' },
+            leaseMs: { type: 'integer' },
+            progress: { type: 'object', nullable: true, additionalProperties: true },
+            ready: { type: 'boolean' },
+            liveDays: { type: 'integer' },
+            blocking: { type: 'array', items: { type: 'object', additionalProperties: true } },
+            devices: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          },
+        },
+        FanoteRefused: { type: 'object', required: ['reason'], properties: { error: { type: 'string' }, reason: { type: 'string' }, fanote: { $ref: '#/components/schemas/FanoteState' }, blocking: { type: 'array', items: { type: 'object', additionalProperties: true } } } },
+        FormatRejected: { type: 'object', required: ['reason'], properties: { error: { type: 'string' }, reason: { type: 'string', enum: ['format'] }, required: { type: 'string' }, state: { type: 'string' } } },
         UploadCreate: { type: 'object', required: ['size'], properties: { size: { type: 'integer', minimum: 28 } } },
         Upload: { type: 'object', properties: { uploadId: { type: 'string' }, fileId: { type: 'string' }, offset: { type: 'integer' }, size: { type: 'integer' } } },
         RestoreRequest: { type: 'object', required: ['revision'], properties: { revision: { type: 'integer', minimum: 0 } } },
