@@ -4325,6 +4325,14 @@ export default function App({ startupBootstrap }: AppProps) {
     paper.classList.toggle('is-placing-note-link', noteLinkPlacing)
     paper.classList.toggle('is-placing-text-field', textFieldPlacing)
   }, [noteLinkPlacing, textFieldPlacing, activeTab?.path])
+  // `has-worksheet` likewise: it comes with a pasted picture or with worksheets that load after the note opened, and
+  // in className it rewrote the whole class list, dropping what the PDF view, the drawing board and the camera had
+  // put there (without is-pdf-sized a PDF note's ink and text boxes stayed hidden). Every render, since the sheet
+  // element can be replaced; a toggle to the state it already has does not touch the attribute.
+  const sheetHasWorksheet = worksheetSession.documents.length > 0
+  useLayoutEffect(() => {
+    unifiedPaperRef.current?.classList.toggle('has-worksheet', sheetHasWorksheet)
+  })
 
   const startNoteLinkPlacement = useCallback(() => {
     if (!activePathRef.current) {
@@ -8729,7 +8737,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onPointerDownCapture={() => setFocusedPane('main')}
                 onFocusCapture={() => setFocusedPane('main')}
               >
-                <article ref={unifiedPaperRef} className={`unified-paper ${worksheetSession.documents.length ? 'has-worksheet' : ''} ${isPdfActive ? 'is-pdf-note' : ''}`} aria-label={`${activeTab.title} · ${isPdfActive ? 'PDF-Notiz mit Handschrift' : 'gemeinsame Tastatur- und Handschriftseite'}`}>
+                <article ref={unifiedPaperRef} className={`unified-paper ${isPdfActive ? 'is-pdf-note' : ''}`} aria-label={`${activeTab.title} · ${isPdfActive ? 'PDF-Notiz mit Handschrift' : 'gemeinsame Tastatur- und Handschriftseite'}`}>
                   {isPdfActive ? (
                     <Suspense fallback={<div className="pdf-note-status"><LoaderCircle className="spin" size={20} /> PDF wird geladen …</div>}>
                       <SafeBoundary name="PDF-Notiz" fallbackTitle="Der PDF-Viewer ist abgestürzt">

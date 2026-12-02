@@ -11,6 +11,25 @@ export const paperPagesSized = (paper: Element | null) => (
   !paper || !paper.classList.contains('is-pdf-note') || paper.classList.contains(PDF_PAGES_SIZED_CLASS)
 )
 
+/**
+ * Puts `name` on the sheet and keeps it there until the returned cleanup runs. A mark that is set once and then
+ * dropped by someone else is gone for good: the PDF view sets `is-pdf-sized` only when its pages become sized, so a
+ * sheet that lost it hid its handwriting and text boxes until a reload. Anything that writes the sheet's whole class
+ * attribute drops it (a React `className` render did, when a pasted picture added `has-worksheet`). A removal is
+ * undone in the same microtask checkpoint, before the next paint.
+ */
+export const holdPaperClass = (paper: Element, name: string) => {
+  paper.classList.add(name)
+  const keep = new MutationObserver(() => {
+    if (!paper.classList.contains(name)) paper.classList.add(name)
+  })
+  keep.observe(paper, { attributes: true, attributeFilter: ['class'] })
+  return () => {
+    keep.disconnect()
+    paper.classList.remove(name)
+  }
+}
+
 const PAGE_SELECTOR = '[data-pdf-page], [data-pdf-side-page]'
 const SKIP_SELECTOR = `${PAGE_SELECTOR}, .cm-editor`
 
