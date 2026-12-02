@@ -51,6 +51,7 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   marginTranscript: true,
   showWordCount: true,
   hideMarkdownKeyButtons: false,
+  showFormattingMarks: false,
   toolbarPosition: 'top',
   showOutline: true,
   defaultFolder: 'Eingang',

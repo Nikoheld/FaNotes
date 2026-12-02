@@ -17,14 +17,18 @@ import {
   ListOrdered,
   Minus,
   MoreHorizontal,
+  Pilcrow,
   Quote,
   Sigma,
   Strikethrough,
   Subscript,
   Superscript,
   Table2,
+  Underline,
+  Highlighter,
 } from 'lucide-react'
-import { memo, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { editorFormatStore } from '../lib/wordEditing'
 import { uiText } from '../i18n'
 import { operandsForButton, simpleLatexSnippet, type SimpleLatexButton, type SimpleLatexOperands } from '../lib/simpleLatex'
 import type { MarkdownFormatAction } from './MarkdownEditor'
@@ -45,7 +49,15 @@ type FormattingToolbarProps = {
   trailingSlots?: number
   /** Open the "Mehr" menu on first paint (static markup checks). */
   defaultMoreOpen?: boolean
+  /** Show bold, superscript, lists … as pressed while the caret of the note editor is in them. */
+  trackActive?: boolean
+  /** The ¶ toggle: Markdown marks shown (true) or hidden Word-like (false). Omitted hides the toggle. */
+  showMarks?: boolean
+  onToggleMarks?: () => void
 }
+
+const noSnapshot = () => ''
+const noSubscribe = () => () => undefined
 
 const LATEX_BUTTONS: Array<{ id: SimpleLatexButton; label: string; glyph: string }> = [
   { id: 'fraction', label: 'Bruch', glyph: 'a/b' },
@@ -88,9 +100,11 @@ const HEADINGS: ActionEntry[] = [
 const PRIMARY: Array<ActionEntry & { group: number }> = [
   { action: 'bold', label: 'Fett', shortcut: 'Strg+B', icon: Bold, group: 1 },
   { action: 'italic', label: 'Kursiv', shortcut: 'Strg+I', icon: Italic, group: 1 },
+  { action: 'underline', label: 'Unterstrichen', shortcut: 'Strg+U', icon: Underline, group: 1 },
   { action: 'strike', label: 'Durchgestrichen', icon: Strikethrough, group: 1 },
-  { action: 'subscript', label: 'Text tiefgestellt', icon: Subscript, group: 1 },
-  { action: 'superscript', label: 'Text hochgestellt', icon: Superscript, group: 1 },
+  { action: 'subscript', label: 'Text tiefgestellt', shortcut: 'Strg+#', icon: Subscript, group: 1 },
+  { action: 'superscript', label: 'Text hochgestellt', shortcut: 'Strg+Umschalt++', icon: Superscript, group: 1 },
+  { action: 'highlight', label: 'Hervorheben', icon: Highlighter, group: 1 },
   { action: 'inlineCode', label: 'Code', icon: Code, group: 1 },
   { action: 'link', label: 'Link', shortcut: 'Strg+K', icon: Link2, group: 1 },
   { action: 'bulletList', label: 'Aufzählung', icon: List, group: 2 },
@@ -106,6 +120,9 @@ const RARE: Array<ActionEntry & { typeable: boolean }> = [
   { action: 'codeBlock', label: 'Codeblock', icon: Braces, typeable: true },
   { action: 'horizontalRule', label: 'Trennlinie', icon: Minus, typeable: true },
 ]
+
+/** Actions that are on or off at the caret (shown pressed). */
+const TOGGLES = new Set<MarkdownFormatAction>(['bold', 'italic', 'underline', 'strike', 'subscript', 'superscript', 'highlight', 'inlineCode', 'link', 'bulletList', 'numberedList', 'checklist', 'quote'])
 
 const GRID_ROWS = 8
 const GRID_COLUMNS = 10
@@ -168,8 +185,15 @@ export const FormattingToolbar = memo(function FormattingToolbar({
   trailing,
   trailingSlots = 0,
   defaultMoreOpen = false,
+  trackActive = false,
+  showMarks,
+  onToggleMarks,
 }: FormattingToolbarProps) {
   const rootRef = useRef<HTMLDivElement>(null)
+  const activeSnapshot = useSyncExternalStore(trackActive ? editorFormatStore.subscribe : noSubscribe, trackActive ? editorFormatStore.getSnapshot : noSnapshot, noSnapshot)
+  const active = new Set(activeSnapshot ? activeSnapshot.split(' ') : [])
+  const marksToggle = Boolean(onToggleMarks)
+  const reservedSlots = trailingSlots + (marksToggle ? 1 : 0)
   // How many primary items fit; everything else moves into "Mehr". Vertical bars scroll, so they show all.
   const [fit, setFit] = useState(PRIMARY.length + 1)
   useLayoutEffect(() => {
@@ -177,7 +201,7 @@ export const FormattingToolbar = memo(function FormattingToolbar({
     if (!root) return undefined
     const measure = () => {
       if (getComputedStyle(root).flexDirection === 'column') { setFit(PRIMARY.length + 1); return }
-      const free = root.clientWidth - UNIT * (1 + trailingSlots) - SEPARATOR_RESERVE
+      const free = root.clientWidth - UNIT * (1 + reservedSlots) - SEPARATOR_RESERVE
       setFit(Math.max(0, Math.floor(free / UNIT)))
     }
     measure()
@@ -185,7 +209,7 @@ export const FormattingToolbar = memo(function FormattingToolbar({
     const observer = new ResizeObserver(measure)
     observer.observe(root)
     return () => observer.disconnect()
-  }, [trailingSlots])
+  }, [reservedSlots])
 
   const [firstPiece, setFirstPiece] = useState('')
   const [secondPiece, setSecondPiece] = useState('')
@@ -216,6 +240,7 @@ export const FormattingToolbar = memo(function FormattingToolbar({
         className="ftb-row"
         data-menu-close
         aria-label={entry.label}
+        aria-pressed={trackActive && TOGGLES.has(entry.action) ? active.has(entry.action) : undefined}
         disabled={disabled}
         onClick={() => onFormat(entry.action)}
       >
@@ -242,9 +267,12 @@ export const FormattingToolbar = memo(function FormattingToolbar({
         return (
           <button
             aria-label={label}
-            className={separated ? 'has-divider' : ''}
+            aria-pressed={trackActive && TOGGLES.has(action) ? active.has(action) : undefined}
+            className={[separated ? 'has-divider' : '', trackActive && active.has(action) ? 'is-active' : ''].filter(Boolean).join(' ')}
             disabled={disabled}
             key={action}
+            // Keep the caret (and a typing mode armed at it) in the note while clicking.
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => onFormat(action)}
             title={shortcut ? `${label} (${shortcut})` : label}
             type="button"
@@ -305,6 +333,21 @@ export const FormattingToolbar = memo(function FormattingToolbar({
             </div>
           )}
         </ToolbarMenu>
+      )}
+      {marksToggle && (
+        <button
+          aria-label="Formatierungszeichen anzeigen"
+          aria-pressed={Boolean(showMarks)}
+          data-note-only
+          className={showMarks ? 'has-divider is-active' : 'has-divider'}
+          disabled={disabled}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onToggleMarks}
+          title="Formatierungszeichen anzeigen (Strg+Umschalt+8)"
+          type="button"
+        >
+          <Pilcrow aria-hidden="true" size={14} strokeWidth={2} />
+        </button>
       )}
       {trailing ? <><i className="ftb-sep" aria-hidden="true" />{trailing}</> : null}
     </div>

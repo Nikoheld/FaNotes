@@ -35,6 +35,7 @@ import {
 import {
   Compartment,
   Facet,
+  Prec,
   EditorSelection,
   EditorState,
   StateEffect,
@@ -59,6 +60,7 @@ import {
   ViewPlugin,
   WidgetType,
   type DecorationSet,
+  type KeyBinding,
   type ViewUpdate,
 } from '@codemirror/view'
 import { editorDefaultKeymap, editorSearchKeymap, rememberHistoryState, restoreHistoryState } from '../lib/editorHistoryCache'
@@ -99,6 +101,34 @@ import { announcePaperCameraMoved } from '../lib/paperViewMemory'
 import { fenceIsOpen, isFenceLine, toggleTaskLine } from '../lib/noteEveryday'
 import { clientYFromTextAnchor, registerPaperTextAnchorProvider, textAnchorFromView } from '../lib/paperTextAnchor'
 import { minimalReplacement } from '../lib/textReplacement'
+import { uiText } from '../i18n'
+import { analyzeLine, noteMarkdownExtensions, type FormatKind, type LineInfo } from '../lib/wordFormat'
+import {
+  FANOTES_MARKDOWN_MIME,
+  activeActions,
+  applyFormatsToRange,
+  editorFormatStore,
+  isWordMode,
+  pendingFormatField,
+  richPasteAnnotation,
+  selectionHtml,
+  selectionMarkdown,
+  selectionPlainText,
+  showMarksFacet,
+  toggleFormat,
+  wordBackspace,
+  wordCharLeft,
+  wordCharRight,
+  wordDelete,
+  wordEditingState,
+  wordGroupLeft,
+  wordGroupRight,
+  wordSelectCharLeft,
+  wordSelectCharRight,
+  wordSelectGroupLeft,
+  wordSelectGroupRight,
+  type PendingFormat,
+} from '../lib/wordEditing'
 import { primeSpellingCorrections, rerunSpellingCheck, setLanguageProfile, spellingCorrections, warmSpellingLanguages } from '../lib/spellingCorrections'
 import { languageTag } from '../lib/languageDetect'
 import { findStudyBlocks, hashText, STUDY_KIND_LABELS, type StudyBlockRef, type StudyKind } from '../lib/study/blocks'
@@ -128,7 +158,7 @@ export type MarkdownEditorSettings = Pick<
   | 'showLineNumbers'
   | 'spellcheck'
   | 'autocorrect'
->
+> & Partial<Pick<AppSettings, 'showFormattingMarks'>>
 
 const WORD_CHARACTER = /[\p{L}\p{N}]/u
 const WORD_BOUNDARY = /^[\s.,;:!?)\]}»“"'…]+$/u
@@ -206,6 +236,8 @@ export type MarkdownFormatAction =
   | 'bold'
   | 'italic'
   | 'strike'
+  | 'underline'
+  | 'highlight'
   | 'subscript'
   | 'superscript'
   | 'inlineCode'
@@ -264,6 +296,17 @@ function commitEditorChange(
   })
   view.focus()
   return true
+}
+
+/**
+ * Word-like inline formatting: toggles the format on the selection (removing it when all of it
+ * already has it), or switches it on for the next typed text when nothing is selected.
+ */
+function runInlineToggle(view: EditorView, kind: Exclude<FormatKind, 'link'>) {
+  const handled = toggleFormat(kind)(view)
+  view.focus()
+  editorFormatStore.publish(activeActions(view.state))
+  return handled
 }
 
 function wrapSelection(view: EditorView, before: string, after: string, placeholder: string) {
@@ -381,16 +424,18 @@ export function applyMarkdownFormat(view: EditorView, action: MarkdownFormatActi
     case 'heading4': return transformSelectedLines(view, (line) => `#### ${stripBlockPrefix(line).trimStart()}`)
     case 'heading5': return transformSelectedLines(view, (line) => `##### ${stripBlockPrefix(line).trimStart()}`)
     case 'heading6': return transformSelectedLines(view, (line) => `###### ${stripBlockPrefix(line).trimStart()}`)
-    case 'bold': return wrapSelection(view, '**', '**', 'fetter Text')
-    case 'italic': return wrapSelection(view, '*', '*', 'kursiver Text')
-    case 'strike': return wrapSelection(view, '~~', '~~', 'durchgestrichener Text')
-    case 'subscript': return wrapSelection(view, '<sub>', '</sub>', 'tiefgestellt')
-    case 'superscript': return wrapSelection(view, '<sup>', '</sup>', 'hochgestellt')
+    case 'bold': return runInlineToggle(view, 'strong')
+    case 'italic': return runInlineToggle(view, 'emphasis')
+    case 'strike': return runInlineToggle(view, 'strike')
+    case 'underline': return runInlineToggle(view, 'underline')
+    case 'highlight': return runInlineToggle(view, 'mark')
+    case 'subscript': return runInlineToggle(view, 'sub')
+    case 'superscript': return runInlineToggle(view, 'sup')
     case 'inlineCode': {
       const { from, to } = view.state.selection.main
       return view.state.sliceDoc(from, to).includes('\n')
         ? insertTemplate(view, '\n```\n{{selection}}\n```\n', 'Code')
-        : wrapSelection(view, '`', '`', 'Code')
+        : runInlineToggle(view, 'code')
     }
     case 'link': {
       const { from, to } = view.state.selection.main
@@ -802,8 +847,22 @@ const studyBlocksOf = (state: EditorView['state']) => {
 /** Vault path of the open note, so image references resolve against its folder. */
 const notePathFacet = Facet.define<string, string>({ combine: (values) => values[0] ?? '' })
 
+const SPAN_CLASSES: Record<FormatKind, string> = {
+  strong: 'cm-live-strong',
+  emphasis: 'cm-live-emphasis',
+  strike: 'cm-live-strike',
+  code: 'cm-live-code',
+  sup: 'cm-live-sup',
+  sub: 'cm-live-sub',
+  underline: 'cm-live-underline',
+  mark: 'cm-live-mark',
+  link: 'cm-live-link',
+}
+
 const buildLivePreviewDecorations = (view: EditorView) => {
   const decorations: Range<Decoration>[] = []
+  /** Hidden markers: the caret steps over them as one piece. */
+  const atomic: Range<Decoration>[] = []
   const visited = new Set<number>()
   const activeLines = new Set<number>()
   for (const range of view.state.selection.ranges) {
@@ -896,100 +955,80 @@ const buildLivePreviewDecorations = (view: EditorView) => {
     }
   }
 
-  const addInlineDecorations = (line: ReturnType<typeof view.state.doc.line>, active: boolean) => {
-    if (active || !line.text) return
-    const occupied: Array<[number, number]> = []
-    const available = (from: number, to: number) => !occupied.some(([start, end]) => from < end && to > start)
-    const reserve = (from: number, to: number) => {
-      if (!available(from, to)) return false
-      occupied.push([from, to])
-      return true
-    }
-    const replace = (from: number, to: number, widget?: WidgetType) => {
-      if (to > from) decorations.push(Decoration.replace(widget ? { widget } : {}).range(line.from + from, line.from + to))
-    }
-    const mark = (from: number, to: number, className: string) => {
-      if (to > from) decorations.push(Decoration.mark({ class: className }).range(line.from + from, line.from + to))
-    }
+  const wordMode = !view.state.facet(showMarksFacet)
+  const tree = syntaxTree(view.state)
+  const endpoints = view.state.selection.ranges.flatMap((range) => [range.anchor, range.head])
+  const hide = (from: number, to: number, widget?: WidgetType) => {
+    if (to <= from) return
+    decorations.push(Decoration.replace(widget ? { widget } : {}).range(from, to))
+    atomic.push(Decoration.replace({}).range(from, to))
+  }
+  const syntax = (from: number, to: number) => {
+    if (to > from) decorations.push(Decoration.mark({ class: 'cm-live-syntax' }).range(from, to))
+  }
+  const markRange = (from: number, to: number, className: string) => {
+    if (to > from) decorations.push(Decoration.mark({ class: className }).range(from, to))
+  }
 
-    const task = /^(\s*)[-+*]\s+\[([ xX])\]\s+/u.exec(line.text)
-    if (task) {
-      const from = task[1].length
-      const to = task[0].length
-      if (reserve(from, to)) {
-        const bracket = line.text.indexOf('[', from)
-        replace(from, to, new TaskWidget(task[2].toLowerCase() === 'x', line.from + bracket))
+  /** Inline formatting of one line: hidden markers in Word mode, dimmed markers with "show formatting marks". */
+  const addInlineDecorations = (info: LineInfo, active: boolean) => {
+    const lineEndpoints = endpoints.filter((position) => position >= info.from && position <= info.to)
+    const revealed = (from: number, openTo: number, closeFrom: number, to: number) => lineEndpoints.some((position) => (position > from && position < openTo) || (position > closeFrom && position < to))
+    const claimed: Array<[number, number]> = []
+    for (const span of info.spans) {
+      if (span.loose) continue
+      claimed.push([span.from, span.to])
+      if (wordMode && !revealed(span.from, span.openTo, span.closeFrom, span.to)) {
+        hide(span.from, span.openTo)
+        hide(span.closeFrom, span.to)
+      } else {
+        syntax(span.from, span.openTo)
+        syntax(span.closeFrom, span.to)
       }
-    } else {
-      const bullet = /^(\s*)[-+*]\s+/u.exec(line.text)
-      if (bullet && reserve(bullet[1].length, bullet[0].length)) {
-        replace(bullet[1].length, bullet[0].length, new TextWidget('• ', 'cm-live-bullet'))
+      if (span.kind === 'link' && wordMode && view.state.facet(openLinkFacet)) {
+        if (span.closeFrom > span.openTo) decorations.push(Decoration.mark({ class: 'cm-live-link', attributes: { title: uiText('Strg+Klick öffnet den Link', 'Ctrl+click opens the link') } }).range(span.openTo, span.closeFrom))
+      } else markRange(span.openTo, span.closeFrom, SPAN_CLASSES[span.kind])
+    }
+    for (const atom of info.atoms) {
+      claimed.push([atom.from, atom.to])
+      if (atom.kind === 'escape') {
+        if (wordMode) hide(atom.from, atom.innerFrom)
+        else syntax(atom.from, atom.innerFrom)
+      } else if (atom.kind === 'math') {
+        const editing = wordMode
+          ? view.state.selection.ranges.some((range) => (range.empty ? range.head > atom.from && range.head < atom.to : range.from < atom.to && range.to > atom.from))
+          : active
+        if (!editing) decorations.push(Decoration.replace({ widget: new MathWidget(info.text.slice(atom.from - info.from + 1, atom.to - info.from - 1), false) }).range(atom.from, atom.to))
+      } else if (atom.kind === 'wiki') {
+        if (wordMode && !revealed(atom.from, atom.innerFrom, atom.innerTo, atom.to)) {
+          hide(atom.from, atom.innerFrom)
+          hide(atom.innerTo, atom.to)
+        } else {
+          syntax(atom.from, atom.innerFrom)
+          syntax(atom.innerTo, atom.to)
+        }
+        markRange(atom.innerFrom, atom.innerTo, 'cm-live-link')
       }
     }
+    // Bare web addresses are links too (not inside code, links or other markup).
+    if (view.state.facet(openLinkFacet)) {
+      for (const url of bareUrlsIn(info.text)) {
+        const from = info.from + url.from
+        const to = info.from + url.to
+        if (claimed.some(([a, b]) => from < b && to > a)) continue
+        markRange(from, to, 'cm-live-link')
+      }
+    }
+  }
 
-    for (const match of line.text.matchAll(/(`+)([^`\n]+?)\1/gu)) {
-      const from = match.index
-      const to = from + match[0].length
-      if (!reserve(from, to)) continue
-      replace(from, from + match[1].length)
-      replace(to - match[1].length, to)
-      mark(from + match[1].length, to - match[1].length, 'cm-live-code')
-    }
-    for (const match of line.text.matchAll(new RegExp(INLINE_MATH_SOURCE, 'gu'))) {
-      const from = match.index
-      const to = from + match[0].length
-      if (reserve(from, to)) replace(from, to, new MathWidget(match[1], false))
-    }
-    for (const match of line.text.matchAll(/\[([^\]\n]+)\]\(((?:[^()\n]|\([^()\n]*\))+)\)/gu)) {
-      const from = match.index
-      const to = from + match[0].length
-      if (!reserve(from, to)) continue
-      replace(from, from + 1)
-      replace(from + 1 + match[1].length, to)
-      mark(from + 1, from + 1 + match[1].length, 'cm-live-link')
-    }
-    for (const match of line.text.matchAll(/\[\[([^\]\n|]+)(?:\|([^\]\n]+))?\]\]/gu)) {
-      const from = match.index
-      const to = from + match[0].length
-      if (!reserve(from, to)) continue
-      const label = match[2] || match[1]
-      const labelFrom = match[2] ? from + match[0].indexOf(match[2]) : from + 2
-      replace(from, labelFrom)
-      replace(labelFrom + label.length, to)
-      mark(labelFrom, labelFrom + label.length, 'cm-live-link')
-    }
-    // Reserved before emphasis, so underscores inside an address stay visible.
-    if (view.state.facet(openLinkFacet) && !isCodeBlockAt(view.state, line.from)) {
-      for (const url of bareUrlsIn(line.text)) {
-        if (reserve(url.from, url.to)) mark(url.from, url.to, 'cm-live-link')
-      }
-    }
-    for (const match of line.text.matchAll(/(\*\*|__)(?=\S)(.+?\S)\1/gu)) {
-      const from = match.index
-      const to = from + match[0].length
-      if (!reserve(from, to)) continue
-      replace(from, from + 2)
-      replace(to - 2, to)
-      mark(from + 2, to - 2, 'cm-live-strong')
-    }
-    for (const match of line.text.matchAll(/~~(?=\S)(.+?\S)~~/gu)) {
-      const from = match.index
-      const to = from + match[0].length
-      if (!reserve(from, to)) continue
-      replace(from, from + 2)
-      replace(to - 2, to)
-      mark(from + 2, to - 2, 'cm-live-strike')
-    }
-    for (const expression of [/(?<!\*)\*(?!\*)(\S(?:.*?\S)?)\*(?!\*)/gu, /(?<!_)_(?!_)(\S(?:.*?\S)?)_(?!_)/gu]) {
-      for (const match of line.text.matchAll(expression)) {
-        const from = match.index
-        const to = from + match[0].length
-        if (!reserve(from, to)) continue
-        replace(from, from + 1)
-        replace(to - 1, to)
-        mark(from + 1, to - 1, 'cm-live-emphasis')
-      }
-    }
+  const addPrefixDecorations = (info: LineInfo) => {
+    const prefix = info.prefix
+    if (!prefix) return
+    if (!wordMode) { syntax(prefix.from, prefix.to); return }
+    if (prefix.kind === 'bullet') hide(prefix.from, prefix.to, new TextWidget('• ', 'cm-live-bullet'))
+    else if (prefix.kind === 'task') hide(prefix.from, prefix.to, new TaskWidget(prefix.checked, prefix.boxFrom))
+    else if (prefix.kind === 'ordered') hide(prefix.from, prefix.to, new TextWidget(`${prefix.number} `, 'cm-live-number'))
+    else hide(prefix.from, prefix.to)
   }
 
   for (const visible of view.visibleRanges) {
@@ -998,22 +1037,7 @@ const buildLivePreviewDecorations = (view: EditorView) => {
       const line = view.state.doc.lineAt(position)
       if (!visited.has(line.from)) {
         visited.add(line.from)
-        if (mathLines.has(line.number)) {
-          if (line.to >= visible.to || line.to >= view.state.doc.length) break
-          position = line.to + 1
-          continue
-        }
-        if (studyLines.has(line.number)) {
-          if (line.to >= visible.to || line.to >= view.state.doc.length) break
-          position = line.to + 1
-          continue
-        }
-        if (tableLines.has(line.number)) {
-          if (line.to >= visible.to || line.to >= view.state.doc.length) break
-          position = line.to + 1
-          continue
-        }
-        if (detailsLines.has(line.number)) {
+        if (mathLines.has(line.number) || studyLines.has(line.number) || tableLines.has(line.number) || detailsLines.has(line.number)) {
           if (line.to >= visible.to || line.to >= view.state.doc.length) break
           position = line.to + 1
           continue
@@ -1021,10 +1045,6 @@ const buildLivePreviewDecorations = (view: EditorView) => {
         const active = activeLines.has(line.number)
         const metadata = /^\s*<!--\s*fanotes-(?:ink|worksheet):[a-zA-Z0-9_-]{1,96}\s*-->\s*$/u.exec(line.text)
           || /^\s*<!--\s*fanotes-famd:v1\b/u.test(line.text)
-        const heading = /^(\s*)(#{1,6})\s+/u.exec(line.text)
-        const quote = /^(\s*)>\s?/u.exec(line.text)
-        const rule = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/u.test(line.text)
-
         if (metadata) {
           decorations.push(Decoration.line({ attributes: { class: 'cm-live-metadata' } }).range(line.from))
           if (line.to > line.from) decorations.push(Decoration.replace({}).range(line.from, line.to))
@@ -1032,29 +1052,101 @@ const buildLivePreviewDecorations = (view: EditorView) => {
           const image = vaultImageLine(line.text)!
           decorations.push(Decoration.line({ attributes: { class: 'cm-live-image-line' } }).range(line.from))
           decorations.push(Decoration.replace({ widget: new ImageWidget(image.alt, image.source, view.state.facet(notePathFacet)) }).range(line.from, line.to))
-        } else if (heading) {
-          decorations.push(Decoration.line({ attributes: { class: `cm-live-heading cm-live-h${heading[2].length}` } }).range(line.from))
-          if (!active) {
-            const markerEnd = line.from + heading[0].length
-            decorations.push(Decoration.replace({}).range(line.from + heading[1].length, markerEnd))
+        } else if (line.text) {
+          const info = analyzeLine(view.state, line, tree)
+          const prefix = info.raw ? null : info.prefix
+          const rule = !info.raw && /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/u.test(line.text)
+          if (prefix?.kind === 'heading') {
+            decorations.push(Decoration.line({ attributes: { class: `cm-live-heading cm-live-h${prefix.level}` } }).range(line.from))
+          } else if (prefix?.kind === 'quote') {
+            decorations.push(Decoration.line({ attributes: { class: 'cm-live-quote' } }).range(line.from))
+          } else if (rule) {
+            decorations.push(Decoration.line({ attributes: { class: 'cm-live-rule' } }).range(line.from))
+            if (!active && wordMode && line.to > line.from) decorations.push(Decoration.replace({}).range(line.from, line.to))
+          } else if (/^\s*\|.*\|\s*$/u.test(line.text)) {
+            decorations.push(Decoration.line({ attributes: { class: /^\s*\|?(?:\s*:?-+:?\s*\|)+\s*$/u.test(line.text) ? 'cm-live-table-rule' : 'cm-live-table-row' } }).range(line.from))
           }
-        } else if (quote) {
-          decorations.push(Decoration.line({ attributes: { class: 'cm-live-quote' } }).range(line.from))
-          if (!active) decorations.push(Decoration.replace({}).range(line.from + quote[1].length, line.from + quote[0].length))
-        } else if (rule) {
-          decorations.push(Decoration.line({ attributes: { class: 'cm-live-rule' } }).range(line.from))
-          if (!active && line.to > line.from) decorations.push(Decoration.replace({}).range(line.from, line.to))
-        } else if (/^\s*\|.*\|\s*$/u.test(line.text)) {
-          decorations.push(Decoration.line({ attributes: { class: /^\s*\|?(?:\s*:?-+:?\s*\|)+\s*$/u.test(line.text) ? 'cm-live-table-rule' : 'cm-live-table-row' } }).range(line.from))
+          if (!info.raw && !rule) {
+            addPrefixDecorations(info)
+            addInlineDecorations(info, active)
+          }
         }
-        addInlineDecorations(line, active)
       }
       if (line.to >= visible.to || line.to >= view.state.doc.length) break
       position = line.to + 1
     }
   }
-  return Decoration.set(decorations, true)
+  return { decorations: Decoration.set(decorations, true), atomic: Decoration.set(atomic, true) }
 }
+
+/** Word mode: the caret steps over hidden markers in one press; Backspace/Delete remove visible characters. */
+const wordKeymap: KeyBinding[] = [
+  { key: 'ArrowLeft', run: wordCharLeft, shift: wordSelectCharLeft },
+  { key: 'ArrowRight', run: wordCharRight, shift: wordSelectCharRight },
+  { key: 'Mod-ArrowLeft', mac: 'Alt-ArrowLeft', run: wordGroupLeft, shift: wordSelectGroupLeft },
+  { key: 'Mod-ArrowRight', mac: 'Alt-ArrowRight', run: wordGroupRight, shift: wordSelectGroupRight },
+  { key: 'Backspace', run: wordBackspace },
+  { key: 'Delete', run: wordDelete },
+]
+
+/** Word's superscript (Ctrl+Shift+Plus) and subscript (Ctrl+#) keys, by the character typed. */
+export const formatShortcutOf = (event: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>): 'superscript' | 'subscript' | null => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return null
+  if (event.shiftKey && (event.key === '+' || (event.key === '*' && event.code === 'BracketRight'))) return 'superscript'
+  if (event.key === '#') return 'subscript'
+  return null
+}
+
+/** Copies the selection as plain text and HTML for other apps and as Markdown for FaNotes. */
+const copyWordSelection = (event: ClipboardEvent, view: EditorView, cut: boolean) => {
+  if (!isWordMode(view.state) || !event.clipboardData) return false
+  const ranges = view.state.selection.ranges.filter((range) => !range.empty)
+  if (!ranges.length) return false
+  const { state } = view
+  event.preventDefault()
+  event.clipboardData.clearData()
+  event.clipboardData.setData('text/plain', ranges.map((range) => selectionPlainText(state, range.from, range.to)).join('\n'))
+  event.clipboardData.setData('text/html', `<meta charset="utf-8">${ranges.map((range) => selectionHtml(state, range.from, range.to)).join('')}`)
+  event.clipboardData.setData(FANOTES_MARKDOWN_MIME, ranges.map((range) => selectionMarkdown(state, range.from, range.to)).join('\n'))
+  if (cut && !state.readOnly) view.dispatch({ changes: ranges.map((range) => ({ from: range.from, to: range.to })), userEvent: 'delete.cut', scrollIntoView: true })
+  return true
+}
+
+/** Typing mode with an input method: the composed text gets the armed formats once it is finished. */
+const compositionFormats = new WeakMap<EditorView, { pos: number; pending: PendingFormat }>()
+
+const wordDomHandlers = EditorView.domEventHandlers({
+  keydown(event, view) {
+    const action = formatShortcutOf(event)
+    if (!action || view.state.readOnly) return false
+    event.preventDefault()
+    // Ctrl+Shift+Plus also zooms the sheet on some layouts; in the editor it is Word's superscript.
+    event.stopPropagation()
+    applyMarkdownFormat(view, action)
+    return true
+  },
+  copy: (event, view) => copyWordSelection(event, view, false),
+  cut: (event, view) => copyWordSelection(event, view, true),
+  compositionstart(_event, view) {
+    const pending = view.state.field(pendingFormatField, false)
+    const main = view.state.selection.main
+    if (pending && main.empty && pending.pos === main.head) compositionFormats.set(view, { pos: main.head, pending })
+    else compositionFormats.delete(view)
+    return false
+  },
+  compositionend(_event, view) {
+    const start = compositionFormats.get(view)
+    compositionFormats.delete(view)
+    if (!start) return false
+    window.setTimeout(() => {
+      if (view.composing) return
+      const head = view.state.selection.main.head
+      const spec = applyFormatsToRange(view.state, start.pos, head, start.pending.fmt)
+      if (spec) view.dispatch(spec)
+    }, 0)
+    return false
+  },
+})
 
 /** Ctrl+Shift+V pastes the plain-text flavour: remembered from the key press to the paste event right after it. */
 let plainPasteRequestedAt = 0
@@ -1066,9 +1158,17 @@ const tablePaste = EditorView.domEventHandlers({
     return false
   },
   paste(event, view) {
-    const html = event.clipboardData?.getData('text/html') ?? ''
-    if (!html || view.state.readOnly) return false
+    if (view.state.readOnly) return false
     if (Date.now() - plainPasteRequestedAt < 1000) { plainPasteRequestedAt = 0; return false }
+    // Copied in FaNotes: the Markdown itself, formatting included.
+    const internal = event.clipboardData?.getData(FANOTES_MARKDOWN_MIME) ?? ''
+    if (internal) {
+      event.preventDefault()
+      view.dispatch(view.state.update(view.state.replaceSelection(internal), { userEvent: 'input.paste', annotations: richPasteAnnotation.of(true), scrollIntoView: true }))
+      return true
+    }
+    const html = event.clipboardData?.getData('text/html') ?? ''
+    if (!html) return false
     const table = htmlTableToMarkdown(html)
     if (!table) {
       const markdown = htmlToMarkdown(html)
@@ -1080,6 +1180,7 @@ const tablePaste = EditorView.domEventHandlers({
         selection: EditorSelection.cursor(from + markdown.length),
         scrollIntoView: true,
         userEvent: 'input.paste',
+        annotations: richPasteAnnotation.of(true),
       })
       return true
     }
@@ -1133,19 +1234,32 @@ const enterTableByArrow = (direction: 1 | -1) => (view: EditorView) => {
 }
 
 const livePreview = ViewPlugin.fromClass(class {
-  decorations
+  decorations: DecorationSet
+  atomic: DecorationSet
 
   constructor(view: EditorView) {
-    this.decorations = buildLivePreviewDecorations(view)
+    const built = buildLivePreviewDecorations(view)
+    this.decorations = built.decorations
+    this.atomic = built.atomic
   }
 
   update(update: ViewUpdate) {
-    if (update.docChanged || update.selectionSet || update.viewportChanged) {
+    const reparsed = syntaxTree(update.startState) !== syntaxTree(update.state)
+    const modeChanged = update.startState.facet(showMarksFacet) !== update.state.facet(showMarksFacet)
+    if (update.docChanged || update.selectionSet || update.viewportChanged || reparsed || modeChanged) {
       if (update.docChanged) primeDocFlags(update.startState.doc, update.state.doc, update.changes)
-      this.decorations = buildLivePreviewDecorations(update.view)
+      const built = buildLivePreviewDecorations(update.view)
+      this.decorations = built.decorations
+      this.atomic = built.atomic
     }
   }
-}, { decorations: (value) => value.decorations })
+}, {
+  decorations: (value) => value.decorations,
+  provide: (plugin) => [
+    EditorView.atomicRanges.of((view) => view.plugin(plugin)?.atomic ?? Decoration.none),
+    EditorView.editorAttributes.compute([showMarksFacet], (state) => ({ class: state.facet(showMarksFacet) ? 'cm-show-marks' : 'cm-word-mode' })),
+  ],
+})
 
 const setSpellingDecorations = StateEffect.define<DecorationSet>()
 const spellingDecorations = StateField.define<DecorationSet>({
@@ -1823,6 +1937,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       spelling: new Compartment(),
       history: new Compartment(),
       live: new Compartment(),
+      marks: new Compartment(),
     }),
     [],
   )
@@ -2031,7 +2146,11 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
         highlightActiveLine(),
         highlightSelectionMatches(),
         search({ top: true, createPanel: createEditorFindPanel }),
-        markdown({ extensions: [wikiLinkExtension] }),
+        markdown({ extensions: noteMarkdownExtensions }),
+        compartments.marks.of(showMarksFacet.of(Boolean(settings.showFormattingMarks))),
+        wordEditingState(),
+        Prec.highest(keymap.of(wordKeymap)),
+        wordDomHandlers,
         openLinkFacet.of(onOpenLinkRef.current ? (href: string) => onOpenLinkRef.current?.(href) : null),
         // Before the other handlers: a click on a link opens it instead of moving the caret.
         onOpenLinkRef.current ? linkOpening : [],
@@ -2044,6 +2163,7 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           { key: 'Mod-Shift-z', preventDefault: true, run: redo },
           { key: 'Mod-b', preventDefault: true, run: (view) => applyMarkdownFormat(view, 'bold') },
           { key: 'Mod-i', preventDefault: true, run: (view) => applyMarkdownFormat(view, 'italic') },
+          { key: 'Mod-u', preventDefault: true, run: (view) => applyMarkdownFormat(view, 'underline') },
           { key: 'Mod-k', preventDefault: true, run: (view) => applyMarkdownFormat(view, 'link') },
           { key: 'Mod-Enter', preventDefault: true, run: (view) => toggleTasksInView(view) },
           { key: 'Alt-Enter', run: openLinkAtCursor },
@@ -2086,6 +2206,9 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
           blur: () => { tabEscape = false },
         }),
         EditorView.updateListener.of((update) => {
+          if (update.view.hasFocus && (update.selectionSet || update.docChanged || update.focusChanged || update.transactions.some((transaction) => transaction.effects.length > 0))) {
+            editorFormatStore.publish(activeActions(update.state))
+          }
           if (foldPath) {
             if (!foldsReady) {
               if (update.docChanged) window.setTimeout(applyStoredFolds, 0)
@@ -2179,6 +2302,15 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
     // switch (reduce motion, snow, ...), and reconfiguring the editor then costs time in a large note (QA-035).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ariaLabel, compartments, dark, readOnly, settings.editorFont, settings.editorFontSize, settings.lineHeight, settings.showLineNumbers, settings.spellcheck])
+
+  // "Show formatting marks" only swaps the facet the live preview and Word-mode commands read.
+  const showMarks = Boolean(settings.showFormattingMarks)
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view || view.state.facet(showMarksFacet) === showMarks) return
+    view.dispatch({ effects: compartments.marks.reconfigure(showMarksFacet.of(showMarks)) })
+    if (view.hasFocus) editorFormatStore.publish(activeActions(view.state))
+  }, [compartments, showMarks])
 
   useEffect(() => {
     const view = viewRef.current

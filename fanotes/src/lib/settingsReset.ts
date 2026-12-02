@@ -10,7 +10,7 @@ export type SettingsPageId = 'appearance' | 'editor' | 'drawing' | 'files' | 'sy
 
 export const SETTINGS_PAGE_KEYS: Partial<Record<SettingsPageId, ReadonlyArray<keyof AppSettings>>> = {
   appearance: ['uiLanguage', 'theme', 'workspaceBackground', 'accent', 'accentSecondary', 'compactMode', 'glassEffects', 'uiFont', 'editorFont', 'editorFontSize', 'previewFontSize', 'lineHeight'],
-  editor: ['readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect', 'showWordCount', 'toolbarPosition', 'hideMarkdownKeyButtons', 'showOutline'],
+  editor: ['readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect', 'showWordCount', 'toolbarPosition', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'showOutline'],
   accessibility: ['reduceMotion', 'sidebarWidth', 'rightPanelWidth'],
   drawing: ['paperStyle', 'paperSquareMm', 'penColor', 'penWidth', 'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity', 'recognitionMode', 'recognitionLanguage', 'marginTranscript', 'keepDrawingAfterInsert', 'experimentalHandwritingToText'],
   files: ['autosaveDelay', 'defaultFolder', 'dailyNotesFolder', 'dateFormat', 'experimentalNoteBackup'],

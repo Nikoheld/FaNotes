@@ -107,6 +107,8 @@ try {
       for (const child of node.children) {
         if (child.classList.contains('ftb-sep')) break
         const button = child.matches('button') ? child : child.querySelector(':scope > button')
+        // The ¶ "show formatting marks" toggle belongs to the note editor only (text boxes stay plain Markdown).
+        if (button?.hasAttribute('data-note-only')) continue
         if (button) labels.push(button.getAttribute('aria-label'))
       }
       return labels
@@ -120,7 +122,7 @@ try {
       await bar.locator(`button[aria-label="${label}"]`).click()
       await page.locator('.ftb-popover').waitFor({ state: 'detached' })
     }
-    const titles = await bar.evaluate((node) => [...node.querySelectorAll(':scope > button, :scope > .ftb-menu > button')].filter((b) => !b.closest('.ftb-sep ~ *')).map((b) => b.title))
+    const titles = await bar.evaluate((node) => [...node.querySelectorAll(':scope > button, :scope > .ftb-menu > button')].filter((b) => !b.closest('.ftb-sep ~ *') && !b.hasAttribute('data-note-only')).map((b) => b.title))
     return { own, menus, titles }
   }
 
@@ -130,6 +132,7 @@ try {
   const documentSet = await toolbarSet('.editor-toolbar .formatting-toolbar')
   assert.ok(documentSet.own.length > 8, `document toolbar has buttons (${documentSet.own.join(', ')})`)
   assert.ok(documentSet.menus.length === 2, 'document toolbar has the heading and more menus')
+  assert.equal(await page.locator('.editor-toolbar .formatting-toolbar button[data-note-only]').count(), 1, 'the note toolbar has the ¶ toggle')
 
   // A legacy box (stored before this change) loads unchanged and shows its formatting.
   await openNote('Alt.famd')

@@ -519,6 +519,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   marginTranscript: true,
   showWordCount: true,
   hideMarkdownKeyButtons: false,
+  showFormattingMarks: false,
   toolbarPosition: 'top',
   showOutline: true,
   defaultFolder: 'Eingang',
