@@ -328,6 +328,7 @@
     "check:page-stats": "node scripts/check-page-stats.mjs",
     "check:convert-standard": "node scripts/check-convert-standard.mjs",
     "check:delete-confirm": "node scripts/check-delete-confirm.mjs",
+    "check:qa-renderer": "node scripts/check-qa-renderer.mjs",
     "check:pdf-open-center": "node scripts/check-pdf-open-center.mjs",
     "check:send-data-server": "node scripts/check-send-data-server.mjs",
     "check:paper-ruling-fill": "node scripts/check-paper-ruling-fill.mjs",

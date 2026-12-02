@@ -4197,7 +4197,8 @@ async function openExternalSafely(rawUrl) {
   } catch {
     throw new Error('Ungültiger externer Link.')
   }
-  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+  // mailto: is accepted by the note link parser, so it must open too (no credentials; the address is the opaque path).
+  if (!['http:', 'https:', 'mailto:'].includes(parsed.protocol) || parsed.username || parsed.password) {
     throw new Error('Nur sichere HTTP(S)-Links ohne Zugangsdaten sind erlaubt.')
   }
   await shell.openExternal(parsed.href, { activate: true })

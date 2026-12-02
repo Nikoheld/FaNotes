@@ -54,7 +54,7 @@ try {
   assert.match(app, /onMoveTo=\{openMoveTo\}/u)
   assert.match(app, /<MoveToDialog/u)
   assert.match(app, /<QuickCaptureDialog/u)
-  assert.match(app, /event\.shiftKey && !event\.altKey && event\.key\.toLowerCase\(\) === 'n'/u, 'Ctrl+Shift+N opens the quick capture')
+  assert.match(app, /event\.shiftKey && !event\.altKey && (?:event\.key\.toLowerCase\(\)|letterKey) === 'n'/u, 'Ctrl+Shift+N opens the quick capture')
   assert.match(app, /id: 'move-note'/u)
   assert.match(app, /id: 'quick-capture'/u)
   assert.match(tree2, /onMoveTo\(\[\.\.\.selected\]\)/u, 'the multi-selection bar can move too')

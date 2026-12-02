@@ -38,7 +38,7 @@ assert.match(read('electron/preload.cjs'), /uiZoom: 'fanotes:ui-zoom'/)
 assert.match(read('electron/main.cjs'), /handle\(IPC\.uiZoom/)
 assert.match(read('electron/main.cjs'), /trackWindowState\(mainWindow, savedWindow\)/)
 const app = read('src/App.tsx')
-assert.match(app, /event\.key === '\/'\) \{ event\.preventDefault\(\); setPaletteMode\('shortcuts'\)/)
+assert.match(app, /event\.key === '\/'(?: && !event\.defaultPrevented)?\) \{ event\.preventDefault\(\); setPaletteMode\('shortcuts'\)/)
 assert.match(app, /item\.message === message && item\.kind === kind/)
 assert.match(read('src/components/CommandPalette.tsx'), /'commands' \| 'notes' \| 'shortcuts'/)
 console.log('qol shell: zoom steps, window state, shortcut overview and toast checks passed')
@@ -79,10 +79,10 @@ console.log('qol shell: zoom steps, window state, shortcut overview and toast ch
   assert.match(appSource, /for \(const path of paths\) await trashEntry\(path, items\)\s*if \(items\.length[^\n]*showTrashUndo\(items\)/u)
   assert.match(read('src/components/FileTree.tsx'), /onTrashMany && paths\.length > 1\) await onTrashMany\(paths\)/u)
   // FS2: Ctrl+Z restores the newest trash outside editors and the ink canvas, while its Undo is live
-  assert.match(appSource, /key\.toLowerCase\(\) === 'z' && !event\.defaultPrevented && trashUndoRef\.current && !drawingOpenRef\.current/u)
+  assert.match(appSource, /(?:key\.toLowerCase\(\)|letterKey) === 'z' && !event\.defaultPrevented && trashUndoRef\.current && !drawingOpenRef\.current/u)
   assert.match(appSource, /\.lw-drawing-board[^\n]*\)\) \{\s*event\.preventDefault\(\)\s*trashUndoRef\.current\.run\(\)/u)
   // FS1: Ctrl+/ is Shift+7 on a German layout
-  assert.match(appSource, /mod && !event\.altKey && event\.key === '\/'\) \{ event\.preventDefault\(\); setPaletteMode\('shortcuts'\)/u)
+  assert.match(appSource, /mod && !event\.altKey && event\.key === '\/'(?: && !event\.defaultPrevented)?\) \{ event\.preventDefault\(\); setPaletteMode\('shortcuts'\)/u)
   // FS5 / FF3: files beyond the drop limit are reported and the vault session is checked per file
   assert.match(appSource, /failed\.push\(\.\.\.files\.slice\(50\)\.map\(\(file\) => file\.name\)\)\s*for \(const file of files\.slice\(0, 50\)\) \{\s*[^\n]*\n\s*if \(session !== vaultSessionGenerationRef\.current\) return/u)
   // FE2: the scroll listener is removed from the element it was added to

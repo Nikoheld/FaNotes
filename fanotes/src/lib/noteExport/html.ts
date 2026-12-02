@@ -123,7 +123,7 @@ export function renderMarkdownBody(markdown: string, images: Map<string, string>
     rehypePlugins: [
       rehypeRaw,
       [rehypeSanitize, markdownSanitizeSchema],
-      [rehypeKatex, { output: 'html', strict: false, trust: false, maxExpand: 1000, throwOnError: false }],
+      [rehypeKatex, { output: 'html', strict: false, trust: false, maxExpand: 1000, maxSize: 50, throwOnError: false }],
     ],
     // Local image paths stay as written: they are looked up in the resolved map above.
     urlTransform: (value: string) => value,
