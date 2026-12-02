@@ -154,7 +154,7 @@ fun InkToolbar(editor: NoteEditorController, tools: InkTools, onTools: (InkTools
                         widths.forEachIndexed { index, width ->
                             val chosen = width == tools.width
                             DropdownMenuItem(
-                                text = { Text("${names[index]} \u00b7 ${formatInkWidth(width)}", color = if (chosen) scheme.primary else scheme.onSurface, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal) },
+                                text = { Text(t(R.string.ink_width_option, names[index], formatInkWidth(width)), color = if (chosen) scheme.primary else scheme.onSurface, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal) },
                                 onClick = { sizeMenu = false; onTools(if (tools.highlighter) tools.copy(markWidth = width) else tools.copy(penWidth = width)) },
                                 modifier = Modifier.semantics { contentDescription = "${names[index]} ${formatInkWidth(width)}" },
                             )

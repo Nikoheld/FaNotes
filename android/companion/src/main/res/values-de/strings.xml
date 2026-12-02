@@ -1731,6 +1731,7 @@
     <string name="fmt_group_text">Text</string>
     <string name="fmt_group_insert">Einfügen</string>
     <string name="ink_width">Strichbreite</string>
+    <string name="ink_width_option">%1$s · %2$s</string>
     <string name="pdf_draw">Auf dem PDF schreiben</string>
     <string name="pdf_read">Zurück zum Lesen</string>
     <string name="pdf_measuring_pages">Die Seiten werden ausgemessen …</string>
