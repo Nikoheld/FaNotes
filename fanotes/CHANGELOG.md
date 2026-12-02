@@ -2,6 +2,7 @@
 
 ## 2026.12.1-beta.3
 
+- Unified toolbars: markdown, ink, PDF and writing mode share one 36 px docked bar (28 px buttons, accent-tint active state, 1 px dividers); the ink pen size is a chip with a slider popover and rare tools moved into the "…" menu
 - Android build: more Gradle heap and metaspace
 - Android QA: ink, PDF, image, memory and editor fixes (A-15..A-83 subset)
 - Android PDF notes: first-page trace marker, bench limits, docs
