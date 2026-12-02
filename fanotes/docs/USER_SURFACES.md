@@ -11,7 +11,7 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Note tabs, dirty marker, close | `src/App.tsx` | `NoteTabButton` |
 | New note / folder / daily note | `src/App.tsx` | `id: 'new-note'` |
 | File tree create / rename / trash / color | `src/components/FileTree.tsx` | `file-tree__menu-label">Erstellen` |
-| Tag filter and note tags | `src/App.tsx` | `aria-label="Nach Schlagwort filtern"` |
+| Tag filter (#tag search) and note tags | `src/App.tsx` | `title="Schlagwörter"` |
 | Tag parse / apply | `src/lib/noteTags.ts` | `export const applyNoteTags` |
 | First-run subject folders | `src/components/FirstRunOnboarding.tsx` | `FirstRunOnboarding` |
 | Vault overview | `src/components/VaultOverview.tsx` | `VaultOverview` |
