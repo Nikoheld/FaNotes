@@ -2490,6 +2490,7 @@ class InkSurfaceView @JvmOverloads constructor(
     private var pdfPageHeights = DoubleArray(0)
     private var pdfPagesOf: List<BackdropSlice>? = null
     private var pdfStoreShown: PdfPageStore? = null
+    private var pdfFirstPageTraced = false
     private var pdfWantWidth = 0
     private val pdfPagesReady: () -> Unit = { postInvalidateOnAnimation() }
 
@@ -2509,6 +2510,7 @@ class InkSurfaceView @JvmOverloads constructor(
         if (pdfStoreShown !== store) {
             pdfStoreShown?.release(this)
             pdfStoreShown = store
+            pdfFirstPageTraced = false
         }
         val safeScale = scale.coerceAtLeast(0.0001f)
         // A turned sheet shows a band around the view's centre as tall as the view's diagonal.
@@ -2525,7 +2527,16 @@ class InkSurfaceView @JvmOverloads constructor(
             backdropDest.set(left, top, left + slice.widthPagePx * scale, top + slice.heightPagePx * scale)
             val bitmap = store.bitmap(slice.page - 1)
             if (bitmap == null) canvas.drawRect(backdropDest, cardFill)
-            else canvas.drawBitmap(bitmap, null, backdropDest, tilePaint)
+            else {
+                // Marks "first PDF page on screen" for the open time in scripts/pdf-perf (an atrace slice; free when
+                // tracing is off).
+                if (!pdfFirstPageTraced) {
+                    pdfFirstPageTraced = true
+                    android.os.Trace.beginSection("fanotes:pdf-first-page")
+                    android.os.Trace.endSection()
+                }
+                canvas.drawBitmap(bitmap, null, backdropDest, tilePaint)
+            }
         }
         val pinching = fingers.size >= 2
         val shownWidth = (visible.maxOfOrNull { backdrop[it].widthPagePx } ?: backdrop.firstOrNull()?.widthPagePx ?: 0f) * scale

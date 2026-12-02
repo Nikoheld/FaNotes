@@ -72,7 +72,7 @@ for NOTE in text-200 scan-200 ink-30; do
   mkdir -p "$R"
   start_on "$NOTE"
   # Open: a cold start straight into the note, traced until the first page is on screen.
-  $ADB shell atrace --async_start -b 65536 gfx view dalvik am sched >/dev/null
+  $ADB shell atrace --async_start -b 65536 -a $PKG gfx view dalvik am sched >/dev/null
   sleep 1
   $ADB shell am start -W -n $PKG/.MainActivity | grep TotalTime > "$R/am-start.txt" || true
   sleep 10

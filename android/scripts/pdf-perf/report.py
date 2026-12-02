@@ -38,6 +38,10 @@ def open_ms(path):
     for t, p, name in events:
         if p != pid or t < t0:
             continue
+        # The current build marks its first drawn PDF page; older builds (the baseline) show it as the page's
+        # texture upload.
+        if name == "fanotes:pdf-first-page":
+            return round((t - t0) * 1000)
         m = UPLOAD.match(name)
         if m and int(m.group(1)) >= 600 and int(m.group(2)) >= int(m.group(1)):
             return round((t - t0) * 1000)
