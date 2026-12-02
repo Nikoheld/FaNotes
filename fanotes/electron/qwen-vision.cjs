@@ -96,8 +96,25 @@ const isAsarPath = (candidate) => String(candidate).includes(`${path.sep}app.asa
 
 const resolvePackagedWorkerSource = () => path.join(__dirname, 'qwen-vision-worker.py')
 
+/** First executable `command` on PATH (`command -v` is a shell builtin, so spawning it always failed with ENOENT). */
+const findOnPath = (command, pathValue = process.env.PATH) => {
+  if (typeof command !== 'string' || !command || /[\\/]/u.test(command)) return null
+  for (const directory of String(pathValue ?? '').split(path.delimiter)) {
+    if (!directory || !path.isAbsolute(directory)) continue
+    const candidate = path.join(directory, command)
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        fs.accessSync(candidate, fs.constants.X_OK)
+        return candidate
+      }
+    } catch { /* next entry */ }
+  }
+  return null
+}
+
 const lookUpCommand = async (command, spawnImpl) => {
   if (path.isAbsolute(command) && fs.existsSync(command)) return command
+  if (process.platform !== 'win32') return findOnPath(command)
   const locator = process.platform === 'win32' ? 'where' : 'command'
   const locatorArgs = process.platform === 'win32' ? [command] : ['-v', command]
   try {
@@ -927,6 +944,7 @@ function createQwenVisionService({
 }
 
 module.exports = {
+  findOnPath,
   MODEL,
   assertDownloadSize,
   createQwenVisionService,

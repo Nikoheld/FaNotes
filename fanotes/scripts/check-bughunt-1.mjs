@@ -165,7 +165,7 @@ try {
     assert.match(board, /onChange=\{\(event\) => choosePenColor\(event\.target\.value, false\)\}/u, 'I3')
     assert.match(board, /rememberRecentColorRef\.current\(element\.value\)/u, 'I3')
     assert.equal((board.match(/selectedStrokeIndexesRef\.current = \[\]\n\s+selectionOriginRef\.current = null\n\s+selectionMovedRef\.current = false\n\s+setSelectionRect\(null\)\n\s+setTokens\(\[\]\)/gu) ?? []).length, 2, 'I4: undo and redo drop the selection')
-    assert.match(read('electron/main.cjs'), /resetzoom\|zoomin\|zoomout/u, 'S3')
+    assert.match(read('electron/shell-accelerators.cjs'), /resetzoom\|zoomin\|zoomout/u, 'S3')
   })
 } finally {
   await vite.close()

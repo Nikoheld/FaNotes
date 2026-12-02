@@ -149,7 +149,43 @@ function linuxOzoneDesktopExec(binary = 'fanotes') {
 function linuxOzoneAppRunExecLine(binaryExpression) {
   const plan = linuxOzoneLaunchPlan()
   const exports = Object.entries(plan.env).map(([name, value]) => `export ${name}=${value}`).join('\n')
-  return `${exports}\nexec ${binaryExpression} ${plan.argv.join(' ')} "$@"`
+  return `${exports}\nexec ${binaryExpression} ${plan.argv.join(' ')} \${extra_args[@]+"\${extra_args[@]}"} "$@"`
+}
+
+/**
+ * AppRun shell that runs before the Electron binary starts (bash). It never blocks a start and changes no default:
+ *  - Ubuntu 23.10+/24.04 restrict unprivileged user namespaces through AppArmor, and an AppImage cannot ship a setuid
+ *    chrome-sandbox, so Chromium may abort with "No usable sandbox". When that restriction is detected, the reason and
+ *    the one-line fix go to stderr (and a desktop notification when notify-send exists) before the normal start.
+ *    FANOTES_ALLOW_NO_SANDBOX=1 is an explicit, user-chosen opt-in to --no-sandbox; it is never set by FaNotes itself.
+ *  - FANOTES_OZONE_PLATFORM=wayland starts natively on Wayland (sharp on fractional scaling) for users who want it;
+ *    the default stays X11 because pen input and the Hyprland scale handling are verified there.
+ */
+function linuxAppRunPreamble(binaryExpression) {
+  const script = `fanotes_userns_restricted() {
+  local proc restricted max clone
+  proc="\${FANOTES_PROC_ROOT:-/proc}"
+  restricted="$(cat "$proc/sys/kernel/apparmor_restrict_unprivileged_userns" 2>/dev/null || echo 0)"
+  max="$(cat "$proc/sys/user/max_user_namespaces" 2>/dev/null || echo 1)"
+  clone="$(cat "$proc/sys/kernel/unprivileged_userns_clone" 2>/dev/null || echo 1)"
+  [[ "$restricted" == 1 || "$max" == 0 || "$clone" == 0 ]]
+}
+extra_args=()
+if fanotes_userns_restricted; then
+  if [[ "\${FANOTES_ALLOW_NO_SANDBOX:-}" == 1 ]]; then
+    echo "FaNotes: starting WITHOUT the Chromium sandbox because FANOTES_ALLOW_NO_SANDBOX=1 is set." >&2
+    extra_args+=(--no-sandbox)
+  else
+    note="FaNotes: this system restricts unprivileged user namespaces (AppArmor), so the Chromium sandbox may not start. Fix: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 (or allow FaNotes in an AppArmor profile), or set FANOTES_ALLOW_NO_SANDBOX=1 to start without the sandbox at your own risk."
+    echo "$note" >&2
+    if command -v notify-send >/dev/null 2>&1; then notify-send "FaNotes" "$note" >/dev/null 2>&1 || true; fi
+  fi
+fi
+if [[ "\${FANOTES_OZONE_PLATFORM:-}" == wayland && -n "\${WAYLAND_DISPLAY:-}" ]]; then
+  export ELECTRON_OZONE_PLATFORM_HINT=wayland
+  exec ${binaryExpression} --ozone-platform=wayland --ozone-platform-hint=wayland \${extra_args[@]+"\${extra_args[@]}"} "$@"
+fi`
+  return script
 }
 
 function applyLinuxOzoneLaunchEnvironment(environment = process.env, argv = process.argv) {
@@ -523,6 +559,7 @@ module.exports = {
   refreshHyprlandMonitorScale,
   runHyprctlMonitorsAsync,
   linuxOzoneAppRunExecLine,
+  linuxAppRunPreamble,
   linuxOzoneDesktopExec,
   linuxOzoneLaunchPlan,
   linuxWindowFrameOptions,

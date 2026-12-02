@@ -1392,7 +1392,7 @@ try {
   assert.match(settingsSchema, /syncAutomatic: \{ type: 'boolean' \}/u)
   assert.match(settingsSchema, /syncDeviceName: \{ type: 'string', max: 80 \}/u)
   const preloadSource = read('electron/preload.cjs')
-  for (const channel of ['sync-vault-id', 'sync-scan', 'sync-read', 'sync-write', 'sync-remove', 'sync-read-state', 'sync-write-state', 'sync-read-secrets', 'sync-write-secrets']) {
+  for (const channel of ['sync-vault-id', 'sync-scan', 'sync-read', 'sync-write', 'sync-remove', 'sync-unavailable', 'sync-read-state', 'sync-write-state', 'sync-read-secrets', 'sync-write-secrets']) {
     assert.ok(preloadSource.includes(`'fanotes:${channel}'`), `preload exposes ${channel}`)
   }
   const syncHostSource = read('electron/sync.cjs')

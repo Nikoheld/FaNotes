@@ -45,21 +45,86 @@ function validateOfficePackage(bytes, kind) {
   return zip
 }
 
+/** Decodes an XML part (UTF-8, or UTF-16 with a BOM or an obvious NUL pattern) to a string. */
+function decodeXmlBytes(bytes) {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString('utf16le')
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) return Buffer.from(bytes.subarray(2)).swap16().toString('utf16le')
+  if (bytes.length >= 4 && bytes[0] === 0x3c && bytes[1] === 0x00) return bytes.toString('utf16le')
+  if (bytes.length >= 4 && bytes[0] === 0x00 && bytes[1] === 0x3c) return Buffer.from(bytes).swap16().toString('utf16le')
+  return bytes.toString('utf8').replace(/^﻿/u, '')
+}
+
+function decodeXmlEntities(text) {
+  return text.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(amp|lt|gt|quot|apos));/giu, (_, hex, dec, name) => {
+    if (name) return { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[name.toLowerCase()]
+    const code = hex ? parseInt(hex, 16) : parseInt(dec, 10)
+    return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ''
+  })
+}
+
+/** Quote-aware attribute parser for one start tag; values are entity-decoded. Returns null when the tag is malformed. */
+function parseTagAttributes(tag) {
+  const attributes = new Map()
+  const body = tag.replace(/^<[^\s/>]+/u, '').replace(/\/?>$/u, '')
+  const pattern = /\s*([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/uy
+  let index = 0
+  while (index < body.length) {
+    if (/^\s*$/u.test(body.slice(index))) break
+    pattern.lastIndex = index
+    const match = pattern.exec(body)
+    if (!match) return null
+    attributes.set(match[1].replace(/^.*:/u, '').toLowerCase(), decodeXmlEntities(match[2] ?? match[3] ?? ''))
+    index = pattern.lastIndex
+  }
+  return attributes
+}
+
+// Field codes and markup that make Word/LibreOffice load or link outside resources while opening or updating a document.
+const EXTERNAL_FIELD = /\b(?:INCLUDEPICTURE|INCLUDETEXT|LINK|DDEAUTO|DDE|IMPORT|AUTOTEXT|DATABASE|MACROBUTTON)\b/iu
+
+function hasExternalContent(xml) {
+  if (/<(?:\w+:)?updateFields\b(?![^>]*\bval\s*=\s*["'](?:0|false|off)["'])/iu.test(xml)) return true
+  if (/<(?:\w+:)?imagedata\b[^>]*\bsrc\s*=/iu.test(xml)) return true
+  if (/\b(?:\w+:)?link\s*=\s*["'][^"']/iu.test(xml.replace(/\bw:link\b/giu, ''))) return true
+  const instructions = []
+  for (const match of xml.matchAll(/<(?:\w+:)?instrText\b[^>]*>([^<]*)<\/(?:\w+:)?instrText>/giu)) instructions.push(match[1])
+  for (const match of xml.matchAll(/<(?:\w+:)?fldSimple\b[^>]*?\binstr\s*=\s*(?:"([^"]*)"|'([^']*)')/giu)) instructions.push(match[1] ?? match[2])
+  if (EXTERNAL_FIELD.test(decodeXmlEntities(instructions.join(' ')))) return true
+  return false
+}
+
 /**
- * True when any relationship part points outside the package (a UNC path, URL or file: oleObject, linked image,
- * attached template, external workbook, sub-document, ...). Word/PowerPoint would follow those on open, which leaks
- * the NTLM hash to a UNC server or makes network requests, so such packages never go to COM. Plain hyperlinks are
- * only clicked, never loaded, and do not count. An unreadable part counts as external.
+ * True when the package may make Word/PowerPoint/LibreOffice load something from outside it: a relationship that is
+ * not literally Internal (UNC path, URL, file: oleObject, linked image, attached template, external workbook, ...),
+ * linked pictures, INCLUDEPICTURE/INCLUDETEXT/DDE fields or automatic field updates. Plain hyperlinks are only
+ * clicked, never loaded, and do not count. Anything unreadable or malformed counts as external, so such packages
+ * only ever reach the built-in renderer, which reads no outside resource.
  */
 function hasExternalRelationships(zip) {
   try {
     for (const name of zip.names()) {
-      if (!/\.rels$/iu.test(name)) continue
-      const xml = zip.readText(name) ?? ''
-      for (const tag of xml.match(/<(?:\w+:)?Relationship\b[^>]*>/giu) ?? []) {
-        if (!/\bTargetMode\s*=\s*["']External["']/iu.test(tag)) continue
-        if (/\bType\s*=\s*["'][^"']*\/hyperlink["']/iu.test(tag)) continue
-        return true
+      const isRels = /\.rels$/iu.test(name)
+      if (!isRels && !/\.xml$/iu.test(name)) continue
+      const bytes = zip.read(name)
+      if (!bytes) continue
+      const xml = decodeXmlBytes(bytes)
+      if (!isRels) {
+        if (/^(?:word|ppt)\//iu.test(name) && hasExternalContent(xml)) return true
+        continue
+      }
+      if (/<(?:\w+:)?Relationship\b/iu.test(xml) === false && /Relationship/iu.test(xml)) return true
+      for (const tag of xml.match(/<(?:\w+:)?Relationship\b(?:"[^"]*"|'[^']*'|[^>"'])*>/giu) ?? []) {
+        const attributes = parseTagAttributes(tag)
+        if (!attributes) return true
+        const mode = (attributes.get('targetmode') ?? 'internal').trim().toLowerCase()
+        const target = (attributes.get('target') ?? '').trim()
+        const hyperlink = /\/hyperlink$/iu.test(attributes.get('type') ?? '')
+        if (mode !== 'internal') {
+          if (hyperlink && mode === 'external') continue
+          return true
+        }
+        // An "Internal" relationship must not point at a network location either.
+        if (!hyperlink && /^(?:[a-z][a-z0-9+.-]*:|\\\\|\/\/)/iu.test(target)) return true
       }
     }
     return false
@@ -98,8 +163,8 @@ async function convertOfficeToPdf({ bytes, kind, title = 'Dokument', scratchDir,
     platform,
     env,
     soffice: soffice === undefined ? engines.findSoffice({ platform, env }) : soffice,
-    // Office itself (COM) must not open a package that references outside resources; the built-in renderer reads none.
-    disabled: hasExternalRelationships(zip) ? new Set([...unavailable, 'com']) : unavailable,
+    // Office (COM) and LibreOffice must not open a package that references outside resources; the built-in renderer reads none.
+    disabled: hasExternalRelationships(zip) ? new Set([...unavailable, 'com', 'libreoffice']) : unavailable,
   })
   const workDir = await fsp.mkdtemp(path.join(scratchDir, 'office-'))
   try {

@@ -72,7 +72,19 @@ export type DraftingPose = {
   locked?: boolean
   /** Dragging neither moves nor rotates the tool; drawing along it still works. */
   pinned?: boolean
+  /** Parallel shift: the angle is locked and dragging only slides the tool across its edge. */
+  parallel?: boolean
+  /** Parallel shift: tool origin (sheet 0–1) when the reference line was set; none = the current pose. */
+  parallelRef?: SheetPoint
+  /** Parallel shift on the ruler: the edge (0 top, 1 bottom) the reference line is drawn for. */
+  parallelEdge?: number
+  /** "Through two points": the picked points, kept until the tool moves or ink is drawn. */
+  throughA?: SheetPoint
+  throughB?: SheetPoint
 }
+
+/** A point on the sheet in normalised 0–1 coordinates. */
+export type SheetPoint = { x: number; y: number }
 
 export type CompassPose = DraftingPose & {
   radiusMm: number
@@ -100,6 +112,8 @@ export type DraftingSettings = {
   arcDirection: ArcDirection
   /** Options panel shown while a tool is out. */
   panelOpen: boolean
+  /** Parallel shift: distance of one step button or arrow key press, in millimetres. */
+  parallelStepMm: number
 }
 
 export const DEFAULT_DRAFTING_SETTINGS: DraftingSettings = {
@@ -115,7 +129,11 @@ export const DEFAULT_DRAFTING_SETTINGS: DraftingSettings = {
   compassCentreMark: false,
   arcDirection: 'cw',
   panelOpen: true,
+  parallelStepMm: 5,
 }
+
+export const PARALLEL_STEP_MIN_MM = 0.5
+export const PARALLEL_STEP_MAX_MM = 200
 
 export const DRAFTING_SETTINGS_STORAGE_KEY = 'fanotes.drafting.v1'
 
@@ -148,6 +166,7 @@ export const normalizeDraftingSettings = (raw: unknown): DraftingSettings => {
     compassCentreMark: typeof source.compassCentreMark === 'boolean' ? source.compassCentreMark : defaults.compassCentreMark,
     arcDirection: source.arcDirection === 'ccw' ? 'ccw' : 'cw',
     panelOpen: typeof source.panelOpen === 'boolean' ? source.panelOpen : defaults.panelOpen,
+    parallelStepMm: clampNumber(source.parallelStepMm, PARALLEL_STEP_MIN_MM, PARALLEL_STEP_MAX_MM, defaults.parallelStepMm),
   }
 }
 
@@ -1075,4 +1094,358 @@ export const scaleTicks = (lengthMm: number, unit: DraftingUnit, startMm = 0): S
     ticks.push({ mm, level, label: level === 2 ? String(Math.round(mm / 10)) : null })
   }
   return ticks
+}
+
+/* ------------------------------------------------------------------ */
+/* Parallel shift and "edge through two points"                        */
+/* ------------------------------------------------------------------ */
+
+type StraightKind = 'ruler' | 'setSquare'
+
+/** Points closer than this are one point, not a line (millimetres). */
+export const THROUGH_POINTS_MIN_MM = 1
+/** The ruler or set square reaches this far past both picked points. */
+export const THROUGH_POINTS_MARGIN_MM = 6
+/** Inches snap to sixteenths, like the printed scale. */
+export const PARALLEL_INCH_SNAP_MM = MM_PER_INCH / 16
+
+const toSheetMm = (point: SheetPoint, sourceWidth: number, sourceHeight: number) => ({
+  x: normToMm(point.x, sourceWidth),
+  y: normToMm(point.y, sourceHeight),
+})
+
+/**
+ * Unit normal of a tool's drawing edge, oriented to point down (or right for a
+ * vertical edge): "+" in every parallel-shift readout and step means that way.
+ */
+export const parallelNormal = (rotation: number) => {
+  let x = -Math.sin(rotation)
+  let y = Math.cos(rotation)
+  if (y < -1e-9 || (Math.abs(y) <= 1e-9 && x < 0)) {
+    x = -x
+    y = -y
+  }
+  return { x, y }
+}
+
+/** Where the reference line was set: the stored origin, or the tool itself while none was stored. */
+export const parallelReference = (pose: DraftingPose): SheetPoint => pose.parallelRef ?? { x: pose.x, y: pose.y }
+
+/** Signed distance of the tool's edge from the reference line, millimetres, along `parallelNormal`. */
+export const parallelOffsetMm = (pose: DraftingPose, sourceWidth: number, sourceHeight: number) => {
+  const ref = parallelReference(pose)
+  const normal = parallelNormal(pose.rotation)
+  return normToMm(pose.x - ref.x, sourceWidth) * normal.x + normToMm(pose.y - ref.y, sourceHeight) * normal.y
+}
+
+/** Slides a pose across its edge by `distanceMm` (positive = along `parallelNormal`). */
+export const shiftPoseAcross = <T extends DraftingPose>(
+  pose: T,
+  distanceMm: number,
+  sourceWidth: number,
+  sourceHeight: number,
+): T => {
+  const normal = parallelNormal(pose.rotation)
+  return {
+    ...pose,
+    x: pose.x + mmToNorm(distanceMm * normal.x, sourceWidth),
+    y: pose.y + mmToNorm(distanceMm * normal.y, sourceHeight),
+  }
+}
+
+/** Offset snapped to whole millimetres (sixteenth inches); the magnet "off" leaves it free. */
+export const snapParallelOffsetMm = (mm: number, unit: DraftingUnit, magnet: DraftingMagnet) => {
+  if (magnet === 'off') return mm
+  const grid = unit === 'in' ? PARALLEL_INCH_SNAP_MM : 1
+  const snapped = Math.round(mm / grid) * grid
+  return Math.abs(snapped) < 1e-9 ? 0 : snapped
+}
+
+export type ParallelDragOptions = { unit: DraftingUnit; magnet: DraftingMagnet; free?: boolean }
+
+/**
+ * A drag of the tool body in a parallel shift: only the part of the pointer's
+ * movement across the edge counts, and the resulting distance from the
+ * reference line snaps. The angle and the position along the edge stay put.
+ */
+export const dragParallelPose = <T extends DraftingPose>(
+  origin: T,
+  dragMm: { x: number; y: number },
+  options: ParallelDragOptions,
+  sourceWidth: number,
+  sourceHeight: number,
+): T => {
+  const normal = parallelNormal(origin.rotation)
+  const start = parallelOffsetMm(origin, sourceWidth, sourceHeight)
+  const raw = start + dragMm.x * normal.x + dragMm.y * normal.y
+  const target = options.free ? raw : snapParallelOffsetMm(raw, options.unit, options.magnet)
+  return shiftPoseAcross(origin, target - start, sourceWidth, sourceHeight)
+}
+
+/** One step button or arrow key: slides by exactly `stepMm`, `direction` +1 / -1 along `parallelNormal`. */
+export const stepParallelPose = <T extends DraftingPose>(
+  pose: T,
+  stepMm: number,
+  direction: 1 | -1,
+  sourceWidth: number,
+  sourceHeight: number,
+): T => shiftPoseAcross(pose, stepMm * direction, sourceWidth, sourceHeight)
+
+/**
+ * Direction (+1 / -1 along `parallelNormal`) an arrow key slides the tool, or 0
+ * when the arrow runs along the edge and would not move a parallel shift.
+ */
+export const parallelArrowDirection = (rotation: number, arrow: { x: number; y: number }): 1 | -1 | 0 => {
+  const normal = parallelNormal(rotation)
+  const along = arrow.x * normal.x + arrow.y * normal.y
+  if (Math.abs(along) < 0.3) return 0
+  return along > 0 ? 1 : -1
+}
+
+/** Switches parallel shift on (the current edge becomes the reference line) or off. */
+export const setParallelMode = <T extends DraftingPose>(pose: T, on: boolean): T => {
+  if (!on) {
+    const { parallel: _parallel, parallelRef: _parallelRef, parallelEdge: _parallelEdge, ...rest } = pose
+    void _parallel
+    void _parallelRef
+    void _parallelEdge
+    return rest as T
+  }
+  return { ...pose, parallel: true, parallelRef: { x: pose.x, y: pose.y }, parallelEdge: pose.parallelEdge ?? 0 }
+}
+
+/** The current edge becomes the new zero of the readout. */
+export const resetParallelReference = <T extends DraftingPose>(pose: T): T => (
+  pose.parallel ? { ...pose, parallelRef: { x: pose.x, y: pose.y } } : pose
+)
+
+/** Local y of the edge the parallel readout follows: the ruler's top or bottom edge, the Geodreieck's base. */
+export const parallelEdgeLocalY = (kind: DraftingKind, pose: DraftingPose) => {
+  if (kind !== 'ruler') return 0
+  return (pose.parallelEdge === 1 ? 1 : -1) * rulerWidth(pose) / 2
+}
+
+/** Readout text of a parallel shift distance: mm below 1 cm, cm above, inches as sixteenths. */
+export const formatParallelOffset = (mm: number, unit: DraftingUnit) => {
+  const magnitude = Math.abs(mm)
+  if (unit === 'in') {
+    const sixteenths = magnitude / PARALLEL_INCH_SNAP_MM
+    const rounded = Math.round(sixteenths)
+    if (Math.abs(sixteenths - rounded) < 0.02) {
+      if (rounded === 0) return '0″'
+      const whole = Math.floor(rounded / 16)
+      let numerator = rounded % 16
+      let denominator = 16
+      while (numerator > 0 && numerator % 2 === 0) {
+        numerator /= 2
+        denominator /= 2
+      }
+      const fraction = numerator ? `${numerator}/${denominator}` : ''
+      return `${[whole ? String(whole) : '', fraction].filter(Boolean).join(' ')}″`
+    }
+    return `${(magnitude / MM_PER_INCH).toFixed(3).replace('.', ',')}″`
+  }
+  const text = (value: number, digits: number) => value.toFixed(digits).replace(/\.0+$/u, '').replace(/(\.\d*[1-9])0+$/u, '$1').replace('.', ',')
+  if (magnitude < 10) return `${text(magnitude, 1)} mm`
+  return `${text(magnitude / 10, 2)} cm`
+}
+
+/** Applies a point mapping (page growth, scaling) to a pose origin and to every sheet point stored on it. */
+export const mapDraftingPoints = <T extends DraftingPose>(
+  pose: T,
+  map: (x: number, y: number) => SheetPoint,
+): T => {
+  const next: T = { ...pose, ...map(pose.x, pose.y) }
+  if (pose.parallelRef) next.parallelRef = map(pose.parallelRef.x, pose.parallelRef.y)
+  if (pose.throughA) next.throughA = map(pose.throughA.x, pose.throughA.y)
+  if (pose.throughB) next.throughB = map(pose.throughB.x, pose.throughB.y)
+  return next
+}
+
+/** Drops the picked A/B points. */
+export const clearThroughPoints = <T extends DraftingPose>(pose: T): T => {
+  if (!pose.throughA && !pose.throughB) return pose
+  const { throughA: _a, throughB: _b, ...rest } = pose
+  void _a
+  void _b
+  return rest as T
+}
+
+/** True when `next` puts the tool somewhere else or in another shape than `previous` (flags and pins do not count). */
+export const draftingGeometryChanged = (previous: DraftingPose, next: DraftingPose) => (
+  previous.x !== next.x
+  || previous.y !== next.y
+  || previous.rotation !== next.rotation
+  || previous.lengthMm !== next.lengthMm
+  || previous.widthMm !== next.widthMm
+  || previous.sizeMm !== next.sizeMm
+  || previous.flipped !== next.flipped
+)
+
+export type ThroughPlacement = { pose: DraftingPose; edgeIndex: number }
+
+/**
+ * Lays the drawing edge of a ruler (top or bottom edge) or of a Geodreieck (its
+ * long base edge) exactly through two sheet points. The angle is not rounded.
+ * The body keeps the side of the line it was on (below / right when it was
+ * ambiguous). A ruler is lengthened to reach both points plus a margin, with
+ * the zero mark before A; one that is long enough only moves. When even the
+ * longest size falls short, the tool is centred on the two points. `null` when
+ * the points are closer than THROUGH_POINTS_MIN_MM.
+ */
+export const placeEdgeThroughPoints = (
+  kind: StraightKind,
+  pose: DraftingPose,
+  a: SheetPoint,
+  b: SheetPoint,
+  sourceWidth: number,
+  sourceHeight: number,
+  marginMm = THROUGH_POINTS_MARGIN_MM,
+): ThroughPlacement | null => {
+  const am = toSheetMm(a, sourceWidth, sourceHeight)
+  const bm = toSheetMm(b, sourceWidth, sourceHeight)
+  const dx = bm.x - am.x
+  const dy = bm.y - am.y
+  const length = Math.hypot(dx, dy)
+  if (!(length >= THROUGH_POINTS_MIN_MM)) return null
+  const rotation = Math.atan2(dy, dx)
+  const along = { x: dx / length, y: dy / length }
+  const normal = { x: -along.y, y: along.x }
+  // Which side of the new line the body is on now.
+  const bodyLocalY = kind === 'ruler' ? 0 : setSquareApexSign(pose) * setSquareSize(pose) / 6
+  const origin = toSheetMm(pose, sourceWidth, sourceHeight)
+  const body = rotateAround(0, bodyLocalY, 0, 0, pose.rotation)
+  const distance = (origin.x + body.x - am.x) * normal.x + (origin.y + body.y - am.y) * normal.y
+  const defaultSide = normal.y > 1e-3 || (Math.abs(normal.y) <= 1e-3 && normal.x > 0) ? 1 : -1
+  const side = distance > 0.5 ? 1 : distance < -0.5 ? -1 : defaultSide
+  const needed = length + 2 * marginMm
+  let toolLength: number
+  let centreOnLine: { x: number; y: number }
+  let across = 0
+  if (kind === 'ruler') {
+    const current = rulerLength(pose)
+    toolLength = clampRulerLength(Math.max(current, needed))
+    across = rulerWidth(pose) / 2
+    const reach = current >= needed ? toolLength / 2 - marginMm : null
+    centreOnLine = reach === null
+      ? { x: (am.x + bm.x) / 2, y: (am.y + bm.y) / 2 }
+      : { x: am.x + along.x * reach, y: am.y + along.y * reach }
+  } else {
+    toolLength = clampSetSquareSize(Math.max(setSquareSize(pose), needed))
+    centreOnLine = { x: (am.x + bm.x) / 2, y: (am.y + bm.y) / 2 }
+  }
+  const centre = { x: centreOnLine.x + normal.x * side * across, y: centreOnLine.y + normal.y * side * across }
+  const placed: DraftingPose = {
+    ...pose,
+    x: mmToNorm(centre.x, sourceWidth),
+    y: mmToNorm(centre.y, sourceHeight),
+    rotation,
+    throughA: { x: a.x, y: a.y },
+    throughB: { x: b.x, y: b.y },
+  }
+  let edgeIndex = 0
+  if (kind === 'ruler') {
+    placed.lengthMm = toolLength
+    edgeIndex = side > 0 ? 0 : 1
+    placed.parallelEdge = edgeIndex
+  } else {
+    placed.sizeMm = toolLength
+    placed.flipped = side > 0
+  }
+  if (pose.parallel) placed.parallelRef = { x: placed.x, y: placed.y }
+  return { pose: placed, edgeIndex }
+}
+
+/** The picked point within reach of a sheet point (A or B, the closer one), or `null`. */
+export const snapToThroughPoints = (
+  x: number,
+  y: number,
+  pose: DraftingPose,
+  sourceWidth: number,
+  sourceHeight: number,
+  thresholdMm: number,
+): SheetPoint | null => {
+  if (thresholdMm <= 0) return null
+  let best: SheetPoint | null = null
+  let bestDistance = thresholdMm
+  for (const point of [pose.throughA, pose.throughB]) {
+    if (!point) continue
+    const distance = distanceMm(x, y, point.x, point.y, sourceWidth, sourceHeight)
+    if (distance <= bestDistance) {
+      best = { x: point.x, y: point.y }
+      bestDistance = distance
+    }
+  }
+  return best
+}
+
+type InkLike = { points: ReadonlyArray<{ x: number; y: number }> }
+
+/** Ink turns by more than this at a corner. */
+const INK_CORNER_RAD = 40 * Math.PI / 180
+/** Neighbours this far away (millimetres) decide whether a point is a corner, so jitter is not one. */
+const INK_CORNER_ARM_MM = 1.5
+
+/**
+ * The stroke endpoint or corner closest to a sheet point within `radiusMm`;
+ * when none is in reach, the closest plain stroke point. `null` for radius 0.
+ */
+export const nearestInkPoint = (
+  x: number,
+  y: number,
+  strokes: ReadonlyArray<InkLike>,
+  sourceWidth: number,
+  sourceHeight: number,
+  radiusMm: number,
+): SheetPoint | null => {
+  if (!(radiusMm > 0)) return null
+  const px = x * sourceWidth * MM_PER_SOURCE_PX
+  const py = y * sourceHeight * MM_PER_SOURCE_PX
+  const mmX = (value: number) => value * sourceWidth * MM_PER_SOURCE_PX
+  const mmY = (value: number) => value * sourceHeight * MM_PER_SOURCE_PX
+  let key: SheetPoint | null = null
+  let keyDistance = Number.POSITIVE_INFINITY
+  let plain: SheetPoint | null = null
+  let plainDistance = Number.POSITIVE_INFINITY
+  const radius2 = radiusMm * radiusMm
+  for (const stroke of strokes) {
+    const points = stroke.points
+    const count = points?.length ?? 0
+    for (let index = 0; index < count; index += 1) {
+      const point = points[index]
+      if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue
+      const dx = mmX(point.x) - px
+      const dy = mmY(point.y) - py
+      const d2 = dx * dx + dy * dy
+      if (d2 > radius2) continue
+      const distance = Math.sqrt(d2)
+      let isKey = index === 0 || index === count - 1
+      if (!isKey) {
+        let before = index - 1
+        while (before > 0 && Math.hypot(mmX(points[before].x - point.x), mmY(points[before].y - point.y)) < INK_CORNER_ARM_MM) before -= 1
+        let after = index + 1
+        while (after < count - 1 && Math.hypot(mmX(points[after].x - point.x), mmY(points[after].y - point.y)) < INK_CORNER_ARM_MM) after += 1
+        const inX = mmX(point.x - points[before].x)
+        const inY = mmY(point.y - points[before].y)
+        const outX = mmX(points[after].x - point.x)
+        const outY = mmY(points[after].y - point.y)
+        if (Math.hypot(inX, inY) >= INK_CORNER_ARM_MM * 0.5 && Math.hypot(outX, outY) >= INK_CORNER_ARM_MM * 0.5) {
+          const turn = Math.abs(Math.atan2(inX * outY - inY * outX, inX * outX + inY * outY))
+          isKey = turn > INK_CORNER_RAD
+        }
+      }
+      if (isKey) {
+        // Endpoints win over a corner that is only slightly closer.
+        const score = index === 0 || index === count - 1 ? distance * 0.8 : distance
+        if (score < keyDistance) {
+          keyDistance = score
+          key = { x: point.x, y: point.y }
+        }
+      } else if (distance < plainDistance) {
+        plainDistance = distance
+        plain = { x: point.x, y: point.y }
+      }
+    }
+  }
+  return key ?? plain
 }

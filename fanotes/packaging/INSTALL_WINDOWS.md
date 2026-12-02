@@ -74,7 +74,7 @@ FaNotes handles the pointer events Chromium provides, including pen pressure and
 
 ## Automatic updates
 
-The installed and the portable Windows builds use the same Ed25519-signed Stable and Beta channels as Linux. Under **Settings → Updates → Update channel** you can switch between bundled Stable releases and earlier Beta previews. Going back to Stable never forces an older version. When a matching update is available, FaNotes transfers only the binary blocks that changed from the installed `app.asar`, rebuilds the new component locally, and checks it completely with SHA-256. Interrupted delta downloads resume with HTTP Range. If a health check fails, FaNotes restores the verified fallback build. The full installer stays available as a manual download from the website.
+The installed and the portable Windows builds use the same Ed25519-signed Stable and Beta channels as Linux. Under **Settings → Updates → Update channel** you can switch between bundled Stable releases and earlier Beta previews. Going back to Stable never forces an older version. When a matching update is available, FaNotes downloads the full installer and checks it completely with SHA-256 (interrupted downloads resume with HTTP Range). Block-level `app.asar` deltas are implemented in the updater but are not published at the moment (the signed manifests carry `"delta": null`), so every update is a full download of roughly 300 MB. If a health check fails, FaNotes restores the verified fallback build. The full installer stays available as a manual download from the website.
 
 ## Uninstall
 

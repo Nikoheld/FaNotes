@@ -20,6 +20,60 @@ const ALLOWED_UPDATE_HOSTS = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com',
 ])
+
+/**
+ * Node's fetch (undici) ignores the system / PAC proxy and the OS certificate store, so a school network that only
+ * allows HTTPS through a proxy or inspects TLS with an installed root CA breaks updates while the browser works.
+ * The request is tried with Node first (unchanged behaviour where it works) and, when it fails at the network level,
+ * once more through Electron's Chromium network stack. net.fetch cannot return a manual redirect (it rejects), so
+ * the retry follows redirects and refuses any final host that is not an update host.
+ */
+function createProxyAwareFetch({ primary = (...args) => globalThis.fetch(...args), getNet = defaultElectronNet, allowedHosts } = {}) {
+  return async (input, options = {}) => {
+    try {
+      return await primary(input, options)
+    } catch (error) {
+      if (options?.signal?.aborted) throw error
+      const net = getNet()
+      if (!net) throw error
+      const url = new URL(String(input))
+      const allowed = allowedHosts ?? new Set([...ALLOWED_UPDATE_HOSTS, new URL(PRODUCT_ORIGIN).host])
+      if (url.protocol !== 'https:' || !allowed.has(url.host)) throw error
+      let response
+      try {
+        response = await net.fetch(String(input), { ...options, redirect: 'follow' })
+      } catch {
+        throw error
+      }
+      const finalHost = (() => { try { return new URL(response.url || String(input)).host } catch { return '' } })()
+      if (!allowed.has(finalHost)) {
+        await response.body?.cancel?.().catch(() => {})
+        throw error
+      }
+      return response
+    }
+  }
+}
+
+function defaultIsOnline() {
+  try {
+    const electron = require('electron')
+    return typeof electron?.net?.isOnline === 'function' && electron.app?.isReady?.() ? electron.net.isOnline() : true
+  } catch {
+    return true
+  }
+}
+
+function defaultElectronNet() {
+  try {
+    const electron = require('electron')
+    const net = electron?.net
+    return net && typeof net.fetch === 'function' && electron.app?.isReady?.() ? net : null
+  } catch {
+    return null
+  }
+}
+
 const githubReleaseAssetUrl = (version, fileName) => (
   `https://github.com/${GITHUB_REPOSITORY}/releases/download/v${version}/${fileName}`
 )
@@ -504,58 +558,88 @@ while kill -0 "$parent_pid" 2>/dev/null; do
   wait_count=$((wait_count + 1))
   if [ "$wait_count" -gt 600 ]; then
     echo "application did not stop within 120 seconds"
+    write_result false app-did-not-quit || true
     exit 12
   fi
   sleep 0.2
 done
 
+# Any failure before the swap leaves the installed version untouched: say why, drop the half-written copy and
+# start the old version again (a quitting update must never make the app vanish). The original launcher
+# (tar.gz or distro install migrated to a user AppImage) is the fallback when no target exists yet.
+temporary="\${target}.fanotes-new.$$"
+backup="\${target}.fanotes-backup"
+fail() {
+  fail_reason="$1"
+  fail_code="$2"
+  shift 2
+  rm -f -- "$temporary"
+  write_result false "$fail_reason" || true
+  if [ "$mode" = relaunch ]; then
+    launch="$target"
+    if [ ! -x "$launch" ] || [ -L "$launch" ]; then launch="\${FANOTES_FALLBACK_EXEC:-}"; fi
+    if [ -n "$launch" ] && [ -x "$launch" ]; then "$launch" "$@" >/dev/null 2>&1 & fi
+  fi
+  exit "$fail_code"
+}
+
 if [ ! -f "$staged" ] || [ -L "$staged" ]; then
   echo "staged AppImage is missing or unsafe"
-  write_result false staged-missing
-  exit 13
+  fail staged-missing 13 "$@"
 fi
 
-actual_sha="$(sha256sum -- "$staged" | awk '{print $1}')"
+actual_sha="$(sha256sum -- "$staged" | awk '{print $1}')" || actual_sha=""
 if [ "$actual_sha" != "$expected_sha" ]; then
   echo "staged AppImage checksum mismatch"
-  write_result false checksum
-  exit 14
+  fail checksum 14 "$@"
 fi
 
 target_dir="$(dirname -- "$target")"
-mkdir -p -- "$target_dir"
+if ! mkdir -p -- "$target_dir"; then
+  echo "could not create the install directory"
+  fail install-dir 19 "$@"
+fi
 if [ -L "$target" ]; then
   echo "refusing to replace a symbolic link"
-  write_result false symlink
-  exit 15
+  fail symlink 15 "$@"
 fi
 
-temporary="\${target}.fanotes-new.$$"
-backup="\${target}.fanotes-backup"
 rm -f -- "$temporary"
-cp -- "$staged" "$temporary"
-chmod 0755 "$temporary"
-
-copied_sha="$(sha256sum -- "$temporary" | awk '{print $1}')"
-if [ "$copied_sha" != "$expected_sha" ]; then
-  rm -f -- "$temporary"
-  echo "copied AppImage checksum mismatch"
-  write_result false checksum
-  exit 16
+if ! cp -- "$staged" "$temporary"; then
+  echo "could not copy the update next to the installed file (disk full or read-only?)"
+  fail copy-failed 20 "$@"
+fi
+if ! chmod 0755 "$temporary"; then
+  echo "could not make the update executable"
+  fail copy-failed 20 "$@"
 fi
 
+copied_sha="$(sha256sum -- "$temporary" | awk '{print $1}')" || copied_sha=""
+if [ "$copied_sha" != "$expected_sha" ]; then
+  echo "copied AppImage checksum mismatch"
+  fail checksum 16 "$@"
+fi
+# Make the new file durable before it replaces the old one.
+if command -v sync >/dev/null 2>&1; then sync || true; fi
+
+# The old file is kept as a hard link (or a copy), then replaced by one atomic rename: at every instant the target
+# path holds either the old or the new complete file, even if the power fails in between.
 had_previous=0
 rm -f -- "$backup"
 if [ -e "$target" ]; then
-  mv -- "$target" "$backup"
+  if ! ln -- "$target" "$backup" 2>/dev/null; then
+    if ! cp -p -- "$target" "$backup"; then
+      echo "could not keep a backup of the installed version"
+      fail backup-failed 21 "$@"
+    fi
+  fi
   had_previous=1
 fi
 
-if ! mv -- "$temporary" "$target"; then
-  if [ "$had_previous" -eq 1 ]; then mv -- "$backup" "$target"; fi
+if ! mv -f -- "$temporary" "$target"; then
+  rm -f -- "$backup"
   echo "atomic replacement failed"
-  write_result false replace-failed
-  exit 17
+  fail replace-failed 17 "$@"
 fi
 
 healthy=0
@@ -571,6 +655,7 @@ if self_test; then
 fi
 
 if [ "$healthy" -eq 1 ]; then
+  if command -v sync >/dev/null 2>&1; then sync || true; fi
   rm -f -- "$backup" "$staged"
   write_result true installed
   echo "update to $to_version installed successfully"
@@ -578,15 +663,20 @@ if [ "$healthy" -eq 1 ]; then
 fi
 
 echo "the new version did not start; rolling back"
-rm -f -- "$target"
 if [ "$had_previous" -eq 1 ] && [ -f "$backup" ]; then
-  mv -- "$backup" "$target"
+  mv -f -- "$backup" "$target"
   write_result false self-test-failed
   if [ "$mode" = relaunch ]; then
     "$target" "$@" --fanotes-update-rollback="$to_version" >/dev/null 2>&1 &
   fi
 else
+  rm -f -- "$target"
   write_result false self-test-failed
+  # First managed install failed: drop its launcher entry and start the original install again.
+  if [ -n "\${FANOTES_MANAGED_DESKTOP:-}" ] && grep -qF 'X-FaNotes-Managed=true' "$FANOTES_MANAGED_DESKTOP" 2>/dev/null; then rm -f -- "$FANOTES_MANAGED_DESKTOP"; fi
+  if [ "$mode" = relaunch ] && [ -n "\${FANOTES_FALLBACK_EXEC:-}" ] && [ -x "$FANOTES_FALLBACK_EXEC" ]; then
+    "$FANOTES_FALLBACK_EXEC" "$@" >/dev/null 2>&1 &
+  fi
 fi
 exit 18
 `
@@ -944,6 +1034,7 @@ const diagnoseUpdateFailure = ({
   response = null,
   bodyText = '',
   resolvedAddress = null,
+  offline = false,
 } = {}) => {
   const host = hostOf(url) || 'fanotes.fasrv.ch'
   const status = Number.isInteger(response?.status) && response.status > 0 ? response.status : null
@@ -988,6 +1079,11 @@ const diagnoseUpdateFailure = ({
     kind = 'tls-intercept'
     summary = 'HTTPS-Proxy / TLS-Prüfung'
     message = `Die HTTPS-Verbindung zu ${host} scheiterte (${code || 'Zertifikatfehler'}). Ein Schul-Proxy prüft den Datenverkehr und tauscht das Zertifikat — FaNotes bricht das zum Schutz ab.`
+  } else if (offline && !response && (/ENOTFOUND|EAI_AGAIN|ENODATA|ERR_NAME_NOT_RESOLVED|ECONNREFUSED|ECONNRESET|EHOSTUNREACH|ENETUNREACH|ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|TIMEOUT/iu.test(code) || error?.name === 'AbortError' || /fetch failed/iu.test(String(error?.message)))) {
+    // The device is simply offline: do not blame a school network.
+    kind = 'offline'
+    summary = 'Keine Internetverbindung'
+    message = 'Keine Internetverbindung. FaNotes prüft später automatisch erneut auf Updates.'
   } else if (resolvedAddress && isPrivateAddress(resolvedAddress)) {
     kind = 'dns-hijack'
     summary = 'DNS zeigt ins Schulnetz'
@@ -1071,7 +1167,9 @@ const describeInstallFailure = (reason) => {
     case 'self-test-failed': return 'Die neue Version ließ sich nicht starten.'
     case 'installed-self-test-failed': return 'Die neue Version ist installiert, hat den Start-Test aber nicht bestanden. Die bisherige Version konnte nicht wiederhergestellt werden.'
     case 'checksum': case 'staged-missing': return 'Die heruntergeladene Datei war beschädigt oder fehlte.'
-    case 'replace-failed': case 'symlink': return 'Die Programmdatei konnte nicht ersetzt werden.'
+    case 'replace-failed': case 'symlink': case 'backup-failed': return 'Die Programmdatei konnte nicht ersetzt werden.'
+    case 'copy-failed': case 'install-dir': return 'Die Update-Datei konnte nicht neben die installierte Version geschrieben werden (Speicherplatz oder Schreibrechte). Die bisherige Version bleibt erhalten.'
+    case 'app-did-not-quit': return 'FaNotes wurde nicht rechtzeitig beendet. Das Update wurde nicht installiert.'
     case 'installer-failed': case 'helper-failed': return 'Der Installationshelfer ist fehlgeschlagen.'
     case 'helper-did-not-start': return 'Der Installationshelfer ist nicht gestartet.'
     case 'install-incomplete': return 'Die Installation wurde nicht abgeschlossen.'
@@ -1121,7 +1219,8 @@ function createUpdateManager({
   getWindow,
   getSettings,
   logger = console,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = createProxyAwareFetch(),
+  isOnline = defaultIsOnline,
   forceSupported = false,
   platform = process.platform,
   resourcesPath = process.resourcesPath,
@@ -1142,6 +1241,7 @@ function createUpdateManager({
   helperStartTimeoutMs = HELPER_START_TIMEOUT_MS,
   isAlive = isPidAlive,
 }) {
+  const isOffline = () => { try { return isOnline() === false } catch { return false } }
   const currentVersion = app.getVersion()
   const relaunchArgs = collectRelaunchArgs(launchArgv)
   const platformConfig = PLATFORM_RELEASES[platform] ?? null
@@ -1617,6 +1717,7 @@ function createUpdateManager({
         response: extras.response || null,
         bodyText: extras.bodyText || '',
         resolvedAddress,
+        offline: isOffline(),
       })
     }
     await logUpdateFailure(diagnosis)
@@ -1690,9 +1791,11 @@ function createUpdateManager({
       const releases = []
       let listError = null
       let anyListed = false
+      let usedFeed = false
       try {
         releases.push(...await fetchReleaseFeed(headers, controller.signal))
         anyListed = true
+        usedFeed = true
       } catch (error) {
         if (controller.signal.aborted) throw error
         // Server unreachable or its answer refused: ask GitHub directly, as older versions always do.
@@ -1707,7 +1810,19 @@ function createUpdateManager({
         }
       }
       if (!anyListed) throw listError
-      const picked = pickUpdateRelease(releases, channel, platformConfig.manifestPlatform)
+      let picked = pickUpdateRelease(releases, channel, platformConfig.manifestPlatform)
+      if (usedFeed && (!picked || compareVersions(picked.tagVersion, currentVersion) < 0)) {
+        // An empty or stale server feed must not freeze every client: when it offers nothing or only versions older
+        // than this install, GitHub gets asked as well (a feed that lists the current version is trusted). GitHub failing here never turns a good feed answer into an error.
+        for (const url of [listUrl, latestUrl]) {
+          try {
+            releases.push(...await fetchReleaseList(url, headers, controller.signal))
+          } catch (error) {
+            if (controller.signal.aborted) throw error
+          }
+        }
+        picked = pickUpdateRelease(releases, channel, platformConfig.manifestPlatform)
+      }
       if (!picked) throw new Error('GitHub bietet für diesen Update-Kanal kein FaNotes-Release an.')
       const manifestUrl = assertGithubReleaseUrl(picked.asset.browser_download_url, picked.tagVersion, picked.assetName, 'Die Manifest-Adresse')
       const manifestResponse = await fetchGithub(manifestUrl, {
@@ -1728,6 +1843,7 @@ function createUpdateManager({
           url: listUrl,
           error,
           resolvedAddress,
+          offline: isOffline(),
         }))
       }
       throw error
@@ -2308,7 +2424,7 @@ function createUpdateManager({
     }
   }
 
-  const spawnHelper = async (command, args, installationKind, plan) => {
+  const spawnHelper = async (command, args, installationKind, plan, extraEnv = {}) => {
     if (!locks.acquireInstall({ version: plan.version })) {
       throw new Error('Ein anderes FaNotes-Update wird gerade installiert.')
     }
@@ -2319,6 +2435,7 @@ function createUpdateManager({
     const attemptId = crypto.randomBytes(12).toString('hex')
     const helperArgs = platform === 'win32' ? [...args, '-AttemptId', attemptId] : args
     env.FANOTES_HELPER_ATTEMPT = attemptId
+    Object.assign(env, extraEnv)
     let helperPid = null
     try {
       await fsp.rm(helperStartedPath, { force: true })
@@ -2471,7 +2588,12 @@ function createUpdateManager({
       installResultPath,
       mode,
       ...relaunchArgs,
-    ], destination.kind, plan)
+    ], destination.kind, plan, destination.kind === 'managed-appimage' ? {
+      // A tar.gz or distro install is migrated to a user AppImage: if that does not start (no FUSE), the original
+      // install is started again and the new launcher entry is removed.
+      FANOTES_FALLBACK_EXEC: path.resolve(executablePath),
+      FANOTES_MANAGED_DESKTOP: path.join(app.getPath('home'), '.local', 'share', 'applications', 'fanotes.desktop'),
+    } : {})
   }
 
   const prepareInstall = async ({ mode = 'relaunch' } = {}) => {
@@ -2683,6 +2805,7 @@ function createUpdateManager({
 }
 
 module.exports = {
+  createProxyAwareFetch,
   collectRelaunchArgs,
   CHECK_INTERVAL_MS,
   EXPECTED_KEY_ID,

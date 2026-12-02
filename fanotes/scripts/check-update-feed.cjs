@@ -99,6 +99,15 @@ async function main() {
       assert.ok(!fallback.calls.includes('https://evil.example/feed'))
     }
 
+    // 2b. D-14: an empty or stale (older than installed) feed falls back to GitHub instead of freezing updates.
+    for (const [name, feed] of Object.entries({ empty: { schemaVersion: 1, releases: [] }, stale: buildReleaseFeed([{ tag_name: 'v2.0.0', draft: false, prerelease: false, assets: [{ name: MANIFEST, size: 10, browser_download_url: githubReleaseAssetUrl('2.0.0', MANIFEST) }] }]) })) {
+      const fallback = await run(() => json(feed))
+      assert.equal(fallback.state.status, 'available', `fallback after ${name} feed`)
+      assert.ok(fallback.calls.includes(LIST_URL), `GitHub list requested after ${name} feed`)
+    }
+    // GitHub failing after an empty feed is the same "no release" answer as before, not a crash.
+    assert.equal((await run(() => json({ schemaVersion: 1, releases: [] }), { githubDown: true })).state.status, 'error')
+
     // 3. Both sources down: a clear error, no update.
     const bothDown = await run(failures.unreachable, { githubDown: true })
     assert.equal(bothDown.state.status, 'error')
