@@ -1227,7 +1227,8 @@ const handleFanoteState = async (request, response, auth) => {
   sendJson(request, response, 200, publicFanote(auth.account, auth.deviceId, fanoteNow()))
 }
 
-const FANOTE_RATE = 240
+// Heartbeats every 5 minutes plus one progress call per batch of 50 notes: generous for a vault of 50 000 notes.
+const FANOTE_RATE = 1200
 
 const handleFanoteAction = async (request, response, auth, action) => {
   rateLimit(`sync:fanote:${auth.account.id}`, FANOTE_RATE, 60 * 60 * 1000)
