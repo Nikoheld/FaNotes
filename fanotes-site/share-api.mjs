@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { mergeShareNotes, sanitizeSharePersonName } from './share-edit.mjs'
@@ -6,6 +6,8 @@ import { createShareLive, ShareLiveError } from './share-live.mjs'
 import { verifyProfileOwner } from './profile-api.mjs'
 import { createShareFiles, FILE_HASH, referencedFiles, SHARE_FILE_TYPES, ShareFileError } from './share-files.mjs'
 import { accountFromRequest } from './account-identity.mjs'
+import { diskHasRoom } from './disk-guard.mjs'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 // Public note links. This store is not vault sync (/api/v1/sync).
 // The link id is the capability: the desktop client uploads the readable
@@ -20,7 +22,9 @@ import { accountFromRequest } from './account-identity.mjs'
 // and the image, `file` (the bytes, uploaded once by hash through share-files.mjs). `sheet` is the geometry of the
 // note's handwriting page (so a joiner's page has the same frame) and `pages` where the PDF pages sit on it (for
 // the browser). A share made with an owner key (X-FaNotes-Share-Owner on its first PUT) only takes PUT, DELETE and
-// file uploads with that key; shares made before keep working without one.
+// file uploads with that key. A share made without one gets a key from the server (in the PUT answer), so nobody who
+// only holds the link can change it. A share stored before owner keys existed is read-only without a key; the first
+// key sent with a change becomes its owner key (see requireOwner).
 
 const SHARE_ROOT = resolve(process.env.FANOTES_SHARE_DIR || '/var/lib/fanotes-shares')
 const ID_PATTERN = /^[a-f0-9]{32}$/u
@@ -30,7 +34,7 @@ const MAX_NOTE_CHARS = 500_000
 const MAX_PATH_CHARS = 512
 const MAX_TITLE_CHARS = 300
 
-const rateWindows = new Map()
+const rateWindows = new RateWindows()
 const shareTails = new Map()
 
 /** One writer at a time per link, so a stop cannot be overwritten by an older upload. */
@@ -61,10 +65,7 @@ const fail = (status, publicMessage, extra) => {
   throw new ShareApiError(status, publicMessage, extra)
 }
 
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+const clientAddress = (request) => rateClientKey(request)
 
 const rateLimit = (key, maximum, windowMs) => {
   const now = Date.now()
@@ -375,6 +376,32 @@ export const sanitizeSharePayload = (raw, id) => {
   }
 }
 
+// What one POST /edit may bring, per note, before it is merged: twice what a stored note may hold (a client's copy
+// plus its new strokes), so an honest edit always fits and a crafted one is refused before any work.
+const EDIT_NOTE_STROKES = SHARE_INK_STROKES * 2
+const EDIT_NOTE_POINTS = SHARE_INK_POINTS * 2
+const EDIT_NOTE_FIELDS = 400
+const EDIT_NOTE_SECTIONS = 160
+
+export const boundEditNotes = (notes) => {
+  if (!Array.isArray(notes) || notes.length > MAX_NOTES) fail(400, 'Ungültige Freigabe.')
+  for (const note of notes) {
+    if (!note || typeof note !== 'object') continue
+    if (typeof note.content === 'string' && note.content.length > MAX_NOTE_CHARS) fail(413, 'Die Freigabe ist zu groß.')
+    if (Array.isArray(note.textFields) && note.textFields.length > EDIT_NOTE_FIELDS) fail(413, 'Die Freigabe ist zu groß.')
+    const ink = note.ink
+    if (!ink || typeof ink !== 'object') continue
+    if (Array.isArray(ink.sections) && ink.sections.length > EDIT_NOTE_SECTIONS) fail(413, 'Die Freigabe ist zu groß.')
+    if (!Array.isArray(ink.strokes)) continue
+    if (ink.strokes.length > EDIT_NOTE_STROKES) fail(413, 'Die Freigabe ist zu groß.')
+    let points = 0
+    for (const stroke of ink.strokes) {
+      points += Array.isArray(stroke?.points) ? stroke.points.length : 0
+      if (points > EDIT_NOTE_POINTS) fail(413, 'Die Freigabe ist zu groß.')
+    }
+  }
+}
+
 const PRESENT_MS = 30_000
 
 const freshPresent = (present, now = Date.now()) => {
@@ -515,7 +542,7 @@ const writeJson = (response, status, value, extraHeaders = {}) => {
 }
 
 const shareRoute = (pathname) => {
-  const match = /^\/api\/v1\/share\/([a-f0-9]{32})(?:\/(join|edit|presence|session|watch|live\/poll|live\/state|live\/send|files\/([a-f0-9]{64})))?$/u.exec(pathname)
+  const match = /^\/api\/v1\/share\/([a-f0-9]{32})(?:\/(join|edit|editors|presence|session|watch|live\/poll|live\/state|live\/send|files\/([a-f0-9]{64})))?$/u.exec(pathname)
   if (!match || !ID_PATTERN.test(match[1])) return null
   return { id: match[1], action: match[3] ? 'file' : match[2] || '', hash: match[3] || '' }
 }
@@ -526,11 +553,41 @@ const presentedOwnerKey = (request) => {
   return typeof value === 'string' && TOKEN_PATTERN.test(value) ? value : ''
 }
 
-/** A share made with an owner key takes changes only with that key; older shares keep working without one. */
+const hashEquals = (left, right) => {
+  const a = Buffer.from(String(left), 'utf8')
+  const b = Buffer.from(String(right), 'utf8')
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+/**
+ * Transition switch for the rollout (FANOTES_SHARE_KEYLESS_WRITES=1): shares made without an owner key stay
+ * writable without one, as before. Off by default: then whoever only has the link cannot change or end a share.
+ */
+const keylessWritesAllowed = () => process.env.FANOTES_SHARE_KEYLESS_WRITES === '1'
+
+/** Ids and keys the client chose: a random one has many different characters, `000…01` or `aaaa…` has not. */
+const distinctCharacters = (value) => new Set(String(value)).size
+const MIN_ID_CHARACTERS = 8
+const MIN_KEY_CHARACTERS = 10
+
+const requireStrongOwnerKey = (key) => {
+  if (key && distinctCharacters(key) < MIN_KEY_CHARACTERS) fail(400, 'Der Besitzer-Schlüssel der Freigabe ist zu einfach.')
+}
+
+/**
+ * Changes need the owner key. A share stored without one (made before owner keys, or by an older app) is read-only
+ * for a request without a key; a request with a key adopts it (the caller stores it), so the owner's updated app
+ * takes the share over. Until then, anybody with the link could change such a share anyway: a key only closes that.
+ */
 const requireOwner = (record, request) => {
-  if (!record || typeof record.ownerHash !== 'string') return
+  if (!record) return
   const key = presentedOwnerKey(request)
-  if (!key || tokenHash(key) !== record.ownerHash) fail(403, 'Nur die Person, die die Datei geteilt hat, kann das ändern.')
+  if (typeof record.ownerHash === 'string') {
+    if (!key || !hashEquals(tokenHash(key), record.ownerHash)) fail(403, 'Nur die Person, die die Datei geteilt hat, kann das ändern.')
+    return
+  }
+  if (!key && !keylessWritesAllowed()) fail(403, 'Nur die Person, die die Datei geteilt hat, kann das ändern.')
+  requireStrongOwnerKey(key)
 }
 
 /** Extras (type, file, pages, sheet) of the notes of `from`, by path, put onto `notes` (POST /edit cannot change them). */
@@ -565,6 +622,25 @@ export const releaseShareLive = () => shareLive._forget()
 const intParam = (url, name) => {
   const raw = url.searchParams.get(name) ?? ''
   return /^\d{1,12}$/u.test(raw) ? Number(raw) : 0
+}
+
+// Long polls one network holds open at once: a classroom behind one address (each viewer or editor holds one or
+// two), not hundreds from a script.
+const MAX_OPEN_POLLS_PER_CLIENT = 128
+const openPolls = new Map()
+
+const holdingPoll = async (request, task) => {
+  const key = clientAddress(request)
+  const open = openPolls.get(key) ?? 0
+  if (open >= MAX_OPEN_POLLS_PER_CLIENT) fail(429, 'Zu viele offene Abfragen.')
+  openPolls.set(key, open + 1)
+  try {
+    return await task()
+  } finally {
+    const left = (openPolls.get(key) ?? 1) - 1
+    if (left > 0) openPolls.set(key, left)
+    else openPolls.delete(key)
+  }
 }
 
 /** Aborted when the client goes away, so a long poll does not wait for nobody. */
@@ -603,6 +679,7 @@ export const handleShareRequest = async (request, response, url) => {
         if (!MIME_HEADER.test(mime)) fail(415, 'Dieser Dateityp kann nicht geteilt werden.')
         if (named && named.mime !== mime) fail(415, 'Die Datei hat nicht den angegebenen Typ.')
         if (!named) fail(409, 'Keine Notiz dieser Freigabe nennt diese Datei.')
+        if (!await diskHasRoom(SHARE_ROOT, Number(request.headers['content-length']) || 0)) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.')
         const stored = await shareFiles.put(id, hash, mime, request, (task) => withShareLock(id, async () => {
           const current = await readRecord(id)
           if (!current) fail(404, 'Nicht gefunden.')
@@ -631,13 +708,37 @@ export const handleShareRequest = async (request, response, url) => {
       rateLimit(`share-put:${clientAddress(request)}`, 60, 60_000)
       const payload = sanitizeSharePayload(await readJsonBody(request), id)
       const ownerKey = presentedOwnerKey(request)
+      let issuedKey = ''
       await withShareLock(id, async () => {
-        const existing = await readRecord(id)
+        let existing = await readRecord(id)
         if (existing?.stopped) fail(410, 'Diese Freigabe wurde beendet.')
         requireOwner(existing, request)
+        if (!existing) {
+          if (distinctCharacters(id) < MIN_ID_CHARACTERS) fail(400, 'Die Freigabe-Kennung ist zu einfach.')
+          requireStrongOwnerKey(ownerKey)
+          rateLimit(`share-new:${clientAddress(request)}`, 30, 60 * 60_000)
+          if (!await diskHasRoom(SHARE_ROOT)) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.')
+        }
+        // The request proved (or, for a share stored without a key, adopted) the owner key.
+        const owned = typeof existing?.ownerHash === 'string' || Boolean(ownerKey)
         if (typeof existing?.ownerHash === 'string') payload.ownerHash = existing.ownerHash
-        else if (!existing && ownerKey) payload.ownerHash = tokenHash(ownerKey)
+        else if (ownerKey) payload.ownerHash = tokenHash(ownerKey)
+        else if (!existing && !keylessWritesAllowed()) {
+          // An app without owner keys (Android before 2026.12, desktop before 2026.11.7): the server makes the key.
+          // That app cannot change the share afterwards, but neither can anybody else who has the link.
+          issuedKey = randomBytes(32).toString('base64url')
+          payload.ownerHash = tokenHash(issuedKey)
+        }
+        let removedPaths = []
         if (payload.mode === 'edit') {
+          if (existing?.mode === 'edit' && Array.isArray(existing.notes) && owned) {
+            const uploadedPaths = new Set(payload.notes.map((note) => note.path))
+            if (existing.notes.some((note) => !uploadedPaths.has(note?.path))) {
+              // Notes leave the share: live text not in the record yet goes in first, so nothing typed is lost.
+              await shareLive.beforeRecordEdit(id)
+              existing = await readRecord(id) ?? existing
+            }
+          }
           payload.editors = storedEditors(existing?.editors)
           payload.present = freshPresent(existing?.present)
           payload.revision = Number.isInteger(existing?.revision) ? existing.revision : 1
@@ -645,20 +746,35 @@ export const handleShareRequest = async (request, response, url) => {
           if (existing?.mode === 'edit' && Array.isArray(existing.notes)) {
             // The notes are edited live: the owner's upload keeps their text, handwriting and text boxes. What a note
             // is and its file come from the owner (a replaced PDF), and a note new in the upload joins the share.
+            // The owner's upload also says which notes are shared: a note it leaves out (removed from the folder,
+            // or moved out of it) is no longer public.
             const uploaded = payload.notes
-            const kept = typeof existing.ownerHash === 'string' ? keepNoteExtras(existing.notes, uploaded, true) : existing.notes
-            const added = typeof existing.ownerHash === 'string'
-              ? uploaded.filter((note) => !existing.notes.some((item) => item?.path === note.path)).slice(0, Math.max(0, MAX_NOTES - kept.length))
+            const uploadedPaths = new Set(uploaded.map((note) => note.path))
+            const existingPaths = new Set(existing.notes.map((note) => note?.path))
+            const stays = owned ? existing.notes.filter((note) => uploadedPaths.has(note?.path)) : existing.notes
+            const kept = owned ? keepNoteExtras(stays, uploaded, true) : existing.notes
+            const added = owned
+              ? uploaded.filter((note) => !existingPaths.has(note.path)).slice(0, Math.max(0, MAX_NOTES - kept.length))
               : []
+            removedPaths = owned ? existing.notes.map((note) => note?.path).filter((path) => typeof path === 'string' && !uploadedPaths.has(path)) : []
             payload.notes = [...kept, ...added]
-            payload.revision = existing.revision
-            payload.history = payload.history
+            payload.revision = Number.isInteger(existing.revision) ? existing.revision : 1
+            if (removedPaths.length) {
+              // A new revision, so open editors drop the removed notes; the old list stays a merge base.
+              payload.history = [...payload.history, { revision: payload.revision, notes: existing.notes }].slice(-4)
+              payload.revision += 1
+            }
           }
         }
         await writeRecord(id, payload)
         await shareFiles.sweep(id, payload).catch(() => undefined)
+        if (existing?.mode === 'edit' && payload.mode !== 'edit') await shareLive.dropNotes(id, [])
+        else if (removedPaths.length) {
+          await shareLive.dropNotes(id, payload.notes.map((note) => note.path))
+          await shareLive.afterRecordEdit(id, payload, existing.notes)
+        }
       })
-      writeJson(response, 200, { ok: true, id })
+      writeJson(response, 200, { ok: true, id, ...(issuedKey ? { ownerKey: issuedKey } : {}) })
       return true
     }
 
@@ -724,6 +840,8 @@ export const handleShareRequest = async (request, response, url) => {
         }
         if (!person) {
           if (people.length >= 80) fail(409, 'Diese Freigabe hat schon zu viele Personen.')
+          // New names from one network on one link: a few people, not a list filled by a script.
+          rateLimit(`share-join-new:${clientAddress(request)}:${id}`, 12, 60 * 60_000)
           person = { name }
           people.push(person)
         }
@@ -755,12 +873,12 @@ export const handleShareRequest = async (request, response, url) => {
     if (request.method === 'GET' && action === 'live/poll') {
       rateLimit(`share-poll:${clientAddress(request)}`, 3000, 60_000)
       const clientId = (url.searchParams.get('f') ?? '').replace(/[^\w.-]/gu, '').slice(0, 64)
-      const body = await shareLive.poll(id, {
+      const body = await holdingPoll(request, () => shareLive.poll(id, {
         since: intParam(url, 'since'),
         pseq: intParam(url, 'p'),
         clientId,
         signal: closeSignal(request, response),
-      })
+      }))
       if (response.writableEnded || response.destroyed) return true
       writeJson(response, body.stopped ? 410 : 200, body)
       return true
@@ -790,9 +908,32 @@ export const handleShareRequest = async (request, response, url) => {
 
     if (request.method === 'GET' && action === 'watch') {
       rateLimit(`share-watch:${clientAddress(request)}`, 600, 60_000)
-      const body = await shareLive.watch(id, { rev: intParam(url, 'rev'), signal: closeSignal(request, response) })
+      const body = await holdingPoll(request, () => shareLive.watch(id, { rev: intParam(url, 'rev'), signal: closeSignal(request, response) }))
       if (response.writableEnded || response.destroyed) return true
       writeJson(response, 200, body)
+      return true
+    }
+
+    if (request.method === 'POST' && action === 'editors') {
+      // The owner takes a person off an editable link: their name, editor tokens and presence go.
+      rateLimit(`share-editors:${clientAddress(request)}`, 60, 60_000)
+      const body = await readJsonBody(request)
+      const name = sanitizeSharePersonName(body?.remove)
+      if (!name) fail(400, 'Ungültige Freigabe.')
+      const editors = await withShareLock(id, async () => {
+        const record = requireEditable(await readRecord(id))
+        if (typeof record.ownerHash !== 'string') fail(403, 'Nur die Person, die die Datei geteilt hat, kann das ändern.')
+        requireOwner(record, request)
+        const people = storedEditors(record.editors)
+        const left = people.filter((person) => person.name !== name)
+        if (left.length !== people.length) {
+          record.editors = left
+          record.present = freshPresent(record.present).filter((person) => person.name !== name)
+          await writeRecord(id, record)
+        }
+        return editorRecords(left)
+      })
+      writeJson(response, 200, { editors })
       return true
     }
 
@@ -822,6 +963,9 @@ export const handleShareRequest = async (request, response, url) => {
       const clientId = typeof body?.clientId === 'string' ? body.clientId.replace(/[^\w.-]/gu, '').slice(0, 64) : ''
       const baseRevision = finiteNumber(body?.baseRevision)
       if (!name || !clientId || baseRevision === null || !Array.isArray(body?.notes)) fail(400, 'Ungültige Freigabe.')
+      // Bounded before any merge work: the merge is linear, but not free.
+      boundEditNotes(body.notes)
+      if (Array.isArray(body.baseNotes)) boundEditNotes(body.baseNotes)
       const token = presentedToken(request)
       const saved = await withShareLock(id, async () => {
         // Live text that is not in the record yet goes in first, so this merge sees it.
@@ -881,9 +1025,12 @@ export const handleShareRequest = async (request, response, url) => {
       rateLimit(`share-delete:${clientAddress(request)}`, 60, 60_000)
       await withShareLock(id, async () => {
         const record = await readRecord(id)
-        requireOwner(record, request)
+        // Ending an ended share again changes nothing, so it needs no key (an app retrying its stop gets its 200).
+        if (!record?.stopped) requireOwner(record, request)
         if (record && !record.stopped) {
-          await writeRecord(id, { ...record, stopped: true, notes: [], history: [] })
+          // Only the fact that the link was ended stays (the answer is 410, and the id cannot be taken again):
+          // no title, paths, editors or keys.
+          await writeRecord(id, { schemaVersion: 1, id, stopped: true, stoppedAt: new Date().toISOString() })
         }
         await shareLive.stop(id)
         await shareFiles.removeAll(id)

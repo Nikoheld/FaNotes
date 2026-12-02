@@ -1,14 +1,25 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch'
 const TOKEN_PATTERN = /^[0-9a-f]{24}$/u
-const MAX_BODY_BYTES = 2 * 1024 * 1024
+const MAX_BODY_BYTES = 1024 * 1024
 const MAX_PENDING = 32
 const SESSION_TTL_MS = 4 * 60 * 60 * 1000
 const RESULT_TTL_MS = 10 * 60 * 1000
+// Everything the relay holds is bounded: sessions, the size of one command and one result, what one session
+// buffers, and what all sessions together buffer (the relay shares its process with sync and the website).
+const MAX_SESSIONS = 200
+const MAX_COMMAND_BYTES = 32 * 1024
+const MAX_RESULT_BYTES = 256 * 1024
+const MAX_RESULTS = 64
+const MAX_SESSION_BYTES = 2 * 1024 * 1024
+const MAX_TOTAL_BYTES = 64 * 1024 * 1024
+const RESULT_ID = /^rs([1-9]\d{0,8})$/u
 
-const rateWindows = new Map()
+const rateWindows = new RateWindows()
 const sessions = new Map()
+let totalBytes = 0
 
 class RemoteSupportApiError extends Error {
   constructor(status, publicMessage) {
@@ -22,10 +33,7 @@ const fail = (status, publicMessage) => {
   throw new RemoteSupportApiError(status, publicMessage)
 }
 
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+const clientAddress = (request) => rateClientKey(request)
 
 const rateLimit = (key, maximum, windowMs) => {
   const now = Date.now()
@@ -90,25 +98,55 @@ const readJsonBody = async (request) => {
   }
 }
 
-const sweepSessions = (now = Date.now()) => {
-  for (const [key, session] of sessions) {
-    if (session.expiresAt <= now) sessions.delete(key)
+/** Bytes a session buffers (pending commands and stored results); `delta` may be negative. */
+const charge = (session, delta) => {
+  session.bytes = Math.max(0, (session.bytes ?? 0) + delta)
+  totalBytes = Math.max(0, totalBytes + delta)
+}
+
+const dropSession = (key) => {
+  const session = sessions.get(key)
+  if (!session) return
+  totalBytes = Math.max(0, totalBytes - (session.bytes ?? 0))
+  sessions.delete(key)
+}
+
+const sweepResults = (session, now = Date.now()) => {
+  for (const [key, entry] of session.results) {
+    if (now - entry.at > RESULT_TTL_MS) {
+      session.results.delete(key)
+      charge(session, -(entry.bytes ?? 0))
+    }
   }
 }
+
+const sweepSessions = (now = Date.now()) => {
+  for (const [key, session] of sessions) {
+    if (session.expiresAt <= now) dropSession(key)
+    else sweepResults(session, now)
+  }
+}
+
+const sweepTimer = setInterval(() => sweepSessions(), 60_000)
+sweepTimer.unref?.()
 
 export const resetRemoteSupportRelayForTests = () => {
   sessions.clear()
   rateWindows.clear()
+  totalBytes = 0
 }
 
+/** Test hook: what the relay holds. */
+export const remoteSupportRelayUsage = () => ({ sessions: sessions.size, bytes: totalBytes })
+
 const requireSession = (token) => {
-  sweepSessions()
   const session = sessions.get(tokenKey(token))
   if (!session || !tokensEqual(session.token, token)) fail(401, 'Anmeldung fehlgeschlagen.')
   if (session.expiresAt <= Date.now()) {
-    sessions.delete(tokenKey(token))
+    dropSession(tokenKey(token))
     fail(401, 'Anmeldung fehlgeschlagen.')
   }
+  sweepResults(session)
   return session
 }
 
@@ -117,6 +155,10 @@ const registerSession = (token) => {
   const now = Date.now()
   const key = tokenKey(token)
   const existing = sessions.get(key)
+  if (!existing && sessions.size >= MAX_SESSIONS) {
+    sweepSessions(now)
+    if (sessions.size >= MAX_SESSIONS) fail(503, 'Remote Support ist gerade ausgelastet. Bitte später erneut versuchen.')
+  }
   const next = {
     token,
     createdAt: existing?.createdAt || now,
@@ -124,6 +166,7 @@ const registerSession = (token) => {
     pending: existing?.pending || [],
     results: existing?.results || new Map(),
     nextId: existing?.nextId || 1,
+    bytes: existing?.bytes ?? 0,
   }
   sessions.set(key, next)
   return next
@@ -131,17 +174,22 @@ const registerSession = (token) => {
 
 export const enqueueRemoteSupportCommand = (session, command) => {
   if (!command || typeof command !== 'object' || typeof command.kind !== 'string') fail(400, 'Ungültiger Befehl.')
+  const bytes = Buffer.byteLength(JSON.stringify(command))
+  if (bytes > MAX_COMMAND_BYTES) fail(413, 'Der Befehl ist zu groß.')
+  if ((session.bytes ?? 0) + bytes > MAX_SESSION_BYTES || totalBytes + bytes > MAX_TOTAL_BYTES) fail(503, 'Remote Support ist gerade ausgelastet. Bitte später erneut versuchen.')
   const id = `rs${session.nextId}`
   session.nextId += 1
-  session.pending.push({ id, command, queuedAt: Date.now() })
-  if (session.pending.length > MAX_PENDING) session.pending.shift()
+  session.pending.push({ id, command, queuedAt: Date.now(), bytes })
+  charge(session, bytes)
+  if (session.pending.length > MAX_PENDING) charge(session, -(session.pending.shift().bytes ?? 0))
   return id
 }
 
 export const takeRemoteSupportPending = (session) => {
   const pending = session.pending
   session.pending = []
-  return pending
+  charge(session, -pending.reduce((sum, item) => sum + (item.bytes ?? 0), 0))
+  return pending.map(({ bytes: _bytes, ...item }) => item)
 }
 
 const SECRET_RESULT_KEY = /(?:apikey|api_key|token|secret|password|passwd|credential|cookie|authorization|customcss)/iu
@@ -156,8 +204,8 @@ const redactRemoteSupportValue = (value, depth = 0) => {
   if (Array.isArray(value)) return value.slice(0, 200).map((entry) => redactRemoteSupportValue(entry, depth + 1))
   if (typeof value !== 'object') return null
   const redacted = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (SECRET_RESULT_KEY.test(key) || key === 'snapshot') continue
+  for (const [key, entry] of Object.entries(value).slice(0, 200)) {
+    if (key.length > 128 || SECRET_RESULT_KEY.test(key) || key === 'snapshot' || key === '__proto__') continue
     redacted[key] = redactRemoteSupportValue(entry, depth + 1)
   }
   return redacted
@@ -165,10 +213,19 @@ const redactRemoteSupportValue = (value, depth = 0) => {
 
 export const storeRemoteSupportResult = (session, id, result) => {
   if (typeof id !== 'string' || !id) fail(400, 'Die Ergebnis-ID fehlt.')
-  session.results.set(id, { result: redactRemoteSupportValue(result), at: Date.now() })
-  for (const [key, entry] of session.results) {
-    if (Date.now() - entry.at > RESULT_TTL_MS) session.results.delete(key)
-  }
+  // Only the id of a command this session queued: no free-form keys.
+  const number = RESULT_ID.exec(id)
+  if (!number || Number(number[1]) >= (session.nextId || 1)) fail(400, 'Die Ergebnis-ID ist ungültig.')
+  const redacted = redactRemoteSupportValue(result)
+  const bytes = Buffer.byteLength(JSON.stringify(redacted ?? null))
+  if (bytes > MAX_RESULT_BYTES) fail(413, 'Das Ergebnis ist zu groß.')
+  sweepResults(session)
+  const previous = session.results.get(id)
+  const growth = bytes - (previous?.bytes ?? 0)
+  if (!previous && session.results.size >= MAX_RESULTS) fail(503, 'Remote Support ist gerade ausgelastet. Bitte später erneut versuchen.')
+  if ((session.bytes ?? 0) + growth > MAX_SESSION_BYTES || totalBytes + growth > MAX_TOTAL_BYTES) fail(503, 'Remote Support ist gerade ausgelastet. Bitte später erneut versuchen.')
+  session.results.set(id, { result: redacted, at: Date.now(), bytes })
+  charge(session, growth)
 }
 
 export const readRemoteSupportResult = (session, id) => {
@@ -196,8 +253,9 @@ export const handleRemoteSupportRequest = async (request, response, url) => {
     }
 
     if (url.pathname === '/api/v1/remote-support/session' && request.method === 'DELETE') {
+      rateLimit(`rs-end:${clientAddress(request)}`, 60, 60_000)
       const token = extractRemoteSupportToken(request, {})
-      sessions.delete(tokenKey(token))
+      dropSession(tokenKey(token))
       writeJson(response, 200, { ok: true })
       return true
     }
@@ -221,6 +279,7 @@ export const handleRemoteSupportRequest = async (request, response, url) => {
     }
 
     if (url.pathname === '/api/v1/remote-support/result' && request.method === 'POST') {
+      rateLimit(`rs-result:${clientAddress(request)}`, 120, 60_000)
       const body = await readJsonBody(request)
       const token = extractRemoteSupportToken(request, body)
       const session = requireSession(token)
@@ -231,6 +290,7 @@ export const handleRemoteSupportRequest = async (request, response, url) => {
 
     const resultMatch = /^\/api\/v1\/remote-support\/result\/([^/]+)$/u.exec(url.pathname)
     if (resultMatch && request.method === 'GET') {
+      rateLimit(`rs-read:${clientAddress(request)}`, 240, 60_000)
       const token = extractRemoteSupportToken(request, {})
       const session = requireSession(token)
       writeJson(response, 200, readRemoteSupportResult(session, resultMatch[1]))

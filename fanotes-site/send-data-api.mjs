@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { publicFailure } from './public-error.mjs'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 const SEND_DATA_ROOT = resolve(process.env.FANOTES_SEND_DATA_DIR || '/var/lib/fanotes-send-data')
 export const SEND_DATA_MAX_BODY_BYTES = 48 * 1024
@@ -10,7 +11,7 @@ export const SEND_DATA_MAX_TOTAL_BYTES = 1024 ** 3
 export const SEND_DATA_RETENTION_DAYS = 90
 const PRUNE_INTERVAL_MS = 10 * 60 * 1000
 const REPORT_FILE = /^(\d{10,16})-[a-f0-9]{12}\.json$/u
-const rateWindows = new Map()
+const rateWindows = new RateWindows()
 const lastPrune = new Map()
 
 const clipText = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '')
@@ -107,10 +108,8 @@ export const acceptSendDataPayload = (body) => {
   }
 }
 
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+// Keyed per client, an IPv6 /64 as one (rate-limit.mjs).
+const clientAddress = (request) => rateClientKey(request)
 
 const rateLimit = (key, maximum, windowMs) => {
   const now = Date.now()

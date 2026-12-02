@@ -1,10 +1,11 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { accountFromRequest } from './account-identity.mjs'
 import { RESERVED_USERNAMES } from './reserved-usernames.mjs'
 import { syncAccountGone } from './sync-api.mjs'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 // Public usernames and the activity overview. Not vault sync (/api/v1/sync)
 // and not a note share (/api/v1/share). The record is a name, the claim time,
@@ -21,7 +22,7 @@ const THEME_IDS = new Set(['dark', 'light', 'midnight', 'forest', 'aurora', 'sep
 const HEX_COLOR = /^#[0-9a-f]{6}$/iu
 
 
-const rateWindows = new Map()
+const rateWindows = new RateWindows()
 let profileTail = Promise.resolve()
 
 const withProfileLock = (task) => {
@@ -43,10 +44,8 @@ const fail = (status, publicMessage, taken = false) => {
   throw new ProfileApiError(status, publicMessage, taken)
 }
 
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+// Keyed per client, an IPv6 /64 as one (rate-limit.mjs).
+const clientAddress = (request) => rateClientKey(request)
 
 const rateLimit = (key, maximum, windowMs) => {
   const now = Date.now()
@@ -186,7 +185,7 @@ export const verifyProfileOwner = async (username, ownerId) => {
   const name = normalizeUsername(username)
   if (!name || typeof ownerId !== 'string' || !OWNER_PATTERN.test(ownerId)) return false
   const record = await readRecord(name)
-  return Boolean(record && record.ownerId === ownerId)
+  return Boolean(record && typeof record.ownerId === 'string' && sameSecret(record.ownerId, ownerId))
 }
 
 const publicOrigin = () => (process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch').replace(/\/$/u, '')
@@ -304,7 +303,10 @@ const requireAccount = (raw, account, username) => {
 }
 
 /** The record belongs to this request: the device secret that claimed it, or the account it is linked to. */
-const ownsRecord = (existing, ownerId, account) => Boolean(existing && (existing.ownerId === ownerId || (account && existing.accountId === account.id)))
+/** The owner id is a secret: compared in constant time (over its hash, so lengths do not matter either). */
+const sameSecret = (left, right) => timingSafeEqual(createHash('sha256').update(String(left)).digest(), createHash('sha256').update(String(right)).digest())
+
+const ownsRecord = (existing, ownerId, account) => Boolean(existing && ((typeof existing.ownerId === 'string' && sameSecret(existing.ownerId, ownerId)) || (account && existing.accountId === account.id)))
 
 /** A claim made with a device secret only (no account) that was never published: nothing worth keeping. */
 const isReleasableClaim = (record) => !record.accountId && record.public !== true

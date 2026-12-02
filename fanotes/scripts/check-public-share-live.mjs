@@ -11,6 +11,7 @@
 // again after a verified join withdrew the device's token (FC5), and which vault a share belongs to (FC3).
 // Usage: node scripts/check-public-share-live.mjs
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { mkdtempSync, mkdirSync, promises as fsPromises, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -189,7 +190,9 @@ try {
   await until(() => anna.files.get(annaPath)?.endsWith('Aus der Synchronisation.'), 'an outside change of the owner\'s file reaches Anna')
 
   // 8. The owner stops the share: Anna's app lets go, her note stays.
-  assert.equal((await api('DELETE', id)).status, 200)
+  // A share made before owner keys: nobody who only has the link ends it; the owner's key adopts and ends it.
+  assert.equal((await api('DELETE', id)).status, 403)
+  assert.equal((await fetch(`${origin}/api/v1/share/${id}`, { method: 'DELETE', headers: { 'X-FaNotes-Share-Owner': randomBytes(32).toString('base64url') } })).status, 200)
   await until(() => anna.stopped.includes(id), 'Anna\'s app notices the stopped share')
   ok('the stopped share is no longer bound on Anna\'s side', !annaLive.isBound(annaPath))
   ok('Anna keeps her note', (anna.files.get(annaPath) ?? '').includes('Frühstück'))

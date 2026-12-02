@@ -19,6 +19,7 @@ import { join, resolve } from 'node:path'
 import { scrubText } from './diagnostics-api.mjs'
 import { authenticateSyncRequest } from './sync-api.mjs'
 import { publicFailure } from './public-error.mjs'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 export const REQUESTS_MAX_BODY_BYTES = 3_600_000
 export const REQUESTS_MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024
@@ -271,10 +272,8 @@ const readJson = async (request) => {
     throw Object.assign(new Error('Ungültiges JSON.'), { status: 400 })
   }
 }
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+// Keyed per client, an IPv6 /64 as one (rate-limit.mjs).
+const clientAddress = (request) => rateClientKey(request)
 const view = (request) => {
   const { accountId, ...rest } = request
   return rest
@@ -314,12 +313,11 @@ export const createWorkRequestsHandler = (store, options = {}) => {
   const authenticate = options.authenticate ?? authenticateSyncRequest
   const now = options.now ?? (() => Date.now())
   const heartbeatMs = options.heartbeatMs ?? REQUESTS_HEARTBEAT_MS
-  const windows = new Map()
+  const windows = new RateWindows()
   const limit = (key, maximum, windowMs) => {
     const at = now()
     const current = windows.get(key)
     if (!current || current.until <= at) {
-      if (windows.size > 5_000) windows.clear()
       windows.set(key, { count: 1, until: at + windowMs })
       return true
     }

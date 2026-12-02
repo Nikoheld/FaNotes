@@ -1,4 +1,5 @@
 import { localizeResponse } from './i18n.mjs'
+import { rateClientKey } from './rate-limit.mjs'
 
 const PROVIDERS = new Set(['openai', 'gemini', 'anthropic', 'grok'])
 const MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -10,7 +11,7 @@ const buckets = new Map()
 let activeRequests = 0
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
-const clientAddress = (request) => String(request.headers['x-real-ip'] || request.socket.remoteAddress || 'unknown').slice(0, 200)
+const clientAddress = (request) => rateClientKey(request)
 
 const sendJson = (response, status, value) => {
   const body = JSON.stringify(localizeResponse(value, response.fanotesLanguage || 'de'))

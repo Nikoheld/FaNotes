@@ -188,12 +188,16 @@ test('owner key: changes need it, a share made without one takes no files, stopp
   await raw('PUT', `${id}/files/${hash}`, bytes, { 'Content-Type': 'application/pdf', 'X-FaNotes-Share-Owner': OWNER })
   assert.equal((await api('PUT', id, payload)).status, 403, 'replacing the share needs the key')
   assert.equal((await api('DELETE', id)).status, 403, 'stopping it too')
-  // An older share (no key): as before, and it cannot hold files.
-  const legacy = newId()
-  const old = await sharePdf(legacy, { key: '' })
+  // An app without owner keys: the server makes the key and answers it. Nobody without it changes the share.
+  const keyless = newId()
+  const old = await sharePdf(keyless, { key: '' })
   assert.equal(old.put.status, 200)
-  assert.equal((await raw('PUT', `${legacy}/files/${old.hash}`, old.bytes, { 'Content-Type': 'application/pdf', 'X-FaNotes-Share-Owner': OWNER })).status, 403)
-  assert.equal((await api('DELETE', legacy)).status, 200)
+  assert.match(old.put.body.ownerKey, /^[A-Za-z0-9_-]{43}$/u)
+  assert.equal((await raw('PUT', `${keyless}/files/${old.hash}`, old.bytes, { 'Content-Type': 'application/pdf', 'X-FaNotes-Share-Owner': OWNER })).status, 403)
+  assert.equal((await api('PUT', keyless, old.payload)).status, 403, 'a keyless rewrite')
+  assert.equal((await api('PUT', keyless, old.payload, { 'X-FaNotes-Share-Owner': OWNER })).status, 403, 'another key does not adopt it')
+  assert.equal((await api('DELETE', keyless)).status, 403)
+  assert.equal((await api('DELETE', keyless, undefined, { 'X-FaNotes-Share-Owner': old.put.body.ownerKey })).status, 200)
 
   assert.equal((await api('DELETE', id, undefined, { 'X-FaNotes-Share-Owner': OWNER })).status, 200)
   assert.equal((await raw('GET', `${id}/files/${hash}`)).status, 410)

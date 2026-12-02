@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import { basename, join, resolve, sep } from 'node:path'
 import { localizeResponse } from './i18n.mjs'
 import { credentialOr } from './credentials.mjs'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 const BACKUP_ROOT = resolve(process.env.FANOTES_BACKUP_DIR || '/var/lib/fanotes-backups')
 const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch'
@@ -43,7 +44,7 @@ const SETTING_KEYS = new Set([
   'recognitionLanguage', 'autoOpenConversion', 'keepDrawingAfterInsert', 'autoCheckUpdates',
   'autoDownloadUpdates', 'installUpdatesOnQuit', 'updateChannel', 'lmStudioBaseUrl', 'lmStudioModel',
 ])
-const rateWindows = new Map()
+const rateWindows = new RateWindows()
 const activeVaults = new Set()
 let enrollmentToken = null
 
@@ -71,10 +72,8 @@ const writeJson = (response, status, value, extraHeaders = {}) => {
   response.end(body)
 }
 
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+// Keyed per client, an IPv6 /64 as one (rate-limit.mjs).
+const clientAddress = (request) => rateClientKey(request)
 
 const rateLimit = (key, maximum, windowMs) => {
   const now = Date.now()

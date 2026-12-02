@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs'
 import { resolve, sep } from 'node:path'
 import { scrubText } from './diagnostics-api.mjs'
 import { publicFailure } from './public-error.mjs'
+import { RateWindows, rateClientKey } from './rate-limit.mjs'
 
 const BUG_REPORT_ROOT = resolve(process.env.FANOTES_BUG_REPORT_DIR || '/var/lib/fanotes-bug-reports')
 export const BUG_REPORT_MAX_DESCRIPTION = 2_000
@@ -11,7 +12,7 @@ export const BUG_REPORT_MAX_BODY_BYTES = 256 * 1024
 const MAX_DESCRIPTION = BUG_REPORT_MAX_DESCRIPTION
 const MAX_EVENTS = BUG_REPORT_MAX_EVENTS
 const MAX_BODY_BYTES = BUG_REPORT_MAX_BODY_BYTES
-const rateWindows = new Map()
+const rateWindows = new RateWindows()
 
 export const acceptBugReportPayload = (body) => {
   const description = typeof body?.description === 'string' ? body.description.trim() : ''
@@ -85,10 +86,8 @@ const sanitizeEvent = (raw) => {
   }
 }
 
-const clientAddress = (request) => {
-  const forwarded = request.headers['x-real-ip']
-  return typeof forwarded === 'string' && forwarded.length <= 64 ? forwarded : request.socket.remoteAddress || 'unknown'
-}
+// Keyed per client, an IPv6 /64 as one (rate-limit.mjs).
+const clientAddress = (request) => rateClientKey(request)
 
 const rateLimit = (key, maximum, windowMs) => {
   const now = Date.now()

@@ -179,4 +179,42 @@ class ShareApiTest {
         assertTrue(parseShareDirectory("garbage").isEmpty())
         assertEquals(1, rememberShare(listOf(a), a.copy(title = "neu")).size)
     }
+
+    @Test
+    fun everyChangeAndStopCarriesTheOwnerKeyOfTheLink() {
+        val key = createShareOwnerKey()
+        assertTrue(isShareOwnerKey(key))
+        assertEquals(43, key.length)
+        assertTrue(createShareOwnerKey() != key)
+        val calls = mutableListOf<ShareHttpRequest>()
+        val transport = ShareTransport { calls += it; ShareHttpResponse(200, "{\"ok\":true}") }
+        val record = publishShare(transport, id, ShareMode.LIVE, "a.md", listOf(ShareNote("a.md", "A", "x")), "now", ownerKey = key)
+        assertEquals(key, record.ownerKey)
+        assertEquals(key, calls.last().headers[SHARE_OWNER_HEADER])
+        stopShare(transport, id, ownerKey = key)
+        assertEquals("DELETE", calls.last().method)
+        assertEquals(key, calls.last().headers[SHARE_OWNER_HEADER])
+        // The key stays on the device with the link.
+        assertEquals(key, parseShareDirectory(serializeShareDirectory(listOf(record))).single().ownerKey)
+        // No key, no header (an invalid one is not sent either).
+        assertEquals(null, buildShareUpload(id, "{}").headers[SHARE_OWNER_HEADER])
+        assertEquals(null, buildShareRevoke(id, ownerKey = "short").headers[SHARE_OWNER_HEADER])
+    }
+
+    @Test
+    fun aKeyTheServerMadeIsKeptAndOldLinksGetOne() {
+        val issued = "S".repeat(10) + "erverIssuedKey_0123456789-abcdefghij"
+        val record = publishShare(ShareTransport { ShareHttpResponse(200, "{\"ok\":true,\"ownerKey\":\"$issued\"}") }, id, ShareMode.COPY, "a.md", listOf(ShareNote("a.md", "A", "x")), "now")
+        assertEquals(issued, record.ownerKey)
+        val old = ShareLinkRecord(id, shareViewUrl(id), "Zelle", "Bio/Zelle.md", ShareMode.LIVE, "note", "2026-11-18T10:00:00.000Z")
+        val stopped = old.copy(id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", stopped = true)
+        val keyed = withOwnerKeys(listOf(old, stopped, record))
+        assertTrue(isShareOwnerKey(keyed[0].ownerKey), "a link made before owner keys gets one")
+        assertEquals("", keyed[1].ownerKey, "an ended link needs none")
+        assertEquals(issued, keyed[2].ownerKey, "a key is never replaced")
+        assertEquals(keyed, withOwnerKeys(keyed))
+        // A directory written by the previous version (no ownerKey field) still loads.
+        val previous = "{\"shares\":[{\"id\":\"$id\",\"link\":\"x\",\"title\":\"t\",\"rootPath\":\"a.md\",\"mode\":\"live\",\"kind\":\"note\",\"createdAt\":\"\",\"stopped\":false}]}"
+        assertEquals("", parseShareDirectory(previous).single().ownerKey)
+    }
 }
