@@ -1,0 +1,37 @@
+name: fanote format
+
+# The .fanote format core (fanotes/src/lib/fanote): deterministic deflate, the ZIP container, the manifest, the
+# hardened reader and the golden vectors shared with the Kotlin core (fanotes/scripts/fixtures/fanote). The Kotlin
+# side of the same vectors (android/core FanoteVectorsTest) runs in android-app.yml with the other core tests.
+# Pure Node on synthetic data; never builds or publishes a release.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/src/lib/fanote/**'
+      - 'fanotes/scripts/check-fanote.mjs'
+      - 'fanotes/scripts/fixtures/fanote/**'
+      - 'fanotes/docs/FANOTE_FORMAT.md'
+      - '.github/workflows/fanote-format.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: npm run check:fanote
