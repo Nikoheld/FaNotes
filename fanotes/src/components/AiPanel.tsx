@@ -29,6 +29,7 @@ import { getUiLanguage, getUiLocale } from '../i18n'
 import { buildPdfImportantPrompt, parsePdfImportantMarks, type PdfImportantMark, type PdfPageText } from '../lib/pdfImportantMarks'
 import { readPdfPageTexts } from '../lib/pdfPageText'
 import { MarkdownPreview } from './MarkdownPreview'
+import { aiConnectionFromSettings } from '../lib/aiProviderConnection'
 
 type ActiveNote = { title: string; relativePath: string; markdown: string }
 type ActionDefinition = { id: LmStudioAction; title: string; description: string; icon: ReactNode; additive?: boolean }
@@ -57,15 +58,7 @@ const ACTIONS: ActionDefinition[] = [
   { id: 'study', title: 'Lernfragen erstellen', description: 'Verständnisfragen mit einklappbaren Antworten ergänzen.', icon: <Sparkles size={17} />, additive: true },
 ]
 
-const connectionFromSettings = (provider: AiProviderId, settings: AppSettings): AiConnection => {
-  if (provider === 'lmstudio') return { provider, baseUrl: settings.lmStudioBaseUrl, model: settings.lmStudioModel, apiKey: settings.lmStudioApiToken }
-  if (provider === 'ollama') return { provider, baseUrl: settings.ollamaBaseUrl, model: settings.ollamaModel, apiKey: settings.ollamaApiToken }
-  if (provider === 'openai') return { provider, baseUrl: '', model: settings.openAiModel, apiKey: settings.openAiApiKey }
-  if (provider === 'gemini') return { provider, baseUrl: '', model: settings.geminiModel, apiKey: settings.geminiApiKey }
-  if (provider === 'anthropic') return { provider, baseUrl: '', model: settings.anthropicModel, apiKey: settings.anthropicApiKey }
-  if (provider === 'grok') return { provider, baseUrl: '', model: settings.grokModel, apiKey: settings.grokApiKey, grokUsage: settings.grokUsage === 'build' ? 'build' : 'api' }
-  return { provider, baseUrl: settings.openCodeBaseUrl, model: settings.openCodeModel, apiKey: settings.openCodePassword, username: settings.openCodeUsername }
-}
+const connectionFromSettings = aiConnectionFromSettings
 
 const settingsForConnection = (connection: AiConnection, includeSecret: boolean): Partial<AppSettings> => {
   if (connection.provider === 'lmstudio') return { lmStudioBaseUrl: connection.baseUrl, lmStudioModel: connection.model, ...(includeSecret ? { lmStudioApiToken: connection.apiKey } : {}) }
