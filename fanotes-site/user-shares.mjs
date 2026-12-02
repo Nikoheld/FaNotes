@@ -20,8 +20,9 @@
 //   user-share-prefs/<accountId>.json  -> { trusted: [accountId], blocked: [accountId] }
 import { createHash, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
+import { fanoteState } from './fanote-migration.mjs'
 import { join, resolve } from 'node:path'
-import { diskHasRoom } from './disk-guard.mjs'
+import { diskHasRoom, reserveSpool } from './disk-guard.mjs'
 import { forgetLiveShare, getLive, getLiveRoom, listLiveRooms, postLive, putLiveRoom, resetLiveForTests, sweepLiveRoom } from './live-relay.mjs'
 
 const root = () => resolve(process.env.FANOTES_SYNC_DIR || '/var/lib/fanotes-sync')
@@ -31,7 +32,8 @@ const prefsDir = () => join(root(), 'user-share-prefs')
 const SHARE_ID = /^[a-f0-9]{32}$/u
 const FILE_ID = /^[a-f0-9]{64}$/u
 const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/u
-const MAX_FILE_BYTES = Number(process.env.FANOTES_SHARE_MAX_FILE_BYTES || 50 * 1024 * 1024)
+// One shared file, like one synced file: a `.fanote` of a large PDF must fit. The share and account totals below stay.
+const MAX_FILE_BYTES = Number(process.env.FANOTES_SHARE_MAX_FILE_BYTES || 256 * 1024 * 1024)
 const MAX_SHARE_FILES = 3000
 const MAX_SHARE_BYTES = Number(process.env.FANOTES_SHARE_MAX_BYTES || 512 * 1024 * 1024)
 // All shares an account owns together (files of every party count for the owner). Data already above it stays and
@@ -224,6 +226,23 @@ const handleEvents = async ({ request, response, auth, deps }) => {
 
 // ── Views ───────────────────────────────────────────────────────────────────
 
+/**
+ * The .fanote state of both parties and the file family the share uses on the wire: `.fanote` only once both
+ * accounts have converted, the legacy family (`.md`/`.famd`/`.pdf`) before (FANOTE_FORMAT.md 0.5 and 9). The server
+ * stores ciphertext and cannot convert; the owner's app writes the family named here and converts edits back.
+ */
+const shareFormats = (owner, recipient) => {
+  const ownerState = fanoteState(owner)
+  const recipientState = fanoteState(recipient)
+  return { fanote: { owner: ownerState, recipient: recipientState, wire: ownerState === 'converted' && recipientState === 'converted' ? 'fanote' : 'legacy' } }
+}
+
+const withFormats = async (deps, share, view, known = {}) => {
+  const owner = known[share.ownerId] ?? await deps.loadAccountById(share.ownerId).catch(() => null)
+  const recipient = known[share.recipientId] ?? await deps.loadAccountById(share.recipientId).catch(() => null)
+  return { ...view, formats: shareFormats(owner, recipient) }
+}
+
 const ownerView = (share) => ({
   id: share.id,
   role: 'owner',
@@ -338,7 +357,8 @@ const lookup = async ({ auth, deps }) => {
     rateLimit(`share:lookup-miss:${auth.account.id}`, 20, 60 * 60_000)
     fail(404, 'Diesen FaNotes-Benutzernamen gibt es nicht.')
   }
-  deps.sendJson(200, { username: found.username, publicKey: found.userKey.publicKey })
+  // The .fanote state decides which file family the owner's app sends to this person (shareFormats).
+  deps.sendJson(200, { username: found.username, publicKey: found.userKey.publicKey, formats: { fanote: fanoteState(found) } })
 }
 
 const listShares = async ({ auth, deps }) => {
@@ -346,10 +366,10 @@ const listShares = async ({ auth, deps }) => {
   const incoming = []
   const outgoing = []
   for (const share of current.shares.values()) {
-    if (share.ownerId === auth.account.id && OWNER_VISIBLE.has(share.status)) outgoing.push(ownerView(share))
+    if (share.ownerId === auth.account.id && OWNER_VISIBLE.has(share.status)) outgoing.push(await withFormats(deps, share, ownerView(share), { [auth.account.id]: auth.account }))
     else if (share.recipientId === auth.account.id && RECIPIENT_VISIBLE.has(share.status)) {
       const owner = await deps.loadAccountById(share.ownerId)
-      incoming.push(recipientView(share, owner?.userKey?.publicKey))
+      incoming.push(await withFormats(deps, share, recipientView(share, owner?.userKey?.publicKey), { [auth.account.id]: auth.account, [share.ownerId]: owner }))
     }
   }
   const prefs = await prefsFor(auth.account.id)
@@ -427,7 +447,7 @@ const createShare = async ({ auth, deps }) => {
     pushToAccount(recipient.id, 'shares', { id: share.id, change: 'created', status: share.status })
   }
   pushToAccount(account.id, 'shares', { id: share.id, change: 'created', status: share.status })
-  deps.sendJson(201, { share: ownerView(share) })
+  deps.sendJson(201, { share: await withFormats(deps, share, ownerView(share), { [account.id]: account, [recipient.id]: recipient }) })
 }
 
 const getShareFor = async (deps, auth, rawId) => {
@@ -500,7 +520,7 @@ const respond = async ({ auth, deps, id }) => {
     return { share, change: share.status, changed }
   })
   for (const item of result.changed ?? [result.share]) notifyBoth(item, result.change)
-  deps.sendJson(200, { share: recipientView(result.share) })
+  deps.sendJson(200, { share: await withFormats(deps, result.share, recipientView(result.share), { [auth.account.id]: auth.account }) })
 }
 
 /**
@@ -530,7 +550,7 @@ const updateShare = async ({ auth, deps, id }) => {
     return found.share
   })
   notifyBoth(share, 'permission')
-  deps.sendJson(200, { share: ownerView(share) })
+  deps.sendJson(200, { share: await withFormats(deps, share, ownerView(share), { [auth.account.id]: auth.account }) })
 }
 
 const removeShare = async ({ auth, deps, id }) => {
@@ -632,10 +652,26 @@ const getFile = async ({ auth, deps, id, fileId, response }) => {
     response.end()
     return
   }
-  const blob = await fs.readFile(blobPath(share.id, fileId)).catch(() => null)
-  if (!blob) deps.fail(404, 'Diese Datei gibt es nicht.')
-  response.writeHead(200, { ...headers, 'Content-Type': 'application/octet-stream', 'Content-Length': blob.length })
-  response.end(blob)
+  // Streamed: a shared file can be 256 MiB and must not sit in the heap.
+  const handle = await fs.open(blobPath(share.id, fileId), 'r').catch(() => null)
+  if (!handle) deps.fail(404, 'Diese Datei gibt es nicht.')
+  let size
+  try {
+    size = (await handle.stat()).size
+  } catch (error) {
+    await handle.close().catch(() => {})
+    throw error
+  }
+  response.writeHead(200, { ...headers, 'Content-Type': 'application/octet-stream', 'Content-Length': size })
+  if (!size) {
+    await handle.close().catch(() => {})
+    response.end()
+    return
+  }
+  const stream = handle.createReadStream({ start: 0, end: size - 1 })
+  stream.on('error', () => { if (!response.destroyed) response.destroy() })
+  response.once('close', () => stream.destroy())
+  stream.pipe(response)
 }
 
 const parseIfMatch = (fail, request) => {
@@ -658,7 +694,15 @@ const putFile = async ({ auth, deps, id, fileId, request }) => {
   // Cheap checks first: the share exists and this account may write to it before a byte of the body is read.
   const { share: known } = await authorize(deps, auth, id, true)
   if (!await diskHasRoom(sharesDir(), Number.isFinite(declared) ? declared : 0)) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.')
-  const release = takeUploadSlot(fail, auth.account.id)
+  const releaseSpool = await reserveSpool(sharesDir(), Number.isFinite(declared) && declared >= 0 ? declared : MAX_FILE_BYTES)
+  if (!releaseSpool) fail(507, 'Der Speicher des Servers ist voll. Bitte später erneut versuchen.')
+  let release
+  try {
+    release = takeUploadSlot(fail, auth.account.id)
+  } catch (error) {
+    releaseSpool()
+    throw error
+  }
   const blobs = join(sharesDir(), known.id, 'blobs')
   const temporary = join(blobs, `${fileId}.${hex(6)}.upload`)
   let result
@@ -688,6 +732,7 @@ const putFile = async ({ auth, deps, id, fileId, request }) => {
     })
   } finally {
     release()
+    releaseSpool()
     await fs.rm(temporary, { force: true }).catch(() => {})
   }
   if (result.conflict) {
@@ -814,6 +859,8 @@ export const removeAccountShares = async (accountId) => {
 }
 
 /** Test helper: forget cached state so a fresh FANOTES_SYNC_DIR is read. */
+export const userShareLimits = Object.freeze({ maxFileBytes: MAX_FILE_BYTES, maxShareBytes: MAX_SHARE_BYTES })
+
 export const resetUserSharesForTests = () => {
   state = null
   resetLiveForTests()

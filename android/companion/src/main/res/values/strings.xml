@@ -12,7 +12,7 @@
     <string name="about_kanti">About Kanti+</string>
     <string name="absence">Absence</string>
     <string name="absences">Absences</string>
-    <string name="accent">Accent</string>
+    <string name="accent">Accent color</string>
     <string name="accent_contrast_adjusts_to_your_theme">Accent contrast adjusts to your theme.</string>
     <string name="account">Account</string>
     <string name="account_sync">Account &amp; sync</string>
@@ -289,7 +289,7 @@
     <string name="include_saved_school_pages_2">Include saved school pages?</string>
     <string name="include_weekends">Include weekends</string>
     <string name="includes_your_grades">includes your grades</string>
-    <string name="ink_accent">Ink accent</string>
+    <string name="ink_accent">Accent color (ink)</string>
     <string name="instant_via_push">Instant via push</string>
     <string name="it_is_no_longer_in_the_last_school_snapshot">It is no longer in the last school snapshot.</string>
     <string name="it_leaves_your_list_overall_average_and_promotio">It leaves your list, overall average and promotion points. School marks stay on record. Restore it from Archived subjects.</string>
@@ -687,7 +687,7 @@
     <string name="the_mark_is_not_in_the_last_school_snapshot_yet">The mark is not in the last school snapshot yet.</string>
     <string name="the_school_mark_stays_on_this_page">The school mark stays on this page.</string>
     <string name="theme">Theme</string>
-    <string name="theme_accent_and_app_icon">Theme, accent and app icon</string>
+    <string name="theme_accent_and_app_icon">Theme, accent color and app icon</string>
     <string name="these_pages_contain_grades_absences_and_names">These pages contain grades, absences and names.</string>
     <string name="they_stay_on_this_device_until_you_upload_them_s">They stay on this device until you upload them. School data is already connected.</string>
     <string name="this_document_may_be_encrypted_or_unreadable_its">This document may be encrypted or unreadable. Its original file is unchanged.</string>
@@ -871,8 +871,8 @@
     <string name="untitled_note">Untitled note</string>
     <string name="web_signin_unavailable">Web sign-in is not available for this school.</string>
     <string name="worksheet">Worksheet</string>
-    <string name="notify_master">School alerts</string>
-    <string name="notify_master_body">Master switch for Schulnetz alerts</string>
+    <string name="notify_master">School notifications</string>
+    <string name="notify_master_body">Master switch for all Schulnetz notifications</string>
     <string name="notify_grade_new">New grades</string>
     <string name="notify_grade_new_body">A grade appears in the grade book</string>
     <string name="notify_grade_changed">Changed grades</string>
@@ -982,7 +982,7 @@
     <string name="ends_in_minutes">%1$d min left</string>
     <string name="until_time">until %1$s</string>
     <string name="notify_tip_title">Allow notifications?</string>
-    <string name="notify_tip_body">Kanti+ tells you about new grades, moved exams and cancelled lessons. You can switch each one off.</string>
+    <string name="notify_tip_body">Kanti+ tells you about new grades, moved exams and cancelled lessons. You can switch each notification off.</string>
     <string name="calendar_week_short">Week %1$d</string>
     <string name="seg_day">Day</string>
     <string name="seg_week">Week</string>
@@ -1006,7 +1006,7 @@
     <string name="no_school_marks_yet">No school marks yet.</string>
     <string name="local_only">Only on this phone</string>
     <string name="snow_theme">Snow</string>
-    <string name="settings_school_account">School and account</string>
+    <string name="settings_school_account">School account</string>
     <string name="replay_onboarding">Show the introduction again</string>
     <string name="replay_onboarding_body">A short tour. Your connections and settings stay as they are.</string>
     <string name="from_label">From</string>
@@ -1429,7 +1429,7 @@
     <string name="commute_type_cableway">Cableway</string>
     <string name="commute_type_other">Stop</string>
     <string name="commute_notify_section">Commute</string>
-    <string name="commute_notify_master">Commute alerts</string>
+    <string name="commute_notify_master">Commute notifications</string>
     <string name="commute_notify_master_body">Delays, cancellations and early finish on your routes.</string>
     <string name="commute_notify_delay">Delays and platform changes</string>
     <string name="commute_notify_delay_body">When your connection runs late or its platform changes.</string>
@@ -1770,4 +1770,9 @@
         <item quantity="one">%d text box on side pages (computer only)</item>
         <item quantity="other">%d text boxes on side pages (computer only)</item>
     </plurals>
+    <string name="diagnostic_delivery_tests">Delivery tests</string>
+    <string name="color_slate">Slate</string>
+    <string name="color_orange">Orange</string>
+    <string name="notify_absences_body">New and changed absence entries</string>
+    <string name="notify_deadlines_body">A reminder before an excuse deadline runs out</string>
 </resources>

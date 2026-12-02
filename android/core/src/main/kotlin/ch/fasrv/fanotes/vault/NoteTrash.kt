@@ -195,6 +195,24 @@ fun writeTrashIndex(io: VaultIo, items: List<TrashItem>) {
     io.write(TRASH_INDEX, root.stringify().encodeToByteArray())
 }
 
+/**
+ * Moves one file into the trash as its own entry, also a FaNotes data file under `.fanotes/` (the sync puts a merged
+ * conflict copy there). Restoring it puts the file back at its path, or beside it when that name is taken.
+ */
+fun trashVaultFile(io: VaultIo, path: String, id: String, now: String): TrashItem {
+    val normalized = normalize(path)
+    if (normalized == TRASH_ROOT || normalized.startsWith("$TRASH_ROOT/")) throw IllegalArgumentException("Dieser Eintrag ist schon im Papierkorb.")
+    if (!io.exists(normalized)) throw IllegalArgumentException("Der Eintrag wurde nicht gefunden.")
+    val bundle = trashBundle(id)
+    if (io.exists(bundle)) throw IllegalArgumentException("Der Papierkorb-Eintrag existiert schon.")
+    val parent = normalized.substringBeforeLast('/', "")
+    io.mkdir(if (parent.isEmpty()) bundle else "$bundle/$parent")
+    io.move(normalized, "$bundle/$normalized")
+    val item = TrashItem(id, normalized, false, now, titleOf(normalized))
+    writeTrashIndex(io, readTrashIndex(io) + item)
+    return item
+}
+
 /** Newest first. */
 fun listTrashItems(io: VaultIo): List<TrashItem> = readTrashIndex(io).asReversed()
 

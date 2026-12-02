@@ -152,6 +152,7 @@ const lazyModule = (load) => {
 }
 const pdfOcrStore = lazyModule(() => require('./pdf-ocr.cjs'))
 const pageTextStore = lazyModule(() => require('./page-text.cjs'))
+const dataFileWrite = lazyModule(() => require('./data-file-write.cjs'))
 const { composeMarkdownSave, incomingPayload } = require('./markdown-save.cjs')
 const {
   composeFile: composeFamdOffThread,
@@ -1529,7 +1530,19 @@ async function writeFolderColors(root, colors, fileName = 'folder-colors.json') 
   if (Buffer.byteLength(snapshot, 'utf8') > MAX_FOLDER_COLOR_BYTES) {
     throw new Error('Zu viele Ordnerfarben für diesen Vault.')
   }
-  await atomicWrite(path.join(internalDirectory, fileName), snapshot, { encoding: 'utf8', mode: 0o600 })
+  await writeDataFileIfChanged(path.join(internalDirectory, fileName), snapshot)
+}
+
+/**
+ * `atomicWrite` for a `.fanotes/` data file, skipped when the file already holds the same data (data-file-write.cjs).
+ * True when it wrote.
+ */
+function writeDataFileIfChanged(targetPath, text, { ignored = null, maxBytes = 32 * 1024 * 1024 } = {}) {
+  return dataFileWrite.writeDataFileIfChanged(targetPath, text, {
+    ignored,
+    read: async (target) => (await readRegularFileNoFollow(target, maxBytes)).toString('utf8'),
+    write: (target, data) => atomicWrite(target, data, { encoding: 'utf8', mode: 0o600 }),
+  })
 }
 
 async function readSubjectBooksFromVault(root) {
@@ -1560,7 +1573,7 @@ async function writeSubjectBooksToVault(root, books) {
   if (Buffer.byteLength(snapshot, 'utf8') > MAX_SUBJECT_BOOK_BYTES) {
     throw new Error('Zu viele Fachbücher für diesen Vault.')
   }
-  await atomicWrite(path.join(internalDirectory, 'subject-books.json'), snapshot, { encoding: 'utf8', mode: 0o600 })
+  await writeDataFileIfChanged(path.join(internalDirectory, 'subject-books.json'), snapshot)
   return list
 }
 
@@ -6333,7 +6346,8 @@ function registerIpcHandlers() {
     }
     const { target } = await resolveVaultPath(RECOGNITION_MODEL_RELATIVE, { allowMissing: true, allowInternal: true, expected: 'file' })
     await fsp.mkdir(path.dirname(target), { recursive: true })
-    await atomicWrite(target, content, { encoding: 'utf8', mode: 0o600 })
+    // Every start publishes the model with a new `exportedAt`; unchanged samples are not a new version for sync.
+    await writeDataFileIfChanged(target, content, { ignored: ['exportedAt'], maxBytes: MAX_RECOGNITION_MODEL_BYTES })
     const info = await fsp.stat(target)
     return { modifiedAt: info.mtime.toISOString() }
   })
@@ -6389,7 +6403,7 @@ function registerIpcHandlers() {
     if (!document) return null
     const directory = await ensurePdfOcrDirectory(identity.root)
     const destination = path.join(directory, pdfOcrStore.sidecarName(identity.normalized))
-    await atomicWrite(destination, `${JSON.stringify(document)}\n`, { encoding: 'utf8', mode: 0o600 })
+    await writeDataFileIfChanged(destination, `${JSON.stringify(document)}\n`, { maxBytes: pdfOcrStore.MAX_BYTES })
     return document
   })
 
@@ -6419,7 +6433,9 @@ function registerIpcHandlers() {
     const built = pageTextStore.buildForWrite(payload, { path: identity.normalized, size: identity.size })
     if (!built) return null
     const directory = await ensurePageTextDirectory(identity.root)
-    await atomicWrite(path.join(directory, pageTextStore.sidecarName(identity.normalized)), built.serialized, { encoding: 'utf8', mode: 0o600 })
+    // Every extraction builds the record again with a new `createdAt` (and this device as `producer`): the same text
+    // is not written again, so two devices that index the same PDF do not clash over it.
+    await writeDataFileIfChanged(path.join(directory, pageTextStore.sidecarName(identity.normalized)), built.serialized, { ignored: ['createdAt', 'producer'], maxBytes: pageTextStore.MAX_BYTES })
     return built.record
   })
 
