@@ -52,6 +52,19 @@
                 <data android:mimeType="text/markdown" />
                 <data android:mimeType="text/x-markdown" />
                 <data android:mimeType="text/plain" />
+                <data android:mimeType="application/vnd.fasrv.fanote+zip" />
+            </intent-filter>
+            <!-- A .fanote from a file manager that does not know its type: matched by the name. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:host="*" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+                <data android:pathPattern=".*\\.fanote" />
+                <data android:pathPattern=".*\\..*\\.fanote" />
+                <data android:pathPattern=".*\\..*\\..*\\.fanote" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -59,6 +72,7 @@
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="text/*" />
+                <data android:mimeType="application/vnd.fasrv.fanote+zip" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
@@ -66,6 +80,7 @@
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="text/*" />
+                <data android:mimeType="application/vnd.fasrv.fanote+zip" />
             </intent-filter>
         </activity>
         <receiver android:name=".ReminderReceiver" android:exported="false" />

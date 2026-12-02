@@ -52,6 +52,23 @@ open class FaNotesApplication : Application() {
             }
         }
         graph.scope.launch {
+            // `.fanote` working copies: edits a killed process left unpacked go into their archives first (7.5), then
+            // open notes are packed when idle (10 s) or at least every 2 minutes (7.3).
+            graph.recoverFanotes()
+            // The conversion, when due, after the first screen and the first sync are up.
+            launch {
+                delay(15_000)
+                while (true) {
+                    graph.runFanoteRollout()
+                    delay(60L * 60_000L)
+                }
+            }
+            while (true) {
+                delay(5_000)
+                graph.packDueFanotes()
+            }
+        }
+        graph.scope.launch {
             // The search index and the public overview wait until the first screen is up.
             delay(8_000)
             graph.docIndex.refresh()
@@ -69,7 +86,8 @@ open class FaNotesApplication : Application() {
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {
-                startedActivities.decrementAndGet()
+                // The app left the screen: open `.fanote` notes are packed (the process may be killed from here on).
+                if (startedActivities.decrementAndGet() == 0) graph.scope.launch(kotlinx.coroutines.NonCancellable) { graph.packFanotes() }
             }
 
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit
@@ -93,9 +111,20 @@ open class FaNotesApplication : Application() {
 class AppGraph(context: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = context.getSharedPreferences("fanotes", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
     private val secrets = VaultSecrets(context)
     val defaultRoot: File = File(context.filesDir, "vault").apply { mkdirs() }
-    var vault: VaultIo = DirectoryVault(defaultRoot.toPath())
+
+    /** The vault's real files: what sync reads and writes. */
+    var baseVault: VaultIo = DirectoryVault(defaultRoot.toPath())
+        private set
+
+    /** Working copies of open `.fanote` notes of the current vault (FANOTE_FORMAT.md 7.2). */
+    var fanoteWorkspace: ch.fasrv.fanotes.vault.FanoteWorkspace = fanoteWorkspaceFor(context, baseVault, fingerprint(defaultRoot.absolutePath))
+        private set
+
+    /** The vault as the editors see it: the real files, plus the side pages and pictures of open `.fanote` notes. */
+    var vault: VaultIo = ch.fasrv.fanotes.vault.FanoteOverlayIo(baseVault) { fanoteWorkspace }
     /** Opt-in diagnostics. Both toggles are off until the user switches them on in Settings → Statistik. */
     val diagnostics: ch.fasrv.fanotes.desk.DiagnosticsClient = ch.fasrv.fanotes.desk.DiagnosticsClient(
         PrefsDiagnosticsStorage(context.getSharedPreferences("fanotes-diagnostics", Context.MODE_PRIVATE)),
@@ -109,7 +138,6 @@ class AppGraph(context: Context) {
             )
         },
     )
-    private val appContext = context.applicationContext
 
     /** The real vault path, the SAF tree URI and its display name, the device model and the device name, so none of them survives scrubbing. */
     private fun diagnosticsContext(): ch.fasrv.fanotes.desk.DiagnosticsContext {
@@ -192,7 +220,7 @@ class AppGraph(context: Context) {
         docIndex.changed()
         if (touchesReminderFiles(written + removed) && reminders.settings.value.enabled) reminders.requestReplan()
     }
-    var store: NoteStore = NoteStore(vault, ::noteSaved)
+    var store: NoteStore = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace)
     var vaultId: String = fingerprint(defaultRoot.absolutePath)
     var initialVaultLabel: String = "Auf diesem Tablet"
     /** A folder was chosen, but its permission is gone (revoked, provider data cleared): the tablet vault stands in. */
@@ -209,6 +237,7 @@ class AppGraph(context: Context) {
     private val glyphFile = File(context.filesDir, "glyph-samples.json")
 
     val engine: SyncEngine
+    private val syncApi: SyncApi
 
     init {
         val savedUri = prefs.getString("vault-uri", null)
@@ -218,17 +247,19 @@ class AppGraph(context: Context) {
                 permission.uri == uri && permission.isReadPermission && permission.isWritePermission
             }
             if (allowed) {
-                vault = SafVault(context, uri)
-                store = NoteStore(vault, ::noteSaved)
-                vaultId = fingerprint(savedUri)
+                bindVault(SafVault(context, uri), fingerprint(savedUri))
                 initialVaultLabel = "Ausgewählter Ordner"
             } else {
                 // The stored folder stays remembered; the user is told to choose it again (B-17).
                 vaultPermissionLost = true
             }
         }
+        // Every build that reads and writes `.fanote` says so, whatever its flag (FANOTE-SERVER-API.md 1).
+        syncApi = SyncApi(OkHttpSyncTransport(), clientHeader = {
+            ch.fasrv.fanotes.sync.syncClientHeader("tablet", installedAppVersion(appContext), "android", listOf(ch.fasrv.fanotes.sync.FANOTE_CAPABILITY))
+        })
         engine = SyncEngine(
-            SyncApi(OkHttpSyncTransport()),
+            syncApi,
             SyncEngineOptions(
                 platform = "android",
                 deviceName = { prefs.getString("device-name", null)?.ifBlank { null } ?: android.os.Build.MODEL.ifBlank { "Android tablet" } },
@@ -246,10 +277,124 @@ class AppGraph(context: Context) {
         engine.attach(host())
     }
 
+    /**
+     * The `.fanote` feature flag (Einstellungen → Konto & Sync). Off: `.fanote` notes open read-only and nothing is
+     * converted or written as an archive. Reading is always on.
+     */
+    fun fanoteEnabled(): Boolean = readDesk()["fanote-format"] == "on"
+
+    /**
+     * `.fanote` notes can be edited: the flag is on, or the sync account already uses `.fanote` (another device
+     * converted it; read-only notes would leave this device unable to write at all). While a conversion is reverted,
+     * archives stay read-only.
+     */
+    fun fanoteWritable(): Boolean = fanoteEnabled() || runCatching { engine.state.value.info?.fanote?.usesFanote == true }.getOrDefault(false)
+
+    /** What the conversion of this vault did last (Einstellungen → Konto & Sync). */
+    val fanoteRolloutStatus = kotlinx.coroutines.flow.MutableStateFlow<ch.fasrv.fanotes.sync.FanoteRolloutStatus?>(null)
+    private val fanoteRolloutLock = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * Converts the vault when it is due (FANOTE-SERVER-API.md 4): a local vault at once, a synced one only as the
+     * server's leader once every device is ready, and notes written offline once the account is converted. Only with
+     * the flag on. Open working copies are packed first; a run that stops resumes from its journal next time.
+     */
+    suspend fun runFanoteRollout() {
+        if (!fanoteEnabled()) {
+            fanoteRolloutStatus.value = ch.fasrv.fanotes.sync.FanoteRolloutStatus.FlagOff
+            return
+        }
+        if (!fanoteRolloutLock.tryLock()) return
+        try {
+            packFanotes()
+            val io = baseVault
+            val signedIn = engine.currentSession() != null
+            val rollout = ch.fasrv.fanotes.sync.FanoteRollout(
+                api = if (signedIn) syncApi else null,
+                session = { engine.currentSession() },
+                migration = { lease ->
+                    ch.fasrv.fanotes.vault.FanoteMigration(
+                        io,
+                        File(appContext.noBackupFilesDir, "fanote-migration").apply { mkdirs() },
+                        fanoteGenerator(),
+                        deviceName = { deviceName().ifBlank { Build.MODEL.ifBlank { "Android tablet" } } },
+                        lease = lease,
+                    )
+                },
+                syncCycle = { engine.syncNow("fanote") },
+                flag = { fanoteEnabled() },
+            )
+            val status = try {
+                rollout.step()
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                ch.fasrv.fanotes.sync.FanoteRolloutStatus.Stopped(error.javaClass.simpleName)
+            }
+            fanoteRolloutStatus.value = status
+            if (status is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran && status.report.converted > 0) {
+                docIndex.changed()
+                if (reminders.settings.value.enabled) reminders.requestReplan()
+            }
+        } finally {
+            fanoteRolloutLock.unlock()
+        }
+    }
+
+    /**
+     * Makes [io] the vault: its edits of open `.fanote` notes are packed first, then sync, the store and the working
+     * copies follow the new vault, and sessions a killed process left behind are recovered.
+     */
+    private fun bindVault(io: VaultIo, id: String) {
+        val previous = fanoteWorkspace
+        if (previous.io !== io) runCatching { previous.packAll() }
+        baseVault = io
+        vaultId = id
+        fanoteWorkspace = fanoteWorkspaceFor(appContext, io, id)
+        vault = ch.fasrv.fanotes.vault.FanoteOverlayIo(io) { fanoteWorkspace }
+        store = NoteStore(vault, ::noteSaved, fanote = fanoteWorkspace)
+    }
+
+    /** Names this app in the manifests of the archives it writes. */
+    fun fanoteGenerator() = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", installedAppVersion(appContext), "android")
+
+    /** Packs every working copy with edits (leaving the app, a vault switch). Safe to call from any thread. */
+    fun packFanotes() {
+        runCatching { fanoteWorkspace.packAll() }
+    }
+
+    /** Packs the working copies that are due (idle or long open); a failed pack keeps its edits for the next try. */
+    fun packDueFanotes() {
+        val workspace = fanoteWorkspace
+        for (path in runCatching { workspace.duePacks() }.getOrDefault(emptyList())) {
+            runCatching { workspace.pack(path) }.onFailure { android.util.Log.w("FaNotes", "fanote pack failed: ${it.javaClass.simpleName}") }
+        }
+    }
+
+    /** Sessions a killed process left behind are packed (or kept, when they cannot be read). */
+    fun recoverFanotes() {
+        runCatching { fanoteWorkspace.recover() }
+    }
+
+    private fun fanoteWorkspaceFor(context: Context, io: VaultIo, id: String) = ch.fasrv.fanotes.vault.FanoteWorkspace(
+        io,
+        File(context.noBackupFilesDir, "fanote-work/" + fingerprint(id)),
+        ch.fasrv.fanotes.vault.FanoteWorkspaceOptions(
+            generator = fanoteGenerator(),
+            deviceName = { prefs.getString("device-name", null)?.ifBlank { null } ?: Build.MODEL.ifBlank { "Android tablet" } },
+            writable = { fanoteWritable() },
+            maxArchiveBytes = { ch.fasrv.fanotes.sync.syncMaxFileBytes },
+            onPacked = { path ->
+                noteSaved(path)
+                // Packs run only after start-up; the guard covers a recovery that would finish first.
+                runCatching { engine.notifyLocalChange() }
+            },
+            onProblem = { what, error -> android.util.Log.w("FaNotes", "fanote session ${what.hashCode()}: ${error.javaClass.simpleName}") },
+        ),
+    )
+
     fun useDirectory(root: File) {
-        vault = DirectoryVault(root.toPath())
-        store = NoteStore(vault, ::noteSaved)
-        vaultId = fingerprint(root.absolutePath)
+        bindVault(DirectoryVault(root.toPath()), fingerprint(root.absolutePath))
         engine.attach(host())
         handwritingLearning.attach()
         docIndex.changed()
@@ -262,9 +407,7 @@ class AppGraph(context: Context) {
     }
 
     fun useSaf(io: VaultIo, id: String) {
-        vault = io
-        store = NoteStore(vault, ::noteSaved)
-        vaultId = id
+        bindVault(io, id)
         engine.attach(host())
         handwritingLearning.attach()
         docIndex.changed()
@@ -383,7 +526,7 @@ class AppGraph(context: Context) {
 
     /** Bound to the vault of this moment: a cycle that runs while the vault changes finishes on its own vault (B-18). */
     private fun host(): IoSyncHost {
-        val boundVault = vault
+        val boundVault = baseVault
         val boundId = vaultId
         return IoSyncHost(
             io = { boundVault },

@@ -8491,6 +8491,7 @@ private fun SettingsPage(
                     if (sync.account != null || model.shares.profile.value.claimed) {
                         ProfileSettingsCard(model, Modifier.settingsAnchor("sync", "settings-profile", anchorY))
                     }
+                    FanoteFormatCard(model, settings)
                     SyncLogCard(sync.log)
                 }
                 "statistics" -> StatisticsSection(model, viewportWidth, anchorY)

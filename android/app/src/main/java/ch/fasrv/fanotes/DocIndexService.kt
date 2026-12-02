@@ -184,7 +184,21 @@ class DocIndexService(private val context: Context, private val graph: AppGraph)
     private fun extract(source: DocSource, size: Long): List<DocIndexEntry> =
         if (source.type == DOC_INDEX_PDF) listOf(extractPdf(source, size)) else extractNote(source)
 
+    /**
+     * A `.fanote`: `note.md` and `note.famd` are read by offset from the archive (never the PDF), so a big PDF note
+     * costs no more than its text.
+     */
+    private fun extractFanote(source: DocSource): List<DocIndexEntry> {
+        val parts = ch.fasrv.fanotes.vault.readFanoteParts(graph.vault, source.path, FAMD_BYTES.toLong()) ?: return listOf(placeholder(source))
+        val markdown = parts.markdown?.decodeToString()
+        val famdText = parts.famd?.decodeToString() ?: markdown?.takeIf { it.contains("fanotes-famd:") }
+        val payload = famdText?.let { text -> runCatching { parseFamd(text, unpackPoints = false).payload }.getOrNull() }
+        val body = markdown?.let { ch.fasrv.fanotes.famd.stripFamdPayload(it) } ?: famdText?.let { ch.fasrv.fanotes.famd.stripFamdPayload(it) }
+        return noteIndexEntries(source, body, famdSearchLines(payload))
+    }
+
     private fun extractNote(source: DocSource): List<DocIndexEntry> {
+        if (source.fanote) return extractFanote(source)
         val vault = graph.vault
         val markdown = source.markdownPath?.let { vault.readHead(it, NOTE_BYTES)?.bytes?.decodeToString() }
         val stripped = markdown?.let { ch.fasrv.fanotes.famd.stripFamdPayload(it) }
