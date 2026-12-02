@@ -1086,9 +1086,16 @@ const createVault = ({ root, excluded = [], now = () => new Date() }) => {
     if (typeof text !== 'string' || !text.trim() || text.length > 200_000) throw new McpError('text must be a non-empty string of at most 200000 characters.')
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const { text: current, info } = await readTextFile(rel)
+      // An older note that embeds its handwriting ends in the ink payload: text appended after it is not part of
+      // the note and the next save in the app drops it (QA D-52). Leave such notes to the app.
+      if (require('./famd.cjs').famdLooksStored(current)) {
+        throw new McpError('This note stores handwriting inside the file. Open it in FaNotes to add text.', 'unavailable')
+      }
       const next = `${current.replace(/\s+$/u, '')}${current.trim() ? '\n\n' : ''}${text.trim()}\n`
       if (Buffer.byteLength(next, 'utf8') > MAX_FILE_BYTES) throw new McpError('The note would become too large.', 'too_large')
       try {
+        // The version before the AI change goes into the note's version history, as an app save does.
+        await require('./note-history.cjs').recordNoteHistorySnapshot(await realRoot(), rel, current).catch(() => {})
         await replaceIfUnchanged(rel, info, next)
         return { path: rel, appended: true }
       } catch (error) {

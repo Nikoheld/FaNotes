@@ -70,7 +70,7 @@ const { coerceWorksheetBytes } = require('./worksheet-bytes.cjs')
 const { encodeWindowCapture } = require('./window-capture.cjs')
 const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry } = require('./fs-retry.cjs')
-const { isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
+const { exceedsWindowsPathBudget, isWindowsShortAlias, isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
 const { defaultPenOnlyForPlatform } = require('./ink-defaults.cjs')
 const officeConvert = require('./office-convert.cjs')
@@ -106,7 +106,6 @@ const {
   isPdfNoteExtension,
   FAMD_ASYNC_CHARS,
   composeFamdCompanion,
-  famdLooksStored,
   payloadIsStatsOnly,
   inkHasMarks,
   convertFamdDirectory,
@@ -125,7 +124,7 @@ const {
 } = require('./famd.cjs')
 const { createLocalPageStats } = require('./page-stats-local.cjs')
 const { createExcerpt } = require('./search-ink.cjs')
-const { detectLineEnding, toLf, applyLineEnding, hasBom, stripBom } = require('./line-endings.cjs')
+const { toLf, stripBom } = require('./line-endings.cjs')
 const { companionInkNeedsRecord, isUnexplainedEmptyPage, recordDocumentForEmptyCompanion, refusesEmptyInkSave } = require('./ink-save-guard.cjs')
 const { applyNoteTextFieldOps } = require('./noteTextFieldMerge.mjs')
 const { isLocalAiHostname } = require('./localAiHost.mjs')
@@ -147,8 +146,10 @@ const lazyModule = (load) => {
 }
 const pdfOcrStore = lazyModule(() => require('./pdf-ocr.cjs'))
 const pageTextStore = lazyModule(() => require('./page-text.cjs'))
+const { composeMarkdownSave, incomingPayload } = require('./markdown-save.cjs')
 const {
   composeFile: composeFamdOffThread,
+  composeMarkdown: composeMarkdownOffThread,
   inspectDrawing: inspectDrawingOffThread,
   openFile: openFamdOffThread,
   rewriteText: rewriteFamdTextOffThread,
@@ -788,6 +789,7 @@ let closeFallbackTimer = null
 let closeWarningDialogOpen = false
 let closeWarningDialogAbortController = null
 let closeWarningCycle = 0
+let sessionShutdownHandlerInstalled = false
 let currentVaultPath = null
 let currentVaultGeneration = 0
 let historyPrunedGeneration = -1
@@ -800,6 +802,8 @@ const currentUiLanguage = () => resolveLanguage(currentSettings.uiLanguage, app.
 const localizedDialog = (options) => localizeDialogOptions(options, currentUiLanguage())
 let currentOnboardingRequired = false
 let configLoadPromise = null
+// Folders the user chose in the native folder picker for a vault folder's locations (QA D-33).
+const pickedFolderLocations = new Set()
 let startupPreparationError = null
 let startupPreparationPromise = Promise.resolve()
 let configWriteQueue = Promise.resolve()
@@ -1337,12 +1341,20 @@ function queueConfigMutation(operation) {
   return next
 }
 
+/**
+ * Replaces `targetPath` through a synced temporary file. With `keepAttributes` (user files in the vault) an existing
+ * file keeps its permission bits and, where possible, its owner; a file with more than one hard link is rewritten in
+ * place after the temporary copy is safely on disk, so the links stay one file (QA D-35).
+ */
 async function atomicWrite(targetPath, data, options = {}) {
   const directory = path.dirname(targetPath)
   const temporaryPath = path.join(
     directory,
     `.fanotes-${process.pid}.${crypto.randomBytes(10).toString('hex')}.tmp`,
   )
+  const keep = options.keepAttributes && !options.exclusive && process.platform !== 'win32'
+    ? await fsp.lstat(targetPath).then((info) => (info.isFile() && !info.isSymbolicLink() ? info : null), () => null)
+    : null
   let handle
   try {
     handle = await fsp.open(
@@ -1351,11 +1363,20 @@ async function atomicWrite(targetPath, data, options = {}) {
       options.mode ?? 0o600,
     )
     await handle.writeFile(data, options.encoding ? { encoding: options.encoding } : undefined)
+    if (keep) {
+      // chmod is not reduced by the umask, unlike the mode given to open().
+      await handle.chmod(keep.mode & 0o777).catch(() => {})
+      if (typeof process.getuid === 'function' && (keep.uid !== process.getuid() || keep.gid !== process.getgid())) {
+        await handle.chown(keep.uid, keep.gid).catch(() => {})
+      }
+    }
     await handle.sync()
     await handle.close()
     handle = null
     if (options.exclusive) await publishNewFile(temporaryPath, targetPath)
-    else await renameWithRetry(temporaryPath, targetPath)
+    else if (keep && keep.nlink > 1 && await rewriteLinkedFileInPlace(targetPath, keep, data, options.encoding)) {
+      await fsp.rm(temporaryPath, { force: true })
+    } else await renameWithRetry(temporaryPath, targetPath)
 
     try {
       const directoryHandle = await fsp.open(directory, fs.constants.O_RDONLY)
@@ -1368,6 +1389,30 @@ async function atomicWrite(targetPath, data, options = {}) {
     if (handle) await handle.close().catch(() => {})
     await fsp.rm(temporaryPath, { force: true }).catch(() => {})
     throw error
+  }
+}
+
+/**
+ * Writes `data` into the existing hard-linked file itself (same inode), so every link sees the new text. Returns
+ * false (the caller then renames the complete, synced temporary file over it, as for any other save) when the file
+ * changed identity since `expected` was read or the write fails part-way.
+ */
+async function rewriteLinkedFileInPlace(targetPath, expected, data, encoding) {
+  const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data, encoding || 'utf8')
+  let handle
+  try {
+    handle = await fsp.open(targetPath, fs.constants.O_WRONLY | (fs.constants.O_NOFOLLOW || 0))
+    const info = await handle.stat()
+    if (!info.isFile() || info.ino !== expected.ino || info.dev !== expected.dev) return false
+    await handle.write(bytes, 0, bytes.length, 0)
+    await handle.truncate(bytes.length)
+    await handle.sync()
+    return true
+  } catch (error) {
+    console.warn('FaNotes: Datei mit mehreren Verknüpfungen wird ersetzt statt überschrieben:', error?.code ?? error?.message ?? error)
+    return false
+  } finally {
+    await handle?.close().catch(() => {})
   }
 }
 
@@ -1965,7 +2010,9 @@ function normalizeRelativePath(value, { allowRoot = false, allowInternal = false
     throw new Error('Pfad-Traversal ist nicht erlaubt.')
   }
   if (process.platform === 'win32' && isWindowsUnsafePath(trimmed)) throw new Error('Dieser Name ist unter Windows nicht erlaubt.')
-  if (!allowInternal && PROTECTED_INTERNAL_VAULT_DIRECTORIES.has(segments[0].toLocaleLowerCase('en-US'))) {
+  // An 8.3 short name (FANOTE~1) can reach the internal folder without naming it (QA D-39).
+  if (!allowInternal && (PROTECTED_INTERNAL_VAULT_DIRECTORIES.has(segments[0].toLocaleLowerCase('en-US'))
+    || (process.platform === 'win32' && isWindowsShortAlias(segments[0])))) {
     throw new Error('Interne FaNotes-Dateien sind geschützt.')
   }
   return segments.join(path.sep)
@@ -2409,8 +2456,8 @@ function localPageStats() {
  */
 async function keepStatsLocal(markdownRelativePath, famdRelativePath, target, content) {
   if (typeof content !== 'string' || !currentVaultPath) return false
-  const incoming = parseFamd(content)
-  if (!payloadIsStatsOnly(incoming.payload, incoming.markdown)) return false
+  const payload = incomingPayload(content)
+  if (!payloadIsStatsOnly(payload, payload ? stripFamdPayload(content) : '')) return false
   const exists = await fsp.lstat(target).then(() => true).catch((error) => {
     if (error?.code === 'ENOENT') return false
     throw error
@@ -2418,7 +2465,7 @@ async function keepStatsLocal(markdownRelativePath, famdRelativePath, target, co
   if (exists) return false
   invalidateFamdCompanion(famdRelativePath)
   const notePath = markdownRelativePath.split(path.sep).join('/')
-  if (incoming.payload?.pageStats) localPageStats().set(currentVaultPath, notePath, incoming.payload.pageStats)
+  if (payload?.pageStats) localPageStats().set(currentVaultPath, notePath, payload.pageStats)
   return true
 }
 
@@ -2468,7 +2515,7 @@ async function mutateFamdCompanion(notePath, mutate) {
     const sameInk = JSON.stringify(nextPayload.ink ?? null) === JSON.stringify(existing.payload?.ink ?? null)
     const sameText = nextBody === stripFamdPayload(existing.markdown || '')
     if (sameInk && sameText && existing.payload?.updatedAt) nextPayload.updatedAt = existing.payload.updatedAt
-    await atomicWrite(target, serializeFamd(nextBody, nextPayload, famdEncodingForSave(existingSource)), { encoding: 'utf8', mode: 0o600 })
+    await atomicWrite(target, serializeFamd(nextBody, nextPayload, famdEncodingForSave(existingSource)), { encoding: 'utf8', mode: 0o600, keepAttributes: true })
     return next.result
   })
 }
@@ -2489,7 +2536,8 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
   if (ink === undefined) {
     try {
       const info = await statRegularFileNoFollow(target, MAX_FAMD_BYTES)
-      if (info.size >= FAMD_ASYNC_CHARS) {
+      // A large companion, or a large note text going into a small one (QA D-36).
+      if (info.size >= FAMD_ASYNC_CHARS || (typeof markdown === 'string' && markdown.length >= FAMD_ASYNC_CHARS)) {
         text = await composeFamdOffThread(target, typeof markdown === 'string' ? markdown : '', currentSettings.paperStyle, MAX_FAMD_BYTES)
       }
     } catch (error) {
@@ -2505,13 +2553,13 @@ async function writeFamdCompanionNow(markdownRelativePath, famdRelativePath, tar
     text = composeFamdCompanion(await readOptionalNoteFile(famdRelativePath), markdown, ink, currentSettings.paperStyle)
   }
   const body = stripFamdPayload(text)
-  await atomicWrite(target, text, { encoding: 'utf8', mode: 0o600 })
+  await atomicWrite(target, text, { encoding: 'utf8', mode: 0o600, keepAttributes: true })
   if (extension === '.famd') {
     const prose = body.endsWith('\n') ? body : `${body}\n`
     for (const proseRelative of companionPaths(markdownRelativePath)) {
       const proseTarget = (await resolveVaultPath(proseRelative, { allowMissing: true, expected: 'file' })).target
       const proseExists = await fsp.lstat(proseTarget).then((info) => info.isFile() && !info.isSymbolicLink()).catch(() => false)
-      if (proseExists) await atomicWrite(proseTarget, prose, { encoding: 'utf8', mode: 0o600 })
+      if (proseExists) await atomicWrite(proseTarget, prose, { encoding: 'utf8', mode: 0o600, keepAttributes: true })
     }
   }
 }
@@ -4888,7 +4936,6 @@ function registerIpcHandlers() {
             throw Object.assign(new Error('EPERM: Die Datei ist schreibgeschützt.'), { code: 'EPERM' })
           }
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
-          const markdownBody = stripFamdPayload(content)
           if (path.extname(normalizedRelativePath).toLocaleLowerCase('en-US') === '.famd') {
             invalidateFamdCompanion(normalizedRelativePath)
           }
@@ -4908,6 +4955,7 @@ function registerIpcHandlers() {
           const isFamdFile = path.extname(normalizedRelativePath).toLocaleLowerCase('en-US') === '.famd'
           let written
           if (isFamdFile) {
+            const markdownBody = stripFamdPayload(content)
             // A large note is rewritten in the famd worker. This thread also
             // forwards pen and key input to the window, so a long rewrite here
             // was a stall on every autosave.
@@ -4922,31 +4970,18 @@ function registerIpcHandlers() {
               : rewriteFamdText(await readOptionalNoteFile(normalizedRelativePath), markdownBody)
           } else {
             const existingMd = existing ? await readOptionalNoteFile(normalizedRelativePath, noteByteLimit(normalizedRelativePath)) : null
-            if (existingMd && famdLooksStored(existingMd) && inkHasMarks(parseFamd(existingMd).payload) && !inkHasMarks(parseFamd(content).payload)) {
-              const parsedExisting = parseFamd(existingMd)
-              if (!parsedExisting.payload) throw new Error('Die Notiz konnte nicht gelesen werden und wurde nicht überschrieben.')
-              const textChanged = markdownBody !== stripFamdPayload(parsedExisting.markdown || '')
-              written = serializeFamd(markdownBody, {
-                ...parsedExisting.payload,
-                updatedAt: textChanged ? new Date().toISOString() : (parsedExisting.payload.updatedAt || new Date().toISOString()),
-                worksheets: worksheetIdsFromMarkdown(markdownBody),
-              }, famdEncodingForSave(existingMd))
-            } else {
-              const lfBody = toLf(markdownBody)
-              const lfText = lfBody.endsWith('\n') || lfBody.length === 0 ? lfBody : `${lfBody}\n`
-              // Keep the ending the file already has (CRLF notes stay CRLF).
-              written = applyLineEnding(lfText, existingMd ? detectLineEnding(existingMd) : 'lf')
-              // A note that began with a byte order mark keeps it.
-              if (hasBom(existingMd)) written = `\uFEFF${written}`
-            }
+            // A large note is composed in the famd worker: line endings and the famd scan took seconds here (QA D-36).
+            written = content.length >= FAMD_ASYNC_CHARS
+              ? await composeMarkdownOffThread(existingMd, content)
+              : composeMarkdownSave(existingMd, content)
           }
-          await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600 })
+          await atomicWrite(target, written, { encoding: 'utf8', mode: 0o600, keepAttributes: true })
           // A failed companion write has to fail the save. The markdown is
           // already on disk; the renderer stays dirty and writes it again.
           // A page-stats save carries ink:null and must leave the companion
           // handwriting alone. A real ink object (the note-standard upgrade)
           // is the new handwriting and has to replace it.
-          const incomingInk = parseFamd(content).payload?.ink
+          const incomingInk = incomingPayload(content)?.ink
           const companionInk = incomingInk && typeof incomingInk === 'object' ? incomingInk : undefined
           await writeFamdCompanion(normalizedRelativePath, content, companionInk, { heldQueueTarget: target })
           assertVaultWriteContext(requestedVaultPath, requestedVaultGeneration)
@@ -4984,6 +5019,7 @@ function registerIpcHandlers() {
     let candidate = await availableName(noteRoots.mapped ? noteRoots.roots : parentTarget, desiredName)
     for (let attempt = 0; attempt < 10000; attempt += 1) {
       const absolutePath = path.join(parentTarget, candidate)
+      if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
       let fileHandle
       let created = false
       try {
@@ -5031,6 +5067,7 @@ function registerIpcHandlers() {
     let candidate = await availableName(folderRoots.mapped ? folderRoots.roots : parentTarget, desiredName)
     for (let attempt = 0; attempt < 10000; attempt += 1) {
       const absolutePath = path.join(parentTarget, candidate)
+      if (exceedsWindowsPathBudget(absolutePath)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
       try {
         await fsp.mkdir(absolutePath, { mode: 0o700 })
         const info = await fsp.lstat(absolutePath)
@@ -5154,6 +5191,7 @@ function registerIpcHandlers() {
       properties: ['openDirectory', 'createDirectory'],
     }))
     if (result.canceled || result.filePaths.length !== 1) return null
+    pickedFolderLocations.add(path.resolve(result.filePaths[0]))
     return result.filePaths[0]
   })
 
@@ -5171,7 +5209,29 @@ function registerIpcHandlers() {
     const previous = Array.isArray(map[logical]) ? map[logical] : []
     const validated = []
     for (const candidate of rawPaths) {
-      validated.push(await folderLocations.validateLocation(root, candidate, validated, map, logical))
+      const real = await folderLocations.validateLocation(root, candidate, validated, map, logical)
+      // A new folder must be a sensible one, and a path the renderer only typed is confirmed in a native dialog
+      // the page cannot answer itself (QA D-33). Paths already linked and paths from the folder picker pass.
+      const known = previous.some((entry) => samePhysicalPath(entry, real))
+      if (!known) {
+        const reason = folderLocations.sensitiveLocationReason(real, { home: app.getPath('home'), userData: app.getPath('userData') })
+        if (reason) throw new Error(reason)
+        const picked = pickedFolderLocations.has(path.resolve(candidate)) || pickedFolderLocations.has(real)
+        if (!picked) {
+          const { response } = await dialog.showMessageBox(...[mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, localizedDialog({
+            type: 'question',
+            title: 'Ordner verbinden?',
+            message: 'FaNotes soll diesen Ordner als Speicherort eines Vault-Ordners verwenden und darin Notizen lesen und schreiben.',
+            detail: real,
+            buttons: ['Ordner verbinden', 'Abbrechen'],
+            defaultId: 1,
+            cancelId: 1,
+            noLink: true,
+          })].filter(Boolean))
+          if (response !== 0) throw new Error('Der Ordnerpfad wurde nicht verbunden.')
+        }
+      }
+      validated.push(real)
     }
     const oldPrimary = previous[0] || target
     const newPrimary = validated[0] || target
@@ -5227,6 +5287,7 @@ function registerIpcHandlers() {
       } : null)
       const destination = path.join(parentTarget, uniqueName)
       if (!physicalAllowed(root, destination)) throw new Error('Das Umbenennungsziel liegt außerhalb des Vaults.')
+      if (exceedsWindowsPathBudget(destination)) throw new Error('Der Pfad wird für Windows zu lang. Wähle einen kürzeren Namen oder Ordner.')
       await relocatePath(target, destination)
       mutationBarrier.invalidateQueuedWrites()
       const oldRelativePath = logicalIdentity(root, target)
@@ -5682,7 +5743,7 @@ function registerIpcHandlers() {
     await ensureBootstrap()
     if (!isPlainObject(payload)) throw new Error('Ungültige Zeichnung.')
     const id = safeDrawingId(payload.id)
-    const title = safeEntryName(payload.title, 'Zeichnung')
+    const title = safeEntryName(payload.title, 'Zeichnung', { hidden: 'strip' })
     const png = payload.imageData === undefined ? null : decodePngDataUrl(payload.imageData)
     // A large drawing is parsed in the famd worker; only its top-level fields
     // come back. Parsing 320k samples here took about 0.25 s per save.
@@ -6071,7 +6132,7 @@ function registerIpcHandlers() {
     if (!source.length) throw new Error('Die ausgewählte PDF-Datei ist leer.')
     validateWorksheetBytes(source, '.pdf')
     const { root, target: parentTarget } = await resolveVaultPath(subjectPath, { expected: 'directory', asContent: true })
-    const title = safeEntryName(splitName(fileNameHint).stem, localizeText('Buch', currentUiLanguage()))
+    const title = safeEntryName(splitName(fileNameHint).stem, localizeText('Buch', currentUiLanguage()), { hidden: 'strip' })
     const desiredName = `${title}.pdf`
     const occupied = await siblingNames(parentTarget)
     let candidate = desiredName
@@ -6182,7 +6243,7 @@ function registerIpcHandlers() {
     if (!source.length) throw new Error('Das ausgewählte Arbeitsblatt ist leer.')
     validateWorksheetBytes(source, extension)
     const id = crypto.randomUUID()
-    const title = safeEntryName(splitName(path.basename(selectedPath)).stem, 'Arbeitsblatt')
+    const title = safeEntryName(splitName(path.basename(selectedPath)).stem, 'Arbeitsblatt', { hidden: 'strip' })
     const { root, worksheetsDirectory } = await ensureInternalWorksheetsDirectory()
     const sourcePath = path.join(worksheetsDirectory, `${id}${extension}`)
     const dataPath = path.join(worksheetsDirectory, `${id}.json`)
@@ -6217,7 +6278,7 @@ function registerIpcHandlers() {
     if (!source.length) throw new Error('Das ausgewählte Arbeitsblatt ist leer.')
     validateWorksheetBytes(source, extension)
     const id = crypto.randomUUID()
-    const title = safeEntryName(splitName(titleHint || `Bild-${id.slice(0, 8)}`).stem, 'Arbeitsblatt')
+    const title = safeEntryName(splitName(titleHint || `Bild-${id.slice(0, 8)}`).stem, 'Arbeitsblatt', { hidden: 'strip' })
     const { root, worksheetsDirectory } = await ensureInternalWorksheetsDirectory()
     const sourcePath = path.join(worksheetsDirectory, `${id}${extension}`)
     const dataPath = path.join(worksheetsDirectory, `${id}.json`)
@@ -6302,7 +6363,7 @@ function registerIpcHandlers() {
     const normalizedParent = parentPath ? normalizeRelativePath(parentPath, { allowRoot: true }).split(path.sep).join('/') : ''
     const { root, target: parentTarget } = await resolveVaultPath(normalizedParent, { allowRoot: true, expected: 'directory', asContent: true })
     const stem = splitName(path.basename(rawName)).stem
-    const desiredName = safeEntryName(`${stem}${extension === '.txt' ? '.md' : extension}`, localizeText('Unbenannte Notiz', currentUiLanguage()))
+    const desiredName = safeEntryName(`${stem}${extension === '.txt' ? '.md' : extension}`, localizeText('Unbenannte Notiz', currentUiLanguage()), { hidden: 'strip' })
     for (let attempt = 0; attempt < 100; attempt += 1) {
       const candidate = await availableName(parentTarget, desiredName, null, { sharedStem: true })
       const absolutePath = path.join(parentTarget, candidate)
@@ -6328,7 +6389,7 @@ function registerIpcHandlers() {
       expected: 'directory',
       asContent: true,
     })
-    const title = safeEntryName(splitName(fileNameHint).stem, localizeText('PDF-Notiz', currentUiLanguage()))
+    const title = safeEntryName(splitName(fileNameHint).stem, localizeText('PDF-Notiz', currentUiLanguage()), { hidden: 'strip' })
     const desiredName = `${title}.pdf`
     const occupied = await siblingNames(parentTarget)
     let candidate = desiredName
@@ -7646,6 +7707,22 @@ async function createWindow() {
     mainWindow.webContents.send(IPC.beforeClose)
     scheduleCloseWarning()
   })
+  // Logging off or shutting down saves the way closing the window does: the renderer flushes pending notes and
+  // settings, then confirms (QA D-31). Windows reports the session end per window; Linux asks through logind.
+  const closeForSessionEnd = () => {
+    if (mainWindow && !mainWindow.isDestroyed() && !allowWindowClose) mainWindow.close()
+  }
+  mainWindow.on('query-session-end', closeForSessionEnd)
+  mainWindow.on('session-end', closeForSessionEnd)
+  if (!sessionShutdownHandlerInstalled && process.platform === 'linux') {
+    sessionShutdownHandlerInstalled = true
+    powerMonitor.on('shutdown', (event) => {
+      if (!mainWindow || mainWindow.isDestroyed() || allowWindowClose) return
+      // Delays the shutdown (logind inhibitor) until the flush is done and the window has closed.
+      event.preventDefault()
+      closeForSessionEnd()
+    })
+  }
   // Keeps the toolbar-only fullscreen layout in step when the OS leaves fullscreen (F11, Alt+Enter).
   for (const [eventName, state] of [['enter-full-screen', true], ['leave-full-screen', false]]) {
     mainWindow.on(eventName, () => {
@@ -7660,8 +7737,20 @@ async function createWindow() {
   })
 
   const devUrl = trustedDevUrl()
-  if (devUrl) await mainWindow.loadURL(devUrl)
-  else await mainWindow.loadURL(pathToFileURL(rendererFilePath()).href)
+  const pageUrl = devUrl || pathToFileURL(rendererFilePath()).href
+  // The renderer can die during the first load (an OOM killer on a low-memory laptop): loadURL then rejects
+  // although the window is fine. Load again instead of failing the whole start (QA D-11).
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await mainWindow.loadURL(pageUrl)
+      return
+    } catch (error) {
+      if (!mainWindow || mainWindow.isDestroyed() || attempt >= 3) throw error
+      console.warn(`FaNotes: Fenster konnte nicht geladen werden (${error?.code ?? error?.message ?? error}), neuer Versuch ${attempt + 1}.`)
+      await new Promise((resolve) => setTimeout(resolve, 400 * attempt))
+      if (!mainWindow || mainWindow.isDestroyed()) throw error
+    }
+  }
 }
 
 let pendingShareOpenId = ''

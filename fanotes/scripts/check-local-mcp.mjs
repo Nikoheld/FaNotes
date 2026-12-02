@@ -365,6 +365,12 @@ try {
 
     toolData(await call('append_to_note', { path: 'Neu/Idee.md', text: 'Zweiter Absatz' }))
     assert.equal(readFileSync(join(vault, 'Neu/Idee.md'), 'utf8'), '# Idee\n\nHallo\n\nZweiter Absatz\n')
+    // QA D-52: the version before the append is in the note history; a note with embedded ink is left alone.
+    assert.ok(existsSync(join(vault, '.fanotes', 'history')), 'append keeps a history snapshot')
+    const legacy = '# Tinte\n\nText\n\n<!-- fanotes-famd:v1 chars=2 -->\n{}\n'
+    writeFileSync(join(vault, 'Neu/Tinte.md'), legacy)
+    assert.match(toolError(await call('append_to_note', { path: 'Neu/Tinte.md', text: 'Neu' })), /handwriting/u)
+    assert.equal(readFileSync(join(vault, 'Neu/Tinte.md'), 'utf8'), legacy, 'embedded-ink note unchanged')
 
     const added = toolData(await call('add_task', { title: 'Referat', subject: 'Deutsch', dueDate: day(7), dueTime: '10:30', priority: 'high' }))
     assert.equal(added.task.title, 'Referat')
