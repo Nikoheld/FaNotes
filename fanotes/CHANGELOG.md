@@ -1,12 +1,5 @@
 # Änderungsverlauf
 
-## Unreleased
-
-- Settings polish: accent-tinted section icon and selected page, "N geändert · Zurücksetzen" in the header instead of the option count
-- Settings: read-only values and badges share one neutral pill, shorter descriptions with "Mehr erfahren", compact "Nur in der Desktop-App verfügbar." cards on the web
-- Primary buttons use the accent colour again; the selected theme card gets an accent ring without a check mark
-- Settings navigation wraps long labels in narrow windows instead of truncating them
-
 ## 2026.12.1-beta.3
 
 - Android build: more Gradle heap and metaspace
