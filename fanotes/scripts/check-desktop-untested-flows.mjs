@@ -309,7 +309,7 @@ section('export', async () => {
       ok('the PDF holds every row of the note', rows.every((row) => flat.includes(row.replace(/\s+/gu, ''))) && flat.includes('Ende'))
       const texFile = await exportVia('latex')
       const tex = fs.readFileSync(texFile, 'utf8')
-      ok('Export as LaTeX is a complete document with the note title', path.basename(texFile) === 'Notiz.tex' && tex.startsWith('\\documentclass{article}') && tex.includes('\\title{Notiz}') && tex.trimEnd().endsWith('\\end{document}'))
+      ok('Export as LaTeX is a complete document with the note title', path.basename(texFile) === 'Notiz.tex' && /^\\documentclass\[[^\]]*\]\{article\}$/mu.test(tex) && tex.includes('pdftitle={Notiz}') && tex.includes('\\section{Größe \\& Maß}') && tex.trimEnd().endsWith('\\end{document}'), tex.slice(0, 160))
       ok('LaTeX escapes text specials and keeps the formula and umlauts', tex.includes('100 \\% und a\\_b mit \\#Tag') && tex.includes('$x^2 + y^2$') && tex.includes('Größe \\& Maß'), tex.split('\n').slice(6, 9).join(' / '))
 
       // A PDF note exports as its PDF, never as an empty page.

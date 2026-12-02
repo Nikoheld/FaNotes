@@ -12,14 +12,15 @@ import remarkMath from 'remark-math'
 import { markdownSanitizeSchema } from '../markdownSanitizeSchema'
 import { parseSheetAlt } from './worksheetExport'
 import { imageDataUrl, prepareNoteMarkdown, resolveNoteImages } from './prepare'
-import { collectImageSources, parseNoteMarkdown } from './ast'
+import { collectImageSources, leadingTitleHeading, parseNoteMarkdown, remarkDisplayMathLines } from './ast'
 import { MARGINS_MM, PAGE_SIZES_MM, type NoteExportInput, type NoteExportOptions } from './types'
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/gu, (char) => (
   char === '&' ? '&amp;' : char === '<' ? '&lt;' : char === '>' ? '&gt;' : char === '"' ? '&quot;' : '&#39;'
 ))
 
-const safeHref = (value: string) => /^(?:https?:|mailto:)/iu.test(value.trim()) ? value.trim() : ''
+// Footnote links point inside the page; the sanitizer prefixes every id with "user-content-", so the target does too.
+const safeHref = (value: string) => /^(?:https?:|mailto:)/iu.test(value.trim()) ? value.trim() : /^#[\w-]+$/u.test(value.trim()) ? `#user-content-${value.trim().slice(1)}` : ''
 
 /** The print stylesheet. Light colours only, whatever the app theme is. */
 export const PRINT_CSS = `
@@ -36,7 +37,9 @@ ul, ol { margin: 0 0 .7em; padding-left: 1.6em }
 li { margin: .15em 0 }
 li > p { margin-bottom: .3em }
 ul.contains-task-list, ul:has(> li.task-list-item) { list-style: none; padding-left: .4em }
-li.task-list-item input { margin: 0 .5em 0 0; vertical-align: middle }
+li.task-list-item input { margin: 0 .5em 0 0; vertical-align: -.1em }
+input[type=checkbox] { appearance: none; -webkit-appearance: none; width: .85em; height: .85em; border: 1.2px solid #555; border-radius: 2px; background: #fff; opacity: 1 }
+input[type=checkbox]:checked { background: #333 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.4 2.4 4.6-5' fill='none' stroke='%23fff' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 100% no-repeat; border-color: #333 }
 blockquote { margin: 0 0 .8em; padding: .2em 0 .2em 1em; border-left: 3px solid #b8b8b8; color: #444; break-inside: avoid }
 hr { border: 0; border-top: 1px solid #bbb; margin: 1.2em 0 }
 code, pre { font-family: "JetBrains Mono", "DejaVu Sans Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace }
@@ -44,16 +47,25 @@ code { font-size: .9em; background: #f0f0f0; padding: .05em .3em; border-radius:
 pre { font-size: 9.5pt; line-height: 1.4; background: #f5f5f5; border: 1px solid #ddd; border-radius: 4px; padding: .6em .8em; margin: 0 0 .8em; white-space: pre-wrap; overflow-wrap: anywhere; break-inside: avoid }
 pre code { background: none; padding: 0; font-size: inherit }
 pre.long { break-inside: auto }
-table { border-collapse: collapse; margin: 0 0 .9em; max-width: 100%; break-inside: avoid }
+table { border-collapse: collapse; margin: 0 0 .9em; max-width: 100%; break-inside: avoid; overflow-wrap: normal }
 table.long { break-inside: auto }
 thead { display: table-header-group }
 tr { break-inside: avoid }
-th, td { border: 1px solid #aaa; padding: .3em .6em; vertical-align: top }
+th, td { border: 1px solid #aaa; padding: .3em .6em; vertical-align: top; overflow-wrap: break-word; word-break: normal }
 th { background: #eee; font-weight: 700 }
 img { max-width: 100%; height: auto; break-inside: avoid; display: block; margin: .4em 0 .8em }
 .katex-display { margin: .8em 0; break-inside: avoid; overflow: hidden }
 details > summary { font-weight: 600 }
 del { color: #666 }
+u { text-decoration: underline; text-underline-offset: .12em }
+mark { background: #fff176; color: inherit }
+sup, sub { font-size: .75em; line-height: 0; position: relative; vertical-align: baseline }
+sup { top: -.5em } sub { top: .25em }
+sup > a { text-decoration: none }
+details { margin: 0 0 .7em }
+section.footnotes, section[data-footnotes] { margin-top: 1.6em; padding-top: .4em; border-top: 1px solid #ccc; font-size: 9.5pt; color: #333 }
+section.footnotes h2, section[data-footnotes] h2 { font-size: 11pt; margin: .2em 0 .5em }
+a[data-footnote-backref] { text-decoration: none }
 .missing-image { color: #777; font-style: italic }
 `
 
@@ -93,9 +105,14 @@ async function katexCss(): Promise<string> {
 
 export type NoteHtml = { html: string; hasMath: boolean }
 
+/** The app's language (labels the export adds itself, such as the footnote heading). */
+export const exportLanguage = (): 'de' | 'en' => (typeof document !== 'undefined' && /^en\b/iu.test(document.documentElement.lang) ? 'en' : 'de')
+
 /** Renders the Markdown body (no document shell). Pictures are replaced by their data URLs. */
-export function renderMarkdownBody(markdown: string, images: Map<string, string>): string {
+export function renderMarkdownBody(markdown: string, images: Map<string, string>, language: 'de' | 'en' = 'de'): string {
   const components = {
+    // A folded section prints open: the page shows everything the note holds.
+    details: ({ children }: { children?: ReactNode }): ReactNode => createElement('details', { open: true }, children),
     img: ({ src, alt }: { src?: string; alt?: string }): ReactNode => {
       const url = src ? images.get(src) : undefined
       const sheet = parseSheetAlt(alt)
@@ -119,7 +136,10 @@ export function renderMarkdownBody(markdown: string, images: Map<string, string>
     },
   }
   return renderToStaticMarkup(createElement(ReactMarkdown, {
-    remarkPlugins: [remarkGfm, remarkMath],
+    remarkPlugins: [remarkGfm, remarkMath, remarkDisplayMathLines],
+    remarkRehypeOptions: language === 'en'
+      ? { footnoteLabel: 'Footnotes', footnoteBackLabel: 'Back to the text' }
+      : { footnoteLabel: 'Fußnoten', footnoteBackLabel: 'Zurück zum Text' },
     rehypePlugins: [
       rehypeRaw,
       [rehypeSanitize, markdownSanitizeSchema],
@@ -137,12 +157,14 @@ export async function renderNoteHtml(input: NoteExportInput, options: NoteExport
   const tree = parseNoteMarkdown(markdown)
   const resolved = await resolveNoteImages(collectImageSources(tree), input.resolveImage, input.signal)
   const images = new Map([...resolved].map(([source, data]) => [source, imageDataUrl(data)]))
-  const body = renderMarkdownBody(markdown, images)
+  const language = exportLanguage()
+  const body = renderMarkdownBody(markdown, images, language)
   const hasMath = body.includes('class="katex')
   const css = hasMath ? await katexCss() : ''
   const title = input.title.trim() || 'FaNotes'
-  const heading = options.includeTitle ? `<h1 class="note-title">${escapeHtml(title)}</h1>` : ''
-  const html = `<!doctype html><html lang="de"><head><meta charset="utf-8">`
+  // A note that starts with "# <title>" (every new note does) shows that heading as its title, not the title twice.
+  const heading = options.includeTitle && !leadingTitleHeading(tree, title) ? `<h1 class="note-title">${escapeHtml(title)}</h1>` : ''
+  const html = `<!doctype html><html lang="${language}"><head><meta charset="utf-8">`
     + `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'">`
     + `<title>${escapeHtml(title)}</title><style>${css}${PRINT_CSS}</style></head><body>${heading}<article>${body}</article></body></html>`
   return { html, hasMath }

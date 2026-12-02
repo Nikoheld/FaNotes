@@ -32,13 +32,18 @@ const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/mai
 const twips = (points: number) => Math.round(points * 20)
 const emu = (points: number) => Math.round(points * 12700)
 
-const runXml = (text: string, flags: { bold?: boolean; italic?: boolean; mono?: boolean; strike?: boolean; size?: number }) => {
+type RunFlags = { bold?: boolean; italic?: boolean; mono?: boolean; strike?: boolean; underline?: boolean; highlight?: boolean; script?: 'sup' | 'sub'; size?: number }
+
+const runXml = (text: string, flags: RunFlags) => {
   const props = [
+    flags.mono ? '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/>' : '',
     flags.bold ? '<w:b/>' : '',
     flags.italic ? '<w:i/>' : '',
     flags.strike ? '<w:strike/>' : '',
-    flags.mono ? '<w:rFonts w:ascii="Courier New" w:hAnsi="Courier New" w:cs="Courier New"/>' : '',
     flags.size ? `<w:sz w:val="${Math.round(flags.size * 2)}"/>` : '',
+    flags.highlight ? '<w:highlight w:val="yellow"/>' : '',
+    flags.underline ? '<w:u w:val="single"/>' : '',
+    flags.script ? `<w:vertAlign w:val="${flags.script === 'sup' ? 'superscript' : 'subscript'}"/>` : '',
   ].join('')
   return `<w:r>${props ? `<w:rPr>${props}</w:rPr>` : ''}<w:t xml:space="preserve">${xmlText(text)}</w:t></w:r>`
 }
@@ -72,7 +77,7 @@ const paragraphXml = (line: string) => {
   const indent = bullet || /^\s*\d+[.)]\s/u.test(line) ? '<w:ind w:left="360" w:hanging="360"/>' : quote ? '<w:ind w:left="360"/>' : ''
   const body = [
     prefix ? runXml(prefix, { bold, size }) : '',
-    ...runs.map((run) => runXml(run.text, { bold: run.bold, italic: run.italic || Boolean(quote), mono: run.mono, strike: run.strike, size })),
+    ...runs.map((run) => runXml(run.text, { ...run, italic: run.italic || Boolean(quote), size })),
   ].join('')
   return `<w:p><w:pPr><w:spacing w:before="0" w:after="80"/>${indent}</w:pPr>${body}</w:p>`
 }
