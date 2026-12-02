@@ -84,6 +84,12 @@ class VaultStatsLoader(
     private val loadLock = Mutex()
     private val heavyGate = Semaphore(1)
 
+    /**
+     * The account statistics (AccountStats.kt) summed for the page, given which note paths exist. Null, or a provider
+     * that answers null: the per-note page statistics are shown as before.
+     */
+    @Volatile var accountTotals: ((exists: (String) -> Boolean) -> AccountTotals?)? = null
+
     /** Forgets everything, in memory and on disk: the next run reads every note. */
     fun clear() {
         synchronized(lock) {
@@ -134,11 +140,13 @@ class VaultStatsLoader(
         val colors = readFolderColors()
         val scan = scanVault(colors, onProgress)
         currentCoroutineContext().ensureActive()
+        val known = scan.files.mapTo(HashSet()) { it.path }
+        val account = try { accountTotals?.invoke { it in known } } catch (_: Exception) { null }
         val noteFacts = HashMap<String, NoteFacts>()
         val noteHistory = HashMap<String, List<Long>>()
         val storyDays = HashMap<String, Map<String, Int>>()
         var homework: List<HomeworkTask>? = null
-        fun snapshot() = aggregateVault(StatsInput(scan.files, scan.folders, synchronizedCopy(noteFacts), synchronizedCopy(noteHistory), synchronizedCopy(storyDays), homework, now, zoneNow))
+        fun snapshot() = aggregateVault(StatsInput(scan.files, scan.folders, synchronizedCopy(noteFacts), synchronizedCopy(noteHistory), synchronizedCopy(storyDays), homework, now, zoneNow, account))
         var latest = snapshot()
         emit(onUpdate, latest, StatsProgress("tree", 0, scan.files.size))
 

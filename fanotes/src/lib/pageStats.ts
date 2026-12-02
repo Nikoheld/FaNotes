@@ -119,7 +119,14 @@ export type PageStats = {
   typing: TypingStats
   ink: InkStats
   document: DocumentStats
+  /**
+   * The counters at the moment a device started booking this note into its account statistics
+   * (`.fanotes/stats/<device>.json`). Set once and kept: only the part up to it is history the migration may import.
+   */
+  accounted?: AccountedStamp
 }
+
+export type AccountedStamp = { t: number; k: number; w: number; s: number; p: number }
 
 export type PageStatsSession = PageStats & {
   active: boolean
@@ -360,6 +367,18 @@ const parseDocument = (input: unknown): DocumentStats => {
   }
 }
 
+const parseAccounted = (value: unknown): AccountedStamp | undefined => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  return { t: count(raw.t), k: count(raw.k), w: count(raw.w), s: count(raw.s), p: count(raw.p) }
+}
+
+/** Stamps a record the first time this version books its note into the account statistics. */
+export const withAccountedStamp = <T extends PageStats>(stats: T): T => (stats.accounted ? stats : {
+  ...stats,
+  accounted: { t: stats.dwellMs, k: stats.typing.ms, w: stats.typing.wordsTyped, s: stats.ink.strokes, p: stats.ink.penDownMs },
+})
+
 /** Accepts the legacy five-field record as well as the current shape. */
 export const parsePageStats = (input: unknown, now = Date.now()): PageStats => {
   const raw = record(input)
@@ -393,6 +412,7 @@ export const parsePageStats = (input: unknown, now = Date.now()): PageStats => {
     typing: parseTyping(raw.typing),
     ink: parseInk(raw.ink),
     document: { ...document, peakWords: Math.max(document.peakWords, document.words) },
+    ...(parseAccounted(raw.accounted) ? { accounted: parseAccounted(raw.accounted) } : {}),
   }
 }
 
@@ -409,7 +429,7 @@ export const openPageStats = (state: PageStats | PageStatsSession, now: number):
   opensByHour[new Date(now).getHours()] += 1
   const previous = 'revision' in state ? state : null
   return {
-    ...state,
+    ...withAccountedStamp(state),
     lastOpenedAt: toIso(now),
     openCount: state.openCount + 1,
     activeDays: withDay(state.activeDays, localDay(now)),
@@ -838,11 +858,12 @@ export const snapshotPageStats = (session: PageStatsSession): PageStats => ({
   typing: session.typing,
   ink: session.ink,
   document: session.document,
+  ...(session.accounted ? { accounted: session.accounted } : {}),
 })
 
 /** Wraps persisted stats as an idle (not open) session. */
 export const idlePageStatsSession = (stats: PageStats): PageStatsSession => ({
-  ...stats,
+  ...withAccountedStamp(stats),
   active: false,
   sessionStartedAt: null,
   sessionDwellMs: 0,

@@ -21,10 +21,21 @@
 
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: var(--s4); padding: 12px 0; cursor: pointer; }
 .setting-text { font-weight: 550; }
-.accent-control { display: inline-flex; align-items: center; gap: var(--s3); }
-.accent-hex { color: var(--muted); font-size: var(--text-s); font-weight: 600; letter-spacing: 0.02em; }
-.setting-row input[type='color'] { width: 44px; height: 32px; cursor: pointer; }
-.setting-row input[type='color']:disabled { opacity: 0.5; cursor: default; }
+.accent-row { cursor: default; flex-wrap: wrap; }
+.accent-swatches { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--s3); }
+.accent-swatch {
+  position: relative; display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid color-mix(in srgb, var(--text) 18%, transparent); border-radius: 50%;
+  background: var(--swatch, var(--surface)); cursor: pointer; transition: box-shadow var(--fast) var(--ease);
+}
+.accent-swatch:hover:not(:disabled) { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--outline); }
+.accent-swatch.selected { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+.accent-swatch:focus-visible, .accent-custom:focus-within { outline: 2px solid var(--accent); outline-offset: 3px; }
+.accent-swatch:disabled, .accent-swatch.disabled { opacity: 0.45; cursor: default; }
+/* "Eigene": a pill that opens the native colour input; once a custom colour is chosen it shows that colour. */
+.accent-custom { width: auto; min-width: 28px; height: 28px; padding: 0 var(--s3); border-radius: 999px; background: var(--surface); color: var(--muted); font-size: var(--text-s); font-weight: 600; }
+.accent-custom.selected { background: var(--swatch); color: var(--on-accent); }
+.accent-custom input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; }
+.accent-custom input:disabled { cursor: default; }
 .setting-row select { min-width: 180px; }
 
 /* Theme picker: a miniature window per theme, painted from its own palette */
@@ -85,4 +96,16 @@
   .connection-actions { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; }
   .settings-head { flex-wrap: wrap; align-items: flex-start; }
   .setting-row select { min-width: 150px; }
+  .accent-row { align-items: flex-start; flex-direction: column; }
+  .accent-swatches { justify-content: flex-start; }
 }
+
+/* Account: the vault block and its hidden-lessons list get the rhythm of the other rows */
+.vault-settings { padding: var(--s4) 0; }
+.vault-settings h3 { margin: 0; font-size: var(--text-m); }
+.vault-settings > p { margin: var(--s1) 0 0; }
+.vault-settings > .settings-note { padding: var(--s3) 0 0; }
+.vault-settings h4 { margin: var(--s5) 0 0; padding-top: var(--s4); border-top: 1px solid var(--hairline); font-size: var(--text-m); }
+.vault-settings h4 + p { margin: var(--s1) 0 var(--s2); }
+.vault-settings .task-row { padding-inline: 0; }
+.vault-settings h4 ~ p.muted:last-child { margin: var(--s2) 0 0; padding-bottom: var(--s1); }

@@ -30,7 +30,10 @@
 .stat-tiles.small strong { font-size: 17px; }
 .stat-progress { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; color: var(--text-soft); font-size: 12.5px; }
 .stat-progress progress { flex: 1; height: 6px; accent-color: var(--accent-readable); }
-.stat-refresh { display: flex; justify-content: flex-end; }
+.stat-refresh { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.stat-account-line { display: inline-flex; align-items: center; gap: 5px; margin-right: auto; color: var(--text-muted); font-size: 12px; }
+.stat-account-line svg { flex: none; }
+.stat-scope button { touch-action: manipulation; }
 .stat-refresh button[aria-disabled="true"] { opacity: .45; cursor: progress; }
 .stat-skeleton { display: grid; gap: 8px; width: 100%; }
 .stat-skeleton i { display: block; height: 14px; border-radius: 6px; background: linear-gradient(90deg, var(--panel-strong), var(--panel-hover), var(--panel-strong)); background-size: 200% 100%; animation: stat-shimmer 1.4s linear infinite; }

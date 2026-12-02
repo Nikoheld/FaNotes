@@ -209,6 +209,9 @@ private const val SPLIT_BUSY_OWNER = "split"
 
 /** A Statistik run that finished this recently is shown as it is when the page opens again. */
 private const val STATS_FRESH_MS = 60_000L
+/** The account statistics book the open note's time and write the device's file this often while the app is in front. */
+private const val ACCOUNT_FLUSH_MS = 120_000L
+private const val ACCOUNT_MAX_DWELL_MS = 4 * 60 * 60_000L
 
 class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     // Registered with the process-wide graph in init and removed in onCleared: a finished screen's ViewModel must not
@@ -219,6 +222,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         synchronized(graph.remoteListeners) { graph.remoteListeners -= remoteListener }
+        pauseAccountStats()
         // A PDF note's page store owns a render thread and a file descriptor.
         releaseBackdrop(backdrop.value)
         releaseBackdrop(splitBackdrop.value)
@@ -839,7 +843,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         showGotoLine.value = false
         val stats = openPageStats(parsePageStats(note.payload.obj("pageStats"), now), now)
         val payload = (note.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj)
-        payload.put("pageStats", mergePageStats(note.payload.obj("pageStats"), stats))
+        // The stamp marks where this note's history ends and the account statistics take over (AccountStats.kt).
+        payload.put("pageStats", ch.fasrv.fanotes.desk.stampAccounted(mergePageStats(note.payload.obj("pageStats"), stats), wordsFromDocument = true))
         return note.copy(payload = payload)
     }
 
@@ -1636,10 +1641,73 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private fun rememberActivity(transform: (ch.fasrv.fanotes.desk.PageStats) -> ch.fasrv.fanotes.desk.PageStats) {
         val note = open.value ?: return
         val now = System.currentTimeMillis()
-        val stats = transform(ch.fasrv.fanotes.desk.parsePageStats(note.payload.obj("pageStats"), now))
+        val before = ch.fasrv.fanotes.desk.parsePageStats(note.payload.obj("pageStats"), now)
+        val stats = transform(before)
         val payload = (note.payload.deepCopy() as ch.fasrv.fanotes.json.JsonValue.Obj)
         payload.put("pageStats", ch.fasrv.fanotes.desk.mergePageStats(note.payload.obj("pageStats"), stats))
         open.value = note.copy(payload = payload)
+        graph.accountStats().record(
+            ch.fasrv.fanotes.desk.AccountActivity(
+                note.path,
+                typingMs = stats.typingMs - before.typingMs,
+                strokes = (stats.inkStrokes - before.inkStrokes).toLong(),
+                penMs = stats.inkPenDownMs - before.inkPenDownMs,
+            ),
+        )
+    }
+
+    // Account statistics (AccountStats.kt): the time a note is open on screen, typing, pen and words added go to this
+    // device's file in `.fanotes/stats/`, which syncs with the account; the Statistik page shows the sum of all devices.
+    private var accountNotePath: String? = null
+    private var accountDwellFromMs = 0L
+    private var accountTicker: kotlinx.coroutines.Job? = null
+
+    init {
+        viewModelScope.launch { open.map { it?.path }.distinctUntilChanged().collect { accountNoteChanged(it) } }
+    }
+
+    private fun bookAccountDwell(now: Long = System.currentTimeMillis()) {
+        val path = accountNotePath ?: return
+        val from = accountDwellFromMs
+        accountDwellFromMs = if (from > 0L) now else 0L
+        if (from <= 0L) return
+        val elapsed = (now - from).coerceIn(0L, ACCOUNT_MAX_DWELL_MS)
+        if (elapsed > 0) graph.accountStats().record(ch.fasrv.fanotes.desk.AccountActivity(path, dwellMs = elapsed))
+    }
+
+    private fun accountNoteChanged(path: String?) {
+        val now = System.currentTimeMillis()
+        bookAccountDwell(now)
+        accountNotePath = path
+        accountDwellFromMs = if (path != null && accountTicker?.isActive == true) now else 0L
+        if (path != null) graph.accountStats().record(ch.fasrv.fanotes.desk.AccountActivity(path, opened = true))
+    }
+
+    private fun flushAccountStats() {
+        val recorder = graph.accountStats()
+        if (recorder.hasPending()) graph.scope.launch(Dispatchers.IO) { recorder.flush() }
+    }
+
+    /** The app came to the front: time on the open note counts again, booked every two minutes. */
+    fun resumeAccountStats() {
+        if (accountNotePath != null) accountDwellFromMs = System.currentTimeMillis()
+        accountTicker?.cancel()
+        accountTicker = viewModelScope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(ACCOUNT_FLUSH_MS)
+                bookAccountDwell()
+                flushAccountStats()
+            }
+        }
+    }
+
+    /** The app left the front: the time so far is booked and written; nothing counts while it is away. */
+    fun pauseAccountStats() {
+        bookAccountDwell()
+        accountDwellFromMs = 0L
+        accountTicker?.cancel()
+        accountTicker = null
+        flushAccountStats()
     }
 
     /** An edit of the text the user can see, with folded heading bodies still in the note. */
@@ -1773,6 +1841,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         continue
                     }
                     open.value = saved.first
+                    val wordsAdded = ch.fasrv.fanotes.desk.parsePageStats(saved.first.payload.obj("pageStats"), 0L).document.wordsAdded -
+                        ch.fasrv.fanotes.desk.parsePageStats(note.payload.obj("pageStats"), 0L).document.wordsAdded
+                    if (wordsAdded > 0) graph.accountStats().record(ch.fasrv.fanotes.desk.AccountActivity(note.path, wordsTyped = wordsAdded.toLong()))
                     adoptSavedTextFields(saved.first)
                     noteHistory.value = saved.second
                     dirty = false
@@ -3913,6 +3984,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val vaultStats = MutableStateFlow<ch.fasrv.fanotes.desk.VaultStats?>(null)
     val vaultStatsProgress = MutableStateFlow<ch.fasrv.fanotes.desk.StatsProgress?>(null)
     val vaultStatsFailed = MutableStateFlow(false)
+    /** Statistik: "Dieses Gerät" instead of "Alle Geräte" (the sum over the account's devices). */
+    val statsThisDevice = MutableStateFlow(false)
+
+    fun showStatsOfThisDevice(value: Boolean) {
+        if (statsThisDevice.value == value) return
+        statsThisDevice.value = value
+        statsFreshAt = -1L
+        loadVaultStats()
+    }
     private var statsJob: kotlinx.coroutines.Job? = null
     private var statsLoader: ch.fasrv.fanotes.desk.VaultStatsLoader? = null
     private var statsLoaderVault: ch.fasrv.fanotes.vault.VaultIo? = null
@@ -3940,6 +4020,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         statsJob?.cancel()
         val loader = statsLoader?.takeIf { sameVault }
             ?: ch.fasrv.fanotes.desk.VaultStatsLoader(io, cache = graph.statsCache()).also { statsLoader = it; statsLoaderVault = io }
+        val recorder = graph.accountStats()
+        loader.accountTotals = { exists -> recorder.totals(statsThisDevice.value, exists) }
         // Another vault: the numbers on screen are not its numbers.
         if (!sameVault) { vaultStats.value = null; statsFreshAt = -1L }
         val generation = ++statsGeneration

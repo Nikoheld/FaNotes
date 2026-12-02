@@ -122,7 +122,7 @@ describe('views', () => {
   it('Einstellungen groups the settings and previews every theme', () => {
     const html = renderToString(<KantiProvider api={noServer} demo><Settings /></KantiProvider>)
     for (const title of [STRINGS.en.appearance, STRINGS.en.alerts, STRINGS.en.connections, STRINGS.en.account]) expect(html).toContain(title.replace('&', '&amp;'))
-    expect((html.match(/role="radio"/gu) || []).length).toBe(8)
+    expect((html.match(/role="radio"/gu) || []).length).toBe(8 + 7) // 8 themes + 7 accent swatches
     expect(html).toContain('--m-accent')
   })
 })
