@@ -15,9 +15,7 @@ export const isCanonicalInteger = (value: unknown): value is number => (
 export const canonicalJson = (value: unknown): string => `${write(value, '')}\n`
 
 const write = (value: unknown, indent: string): string => {
-  if (value === null) return 'null'
-  if (typeof value === 'boolean') return value ? 'true' : 'false'
-  if (typeof value === 'string') return JSON.stringify(value)
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value)
   if (typeof value === 'number') {
     if (!isCanonicalInteger(value)) throw new FanoteError('manifest-invalid', `Manifest numbers must be safe integers (got ${value})`)
     return String(value)
