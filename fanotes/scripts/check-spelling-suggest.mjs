@@ -116,6 +116,12 @@ try {
   assert.equal(suggest.isAutocorrectDeclined('teh'), false)
   suggest.declineAutocorrect('teh')
   assert.equal(suggest.isAutocorrectDeclined('Teh'), true, 'a reverted autocorrect is not applied again')
+  // F-10: a declined autocorrect survives a reload (cache reset = restart) when storage is available.
+  suggest.resetPersonalDictionaryCache()
+  suggest.declineAutocorrect('wiht', fakeStorage)
+  suggest.resetPersonalDictionaryCache()
+  assert.equal(suggest.isAutocorrectDeclined('Wiht', fakeStorage), true, 'declined autocorrect persisted across a restart')
+  assert.equal(suggest.isAutocorrectDeclined('other', fakeStorage), false)
   suggest.resetPersonalDictionaryCache()
 
   // ── Minimal document replacement keeps the cursor ────────────────────────

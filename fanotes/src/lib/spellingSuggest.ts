@@ -269,6 +269,9 @@ const PERSONAL_DICTIONARY_LIMIT = 5_000
 let personalWordsCache: Set<string> | null = null
 const sessionIgnoredWords = new Set<string>()
 const autocorrectDeclinedWords = new Set<string>()
+/** Words whose autocorrect the user reverted survive a reload (unlike "ignore for this session"). */
+export const AUTOCORRECT_DECLINED_STORAGE_KEY = 'fanotes.spelling.autocorrect-declined.v1'
+let declinedLoaded = false
 
 const safeStorage = (): Pick<Storage, 'getItem' | 'setItem'> | null => {
   try {
@@ -358,12 +361,40 @@ export const ignoreWordForSession = (word: string) => {
 }
 
 /** Reverting an autocorrect means: this is how I want it spelled, stop fixing it. */
-export const declineAutocorrect = (word: string) => {
+export const declineAutocorrect = (word: string, storage = safeStorage()) => {
   const normalized = normalizeForDictionary(word)
-  if (normalized) autocorrectDeclinedWords.add(normalized)
+  if (!normalized) return
+  loadDeclinedWords(storage)
+  autocorrectDeclinedWords.add(normalized)
+  try {
+    const words = [...autocorrectDeclinedWords].slice(-PERSONAL_DICTIONARY_LIMIT)
+    storage?.setItem(AUTOCORRECT_DECLINED_STORAGE_KEY, JSON.stringify(words))
+  } catch {
+    // Storage full or blocked: the decision still holds for this session.
+  }
 }
 
-export const isAutocorrectDeclined = (word: string) => autocorrectDeclinedWords.has(normalizeForDictionary(word))
+function loadDeclinedWords(storage: Pick<Storage, 'getItem' | 'setItem'> | null) {
+  if (declinedLoaded) return
+  declinedLoaded = true
+  try {
+    const parsed: unknown = JSON.parse(storage?.getItem(AUTOCORRECT_DECLINED_STORAGE_KEY) ?? '[]')
+    if (Array.isArray(parsed)) {
+      for (const entry of parsed) {
+        if (typeof entry !== 'string') continue
+        const normalized = normalizeForDictionary(entry)
+        if (normalized) autocorrectDeclinedWords.add(normalized)
+      }
+    }
+  } catch {
+    // Corrupt entry: start empty.
+  }
+}
+
+export const isAutocorrectDeclined = (word: string, storage = safeStorage()) => {
+  loadDeclinedWords(storage)
+  return autocorrectDeclinedWords.has(normalizeForDictionary(word))
+}
 
 /** Words the user vouched for, in this session or permanently. */
 export const isUserAcceptedWord = (word: string, storage = safeStorage()) => {
@@ -380,4 +411,5 @@ export const resetPersonalDictionaryCache = () => {
   notifyPersonalWordsChanged()
   sessionIgnoredWords.clear()
   autocorrectDeclinedWords.clear()
+  declinedLoaded = false
 }
