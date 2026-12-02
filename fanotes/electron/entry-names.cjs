@@ -5,9 +5,21 @@ const PROTECTED_ENTRY_NAMES = new Set(['.fanotes', '.lernwerk'])
 // COM/LPT also exist with the superscript digits, and CONIN$/CONOUT$ are console handles.
 const WINDOWS_DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9\u00b9\u00b2\u00b3]|lpt[0-9\u00b9\u00b2\u00b3])$/iu
 const WINDOWS_ILLEGAL_CHARACTERS = /[<>:"|?*]/u
+// File systems count bytes (ext4, btrfs: 255). The name may still gain an extension, a " 2" suffix and the `.famd`
+// companion, so leave room for those (QA D-38).
+const MAX_NAME_BYTES = 230
+// Win32 MAX_PATH is 260 including the terminating NUL; `.famd` companions and the save's temporary file
+// (`.fanotes-<pid>.<20 hex>.tmp`) next to a note must fit too.
+const WINDOWS_PATH_BUDGET = 259 - 16
 
-function safeEntryName(value, fallback) {
-  const raw = typeof value === 'string' ? value.trim() : ''
+/**
+ * A safe file or folder name from user input. A leading dot is refused (QA D-37): the tree, watcher and sync skip
+ * hidden names, so the entry would vanish. Names taken from imported files pass `{ hidden: 'strip' }` and lose the
+ * dots instead.
+ */
+function safeEntryName(value, fallback, { hidden = 'reject' } = {}) {
+  let raw = typeof value === 'string' ? value.trim() : ''
+  if (hidden === 'strip') raw = raw.replace(/^[.\s]+/u, '')
   const name = raw || fallback
   if (
     !name ||
@@ -21,6 +33,8 @@ function safeEntryName(value, fallback) {
   ) {
     throw new Error('Dieser Name ist nicht erlaubt.')
   }
+  if (Buffer.byteLength(name, 'utf8') > MAX_NAME_BYTES) throw new Error('Dieser Name ist zu lang.')
+  if (name.startsWith('.')) throw new Error('Namen dürfen nicht mit einem Punkt beginnen, sonst wären sie unsichtbar.')
   const cleaned = name.replace(/[. ]+$/u, '').trim()
   if (
     !cleaned ||
@@ -48,6 +62,19 @@ function isWindowsUnsafeSegment(segment) {
     || WINDOWS_DEVICE_NAME.test(segment.split('.')[0].trim())
 }
 
+/**
+ * True for a Windows 8.3 short name such as `FANOTE~1`: it can address `.fanotes` without naming it (QA D-39).
+ * The local MCP vault refuses the same pattern.
+ */
+function isWindowsShortAlias(segment) {
+  return typeof segment === 'string' && /~\d/u.test(segment)
+}
+
+/** True when `absolutePath` (a note, folder or rename target) would leave Windows no room for its companions. */
+function exceedsWindowsPathBudget(absolutePath, platform = process.platform) {
+  return platform === 'win32' && typeof absolutePath === 'string' && absolutePath.length > WINDOWS_PATH_BUDGET
+}
+
 /** Same for a slash-separated vault path. */
 function isWindowsUnsafePath(logicalPath) {
   return String(logicalPath).split('/').some(isWindowsUnsafeSegment)
@@ -62,7 +89,10 @@ function samePhysicalPath(left, right, platform = process.platform) {
 }
 
 module.exports = {
+  MAX_NAME_BYTES,
   PROTECTED_ENTRY_NAMES,
+  exceedsWindowsPathBudget,
+  isWindowsShortAlias,
   isWindowsUnsafePath,
   isWindowsUnsafeSegment,
   samePhysicalPath,

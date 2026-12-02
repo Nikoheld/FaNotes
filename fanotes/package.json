@@ -34,6 +34,7 @@
     "check:external-tabs-desktop": "node scripts/check-external-tabs-desktop.mjs",
     "check:folder-moves-desktop": "node scripts/check-folder-moves-desktop.mjs",
     "check:notes": "node scripts/check-note-creation.cjs",
+    "check:qa-desktop-files": "node scripts/check-qa-desktop-files.mjs",
     "check:desktop-guards": "node scripts/check-desktop-guards.cjs",
     "check:qa-desktop-ui": "node scripts/check-qa-desktop-ui.mjs",
     "check:tauri-channels": "node scripts/check-tauri-channel-parity.mjs",
