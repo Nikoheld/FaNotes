@@ -9,7 +9,7 @@
 import { createECDH, createHmac, createCipheriv, createPrivateKey, createSign, randomBytes } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { credentialOr } from './credentials.mjs'
-import { createServiceLog, routeOf } from './service-log.mjs'
+import { createServiceLog } from './service-log.mjs'
 
 export const WEB_PUSH_VAPID_FILE = process.env.FANOTES_WEB_PUSH_VAPID || credentialOr('web-push-vapid', '/etc/fanotes/web-push-vapid.json')
 export const WEB_PUSH_SUBJECT = process.env.FANOTES_WEB_PUSH_SUBJECT || 'https://schulnetz.fasrv.ch/'
@@ -159,6 +159,10 @@ export const cleanTopic = (value) => {
  * Send one encrypted message. Returns { status, drop, attempts }; never throws for an HTTP answer.
  * Only the status leaves this function: no endpoint, no body, no key.
  */
+export const pushHostOf = (endpoint) => {
+  try { return new URL(String(endpoint)).origin } catch { return '' }
+}
+
 export const deliverWebPush = async ({
   fetchImpl, subscription, keys, payload, urgency = 'normal', ttl = 3600, topic = '',
   nowMs = Date.now(), sleep = (ms) => new Promise((done) => setTimeout(done, ms)), attempts = WEB_PUSH_ATTEMPTS,
@@ -169,7 +173,8 @@ export const deliverWebPush = async ({
     if (process.env.NODE_ENV === 'production') console.log(line)
   }, now)
   const requestId = events.requestId()
-  const route = routeOf(subscription.endpoint)
+  // The push host only: the endpoint path is the per-device subscription token and must not reach the journal.
+  const route = pushHostOf(subscription.endpoint)
   const body = encryptWebPush(payload, subscription)
   let last = { status: 0, drop: false, attempts: 0 }
   for (let attempt = 1; attempt <= attempts; attempt += 1) {

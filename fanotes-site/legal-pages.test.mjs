@@ -11,8 +11,8 @@ const root = dirname(fileURLToPath(import.meta.url))
 const publicDir = join(root, 'public')
 const read = (rel) => readFileSync(join(publicDir, rel), 'utf8')
 const PAGES = [
-  { path: '/privacy', file: 'privacy/index.html', canonical: 'https://fanotes.fasrv.ch/privacy/' },
-  { path: '/delete-account', file: 'delete-account/index.html', canonical: 'https://fanotes.fasrv.ch/delete-account/' },
+  { path: '/privacy', file: 'privacy/index.html', canonical: 'https://fanotes.fasrv.ch/privacy/', de: '2. Dezember 2026', en: '2 December 2026' },
+  { path: '/delete-account', file: 'delete-account/index.html', canonical: 'https://fanotes.fasrv.ch/delete-account/', de: '1. Dezember 2026', en: '1 December 2026' },
 ]
 
 // Serves public/ the way server.mjs does for these paths: the same helper maps the bare path to its index.html.
@@ -72,12 +72,12 @@ test('server.mjs maps the clean paths with the shared helper and the limiter cov
 
 test('both pages are bilingual, dated and carry the SEO basics', () => {
   const titles = new Set()
-  for (const { file, canonical } of PAGES) {
+  for (const { file, canonical, de, en } of PAGES) {
     const html = read(file)
     assert.match(html, /<html lang="de"/u)
     assert.match(html, /<section id="english" lang="en">/u)
-    assert.ok(html.includes('Stand: 1. Dezember 2026'), `${file} German date`)
-    assert.ok(html.includes('As of: 1 December 2026'), `${file} English date`)
+    assert.ok(html.includes(`Stand: ${de}`), `${file} German date`)
+    assert.ok(html.includes(`As of: ${en}`), `${file} English date`)
     assert.ok(html.includes('href="#english"') && html.includes('Deutsche Version'), `${file} language switch`)
     const title = /<title>([^<]+)<\/title>/u.exec(html)?.[1]
     assert.ok(title && !titles.has(title), `${file} unique title`)
