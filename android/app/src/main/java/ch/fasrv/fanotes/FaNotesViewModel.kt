@@ -4199,7 +4199,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var pdfOutlineFor: String? = null
 
     /** A file another app shared or opened with FaNotes; null [bytes] means it was too large to take. */
-    class IncomingFile(val name: String?, val mime: String?, val bytes: ByteArray?)
+    /** [source]: the share's copy in the app cache; it goes once the note is in the vault (A-73). */
+    class IncomingFile(val name: String?, val mime: String?, val bytes: ByteArray?, val source: java.io.File? = null)
 
     /**
      * Files and text shared in ("Teilen", "Öffnen mit"): each becomes a note in the default folder, the way the desktop
@@ -4238,6 +4239,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (path == null) skipped += 1 else {
                     imported += 1
                     last = path
+                    file.source?.let { copy -> withContext(Dispatchers.IO) { copy.delete() } }
                 }
             }
             if (sharedText != null && sharedText.second.isNotBlank()) {

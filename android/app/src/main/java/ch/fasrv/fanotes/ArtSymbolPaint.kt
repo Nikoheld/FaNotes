@@ -10,6 +10,23 @@ import ch.fasrv.fanotes.ink.figureStampStrokeWidth
 import ch.fasrv.fanotes.ink.pressureWidth
 import ch.fasrv.fanotes.ink.sprayDots
 
+/** Parsed figure paths, shared by every tile that draws them; a malformed one is remembered as null. */
+private val figurePaths = object : LinkedHashMap<String, Path?>(64, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Path?>?) = size > 512
+}
+private val noPath = Path()
+
+/**
+ * Path data from a synced stroke: an older client, a hand edit or a damaged file can hold text the parser rejects
+ * (it throws). That figure is skipped; it must not end the app on every open of the note (A-27).
+ */
+internal fun figurePath(data: String): Path? {
+    synchronized(figurePaths) { figurePaths[data]?.let { return it.takeIf { path -> path !== noPath } } }
+    val parsed = runCatching { PathParser.createPathFromPathData(data) }.getOrNull()
+    synchronized(figurePaths) { figurePaths[data] = parsed ?: noPath }
+    return parsed
+}
+
 /**
  * Strokes a math figure stored as 24×24 paths. Line thickness is page units
  * and does not follow the stamp size. Returns false when this stroke is not a figure.
@@ -34,7 +51,7 @@ fun drawMathFigure(canvas: Canvas, paint: Paint, stroke: InkStroke, scale: Float
     paint.strokeCap = Paint.Cap.ROUND
     paint.strokeJoin = Paint.Join.ROUND
     for (data in stroke.figurePaths) {
-        val path = PathParser.createPathFromPathData(data) ?: continue
+        val path = figurePath(data) ?: continue
         canvas.drawPath(path, paint)
     }
     canvas.restore()
@@ -67,7 +84,7 @@ fun drawArtSymbol(canvas: Canvas, paint: Paint, stroke: InkStroke, scale: Float,
     paint.strokeCap = Paint.Cap.ROUND
     paint.strokeJoin = Paint.Join.ROUND
     for (data in symbol.paths) {
-        val path = PathParser.createPathFromPathData(data) ?: continue
+        val path = figurePath(data) ?: continue
         canvas.drawPath(path, paint)
     }
     canvas.restore()

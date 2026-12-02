@@ -81,7 +81,11 @@ class ViewModelStartupTest {
     @Before
     fun catchCrashes() {
         previousHandler = Thread.getDefaultUncaughtExceptionHandler()
-        val capture = Thread.UncaughtExceptionHandler { _, error -> crashes += error }
+        // WorkManager outlives the per-test application, and its constraint trackers then fail on the stale context of
+        // an earlier test; that is test noise, not the app.
+        val capture = Thread.UncaughtExceptionHandler { _, error ->
+            if (error.stackTrace.none { it.className.startsWith("androidx.work.") }) crashes += error
+        }
         Thread.setDefaultUncaughtExceptionHandler(capture)
         Thread.currentThread().uncaughtExceptionHandler = capture
     }

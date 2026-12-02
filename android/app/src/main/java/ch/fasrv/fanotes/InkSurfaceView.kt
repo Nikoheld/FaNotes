@@ -1198,7 +1198,11 @@ class InkSurfaceView @JvmOverloads constructor(
                     if (!revoked && inkIndex < event.pointerCount) {
                         moveInk(event, inkIndex)
                     }
-                    finishInk(revoked)
+                    // A pen stroke the system took over (notification shade, a call, an app switch) keeps what was
+                    // drawn; only a rejected contact (FLAG_CANCELED, a palm) or a finger drops it (A-25).
+                    val flagged = Build.VERSION.SDK_INT >= 33 && (event.flags and MotionEvent.FLAG_CANCELED) != 0
+                    val keepPenStroke = cancelled && !flagged && inkIndex < event.pointerCount && toolOf(event, inkIndex) == PointerTool.STYLUS
+                    finishInk(revoked && !keepPenStroke)
                     inkPointer = MotionEvent.INVALID_POINTER_ID
                 }
                 val taskTap = navTap && fingers.size == 1 && fingers.containsKey(id) && !revoked

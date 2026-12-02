@@ -265,6 +265,11 @@ class MainActivity : ComponentActivity() {
         val path = pendingDownload
         pendingDownload = null
         if (uri != null && path != null) model.saveNoteCopy(path, uri)
+        else if (uri != null) {
+            // The picker made the file, but which note it was for is gone: do not leave an empty file behind.
+            runCatching { android.provider.DocumentsContract.deleteDocument(contentResolver, uri) }
+            model.message.value = "Download abgebrochen. Bitte versuche es noch einmal."
+        }
     }
 
     /** A reminder notification opens the calendar or the homework list. */
@@ -298,18 +303,53 @@ class MainActivity : ComponentActivity() {
         Thread({
             val files = paths.mapIndexed { index, path ->
                 val file = path.takeIf { it.isNotEmpty() }?.let { java.io.File(it).canonicalFile }
-                val bytes = if (file != null && file.parentFile == inbox && file.isFile) runCatching { file.readBytes() }.getOrNull() else null
-                file?.takeIf { it.parentFile == inbox }?.delete()
-                FaNotesViewModel.IncomingFile(names.getOrNull(index), mimes.getOrNull(index), bytes)
+                val own = file?.takeIf { it.parentFile == inbox }
+                val bytes = if (own != null && own.isFile) runCatching { own.readBytes() }.getOrNull() else null
+                // The copy stays until its note is written (the import deletes it); a failed import leaves it for a day.
+                FaNotesViewModel.IncomingFile(names.getOrNull(index), mimes.getOrNull(index), bytes, own)
             }
-            // Copies left by an interrupted share are not kept.
+            // Copies left by an interrupted or failed share are not kept longer than a day.
             inbox.listFiles()?.forEach { if (System.currentTimeMillis() - it.lastModified() > 24L * 60 * 60 * 1000) it.delete() }
             runOnUiThread { model.importIncoming(files, text?.let { subject to it }) }
         }, "fanotes-share-import").start()
     }
 
+    /**
+     * What an open system picker is for survives the process being killed behind it (B-9): the download target, the
+     * subject of a book import and where a worksheet goes.
+     */
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        bookImportFolder?.let { outState.putString(STATE_BOOK_FOLDER, it) }
+        pdfNoteFolder?.let { outState.putString(STATE_PDF_FOLDER, it) }
+        outState.putBoolean(STATE_SHEET_CURRENT, sheetIntoCurrent)
+        pendingDownload?.let { outState.putString(STATE_DOWNLOAD, it) }
+    }
+
+    /**
+     * Dark mode, font size, display size and language no longer recreate the window (B-8): open dialogs and typed text
+     * stay. Compose follows the new configuration by itself; the UI language is read once per window, so a change
+     * of it still builds the window again.
+     */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        paintWindowChrome()
+        val deviceLanguages = listOf(newConfig.locales[0].toLanguageTag())
+        val language = ch.fasrv.fanotes.desk.resolveUiLanguage(model.deskSettings.value["ui-language"], deviceLanguages)
+        if (language != ch.fasrv.fanotes.desk.ChromeText.language) recreate()
+    }
+
+    private fun restorePickerState(state: Bundle?) {
+        if (state == null) return
+        bookImportFolder = state.getString(STATE_BOOK_FOLDER)
+        pdfNoteFolder = state.getString(STATE_PDF_FOLDER)
+        sheetIntoCurrent = state.getBoolean(STATE_SHEET_CURRENT, true)
+        pendingDownload = state.getString(STATE_DOWNLOAD)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        restorePickerState(savedInstanceState)
         if (ch.fasrv.fanotes.desk.ChromeText.catalog.isEmpty()) {
             val catalog = runCatching { (application as FaNotesApplication).englishCatalog.get() }.getOrNull().orEmpty()
             if (catalog.isNotEmpty()) ch.fasrv.fanotes.desk.ChromeText.catalog = catalog
@@ -447,6 +487,10 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val STATE_BOOK_FOLDER = "picker.bookFolder"
+        private const val STATE_PDF_FOLDER = "picker.pdfFolder"
+        private const val STATE_SHEET_CURRENT = "picker.sheetIntoCurrent"
+        private const val STATE_DOWNLOAD = "picker.download"
         private var live: java.lang.ref.WeakReference<MainActivity>? = null
 
         /**
