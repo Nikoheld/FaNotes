@@ -89,7 +89,7 @@ import { loadPdfReadingSpot, pdfScrollDeltaForSpot, pdfSpotFromBoxes, savePdfRea
 import { bindHandGestures, pinchFactorFromWheel, shouldTakeSheetZoom } from '../../../src/lib/handGestures'
 import { usePaperView } from './PaperView'
 import { PdfPageOrganizer } from './PdfPageOrganizer'
-import { PDF_PAGES_SIZED_CLASS } from '../lib/watchPaperPages'
+import { PDF_PAGES_SIZED_CLASS, holdPaperClass } from '../lib/watchPaperPages'
 import { pdfSidePageRatio, type PaperBox, type PdfSideLayout, type PdfSidePageSize } from '../lib/pdfSidePages'
 import type { PdfSideLayoutHandle } from './usePdfSidePages'
 import type { PaperStyle } from '../types'
@@ -1665,15 +1665,15 @@ export function PdfNoteView({
   useLayoutEffect(() => {
     const paper = viewRef.current?.closest<HTMLElement>('.unified-paper')
     if (!pagesSized || !paper) return undefined
-    paper.classList.add(PDF_PAGES_SIZED_CLASS)
-    return () => paper.classList.remove(PDF_PAGES_SIZED_CLASS)
+    // Held, not set once: the sheet's class attribute is also written by others, and without this mark the ink
+    // board and the text boxes on the pages stay hidden.
+    return holdPaperClass(paper, PDF_PAGES_SIZED_CLASS)
   }, [pagesSized])
 
   useLayoutEffect(() => {
     const paper = viewRef.current?.closest<HTMLElement>('.unified-paper')
     if (!sideActive || !paper) return undefined
-    paper.classList.add(SIDE_PAGES_PAPER_CLASS)
-    return () => paper.classList.remove(SIDE_PAGES_PAPER_CLASS)
+    return holdPaperClass(paper, SIDE_PAGES_PAPER_CLASS)
   }, [sideActive])
 
   useLayoutEffect(() => {
