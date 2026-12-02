@@ -204,7 +204,7 @@ export const askBrowserAi = async (payload: AiAskPayload): Promise<AiAskResult> 
   const [providerID, ...parts] = connection.model.split('/')
   const modelID = parts.join('/')
   if (!providerID || !modelID) throw new Error('Das OpenCode-Modell besitzt keine gültige Anbieterkennung.')
-  const session = await localJson(connection, '/session', { method: 'POST', body: { title: 'FaNotes · Mit AI beantworten' } })
+  const session = await localJson(connection, '/session', { method: 'POST', body: { title: 'FaNotes · AI answer' } })
   if (!isObject(session) || typeof session.id !== 'string') throw new Error('OpenCode konnte keine kurzlebige Sitzung erstellen.')
   try {
     const messageParts = [{ type: 'text', text: prompt }, ...(image ? [{ type: 'file', mime: image.mediaType, filename: 'handschrift.png', url: image.dataUrl }] : [])]
