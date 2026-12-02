@@ -58,6 +58,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   marginTranscript: { type: 'boolean' },
   showWordCount: { type: 'boolean' },
   hideMarkdownKeyButtons: { type: 'boolean' },
+  showFormattingMarks: { type: 'boolean' },
   toolbarPosition: { type: 'enum', values: ['top', 'side'] },
   showOutline: { type: 'boolean' },
   defaultFolder: { type: 'relative', max: 480 },

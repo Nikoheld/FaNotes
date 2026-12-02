@@ -1,18 +1,20 @@
 /**
  * Converts clipboard HTML (Word, LibreOffice, web pages) into Markdown: bold, italic, strike,
- * links, lists, headings, code, quotes and rules. Scripts, styles and event handlers never
+ * underline, highlight, super- and subscript, links, lists, headings, code, quotes and rules. Scripts, styles and event handlers never
  * reach the output because only text and a fixed set of elements are read.
  */
 import { htmlTableToMarkdown } from './markdownTableDom'
 
 const SKIPPED = new Set(['script', 'style', 'head', 'meta', 'link', 'title', 'noscript', 'template', 'iframe', 'object', 'embed', 'svg', 'canvas', 'o:p', 'xml'])
-const STRUCTURAL = /<(?:b|strong|i|em|s|del|strike|u|a|code|kbd|pre|ul|ol|li|h[1-6]|blockquote|hr)[\s>/]|font-weight\s*:\s*(?:bold|[6-9]00)|font-style\s*:\s*italic|line-through|mso-list/iu
+const STRUCTURAL = /<(?:b|strong|i|em|s|del|strike|u|ins|mark|sup|sub|a|code|kbd|pre|ul|ol|li|h[1-6]|blockquote|hr)[\s>/]|font-weight\s*:\s*(?:bold|[6-9]00)|font-style\s*:\s*italic|line-through|underline|vertical-align\s*:\s*(?:super|sub)|mso-highlight|mso-list/iu
 
 const escapeText = (text: string) => text
   .replace(/\\/gu, '\\\\')
   .replace(/([*`[\]])/gu, '\\$1')
   .replace(/(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])/gu, '\\_')
   .replace(/~~/gu, '\\~\\~')
+  // A literal "<sup>" in pasted text stays text instead of turning into formatting.
+  .replace(/<(?=\/?[A-Za-z])/gu, '\\<')
 
 const safeHref = (href: string) => (/^(?:https?:|mailto:)/iu.test(href.trim()) ? href.trim().replace(/ /gu, '%20').replace(/\)/gu, '%29').replace(/\(/gu, '%28') : '')
 
@@ -53,13 +55,21 @@ function inline(node: Node, inHeading: boolean): string {
   const bold = !inHeading && !normalWeight && (tag === 'b' || tag === 'strong' || /font-weight\s*:\s*(?:bold|[6-9]00)/iu.test(style))
   const italic = tag === 'i' || tag === 'em' || tag === 'cite' || /font-style\s*:\s*italic/iu.test(style)
   const strike = tag === 's' || tag === 'del' || tag === 'strike' || /line-through/iu.test(style)
+  const underline = tag === 'u' || tag === 'ins' || (tag !== 'a' && /text-decoration(?:-line)?\s*:[^;]*underline/iu.test(style))
+  const highlight = tag === 'mark' || /mso-highlight\s*:\s*(?!none)[a-z#]/iu.test(style) || /background(?:-color)?\s*:\s*(?:yellow|#ff0\b|#ffff00)/iu.test(style)
+  const superscript = tag === 'sup' || /vertical-align\s*:\s*super/iu.test(style)
+  const subscript = !superscript && (tag === 'sub' || /vertical-align\s*:\s*sub\b/iu.test(style))
   const pad = /^(\s*)([\s\S]*?)(\s*)$/u.exec(inner)!
   let out = pad[2]
   if (tag === 'a') {
     const href = safeHref(element.getAttribute('href') ?? '')
     if (href) out = `[${out}](${href})`
   }
+  if (superscript) out = `<sup>${out}</sup>`
+  if (subscript) out = `<sub>${out}</sub>`
   if (strike) out = `~~${out}~~`
+  if (underline) out = `<u>${out}</u>`
+  if (highlight) out = `<mark>${out}</mark>`
   if (italic) out = `*${out}*`
   if (bold) out = `**${out}**`
   return `${pad[1]}${out}${pad[3]}`

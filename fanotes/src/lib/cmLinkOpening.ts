@@ -1,12 +1,15 @@
 /**
- * Following links in the Markdown editor. A click or tap on a rendered link
- * opens it; on the line being edited, which shows the source, Ctrl/Cmd+click
- * (or Alt+Enter at the caret) does.
+ * Following links in the Markdown editor. A tap (touch or pen) on a rendered
+ * link opens it; with the mouse, a plain click opens it only while the
+ * formatting marks are shown, and in the Word-like mode (where a click places
+ * the caret in the link text, like Word) Ctrl/Cmd+click does. Alt+Enter at the
+ * caret always does.
  */
 import { syntaxTree } from '@codemirror/language'
 import { Facet, type EditorState } from '@codemirror/state'
 import { EditorView, ViewPlugin } from '@codemirror/view'
 import { hyperlinkAt } from './hyperlinks'
+import { isWordMode } from './wordEditing'
 
 /** Null leaves links inert (hosts that cannot open them). */
 export const openLinkFacet = Facet.define<((href: string) => void) | null, ((href: string) => void) | null>({
@@ -43,7 +46,7 @@ const PRESS_SLOP_PX = 6
 const PRESS_LIMIT_MS = 600
 
 class LinkOpening {
-  private down: { x: number; y: number; at: number; held: boolean } | null = null
+  private down: { x: number; y: number; at: number; held: boolean; mouse: boolean } | null = null
   private pending: string | null = null
 
   constructor(private readonly view: EditorView) {
@@ -64,7 +67,8 @@ class LinkOpening {
     const target = event.target instanceof Element ? event.target : null
     if (!target || !this.view.contentDOM.contains(target)) return null
     const rendered = target.closest<HTMLElement>('.cm-live-link')
-    if (rendered) {
+    const plainMouseClick = !event.ctrlKey && !event.metaKey && this.down?.mouse !== false
+    if (rendered && !(plainMouseClick && isWordMode(this.view.state))) {
       // Table cells carry the destination; elsewhere it is read from the source behind the label.
       const carried = rendered.closest<HTMLElement>('[data-href]')?.dataset.href
       return carried ?? hrefAtPosition(this.view.state, this.view.posAtDOM(rendered, 0))
@@ -75,7 +79,7 @@ class LinkOpening {
   }
 
   private readonly onPointerDown = (event: PointerEvent) => {
-    this.down = { x: event.clientX, y: event.clientY, at: event.timeStamp, held: false }
+    this.down = { x: event.clientX, y: event.clientY, at: event.timeStamp, held: false, mouse: event.pointerType === 'mouse' }
   }
 
   private readonly onContextMenu = () => {

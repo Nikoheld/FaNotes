@@ -175,6 +175,8 @@ export type AppSettings = {
   showWordCount: boolean
   /** Hides the toolbar buttons for Markdown that can simply be typed (bold, headings, lists …). */
   hideMarkdownKeyButtons: boolean
+  /** Shows the Markdown markers (`**`, `<sup>`, `#` …) as text instead of hiding them Word-like. Missing means false. */
+  showFormattingMarks?: boolean
   /** Editor toolbar placement: horizontal bar on top or vertical bar at the left edge. */
   toolbarPosition: 'top' | 'side'
   showOutline: boolean

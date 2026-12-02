@@ -1,7 +1,7 @@
 // Check for hyperlinks in notes, text boxes and PDFs.
 // Part 1: the pure link logic (notations, page numbers, finding the file, PDF annotations).
-// Part 2: real Electron under Xvfb: a click on a rendered link opens a PDF note on the named page, a web link
-//         goes to the browser (stubbed), Ctrl+click follows the link on the edited line, a text box link on a PDF
+// Part 2: real Electron under Xvfb: Ctrl+click on a link opens a PDF note on the named page, a web link
+//         goes to the browser (stubbed), a plain click only places the caret (Word-like), a text box link on a PDF
 //         jumps to its page, links stored in the PDF jump and open, and "copy link to this page" writes a link.
 //         Needs `vite build` (dist/), xvfb-run and playwright-core; skipped without them or with FANOTES_SKIP_BROWSER=1.
 // FANOTES_LINK_SHOTS=<dir> saves screenshots.
@@ -167,38 +167,35 @@ try {
   await page.locator('.cm-content', { hasText: 'Ende.' }).waitFor()
   await page.locator('.cm-line', { hasText: 'Ende.' }).click()
   if (shots) await page.screenshot({ path: path.join(shots, 'note.png') })
-  await rendered('Beispiel').click()
+  // Word-like editing: the link text is edited in place, so a plain mouse click places the caret and
+  // Ctrl+click (or a tap with pen or finger) follows the link, like in Word.
+  const ctrl = { modifiers: ['Control'] }
+  await rendered('Beispiel').click(ctrl)
   await until(() => external().includes('https://example.org/notiz'), 'web link').then(() => report.ok('a web link opens in the browser', true), (error) => report.ok('a web link opens in the browser', false, error.message))
   report.ok('the click leaves the link rendered', await rendered('Beispiel').count() === 1)
-  await rendered('https://example.org/nackt').click()
+  await rendered('https://example.org/nackt').click(ctrl)
   await sleep(500)
   report.ok('a bare address is a link', external().includes('https://example.org/nackt'))
 
-  // The edited line shows the source: a plain click places the caret, Ctrl+click follows.
-  await page.locator('.cm-line', { hasText: 'Im Netz' }).click({ position: { x: 4, y: 8 } })
-  const source = page.locator('.cm-line', { hasText: '[Beispiel](' })
-  await source.waitFor()
   const count = () => external().split('\n').filter((line) => line.endsWith('/notiz')).length
-  const box = await source.boundingBox()
-  await page.mouse.click(box.x + 150, box.y + box.height / 2)
+  await rendered('Beispiel').click()
   await sleep(400)
-  report.ok('a plain click on the source line only moves the caret', count() === 1, external())
+  report.ok('a plain click on a link only moves the caret', count() === 1, external())
+  report.ok('the link stays rendered while the caret is in it', await page.locator('.cm-line', { hasText: '[Beispiel](' }).count() === 0)
   await page.keyboard.press('Alt+Enter')
   await sleep(500)
   report.ok('Alt+Enter follows the link at the caret', count() === 2, external())
-  await page.keyboard.down('Control')
-  await page.mouse.click(box.x + 150, box.y + box.height / 2)
-  await page.keyboard.up('Control')
+  await rendered('Beispiel').click(ctrl)
   await sleep(500)
-  report.ok('Ctrl+click follows the link on the source line', count() === 3, external())
+  report.ok('Ctrl+click follows the link with the caret in it', count() === 3, external())
 
-  await rendered('Zweiter Teil').click()
+  await rendered('Zweiter Teil').click(ctrl)
   await until(() => page.evaluate(() => [...document.querySelectorAll('.cm-line')].some((line) => line.textContent?.includes('Zweiter Teil') && line.getBoundingClientRect().top > 0 && line.getBoundingClientRect().top < innerHeight)), 'heading')
     .then(() => report.ok('a heading link opens the note at the heading', true), (error) => report.ok('a heading link opens the note at the heading', false, error.message))
 
   await openNote('Links')
   await page.locator('.cm-line', { hasText: 'Ende.' }).click()
-  await rendered('Seite vier').click()
+  await rendered('Seite vier').click(ctrl)
   await waitPdfRendered(page, 4)
   await until(async () => await currentPage() === '4', 'page 4').then(() => report.ok('a page link opens the PDF on that page', true), async (error) => report.ok('a page link opens the PDF on that page', false, `${error.message}, page ${await currentPage()}`))
 

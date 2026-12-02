@@ -1,0 +1,62 @@
+name: Word-like editor
+
+# Word-like inline formatting in the note editor: superscript and subscript without visible tags,
+# hidden Markdown markers that move and delete as one piece, typing modes, clipboard flavours and
+# the "show formatting marks" toggle, in editor state checks and in real headless Chromium.
+# Runs on pull requests that touch the editor; never builds a release.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/src/components/MarkdownEditor.tsx'
+      - 'fanotes/src/components/FormattingToolbar.tsx'
+      - 'fanotes/src/lib/wordFormat.ts'
+      - 'fanotes/src/lib/wordEditing.ts'
+      - 'fanotes/src/lib/htmlToMarkdown.ts'
+      - 'fanotes/src/lib/cmLinkOpening.ts'
+      - 'fanotes/src/lib/cmWikiLinkParser.ts'
+      - 'fanotes/src/styles.css'
+      - 'fanotes/package-lock.json'
+      - 'fanotes/scripts/check-word-format.mjs'
+      - 'fanotes/scripts/word-editor-harness/**'
+      - 'fanotes/scripts/check-markdown.mjs'
+      - 'fanotes/scripts/check-markdown-table.mjs'
+      - 'fanotes/scripts/check-html-paste.mjs'
+      - '.github/workflows/word-editor.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  word-editor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Install the shared sources' dependencies (repository root)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - name: Install the browser driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/pw"
+          npm install --prefix "$RUNNER_TEMP/pw" --no-audit --no-fund playwright-core@1.65.0
+          echo "PLAYWRIGHT_CORE=$RUNNER_TEMP/pw/node_modules/playwright-core/index.mjs" >> "$GITHUB_ENV"
+          echo "FANOTES_CHROMIUM=$(command -v google-chrome || command -v chromium)" >> "$GITHUB_ENV"
+      - run: npx tsc -p tsconfig.app.json --noEmit
+      - name: Word-like formatting (state checks, randomized edits, real editor)
+        run: node scripts/check-word-format.mjs
+      - name: Randomized edits with more seeds
+        run: |
+          for seed in 11 23 99; do WORD_FUZZ_SEED=$seed WORD_FUZZ_ROUNDS=200 FANOTES_SKIP_BROWSER=1 node scripts/check-word-format.mjs; done
+      - run: node scripts/check-markdown.mjs
+      - run: node scripts/check-markdown-table.mjs
+      - run: node scripts/check-html-paste.mjs

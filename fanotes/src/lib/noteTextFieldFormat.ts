@@ -47,6 +47,8 @@ export function formatTextFieldText(text: string, start: number, end: number, ac
     case 'bold': return wrap(text, start, end, '**', '**', 'fetter Text')
     case 'italic': return wrap(text, start, end, '*', '*', 'kursiver Text')
     case 'strike': return wrap(text, start, end, '~~', '~~', 'durchgestrichener Text')
+    case 'underline': return wrap(text, start, end, '<u>', '</u>', 'unterstrichen')
+    case 'highlight': return wrap(text, start, end, '<mark>', '</mark>', 'hervorgehoben')
     case 'subscript': return wrap(text, start, end, '<sub>', '</sub>', 'tiefgestellt')
     case 'superscript': return wrap(text, start, end, '<sup>', '</sup>', 'hochgestellt')
     case 'inlineCode':
