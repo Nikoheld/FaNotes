@@ -276,6 +276,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Seitenleisten-Breite', detail: 'Bedienung', section: 'accessibility', target: 'settings-comfort', keywords: 'sidebar informationsleiste panel breite layout' },
   { label: 'RAM- und Leistungslimits', detail: 'Erweitert', section: 'advanced', target: 'settings-resources', keywords: 'ram speicher memory cpu kerne threads leistung performance energie hintergrund modell cache ram-limit pro renderer ocr-rechenkerne desktop-erkennungsmodell ocr-modell im ram behalten parallele hintergrundaufgaben' },
   { label: 'Anonyme Nutzungsstatistik', detail: 'Erweitert', section: 'advanced', target: 'settings-privacy', keywords: 'datenschutz statistik anonym land app start downloads analytics privacy tägliche summen' },
+  { label: 'Datenschutz und Konto löschen', detail: 'Erweitert', section: 'advanced', target: 'settings-privacy', keywords: 'datenschutz datenschutzerklärung privacy konto löschen ohne anmeldung delete account' },
   { label: 'Eigenes CSS', detail: 'Erweitert', section: 'advanced', target: 'settings-css', keywords: 'custom style design code variablen' },
   { label: 'Fehler melden', detail: 'Erweitert', section: 'advanced', target: 'settings-bug-report', keywords: 'bug report fehler melden problem absturz protokoll' },
   { label: 'App-Daten zurücksetzen', detail: 'Erweitert', section: 'advanced', target: 'settings-reset', keywords: 'reset löschen cache ausgangszustand werkseinstellung' },
