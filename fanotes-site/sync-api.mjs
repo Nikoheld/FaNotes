@@ -64,10 +64,10 @@ const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasr
 const API_PREFIX = '/api/v1/sync'
 const MAX_JSON_BYTES = 64 * 1024
 const MAX_BLOB_BYTES = Number(process.env.FANOTES_SYNC_MAX_FILE_BYTES || 100 * 1024 * 1024)
-// Storage per account. A new account starts smaller for its first days, so registering accounts in a row cannot
+// Storage per account (4 GiB; existing accounts already use more than 2 GiB). A new account starts smaller for its first days, so registering accounts in a row cannot
 // fill the disk; the store and its backups share the disk with the host. An account whose data is already above its
 // quota (it was lowered) keeps reading, replacing and deleting it: only growth is refused (see requireRoom).
-const QUOTA_BYTES = Number(process.env.FANOTES_SYNC_QUOTA_BYTES || 2 * 1024 * 1024 * 1024)
+const QUOTA_BYTES = Number(process.env.FANOTES_SYNC_QUOTA_BYTES || 4 * 1024 * 1024 * 1024)
 const NEW_ACCOUNT_QUOTA_BYTES = Number(process.env.FANOTES_SYNC_NEW_ACCOUNT_QUOTA_BYTES || 1024 * 1024 * 1024)
 const NEW_ACCOUNT_MS = Number(process.env.FANOTES_SYNC_NEW_ACCOUNT_DAYS || 7) * 24 * 60 * 60 * 1000
 // A large note replaced by a few hundred bytes, or by under a quarter of its
