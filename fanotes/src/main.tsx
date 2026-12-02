@@ -10,6 +10,8 @@ import './touch.css'
 import './motion.css'
 import './themeControls.css'
 import App from './App'
+import SubjectBookPopout from './SubjectBookPopout'
+import { subjectBookPopoutPath } from './lib/subjectBook'
 import { initializeUiLocalization, translateUiText } from './i18n'
 import type { BootstrapData } from './types'
 import { installTouchInput } from './lib/touchInput'
@@ -18,9 +20,13 @@ import { installExitMotion } from './lib/motion'
 installTouchInput()
 installExitMotion()
 
+// A subject-book pop-out window renders only the book: the full App there ran a second sync engine and settings
+// and workspace writers next to the main window (QA D-5).
 const renderApp = (startupBootstrap?: Promise<BootstrapData>) => createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <App startupBootstrap={startupBootstrap} />
+    {startupBootstrap && subjectBookPopoutPath(window.location.hash)
+      ? <SubjectBookPopout startupBootstrap={startupBootstrap} />
+      : <App startupBootstrap={startupBootstrap} />}
   </StrictMode>,
 )
 
