@@ -115,7 +115,7 @@ export function McpSettingsSection({ settings, update }: Props) {
     return (
       <div className="setting-card">
         <div className="setting-card-title"><Bot size={16} /><span>MCP-Server</span></div>
-        <div className="setting-row"><div className="setting-copy"><span>Der lokale MCP-Server gehört zur Desktop-App.</span><small>Im Browser und auf dem Handy ist er nicht verfügbar.</small></div></div>
+        <p className="setting-desktop-only">Nur in der Desktop-App verfügbar.</p>
       </div>
     )
   }
