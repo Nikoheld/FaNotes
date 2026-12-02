@@ -6,7 +6,7 @@ import type { DrawingBoardHandle } from '../../components/DrawingBoard'
 import { loadVaultPdfBytes } from '../pdfDocument'
 import { readPdfMarks } from '../pdfTextMarks'
 import { exportInkDocx } from './inkDocx'
-import { exportAnnotatedPdfNoteDetailed, type PdfNoteMarksSnapshot } from './pdfNote'
+import { exportAnnotatedPdfNoteDetailed, type PdfNoteMarksSnapshot, type PdfNotePicture } from './pdfNote'
 import { openPdfTextSource, renderPdfPagesToPng } from './pdfRaster'
 import { rendererFontLoader } from './rendererFonts'
 import type { NoteExportOptions } from './types'
@@ -21,6 +21,8 @@ export type NonTextNoteContext = {
   title: string
   /** Handwriting notes: the note's pictures and PDF worksheets, drawn at their box on the sheet. */
   worksheets?: readonly WorksheetExportItem[]
+  /** PDF notes: the pictures on the pages. */
+  pdfPictures?: readonly PdfNotePicture[]
 }
 
 const copyBytes = (bytes: Uint8Array) => {
@@ -63,6 +65,7 @@ export const exportPdfNoteBytes = async (
       blankSidePages: options.blankSidePages !== false,
       title: context.title,
       frame: await noteInkFrame(context.pdfPath),
+      pictures: annotate ? context.pdfPictures : undefined,
     })
   } finally {
     await text?.close()
