@@ -61,6 +61,8 @@ try {
   const cacheBase = userDataSwitch && path.isAbsolute(userDataSwitch) ? userDataSwitch : path.join(app.getPath('appData'), 'FaNotes')
   require('node:module').enableCompileCache?.(path.join(cacheBase, 'node-compile-cache'))
 } catch { /* a read-only profile or an old runtime starts without the cache */ }
+const { disableUnsafeAccelerators } = require('./shell-accelerators.cjs')
+const { decodeImportedText } = require('./text-decode.cjs')
 const folderLocations = require('./folder-locations.cjs')
 const { isTransientConfigReadError, preserveUnreadableConfig } = require('./config-recovery.cjs')
 const { createWorksheetJournal } = require('./worksheet-journal.cjs')
@@ -1643,6 +1645,7 @@ function announceUnreadableConfig(backupPath) {
 function readConfig() {
   if (!configLoadPromise) {
     configLoadPromise = (async () => {
+      let configUnreadable = false
       try {
         // Windows: a virus scanner or a backup tool can hold the file for a moment right after it was written.
         const raw = await retryWhileBusy(() => fsp.readFile(configPath(), 'utf8'))
@@ -1697,6 +1700,7 @@ function readConfig() {
         }
       } catch (error) {
         if (error?.code !== 'ENOENT') {
+          configUnreadable = true
           console.warn('FaNotes-Konfiguration konnte nicht gelesen werden:', error?.message ?? error)
           if (isTransientConfigReadError(error)) {
             // Locked or unreachable, not damaged: the file stays as it is and nothing replaces it in this session.
@@ -1711,7 +1715,11 @@ function readConfig() {
         }
       }
       // A fresh install has no config yet: the same one-time migration gives it the "on" default.
-      currentSettings = migrateBetaToStable(diagnostics.migrateDiagnosticsSettings(currentSettings), app.getVersion())
+      currentSettings = migrateBetaToStable(
+        // An unreadable config hides the user's choice: keep sending off instead of running the force-on migration.
+        configUnreadable ? diagnostics.diagnosticsAfterUnreadableConfig(currentSettings) : diagnostics.migrateDiagnosticsSettings(currentSettings),
+        app.getVersion(),
+      )
       diagnosticsService()?.applySettings(currentSettings)
       void sweepTrashUndo()
     })()
@@ -6345,7 +6353,7 @@ function registerIpcHandlers() {
       const candidate = await availableName(parentTarget, desiredName, null, { sharedStem: true })
       const absolutePath = path.join(parentTarget, candidate)
       try {
-        const text = isText ? Buffer.from(bytes).toString('utf8') : null
+        const text = isText ? decodeImportedText(Buffer.from(bytes)) : null
         await queueFileWrite(absolutePath, async () => atomicWrite(absolutePath, isText ? text : bytes, { mode: 0o600, exclusive: true, ...(isText ? { encoding: 'utf8' } : {}) }))
         const info = await fsp.lstat(absolutePath)
         const entry = folderLocations.assignLogical(entryFromStat(root, absolutePath, info), normalizedParent, candidate)
@@ -7582,12 +7590,17 @@ async function createWindow() {
   applyThemeToShell(themeHint)
   allowWindowClose = false
   invalidateCloseWarningState()
+  // The 940x640 minimum is cut to the work area so the bottom of the UI is never off-screen on small laptops.
+  let primaryWorkArea = null
+  try { primaryWorkArea = require('electron').screen.getPrimaryDisplay().workArea } catch { /* defaults below */ }
+  const minimumSize = shellState.minimumWindowSize(primaryWorkArea)
+  const fitToWorkArea = (value, available) => (available > 0 ? Math.min(value, available) : value)
   mainWindow = new BrowserWindow({
-    width: savedWindow?.width ?? 1480,
-    height: savedWindow?.height ?? 940,
+    width: Math.max(minimumSize.width, fitToWorkArea(savedWindow?.width ?? 1480, primaryWorkArea?.width ?? 0)),
+    height: Math.max(minimumSize.height, fitToWorkArea(savedWindow?.height ?? 940, primaryWorkArea?.height ?? 0)),
     ...(savedWindow && 'x' in savedWindow ? { x: savedWindow.x, y: savedWindow.y } : {}),
-    minWidth: 940,
-    minHeight: 640,
+    minWidth: minimumSize.width,
+    minHeight: minimumSize.height,
     show: false,
     backgroundColor: windowBackgroundForTheme(themeHint),
     title: 'FaNotes',
@@ -7810,19 +7823,13 @@ if (!app.requestSingleInstanceLock()) {
     await coordinateWithBackgroundUpdater()
     void refreshLinuxMonitorScale()
     void trashUndo.purgeOld(trashUndoDir())
-    // The default menu (hidden, but its accelerators still fire) zooms the page with Ctrl+Plus/Minus/0 and bypasses
-    // the persisted UI zoom (ui-zoom IPC). Disable just those items; the other accelerators stay as they were.
+    // The default menu is hidden, but its accelerators still fire (zoom bypasses the persisted UI zoom; reload and
+    // dev-tools lose unsaved typing). See shell-accelerators.cjs.
     try {
-      const disableZoomItems = (items) => {
-        for (const item of items) {
-          if (item.submenu) disableZoomItems(item.submenu.items)
-          if (/^(?:resetzoom|zoomin|zoomout)$/iu.test(item.role || '')) item.enabled = false
-        }
-      }
       const defaultMenu = Menu.getApplicationMenu()
-      if (defaultMenu) disableZoomItems(defaultMenu.items)
+      if (defaultMenu) disableUnsafeAccelerators(defaultMenu.items, { packaged: app.isPackaged })
     } catch (error) {
-      console.warn('FaNotes: Zoom-Kurzbefehle des Standardmenüs ließen sich nicht abschalten:', error?.message ?? error)
+      console.warn('FaNotes: Kurzbefehle des Standardmenüs ließen sich nicht abschalten:', error?.message ?? error)
     }
     pendingShareOpenId = pendingShareOpenId || shareOpenIdFromArgv(process.argv)
     // Only the installed, packaged app owns the fanotes:// handler (QA-019).

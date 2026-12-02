@@ -350,6 +350,7 @@ import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } fr
 import { bestContrastText, ensureReadableColor } from './lib/colorContrast'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
+import { isPrimaryModifier } from './lib/shortcutModifiers'
 import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
@@ -7852,7 +7853,8 @@ export default function App({ startupBootstrap }: AppProps) {
 
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {
-      const mod = event.ctrlKey || event.metaKey
+      // AltGr (Ctrl+Alt on Windows) types a character; it is never a shortcut.
+      const mod = isPrimaryModifier(event)
       if (whatsNewOpenRef.current && mod && event.key.toLowerCase() !== 'q') return
       // The export dialog is pinned to its note: no tab or history switch while it is open.
       if (mod && event.key === 'Tab') { event.preventDefault(); if (!exportOpenRef.current) cycleTabs(event.shiftKey ? -1 : 1); return }
@@ -7882,7 +7884,7 @@ export default function App({ startupBootstrap }: AppProps) {
         setPaletteOpen(true)
         return
       }
-      if (mod && (event.key === '\\' || event.code === 'Backslash' || event.code === 'IntlBackslash')) {
+      if (mod && !event.altKey && (event.key === '\\' || event.code === 'Backslash' || event.code === 'IntlBackslash')) {
         event.preventDefault()
         if (event.shiftKey) void swapSplitPanes()
         else toggleSplit()

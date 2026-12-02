@@ -169,6 +169,7 @@
     "check:live-translucent-ink": "node scripts/check-live-translucent-ink.mjs",
     "check:shape-snap": "node scripts/check-shape-snap-hold.mjs",
     "check:menus": "node scripts/check-menu-ux.cjs",
+    "check:desktop-shell": "node scripts/check-desktop-shell.mjs",
     "check:keyboard-toolbar": "node scripts/check-keyboard-toolbar.mjs",
     "check:toolbar-unified": "node scripts/check-toolbar-unified.mjs",
     "check:fullscreen-layout": "node scripts/check-fullscreen-layout.mjs",
@@ -462,6 +463,10 @@
     "productName": "FaNotes",
     "artifactName": "FaNotes-${version}-x86_64.${ext}",
     "asar": true,
+    "electronFuses": {
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false
+    },
     "asarUnpack": [
       "dist/ocr/pylaia-iam.onnx",
       "dist/ocr/fanotes-ink/ink.onnx"
@@ -489,6 +494,7 @@
       "!dist/ocr/pylaia-iam-q8.onnx",
       "electron/**/*",
       "!electron/fixtures/**/*",
+      "!electron/**/*.test.cjs",
       "src/lib/personalHandwriting.mjs",
       "src/lib/desktopHandwritingPolicy.mjs",
       "src/lib/schoolScript.mjs",

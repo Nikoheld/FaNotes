@@ -19,6 +19,7 @@ on:
       - 'fanotes/scripts/check-sheet-images.mjs'
       - 'fanotes/scripts/check-tth-flow.mjs'
       - 'fanotes/scripts/check-office-to-pdf.mjs'
+      - 'fanotes/scripts/check-desktop-shell.mjs'
       - 'fanotes/scripts/check-qol-shell.mjs'
       - 'fanotes/scripts/check-bughunt-1.mjs'
       - 'fanotes/scripts/check-tree-sidecars.mjs'
@@ -62,6 +63,8 @@ jobs:
           cache: npm
           cache-dependency-path: fanotes/package-lock.json
       - run: npm ci --no-audit --no-fund
+      - name: Desktop shell checks (accelerators, updater and packaging guards)
+        run: node scripts/check-desktop-shell.mjs
       - run: npm run build:spelling
       - run: node scripts/stage-main-i18n.cjs
       - name: Root packages the renderer imports (hershey)
