@@ -338,7 +338,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        viewModelScope.launch {
+        // Dispatched, not run inline: on a small vault the tree read can finish before the IO switch suspends, and
+        // the rest of this block would then run inside the constructor, before the fields below it exist
+        // (a NullPointerException on `folderColors` at a cold start).
+        viewModelScope.launch(Dispatchers.Main) {
             loadTree()
             if (tree.value.none { it.kind != NoteKind.FOLDER }) {
                 val path = withContext(Dispatchers.IO) {
@@ -899,7 +902,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Scrolls the PDF to [page]. False, with a notice, while the PDF's pages are not on screen yet. */
     fun jumpToStudyPage(page: Int): Boolean {
-        if (backdrop.value.none { it.bitmap != null && it.worksheetId.isEmpty() }) {
+        if (backdrop.value.none { it.isPdfPage() }) {
             message.value = ch.fasrv.fanotes.desk.ChromeText.ui("Das PDF wird noch geladen …")
             return false
         }
@@ -1186,7 +1189,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun goToPdfPage(page: Int) {
-        val count = backdrop.value.count { it.bitmap != null && it.worksheetId.isEmpty() }
+        val count = backdrop.value.count { it.isPdfPage() }
         if (count <= 0) return
         val target = ch.fasrv.fanotes.desk.pdfPageTarget(page.toDouble(), count)
         pdfThumbPage.value = target
@@ -3274,7 +3277,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val generation = ++backdropGeneration
         backdropJob?.cancel()
         backdropJob = null
-        backdrop.value.forEach { it.bitmap?.recycle() }
+        releaseBackdrop(backdrop.value)
         backdrop.value = emptyList()
         refreshPdfOutline(note)
         // A PDF note's sheet keeps the size that places its pages (see InkSession.fixedSheet).
@@ -3315,78 +3318,99 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         firstShown.await()
     }
 
+    /**
+     * Opens the note PDF for on-demand page rendering ([PdfPageStore]): reads every page's size (the layout of the
+     * ink needs them all), places the pages, draws the first one at screen width and shows the note. The other pages
+     * are drawn by the store when a view scrolls near them, and dropped again when far away, so neither the time to
+     * open nor the memory grows with the page count, and every page of a long PDF shows (not only the first 40).
+     */
     private suspend fun streamPdf(note: OpenNote, generation: Int, onFirstShown: () -> Unit) {
-        val built = ArrayList<BackdropSlice>()
-        var published = 0
+        var store: PdfPageStore? = null
+        var shown = false
         try {
             withContext(Dispatchers.Default) {
                 val bytes = graph.vault.read(note.path) ?: return@withContext
                 val file = File.createTempFile("fanotes-pdf", ".pdf")
+                var kept = false
                 try {
                     file.writeBytes(bytes)
-                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-                        try {
-                            openNotePdf(descriptor).use { renderer ->
-                                pdfNeedsPassword.value = false
-                                pdfPasswordRejected.value = false
-                                // Every page is laid out where the desktop shows it, so ink on any page stays on its page;
-                                // bitmaps are drawn for the first pages only (each stays in memory).
-                                val rendered = readRenderedPdfPages(renderer, bytes)
-                                val sideExists = graph.vault.read(pdfSideCompanionPath(note.path)) != null
-                                var setup = ch.fasrv.fanotes.ink.preparePdfNoteInk(note.document, note.payload, rendered, sideExists, isoNow())
-                                val bitmaps = ArrayList<Bitmap?>()
-                                val drawCount = rendered.size.coerceAtMost(ch.fasrv.fanotes.desk.PDF_NOTE_PAGE_CAP)
-                                var outOfMemory = false
-                                for (index in 0 until drawCount) {
-                                    ensureActive()
-                                    // Every page stays in memory (~8 MB each): a long PDF on a small heap shows the
-                                    // pages that fit instead of taking the app down.
-                                    val bitmap = renderer.openPage(index).use { page -> renderPdfPageInFrame(page, 1200, setup.turns[index]) }
-                                    if (bitmap == null) {
-                                        outOfMemory = true
-                                        break
-                                    }
-                                    bitmaps += bitmap
-                                    built += BackdropSlice(0f, 0f, 0f, bitmap)
-                                    if (!ch.fasrv.fanotes.desk.pdfBackdropPublishDue(index + 1, drawCount)) continue
-                                    val drawn = bitmaps.toList()
-                                    val current = withContext(Dispatchers.Main) {
-                                        if (generation != backdropGeneration) return@withContext false
-                                        if (published == 0) setup = settlePdfInk(note, setup, rendered, sideExists)
-                                        backdrop.value = placePdfSlices(drawn, setup.pages)
-                                        published = drawn.size
-                                        onFirstShown()
-                                        true
-                                    }
-                                    if (!current) return@withContext
-                                }
-                                val drawn = bitmaps.toList()
-                                if (outOfMemory || published < drawn.size || drawCount == 0) {
-                                    withContext(Dispatchers.Main) {
-                                        if (generation != backdropGeneration) return@withContext
-                                        if (published == 0) setup = settlePdfInk(note, setup, rendered, sideExists)
-                                        backdrop.value = placePdfSlices(drawn, setup.pages)
-                                        published = drawn.size
-                                        onFirstShown()
-                                        if (outOfMemory) message.value = "Nicht genug Speicher für alle Seiten: Es werden die ersten ${drawn.size} von ${rendered.size} Seiten gezeigt."
-                                    }
-                                }
-                            }
+                    val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                    try {
+                        val renderer = try {
+                            openNotePdf(descriptor)
                         } catch (error: Exception) {
                             if (error is kotlinx.coroutines.CancellationException) throw error
                             if (!ch.fasrv.fanotes.desk.pdfNeedsPassword(error.javaClass.simpleName, error.message.orEmpty())) throw error
                             pdfNeedsPassword.value = true
                             pdfPasswordRejected.value = pdfPassword.isNotEmpty()
+                            return@withContext
                         }
+                        pdfNeedsPassword.value = false
+                        pdfPasswordRejected.value = false
+                        // Every page is laid out where the desktop shows it, so ink on any page stays on its page.
+                        val rendered = try {
+                            readRenderedPdfPages(renderer, bytes)
+                        } catch (error: Throwable) {
+                            renderer.close()
+                            throw error
+                        }
+                        val sideExists: Boolean
+                        var setup: ch.fasrv.fanotes.ink.PdfNoteInkSetup
+                        val opened = try {
+                            sideExists = graph.vault.read(pdfSideCompanionPath(note.path)) != null
+                            setup = ch.fasrv.fanotes.ink.preparePdfNoteInk(note.document, note.payload, rendered, sideExists, isoNow())
+                            PdfPageStore(RendererPageSource(renderer, descriptor, file, setup.turns), pdfPageAspects(setup.pages), pdfPageBudget())
+                        } catch (error: Throwable) {
+                            renderer.close()
+                            throw error
+                        }
+                        kept = true
+                        store = opened
+                        ensureActive()
+                        val current = withContext(Dispatchers.Main) {
+                            if (generation != backdropGeneration) return@withContext false
+                            setup = settlePdfInk(note, setup, rendered, sideExists)
+                            backdrop.value = placePdfSlices(emptyList(), setup.pages, opened)
+                            shown = true
+                            true
+                        }
+                        if (!current) return@withContext
+                        // The view asks for the pages it shows on its first frame; the first page is usually among
+                        // them, so it is drawn now at screen width instead of waiting for that frame.
+                        opened.warm(0, ch.fasrv.fanotes.desk.pdfRenderWidth(getApplication<Application>().resources.displayMetrics.widthPixels.toFloat()))
+                        withContext(Dispatchers.Main) { onFirstShown() }
+                    } finally {
+                        if (!kept) descriptor.close()
                     }
                 } finally {
-                    file.delete()
+                    if (!kept) file.delete()
                 }
             }
         } finally {
-            // Pages drawn but never shown (superseded, cancelled, failed) are not on any canvas.
-            for (index in published until built.size) built[index].bitmap?.recycle()
+            // A store never shown (superseded, cancelled, failed) is not on any canvas.
+            if (!shown) store?.close()
         }
+    }
+
+    /**
+     * Frees what a backdrop holds once it is replaced: worksheet bitmaps are recycled as before, a PDF's page store
+     * is closed (its bitmaps go to the GC, so a view still drawing the old list for a frame never meets a recycled one).
+     */
+    private fun releaseBackdrop(slices: List<BackdropSlice>) {
+        slices.forEach { if (it.pdf == null) it.bitmap?.recycle() }
+        slices.mapNotNullTo(HashSet()) { it.pdf }.forEach { it.close() }
+    }
+
+    override fun onCleared() {
+        releaseBackdrop(backdrop.value)
+        releaseBackdrop(splitBackdrop.value)
+        super.onCleared()
+    }
+
+    /** Bytes of page bitmaps one open PDF may keep (see [ch.fasrv.fanotes.desk.pdfCacheBudgetBytes]). */
+    private fun pdfPageBudget(): Long {
+        val activity = getApplication<Application>().getSystemService(android.app.ActivityManager::class.java)
+        return ch.fasrv.fanotes.desk.pdfCacheBudgetBytes(activity?.memoryClass ?: 128, activity?.isLowRamDevice == true)
     }
 
     /**
@@ -5157,13 +5181,14 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun refreshSplitBackdrop(note: OpenNote?) {
         splitBackdropJob?.cancel()
-        splitBackdrop.value.forEach { it.bitmap?.recycle() }
+        releaseBackdrop(splitBackdrop.value)
         splitBackdrop.value = emptyList()
         splitSession.fixedSheet = note?.kind == NoteKind.PDF
         if (note == null || note.kind != NoteKind.PDF) return
         val path = note.path
         splitBackdropJob = viewModelScope.launch {
-            val built = ArrayList<BackdropSlice>()
+            var store: PdfPageStore? = null
+            var shown = false
             var rendered: List<ch.fasrv.fanotes.ink.PdfRenderedPage> = emptyList()
             var prepared: ch.fasrv.fanotes.ink.PdfNoteInkSetup? = null
             var sideExists = false
@@ -5171,45 +5196,50 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Default) {
                     val bytes = graph.vault.read(path) ?: return@withContext
                     val file = File.createTempFile("fanotes-pdf-split", ".pdf")
+                    var kept = false
                     try {
                         file.writeBytes(bytes)
-                        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
-                            openNotePdf(descriptor).use { renderer ->
+                        val descriptor = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+                        try {
+                            val renderer = openNotePdf(descriptor)
+                            try {
                                 rendered = readRenderedPdfPages(renderer, bytes)
                                 sideExists = graph.vault.read(pdfSideCompanionPath(path)) != null
-                                prepared = ch.fasrv.fanotes.ink.preparePdfNoteInk(note.document, note.payload, rendered, sideExists, isoNow())
-                                val turns = prepared!!.turns
-                                for (index in 0 until rendered.size.coerceAtMost(ch.fasrv.fanotes.desk.PDF_NOTE_PAGE_CAP)) {
-                                    ensureActive()
-                                    // The second pane is narrower than the main one: a smaller bitmap keeps memory low.
-                                    val bitmap = renderer.openPage(index).use { page -> renderPdfPageInFrame(page, 900, turns[index]) } ?: break
-                                    built += BackdropSlice(0f, 0f, 0f, bitmap)
-                                }
+                                val setup = ch.fasrv.fanotes.ink.preparePdfNoteInk(note.document, note.payload, rendered, sideExists, isoNow())
+                                prepared = setup
+                                // Pages are drawn on demand at the second pane's own width (see PdfPageStore).
+                                store = PdfPageStore(RendererPageSource(renderer, descriptor, file, setup.turns), pdfPageAspects(setup.pages), pdfPageBudget() / 2)
+                                kept = true
+                            } catch (error: Throwable) {
+                                renderer.close()
+                                throw error
                             }
+                        } finally {
+                            if (!kept) descriptor.close()
                         }
                     } finally {
-                        file.delete()
+                        if (!kept) file.delete()
                     }
                 }
-                if (splitPath.value != path) {
-                    built.forEach { it.bitmap?.recycle() }
-                    return@launch
-                }
+                if (splitPath.value != path) return@launch
                 // Same frame as the main pane (see settlePdfInk); the second pane records no frame marker of its own.
                 var setup = prepared
                 if (setup != null && splitSession.document !== note.document) {
                     setup = ch.fasrv.fanotes.ink.preparePdfNoteInk(splitSession.document, note.payload, rendered, sideExists, isoNow())
                 }
                 if (setup != null && setup.document !== splitSession.document) splitSession.replace(setup.document)
-                splitBackdrop.value = placePdfSlices(built.map { it.bitmap }, setup?.pages.orEmpty())
+                splitBackdrop.value = placePdfSlices(emptyList(), setup?.pages.orEmpty(), store)
+                shown = true
             } catch (error: Exception) {
-                built.forEach { it.bitmap?.recycle() }
                 if (error is kotlinx.coroutines.CancellationException) throw error
                 message.value = if (ch.fasrv.fanotes.desk.pdfNeedsPassword(error.javaClass.simpleName, error.message.orEmpty())) {
                     "Dieses PDF ist passwortgeschützt. Öffne es im Hauptfenster."
                 } else {
                     ch.fasrv.fanotes.desk.userVisibleFailure(error, "Die Notiz konnte nicht geöffnet werden.")
                 }
+            } finally {
+                // A store never shown (another note, cancelled, failed) is not on any canvas.
+                if (!shown) store?.close()
             }
         }
     }

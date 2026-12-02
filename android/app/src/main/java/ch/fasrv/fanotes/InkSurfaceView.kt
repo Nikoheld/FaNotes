@@ -1855,7 +1855,9 @@ class InkSurfaceView @JvmOverloads constructor(
         }
         val scale = pixelsPerPageUnit()
         val nextCache = ch.fasrv.fanotes.desk.nextCacheScale(cacheScale, scale)
-        if (cacheScale <= 0f || nextCache > cacheScale + 0.01f) {
+        // During a pinch the tiles are only scaled; they are drawn sharper once the fingers lift (settleZoom), not
+        // dropped and rasterized again on every frame the zoom grows.
+        if (cacheScale <= 0f || (nextCache > cacheScale + 0.01f && fingers.size < 2)) {
             val hadTiles = tiles.isNotEmpty()
             cacheScale = nextCache
             if (hadTiles && !ch.fasrv.fanotes.desk.inkMoveAllocatesFullPage) invalidateTiles()
@@ -2080,14 +2082,11 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun drawTiles(canvas: Canvas, current: InkSession, scale: Float) {
         val tile = TILE_PAGE
-        val leftPage = ((-pageLeft) / scale).toInt() - tile
-        val topPage = ((-pageTop) / scale).toInt() - tile
-        val rightPage = ((width - pageLeft) / scale).toInt() + tile
-        val bottomPage = ((height - pageTop) / scale).toInt() + tile
-        val x0 = floorTo(leftPage, tile)
-        val y0 = floorTo(topPage, tile)
-        val x1 = floorTo(rightPage, tile)
-        val y1 = floorTo(bottomPage, tile)
+        // The tiles on screen; a missing one is rasterized here, as before, so ink never pops in late.
+        val x0 = floorTo(kotlin.math.floor((-pageLeft) / scale).toInt(), tile)
+        val y0 = floorTo(kotlin.math.floor((-pageTop) / scale).toInt(), tile)
+        val x1 = floorTo(kotlin.math.floor((width - pageLeft) / scale).toInt(), tile)
+        val y1 = floorTo(kotlin.math.floor((height - pageTop) / scale).toInt(), tile)
         var y = y0
         while (y <= y1) {
             var x = x0
@@ -2104,7 +2103,87 @@ class InkSurfaceView @JvmOverloads constructor(
             }
             y += tile
         }
-        evictDistantTiles(x0, y0, x1, y1, tile)
+        // The ring around them (one tile across, a few rows up and down) is rasterized on a background thread, so
+        // scrolling finds the next rows ready instead of drawing every stroke of a new row inside a frame.
+        val px0 = x0 - tile
+        val px1 = x1 + tile
+        val py0 = y0 - tile * TILE_PREFETCH_ROWS
+        val py1 = y1 + tile * TILE_PREFETCH_ROWS
+        tileWindowTop = py0
+        tileWindowBottom = py1
+        // Nearest rows first: below the screen, then above, row by row outwards.
+        for (step in 1..TILE_PREFETCH_ROWS) {
+            for (row in intArrayOf(y1 + step * tile, y0 - step * tile)) {
+                var x = px0
+                while (x <= px1) {
+                    requestTile(current, x, row, tile)
+                    x += tile
+                }
+            }
+        }
+        var row = y0
+        while (row <= y1) {
+            requestTile(current, px0, row, tile)
+            requestTile(current, px1, row, tile)
+            row += tile
+        }
+        evictDistantTiles(px0, py0, px1, py1, tile)
+    }
+
+    /** The rows (page px) the tile cache keeps now; read by [TileRaster]'s thread to skip rows scrolled away. */
+    @Volatile private var tileWindowTop = Int.MIN_VALUE
+    @Volatile private var tileWindowBottom = Int.MAX_VALUE
+
+    /** Pending background tiles with the [tileEpoch] they were asked in. */
+    private val tilePending = HashMap<Long, Int>()
+
+    /** Raised whenever cached tiles are dropped or painted into: a background tile from before is stale. */
+    private var tileEpoch = 0
+
+    /**
+     * Rasterizes the tile at page px ([x], [y]) on [TileRaster]'s thread unless it is cached or on its way. The strokes
+     * that reach it are picked here from the cached boxes; the result is kept only if the document, the raster scale
+     * and the tiles are still what they were when it was asked for, otherwise it is dropped and asked again.
+     */
+    private fun requestTile(current: InkSession, x: Int, y: Int, tile: Int) {
+        if (ch.fasrv.fanotes.desk.inkMoveAllocatesFullPage) return
+        val key = x.toLong() shl 32 or (y.toLong() and 0xffffffffL)
+        if (tiles.containsKey(key) || tilePending[key] == tileEpoch) return
+        val document = current.document
+        val strokes = document.strokes
+        val bounds = tileBounds.table(strokes)
+        var count = 0
+        for (index in strokes.indices) if (intersectsTile(strokes[index], bounds[index], current, x, y, tile)) count += 1
+        if (count == 0) {
+            tiles[key] = null
+            return
+        }
+        val reach = IntArray(count)
+        var at = 0
+        for (index in strokes.indices) if (intersectsTile(strokes[index], bounds[index], current, x, y, tile)) reach[at++] = index
+        val epoch = tileEpoch
+        val raster = ch.fasrv.fanotes.desk.committedRasterScale(cacheScale)
+        val side = ch.fasrv.fanotes.desk.tileBitmapSide(tile, raster)
+        val smoothing = strokeSmoothing.toDouble()
+        val antiAlias = inkPaint.isAntiAlias
+        tilePending[key] = epoch
+        TileRaster.submit {
+            // A row the scroll already left is not drawn at all (fast flicks queue many rows).
+            val wanted = y >= tileWindowTop - tile && y <= tileWindowBottom + tile
+            val bitmap = if (!wanted) null
+            else TileRaster.rasterize(strokes, reach, x, y, raster, side, document.sourceWidth, document.sourceHeight, smoothing, antiAlias)
+            post {
+                if (tilePending[key] == epoch) tilePending.remove(key)
+                val fresh = epoch == tileEpoch && session?.document === document && !tiles.containsKey(key) &&
+                    ch.fasrv.fanotes.desk.committedRasterScale(cacheScale) == raster
+                if (!fresh || bitmap == null) {
+                    bitmap?.recycle()
+                } else {
+                    tiles[key] = bitmap
+                    invalidate()
+                }
+            }
+        }
     }
 
     /**
@@ -2148,6 +2227,7 @@ class InkSurfaceView @JvmOverloads constructor(
     private fun paintIntoTiles(current: InkSession, stroke: InkStroke): Boolean {
         if (ch.fasrv.fanotes.desk.inkMoveAllocatesFullPage) return false
         if (current.document.strokes.lastOrNull() !== stroke) return false
+        tileEpoch += 1
         val bounds = ch.fasrv.fanotes.desk.strokeSampleBounds(stroke) ?: return false
         val raster = ch.fasrv.fanotes.desk.committedRasterScale(cacheScale)
         val side = ch.fasrv.fanotes.desk.tileBitmapSide(TILE_PAGE, raster)
@@ -2175,14 +2255,27 @@ class InkSurfaceView @JvmOverloads constructor(
         return true
     }
 
+    private var evictedFor = 0L
+
+    /**
+     * Drops tiles a tile or more outside the window. Only when the window moved to another tile row or column:
+     * walking (and copying) every key on every frame of a scroll was garbage for nothing.
+     */
     private fun evictDistantTiles(x0: Int, y0: Int, x1: Int, y1: Int, tile: Int) {
         if (tiles.size <= MAX_TILES) return
-        val stale = tiles.keys.filter { key ->
-            val x = (key shr 32).toInt()
-            val y = (key and 0xffffffffL).toInt()
-            x < x0 - tile || x > x1 + tile || y < y0 - tile || y > y1 + tile
+        val window = (x0.toLong() * 31 + y0) * 31 * 31 + (x1.toLong() * 31 + y1) + tiles.size.toLong() * 1_000_003L
+        if (window == evictedFor) return
+        evictedFor = window
+        val iterator = tiles.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            val x = (entry.key shr 32).toInt()
+            val y = (entry.key and 0xffffffffL).toInt()
+            if (x < x0 - tile || x > x1 + tile || y < y0 - tile || y > y1 + tile) {
+                entry.value?.recycle()
+                iterator.remove()
+            }
         }
-        for (key in stale) tiles.remove(key)?.recycle()
     }
 
     /**
@@ -2191,6 +2284,7 @@ class InkSurfaceView @JvmOverloads constructor(
      * frames does not stay painted from a stale tile.
      */
     private fun dropTilesIn(bounds: DoubleArray) {
+        tileEpoch += 1
         val margin = TILE_PAGE.toDouble()
         val stale = tiles.keys.filter { key ->
             val x = (key shr 32).toInt()
@@ -2232,36 +2326,7 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     private fun drawStroke(canvas: Canvas, stroke: InkStroke, scale: Float) {
-        if (stroke.pointCount == 0) return
-        inkPaint.color = parseColor(stroke.color)
-        inkPaint.alpha = 255
-        if (drawMathFigure(canvas, inkPaint, stroke, scale, sessionWidth(), sessionHeight())) return
-        if (stroke.symbolId != null) {
-            drawArtSymbol(canvas, inkPaint, stroke, scale, sessionWidth(), sessionHeight())
-            return
-        }
-        if (stroke.brush == "spray") {
-            drawSpray(canvas, inkPaint, stroke, scale, sessionWidth(), sessionHeight())
-            return
-        }
-        if (stroke.brush == "marker") {
-            drawMarkerStroke(canvas, inkPaint, stroke, scale, sessionWidth(), sessionHeight(), strokeSmoothing.toDouble(), parseColor(stroke.color))
-            return
-        }
-        if (stroke.brush == "calligraphy") {
-            drawCalligraphyStroke(canvas, inkPaint, stroke, scale, sessionWidth(), sessionHeight(), parseColor(stroke.color))
-            return
-        }
-        drawBrushPasses(
-            canvas,
-            inkPaint,
-            stroke,
-            sessionWidth(),
-            sessionHeight(),
-            scale,
-            strokeSmoothing.toDouble(),
-            parseColor(stroke.color),
-        )
+        paintCommittedStroke(canvas, inkPaint, stroke, scale, sessionWidth(), sessionHeight(), strokeSmoothing.toDouble(), parseColor(stroke.color))
     }
 
     private fun drawSelection(canvas: Canvas, stroke: InkStroke, scale: Float) {
@@ -2369,7 +2434,16 @@ class InkSurfaceView @JvmOverloads constructor(
     }
 
     private fun drawBackdrop(canvas: Canvas, scale: Float, placements: List<ch.fasrv.fanotes.desk.WorksheetPlacement>) {
+        val store = backdrop.firstOrNull()?.pdf
+        if (store == null && pdfStoreShown != null) {
+            pdfStoreShown?.release(this)
+            pdfStoreShown = null
+        }
         if (placements.isEmpty()) {
+            if (store != null) {
+                drawPdfPages(canvas, scale, store)
+                return
+            }
             for (slice in backdrop) {
                 val top = pageTop + slice.topPagePx * scale
                 val destHeight = slice.heightPagePx * scale
@@ -2379,7 +2453,10 @@ class InkSurfaceView @JvmOverloads constructor(
                 val bitmap = slice.bitmap
                 // A page past the rendered ones still has its place (and its ink): a blank sheet stands in for it.
                 if (bitmap == null) canvas.drawRect(left, top, left + destWidth, top + destHeight, cardFill)
-                else canvas.drawBitmap(bitmap, null, android.graphics.RectF(left, top, left + destWidth, top + destHeight), tilePaint)
+                else {
+                    backdropDest.set(left, top, left + destWidth, top + destHeight)
+                    canvas.drawBitmap(bitmap, null, backdropDest, tilePaint)
+                }
             }
             return
         }
@@ -2402,8 +2479,65 @@ class InkSurfaceView @JvmOverloads constructor(
         }
     }
 
+    private val backdropDest = RectF()
+    private var pdfPageTops = DoubleArray(0)
+    private var pdfPageHeights = DoubleArray(0)
+    private var pdfPagesOf: List<BackdropSlice>? = null
+    private var pdfStoreShown: PdfPageStore? = null
+    private var pdfWantWidth = 0
+    private val pdfPagesReady: () -> Unit = { postInvalidateOnAnimation() }
+
+    /**
+     * The pages of an on-demand PDF ([PdfPageStore]): only the pages on screen are touched (a binary search over the
+     * page boxes, no walk over a 300-page list per frame), each drawn from the sharpest bitmap the store holds, a
+     * white sheet until the first one arrives. The store is told which pages are on screen and which come next, and
+     * at what width; during a pinch the width stays what it was, so zooming only scales the bitmaps already drawn
+     * and the sharp pages are drawn once the fingers lift.
+     */
+    private fun drawPdfPages(canvas: Canvas, scale: Float, store: PdfPageStore) {
+        if (pdfPagesOf !== backdrop) {
+            pdfPagesOf = backdrop
+            pdfPageTops = DoubleArray(backdrop.size) { backdrop[it].topPagePx.toDouble() }
+            pdfPageHeights = DoubleArray(backdrop.size) { backdrop[it].heightPagePx.toDouble() }
+        }
+        if (pdfStoreShown !== store) {
+            pdfStoreShown?.release(this)
+            pdfStoreShown = store
+        }
+        val safeScale = scale.coerceAtLeast(0.0001f)
+        // A turned sheet shows a band around the view's centre as tall as the view's diagonal.
+        val reach = if (rotation != 0f) hypot(width.toFloat(), height.toFloat()) else height.toFloat()
+        val centre = height / 2f
+        val bandTop = ((centre - reach / 2f - pageTop) / safeScale).toDouble()
+        val bandBottom = ((centre + reach / 2f - pageTop) / safeScale).toDouble()
+        val band = bandBottom - bandTop
+        val visible = ch.fasrv.fanotes.desk.pdfPagesIn(pdfPageTops, pdfPageHeights, bandTop, bandBottom)
+        for (index in visible) {
+            val slice = backdrop[index]
+            val top = pageTop + slice.topPagePx * scale
+            val left = pageLeft + slice.leftPagePx * scale
+            backdropDest.set(left, top, left + slice.widthPagePx * scale, top + slice.heightPagePx * scale)
+            val bitmap = store.bitmap(slice.page - 1)
+            if (bitmap == null) canvas.drawRect(backdropDest, cardFill)
+            else canvas.drawBitmap(bitmap, null, backdropDest, tilePaint)
+        }
+        val pinching = fingers.size >= 2
+        val shownWidth = (visible.maxOfOrNull { backdrop[it].widthPagePx } ?: backdrop.firstOrNull()?.widthPagePx ?: 0f) * scale
+        if (!pinching || pdfWantWidth == 0) pdfWantWidth = ch.fasrv.fanotes.desk.pdfRenderWidth(shownWidth)
+        val prefetch = ch.fasrv.fanotes.desk.pdfPagesIn(
+            pdfPageTops, pdfPageHeights,
+            bandTop - band * ch.fasrv.fanotes.desk.PDF_PREFETCH_SCREENS, bandBottom + band * ch.fasrv.fanotes.desk.PDF_PREFETCH_SCREENS,
+        )
+        val keep = ch.fasrv.fanotes.desk.pdfPagesIn(
+            pdfPageTops, pdfPageHeights,
+            bandTop - band * ch.fasrv.fanotes.desk.PDF_KEEP_SCREENS, bandBottom + band * ch.fasrv.fanotes.desk.PDF_KEEP_SCREENS,
+        )
+        store.want(this, ch.fasrv.fanotes.desk.PdfPageWant(visible, prefetch, keep, pdfWantWidth), pdfPagesReady)
+    }
+
     private fun invalidateTiles(stroke: InkStroke? = null) {
         if (ch.fasrv.fanotes.desk.inkMoveAllocatesFullPage) return
+        tileEpoch += 1
         if (stroke == null) {
             tiles.values.forEach { it?.recycle() }
             tiles.clear()
@@ -2619,6 +2753,11 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun floorTo(value: Int, tile: Int): Int = Math.floorDiv(value, tile) * tile
 
+    private var frameTopsOf: List<ch.fasrv.fanotes.desk.PageFrame>? = null
+    private var frameTops = DoubleArray(0)
+    private var frameHeights = DoubleArray(0)
+    private var frameHeightsPositive = true
+
     private fun publishCamera() {
         onCamera(pageLeft, pageTop, pixelsPerPageUnit())
         pdfText.cameraMoved()
@@ -2626,7 +2765,16 @@ class InkSurfaceView @JvmOverloads constructor(
         if (pageFrames.isEmpty()) return
         val scale = pixelsPerPageUnit().toDouble().coerceAtLeast(0.0001)
         val center = (height / 2.0 - pageTop) / scale
-        val page = ch.fasrv.fanotes.desk.pdfPageAt(center, pageFrames.map { it.top to it.height })
+        val frames = pageFrames
+        if (frameTopsOf !== frames) {
+            frameTopsOf = frames
+            frameTops = DoubleArray(frames.size) { frames[it].top }
+            frameHeights = DoubleArray(frames.size) { frames[it].height }
+            frameHeightsPositive = frameHeights.all { it > 0.0 }
+        }
+        // Every move event of a scroll asks: a binary search, no list of pairs per event.
+        val page = if (frameHeightsPositive) ch.fasrv.fanotes.desk.pdfPageAt(center, frameTops, frameHeights)
+        else ch.fasrv.fanotes.desk.pdfPageAt(center, frames.map { it.top to it.height })
         if (page != reportedPdfPage) {
             reportedPdfPage = page
             onPdfPage(page)
@@ -3119,6 +3267,8 @@ class InkSurfaceView @JvmOverloads constructor(
         liveLayers.clear()
         textBoxes.clear()
         pdfText.release()
+        pdfStoreShown?.release(this)
+        pdfStoreShown = null
         super.onDetachedFromWindow()
     }
 
@@ -3600,6 +3750,8 @@ class InkSurfaceView @JvmOverloads constructor(
         const val TILE_PAGE = 192
         val NO_SHAPE_SNAP_BRUSHES = setOf("marker", "highlighter", "watercolor", "spray", "paintbrush")
         const val MAX_TILES = 36
+        /** Rows of ink tiles rasterized ahead above and below the screen, on [TileRaster]'s thread. */
+        const val TILE_PREFETCH_ROWS = 3
         const val MIN_CACHE_SCALE = 0.5f
         const val MAX_CACHE_SCALE = 1.75f
         const val TEXT_PAD_X = 72f
@@ -3702,4 +3854,6 @@ data class BackdropSlice(
     val storedAspect: Double? = null,
     /** Where a PDF page starts horizontally on the sheet: the desktop centres its page column. */
     val leftPagePx: Float = 0f,
+    /** The open PDF this page is drawn from on demand (page [page] - 1); null for a worksheet or a drawn bitmap. */
+    val pdf: PdfPageStore? = null,
 )

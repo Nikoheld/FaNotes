@@ -115,9 +115,15 @@ fun writeNotePdf(
                 ((slice.sourceTop + slice.sourceHeight) * scale).toFloat(),
             )
             canvas.drawRect(0f, 0f, pageWidth, pageHeight, paper)
-            if (placements.isEmpty()) backdrops.forEach { backdrop -> drawBackdrop(canvas, backdrop, scale) }
+            // PDF pages drawn on demand for this sheet only (never the whole PDF per sheet); released after finishPage.
+            val drawnCopies = ArrayList<Bitmap>()
+            if (placements.isEmpty()) backdrops.forEach { backdrop ->
+                val top = backdrop.topPagePx.toDouble()
+                if (top > slice.sourceTop + slice.sourceHeight || top + backdrop.heightPagePx < slice.sourceTop) return@forEach
+                drawBackdrop(canvas, backdrop, scale, drawnCopies)
+            }
             else drawWorksheetColumn(canvas, backdrops, placements, scale)
-            if (backdrops.none { it.bitmap != null }) {
+            if (backdrops.none { it.bitmap != null || it.pdf != null }) {
                 drawRuling(canvas, document.paperStyle, pageWidth, (sourceHeight * scale).toFloat(), scale, ruling)
             }
             drawMarkdown(canvas, markdown, scale, text, document.originX, document.originY, fontSizePx, lineHeight, contentWidthPx, showLineNumbers)
@@ -182,6 +188,7 @@ fun writeNotePdf(
             }
             canvas.restore()
             pdf.finishPage(page)
+            drawnCopies.forEach { it.recycle() }
         }
         pdf.writeTo(output)
     } finally {
@@ -244,8 +251,13 @@ private fun drawWorksheetColumn(
     }
 }
 
-private fun drawBackdrop(canvas: Canvas, slice: BackdropSlice, scale: Float) {
-    val bitmap: Bitmap = slice.bitmap ?: return
+/** Width a PDF page is drawn at for the export, as the pages were drawn before they were drawn on demand. */
+private const val EXPORT_PDF_PAGE_WIDTH = 1200
+
+private fun drawBackdrop(canvas: Canvas, slice: BackdropSlice, scale: Float, copies: MutableList<Bitmap>) {
+    val bitmap: Bitmap = slice.bitmap
+        ?: slice.pdf?.renderCopy(slice.page - 1, EXPORT_PDF_PAGE_WIDTH)?.also { copies += it }
+        ?: return
     if (bitmap.isRecycled) return
     val dest = RectF(
         slice.leftPagePx * scale,
