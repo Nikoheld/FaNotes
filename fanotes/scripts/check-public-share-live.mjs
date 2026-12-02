@@ -29,6 +29,8 @@ Object.assign(process.env, {
   FANOTES_SHARE_LIVE_MATERIALIZE_MS: '80',
   FANOTES_SHARE_LIVE_MATERIALIZE_MAX_MS: '300',
   FANOTES_SHARE_LIVE_WAIT_MS: '4000',
+  // Strict owner keys: a share without one cannot be ended by a link holder (the server default allows it during the rollout).
+  FANOTES_SHARE_KEYLESS_WRITES: '0',
 })
 // A slow disk: the server appends every accepted update to its log before it announces it. Polls answered in
 // that window used to say "seq N" without update N, and the device skipped the update for good (the flaky
