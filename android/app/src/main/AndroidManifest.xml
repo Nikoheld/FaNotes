@@ -7,6 +7,9 @@
     <!-- Calendar and homework reminders: exact alarms when the user allows them, inexact otherwise. -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- WorkManager's manifest adds these for its foreground-service support, which FaNotes does not use. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" tools:node="remove" />
 
     <application
         android:name=".FaNotesApplication"
