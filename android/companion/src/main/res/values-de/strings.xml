@@ -1724,6 +1724,12 @@
     <string name="ink_thin">Fein</string>
     <string name="ink_medium">Mittel</string>
     <string name="ink_thick">Breit</string>
+    <string name="more_options">Weitere Optionen</string>
+    <string name="stroke_width">Strichstärke</string>
+    <string name="more_colours">Weitere Farben</string>
+    <string name="reset_zoom">Zoom zurücksetzen</string>
+    <string name="fmt_group_text">Text</string>
+    <string name="fmt_group_insert">Einfügen</string>
     <string name="ink_width">Strichbreite</string>
     <string name="pdf_draw">Auf dem PDF schreiben</string>
     <string name="pdf_read">Zurück zum Lesen</string>

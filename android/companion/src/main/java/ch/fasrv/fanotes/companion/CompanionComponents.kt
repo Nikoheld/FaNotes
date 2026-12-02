@@ -48,6 +48,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
@@ -332,9 +333,11 @@ fun SegmentedTabs(options: List<Pair<String, String>>, selected: String, onSelec
         options.forEach { (id, label) ->
             val chosen = id == selected
             val container by animateColorAsState(if (chosen) scheme.surface else Color.Transparent, motion.spec(motion.short), label = "segment")
+            // Segmented control of the unified toolbar design: the selected segment is a raised surface with a small shadow and
+            // accent text; there is no check icon.
             Box(Modifier.weight(1f).heightIn(min = 48.dp).selectable(chosen, onClick = { onSelect(id) }, role = Role.Tab).padding(vertical = 4.dp, horizontal = 2.dp)
-                .background(container, CircleShape), contentAlignment = Alignment.Center) {
-                Text(label, style = MaterialTheme.typography.labelLarge, color = if (chosen) scheme.onSurface else scheme.onSurfaceVariant,
+                .shadow(if (chosen) 1.dp else 0.dp, CircleShape, clip = false).background(container, CircleShape), contentAlignment = Alignment.Center) {
+                Text(label, style = MaterialTheme.typography.labelLarge, color = if (chosen) scheme.primary else scheme.onSurfaceVariant,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp))
             }
         }
