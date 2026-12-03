@@ -23,7 +23,6 @@ import {
   ListChecks,
   ListCollapse,
   ListTree,
-  Move,
   Brush,
   Diameter,
   Paintbrush,
@@ -157,7 +156,7 @@ const logInkRecognitionDiagnostics = (result: InkRecognitionResult) => {
 import { cycleInkColor, stepPenWidth } from '../lib/penShortcuts'
 import { uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
-import { appendLoopPoint, applyLasso, lassoSelectionAfter, loopIsDrawable, strokesInsideLasso, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
+import { appendLoopPoint, loopIsDrawable, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
 import { MarginTranscript } from './MarginTranscript'
 import { addPersonalWord } from '../lib/spellingSuggest'
 import { replaceTranscriptWord } from '../lib/marginTranscript'
@@ -187,7 +186,7 @@ import {
 } from '../lib/inkNotice'
 import { BUG_REPORT_PEN_SAMPLE_MS, buildPenDiagnosticEvent, diagnosticLog } from '../lib/bugReport'
 import { recordPenLatency } from '../lib/diagnosticsClient'
-import { boundsOfInkIndexes, copyInkSelection, INK_SELECT_CORNERS, inkEditUndoSnapshot, moveInkSelection, stretchInkRect, stretchInkSelection, type InkSelectCorner } from '../lib/inkSelect'
+import { boundsOfInkIndexes, copyInkSelection, INK_SELECT_HANDLES, inkEditUndoSnapshot, inkSelectHandleCursor, isInkSelectHandle, moveInkSelection, resizeInkRect, resizeInkSelection, type InkSelectHandle, type InkSelectResize } from '../lib/inkSelect'
 import { bumpInkGeometryEpoch, strokePointBounds } from '../lib/strokeBounds'
 import {
   measurePdfSheetFrame,
@@ -220,6 +219,8 @@ import {
 import { bitmapPatchesTouch, clearMarkerCoverageRect, createMarkerCoverage, decideCommittedEraseHole, drawInkStroke as paintInkStroke, eraseInkKeepingNoteText, FILL_BRUSH, inkBudgetSliceClearsBitmap, inkStrokeIsTranslucent, inkStrokeNeedsMarkerCoverage, inkStrokePaintMargin, shiftMarkerCoverage, strokeBitmapPatch, unionBitmapPatch, type BitmapPatch, type InkPaintOptions, type MarkerCoverage } from '../lib/inkStrokePaint'
 import { paperNoteTextOf } from '../lib/noteTextStay'
 import { liveTranslucentCanGrow, paintGrowingTranslucentStroke, type LiveTranslucentSession } from '../lib/liveTranslucentInk'
+import { PointCanvasPanel } from './PointCanvasPanel'
+import { emptyPointDrawing, pointDrawingIsEmpty, pointDrawingPolylines, reshapePointDrawing, tapDot, undoDot, type GridDot, type PointDrawing, type PointGridKind, type PointPenState } from '../lib/pointCanvas'
 import { MATH_FIGURES, FIGURE_LINE_MAX, FIGURE_LINE_MIN, FIGURE_LINE_STEP, clampFigureLineWidth, clampFigureParams, defaultFigureParams, figureLineWidthForSize, isMathFigureId, mathFigurePaths, type MathFigureGroup, type MathFigureId, type MathFigureParam } from '../lib/mathFigures'
 import {
   DEFAULT_GRAPH_EXPRESSION,
@@ -434,6 +435,7 @@ import {
   setParallelMode,
   snapAngle,
   snapToDraftingTools,
+  strokeRunsAlongDraftingTool,
   snapToThroughPoints,
   stepParallelPose,
   type SheetPoint,
@@ -507,6 +509,7 @@ const loadRecognitionModule = async () => {
 
 const SOURCE_WIDTH = PAGE_START_WIDTH
 const SOURCE_HEIGHT = 1273
+const LASSO_TITLE = 'Lasso (L): Handschrift einkreisen, dann ziehen zum Verschieben · an den Griffen größer, kleiner oder gespiegelt ziehen · Pfeiltasten schieben, D dupliziert, R färbt, Entf löscht'
 const MAX_SOURCE_HEIGHT = WRITE_CAP_HEIGHT
 const MAX_SOURCE_WIDTH = WRITE_CAP_WIDTH
 const WRITE_SLACK_HEIGHT = WRITE_MARGIN_Y
@@ -2068,7 +2071,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [figureSize, setFigureSize] = useState(initialToolMemory.figureSize)
   const [figureRotation, setFigureRotation] = useState(initialToolMemory.figureRotation)
   const [figureLineWidth, setFigureLineWidth] = useState(initialToolMemory.figureLineWidth)
-  const [figureGroup, setFigureGroup] = useState<MathFigureGroup>(initialToolMemory.figureGroup)
+  const [figureGroup, setFigureGroup] = useState<MathFigureGroup | 'points'>(initialToolMemory.figureGroup)
+  // "Punkte" tab of the figure library: dots tapped on a grid, placed on the page as ink lines.
+  const [pointDrawing, setPointDrawing] = useState<PointDrawing>(() => emptyPointDrawing())
+  const [pointPen, setPointPen] = useState<PointPenState>({ lifted: true })
+  const pointDrawingRef = useRef(pointDrawing)
+  pointDrawingRef.current = pointDrawing
   const [graphPanelOpen, setGraphPanelOpen] = useState(false)
   const [graphExpression, setGraphExpression] = useState(DEFAULT_GRAPH_EXPRESSION)
   const [graphXMin, setGraphXMin] = useState(DEFAULT_GRAPH_X_MIN)
@@ -2128,12 +2136,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [textToHandwritingOpen, setTextToHandwritingOpen] = useState(false)
   const [mathSolverEnabled, setMathSolverEnabled] = useState(false)
   const [marginTranscript, setMarginTranscript] = useState('')
-  const [lassoOn, setLassoOn] = useState(false)
   /** What the E key returns to when it toggles the eraser off. */
   const eraserReturnRef = useRef<'writing' | 'drawing'>('writing')
-  const [lassoPoints, setLassoPoints] = useState<LassoPoint[]>([])
-  const [lassoIndexes, setLassoIndexes] = useState<number[]>([])
-  const lassoDragRef = useRef(false)
   const [mathSolverSelection, setMathSolverSelection] = useState<MathSolverSelection | null>(null)
   const [mathSolverInput, setMathSolverInput] = useState('')
   const [mathSolverVariable, setMathSolverVariable] = useState('')
@@ -2144,8 +2148,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [selectionMode, setSelectionMode] = useState(false)
   // A tap mode only lives on the plain pen: any other tool, the lasso, a stamp or a panel ends it.
   useEffect(() => {
-    if (tapTool && (tool !== 'pen' || lassoOn || selectionMode || artSymbolId || figureLibraryOpen || graphPanelOpen)) setTapTool(null)
-  }, [artSymbolId, figureLibraryOpen, graphPanelOpen, lassoOn, selectionMode, tapTool, tool])
+    if (tapTool && (tool !== 'pen' || selectionMode || artSymbolId || figureLibraryOpen || graphPanelOpen)) setTapTool(null)
+  }, [artSymbolId, figureLibraryOpen, graphPanelOpen, selectionMode, tapTool, tool])
   useEffect(() => {
     if (tapTool === 'midpoint') return
     midpointARef.current = null
@@ -2288,10 +2292,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     startY: number
     origin: SelectionRect
     committed: boolean
-    /** Stretching only: the dragged corner, the ink as the drag found it, and the box still to be applied. */
-    corner: InkSelectCorner
+    /** Resizing only: the dragged grip, the ink as the drag found it, and the resize still to be applied. */
+    handle: InkSelectHandle
     base: InkStroke[]
-    target: SelectionRect | null
+    target: InkSelectResize | null
   } | null>(null)
   const selectionOriginRef = useRef<InkStroke[] | null>(null)
   const nudgeBurstRef = useRef(false)
@@ -5563,12 +5567,28 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const readShapeSnapProfile = useCallback(() => shapeSnapProfile(settings.shapeSnapSensitivity ?? 50), [settings.shapeSnapSensitivity])
 
+  /**
+   * A stroke the pen drew on a ruler, set square or compass is a construction:
+   * it is already exact and must never be swapped for a recognized figure.
+   * The magnet lock covers the usual case; the distance check covers drawing
+   * along the edge with the magnet off.
+   */
+  const strokeUsesDraftingTool = useCallback((points: ReadonlyArray<{ x: number; y: number }>) => {
+    if (draftingLockRef.current) return true
+    const guides: DraftingToolState[] = []
+    if (rulerPoseRef.current) guides.push({ kind: 'ruler', pose: rulerPoseRef.current })
+    if (setSquarePoseRef.current) guides.push({ kind: 'setSquare', pose: setSquarePoseRef.current })
+    if (!guides.length) return false
+    return strokeRunsAlongDraftingTool(points, guides, sourceWidthRef.current, sourceHeightRef.current)
+  }, [])
+
   /** Snap only a confidently recognized figure after a deliberate still hold. */
   const trySnapActiveShape = useCallback(() => {
     if (gestureToolRef.current !== 'pen' || selectionStartRef.current) return false
     const stroke = activeStrokeRef.current
     const profile = readShapeSnapProfile()
     if (!inkStrokeAllowsShapeSnap(stroke) || stroke.points.length < profile.minPoints) return false
+    if (strokeUsesDraftingTool(stroke.points)) return false
     const snapped = snapStrokeToShape(stroke, sourceWidth, sourceHeight, settings.shapeSnapSensitivity ?? 50)
     if (!snapped || snapped.confidence < profile.minConfidence) return false
     activeStrokeRef.current = {
@@ -5583,7 +5603,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     gestureChangedRef.current = true
     scheduleRedraw()
     return true
-  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, sourceHeight, sourceWidth])
+  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, sourceHeight, sourceWidth, strokeUsesDraftingTool])
 
   const onShapeDwellElapsed = useCallback(() => {
     shapeDwellTimerRef.current = null
@@ -5603,10 +5623,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const stroke = activeStrokeRef.current
     const profile = readShapeSnapProfile()
     if (!inkStrokeAllowsShapeSnap(stroke) || stroke.points.length < profile.minPoints) return
+    if (strokeUsesDraftingTool(stroke.points)) return
     if (shapeDwellTimerRef.current === null) {
       shapeDwellTimerRef.current = window.setTimeout(onShapeDwellElapsed, profile.dwellMs)
     }
-  }, [onShapeDwellElapsed, readShapeSnapProfile])
+  }, [onShapeDwellElapsed, readShapeSnapProfile, strokeUsesDraftingTool])
 
   const paintActiveStrokeNow = useCallback((predicted: PointerEvent[] = []) => {
     const canvas = canvasRef.current
@@ -6639,6 +6660,54 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inline, inputActive, markPenContact, tool])
 
+  /** Puts the point-canvas drawing on the page as plain ink lines centred on `center` (0–1 page coordinates). */
+  const placePointDrawingAt = useCallback((center: StrokePoint) => {
+    const drawing = pointDrawingRef.current
+    if (pointDrawingIsEmpty(drawing) || !(sourceWidth > 0) || !(sourceHeight > 0)) return false
+    const polylines = pointDrawingPolylines(drawing, { x: center.x * sourceWidth, y: center.y * sourceHeight }, figureSize)
+    if (!polylines.length) return false
+    const drawingInk = inkMode === 'drawing'
+    const seed = Math.max(1, Math.round((performance.now() * 1_000) % 2_147_483_647))
+    const strokes: InkStroke[] = polylines.map((line, index) => ({
+      points: line.map((point, step) => ({
+        x: point.x / sourceWidth,
+        y: point.y / sourceHeight,
+        t: center.t + step,
+        pressure: 0.5,
+        tiltX: 0,
+        tiltY: 0,
+        pointerType: center.pointerType || 'mouse',
+      })),
+      baseWidth: drawingInk ? artWidth : penWidth,
+      pressureEnabled: false,
+      color: drawingInk ? inkColorForBrush(artBrush, penColor, artColor) : penColor,
+      purpose: 'art',
+      brush: 'fineliner',
+      colorEffect: drawingInk ? artEffect : 'solid',
+      opacity: drawingInk ? artOpacity : 1,
+      textureSeed: seed + index,
+    }))
+    const snapshot = snapshotStrokes(strokesRef.current)
+    clearRecognitionScope()
+    closeMathSolverSelection()
+    closeMathCorrectionSession()
+    for (const stroke of strokes) {
+      strokesRef.current.push(stroke)
+      commitStrokeToCanvas(stroke)
+    }
+    undoRef.current.push(snapshot)
+    if (undoRef.current.length > 80) undoRef.current.shift()
+    redoRef.current = []
+    setTokens([])
+    setCorrection('')
+    setAutomaticResult(null)
+    bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
+    setDirty(true)
+    updateHistoryState()
+    scheduleRedraw()
+    return true
+  }, [artBrush, artColor, artEffect, artOpacity, artWidth, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, figureSize, inkMode, penColor, penWidth, scheduleRedraw, setDirty, sourceHeight, sourceWidth, updateHistoryState])
+
   const handlePointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     // A packed page is still restoring strokes or painting its first slice.
     // An eraser on that partial model would delete ink the pointer never touched.
@@ -6904,6 +6973,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (stamp) scheduleRedraw()
       return
     }
+    if (firstPoint && figureLibraryOpen && figureGroup === 'points' && tool === 'pen' && !pointerEraser) {
+      // A tap on the page places the point drawing. With nothing drawn yet the tap does nothing,
+      // so a stray tap while picking dots never leaves a dot of ink behind.
+      placePointDrawingAt(firstPoint)
+      gestureChangedRef.current = false
+      activePointerRef.current = null
+      inkSessionRef.current = null
+      pointerBoundsRef.current = null
+      releasePointerCaptureSafe(event.currentTarget, event.pointerId)
+      if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
+      activePointerTargetRef.current = null
+      if (event.pointerType === 'pen' || event.pointerType === 'touch') {
+        queueMicrotask(() => releaseStuckInputFocus(boardRef.current))
+      }
+      return
+    }
     if (firstPoint && figureLibraryOpen && isMathFigureId(figureId) && tool === 'pen' && !pointerEraser) {
       const snapshot = snapshotStrokes(strokesRef.current)
       const figureStroke: InkStroke = {
@@ -7033,7 +7118,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // inputActive is a dependency: a board mounted inert (keyboard mode showing
   // saved ink) kept a handler that still saw inputActive=false after the pen
   // turned on, and every pen-down was refused until an unrelated grow rebuilt it.
-  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStrokeToCanvas, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, syncInkWindow, tool, updateHistoryState])
+  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStrokeToCanvas, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, syncInkWindow, tool, updateHistoryState])
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     if (dragSheetWithPointer(event.pointerId, event.clientX, event.clientY, event.buttons)) {
@@ -7993,7 +8078,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (
       activePointerRef.current === null
       && !activeStrokeRef.current
-      && !lassoDragRef.current
       && !gestureChangedRef.current
     ) return
     if (pendingSolverTapRef.current) {
@@ -8003,9 +8087,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     strokesRef.current = snapshotStrokes(beforeGestureRef.current)
     activeStrokeRef.current = null
     gestureChangedRef.current = false
-    lassoDragRef.current = false
-    setLassoPoints([])
-    setLassoIndexes([])
     selectionStartRef.current = null
     selectionLoopRef.current = null
     setSelectionLoop([])
@@ -8290,10 +8371,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreignStepsRef.current.set(redoEntry, foreignStep)
       foreignEraseRef.current?.undo(foreignStep)
     }
-    // Ends the nudge burst (the next nudge gets its own undo step) and drops the lasso selection.
+    // Ends the nudge burst (the next nudge gets its own undo step); the selection is dropped below.
     nudgeBurstRef.current = false
     window.clearTimeout(nudgeBurstTimerRef.current)
-    setLassoIndexes([])
     strokesRef.current = snapshotStrokes(previous)
     // The step changed the strokes under the selection: its indexes no longer point at the same strokes.
     selectedStrokeIndexesRef.current = []
@@ -8336,10 +8416,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       foreignStepsRef.current.set(undoEntry, foreignStep)
       foreignEraseRef.current?.redo(foreignStep)
     }
-    // Ends the nudge burst (the next nudge gets its own undo step) and drops the lasso selection.
+    // Ends the nudge burst (the next nudge gets its own undo step); the selection is dropped below.
     nudgeBurstRef.current = false
     window.clearTimeout(nudgeBurstTimerRef.current)
-    setLassoIndexes([])
     strokesRef.current = snapshotStrokes(next)
     selectedStrokeIndexesRef.current = []
     selectionOriginRef.current = null
@@ -9313,13 +9392,18 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     void recognize(mode, handwritingStrokes(strokesRef.current))
   }, [closeMathCorrectionSession, closeMathSolverSelection, mode, recognize, settings.experimentalHandwritingToText])
 
-  const commitTransformedInk = useCallback((next: InkStroke[]) => {
+  /**
+   * Shows transformed ink. `settled` marks a finished step (a key press, a drag's end): that bumps the ink
+   * revision, which starts the autosave and refreshes the export cache. Frames of a drag skip it.
+   */
+  const commitTransformedInk = useCallback((next: InkStroke[], settled = false) => {
     strokesRef.current = next
     committedCanvasDirtyRef.current = true
     scheduleRedraw()
     setDirty(true)
     updateHistoryState()
-  }, [scheduleRedraw, setDirty, updateHistoryState])
+    if (settled) bumpInkRevision()
+  }, [bumpInkRevision, scheduleRedraw, setDirty, updateHistoryState])
 
   const inkMovePendingRef = useRef({ dx: 0, dy: 0 })
   const inkMoveFrameRef = useRef<number | null>(null)
@@ -9336,8 +9420,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       const next = drag.target
       if (!next) return
       drag.target = null
-      commitTransformedInk(stretchInkSelection(strokesRef.current, drag.base, selectedStrokeIndexesRef.current, drag.origin, next))
-      setSelectionRect(next)
+      commitTransformedInk(resizeInkSelection(strokesRef.current, drag.base, selectedStrokeIndexesRef.current, next))
+      setSelectionRect(next.rect)
       return
     }
     if (dx === 0 && dy === 0) return
@@ -9345,6 +9429,21 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     drag.origin = { ...drag.origin, x: drag.origin.x + dx, y: drag.origin.y + dy }
     setSelectionRect({ ...drag.origin, x: clamp(drag.origin.x), y: clamp(drag.origin.y, 0, 8) })
   }, [commitTransformedInk])
+
+  /** Ends a move or resize drag: the box shrinks back around the ink, so the next resize starts from the real edges. */
+  const endInkDrag = useCallback((box: HTMLElement) => {
+    const drag = inkDragRef.current
+    flushInkMove()
+    inkDragRef.current = null
+    box.style.cursor = ''
+    if (drag?.committed) {
+      // The drag's frames only painted: save and re-index the finished ink once.
+      bumpInkRevision()
+      const bounds = drag.kind === 'scale' ? boundsOfInkIndexes(strokesRef.current, selectedStrokeIndexesRef.current) : null
+      if (bounds) setSelectionRect(bounds)
+    }
+    fitPageToInk()
+  }, [bumpInkRevision, fitPageToInk, flushInkMove])
 
   const beginInkEdit = useCallback(() => {
     restoreUnmovedSelection()
@@ -9354,10 +9453,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setConversionOpen(false)
     setArtPanelOpen(false)
     setGraphPanelOpen(false)
-    setLassoOn(false)
     setTapTool(null)
-    setLassoPoints([])
-    setLassoIndexes([])
     selectionLoopRef.current = null
     setSelectionLoop([])
     setTool('select')
@@ -9395,7 +9491,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     scheduleRedraw()
     setDirty(true)
     updateHistoryState()
-  }, [scheduleRedraw, setDirty, updateHistoryState])
+    bumpInkRevision()
+  }, [bumpInkRevision, scheduleRedraw, setDirty, updateHistoryState])
 
   const deleteSelectedInk = useCallback(() => {
     const indexes = new Set(selectedStrokeIndexesRef.current)
@@ -9418,10 +9515,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     scheduleRedraw()
     setDirty(true)
     updateHistoryState()
+    bumpInkRevision()
     fitPageToInk()
     // The focused button vanishes with the selection; keep keyboard shortcuts alive.
     queueMicrotask(() => boardRef.current?.focus({ preventScroll: true }))
-  }, [fitPageToInk, scheduleRedraw, setDirty, updateHistoryState])
+  }, [bumpInkRevision, fitPageToInk, scheduleRedraw, setDirty, updateHistoryState])
 
   /** Arrow keys move the selected ink by a small step (Shift: bigger); one undo step per burst of key presses. */
   const nudgeSelectedInk = useCallback((dx: number, dy: number) => {
@@ -9439,7 +9537,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     nudgeBurstRef.current = true
     window.clearTimeout(nudgeBurstTimerRef.current)
     nudgeBurstTimerRef.current = window.setTimeout(() => { nudgeBurstRef.current = false }, 700)
-    commitTransformedInk(moveInkSelection(strokesRef.current, indexes, dx, dy))
+    commitTransformedInk(moveInkSelection(strokesRef.current, indexes, dx, dy), true)
     setSelectionRect((current) => current && { ...current, x: clamp(current.x + dx), y: clamp(current.y + dy, 0, 8) })
   }, [commitTransformedInk])
 
@@ -9454,7 +9552,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     redoRef.current = []
     selectionOriginRef.current = null
     selectionMovedRef.current = true
-    commitTransformedInk(strokesRef.current.map((stroke, index) => (indexes.has(index) ? { ...stroke, color: penColor } : stroke)))
+    commitTransformedInk(strokesRef.current.map((stroke, index) => (indexes.has(index) ? { ...stroke, color: penColor } : stroke)), true)
   }, [commitTransformedInk, penColor])
 
   /** Ctrl+A in the select tool: every stroke on the page becomes the selection. */
@@ -10165,9 +10263,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setDirty(true)
   }
 
-  /** Switching away from handwriting turns the lasso off: its overlay would swallow the next tool's ink. */
-  const closeLasso = () => { setLassoOn(false); setLassoPoints([]); setLassoIndexes([]) }
-
   const activateWriting = () => {
     restoreUnmovedSelection()
     setSelectionMode(false)
@@ -10183,7 +10278,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   /** Marker tool: `brush` picks the brush to start with; omitted keeps the current one (E, quick menu). */
   const activateDrawing = (brush?: ArtBrush) => {
-    closeLasso()
     setTapTool(null)
     if (brush && artBrush !== brush) {
       const target = ART_BRUSHES.find((item) => item.id === brush)
@@ -10208,9 +10302,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
 
   const activateEraser = () => {
-    // Every entry point (toolbar, key, quick menu) remembers what E should return to; the lasso overlay would block erasing.
+    // Every entry point (toolbar, key, quick menu) remembers what E should return to.
     eraserReturnRef.current = tool === 'pen' && inkMode === 'drawing' ? 'drawing' : tool === 'eraser' ? eraserReturnRef.current : 'writing'
-    closeLasso()
     restoreUnmovedSelection()
     setSelectionMode(false)
     setSelectionRect(null)
@@ -10221,8 +10314,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setNotice(null)
   }
 
+  /** The lasso is the one ink selection: circle ink, then drag it, resize or mirror it at the eight grips. */
+  const toggleLasso = () => {
+    if (tool !== 'select') { beginInkEdit(); return }
+    if (inkMode === 'drawing') activateDrawing()
+    else activateWriting()
+  }
+
   const activateLaser = () => {
-    closeLasso()
     restoreUnmovedSelection()
     setSelectionMode(false)
     setSelectionRect(null)
@@ -10402,7 +10501,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** Füllen: a tap mode on top of the current pen or marker. From eraser, select or laser it returns to the last ink mode. */
   const activateFill = () => {
     if (tapTool === 'fill') { setTapTool(null); return }
-    closeLasso()
     restoreUnmovedSelection()
     setSelectionMode(false)
     setSelectionRect(null)
@@ -10454,11 +10552,62 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     requestAnimationFrame(() => boardRef.current?.focus({ preventScroll: true }))
   }
 
-  const showFigureGroup = (group: MathFigureGroup) => {
+  const showFigureGroup = (group: MathFigureGroup | 'points') => {
     setFigureGroup(group)
+    if (group === 'points') {
+      setArtSymbolId(null)
+      setGraphPanelOpen(false)
+      setTool('pen')
+      return
+    }
     if (MATH_FIGURES.find((figure) => figure.id === figureId)?.group === group) return
     const next = MATH_FIGURES.find((figure) => figure.group === group)
     if (next) selectMathFigure(next.id)
+  }
+
+  const tapPointDot = (dot: GridDot) => {
+    const next = tapDot(pointDrawing, pointPen, dot)
+    setPointDrawing(next.drawing)
+    setPointPen(next.pen)
+  }
+
+  const undoPointDot = () => {
+    const next = undoDot(pointDrawing)
+    setPointDrawing(next.drawing)
+    setPointPen(next.pen)
+  }
+
+  const changePointGrid = (grid: PointGridKind, cells: number) => {
+    const next = reshapePointDrawing(pointDrawing, grid, cells)
+    setPointDrawing(next)
+    if (next.paths.length !== pointDrawing.paths.length || grid !== pointDrawing.grid) setPointPen({ lifted: true })
+  }
+
+  /** "Einfügen": the middle of the part of the page that is on screen and not under the panel. */
+  const insertPointDrawingInView = () => {
+    const canvas = canvasRef.current
+    const origin = (inline ? (canvas?.closest('.unified-paper') as HTMLElement | null) ?? surfaceRef.current : null) ?? canvas
+    const rect = origin?.getBoundingClientRect()
+    if (!rect) return
+    let left = Math.max(rect.left, 0)
+    const right = Math.min(rect.right, window.innerWidth)
+    const top = Math.max(rect.top, 0)
+    const bottom = Math.min(rect.bottom, window.innerHeight)
+    const panel = document.querySelector('.lw-figure-library')?.getBoundingClientRect()
+    if (panel && panel.right > left && panel.right < right - 120 && panel.left <= left + 40) left = panel.right
+    if (right <= left || bottom <= top) return
+    const probe = {
+      clientX: (left + right) / 2,
+      clientY: (top + bottom) / 2,
+      timeStamp: performance.now(),
+      pressure: 0.5,
+      tiltX: 0,
+      tiltY: 0,
+      pointerType: 'mouse',
+      buttons: 0,
+    } as unknown as PointerEvent
+    const center = pointFromEvent(probe, true)
+    if (center) placePointDrawingAt(center)
   }
 
   const toggleFigureLibrary = () => {
@@ -10538,12 +10687,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setMergePickIds([])
       return
     }
-    if (event.key === 'Escape' && lassoOn && (lassoIndexes.length > 0 || lassoPoints.length > 0)) {
-      event.preventDefault()
-      setLassoPoints([])
-      setLassoIndexes([])
-      return
-    }
     if (event.key === 'Escape') {
       if (activePointerRef.current !== null || activeStrokeRef.current || lastCapturedPointerIdRef.current !== null) {
         event.preventDefault()
@@ -10571,16 +10714,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const typing = keyTarget instanceof HTMLElement && (keyTarget.isContentEditable || /^(TEXTAREA|SELECT)$/.test(keyTarget.tagName)
       || (keyTarget instanceof HTMLInputElement && !/^(range|color|checkbox|radio|button|submit|reset|file|image)$/.test(keyTarget.type)))
     const hasInkSelection = selectionPurpose === 'edit' && Boolean(selectionRect) && !selectionMode && selectedStrokeIndexesRef.current.length > 0
-    if (!typing && lassoOn && lassoIndexes.length > 0 && !event.altKey && !(event.ctrlKey || event.metaKey)) {
-      const lassoStep = event.shiftKey ? 0.02 : 0.004
-      const lassoArrows: Record<string, [number, number]> = { ArrowLeft: [-lassoStep, 0], ArrowRight: [lassoStep, 0], ArrowUp: [0, -lassoStep], ArrowDown: [0, lassoStep] }
-      const lassoArrow = lassoArrows[event.key]
-      if (lassoArrow) {
-        event.preventDefault()
-        commitLasso('move', { dx: lassoArrow[0], dy: lassoArrow[1] })
-        return
-      }
-    }
     if (!typing && hasInkSelection && !event.altKey) {
       const step = event.shiftKey ? 0.02 : 0.004
       const arrows: Record<string, [number, number]> = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }
@@ -10611,15 +10744,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         else activateEraser()
         return
       }
-      if (toolKey === 'l' && inkMode === 'writing' && tool !== 'eraser' && handwritingCount > 0) {
-        event.preventDefault()
-        setLassoOn((value) => !value)
-        setLassoPoints([])
-        setLassoIndexes([])
-        return
-      }
-      if (lassoOn && lassoIndexes.length > 0 && toolKey === 'd') { event.preventDefault(); commitLasso('copy'); return }
-      if (lassoOn && lassoIndexes.length > 0 && toolKey === 'r') { event.preventDefault(); commitLasso('recolor'); return }
+      // L (lasso) and V (the old "Verschieben" key) pick the one selection tool; L again goes back to the pen.
+      if (toolKey === 'l') { event.preventDefault(); toggleLasso(); return }
       if (!hasInkSelection && tool === 'pen' && inkMode === 'writing' && (toolKey === 'c' || toolKey === 'x')) {
         event.preventDefault()
         choosePenColor(cycleInkColor(colorChoices, penColor, toolKey === 'c' ? 1 : -1))
@@ -10639,7 +10765,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         const marker = ART_BRUSHES.find((brush) => brush.id === 'marker')
         if (marker) { event.preventDefault(); activateDrawing(MARKER_BRUSH); return }
       }
-      if (lassoOn && lassoIndexes.length > 0 && (event.key === 'Delete' || event.key === 'Backspace')) { event.preventDefault(); commitLasso('delete'); return }
       const widthPreset = tool === 'pen' && inkMode === 'writing' ? PEN_WIDTH_PRESETS[toolKey] : undefined
       if (widthPreset) {
         event.preventDefault()
@@ -10647,12 +10772,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         onSettingsChange?.({ penWidth: widthPreset })
         return
       }
-    }
-    if (!typing && lassoOn && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a') {
-      event.preventDefault()
-      setLassoPoints([])
-      setLassoIndexes(strokesRef.current.flatMap((stroke, index) => (stroke.purpose === 'handwriting' ? [index] : [])))
-      return
     }
     if (!typing && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a' && tool === 'select') {
       event.preventDefault()
@@ -10758,40 +10877,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inline])
 
-  const lassoBounds = lassoOn && lassoIndexes.length > 0 ? boundsOfInkIndexes(strokesRef.current, lassoIndexes.filter((index) => index < strokesRef.current.length)) : null
-
-  const commitLasso = (action: 'delete' | 'move' | 'copy' | 'recolor', delta?: { dx: number; dy: number }) => {
-    // Indexes that no longer exist (the strokes changed under the selection) must not make empty undo steps.
-    const liveIndexes = lassoIndexes.filter((index) => index >= 0 && index < strokesRef.current.length)
-    if (!liveIndexes.length) { if (lassoIndexes.length) setLassoIndexes([]); return }
-    // Arrow-key nudges share one undo step per burst, like the select tool.
-    if (!(delta && nudgeBurstRef.current)) {
-      undoRef.current.push(snapshotStrokes(strokesRef.current))
-      if (undoRef.current.length > 80) undoRef.current.shift()
-    }
-    if (delta) {
-      nudgeBurstRef.current = true
-      window.clearTimeout(nudgeBurstTimerRef.current)
-      nudgeBurstTimerRef.current = window.setTimeout(() => { nudgeBurstRef.current = false }, 700)
-    }
-    redoRef.current = []
-    const before = strokesRef.current
-    strokesRef.current = applyLasso(before, liveIndexes, action, {
-      dx: delta?.dx ?? 0.04,
-      dy: delta?.dy ?? 0.04,
-      color: penColor,
-    })
-    if (action === 'delete') {
-      noteErasedInkRef.current(before, strokesRef.current)
-      noteStrokesErased(before.length - strokesRef.current.length)
-    }
-    // Indexes would point at the wrong strokes after a delete, and a repeated copy should duplicate the copies.
-    setLassoIndexes(lassoSelectionAfter(action, before.length, liveIndexes))
-    setDirty(true)
-    bumpInkRevision({ redrawCommitted: true })
-    updateHistoryState()
-  }
-
   const graphPreview = useMemo(() => {
     try {
       const paths = functionGraphPaths(graphExpression, graphXMin, graphXMax)
@@ -10855,7 +10940,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     { id: 'write', label: 'Schreiben', icon: <PenLine size={18} />, active: tool === 'pen' && inkMode === 'writing' },
     { id: 'highlighter', label: 'Textmarker', icon: <Highlighter size={18} />, active: tool === 'pen' && inkMode === 'drawing' && artBrush === 'highlighter' },
     { id: 'eraser', label: 'Radierer', icon: <Eraser size={18} />, active: tool === 'eraser' },
-    { id: 'select', label: 'Verschieben', icon: <Move size={18} />, active: tool === 'select' },
+    { id: 'select', label: 'Lasso', icon: <Lasso size={18} />, active: tool === 'select' },
     { id: 'laser', label: 'Laserpointer', icon: <Crosshair size={18} />, active: tool === 'laser' },
   ]
   const closePenQuickMenu = () => {
@@ -11337,11 +11422,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           <button type="button" className={tool === 'eraser' ? 'is-active' : ''} aria-pressed={tool === 'eraser'} title="Radierer: löscht den Buchstaben, den er wirklich berührt (E)" aria-label="Radierer" onClick={activateEraser}>
             <Eraser size={16} /> <span className="lw-tool-label">Radierer</span>
           </button>
-          {inkMode === 'writing' && <button type="button" className={lassoOn ? 'is-active' : ''} aria-pressed={lassoOn} aria-label="Lasso" onClick={() => { setLassoOn((value) => !value); setLassoPoints([]); setLassoIndexes([]) }} disabled={!handwritingCount} title="Lasso (L): Striche einrahmen, dann mit Pfeiltasten verschieben, D kopiert, R färbt, Entf löscht">
+          <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} title={LASSO_TITLE} aria-label="Lasso" onClick={toggleLasso}>
             <Lasso size={16} /> <span className="lw-tool-label">Lasso</span>
-          </button>}
-          <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} title="Handschrift einrahmen und dann verschieben (V) · Pfeiltasten schieben, Entf löscht, D dupliziert" aria-label="Verschieben" onClick={beginInkEdit}>
-            <Move size={16} /> <span className="lw-tool-label">Verschieben</span>
           </button>
           <button
             type="button"
@@ -11753,14 +11835,35 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             <span><Box size={16} /></span>
             <div>
               <strong>Figuren und Körper</strong>
-              <small>Tippen setzt die Figur. Die Regler gelten für die nächste Figur.</small>
+              <small>{figureGroup === 'points' ? 'Punkte verbinden, dann auf die Seite tippen.' : 'Tippen setzt die Figur. Die Regler gelten für die nächste Figur.'}</small>
             </div>
             <button type="button" className="lw-draw-icon" aria-label="Figurenbibliothek schließen" onClick={() => setFigureLibraryOpen(false)}><X size={16} /></button>
           </header>
           <div className="lw-figure-groups" role="group" aria-label="Figuren und Körper">
             <button type="button" className={figureGroup === 'plane' ? 'is-active' : ''} aria-pressed={figureGroup === 'plane'} onClick={() => showFigureGroup('plane')}>Fläche</button>
             <button type="button" className={figureGroup === 'solid' ? 'is-active' : ''} aria-pressed={figureGroup === 'solid'} onClick={() => showFigureGroup('solid')}>Körper</button>
+            <button type="button" className={figureGroup === 'points' ? 'is-active' : ''} aria-pressed={figureGroup === 'points'} onClick={() => showFigureGroup('points')}>Punkte</button>
           </div>
+          {figureGroup === 'points' ? <>
+            <PointCanvasPanel
+              drawing={pointDrawing}
+              pen={pointPen}
+              color={inkMode === 'drawing' ? inkColorForBrush(artBrush, penColor, artColor) : penColor}
+              onTap={tapPointDot}
+              onUndo={undoPointDot}
+              onClear={() => { setPointDrawing(emptyPointDrawing(pointDrawing.grid, pointDrawing.cells)); setPointPen({ lifted: true }) }}
+              onLift={() => setPointPen({ lifted: true })}
+              onGrid={changePointGrid}
+              onInsert={insertPointDrawingInView}
+            />
+            <div className="lw-figure-controls">
+              <label>
+                <span>Größe</span>
+                <input aria-label="Größe der Zeichnung" type="range" min={40} max={320} step={2} value={figureSize} onChange={(event) => setFigureSize(Number(event.target.value))} />
+                <output>{figureSize}</output>
+              </label>
+            </div>
+          </> : <>
           <div className="lw-figure-grid">
             {MATH_FIGURES.filter((figure) => figure.group === figureGroup).map((figure) => (
               <button
@@ -11824,6 +11927,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               <output>{figureRotation}°</output>
             </label>
           </div>
+          </>}
         </aside>,
       )}
 
@@ -12009,14 +12113,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 event.currentTarget.setPointerCapture(event.pointerId)
                 const point = pointFromEvent(event.nativeEvent)
                 if (!point) return
-                const handle = (event.target as HTMLElement).dataset
+                const grip = (event.target as HTMLElement).closest<HTMLElement>('[data-handle]')?.dataset.handle
                 inkDragRef.current = {
-                  kind: handle.handle === 'scale' ? 'scale' : 'move',
+                  kind: isInkSelectHandle(grip) ? 'scale' : 'move',
                   startX: point.x,
                   startY: point.y,
                   origin: selectionRect,
                   committed: false,
-                  corner: (handle.corner as InkSelectCorner | undefined) ?? 'se',
+                  handle: isInkSelectHandle(grip) ? grip : 'se',
                   base: strokesRef.current.slice(),
                   target: null,
                 }
@@ -12053,19 +12157,24 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                   return
                 }
                 if (!drag.committed) return
-                drag.target = stretchInkRect(drag.origin, drag.corner, dx, dy, event.shiftKey)
+                // Past the opposite side the box mirrors; the cursor follows the flipped grip.
+                drag.target = resizeInkRect(drag.origin, drag.handle, dx, dy, {
+                  keepProportions: event.shiftKey,
+                  pageAspect: sourceHeightRef.current / Math.max(1, sourceWidthRef.current),
+                })
+                event.currentTarget.style.cursor = inkSelectHandleCursor(drag.handle, drag.target.scaleX, drag.target.scaleY)
                 if (inkMoveFrameRef.current === null) {
                   inkMoveFrameRef.current = requestAnimationFrame(flushInkMove)
                 }
               }}
-              onPointerUp={() => { flushInkMove(); inkDragRef.current = null; fitPageToInk() }}
-              onPointerCancel={() => { flushInkMove(); inkDragRef.current = null; fitPageToInk() }}
+              onPointerUp={(event) => endInkDrag(event.currentTarget)}
+              onPointerCancel={(event) => endInkDrag(event.currentTarget)}
             >
               <span>{selectionMode
                 ? selectionPurpose === 'math-correction' ? 'Rechenweg auswählen' : selectionPurpose === 'edit' ? 'Handschrift einrahmen' : 'Auswählen'
                 : selectionPurpose === 'edit' ? 'Ziehen zum Verschieben' : 'Wird konvertiert'}</span>
-              {selectionPurpose === 'edit' && !selectionMode && INK_SELECT_CORNERS.map((corner) => (
-                <i key={corner} data-handle="scale" data-corner={corner} className={`lw-selection-scale is-${corner}`} title="Ecke ziehen zum Strecken · Umschalt behält das Seitenverhältnis" />
+              {selectionPurpose === 'edit' && !selectionMode && INK_SELECT_HANDLES.map((handle) => (
+                <i key={handle} data-handle={handle} className={`lw-selection-scale is-${handle}`} title={handle.length === 2 ? 'Ecke ziehen zum Skalieren, über die andere Seite hinaus spiegelt · Umschalt behält das Seitenverhältnis' : 'Seite ziehen zum Strecken, über die andere Seite hinaus spiegelt'} />
               ))}
               {selectionPurpose === 'edit' && !selectionMode && (
                 <div className="lw-selection-actions" role="toolbar" aria-label="Auswahl bearbeiten" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()}>
@@ -12340,12 +12449,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           <button type="button" className="lw-draw-subtle" onClick={() => void saveDrawing(true)} disabled={!inkCount || isSaving}>
             <Save size={15} /> Seite als Bild einfügen
           </button>
-          {inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${tool === 'select' ? 'is-active' : ''}`} onClick={beginInkEdit} disabled={!handwritingCount} title="Handschrift einrahmen und dann verschieben (V) · Pfeiltasten schieben, Entf löscht, D dupliziert">
-            <Move size={14} /> Verschieben
-          </button>}
-          {inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${lassoOn ? 'is-active' : ''}`} aria-pressed={lassoOn} onClick={() => { setLassoOn((value) => !value); setLassoPoints([]); setLassoIndexes([]) }} disabled={!handwritingCount} title="Lasso (L): Striche einrahmen, dann mit Pfeiltasten verschieben, D kopiert, R färbt, Entf löscht">
-            <ScanSearch size={14} /> Lasso
-          </button>}
+          <button type="button" className={`lw-draw-subtle ${tool === 'select' ? 'is-active' : ''}`} aria-pressed={tool === 'select'} onClick={toggleLasso} title={LASSO_TITLE}>
+            <Lasso size={14} /> Lasso
+          </button>
           {sectionsEnabled && inkMode === 'writing' && <button type="button" className={`lw-draw-subtle ${sectionPlacing === 'section' ? 'is-active' : ''}`} aria-pressed={sectionPlacing === 'section'} onClick={() => beginBandPlacement('section')} title="Abschnitt mit Titelzeile einfügen · der Pfeil am Rand klappt den Inhalt ein">
             <ListCollapse size={14} /> Abschnitt
           </button>}
@@ -12389,50 +12495,6 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         onInsert={insertSynthesizedHandwriting}
         onRequestTraining={requestTraining}
       />
-      {lassoOn && inkMode === 'writing' && tool !== 'eraser' && inputActive && !draftingPick && (
-        <div
-          className="lw-lasso-layer"
-          onPointerDown={(event) => {
-            event.stopPropagation()
-            event.preventDefault()
-            const point = pointFromEvent(event.nativeEvent)
-            if (!point) return
-            lassoDragRef.current = true
-            setLassoPoints([{ x: point.x, y: point.y }])
-            setLassoIndexes([])
-          }}
-          onPointerMove={(event) => {
-            if (!lassoDragRef.current) return
-            const point = pointFromEvent(event.nativeEvent)
-            if (!point) return
-            setLassoPoints((current) => [...current, { x: point.x, y: point.y }].slice(-400))
-          }}
-          onPointerUp={() => {
-            lassoDragRef.current = false
-            setLassoPoints((current) => {
-              setLassoIndexes(strokesInsideLasso(strokesRef.current, current))
-              return current
-            })
-          }}
-        >
-          <div className="lw-lasso-content">
-            <svg viewBox="0 0 1 1" preserveAspectRatio="none">
-              <polyline points={lassoPoints.map((point) => `${point.x},${point.y}`).join(' ')} />
-            </svg>
-            {lassoBounds && (
-              <div className="lw-lasso-selection" style={{ left: `${lassoBounds.x * 100}%`, top: `${lassoBounds.y * 100}%`, width: `${lassoBounds.width * 100}%`, height: `${lassoBounds.height * 100}%` }}>
-                <div className="lw-selection-actions" role="toolbar" aria-label="Lasso-Auswahl bearbeiten" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()}>
-                  {aiAskOn && <button type="button" className="lw-ai-ask" onClick={(event) => askAiAboutStrokes(lassoIndexes.filter((index) => index >= 0 && index < strokesRef.current.length), event.currentTarget)} title={uiText('Mit AI beantworten: die Handschrift als Bild an deinen AI-Anbieter senden', 'Answer with AI: send the handwriting to your AI provider as a picture')} aria-label={uiText('Mit AI beantworten', 'Answer with AI')}><Sparkles size={14} /></button>}
-                  <button type="button" onClick={() => commitLasso('move')} title="Auswahl ein Stück verschieben (Pfeiltasten verschieben feiner)" aria-label="Verschieben"><Move size={14} /></button>
-                  <button type="button" onClick={() => commitLasso('copy')} title="Auswahl duplizieren (D)" aria-label="Duplizieren"><Copy size={14} /></button>
-                  <button type="button" onClick={() => commitLasso('recolor')} title="Auswahl in der aktuellen Stiftfarbe färben (R)" aria-label="Färben"><span className="lw-selection-swatch" style={{ background: penColor }} /></button>
-                  <button type="button" className="lw-danger" onClick={() => commitLasso('delete')} title="Auswahl löschen (Entf)" aria-label="Löschen"><Trash2 size={14} /></button>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
       {settings.marginTranscript !== false && inputActive && (
         <MarginTranscript
           transcript={marginTranscript}
@@ -12599,7 +12661,7 @@ const drawingBoardStyles = `
 .lw-drafting-readout-bg{fill:rgba(21,48,90,.92);stroke:rgba(255,255,255,.7);stroke-width:1}
 .lw-drafting-readout-text{fill:#fff;font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums}
 .lw-figure-library{position:relative;z-index:13;flex:0 0 auto;display:flex;flex-direction:column;gap:8px;margin:10px 14px 0;padding:10px;width:min(360px,calc(100% - 28px));max-height:calc(100vh - 170px);overflow:auto;border:1px solid color-mix(in srgb,var(--draw-accent) 36%,var(--draw-border));border-radius:12px;background:linear-gradient(145deg,color-mix(in srgb,var(--background-secondary) 96%,var(--draw-accent) 4%),color-mix(in srgb,var(--background) 94%,transparent));box-shadow:0 22px 65px rgba(0,0,0,.24);color:var(--text,#fff);font-size:12px}
-.lw-figure-library.is-viewport-chrome{position:fixed;z-index:79;top:78px;left:14px;right:auto;width:min(360px,calc(100vw - 28px));margin:0;background:color-mix(in srgb,var(--background-secondary) 95%,transparent);backdrop-filter:blur(18px);pointer-events:auto}
+.lw-figure-library.is-viewport-chrome{--draw-accent:var(--accent,#2a6f97);--draw-border:var(--border-strong,color-mix(in srgb,var(--text,#e9e9ef) 20%,transparent));position:fixed;z-index:79;top:78px;left:14px;right:auto;width:min(360px,calc(100vw - 28px));margin:0;background:color-mix(in srgb,var(--background-secondary) 95%,transparent);backdrop-filter:blur(18px);pointer-events:auto}
 .lw-figure-library-head{display:flex;align-items:center;gap:8px}
 .lw-figure-library-head>span{width:28px;height:28px;display:grid;place-items:center;border-radius:9px;color:var(--on-accent,#111);background:var(--draw-accent)}
 .lw-figure-library-head>div{display:flex;min-width:0;flex:1;flex-direction:column;gap:2px}
@@ -12626,6 +12688,28 @@ const drawingBoardStyles = `
 .lw-graph-error{margin:0;color:#ff8d8d;font-size:11px;line-height:1.35}
 .lw-graph-preview{display:grid;place-items:center;height:108px;border-radius:10px;background:color-mix(in srgb,#fff 6%,transparent)}
 .lw-graph-preview svg{width:96px;height:96px}
+.lw-point-canvas{display:flex;flex-direction:column;gap:8px}
+.lw-point-canvas-options{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.lw-point-canvas-density{display:grid;grid-template-columns:auto minmax(70px,1fr) 22px;align-items:center;gap:6px;flex:1;min-width:150px;color:var(--text-muted,#aaa)}
+.lw-point-canvas-density input{width:100%;min-width:0}
+.lw-point-canvas-density output{text-align:right;font-variant-numeric:tabular-nums}
+.lw-point-canvas-board{display:block;width:100%;height:auto;max-height:340px;aspect-ratio:1/1;border:1px solid var(--draw-border,rgba(255,255,255,.16));border-radius:10px;background:color-mix(in srgb,var(--background) 80%,transparent);cursor:crosshair;touch-action:none;user-select:none;-webkit-user-select:none;outline:none}
+.lw-point-canvas-board:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--draw-accent,#6af) 60%,transparent)}
+.lw-point-canvas-dot{fill:color-mix(in srgb,var(--text,#fff) 38%,transparent);transition:r .12s ease,fill .12s ease}
+.lw-point-canvas-dot.is-used{fill:var(--point-ink,var(--text,#fff))}
+.lw-point-canvas-dot.is-hover{r:.16px;fill:var(--draw-accent,#6af)}
+.lw-point-canvas-dot.is-start{r:.15px;fill:none;stroke:var(--draw-accent,#6af);stroke-width:.05px}
+.lw-point-canvas-current{fill:color-mix(in srgb,var(--draw-accent,#6af) 22%,transparent);stroke:var(--draw-accent,#6af);stroke-width:.05px;pointer-events:none}
+.lw-point-canvas-line{fill:none;stroke:var(--point-ink,var(--text,#fff));stroke-width:2.25px;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.lw-point-canvas-preview{stroke:var(--draw-accent,#6af);stroke-width:1.5px;vector-effect:non-scaling-stroke;stroke-dasharray:4 4;stroke-linecap:round;pointer-events:none}
+.lw-point-canvas-hint{margin:0;min-height:2.7em;color:var(--text-muted,#999);font-size:11px;line-height:1.35}
+.lw-point-canvas-actions{display:flex;align-items:center;gap:4px}
+.lw-point-canvas-actions .lw-draw-icon:disabled,.lw-point-canvas-lift:disabled{opacity:.4;cursor:default}
+.lw-point-canvas-lift{height:32px;padding:0 10px;border:1px solid var(--draw-border,rgba(255,255,255,.16));border-radius:8px;background:transparent;color:inherit;font:600 12px/1 var(--ui-font,system-ui);cursor:pointer}
+.lw-point-canvas-lift:hover:not(:disabled){background:color-mix(in srgb,var(--text,#fff) 8%,transparent)}
+.lw-point-canvas-insert{margin-left:auto;min-height:32px;height:32px;padding:0 14px;font:700 12px/1 var(--ui-font,system-ui)}
+.lw-point-canvas-insert:disabled{opacity:.45;cursor:default;box-shadow:none}
+@media (pointer:coarse){.lw-point-canvas-actions .lw-draw-icon,.lw-point-canvas-lift,.lw-point-canvas-insert{min-height:44px;height:44px}.lw-point-canvas-actions .lw-draw-icon{width:44px}}
 .lw-graph-domain{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .lw-graph-domain label{display:flex;flex-direction:column;gap:3px;font-size:11px}
 .lw-laser-layer{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:70}
@@ -12664,7 +12748,12 @@ const drawingBoardStyles = `
 .lw-drafting-panel .lw-draw-subtle{height:26px;padding:0 9px;font-size: 12px}
 .lw-drafting-direction-icon{display:grid;place-items:center;color:var(--text-muted,#9999a7)}
 .lw-drafting-panel-foot{color:var(--text-muted,#8b8b99);font-size: 12px;line-height:1.4}
-.lw-drawing-board.is-inline:not(.is-input-active) .lw-drafting-panel{display:none!important}.lw-tablet-canvas-committed{z-index:1;pointer-events:none}.lw-tablet-canvas-live{z-index:2;pointer-events:auto}.lw-canvas-surface.tool-pen,.lw-canvas-surface.tool-art,.lw-canvas-surface.tool-laser,.lw-tablet-canvas.tool-pen,.lw-tablet-canvas.tool-art,.lw-tablet-canvas.tool-laser{cursor:none}.lw-pen-pointer{position:fixed;left:0;top:0;z-index:2147483000;width:24px;height:24px;pointer-events:none;opacity:0;overflow:visible;will-change:transform}.lw-pen-pointer svg{display:block;width:24px;height:24px;overflow:visible}.lw-tablet-canvas.tool-select,.lw-canvas-surface.tool-select{cursor:crosshair}.lw-tablet-canvas.tool-eraser,.lw-canvas-surface.tool-eraser{cursor:cell}.lw-tablet-canvas:focus-visible{box-shadow:inset 0 0 0 2px var(--draw-accent)}.lw-selection-hint{position:absolute;z-index:3;top:18px;left:50%;display:flex;align-items:center;gap:7px;padding:8px 11px;transform:translateX(-50%);border:1px solid rgba(var(--accent-rgb),.32);border-radius:9px;color:#28233d;background:rgba(255,255,255,.92);box-shadow:0 8px 24px rgba(0,0,0,.18);font:700 12px/1.2 var(--ui-font,system-ui);pointer-events:none;white-space:nowrap}.lw-selection-rect{position:absolute;z-index:3;min-width:2px;min-height:2px;border:2px dashed var(--accent,#2a6f97);background:rgba(var(--accent-rgb),.1);box-shadow:0 0 0 9999px rgba(0,0,0,.08);pointer-events:none}.lw-selection-rect.is-editable{pointer-events:auto;cursor:grab;touch-action:none;user-select:none;border-radius:10px;box-shadow:0 0 0 1px rgba(255,255,255,.55),0 6px 22px rgba(var(--accent-rgb),.22);transition:box-shadow .15s}.lw-selection-rect.is-editable:active{cursor:grabbing;box-shadow:0 0 0 1px rgba(255,255,255,.6),0 12px 32px rgba(var(--accent-rgb),.32)}.lw-page-overlay{position:absolute;inset:0;z-index:4;pointer-events:none}.lw-drawing-board.is-inline .lw-page-overlay{inset:var(--paper-scroll-room,0px);width:calc(100% - 2 * var(--paper-scroll-room,0px));height:calc(100% - 2 * var(--paper-scroll-room,0px))}.lw-selection-scale{position:absolute;width:22px;height:22px;border-radius:50%;border:3px solid #fff;background:var(--accent,#2a6f97);box-shadow:0 2px 8px rgba(0,0,0,.3);touch-action:none}.lw-selection-scale.is-nw{left:min(-11px,calc(50% - 28px));top:min(-11px,calc(50% - 28px));cursor:nwse-resize}.lw-selection-scale.is-ne{right:min(-11px,calc(50% - 28px));top:min(-11px,calc(50% - 28px));cursor:nesw-resize}.lw-selection-scale.is-sw{left:min(-11px,calc(50% - 28px));bottom:min(-11px,calc(50% - 28px));cursor:nesw-resize}.lw-selection-scale.is-se{right:min(-11px,calc(50% - 28px));bottom:min(-11px,calc(50% - 28px));cursor:nwse-resize}.lw-selection-rect.is-selected{border-style:solid;border-width:1.5px;background:rgba(var(--accent-rgb),.06)}.lw-selection-rect>span{position:absolute;bottom:calc(100% + 5px);left:-2px;padding:3px 7px;border-radius:6px;color:#fff;background:var(--accent,#2a6f97);font:700 12px/1.3 var(--ui-font,system-ui);white-space:nowrap}.lw-selection-rect.is-editable>span{bottom:max(calc(100% + 14px),calc(50% + 33px))}.lw-selection-rect .lw-selection-actions{top:max(calc(100% + 16px),calc(50% + 33px))}.lw-canvas-meta{display:flex;align-items:center;justify-content:space-between;padding:7px 3px 0;color:var(--text-muted,#9292a0);font-size: 12px}.lw-canvas-meta span{display:flex;align-items:center;gap:6px}.lw-pressure-dot{width:6px;height:6px;border-radius:50%;background:#4bd7a4;box-shadow:0 0 7px #4bd7a4}
+.lw-drawing-board.is-inline:not(.is-input-active) .lw-drafting-panel{display:none!important}.lw-tablet-canvas-committed{z-index:1;pointer-events:none}.lw-tablet-canvas-live{z-index:2;pointer-events:auto}.lw-canvas-surface.tool-pen,.lw-canvas-surface.tool-art,.lw-canvas-surface.tool-laser,.lw-tablet-canvas.tool-pen,.lw-tablet-canvas.tool-art,.lw-tablet-canvas.tool-laser{cursor:none}.lw-pen-pointer{position:fixed;left:0;top:0;z-index:2147483000;width:24px;height:24px;pointer-events:none;opacity:0;overflow:visible;will-change:transform}.lw-pen-pointer svg{display:block;width:24px;height:24px;overflow:visible}.lw-tablet-canvas.tool-select,.lw-canvas-surface.tool-select{cursor:crosshair}.lw-tablet-canvas.tool-eraser,.lw-canvas-surface.tool-eraser{cursor:cell}.lw-tablet-canvas:focus-visible{box-shadow:inset 0 0 0 2px var(--draw-accent)}.lw-selection-hint{position:absolute;z-index:3;top:18px;left:50%;display:flex;align-items:center;gap:7px;padding:8px 11px;transform:translateX(-50%);border:1px solid rgba(var(--accent-rgb),.32);border-radius:9px;color:#28233d;background:rgba(255,255,255,.92);box-shadow:0 8px 24px rgba(0,0,0,.18);font:700 12px/1.2 var(--ui-font,system-ui);pointer-events:none;white-space:nowrap}.lw-selection-rect{position:absolute;z-index:3;min-width:2px;min-height:2px;border:2px dashed var(--accent,#2a6f97);background:rgba(var(--accent-rgb),.1);box-shadow:0 0 0 9999px rgba(0,0,0,.08);pointer-events:none}.lw-selection-rect.is-editable{--grip:calc(28px / var(--view-zoom,1));pointer-events:auto;cursor:move;touch-action:none;user-select:none;border-radius:10px;box-shadow:0 0 0 1px rgba(255,255,255,.55),0 6px 22px rgba(var(--accent-rgb),.22);transition:box-shadow .15s}.lw-selection-rect.is-editable:active{box-shadow:0 0 0 1px rgba(255,255,255,.6),0 12px 32px rgba(var(--accent-rgb),.32)}.lw-page-overlay{position:absolute;inset:0;z-index:4;pointer-events:none}.lw-drawing-board.is-inline .lw-page-overlay{inset:var(--paper-scroll-room,0px);width:calc(100% - 2 * var(--paper-scroll-room,0px));height:calc(100% - 2 * var(--paper-scroll-room,0px))}.lw-selection-scale{position:absolute;z-index:1;width:var(--grip);height:var(--grip);touch-action:none}.lw-selection-scale::before{content:'';position:absolute;inset:28%;border-radius:50%;border:2px solid var(--accent,#2a6f97);background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.35)}.lw-selection-scale:hover::before{background:var(--accent,#2a6f97)}
+/* Grips sit on the corners and side middles; on a small box they move outwards so all eight stay a grip apart.
+   --grip is the hit area (bigger than the dot, for a pen); it keeps its screen size at any view zoom. */
+.lw-selection-scale.is-nw,.lw-selection-scale.is-n,.lw-selection-scale.is-ne{top:min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5))}.lw-selection-scale.is-sw,.lw-selection-scale.is-s,.lw-selection-scale.is-se{bottom:min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5))}.lw-selection-scale.is-nw,.lw-selection-scale.is-w,.lw-selection-scale.is-sw{left:min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5))}.lw-selection-scale.is-ne,.lw-selection-scale.is-e,.lw-selection-scale.is-se{right:min(calc(var(--grip) / -2),calc(50% - var(--grip) * 1.5))}.lw-selection-scale.is-n,.lw-selection-scale.is-s{left:calc(50% - var(--grip) / 2)}.lw-selection-scale.is-e,.lw-selection-scale.is-w{top:calc(50% - var(--grip) / 2)}
+.lw-selection-scale.is-nw,.lw-selection-scale.is-se{cursor:nwse-resize}.lw-selection-scale.is-ne,.lw-selection-scale.is-sw{cursor:nesw-resize}.lw-selection-scale.is-n,.lw-selection-scale.is-s{cursor:ns-resize}.lw-selection-scale.is-e,.lw-selection-scale.is-w{cursor:ew-resize}
+.lw-selection-rect.is-selected{border-style:solid;border-width:1.5px;background:rgba(var(--accent-rgb),.06)}.lw-selection-rect>span{position:absolute;bottom:calc(100% + 5px);left:-2px;padding:3px 7px;border-radius:6px;color:#fff;background:var(--accent,#2a6f97);font:700 12px/1.3 var(--ui-font,system-ui);white-space:nowrap}.lw-selection-rect.is-editable>span{bottom:max(calc(100% + var(--grip) / 2 + 4px),calc(50% + var(--grip) * 1.5 + 4px))}.lw-selection-rect .lw-selection-actions{top:max(calc(100% + 16px),calc(50% + 33px))}.lw-selection-rect.is-editable .lw-selection-actions{top:max(calc(100% + var(--grip) / 2 + 6px),calc(50% + var(--grip) * 1.5 + 6px))}.lw-canvas-meta{display:flex;align-items:center;justify-content:space-between;padding:7px 3px 0;color:var(--text-muted,#9292a0);font-size: 12px}.lw-canvas-meta span{display:flex;align-items:center;gap:6px}.lw-pressure-dot{width:6px;height:6px;border-radius:50%;background:#4bd7a4;box-shadow:0 0 7px #4bd7a4}
 .lw-selection-hint.is-correction{border-color:rgba(30,142,115,.42);color:#153b32;background:rgba(242,255,250,.95)}.lw-math-correction-scope{position:absolute;z-index:3;border:1px dashed rgba(60,95,178,.5);border-radius:7px;background:rgba(67,102,190,.025);pointer-events:none}.lw-math-step-mark{position:absolute;z-index:4;min-width:5px;min-height:5px;border:2px solid rgba(91,106,151,.5);border-radius:6px;background:rgba(91,106,151,.04);pointer-events:none;transition:border-color .22s,background .22s,box-shadow .22s}.lw-math-step-mark>span{position:absolute;top:-8px;left:-8px;display:grid;width:17px;height:17px;place-items:center;border-radius:50%;color:#fff;background:#667091;font:800 12px/1 var(--ui-font,system-ui);box-shadow:0 3px 8px rgba(0,0,0,.2)}.lw-math-step-mark.is-start{border-color:var(--accent,#2a6f97);background:rgba(var(--accent-rgb),.06)}.lw-math-step-mark.is-start>span{background:var(--accent,#2a6f97)}.lw-math-step-mark.is-correct{border-color:#249671;background:rgba(36,150,113,.07);box-shadow:0 0 0 3px rgba(36,150,113,.09)}.lw-math-step-mark.is-correct>span{background:#208963}.lw-math-step-mark.is-incorrect,.lw-math-step-mark.is-unreadable{border-color:#dc3f59;background:rgba(220,63,89,.09);box-shadow:0 0 0 3px rgba(220,63,89,.12)}.lw-math-step-mark.is-incorrect>span,.lw-math-step-mark.is-unreadable>span{background:#c9354e}.lw-math-step-mark.is-uncertain{border-color:#d18b25;background:rgba(209,139,37,.09)}.lw-math-step-mark.is-uncertain>span{background:#b87518}.lw-math-error-spot{position:absolute;z-index:7;min-width:12px;min-height:12px;border:3px solid #df304d;border-radius:7px;background:rgba(238,45,75,.14);box-shadow:0 0 0 4px rgba(238,45,75,.12),0 0 25px rgba(222,39,69,.3);pointer-events:none;animation:lw-error-pulse 1.35s ease-in-out infinite}.lw-math-error-spot.is-uncertain,.lw-math-error-spot.is-unreadable{border-color:#d38b20;background:rgba(230,151,33,.12);box-shadow:0 0 0 4px rgba(230,151,33,.12)}.lw-math-error-spot>span{position:absolute;bottom:calc(100% + 5px);left:-3px;padding:3px 7px;border-radius:6px;color:#fff;background:#d9304b;font:800 12px/1.2 var(--ui-font,system-ui);white-space:nowrap}.lw-math-error-spot.is-uncertain>span,.lw-math-error-spot.is-unreadable>span{background:#b87518}@keyframes lw-error-pulse{50%{box-shadow:0 0 0 7px rgba(238,45,75,.05),0 0 30px rgba(222,39,69,.34)}}
 .lw-math-selection{position:absolute;z-index:4;min-width:5px;min-height:5px;border:2px solid #7259e8;border-radius:5px;background:rgba(114,89,232,.07);box-shadow:0 0 0 3px rgba(114,89,232,.13),0 0 24px rgba(90,67,194,.16);pointer-events:none}.lw-math-selection>span{position:absolute;bottom:calc(100% + 5px);left:-2px;display:flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;color:#fff;background:#654dd4;font:700 12px/1.3 var(--ui-font,system-ui);white-space:nowrap}
 .lw-conversion-panel{display:flex;min-width:0;min-height:0;flex-direction:column;gap:12px;overflow:auto;padding:14px;border:1px solid color-mix(in srgb,var(--draw-accent) 22%,var(--draw-border));border-radius:12px;background:linear-gradient(155deg,color-mix(in srgb,var(--background-secondary) 94%,var(--draw-accent) 6%),var(--background-secondary));box-shadow:0 20px 55px rgba(0,0,0,.18)}.lw-conversion-head{gap:9px}.lw-conversion-head>div:nth-child(2){display:flex;min-width:0;flex:1;flex-direction:column}.lw-spark{width:30px;height:30px;flex:0 0 auto;border-radius:9px}.lw-mode-switch{display:grid;grid-template-columns:1.25fr .8fr 1fr;padding:3px;border-radius:10px;background:color-mix(in srgb,var(--background) 65%,transparent)}.lw-mode-switch button{height:31px;padding:0 6px;font-size: 12px}.lw-auto-detection{display:flex;align-items:center;gap:9px;padding:9px 10px;border:1px dashed color-mix(in srgb,var(--draw-accent) 32%,var(--draw-border));border-radius:10px;color:var(--text-muted,#999);background:color-mix(in srgb,var(--draw-accent) 6%,transparent)}.lw-auto-detection.has-result{border-style:solid;color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 11%,transparent)}.lw-auto-detection>svg{flex:0 0 auto;color:var(--draw-accent)}.lw-auto-detection span,.lw-auto-detection strong,.lw-auto-detection small{display:block}.lw-auto-detection strong{font-size: 12px}.lw-auto-detection small{margin-top:2px;color:var(--text-muted,#999);font-size: 12px;line-height:1.35}.lw-confidence-row{gap:8px;font-size: 12px;color:var(--text-muted,#999)}.lw-confidence-row>div{height:5px;flex:1;overflow:hidden;border-radius:9px;background:color-mix(in srgb,var(--text,#fff) 8%,transparent)}.lw-confidence-row i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#ffb453,#60d7a9);transition:width .3s ease}.lw-confidence-row strong{width:34px;text-align:right;color:var(--text,#fff);font-variant-numeric:tabular-nums}
@@ -12704,10 +12793,8 @@ const drawingBoardStyles = `
 @media(max-width:640px){.lw-art-studio-tabs>button{height:38px;justify-content:center;padding:0 6px}.lw-art-studio-tabs>button>span small{display:none}.lw-art-studio-body{grid-template-columns:1fr}.lw-art-studio-body>.lw-art-brush-section,.lw-art-studio-body>.lw-art-color-section,.lw-art-studio-body>.lw-art-symbol-section,.lw-art-studio-body>.lw-art-control-section{grid-column:1;grid-row:auto}.lw-art-symbols{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(prefers-reduced-motion:reduce){.lw-drawing-board *{scroll-behavior:auto!important;transition:none!important;animation-duration:.001ms!important}}
 .lw-selection-loop{position:absolute;inset:0;z-index:4;width:100%;height:100%;overflow:visible;pointer-events:none}
-.lw-midpoint-line{position:absolute;inset:0;z-index:4;width:100%;height:100%;overflow:visible;pointer-events:none}.lw-midpoint-line line{stroke:var(--draw-accent);stroke-width:1px;vector-effect:non-scaling-stroke;stroke-dasharray:4 3}.lw-midpoint-dot{position:absolute;z-index:5;width:9px;height:9px;margin:-4.5px 0 0 -4.5px;border:2px solid var(--draw-accent);border-radius:50%;background:var(--background);pointer-events:none}.lw-midpoint-dot.is-middle{width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border:0;background:var(--draw-accent)}.lw-selection-loop polygon{fill:rgba(42,111,151,.12);stroke:#2a6f97;stroke-width:1.5px;vector-effect:non-scaling-stroke;stroke-dasharray:5 4}
-.lw-lasso-layer{position:absolute;inset:0;z-index:6;touch-action:none}
-.lw-lasso-content{position:absolute;inset:0;pointer-events:none}.lw-drawing-board.is-inline .lw-lasso-content{inset:var(--paper-scroll-room,0px);width:calc(100% - 2 * var(--paper-scroll-room,0px));height:calc(100% - 2 * var(--paper-scroll-room,0px))}.lw-lasso-layer svg{width:100%;height:100%;overflow:visible}
-.lw-lasso-selection{position:absolute;pointer-events:none;border:1px dashed #2a6f97;border-radius:4px}.lw-lasso-layer polyline{fill:rgba(42,111,151,.12);stroke:#2a6f97;stroke-width:1.5px;vector-effect:non-scaling-stroke;stroke-dasharray:5 4}
+.lw-selection-loop polygon{fill:rgba(42,111,151,.12);stroke:#2a6f97;stroke-width:1.5px;vector-effect:non-scaling-stroke;stroke-dasharray:5 4}
+.lw-midpoint-line{position:absolute;inset:0;z-index:4;width:100%;height:100%;overflow:visible;pointer-events:none}.lw-midpoint-line line{stroke:var(--draw-accent);stroke-width:1px;vector-effect:non-scaling-stroke;stroke-dasharray:4 3}.lw-midpoint-dot{position:absolute;z-index:5;width:9px;height:9px;margin:-4.5px 0 0 -4.5px;border:2px solid var(--draw-accent);border-radius:50%;background:var(--background);pointer-events:none}.lw-midpoint-dot.is-middle{width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border:0;background:var(--draw-accent)}
 .lw-margin-transcript{position:absolute;top:12px;right:12px;z-index:7;width:min(220px,40%);max-height:46%;overflow:auto;padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:color-mix(in srgb,var(--panel) 92%,transparent);font-size:12px}
 .lw-margin-transcript ol{margin:6px 0 0;padding-left:16px}
 .lw-margin-transcript button{border:0;background:transparent;color:inherit;cursor:pointer;padding:0}

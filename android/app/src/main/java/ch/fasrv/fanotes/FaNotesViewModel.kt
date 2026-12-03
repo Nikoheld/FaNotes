@@ -333,6 +333,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var saveJob: Job? = null
     /** The save-failure toast currently owed to the user; cleared when a retry writes the note. */
     private var saveErrorNotice: String? = null
+    /** The start (tree, restored note, tag index, sync engine) has run through; tests wait for it. */
+    @Volatile
+    @androidx.annotation.VisibleForTesting
+    internal var startupFinished = false
+        private set
     private var editRevision = 0
     private var dirty = false
     private val saveMutex = Mutex()
@@ -382,7 +387,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (!restoreWorkspace()) openRestoredNote()
             refreshTagIndex()
             graph.engine.start()
-        }
+        }.invokeOnCompletion { startupFinished = true }
         viewModelScope.launch {
             // Only a changed note or a changed set of picture sources reloads the pictures: typing text decodes nothing (A-29).
             combine(open, markdown) { note, text -> note to paperImageSourceKey(text) }

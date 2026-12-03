@@ -341,7 +341,7 @@ try {
   await T.tapOn('button[title^="Show the ruler"]'); await settle(400)
   assert.equal(await body.count(), 0, 'the ruler is hidden again')
 
-  // Ink selection: finger lasso, move, and the four corner handles.
+  // Ink selection: finger lasso, move, and the corner handles (the side grips and mirroring: check-lasso-electron).
   // What the page saw, printed when no selection appears.
   await page.evaluate(() => {
     window.__inkLog = []
@@ -350,14 +350,14 @@ try {
     }
   })
   const inkState = () => page.evaluate(() => JSON.stringify({
-    frameButtons: [...document.querySelectorAll('button[title^="Frame handwriting"]')].map((b) => `${b.getAttribute('aria-pressed')} disabled=${b.disabled}`),
+    frameButtons: [...document.querySelectorAll('button[title^="Lasso (L)"]')].map((b) => `${b.getAttribute('aria-pressed')} disabled=${b.disabled}`),
     canvas: document.querySelector('canvas.lw-tablet-canvas-live')?.getAttribute('aria-label'),
     canvasBox: document.querySelector('canvas.lw-tablet-canvas-live')?.getBoundingClientRect(),
     loop: document.querySelector('.lw-selection-loop polygon')?.getAttribute('points')?.slice(0, 200) ?? null,
     notice: document.querySelector('.lw-draw-notice')?.textContent ?? null,
     events: window.__inkLog,
   }))
-  await T.tapOn('button[title^="Frame handwriting"]'); await settle()
+  await T.tapOn('button[title^="Lasso (L)"]'); await settle()
   const afterTap = await inkState()
   // A real loop around both strokes: a straight line only clipped one end of a stroke and missed it on slow runners.
   const [left, top, right, bottom] = [canvas.x - 260, canvas.y - 220, canvas.x + 160, canvas.y - 20]

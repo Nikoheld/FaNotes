@@ -131,7 +131,7 @@ try {
     await openPdf(page)
     ok(`${name}: a fresh PDF note opens upright`, (await viewState(page)).turn === 0 && (await hudRotation(page)) === 0)
     if (turn) {
-      await page.locator('.pdf-note-toolbar button[aria-label="Seite drehen"]').click()
+      await page.locator('.pdf-note-toolbar button[aria-label="Weitere PDF-Aktionen"]').first().click(); await page.locator('.ftb-popover button[aria-label="Seite drehen"]').click()
       await waitFor(async () => (await viewState(page)).turn === 90, 'turned 90')
       ok(`${name}: "Seite drehen" turns the pages by 90 degrees`, (await viewState(page)).turn === 90)
     }

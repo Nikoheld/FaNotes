@@ -653,12 +653,12 @@ try {
   ok('toggle on again shows the side ink at the same spot', (await inkAlphaAt(await sidePoint(2, 0.5, 0.5))) > 0)
 
   // 6. Rotation: the side pages follow the rotated PDF pages; the ink stays page-local.
-  await page.locator('.pdf-note-toolbar button[aria-label="Seite drehen"]').click()
+  await page.locator('.pdf-note-toolbar button[aria-label="Weitere PDF-Aktionen"]').first().click(); await page.locator('.ftb-popover button[aria-label="Seite drehen"]').click()
   await page.waitForSelector('[data-pdf-side-page="3"]', { timeout: 20_000 })
   await settle(1800)
   await checkBoxes('rotated')
   for (let turn = 0; turn < 3; turn += 1) {
-    await page.locator('.pdf-note-toolbar button[aria-label="Seite drehen"]').click()
+    await page.locator('.pdf-note-toolbar button[aria-label="Weitere PDF-Aktionen"]').first().click(); await page.locator('.ftb-popover button[aria-label="Seite drehen"]').click()
     await settle(1400)
   }
   await page.waitForSelector('[data-pdf-side-page="3"]', { timeout: 20_000 })
@@ -678,7 +678,7 @@ try {
       const from = await pointOf(2, 0.15, 0.4)
       const to = await pointOf(2, 0.85, 0.6)
       await tool('Schreiben')
-      await page.locator('button[title^="Handschrift einrahmen"]').first().click()
+      await page.locator('button[title^="Lasso (L)"]').first().click()
       await settle(500)
       await drag(from, to)
       const frame = await page.locator('.lw-selection-rect.is-editable').boundingBox()

@@ -146,6 +146,7 @@ check-send-data-policy.mjs
 check-send-data-server.mjs
 check-send-data-ui.mjs
 check-shape-snap-hold.mjs
+check-shape-snap-rough.mjs
 check-share-protocol.mjs
 check-sheet-write.mjs
 check-simple-latex.mjs

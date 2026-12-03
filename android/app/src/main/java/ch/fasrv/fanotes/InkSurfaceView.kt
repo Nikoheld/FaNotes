@@ -494,6 +494,8 @@ class InkSurfaceView @JvmOverloads constructor(
     }
     private val sheetHandlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#3B82F6") }
     private var snapLock: DraftingSnapLock? = null
+    /** The current stroke touched a ruler, set square or compass: it is a construction, never a recognized shape. */
+    private var strokeOnGuide = false
     private var shapeSnapped = false
     private var didShapeSnap = false
     private var scribbleHintShown = false
@@ -1695,6 +1697,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 val raw = pageNorm(event.getX(index), event.getY(index))
                 val hit = snapToDraftingTools(raw.first, raw.second, visibleTools(), sessionWidth(), sessionHeight(), null, sheetDisplay())
                 snapLock = hit?.let { DraftingSnapLock(it.kind, it.edgeIndex) }
+                strokeOnGuide = hit != null
                 current.beginStroke()
                 addGrownSample(current, penSample(event, index))
             }
@@ -3502,6 +3505,7 @@ class InkSurfaceView @JvmOverloads constructor(
 
     private fun shapeCanArm(): Boolean {
         if (inkTool != InkTool.PEN) return false
+        if (strokeOnGuide || snapLock != null) return false
         if (!inkStrokeAllowsShapeSnap("handwriting", null)) return false
         if (style.brush in NO_SHAPE_SNAP_BRUSHES) return false
         val points = session?.livePoints.orEmpty()
@@ -3577,6 +3581,7 @@ class InkSurfaceView @JvmOverloads constructor(
         val tools = visibleTools()
         if (tools.isEmpty()) return x to y
         val hit = snapToDraftingTools(x, y, tools, sessionWidth(), sessionHeight(), snapLock, sheetDisplay())
+        if (hit != null) strokeOnGuide = true
         return if (hit == null) x to y else hit.x to hit.y
     }
 
