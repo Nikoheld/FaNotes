@@ -117,7 +117,8 @@ try {
     for (const label of own.filter((name) => name === t('Überschrift') || name === t('Mehr'))) {
       await bar.locator(`button[aria-label="${label}"]`).click()
       await page.locator(OPEN_MENU).waitFor()
-      menus.push([label, await page.locator(OPEN_MENU).evaluate((node) => [...node.querySelectorAll('button, input')].map((item) => item.getAttribute('aria-label')))])
+      // The ¶ "show formatting marks" row (in "Mehr") belongs to the note editor only.
+      menus.push([label, await page.locator(OPEN_MENU).evaluate((node) => [...node.querySelectorAll('button, input')].filter((item) => !item.hasAttribute('data-note-only')).map((item) => item.getAttribute('aria-label')))])
       // Escape would leave the text box (and drop its toolbar); the menu button toggles it shut.
       await bar.locator(`button[aria-label="${label}"]`).click()
       await page.locator('.ftb-popover').waitFor({ state: 'detached' })
@@ -132,7 +133,12 @@ try {
   const documentSet = await toolbarSet('.editor-toolbar .formatting-toolbar')
   assert.ok(documentSet.own.length > 8, `document toolbar has buttons (${documentSet.own.join(', ')})`)
   assert.ok(documentSet.menus.length === 2, 'document toolbar has the heading and more menus')
-  assert.equal(await page.locator('.editor-toolbar .formatting-toolbar button[data-note-only]').count(), 1, 'the note toolbar has the ¶ toggle')
+  // The ¶ toggle sits in the note toolbar's "Mehr" menu.
+  await page.locator(`.editor-toolbar .formatting-toolbar button[aria-label="${t('Mehr')}"]`).first().click()
+  await page.locator(OPEN_MENU).waitFor()
+  assert.equal(await page.locator(`${OPEN_MENU} button[data-note-only]`).count(), 1, 'the note toolbar has the ¶ toggle')
+  await page.locator(`.editor-toolbar .formatting-toolbar button[aria-label="${t('Mehr')}"]`).first().click()
+  await page.locator('.ftb-popover').waitFor({ state: 'detached' })
 
   // A legacy box (stored before this change) loads unchanged and shows its formatting.
   await openNote('Alt.famd')
@@ -184,8 +190,8 @@ try {
   await barOption('Fett', '**abc**')
   await barOption('Kursiv', '*abc*')
   await barOption('Durchgestrichen', '~~abc~~')
-  await barOption('Text tiefgestellt', '<sub>abc</sub>')
-  await barOption('Text hochgestellt', '<sup>abc</sup>')
+  await apply('Text tiefgestellt', () => clickMenu('Mehr', t('Text tiefgestellt')), '<sub>abc</sub>')
+  await apply('Text hochgestellt', () => clickMenu('Mehr', t('Text hochgestellt')), '<sup>abc</sup>')
   await barOption('Code', '`abc`')
   await barOption('Link', '[abc](https://)')
   await barOption('Aufzählung', '- abc')

@@ -105,6 +105,8 @@ fun noteSyncKind(path: String, bytes: ByteArray): NoteSyncKind {
 /** Bytes compared for "did this note change": page statistics and timestamps are ignored. */
 fun identitySyncBytes(path: String, bytes: ByteArray, onShape: (JsonShape) -> Unit = {}): ByteArray? {
     if (ch.fasrv.fanotes.vault.isFanotePath(path)) return fanoteIdentityBytes(bytes)
+    // A `.fanotes/` data file is the same when its data is: another writer's layout or key order is not an edit.
+    if (ch.fasrv.fanotes.sync.isMetaJsonPath(path)) return if (bytes.isEmpty()) bytes else ch.fasrv.fanotes.sync.canonicalMetaBytes(bytes) ?: bytes
     if (!isFamdSyncPath(path)) return bytes
     if (isOpaqueSyncDocument(path, bytes.size.toLong())) return bytes.takeIf { famdIntegrity(it) != FamdIntegrity.CORRUPT }
     requireSyncDocumentBudget(path, bytes.size.toLong())
