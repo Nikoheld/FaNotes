@@ -446,6 +446,8 @@ const diagnoseInputs = [
   { name: 'abort error', phase: 'check', url: 'https://api.github.com/repos/Nikoheld/FaNotes/releases', error: { message: 'This operation was aborted', name: 'AbortError' } },
   { name: 'proxy auth 407', phase: 'download', url: 'https://github.com/x', response: rawResponse(407, {}, ''), bodyText: '' },
   { name: '401', phase: 'check', url: 'https://github.com/x', response: rawResponse(401, {}, ''), bodyText: '' },
+  { name: '403 github rate limit', phase: 'check', url: 'https://api.github.com/repos/Nikoheld/FaNotes/releases', response: rawResponse(403, { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' }, ''), bodyText: '{"message":"API rate limit exceeded"}' },
+  { name: '403 plain from update host', phase: 'download', url: 'https://fanotes.fasrv.ch/download/appimage', response: rawResponse(403, { 'content-type': 'text/plain' }, ''), bodyText: 'Forbidden' },
   { name: '451 with title', phase: 'check', url: 'https://github.com/x', response: rawResponse(451, { 'content-type': 'text/html' }, ''), bodyText: '<TITLE>  Gesperrt \n durch   Filter </TITLE>' },
   { name: '500 html', phase: 'download', url: 'https://github.com/x', response: rawResponse(500, { 'content-type': 'text/html' }, ''), bodyText: '<html><title>Oops</title></html>' },
   { name: '500 plain', phase: 'download', url: 'https://github.com/x', response: rawResponse(500, { 'content-type': 'text/plain' }, ''), bodyText: 'boom' },
