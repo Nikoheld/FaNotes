@@ -400,7 +400,7 @@ export const FormattingToolbar = memo(function FormattingToolbar({
           {customize ? (
             <>
               {groups.length > 0 ? <hr className="ftb-rule" /> : null}
-              <button type="button" role="menuitem" className="ftb-row" data-menu-close aria-label="Werkzeugleiste anpassen …" onClick={customize}>
+              <button type="button" role="menuitem" className="ftb-row" data-menu-close data-note-only aria-label="Werkzeugleiste anpassen …" onClick={customize}>
                 <SlidersHorizontal aria-hidden="true" size={15} strokeWidth={2} />
                 <span>Werkzeugleiste anpassen …</span>
               </button>
