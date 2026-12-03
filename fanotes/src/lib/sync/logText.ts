@@ -19,6 +19,8 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['Konto und alle Daten auf dem Server gelöscht.', 'Account and all data on the server deleted.'],
   ['Die Anmeldung ist abgelaufen oder wurde von einem anderen Gerät beendet. Bitte erneut anmelden.', 'The sign-in expired or was ended from another device. Please sign in again.'],
   ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht).', 'Sync finished ({n1} uploaded, {n2} deleted).'],
+  ['1 Änderung im neuen Notizformat wartet, bis das Konto umgewandelt ist.', '1 change in the new note format is waiting until the account is converted.'],
+  ['{n1} Änderungen im neuen Notizformat warten, bis das Konto umgewandelt ist.', '{n1} changes in the new note format are waiting until the account is converted.'],
   ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht, {n3} Konflikt(e)).', 'Sync finished ({n1} uploaded, {n2} deleted, {n3} conflict(s)).'],
   ['Synchronisierung angehalten.', 'Sync stopped.'],
   ['Sync fehlgeschlagen.', 'Sync failed.'],
