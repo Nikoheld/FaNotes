@@ -98,7 +98,7 @@ const createDevice = ({ name, platform = 'linux', attachments = true, excluded =
   const trash = path.join(root, 'os-trash')
   fs.mkdirSync(vault, { recursive: true })
   fs.mkdirSync(userData, { recursive: true })
-  const settings = { vaultSync: true, attachments, excluded, fanote: false }
+  const settings = { vaultSync: true, attachments, excluded, fanote: true }
   const host = createSyncHost({
     vaultRoot: async () => vault,
     userDataDirectory: userData,
@@ -122,8 +122,9 @@ const createDevice = ({ name, platform = 'linux', attachments = true, excluded =
     setVaultSync: (enabled) => { settings.vaultSync = enabled },
     includeAttachments: () => settings.attachments,
     excludedPrefixes: () => settings.excluded,
-    // The .fanote flag: only with it on does the engine send `X-FaNotes-Client: desktop/<version> (<platform>); formats=fanote1`.
-    fanoteEnabled: () => settings.fanote,
+    // A build that reads .fanote sends `X-FaNotes-Client: desktop/<version> (<platform>); formats=fanote1` whatever the
+    // flag; `setFanote(false)` plays an old build without the capability.
+    fanoteCapable: () => settings.fanote,
     appVersion: () => '2026.12.1',
     onApplied: (change) => applied.push(change),
     // As the desktop app (App.tsx) when asked: keep the version last synced so a clash merges three-way.
@@ -299,7 +300,7 @@ const ops = {
     const strokes = parsed.payload?.ink && Array.isArray(parsed.payload.ink.strokes) ? parsed.payload.ink.strokes.length : -1
     return { markdown: parsed.markdown, strokes }
   },
-  /** The user turns the `.fanote` setting on or off (the capability header follows it). */
+  /** The device reads `.fanote` (capability header) or plays an old build without it. */
   async setFanote({ device, enabled }) {
     deviceOf(device).settings.fanote = enabled === true
     return {}

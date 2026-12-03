@@ -104,6 +104,26 @@ export const parseUploadLimits = (body: unknown): SyncUploadLimits => {
   }
 }
 
+// ── .fanote migration state (docs/FANOTE_FORMAT.md 11.2; server: GET/POST /formats/fanote) ─────────────────────────
+export type FanoteMigrationState = 'none' | 'pending' | 'leader-leased' | 'converting' | 'converted' | 'reverting'
+export type FanoteBlockingDevice = { deviceId: string; name: string; platform: string; lastSeenAt: string; product: string | null; version: string | null; reason: 'no-client-header' | 'no-fanote1' }
+export type FanoteFormatView = {
+  state: FanoteMigrationState
+  migrationId: string | null
+  epoch: number
+  enabled: boolean
+  gate: boolean
+  leader: { deviceId: string; name: string; platform: string } | null
+  leaseUntil: string | null
+  leaseActive: boolean
+  youAreLeader: boolean
+  leaseMs: number
+  progress: { done: number; total: number; updatedAt: string } | null
+  ready: boolean
+  blocking: FanoteBlockingDevice[]
+}
+export type FanoteStep = 'request' | 'claim' | 'heartbeat' | 'progress' | 'release' | 'done' | 'abort' | 'revert'
+
 export class SyncApiError extends Error {
   constructor(public status: number, message: string, public entry: SyncRemoteEntry | null = null, public reason: SyncRejectReason | null = null, public retryAfterMs: number | null = null, public abort: 'aborted' | 'timeout' | null = null) {
     super(message)
@@ -120,6 +140,8 @@ export class SyncApiError extends Error {
   get guarded() { return this.status === 409 && this.reason === 'guard' }
   /** The server's request budget for this account is used up for now (a large first sync). Not a failure: wait and go on. */
   get throttled() { return this.status === 429 }
+  /** The parsed JSON body of the refusal (the .fanote migration steps read `reason`, `blocking` and `fanote` from it). */
+  body: Record<string, unknown> | null = null
   /** 426 Upgrade Required (`X-FaNotes-Rejected: format`): the account uses the `.fanote` format and this client did not say it can read it. Nothing was read or written. */
   get formatRejected() { return this.status === 426 }
   /**
@@ -148,10 +170,12 @@ const parseError = async (response: Response): Promise<SyncApiError> => {
   let entry: SyncRemoteEntry | null = null
   let reason: SyncRejectReason | null = response.headers.get('X-FaNotes-Rejected') === 'guard' ? 'guard' : null
   let retryAfterMs: number | null = null
+  let parsedBody: Record<string, unknown> | null = null
   let proxied = false
   let offset: number | null = null
   try {
     const body = await response.json() as { error?: unknown; entry?: SyncRemoteEntry; reason?: unknown; retryAfter?: unknown; offset?: unknown }
+    parsedBody = body as Record<string, unknown>
     if (typeof body.error === 'string') message = body.error
     if (typeof body.retryAfter === 'number' && Number.isFinite(body.retryAfter) && body.retryAfter > 0) retryAfterMs = body.retryAfter * 1000
     if (body.entry && typeof body.entry === 'object') entry = body.entry
@@ -161,10 +185,11 @@ const parseError = async (response: Response): Promise<SyncApiError> => {
     proxied = true
     if (response.status === 413) message = 'Zu groß für die Verbindung zum Sync-Server.'
   }
-  const error = new SyncApiError(response.status, message, entry, reason, retryAfterMs)
-  error.proxied = proxied
-  error.offset = offset
-  return error
+  const failure = new SyncApiError(response.status, message, entry, reason, retryAfterMs)
+  failure.body = parsedBody
+  failure.proxied = proxied
+  failure.offset = offset
+  return failure
 }
 
 export class SyncApi {
@@ -541,5 +566,17 @@ export class SyncApi {
       headers: { 'If-Match': String(baseRevision), 'X-FaNotes-Delete': '1' },
     })
     return result.revision
+  }
+
+  // ── .fanote migration steps (self-contained block) ──────────────────────────────────────────────────────────
+  // A refusal is a SyncApiError with status 409; `error.body` has `reason`, `fanote` (the state view) and, for
+  // `not-ready`, `blocking`. Every step needs `formats=fanote1` in the client header of the request.
+
+  fanoteFormatState(session: SyncSession) {
+    return this.json<FanoteFormatView>('/formats/fanote', { session, retry: true })
+  }
+
+  fanoteFormatStep(session: SyncSession, step: FanoteStep, body: { done?: number; total?: number } = {}) {
+    return this.json<FanoteFormatView>(`/formats/fanote/${step}`, this.post(`/formats/fanote/${step}`, body, session))
   }
 }

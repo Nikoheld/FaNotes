@@ -90,6 +90,34 @@ async function main() {
     })
     assert.equal(filtered.kind, 'http-filter')
     assert.equal(filtered.status, 403)
+    const limited = diagnoseUpdateFailure({
+      phase: 'check',
+      url: 'https://api.github.com/repos/Nikoheld/FaNotes/releases',
+      response: new Response('{"message":"API rate limit exceeded for 1.2.3.4."}', {
+        status: 403,
+        headers: { 'content-type': 'application/json; charset=utf-8', 'x-ratelimit-remaining': '0' },
+      }),
+      bodyText: '{"message":"API rate limit exceeded for 1.2.3.4."}',
+    })
+    assert.equal(limited.kind, 'rate-limit')
+    assert.equal(limited.message, 'GitHub hat zu viele Anfragen gemeldet. FaNotes versucht es später erneut.')
+    assert.doesNotMatch(limited.message, /Filter|fasrv/u)
+    const blockPage = diagnoseUpdateFailure({
+      phase: 'check',
+      url: 'https://api.github.com/repos/Nikoheld/FaNotes/releases',
+      response: new Response('<html><title>Gesperrt</title></html>', { status: 403, headers: { 'content-type': 'text/html' } }),
+      bodyText: '<html><title>Gesperrt</title></html>',
+    })
+    assert.equal(blockPage.kind, 'http-filter')
+    assert.match(blockPage.message, /Netzfilter blockiert api\.github\.com\.$/u)
+    const plain403 = diagnoseUpdateFailure({
+      phase: 'download',
+      url: 'https://fanotes.fasrv.ch/download/appimage',
+      response: new Response('Forbidden', { status: 403, headers: { 'content-type': 'text/plain' } }),
+      bodyText: 'Forbidden',
+    })
+    assert.equal(plain403.kind, 'http')
+    assert.equal(plain403.message, 'Der Update-Download von fanotes.fasrv.ch wurde mit HTTP 403 abgewiesen.')
     const tls = diagnoseUpdateFailure({
       phase: 'check',
       url: 'https://fanotes.fasrv.ch/api/v1/updates/linux-x64',

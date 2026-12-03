@@ -43,8 +43,9 @@ import { judgeStoryShrink, mergeStoryFile, storyRoleOf } from '../../writing/syn
 import { mergeNoteStrict, sameTextIgnoringLineEndings } from './autoMerge'
 import { canonicalMetaBytes, mergeMetaJson, metaLocalWins, metaSyncPolicy, type MetaMergeTie, type MetaSyncPolicy } from './metaMerge'
 import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, parseConflictCopyPath, type ConflictGroup, type ConflictKeep } from './conflicts'
-import { DEFAULT_UPLOAD_LIMITS, SyncApi, SyncApiError, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession, type SyncUploadLimits } from './api'
+import { DEFAULT_UPLOAD_LIMITS, SyncApi, SyncApiError, type FanoteFormatView, type FanoteStep, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession, type SyncUploadLimits } from './api'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
+import { replacedByArchive } from './archivePaths'
 import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
   isValidKdf, newKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
@@ -86,6 +87,11 @@ export type SyncPublicState = {
    * another person's account (shared or school computers).
    */
   foreignVault?: string | null
+  /**
+   * Local `.fanote` uploads and deletes of legacy notes that an archive replaced, held back because the account has
+   * not moved to the new format on the server (docs/FANOTE_FORMAT.md 11.2). They go out once it has.
+   */
+  formatHeld?: number
 }
 
 type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
@@ -141,8 +147,12 @@ export type SyncEngineOptions = {
    * three-way instead of becoming a conflict copy. Off: every clash keeps both files, as before.
    */
   mergeBases?: boolean
-  /** The `.fanote` feature flag (`experimentalFanoteFormat`). Only with it on does every request carry the capability header. Default off. */
-  fanoteEnabled?: () => boolean
+  /**
+   * This build reads and writes `.fanote` archives: every request carries the capability header (`formats=fanote1`),
+   * whatever the feature flag says (the flag only decides about converting and new archives). Default yes; the
+   * header is only ever sent from the desktop platforms.
+   */
+  fanoteCapable?: () => boolean
   /** The app version for the capability header and the generator of merged archives. */
   appVersion?: () => string
   /** Files the engine wrote or removed on behalf of another device – the app refreshes its tree and open tabs. */
@@ -215,6 +225,8 @@ const MAX_MERGE_BASE_BYTES = 8 * 1024 * 1024
 const MAX_PENDING_BASE_BYTES = 64 * 1024 * 1024
 
 const INTERNAL_DIRECTORY = '.fanotes'
+/** Migration states in which the server refuses clients without `.fanote` support (FANOTE-SERVER-API 3). */
+const FANOTE_GATE_STATES: ReadonlySet<string> = new Set(['leader-leased', 'converting', 'converted', 'reverting'])
 const SIDECAR_PATH = /^\.fanotes\/(?:pdf-ocr|page-text)\/[^/]+\.json$/u
 /** Local only: caches, and the `.fanote` conversion's journal and backup of the legacy files (docs/FANOTE_FORMAT.md 8.1). `fanote-aliases.json` is synced. */
 const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash', 'legacy-backup', 'fanote-migration.json'])
@@ -377,6 +389,12 @@ const noteCompanionPaths = (path: string): string[] => {
   const stem = match[1]
   if (match[2].toLowerCase() === 'famd') return [`${stem}.md`, `${stem}.markdown`]
   return [`${stem}.famd`]
+}
+
+/** `A/X.fanote` for a logical note path (`A/X.md`, `A/X.markdown`, `A/X.famd`, `A/X.pdf`, `A/X.story`), else null. */
+const archiveOfLogicalPath = (path: string): string | null => {
+  const match = /^(.*)\.(?:md|markdown|famd|pdf|story)$/iu.exec(path)
+  return match && match[1] && !match[1].endsWith('/') ? `${match[1]}.fanote` : null
 }
 
 const heldCount = (state: PersistedState) => state.skipped.reduce((count, item) => count + (item.held ? 1 : 0), 0)
@@ -752,7 +770,59 @@ export class SyncEngine {
       ...(host.stat ? { stat: (path: string) => host.stat!(path, id()) } : {}),
     }
     this.options = options
-    this.api.clientHeader = () => (options.fanoteEnabled?.() ? this.capabilityHeader() : null)
+    this.api.clientHeader = () => (options.fanoteCapable?.() === false ? null : this.capabilityHeader())
+  }
+
+  // ── .fanote migration state (docs/FANOTE_FORMAT.md 11.2) ──────────────────────────────────────────────
+
+  private fanoteView: FanoteFormatView | null = null
+  private fanoteViewAt = 0
+
+  private noteFanoteView(view: FanoteFormatView | null | undefined) {
+    if (!view || typeof view !== 'object' || typeof view.state !== 'string') return
+    this.fanoteView = view
+    this.fanoteViewAt = Date.now()
+  }
+
+  /** The account's migration state. Goes through this engine's API, so it carries the capability header. */
+  async fanoteFormatState(): Promise<FanoteFormatView> {
+    if (!this.session) throw new Error('Nicht angemeldet.')
+    const view = await this.api.fanoteFormatState(this.session)
+    this.noteFanoteView(view)
+    return view
+  }
+
+  /** One migration step (claim, heartbeat, progress, release, done, abort, revert) with this engine's session and header. */
+  async fanoteFormatStep(step: FanoteStep, body: { done?: number; total?: number } = {}): Promise<FanoteFormatView> {
+    if (!this.session) throw new Error('Nicht angemeldet.')
+    try {
+      const view = await this.api.fanoteFormatStep(this.session, step, body)
+      this.noteFanoteView(view)
+      return view
+    } catch (error) {
+      if (error instanceof SyncApiError) this.noteFanoteView(error.body?.fanote as FanoteFormatView | undefined)
+      throw error
+    }
+  }
+
+  /**
+   * True once the server closed its gate for clients without `.fanote` support (a device converts, or the account
+   * was converted or is converting back). Only then may archives and the deletes of the legacy notes they replace go
+   * out: before, old clients would get files they cannot read and lose notes they can. Asked at most once a minute;
+   * unknown (offline, an older server) counts as no.
+   */
+  private async archivesAllowed(): Promise<boolean> {
+    if (!this.session) return false
+    if (!this.fanoteView || Date.now() - this.fanoteViewAt > 60_000) {
+      try { await this.fanoteFormatState() } catch { /* the last known state, else no */ }
+    }
+    const view = this.fanoteView
+    return Boolean(view && (view.gate || FANOTE_GATE_STATES.has(view.state)))
+  }
+
+  /** A legacy note path with a local archive of the same stem (`.fanotes/` data is never a note). */
+  private shadowedByArchive(path: string, present: ReadonlySet<string>) {
+    return !path.startsWith(`${INTERNAL_DIRECTORY}/`) && replacedByArchive(path, present)
   }
 
   /** `desktop/<version> (<platform>); formats=fanote1` (the server's FANOTE-SERVER-API 1). */
@@ -1620,6 +1690,11 @@ export class SyncEngine {
     for (const companion of noteCompanionPaths(normal)) {
       if (!this.state.pendingDeletes.includes(companion)) this.state.pendingDeletes.push(companion)
     }
+    // A note stored as `.fanote` is shown and handled under its logical path (`A/X.md`) but tracked under its archive.
+    // The app passes the archive path where it knows it; this covers callers that only know the logical one. A mark on
+    // a file that is still there changes nothing (only missing files are deleted).
+    const archive = archiveOfLogicalPath(normal)
+    if (archive && !this.state.files[normal] && this.state.files[archive] && !this.state.pendingDeletes.includes(archive)) this.state.pendingDeletes.push(archive)
     void this.persistState()
     this.notifyLocalChange()
   }
@@ -2426,8 +2501,25 @@ export class SyncEngine {
     // copy beside the drive) nor deleted.
     const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !present.has(path) && !this.pathBusy(path) && !this.offlineFolderOf(path))
     for (const folder of this.offlineFolders) this.failures.set(folder, 'Der verknüpfte Ordner ist nicht erreichbar. Änderungen darin werden abgeglichen, sobald er wieder da ist.')
-    const deleted = missing.filter((path) => this.isPendingDelete(path))
-    const vanished = missing.filter((path) => !this.isPendingDelete(path))
+    let deleted = missing.filter((path) => this.isPendingDelete(path))
+    let vanished = missing.filter((path) => !this.isPendingDelete(path))
+    // The .fanote gate (docs/FANOTE_FORMAT.md 11.2): a legacy note that vanished next to its archive is neither put
+    // back (a duplicate of the converted note) nor deleted without an explicit delete; archives and the deletes of
+    // the legacy notes they replace wait until the account moved to the new format.
+    const formatHeld = new Set(vanished.filter((path) => this.shadowedByArchive(path, present)))
+    const archiveWork = changed.some((entry) => isFanoteSyncPath(entry.path)) || deleted.some((path) => this.shadowedByArchive(path, present))
+    if (archiveWork && !await this.archivesAllowed()) {
+      for (const entry of changed) if (isFanoteSyncPath(entry.path)) formatHeld.add(entry.path)
+      for (const path of deleted) if (this.shadowedByArchive(path, present)) formatHeld.add(path)
+    }
+    if (formatHeld.size) {
+      vanished = vanished.filter((path) => !formatHeld.has(path))
+      deleted = deleted.filter((path) => !formatHeld.has(path))
+      for (let index = changed.length - 1; index >= 0; index -= 1) if (formatHeld.has(changed[index].path)) changed.splice(index, 1)
+      for (const path of formatHeld) consideredDeletes.delete(path)
+      if (this.snapshot.formatHeld !== formatHeld.size) this.log('info', formatHeld.size === 1 ? '1 Änderung im neuen Notizformat wartet, bis das Konto umgewandelt ist.' : `${formatHeld.size} Änderungen im neuen Notizformat warten, bis das Konto umgewandelt ist.`)
+    }
+    this.setState({ formatHeld: formatHeld.size })
     // A rename made outside the app (file manager, shell) looks like a vanished file plus a new one. When the new
     // file holds exactly the vanished file's bytes, it is the same note under a new name: the old path is deleted
     // on the server after the new one is uploaded, instead of being downloaded again beside it.

@@ -37,6 +37,8 @@ process.env.FANOTES_SYNC_MAX_FILE_BYTES = String(256 * MiB)
 const PORT = 19_600 + Math.floor(Math.random() * 300)
 const ORIGIN = `http://127.0.0.1:${PORT}`
 process.env.FANOTES_PUBLIC_ORIGIN = ORIGIN
+// The account moves to the new format through the real migration steps (claim, progress, done).
+process.env.FANOTES_FANOTE_MIGRATION = '1'
 const { handleSyncRequest } = await import('../../fanotes-site/sync-api.mjs')
 const httpServer = createHttpServer(async (request, response) => {
   if (await handleSyncRequest(request, response, new URL(request.url, 'http://localhost'))) return
@@ -48,6 +50,7 @@ await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine, isNoteSyncPath, isSyncablePath, FORMAT_REJECTED_MESSAGE } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+const { syncPathOfEntry } = await vite.ssrLoadModule('/src/lib/sync/archivePaths.ts')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
 const core = await vite.ssrLoadModule('/src/lib/fanote/index.ts')
 
@@ -144,7 +147,7 @@ const createWire = () => {
 const createDevice = (name, { busy = () => false, now = undefined } = {}) => {
   const host = createMemoryHost(name)
   const wire = createWire()
-  const flags = { fanote: false, attachments: false, busy }
+  const flags = { capable: true, attachments: false, busy }
   const engine = new SyncEngine(new SyncApi(ORIGIN, wire.fetch))
   engine.attach(host, {
     platform: 'linux',
@@ -153,7 +156,7 @@ const createDevice = (name, { busy = () => false, now = undefined } = {}) => {
     mergeBases: true,
     includeAttachments: () => flags.attachments,
     isPathBusy: (file) => flags.busy(file),
-    fanoteEnabled: () => flags.fanote,
+    fanoteCapable: () => flags.capable,
     appVersion: () => '2026.12.1',
     ...(now ? { now } : {}),
   })
@@ -222,23 +225,98 @@ try {
   await B.engine.start()
   await B.engine.login('fanote-sync@example.com', PASSWORD)
 
-  // ── The capability header: only with the flag ──
-  A.flags.fanote = false
+  // ── The capability header: from every build that reads archives, whatever the flag (review 1, high) ──
   const base1 = await makeNote({ md: '# Erste\n\nDrei\n\nAbsätze\n', title: 'Erste' })
-  A.host.put('Erste.fanote', base1.bytes)
-  await syncOk(A, 'A uploads the first archive')
-  assert.ok(A.wire.log.length > 0)
-  assert.ok(A.wire.log.every((request) => request.client === null), 'flag off: no request carries the capability header')
-  // A .fanote is a note: it syncs although "Anhänge synchronisieren" is off, and arrives byte for byte.
-  await syncOk(B, 'B pulls the first archive')
-  assert.deepEqual(B.host.bytes('Erste.fanote'), base1.bytes, 'a new .fanote on A arrives on B unchanged')
-  assert.ok(B.wire.log.every((request) => request.client === null))
-  A.flags.fanote = true
   A.wire.log.length = 0
-  await syncOk(A, 'A with the flag on')
-  assert.ok(A.wire.log.length > 0)
-  for (const request of A.wire.log) assert.match(request.client ?? '', /^desktop\/2026\.12\.1 \(linux\); formats=fanote1$/u, `${request.method} ${request.path} carries the header`)
-  A.flags.fanote = false
+  B.wire.log.length = 0
+  await syncOk(A, 'A, flag off')
+  await syncOk(B, 'B, flag off')
+  assert.ok(A.wire.log.length > 0 && B.wire.log.length > 0)
+  for (const request of [...A.wire.log, ...B.wire.log]) assert.match(request.client ?? '', /^desktop\/2026\.12\.1 \(linux\); formats=fanote1$/u, `${request.method} ${request.path} carries the header`)
+  {
+    // A build that cannot read archives (an old one) sends none.
+    const old = createDevice('Altgerät')
+    old.flags.capable = false
+    await old.engine.start()
+    await old.engine.login('fanote-sync@example.com', PASSWORD)
+    await syncOk(old, 'an incapable device')
+    assert.ok(old.wire.log.length > 0 && old.wire.log.every((request) => request.client === null), 'no header without the capability')
+    old.engine.dispose()
+    // It counts as a live device that blocks the conversion; remove it so the account can convert below.
+    const devices = (await A.engine.refreshAccount()).devices ?? []
+    for (const device of devices) if (device.name === 'Altgerät') await A.engine.removeDevice(device.id)
+  }
+
+  // ── Before the account converts, archives and the deletes of the legacy notes they replace wait (review 1, blocker 8) ──
+  A.host.put('Alt/Vorher.md', encoder.encode('# Vorher\n\nlegacy\n'))
+  await syncOk(A, 'A uploads a legacy note')
+  await syncOk(B, 'B pulls it')
+  assert.ok(B.host.bytes('Alt/Vorher.md'))
+  A.host.put('Erste.fanote', base1.bytes)
+  const vorher = await makeNote({ md: '# Vorher\n\nlegacy\n', title: 'Vorher' })
+  A.host.put('Alt/Vorher.fanote', vorher.bytes)
+  A.host.files.delete('Alt/Vorher.md')
+  A.engine.markDeleted('Alt/Vorher.md')
+  let heldState = await syncOk(A, 'A while the account is not converted')
+  assert.equal(heldState.formatHeld, 3, 'two archives and one legacy delete wait')
+  await syncOk(B, 'B pulls')
+  assert.equal(B.host.bytes('Erste.fanote'), null, 'no archive reaches the server before the conversion')
+  assert.ok(B.host.bytes('Alt/Vorher.md'), 'the legacy note is not deleted before the conversion')
+  // A legacy note that vanished next to its archive (no delete mark) is neither downloaded again nor deleted.
+  A.host.put('Alt/Weg.md', encoder.encode('weg\n'))
+  await syncOk(A, 'A uploads Weg.md')
+  A.host.put('Alt/Weg.fanote', (await makeNote({ md: 'weg\n', title: 'Weg' })).bytes)
+  A.host.files.delete('Alt/Weg.md')
+  heldState = await syncOk(A, 'A after Weg.md vanished')
+  assert.equal(A.host.bytes('Alt/Weg.md'), null, 'not put back next to its archive (a duplicate)')
+  await syncOk(B, 'B pulls')
+  assert.ok(B.host.bytes('Alt/Weg.md'), 'and not deleted on the server')
+  // The account converts (A leads): the gate closes and what waited goes out.
+  await A.engine.fanoteFormatStep('claim')
+  await A.engine.fanoteFormatStep('progress', { done: 0, total: 1 })
+  await A.engine.fanoteFormatStep('done')
+  assert.equal((await B.engine.fanoteFormatState()).state, 'converted')
+  heldState = await syncOk(A, 'A after the conversion')
+  assert.equal(heldState.formatHeld, 1, 'only the vanished legacy note (no delete mark) still waits')
+  await syncOk(B, 'B pulls the conversion')
+  assert.deepEqual(B.host.bytes('Erste.fanote'), base1.bytes, 'a new .fanote on A arrives on B unchanged')
+  assert.ok(B.host.bytes('Alt/Vorher.fanote'))
+  assert.equal(B.host.bytes('Alt/Vorher.md'), null, 'the replaced legacy note is deleted once the account converted')
+  A.engine.markDeleted('Alt/Weg.md')
+  heldState = await syncOk(A, 'A marks Weg.md')
+  assert.equal(heldState.formatHeld, 0)
+  await syncOk(B, 'B pulls')
+  assert.equal(B.host.bytes('Alt/Weg.md'), null)
+
+  // ── Delete, rename and move of an archive note go out under the archive path (review 1, blocker 2) ──
+  {
+    for (const name of ['Weg1', 'Weg2', 'Umbenannt', 'Verschoben']) A.host.put(`Ordner/${name}.fanote`, (await makeNote({ md: `${name}\n`, title: name })).bytes)
+    await syncOk(A, 'A uploads four archive notes')
+    await syncOk(B, 'B pulls them')
+    const tree = [{ name: 'Ordner', relativePath: 'Ordner', kind: 'folder', children: ['Weg1', 'Weg2', 'Umbenannt', 'Verschoben'].map((name) => ({ name: `${name}.md`, relativePath: `Ordner/${name}.md`, kind: 'file', extension: 'md', archivePath: `Ordner/${name}.fanote` })) }]
+    assert.equal(syncPathOfEntry(tree, 'Ordner/Weg1.md'), 'Ordner/Weg1.fanote')
+    assert.equal(syncPathOfEntry(tree, 'Ordner'), 'Ordner', 'a folder keeps its path')
+    assert.equal(syncPathOfEntry(tree, 'Ordner/Neu.md'), 'Ordner/Neu.md', 'an unknown entry keeps its path')
+    // Trash (App.tsx trashEntry): the archive goes, the app marks what the tree entry names.
+    A.host.files.delete('Ordner/Weg1.fanote')
+    A.engine.markDeleted(syncPathOfEntry(tree, 'Ordner/Weg1.md'))
+    // A caller that only knows the logical path: the engine maps it to the tracked archive.
+    A.host.files.delete('Ordner/Weg2.fanote')
+    A.engine.markDeleted('Ordner/Weg2.md')
+    // Rename and move: the old archive name is marked, the new one is a new file.
+    A.host.files.set('Ordner/Neu benannt.fanote', A.host.files.get('Ordner/Umbenannt.fanote'))
+    A.host.files.delete('Ordner/Umbenannt.fanote')
+    A.engine.markDeleted(syncPathOfEntry(tree, 'Ordner/Umbenannt.md'))
+    A.host.files.set('Anderswo/Verschoben.fanote', A.host.files.get('Ordner/Verschoben.fanote'))
+    A.host.files.delete('Ordner/Verschoben.fanote')
+    A.engine.markDeleted(syncPathOfEntry(tree, 'Ordner/Verschoben.md'))
+    await syncOk(A, 'A after trash, rename and move')
+    for (const name of ['Weg1', 'Weg2', 'Umbenannt', 'Verschoben']) assert.equal(A.host.bytes(`Ordner/${name}.fanote`), null, `${name}: not downloaded again on A`)
+    await syncOk(B, 'B pulls')
+    for (const name of ['Weg1', 'Weg2', 'Umbenannt', 'Verschoben']) assert.equal(B.host.bytes(`Ordner/${name}.fanote`), null, `${name}: gone on B`)
+    assert.ok(B.host.bytes('Ordner/Neu benannt.fanote'))
+    assert.ok(B.host.bytes('Anderswo/Verschoben.fanote'))
+  }
 
   // ── An edit on A reaches B ──
   const edit1 = await makeNote({ md: '# Erste\n\nDrei\n\nAbsätze mit Änderung\n', title: 'Erste', created: manifestOf(base1.bytes).created, modified: '2026-12-01T09:00:00.000Z' })
