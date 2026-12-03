@@ -2788,10 +2788,10 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .ai-provider-list strong { font-size: 13px; font-weight: 600; white-space: nowrap; }
 .ai-provider-list small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 12px; text-align: right; }
 .ai-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; background: var(--border-strong); }
-.ai-dot.is-ready { background: #2e9d62; }
-.ai-dot.is-saved { background: color-mix(in srgb, #2e9d62 45%, var(--border-strong)); }
-.ai-dot.is-idle { background: #d9a22b; }
-.ai-dot.is-error { background: #d0443e; }
+.ai-dot.is-ready { background: var(--success); }
+.ai-dot.is-saved { background: color-mix(in srgb, var(--success) 45%, var(--border-strong)); }
+.ai-dot.is-idle { background: var(--warning); }
+.ai-dot.is-error { background: var(--danger); }
 .ai-dot.is-testing { background: var(--accent); animation: ai-dot-pulse 1s ease-in-out infinite; }
 @keyframes ai-dot-pulse { 50% { opacity: .35; } }
 @media (prefers-reduced-motion: reduce) { .ai-dot.is-testing { animation: none; } }
