@@ -112,6 +112,11 @@ const CHANNELS = Object.freeze({
   aiListModels: 'fanotes:ai-list-models',
   aiTransform: 'fanotes:ai-transform',
   aiAsk: 'fanotes:ai-ask',
+  aiTest: 'fanotes:ai-test',
+  aiChat: 'fanotes:ai-chat',
+  aiCancel: 'fanotes:ai-cancel',
+  aiStream: 'fanotes:ai-stream',
+  aiCapabilities: 'fanotes:ai-capabilities',
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
@@ -289,6 +294,16 @@ const api = Object.freeze({
   aiListModels: (connection) => invoke(CHANNELS.aiListModels, connection),
   aiTransform: (payload) => invoke(CHANNELS.aiTransform, payload),
   aiAsk: (payload) => invoke(CHANNELS.aiAsk, payload),
+  aiTest: (connection) => invoke(CHANNELS.aiTest, connection),
+  aiChat: (request) => invoke(CHANNELS.aiChat, request),
+  aiCancel: (requestId) => invoke(CHANNELS.aiCancel, requestId),
+  aiCapabilities: (provider) => invoke(CHANNELS.aiCapabilities, provider),
+  onAiStream: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, message) => callback(message)
+    ipcRenderer.on(CHANNELS.aiStream, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.aiStream, listener)
+  },
   grokBuild: (request) => invoke(CHANNELS.grokBuild, request),
   mcpLocal: (request) => invoke(CHANNELS.mcpLocal, request),
   loadSecureSettings: () => invoke(CHANNELS.loadSecureSettings),
