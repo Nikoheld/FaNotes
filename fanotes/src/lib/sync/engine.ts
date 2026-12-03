@@ -362,6 +362,7 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       ...(Array.isArray(parsed.excluded) ? { excluded: parsed.excluded.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(0, 500) } : {}),
       ...(typeof parsed.foreignVault === 'string' ? { foreignVault: parsed.foreignVault.slice(0, 200) } : {}),
       ...(typeof parsed.foreignVault === 'string' && typeof parsed.foreignAccountId === 'string' ? { foreignAccountId: parsed.foreignAccountId.slice(0, 64) } : {}),
+      ...parsePendingUploads(parsed.uploads),
     }
   } catch {
     return emptyState(accountId)
@@ -369,6 +370,22 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
 }
 
 const parseState = loadPersistedSyncState
+
+/** The open chunked uploads of a stored state; anything malformed is dropped (the server expires it). */
+function parsePendingUploads(raw: unknown): { uploads?: Record<string, PendingUpload> } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const uploads: Record<string, PendingUpload> = {}
+  for (const [path, value] of Object.entries(raw as Record<string, unknown>).slice(0, 64)) {
+    const item = value as Partial<PendingUpload> | null
+    if (!item || typeof item !== 'object' || item.path !== path || !isSyncablePath(path, PERSISTED_SYNC_PATHS)) continue
+    if (typeof item.fileId !== 'string' || !/^[0-9a-f]{64}$/u.test(item.fileId) || typeof item.uploadId !== 'string' || !/^[0-9a-f]{32}$/u.test(item.uploadId)) continue
+    if (!Number.isSafeInteger(item.size) || item.size! < 28 || typeof item.sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(item.sha256)) continue
+    if (!Number.isSafeInteger(item.baseRevision) || item.baseRevision! < 0 || typeof item.plainSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(item.plainSha256)) continue
+    if (typeof item.iv !== 'string' || !/^[0-9a-f]{24}$/u.test(item.iv)) continue
+    uploads[path] = { path, fileId: item.fileId, uploadId: item.uploadId, size: item.size!, sha256: item.sha256, baseRevision: item.baseRevision!, plainSha256: item.plainSha256, iv: item.iv, createdAt: typeof item.createdAt === 'string' ? item.createdAt.slice(0, 40) : '' }
+  }
+  return Object.keys(uploads).length ? { uploads } : {}
+}
 
 /** The account the stored state (or the sign-out marker in its place) belongs to, when it holds anything. */
 const formerAccountOf = (raw: string | null): { accountId: string; label: string } | null => {

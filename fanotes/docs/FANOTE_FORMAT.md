@@ -594,15 +594,35 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
 6. **Size.** `MAX_FILE_BYTES` comes from the server (`usage.maxFileBytes` of `GET /account`, or the public
    `GET /limits`, 256 MiB since the server deploy, decision 0.5). It counts **ciphertext**: plaintext + 28 bytes must
    fit. Without the field the old 100 MiB applies. A larger file is listed as not synced and never sent.
-   - **The public limit is lower (open question).** `fanotes.fasrv.ch` is behind Cloudflare, which refuses any
-     request body over ~100 MB with its own HTML `413` before nginx is reached. nginx allows 270m and the server
-     advertises 256 MiB, but the effective public limit is about 100 MB. Options: (a) chunked uploads through the
-     resumable upload the server already has (`POST /files/:id/uploads {size}`, `PATCH …/uploads/:uploadId` chunks
-     with `Upload-Offset`, `POST …/complete`; chunks well below 100 MB pass the proxy); (b) a sync host that is not
-     proxied (DNS only) for `/api/v1/sync`. Until one is chosen, archives over ~100 MB do not sync through the public
-     host. Long uploads may also meet the proxy's own response timeout; that needs a measurement too.
-   - **Any `413`** (the server's JSON one or a proxy's HTML page) means "too large" for this file. The desktop
-     (`engine.ts`) lists the file with a clear reason (the server's sentence, or "Zu groß für die Verbindung zum
+   - **The public limit is lower; chunking is the answer.** `fanotes.fasrv.ch` is behind Cloudflare, which refuses
+     any request body over ~100 MB with its own HTML `413` before nginx is reached. The desktop therefore sends large
+     files as a chunked, resumable upload (server: `fanotes-site` PR #1689; not behind the format flag, it is for every
+     file):
+     - **Limits** from `GET /limits`: `maxSingleRequestBytes` and `chunkedUpload { minBytes, chunkBytes,
+       maxChunkBytes }`. Without them (an older server): 16 MiB / 32 MiB / 90 MiB. No request body is ever larger than
+       `maxSingleRequestBytes`.
+     - **Above `minBytes`** (or after a non-JSON `413` on a plain PUT, the proxy's page): `POST /files/:id/uploads
+       {size}` with the PUT's headers (`If-Match` base, `X-FaNotes-Sha256`, meta, blank/clear flags), then the chunks
+       one after another as `PATCH …/uploads/:uploadId` with `Upload-Offset` and `X-FaNotes-Chunk-Sha256`, then
+       `POST …/complete`. Below `minBytes` a plain PUT as before. At most one upload per file at a time.
+     - **Resume.** `{ path, fileId, uploadId, size, sha256, baseRevision }` (and the nonce, so the same plaintext
+       gives the same ciphertext) are stored in the sync state before the first chunk. After a stop, a crash or a
+       lost connection the next cycle asks `GET …/uploads/:uploadId` for the offset and sends only the rest.
+     - **Faults.** A lost PATCH answer: the chunk is sent again (the server answers 200 for bytes it already holds). A
+       `409 offset`: continue from the server's offset. `400 chunk-hash`: the chunk again (nothing was stored). `404`
+       (expired or swept): a new upload. A local change, or a moved base: `DELETE` the upload and start a new one
+       with the new bytes.
+     - **Complete** is judged like the PUT: `409 stale` becomes a merge or a conflict copy, never an overwrite; a
+       guard refusal the same as for a PUT. A lost complete answer is repeated; a `409` whose entry has this file's
+       SHA-256 and size is this upload, and its revision is adopted (no second upload).
+     - **Status:** the sync status shows the share of the running upload (`· 42 %`).
+     - **Shares** (`/shares` file uploads) have no chunked route: a file above `min(shareMaxFileBytes,
+       maxSingleRequestBytes)` stays on the device with a clear message.
+     - Android: to do (the same protocol). Long uploads may still meet the proxy's response timeout per request;
+       chunks keep each request short.
+   - **A `413`.** A proxy's HTML page on a plain PUT switches that file to the chunked upload; on a chunk, the
+     chunk size is halved (down to 1 MiB). The server's JSON `413`, or a proxy page that still comes at the smallest
+     chunk, means "too large" for this file. The desktop (`engine.ts`) then lists the file with a clear reason (the server's sentence, or "Zu groß für die Verbindung zum
      Sync-Server…" for a non-JSON answer), never changes or drops the local file, goes on with the other files, and
      does not send a file at least as large as the smallest refused upload again for 6 hours, so a large file is
      not re-uploaded on every cycle. Android: to do (it should do the same).
@@ -1007,13 +1027,13 @@ With it on, the conversion (11.3/11.4) runs for local vaults at the first start 
 leader lease, and new text notes are created as `.fanote`. Turning it off again stops new conversions; converted
 notes stay archives until "convert back" (11.5).
 
-Not behind the flag, because they protect every vault: the server's file limit (8.6), the `413` handling (8.6:
-listed with a reason, no retry loop, the local file untouched) and the reading of archives that already exist.
+Not behind the flag, because they protect every vault: the server's file limit (8.6), the chunked uploads and the
+`413` handling (8.6: listed with a reason, no retry loop, the local file untouched) and the reading of archives that
+already exist.
 
 Before the flag can default to on:
 
-- the public upload limit (8.6): chunked uploads or a non-proxied sync host, otherwise archives over ~100 MB stay
-  local;
+- chunked uploads on Android too (8.6; the desktop has them), otherwise archives over ~100 MB stay local there;
 - a two-app sync test of the desktop against the tablet and Kanti+ with real archives (the cross-client harness
   has the desktop ops; the Android case runs once both sides are on main);
 - Android: kind `story` in the Kotlin core (3.1), the `413` handling, and the open points of its PRs.

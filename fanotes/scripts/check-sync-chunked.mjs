@@ -180,6 +180,7 @@ const createWire = () => {
     wire.log.push(entry)
     if (wire.dead) lost()
     if (wire.proxyMaxBody !== null && size > wire.proxyMaxBody) {
+      entry.status = 413
       return new Response('<html><head><title>413 Request Entity Too Large</title></head><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>cloudflare</center></body></html>', { status: 413, headers: { 'Content-Type': 'text/html' } })
     }
     if (tail === '/limits' && method === 'GET') {
@@ -258,7 +259,7 @@ const createMemoryHost = (id) => {
 const startEngine = async (device) => {
   device.engine?.dispose()
   device.engine = new SyncEngine(new SyncApi(ORIGIN, device.wire.fetch))
-  device.engine.attach(device.host, { platform: 'linux', deviceName: () => device.name, automatic: () => false, mergeBases: true, includeAttachments: () => false, isPathBusy: () => false, fanoteEnabled: () => false, appVersion: () => '2026.12.1' })
+  device.engine.attach(device.host, { platform: 'linux', deviceName: () => device.name, automatic: () => false, mergeBases: true, includeAttachments: () => false, isPathBusy: () => false, appVersion: () => '2026.12.1' })
   await device.engine.start()
   return device
 }
