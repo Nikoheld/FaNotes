@@ -238,11 +238,13 @@ function translateUpdateDiagnosis(source: string): string | null {
   }
   const proxy = /^(Die Updateprüfung|Der Update-Download) von (\S+) verlangt eine Proxy-Anmeldung \(HTTP (\d+)\)\. Das Schulnetz lässt den Download erst nach der Anmeldung am Proxy durch\.$/u.exec(source)
   if (proxy) return `${phaseName(proxy[1])} from ${proxy[2]} requires a proxy sign-in (HTTP ${proxy[3]}). The school network allows the download only after you sign in to the proxy.`
-  const blocked = /^(Die Updateprüfung|Der Update-Download) von (\S+) wurde mit HTTP (\d+) abgewiesen(?: \(„([^”]*)“\))?\. Ein Schul- oder Netzfilter blockiert fanotes\.fasrv\.ch\.$/u.exec(source)
+  const blocked = /^(Die Updateprüfung|Der Update-Download) von (\S+) wurde mit HTTP (\d+) abgewiesen(?: \(„([^”]*)“\))?\.(?: Ein Schul- oder Netzfilter blockiert (\S+)\.)?$/u.exec(source)
   if (blocked) {
     const title = blocked[4] ? ` (“${blocked[4]}”)` : ''
-    return `${phaseName(blocked[1])} from ${blocked[2]} was rejected with HTTP ${blocked[3]}${title}. A school or network filter is blocking fanotes.fasrv.ch.`
+    const filter = blocked[5] ? ` A school or network filter is blocking ${blocked[5]}.` : ''
+    return `${phaseName(blocked[1])} from ${blocked[2]} was rejected with HTTP ${blocked[3]}${title}.${filter}`
   }
+  if (source === 'GitHub hat zu viele Anfragen gemeldet. FaNotes versucht es später erneut.') return 'GitHub reported too many requests. FaNotes will try again later.'
   const htmlPage = /^(Die Updateprüfung|Der Update-Download) von (\S+) lieferte HTTP (\d+) als HTML-Seite(?: „([^”]*)“)?\. Das Schul-WLAN hat die Updatedatei durch eine Sperr- oder Anmeldeseite ersetzt\.$/u.exec(source)
   if (htmlPage) {
     const title = htmlPage[4] ? ` “${htmlPage[4]}”` : ''
