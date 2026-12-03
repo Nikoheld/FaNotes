@@ -12,6 +12,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { useToolbarSurface } from '../lib/toolbar/layout'
+import { ToolbarMenu } from './ToolbarMenu'
 import {
   ChevronDown,
   ChevronUp,
@@ -23,6 +25,7 @@ import {
   Highlighter,
   Maximize2,
   MoveHorizontal,
+  MoreHorizontal,
   RotateCcw,
   PanelLeft,
   RotateCw,
@@ -1791,6 +1794,25 @@ export function PdfNoteView({
     </aside>
   )
 
+  // The customizable bar items (lib/toolbar/registry.ts, surface `pdf`): the user's toolbar profile picks bar, menu or hidden.
+  // Shortcuts (Strg+F, Strg+Umschalt+H, …) are handled by the view itself, so a hidden item keeps its key.
+  const pdfLayout = useToolbarSurface('pdf')
+  type PdfTool = { icon: typeof Search; label: string; title: string; active?: boolean; pressed?: boolean; disabled?: boolean; onClick: () => void }
+  const pdfTools: Record<string, PdfTool | null> = {
+    markSelection: { icon: Highlighter, label: 'Auswahl markieren', title: 'Markiert die ausgewählte PDF-Textstelle und macht sie suchbar. Auf einer Markierung entfernt es sie wieder (Strg+Umschalt+H).', onClick: markSelection },
+    fitWidth: { icon: MoveHorizontal, label: 'An Breite anpassen', title: 'An Breite anpassen', active: shownMode === 'fit-width', disabled: !pdf, onClick: fitWidth },
+    fitPage: { icon: Maximize2, label: 'Ganze Seite', title: 'Ganze Seite', active: shownMode === 'fit-page', disabled: !pdf, onClick: fitPage },
+    search: { icon: Search, label: 'Im PDF suchen', title: 'Im PDF suchen (Strg+F)', active: find.open, pressed: find.open, onClick: () => { if (find.open) find.close(); else find.openBar() } },
+    thumbs: { icon: PanelLeft, label: 'Miniaturen', title: 'Miniaturen', active: sidebar === 'thumbs', onClick: () => setSidebar((value) => value === 'thumbs' ? 'none' : 'thumbs') },
+    outline: { icon: ListTree, label: 'PDF-Gliederung', title: 'Gliederung', active: sidebar === 'outline', disabled: !outline.length, onClick: () => setSidebar((value) => value === 'outline' ? 'none' : 'outline') },
+    rotate: { icon: RotateCw, label: 'Seite drehen', title: 'Drehen', onClick: () => { void rotatePages() } },
+    copyLink: onCopyPageLink ? { icon: ClipboardCopy, label: 'Link zu dieser Seite kopieren', title: 'Link zu dieser Seite kopieren', disabled: !pdf, onClick: () => onCopyPageLink(currentPageRef.current) } : null,
+    organize: onPagesOrganized && window.fanotes.createPdfNoteFromBytes ? { icon: LayoutGrid, label: 'Seiten verwalten', title: 'Seiten verwalten (löschen, anordnen)', disabled: !pdf, onClick: () => setOrganizerOpen(true) } : null,
+    sidePages: onToggleSidePages ? { icon: SquareSplitHorizontal, label: 'Leere Seiten daneben', title: 'Leere Seiten daneben', active: sidePages, pressed: sidePages, disabled: !pdf, onClick: onToggleSidePages } : null,
+  }
+  const pdfBarIds = pdfLayout.bar.filter((id) => pdfTools[id])
+  const pdfMoreIds = pdfLayout.more.filter((id) => pdfTools[id])
+
   const chrome = (
     <>
       <header className="pdf-note-toolbar">
@@ -1816,7 +1838,6 @@ export function PdfNoteView({
               disabled={!pdf}
             />
           </form>
-          <button type="button" aria-label="Auswahl markieren" title="Markiert die ausgewählte PDF-Textstelle und macht sie suchbar. Auf einer Markierung entfernt es sie wieder (Strg+Umschalt+H)." onClick={markSelection}><Highlighter size={16} /></button>
           <span>/ {pageCount || (error ? 0 : '…')}</span>
           <button type="button" aria-label="Nächste Seite" title="Nächste Seite (Bild ab, Leertaste)" disabled={!pdf || currentPage >= pageCount} onClick={() => scrollToPage(currentPage + 1)}><ChevronDown size={16} /></button>
         </span>
@@ -1835,22 +1856,28 @@ export function PdfNoteView({
             }}
           >{zoomLabel}</button>
           <button type="button" aria-label="Vergrößern" disabled={!pdf || zoomInDisabled} onClick={zoomIn}><ZoomIn size={16} /></button>
-          <button type="button" className={shownMode === 'fit-width' ? 'is-active' : ''} title="An Breite anpassen" aria-label="An Breite anpassen" disabled={!pdf} onClick={fitWidth}><MoveHorizontal size={16} /></button>
-          <button type="button" className={shownMode === 'fit-page' ? 'is-active' : ''} title="Ganze Seite" aria-label="Ganze Seite" disabled={!pdf} onClick={fitPage}><Maximize2 size={16} /></button>
         </span>
         <span className="pdf-note-tools">
-          <button type="button" className={find.open ? 'is-active' : ''} title="Im PDF suchen (Strg+F)" aria-label="Im PDF suchen" aria-pressed={find.open} onClick={() => { if (find.open) find.close(); else find.openBar() }}><Search size={16} /></button>
-          <button type="button" className={sidebar === 'thumbs' ? 'is-active' : ''} title="Miniaturen" aria-label="Miniaturen" onClick={() => setSidebar((value) => value === 'thumbs' ? 'none' : 'thumbs')}><PanelLeft size={16} /></button>
-          <button type="button" className={sidebar === 'outline' ? 'is-active' : ''} title="Gliederung" aria-label="PDF-Gliederung" disabled={!outline.length} onClick={() => setSidebar((value) => value === 'outline' ? 'none' : 'outline')}><ListTree size={16} /></button>
-          <button type="button" title="Drehen" aria-label="Seite drehen" onClick={() => { void rotatePages() }}><RotateCw size={16} /></button>
-          {onCopyPageLink ? (
-            <button type="button" title="Link zu dieser Seite kopieren" aria-label="Link zu dieser Seite kopieren" disabled={!pdf} onClick={() => onCopyPageLink(currentPageRef.current)}><ClipboardCopy size={16} /></button>
-          ) : null}
-          {onPagesOrganized && window.fanotes.createPdfNoteFromBytes ? (
-            <button type="button" title="Seiten verwalten (löschen, anordnen)" aria-label="Seiten verwalten" disabled={!pdf} onClick={() => setOrganizerOpen(true)}><LayoutGrid size={16} /></button>
-          ) : null}
-          {onToggleSidePages ? (
-            <button type="button" className={sidePages ? 'is-active' : ''} aria-pressed={sidePages} title="Leere Seiten daneben" aria-label="Leere Seiten daneben" disabled={!pdf} onClick={onToggleSidePages}><SquareSplitHorizontal size={16} /></button>
+          {pdfBarIds.map((id) => {
+            const tool = pdfTools[id]
+            if (!tool) return null
+            const Icon = tool.icon
+            return <button key={id} type="button" className={tool.active ? 'is-active' : ''} aria-pressed={tool.pressed} title={tool.title} aria-label={tool.label} disabled={tool.disabled} onClick={tool.onClick}><Icon size={16} /></button>
+          })}
+          {pdfMoreIds.length > 0 ? (
+            <ToolbarMenu className="pdf-tools-more" label="Mehr Werkzeuge" icon={<MoreHorizontal aria-hidden="true" size={16} strokeWidth={2} />}>
+              {pdfMoreIds.map((id) => {
+                const tool = pdfTools[id]
+                if (!tool) return null
+                const Icon = tool.icon
+                return (
+                  <button key={id} type="button" role="menuitem" className={`ftb-row${tool.active ? ' is-active' : ''}`} data-menu-close aria-label={tool.label} title={tool.title} disabled={tool.disabled} onClick={tool.onClick}>
+                    <Icon aria-hidden="true" size={15} strokeWidth={2} />
+                    <span>{tool.label}</span>
+                  </button>
+                )
+              })}
+            </ToolbarMenu>
           ) : null}
         </span>
       </header>

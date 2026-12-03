@@ -119,6 +119,8 @@ export type SettingsModalProps = {
   onSelectVault: () => void
   onOpenGlyphenWerk?: () => void
   onOpenAddonStore?: () => void
+  /** Opens the toolbar customize dialog (desktop). */
+  onCustomizeToolbar?: () => void
   addonSummary?: { installed: number; running: number }
   syncEngine?: SyncEngine
   syncState?: SyncPublicState
@@ -467,6 +469,7 @@ export function SettingsModal({
   onSelectVault,
   onOpenGlyphenWerk,
   onOpenAddonStore,
+  onCustomizeToolbar,
   addonSummary,
   syncEngine,
   syncState,
@@ -1043,6 +1046,7 @@ export function SettingsModal({
                     </select>
                   </SettingRow>
                   <SettingRow title="Formatierungszeichen anzeigen" keys={['showFormattingMarks']} description="Zeigt die Markdown-Zeichen wie ** oder <sup> im Text, statt sie wie in Word auszublenden. Umschalten auch mit dem ¶-Knopf oder Strg+Umschalt+8."><Toggle label="Formatierungszeichen anzeigen" checked={Boolean(settings.showFormattingMarks)} onChange={(value) => update('showFormattingMarks', value)} /></SettingRow>
+                  {onCustomizeToolbar && <SettingRow title="Werkzeugleisten anpassen" description="Symbole ein- oder ausblenden, ordnen und ins Menü verschieben. Ein eigenes Profil gilt für einen Ordner und alles darin."><button type="button" className="secondary-button" onClick={onCustomizeToolbar}>Anpassen …</button></SettingRow>}
                   <SettingRow title="Markdown-Tasten ausblenden" keys={['hideMarkdownKeyButtons']} description="Blendet in der Werkzeugleiste alle Schaltflächen aus, die du auch einfach tippen kannst: Fett, Kursiv, Überschriften, Listen, Zitat, Code und Link."><Toggle label="Markdown-Tasten ausblenden" checked={Boolean(settings.hideMarkdownKeyButtons)} onChange={(value) => update('hideMarkdownKeyButtons', value)} /></SettingRow>
                   <SettingRow title="Gliederung anzeigen" keys={['showOutline']} description="Zeigt die Überschriften der Notiz als Gliederung."><Toggle label="Gliederung" checked={settings.showOutline} onChange={(value) => update('showOutline', value)} /></SettingRow>
                 </div>

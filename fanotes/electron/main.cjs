@@ -397,6 +397,8 @@ const IPC = Object.freeze({
   readNoteCompanion: 'fanotes:read-note-companion',
   readSubjectBooks: 'fanotes:read-subject-books',
   writeSubjectBooks: 'fanotes:write-subject-books',
+  readToolbarProfiles: 'fanotes:read-toolbar-profiles',
+  writeToolbarProfiles: 'fanotes:write-toolbar-profiles',
   importSubjectBook: 'fanotes:import-subject-book',
   openSubjectBookPopout: 'fanotes:open-subject-book-popout',
   closeSubjectBookPopout: 'fanotes:close-subject-book-popout',
@@ -675,6 +677,7 @@ const MAX_TREE_DEPTH = 80
 const MAX_FOLDER_COLOR_BYTES = 512 * 1024
 const MAX_FOLDER_COLOR_ENTRIES = 5000
 const MAX_SUBJECT_BOOK_BYTES = 512 * 1024
+const MAX_TOOLBAR_PROFILE_BYTES = 512 * 1024
 const MAX_ONBOARDING_STATE_BYTES = 4096
 const MAX_TREE_CACHE_BYTES = 24 * 1024 * 1024
 const MAX_TREE_CACHE_ENTRIES = 100_000
@@ -1519,6 +1522,49 @@ function writeDataFileIfChanged(targetPath, text, { ignored = null, maxBytes = 3
     read: async (target) => (await readRegularFileNoFollow(target, maxBytes)).toString('utf8'),
     write: (target, data) => atomicWrite(target, data, { encoding: 'utf8', mode: 0o600 }),
   })
+}
+
+// Toolbar profiles: `.fanotes/toolbar.json` (src/lib/toolbar/profiles.ts). Synced like the other `.fanotes/` data
+// files; renames and moves of folders rewrite its folder assignments.
+const toolbarProfiles = require('./toolbar-profiles.cjs')
+const toolbarMutationQueues = new Map()
+
+async function readToolbarProfilesText(root) {
+  const internalDirectory = await ensureInternalVaultDirectory(root)
+  const metadataPath = path.join(internalDirectory, 'toolbar.json')
+  try {
+    const info = await fsp.lstat(metadataPath)
+    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_TOOLBAR_PROFILE_BYTES) throw new Error('Die Werkzeugleisten-Profile sind ungültig oder zu groß.')
+    return (await readRegularFileNoFollow(metadataPath, MAX_TOOLBAR_PROFILE_BYTES)).toString('utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function readToolbarProfilesFromVault(root) {
+  const text = await readToolbarProfilesText(root)
+  return text === null ? { version: 1 } : toolbarProfiles.parseToolbarDocument(text)
+}
+
+function mutateToolbarProfiles(root, vaultGeneration, mutation) {
+  const key = `${vaultGeneration}\0${root}`
+  const previous = toolbarMutationQueues.get(key) ?? Promise.resolve()
+  const next = previous.catch(() => {}).then(async () => {
+    assertVaultWriteContext(root, vaultGeneration)
+    const current = await readToolbarProfilesFromVault(root)
+    const updated = mutation(current)
+    if (updated === current || updated === null || updated === undefined) return current
+    const snapshot = toolbarProfiles.serializeToolbarDocument(updated)
+    if (Buffer.byteLength(snapshot, 'utf8') > MAX_TOOLBAR_PROFILE_BYTES) throw new Error('Zu viele Werkzeugleisten-Profile für diesen Vault.')
+    const internalDirectory = await ensureInternalVaultDirectory(root)
+    await writeDataFileIfChanged(path.join(internalDirectory, 'toolbar.json'), snapshot)
+    assertVaultWriteContext(root, vaultGeneration)
+    return updated
+  })
+  toolbarMutationQueues.set(key, next)
+  next.finally(() => { if (toolbarMutationQueues.get(key) === next) toolbarMutationQueues.delete(key) }).catch(() => {})
+  return next
 }
 
 async function readSubjectBooksFromVault(root) {
@@ -5464,6 +5510,11 @@ function registerIpcHandlers() {
       } catch (error) {
         console.warn('Dokumentfarben konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
       }
+      if (info.isDirectory()) {
+        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+          console.warn('Werkzeugleisten-Profile konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
+        })
+      }
       await rewritePdfOcrSidecars(root, oldRelativePath, nextRelativePath).catch((error) => {
         console.warn('FaNotes: PDF-Texterkennung konnte nicht mit umbenannt werden:', error?.message ?? error)
       })
@@ -5620,6 +5671,11 @@ function registerIpcHandlers() {
         await mutateFileColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, oldRelativePath, nextRelativePath))
       } catch (error) {
         console.warn('Dokumentfarben konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
+      }
+      if (info.isDirectory()) {
+        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+          console.warn('Werkzeugleisten-Profile konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
+        })
       }
       await rewritePdfOcrSidecars(root, oldRelativePath, nextRelativePath).catch((error) => {
         console.warn('FaNotes: PDF-Texterkennung konnte nicht mit verschoben werden:', error?.message ?? error)
@@ -6297,6 +6353,22 @@ function registerIpcHandlers() {
     await ensureBootstrap()
     const root = await assertCurrentVaultRoot()
     return writeSubjectBooksToVault(root, rawBooks)
+  })
+
+  handle(IPC.readToolbarProfiles, async () => {
+    await ensureBootstrap({ allowOnboarding: true })
+    if (currentOnboardingRequired) return { version: 1 }
+    const root = await assertCurrentVaultRoot()
+    return readToolbarProfilesFromVault(root)
+  })
+
+  handle(IPC.writeToolbarProfiles, async (_event, rawDocument) => {
+    await ensureBootstrap()
+    if (typeof rawDocument !== 'object' || rawDocument === null || Array.isArray(rawDocument)) throw new Error('Ungültige Werkzeugleisten-Profile.')
+    const requestedVaultGeneration = currentVaultGeneration
+    const root = await assertCurrentVaultRoot()
+    const document = { ...rawDocument, version: 1 }
+    return mutateToolbarProfiles(root, requestedVaultGeneration, () => document)
   })
 
   handle(IPC.importSubjectBook, async (_event, rawSubjectPath) => {

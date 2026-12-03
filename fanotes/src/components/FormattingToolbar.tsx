@@ -18,6 +18,7 @@ import {
   Minus,
   MoreHorizontal,
   Pilcrow,
+  SlidersHorizontal,
   Quote,
   Sigma,
   Strikethrough,
@@ -27,12 +28,14 @@ import {
   Underline,
   Highlighter,
 } from 'lucide-react'
-import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { editorFormatStore } from '../lib/wordEditing'
 import { uiText } from '../i18n'
 import { operandsForButton, simpleLatexSnippet, type SimpleLatexButton, type SimpleLatexOperands } from '../lib/simpleLatex'
 import type { MarkdownFormatAction } from './MarkdownEditor'
 import { ToolbarMenu } from './ToolbarMenu'
+import { useToolbarSurface } from '../lib/toolbar/layout'
+import { defaultSurface } from '../lib/toolbar/profiles'
 
 type FormattingToolbarProps = {
   disabled?: boolean
@@ -54,6 +57,8 @@ type FormattingToolbarProps = {
   /** The ¶ toggle: Markdown marks shown (true) or hidden Word-like (false). Omitted hides the toggle. */
   showMarks?: boolean
   onToggleMarks?: () => void
+  /** The note toolbar: follows the user's toolbar profile. The text-box bar keeps the default layout. */
+  customizable?: boolean
 }
 
 const noSnapshot = () => ''
@@ -179,6 +184,18 @@ function TableGridPicker({ disabled, onPick }: { disabled: boolean; onPick: (row
 const UNIT = 30
 const SEPARATOR_RESERVE = 28
 
+const ENTRIES = new Map<string, ActionEntry & { group?: number; typeable?: boolean }>([
+  ...PRIMARY.map((entry) => [entry.action, { ...entry, typeable: true }] as const),
+  ...TEXT_STYLES.map((entry) => [entry.action, { ...entry, typeable: true }] as const),
+  ...RARE.map((entry) => [entry.action, entry] as const),
+])
+
+/** Items the "hide buttons that can be typed as Markdown" setting removes. */
+const isTypeable = (id: string) => id === 'heading' || ENTRIES.get(id)?.typeable === true
+
+const SECTION_OF = new Map<string, string>([['subscript', 'text'], ['superscript', 'text'], ['marks', 'text'], ['table', 'block'], ['mathBlock', 'block'], ['details', 'block'], ['codeBlock', 'block'], ['horizontalRule', 'block'], ['latex', 'formula']])
+const FIXED_DEFAULT = defaultSurface('format')
+
 export const FormattingToolbar = memo(function FormattingToolbar({
   disabled = false,
   onFormat,
@@ -192,19 +209,23 @@ export const FormattingToolbar = memo(function FormattingToolbar({
   trackActive = false,
   showMarks,
   onToggleMarks,
+  customizable = false,
 }: FormattingToolbarProps) {
   const rootRef = useRef<HTMLDivElement>(null)
+  const profile = useToolbarSurface('format')
+  const layout = customizable ? profile : FIXED_DEFAULT
+  const customize = customizable ? profile.customize : undefined
   const activeSnapshot = useSyncExternalStore(trackActive ? editorFormatStore.subscribe : noSubscribe, trackActive ? editorFormatStore.getSnapshot : noSnapshot, noSnapshot)
   const active = new Set(activeSnapshot ? activeSnapshot.split(' ') : [])
   const marksToggle = Boolean(onToggleMarks)
   const reservedSlots = trailingSlots
-  // How many primary items fit; everything else moves into "Mehr". Vertical bars scroll, so they show all.
-  const [fit, setFit] = useState(PRIMARY.length + 1)
+  // How many bar items fit; the rest moves into "Mehr". Vertical bars scroll, so they show all.
+  const [fit, setFit] = useState(1000)
   useLayoutEffect(() => {
     const root = rootRef.current
     if (!root) return undefined
     const measure = () => {
-      if (getComputedStyle(root).flexDirection === 'column') { setFit(PRIMARY.length + 1); return }
+      if (getComputedStyle(root).flexDirection === 'column') { setFit(1000); return }
       const free = root.clientWidth - UNIT * (1 + reservedSlots) - SEPARATOR_RESERVE
       setFit(Math.max(0, Math.floor(free / UNIT)))
     }
@@ -227,12 +248,12 @@ export const FormattingToolbar = memo(function FormattingToolbar({
     }
   }
 
-  // The heading menu is item 0, then PRIMARY. The settings toggle drops all of them.
-  const showPrimary = !hideTypeable
-  const visiblePrimary = showPrimary ? PRIMARY.filter((_, index) => index + 1 < fit) : []
-  const headingVisible = showPrimary && fit >= 1
-  const overflowPrimary = showPrimary ? PRIMARY.filter((_, index) => index + 1 >= fit) : []
-  const rare = RARE.filter((entry) => !(hideTypeable && entry.typeable))
+  // Items the settings drop for good: typeable ones (settings toggle), the formula box on text boxes, the ¶ toggle without a handler.
+  const usable = (id: string) => !(hideTypeable && isTypeable(id)) && !(id === 'latex' && hideLatex) && !(id === 'marks' && !marksToggle)
+  const barIds = layout.bar.filter(usable)
+  const visibleBar = barIds.slice(0, fit)
+  const overflowBar = barIds.slice(fit)
+  const moreIds = layout.more.filter(usable)
 
   const row = (entry: ActionEntry, key = entry.action) => {
     const Icon = entry.icon
@@ -255,37 +276,112 @@ export const FormattingToolbar = memo(function FormattingToolbar({
     )
   }
 
-  const hasMore = showPrimary || marksToggle || overflowPrimary.length > 0 || rare.length > 0 || !hideLatex
-  const textSection = showPrimary || marksToggle
+  const marksRow = (
+    <button
+      key="marks"
+      type="button"
+      role="menuitemcheckbox"
+      className={showMarks ? 'ftb-row is-active' : 'ftb-row'}
+      data-note-only
+      aria-checked={Boolean(showMarks)}
+      aria-label="Formatierungszeichen anzeigen"
+      title="Formatierungszeichen anzeigen (Strg+Umschalt+8)"
+      disabled={disabled}
+      onClick={onToggleMarks}
+    >
+      <Pilcrow aria-hidden="true" size={15} strokeWidth={2} />
+      <span>Formatierungszeichen anzeigen</span>
+    </button>
+  )
+
+  const latexSection = (
+    <div key="latex" className="ftb-section simple-latex-tools" role="group" aria-label="Einfaches LaTeX" title="Zahlen oder Wörter. Die Schaltflächen setzen die Formel.">
+      <span className="ftb-heading"><Sigma aria-hidden="true" size={13} /> Formel</span>
+      <div className="ftb-latex-inputs">
+        <input aria-label="Erstes Stück" disabled={disabled} placeholder="Zahl oder Wort" spellCheck={false} value={firstPiece} onChange={(event) => setFirstPiece(event.target.value)} />
+        <input aria-label="Zweites Stück" disabled={disabled} placeholder="Zahl oder Wort" spellCheck={false} value={secondPiece} onChange={(event) => setSecondPiece(event.target.value)} />
+      </div>
+      <div className="ftb-latex-buttons">
+        {LATEX_BUTTONS.map(({ id, label, glyph }) => (
+          <button aria-label={label} data-menu-close disabled={disabled} key={id} onClick={() => insertLatex(id)} title={label} type="button">{glyph}</button>
+        ))}
+      </div>
+    </div>
+  )
+
+  const menuItem = (id: string): ReactNode => {
+    if (id === 'heading') return HEADINGS.map((entry) => row(entry))
+    if (id === 'marks') return marksRow
+    if (id === 'table') return <TableGridPicker key="table" disabled={disabled} onPick={(rows, columns) => onFormat(`table:${rows}x${columns}`)} />
+    if (id === 'latex') return latexSection
+    const entry = ENTRIES.get(id)
+    return entry ? row(entry) : null
+  }
+
+  // Rows of the menu, grouped by section: items that did not fit the bar first, then the menu items in the user's order.
+  const menuIds = [...overflowBar, ...moreIds].filter((id) => id === 'heading' || id === 'marks' || id === 'table' || id === 'latex' || ENTRIES.has(id))
+  const groups: Array<{ section: string; ids: string[] }> = []
+  for (const id of menuIds) {
+    const section = overflowBar.includes(id) ? 'bar' : SECTION_OF.get(id) ?? 'bar'
+    const last = groups[groups.length - 1]
+    if (last && last.section === section) last.ids.push(id)
+    else groups.push({ section, ids: [id] })
+  }
+  const hasMore = groups.length > 0 || Boolean(customize)
 
   let previousGroup = 0
-  return (
-    <div className="formatting-toolbar" ref={rootRef} aria-label="Markdown formatieren" role="toolbar">
-      {headingVisible && (
-        <ToolbarMenu label="Überschrift" icon={<Heading aria-hidden="true" size={16} strokeWidth={2} />} disabled={disabled}>
+  const barButton = (id: string, index: number) => {
+    if (id === 'heading') {
+      return (
+        <ToolbarMenu key="heading" label="Überschrift" icon={<Heading aria-hidden="true" size={16} strokeWidth={2} />} disabled={disabled}>
           {HEADINGS.map((entry) => row(entry))}
         </ToolbarMenu>
-      )}
-      {visiblePrimary.map(({ action, label, shortcut, icon: Icon, group }) => {
-        const separated = previousGroup !== 0 && previousGroup !== group
-        previousGroup = group
-        return (
-          <button
-            aria-label={label}
-            aria-pressed={trackActive && TOGGLES.has(action) ? active.has(action) : undefined}
-            className={[separated ? 'has-divider' : '', trackActive && active.has(action) ? 'is-active' : ''].filter(Boolean).join(' ')}
-            disabled={disabled}
-            key={action}
-            // Keep the caret (and a typing mode armed at it) in the note while clicking.
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onFormat(action)}
-            title={shortcut ? `${label} (${shortcut})` : label}
-            type="button"
-          >
-            <Icon aria-hidden="true" size={16} strokeWidth={2} />
-          </button>
-        )
-      })}
+      )
+    }
+    if (id === 'marks') {
+      return (
+        <button
+          key="marks"
+          type="button"
+          aria-label="Formatierungszeichen anzeigen"
+          aria-pressed={Boolean(showMarks)}
+          className={showMarks ? 'is-active' : ''}
+          disabled={disabled}
+          title="Formatierungszeichen anzeigen (Strg+Umschalt+8)"
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onToggleMarks}
+        >
+          <Pilcrow aria-hidden="true" size={16} strokeWidth={2} />
+        </button>
+      )
+    }
+    const entry = ENTRIES.get(id)
+    if (!entry) return null
+    const { action, label, shortcut, icon: Icon, group } = entry
+    // A divider only between the neighbours of the original two groups.
+    const separated = group !== undefined && previousGroup !== 0 && previousGroup !== group && index > 0
+    if (group !== undefined) previousGroup = group
+    return (
+      <button
+        aria-label={label}
+        aria-pressed={trackActive && TOGGLES.has(action) ? active.has(action) : undefined}
+        className={[separated ? 'has-divider' : '', trackActive && active.has(action) ? 'is-active' : ''].filter(Boolean).join(' ')}
+        disabled={disabled}
+        key={action}
+        // Keep the caret (and a typing mode armed at it) in the note while clicking.
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => onFormat(action)}
+        title={shortcut ? `${label} (${shortcut})` : label}
+        type="button"
+      >
+        <Icon aria-hidden="true" size={16} strokeWidth={2} />
+      </button>
+    )
+  }
+
+  return (
+    <div className="formatting-toolbar" ref={rootRef} aria-label="Markdown formatieren" role="toolbar">
+      {visibleBar.map((id, index) => barButton(id, index))}
       {hasMore && (
         <ToolbarMenu
           className="ftb-more"
@@ -294,70 +390,22 @@ export const FormattingToolbar = memo(function FormattingToolbar({
           disabled={disabled}
           defaultOpen={defaultMoreOpen}
         >
-          {!headingVisible && showPrimary && HEADINGS.map((entry) => row(entry))}
-          {overflowPrimary.map((entry) => row(entry))}
-          {textSection && (!headingVisible || overflowPrimary.length > 0) && showPrimary ? <hr className="ftb-rule" /> : null}
-          {textSection && <span className="ftb-label">Text</span>}
-          {showPrimary && TEXT_STYLES.map((entry) => row(entry))}
-          {marksToggle && (
-            <button
-              type="button"
-              role="menuitemcheckbox"
-              className={showMarks ? 'ftb-row is-active' : 'ftb-row'}
-              data-note-only
-              aria-checked={Boolean(showMarks)}
-              aria-label="Formatierungszeichen anzeigen"
-              title="Formatierungszeichen anzeigen (Strg+Umschalt+8)"
-              disabled={disabled}
-              onClick={onToggleMarks}
-            >
-              <Pilcrow aria-hidden="true" size={15} strokeWidth={2} />
-              <span>Formatierungszeichen anzeigen</span>
-            </button>
-          )}
-          <div className="ftb-insert">
-            <span className="ftb-label">Block einfügen</span>
-            <TableGridPicker disabled={disabled} onPick={(rows, columns) => onFormat(`table:${rows}x${columns}`)} />
-            {rare.map((entry) => row(entry))}
-          </div>
-          {!hideLatex && (
-            <div className="ftb-section simple-latex-tools" role="group" aria-label="Einfaches LaTeX" title="Zahlen oder Wörter. Die Schaltflächen setzen die Formel.">
-              <span className="ftb-heading"><Sigma aria-hidden="true" size={13} /> Formel</span>
-              <div className="ftb-latex-inputs">
-                <input
-                  aria-label="Erstes Stück"
-                  disabled={disabled}
-                  placeholder="Zahl oder Wort"
-                  spellCheck={false}
-                  value={firstPiece}
-                  onChange={(event) => setFirstPiece(event.target.value)}
-                />
-                <input
-                  aria-label="Zweites Stück"
-                  disabled={disabled}
-                  placeholder="Zahl oder Wort"
-                  spellCheck={false}
-                  value={secondPiece}
-                  onChange={(event) => setSecondPiece(event.target.value)}
-                />
-              </div>
-              <div className="ftb-latex-buttons">
-                {LATEX_BUTTONS.map(({ id, label, glyph }) => (
-                  <button
-                    aria-label={label}
-                    data-menu-close
-                    disabled={disabled}
-                    key={id}
-                    onClick={() => insertLatex(id)}
-                    title={label}
-                    type="button"
-                  >
-                    {glyph}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
+          {groups.map((group, index) => (
+            <Fragment key={`${group.section}-${index}`}>
+              {index > 0 ? <hr className="ftb-rule" /> : null}
+              {group.section === 'text' ? <span className="ftb-label">Text</span> : null}
+              {group.section === 'block' ? <div className="ftb-insert"><span className="ftb-label">Block einfügen</span>{group.ids.map((id) => <Fragment key={id}>{menuItem(id)}</Fragment>)}</div> : group.ids.map((id) => <Fragment key={id}>{menuItem(id)}</Fragment>)}
+            </Fragment>
+          ))}
+          {customize ? (
+            <>
+              {groups.length > 0 ? <hr className="ftb-rule" /> : null}
+              <button type="button" role="menuitem" className="ftb-row" data-menu-close aria-label="Werkzeugleiste anpassen …" onClick={customize}>
+                <SlidersHorizontal aria-hidden="true" size={15} strokeWidth={2} />
+                <span>Werkzeugleiste anpassen …</span>
+              </button>
+            </>
+          ) : null}
         </ToolbarMenu>
       )}
       {trailing ? <><i className="ftb-sep" aria-hidden="true" />{trailing}</> : null}

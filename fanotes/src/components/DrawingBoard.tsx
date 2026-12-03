@@ -55,6 +55,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { useToolbarSurface } from '../lib/toolbar/layout'
 import { ToolbarMenu } from './ToolbarMenu'
 import type { LiveNote } from '../lib/collab/liveNotes'
 import type { LiveInk } from '../lib/collab/liveInk'
@@ -10641,6 +10642,44 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     closePenQuickMenu()
   }
 
+  /**
+   * The customizable pen tools (lib/toolbar/registry.ts, surface `ink`). The user's toolbar profile decides which of
+   * them sit on the bar and which in the "…" menu; an item that is not shown (wrong mode) is left out of both.
+   * Keyboard shortcuts are bound elsewhere in this component, so a hidden tool keeps its key.
+   */
+  const inkLayout = useToolbarSurface('ink')
+  type InkTool = { icon: typeof Triangle; label: string; title: string; active: boolean; disabled?: boolean; toggle?: boolean; onClick: () => void }
+  const inkTools: Record<string, InkTool | null> = {
+    write: { icon: PenLine, label: 'Schreiben', title: 'Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)', active: tool === 'pen' && inkMode === 'writing', onClick: activateWriting },
+    draw: { icon: Paintbrush, label: 'Zeichnen', title: 'Zeichenstudio mit Pinseln und Spezialfarben öffnen', active: tool === 'pen' && inkMode === 'drawing', onClick: activateDrawing },
+    eraser: { icon: Eraser, label: 'Radierer', title: 'Radierer: löscht den Buchstaben, den er wirklich berührt (E)', active: tool === 'eraser', onClick: activateEraser },
+    lasso: inkMode === 'writing' ? { icon: Lasso, label: 'Lasso', title: 'Lasso (L): Striche einrahmen, dann mit Pfeiltasten verschieben, D kopiert, R färbt, Entf löscht', active: lassoOn, disabled: !handwritingCount, onClick: () => { setLassoOn((value) => !value); setLassoPoints([]); setLassoIndexes([]) } } : null,
+    select: { icon: Move, label: 'Verschieben', title: 'Handschrift einrahmen und dann verschieben (V) · Pfeiltasten schieben, Entf löscht, D dupliziert', active: tool === 'select', onClick: beginInkEdit },
+    figures: { icon: Shapes, label: 'Figuren', title: 'Figurenbibliothek: Figur wählen und auf die Seite tippen', active: figureLibraryOpen, onClick: toggleFigureLibrary },
+    ruler: { icon: Ruler, label: 'Lineal', title: 'Lineal einblenden: verschieben, drehen, Länge und Breite ändern, Zentimeter oder Zoll ablesen und an beiden Kanten nachzeichnen', active: Boolean(rulerPose), onClick: () => toggleDraftingTool('ruler') },
+    textToHandwriting: inkMode === 'writing' && tool === 'pen' ? { icon: Type, label: 'Text → Handschrift', title: 'Getippten Text mit deinen trainierten Buchstaben als Handschrift einfügen', active: textToHandwritingOpen, onClick: openTextToHandwriting } : null,
+    setSquare: { icon: Triangle, label: 'Geodreieck', title: 'Geodreieck einblenden: Winkel messen, an drei Kanten zeichnen, Parallelen und Senkrechte am Lineal anlegen', active: Boolean(setSquarePose), onClick: () => toggleDraftingTool('setSquare') },
+    compass: { icon: Compass, label: 'Zirkel', title: 'Zirkel: Nadel setzen, gelb Radius messen/übertragen, grün Bogen zeichnen, Kreis-Taste für einen ganzen Kreis', active: Boolean(compassPose), onClick: () => toggleDraftingTool('compass') },
+    graph: { icon: ChartSpline, label: 'Funktionsgraph einfügen', title: 'Funktionsgraph einfügen: Formel wählen und auf die Seite tippen', active: graphPanelOpen, onClick: toggleGraphPanel },
+    laser: { icon: Crosshair, label: 'Laserpointer', title: 'Laserpointer: zeigt einen Punkt, ohne zu schreiben', active: tool === 'laser', onClick: activateLaser },
+    mathSolver: inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText ? { icon: Calculator, label: 'Mathe-Löser', title: 'Mathematik-Löser ein- oder ausschalten; danach einen Ausdruck doppeltippen', active: mathSolverEnabled, onClick: toggleMathSolver } : null,
+    mathChecker: inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText ? { icon: ListChecks, label: 'Mathe-Korrigierer', title: 'Rechenweg auswählen und den ersten falschen Schritt markieren', active: mathCorrectorEnabled, onClick: toggleMathCorrector } : null,
+    convertArea: inline && settings.experimentalHandwritingToText && inkMode === 'writing' ? { icon: ScanSearch, label: 'Bereich konvertieren', title: 'Einen frei gewählten Bereich von Handschrift in Text oder Mathematik konvertieren', active: selectionMode && selectionPurpose === 'conversion', disabled: !handwritingCount || isRecognizing, onClick: beginSelectionRecognition } : null,
+    convertPage: inline && settings.experimentalHandwritingToText && inkMode === 'writing' ? { icon: isRecognizing ? LoaderCircle : Sparkles, label: 'Seite konvertieren', title: 'Die gesamte Handschrift-Seite konvertieren', active: false, disabled: !handwritingCount || isRecognizing, onClick: recognizePage } : null,
+    penOnly: {
+      icon: Hand,
+      label: 'Nur Stift (Finger verschiebt das Blatt)',
+      title: settings.penOnly
+        ? 'Nur Stift: Der Stift schreibt, ein Finger verschiebt das Blatt. Klicken zum Ausschalten.'
+        : 'Nur Stift: nur der Grafikstift schreibt. Ein Finger verschiebt dann das Blatt (empfohlen unter Windows).',
+      active: Boolean(settings.penOnly),
+      toggle: true,
+      onClick: () => onSettingsChange?.({ penOnly: !settings.penOnly }),
+    },
+  }
+  const barInkTools = inkLayout.bar.flatMap((id) => (inkTools[id] ? [[id, inkTools[id]!] as const] : []))
+  const moreInkTools = inkLayout.more.flatMap((id) => (inkTools[id] ? [[id, inkTools[id]!] as const] : []))
+
   /** One row of the "…" overflow menu: rare tools that no longer fit the docked bar. */
   const inkMoreRow = (Icon: typeof Triangle, label: string, title: string, active: boolean, onClick: () => void, disabled = false, opts: { kbd?: string; toggle?: boolean } = {}) => (
     <button
@@ -11081,53 +11120,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         aria-label="Zeichenwerkzeuge"
         data-fanotes-drawing-chrome={inline ? 'toolbar' : undefined}
       >
-        <div className="lw-draw-toolgroup lw-segmented lw-main-tools">
-          <button type="button" className={tool === 'pen' && inkMode === 'writing' ? 'is-active' : ''} aria-pressed={tool === 'pen' && inkMode === 'writing'} title="Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)" aria-label="Schreiben" onClick={activateWriting}>
-            <PenLine size={16} /> <span className="lw-tool-label">Schreiben</span>
-          </button>
-          <button type="button" className={tool === 'pen' && inkMode === 'drawing' ? 'is-active' : ''} aria-pressed={tool === 'pen' && inkMode === 'drawing'} title="Zeichenstudio mit Pinseln und Spezialfarben öffnen" aria-label="Zeichnen" onClick={activateDrawing}>
-            <Paintbrush size={16} /> <span className="lw-tool-label">Zeichnen</span>
-          </button>
-          <button type="button" className={tool === 'eraser' ? 'is-active' : ''} aria-pressed={tool === 'eraser'} title="Radierer: löscht den Buchstaben, den er wirklich berührt (E)" aria-label="Radierer" onClick={activateEraser}>
-            <Eraser size={16} /> <span className="lw-tool-label">Radierer</span>
-          </button>
-          {inkMode === 'writing' && <button type="button" className={lassoOn ? 'is-active' : ''} aria-pressed={lassoOn} aria-label="Lasso" onClick={() => { setLassoOn((value) => !value); setLassoPoints([]); setLassoIndexes([]) }} disabled={!handwritingCount} title="Lasso (L): Striche einrahmen, dann mit Pfeiltasten verschieben, D kopiert, R färbt, Entf löscht">
-            <Lasso size={16} /> <span className="lw-tool-label">Lasso</span>
-          </button>}
-          <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} title="Handschrift einrahmen und dann verschieben (V) · Pfeiltasten schieben, Entf löscht, D dupliziert" aria-label="Verschieben" onClick={beginInkEdit}>
-            <Move size={16} /> <span className="lw-tool-label">Verschieben</span>
-          </button>
-          <button
-            type="button"
-            className={figureLibraryOpen ? 'is-active' : ''}
-            aria-pressed={figureLibraryOpen}
-            aria-label="Figuren"
-            title="Figurenbibliothek: Figur wählen und auf die Seite tippen"
-            onClick={toggleFigureLibrary}
-          >
-            <Shapes size={16} /> <span className="lw-tool-label">Figuren</span>
-          </button>
-          <button
-            type="button"
-            className={rulerPose ? 'is-active' : ''}
-            aria-pressed={Boolean(rulerPose)}
-            aria-label="Lineal"
-            title="Lineal einblenden: verschieben, drehen, Länge und Breite ändern, Zentimeter oder Zoll ablesen und an beiden Kanten nachzeichnen"
-            onClick={() => toggleDraftingTool('ruler')}
-          >
-            <Ruler size={16} /> <span className="lw-tool-label">Lineal</span>
-          </button>
-          {inkMode === 'writing' && tool === 'pen' && <button
-            type="button"
-            className={textToHandwritingOpen ? 'is-active' : ''}
-            aria-pressed={textToHandwritingOpen}
-            aria-label="Text → Handschrift"
-            title="Getippten Text mit deinen trainierten Buchstaben als Handschrift einfügen"
-            onClick={openTextToHandwriting}
-          >
-            <Type size={16} /> <span className="lw-tool-label">Text → Handschrift</span>
-          </button>}
-        </div>
+        {barInkTools.length > 0 && <div className="lw-draw-toolgroup lw-segmented lw-main-tools">
+          {barInkTools.map(([id, entry]) => {
+            const Icon = entry.icon
+            return (
+              <button key={id} type="button" className={entry.active ? 'is-active' : ''} aria-pressed={entry.active} title={entry.title} aria-label={entry.label} disabled={entry.disabled} onClick={entry.onClick}>
+                <Icon size={16} /> <span className="lw-tool-label">{entry.label}</span>
+              </button>
+            )
+          })}
+        </div>}
 
         {(tool === 'pen' || tool === 'eraser') && <i className="ftb-sep" aria-hidden="true" />}
         {tool === 'pen' && inkMode === 'writing' ? (
@@ -11329,16 +11331,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         <i className="ftb-sep" aria-hidden="true" />
         <ToolbarMenu className="lw-ink-more" label="Mehr Werkzeuge" icon={<MoreHorizontal aria-hidden="true" size={16} strokeWidth={2} />} isolate>
           <span className="ftb-label">Werkzeuge</span>
-          {inkMoreRow(Triangle, 'Geodreieck', 'Geodreieck einblenden: Winkel messen, an drei Kanten zeichnen, Parallelen und Senkrechte am Lineal anlegen', Boolean(setSquarePose), () => toggleDraftingTool('setSquare'))}
-          {inkMoreRow(Compass, 'Zirkel', 'Zirkel: Nadel setzen, gelb Radius messen/übertragen, grün Bogen zeichnen, Kreis-Taste für einen ganzen Kreis', Boolean(compassPose), () => toggleDraftingTool('compass'))}
+          {moreInkTools.map(([id, entry]) => <Fragment key={id}>{inkMoreRow(entry.icon, entry.label, entry.title, entry.active, entry.onClick, entry.disabled, entry.toggle ? { toggle: true } : {})}</Fragment>)}
           {(rulerPose || setSquarePose || compassPose) && inkMoreRow(SlidersHorizontal, 'Optionen der Zeichenhilfen', 'Optionen der Zeichenhilfen: Einheit, Winkelraster, Magnet, Länge, Größe, Radius und Bögen', draftingSettings.panelOpen, () => updateDraftingSettings({ panelOpen: !draftingSettings.panelOpen }))}
-          {inkMoreRow(ChartSpline, 'Funktionsgraph einfügen', 'Funktionsgraph einfügen: Formel wählen und auf die Seite tippen', graphPanelOpen, toggleGraphPanel)}
-          {inkMoreRow(Crosshair, 'Laserpointer', 'Laserpointer: zeigt einen Punkt, ohne zu schreiben', tool === 'laser', activateLaser)}
-          {inkMode === 'writing' && tool === 'pen' && inkMoreRow(Type, 'Text → Handschrift', 'Getippten Text mit deinen trainierten Buchstaben als Handschrift einfügen', textToHandwritingOpen, openTextToHandwriting)}
-          {inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText && inkMoreRow(Calculator, 'Mathe-Löser', 'Mathematik-Löser ein- oder ausschalten; danach einen Ausdruck doppeltippen', mathSolverEnabled, toggleMathSolver)}
-          {inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText && inkMoreRow(ListChecks, 'Mathe-Korrigierer', 'Rechenweg auswählen und den ersten falschen Schritt markieren', mathCorrectorEnabled, toggleMathCorrector)}
-          <hr className="ftb-rule" />
-          <span className="ftb-label">Seite</span>
           {inline && <>
             {sectionsEnabled && inkMode === 'writing' && inkMoreRow(ListCollapse, 'Abschnitt', 'Abschnitt mit Titelzeile einfügen · der Pfeil am Rand klappt den Inhalt ein', sectionPlacing === 'section', () => beginBandPlacement('section'))}
             {sectionsEnabled && inkMode === 'writing' && inkMoreRow(ListTree, 'Unterabschnitt', 'Unterabschnitt in den Abschnitt einfügen · die Breite am rechten Rand ziehen, der Text bleibt stehen', sectionPlacing === 'subsection', () => beginBandPlacement('subsection'))}
@@ -11350,24 +11344,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               {Object.entries(paperLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
-          {inline && settings.experimentalHandwritingToText && inkMode === 'writing' && <>
-            <hr className="ftb-rule" />
-            {inkMoreRow(ScanSearch, 'Bereich konvertieren', 'Einen frei gewählten Bereich von Handschrift in Text oder Mathematik konvertieren', selectionMode && selectionPurpose === 'conversion', beginSelectionRecognition, !handwritingCount || isRecognizing)}
-            {inkMoreRow(isRecognizing ? LoaderCircle : Sparkles, 'Seite konvertieren', 'Die gesamte Handschrift-Seite konvertieren', false, recognizePage, !handwritingCount || isRecognizing)}
-          </>}
           <hr className="ftb-rule" />
-          {inkMoreRow(
-            Hand,
-            'Nur Stift (Finger verschiebt das Blatt)',
-            settings.penOnly
-              ? 'Nur Stift: Der Stift schreibt, ein Finger verschiebt das Blatt. Klicken zum Ausschalten.'
-              : 'Nur Stift: nur der Grafikstift schreibt. Ein Finger verschiebt dann das Blatt (empfohlen unter Windows).',
-            settings.penOnly,
-            () => onSettingsChange?.({ penOnly: !settings.penOnly }),
-            false,
-            { toggle: true },
-          )}
           {inline && inkMode === 'writing' && knownTrainingSampleCount === 0 && inkMoreRow(isImporting ? LoaderCircle : Sparkles, 'GlyphenWerk öffnen', 'GlyphenWerk öffnen', false, requestTraining, isImporting || isResettingTraining)}
+          {inkLayout.customize && <>
+            <hr className="ftb-rule" />
+            <button type="button" role="menuitem" className="ftb-row" data-menu-close aria-label="Werkzeugleiste anpassen …" onClick={inkLayout.customize}>
+              <SlidersHorizontal aria-hidden="true" size={15} strokeWidth={2} />
+              <span>Werkzeugleiste anpassen …</span>
+            </button>
+          </>}
         </ToolbarMenu>
         <div className="lw-draw-toolgroup lw-view-controls" aria-label="Blattansicht">
           <button type="button" className="lw-draw-subtle lw-view-reset" aria-label="Ansicht zurücksetzen" title="Zoom und Drehung zurücksetzen (Strg+0 · Esc)" onClick={resetView} disabled={viewZoom === 1 && viewRotation === 0 && viewPan.x === 0 && viewPan.y === 0}>

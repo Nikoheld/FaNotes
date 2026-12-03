@@ -875,6 +875,9 @@ export type FaNotesApi = {
   } | null>
   readSubjectBooks?: () => Promise<SubjectBookRecord[]>
   writeSubjectBooks?: (books: SubjectBookRecord[]) => Promise<SubjectBookRecord[]>
+  /** `.fanotes/toolbar.json`: toolbar profiles and folder assignments (desktop only; see src/lib/toolbar/profiles.ts). */
+  readToolbarProfiles?: () => Promise<unknown>
+  writeToolbarProfiles?: (document: unknown) => Promise<unknown>
   importSubjectBook?: (subjectPath: string) => Promise<CreateResult | null>
   openSubjectBookPopout?: (relativePath: string) => Promise<{ open: boolean; bookPath?: string }>
   closeSubjectBookPopout?: () => Promise<{ open: boolean }>

@@ -115,6 +115,8 @@ jobs:
         run: npm run check:pdf-pictures-unit
       - name: Pictures on PDF notes (paste, X11 clipboard, drop, picture tool, move, resize, undo, restart, legacy, export)
         run: npm run check:pdf-pictures || { echo "::warning::pdf pictures check failed once; retrying"; npm run check:pdf-pictures; }
+      - name: Customizable toolbars with per-folder profiles (dialog, folder menu, subfolders, rename, hidden shortcuts)
+        run: npm run check:toolbar-profiles-flow || { echo "::warning::toolbar profiles flow failed once; retrying"; npm run check:toolbar-profiles-flow; }
       - name: Worksheet follow-ups (export, replace keeps marks, removal on quit)
         run: npm run check:worksheet-followups || { echo "::warning::worksheet follow-ups check failed once; retrying"; npm run check:worksheet-followups; }
       - name: Large PDF notes (opens above 96 MB, readable message above 512 MB)

@@ -371,6 +371,8 @@
     "check:sync-fuzz": "node scripts/check-sync-fuzz.mjs",
     "check:sync-data-safety": "node scripts/check-sync-data-safety.mjs",
     "check:sync-meta": "node scripts/meta-merge-vectors.mjs --check && node scripts/check-sync-meta.mjs",
+    "check:toolbar-profiles": "node scripts/check-toolbar-profiles.mjs",
+    "check:toolbar-profiles-flow": "node scripts/check-toolbar-profiles-flow.mjs",
     "check:account-share": "node scripts/check-account-share.mjs",
     "check:username": "node scripts/check-username.mjs",
     "check:qol-night-sharing": "node scripts/check-qol-night-sharing.mjs",
