@@ -115,6 +115,21 @@ class FanoteCompanionTest {
         assertArrayEquals(pdf, model.graph.pdfFileOf("Skript.fanote").readBytes())
     }
 
+    /** FANOTE-REVIEW-1: the background job packs working copies first, so unpacked edits reach the archive. */
+    @Test
+    fun theBackgroundJobPacksEditsLeftInWorkingCopies() {
+        fixture.writeBytes("Bio/Hinten.fanote", newMarkdownFanote("Hinten", "# Hinten\n\nalt\n".toByteArray(), generator, now))
+        val model = fixture.model()
+        // The flag straight into the settings: setFanoteEnabled would start a conversion that packs on its own.
+        ApplicationProvider.getApplicationContext<Application>().getSharedPreferences("fanotes-companion", android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean(CompanionGraph.FANOTE_FORMAT_PREF, true).commit()
+        val note = model.graph.store.readNote("Bio/Hinten.fanote")
+        model.graph.store.save(note, note.document, "# Hinten\n\nim Hintergrund\n")
+        assertFalse(openFanote(file("Bio/Hinten.fanote").readBytes()).readText(ENTRY_NOTE_MD).contains("im Hintergrund"))
+        kotlinx.coroutines.runBlocking { model.graph.backgroundSync() }
+        assertTrue(openFanote(file("Bio/Hinten.fanote").readBytes()).readText(ENTRY_NOTE_MD).contains("im Hintergrund"))
+    }
+
     @Test
     fun kantiPlusKeepsItsPackaging() {
         val manifest = File("src/main/AndroidManifest.xml").readText()

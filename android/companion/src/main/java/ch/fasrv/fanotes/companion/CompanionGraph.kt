@@ -192,6 +192,21 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun fanoteWritable(): Boolean = fanoteEnabled() || runCatching { engine.state.value.info?.fanote?.usesFanote == true }.getOrDefault(false)
 
     /** Packs every working copy with edits (leaving a note or the app). */
+    /**
+     * The background job's work (NotesSyncWorker): `.fanote` working copies are packed first (also those a killed
+     * process left), so edits still unpacked when the app went away reach their archives; then one sync cycle when
+     * signed in. False when signed out.
+     */
+    suspend fun backgroundSync(): Boolean {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { fanoteWorkspace.recover() }
+            packFanotes()
+        }
+        if (!engine.startIfNeeded()) return false
+        engine.syncNow("background")
+        return true
+    }
+
     fun packFanotes() {
         runCatching { fanoteWorkspace.packAll() }
     }
@@ -234,10 +249,17 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         fanoteGenerator(),
                         deviceName = { deviceName() },
                         lease = lease,
+                        // The sync learns every file the conversion removes or writes back (FANOTE-REVIEW-1 blocker 1).
+                        hooks = ch.fasrv.fanotes.sync.syncHooksFor(engine),
                     )
                 },
-                syncCycle = { engine.syncNow("fanote") },
+                syncCycle = {
+                    engine.recheckFanoteState()
+                    engine.syncNow("fanote")
+                },
                 flag = { fanoteEnabled() },
+                // A vault that ever synced waits for its account; it never converts as a local one (blocker 8).
+                hadAccount = { engine.vaultHadAccount() },
             )
             fanoteRolloutStatus.value = try {
                 rollout.step()

@@ -55,11 +55,10 @@ class NotesSyncWorker(context: Context, parameters: WorkerParameters) : Coroutin
         return try {
             graph.awaitBoot()
             val engine = graph.engine
-            if (!engine.startIfNeeded()) {
+            if (!graph.backgroundSync()) {
                 NotesSyncWork.cancel(applicationContext)
                 return Result.success()
             }
-            engine.syncNow("background")
             // The engine arms a one-minute timer after a cycle; without a visible app it is stopped again.
             if (!graph.inForeground) engine.pauseAutomaticSync()
             Result.success()
