@@ -288,6 +288,9 @@ Readers built before `story` existed (the phase-1 cores) see an unknown kind and
 never damage a writing project. The TypeScript core knows the kind from phase 2 on; the Kotlin core must add
 `story` to `FANOTE_KINDS`/`MAIN_ENTRY` before Android edits writing projects.
 
+Phase 2 state on Android: the Kotlin core does not know `story` yet. The tablet app and Kanti+ show story archives
+read-only (their preview) and do not convert `.story` folders; the desktop owns the layout.
+
 ## 4. Manifest (`manifest.json`, schema v1)
 
 ```json
@@ -438,11 +441,11 @@ with `source` = contentHash: it is accurate for what can be shown.
   - new notes and conversions start with the placeholder preview (`source` = 64 zeros, stale).
   - **Never when `contentHash` is unchanged**: renderers are not byte-stable (dates, IDs), and a re-render of
     unchanged content would cause an upload.
-- **Android tablet and Kanti+:**
-  - keep the last `preview.pdf` and mark it stale (`preview.source` stays the old hash);
-  - a note *created* on Android with no preview at all gets one from `writeNotePdf` (text, ink, text boxes,
-    worksheets);
-  - a PDF imported on Android gets `preview.pdf` = `document.pdf` bytes, which is correct while it has no marks.
+- **Android tablet and Kanti+** (phase 2, `android/core` `FanoteWorkspace`) never render `preview.pdf`:
+  - an edited note keeps its last `preview.pdf`, marked stale (`preview.source` stays the old hash);
+  - a new PDF archive (import, conversion) uses `document.pdf` itself as the preview, with
+    `source = contentHash({document.pdf})`, which is correct while it has no marks;
+  - a new markdown archive gets the placeholder with `UNRENDERED_PREVIEW_SOURCE` (64 zeros).
 
   The next desktop that has the note idle refreshes stale previews.
 - **Web:** never renders; read-only in v1.
@@ -490,18 +493,25 @@ appears only in archives from a platform that has never been able to render one.
 
 ### 7.2 Android tablet and Kanti+
 
-- The same model, in shared `NoteStore` code. The session directory is
-  `noBackupFilesDir/fanote-work/<vaultHash>/<sessionId>/`, not the cache, which the system may purge.
-- Packs happen:
+- The same model, in the shared core (`FanoteWorkspace` plus `FanoteOverlayIo`, which redirects the editors'
+  side-page, worksheet and ink-record paths into the working copy, so `NoteStore` and the editors work unchanged).
+  Working copies live in `noBackupFilesDir/fanote-work/<vault hash>/` on the tablet and in
+  `noBackupFilesDir/fanote-work/` in Kanti+ (one store), never in the cache, which the system may purge.
+- Sync always reads the real files in the vault, never the overlay.
+- Packs happen (timings in 7.3, the same as the desktop):
   - when leaving the note;
-  - after the idle pause;
+  - after the idle pause (10 s; 60 s for archives over 32 MiB) and at least every 2 min (10 min);
   - when the process goes to the background (`ProcessLifecycleOwner` `ON_STOP`, in a `NonCancellable` coroutine,
     with an expedited WorkManager job as a fallback);
-  - on recovery at the next start.
+  - on recovery at the next start (an unreadable session directory is kept and reported, never deleted).
+- Every pack is streamed to a temp file, read back (CRC of every entry plus the content hash), fsynced and moved
+  atomically; nothing is rewritten when nothing changed.
 - Writes go through `VaultIo`: `DirectoryVault` writes atomically, and `SafVault` writes the full archive to its
   journal before the in-place write.
 
 ### 7.3 Timings
+
+Desktop and Android use the same values.
 
 | Event | Action |
 |---|---|
@@ -578,8 +588,21 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
      `X (Konflikt …).fanote` (one file, the family can no longer split).
    - Kotlin has no text merge today and keeps producing conflict copies, which is safe.
 5. **Preview-only changes** lose silently (6.3).
-6. **Size.** `MAX_FILE_BYTES` comes from the server (`usage.maxFileBytes`, 256 MiB after the server deploy,
-   decision 0.5); without the field the old 100 MiB applies.
+6. **Size.** `MAX_FILE_BYTES` comes from the server (`usage.maxFileBytes` of `GET /account`, or the public
+   `GET /limits`, 256 MiB since the server deploy, decision 0.5). It counts **ciphertext**: plaintext + 28 bytes must
+   fit. Without the field the old 100 MiB applies. A larger file is listed as not synced and never sent.
+   - **The public limit is lower (open question).** `fanotes.fasrv.ch` is behind Cloudflare, which refuses any
+     request body over ~100 MB with its own HTML `413` before nginx is reached. nginx allows 270m and the server
+     advertises 256 MiB, but the effective public limit is about 100 MB. Options: (a) chunked uploads through the
+     resumable upload the server already has (`POST /files/:id/uploads {size}`, `PATCH …/uploads/:uploadId` chunks
+     with `Upload-Offset`, `POST …/complete`; chunks well below 100 MB pass the proxy); (b) a sync host that is not
+     proxied (DNS only) for `/api/v1/sync`. Until one is chosen, archives over ~100 MB do not sync through the public
+     host. Long uploads may also meet the proxy's own response timeout; that needs a measurement too.
+   - **Any `413`** (the server's JSON one or a proxy's HTML page) means "too large" for this file. The desktop
+     (`engine.ts`) lists the file with a clear reason (the server's sentence, or "Zu groß für die Verbindung zum
+     Sync-Server…" for a non-JSON answer), never changes or drops the local file, goes on with the other files, and
+     does not send a file at least as large as the smallest refused upload again for 6 hours, so a large file is
+     not re-uploaded on every cycle. Android: to do (it should do the same).
 7. **Rename and move** are one file, so `pendingRenames` covers them. The `pdf-ocr`/`page-text` sidecars move as
    today (`rewritePdfOcrSidecars`), now keyed by the `.fanote` path.
 
@@ -588,11 +611,16 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
 ## 9. Shares, live editing, server pages
 
 - **Link shares:** the desktop reads entries with the core library and builds the same records. The server and
-  `share-files.mjs` are unchanged: they still receive PDFs and pictures, never archives. Joiners write `.fanote`
+  `share-files.mjs` are unchanged: they still receive PDFs and pictures, never archives (`share-files` accepts only
+  pdf/png/jpeg/webp/gif). Joiners write `.fanote`
   once their vault has migrated, legacy files before.
 - **User shares:** decision 0.5. The share family becomes `{X.fanote}` once both accounts have migrated; until then
-  the owner's app sends the legacy family and converts the recipient's edits back. `noteFamily` and the 50 MiB
-  limit get the same treatment as 0.1.
+  the owner's app sends the legacy family and converts the recipient's edits back. The server cannot convert
+  (ciphertext only); every share object carries `formats.fanote = { owner, recipient, wire }`, and `wire` is
+  `fanote` only when both accounts are `converted`. The owner app re-reads `GET /shares` before each send and, when
+  `wire` changes, re-sends the family once in the new form and deletes the old files of the share. The recipient
+  keeps the family the share holds. The per-file share limit is 256 MiB (`shareMaxFileBytes`, was 50 MiB); the
+  per-share and per-account totals are unchanged. `POST /users/lookup` returns the other account's state.
 - **Live editing** is unaffected: Yjs state, presence and relay are file-agnostic. `publicShareLive` and
   `sharedNotePage` read and write through the working copy (7.1); a bound note that is not open is packed by the
   live module after its write, with the same timings.
@@ -651,24 +679,101 @@ Release order:
 3. **Migration release** (or a server-side switch in the capable release), once the device table shows most
    accounts are ready.
 
-### 11.2 Server addition (minimal, additive)
+### 11.2 Server addition (deployed)
 
-| Piece | Behaviour |
+The server part is deployed (`fanotes-site`, `sync-api.mjs`). The full reference is the server's API note; this is
+what the clients rely on. Errors are `{ error: "<German sentence>", reason?: "<code>", … }` with the sentence
+localised by `Accept-Language`: clients branch on the status and `reason`, never on the text.
+
+**Client header.** `X-FaNotes-Client: <product>/<version> (<platform>); formats=fanote1` on every request,
+including `/login` and `/register`:
+
+- `product`: `desktop` | `tablet` | `android` | `kantiplus` | `web` | `kanti-web`; `version`: digits and dots with
+  optional `-pre` / `+build`; `platform`: `linux` | `windows` | `win32` | `macos` | `darwin` | `android` | `ios` |
+  `web`. `formats` is a comma list of lowercase tokens; at most 256 printable ASCII characters, one header.
+- A **malformed** header gets `400 { reason: "client-header" }` on every route, so clients reduce their values to
+  what the grammar accepts (or send no header). A missing header means an old client.
+- `formats=fanote1` means "this build reads and writes `.fanote`", independent of its migration flag.
+  - Android (tablet and Kanti+) sends it from every capable build. With its flag off it edits archives only once
+    the account is `converting`/`converted` (otherwise it could not edit them at all).
+  - The desktop sends the header only with `experimentalFanoteFormat` on (section 15). A flag-off desktop therefore
+    counts as not capable and blocks `ready`, which is the safe side; whether it should announce `fanote1` always
+    (it does read and edit archives with the flag off) is an open question for the flag flip.
+- The server keeps the parsed header per device (`devices[].client = { product, version, platform, formats,
+  seenAt }` in `GET /account`), written only when it changes. The 426 gate is decided per request from that
+  request's own header, never from the record.
+
+**Limits.** `GET /limits` (public): `{ maxFileBytes: 268435456, encryptionOverheadBytes: 28, maxFiles,
+quotaBytes, newAccountQuotaBytes, shareMaxFileBytes: 268435456 }`. `maxFileBytes` counts ciphertext and is also in
+`GET /account` → `usage.maxFileBytes`. The proxy in front of the public host takes less (8.6). A single request may
+run up to 30 minutes on the server.
+
+**Migration state.** `GET /formats/fanote` returns `{ state, migrationId, epoch, enabled, gate, leader, leaseUntil,
+leaseActive, youAreLeader, leaseMs, progress, ready, liveDays, blocking[], devices[], …timestamps }`;
+`GET /account` carries the short form `formats.fanote = { state, gate, ready, enabled, leader, leaseUntil,
+youAreLeader }`. States and their meaning in this document:
+
+| Server `state` | This document | Gate (426 for clients without `fanote1`) |
+|---|---|---|
+| `none`, `pending` (an account that asked to convert) | off | open |
+| `leader-leased` (claimed, nothing converted yet), `converting` | converting | closed |
+| `converted` | on | closed |
+| `reverting` | convert back running (11.5) | closed until `done` |
+
+A **live device** has a session that has not expired and was seen within `liveDays` (90). `ready` is true when
+every live device reports `fanote1`; `blocking` lists the others (`no-client-header` / `no-fanote1`) with name,
+platform, product, version and last seen. The UI shows them with "Aktualisieren oder abmelden"
+(`DELETE /devices/:id`, unchanged).
+
+**Steps** (all `POST /formats/fanote/<step>`, idempotent, each returns the state view; every step needs
+`formats=fanote1` in its own header, else `409 not-capable`; refusals are 409 with `reason` and the view):
+
+| Step | Effect |
 |---|---|
-| Request header `X-FaNotes-Client: <product>/<version> (<platform>); formats=fanote1` | sent by capable clients (`desktop`, `tablet`, `kantiplus`, `web`, `kanti-web`) on every authenticated sync request |
-| `devices[id].client` in `account.json` | `{ product, version, platform, formats, seenAt }`, stored in `touchSession` only when it changes (no extra writes); returned by `GET /account` |
-| `account.formats.fanote` | `{ state: 'off' \| 'converting' \| 'on', leader, leaseUntil, startedAt, finishedAt }`, returned by `GET /account` and `/users/lookup` (state only) |
-| `POST /formats/fanote/start` | 409 with the blocking devices (name, platform, version, last seen) unless **every device with a live session** (not expired, seen in the last 90 days) reports `fanote1`. On success: `converting`, leader = calling device, 15-minute lease |
-| `POST /formats/fanote/heartbeat`, `/done`, `/revert` | renew the lease; `on`; back to `off` (convert back, 11.5) |
-| Gate | while the state is not `off`, `PUT`/`DELETE /files/:id` and `GET /changes` from a session **without** `fanote1` get `426 Upgrade Required` with `X-FaNotes-Rejected: format`. Old clients treat it as a server error and retry later; their local files stay untouched. Their UI shows "Synchronisierung fehlgeschlagen" (to be verified for each old client in the cross-client test). Sign-in itself is not blocked, so the user can still remove an old device |
+| `request` | `none` → `pending` (optional) |
+| `claim` | from `none`/`pending`, needs the server switch and `ready` (`disabled` / `not-ready`): → `leader-leased`, caller is leader, new `migrationId`, lease `leaseMs` (15 min). **The gate closes here.** In a leased state: renew by the leader, `lease-held` for others, handover after the lease expired (`epoch` + 1) |
+| `heartbeat` | the leader renews the lease, at least every `leaseMs/3` |
+| `progress {done, total}` | stores progress and renews; **the first call moves `leader-leased` → `converting`**; must come before the first archive is written |
+| `release` | the leader gives up: `leader-leased` → `pending` (gate opens); `converting`/`reverting` keep their state without a leader |
+| `done` | `leader-leased`/`converting` → `converted`; `reverting` → `none` (gate opens) |
+| `abort` | `pending`, or `leader-leased` before any `progress` → `none`; later `use-revert` |
+| `revert` | `converting`/`converted` → `reverting`, caller is leader, `epoch` + 1 |
 
-The UI lists the blocking devices with "Aktualisieren oder abmelden". `DELETE /devices/:id` already exists for
-devices that are gone. A device that never sends the header counts as not capable.
+Other reasons: `not-leader`, `no-lease`, `reverting`, and 400 `progress`. The steps are limited to 1200 per account
+and hour (429 with `retryAfter`), so `progress` is sent per batch, not per note. Removing, signing out or evicting
+the leader device drops its lease. State changes are pushed to open `GET /events` streams as `event: formats`
+(`{"fanote":{"state","leader","epoch"}}`); clients re-read `GET /formats/fanote` on it (Android re-reads hourly and
+at start for now).
+
+**Gate.** While the gate is closed, `GET /changes` and every `/files/…` route (including revisions, restore and
+resumable uploads) from a request **without** `fanote1` get:
+
+```
+HTTP 426   X-FaNotes-Rejected: format
+{ "error": "Dieses Konto verwendet das neue Notizformat. Bitte FaNotes aktualisieren, um weiter zu synchronisieren.",
+  "reason": "format", "required": "fanote1", "state": "converting" }
+```
+
+Nothing is read or written. Sign-in, account, devices, `/formats/*`, `/events` and shares are not gated, so the user
+can still remove an old device. Old desktops end the cycle with status `error` and show that sentence, then retry on
+the normal interval with their files untouched; old Android builds treat 426 as non-transient. Capable clients
+treat 426 as "update needed": the cycle ends, no fast retry, files untouched (desktop and Android, tested).
+
+**Server switches** (environment): `FANOTES_FANOTE_MIGRATION=1` lets `request`/`claim`/`heartbeat`/`progress` move a
+conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release` still work, no new gate can start);
+`FANOTES_FANOTE_LEASE_MS`, `FANOTES_FANOTE_LIVE_DAYS`, `FANOTES_SYNC_MAX_FILE_BYTES`, `FANOTES_SHARE_MAX_FILE_BYTES`,
+`FANOTES_REQUEST_TIMEOUT_MS`.
 
 ### 11.3 Conversion (the leader device)
 
 1. **Preconditions.**
-   - The gate passed and a full sync cycle finished: no pending uploads, no notes held for 409s.
+   - `claim` succeeded (the gate is closed, 11.2) and a full sync cycle finished after it: no pending uploads, no
+     notes held for 409s. Old clients are refused from the claim on, so nothing new can arrive from them.
+   - `progress {done: 0, total: N}` is sent **before the first archive is written**, `progress` after every
+     batch, and a `heartbeat` at least every `leaseMs/3`. On `not-leader` / `no-lease` the leader stops writing
+     and re-reads the state: if the lease merely expired it claims again and continues idempotently (step 6),
+     otherwise another device took over and it becomes a non-leader. `abort` is allowed only before the first
+     `progress`.
    - Free disk space of at least 1.2x the size of the notes (the backup uses hard links where possible).
    - Every open note has been packed or saved.
 2. **Plan.** Walk the vault and group families:
@@ -692,6 +797,9 @@ devices that are gone. A device that never sends the header counts as not capabl
 3. **Journal** `.fanotes/fanote-migration.json` (local, written atomically every 20 notes):
    `{ id, startedAt, device, items: [{ legacy: { path: sha256 }, target, state: planned|written|verified|removed }] }`.
    A restart continues from the journal; an item whose legacy hashes changed since it was planned is re-planned.
+   A later run (a straggler run, 11.4) first keeps the earlier journal at
+   `.fanotes/legacy-backup/<id>/fanote-migration.json`, so convert back still reverts every run. A run with nothing
+   to convert writes no journal.
 4. **Backup.** Every legacy file that will be removed or moved into an archive (notes, companions, side pages,
    worksheets) goes to `.fanotes/legacy-backup/<migrationId>/<original path>`, as a hard link when the file system
    allows it and a copy otherwise. Hard links cost no space because the originals are removed afterwards. The backup
@@ -710,13 +818,16 @@ devices that are gone. A device that never sends the header counts as not capabl
    its lease. If the lease runs out (the leader crashed or went offline), another capable device may take over and
    continues idempotently: an existing `X.fanote` whose entries match the legacy bytes is accepted as written.
 7. **Metadata.** Nothing is re-keyed: path-keyed records use logical paths (2.7), which the conversion keeps. Only
-   collision renames are added to `.fanotes/fanote-aliases.json`. Then `POST /formats/fanote/done`.
+   collision renames are added to `.fanotes/fanote-aliases.json`. Then a last sync cycle and
+   `POST /formats/fanote/done` (→ `converted`). New notes are created as `.fanote` only once the state is
+   `converted` (or in a vault without an account).
 
 ### 11.4 Other devices during and after conversion
 
 - **Capable non-leader devices** keep syncing. They receive `X.fanote` together with the tombstones of `X.md` and
   `X.famd`, and apply both as usual.
-- **Stragglers.** After the state is `converting` or `on`, any capable device converts every legacy note it finds
+- **Stragglers.** After the state is `converting` or `on` (`converted`), never while `reverting`, any capable
+  device with its flag on converts every legacy note it finds
   locally: its own local-only notes, files from excluded folders, notes restored from elsewhere, and a legacy file
   re-uploaded because a device edited it during the conversion window. If `X.fanote` already exists:
   - the legacy file's main content equals the archive's: the legacy file is just removed (backup first);
@@ -732,7 +843,9 @@ devices that are gone. A device that never sends the header counts as not capabl
 - **Per note:** "Im alten Format exportieren" writes the legacy family (mapping in section 3) to a chosen folder. Any
   unzip tool does the same by hand.
 - **Whole vault** ("Umwandlung rückgängig machen", while the backup exists):
-  1. `POST /formats/fanote/revert` sets the state back to `off`, so old clients may sync again.
+  1. `POST /formats/fanote/revert` moves the state to `reverting` with the caller as leader (heartbeat and
+     progress as in 11.3); the gate stays closed until the restore is synced and `done` moves the state to `none`,
+     so old clients sync again only after every note is back in the legacy form.
   2. For each converted note:
      - **unchanged since the conversion:** the `contentHash` equals the journal's → restore the backup files and
        remove the `.fanote`;
@@ -848,6 +961,18 @@ Settings → Experimentell; `FANOTES_FANOTE_FORMAT=1` turns it on for one run). 
 With it on, the conversion (11.3/11.4) runs for local vaults at the first start and for synced accounts under the
 leader lease, and new text notes are created as `.fanote`. Turning it off again stops new conversions; converted
 notes stay archives until "convert back" (11.5).
+
+Not behind the flag, because they protect every vault: the server's file limit (8.6), the `413` handling (8.6:
+listed with a reason, no retry loop, the local file untouched) and the reading of archives that already exist.
+
+Before the flag can default to on:
+
+- the public upload limit (8.6): chunked uploads or a non-proxied sync host, otherwise archives over ~100 MB stay
+  local;
+- the capability header with the flag off (11.2);
+- a two-app sync test of the desktop against the tablet and Kanti+ with real archives (the cross-client harness
+  has the desktop ops; the Android case runs once both sides are on main);
+- Android: kind `story` in the Kotlin core (3.1), the `413` handling, and the open points of its PRs.
 
 Checks (`.github/workflows/fanote-desktop.yml`): `check-fanote-sessions.mjs --big` (working copies, crash and kill
 recovery, merges, conflict copies, 50 MB PDF timings), `check-fanote-readers.mjs` (ranged reads, AI access) and
