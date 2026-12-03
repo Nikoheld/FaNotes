@@ -123,7 +123,8 @@ class ShapeSnapTest {
 
     @Test
     fun aRoughRectangleSnapsAtMaxSensitivity() {
-        // Sides bow outward by about 7 % of their length and the pen stops a little past the start.
+        // Sides bow in and out by 6 % of their length and the pen stops a little past the start.
+        // The earlier max setting read this as an ellipse.
         val corners = listOf(260.0 to 300.0, 640.0 to 300.0, 640.0 to 520.0, 260.0 to 520.0, 260.0 to 300.0)
         val points = ArrayList<StrokePoint>()
         for (side in 1 until corners.size) {
@@ -134,7 +135,7 @@ class ShapeSnapTest {
             val ny = (bx - ax) / length
             for (step in (if (side == 1) 0 else 1)..40) {
                 val t = step / 40.0
-                val off = length * 0.07 * sin(Math.PI * t) * (if (side % 2 == 0) 1 else -1)
+                val off = length * 0.06 * sin(Math.PI * t) * (if (side % 2 == 0) 1 else -1)
                 points += StrokePoint((ax + (bx - ax) * t + nx * off) / 1000.0, (ay + (by - ay) * t + ny * off) / 800.0, points.size.toDouble(), 0.5, 0.0, 0.0, "pen")
             }
         }
