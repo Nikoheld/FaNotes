@@ -229,7 +229,7 @@ fun localAiOrigin(raw: String, provider: String): String {
     }
     val host = uri.host?.trim('[', ']')?.lowercase().orEmpty()
     if (host.isEmpty()) throw IllegalArgumentException(localAddressMessage(provider, label))
-    if (host != "localhost" && !isLanHost(host)) {
+    if (!isLocalAiHost(host)) {
         throw IllegalArgumentException(if (provider == "lmstudio") {
             "Aus Datenschutzgründen sind für LM Studio nur localhost und private LAN-Adressen erlaubt."
         } else {
@@ -249,18 +249,71 @@ private fun localAddressMessage(provider: String, label: String): String = if (p
     "Gib eine vollständige $label-Adresse ein."
 }
 
-private fun isLanHost(host: String): Boolean {
-    if (host == "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) return true
-    val parts = host.split('.')
-    if (parts.size != 4) return false
-    val octets = parts.map { part ->
-        if (part.isEmpty() || part.any { !it.isDigit() }) return false
-        part.toIntOrNull()?.takeIf { it in 0..255 } ?: return false
+/**
+ * The hosts the AI client may reach over plain http: `localhost`, loopback, the private IPv4 ranges (10/8, 172.16/12,
+ * 192.168/16, link-local 169.254/16), IPv6 `::1`, unique-local fc00::/7 and link-local fe80::/10 (also as IPv4-mapped
+ * `::ffff:a.b.c.d`), and `.local` names. Any other name is refused without a DNS lookup: it could resolve anywhere.
+ */
+fun isLocalAiHost(rawHost: String): Boolean {
+    val host = rawHost.trim().trim('[', ']').lowercase().trimEnd('.')
+    if (host.isEmpty()) return false
+    if (host == "localhost") return true
+    if (host.contains(':')) {
+        val groups = parseIpv6(host) ?: return false
+        if (groups.take(7).all { it == 0 } && groups[7] == 1) return true
+        if ((groups[0] and 0xffc0) == 0xfe80 || (groups[0] and 0xfe00) == 0xfc00) return true
+        if (groups.take(5).all { it == 0 } && groups[5] == 0xffff) {
+            return isPrivateIpv4(listOf(groups[6] shr 8, groups[6] and 255, groups[7] shr 8, groups[7] and 255))
+        }
+        return false
     }
-    val first = octets[0]
-    val second = octets[1]
-    return first == 10 || first == 127 || (first == 169 && second == 254) ||
-        (first == 172 && second in 16..31) || (first == 192 && second == 168)
+    parseDottedIpv4(host)?.let { return isPrivateIpv4(it) }
+    // A name that only looks like an address (`10.0.0.1e1`, `0x7f.1`) is not a literal and is not `.local`.
+    return host.endsWith(".local") && host.length > ".local".length &&
+        host.split('.').all { label -> label.isNotEmpty() && label.length <= 63 && label.all { it.isLetterOrDigit() && it.code < 128 || it == '-' } }
+}
+
+private fun parseDottedIpv4(text: String): List<Int>? {
+    val parts = text.split('.')
+    if (parts.size != 4) return null
+    return parts.map { part ->
+        if (part.isEmpty() || part.length > 3 || part.any { it !in '0'..'9' } || (part.length > 1 && part[0] == '0')) return null
+        part.toInt().takeIf { it <= 255 } ?: return null
+    }
+}
+
+private fun isPrivateIpv4(octets: List<Int>): Boolean {
+    val (a, b) = octets
+    return a == 10 || a == 127 || (a == 169 && b == 254) || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+}
+
+/** An IPv6 literal (no brackets, no zone) as eight 16-bit groups, or null. */
+private fun parseIpv6(text: String): List<Int>? {
+    var value = text
+    var tail = emptyList<Int>()
+    val lastColon = value.lastIndexOf(':')
+    val last = value.substring(lastColon + 1)
+    if (last.contains('.')) {
+        val v4 = parseDottedIpv4(last) ?: return null
+        tail = listOf((v4[0] shl 8) or v4[1], (v4[2] shl 8) or v4[3])
+        value = value.substring(0, lastColon + 1)
+        if (value.endsWith(":") && !value.endsWith("::")) value = value.dropLast(1)
+    }
+    val halves = value.split("::")
+    if (halves.size > 2) return null
+    fun groups(half: String): List<Int>? {
+        if (half.isEmpty()) return emptyList()
+        return half.split(':').map { g ->
+            if (g.isEmpty() || g.length > 4 || g.any { it !in '0'..'9' && it !in 'a'..'f' }) return null
+            g.toInt(16)
+        }
+    }
+    val head = groups(halves[0]) ?: return null
+    if (halves.size == 1) return (head + tail).takeIf { it.size == 8 }
+    val rest = groups(halves[1]) ?: return null
+    val known = head.size + rest.size + tail.size
+    if (known > 7) return null
+    return head + List(8 - known) { 0 } + rest + tail
 }
 
 data class AiJob(

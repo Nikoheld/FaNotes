@@ -3427,7 +3427,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             .header("Content-Type", "application/json")
                             .post(request.json.toByteArray().toRequestBody("application/json".toMediaType()))
                             .build()
-                        okhttp3.OkHttpClient().newCall(call).execute().use { response ->
+                        ch.fasrv.fanotes.net.httpsOnlyClient().newCall(call).execute().use { response ->
                             when {
                                 response.isSuccessful -> "Bericht gesendet."
                                 response.code == 400 -> "Bitte beschreibe den Fehler kurz. Die letzten fünf Minuten müssen am Bericht hängen."
@@ -5469,7 +5469,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         .header("Authorization", "Bearer $authorization")
                         .put(body.toByteArray().toRequestBody("application/json".toMediaType()))
                         .build()
-                    okhttp3.OkHttpClient().newCall(request).execute().use { response ->
+                    ch.fasrv.fanotes.net.httpsOnlyClient().newCall(request).execute().use { response ->
                         if (response.isSuccessful) "Hausaufgaben veröffentlicht." else "Veröffentlichen fehlgeschlagen (${response.code})."
                     }
                 }.getOrElse { "Veröffentlichen fehlgeschlagen." }
@@ -5494,7 +5494,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             .header("Authorization", "Bearer $secret")
             .get()
             .build()
-        okhttp3.OkHttpClient().newCall(request).execute().use { response ->
+        ch.fasrv.fanotes.net.httpsOnlyClient().newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             homeworkTasksFromApiJson(response.body?.string().orEmpty())
         }
@@ -6470,6 +6470,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val client = okhttp3.OkHttpClient.Builder()
             .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .addInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) }).addNetworkInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) })
             .build()
         val response = try {
             client.newCall(builder.build()).execute()
@@ -6526,6 +6527,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(600, java.util.concurrent.TimeUnit.SECONDS)
         .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+        .addInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) }).addNetworkInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) })
         .build()
 
     fun askAi(prompt: String) {
@@ -6546,7 +6548,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         .header("Authorization", "Bearer $key")
                         .post(body.toByteArray().toRequestBody("application/json".toMediaType()))
                         .build()
-                    okhttp3.OkHttpClient().newCall(request).execute().use { response ->
+                    ch.fasrv.fanotes.net.httpsOnlyClient().newCall(request).execute().use { response ->
                         val text = response.body?.string().orEmpty()
                         if (!response.isSuccessful) "Der Anbieter antwortete mit ${response.code}."
                         else Regex(""""content"\s*:\s*"((?:\\.|[^"])*)"""").find(text)?.groupValues?.get(1)

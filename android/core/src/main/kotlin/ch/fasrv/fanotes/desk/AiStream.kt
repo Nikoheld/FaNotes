@@ -300,7 +300,8 @@ class AiCancel {
 
 class AiStreamClient(
     private val clientFor: (readTimeoutSeconds: Long) -> OkHttpClient = { seconds ->
-        OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(seconds, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS).build()
+        OkHttpClient.Builder().connectTimeout(20, TimeUnit.SECONDS).readTimeout(seconds, TimeUnit.SECONDS).writeTimeout(60, TimeUnit.SECONDS)
+            .addInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor(::isLocalAiHost)).addNetworkInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor(::isLocalAiHost)).build()
     },
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
     private val backoffMillis: Long = 1000,

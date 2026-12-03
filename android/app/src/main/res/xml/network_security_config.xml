@@ -1,8 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- LM Studio (and Ollama) run on the owner's PC and speak plain HTTP; they have no TLS. The network security config
      cannot name address ranges, so a tablet reaching http://192.168.x.x:1234 needs cleartext to be permitted here.
-     The app keeps it narrow in code instead: every fixed endpoint (sync server, providers, updates) is an https URL, and
-     the AI client only accepts localhost and private-LAN hosts for plain http (see localAiOrigin, AiAssistTest). -->
+     That platform setting is not what protects the other clients: each of them refuses plain http in its own code
+     (ch.fasrv.fanotes.net.httpsOnly: sync, work requests, shares, diagnostics, bug reports, homework, model downloads,
+     school connections), and the AI client accepts http only for localhost, private LAN ranges and .local names
+     (isLocalAiHost). HttpsOnlyTest and AiHostPolicyTest enforce both. -->
 <network-security-config>
     <base-config cleartextTrafficPermitted="true" />
 </network-security-config>
