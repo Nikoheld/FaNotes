@@ -150,7 +150,8 @@ class AndroidReleaseTest {
             // "flashcard-from-selection", "flashcard-cloze": editor-selection card creation, desktop-only scope for this round.
             // "close-all-tabs": desktop tab-bar button and Ctrl+Shift+W; the owner scoped it to the Electron app.
             // "move-note", "quick-capture": desktop-only dialogs (searchable move-to list, Ctrl+Shift+N Inbox capture); the owner scoped this round to the Electron app.
-            .filterNot { it == "quit" || it == "close-all-tabs" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "flashcard-from-selection" || it == "flashcard-cloze" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
+            // "ai-provider": opens the desktop provider dialog; the tablet reaches provider and model through its AI screen ("ai-assistant").
+            .filterNot { it == "quit" || it == "ai-provider" || it == "close-all-tabs" || it == "move-note" || it == "quick-capture" || it.startsWith("addon:") || it == "pdf-side-pages" || it == "flashcard-from-selection" || it == "flashcard-cloze" || it == "shortcuts" || it == "whats-new" || it == "toggle-theme" || it.startsWith("ui-zoom-") }
             .toList()
         assertTrue(ids.size >= 40, "parsed ${ids.size} command ids")
         val palette = paletteCommands().map { it.id }.toSet()
