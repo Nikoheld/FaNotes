@@ -330,15 +330,20 @@ class FanoteVault {
     return results
   }
 
-  /** Notes which worksheets an archive note holds, so they can be found after its working copy was closed. */
-  rememberWorksheets(root, session) {
+  /**
+   * Notes which worksheets an archive note holds, so they can be found after its working copy was closed. `scan` also
+   * lists pictures/ in the working copy (worksheets added since it was opened); resolve() skips that on its hot path.
+   */
+  rememberWorksheets(root, session, { scan = false } = {}) {
     const key = this.rootKey(root)
     let owners = this.worksheetOwners.get(key)
     if (!owners) this.worksheetOwners.set(key, owners = new Map())
     const names = new Set(Object.keys(session.baseEntries || {}))
-    try {
-      for (const name of fs.readdirSync(path.join(session.entriesDir, 'pictures'))) names.add(`pictures/${name}`)
-    } catch { /* no pictures */ }
+    if (scan) {
+      try {
+        for (const name of fs.readdirSync(path.join(session.entriesDir, 'pictures'))) names.add(`pictures/${name}`)
+      } catch { /* no pictures */ }
+    }
     for (const name of names) {
       const match = WORKSHEET_FILE.exec(name)
       if (match) owners.set(match[1], session.archivePath)
@@ -356,7 +361,7 @@ class FanoteVault {
       const directory = path.join(session.entriesDir, 'pictures')
       if (Object.prototype.hasOwnProperty.call(session.baseEntries || {}, `pictures/${id}.json`) || fs.existsSync(path.join(directory, `${id}.json`))) {
         session.lastAccessAt = sessions.now()
-        this.rememberWorksheets(root, session)
+        this.rememberWorksheets(root, session, { scan: true })
         return directory
       }
     }
@@ -369,7 +374,7 @@ class FanoteVault {
       return null
     }
     const session = await sessions.open(archivePath)
-    this.rememberWorksheets(root, session)
+    this.rememberWorksheets(root, session, { scan: true })
     const directory = path.join(session.entriesDir, 'pictures')
     return fs.existsSync(path.join(directory, `${id}.json`)) ? directory : null
   }
@@ -406,7 +411,7 @@ class FanoteVault {
         absorbed = true
       }
     }
-    if (absorbed) this.rememberWorksheets(root, session)
+    if (absorbed) this.rememberWorksheets(root, session, { scan: true })
   }
 
   /** An archive changed on disk (sync, another program): reload or merge its working copy. */
