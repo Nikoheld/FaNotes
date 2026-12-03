@@ -113,6 +113,7 @@ import { parseAddonSource } from './lib/addons/registry'
 import { addonRuntime, AddonUpdateHeldError } from './lib/addons/runtime'
 import { syncEngine } from './lib/sync/engine'
 import { exportNoteLegacy, fanoteMigration } from './lib/fanote/migrationClient'
+import { syncPathOfEntry } from './lib/sync/archivePaths'
 import { userShares } from './lib/sync/userShares'
 import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
 import { SharedWithMePanel } from './components/SharedWithMePanel'
@@ -3521,7 +3522,6 @@ export default function App({ startupBootstrap }: AppProps) {
       includeHistory: () => settingsRef.current.syncNoteHistory === true,
       includeAttachments: () => settingsRef.current.syncAttachments !== false,
       isPathBusy: (path) => syncDepsRef.current.isSyncPathBusy(path),
-      fanoteEnabled: () => settingsRef.current.experimentalFanoteFormat === true,
       appVersion: () => APP_VERSION,
       // Desktop: keep the last synced version of each note so edits on two devices merge instead of clashing.
       mergeBases: window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview',
@@ -4898,8 +4898,10 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     vaultStructureRevisionRef.current += 1
+    // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
+    const syncPath = syncPathOfEntry(treeRef.current, path)
     const nextPath = await window.fanotes.renameEntry(path, nextName)
-    if (nextPath && nextPath !== path) syncEngine.markDeleted(path)
+    if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
     if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
     if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
     if (session !== vaultSessionGenerationRef.current) return
@@ -5026,8 +5028,9 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     vaultStructureRevisionRef.current += 1
     try {
+      const syncPath = syncPathOfEntry(treeRef.current, path)
       const nextPath = await window.fanotes.moveEntry(path, destFolder)
-      if (nextPath !== path) syncEngine.markDeleted(path)
+      if (nextPath !== path) syncEngine.markDeleted(syncPath)
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
       if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
       if (session !== vaultSessionGenerationRef.current) return
@@ -5164,13 +5167,14 @@ export default function App({ startupBootstrap }: AppProps) {
       // A trashed note stops following its share (a new note at the same path must not join it); undo restores it.
       const shareBindings = await publicShareLive.unbindUnder(path).catch(() => [])
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
+      const syncPath = syncPathOfEntry(treeRef.current, path)
       try {
         undoToken = await window.fanotes.trashEntry(path)
       } catch (error) {
         if (shareBindings.length && session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(shareBindings)
         throw error
       }
-      syncEngine.markDeleted(path)
+      syncEngine.markDeleted(syncPath)
       if (session !== vaultSessionGenerationRef.current) return
       remapNotePaperPaths(path, null)
       vaultStructureRevisionRef.current += 1
