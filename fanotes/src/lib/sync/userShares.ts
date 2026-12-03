@@ -1010,6 +1010,25 @@ export class UserShareManager {
     return rels.length ? this.pathFor(local.localRoot, rels[0]) : null
   }
 
+  /**
+   * The vault paths that take part in a share (the owner's shared notes and folders, received shares), fresh from the
+   * server. Null when that is not known for sure (not loaded, a share this device cannot open): the .fanote
+   * conversion then waits, because a shared note must stay in the legacy format (docs/FANOTE_FORMAT.md 9).
+   */
+  async sharedRoots(): Promise<string[] | null> {
+    if (!this.session) return this.engine.getSession() ? null : []
+    await this.refresh()
+    if (this.snapshot.error) return null
+    const roots: string[] = []
+    for (const share of this.snapshot.shares) {
+      if (share.role === 'owner') {
+        if (!share.sourcePath) return null
+        roots.push(share.sourcePath)
+      } else if (share.localRoot) roots.push(share.localRoot)
+    }
+    return roots
+  }
+
   /** The shares of one vault path, for the share dialog. */
   sharesOf(path: string) {
     return this.snapshot.shares.filter((share) => share.role === 'owner' && share.sourcePath === path)

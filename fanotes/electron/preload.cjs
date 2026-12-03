@@ -141,6 +141,8 @@ const CHANNELS = Object.freeze({
   fanoteConvertBackups: 'fanotes:fanote-convert-backups',
   fanoteConvertDeleteBackup: 'fanotes:fanote-convert-delete-backup',
   fanoteConvertExport: 'fanotes:fanote-convert-export',
+  fanoteConvertPreflight: 'fanotes:fanote-convert-preflight',
+  fanoteConvertRemoved: 'fanotes:fanote-convert-removed',
   syncVaultId: 'fanotes:sync-vault-id',
   syncScan: 'fanotes:sync-scan',
   syncRead: 'fanotes:sync-read',
@@ -403,7 +405,9 @@ const api = Object.freeze({
   fanoteConvert: {
     status: () => invoke(CHANNELS.fanoteConvertStatus),
     batch: (options) => invoke(CHANNELS.fanoteConvertBatch, options),
-    stragglers: () => invoke(CHANNELS.fanoteConvertStragglers),
+    stragglers: (options) => invoke(CHANNELS.fanoteConvertStragglers, options),
+    preflight: (options) => invoke(CHANNELS.fanoteConvertPreflight, options),
+    removed: (paths) => invoke(CHANNELS.fanoteConvertRemoved, paths),
     revert: (migrationId) => invoke(CHANNELS.fanoteConvertRevert, migrationId),
     backups: () => invoke(CHANNELS.fanoteConvertBackups),
     deleteBackup: (id) => invoke(CHANNELS.fanoteConvertDeleteBackup, id),
@@ -423,6 +427,8 @@ const api = Object.freeze({
     secretsProtected: true,
   },
   platform: process.platform,
+  /** FANOTES_FANOTE_FORMAT=1 (tests, early testers): the .fanote format is on without the setting. */
+  fanoteFormatForced: process.env.FANOTES_FANOTE_FORMAT === '1',
 })
 
 contextBridge.exposeInMainWorld('fanotes', api)

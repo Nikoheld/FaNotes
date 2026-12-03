@@ -31,8 +31,12 @@ const BATCH_SIZE = 50
 const PREVIEW_BUDGET_MS = 30_000
 const BACKUP_OFFER_DELETE_DAYS = 90
 const SPACE_FACTOR = 1.2
-const FINAL_STATES = new Set(['removed', 'reverted', 'superseded'])
+const FINAL_STATES = new Set(['removed', 'reverted', 'superseded', 'excluded'])
 const OPEN_STATES = new Set(['planned', 'written', 'verified'])
+/** Tries per note (within one run and across runs) before it stays in the legacy format until "Erneut prüfen". */
+const MAX_ATTEMPTS = 3
+/** Received shares. Shares stay in the legacy format in v1 (docs/FANOTE_FORMAT.md 9): never converted. */
+const SHARED_INBOX = 'Mit mir geteilt'
 
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
 const sleepTick = () => new Promise((resolve) => { setImmediate(resolve) })
@@ -45,6 +49,19 @@ const exists = (target) => fsp.lstat(target).then(() => true, () => false)
 const skippedName = (name) => name.startsWith('.') || name.startsWith('~$') || /\.(?:tmp|part|crdownload|lock)$/iu.test(name) || name.endsWith('~')
 
 const newMigrationId = () => crypto.randomBytes(16).toString('hex')
+
+/** Normalized folder or note prefixes (`A/B`), from the renderer's list of shared roots. */
+const normalizePrefixes = (list) => [SHARED_INBOX, ...(Array.isArray(list) ? list : [])]
+  .map((value) => String(value || '').replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, ''))
+  .filter((value) => value && !value.split('/').includes('..'))
+/** True when `relative` is a prefix itself or lies under one. A shared note `A/X.md` also covers its family `A/X.*`. */
+const underPrefix = (relative, prefixes) => prefixes.some((prefix) => {
+  if (relative === prefix || relative.startsWith(`${prefix}/`)) return true
+  const note = /^(.*)\.(?:md|markdown|famd|pdf|story)$/iu.exec(prefix)
+  if (!note) return false
+  const stem = note[1]
+  return relative === `${stem}.md` || relative === `${stem}.markdown` || relative === `${stem}.famd` || relative === `${stem}.pdf` || relative === `${stem}.story` || relative.startsWith(`${stem}.story/`)
+})
 
 // ── Atomic JSON (journal, aliases) ───────────────────────────────────────────────────────────────────────────────
 
@@ -259,6 +276,7 @@ const findFamilies = async (root, scan, claimed) => {
 /** Builds the journal item of a family: reads and hashes every legacy file once. */
 const buildItem = async (root, note, indexes, migrationId) => {
   const legacy = {}
+  const sizes = {}
   const entries = {}
   const keep = []
   const times = { births: [], mtimes: [] }
@@ -266,6 +284,7 @@ const buildItem = async (root, note, indexes, migrationId) => {
     const problem = core.entryNameProblem(entry)
     if (problem) throw errorOf('bad-entry-name', `${relative}: ${problem}`)
     legacy[relative] = await hashFileStreaming(abs(root, relative))
+    sizes[relative] = info?.size ?? 0
     entries[entry] = relative
     if (keepCopy) keep.push(relative)
     else {
@@ -319,6 +338,7 @@ const buildItem = async (root, note, indexes, migrationId) => {
     target: layout.archivePathForStem(dir, stem),
     naming: 'numbered',
     legacy,
+    sizes,
     entries,
     keep,
     legacyExtension,
@@ -359,6 +379,9 @@ const createConverter = (config = {}) => {
     journalEvery: config.journalEvery || 20,
   }
   const running = new Set()
+  /** Vault paths this converter removed in the current call (legacy files, or archives moved into the backup): the
+   * renderer marks them deleted for sync before the next cycle (otherwise sync takes them for vanished). */
+  let removedNow = new Set()
 
   // Journal ----------------------------------------------------------------------------------------------------------
 
@@ -447,9 +470,16 @@ const createConverter = (config = {}) => {
 
   // Plan -------------------------------------------------------------------------------------------------------------
 
-  const planItems = async (root, journal, migrationId, naming, claimed) => {
+  /**
+   * `options`: `exclude` (shared roots; `Mit mir geteilt` always), `maxArchiveBytes` (the sync server's per-file
+   * limit: a bigger note stays legacy), `explicit` (the user asked: notes that failed before or were converted back
+   * are planned again; an automatic run leaves them alone).
+   */
+  const planItems = async (root, journal, migrationId, naming, claimed, options = {}) => {
     const scan = await scanVault(root)
-    const { notes } = await findFamilies(root, scan, claimed)
+    const exclude = normalizePrefixes(options.exclude)
+    const { notes: found } = await findFamilies(root, scan, claimed)
+    const notes = found.filter((note) => !underPrefix(note.main.path, exclude) && !(note.famd && underPrefix(note.famd.path, exclude)))
     const worksheets = indexById(await listDirFiles(root, `${INTERNAL}/worksheets`))
     const assets = indexById(await listDirFiles(root, `${INTERNAL}/assets`))
     // Names that exist on disk are decided when the note is written (equal content is re-adopted), not here.
@@ -466,6 +496,17 @@ const createConverter = (config = {}) => {
         continue
       }
       item.naming = naming
+      const bytes = Object.keys(item.legacy).reduce((sum, relative) => sum + (item.sizes?.[relative] ?? 0), 0)
+      if (options.maxArchiveBytes && bytes > options.maxArchiveBytes) {
+        skipped.push({ path: note.main.path, reason: 'too-large', bytes })
+        continue
+      }
+      // Converted back or given up before, unchanged since: only the user's own request plans it again.
+      const sameAs = (other) => other.mainPath === item.mainPath && Object.keys(item.legacy).length === Object.keys(other.legacy).length && Object.entries(item.legacy).every(([relative, hash]) => other.legacy[relative] === hash)
+      if (!options.explicit && journal && journal.items.some((other) => (other.state === 'reverted' || (other.state === 'failed' && (other.attempts || 0) >= MAX_ATTEMPTS)) && sameAs(other))) {
+        skipped.push({ path: note.main.path, reason: 'held' })
+        continue
+      }
       // Two families of one stem (X.md and X.pdf): the first keeps X.fanote, the others get a numbered name now.
       // A name that exists on disk is decided at write time (equal content is accepted, anything else is renamed).
       const planned = items.some((other) => fold(other.target) === fold(item.target))
@@ -534,19 +575,32 @@ const createConverter = (config = {}) => {
    * Opens the journal for a run: resumes an unfinished migration, or plans a new one when legacy notes exist.
    * `stragglers` forces the Konflikt naming for notes whose archive already exists (11.4).
    */
-  const prepare = async (root, { stragglers = false } = {}) => {
+  const prepare = async (root, { stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false } = {}) => {
     const journal = await loadJournal(root)
     if (migrationOpen(journal)) {
-      for (const item of journal.items) if (item.migrationId === journal.data.id && item.state === 'failed') item.state = 'planned'
+      const prefixes = normalizePrefixes(exclude)
+      for (const item of journal.items) {
+        if (item.migrationId !== journal.data.id) continue
+        // A note under a share created since the plan stays legacy (nothing was written for it yet).
+        if (item.state === 'planned' && underPrefix(item.mainPath, prefixes)) { item.state = 'excluded'; continue }
+        // A note that failed is tried again by the next run, up to MAX_ATTEMPTS; `explicit` (Erneut prüfen) starts over.
+        if (item.state === 'failed' && (explicit || (item.attempts || 0) < MAX_ATTEMPTS)) {
+          if (explicit) item.attempts = 0
+          item.state = item.failedAt === 'verified' ? 'verified' : 'planned'
+        }
+      }
       return { journal, resumed: true, skipped: [], created: false }
     }
     const afterFinished = Boolean(journal) && !journal.migration.revertedAt
     const naming = stragglers || afterFinished ? 'konflikt' : 'numbered'
     const migrationId = newMigrationId()
-    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set())
+    const { items, skipped } = await planItems(root, journal, migrationId, naming, new Set(), { exclude, maxArchiveBytes, explicit })
     if (!items.length) return { journal, resumed: false, skipped, created: false, empty: true }
     const hardLinks = await hardLinksWork(root)
     await checkSpace(root, items, hardLinks)
+    // A note planned again replaces its earlier failed item, which must no longer hold its legacy files.
+    const planned = new Set(items.map((item) => item.mainPath))
+    for (const old of journal ? journal.items : []) if (old.state === 'failed' && planned.has(old.mainPath)) old.state = 'superseded'
     const data = journal ? journal.data : { v: 1, id: migrationId, startedAt: new Date(cfg.now()).toISOString(), device: cfg.deviceName, migrations: {}, items: [] }
     data.id = migrationId
     data.device = cfg.deviceName
@@ -659,7 +713,11 @@ const createConverter = (config = {}) => {
       for (const relative of removable) {
         if (await exists(abs(root, relative))) await backupFile(root, backupId, relative, item.legacy[relative])
       }
-      // 3. write the archive
+      // 3. write the archive. One this note wrote in an earlier try that does not hold its legacy bytes (a failed
+      // verify) goes into the backup, so the name is used again instead of a numbered duplicate.
+      if (item.wroteTarget && await exists(abs(root, item.target)) && !await entriesMatch(abs(root, item.target), item)) {
+        await moveAside(root, backupId, item.target)
+      }
       const resolved = await resolveTarget(root, journal, item)
       if (resolved.target !== item.target) {
         item.target = resolved.target
@@ -694,6 +752,7 @@ const createConverter = (config = {}) => {
           if (error?.code === 'EEXIST') return 'retry'
           throw error
         }
+        item.wroteTarget = true
         item.contentHash = manifest.contentHash
       }
       item.state = 'written'
@@ -714,7 +773,9 @@ const createConverter = (config = {}) => {
       item.state = 'verified'
       journal.touch()
     }
-    // 5. remove the legacy files (the backup holds them)
+    // 5. remove the legacy files (the backup holds them). Every file is checked before the first one goes: a note
+    // edited meanwhile is planned again whole, never left half removed.
+    const toRemove = []
     for (const relative of removable) {
       if (referencedElsewhere(journal, item, relative)) continue
       const target = abs(root, relative)
@@ -722,7 +783,11 @@ const createConverter = (config = {}) => {
       const backup = path.join(backupDirOf(root, backupId), ...relative.split('/'))
       if (!await exists(backup)) await backupFile(root, backupId, relative, item.legacy[relative])
       if (await hashFileStreaming(target) !== item.legacy[relative]) return 'replan'
-      await fsp.unlink(target)
+      toRemove.push(relative)
+    }
+    for (const relative of toRemove) {
+      await fsp.unlink(abs(root, relative))
+      removedNow.add(relative)
       if (item.kind === 'story') await removeEmptyDirs(root, relative, item.mainPath)
     }
     item.state = 'removed'
@@ -731,12 +796,23 @@ const createConverter = (config = {}) => {
     return 'removed'
   }
 
-  const replanItems = async (root, journal, replans) => {
-    for (const item of replans) item.state = 'superseded'
+  const replanItems = async (root, journal, replans, options = {}) => {
+    const kept = new Set()
+    for (const item of replans) {
+      item.state = 'superseded'
+      // The archive this note wrote holds the old legacy bytes (also in the backup): it goes into the backup, so the
+      // edited note is converted under its own name instead of beside a stale twin.
+      if (item.wroteTarget && await exists(abs(root, item.target))) {
+        if (await entriesMatch(abs(root, item.target), item)) {
+          await moveAside(root, item.migrationId, item.target)
+          removedNow.add(item.target)
+        } else kept.add(item.mainPath)
+      }
+    }
     const claimed = new Set()
     for (const item of journal.items) if (item.migrationId === journal.data.id && !FINAL_STATES.has(item.state)) for (const relative of Object.keys(item.legacy)) claimed.add(relative)
-    const { items: fresh } = await planItems(root, journal, journal.data.id, 'numbered', claimed)
-    const useNaming = (item) => (journal.items.some((old) => old.state === 'superseded' && old.mainPath === item.mainPath) ? 'konflikt' : journal.migration.mode === 'straggler' ? 'konflikt' : 'numbered')
+    const { items: fresh } = await planItems(root, journal, journal.data.id, 'numbered', claimed, options)
+    const useNaming = (item) => (kept.has(item.mainPath) || journal.migration.mode === 'straggler' ? 'konflikt' : 'numbered')
     for (const item of fresh) {
       item.naming = useNaming(item)
       if (item.alias) await setAlias(root, item.mainPath, item.target)
@@ -766,25 +842,60 @@ const createConverter = (config = {}) => {
   }
 
   /**
+   * A note whose conversion threw. Below MAX_ATTEMPTS it is tried again (in this run's next pass); then it stays in
+   * the legacy format: its own archive, a duplicate of the legacy files that stay, goes into the backup. Returns
+   * 'retry' or 'failed'.
+   */
+  const settleFailure = async (root, item, error) => {
+    item.attempts = (item.attempts || 0) + 1
+    item.error = String(error?.message || error)
+    const removable = Object.keys(item.legacy).filter((relative) => !item.keep.includes(relative))
+    let partlyRemoved = false
+    for (const relative of removable) if (!await exists(abs(root, relative))) partlyRemoved = true
+    if (item.attempts < MAX_ATTEMPTS) {
+      // written -> planned (the archive is written again under the same name); verified keeps its verified archive.
+      if (item.state === 'written' || item.state === 'failed') item.state = 'planned'
+      return 'retry'
+    }
+    // Some legacy files are gone already (only after the archive was verified): the archive holds the note and stays.
+    item.failedAt = partlyRemoved ? 'verified' : 'planned'
+    if (!partlyRemoved && item.wroteTarget && await exists(abs(root, item.target)).catch(() => false)) {
+      try {
+        if (await entriesMatch(abs(root, item.target), item)) {
+          await moveAside(root, item.migrationId, item.target)
+          removedNow.add(item.target)
+        }
+      } catch { /* the archive stays; the legacy files stay too */ }
+    }
+    item.state = 'failed'
+    return 'failed'
+  }
+
+  /**
    * Converts up to `limit` notes of the current migration (planning it first when needed). Safe to call repeatedly:
    * the renderer calls it once per batch of 50 and syncs in between. Returns the progress summary plus
-   * `{ converted, deferred, stopped, empty, skipped }`.
+   * `{ converted, deferred, stopped, empty, skipped, removedPaths }`. `removedPaths` lists the vault paths this call
+   * removed (legacy files, archives moved into the backup); the renderer marks them deleted for sync.
+   * Options: `exclude` (shared roots), `maxArchiveBytes`, `explicit` (see planItems), `stragglers`.
    */
-  const runBatch = async (root, { limit = BATCH_SIZE, stragglers = false } = {}) => {
+  const runBatch = async (root, { limit = BATCH_SIZE, stragglers = false, exclude = [], maxArchiveBytes = 0, explicit = false } = {}) => {
     if (running.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
     running.add(root)
+    removedNow = new Set()
     try {
-      const prepared = await prepare(root, { stragglers })
-      if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped }
+      const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit })
+      if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped, removedPaths: [] }
       const { journal } = prepared
       const every = Math.max(cfg.journalEvery, Math.ceil(journal.items.length / 250))
       let converted = 0
       let deferred = 0
       let stopped = false
       const deferredItems = new Set()
-      for (let pass = 0; pass < 4; pass += 1) {
+      // Bounded: a note is retried at most MAX_ATTEMPTS times, and a pass without progress ends the run.
+      for (let pass = 0; pass < MAX_ATTEMPTS + 3; pass += 1) {
         const pending = journal.items.filter((item) => item.migrationId === journal.data.id && OPEN_STATES.has(item.state) && !deferredItems.has(item))
         const replans = []
+        let retried = 0
         for (const item of pending) {
           if (converted >= limit) break
           if (cfg.shouldStop()) { stopped = true; break }
@@ -797,23 +908,25 @@ const createConverter = (config = {}) => {
           } catch (error) {
             cfg.log('fanote conversion failed for a note', { path: item.mainPath, error: String(error?.message || error) })
             if (error?.code === 'ENOSPC') { await journal.flush(); throw error }
-            item.state = 'failed'
-            item.error = String(error?.message || error)
+            outcome = await settleFailure(root, item, error)
             journal.touch()
-            outcome = 'failed'
           }
           if (outcome === 'deferred') { deferredItems.add(item); deferred += 1 } else if (outcome === 'replan') replans.push(item)
-          else if (outcome === 'retry') { /* decided again next pass */ } else if (outcome === 'removed') converted += 1
+          else if (outcome === 'retry') retried += 1
+          else if (outcome === 'removed') converted += 1
           await journal.maybeFlush(every)
           await sleepTick()
         }
-        if (replans.length) await replanItems(root, journal, replans)
-        else if (!stopped && converted < limit) {
-          // New legacy notes that appeared during the run join the migration.
-          const added = await replanItems(root, journal, [])
-          if (!added) break
+        if (stopped || converted >= limit) {
+          if (replans.length) await replanItems(root, journal, replans, { exclude, maxArchiveBytes, explicit })
+          break
         }
-        if (stopped || converted >= limit) break
+        if (replans.length) await replanItems(root, journal, replans, { exclude, maxArchiveBytes, explicit })
+        else {
+          // New legacy notes that appeared during the run join the migration.
+          const added = await replanItems(root, journal, [], { exclude, maxArchiveBytes, explicit })
+          if (!added && !retried) break
+        }
       }
       const open = journal.items.some((item) => item.migrationId === journal.data.id && OPEN_STATES.has(item.state))
       if (!open && !stopped) {
@@ -821,38 +934,93 @@ const createConverter = (config = {}) => {
         await writeBackupInfo(root, journal.data.id, { finishedAt: journal.migration.finishedAt, notes: summarize(journal).total }).catch(() => {})
       }
       await journal.flush()
-      return { ...summarize(journal), converted, deferred, stopped, empty: false, skipped: prepared.skipped }
+      return { ...summarize(journal), converted, deferred, stopped, empty: false, skipped: prepared.skipped, removedPaths: [...removedNow] }
     } finally {
       running.delete(root)
     }
   }
 
   /** The whole conversion: batches of 50 with `onBatch` (sync, lease heartbeat) between them. */
-  const convertVault = async (root, { stragglers = false } = {}) => {
+  const convertVault = async (root, options = {}) => {
     let last
     let total = 0
+    const removed = new Set()
     for (let round = 0; round < 100_000; round += 1) {
-      last = await runBatch(root, { limit: cfg.batchSize, stragglers })
+      last = await runBatch(root, { ...options, limit: cfg.batchSize })
       total += last.converted
+      for (const relative of last.removedPaths || []) removed.add(relative)
       if (last.empty || last.finished || last.stopped) break
       if (!last.converted) break
-      await cfg.onBatch({ done: last.done, total: last.total })
+      await cfg.onBatch({ done: last.done, total: last.total, removedPaths: last.removedPaths })
     }
-    return { ...last, converted: total }
+    return { ...last, converted: total, removedPaths: [...removed] }
   }
 
   /** Legacy notes that appear after the conversion (11.4). Does nothing while a conversion is still in progress. */
-  const convertStragglers = async (root) => {
+  const convertStragglers = async (root, options = {}) => {
     const journal = await loadJournal(root)
-    if (migrationOpen(journal)) return { skipped: 'in-progress', converted: 0 }
-    return convertVault(root, { stragglers: true })
+    if (migrationOpen(journal)) return { skipped: 'in-progress', converted: 0, removedPaths: [] }
+    return convertVault(root, { ...options, stragglers: true })
+  }
+
+  /**
+   * Of `paths`, the legacy files a conversion removed (an item in state removed) that are still absent: a run that
+   * was killed between the delete and the renderer's delete mark leaves them looking "vanished" to sync.
+   */
+  const removedByConversion = async (root, paths) => {
+    const journal = await loadJournal(root)
+    if (!journal || !Array.isArray(paths)) return []
+    const asked = new Set(paths.filter((value) => typeof value === 'string'))
+    const result = []
+    for (const item of journal.items) {
+      if (item.state !== 'removed') continue
+      for (const relative of Object.keys(item.legacy)) {
+        if (!asked.has(relative) || item.keep.includes(relative)) continue
+        if (!await exists(abs(root, relative))) result.push(relative)
+      }
+    }
+    return [...new Set(result)]
+  }
+
+  /**
+   * Before the server is asked to close its gate (claim): what a run would convert, and whether there is room. Reads
+   * only file sizes (no hashes, nothing written). Throws `no-space`.
+   */
+  const preflight = async (root, { exclude = [], maxArchiveBytes = 0 } = {}) => {
+    const journal = await loadJournal(root)
+    const claimed = new Set()
+    if (journal) for (const item of journal.items) if (!FINAL_STATES.has(item.state) && item.state !== 'failed') for (const relative of Object.keys(item.legacy)) claimed.add(relative)
+    const scan = await scanVault(root)
+    const prefixes = normalizePrefixes(exclude)
+    const { notes } = await findFamilies(root, scan, claimed)
+    let bytes = 0
+    let total = 0
+    const tooLarge = []
+    for (const note of notes) {
+      if (underPrefix(note.main.path, prefixes)) continue
+      const size = note.kind === 'story' ? note.main.files.reduce((sum, file) => sum + file.size, 0) : (note.main.size || 0) + (note.famd?.size || 0)
+      if (maxArchiveBytes && size > maxArchiveBytes) { tooLarge.push({ path: note.main.path, bytes: size }); continue }
+      bytes += size
+      total += 1
+    }
+    const open = journal ? journal.items.filter((item) => item.migrationId === journal.data.id && OPEN_STATES.has(item.state)).length : 0
+    if (!total) return { total: open, bytes: 0, needed: 0, free: null, tooLarge }
+    const hardLinks = await hardLinksWork(root)
+    const needed = Math.ceil(bytes * (SPACE_FACTOR + (hardLinks ? 0 : 1)))
+    const free = await cfg.freeBytes(root)
+    if (free < needed) throw errorOf('no-space', 'Zu wenig freier Speicher für die Umwandlung.', { needed, free })
+    return { total: total + open, bytes, needed, free, tooLarge }
   }
 
   const status = async (root) => {
     const journal = await loadJournal(root)
     if (!journal) return { phase: 'none', total: 0, done: 0, failed: 0, pending: 0, migrationId: null }
     const summary = summarize(journal)
-    return { ...summary, phase: summary.reverted ? 'reverted' : summary.finished ? 'finished' : 'running', startedAt: journal.migration.startedAt, finishedAt: journal.migration.finishedAt || null }
+    const runs = Object.values(journal.data.migrations)
+    // An undo that started and did not finish (a note it could not convert back): no automatic run converts again.
+    const revertPending = runs.some((run) => run.revertStartedAt && !run.revertedAt)
+    const open = runs.filter((run) => !run.revertedAt).length
+    return { ...summary, phase: summary.reverted ? 'reverted' : summary.finished ? 'finished' : 'running', startedAt: journal.migration.startedAt, finishedAt: journal.migration.finishedAt || null, revertPending, runsToRevert: open }
   }
 
   // Convert back -----------------------------------------------------------------------------------------------------
@@ -974,10 +1142,13 @@ const createConverter = (config = {}) => {
   }
 
   /**
-   * Whole-vault undo (11.5). Per note: unchanged since the conversion -> restore the backup files and remove the
-   * archive; edited since -> write the legacy family from the current archive and move the archive into the backup.
-   * Anything that cannot be done safely (a legacy name taken by other content, a missing backup) is reported and the
-   * archive stays.
+   * Whole-vault undo (11.5): every run that is not converted back yet, newest first (`migrationId` = only that run,
+   * "Diese Sicherung wiederherstellen"). Per note: unchanged since the conversion -> restore the backup files and
+   * remove the archive; edited since -> write the legacy family from the current archive and move the archive into
+   * the backup. A converted note whose archive is gone (renamed, moved or deleted since) is not brought back: that
+   * would undo the user's rename or delete; its files stay in the backup (`gone`). Anything that cannot be done
+   * safely (a legacy name taken by other content, a missing backup) is reported and the archive stays.
+   * `removedPaths`: archives this call removed or moved into the backup (the renderer marks them deleted for sync).
    */
   const revertVault = async (root, migrationId = null) => {
     if (running.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
@@ -985,19 +1156,31 @@ const createConverter = (config = {}) => {
     try {
       const journal = await loadJournal(root)
       if (!journal) throw errorOf('no-journal', 'Es gibt keine Umwandlung, die rückgängig gemacht werden kann.')
-      const id = migrationId || journal.data.id
-      const items = journal.items.filter((item) => item.migrationId === id && item.state !== 'reverted' && item.state !== 'superseded')
-      const result = { migrationId: id, restored: 0, rewritten: 0, failed: [], total: items.length }
+      const runs = migrationId ? [migrationId] : Object.keys(journal.data.migrations).filter((id) => !journal.data.migrations[id].revertedAt)
+      const runSet = new Set(runs)
+      const settled = new Set(['reverted', 'superseded', 'excluded'])
+      const items = journal.items.filter((item) => runSet.has(item.migrationId) && !settled.has(item.state))
+      const result = { migrationId: migrationId || journal.data.id, migrations: runs, restored: 0, rewritten: 0, gone: [], failed: [], total: items.length, removedPaths: [] }
+      for (const id of runs) if (journal.data.migrations[id]) journal.data.migrations[id].revertStartedAt ??= new Date(cfg.now()).toISOString()
+      await journal.flush()
       let handled = 0
       const every = Math.max(cfg.journalEvery, Math.ceil(items.length / 250))
       for (const item of items.reverse()) {
         if (cfg.shouldStop()) { result.stopped = true; break }
+        const id = item.migrationId
         const removable = Object.keys(item.legacy).filter((relative) => !item.keep.includes(relative))
         const outcome = await cfg.withNoteLock([item.mainPath], async () => {
           const target = abs(root, item.target)
           const state = await archiveMatchesJournal(target, item)
-          const edited = state.present && !state.unchanged && !state.unreadable
           const backup = (relative) => path.join(backupDirOf(root, id), ...relative.split('/'))
+          if (!state.present && item.state === 'removed') {
+            // Renamed, moved or deleted after the conversion: bringing the old files back would duplicate the
+            // renamed note or undo the delete. The backup keeps them.
+            let missing = 0
+            for (const relative of removable) if (!await exists(abs(root, relative))) missing += 1
+            if (missing) return { gone: true }
+          }
+          const edited = state.present && !state.unchanged && !state.unreadable
           if (!edited) {
             // Restore the backup files (an interrupted conversion may have left some in place).
             for (const relative of removable) {
@@ -1014,6 +1197,7 @@ const createConverter = (config = {}) => {
             if (state.present) {
               if (state.unreadable) await moveAside(root, id, item.target)
               else await fsp.unlink(target)
+              return { restored: true, removed: item.target }
             }
             return { restored: true }
           }
@@ -1039,23 +1223,29 @@ const createConverter = (config = {}) => {
             if (sha256(await fsp.readFile(destination)) !== sha256(state.all.get(entry))) return { error: `${relative} was not written correctly` }
           }
           await moveAside(root, id, item.target)
-          return { rewritten: true }
+          return { rewritten: true, removed: item.target }
         }).catch((error) => ({ error: String(error?.message || error) }))
         if (outcome.error) result.failed.push({ path: item.mainPath, error: outcome.error })
         else {
           item.state = 'reverted'
-          if (outcome.restored) result.restored += 1
+          if (outcome.gone) { item.revertGone = true; result.gone.push(item.mainPath) } else if (outcome.restored) result.restored += 1
           else result.rewritten += 1
+          if (outcome.removed) result.removedPaths.push(outcome.removed)
           journal.touch()
           if (item.alias) await setAlias(root, item.mainPath, null)
         }
         handled += 1
         await journal.maybeFlush(every)
-        if (handled % cfg.batchSize === 0) await cfg.onBatch({ done: handled, total: items.length })
+        if (handled % cfg.batchSize === 0) await cfg.onBatch({ done: handled, total: items.length, removedPaths: result.removedPaths })
       }
-      if (!result.failed.length && !result.stopped) {
-        journal.data.migrations[id].revertedAt = new Date(cfg.now()).toISOString()
-        await writeBackupInfo(root, id, { revertedAt: journal.data.migrations[id].revertedAt }).catch(() => {})
+      if (!result.stopped) {
+        for (const id of runs) {
+          const migration = journal.data.migrations[id]
+          if (!migration || migration.revertedAt) continue
+          if (journal.items.some((item) => item.migrationId === id && !settled.has(item.state))) continue
+          migration.revertedAt = new Date(cfg.now()).toISOString()
+          await writeBackupInfo(root, id, { revertedAt: migration.revertedAt }).catch(() => {})
+        }
       }
       await journal.flush()
       return result
@@ -1064,7 +1254,7 @@ const createConverter = (config = {}) => {
     }
   }
 
-  return { runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare }
+  return { runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare, preflight, removedByConversion }
 }
 
 // ── IPC ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1077,6 +1267,15 @@ const CONVERT_CHANNELS = Object.freeze({
   backups: 'fanotes:fanote-convert-backups',
   deleteBackup: 'fanotes:fanote-convert-delete-backup',
   exportLegacy: 'fanotes:fanote-convert-export',
+  preflight: 'fanotes:fanote-convert-preflight',
+  removed: 'fanotes:fanote-convert-removed',
+})
+
+/** Run options from the renderer: shared roots to leave alone, the server's per-file limit, a user-started run. */
+const runOptions = (options) => ({
+  exclude: Array.isArray(options?.exclude) ? options.exclude.filter((value) => typeof value === 'string' && value.length <= 1024).slice(0, 10_000) : [],
+  maxArchiveBytes: Number.isFinite(Number(options?.maxArchiveBytes)) && Number(options.maxArchiveBytes) > 0 ? Math.floor(Number(options.maxArchiveBytes)) : 0,
+  explicit: options?.explicit === true,
 })
 
 /** IPC errors lose their `code`; the renderer gets `{ error: { code, message, ... } }` instead of a rejection. */
@@ -1105,12 +1304,17 @@ function registerFanoteConversionIpc({ handle, host }) {
     if (!enabled()) throw errorOf('disabled', 'Das neue Notizformat ist ausgeschaltet.')
     const requested = Number(options?.limit)
     const limit = Number.isFinite(requested) ? Math.max(0, Math.min(200, Math.floor(requested))) : BATCH_SIZE
-    return converter.runBatch(await root(), { limit, stragglers: options?.stragglers === true })
+    return converter.runBatch(await root(), { limit, stragglers: options?.stragglers === true, ...runOptions(options) })
   }))
-  handle(CONVERT_CHANNELS.stragglers, () => wrapIpc(async () => {
-    if (!enabled()) return { skipped: 'disabled', converted: 0 }
-    return converter.convertStragglers(await root())
+  handle(CONVERT_CHANNELS.stragglers, (_event, options) => wrapIpc(async () => {
+    if (!enabled()) return { skipped: 'disabled', converted: 0, removedPaths: [] }
+    return converter.convertStragglers(await root(), runOptions(options))
   }))
+  handle(CONVERT_CHANNELS.preflight, (_event, options) => wrapIpc(async () => {
+    if (!enabled()) throw errorOf('disabled', 'Das neue Notizformat ist ausgeschaltet.')
+    return converter.preflight(await root(), runOptions(options))
+  }))
+  handle(CONVERT_CHANNELS.removed, (_event, paths) => wrapIpc(async () => ({ paths: await converter.removedByConversion(await root(), Array.isArray(paths) ? paths.slice(0, 10_000) : []) })))
   handle(CONVERT_CHANNELS.revert, (_event, migrationId) => wrapIpc(async () => converter.revertVault(await root(), typeof migrationId === 'string' && migrationId ? migrationId : null)))
   handle(CONVERT_CHANNELS.backups, () => wrapIpc(async () => converter.listBackups(await root())))
   handle(CONVERT_CHANNELS.deleteBackup, (_event, id) => wrapIpc(async () => converter.deleteBackup(await root(), id)))

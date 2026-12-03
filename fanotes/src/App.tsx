@@ -1033,9 +1033,10 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [accountStats])
   const syncApi = window.fanotes?.sync ?? null
   // .fanote conversion (docs/FANOTE_FORMAT.md 11): starts when the flag is on, after sign-in changes and sync settles.
-  const fanoteFormatOn = settings.experimentalFanoteFormat
+  const fanoteFormatOn = settings.experimentalFanoteFormat === true || window.fanotes?.fanoteFormatForced === true
   useEffect(() => {
-    fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn)
+    // Shared notes stay in the legacy format (docs/FANOTE_FORMAT.md 9): the conversion skips every shared root.
+    fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn, { sharedRoots: () => userShares.sharedRoots() })
     void fanoteMigration.maybeStart()
   }, [fanoteFormatOn, syncAccountId, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
   useEffect(() => {

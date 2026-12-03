@@ -1020,6 +1020,8 @@ export type FaNotesApi = {
   setupOsSearch?: () => Promise<OsSearchSetupResult>
   getOsSearchStatus?: () => Promise<OsSearchStatus>
   platform: string
+  /** Desktop: FANOTES_FANOTE_FORMAT=1 turns the .fanote format on without the setting. */
+  fanoteFormatForced?: boolean
 }
 
 /**
@@ -1080,6 +1082,10 @@ export type FanoteConvertStatus = {
   failed: number
   pending: number
   backups: FanoteBackupInfo[]
+  /** An undo started and did not finish: no automatic run converts again. */
+  revertPending?: boolean
+  /** Conversion runs that are not converted back yet. */
+  runsToRevert?: number
 }
 export type FanoteBatchResult = {
   migrationId: string | null
@@ -1092,14 +1098,24 @@ export type FanoteBatchResult = {
   deferred: number
   stopped: boolean
   empty: boolean
+  /** Vault paths this batch removed (legacy files, archives moved into the backup): marked deleted for sync. */
+  removedPaths?: string[]
+  skipped?: Array<{ path: string; reason: string; bytes?: number }>
 }
+/** Shared roots to leave alone, the sync server's per-file limit, and whether the user started the run. */
+export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean }
+export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; failed: Array<{ path: string; error: string }>; total: number; removedPaths?: string[]; stopped?: boolean }
 export type FanoteConvertError = { error: { code: string; message: string; needed?: number; free?: number } }
 export type FanoteConvertHostApi = {
   status: () => Promise<FanoteConvertStatus | FanoteConvertError>
   /** `limit: 0` only plans (journal, backup folder) and reports the total. */
-  batch: (options?: { limit?: number; stragglers?: boolean }) => Promise<FanoteBatchResult | FanoteConvertError>
-  stragglers: () => Promise<{ converted: number; skipped?: string } | FanoteConvertError>
-  revert: (migrationId?: string | null) => Promise<{ migrationId: string; restored: number; rewritten: number; failed: Array<{ path: string; error: string }>; total: number } | FanoteConvertError>
+  batch: (options?: { limit?: number; stragglers?: boolean } & FanoteRunOptions) => Promise<FanoteBatchResult | FanoteConvertError>
+  stragglers: (options?: FanoteRunOptions) => Promise<{ converted: number; skipped?: string; removedPaths?: string[] } | FanoteConvertError>
+  /** Before the claim: what would be converted and whether there is room (throws no-space as an error result). */
+  preflight?: (options?: FanoteRunOptions) => Promise<{ total: number; bytes: number; needed: number; free: number | null; tooLarge: Array<{ path: string; bytes: number }> } | FanoteConvertError>
+  /** Of `paths`, the legacy files a conversion removed (still absent). */
+  removed?: (paths: string[]) => Promise<{ paths: string[] } | FanoteConvertError>
+  revert: (migrationId?: string | null) => Promise<FanoteRevertResult | FanoteConvertError>
   backups: () => Promise<FanoteBackupInfo[] | FanoteConvertError>
   deleteBackup: (id: string) => Promise<{ deleted: string } | FanoteConvertError>
   exportLegacy: (archivePath: string) => Promise<{ canceled: true } | { directory: string; written: string[]; skipped: string[] } | FanoteConvertError>

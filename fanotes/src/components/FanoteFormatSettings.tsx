@@ -22,7 +22,8 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
     return () => window.clearTimeout(timer)
   }, [armed])
   const busy = state.phase === 'checking' || state.phase === 'converting' || state.phase === 'reverting'
-  const converted = (state.status?.phase === 'finished' || state.status?.phase === 'running') && state.status.total > 0
+  // Any run not converted back yet (an older one too) keeps the undo offered.
+  const converted = ((state.status?.phase === 'finished' || state.status?.phase === 'running') && state.status.total > 0) || (state.status?.runsToRevert ?? 0) > 0
   const confirm = (key: string, action: () => void) => {
     if (armed === key) { setArmed(null); action() } else setArmed(key)
   }
@@ -90,7 +91,7 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
             <button
               type="button"
               className={`settings-inline-button${armed === 'revert' ? ' is-armed' : ''}`}
-              onClick={() => confirm('revert', () => { onToggle(false); void fanoteMigration.revert() })}
+              onClick={() => confirm('revert', () => { void fanoteMigration.revert().then((done) => { if (done) onToggle(false) }) })}
             ><RotateCcw size={14} />{armed === 'revert' ? 'Wirklich rückgängig machen' : 'Rückgängig machen'}</button>
           </div>
         </div>
@@ -111,7 +112,7 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
                 </span>
                 <span className="fanote-format-backups__actions">
                   {!backup.inProgress && !backup.reverted && (
-                    <button type="button" className="settings-inline-button" disabled={busy} onClick={() => confirm(`restore-${backup.id}`, () => { onToggle(false); void fanoteMigration.restoreBackup(backup.id) })}>
+                    <button type="button" className="settings-inline-button" disabled={busy} onClick={() => confirm(`restore-${backup.id}`, () => { void fanoteMigration.restoreBackup(backup.id).then((done) => { if (done && (state.status?.runsToRevert ?? 1) <= 1) onToggle(false) }) })}>
                       <RotateCcw size={13} />{armed === `restore-${backup.id}` ? 'Wirklich wiederherstellen' : 'Wiederherstellen'}
                     </button>
                   )}

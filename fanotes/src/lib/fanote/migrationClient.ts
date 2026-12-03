@@ -1,19 +1,23 @@
 // Renderer side of the .fanote conversion (docs/FANOTE_FORMAT.md 11, server steps in FANOTE-SERVER-API.md).
 // The files are converted in the main process (electron/fanote-convert.cjs) in batches of 50; this controller decides
 // when that may start and drives the sync between batches:
-//   - local vault (no account, or cloud sync off): convert on the first start with the flag on, no server involved;
-//   - synced vault: only after a full sync cycle, when the server says every live device can read .fanote (claim),
-//     then batches with progress/lease renewal and a sync cycle after every batch, then `done`.
+//   - local vault (no account ever, cloud sync never on): convert on the first start with the flag on, no server;
+//   - a vault that ever synced: only with a session and cloud sync on (never "as local", review 1 blocker 8), after
+//     a full sync cycle, when the server says every live device can read .fanote: shares, free space and sizes are
+//     checked first, then claim, batches with progress/lease renewal and a sync cycle after every batch, then
+//     `done`. Any failure after the claim releases it.
+// Every batch runs while no sync cycle does, and the legacy files it removed are marked deleted before the next cycle
+// (otherwise sync takes them for vanished and downloads them again). Shared notes stay legacy (excluded).
 // Everything is idempotent: a stopped or crashed run is continued by the next start (main resumes from its journal).
-import type { FanoteBackupInfo, FanoteBatchResult, FanoteConvertError, FanoteConvertHostApi, FanoteConvertStatus } from '../../types'
-import { SyncApi, SyncApiError, type FanoteBlockingDevice, type FanoteFormatView, type SyncSession } from '../sync/api'
+import type { FanoteBackupInfo, FanoteBatchResult, FanoteConvertError, FanoteConvertHostApi, FanoteConvertStatus, FanoteRunOptions } from '../../types'
+import { SyncApiError, type FanoteBlockingDevice, type FanoteFormatView, type FanoteStep } from '../sync/api'
 import type { SyncEngine } from '../sync/engine'
 
 export type FanoteMigrationPhase = 'off' | 'idle' | 'checking' | 'waiting-devices' | 'converting' | 'reverting' | 'finished' | 'error'
 
 export type FanoteMigrationUiState = {
   phase: FanoteMigrationPhase
-  /** The vault is converted without a server (no account or cloud sync off). */
+  /** The vault is converted without a server (it never synced with an account). */
   local: boolean
   progress: { done: number; total: number } | null
   /** Devices that stop the conversion (409 not-ready): "Aktualisieren oder abmelden". */
@@ -24,9 +28,23 @@ export type FanoteMigrationUiState = {
   backups: FanoteBackupInfo[]
 }
 
+/** What the controller needs from the sync engine (the app's `syncEngine`; tests pass their own). */
+export type FanoteMigrationEngine = Pick<SyncEngine, 'getState' | 'getSession' | 'syncNow' | 'markDeleted' | 'fanoteFormatState' | 'fanoteFormatStep' | 'vaultHasSyncHistory' | 'whileQuiet' | 'heldLegacyPaths' | 'uploadLimitBytes'>
+
+export type FanoteMigrationOptions = {
+  /** The vault paths in a share, fresh from the server; null when not known for sure (the conversion then waits). */
+  sharedRoots?: () => Promise<string[] | null>
+  /** Milliseconds between batches when notes are open (tests shorten it). */
+  busyWaitMs?: number
+  /** When a device that lost the lease looks again (another device converts or converts back). */
+  recheckMs?: number
+}
+
 const BATCH = 50
 const BUSY_RETRIES = 3
 const BUSY_WAIT_MS = 10_000
+const RECHECK_MS = 15 * 60_000
+const FAILURE_PAUSE_MS = 10 * 60_000
 
 const isError = <T extends object>(value: T | FanoteConvertError): value is FanoteConvertError => Boolean((value as FanoteConvertError).error)
 const unwrap = <T extends object>(value: T | FanoteConvertError): T => {
@@ -35,15 +53,21 @@ const unwrap = <T extends object>(value: T | FanoteConvertError): T => {
 }
 const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms) })
 
+export const SYNC_HISTORY_MESSAGE = 'Diese Notizen wurden mit einem Konto synchronisiert. Melde dich an und schalte den Sync ein, um sie umzuwandeln.'
+const SHARES_UNKNOWN_MESSAGE = 'Die Freigaben konnten nicht geladen werden. Die Umwandlung wartet, damit geteilte Notizen im alten Format bleiben.'
+
 export class FanoteMigrationController {
   private state: FanoteMigrationUiState = { phase: 'off', local: true, progress: null, blocking: [], message: null, status: null, server: null, backups: [] }
   private readonly listeners = new Set<() => void>()
   private host: FanoteConvertHostApi | null = null
-  private engine: SyncEngine | null = null
-  private api = new SyncApi()
+  private engine: FanoteMigrationEngine | null = null
+  private options: FanoteMigrationOptions = {}
   private running = false
   private enabled = false
   private lastFailureAt = 0
+  /** The user asked for this run (turned the flag on, "Erneut prüfen"): notes converted back or given up are included. */
+  private explicit = false
+  private recheckTimer: ReturnType<typeof setTimeout> | null = null
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener)
@@ -58,10 +82,13 @@ export class FanoteMigrationController {
   }
 
   /** Desktop only: `host` is `window.fanotes.fanoteConvert`. The flag decides whether anything is converted. */
-  attach(host: FanoteConvertHostApi | undefined, engine: SyncEngine | null, enabled: boolean) {
+  attach(host: FanoteConvertHostApi | undefined, engine: FanoteMigrationEngine | null, enabled: boolean, options: FanoteMigrationOptions = {}) {
+    // The flag turned on while the app runs: the user asked, so notes converted back before are converted again.
+    if (enabled && !this.enabled && this.host) this.explicit = true
     this.host = host ?? null
     this.engine = engine
     this.enabled = enabled
+    this.options = options
     if (!this.host) { this.set({ phase: 'off' }); return }
     if (!enabled && !this.running) this.set({ phase: 'off' })
     void this.refresh()
@@ -75,7 +102,13 @@ export class FanoteMigrationController {
     // Until the sync engine knows whether this vault has an account, it must not be taken for a local one.
     if (!this.engine || this.engine.getState().status === 'unavailable') return
     // A failed attempt is not repeated in a loop; the user can press "Erneut prüfen" or restart the app.
-    if (Date.now() - this.lastFailureAt < 10 * 60_000) return
+    if (!this.explicit && Date.now() - this.lastFailureAt < FAILURE_PAUSE_MS) return
+    await this.refresh()
+    // An undo that did not finish: nothing converts again by itself (the user finishes the undo or asks).
+    if (!this.explicit && this.state.status?.revertPending) {
+      this.set({ phase: 'idle', message: 'Das Rückgängigmachen ist nicht abgeschlossen. Die Umwandlung startet nicht von selbst.' })
+      return
+    }
     await this.start()
   }
 
@@ -94,10 +127,16 @@ export class FanoteMigrationController {
     return Boolean(snapshot?.account && snapshot.vaultSync && this.engine?.getSession())
   }
 
-  private session(): SyncSession {
-    const session = this.engine?.getSession()
-    if (!session) throw new Error('Nicht angemeldet.')
-    return session
+  /** synced: with the server; local: never had an account; blocked: had one, but no session or sync is off now. */
+  private async mode(): Promise<'synced' | 'local' | 'blocked'> {
+    if (this.isSynced()) return 'synced'
+    if (!this.engine || await this.engine.vaultHasSyncHistory()) return 'blocked'
+    return 'local'
+  }
+
+  private step(step: FanoteStep, body: { done?: number; total?: number } = {}) {
+    if (!this.engine) throw new Error('Nicht angemeldet.')
+    return this.engine.fanoteFormatStep(step, body)
   }
 
   /** One full sync cycle; refuses to go on while anything is pending or held (11.3 precondition 1). */
@@ -110,17 +149,62 @@ export class FanoteMigrationController {
     }
   }
 
+  /** Marks what main removed as deleted for sync (a no-op without an account). */
+  private markRemoved(paths: readonly string[] | undefined) {
+    for (const path of paths ?? []) this.engine?.markDeleted(path)
+  }
+
+  /**
+   * Legacy notes a killed run removed before it could mark them: sync holds them back (they vanished next to their
+   * archive); main's journal confirms which ones the conversion removed.
+   */
+  private async markLeftovers(host: FanoteConvertHostApi) {
+    const held = this.engine?.heldLegacyPaths() ?? []
+    if (!held.length || !host.removed) return
+    try { this.markRemoved(unwrap(await host.removed(held)).paths) } catch { /* asked again next time */ }
+  }
+
+  /** One batch in main while no sync cycle runs; its removed files are marked before the next cycle. */
+  private async batch(host: FanoteConvertHostApi, options: { limit?: number } & FanoteRunOptions): Promise<FanoteBatchResult> {
+    const run = async () => {
+      const result = unwrap(await host.batch(options))
+      this.markRemoved(result.removedPaths)
+      return result
+    }
+    return this.engine ? this.engine.whileQuiet(run) : run()
+  }
+
+  private async runOptions(synced: boolean): Promise<FanoteRunOptions> {
+    const exclude = synced && this.options.sharedRoots ? await this.options.sharedRoots() : []
+    if (exclude === null) throw new StopSilently('idle', SHARES_UNKNOWN_MESSAGE)
+    return {
+      exclude,
+      // A note bigger than the server's per-file limit stays legacy: as an archive it could never sync.
+      ...(synced && this.engine ? { maxArchiveBytes: this.engine.uploadLimitBytes() } : {}),
+      explicit: this.explicit,
+    }
+  }
+
   async start() {
     const host = this.host
     if (!host || this.running) return
     this.running = true
+    this.clearRecheck()
     try {
       this.set({ phase: 'checking', message: null, blocking: [], progress: null, local: !this.isSynced() })
-      if (!this.isSynced()) await this.convertLocal(host)
+      const mode = await this.mode()
+      if (mode === 'blocked') throw new StopSilently('idle', SYNC_HISTORY_MESSAGE)
+      await this.markLeftovers(host)
+      if (mode === 'local') await this.convertLocal(host)
       else await this.convertSynced(host)
       this.lastFailureAt = 0
+      this.explicit = false
     } catch (error) {
-      if (error instanceof StopSilently) { this.set({ phase: error.phase, message: error.message }); return }
+      if (error instanceof StopSilently) {
+        this.set({ phase: error.phase, message: error.message })
+        if (error.recheck) this.scheduleRecheck()
+        return
+      }
       this.lastFailureAt = Date.now()
       this.set({ phase: 'error', message: error instanceof Error ? error.message : String(error) })
     } finally {
@@ -129,44 +213,60 @@ export class FanoteMigrationController {
     }
   }
 
+  private scheduleRecheck() {
+    this.clearRecheck()
+    this.recheckTimer = setTimeout(() => {
+      this.recheckTimer = null
+      void this.maybeStart()
+    }, this.options.recheckMs ?? RECHECK_MS)
+  }
+
+  private clearRecheck() {
+    if (this.recheckTimer !== null) clearTimeout(this.recheckTimer)
+    this.recheckTimer = null
+  }
+
   private async convertLocal(host: FanoteConvertHostApi) {
     this.set({ phase: 'converting' })
-    await this.runBatches(host, async () => {})
+    const options = await this.runOptions(false)
+    if (host.preflight) unwrap(await host.preflight(options))
+    await this.runBatches(host, options, async () => {})
     this.set({ phase: 'finished', progress: null })
   }
 
   /** Batches until the migration is finished; `afterBatch` runs between them (sync + lease renewal when synced). */
-  private async runBatches(host: FanoteConvertHostApi, afterBatch: (result: FanoteBatchResult) => Promise<void>) {
-    let busyRetries = 0
+  private async runBatches(host: FanoteConvertHostApi, options: FanoteRunOptions, afterBatch: (result: FanoteBatchResult) => Promise<void>) {
+    let idleRounds = 0
     for (;;) {
-      const result = unwrap(await host.batch({ limit: BATCH }))
+      const result = await this.batch(host, { ...options, limit: BATCH })
       this.set({ progress: { done: result.done, total: result.total } })
       await afterBatch(result)
       if (result.empty || result.finished) return
       if (result.stopped) throw new StopSilently('idle', 'Die Umwandlung wurde angehalten.')
       if (result.converted === 0) {
         if (result.failed > 0 && result.pending === 0) return
-        // Open or edited notes are skipped and tried again.
-        busyRetries += 1
-        if (busyRetries > BUSY_RETRIES) throw new StopSilently('idle', 'Einige Notizen sind geöffnet. Die Umwandlung wird später fortgesetzt.')
-        await sleep(BUSY_WAIT_MS)
-      } else busyRetries = 0
+        // No progress: open or edited notes are skipped and tried again a few times, then the run ends (no loop).
+        idleRounds += 1
+        if (idleRounds > BUSY_RETRIES) throw new StopSilently('idle', 'Einige Notizen sind geöffnet. Die Umwandlung wird später fortgesetzt.')
+        await sleep(this.options.busyWaitMs ?? BUSY_WAIT_MS)
+      } else idleRounds = 0
     }
   }
 
   private async convertSynced(host: FanoteConvertHostApi) {
-    const session = this.session()
-    let view = await this.api.fanoteFormatState(session)
+    if (!this.engine) throw new Error('Nicht angemeldet.')
+    let view = await this.engine.fanoteFormatState()
     this.set({ server: view })
     if (view.state === 'converted') {
       await this.stragglers(host)
       this.set({ phase: 'finished' })
       return
     }
-    if (view.state === 'reverting') throw new StopSilently('idle', 'Ein Gerät macht die Umwandlung gerade rückgängig.')
+    if (view.state === 'reverting' && !view.youAreLeader) throw new StopSilently('idle', 'Ein Gerät macht die Umwandlung gerade rückgängig.', true)
+    if (view.state === 'reverting') throw new StopSilently('idle', 'Das Rückgängigmachen ist nicht abgeschlossen. Starte es in den Einstellungen erneut.')
+    // Another device converts: this one waits (its own notes are converted by that run or as stragglers afterwards).
     if ((view.state === 'converting' || view.state === 'leader-leased') && view.leaseActive && !view.youAreLeader) {
-      await this.stragglers(host)
-      throw new StopSilently('idle', `Das Gerät „${view.leader?.name ?? 'unbekannt'}“ wandelt die Notizen gerade um.`)
+      throw new StopSilently('idle', `Das Gerät „${view.leader?.name ?? 'unbekannt'}“ wandelt die Notizen gerade um.`, true)
     }
     if ((view.state === 'none' || view.state === 'pending') && !view.enabled) throw new StopSilently('idle', 'Der Server hat das neue Notizformat noch nicht freigegeben.')
     if ((view.state === 'none' || view.state === 'pending') && !view.ready) {
@@ -174,8 +274,11 @@ export class FanoteMigrationController {
       return
     }
     await this.fullSync()
+    // Everything that can fail without the server goes first: shares, free space, sizes. Only then the claim.
+    const options = await this.runOptions(true)
+    if (host.preflight) unwrap(await host.preflight(options))
     try {
-      view = await this.api.fanoteFormatStep(session, 'claim')
+      view = await this.step('claim')
     } catch (error) {
       if (error instanceof SyncApiError && error.status === 409) {
         const body = error.body ?? {}
@@ -183,93 +286,103 @@ export class FanoteMigrationController {
           this.set({ phase: 'waiting-devices', blocking: (body.blocking as FanoteBlockingDevice[]) ?? [], message: null })
           return
         }
-        if (body.reason === 'lease-held') throw new StopSilently('idle', 'Ein anderes Gerät wandelt die Notizen gerade um.')
+        if (body.reason === 'lease-held') throw new StopSilently('idle', 'Ein anderes Gerät wandelt die Notizen gerade um.', true)
       }
       throw error
     }
-    this.set({ server: view, phase: 'converting', blocking: [] })
-    // The gate is closed now: old clients get 426, so nothing new arrives from them. One more cycle, then plan.
-    await this.fullSync()
-    const plan = unwrap(await host.batch({ limit: 0 }))
-    view = await this.api.fanoteFormatStep(session, 'progress', { done: plan.done, total: plan.total })
-    const beat = setInterval(() => { void this.api.fanoteFormatStep(session, 'heartbeat').catch(() => {}) }, Math.max(30_000, Math.floor(view.leaseMs / 3)))
+    let beat: ReturnType<typeof setInterval> | null = null
     try {
-      await this.runBatches(host, async (result) => {
-        view = await this.api.fanoteFormatStep(session, 'progress', { done: result.done, total: result.total })
+      this.set({ server: view, phase: 'converting', blocking: [] })
+      // The gate is closed now: old clients get 426, so nothing new arrives from them. One more cycle, then plan.
+      await this.fullSync()
+      const plan = await this.batch(host, { ...options, limit: 0 })
+      view = await this.step('progress', { done: plan.done, total: plan.total })
+      beat = setInterval(() => { void this.step('heartbeat').catch(() => {}) }, Math.max(30_000, Math.floor(view.leaseMs / 3)))
+      await this.runBatches(host, options, async (result) => {
+        view = await this.step('progress', { done: result.done, total: result.total })
         this.set({ server: view })
         await this.fullSync()
       })
+      await this.fullSync()
+      view = await this.step('done')
+      this.set({ server: view, phase: 'finished', progress: null })
     } catch (error) {
+      // Never leave the account claimed with nobody converting: before any note was converted the gate opens again
+      // (leader-leased -> pending); after, the lease is free for this or another device to go on.
+      await this.step('release').catch(() => {})
       if (error instanceof SyncApiError && error.status === 409 && ['not-leader', 'no-lease'].includes(String(error.body?.reason))) {
-        throw new StopSilently('idle', 'Ein anderes Gerät hat die Umwandlung übernommen.')
+        throw new StopSilently('idle', 'Ein anderes Gerät hat die Umwandlung übernommen.', true)
       }
       throw error
     } finally {
-      clearInterval(beat)
+      if (beat !== null) clearInterval(beat)
     }
-    await this.fullSync()
-    view = await this.api.fanoteFormatStep(session, 'done')
-    this.set({ server: view, phase: 'finished', progress: null })
   }
 
   /** Legacy notes that show up after the conversion (11.4); never while the account is reverting. */
   private async stragglers(host: FanoteConvertHostApi) {
-    try { unwrap(await host.stragglers()) } catch { /* retried on the next start */ }
+    try {
+      const options = await this.runOptions(true)
+      const run = async () => {
+        const result = unwrap(await host.stragglers(options))
+        this.markRemoved(result.removedPaths)
+      }
+      await (this.engine ? this.engine.whileQuiet(run) : run())
+    } catch { /* retried on the next start */ }
   }
 
-  /** "Umwandlung rückgängig machen": the server first (old clients may sync again after `done`), then the files. */
-  async revert() {
+  /**
+   * "Umwandlung rückgängig machen": every run (`migrationId` null) or one backup. With an account, the server first
+   * (old clients may sync again after `done`), then the files; the feature flag stays on until this returned true
+   * (the steps need the capability). Returns whether everything was converted back.
+   */
+  async revert(migrationId: string | null = null): Promise<boolean> {
     const host = this.host
-    if (!host || this.running) return
+    if (!host || this.running) return false
     this.running = true
+    this.clearRecheck()
     try {
       this.set({ phase: 'reverting', message: null, progress: null })
-      if (this.isSynced()) {
-        const session = this.session()
-        const view = await this.api.fanoteFormatState(session)
-        if (view.state === 'converted' || view.state === 'converting' || view.state === 'reverting') {
+      const revertFiles = async () => {
+        const run = async () => {
+          const result = unwrap(await host.revert(migrationId))
+          this.markRemoved(result.removedPaths)
+          return result
+        }
+        const result = this.engine ? await this.engine.whileQuiet(run) : await run()
+        if (result.failed.length) throw new Error(`${result.failed.length} Notizen konnten nicht zurückgewandelt werden.`)
+        return result
+      }
+      if (this.isSynced() && this.engine) {
+        const view = await this.engine.fanoteFormatState()
+        if (view.state === 'converted' || view.state === 'converting' || view.state === 'reverting' || view.state === 'leader-leased') {
+          // One backup alone would leave this device apart from the server and the other devices.
+          if (migrationId && (this.state.status?.runsToRevert ?? 1) > 1) throw new Error('Mit Sync lässt sich nur die ganze Umwandlung rückgängig machen.')
           await this.fullSync()
-          await this.api.fanoteFormatStep(session, view.state === 'reverting' ? 'claim' : 'revert')
-          const beat = setInterval(() => { void this.api.fanoteFormatStep(session, 'heartbeat').catch(() => {}) }, 120_000)
+          await this.step(view.state === 'reverting' ? 'claim' : 'revert')
+          const beat = setInterval(() => { void this.step('heartbeat').catch(() => {}) }, 120_000)
           try {
-            const result = unwrap(await host.revert(null))
-            if (result.failed.length) throw new Error(`${result.failed.length} Notizen konnten nicht zurückgewandelt werden.`)
+            await revertFiles()
             await this.fullSync()
           } finally { clearInterval(beat) }
-          await this.api.fanoteFormatStep(session, 'done')
-        } else {
-          const result = unwrap(await host.revert(null))
-          if (result.failed.length) throw new Error(`${result.failed.length} Notizen konnten nicht zurückgewandelt werden.`)
-        }
-      } else {
-        const result = unwrap(await host.revert(null))
-        if (result.failed.length) throw new Error(`${result.failed.length} Notizen konnten nicht zurückgewandelt werden.`)
-      }
+          await this.step('done')
+        } else await revertFiles()
+      } else await revertFiles()
+      this.explicit = false
       this.set({ phase: 'idle', message: null })
+      return true
     } catch (error) {
       this.set({ phase: 'error', message: error instanceof Error ? error.message : String(error) })
+      return false
     } finally {
       this.running = false
       await this.refresh()
     }
   }
 
-  /** Restores one backup (whole vault, same undo as above when it belongs to the last conversion). */
-  async restoreBackup(id: string) {
-    const host = this.host
-    if (!host || this.running) return
-    this.running = true
-    try {
-      this.set({ phase: 'reverting', message: null })
-      const result = unwrap(await host.revert(id))
-      if (result.failed.length) throw new Error(`${result.failed.length} Notizen konnten nicht wiederhergestellt werden.`)
-      this.set({ phase: 'idle' })
-    } catch (error) {
-      this.set({ phase: 'error', message: error instanceof Error ? error.message : String(error) })
-    } finally {
-      this.running = false
-      await this.refresh()
-    }
+  /** Restores one backup (one run; with an account only when it is the last one left, see revert). */
+  async restoreBackup(id: string): Promise<boolean> {
+    return this.revert(id)
   }
 
   async deleteBackup(id: string) {
@@ -283,15 +396,16 @@ export class FanoteMigrationController {
     await this.refresh()
   }
 
-  /** Retry now (also after a failed attempt). */
+  /** Retry now (also after a failed attempt), including notes that failed before or were converted back. */
   async retry() {
     this.lastFailureAt = 0
+    this.explicit = true
     await this.maybeStart()
   }
 }
 
 class StopSilently extends Error {
-  constructor(public phase: FanoteMigrationPhase, message: string) {
+  constructor(public phase: FanoteMigrationPhase, message: string, public recheck = false) {
     super(message)
     this.name = 'StopSilently'
   }

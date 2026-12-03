@@ -1400,6 +1400,55 @@ export class SyncEngine {
 
   getSession() { return this.session }
 
+  /**
+   * Whether this vault ever synced with an account (a sync state, or the marker a sign-out leaves). Such a vault is
+   * never converted to .fanote without the server (review 1, blocker 8): an expired session or sync turned off must
+   * not make it look local. Unknown counts as yes.
+   */
+  async vaultHasSyncHistory(): Promise<boolean> {
+    if (this.state && (this.state.lastSyncAt || this.state.cursor > 0 || Object.keys(this.state.files).length > 0)) return true
+    if (!this.host) return true
+    try {
+      const id = this.vaultId ?? await this.host.vaultId()
+      const raw = await this.host.readState(id)
+      if (!raw) return false
+      const parsed = JSON.parse(raw) as Partial<PersistedState>
+      return Boolean(parsed.signedOutFrom || parsed.lastSyncAt || (typeof parsed.cursor === 'number' && parsed.cursor > 0) || (parsed.files && Object.keys(parsed.files).length > 0))
+    } catch {
+      return true
+    }
+  }
+
+  /**
+   * Runs `operation` while no sync cycle runs (a running one is waited for; a new one waits until it is done). The
+   * .fanote conversion removes legacy files in a batch and marks them deleted right after: a cycle in between would
+   * take them for vanished.
+   */
+  async whileQuiet<T>(operation: () => Promise<T>): Promise<T> {
+    this.quiet += 1
+    try {
+      await this.waitIdle()
+      return await operation()
+    } finally {
+      this.quiet -= 1
+      if (!this.quiet && this.quietQueued) {
+        this.quietQueued = false
+        void this.syncNow('queued')
+      }
+    }
+  }
+
+  private quiet = 0
+  private quietQueued = false
+
+  /** Legacy notes the last cycle held back because they vanished next to their archive (no delete mark). */
+  heldLegacyPaths(): string[] { return [...this.formatHeldVanished] }
+
+  private formatHeldVanished = new Set<string>()
+
+  /** The largest plain file the server takes (GET /account), the limit for one .fanote archive. */
+  uploadLimitBytes() { return this.maxFileBytes() }
+
   private currentSecrets(): Secrets | null {
     if (!this.session || !this.vaultSecretBase64) return null
     return {
@@ -1507,6 +1556,10 @@ export class SyncEngine {
   /** Runs one full cycle; concurrent calls coalesce into at most one follow-up cycle. The promise settles when the engine is idle again. */
   syncNow(reason = 'manual'): Promise<void> {
     if (!this.session || !this.host || this.leaving || this.switching) return Promise.resolve()
+    if (this.quiet > 0) {
+      this.quietQueued = true
+      return Promise.resolve()
+    }
     if (reason === 'manual' || reason === 'online') for (const listener of [...this.syncRequestListeners]) { try { listener() } catch (error) { console.error('[sync] sync-request listener failed', error) } }
     // A 426 means every file request is refused until the server accepts this client again: no edit, focus or
     // timer may start another cycle before the retry (the user's own "sync now" always asks).
@@ -2275,6 +2328,7 @@ export class SyncEngine {
     // back (a duplicate of the converted note) nor deleted without an explicit delete; archives and the deletes of
     // the legacy notes they replace wait until the account moved to the new format.
     const formatHeld = new Set(vanished.filter((path) => this.shadowedByArchive(path, present)))
+    this.formatHeldVanished = new Set(formatHeld)
     const archiveWork = changed.some((entry) => isFanoteSyncPath(entry.path)) || deleted.some((path) => this.shadowedByArchive(path, present))
     if (archiveWork && !await this.archivesAllowed()) {
       for (const entry of changed) if (isFanoteSyncPath(entry.path)) formatHeld.add(entry.path)
