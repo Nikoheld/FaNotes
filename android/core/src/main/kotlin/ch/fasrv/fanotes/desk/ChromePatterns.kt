@@ -134,7 +134,6 @@ private val CHROME_PATTERNS: List<ChromePattern> = listOf(
     p("{t}-Schlüssel eingeben", "Enter {t} key"),
     p("{n} Überschriften · {m}/{k} Aufgaben", "{n} headings · {m}/{k} tasks"),
     p("Dasselbe Deutsch-Englisch-Zeilenmodell wie in der Desktop-App, mit Sprachmodellen ({t}).", "The same German-English line model as the desktop app, with language models ({t})."),
-    p("Anpassung · {n} Optionen", "Customization · {n} options"),
     p("Ordnerfarbe {c}", "Folder colour {c}"),
     p("{n} Dateien", "{n} files"),
     p("{n} Notizen", "{n} notes"),

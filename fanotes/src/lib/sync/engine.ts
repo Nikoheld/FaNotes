@@ -31,7 +31,8 @@ class SyncStopped extends Error {
 import { pathIsSyncExcluded, RECOGNITION_MODEL_SYNC_PATH } from './folderSync'
 import { judgeStoryShrink, mergeStoryFile, storyRoleOf } from '../../writing/syncMerge'
 import { mergeNoteStrict, sameTextIgnoringLineEndings } from './autoMerge'
-import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, type ConflictGroup, type ConflictKeep } from './conflicts'
+import { canonicalMetaBytes, mergeMetaJson, metaLocalWins, metaSyncPolicy, type MetaMergeTie, type MetaSyncPolicy } from './metaMerge'
+import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, parseConflictCopyPath, type ConflictGroup, type ConflictKeep } from './conflicts'
 import { SyncApi, SyncApiError, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession } from './api'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import {
@@ -450,7 +451,11 @@ export class SyncEngine {
   private baseWriter: Promise<void> | null = null
 
   private mergeBasesOn(path: string) {
-    return Boolean(this.options?.mergeBases) && isFamdSyncPath(path)
+    if (!this.options?.mergeBases) return false
+    if (isFamdSyncPath(path)) return true
+    // `.fanotes/` data files merge per key against the version both devices had (see metaMerge.ts).
+    const policy = metaSyncPolicy(path)
+    return policy === 'merge' || policy === 'three-way'
   }
 
   private baseSlot(id: string) {
@@ -1693,6 +1698,11 @@ export class SyncEngine {
     }
     const remoteKind = noteSyncKind(path, plain)
     let result: 'written' | 'conflict' = 'written'
+    const metaPolicy = metaSyncPolicy(path)
+    if (metaPolicy && local && localChanged && local.kind === 'present' && remoteKind === 'present') {
+      const settled = await this.settleMetaClash(path, metaPolicy, { entry, meta, download, plain, plainIdentity }, local, base, idIndex)
+      if (settled) return settled
+    }
     if (path === HOMEWORK_NOTE_PATH && local && localChanged && local.kind === 'present' && remoteKind === 'present') {
       // Task-by-task merge instead of a conflict copy. The base stays the remote revision, so the next push uploads the merge.
       const merged = mergeHomeworkMarkdownBytes(local.bytes, plain)
@@ -1827,6 +1837,110 @@ export class SyncEngine {
     return { result, path }
   }
 
+  /**
+   * A `.fanotes/` data file changed here and on another device. Shared data is merged per key, per-note records only
+   * against the version both devices had, derived files keep the newer copy whole (see metaMerge.ts). Null when that
+   * is not possible (not JSON, no base for a per-note record): the caller keeps the conflict copy as before.
+   */
+  private async settleMetaClash(
+    path: string,
+    policy: MetaSyncPolicy,
+    remote: { entry: SyncRemoteEntry; meta: { mtimeMs: number; sha256: string }; download: { revision: number; blob: Uint8Array }; plain: Uint8Array; plainIdentity: string },
+    local: { bytes: Uint8Array },
+    base: LocalBase | undefined,
+    idIndex: Map<string, string>,
+  ): Promise<RemoteOutcome | null> {
+    if (!this.host || !this.state) return null
+    const { entry, meta, download, plain, plainIdentity } = remote
+    const tie: MetaMergeTie = {
+      localMtimeMs: (await this.statOf(path))?.mtimeMs ?? 0,
+      remoteMtimeMs: meta.mtimeMs || 0,
+      localDevice: this.session?.deviceId ?? '',
+      remoteDevice: entry.deviceId ?? '',
+    }
+    let merged: Uint8Array | null
+    if (policy === 'whole') merged = metaLocalWins(tie) ? local.bytes : plain
+    else {
+      const baseBytes = await this.loadBase(path, base)
+      if (policy === 'three-way' && !baseBytes) return null
+      merged = mergeMetaJson(baseBytes, local.bytes, plain, tie)
+    }
+    if (!merged) return null
+    // The download took a while: an editor may have written the file meanwhile.
+    if (this.options?.isPathBusy?.(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
+    const mergedData = policy === 'whole' ? null : canonicalMetaBytes(merged)
+    const remoteData = policy === 'whole' ? null : canonicalMetaBytes(plain)
+    if (sameBytes(merged, plain) || (mergedData && remoteData && sameBytes(mergedData, remoteData))) {
+      // Everything this device had is in the other version already: take it as it is.
+      const stat = await this.host.write(path, plain, meta.mtimeMs || Date.now())
+      this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
+      this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: stat.size, mtimeMs: stat.mtimeMs, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
+      idIndex.set(entry.id, path)
+      this.log('info', policy === 'whole' ? `„${path}“ wurde auf zwei Geräten neu geschrieben; die neuere Fassung gilt.` : `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
+      return { result: 'written', path }
+    }
+    if (!sameBytes(merged, local.bytes)) await this.host.write(path, merged, Date.now())
+    // The base is the remote revision with the remote size and no mtime, so the push uploads what is here now.
+    this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
+    this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
+    idIndex.set(entry.id, path)
+    this.log('info', policy === 'whole' ? `„${path}“ wurde auf zwei Geräten neu geschrieben; die neuere Fassung gilt.` : `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
+    return { result: 'written', path, merged: true }
+  }
+
+  /**
+   * Conflict copies of `.fanotes/` data files left by earlier versions: each one is merged into its file (the file's
+   * own values win where both differ) and moved to the trash, so it is recoverable. A per-note record's copy goes
+   * only when its file holds everything it had; a copy that cannot be merged stays and stays listed.
+   * Returns what it wrote and removed.
+   */
+  private async mergeLeftoverMetaCopies(present: ReadonlySet<string>): Promise<{ written: string[]; removed: string[] }> {
+    const done = { written: [] as string[], removed: [] as string[] }
+    if (!this.host || !this.state) return done
+    for (const copyPath of present) {
+      const parsed = parseConflictCopyPath(copyPath)
+      if (!parsed || !parsed.originalPath.startsWith('.fanotes/')) continue
+      const policy = metaSyncPolicy(parsed.originalPath)
+      if (!policy) continue
+      const original = parsed.originalPath
+      if (this.options?.isPathBusy?.(original) || this.options?.isPathBusy?.(copyPath)) continue
+      this.checkStop()
+      const copy = await this.host.read(copyPath).catch(() => null)
+      if (!copy) continue
+      // A copy whose file is gone (deleted on purpose, or never there) stays for the user to decide.
+      const current = present.has(original) ? await this.host.read(original).catch(() => null) : null
+      if (!current) continue
+      // The file's own values win: it is the version every device has used since the copy was made.
+      const tie: MetaMergeTie = { localMtimeMs: 1, remoteMtimeMs: 0, localDevice: '', remoteDevice: '' }
+      let next: Uint8Array | null
+      if (policy === 'whole') next = current
+      else {
+        // Without the common version a union could bring back what was erased, and a copy that holds less may be an
+        // edit that erased something. Only a copy with nothing new goes: for an ink mirror (`assets/<id>.json`, the
+        // note keeps the strokes) one the file covers, for any other per-note record (worksheets) the same data.
+        const covered = policy !== 'three-way' || original.startsWith('.fanotes/assets/')
+        next = mergeMetaJson(null, current, covered ? copy : current, tie)
+        if (next && policy === 'three-way') {
+          const before = canonicalMetaBytes(current)
+          const after = canonicalMetaBytes(next)
+          const copied = canonicalMetaBytes(copy)
+          next = before && after && sameBytes(before, after) && (covered || (copied && sameBytes(before, copied))) ? current : null
+        }
+      }
+      if (!next) continue
+      if (!sameBytes(next, current)) {
+        await this.host.write(original, next, Date.now())
+        done.written.push(original)
+      }
+      await this.host.remove(copyPath)
+      done.removed.push(copyPath)
+      if (this.state.files[copyPath]) this.markDeleted(copyPath)
+      this.state.conflicts = this.state.conflicts.filter((conflict) => conflict.copyPath !== copyPath)
+      this.log('info', `Die Konfliktkopie „${copyPath}“ wurde in „${original}“ übernommen und in den Papierkorb gelegt.`)
+    }
+    return done
+  }
+
   private scanCache: Map<string, SyncScanEntry> | null = null
   /** Folders the host cannot reach now (see `SyncHostApi.unavailable`), refreshed by every pull and push. */
   private offlineFolders: string[] = []
@@ -1895,7 +2009,12 @@ export class SyncEngine {
     if (!this.session || !this.host || !this.state || !this.keys) return { uploads: 0, deletes: 0, conflicts: 0, refused: 0 }
     this.setState({ progress: { phase: 'scan', done: 0, total: 0 } })
     await this.refreshOfflineFolders()
-    const scanned = await this.host.scan()
+    let scanned = await this.host.scan()
+    const leftovers = await this.mergeLeftoverMetaCopies(new Set(scanned.filter((entry) => this.acceptsPath(entry.path)).map((entry) => entry.path)))
+    if (leftovers.written.length || leftovers.removed.length) {
+      scanned = await this.host.scan()
+      this.options?.onApplied?.(leftovers)
+    }
     await this.refreshBlockedSidecars(scanned)
     const entries = scanned.filter((entry) => this.acceptsPath(entry.path))
     this.scanCache = new Map(entries.map((entry) => [entry.path, entry]))

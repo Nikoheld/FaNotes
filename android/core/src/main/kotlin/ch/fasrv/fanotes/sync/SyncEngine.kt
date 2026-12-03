@@ -170,7 +170,21 @@ interface SyncHost {
 
     /** Whether the vault stores a file under exactly this name ([ch.fasrv.fanotes.vault.VaultIo.holdsName]). */
     fun holdsName(path: String): Boolean = true
+
+    /**
+     * Moves a vault file into this device's trash, so it can be restored (the apps use their trash,
+     * [ch.fasrv.fanotes.vault.trashVaultFile]). The default keeps a copy under `.fanotes/trash/sync/`, which never
+     * syncs, before the file is removed.
+     */
+    suspend fun trash(path: String) {
+        val bytes = read(path)
+        write("$SYNC_TRASH_DIRECTORY/${System.currentTimeMillis()}/$path", bytes, System.currentTimeMillis())
+        remove(path)
+    }
 }
+
+/** Where [SyncHost.trash] keeps a file on a host without its own trash. */
+const val SYNC_TRASH_DIRECTORY = ".fanotes/trash/sync"
 
 /**
  * The device's own storage failed (full, read-only, the folder gone), not the network: the cycle reports it at once
@@ -250,7 +264,17 @@ private data class EngineState(
     var foreignVault: String? = null,
     /** The account [foreignVault] names. */
     var foreignAccountId: String? = null,
+    /** `.fanotes/` data files as this device last synced them, for the per-key merge (MetaMerge.kt). Older builds ignore it. */
+    val metaBases: LinkedHashMap<String, MetaBase> = linkedMapOf(),
 )
+
+/** A metadata file's text at [revision] ([sha256] of its bytes): the version both devices had, for [mergeMetaJson]. */
+private data class MetaBase(val revision: Long, val sha256: String, val text: String)
+
+/** A metadata file larger than this is not kept as a base; its clashes are settled without one. */
+private const val MAX_META_BASE_BYTES = 256 * 1024
+/** All bases of a vault together; the state file is written on every cycle. */
+private const val MAX_META_BASES_TOTAL = 2 * 1024 * 1024
 
 private data class Secrets(
     val accountId: String,
@@ -1053,13 +1077,15 @@ class SyncEngine(
                 local.identity,
                 local.kind == NoteSyncKind.BLANK,
             )
+            if (local.sha256 == meta.sha256) keepMetaBase(table, path, entry.revision, meta.sha256, local.bytes)
             idIndex[entry.id] = path
             return ApplyResult("noop", path)
         }
         val changedLocal = local?.takeIf { snapshot ->
             base == null || snapshot.kind == NoteSyncKind.UNREADABLE || (
-                if (base.contentSha256.isNotEmpty()) snapshot.identity != base.contentSha256
-                else snapshot.sha256 != base.sha256 && snapshot.rawSha256 != base.sha256
+                // The bytes of the base itself are never a local change, whatever an older identity hash says.
+                snapshot.sha256 != base.sha256 && snapshot.rawSha256 != base.sha256 &&
+                    (base.contentSha256.isEmpty() || snapshot.identity != base.contentSha256)
             )
         }
         var result = "written"
@@ -1090,6 +1116,7 @@ class SyncEngine(
                 if (local != null && local.kind != NoteSyncKind.UNREADABLE && plainIdentity.isNotEmpty() && plainIdentity == localIdentity) {
                     val stat = currentHost.scan().firstOrNull { it.path == path }
                     table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, local.bytes.size.toLong(), stat?.mtimeMs ?: 0L, plainIdentity, local.kind == NoteSyncKind.BLANK)
+                    keepMetaBase(table, path, download.revision, meta.sha256, plain)
                     idIndex[entry.id] = path
                     return ApplyResult("noop", path)
                 }
@@ -1102,6 +1129,10 @@ class SyncEngine(
                 // Finish all fallible document transforms before replacing the last good file.
                 val storedIdentity = if (body === plain) plainIdentity else remoteIdentity(path, body, "stored")
                 val storedKind = if (body === plain) remoteKind else noteSyncKind(path, body)
+                val metaPolicy = metaSyncPolicy(path)
+                if (metaPolicy != null && local != null && changedLocal != null && local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT) {
+                    settleMetaClash(path, metaPolicy, entry, meta, download.revision, plain, plainIdentity, local.bytes, base, idIndex, table, currentHost)?.let { return it }
+                }
                 val mergedHomework = if (ch.fasrv.fanotes.vault.isManagedNotePath(path, HOMEWORK_NOTE_PATH) && local != null && changedLocal != null &&
                     local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT
                 ) {
@@ -1168,6 +1199,7 @@ class SyncEngine(
                 }
                 val stat = currentHost.write(path, body, meta.mtimeMs.takeIf { it > 0 } ?: options.now())
                 rememberStoryBase(path, download.revision, plain)
+                keepMetaBase(table, path, download.revision, meta.sha256, plain)
                 table.files[path] = LocalBase(entry.id, download.revision, meta.sha256, stat.size, stat.mtimeMs, storedIdentity, storedKind == NoteSyncKind.BLANK)
                 idIndex[entry.id] = path
                 return ApplyResult(result, path)
@@ -1199,7 +1231,12 @@ class SyncEngine(
         val syncKeys = keys ?: return PushResult(0, 0, 0)
         val active = session ?: return PushResult(0, 0, 0)
         publish(state.value.copy(progress = SyncProgress("scan", 0, 0)))
-        val entries = currentHost.scan().filter { acceptsPath(it.path) }
+        var entries = currentHost.scan().filter { acceptsPath(it.path) }
+        val leftovers = mergeLeftoverMetaCopies(entries.map { it.path }.toSet(), table, currentHost)
+        if (leftovers.first.isNotEmpty() || leftovers.second.isNotEmpty()) {
+            entries = currentHost.scan().filter { acceptsPath(it.path) }
+            options.onApplied(leftovers.first, leftovers.second)
+        }
         val present = entries.map { it.path }.toSet()
         // Deletes the user asked for before this scan. One marked while the push runs waits for the next cycle.
         val consideredDeletes = table.pendingDeletes.toSet()
@@ -1256,6 +1293,144 @@ class SyncEngine(
         settlePendingDeletes(table, consideredDeletes, currentHost)
         persistState()
         return PushResult(uploads, deletes, conflicts)
+    }
+
+    /** Remembers the bytes of a `.fanotes/` data file at [revision] as the base of its next merge (bounded, see [MetaBase]). */
+    private fun keepMetaBase(table: EngineState, path: String, revision: Long, sha256: String, bytes: ByteArray) {
+        val policy = metaSyncPolicy(path)
+        if (policy != MetaSyncPolicy.MERGE && policy != MetaSyncPolicy.THREE_WAY) return
+        table.metaBases.remove(path)
+        if (bytes.size > MAX_META_BASE_BYTES || sha256.isEmpty()) return
+        val text = try {
+            Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            return
+        }
+        if (table.metaBases.values.sumOf { it.text.length } + text.length > MAX_META_BASES_TOTAL) return
+        table.metaBases[path] = MetaBase(revision, sha256, text)
+    }
+
+    /** The base of [path] when it is exactly the version [base] names, else null. */
+    private fun metaBaseFor(table: EngineState, path: String, base: LocalBase?): ByteArray? {
+        val stored = table.metaBases[path] ?: return null
+        if (base == null || stored.revision != base.revision || stored.sha256 != base.sha256) return null
+        val bytes = stored.text.toByteArray(Charsets.UTF_8)
+        return bytes.takeIf { sha256Hex(it) == stored.sha256 }
+    }
+
+    /** True when [path] no longer holds [snapshot] (an editor saved meanwhile) or cannot be read. */
+    private suspend fun changedSince(path: String, snapshot: ByteArray, currentHost: SyncHost): Boolean = try {
+        !currentHost.read(path).contentEquals(snapshot)
+    } catch (error: kotlinx.coroutines.CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        true
+    }
+
+    /**
+     * A `.fanotes/` data file changed here and on another device: shared data is merged per key, a per-note record
+     * only against the base both devices had, derived files keep the newer copy whole (MetaMerge.kt). Null when that
+     * is not possible: the caller keeps the conflict copy as before.
+     */
+    private suspend fun settleMetaClash(
+        path: String,
+        policy: MetaSyncPolicy,
+        entry: SyncRemoteEntry,
+        meta: SyncFileMeta,
+        revision: Long,
+        plain: ByteArray,
+        plainIdentity: String,
+        localBytes: ByteArray,
+        base: LocalBase?,
+        idIndex: MutableMap<String, String>,
+        table: EngineState,
+        currentHost: SyncHost,
+    ): ApplyResult? {
+        val tie = MetaMergeTie(
+            currentHost.scan().firstOrNull { it.path == path }?.mtimeMs ?: 0L,
+            meta.mtimeMs,
+            session?.deviceId.orEmpty(),
+            entry.deviceId.orEmpty(),
+        )
+        val merged = if (policy == MetaSyncPolicy.WHOLE) {
+            if (metaLocalWins(tie)) localBytes else plain
+        } else {
+            val baseBytes = metaBaseFor(table, path, base)
+            if (policy == MetaSyncPolicy.THREE_WAY && baseBytes == null) return null
+            mergeMetaJson(baseBytes, localBytes, plain, tie) ?: return null
+        }
+        // An editor may have written the file meanwhile.
+        if (pathBusy(path) || changedSince(path, localBytes, currentHost)) return ApplyResult("deferred", path)
+        val message = if (policy == MetaSyncPolicy.WHOLE) "“$path” was rewritten on two devices; the newer version applies." else "“$path” was changed on both devices; the changes were merged."
+        val sameAsRemote = merged.contentEquals(plain) || (policy != MetaSyncPolicy.WHOLE && canonicalMetaBytes(merged)?.let { data -> canonicalMetaBytes(plain)?.contentEquals(data) } == true)
+        if (sameAsRemote) {
+            // Everything this device had is in the other version already: take it as it is.
+            val stat = currentHost.write(path, plain, meta.mtimeMs.takeIf { it > 0 } ?: options.now())
+            keepMetaBase(table, path, revision, meta.sha256, plain)
+            table.files[path] = LocalBase(entry.id, revision, meta.sha256, stat.size, stat.mtimeMs, plainIdentity, false)
+            idIndex[entry.id] = path
+            log("info", message)
+            return ApplyResult("written", path)
+        }
+        if (!merged.contentEquals(localBytes)) currentHost.write(path, merged, options.now())
+        // The base is the remote revision with the remote size and no mtime, so the push uploads what is here now.
+        table.files[path] = LocalBase(entry.id, revision, meta.sha256, plain.size.toLong(), 0L, plainIdentity, false)
+        keepMetaBase(table, path, revision, meta.sha256, plain)
+        idIndex[entry.id] = path
+        log("info", message)
+        return ApplyResult("written", path)
+    }
+
+    /**
+     * Conflict copies of `.fanotes/` data files left by earlier versions: each one is merged into its file (the file's
+     * own values win where both differ) and moved to the trash ([SyncHost.trash]). A per-note record's copy goes only
+     * when its file holds everything it had; a copy that cannot be merged, or whose file is gone, stays and stays
+     * listed. Returns the files written and the copies removed.
+     */
+    private suspend fun mergeLeftoverMetaCopies(present: Set<String>, table: EngineState, currentHost: SyncHost): Pair<List<String>, List<String>> {
+        val written = mutableListOf<String>()
+        val removed = mutableListOf<String>()
+        for (copyPath in present) {
+            val parsed = parseConflictCopyName(copyPath) ?: continue
+            val original = parsed
+            if (!original.startsWith(".fanotes/")) continue
+            val policy = metaSyncPolicy(original) ?: continue
+            if (original !in present || pathBusy(original) || pathBusy(copyPath)) continue
+            checkStop()
+            val copy = try { currentHost.read(copyPath) } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (_: Exception) { null } ?: continue
+            val current = try { currentHost.read(original) } catch (error: kotlinx.coroutines.CancellationException) { throw error } catch (_: Exception) { null } ?: continue
+            // The file's own values win: it is the version every device has used since the copy was made.
+            val tie = MetaMergeTie(1L, 0L, "", "")
+            val next: ByteArray = when (policy) {
+                MetaSyncPolicy.WHOLE -> current
+                MetaSyncPolicy.MERGE -> mergeMetaJson(null, current, copy, tie) ?: continue
+                MetaSyncPolicy.THREE_WAY -> {
+                    // Without the common version a union could bring back what was erased, and a copy that holds less
+                    // may be an edit that erased something. Only a copy with nothing new goes: for an ink mirror
+                    // (`assets/<id>.json`, the note keeps the strokes) one the file covers, for any other per-note
+                    // record (worksheets) the same data.
+                    val before = canonicalMetaBytes(current) ?: continue
+                    if (original.startsWith(".fanotes/assets/")) {
+                        val union = mergeMetaJson(null, current, copy, tie) ?: continue
+                        if (!before.contentEquals(canonicalMetaBytes(union) ?: continue)) continue
+                    } else if (!before.contentEquals(canonicalMetaBytes(copy) ?: continue)) {
+                        continue
+                    }
+                    current
+                }
+            }
+            if (!next.contentEquals(current)) {
+                currentHost.write(original, next, options.now())
+                written += original
+            }
+            currentHost.trash(copyPath)
+            removed += copyPath
+            if (table.files.containsKey(copyPath) && copyPath !in table.pendingDeletes) table.pendingDeletes += copyPath
+            table.conflicts.removeAll { it.copyPath == copyPath }
+            publish(state.value.copy(conflicts = table.conflicts.toList()))
+            log("info", "The conflict copy “$copyPath” was merged into “$original” and moved to the trash.")
+        }
+        return written to removed
     }
 
     private class SyncStopException : Exception("Sync stopped.")
@@ -1391,6 +1566,7 @@ class SyncEngine(
                 val revision = api.upload(active, id, sentBase, meta, sha256Hex(blob), blob, blank, (clearing && blank) || storyClear)
                 cleared.remove(entry.path)
                 rememberStoryBase(entry.path, revision, bytes)
+                keepMetaBase(table, entry.path, revision, hash, bytes)
                 table.files[entry.path] = LocalBase(id, revision, hash, entry.size, entry.mtimeMs, identity, blank)
                 if (recreating) log("info", "“${entry.path}” had been deleted on the server. The copy on this device was uploaded again.")
                 return "uploaded"
@@ -1437,8 +1613,8 @@ class SyncEngine(
                     }
                     else -> {
                         val outcome = applyRejected(remote, table, syncKeys, active, currentHost)
-                        if (storyRole != null && depth == 0 && table.files[entry.path]?.revision == remote.revision && table.files[entry.path]?.mtimeMs == 0L) {
-                            // A story file was merged with the newer version: upload the merge in this cycle.
+                        if ((storyRole != null || metaSyncPolicy(entry.path) != null) && depth == 0 && table.files[entry.path]?.revision == remote.revision && table.files[entry.path]?.mtimeMs == 0L) {
+                            // A story or `.fanotes/` data file was merged with the newer version: upload the merge in this cycle.
                             val fresh = currentHost.scan().firstOrNull { it.path == entry.path }
                             if (fresh != null) return if (uploadPath(fresh, table, syncKeys, active, currentHost, depth + 1) == "uploaded") "uploaded" else "conflict"
                         }
@@ -1471,7 +1647,8 @@ class SyncEngine(
         val path = result.path
         if (path != null && (result.result == "written" || result.result == "conflict")) options.onApplied(listOf(path), emptyList())
         if (path != null && result.result == "removed") options.onApplied(emptyList(), listOf(path))
-        "conflict"
+        // A `.fanotes/` data file settled without a copy (merged, or the newer one taken) is not a conflict.
+        if (path != null && result.result == "written" && metaSyncPolicy(path) != null) "resolved" else "conflict"
     }
 
     /**
@@ -1926,6 +2103,7 @@ private fun encodeState(state: EngineState): String {
         "pendingDeletes" to JsonValue.Arr(state.pendingDeletes.map { jsonString(it) }.toMutableList()),
         "excluded" to (state.excluded?.let { list -> JsonValue.Arr(list.map { jsonString(it) }.toMutableList()) } ?: ch.fasrv.fanotes.json.jsonNull()),
         *foreignFields(state),
+        *metaBaseFields(state),
         "skipped" to JsonValue.Arr(state.skipped.map { entry ->
             jsonObject(
                 "id" to jsonString(entry.id),
@@ -1945,6 +2123,33 @@ private fun encodeState(state: EngineState): String {
 private fun stateAccountId(raw: String?): String? {
     if (raw.isNullOrBlank()) return null
     return runCatching { (parseJson(raw) as? JsonValue.Obj)?.string("accountId") }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
+private fun metaBaseFields(state: EngineState): Array<Pair<String, JsonValue>> {
+    // Only files still tracked: a base of a deleted or renamed file would never be used again.
+    val kept = state.metaBases.filterKeys { it in state.files }
+    if (kept.isEmpty()) return emptyArray()
+    val out = JsonValue.Obj()
+    for ((path, base) in kept) {
+        out.put(path, jsonObject("revision" to jsonNumber(base.revision.toDouble()), "sha256" to jsonString(base.sha256), "text" to jsonString(base.text)))
+    }
+    return arrayOf("metaBases" to out)
+}
+
+private fun parseMetaBases(raw: JsonValue.Obj?, tracked: Set<String>): LinkedHashMap<String, MetaBase> {
+    val out = linkedMapOf<String, MetaBase>()
+    var total = 0
+    for ((path, value) in raw?.fields.orEmpty()) {
+        val obj = value as? JsonValue.Obj ?: continue
+        if (path !in tracked) continue
+        val text = obj.string("text") ?: continue
+        val sha = obj.string("sha256") ?: continue
+        val revision = obj.double("revision")?.toLong() ?: continue
+        total += text.length
+        if (total > MAX_META_BASES_TOTAL) break
+        out[path] = MetaBase(revision, sha, text)
+    }
+    return out
 }
 
 private fun foreignFields(state: EngineState): Array<Pair<String, JsonValue>> {
@@ -2066,6 +2271,7 @@ private fun parseState(raw: String?, accountId: String): EngineState {
             excluded,
             parsed.string("foreignAccountId")?.takeIf { it.isNotBlank() }?.let { parsed.string("foreignVault")?.take(200) },
             parsed.string("foreignAccountId")?.takeIf { it.isNotBlank() && parsed.string("foreignVault") != null }?.take(64),
+            parseMetaBases(parsed.obj("metaBases"), files.keys),
         )
     } catch (_: Exception) {
         EngineState(accountId, 0, null, linkedMapOf(), mutableListOf())

@@ -19,9 +19,9 @@ test('sitemap and robots can be cached and pages stay fresh', () => {
   assert.equal(publicCacheControl('/assets/fanotes.svg'), 'public, max-age=3600')
 })
 
-test('a large sync upload is allowed the same 300 seconds nginx allows', () => {
+test('a 256 MiB sync upload on a slow link is allowed 30 minutes', () => {
   const server = readFileSync(new URL('./server.mjs', import.meta.url), 'utf8')
-  assert.match(server, /server\.requestTimeout = 300_000/)
+  assert.match(server, /server\.requestTimeout = [^\n]*: 1_800_000/)
   assert.match(server, /server\.headersTimeout = 70_000/)
 })
 

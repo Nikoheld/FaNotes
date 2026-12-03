@@ -34,7 +34,19 @@ data class HomeworkTask(
     val updatedAt: String = "",
 )
 
-data class HomeworkDocument(val tasks: List<HomeworkTask>, val publishedIds: List<String> = emptyList())
+/**
+ * The homework note. [deletedTasks] are the desktop's tombstones (`deletedTasks` in the file): deletes the published
+ * list or another device may not know yet. A merge keeps a tombstoned task deleted unless it was changed after
+ * `deletedAt`. Kept and written back unchanged, so an Android save never drops them.
+ */
+data class HomeworkDocument(
+    val tasks: List<HomeworkTask>,
+    val publishedIds: List<String> = emptyList(),
+    val deletedTasks: List<HomeworkTombstone> = emptyList(),
+)
+
+/** One deleted task: its id and when it was deleted (ISO time). */
+data class HomeworkTombstone(val id: String, val deletedAt: String)
 
 /** A note with no marker is new. A marker that does not parse must stay on disk. */
 sealed class NoteMarkdownLoad<out T> {
@@ -55,7 +67,13 @@ fun loadHomeworkMarkdown(markdown: String): NoteMarkdownLoad<HomeworkDocument> {
             (item as? JsonValue.Obj)?.let(::homeworkTaskFromJson)
         }
         val published = parsed.array("publishedIds")?.items.orEmpty().mapNotNull { (it as? JsonValue.Str)?.value }
-        NoteMarkdownLoad.Ready(HomeworkDocument(tasks, published))
+        val tombstones = parsed.array("deletedTasks")?.items.orEmpty().mapNotNull { item ->
+            val entry = item as? JsonValue.Obj ?: return@mapNotNull null
+            val id = entry.string("id") ?: return@mapNotNull null
+            val deletedAt = entry.string("deletedAt") ?: return@mapNotNull null
+            HomeworkTombstone(id, deletedAt)
+        }
+        NoteMarkdownLoad.Ready(HomeworkDocument(tasks, published, sanitizeHomeworkTombstones(tombstones)))
     } catch (_: Exception) {
         NoteMarkdownLoad.Unreadable
     }
@@ -135,6 +153,8 @@ fun serializeHomeworkMarkdown(document: HomeworkDocument): String {
         }
     }
     val published = if (document.publishedIds.isEmpty()) "" else ""","publishedIds":[${document.publishedIds.joinToString(",") { json(it) }}]"""
+    val tombstones = sanitizeHomeworkTombstones(document.deletedTasks)
+    val deleted = if (tombstones.isEmpty()) "" else ""","deletedTasks":[${tombstones.joinToString(",") { """{"id":${json(it.id)},"deletedAt":${json(it.deletedAt)}}""" }}]"""
     return """
         |# Hausaufgaben
         |
@@ -146,7 +166,7 @@ fun serializeHomeworkMarkdown(document: HomeworkDocument): String {
         |  "version": 1,
         |  "tasks": [
         |$tasks
-        |  ]$published
+        |  ]$published$deleted
         |}
         |$MARKER_END
         |

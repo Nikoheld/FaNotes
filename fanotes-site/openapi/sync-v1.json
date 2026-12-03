@@ -23,6 +23,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -60,6 +63,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -104,6 +110,9 @@
             "$ref": "#/components/parameters/requestId"
           },
           {
+            "$ref": "#/components/parameters/client"
+          },
+          {
             "$ref": "#/components/parameters/since"
           }
         ],
@@ -114,6 +123,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Changes"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
                 }
               }
             }
@@ -147,6 +176,9 @@
           },
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -179,6 +211,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -232,6 +267,9 @@
           },
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -242,6 +280,26 @@
                 "schema": {
                   "type": "string",
                   "format": "binary"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
                 }
               }
             }
@@ -273,11 +331,34 @@
           },
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
           "200": {
             "description": "No body."
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
+                }
+              }
+            }
           },
           "default": {
             "description": "An error object. The text is a fixed sentence, with no note body.",
@@ -306,6 +387,9 @@
           },
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           },
           {
             "$ref": "#/components/parameters/ifMatch"
@@ -350,6 +434,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Conflict"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
                 }
               }
             }
@@ -395,6 +499,9 @@
             "$ref": "#/components/parameters/requestId"
           },
           {
+            "$ref": "#/components/parameters/client"
+          },
+          {
             "$ref": "#/components/parameters/ifMatch"
           },
           {
@@ -421,6 +528,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Conflict"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
                 }
               }
             }
@@ -456,6 +583,9 @@
             "$ref": "#/components/parameters/requestId"
           },
           {
+            "$ref": "#/components/parameters/client"
+          },
+          {
             "$ref": "#/components/parameters/ifMatch"
           }
         ],
@@ -486,6 +616,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Conflict"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
                 }
               }
             }
@@ -529,6 +679,9 @@
           },
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -538,6 +691,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RevisionList"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
                 }
               }
             }
@@ -573,6 +746,9 @@
             "$ref": "#/components/parameters/requestId"
           },
           {
+            "$ref": "#/components/parameters/client"
+          },
+          {
             "$ref": "#/components/parameters/meta"
           },
           {
@@ -592,6 +768,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Upload"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
                 }
               }
             }
@@ -638,6 +834,9 @@
           },
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -647,6 +846,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Upload"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
                 }
               }
             }
@@ -683,6 +902,9 @@
             "$ref": "#/components/parameters/requestId"
           },
           {
+            "$ref": "#/components/parameters/client"
+          },
+          {
             "$ref": "#/components/parameters/uploadOffset"
           }
         ],
@@ -713,6 +935,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Conflict"
+                }
+              }
+            }
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
                 }
               }
             }
@@ -759,11 +1001,34 @@
           },
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
           "204": {
             "description": "No body."
+          },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
+                }
+              }
+            }
           },
           "default": {
             "description": "An error object. The text is a fixed sentence, with no note body.",
@@ -797,6 +1062,9 @@
           },
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           },
           {
             "$ref": "#/components/parameters/ifMatch"
@@ -845,6 +1113,494 @@
               }
             }
           },
+          "426": {
+            "description": "format: the account is converting to (or uses) .fanote and this request has no X-FaNotes-Client with formats=fanote1. Nothing was read or changed.",
+            "headers": {
+              "X-FaNotes-Rejected": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "format"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormatRejected"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ]
+      }
+    },
+    "/formats/fanote": {
+      "get": {
+        "operationId": "getFormatsFanote",
+        "summary": "Return the .fanote migration state, the lease, and which live devices report fanote1.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The migration state after this call. A repeated call that changes nothing answers the same.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteState"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ]
+      }
+    },
+    "/formats/fanote/abort": {
+      "post": {
+        "operationId": "postFormatsFanoteAbort",
+        "summary": "Cancel before any note was converted (pending or leader-leased to none).",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The migration state after this call. A repeated call that changes nothing answers the same.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteState"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The step is not allowed now. reason: not-capable, disabled, not-ready (with blocking), lease-held, not-leader, no-lease, use-revert, or reverting. fanote holds the current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteRefused"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ]
+      }
+    },
+    "/formats/fanote/claim": {
+      "post": {
+        "operationId": "postFormatsFanoteClaim",
+        "summary": "Take, renew, or hand over the leader lease. From none or pending this starts the conversion when every live device reports fanote1.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The migration state after this call. A repeated call that changes nothing answers the same.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteState"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The step is not allowed now. reason: not-capable, disabled, not-ready (with blocking), lease-held, not-leader, no-lease, use-revert, or reverting. fanote holds the current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteRefused"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ]
+      }
+    },
+    "/formats/fanote/done": {
+      "post": {
+        "operationId": "postFormatsFanoteDone",
+        "summary": "Finish: converting to converted, or reverting to none.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The migration state after this call. A repeated call that changes nothing answers the same.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteState"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The step is not allowed now. reason: not-capable, disabled, not-ready (with blocking), lease-held, not-leader, no-lease, use-revert, or reverting. fanote holds the current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteRefused"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ]
+      }
+    },
+    "/formats/fanote/heartbeat": {
+      "post": {
+        "operationId": "postFormatsFanoteHeartbeat",
+        "summary": "Renew the leader lease.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The migration state after this call. A repeated call that changes nothing answers the same.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteState"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The step is not allowed now. reason: not-capable, disabled, not-ready (with blocking), lease-held, not-leader, no-lease, use-revert, or reverting. fanote holds the current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteRefused"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ]
+      }
+    },
+    "/formats/fanote/progress": {
+      "post": {
+        "operationId": "postFormatsFanoteProgress",
+        "summary": "Report converted notes and renew the lease. The first call moves leader-leased to converting.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The migration state after this call. A repeated call that changes nothing answers the same.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteState"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The step is not allowed now. reason: not-capable, disabled, not-ready (with blocking), lease-held, not-leader, no-lease, use-revert, or reverting. fanote holds the current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteRefused"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FanoteProgress"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/formats/fanote/release": {
+      "post": {
+        "operationId": "postFormatsFanoteRelease",
+        "summary": "Give up the lease. A bare lease (leader-leased) goes back to pending.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The migration state after this call. A repeated call that changes nothing answers the same.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteState"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The step is not allowed now. reason: not-capable, disabled, not-ready (with blocking), lease-held, not-leader, no-lease, use-revert, or reverting. fanote holds the current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteRefused"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ]
+      }
+    },
+    "/formats/fanote/request": {
+      "post": {
+        "operationId": "postFormatsFanoteRequest",
+        "summary": "Mark the account as wanting to convert (none to pending). Needs fanote1.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The migration state after this call. A repeated call that changes nothing answers the same.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteState"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The step is not allowed now. reason: not-capable, disabled, not-ready (with blocking), lease-held, not-leader, no-lease, use-revert, or reverting. fanote holds the current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteRefused"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": [],
+            "accountHeader": []
+          }
+        ]
+      }
+    },
+    "/formats/fanote/revert": {
+      "post": {
+        "operationId": "postFormatsFanoteRevert",
+        "summary": "Start converting back (converting or converted to reverting) with this device as leader.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The migration state after this call. A repeated call that changes nothing answers the same.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteState"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The step is not allowed now. reason: not-capable, disabled, not-ready (with blocking), lease-held, not-leader, no-lease, use-revert, or reverting. fanote holds the current state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FanoteRefused"
+                }
+              }
+            }
+          },
           "default": {
             "description": "An error object. The text is a fixed sentence, with no note body.",
             "content": {
@@ -871,6 +1627,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -903,6 +1662,43 @@
         ]
       }
     },
+    "/limits": {
+      "get": {
+        "operationId": "getLimits",
+        "summary": "Return the per-file and account limits. No sign-in needed.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Limits in bytes. maxFileBytes counts ciphertext.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Limits"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error object. The text is a fixed sentence, with no note body.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
     "/login": {
       "post": {
         "operationId": "postLogin",
@@ -910,6 +1706,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -954,6 +1753,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -986,6 +1788,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -1028,6 +1833,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -1072,6 +1880,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -1116,6 +1927,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -1166,6 +1980,9 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/requestId"
+          },
+          {
+            "$ref": "#/components/parameters/client"
           }
         ],
         "responses": {
@@ -1251,6 +2068,15 @@
         "schema": {
           "type": "string",
           "pattern": "^[a-f0-9]{24}$"
+        }
+      },
+      "client": {
+        "name": "X-FaNotes-Client",
+        "in": "header",
+        "required": false,
+        "description": "Optional: <product>/<version> (<platform>); formats=fanote1. product is desktop, tablet, android, kantiplus, web, or kanti-web; platform is linux, windows, win32, macos, darwin, android, ios, or web. A malformed value is refused with 400 (reason client-header).",
+        "schema": {
+          "type": "string"
         }
       },
       "requestId": {
@@ -1699,6 +2525,165 @@
           },
           "size": {
             "type": "integer"
+          }
+        }
+      },
+      "Limits": {
+        "type": "object",
+        "properties": {
+          "maxFileBytes": {
+            "type": "integer"
+          },
+          "encryptionOverheadBytes": {
+            "type": "integer"
+          },
+          "maxFiles": {
+            "type": "integer"
+          },
+          "quotaBytes": {
+            "type": "integer"
+          },
+          "newAccountQuotaBytes": {
+            "type": "integer"
+          },
+          "shareMaxFileBytes": {
+            "type": "integer"
+          }
+        }
+      },
+      "FanoteProgress": {
+        "type": "object",
+        "required": [
+          "done",
+          "total"
+        ],
+        "properties": {
+          "done": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "FanoteState": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "none",
+              "pending",
+              "leader-leased",
+              "converting",
+              "converted",
+              "reverting"
+            ]
+          },
+          "migrationId": {
+            "type": "string",
+            "nullable": true
+          },
+          "epoch": {
+            "type": "integer"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "gate": {
+            "type": "boolean"
+          },
+          "leader": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": true
+          },
+          "leaseUntil": {
+            "type": "string",
+            "nullable": true
+          },
+          "leaseActive": {
+            "type": "boolean"
+          },
+          "youAreLeader": {
+            "type": "boolean"
+          },
+          "leaseMs": {
+            "type": "integer"
+          },
+          "progress": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": true
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "liveDays": {
+            "type": "integer"
+          },
+          "blocking": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        }
+      },
+      "FanoteRefused": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "fanote": {
+            "$ref": "#/components/schemas/FanoteState"
+          },
+          "blocking": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          }
+        }
+      },
+      "FormatRejected": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "format"
+            ]
+          },
+          "required": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
           }
         }
       },
