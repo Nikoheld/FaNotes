@@ -270,6 +270,8 @@ data class AiJob(
     val temperature: Double,
     val maxTokens: Int,
     val origin: String,
+    /** System prompt; the AI actions bring their own, the whole-note flow uses [AI_SYSTEM_PROMPT]. */
+    val system: String = AI_SYSTEM_PROMPT,
 )
 
 fun prepareAiJob(
@@ -321,7 +323,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
             jsonObject(
                 "model" to jsonString(job.model),
                 "messages" to ch.fasrv.fanotes.json.jsonArray(
-                    jsonObject("role" to jsonString("system"), "content" to jsonString(AI_SYSTEM_PROMPT)),
+                    jsonObject("role" to jsonString("system"), "content" to jsonString(job.system)),
                     jsonObject("role" to jsonString("user"), "content" to jsonString(job.prompt)),
                 ),
                 "stream" to jsonBool(false),
@@ -334,7 +336,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
             headers,
             jsonObject(
                 "model" to jsonString(job.model),
-                "instructions" to jsonString(AI_SYSTEM_PROMPT),
+                "instructions" to jsonString(job.system),
                 "input" to jsonString(job.prompt),
                 "max_output_tokens" to jsonNumber(job.maxTokens.toDouble()),
                 "store" to jsonBool(false),
@@ -344,7 +346,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
             "https://generativelanguage.googleapis.com/v1beta/models/${encodeAiModel(job.model)}:generateContent",
             headers,
             jsonObject(
-                "systemInstruction" to jsonObject("parts" to ch.fasrv.fanotes.json.jsonArray(jsonObject("text" to jsonString(AI_SYSTEM_PROMPT)))),
+                "systemInstruction" to jsonObject("parts" to ch.fasrv.fanotes.json.jsonArray(jsonObject("text" to jsonString(job.system)))),
                 "contents" to ch.fasrv.fanotes.json.jsonArray(
                     jsonObject(
                         "role" to jsonString("user"),
@@ -363,7 +365,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
             jsonObject(
                 "model" to jsonString(job.model),
                 "max_tokens" to jsonNumber(job.maxTokens.toDouble()),
-                "system" to jsonString(AI_SYSTEM_PROMPT),
+                "system" to jsonString(job.system),
                 "messages" to ch.fasrv.fanotes.json.jsonArray(
                     jsonObject("role" to jsonString("user"), "content" to jsonString(job.prompt)),
                 ),
@@ -376,7 +378,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
             jsonObject(
                 "model" to jsonString(job.model),
                 "messages" to ch.fasrv.fanotes.json.jsonArray(
-                    jsonObject("role" to jsonString("system"), "content" to jsonString(AI_SYSTEM_PROMPT)),
+                    jsonObject("role" to jsonString("system"), "content" to jsonString(job.system)),
                     jsonObject("role" to jsonString("user"), "content" to jsonString(job.prompt)),
                 ),
                 "stream" to jsonBool(false),
@@ -389,7 +391,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
 
 fun openCodeSessionBody(title: String): String = jsonObject("title" to jsonString("FaNotes · $title")).stringify()
 
-fun openCodeMessageBody(model: String, prompt: String): String {
+fun openCodeMessageBody(model: String, prompt: String, system: String = AI_SYSTEM_PROMPT): String {
     val providerId = model.substringBefore('/')
     val modelId = model.substringAfter('/')
     val tools = jsonObject(
@@ -406,7 +408,7 @@ fun openCodeMessageBody(model: String, prompt: String): String {
     )
     return jsonObject(
         "model" to jsonObject("providerID" to jsonString(providerId), "modelID" to jsonString(modelId)),
-        "system" to jsonString(AI_SYSTEM_PROMPT),
+        "system" to jsonString(system),
         "tools" to tools,
         "parts" to ch.fasrv.fanotes.json.jsonArray(jsonObject("type" to jsonString("text"), "text" to jsonString(prompt))),
     ).stringify()
