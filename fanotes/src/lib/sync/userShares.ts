@@ -19,6 +19,7 @@ import {
 } from './crypto'
 import { isSyncablePath, type SyncEngine } from './engine'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
+import { replacedByArchive } from './archivePaths'
 import type { LiveChannel, LivePort, LiveStore } from '../collab/liveChannel'
 import type { LiveNote } from '../collab/liveNotes'
 
@@ -701,7 +702,9 @@ export class UserShareManager {
     // them (a conflict copy of the recipient). That file is outside the list, not gone: removing it from the share
     // would take the recipient's copy away on their side too.
     const onDisk = new Set(scan.map((file) => file.path))
-    const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)))
+    // A legacy note that a .fanote archive replaced here is not gone for the share: shares stay in the legacy format
+    // (docs/FANOTE_FORMAT.md 9), so removing it would delete the note on the other side.
+    const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk))
     if (missing.length && (files.size > 0 || known.length === 1)) {
       for (const [fileId, base] of missing) {
         try {
