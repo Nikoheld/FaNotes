@@ -95,7 +95,7 @@ const safeguards = [
   ['snapToDraftingTools', 'Lineal und Geodreieck fangen die Tinte an der Kante'],
   ['<Ruler size={16} />', 'Lineal in der Stiftleiste'],
   ['defaultCompassPose', 'Zirkel mit Nadel, Radius und Drehpunkt'],
-  ['<Compass size={16} />', 'Zirkel in der Stiftleiste'],
+  ["inkMoreRow(Compass, 'Zirkel'", 'Zirkel im Menü „…“ der Stiftleiste'],
   ['sampleCompassCircle', 'Zirkel zeichnet Kreis und Bogen als Tinte'],
   ['INK_MAX_CANVAS_PIXELS_TALL', 'Tintenbudget auf langen PDF-Seiten bleibt lesbar'],
   ['inkOverlayPixelSize', 'Tinten-Bitmap folgt HiDPI und Zoom'],
