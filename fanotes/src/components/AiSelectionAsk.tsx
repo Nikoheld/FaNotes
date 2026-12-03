@@ -1,4 +1,4 @@
-import { Copy, LoaderCircle, Send, Sparkles, X } from 'lucide-react'
+import { Copy, LoaderCircle, Send, Sparkles, Square, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import type { AiAskPayload, AiAskResult, AiConnection, AppSettings } from '../types'
 import { activeAiConnection } from '../lib/aiProviderConnection'
@@ -8,7 +8,7 @@ import { uiText } from '../i18n'
 
 type Anchor = { left: number; top: number; bottom: number }
 type Selected = { source: AiAskPayload['source']; text?: string; imageDataUrl?: string; anchor: Anchor }
-type Ask = Selected & { question: string; status: 'loading' | 'done' | 'error'; result?: AiAskResult; error?: string; id: number }
+type Ask = Selected & { question: string; status: 'loading' | 'done' | 'error'; result?: AiAskResult; error?: string; id: number; /** Text received so far while the answer streams in. */ partial?: string; /** What the provider is doing before the first word: loading the model, or waiting after a busy answer. */ waiting?: 'loading' | 'retrying' }
 
 const MIN_TEXT = 2
 const POPOVER_WIDTH = 360
@@ -58,6 +58,7 @@ export function AiSelectionAsk({ settings, title, getEditorSelectionText, onSett
   const [popoverHeight, setPopoverHeight] = useState(180)
   const popoverRef = useRef<HTMLElement>(null)
   const requestRef = useRef(0)
+  const activeRequestRef = useRef('')
   const settingsRef = useRef(settings)
   settingsRef.current = settings
   const titleRef = useRef(title)
@@ -121,6 +122,15 @@ export function AiSelectionAsk({ settings, title, getEditorSelectionText, onSett
     setCopied(false)
     setFollowUp('')
     setAsk({ ...target, question, status: 'loading', id })
+    // Streams partial text and lets the user stop the request (desktop; the web build answers in one piece).
+    const requestId = `ask-${Date.now().toString(36)}-${id}`
+    activeRequestRef.current = requestId
+    const unsubscribe = window.fanotes.onAiStream?.((event) => {
+      if (event.requestId !== requestId) return
+      if (event.kind === 'text') setAsk((current) => current && current.id === id ? { ...current, partial: event.text ?? '', waiting: undefined } : current)
+      else if (event.status === 'loading' || event.status === 'retrying') setAsk((current) => current && current.id === id && !current.partial ? { ...current, waiting: event.status as 'loading' | 'retrying' } : current)
+      else if (event.status === 'generating') setAsk((current) => current && current.id === id ? { ...current, waiting: undefined } : current)
+    })
     void (async () => {
       try {
         if (!window.fanotes.aiAsk) throw new Error(uiText('Diese FaNotes-Version kann noch keine AI-Fragen stellen.', 'This FaNotes version cannot ask the AI yet.'))
@@ -131,11 +141,15 @@ export function AiSelectionAsk({ settings, title, getEditorSelectionText, onSett
           ...(target.text ? { text: target.text } : {}),
           ...(target.imageDataUrl ? { imageDataUrl: target.imageDataUrl } : {}),
           ...(question ? { question } : {}),
+          requestId,
         })
-        if (requestRef.current === id) setAsk((current) => current && current.id === id ? { ...current, status: 'done', result } : current)
+        if (requestRef.current === id) setAsk((current) => current && current.id === id ? { ...current, status: 'done', result, partial: undefined, waiting: undefined } : current)
       } catch (error) {
         const message = error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '') : uiText('Die AI-Anfrage ist fehlgeschlagen.', 'The AI request failed.')
-        if (requestRef.current === id) setAsk((current) => current && current.id === id ? { ...current, status: 'error', error: message } : current)
+        if (requestRef.current === id) setAsk((current) => current && current.id === id ? { ...current, status: 'error', error: message, waiting: undefined } : current)
+      } finally {
+        unsubscribe?.()
+        if (activeRequestRef.current === requestId) activeRequestRef.current = ''
       }
     })()
   }, [connectionForRequest])
@@ -151,7 +165,11 @@ export function AiSelectionAsk({ settings, title, getEditorSelectionText, onSett
     return () => window.removeEventListener(AI_ASK_INK_EVENT, onInk)
   }, [run])
 
-  const close = useCallback(() => { requestRef.current += 1; setAsk(null) }, [])
+  const stop = useCallback(() => {
+    const requestId = activeRequestRef.current
+    if (requestId) void window.fanotes.aiCancel?.(requestId)
+  }, [])
+  const close = useCallback(() => { requestRef.current += 1; stop(); setAsk(null) }, [stop])
 
   useEffect(() => {
     if (!ask) return undefined
@@ -214,14 +232,17 @@ export function AiSelectionAsk({ settings, title, getEditorSelectionText, onSett
           <button type="button" className="ai-ask-icon-button" onClick={close} aria-label={uiText('Schließen', 'Close')} title={uiText('Schließen (Esc)', 'Close (Esc)')}><X size={15} /></button>
         </header>
         <div className="ai-ask-body" aria-live="polite">
-          {ask.status === 'loading' && <p className="ai-ask-loading"><LoaderCircle size={15} className="spin" /> {uiText('Die AI denkt nach …', 'The AI is thinking …')}</p>}
+          {ask.status === 'loading' && ask.partial && <MarkdownPreview content={ask.partial} className="ai-ask-answer" />}
+          {ask.status === 'loading' && !ask.partial && <p className="ai-ask-loading"><LoaderCircle size={15} className="spin" /> {ask.waiting === 'loading' ? uiText('Das Modell wird geladen. Beim ersten Mal kann das dauern …', 'The model is loading. The first time can take a while …') : ask.waiting === 'retrying' ? uiText('Der Anbieter ist ausgelastet. Neuer Versuch …', 'The provider is busy. Trying again …') : uiText('Die AI denkt nach …', 'The AI is thinking …')}</p>}
           {ask.status === 'error' && <p className="ai-ask-error">{ask.error}</p>}
           {ask.status === 'done' && ask.result && <MarkdownPreview content={ask.result.answer} className="ai-ask-answer" />}
         </div>
         <footer>
           <form onSubmit={submitFollowUp}>
             <input value={followUp} onChange={(event) => setFollowUp(event.target.value)} placeholder={uiText('Nachfragen …', 'Ask a follow-up …')} aria-label={uiText('Eigene Frage zur Auswahl', 'Your own question about the selection')} maxLength={1000} disabled={ask.status === 'loading'} />
-            <button type="submit" className="ai-ask-icon-button" disabled={!followUp.trim() || ask.status === 'loading'} aria-label={uiText('Frage senden', 'Send question')} title={uiText('Frage senden', 'Send question')}><Send size={14} /></button>
+            {ask.status === 'loading'
+              ? <button type="button" className="ai-ask-icon-button" onClick={stop} aria-label={uiText('Anfrage abbrechen', 'Stop the request')} title={uiText('Anfrage abbrechen', 'Stop the request')}><Square size={13} /></button>
+              : <button type="submit" className="ai-ask-icon-button" disabled={!followUp.trim()} aria-label={uiText('Frage senden', 'Send question')} title={uiText('Frage senden', 'Send question')}><Send size={14} /></button>}
           </form>
           <button type="button" className="ai-ask-icon-button" disabled={ask.status !== 'done'} onClick={() => void copyAnswer()} aria-label={uiText('Antwort kopieren', 'Copy answer')} title={copied ? uiText('Kopiert', 'Copied') : uiText('Antwort kopieren', 'Copy answer')}><Copy size={14} /></button>
         </footer>

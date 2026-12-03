@@ -1,7 +1,7 @@
 import { Bot, Cloud, Cpu, KeyRound, LoaderCircle, RefreshCw, Server, ShieldCheck, Sparkles, Terminal, Zap } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { AiConnection, AiModel, AiProviderId, AppSettings } from '../types'
-import { getUiLanguage } from '../i18n'
+import { getUiLanguage, uiText } from '../i18n'
 import { aiConnectionFromSettings } from '../lib/aiProviderConnection'
 
 export type ProviderDefinition = { id: AiProviderId; title: string; short: string; description: string; kind: 'local' | 'cloud'; icon: ReactNode }
@@ -28,7 +28,9 @@ const settingsForConnection = (connection: AiConnection, includeSecret: boolean)
   return { openCodeBaseUrl: connection.baseUrl, openCodeModel: connection.model, openCodeUsername: connection.username || 'opencode', ...(includeSecret ? { openCodePassword: connection.apiKey } : {}) }
 }
 
-export const modelMeta = (entry: AiModel) => [entry.publisher, entry.params, entry.quantization, entry.maxContextLength ? `${Math.round(entry.maxContextLength / 1000)}k Kontext` : ''].filter(Boolean).join(' · ')
+export const modelMeta = (entry: AiModel) => [entry.publisher, entry.params, entry.quantization, entry.vision ? uiText('Bild', 'Image') : '', entry.loadedContextLength || entry.maxContextLength ? `${Math.round((entry.loadedContextLength || entry.maxContextLength || 0) / 1000)}k ${uiText('Kontext', 'context')}` : ''].filter(Boolean).join(' · ')
+
+export type AiStatus = { state: 'unknown' | 'testing' | 'ready' | 'idle' | 'error'; message: string; notice: string; count?: number; loaded?: number }
 
 export type AiProviderControl = ReturnType<typeof useAiProvider>
 
@@ -49,6 +51,8 @@ export function useAiProvider({ settings, onSettingsChange, running, onError, on
   const [connections, setConnections] = useState<Record<AiProviderId, AiConnection>>(() => Object.fromEntries(PROVIDERS.map((entry) => [entry.id, connectionFromSettings(entry.id, settings)])) as Record<AiProviderId, AiConnection>)
   const [models, setModels] = useState<AiModel[]>([])
   const [modelsLoading, setModelsLoading] = useState(false)
+  const [status, setStatus] = useState<AiStatus>({ state: 'unknown', message: '', notice: '' })
+  const testAttemptRef = useRef(0)
   const [buildLogin, setBuildLogin] = useState<{ userCode: string; verificationUri: string; verificationUriComplete?: string } | null>(null)
   const [buildWaiting, setBuildWaiting] = useState(false)
   const [buildConnected, setBuildConnected] = useState(() => settings.grokUsage === 'build' && settings.grokBuildRefreshToken.trim() !== '')
@@ -179,26 +183,66 @@ export function useAiProvider({ settings, onSettingsChange, running, onError, on
     onSettingsChange({ aiProvider: nextProvider })
   }
 
-  const loadModels = async () => {
+  /**
+   * Connection test and model list in one call. Shows the provider's own state (running, no model loaded, bad key,
+   * no credit ...) and keeps the saved model when the provider still has it, otherwise falls back to a loaded or
+   * recommended one and says so.
+   */
+  const loadModels = async (silent = false) => {
+    const target = connectionRef.current
+    const attempt = ++testAttemptRef.current
     setModelsLoading(true)
-    onError('')
-    onReset()
+    setStatus({ state: 'testing', message: '', notice: '' })
+    if (!silent) { onError(''); onReset() }
     try {
-      const available = await window.fanotes.aiListModels(await accessForRequest(connection))
+      const access = await accessForRequest(target)
+      const test = window.fanotes.aiTest ? await window.fanotes.aiTest(access) : null
+      if (testAttemptRef.current !== attempt) return
+      if (test && !test.ok) {
+        setModels([])
+        setStatus({ state: 'error', message: test.message, notice: '' })
+        return
+      }
+      const available = test ? test.models : await window.fanotes.aiListModels(access)
+      if (testAttemptRef.current !== attempt) return
       setModels(available)
-      if (!available.length) { updateConnection({ model: '' }, true, !cloudInWeb); onError(`${definition.title} ist erreichbar, hat aber kein verwendbares Textmodell gemeldet.`); return }
-      const selected = available.some((candidate) => candidate.key === connection.model) ? connection.model : available.find((candidate) => candidate.loaded)?.key ?? available[0].key
-      updateConnection({ model: selected }, true, !cloudInWeb)
+      if (!available.length) {
+        updateConnection({ model: '' }, true, !cloudInWeb)
+        setStatus({ state: 'error', message: `${definition.title} ist erreichbar, hat aber kein verwendbares Textmodell gemeldet.`, notice: '' })
+        return
+      }
+      const keeps = available.some((candidate) => candidate.key === target.model)
+      const selected = keeps ? target.model : available.find((candidate) => candidate.loaded)?.key ?? available[0].key
+      if (selected !== target.model) updateConnection({ model: selected }, true, !cloudInWeb)
+      const loadedCount = available.filter((candidate) => candidate.loaded).length
+      const idle = test ? test.state === 'idle' : false
+      setStatus({
+        state: idle ? 'idle' : 'ready',
+        message: '',
+        notice: target.model && !keeps ? 'Das gespeicherte Modell gibt es nicht mehr. Ein anderes wurde gewählt.' : '',
+        count: available.length,
+        loaded: loadedCount,
+      })
     } catch (loadError) {
+      if (testAttemptRef.current !== attempt) return
       setModels([])
-      onError(loadError instanceof Error ? loadError.message : `${definition.title} konnte nicht erreicht werden.`)
-    } finally { setModelsLoading(false) }
+      setStatus({ state: 'error', message: loadError instanceof Error ? loadError.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/u, '') : `${definition.title} konnte nicht erreicht werden.`, notice: '' })
+    } finally { if (testAttemptRef.current === attempt) setModelsLoading(false) }
   }
+
+  // Test the chosen provider when the dialog opens and whenever another one is chosen, as far as it is set up.
+  useEffect(() => {
+    const current = connectionRef.current
+    const setUp = definition.kind === 'local' ? Boolean(current.model || current.baseUrl) : (current.grokUsage === 'build' ? buildConnected : Boolean(current.apiKey)) && !isWeb
+    if (setUp) void loadModels(true)
+    else setStatus({ state: 'unknown', message: '', notice: '' })
+    return () => { testAttemptRef.current += 1 }
+  }, [provider])
 
   const selectedModel = useMemo(() => models.find((candidate) => candidate.key === connection.model) ?? null, [connection.model, models])
 
   return {
-    provider, definition, connection, connections, models, modelsLoading, isWeb, cloudInWeb,
+    provider, definition, connection, connections, models, modelsLoading, status, isWeb, cloudInWeb,
     buildConnected, buildLogin, buildWaiting, selectedModel,
     persist, updateConnection, accessForRequest, chooseGrokUsage, startBuildLogin, signOutBuild, chooseProvider, loadModels,
   }
@@ -207,16 +251,30 @@ export function useAiProvider({ settings, onSettingsChange, running, onError, on
 /** One compact list of providers plus the connection form of the chosen one. */
 export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
   const {
-    provider, definition, connection, models, modelsLoading, isWeb, cloudInWeb,
+    provider, definition, connection, connections, models, modelsLoading, status, isWeb, cloudInWeb,
     buildConnected, buildLogin, buildWaiting, selectedModel,
     persist, updateConnection, chooseGrokUsage, startBuildLogin, signOutBuild, chooseProvider, loadModels,
   } = ctl
   return (
             <section className="lm-step ai-provider-step">
               <div className="lm-step-heading"><b>1</b><span><strong>Anbieter wählen</strong><small>Lokal oder Cloud · jederzeit wechselbar</small></span></div>
-              <div className="ai-provider-grid" role="tablist" aria-label="AI-Anbieter">
-                {PROVIDERS.map((entry) => <button type="button" role="tab" aria-selected={provider === entry.id} className={provider === entry.id ? 'is-selected' : ''} key={entry.id} onClick={() => chooseProvider(entry.id)}><span>{entry.icon}</span><span><strong>{entry.title}</strong><small>{entry.description}</small></span><em>{entry.kind === 'local' ? 'Lokal' : 'Cloud'}</em></button>)}
-              </div>
+              <ul className="ai-provider-list" role="listbox" aria-label="AI-Anbieter">
+                {PROVIDERS.map((entry) => {
+                  const own = connections[entry.id]
+                  const chosen = provider === entry.id
+                  const dot = chosen ? status.state : own.model ? 'saved' : 'unknown'
+                  const detail = chosen && status.state === 'testing' ? uiText('Prüfe …', 'Checking …') : chosen && status.state === 'error' ? uiText('Fehler', 'Error') : chosen && status.state === 'idle' ? uiText('Kein Modell geladen', 'No model loaded') : own.model ? own.model : entry.kind === 'local' ? uiText('Lokal', 'Local') : 'Cloud'
+                  return (
+                    <li key={entry.id}>
+                      <button type="button" role="option" aria-selected={chosen} className={chosen ? 'is-selected' : ''} onClick={() => chooseProvider(entry.id)} title={entry.description}>
+                        <i className={`ai-dot is-${dot}`} aria-hidden="true" />
+                        <strong>{entry.title}</strong>
+                        <small>{detail}</small>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
               <div className="ai-connection-head"><span>{definition.icon}</span><div><strong>{getUiLanguage() === 'en' ? `Connect ${definition.title}` : `${definition.title} verbinden`}</strong><small>{definition.kind === 'local' ? 'Deine Notiz bleibt im lokalen Netzwerk.' : 'Die Notiz wird zur Verarbeitung an den gewählten Anbieter übertragen.'}</small></div></div>
               {provider === 'grok' && (
                 <>
@@ -249,9 +307,17 @@ export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
                 </>
               )}
               {definition.kind === 'local' && <label className="lm-field"><span>Server-Adresse</span><input value={connection.baseUrl} spellCheck={false} placeholder={provider === 'ollama' ? 'http://127.0.0.1:11434' : provider === 'opencode' ? 'http://127.0.0.1:4096' : 'http://127.0.0.1:1234'} onChange={(event) => updateConnection({ baseUrl: event.target.value })} onBlur={() => persist(connection)} /></label>}
+              {provider === 'lmstudio' && <p className="ai-hint">LM Studio auf dem PC: Developer, Server starten. Für andere Geräte, etwa das Tablet, „Im lokalen Netzwerk bereitstellen“ einschalten und hier die Adresse des PCs eintragen, zum Beispiel http://192.168.1.20:1234. Ein API-Token ist nur nötig, wenn LM Studio die Authentifizierung verlangt.</p>}
               {provider === 'opencode' && <label className="lm-field"><span>Benutzername <i>Standard: opencode</i></span><input value={connection.username ?? ''} autoComplete="username" onChange={(event) => updateConnection({ username: event.target.value })} onBlur={() => persist(connection)} /></label>}
               {!(provider === 'grok' && connection.grokUsage === 'build') && <label className="lm-field"><span>{provider === 'opencode' ? 'Server-Passwort' : definition.kind === 'cloud' ? 'API-Schlüssel' : 'API-Token'} <i>{definition.kind === 'local' ? 'optional' : cloudInWeb ? 'nur diese Sitzung' : 'geschützt gespeichert'}</i></span><div className="ai-secret-field"><KeyRound size={13} /><input type="password" value={connection.apiKey} autoComplete="off" placeholder={definition.kind === 'cloud' ? `${definition.title}-Schlüssel eingeben` : 'Nur bei aktivierter Authentifizierung'} onChange={(event) => updateConnection({ apiKey: event.target.value })} onBlur={() => { if (!cloudInWeb) persist(connection) }} /></div></label>}
-              <div className="lm-model-row"><label className="lm-field"><span>Modell</span><select value={connection.model} disabled={modelsLoading || !models.length} onChange={(event) => updateConnection({ model: event.target.value }, true, !cloudInWeb)}><option value="">Modell auswählen …</option>{models.map((candidate) => <option key={candidate.key} value={candidate.key}>{candidate.loaded ? '● ' : ''}{candidate.displayName}</option>)}</select></label><button type="button" className="lm-refresh" onClick={() => void loadModels()} disabled={modelsLoading} title="Verbindung prüfen und Modelle laden">{modelsLoading ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}</button></div>
+              <div className="lm-model-row"><label className="lm-field"><span>Modell</span><select value={connection.model} disabled={modelsLoading || !models.length} onChange={(event) => updateConnection({ model: event.target.value }, true, !cloudInWeb)}><option value="">Modell auswählen …</option>{models.map((candidate) => <option key={candidate.key} value={candidate.key}>{candidate.loaded && definition.kind === 'local' ? '● ' : ''}{candidate.displayName}{candidate.vision ? ` · ${uiText('Bild', 'Image')}` : ''}</option>)}</select></label><button type="button" className="lm-refresh" onClick={() => void loadModels()} disabled={modelsLoading} title="Verbindung prüfen und Modelle laden" aria-label="Verbindung prüfen und Modelle laden">{modelsLoading ? <LoaderCircle className="spin" size={16} /> : <RefreshCw size={16} />}</button></div>
+              {status.state !== 'unknown' && (
+                <p className={`ai-status is-${status.state}`} role={status.state === 'error' ? 'alert' : 'status'}>
+                  <i className={`ai-dot is-${status.state}`} aria-hidden="true" />
+                  <span>{status.state === 'testing' ? 'Verbindung wird geprüft …' : status.state === 'error' ? status.message : status.state === 'idle' ? uiText(`Verbunden · ${status.count ?? 0} Modelle, keines geladen. Das gewählte Modell lädt bei der ersten Nutzung.`, `Connected · ${status.count ?? 0} models, none loaded. The chosen model loads on first use.`) : definition.kind === 'local' && status.loaded !== undefined ? uiText(`Verbunden · ${status.count ?? 0} Modelle, ${status.loaded} geladen`, `Connected · ${status.count ?? 0} models, ${status.loaded} loaded`) : uiText(`Verbunden · ${status.count ?? 0} Modelle`, `Connected · ${status.count ?? 0} models`)}</span>
+                </p>
+              )}
+              {status.notice && <p className="ai-hint">{uiText(status.notice, 'The saved model no longer exists. Another one was chosen.')}</p>}
               {selectedModel && <div className="lm-model-card"><span className={selectedModel.loaded ? 'is-loaded' : ''} /><div><strong>{selectedModel.displayName}</strong><small>{modelMeta(selectedModel) || selectedModel.key}</small></div><b>{definition.kind === 'local' ? selectedModel.loaded ? 'bereit' : 'lädt bei Nutzung' : provider === 'grok' && connection.grokUsage === 'build' ? 'Abo' : 'API'}</b></div>}
               {cloudInWeb && <div className="ai-privacy-note"><ShieldCheck size={14} /><span><strong>Nicht im Browser gespeichert</strong><small>Der Schlüssel wird vom FaNotes-Server weder protokolliert noch gesichert und verlässt diesen AI-Dialog nach dem Schließen.</small></span></div>}
               {provider === 'opencode' && <div className="ai-privacy-note"><ShieldCheck size={14} /><span><strong>Sicherer Vorschau-Modus</strong><small>Shell-, Datei-, Web- und Agentenwerkzeuge sind deaktiviert; die temporäre OpenCode-Sitzung wird danach gelöscht.</small></span></div>}

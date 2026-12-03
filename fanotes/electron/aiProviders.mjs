@@ -496,7 +496,11 @@ export async function chat(connection, request, hooks = {}, options = {}) {
     if (known?.vision === false) throw new AiError('notVision', provider)
   }
   const state = { raw: '', reasoning: '', finish: '', usage: {} }
-  const emit = () => onText?.(visibleStreamText(state.raw))
+  let lastVisible = ''
+  const emit = () => {
+    const visible = visibleStreamText(state.raw)
+    if (visible !== lastVisible && visible !== '') { lastVisible = visible; onText?.(visible) }
+  }
   if (provider === 'opencode' || (provider === 'grok' && connection.grokUsage === 'build')) {
     const done = provider === 'opencode' ? await chatOpenCode(connection, request, hooks, options) : await chatGrokBuild(connection, request)
     Object.assign(state, done)
