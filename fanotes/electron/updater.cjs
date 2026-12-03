@@ -1027,7 +1027,7 @@ const readFailureBody = async (response, limit = 8192) => {
   }
 }
 
-const EXPECTED_UPDATE_HOSTS = new Set(['fanotes.fasrv.ch', 'github.com', 'api.github.com', 'objects.githubusercontent.com'])
+const EXPECTED_UPDATE_HOSTS = new Set([new URL(PRODUCT_ORIGIN).hostname, ...ALLOWED_UPDATE_HOSTS])
 
 const isGithubRateLimit = (host, status, response, bodyText) => {
   if (!/^(?:api\.)?github\.com$/u.test(host) || (status !== 403 && status !== 429)) return false

@@ -203,11 +203,12 @@ pub fn safe_error_message(error: Option<&UpdateError>) -> String {
     js_slice(&message.replace(GITHUB_API_RELEASES, "Update-Server"), 900)
 }
 
-const EXPECTED_UPDATE_HOSTS: [&str; 4] = [
+const EXPECTED_UPDATE_HOSTS: [&str; 5] = [
     "fanotes.fasrv.ch",
     "github.com",
     "api.github.com",
     "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
 ];
 
 /// `isGithubRateLimit`: 403/429 from github.com or api.github.com with an exhausted quota.
