@@ -154,6 +154,14 @@ fn eval_diagnose(input: &Value) -> Value {
             .get("content-type")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        rate_limit_remaining: r["headers"]
+            .get("x-ratelimit-remaining")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        retry_after: r["headers"]
+            .get("retry-after")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     });
     let diagnosis = diagnose_update_failure(&DiagnoseInput {
         phase: if input["phase"] == "check" {

@@ -1027,6 +1027,15 @@ const readFailureBody = async (response, limit = 8192) => {
   }
 }
 
+const EXPECTED_UPDATE_HOSTS = new Set([new URL(PRODUCT_ORIGIN).hostname, ...ALLOWED_UPDATE_HOSTS])
+
+const isGithubRateLimit = (host, status, response, bodyText) => {
+  if (!/^(?:api\.)?github\.com$/u.test(host) || (status !== 403 && status !== 429)) return false
+  const header = (name) => String(response?.headers?.get?.(name) ?? '').trim()
+  return header('x-ratelimit-remaining') === '0' || header('retry-after') !== '' || status === 429
+    || /rate limit|abuse detection|secondary rate/iu.test(String(bodyText || '').slice(0, 2048))
+}
+
 const diagnoseUpdateFailure = ({
   phase = 'download',
   url = PRODUCT_ORIGIN,
@@ -1057,10 +1066,18 @@ const diagnoseUpdateFailure = ({
     kind = 'http-filter'
     summary = `HTTP ${status} (Proxy-Anmeldung)`
     message = `${phaseLabel} von ${host} verlangt eine Proxy-Anmeldung (HTTP ${status}). Das Schulnetz lässt den Download erst nach der Anmeldung am Proxy durch.`
+  } else if (isGithubRateLimit(host, status, response, bodyText)) {
+    // GitHub answers 403/429 when the API quota is used up. That is no network filter and is retried later.
+    kind = 'rate-limit'
+    summary = `HTTP ${status} (GitHub-Limit)`
+    message = 'GitHub hat zu viele Anfragen gemeldet. FaNotes versucht es später erneut.'
   } else if (status === 403 || status === 451 || status === 406) {
-    kind = 'http-filter'
-    summary = `HTTP ${status} (Inhaltsfilter)`
-    message = `${phaseLabel} von ${host} wurde mit HTTP ${status} abgewiesen${pageTitle ? ` („${pageTitle}“)` : ''}. Ein Schul- oder Netzfilter blockiert fanotes.fasrv.ch.`
+    // Only blame a filter when the answer looks like one: an HTML block page, a legal block (451)
+    // or a host that is not one of the update hosts. A bare 403 from a known host is just a rejection.
+    const filterEvidence = status === 451 || Boolean(pageTitle) || looksLikeHtml(contentType, bodyText) || !EXPECTED_UPDATE_HOSTS.has(host)
+    kind = filterEvidence ? 'http-filter' : 'http'
+    summary = filterEvidence ? `HTTP ${status} (Inhaltsfilter)` : `HTTP ${status}`
+    message = `${phaseLabel} von ${host} wurde mit HTTP ${status} abgewiesen${pageTitle ? ` („${pageTitle}“)` : ''}.${filterEvidence ? ` Ein Schul- oder Netzfilter blockiert ${host}.` : ''}`
   } else if (status && status !== 200 && status !== 206) {
     if (looksLikeHtml(contentType, bodyText)) {
       kind = 'captive-portal'

@@ -100,6 +100,16 @@ export class SyncApiError extends Error {
   get throttled() { return this.status === 429 }
   /** The parsed JSON body of the refusal (the .fanote migration steps read `reason`, `blocking` and `fanote` from it). */
   body: Record<string, unknown> | null = null
+  /** 426 Upgrade Required (`X-FaNotes-Rejected: format`): the account uses the `.fanote` format and this client did not say it can read it. Nothing was read or written. */
+  get formatRejected() { return this.status === 426 }
+  /**
+   * 413: the body is too large. The sync server answers with JSON and its own sentence; a proxy in front of it
+   * (Cloudflare takes at most ~100 MB per request) answers with its own HTML page, and then `proxied` is true.
+   * Sending the same file again cannot succeed either way.
+   */
+  get tooLarge() { return this.status === 413 }
+  /** The answer did not come from the sync server itself (no JSON body), for example a proxy's error page. */
+  proxied = false
 }
 
 /** The web build talks to its own origin (nginx proxies /api/v1/sync); the desktop renderer talks to the public host. */
@@ -115,6 +125,7 @@ const parseError = async (response: Response): Promise<SyncApiError> => {
   let reason: SyncRejectReason | null = response.headers.get('X-FaNotes-Rejected') === 'guard' ? 'guard' : null
   let retryAfterMs: number | null = null
   let parsedBody: Record<string, unknown> | null = null
+  let proxied = false
   try {
     const body = await response.json() as { error?: unknown; entry?: SyncRemoteEntry; reason?: unknown; retryAfter?: unknown }
     parsedBody = body as Record<string, unknown>
@@ -122,9 +133,13 @@ const parseError = async (response: Response): Promise<SyncApiError> => {
     if (typeof body.retryAfter === 'number' && Number.isFinite(body.retryAfter) && body.retryAfter > 0) retryAfterMs = body.retryAfter * 1000
     if (body.entry && typeof body.entry === 'object') entry = body.entry
     if (body.reason === 'guard' || body.reason === 'stale') reason = body.reason
-  } catch { /* not JSON */ }
+  } catch {
+    proxied = true
+    if (response.status === 413) message = 'Zu groß für die Verbindung zum Sync-Server.'
+  }
   const failure = new SyncApiError(response.status, message, entry, reason, retryAfterMs)
   failure.body = parsedBody
+  failure.proxied = proxied
   return failure
 }
 
@@ -137,6 +152,12 @@ export class SyncApi {
   constructor(private readonly origin: string | null = null, private readonly fetchImpl: typeof fetch = (...args) => fetch(...args), private readonly options: SyncApiOptions = {}) {}
 
   private readonly inFlight = new Set<AbortController>()
+
+  /**
+   * The capability header (`desktop/<version> (<platform>); formats=fanote1`) or null. Asked for on every request, so
+   * the `.fanote` setting can change while the app runs; without it no header is sent and the requests are the old ones.
+   */
+  clientHeader: (() => string | null) | null = null
 
   /**
    * Gives up on every request of this client that is still waiting. Each one fails as `aborted`. Safe for every
@@ -165,6 +186,8 @@ export class SyncApi {
     // server follows the system locale and mixes languages (word-level fallback) for messages it has no catalog entry for.
     const platform = typeof window !== 'undefined' ? window.fanotes?.platform : undefined
     if (platform && platform !== 'web' && platform !== 'browser-preview' && !headers.has('Accept-Language')) headers.set('Accept-Language', 'de')
+    const client = this.clientHeader?.()
+    if (client) headers.set('X-FaNotes-Client', client)
     if (session) {
       headers.set('Authorization', `Bearer ${session.token}`)
       headers.set('X-FaNotes-Account', session.accountId)

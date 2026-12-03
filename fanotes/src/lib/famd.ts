@@ -1,3 +1,4 @@
+import { openFanote, extractZipEntry, ENTRY_DOCUMENT_PDF, ENTRY_MANIFEST, ENTRY_MIMETYPE, ENTRY_NOTE_FAMD, ENTRY_NOTE_MD, ENTRY_PREVIEW_PDF, ENTRY_SIDE_PAGES, ENTRY_STORY_JSON } from './fanote'
 import { parseNoteBackups, serializeNoteBackups, type NoteBackupSnapshot } from './noteBackup'
 import { parseNoteLinks, serializeNoteLinks, type NoteLinkRecord } from './noteLink'
 import { parseNoteTextFields, parseNoteTextFieldTombstones, type NoteTextField, type NoteTextFieldTombstone } from './noteTextField'
@@ -230,9 +231,84 @@ export const inkHasMarks = (value: unknown, depth = 0): boolean => {
 
 export const textFieldsHaveText = (payload: FamdPayload | null) => payloadHoldsPlacedText(payload)
 
+/** A `.fanote` archive (docs/FANOTE_FORMAT.md): one file per note, whatever its kind. */
+export const isFanoteSyncPath = (path: string) => /[^/]\.fanote$/iu.test(path)
+
+const FAMD_ENTRIES = [ENTRY_NOTE_FAMD, ENTRY_SIDE_PAGES]
+
+/**
+ * present/blank/unreadable of a `.fanote` (doc 8.2). Unreadable: the archive does not open, or an entry that decides
+ * the note's content fails its integrity check (CRC of the main entry and of the famd entries; the PDF and the
+ * pictures are not inflated). Blank: no prose and no ink in the main entry (and the companion famd), no
+ * `document.pdf`; a story is blank only when it holds nothing but an empty `story.json`. `preview.pdf` never counts.
+ */
+const fanoteSyncKind = (bytes: Uint8Array): NoteSyncKind => {
+  let archive
+  try {
+    archive = openFanote(bytes)
+  } catch {
+    return 'unreadable'
+  }
+  // A kind or version this build cannot read: the content cannot be judged, so it is never taken for blank.
+  if (archive.readOnly || !archive.kind) return 'present'
+  const read = (name: string) => {
+    const entry = archive.directory.byName.get(name)
+    if (!entry) return null
+    return extractZipEntry(bytes, entry)
+  }
+  try {
+    const kind = archive.kind
+    let blank = true
+    if (kind === 'story') {
+      for (const name of archive.names) if (name !== ENTRY_STORY_JSON) blank = false
+      const raw = read(ENTRY_STORY_JSON)
+      if (!raw) return 'unreadable'
+      const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw)) as { binder?: unknown }
+      if (!parsed || typeof parsed !== 'object') return 'unreadable'
+      if (Array.isArray(parsed.binder) && parsed.binder.length > 0) blank = false
+      return blank ? 'blank' : 'present'
+    }
+    if (kind === 'pdf') blank = false
+    if (archive.has(ENTRY_DOCUMENT_PDF)) blank = false
+    const main = kind === 'markdown' ? ENTRY_NOTE_MD : kind === 'famd' ? ENTRY_NOTE_FAMD : null
+    const checked = [...(main ? [main] : []), ...FAMD_ENTRIES.filter((name) => name !== main)]
+    for (const name of checked) {
+      const data = read(name)
+      if (!data) continue
+      const entryKind = noteSyncKind(name === ENTRY_NOTE_MD ? 'note.md' : 'note.famd', data)
+      if (entryKind === 'unreadable') return 'unreadable'
+      if (entryKind === 'present') blank = false
+    }
+    if (main && !archive.has(main)) return 'unreadable'
+    return blank ? 'blank' : 'present'
+  } catch {
+    return 'unreadable'
+  }
+}
+
+/**
+ * What decides whether a `.fanote` is the same note as another (doc 8.3): every entry except `mimetype`,
+ * `manifest.json` and `preview.pdf` by name, CRC-32 and size, read from the central directory. Equal content gives
+ * equal bytes whatever the preview, title or timestamps say; a manifest that claims a hash it does not match is
+ * not believed. Null when the archive does not open.
+ */
+const fanoteIdentityBytes = (bytes: Uint8Array): Uint8Array | null => {
+  try {
+    const archive = openFanote(bytes)
+    const lines = archive.directory.entries
+      .filter((entry) => !entry.directory && entry.name !== ENTRY_MIMETYPE && entry.name !== ENTRY_MANIFEST && entry.name !== ENTRY_PREVIEW_PDF)
+      .map((entry) => `${entry.name}\0${entry.crc32}\0${entry.size}\n`)
+      .sort()
+    return syncTextEncoder.encode(`fanote-content\n${lines.join('')}`)
+  } catch {
+    return null
+  }
+}
+
 /** Blank means no prose and no ink. A truncated famd is unreadable and must not be uploaded. */
 export const noteSyncKind = (path: string, bytes: Uint8Array): NoteSyncKind => {
   if (!bytes.byteLength) return 'blank'
+  if (isFanoteSyncPath(path)) return fanoteSyncKind(bytes)
   if (!isFamdSyncPath(path)) return 'present'
   let text: string
   try {
@@ -263,6 +339,7 @@ export const noteSyncKind = (path: string, bytes: Uint8Array): NoteSyncKind => {
  * Two saves of the same strokes and prose produce the same bytes.
  */
 export const identitySyncBytes = (path: string, bytes: Uint8Array): Uint8Array | null => {
+  if (isFanoteSyncPath(path)) return noteSyncKind(path, bytes) === 'unreadable' ? null : fanoteIdentityBytes(bytes)
   if (noteSyncKind(path, bytes) === 'unreadable') return null
   // A `.fanotes/` data file is the same when its data is: another writer's layout or key order is not an edit.
   if (isMetaJsonPath(path)) return bytes.byteLength ? canonicalMetaBytes(bytes) ?? bytes : bytes

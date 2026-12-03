@@ -12,6 +12,8 @@ on:
       - 'fanotes/electron/main.cjs'
       - 'fanotes/electron/sync.cjs'
       - 'fanotes/src/lib/sync/**'
+      - 'fanotes/src/lib/famd.ts'
+      - 'fanotes/scripts/cross-client-sync-driver.mjs'
       - 'fanotes/src/lib/fanotePreview.ts'
       - 'fanotes/src/App.tsx'
       - 'fanotes/electron/preload.cjs'
@@ -46,6 +48,8 @@ jobs:
         run: node --expose-gc scripts/check-fanote-sessions.mjs --big
       - name: Conversion, backup, journal, convert back
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
+      - name: Sync engine (.fanote as one note, capability header, server limit, 426)
+        run: node scripts/check-fanote-sync.mjs
       - name: Readers (ranged entry reads, AI/MCP vault)
         run: node scripts/check-fanote-readers.mjs
       - run: npm run build:spelling

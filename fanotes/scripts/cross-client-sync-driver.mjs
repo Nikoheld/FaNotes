@@ -84,6 +84,7 @@ vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error',
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
+const fanote = await vite.ssrLoadModule('/src/lib/fanote/index.ts')
 const homeworkStore = await vite.ssrLoadModule('/src/lib/homeworkStore.ts')
 const accountStats = await vite.ssrLoadModule('/src/lib/accountStats.ts')
 const { createAccountStatsStore } = await vite.ssrLoadModule('/src/lib/accountStatsStore.ts')
@@ -97,7 +98,7 @@ const createDevice = ({ name, platform = 'linux', attachments = true, excluded =
   const trash = path.join(root, 'os-trash')
   fs.mkdirSync(vault, { recursive: true })
   fs.mkdirSync(userData, { recursive: true })
-  const settings = { vaultSync: true, attachments, excluded }
+  const settings = { vaultSync: true, attachments, excluded, fanote: false }
   const host = createSyncHost({
     vaultRoot: async () => vault,
     userDataDirectory: userData,
@@ -121,6 +122,9 @@ const createDevice = ({ name, platform = 'linux', attachments = true, excluded =
     setVaultSync: (enabled) => { settings.vaultSync = enabled },
     includeAttachments: () => settings.attachments,
     excludedPrefixes: () => settings.excluded,
+    // The .fanote flag: only with it on does the engine send `X-FaNotes-Client: desktop/<version> (<platform>); formats=fanote1`.
+    fanoteEnabled: () => settings.fanote,
+    appVersion: () => '2026.12.1',
     onApplied: (change) => applied.push(change),
     // As the desktop app (App.tsx) when asked: keep the version last synced so a clash merges three-way.
     mergeBases,
@@ -294,6 +298,45 @@ const ops = {
     const parsed = famd.parseFamd(fs.readFileSync(file, 'utf8'))
     const strokes = parsed.payload?.ink && Array.isArray(parsed.payload.ink.strokes) ? parsed.payload.ink.strokes.length : -1
     return { markdown: parsed.markdown, strokes }
+  },
+  /** The user turns the `.fanote` setting on or off (the capability header follows it). */
+  async setFanote({ device, enabled }) {
+    deviceOf(device).settings.fanote = enabled === true
+    return {}
+  },
+  /**
+   * The desktop saves a markdown `.fanote` (its own core library): `markdown` as note.md, `entries` (name -> base64)
+   * as further entries, `preview` ({ base64, source? }: `source` = the contentHash it was rendered from, else current).
+   */
+  async fanote({ device, path: relative, markdown, title = 'Notiz', created = '2026-12-01T08:00:00.000Z', modified = created, entries = {}, preview = null }) {
+    const target = deviceOf(device)
+    const all = { 'note.md': new TextEncoder().encode(markdown) }
+    for (const [name, base64] of Object.entries(entries)) all[name] = Buffer.from(base64, 'base64')
+    if (preview) all['preview.pdf'] = Buffer.from(preview.base64, 'base64')
+    const written = await fanote.writeFanote({
+      kind: 'markdown', title, created, modified, generator: { app: 'FaNotes', version: '2026.12.1', platform: target.platform === 'win32' ? 'windows' : 'linux' }, entries: all,
+      ...(preview ? { preview: preview.source ? { source: preview.source } : 'current' } : {}),
+    })
+    const file = inVault(target, relative)
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, written.bytes)
+    target.engine.notifyLocalChange?.()
+    return { contentHash: written.manifest.contentHash, size: written.bytes.byteLength }
+  },
+  /** What the desktop reads from a `.fanote`: kind, title, hashes, entry names and the text of note.md. */
+  async fanoteInfo({ device, path: relative }) {
+    const bytes = new Uint8Array(fs.readFileSync(inVault(deviceOf(device), relative)))
+    const archive = fanote.openFanote(bytes)
+    return {
+      kind: archive.kind,
+      title: archive.manifest.title,
+      contentHash: archive.manifest.contentHash,
+      entries: archive.names,
+      warnings: archive.warnings.map((warning) => warning.code),
+      previewStale: archive.manifest.preview ? archive.manifest.preview.stale : null,
+      markdown: archive.has('note.md') ? await archive.readText('note.md') : null,
+      syncKind: famd.noteSyncKind(relative, bytes),
+    }
   },
   /** The desktop's homework view deletes a task (homeworkStore.removeHomeworkTask: with a tombstone). */
   async homeworkDelete({ device, taskId: id }) {
