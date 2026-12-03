@@ -5911,7 +5911,7 @@ body[class*="app-theme-"] {
 .ai-actions-card footer { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 7px 8px 8px; border-top: 1px solid var(--border); }
 .ai-actions-spacer { flex: 1; }
 .ai-actions-card footer .ai-actions-primary, .ai-actions-form-buttons .ai-actions-primary { border-color: transparent; color: var(--on-accent); background: var(--accent); font-weight: 600; }
-.ai-actions-card footer .ai-actions-primary:hover:not(:disabled), .ai-actions-form-buttons .ai-actions-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, #000); }
+.ai-actions-card footer .ai-actions-primary:hover:not(:disabled), .ai-actions-form-buttons .ai-actions-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, var(--text)); }
 .ai-actions-card footer button:disabled, .ai-actions-form-buttons button:disabled { cursor: default; opacity: .45; }
 .ai-actions-auto { display: inline-flex; align-items: center; gap: 5px; color: var(--text-muted); font-size: 12px; }
 .ai-actions-danger { color: var(--danger, #d74769) !important; }

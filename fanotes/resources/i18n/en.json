@@ -1868,6 +1868,7 @@
   "Die Adresse des Delta-Updates ist ungültig.": "The delta update address is invalid.",
   "Die Adresse ist der Benutzername deines Kontos. Melde dich an und lege einen Benutzernamen fest.": "The address is your account's username. Sign in and set a username.",
   "Die AI-Anfrage ist fehlgeschlagen.": "The AI request failed.",
+  "Die AI-Anfrage ist ungültig.": "The AI request is invalid.",
   "Die Aktion ist fehlgeschlagen.": "The action failed.",
   "Die aktuelle Kante wird zur neuen Bezugslinie (Abstand 0)": "The current edge becomes the new reference line (distance 0)",
   "die allgemeine Offline-Zeilenerkennung verwendet jetzt ein zweisprachig feinabgestimmtes TrOCR-Modell mit FP32-Encoder und Q8-Decoder; im vollständigen unabhängigen deutschen ScaDS-Test erreicht die gewählte Browserausgabe 10,42 Prozent Zeichenfehler und 32,06 Prozent Wortfehler, während die echte ungesehene IAM-OnDB-Stiftzeile im Browser bei 3,85 Prozent Zeichenfehler liegt": "general offline line recognition now uses a bilingually fine-tuned TrOCR model with an FP32 encoder and Q8 decoder; on the complete independent German ScaDS test, the selected browser output reaches a 10.42 percent character error rate and 32.06 percent word error rate, while the genuine unseen IAM-OnDB pen line reaches a 3.85 percent character error rate in the browser",
