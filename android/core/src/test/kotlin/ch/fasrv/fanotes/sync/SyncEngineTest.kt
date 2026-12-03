@@ -24,6 +24,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlin.test.assertContentEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class SyncEngineTest {
     @Test
@@ -1844,6 +1847,81 @@ class SyncEngineTest {
             server.failWith(0, 0)
             engine.close()
         }
+    }
+
+    /**
+     * Cloudflare in front of the server refuses bodies over 100 MB with its own HTML 413 (not JSON), although the server
+     * advertises 256 MiB. The file is named to the user, stays on the device byte for byte with its base, is not sent
+     * again (no retry loop), and the other files still sync. Once it changes, the new version is tried again.
+     */
+    @Test
+    fun aBodyTheProxyRefusesWith413StaysLocalWithAClearMessageAndNoRetryLoop() = runBlocking {
+        val server = MemorySyncServer()
+        val edgeLimit = 4_000
+        val bigPuts = java.util.concurrent.atomic.AtomicInteger()
+        val cloudflare = SyncTransport { request ->
+            val size = request.body?.size ?: 0
+            if (request.method == "PUT" && size > edgeLimit) {
+                bigPuts.incrementAndGet()
+                SyncHttpResponse(
+                    413,
+                    mapOf("Content-Type" to "text/html", "Server" to "cloudflare"),
+                    "<html><head><title>413 Request Entity Too Large</title></head><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>cloudflare</center></body></html>".encodeToByteArray(),
+                )
+            } else {
+                server.execute(request)
+            }
+        }
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val engineA = engine(SyncApi(cloudflare), hostA, "Tablet")
+        val engineB = engine(SyncApi(server), hostB, "Kanti+")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            val big = ByteArray(10_000) { (it % 251).toByte() }.also { "%PDF-1.7\n".encodeToByteArray().copyInto(it) }
+            hostA.put("Bio/Skript.pdf", big, 1_000)
+            hostA.put("Bio/Zelle.md", "# Zelle\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            assertEquals(1, bigPuts.get(), "the refused body was sent once")
+            assertEquals(SyncStatus.IDLE, engineA.state.value.status, "one refused file does not fail the account")
+            val message = assertNotNull(engineA.state.value.error)
+            assertTrue("„Skript.pdf“" in message && "zu gross" in message, message)
+            assertContentEquals(big, hostA.read("Bio/Skript.pdf"), "the local file is never dropped or overwritten")
+            assertTrue(engineA.state.value.log.any { it.text.contains("Skript.pdf") && it.text.contains("zu gross") })
+
+            // No retry loop: the next cycles leave the same bytes alone, and the message stays.
+            engineA.syncNow()
+            engineA.syncNow()
+            assertEquals(1, bigPuts.get())
+            assertNotNull(engineA.state.value.error)
+            assertContentEquals(big, hostA.read("Bio/Skript.pdf"))
+
+            engineB.syncNow()
+            assertEquals("# Zelle\n", hostB.read("Bio/Zelle.md").decodeToString())
+            assertFalse(hostB.files.containsKey("Bio/Skript.pdf"))
+
+            // The user made it smaller: that version is sent and the message is gone.
+            hostA.put("Bio/Skript.pdf", big.copyOf(2_000), 2_000)
+            engineA.syncNow()
+            assertNull(engineA.state.value.error)
+            engineB.syncNow()
+            assertContentEquals(big.copyOf(2_000), hostB.read("Bio/Skript.pdf"))
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aNonJson413IsReadAsFileTooLarge() = runBlocking {
+        val transport = SyncTransport { SyncHttpResponse(413, mapOf("Content-Type" to "text/html"), "<html>413 Request Entity Too Large</html>".encodeToByteArray()) }
+        val error = assertFailsWith<SyncApiError> {
+            SyncApi(transport).upload(SyncSession("a", "d", "t", "", "e"), "f", 0, "m", "s", ByteArray(8))
+        }
+        assertTrue(error.tooLarge)
+        assertFalse(error.transient, "a refused body is not retried soon")
+        assertEquals(SYNC_FILE_TOO_LARGE_MESSAGE, error.message)
     }
 
     /** An unreadable `.fanote` is never uploaded (the guard of 8.2); a readable one syncs as one file. */

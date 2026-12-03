@@ -693,6 +693,14 @@ class SyncEngine(
 
     private var accountCheckedAt = 0L
 
+    /**
+     * Files the server (or its proxy) refused with 413, by path, with the size and mtime that were refused. They are
+     * not sent again until they change, and the user is told which ones stay on this device only.
+     */
+    private val refusedTooLarge = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    private fun refusedAsTooLarge(entry: SyncScanEntry): Boolean = refusedTooLarge[entry.path] == (entry.size to entry.mtimeMs)
+
     /** The server's file limit and `.fanote` state, at most hourly; a failure here never fails the cycle. */
     private suspend fun refreshLimits() {
         val active = session ?: return
@@ -726,7 +734,14 @@ class SyncEngine(
             failingSince = 0L
             engineState?.lastSyncAt = isoNow(options.now())
             persistState()
-            publish(state.value.copy(status = SyncStatus.IDLE, progress = null, pendingLocal = 0, error = null, lastSyncAt = engineState?.lastSyncAt))
+            val heldBack = refusedTooLarge.keys.toList()
+            publish(
+                state.value.copy(
+                    status = SyncStatus.IDLE, progress = null, pendingLocal = 0,
+                    error = if (heldBack.isEmpty()) null else syncFilesTooLargeMessage(heldBack),
+                    lastSyncAt = engineState?.lastSyncAt,
+                ),
+            )
             if (reason != "timer" || pushed.uploads > 0 || pushed.deletes > 0 || conflicts > 0) {
                 log("info", "Sync finished (${pushed.uploads} uploaded, ${pushed.deletes} deleted${if (conflicts > 0) ", $conflicts conflict(s)" else ""}).")
             }
@@ -1240,8 +1255,11 @@ class SyncEngine(
         val present = entries.map { it.path }.toSet()
         // Deletes the user asked for before this scan. One marked while the push runs waits for the next cycle.
         val consideredDeletes = table.pendingDeletes.toSet()
+        // A refusal is forgotten once its file changed or is gone; the new version is tried again.
+        val byPath = entries.associateBy { it.path }
+        refusedTooLarge.keys.removeAll { path -> byPath[path]?.let(::refusedAsTooLarge) != true }
         val changed = entries.filter { entry ->
-            if (entry.size > syncMaxFileBytes || pathBusy(entry.path)) return@filter false
+            if (entry.size > syncMaxFileBytes || pathBusy(entry.path) || refusedAsTooLarge(entry)) return@filter false
             val base = table.files[entry.path]
             base == null || base.size != entry.size || base.mtimeMs != entry.mtimeMs || entry.mtimeMs == 0L || base.sha256.isEmpty()
         }
@@ -1573,6 +1591,14 @@ class SyncEngine(
             } catch (error: SyncApiError) {
                 if (error.status == 507) {
                     log("error", "“${entry.path}” does not fit in the account: ${error.message}")
+                    return "skipped"
+                }
+                if (error.tooLarge) {
+                    // The server or its proxy refused the body (Cloudflare answers > 100 MB with its own HTML 413). The
+                    // local file and its base stay as they are; this version is not sent again, so no retry loop.
+                    refusedTooLarge[entry.path] = entry.size to entry.mtimeMs
+                    diagnostic("sync upload refused status=413 bytes=${blob.size}")
+                    log("error", syncFilesTooLargeMessage(listOf(entry.path)))
                     return "skipped"
                 }
                 if (!error.conflict) throw error
@@ -1944,6 +1970,7 @@ class SyncEngine(
 
     /** [keepState]: the vault's bases, cursor and pending deletes stay for a sign-in to the same account. */
     private suspend fun forgetSession(keepState: Boolean = false) {
+        refusedTooLarge.clear()
         failureStreak = 0
         failingSince = 0L
         // An account that never took these notes over (the hold was not lifted) leaves them with their owner.
