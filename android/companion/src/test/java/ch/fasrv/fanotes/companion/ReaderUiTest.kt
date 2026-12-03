@@ -89,7 +89,7 @@ class ReaderUiTest {
         rule.onNodeWithContentDescription("Write on the PDF").performClick()
         settle { editor.pdfSetup != null }
         rule.onNodeWithTag("pdf-ink-sheet").assertExists()
-        rule.onNodeWithText("Highlighter").assertExists()
+        rule.onNodeWithContentDescription("Highlighter").assertExists()
         rule.onNodeWithContentDescription("Back to reading").assertExists()
         // A PDF has no text of its own: typing is refused, and nothing is written without an edit.
         editor.editText("changed")

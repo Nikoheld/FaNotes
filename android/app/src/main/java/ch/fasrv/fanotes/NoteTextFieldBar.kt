@@ -3,11 +3,11 @@ package ch.fasrv.fanotes
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import ch.fasrv.fanotes.desk.ChromeText
@@ -30,14 +30,17 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
     var pressed = false
         private set
 
-    private val smaller = button("A−", "Schrift kleiner")
+    /** Theme colours; until [applyColors] runs the light default of the pen chrome. */
+    private var chrome: PenChromeColors = penChromeColors("", false, false, 0xFF2A6F97.toInt())
+
+    private val smaller = button("a-arrow-down", "Schrift kleiner")
     private val size = label()
-    private val larger = button("A+", "Schrift größer")
-    private val bold = button("B", "Fett").apply { setTypeface(typeface, Typeface.BOLD) }
+    private val larger = button("a-arrow-up", "Schrift größer")
+    private val bold = button("bold", "Fett")
     private val swatches = NOTE_TEXT_FIELD_COLORS.map { color -> color to swatch(color.css, color.label) }
-    private val remove = button("🗑", "Textfeld entfernen").apply { setTextColor(0xFFA33F56.toInt()) }
+    private val remove = button("trash-2", "Textfeld entfernen")
     private var field: NoteTextField? = null
-    private var chrome: PenChromeColors? = null
+    private var appliedOnce = false
 
     init {
         orientation = HORIZONTAL
@@ -46,8 +49,8 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
         elevation = dp(6).toFloat()
         background = GradientDrawable().apply {
             cornerRadius = dp(12).toFloat()
-            setColor(Color.WHITE)
-            setStroke(dp(1).coerceAtLeast(1), 0x2620222B)
+            setColor(chrome.panel)
+            setStroke(dp(1).coerceAtLeast(1), chrome.border)
         }
         isFocusable = false
         addView(smaller)
@@ -68,17 +71,19 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
 
     /** Theme colours of the pen chrome (dark themes get a dark bar, as on desktop). */
     fun applyColors(colors: PenChromeColors) {
-        if (colors == chrome) return
+        if (colors == chrome && appliedOnce) return
+        appliedOnce = true
         chrome = colors
         (background as? GradientDrawable)?.apply {
             setColor(colors.panel)
             setStroke(dp(1).coerceAtLeast(1), colors.border)
         }
-        listOf(smaller, size, larger, bold).forEach { it.setTextColor(colors.ink) }
+        size.setTextColor(colors.ink)
         for (index in 0 until childCount) {
             val child = getChildAt(index)
-            if (child !is TextView && child.layoutParams?.width == dp(1).coerceAtLeast(1)) child.setBackgroundColor(colors.border)
+            if (child !is TextView && child !is ImageView && child.layoutParams?.width == dp(1).coerceAtLeast(1)) child.setBackgroundColor(colors.border)
         }
+        recolorIcons()
         field?.let { bind(it) }
     }
 
@@ -90,10 +95,12 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
         larger.isEnabled = next.fontSize < 48
         larger.alpha = if (larger.isEnabled) 1f else 0.4f
         bold.isSelected = next.bold
-        bold.background = if (next.bold) pill(chrome?.active ?: 0x1F2563C9) else null
+        bold.background = if (next.bold) pill(chrome.active) else null
+        icon(bold)?.color = if (next.bold) chrome.activeInk else chrome.ink
         swatches.forEach { (color, view) ->
             val on = color.value == next.color
-            (view.background as? GradientDrawable)?.setStroke(if (on) dp(3) else dp(1).coerceAtLeast(1), if (on) 0xFF2563C9.toInt() else 0x4020222B)
+            // Selected: a 2 dp accent ring around the dot, never a check mark.
+            (view.background as? GradientDrawable)?.setStroke(if (on) dp(2) else dp(1).coerceAtLeast(1), if (on) chrome.accent else chrome.border)
             view.isSelected = on
         }
     }
@@ -111,22 +118,28 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun button(text: String, description: String) = TextView(context).apply {
-        this.text = text
+    /** A Lucide icon button: 44 dp target, 22 dp glyph, no text and no emoji. */
+    private fun button(iconName: String, description: String) = ImageView(context).apply {
+        setImageDrawable(PenIconDrawable(iconName, chrome.ink))
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        setPadding(dp(11), dp(11), dp(11), dp(11))
         contentDescription = ui(description)
         tooltipText = ui(description)
-        gravity = Gravity.CENTER
-        textSize = 16f
-        setTextColor(0xFF20222B.toInt())
-        minWidth = dp(TOUCH_DP)
-        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(TOUCH_DP))
+        layoutParams = LayoutParams(dp(TOUCH_DP), dp(TOUCH_DP))
         keepFocus(this)
+    }
+
+    private fun icon(view: ImageView): PenIconDrawable? = view.drawable as? PenIconDrawable
+
+    private fun recolorIcons() {
+        listOf(smaller, larger, remove).forEach { icon(it)?.color = chrome.ink }
+        icon(bold)?.color = if (field?.bold == true) chrome.activeInk else chrome.ink
     }
 
     private fun label() = TextView(context).apply {
         gravity = Gravity.CENTER
         textSize = 14f
-        setTextColor(0xFF20222B.toInt())
+        setTextColor(chrome.ink)
         contentDescription = ui("Schriftgröße")
         minWidth = dp(30)
         layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(TOUCH_DP))
@@ -138,7 +151,7 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
         background = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(Color.parseColor(css))
-            setStroke(dp(1).coerceAtLeast(1), 0x4020222B)
+            setStroke(dp(1).coerceAtLeast(1), chrome.border)
         }
         // A 28 dp dot inside a 44 dp target.
         layoutParams = LayoutParams(dp(28), dp(28)).apply { setMargins(dp(8), dp(8), dp(8), dp(8)) }
@@ -146,7 +159,7 @@ internal class NoteTextFieldBar(context: Context) : LinearLayout(context) {
     }
 
     private fun separator() = View(context).apply {
-        setBackgroundColor(0x2620222B)
+        setBackgroundColor(chrome.border)
         layoutParams = LayoutParams(dp(1).coerceAtLeast(1), dp(24)).apply { setMargins(dp(4), 0, dp(4), 0) }
     }
 

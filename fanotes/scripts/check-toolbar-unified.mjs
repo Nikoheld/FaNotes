@@ -28,7 +28,10 @@ try {
 
   // 2. Sub- and superscript in both.
   const bar = renderToStaticMarkup(createElement(FormattingToolbar, { onFormat: () => undefined, onInsertLatex: () => undefined }))
-  for (const label of ['Text tiefgestellt', 'Text hochgestellt', 'Fett', 'Mehr', 'Überschrift']) assert.ok(bar.includes(`aria-label="${label}"`), label)
+  for (const label of ['Fett', 'Mehr', 'Überschrift']) assert.ok(bar.includes(`aria-label="${label}"`), label)
+  // Sub- and superscript sit in the "Mehr" menu (unified toolbar design: rare text styles leave the main row).
+  const barOpen = renderToStaticMarkup(createElement(FormattingToolbar, { onFormat: () => undefined, onInsertLatex: () => undefined, defaultMoreOpen: true }))
+  for (const label of ['Text tiefgestellt', 'Text hochgestellt']) assert.ok(barOpen.includes(`aria-label="${label}"`), `${label} in "Mehr"`)
   assert.doesNotMatch(bar, />\s*Überschrift 1\s*</, 'no numbers or words in the bar itself')
   assert.equal(formatTextFieldText('H2O', 1, 2, 'subscript').text, 'H<sub>2</sub>O')
   assert.equal(formatTextFieldText('x2', 1, 2, 'superscript').text, 'x<sup>2</sup>')
