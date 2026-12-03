@@ -8,7 +8,7 @@ const fs = require('node:fs/promises')
 const http = require('node:http')
 const path = require('node:path')
 const { askAi } = require('../electron/ai-provider.cjs')
-const { ASK_MAX_IMAGE_BASE64, buildAskPrompt, cleanAskAnswer, validateAskRequest } = require('../electron/aiAsk.mjs')
+const { ASK_LOCAL_CONTEXT_CHARS, ASK_MAX_CONTEXT_CHARS, ASK_MAX_IMAGE_BASE64, askContextExcerpt, buildAskPrompt, cleanAskAnswer, validateAskRequest } = require('../electron/aiAsk.mjs')
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 const PNG_DATA = PNG.slice(PNG.indexOf(',') + 1)
@@ -38,6 +38,21 @@ const server = http.createServer(async (request, response) => {
   assert.throws(() => validateAskRequest({ imageDataUrl: 'data:image/svg+xml;base64,PHN2Zz4=' }), /Bild/u)
   assert.throws(() => validateAskRequest({ imageDataUrl: `data:image/png;base64,${'A'.repeat(ASK_MAX_IMAGE_BASE64 + 4)}` }), /zu groß/u)
   assert.throws(() => validateAskRequest({ text: 'x'.repeat(12_001) }), /zu lang/u)
+
+  // The whole document goes along as context; a long one keeps its start and the part around the selection.
+  const doc = `# Aufgabenblatt Chemie\n\nAufgabe 3: Gib die Formel an.\n\n${'Füllsatz über Moleküle. '.repeat(4000)}\n\nWas ist die Summenformel von Glucose?\n\n${'Noch mehr Text danach. '.repeat(4000)}`
+  const withContext = validateAskRequest({ text: 'Was ist die Summenformel von Glucose?', context: doc })
+  assert.ok(withContext.context.length <= ASK_MAX_CONTEXT_CHARS, `context ${withContext.context.length}`)
+  assert.match(withContext.context, /^# Aufgabenblatt Chemie/u)
+  assert.match(withContext.context, /Summenformel von Glucose/u)
+  assert.match(withContext.context, /\[…\]/u)
+  const local = validateAskRequest({ text: 'Was ist die Summenformel von Glucose?', context: doc }, { contextChars: ASK_LOCAL_CONTEXT_CHARS })
+  assert.ok(local.context.length <= ASK_LOCAL_CONTEXT_CHARS && local.context.includes('Summenformel von Glucose'))
+  assert.equal(askContextExcerpt('kurz', 'kurz'), 'kurz')
+  assert.equal(validateAskRequest({ text: 'Nur die Auswahl', context: 'Nur die Auswahl' }).context, '')
+  const contextPrompt = buildAskPrompt(validateAskRequest({ text: 'Was ist x?', context: `Thema: Gleichungen. x + 2 = 5. ${'Mehr. '.repeat(20)}` }))
+  assert.ok(contextPrompt.indexOf('DOKUMENT_START') < contextPrompt.indexOf('AUSWAHL_START'), 'document before the selection')
+  assert.match(contextPrompt, /x \+ 2 = 5/u)
   const textRequest = validateAskRequest({ text: 'Was ist 6 · 7?', source: 'pdf', title: 'Mathe\nBlatt' })
   assert.equal(textRequest.title, 'Mathe Blatt')
   const prompt = buildAskPrompt(textRequest)
@@ -117,7 +132,7 @@ const server = http.createServer(async (request, response) => {
   assert.match(browserApi, /aiAsk: askBrowserAi/u)
   assert.match(app, /\{aiAskConnected && <AiSelectionAsk /u)
   assert.match(app, /const aiAskConnected = activeAiConnection\(settings\) !== null/u)
-  assert.equal((board.match(/\{aiAskOn && <button/gu) ?? []).length, 2, 'Beide Handschrift-Auswahlen (Auswahl und Lasso) bieten die AI-Frage an.')
+  assert.equal((board.match(/\{aiAskOn && <button/gu) ?? []).length, 1, 'Die Lasso-Auswahl bietet die AI-Frage an.')
   assert.match(proxy, /const image = askImage\(body\.image\)/u)
 
   const { askImage } = await import('../../fanotes-site/ai-proxy.mjs')

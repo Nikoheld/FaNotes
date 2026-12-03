@@ -677,7 +677,7 @@ try {
       const from = await pointOf(2, 0.15, 0.4)
       const to = await pointOf(2, 0.85, 0.6)
       await tool('Schreiben')
-      await page.locator('button[title^="Handschrift einrahmen"]').first().click()
+      await page.locator('button[title^="Lasso (L)"]').first().click()
       await settle(500)
       await drag(from, to)
       const frame = await page.locator('.lw-selection-rect.is-editable').boundingBox()
