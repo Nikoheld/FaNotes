@@ -1047,6 +1047,11 @@ export type SyncHostApi = {
    * them is not gone: nothing there is restored, deleted or written until they are back. Desktop only.
    */
   unavailable?: (expectedVaultId?: string) => Promise<string[]>
+  /**
+   * Size and modification time of one file (as `scan` reports them), or null when it is gone. A chunked upload checks
+   * it between chunks, so a file changed meanwhile is not committed in its old form. Optional.
+   */
+  stat?: (path: string, expectedVaultId?: string) => Promise<{ size: number; mtimeMs: number } | null>
   readState: (vaultId: string) => Promise<string | null>
   writeState: (vaultId: string, json: string | null) => Promise<void>
   /** `slot` names a separate secret file ('device-keys'); the default slot holds the account session. */

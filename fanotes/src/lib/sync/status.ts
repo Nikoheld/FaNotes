@@ -12,12 +12,15 @@ const heldLabel = (count: number) => (count === 1 ? '1 Änderung von einem ander
 /** Files that stayed on this device although they should be on the server. */
 export const failedLabel = (count: number) => (count === 1 ? '1 Datei nicht hochgeladen' : `${count} Dateien nicht hochgeladen`)
 
+/** A large file going up in chunks: how much of it is on the server, as ` · 42 %`. */
+const uploadShare = (bytes?: { done: number; total: number }) => (bytes && bytes.total > 0 ? ` · ${Math.min(100, Math.floor((bytes.done / bytes.total) * 100))} %` : '')
+
 /** Short status text shared by the status bar and the settings section. */
 export const syncStatusLabel = (state: SyncPublicState) => {
   if (state.account && state.vaultSync === false && state.status === 'idle') return 'Cloud-Sync aus'
   const held = state.heldRemote > 0 ? ` · ${heldLabel(state.heldRemote)}` : ''
   switch (state.status) {
-    case 'syncing': return state.progress && state.progress.total ? `${state.progress.phase === 'pull' ? 'Holt' : state.progress.phase === 'push' ? 'Lädt hoch' : 'Prüft'} ${state.progress.done}/${state.progress.total}` : 'Synchronisiert …'
+    case 'syncing': return state.progress && state.progress.total ? `${state.progress.phase === 'pull' ? 'Holt' : state.progress.phase === 'push' ? 'Lädt hoch' : 'Prüft'} ${state.progress.done}/${state.progress.total}${uploadShare(state.progress.bytes)}` : 'Synchronisiert …'
     case 'idle': return state.failed.length ? `${failedLabel(state.failed.length)}${held}` : `Synchron${held}`
     case 'offline': return 'Offline – wartet auf Verbindung'
     case 'error': return 'Sync-Fehler'

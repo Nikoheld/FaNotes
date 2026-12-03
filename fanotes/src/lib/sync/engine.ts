@@ -43,11 +43,11 @@ import { judgeStoryShrink, mergeStoryFile, storyRoleOf } from '../../writing/syn
 import { mergeNoteStrict, sameTextIgnoringLineEndings } from './autoMerge'
 import { canonicalMetaBytes, mergeMetaJson, metaLocalWins, metaSyncPolicy, type MetaMergeTie, type MetaSyncPolicy } from './metaMerge'
 import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, parseConflictCopyPath, type ConflictGroup, type ConflictKeep } from './conflicts'
-import { SyncApi, SyncApiError, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession } from './api'
+import { DEFAULT_UPLOAD_LIMITS, SyncApi, SyncApiError, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession, type SyncUploadLimits } from './api'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
 import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
-  isValidKdf, newKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
+  isValidKdf, newKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
 } from './crypto'
 
 export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
@@ -66,7 +66,7 @@ export type SyncPublicState = {
   vaultId: string | null
   lastSyncAt: string | null
   error: string | null
-  progress: { phase: 'pull' | 'scan' | 'push'; done: number; total: number } | null
+  progress: { phase: 'pull' | 'scan' | 'push'; done: number; total: number; /** A chunked upload under way: ciphertext bytes on the server of all of its bytes. */ bytes?: { done: number; total: number } } | null
   /** While `status` is 'paused' (the server throttles): when the sync goes on by itself, as epoch milliseconds. Otherwise null. */
   pausedUntil: number | null
   pendingLocal: number
@@ -91,8 +91,25 @@ export type SyncPublicState = {
 type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
+/**
+ * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
+ * `plainSha256`) is encrypted with it again, which gives exactly the bytes the server already holds.
+ */
+type PendingUpload = { path: string; fileId: string; uploadId: string; size: number; sha256: string; baseRevision: number; plainSha256: string; iv: string; createdAt: string }
+
+/** The local file changed while its chunked upload ran: the upload is dropped and the next cycle sends the new version. */
+class UploadSuperseded extends Error {
+  constructor(path: string) { super(`„${path}“ wurde während des Hochladens geändert.`) }
+}
+
+/** The smallest chunk tried after a proxy refused a larger one. */
+const MIN_CHUNK_BYTES = 1024 * 1024
+/** How often a chunk or `complete` is sent again after its answer was lost (network error, timeout). */
+const CHUNK_RETRIES = 3
+const CHUNK_RETRY_DELAY_MS = 250
+
 type RemoteOutcome = { result: 'written' | 'removed' | 'conflict' | 'skipped' | 'deferred' | 'noop'; path: string | null; unreadable?: true; /** Both sides' edits were merged into the file here; the merge still has to be uploaded. */ merged?: true }
 type Secrets = { v: 1; accountId: string; deviceId: string; token: string; expiresAt: string; email: string; vaultSecret: string; username?: string | null; credential?: SyncCredential }
 /** Device keys stand in for the password of accounts without one. They live in a separate keychain-protected file that survives sign-out. */
@@ -444,6 +461,10 @@ export class SyncEngine {
    * sent again until TOO_LARGE_RETRY_MS has passed: an upload of 100+ MB on every cycle could never succeed.
    */
   private tooLarge: { bytes: number; reason: string; at: number } | null = null
+  /** `GET /limits`, read at most once an hour (every 5 minutes while the fallbacks are in use). */
+  private uploadLimitsCache: { limits: SyncUploadLimits; until: number } | null = null
+  /** File ids with a chunked upload running here: at most one upload per file. */
+  private uploadingFiles = new Set<string>()
   /** Remote names this Windows device cannot store: recorded once, shown in the failure list, never retried. */
   private unsupportedNames = new Map<string, string>()
   private timer: number | null = null
@@ -728,6 +749,7 @@ export class SyncEngine {
       write: (path, bytes, mtimeMs) => host.write(path, bytes, mtimeMs, id()),
       remove: (path) => host.remove(path, id()),
       ...(host.unavailable ? { unavailable: () => host.unavailable!(id()) } : {}),
+      ...(host.stat ? { stat: (path: string) => host.stat!(path, id()) } : {}),
     }
     this.options = options
     this.api.clientHeader = () => (options.fanoteEnabled?.() ? this.capabilityHeader() : null)
@@ -758,6 +780,214 @@ export class SyncEngine {
   }
 
   /** The per-file limit for plain bytes: what the server said (GET /account) less the encryption overhead, else 100 MiB. */
+  /** The server's upload limits (`GET /limits`); the documented fallbacks when it cannot be read. */
+  private async uploadLimits(): Promise<SyncUploadLimits> {
+    const now = Date.now()
+    if (this.uploadLimitsCache && now < this.uploadLimitsCache.until) return this.uploadLimitsCache.limits
+    try {
+      const limits = await this.api.uploadLimits()
+      this.uploadLimitsCache = { limits, until: now + 60 * 60_000 }
+      return limits
+    } catch (error) {
+      if (error instanceof SyncApiError && error.aborted) throw error
+      this.uploadLimitsCache = { limits: DEFAULT_UPLOAD_LIMITS, until: now + 5 * 60_000 }
+      return DEFAULT_UPLOAD_LIMITS
+    }
+  }
+
+  /**
+   * Encrypts a file for upload. When a chunked upload of exactly this plaintext against this base is still open, its
+   * nonce is used again, so the ciphertext is the one the server already holds and the upload resumes. A different
+   * plaintext always gets a fresh nonce (reusing it would break AES-GCM).
+   */
+  private async encryptForUpload(path: string, fileId: string, baseRevision: number, plain: Uint8Array, plainSha256: string) {
+    if (!this.keys) throw new Error('Nicht angemeldet.')
+    const pending = this.state?.uploads?.[path]
+    if (pending && pending.fileId === fileId && pending.baseRevision === baseRevision && pending.plainSha256 === plainSha256 && /^[0-9a-f]{24}$/u.test(pending.iv)) {
+      const iv = new Uint8Array(pending.iv.match(/../gu)!.map((pair) => parseInt(pair, 16)))
+      return encryptBytes(this.keys, fileId, plain, iv)
+    }
+    return encryptBytes(this.keys, fileId, plain)
+  }
+
+  /** Forgets a chunked upload and asks the server to drop it. A failed DELETE is harmless: the server expires it. */
+  private async dropPendingUpload(path: string, abort = true) {
+    const pending = this.state?.uploads?.[path]
+    if (!pending || !this.state) return
+    delete this.state.uploads![path]
+    if (!Object.keys(this.state.uploads!).length) delete this.state.uploads
+    if (abort && this.session) await this.api.abortUpload(this.session, pending.fileId, pending.uploadId).catch(() => undefined)
+    await this.persistState().catch(() => undefined)
+  }
+
+  /**
+   * Sends one encrypted file: a plain PUT, or the chunked upload for bodies above `minBytes` (and whenever a proxy
+   * refuses the PUT as too large). Resolves to the new revision; refusals are thrown as the same `SyncApiError`s a
+   * PUT gives (409 stale / guard with the entry), so the callers settle both the same way.
+   */
+  private async sendBlob(path: string, fileId: string, baseRevision: number, meta: string, blobSha256: string, blob: Uint8Array, flags: { blank?: boolean; clear?: boolean }, plainSha256: string, watch?: { size: number; mtimeMs: number }): Promise<number> {
+    if (!this.session) throw new Error('Nicht angemeldet.')
+    const pending = this.state?.uploads?.[path]
+    // An open upload of other bytes (the file changed, or the base moved): drop it before anything else is sent.
+    if (pending && !(pending.fileId === fileId && pending.sha256 === blobSha256 && pending.size === blob.byteLength && pending.baseRevision === baseRevision)) await this.dropPendingUpload(path)
+    const limits = await this.uploadLimits()
+    if (blob.byteLength > limits.minChunkedBytes || this.state?.uploads?.[path]) return this.uploadChunked(path, fileId, baseRevision, meta, blobSha256, blob, flags, plainSha256, watch)
+    try {
+      return await this.api.upload(this.session, fileId, baseRevision, meta, blobSha256, blob, flags)
+    } catch (error) {
+      // A proxy in front of the server refused the body (HTML 413): too large for one request, not for the sync.
+      if (error instanceof SyncApiError && error.tooLarge && error.proxied) {
+        this.log('info', `„${path}“ ist zu groß für eine einzelne Anfrage und wird in Teilen hochgeladen.`)
+        return this.uploadChunked(path, fileId, baseRevision, meta, blobSha256, blob, flags, plainSha256, watch)
+      }
+      throw error
+    }
+  }
+
+  private async uploadChunked(path: string, fileId: string, baseRevision: number, meta: string, blobSha256: string, blob: Uint8Array, flags: { blank?: boolean; clear?: boolean }, plainSha256: string, watch?: { size: number; mtimeMs: number }): Promise<number> {
+    if (this.uploadingFiles.has(fileId)) throw new Error(`„${path}“ wird schon hochgeladen.`)
+    this.uploadingFiles.add(fileId)
+    try {
+      return await this.runChunkedUpload(path, fileId, baseRevision, meta, blobSha256, blob, flags, plainSha256, watch)
+    } finally {
+      this.uploadingFiles.delete(fileId)
+      const progress = this.snapshot.progress
+      if (progress?.bytes) this.setState({ progress: { phase: progress.phase, done: progress.done, total: progress.total } })
+    }
+  }
+
+  /** True while the local file still has the size and time it had when it was read (hosts without `stat`: always). */
+  private async stillUnchanged(path: string, watch?: { size: number; mtimeMs: number }) {
+    if (!watch || !this.host?.stat) return true
+    const now = await this.host.stat(path).catch(() => undefined)
+    if (now === undefined) return true
+    return Boolean(now) && now!.size === watch.size && now!.mtimeMs === watch.mtimeMs
+  }
+
+  /** FANOTE-CHUNKED-UPLOAD: create (or resume), sequential chunks with their SHA-256, then complete. */
+  private async runChunkedUpload(path: string, fileId: string, baseRevision: number, meta: string, blobSha256: string, blob: Uint8Array, flags: { blank?: boolean; clear?: boolean }, plainSha256: string, watch?: { size: number; mtimeMs: number }): Promise<number> {
+    const session = this.session
+    if (!session || !this.state) throw new Error('Nicht angemeldet.')
+    const limits = await this.uploadLimits()
+    const size = blob.byteLength
+    let chunkBytes = Math.max(1, Math.min(limits.chunkBytes, limits.maxChunkBytes))
+    let offset = 0
+    let upload: PendingUpload | null = this.state.uploads?.[path] ?? null
+    let restarts = 0
+    let retries = 0
+    const start = async () => {
+      if (upload) await this.dropPendingUpload(path)
+      const created = await this.api.createUpload(session, fileId, baseRevision, meta, blobSha256, size, flags)
+      upload = { path, fileId, uploadId: created.uploadId, size, sha256: blobSha256, baseRevision, plainSha256, iv: toHex(blob.subarray(0, 12)), createdAt: new Date(this.options?.now?.() ?? Date.now()).toISOString() }
+      ;(this.state!.uploads ??= {})[path] = upload
+      // Saved before the first chunk: a stop or a crash from here on resumes this upload instead of starting over.
+      await this.persistState()
+      offset = Number.isInteger(created.offset) && created.offset >= 0 && created.offset <= size ? created.offset : 0
+      if (typeof created.chunkBytes === 'number' && created.chunkBytes > 0) chunkBytes = Math.min(chunkBytes, created.chunkBytes, created.maxChunkBytes ?? created.chunkBytes)
+    }
+    if (upload) {
+      try {
+        const status = await this.api.uploadStatus(session, fileId, upload.uploadId)
+        if (status.size !== size || !Number.isInteger(status.offset) || status.offset < 0 || status.offset > size) throw new SyncApiError(404, 'Der Upload passt nicht mehr zur Datei.')
+        offset = status.offset
+        this.log('info', `„${path}“: der unterbrochene Upload geht bei ${Math.round((offset / size) * 100)} % weiter.`)
+      } catch (error) {
+        if (!(error instanceof SyncApiError && error.notFound)) throw error
+        await start()
+      }
+    } else {
+      await start()
+    }
+    const pause = (attempt: number) => new Promise((resolve) => setTimeout(resolve, CHUNK_RETRY_DELAY_MS * attempt))
+    const maxSteps = Math.ceil(size / MIN_CHUNK_BYTES) * 3 + 30
+    for (let step = 0; step < maxSteps; step += 1) {
+      this.checkStop()
+      if (!(await this.stillUnchanged(path, watch))) {
+        await this.dropPendingUpload(path)
+        throw new UploadSuperseded(path)
+      }
+      const current = upload as PendingUpload | null
+      if (!current) throw new Error('Der Upload ging verloren.')
+      const progress = this.snapshot.progress
+      this.setState({ progress: { phase: progress?.phase ?? 'push', done: progress?.done ?? 0, total: progress?.total ?? 1, bytes: { done: offset, total: size } } })
+      if (offset >= size) {
+        try {
+          const revision = await this.api.completeUpload(session, fileId, current.uploadId, baseRevision, meta, blobSha256, flags)
+          await this.dropPendingUpload(path, false)
+          return revision
+        } catch (error) {
+          if (!(error instanceof SyncApiError) || error.aborted) throw error
+          if (error.conflict && error.reason === 'incomplete' && error.offset !== null && error.offset < size) {
+            offset = error.offset
+            continue
+          }
+          // The answer to an earlier complete was lost and these bytes are the live note now: adopt its revision.
+          if (error.conflict && error.entry && error.entry.id === fileId && !error.entry.deleted && error.entry.sha256 === blobSha256 && error.entry.size === size) {
+            await this.dropPendingUpload(path, false)
+            return error.entry.revision
+          }
+          if (error.offline && retries < CHUNK_RETRIES) {
+            // No answer: complete is repeated (never the upload). The server answers 200, or 409 with this entry.
+            retries += 1
+            await pause(retries)
+            continue
+          }
+          if ((error.status === 400 || error.notFound) && restarts < 1) {
+            // The stored bytes do not match (400) or the upload is gone (404): start once more from the beginning.
+            restarts += 1
+            await start()
+            continue
+          }
+          // stale / guard / quota: settled by the caller like a PUT. The upload is of no use any more (a guard
+          // already removed it). Offline, 426, 429 and 5xx keep it, so the next cycle resumes.
+          if (error.conflict || error.status === 507 || error.tooLarge) await this.dropPendingUpload(path)
+          throw error
+        }
+      }
+      const end = Math.min(size, offset + chunkBytes)
+      const chunk = blob.subarray(offset, end)
+      try {
+        const next = await this.api.sendChunk(session, fileId, current.uploadId, offset, chunk, await sha256Hex(chunk))
+        if (next < offset || next > size) throw new SyncApiError(409, 'Der Upload setzt an der falschen Stelle fort.', null, 'offset')
+        offset = next
+        retries = 0
+      } catch (error) {
+        if (!(error instanceof SyncApiError) || error.aborted) throw error
+        if (error.conflict && error.reason === 'offset') {
+          // The server holds another number of bytes (an answer or a chunk was lost): go on from its offset.
+          const known = error.offset ?? (await this.api.uploadStatus(session, fileId, current.uploadId)).offset
+          if (Number.isInteger(known) && known >= 0 && known <= size) {
+            offset = known
+            continue
+          }
+        }
+        if (error.status === 400 && error.reason === 'chunk-hash' && retries < CHUNK_RETRIES) {
+          // Damaged on the way: nothing was stored, the same chunk goes again.
+          retries += 1
+          continue
+        }
+        if (error.notFound && restarts < 2) {
+          // Expired or removed on the server: a new upload.
+          restarts += 1
+          await start()
+          continue
+        }
+        if (error.tooLarge && chunkBytes > MIN_CHUNK_BYTES) {
+          chunkBytes = Math.max(MIN_CHUNK_BYTES, Math.floor(chunkBytes / 2))
+          continue
+        }
+        if (error.offline && retries < CHUNK_RETRIES) {
+          // The answer was lost (or never came): the same chunk again. Bytes already stored are answered with 200.
+          retries += 1
+          await pause(retries)
+          continue
+        }
+        throw error
+      }
+    }
+    throw new Error(`Der Upload von „${path}“ kam nicht voran.`)
+  }
+
   /** Records a 413 for an upload of `bytes` (ciphertext) and returns the reason shown for the files it holds back. */
   private noteTooLarge(bytes: number, error: SyncApiError) {
     const reason = error.proxied ? UPLOAD_TOO_LARGE_MESSAGE : error.message
@@ -2190,6 +2420,8 @@ export class SyncEngine {
       else if (entry.ctimeMs) ctimes[entry.path] ??= entry.ctimeMs
     }
     for (const path of Object.keys(ctimes)) if (!present.has(path)) delete ctimes[path]
+    // A chunked upload of a file that is gone here (deleted, renamed, no longer synced) is dropped on the server.
+    for (const path of Object.keys(this.state.uploads ?? {})) if (!present.has(path) || !this.acceptsPath(path)) await this.dropPendingUpload(path)
     // A file in a linked folder that is offline is not missing: it is neither restored (that would write a second
     // copy beside the drive) nor deleted.
     const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !present.has(path) && !this.pathBusy(path) && !this.offlineFolderOf(path))
@@ -2447,16 +2679,16 @@ export class SyncEngine {
     const waiting = this.newerRemoteWaiting(id, base?.revision ?? 0)
     if (waiting) return this.holdUpload(entry.path, waiting)
     const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: bytes.byteLength, sha256 })
-    const blob = await encryptBytes(this.keys, id, bytes)
-    const blobSha256 = await sha256Hex(blob)
     let baseRevision = base?.revision ?? 0
+    const blob = await this.encryptForUpload(entry.path, id, baseRevision, bytes, sha256)
+    const blobSha256 = await sha256Hex(blob)
     // A 409 is resolved here from the entry the server sends back. Waiting for
     // the next pull is not enough: that entry can be older than the pull cursor
     // (a tombstone from weeks ago, a change that was skipped), and then the same
     // upload would be refused on every cycle and the note would never sync.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const revision = await this.api.upload(this.session, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear })
+        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
         this.cleared.delete(entry.path)
         this.rememberStoryBase(entry.path, revision, bytes)
         this.keepBase(entry.path, id, revision, sha256, { blob, archive: bytes })
@@ -2472,6 +2704,11 @@ export class SyncEngine {
         }
         return 'uploaded'
       } catch (error) {
+        if (error instanceof UploadSuperseded) {
+          // Not lost: the new version is on disk and goes up in the next cycle.
+          this.log('info', error.message)
+          return 'skipped'
+        }
         if (!(error instanceof SyncApiError && error.conflict)) {
           if (error instanceof SyncApiError && error.tooLarge) {
             // Too large for the server or for the proxy in front of it. The local file is kept as it is, and files
@@ -3066,8 +3303,8 @@ export class SyncEngine {
     const base = this.state.files[path]
     const id = base?.id ?? await fileIdFor(this.keys, path)
     const meta = await encryptMeta(this.keys, id, { path, mtimeMs, size: bytes.byteLength, sha256 })
-    const blob = await encryptBytes(this.keys, id, bytes)
-    const revision = await this.api.upload(this.session, id, base?.revision ?? 0, meta, await sha256Hex(blob), blob, { blank: kind === 'blank', clear: true })
+    const blob = await this.encryptForUpload(path, id, base?.revision ?? 0, bytes, sha256)
+    const revision = await this.sendBlob(path, id, base?.revision ?? 0, meta, await sha256Hex(blob), blob, { blank: kind === 'blank', clear: true }, sha256)
     this.state.files[path] = {
       id,
       revision,
