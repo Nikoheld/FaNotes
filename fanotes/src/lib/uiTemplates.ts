@@ -23,6 +23,8 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['Keine neuen Trainingsbeispiele gespeichert; vorhandene Duplikate wurden ausgelassen. {c1}', 'No new training examples saved; existing duplicates were skipped. {c1}'],
   ['„{p1}“ eingefügt.', '“{p1}” inserted.'],
   ['{n1} Seiten eingefügt.', '{n1} pages inserted.'],
+  ['„{p1}“ aus dieser Notiz entfernen? Danach kannst du es rückgängig machen.', 'Remove “{p1}” from this note? You can undo it afterwards.'],
+  ['„{p1}“ aus dieser Notiz entfernen? Darauf stehen {n2} Textfelder und Markierungen. Danach kannst du es rückgängig machen.', 'Remove “{p1}” from this note? It holds {n2} text boxes and marks. You can undo it afterwards.'],
   ['{n1} Seiten am Ende angehängt.', '{n1} pages added at the end.'],
   ['{n1} von {n2} Seiten', '{n1} of {n2} pages'],
   ['{n1} von {n2} Seiten ({p3})', '{n1} of {n2} pages ({p3})'],

@@ -7445,10 +7445,13 @@ export default function App({ startupBootstrap }: AppProps) {
       return
     }
     if (document?.kind === 'pdf') {
-      // Inserted PDF pages: nothing is lost when they are taken out (the files wait until the undo toast is gone), but what
-      // the user wrote on them is worth one question first.
+      // Inserted PDF pages: asked first (a stray pen tap must not take a whole PDF away), then undoable: the files stay until
+      // the undo toast is gone.
       const written = document.textBoxes.length + (document.highlights?.length ?? 0)
-      if (written > 0 && !await requestConfirm(`„${label}“ aus dieser Notiz entfernen? ${written} Textfelder und Markierungen darauf gehen mit.`, { title: 'PDF-Seiten entfernen' })) return
+      const question = written > 0
+        ? `„${label}“ aus dieser Notiz entfernen? Darauf stehen ${written} Textfelder und Markierungen. Danach kannst du es rückgängig machen.`
+        : `„${label}“ aus dieser Notiz entfernen? Danach kannst du es rückgängig machen.`
+      if (!await requestConfirm(question, { title: 'PDF-Seiten entfernen' })) return
       await removeSheetImageWithUndo(document, 'PDF-Seiten entfernt')
       return
     }

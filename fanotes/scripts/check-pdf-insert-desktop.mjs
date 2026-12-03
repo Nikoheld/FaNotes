@@ -182,6 +182,7 @@ try {
   await page.mouse.move(400, 300)
   await page.locator('.worksheet-layer.is-document').first().hover()
   await page.locator('.sheet-doc-bar button').first().click()
+  await page.locator('[role="alertdialog"] .danger-button').click()
   await until(() => page.locator('.worksheet-pdf-page').count().then((n) => n === 0), 'pages removed')
   ok('removing the pages leaves the attachment for the undo window', fs.existsSync(path.join(worksheetDir, `${allId}.pdf`)))
   await clickToast(page, 'Rückgängig')
@@ -192,6 +193,7 @@ try {
   ok('undo of the removal brings the pages and the marker back', markerIds(noteText('Umbenannt.md')).join() === allId || await until(() => markerIds(noteText('Umbenannt.md')).join() === allId, 'marker back', 10_000).catch(() => false))
   await page.locator('.worksheet-layer.is-document').first().hover()
   await page.locator('.sheet-doc-bar button').first().click()
+  await page.locator('[role="alertdialog"] .danger-button').click()
   await until(() => sheetIds().length === 0, 'attachment deleted after the undo window', 30_000)
   ok('without undo the attachment is deleted', !fs.existsSync(path.join(worksheetDir, `${allId}.pdf`)))
 
