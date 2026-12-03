@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import fsp from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -681,6 +681,175 @@ await test('medium: a moved or renamed vault recovers the working copies left un
   assert.equal(await archive.readText('note.md'), 'ungepackt vor dem Verschieben')
   assert.equal(await archive.readText('note.famd'), 'ink')
   after.stop()
+})
+
+// ---- Re-review of #1692 -------------------------------------------------------------------------------------------
+await test('N1: an edit saved while a pulled archive is being extracted is kept and merged, never deleted', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Waehrend.fanote')
+  await makeArchive(file, { entries: { 'note.md': utf8('text'), 'note.famd': utf8('ink-1') } })
+  const sessions = manager(work)
+  const session = await sessions.open(file)
+  await makeArchive(file, { entries: { 'note.md': utf8('text von Gerät B'), 'note.famd': utf8('ink-1') } })
+  // The editor saves ink while the reload extracts the pulled archive (the second archive read is the extraction).
+  const realRead = store.readFanoteFile
+  let reads = 0
+  store.readFanoteFile = async (...args) => {
+    const result = await realRead(...args)
+    reads += 1
+    if (reads === 2) writeFileSync(path.join(session.entriesDir, 'note.famd'), 'ink-2 lokal, während des Ladens')
+    return result
+  }
+  let action
+  try {
+    action = await sessions.archiveChanged(file)
+  } finally {
+    store.readFanoteFile = realRead
+  }
+  assert.equal(action.action, 'pending')
+  const live = sessions.get(file)
+  assert.equal(text(await fsp.readFile(sessions.entryPath(live, 'note.famd'))), 'ink-2 lokal, während des Ladens')
+  assert.equal(live.dirty, true)
+  await sessions.pack(file)
+  const archive = await readArchive(file)
+  assert.equal(await archive.readText('note.md'), 'text von Gerät B')
+  assert.equal(await archive.readText('note.famd'), 'ink-2 lokal, während des Ladens')
+  assert.deepEqual((await fsp.readdir(vault)).filter((name) => name.includes('Konflikt')), [])
+  sessions.stop()
+})
+
+await test('M5: a reload that fails after a conflict copy does not write another copy at every pack', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Belegt.fanote')
+  await makeArchive(file, { entries: { 'note.md': utf8('basis') } })
+  const sessions = manager(work)
+  const session = await sessions.open(file)
+  await fsp.writeFile(sessions.entryPath(session, 'note.md'), 'lokal')
+  await sessions.markEdited(file)
+  await makeArchive(file, { entries: { 'note.md': utf8('remote') } })
+  const conflictCopies = async () => (await fsp.readdir(vault)).filter((name) => name.includes('Konflikt'))
+  await withFsFaults({
+    mkdir: (real) => async (target, options) => {
+      if (String(target).startsWith(work) && String(target).endsWith(`${path.sep}entries`)) throw busy('EBUSY')
+      return real(target, options)
+    },
+  }, async () => {
+    for (let round = 0; round < 4; round += 1) await sessions.pack(file).catch(() => null)
+  })
+  assert.equal((await conflictCopies()).length, 1, 'one conflict copy')
+  assert.equal(await (await readArchive(path.join(vault, (await conflictCopies())[0]))).readText('note.md'), 'lokal')
+  assert.equal(await (await readArchive(file)).readText('note.md'), 'remote')
+  // Once the folder is free, the next pack reloads; still one copy.
+  await sessions.pack(file)
+  assert.equal((await conflictCopies()).length, 1)
+  assert.equal(text(await fsp.readFile(sessions.entryPath(sessions.get(file), 'note.md'))), 'remote')
+  assert.equal(sessions.get(file).dirty, false)
+  sessions.stop()
+})
+
+await test('M1: the working copies of a vault that is only offline (USB stick) never go to a copy of that vault', async () => {
+  const { vault, work } = await fresh()
+  const stick = path.join(path.dirname(vault), 'stick')
+  const notes = path.join(stick, 'Notizen')
+  const file = path.join(notes, 'Zelle.fanote')
+  await fsp.mkdir(notes, { recursive: true })
+  await makeArchive(file, { entries: { 'note.md': utf8('alt') } })
+  const resolveIn = (root) => async (relative) => ({ root, target: path.join(root, ...relative.split('/')), relativePath: relative })
+  const before = new FanoteVault({ userDataDir: work, appVersion: 'test', timings: { tickMs: 1_000_000 } })
+  const mapped = await before.resolve('Zelle.md', resolveIn(notes))
+  await fsp.writeFile(mapped.target, 'auf dem Stick, ungepackt')
+  before.stop()
+  // A copy of the vault on the computer, and the stick is unplugged (its mount folder is gone).
+  const copy = path.join(path.dirname(vault), 'kopie', 'Notizen')
+  await fsp.mkdir(copy, { recursive: true })
+  await fsp.copyFile(file, path.join(copy, 'Zelle.fanote'))
+  const copyBytes = await fsp.readFile(path.join(copy, 'Zelle.fanote'))
+  const unplugged = path.join(path.dirname(vault), 'stick-ausgesteckt')
+  await fsp.rename(stick, unplugged)
+  const after = new FanoteVault({ userDataDir: work, appVersion: 'test', timings: { tickMs: 1_000_000 } })
+  await after.recover(copy)
+  assert.deepEqual(await fsp.readFile(path.join(copy, 'Zelle.fanote')), copyBytes, 'the copy is untouched')
+  // The stick comes back: its vault recovers the edit.
+  await fsp.rename(unplugged, stick)
+  await after.recover(notes)
+  assert.equal(await (await readArchive(file)).readText('note.md'), 'auf dem Stick, ungepackt')
+  after.stop()
+})
+
+await test('M2: release() before a rename finds the note under another spelling of its path (case-insensitive)', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Bio', 'Zelle.fanote')
+  await fsp.mkdir(path.dirname(file), { recursive: true })
+  await makeArchive(file, { entries: { 'note.md': utf8('# Zelle\n'), 'pictures/ws1.json': utf8('{}') } })
+  const mount = new FanoteVault({ userDataDir: work, appVersion: 'test', caseInsensitive: true, timings: { tickMs: 1_000_000 } })
+  const mapped = await mount.resolve('Bio/Zelle.md', async (relative) => ({ root: vault, target: path.join(vault, ...relative.split('/')), relativePath: relative }))
+  await mount.guardWrite(mapped.target, () => fsp.writeFile(mapped.target, '# Zelle\n\nvor dem Umbenennen\n'))
+  await mount.release(vault, path.join(vault, 'BIO'))
+  assert.equal(mount.sessions(vault).list().length, 0, 'the session was flushed and forgotten')
+  assert.equal(await (await readArchive(file)).readText('note.md'), '# Zelle\n\nvor dem Umbenennen\n')
+  assert.equal(mount.worksheetOwners.get(mount.rootKey(vault))?.has('ws1') ?? false, false, 'its worksheets are forgotten too')
+  mount.stop()
+})
+
+await test('L1: moving the working copies of a moved vault is crash-safe (a failure at either step loses nothing)', async () => {
+  for (const failing of ['record', 'folder']) {
+    const { vault, work } = await fresh()
+    const file = path.join(vault, 'Zelle.fanote')
+    await makeArchive(file, { entries: { 'note.md': utf8('alt') } })
+    const before = new FanoteVault({ userDataDir: work, appVersion: 'test', timings: { tickMs: 1_000_000 } })
+    const mapped = await before.resolve('Zelle.md', async (relative) => ({ root: vault, target: path.join(vault, ...relative.split('/')), relativePath: relative }))
+    await fsp.writeFile(mapped.target, `ungepackt (${failing})`)
+    const oldDirectory = before.sessions(vault).sessionDir(file)
+    before.stop()
+    const moved = `${vault}-neu`
+    await fsp.rename(vault, moved)
+    let tripped = false
+    await withFsFaults({
+      rename: (real) => async (from, to) => {
+        const hit = failing === 'record'
+          ? path.basename(String(to)) === 'session.json' && path.basename(String(from)).startsWith('.fanotes-')
+          : path.resolve(String(from)) === oldDirectory
+        if (hit && !tripped) {
+          tripped = true
+          throw Object.assign(new Error('EIO: the app was killed here (injected)'), { code: 'EIO' })
+        }
+        return real(from, to)
+      },
+    }, async () => {
+      const crashed = new FanoteVault({ userDataDir: work, appVersion: 'test', timings: { tickMs: 1_000_000 } })
+      await crashed.recover(moved).catch(() => null)
+      crashed.stop()
+    })
+    assert.ok(tripped, `the ${failing} step failed`)
+    const next = new FanoteVault({ userDataDir: work, appVersion: 'test', timings: { tickMs: 1_000_000 } })
+    await next.recover(moved)
+    assert.equal(await (await readArchive(path.join(moved, 'Zelle.fanote'))).readText('note.md'), `ungepackt (${failing})`)
+    next.stop()
+  }
+})
+
+await test('L2: open() never returns the recovered working copy of another file whose name folds to the same key', async () => {
+  const { vault, work } = await fresh()
+  const kelvin = path.join(vault, 'Kelvin.fanote')
+  const plain = path.join(vault, 'kelvin.fanote')
+  await makeArchive(kelvin, { entries: { 'note.md': utf8('Kelvin-Zeichen') } })
+  await makeArchive(plain, { entries: { 'note.md': utf8('kleines k') } })
+  const first = manager(work, { caseInsensitive: true })
+  const session = await first.open(kelvin)
+  await fsp.writeFile(first.entryPath(session, 'note.md'), 'Kelvin-Zeichen, ungepackt')
+  first.stop()
+  const second = manager(work, { caseInsensitive: true })
+  const realWrite = store.writeFanoteFile
+  store.writeFanoteFile = async () => { throw Object.assign(new Error('ENOSPC (injected)'), { code: 'ENOSPC' }) }
+  try {
+    await assert.rejects(second.open(plain), (error) => error.code === 'fanote-path-ambiguous')
+  } finally {
+    store.writeFanoteFile = realWrite
+  }
+  const own = await second.open(kelvin)
+  assert.equal(text(await fsp.readFile(second.entryPath(own, 'note.md'))), 'Kelvin-Zeichen, ungepackt')
+  assert.equal(await (await readArchive(plain)).readText('note.md'), 'kleines k')
+  second.stop()
 })
 
 if (process.argv.includes('--big')) {

@@ -152,9 +152,13 @@ class FanoteVault {
    * Working copies are kept per vault path. When a vault folder is moved or renamed (or an older version keyed it
    * without case folding), its unpacked edits would sit in a work folder nobody recovers. Each other vault work
    * folder is checked: the vault root of a working copy is the ancestor of its archive path whose key names the
-   * folder. If that root is this vault (another key spelling) or no longer exists, and this vault holds the same
+   * folder. If that root is this vault (another key spelling) or was moved away, and this vault holds the same
    * archive at the same relative path (same manifest `created`), the working copy moves here and is recovered like
    * any other; the three-way merge (or a conflict copy) takes care of later changes. Nothing is deleted.
+   * A root that may only be offline (its parent folder is gone too, or it is a drive root: a USB stick, a network
+   * drive) is left alone, so a copy of that vault never takes its edits; they are recovered when it is back.
+   * The move is crash-safe: session.json first names the new path (and `movedFrom`), then the folder is renamed;
+   * a run after a crash in between finds the old root through `movedFrom`.
    */
   async adoptMovedWorkingCopies(root) {
     const rootPath = path.resolve(root)
@@ -178,11 +182,23 @@ class FanoteVault {
           continue
         }
         if (typeof record?.archivePath !== 'string' || !path.isAbsolute(record.archivePath)) continue
-        const oldRoot = rootOfWorkFolder(record.archivePath, vaultName)
+        let original = record.archivePath
+        let oldRoot = rootOfWorkFolder(original, vaultName)
+        if (!oldRoot && typeof record.movedFrom === 'string' && path.isAbsolute(record.movedFrom)) {
+          original = record.movedFrom
+          oldRoot = rootOfWorkFolder(original, vaultName)
+        }
         if (!oldRoot) continue
         const sameVault = canonicalPath(oldRoot, caseInsensitive) === key
-        if (!sameVault && await exists(oldRoot)) continue
-        const relative = path.relative(oldRoot, record.archivePath)
+        if (!sameVault) {
+          if (await exists(oldRoot)) continue
+          const parent = path.dirname(oldRoot)
+          if (parent === oldRoot || !(await exists(parent))) {
+            this.options.log?.('fanote: working copy of a vault that may be offline kept', { directory })
+            continue
+          }
+        }
+        const relative = path.relative(oldRoot, original)
         if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue
         const archivePath = path.join(rootPath, relative)
         if (!sameVault) {
@@ -196,8 +212,8 @@ class FanoteVault {
           continue
         }
         await fsp.mkdir(own, { recursive: true, mode: 0o700 })
+        if (record.archivePath !== archivePath) await writeJsonAtomic(path.join(directory, 'session.json'), { ...record, archivePath, movedFrom: original })
         await renameWithRetry(directory, target)
-        await writeJsonAtomic(path.join(target, 'session.json'), { ...record, archivePath, movedFrom: record.archivePath })
         results.push({ directory: target, action: 'moved', movedFrom: directory })
       }
     }
@@ -286,11 +302,16 @@ class FanoteVault {
   async release(root, absolutePath) {
     const sessions = this.byRoot.get(this.rootKey(root))
     if (!sessions) return
-    const resolved = path.resolve(absolutePath)
+    // Compared by key: on a case-insensitive file system another spelling of the same path is the same note.
+    const released = sessions.keyOf(absolutePath)
+    const affected = (archivePath) => {
+      const candidate = sessions.keyOf(archivePath)
+      return candidate === released || isInside(released, candidate)
+    }
     const owners = this.worksheetOwners.get(this.rootKey(root))
-    if (owners) for (const [id, archivePath] of owners) if (archivePath === resolved || isInside(resolved, archivePath)) owners.delete(id)
+    if (owners) for (const [id, archivePath] of owners) if (affected(archivePath)) owners.delete(id)
     for (const session of sessions.list()) {
-      if (session.archivePath !== resolved && !isInside(resolved, session.archivePath)) continue
+      if (!affected(session.archivePath)) continue
       await sessions.flush(session.archivePath, 'structure')
       await sessions.forget(session.archivePath)
     }

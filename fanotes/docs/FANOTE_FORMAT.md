@@ -484,7 +484,9 @@ appears only in archives from a platform that has never been able to render one.
   session directory; a replaced or closed copy is renamed to `<work>/.trash/` and deleted there, with retries for
   Windows `EBUSY`/`EPERM`. If that rename fails, `session.json` is renamed to `session.dropped.json` before anything
   is deleted. A half-deleted copy therefore never has a `session.json` and is never packed (a pack refuses a working
-  copy without one). Both folders are swept at the next start. A leftover that cannot be recovered (unreadable
+  copy without one). Before the old copy is deleted, its files are compared with the state the reload started
+  from: an edit saved meanwhile puts the old copy back, the session becomes dirty and the next pack merges. Both
+  folders are swept at the next start. A leftover that cannot be recovered (unreadable
   `session.json`) is moved to `<work>/kept/` when its note opens, never deleted.
 - **Path mapping** (`electron/fanote-mount.cjs`, `resolveVaultPath` in `main.cjs`). Editors keep their IPC
   (`readFile`, `writeFile`, companions, `read/writePdfSidePages`, worksheets, story files…). When no plain file
@@ -575,7 +577,10 @@ Recovery of a directory runs under the archive's lock, so a note opened while th
 it instead of recovering it a second time. Working copies are kept per vault path; when a vault was moved or
 renamed, recovery also looks at the other vault work folders: a working copy whose old vault root no longer exists
 moves to this vault when this vault holds the same archive (same relative path and manifest `created`), and is then
-recovered as above.
+recovered as above. A root that may only be offline (its parent folder is gone too, or it is a drive root) is left
+alone. The move names the new path in session.json before renaming the folder, so a crash in between loses nothing.
+A conflict copy is written once per working-copy state and archive version: when the reload after it fails, later
+packs retry the reload instead of writing more copies.
 
 Sync uses the same rules for two devices that changed the same `.fanote` (sections 8.3 and 8.4).
 

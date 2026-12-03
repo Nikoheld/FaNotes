@@ -322,6 +322,9 @@ class FanoteSessions {
         }
         if (recovered.session) {
           this.start()
+          // The recovered copy may belong to another file whose name folds to the same key (Kelvin sign K and k):
+          // it stays that note's open session, but is not shown for this one.
+          await this.assertSameFile(recovered.session.archivePath, resolved)
           return recovered.session
         }
       }
@@ -410,7 +413,7 @@ class FanoteSessions {
    * working copy it replaces (`replacing`, a clean session reloading) is renamed away first and only deleted after the
    * swap; if the swap fails it is put back. A directory at the session's place is never overwritten otherwise.
    */
-  async extract(archivePath, { readOnlyOk = false, replacing = null } = {}) {
+  async extract(archivePath, { readOnlyOk = false, replacing = null, expectedState = null } = {}) {
     const { archive, sha256: archiveSha256, info: archiveInfo } = await store.readFanoteFile(archivePath)
     if (archive.readOnly && !readOnlyOk) throw Object.assign(new Error('Diese Notiz braucht eine neuere FaNotes-Version.'), { code: 'fanote-read-only' })
     const directory = this.sessionDir(archivePath)
@@ -457,6 +460,7 @@ class FanoteSessions {
         baseEntries,
         fileState: fileStateObject(fileState),
         dirty: false,
+        conflictSaved: null,
         firstDirtyAt: 0,
         lastEditAt: 0,
         lastPackAt: 0,
@@ -470,15 +474,18 @@ class FanoteSessions {
       if (await exists(directory)) {
         if (!replacing || replacing.directory !== directory) throw keptError('a working copy is in the way')
         retired = await this.moveToTrash(directory)
+        // An edit saved while we extracted (after the caller found the copy clean) is never thrown away: the old
+        // copy goes back, the caller marks the session dirty and the next pack merges.
+        const now = await walkFiles(path.join(retired, 'entries'))
+        if (!sameFileState(now, expectedState ?? replacing.fileState)) {
+          await this.putBack(retired, directory)
+          throw Object.assign(new Error('The working copy changed while it was being reloaded.'), { code: 'fanote-working-copy-changed' })
+        }
       }
       try {
         await renameWithRetry(staging, directory)
       } catch (error) {
-        if (retired) {
-          await renameWithRetry(retired, directory).catch((restoreError) => {
-            this.log('fanote: the previous working copy could not be put back', { directory, error: String(restoreError?.message || restoreError) })
-          })
-        }
+        if (retired) await this.putBack(retired, directory)
         throw error
       }
       if (retired) {
@@ -495,6 +502,21 @@ class FanoteSessions {
     }
   }
 
+  /**
+   * Moves a retired working copy back into place. If its place is taken meanwhile, it goes to `kept/` instead of
+   * staying in `.trash/` (which is swept): a working copy that may hold edits is never deleted.
+   */
+  async putBack(retired, directory) {
+    try {
+      await renameWithRetry(retired, directory)
+    } catch (error) {
+      const target = path.join(this.workRoot, KEPT_DIR, `${path.basename(directory)}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`)
+      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 }).catch(() => {})
+      await renameWithRetry(retired, target).catch(() => {})
+      this.log('fanote: the previous working copy could not be put back; kept for inspection', { directory, keptAt: target, error: String(error?.message || error) })
+    }
+  }
+
   async persist(session, directory = session.directory) {
     const record = {
       v: SESSION_VERSION,
@@ -504,6 +526,7 @@ class FanoteSessions {
       manifest: session.manifest,
       fileState: session.fileState,
       dirty: session.dirty,
+      conflictSaved: session.conflictSaved ?? null,
       openedAt: session.openedAt,
       lastEditAt: session.lastEditAt,
       lastPackAt: session.lastPackAt,
@@ -610,8 +633,23 @@ class FanoteSessions {
     if (onDisk && onDisk.sha256 !== session.archiveSha256) {
       const merged = await this.mergeWithDisk(session, entries, onDisk)
       if (merged.conflict) {
-        const conflictPath = await this.writeConflictCopy(session, entries)
-        await this.reloadLocked(session, onDisk)
+        // The same working copy against the same archive is kept once: when the reload after a conflict copy fails
+        // (directory busy), the next packs retry the reload instead of writing a copy each time.
+        const saved = session.conflictSaved
+        let conflictPath
+        if (saved && saved.archiveSha256 === onDisk.sha256 && sameFileState(state, saved.fileState) && await exists(saved.conflictPath)) {
+          conflictPath = saved.conflictPath
+        } else {
+          conflictPath = await this.writeConflictCopy(session, entries)
+          session.conflictSaved = { archiveSha256: onDisk.sha256, fileState: fileStateObject(state), conflictPath }
+          await this.persist(session).catch(() => {})
+        }
+        try {
+          await this.reloadLocked(session, onDisk, state)
+        } catch (error) {
+          this.log('fanote: reload after a conflict copy failed; retried at the next pack', { archivePath, error: String(error?.message || error) })
+          return { written: false, conflictPath, reason: 'conflict', reloadFailed: true }
+        }
         return { written: false, conflictPath, reason: 'conflict' }
       }
       entries = merged.entries
@@ -803,12 +841,13 @@ class FanoteSessions {
    * next to the old one and swapped in; when that fails the old copy stays as it was (or, if it could not be put
    * back, the session is closed and never packed).
    */
-  async reloadLocked(session, onDisk = null) {
+  async reloadLocked(session, onDisk = null, expectedState = null) {
     const current = onDisk || await store.readFanoteFile(session.archivePath)
     let fresh
     try {
-      fresh = await this.extract(session.archivePath, { replacing: session })
+      fresh = await this.extract(session.archivePath, { replacing: session, expectedState })
     } catch (error) {
+      if (error?.code === 'fanote-working-copy-changed') await this.refreshDirty(session).catch(() => {})
       if (!(await exists(path.join(session.directory, RECORD)))) {
         session.broken = true
         if (this.get(session.archivePath) === session) this.sessions.delete(this.keyOf(session.archivePath))
@@ -854,7 +893,12 @@ class FanoteSessions {
         return { action: 'none' }
       }
       if (live.dirty) return { action: 'pending' }
-      await this.reloadLocked(live, onDisk)
+      try {
+        await this.reloadLocked(live, onDisk)
+      } catch (error) {
+        if (error?.code === 'fanote-working-copy-changed') return { action: 'pending' }
+        throw error
+      }
       return { action: 'reloaded' }
     })
   }
@@ -1075,7 +1119,9 @@ class FanoteSessions {
     }
     const archivePath = record.archivePath
     const name = path.basename(directory)
-    if (name !== sessionIdFor(archivePath, this.caseInsensitive) && name !== sessionIdFor(archivePath, false)) {
+    const ownIds = [archivePath, ...(typeof record.movedFrom === 'string' ? [record.movedFrom] : [])]
+      .flatMap((candidate) => [sessionIdFor(candidate, this.caseInsensitive), sessionIdFor(candidate, false)])
+    if (!ownIds.includes(name)) {
       this.log('fanote: working copy does not belong to its archive path; kept', { directory })
       return { action: 'kept-unreadable' }
     }
