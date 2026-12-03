@@ -258,23 +258,21 @@ export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
   return (
             <section className="lm-step ai-provider-step">
               <div className="lm-step-heading"><b>1</b><span><strong>Anbieter wählen</strong><small>Lokal oder Cloud · jederzeit wechselbar</small></span></div>
-              <ul className="ai-provider-list" role="listbox" aria-label="AI-Anbieter">
+              <div className="ai-provider-list" role="listbox" aria-label="AI-Anbieter">
                 {PROVIDERS.map((entry) => {
                   const own = connections[entry.id]
                   const chosen = provider === entry.id
                   const dot = chosen ? status.state : own.model ? 'saved' : 'unknown'
                   const detail = chosen && status.state === 'testing' ? uiText('Prüfe …', 'Checking …') : chosen && status.state === 'error' ? uiText('Fehler', 'Error') : chosen && status.state === 'idle' ? uiText('Kein Modell geladen', 'No model loaded') : own.model ? own.model : entry.kind === 'local' ? uiText('Lokal', 'Local') : 'Cloud'
                   return (
-                    <li key={entry.id}>
-                      <button type="button" role="option" aria-selected={chosen} className={chosen ? 'is-selected' : ''} onClick={() => chooseProvider(entry.id)} title={entry.description}>
+                    <button key={entry.id} type="button" role="option" aria-selected={chosen} className={chosen ? 'is-selected' : ''} onClick={() => chooseProvider(entry.id)} title={entry.description}>
                         <i className={`ai-dot is-${dot}`} aria-hidden="true" />
                         <strong>{entry.title}</strong>
                         <small>{detail}</small>
-                      </button>
-                    </li>
+                    </button>
                   )
                 })}
-              </ul>
+              </div>
               <div className="ai-connection-head"><span>{definition.icon}</span><div><strong>{getUiLanguage() === 'en' ? `Connect ${definition.title}` : `${definition.title} verbinden`}</strong><small>{definition.kind === 'local' ? 'Deine Notiz bleibt im lokalen Netzwerk.' : 'Die Notiz wird zur Verarbeitung an den gewählten Anbieter übertragen.'}</small></div></div>
               {provider === 'grok' && (
                 <>

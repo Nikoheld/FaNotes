@@ -2782,7 +2782,6 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .lm-step-heading strong { font-size: 12px; }
 .lm-step-heading small { margin-top: 2px; color: var(--text-muted); font-size: 12px; }
 .ai-provider-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
-.ai-provider-list li { display: contents; }
 .ai-provider-list button { min-width: 0; min-height: 34px; display: grid; grid-template-columns: 10px auto minmax(0, 1fr); align-items: center; gap: 9px; padding: 0 11px; border: 0; color: var(--text-soft); background: transparent; cursor: pointer; text-align: left; }
 .ai-provider-list button:hover { background: var(--panel-hover); }
 .ai-provider-list button.is-selected { color: var(--text); background: rgba(var(--accent-rgb), .13); }
