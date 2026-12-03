@@ -65,6 +65,25 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
 
     override fun read(path: String): ByteArray? = documents.read(normalize(path))
 
+    override fun openInput(path: String): java.io.InputStream? = documents.openInput(normalize(path))
+
+    /** Random access through the provider's file descriptor (a large `.fanote` is checked by offset), or null. */
+    override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? {
+        val id = documents.documentIdOf(normalize(path)) ?: return null
+        val descriptor = try {
+            context.contentResolver.openFileDescriptor(DocumentsContract.buildDocumentUriUsingTree(tree, id), "r")
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        return try {
+            val stream = java.io.FileInputStream(descriptor.fileDescriptor)
+            ch.fasrv.fanotes.fanote.ChannelFanoteSource(stream.channel, java.io.Closeable { stream.close(); descriptor.close() })
+        } catch (_: Exception) {
+            descriptor.close()
+            null
+        }
+    }
+
     override fun readHead(path: String, maxBytes: Int): VaultHead? = documents.readHead(normalize(path), maxBytes)
 
     override fun readHead(entry: VaultEntry, maxBytes: Int): VaultHead? = documents.readHead(entry, maxBytes)

@@ -169,6 +169,15 @@ class FanoteRolloutTest {
         assertTrue(server.progress.isEmpty(), "a straggler is no leader")
     }
 
+    /** FANOTE-REVIEW-1 blocker 8: signed out (or the session expired), a vault that synced once never converts as local. */
+    @Test
+    fun aVaultThatSyncedOnceDoesNotConvertWhileSignedOut() = runBlocking {
+        val root = manyNotes(2)
+        val rollout = FanoteRollout(null, { null }, { lease -> FanoteMigration(DirectoryVault(root), Files.createTempDirectory("w").toFile(), FanoteTestVault.generator, lease = lease) }, {}, { true }, hadAccount = { true })
+        assertEquals(FanoteRolloutStatus.Waiting("signed-out"), rollout.step())
+        assertEquals(0, Files.list(root).filter { it.toString().endsWith(".fanote") }.count())
+    }
+
     @Test
     fun aLocalVaultConvertsAtOnce() = runBlocking {
         val root = manyNotes(2)

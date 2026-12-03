@@ -135,10 +135,26 @@ data class RevertReport(val restored: Int, val rewritten: Int, val failed: List<
 
 private val NOTE_EXTENSIONS = setOf(".md", ".markdown", ".famd", ".pdf")
 
-/** Paths never converted: app data folders, stories (their own format), dot folders. */
+/** The folder where the desktop keeps notes other FaNotes users shared (never synced, never converted in v1). */
+const val SHARED_INBOX_FOLDER = "Mit mir geteilt"
+
+/**
+ * What a conversion or its undo did to the vault's files, for the sync (FANOTE-REVIEW-1 blocker 1): a removed legacy
+ * file is a delete of the conversion (sent only once its archive is on the server), a removed archive is a delete
+ * like the user's, a file written back is no longer one to delete. Called before the file is removed.
+ */
+interface MigrationSyncHooks {
+    fun legacyRemoved(legacy: String, archive: String) {}
+    fun archiveRemoved(archive: String) {}
+    fun legacyRestored(legacy: String) {}
+}
+
+/** Paths never converted: app data folders, stories (their own format), dot folders, notes shared with this user. */
 fun isMigrationCandidate(path: String): Boolean {
     val segments = path.split('/')
     if (segments.any { it.startsWith(".") }) return false
+    // Shares stay legacy in v1 (lead decision of FANOTE-REVIEW-1).
+    if (segments.size > 1 && segments.first() == SHARED_INBOX_FOLDER) return false
     if (segments.dropLast(1).any { it.endsWith(".story", ignoreCase = true) }) return false
     return extensionOf(path) in NOTE_EXTENSIONS
 }
@@ -156,6 +172,10 @@ class FanoteMigration(
     private val renderPreview: ((VaultIo, String) -> ByteArray?)? = null,
     private val lease: FanoteLease? = null,
     private val afterBatch: () -> Unit = {},
+    /** Tells the sync what the conversion removed and wrote back. */
+    private val hooks: MigrationSyncHooks = object : MigrationSyncHooks {},
+    /** Folders (vault paths) never converted, such as the roots of shares (lead decision: shares stay legacy in v1). */
+    private val excludedRoots: () -> Collection<String> = { emptyList() },
     /** Test seam: called after each item state change; throwing simulates a kill at that point. */
     internal var checkpoint: (MigrationItem) -> Unit = {},
 ) {
@@ -203,7 +223,9 @@ class FanoteMigration(
 
     /** Groups the vault's legacy files into families and picks a free `.fanote` name for each (11.3 step 2). */
     fun plan(): List<MigrationItem> {
+        val excluded = excludedRoots().map { it.trim('/') }.filter { it.isNotEmpty() }
         val files = io.walkFiles().map { it.path }.filter(::isMigrationCandidate)
+            .filter { path -> excluded.none { root -> path == root || path.startsWith("$root/") } }
         val taken = io.walkFiles().map { it.path.lowercase() }.toHashSet()
         val index = worksheetIndex(io)
         val byStem = LinkedHashMap<String, MutableList<String>>()
@@ -254,7 +276,10 @@ class FanoteMigration(
                 )
             }
         }
-        return items
+        // A worksheet picture that more than one note shows is copied into each archive and stays in the vault: moving
+        // it into the first archive would leave the other notes without it.
+        val shown = items.flatMap { item -> item.legacy.keys.filter { it.startsWith(WORKSHEETS_DIR) } }.groupingBy { it }.eachCount()
+        return items.map { item -> item.copy(moved = item.moved.filter { (shown[it] ?: 0) <= 1 }) }
     }
 
     private fun mirrors(prosePath: String, famdPath: String): Boolean {
@@ -339,7 +364,9 @@ class FanoteMigration(
                 val family = legacyFamilyFor(io, item.main, worksheetIndex(io), famdOwner = item.legacy.keys.any { it.endsWith(FAMD_EXTENSION) })
                 val legacy = LinkedHashMap<String, String>()
                 for (file in family.files()) legacy[file] = sha(file) ?: continue
-                item = item.copy(legacy = legacy, moved = family.movedFiles())
+                // A worksheet that was kept (shown by several notes) stays kept.
+                val keptBefore = item.legacy.keys.filter { it.startsWith(WORKSHEETS_DIR) && it !in item.moved }.toSet()
+                item = item.copy(legacy = legacy, moved = family.movedFiles().filter { it !in keptBefore })
             }
             backup(migrationId, item)
             val (hash, _) = writeArchiveFor(item)
@@ -355,7 +382,11 @@ class FanoteMigration(
             for (file in item.moved) {
                 if (!io.exists(file)) continue
                 // Only a file still holding the converted bytes is removed; a newer edit stays (a straggler later).
-                if (sha(file) == item.legacy[file]) io.delete(file)
+                if (sha(file) == item.legacy[file]) {
+                    // The sync learns first: a removed legacy file is a delete of the conversion, never a file to bring back.
+                    hooks.legacyRemoved(file, item.target)
+                    io.delete(file)
+                }
             }
             item = item.copy(state = MigrationItemState.REMOVED)
             update(item)
@@ -553,20 +584,25 @@ class FanoteMigration(
             try {
                 if (!io.exists(item.target)) {
                     // Deleted since (or never written): restore only files that are not there.
-                    restoreBackup(journal.id, item)
+                    restoreBackup(journal.id, item).forEach(hooks::legacyRestored)
                     items[index] = item.copy(state = MigrationItemState.REVERTED)
                     continue
                 }
                 val archive = openVaultFanote(io, item.target) ?: throw IllegalStateException("${item.target} cannot be read")
                 val unchanged = archive.use { it.actualContentHash() == item.contentHash }
-                if (unchanged) {
-                    restoreBackup(journal.id, item)
+                // The backup must hold every removed file (or the file must be back in the vault); otherwise the note
+                // is written back from its archive, which then is kept in the backup: it is never just deleted.
+                val backupComplete = item.moved.all { file -> io.exists(file) || io.exists(backupPath(journal.id, file)) }
+                if (unchanged && backupComplete) {
+                    restoreBackup(journal.id, item).forEach(hooks::legacyRestored)
+                    hooks.archiveRemoved(item.target)
                     io.delete(item.target)
                     restored += 1
                 } else {
-                    writeLegacyFamily(item.target, item.main)
+                    writeLegacyFamily(item.target, item.main).forEach(hooks::legacyRestored)
                     val parked = "$FANOTE_LEGACY_BACKUP_DIR/${journal.id}/${item.target}"
                     io.writeVerified(parked, { io.openInput(item.target)!! }, io.size(item.target), sha(item.target)!!)
+                    hooks.archiveRemoved(item.target)
                     io.delete(item.target)
                     rewritten += 1
                 }
@@ -581,18 +617,21 @@ class FanoteMigration(
         return RevertReport(restored, rewritten, failed)
     }
 
-    private fun restoreBackup(migrationId: String, item: MigrationItem) {
+    /** Returns the files written back. */
+    private fun restoreBackup(migrationId: String, item: MigrationItem): List<String> {
+        val written = ArrayList<String>()
         for (file in item.moved) {
             val backup = backupPath(migrationId, file)
             if (!io.exists(backup) || io.exists(file)) continue
             io.writeVerified(file, { io.openInput(backup)!! }, io.size(backup), sha(backup)!!)
+            written.add(file)
         }
+        return written
     }
 
     /** "Im alten Format exportieren" for one archive: the fixed mapping of section 3, into the vault at [main]'s place. */
-    fun writeLegacyFamily(archivePath: String, main: String) {
+    fun writeLegacyFamily(archivePath: String, main: String): List<String> =
         convertBack(io, archivePath, io, main.substringBeforeLast('/', ""), main.substringAfterLast('/').substringBeforeLast('.'))
-    }
 }
 
 /** Thrown by a test checkpoint to simulate the process being killed. */
