@@ -328,7 +328,7 @@ try {
       await setViewport(page, size)
       await mode(page, false)
       await page.waitForSelector('.pdf-toolbar-slot .pdf-note-toolbar', { timeout: 10_000 }).catch(() => undefined)
-      await checkPopover(page, `${tag} pdf search ${size.label}`, '.pdf-note-tools > button', '.fanotes-find')
+      await checkPopover(page, `${tag} pdf search ${size.label}`, '.pdf-note-tools > button[aria-label="Im PDF suchen"]', '.fanotes-find')
       await page.waitForTimeout(100)
       await mode(page, true)
       await checkBar(page, `${tag} pdf ink ${size.label}`)
