@@ -2,6 +2,7 @@
 // Everything that crosses this boundary is already encrypted by the caller;
 // this module only knows about revisions, ids and sessions.
 import type { ShareKeyWrap, SyncKdf, SyncKeyWrap } from './crypto'
+import { webClientHeader } from './webClientHeader'
 
 export const SYNC_HOST = 'fanotes.fasrv.ch'
 export const SYNC_ORIGIN = `https://${SYNC_HOST}`
@@ -113,6 +114,12 @@ export class SyncApi {
   private readonly inFlight = new Set<AbortController>()
 
   /**
+   * The capability header (`desktop/<version> (<platform>); formats=fanote1`) or null. Asked for on every request, so
+   * the `.fanote` setting can change while the app runs; without it no header is sent and the requests are the old ones.
+   */
+  clientHeader: (() => string | null) | null = null
+
+  /**
    * Gives up on every request of this client that is still waiting. Each one fails as `aborted`. Safe for every
    * request: an upload either never reached the server, or it did and the next cycle finds that revision there.
    */
@@ -139,6 +146,9 @@ export class SyncApi {
     // server follows the system locale and mixes languages (word-level fallback) for messages it has no catalog entry for.
     const platform = typeof window !== 'undefined' ? window.fanotes?.platform : undefined
     if (platform && platform !== 'web' && platform !== 'browser-preview' && !headers.has('Accept-Language')) headers.set('Accept-Language', 'de')
+    // The browser build has no engine option for this: its header is fixed (formats=fanote1, read-only archives).
+    const client = this.clientHeader?.() ?? webClientHeader()
+    if (client) headers.set('X-FaNotes-Client', client)
     if (session) {
       headers.set('Authorization', `Bearer ${session.token}`)
       headers.set('X-FaNotes-Account', session.accountId)

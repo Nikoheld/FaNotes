@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { TriangleAlert } from 'lucide-react'
+import { Lock, TriangleAlert } from 'lucide-react'
 
 export type ExternalChangeBannerProps = {
   /** `deleted`: the note's file is gone. `conflict`: the file was edited outside while the tab holds unsaved text. */
-  kind: 'deleted' | 'conflict'
+  kind: 'deleted' | 'conflict' | 'archive'
   title: string
   /** A PDF note cannot be written again from its text. */
   canRestore: boolean
@@ -32,6 +32,18 @@ export function ExternalChangeBanner({ kind, title, canRestore, busy, onRestore,
     event.preventDefault()
     if (!name.trim() || busy) return
     onSaveAs(name)
+  }
+
+  if (kind === 'archive') {
+    return (
+      <section className="external-banner is-archive" role="status" aria-label="Nur lesbar: Notiz liegt in einem .fanote-Archiv">
+        <Lock aria-hidden="true" size={16} />
+        <div className="external-banner__text">
+          <strong>Nur lesbar im Browser</strong>
+          <span>Diese Notiz liegt in einem .fanote-Archiv. Hier kannst du sie lesen, bearbeiten kannst du sie in der Desktop- oder Android-App.</span>
+        </div>
+      </section>
+    )
   }
 
   return (

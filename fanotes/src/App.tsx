@@ -358,6 +358,7 @@ import { applyNoteTags, filterTreeByTag, isSystemNote, parseNoteTags, tagFromSea
 import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
+import { useArchiveReadOnly } from './lib/useArchiveReadOnly'
 import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } from './i18n'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
@@ -1578,7 +1579,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** The open note's file was deleted or edited outside FaNotes; it is read-only until the user decides. */
   const activeHeld = Boolean(activePath && tabHolds[activePath])
   // A paused tab (file deleted or changed outside) is not saved, whatever the last write said.
-  const shownSaveState: SaveState = activeHeld ? 'error' : saveState
+  const shownSaveState: SaveState = activeHeld && tabHolds[activePath ?? '']?.kind !== 'archive' ? 'error' : saveState
   const counts = useMemo(() => countEntries(tree), [tree])
   // A sidebar search of exactly `#tag` filters the tree to the notes with that tag (no chip strip in the sidebar).
   // It only acts as a filter when it names a tag the vault knows; a half-typed tag stays a normal search.
@@ -4976,6 +4977,7 @@ export default function App({ startupBootstrap }: AppProps) {
     return moved
   }, [moveTabState, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
 
+  useArchiveReadOnly(window.fanotes?.platform === 'web', tree, useMemo(() => tabs.map((tab) => tab.path), [tabs]), tabHolds, tabHoldsRef, setTabHold)
   const externalTabs = useExternalTabChanges({
     holdsRef: tabHoldsRef,
     setHold: setTabHold,
@@ -8524,7 +8526,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   inSplit={tab.path === splitPath}
                   dirty={tab.content !== tab.savedContent}
                   pinned={Boolean(tab.pinned)}
-                  hold={tabHolds[tab.path]?.kind}
+                  hold={(() => { const kind = tabHolds[tab.path]?.kind; return kind === 'archive' ? undefined : kind })()}
                   path={tab.path}
                   title={tab.title}
                   index={index}
