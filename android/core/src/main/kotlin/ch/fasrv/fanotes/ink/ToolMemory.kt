@@ -40,6 +40,23 @@ data class InkToolMemory(
 
 private val HEX = Regex("#[0-9a-f]{6}")
 
+/** Old muted pen colours and the intense OneNote-like colour each one becomes (saved selection and recents only). */
+private val PEN_COLOR_MIGRATION = mapOf(
+    "#191c24" to "#000000", "#202333" to "#000000",
+    "#3d52d5" to "#1a56f0", "#2457d6" to "#1a56f0",
+    "#7654d6" to "#8a2be2", "#7a4dd6" to "#8a2be2",
+    "#d74769" to "#e81123", "#d23b4a" to "#e81123",
+    "#df7627" to "#ff8c00",
+    "#138d75" to "#10a33a", "#1f8a4c" to "#10a33a",
+    "#e2a21b" to "#ffb900",
+)
+
+/** The new colour for a saved old pen colour; any other colour (also non-hex text) comes back unchanged. */
+fun migratePenColor(color: String): String {
+    val hex = normalizeInkHex(color) ?: return color
+    return PEN_COLOR_MIGRATION[hex] ?: color
+}
+
 /** Lower-case `#rrggbb`, or null for anything else. `#abc` and `abcdef` are accepted. */
 fun normalizeInkHex(raw: String?): String? {
     val text = raw?.trim()?.lowercase() ?: return null
@@ -120,7 +137,7 @@ private fun decodeStyle(raw: String, mode: String): StrokeStyle? {
     if (parts.size < 6) return null
     val width = parts[1].toDoubleOrNull() ?: return null
     val style = StrokeStyle(
-        color = parts[0],
+        color = migratePenColor(parts[0]),
         baseWidth = width,
         pressureEnabled = parts[2] == "1",
         brush = parts[3],
@@ -154,7 +171,7 @@ fun decodeToolMemory(raw: String?): InkToolMemory {
             part.startsWith("w=") -> decodeStyle(part.substring(2), INK_MODE_WRITING)?.let { memory = memory.copy(writing = it) }
             part.startsWith("d=") -> decodeStyle(part.substring(2), INK_MODE_DRAWING)?.let { memory = memory.copy(drawing = it) }
             part.startsWith("r=") -> memory = memory.copy(
-                recentColors = part.substring(2).split(';').mapNotNull { normalizeInkHex(it) }.distinct().take(TOOL_MEMORY_RECENT_MAX),
+                recentColors = part.substring(2).split(';').mapNotNull { normalizeInkHex(it)?.let { hex -> migratePenColor(hex) } }.distinct().take(TOOL_MEMORY_RECENT_MAX),
             )
         }
     }

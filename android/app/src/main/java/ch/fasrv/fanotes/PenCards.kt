@@ -642,8 +642,8 @@ internal class PenCards(private val context: Context, private val host: PenCardH
     companion object {
         /** Desktop `artColorChoices`. */
         val ART_COLOR_CHOICES = listOf(
-            "#17191f", "#ffffff", "#6c727f", "#d83b52", "#f06c32", "#f2b735", "#77ad3a",
-            "#1ca982", "#21a8c7", "#3478df", "#6548dc", "#a444cf", "#e5489a", "#8b5a3c",
+            "#000000", "#ffffff", "#6b7280", "#e81123", "#ff8c00", "#ffd000", "#10a33a",
+            "#00b294", "#00a8e8", "#1a56f0", "#5b2fd6", "#8a2be2", "#e3008c", "#8b4513",
         )
     }
 }

@@ -6617,6 +6617,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val installedAddons = MutableStateFlow<List<ch.fasrv.fanotes.desk.InstalledAddon>>(emptyList())
     val pendingExport = MutableStateFlow<ch.fasrv.fanotes.desk.DeskExport?>(null)
 
+    /** Set by the open page: runs a pen-bar action there (the overflow's "Mittelpunkt"). Not state, only a hook. */
+    var pageToolAction: ((String) -> Unit)? = null
+
+    /** Closes the overflow and runs the pen-bar action [id] on the open page. */
+    fun runPageTool(id: String) {
+        openEditorMenu(null)
+        pageToolAction?.invoke(id)
+    }
+
     /** Opens or closes an editor panel. The task timer is not tied to a panel: it runs until it is stopped. */
     fun openEditorMenu(id: String?) {
         if (id == "study-tasks") refreshStudyDetection()

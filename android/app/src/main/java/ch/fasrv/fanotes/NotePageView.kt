@@ -1970,7 +1970,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
         val metricsPx = resources.displayMetrics
         val inset = ch.fasrv.fanotes.desk.editorSideInsetDp(metricsPx.widthPixels, metricsPx.heightPixels, metricsPx.densityDpi)
         toolbar.setPadding(dp(4), 0, dp(6), 0)
-        val signature = "$tool|${style.color}|${style.brush}|${style.colorEffect}|${ink.placingSymbol}|${ink.placingSection}|${ink.symbolSize}|${ink.symbolRotation}|${ink.symbolOpacity}|${ink.symbolCategory}|$paper|$fingerDraws|$text|$pdfNote|$canUndo|$canRedo|$dark|$themeId|$systemDark|$followPen|$studyOpen|${ink.study.tool}|${ink.study.selected.hashCode()}|${ink.study.stampId}|${ink.study.numbered}|${ink.study.labelColor}|${ink.study.branchColor}|${ink.study.branchWidth}|$studyCanUndo|$studyCanRedo|${ink.study.crop?.rect}|$compareId|${studyTimerChip != null}|${toolMemory.inkMode}|$barPosition|${ink.placingFigure != null}|${ink.placingGraph != null}|${penCard.cardId}|${toolMemory.recentColors.firstOrNull()}|${ink.penOnly}|${ink.guideOn(DraftingKind.RULER)}${ink.guideOn(DraftingKind.SET_SQUARE)}${ink.guideOn(DraftingKind.COMPASS)}"
+        val signature = "$tool|${style.color}|${style.brush}|${style.colorEffect}|${ink.placingSymbol}|${ink.placingSection}|${ink.symbolSize}|${ink.symbolRotation}|${ink.symbolOpacity}|${ink.symbolCategory}|$paper|$fingerDraws|$text|$pdfNote|$canUndo|$canRedo|$dark|$themeId|$systemDark|$followPen|$studyOpen|${ink.study.tool}|${ink.study.selected.hashCode()}|${ink.study.stampId}|${ink.study.numbered}|${ink.study.labelColor}|${ink.study.branchColor}|${ink.study.branchWidth}|$studyCanUndo|$studyCanRedo|${ink.study.crop?.rect}|$compareId|${studyTimerChip != null}|${toolMemory.inkMode}|${ink.fillMode}|${ink.midpointMode}|$barPosition|${ink.placingFigure != null}|${ink.placingGraph != null}|${penCard.cardId}|${toolMemory.recentColors.firstOrNull()}|${ink.penOnly}|${ink.guideOn(DraftingKind.RULER)}${ink.guideOn(DraftingKind.SET_SQUARE)}${ink.guideOn(DraftingKind.COMPASS)}"
         if (signature != toolSignature) {
             toolSignature = signature
             rebuildTools(tool, style, paper, fingerDraws, canUndo, canRedo)
@@ -2406,6 +2406,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
             laserLayer.visibility = if (laser) VISIBLE else GONE
             if (!laser) laserLayer.clear()
         }
+        if (tool != InkTool.PEN) endPlacementModes()
         if (tool != InkTool.PEN && (ink.placingFigure != null || ink.placingGraph != null || ink.placingSymbol != null)) {
             ink.placingFigure = null
             ink.placingGraph = null
@@ -2453,7 +2454,14 @@ class NotePageView(context: Context) : FrameLayout(context) {
         ink.placingGraph = null
     }
 
+    /** Fill and midpoint are modes on top of the pen; every other tool ends them. */
+    private fun endPlacementModes() {
+        if (ink.fillMode) ink.fillMode = false
+        if (ink.midpointMode) ink.midpointMode = false
+    }
+
     private fun activateWriting() {
+        endPlacementModes()
         disarmStamps()
         closeCard()
         switchInkMode(ch.fasrv.fanotes.ink.INK_MODE_WRITING)
@@ -2461,25 +2469,53 @@ class NotePageView(context: Context) : FrameLayout(context) {
         refreshTools()
     }
 
-    /** Zeichnen: the drawing pen; tapping it again toggles the Zeichenstudio (desktop `activateDrawing`). */
-    private fun activateDrawing() {
-        val already = toolMemory.drawingMode && builtTool == InkTool.PEN && ink.placingFigure == null && ink.placingGraph == null
+    /**
+     * Marker: the drawing pen with the marker brush. It never opens the Zeichenstudio (that has its own button in the
+     * strip); pressing it again after a brush was picked in the studio goes back to the marker.
+     */
+    private fun activateMarker() {
+        endPlacementModes()
         ink.placingFigure = null
         ink.placingGraph = null
-        if (penCard.cardId == "figures") penCard.hide()
+        ink.placingSymbol = null
+        if (penCard.cardId == "figures" || penCard.cardId == "studio") penCard.hide()
         switchInkMode(ch.fasrv.fanotes.ink.INK_MODE_DRAWING)
+        if (latestStyle.brush != "marker") changePenStyle(ch.fasrv.fanotes.ink.styleWithBrush(latestStyle, "marker"))
         onTool(InkTool.PEN)
-        if (already && penCard.cardId == "studio") {
-            closeCard()
-        } else if (!(latestStyle.brush == "marker" || latestStyle.brush == "highlighter") || already) {
-            openCard("studio", "draw")
-        } else {
+        refreshTools()
+    }
+
+    /** Füllen: a tap fills a closed area with the current pen or marker. From another tool it uses the last ink mode. */
+    private fun toggleFillMode() {
+        if (ink.fillMode && builtTool == InkTool.PEN) {
+            ink.fillMode = false
             refreshTools()
+            return
         }
+        disarmStamps()
+        closeCard()
+        if (builtTool != InkTool.PEN) onTool(InkTool.PEN)
+        ink.fillMode = true
+        refreshTools()
+    }
+
+    /** Mittelpunkt (overflow only): two taps mark the middle between them. */
+    private fun toggleMidpointMode() {
+        if (ink.midpointMode) {
+            ink.midpointMode = false
+            refreshTools()
+            return
+        }
+        disarmStamps()
+        closeCard()
+        if (builtTool != InkTool.PEN) onTool(InkTool.PEN)
+        ink.midpointMode = true
+        refreshTools()
     }
 
     /** Quick menu "Textmarker": drawing mode with the highlighter brush. */
     private fun activateHighlighter() {
+        endPlacementModes()
         disarmStamps()
         closeCard()
         switchInkMode(ch.fasrv.fanotes.ink.INK_MODE_DRAWING)
@@ -2489,6 +2525,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
     }
 
     private fun activatePenTool(tool: InkTool) {
+        endPlacementModes()
         disarmStamps()
         closeCard()
         onTool(tool)
@@ -2538,6 +2575,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
     /** Figuren / Funktionsgraph: the library card arms the stamp; closing it disarms. */
     private fun toggleFigures(tab: String) {
+        endPlacementModes()
         val graph = tab == "graph"
         val open = penCard.cardId == "figures" && (penCards.figureTab == "graph") == graph
         if (open) {
@@ -2769,33 +2807,28 @@ class NotePageView(context: Context) : FrameLayout(context) {
         fun toolButton(id: String, icon: String, label: String, active: Boolean, description: String, enabled: Boolean = true, click: () -> Unit) =
             add(id, penKit.toolButton(icon, label, active, enabled, description, click = click))
         tools.addView(penKit.divider())
-        toolButton("write", "pen-line", "Schreiben", tool == InkTool.PEN && !drawing && !stamping, "Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln") { activateWriting() }
-        toolButton("draw", "paintbrush", "Zeichnen", tool == InkTool.PEN && drawing && !stamping, "Zeichenstudio mit Pinseln und Spezialfarben öffnen") { activateDrawing() }
+        val filling = ink.fillMode && tool == InkTool.PEN
+        toolButton("write", "pen-line", "Schreiben", tool == InkTool.PEN && !drawing && !stamping && !filling, "Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln") { activateWriting() }
+        toolButton("draw", "brush", "Marker", tool == InkTool.PEN && drawing && !stamping && !filling, "Marker: mit dem Marker zeichnen. Weitere Pinsel im Zeichenstudio") { activateMarker() }
+        toolButton("fill", "paint-bucket", "Füllen", filling, "Füllen: in eine geschlossene Fläche tippen, um sie mit dem aktuellen Stift oder Marker zu füllen") { toggleFillMode() }
         toolButton("eraser", "eraser", "Radierer", tool == InkTool.ERASER, "Radierer: löscht den Buchstaben, den er wirklich berührt") { activatePenTool(InkTool.ERASER) }
         toolButton("select", "move", "Verschieben", tool == InkTool.SELECT, "Handschrift einrahmen und dann verschieben") { activatePenTool(InkTool.SELECT) }
         toolButton("lasso", "lasso", "Lasso", tool == InkTool.LASSO, "Lasso: Handschrift frei umfahren und auswählen") { activatePenTool(InkTool.LASSO) }
         toolButton("laser", "crosshair", "Laser", tool == InkTool.LASER, "Laserpointer: zeigt einen Punkt, ohne zu schreiben") { activatePenTool(InkTool.LASER) }
         tools.addView(penKit.divider())
-        if (drawing) {
-            val brush = ch.fasrv.fanotes.ink.artBrush(style.brush)
-            val label = ink.placingSymbol?.let { ch.fasrv.fanotes.ink.artSymbol(it)?.label } ?: brush.label
-            toolButton("studio", "palette", label, penCard.cardId == "studio", "Zeichenstudio: Pinsel, Farben und Piktogramme") { toggleCard("studio") }
-            QUICK_DRAW_COLORS.forEach { color ->
-                add("color:$color", penKit.swatch(color, style.colorEffect == "solid" && color.equals(style.color, true), "Zeichenfarbe $color") { pickPenColor(color) })
-            }
-            if (style.colorEffect != "solid") {
-                add("effect", penKit.swatch(style.color, true, "${ch.fasrv.fanotes.ink.inkEffectLabel(style.colorEffect)} Spezialtinte", effect = style.colorEffect) {
-                    penCards.studioTab = "colors"
-                    openCard("studio", "studio")
-                })
-            }
-        } else {
-            PenColors.forEach { color ->
-                add("color:$color", penKit.swatch(color, color.equals(style.color, true), "Farbe $color") { pickPenColor(color) })
-            }
-            if (PenColors.none { it.equals(style.color, true) }) {
-                add("color:custom", penKit.swatch(style.color, true, "Eigene Farbe ${style.color}") { toggleCard("color") })
-            }
+        // The marker draws in pen colours, every other brush in the drawing palette.
+        val palette = if (!drawing || style.brush == "marker") PenColors else QUICK_DRAW_COLORS
+        val solid = !drawing || style.colorEffect == "solid"
+        palette.forEach { color ->
+            add("color:$color", penKit.swatch(color, solid && color.equals(style.color, true), if (drawing) "Zeichenfarbe $color" else "Farbe $color") { pickPenColor(color) })
+        }
+        if (drawing && style.colorEffect != "solid") {
+            add("effect", penKit.swatch(style.color, true, "${ch.fasrv.fanotes.ink.inkEffectLabel(style.colorEffect)} Spezialtinte", effect = style.colorEffect) {
+                penCards.studioTab = "colors"
+                openCard("studio", "studio")
+            })
+        } else if (palette.none { it.equals(style.color, true) }) {
+            add("color:custom", penKit.swatch(style.color, true, "Eigene Farbe ${style.color}") { toggleCard("color") })
         }
         toolButton("color", "plus", "Farbe", penCard.cardId == "color", if (drawing) "Eigene Zeichenfarbe" else "Eigene Farbe") { toggleCard("color") }
         val width = LinearLayout(context)
@@ -2810,6 +2843,13 @@ class NotePageView(context: Context) : FrameLayout(context) {
         width.setOnClickListener { toggleCard("width") }
         width.layoutParams = penKit.itemParams(height = dp(if (barPosition.vertical) 54 else ch.fasrv.fanotes.desk.TOUCH_TARGET_DP))
         add("width", width)
+        if (drawing) {
+            // Brushes, special inks and pictograms live in the studio card; this is its only way in.
+            toolButton("studio", "palette", "Zeichenstudio", penCard.cardId == "studio", "Zeichenstudio: Pinsel, Spezialfarben und Piktogramme") { toggleCard("studio") }
+        }
+        if (ink.midpointMode) {
+            tools.addView(chip("Mittelpunkt", description = "Mittelpunkt: zwei Punkte antippen, die Mitte wird markiert") { toggleMidpointMode() })
+        }
         tools.addView(penKit.divider())
         toolButton("undo", "undo-2", "Zurück", false, "Rückgängig", enabled = canUndo) { onUndo() }
         toolButton("redo", "redo-2", "Vor", false, "Wiederholen", enabled = canRedo) { onRedo() }
@@ -3292,7 +3332,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
             "collapse" -> setChromeOpen(false)
             "laser" -> activatePenTool(InkTool.LASER)
             "pen-quick-menu" -> openQuickMenu(width / 2f, height / 2f)
-            "zeichenstudio" -> { if (toolMemory.drawingMode) openCard("studio") else activateDrawing() }
+            "zeichenstudio" -> { activateMarker(); openCard("studio") }
+            "midpoint" -> toggleMidpointMode()
             "notes" -> onToggleRail()
             else -> return false
         }
@@ -3821,7 +3862,7 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
     private companion object {
         const val FOLD_GLYPH_SETTLE_MS = 400L
-        val PenColors = listOf("#202333", "#2457D6", "#D23B4A", "#1F8A4C", "#E2A21B", "#7A4DD6")
+        val PenColors = listOf("#000000", "#1A56F0", "#E81123", "#10A33A", "#FFB900", "#8A2BE2")
         val Papers = ch.fasrv.fanotes.desk.PAPER_STYLES.map { it.id to it.label }
         /** Drawing colours on the bar (desktop quick-menu ring, first six). */
         val QUICK_DRAW_COLORS = ch.fasrv.fanotes.ink.QUICK_ART_COLORS.take(6)

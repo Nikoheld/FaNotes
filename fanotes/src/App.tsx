@@ -283,7 +283,7 @@ import { readDocInputMode, writeDocInputMode } from './lib/docInputMode'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
-import { defaultSettingsForPlatform } from './defaults'
+import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { settingsAfterFullReset } from './lib/settingsReset'
 import { assignShareVault, registerShareFiles, collectShareNotes, createFetchSharePort, currentShareVaultId, loadShareEntries, matchShareToVault, parseShareDirectory, publicShareInk, publicShareTextFields, publishShare, queueLiveShareRefresh, readShare, resolveShareOrigin, serializeShareDirectory, shareViewUrl, withShareOwnerKeys, type ShareTextField } from './lib/sync/share'
 import { applyRemoteTextFields, beginDesktopShareOpen, chooseShareFolder, drawingJsonWithRemoteInk, joinedShareNotePath, openShareEditor, parseShareProtocol, remoteTextForEditor, shareTickDecision, type ShareEditClient, type ShareOpenIdentity, type ShareOpenState } from './lib/sync/shareEdit'
@@ -2699,7 +2699,7 @@ export default function App({ startupBootstrap }: AppProps) {
         const data = await (startupBootstrap ?? window.fanotes.bootstrap())
         if (!alive) return
         setBootstrap(data)
-        const launchedSettings = { ...defaultSettingsForPlatform(window.fanotes.platform), ...data.settings }
+        const launchedSettings = { ...defaultSettingsForPlatform(window.fanotes.platform), ...migrateSavedSettings(data.settings) }
         settingsRef.current = launchedSettings
         setSettings(launchedSettings)
         const start = chooseStartSurface(Boolean(data.onboardingRequired))
@@ -2811,7 +2811,7 @@ export default function App({ startupBootstrap }: AppProps) {
     } catch {
       /* templates are also available from the command palette */
     }
-    setSettings({ ...defaultSettingsForPlatform(window.fanotes.platform), ...data.settings })
+    setSettings({ ...defaultSettingsForPlatform(window.fanotes.platform), ...migrateSavedSettings(data.settings) })
     const onboardingSync = treeSyncRef.current!
     let onboardingTicket = onboardingSync.begin()
     let initialTree = await window.fanotes.getTree()
@@ -6045,7 +6045,7 @@ export default function App({ startupBootstrap }: AppProps) {
       setBootstrap(selected)
       void syncEngine.switchVault().catch(() => undefined)
       void userShares.switchVault().catch(() => undefined)
-      const selectedSettings = { ...defaultSettingsForPlatform(window.fanotes.platform), ...selected.settings }
+      const selectedSettings = { ...defaultSettingsForPlatform(window.fanotes.platform), ...migrateSavedSettings(selected.settings) }
       const selectedSettingsRevision = settingsRevisionRef.current + 1
       settingsRevisionRef.current = selectedSettingsRevision
       settingsPersistedRevisionRef.current = selectedSettingsRevision

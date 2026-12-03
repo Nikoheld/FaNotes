@@ -357,7 +357,7 @@ try {
       await page.locator('.editor-toolbar.is-vertical .lw-draw-toolgroup > button').nth(1).click({ timeout: 4000 }).catch((error) => fail(`${tag} ink drawing ${size.label}`, `drawing tool not clickable: ${String(error).split('\n').filter((line) => /intercepts|waiting for/u.test(line)).slice(-2).join(' ')}`))
       await page.waitForTimeout(400)
       await checkBar(page, `${tag} ink drawing mode ${size.label}`)
-      await checkPopover(page, `${tag} ink art studio ${size.label}`, '.lw-art-studio-trigger', INK_PANELS, { optional: true })
+      await checkPopover(page, `${tag} ink art studio ${size.label}`, '.lw-art-studio-button', INK_PANELS, { optional: true })
       await page.locator('.editor-toolbar.is-vertical .lw-draw-toolgroup > button').nth(0).click({ timeout: 4000 }).catch(() => undefined)
       await page.waitForTimeout(300)
     }

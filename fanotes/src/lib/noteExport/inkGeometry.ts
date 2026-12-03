@@ -151,6 +151,19 @@ export const emitStroke = (
   let stroke = input
   if (!stroke.points.length || !(width > 0) || !(height > 0)) return true
   if (stroke.symbolPaths?.length) return false
+  if (stroke.purpose === 'art' && stroke.brush === 'fill') {
+    // Flood fill: one closed outline, even-odd, no outline stroke.
+    if (stroke.points.length < 3) return true
+    const fillOpacity = inkBrushPlan(stroke).opacity
+    const path = new PathOps()
+    stroke.points.forEach((point, index) => {
+      if (index === 0) path.moveTo(point.x * width, point.y * height)
+      else path.lineTo(point.x * width, point.y * height)
+    })
+    path.parts.push('h')
+    out.push(`q ${fillOpacity < 0.999 ? `/${res.gs(fillOpacity, 'Normal')} gs ` : ''}${rgbOperands(parseInkColor(stroke.color))} rg`, path.take(), 'f*', 'Q')
+    return true
+  }
   // The stored stroke keeps the lift hook; the paint view leaves it out.
   if (stroke.points.length > 1) {
     const last = stroke.points[stroke.points.length - 1]

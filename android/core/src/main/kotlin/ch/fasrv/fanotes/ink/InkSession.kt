@@ -334,6 +334,36 @@ class InkSession(document: InkDocument) {
         return stroke
     }
 
+    /**
+     * Adds a fill (see [FILL_BRUSH]) as one undo step: earlier fills of the same area are replaced, the new one sits
+     * behind the other fills and under all ink. [points] are 0-1 page coordinates (the joined outline).
+     */
+    fun commitFill(points: List<StrokePoint>, style: StrokeStyle, now: String): InkStroke? {
+        if (points.size < 3) return null
+        val stroke = InkStroke(
+            points = points.map { it.copy(pressure = 0.5, t = 0.0, tiltX = 0.0, tiltY = 0.0, pointerType = "pen") },
+            baseWidth = 1.0,
+            pressureEnabled = false,
+            color = style.color,
+            purpose = "art",
+            brush = FILL_BRUSH,
+            opacity = style.opacity ?: 1.0,
+            colorEffect = style.colorEffect,
+        )
+        pushUndo()
+        selection = emptySet()
+        document = document.copy(strokes = withFill(document.strokes, stroke), updatedAt = now)
+        return stroke
+    }
+
+    /** Adds several strokes (the midpoint "x" mark) as one undo step. */
+    fun placeStrokes(strokes: List<InkStroke>, now: String): Boolean {
+        if (strokes.isEmpty()) return false
+        pushUndo()
+        document = document.copy(strokes = document.strokes + strokes, updatedAt = now)
+        return true
+    }
+
     fun endStroke(style: StrokeStyle, now: String): InkStroke? {
         val points = liveBuffer
         liveBuffer = ArrayList()
@@ -416,9 +446,13 @@ class InkSession(document: InkDocument) {
         // The new list is only built once a stroke is actually cut; a frame that touches nothing allocates nothing.
         var next: MutableList<InkStroke>? = null
         var widest = 0.0
+        var fillBox: DoubleArray? = null
         for (index in strokes.indices) {
             val stroke = strokes[index]
-            val pieces = if (strokeMayBeTouched(stroke, sweep, radiusPagePx, width, height)) {
+            val pieces = if (stroke.isFill()) {
+                // A fill is erased whole when a sample is inside it and touches no ink (never cut into pieces).
+                if (fillErasedBy(stroke, strokes, path, radiusPagePx, width, height)) emptyList() else null
+            } else if (strokeMayBeTouched(stroke, sweep, radiusPagePx, width, height)) {
                 splitStroke(stroke, path, radiusPagePx, width, height)
             } else {
                 null
@@ -429,6 +463,15 @@ class InkSession(document: InkDocument) {
             }
             if (next == null) next = ArrayList<InkStroke>(strokes.size + pieces.size).also { it.addAll(strokes.subList(0, index)) }
             widest = max(widest, maxRibbonHalfWidth(stroke))
+            if (stroke.isFill()) {
+                // A whole fill disappears, not only the part under the nib: the repaint box must cover all of it.
+                val box = stroke.bounds()
+                if (!box[0].isNaN()) {
+                    val mine = doubleArrayOf(box[0] * width, box[1] * height, box[2] * width, box[3] * height)
+                    val old = fillBox
+                    fillBox = if (old == null) mine else doubleArrayOf(min(old[0], mine[0]), min(old[1], mine[1]), max(old[2], mine[2]), max(old[3], mine[3]))
+                }
+            }
             next.addAll(pieces)
         }
         if (next == null) return false
@@ -438,7 +481,9 @@ class InkSession(document: InkDocument) {
         }
         selection = emptySet()
         document = document.copy(strokes = next, updatedAt = now)
-        erasedBounds = erasedBox(sweep, radiusPagePx, widest)
+        val erased = erasedBox(sweep, radiusPagePx, widest)
+        val fills = fillBox
+        erasedBounds = if (fills == null) erased else doubleArrayOf(min(erased[0], fills[0] - 2.0), min(erased[1], fills[1] - 2.0), max(erased[2], fills[2] + 2.0), max(erased[3], fills[3] + 2.0))
         return true
     }
 
@@ -710,6 +755,39 @@ data class StrokeStyle(
     /** "art" for the drawing mode (Zeichnen), so recognition and search skip it like on the desktop. */
     val purpose: String = "handwriting",
 )
+
+/**
+ * True when an eraser sample of [path] lies inside the [fill] and that sample reaches no non-fill stroke, so ink
+ * over a fill is erased first and the fill stays until the nib is on bare fill.
+ */
+internal fun fillErasedBy(
+    fill: InkStroke,
+    strokes: List<InkStroke>,
+    path: List<StrokePoint>,
+    radiusPagePx: Double,
+    width: Double,
+    height: Double,
+): Boolean {
+    val box = fill.bounds()
+    for (sample in path) {
+        val x = sample.x * width
+        val y = sample.y * height
+        if (!box[0].isNaN() && (x < box[0] * width || x > box[2] * width || y < box[1] * height || y > box[3] * height)) continue
+        if (!pointInFillStroke(fill, width, height, x, y)) continue
+        val single = listOf(sample)
+        val sweep = doubleArrayOf(x, y, x, y)
+        var touchesInk = false
+        for (other in strokes) {
+            if (other.isFill() || other === fill) continue
+            if (strokeMayBeTouched(other, sweep, radiusPagePx, width, height) && splitStroke(other, single, radiusPagePx, width, height) != null) {
+                touchesInk = true
+                break
+            }
+        }
+        if (!touchesInk) return true
+    }
+    return false
+}
 
 fun brushOpacity(brush: String?): Double? = when (brush) {
     "pencil" -> 0.85

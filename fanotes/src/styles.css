@@ -1328,17 +1328,6 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 }
 .lw-draw-toolbar.is-docked-chrome .lw-view-reset:hover:not(:disabled) { color: var(--text); background: var(--panel-hover); }
 .lw-draw-toolbar.is-docked-chrome .lw-view-reset:disabled { opacity: .48; }
-.lw-draw-toolbar.is-docked-chrome .lw-art-studio-trigger {
-  height: 28px;
-  flex: none;
-  grid-template-columns: 16px auto 16px;
-  gap: 6px;
-  padding: 0 8px;
-  border-radius: 7px;
-}
-.lw-draw-toolbar.is-docked-chrome .lw-art-studio-trigger strong { font-size: 12px; }
-.lw-draw-toolbar.is-docked-chrome .lw-art-studio-trigger small { display: none; }
-.lw-draw-toolbar.is-docked-chrome .lw-art-studio-trigger > i { width: 16px; height: 16px; border-radius: 5px; }
 /* Keep the strip at its content width so colour dots scroll instead of painting over the next control. */
 .lw-draw-toolbar.is-docked-chrome .lw-pen-strip {
   flex: none;
@@ -4811,9 +4800,6 @@ label.cal-icon { position: relative; }
   text-align: center;
   white-space: normal;
 }
-.editor-toolbar.is-vertical .lw-draw-toolbar.is-docked-chrome .lw-art-studio-trigger { width: 24px; grid-template-columns: 16px; justify-content: center; padding: 0; gap: 0; }
-.editor-toolbar.is-vertical .lw-draw-toolbar.is-docked-chrome .lw-art-studio-trigger > :not(i):not(svg) { display: none; }
-.editor-toolbar.is-vertical .lw-draw-toolbar.is-docked-chrome .lw-pen-strip-symbols { max-width: 44px; }
 
 /* PDF toolbar: icon column, text buttons shrink to the rail width. The horizontal bar sheds items through
    container queries on its width; a 44 px rail would shed all of them, so the rail is not a query container. */

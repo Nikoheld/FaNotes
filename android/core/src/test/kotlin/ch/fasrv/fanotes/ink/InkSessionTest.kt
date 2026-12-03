@@ -22,7 +22,7 @@ class InkSessionTest {
         session.endStroke(StrokeStyle(), now)
         val json = session.document.toJson().stringify()
         assertEquals(
-            """{"schemaVersion":1,"title":"Hello","paperStyle":"dots","sourceWidth":900,"sourceHeight":1273,"createdAt":"2026-01-02T03:04:05.000Z","updatedAt":"2026-01-02T03:04:05.000Z","overlayQuality":1.75,"overlayQualityZoom":6,"strokes":[{"points":[{"x":0.2,"y":0.3,"t":12.5,"pressure":0.5,"tiltX":0,"tiltY":0,"pointerType":"pen"}],"baseWidth":3.5,"pressureEnabled":true,"color":"#202333","purpose":"handwriting","brush":"fineliner","opacity":1,"colorEffect":"solid"}]}""",
+            """{"schemaVersion":1,"title":"Hello","paperStyle":"dots","sourceWidth":900,"sourceHeight":1273,"createdAt":"2026-01-02T03:04:05.000Z","updatedAt":"2026-01-02T03:04:05.000Z","overlayQuality":1.75,"overlayQualityZoom":6,"strokes":[{"points":[{"x":0.2,"y":0.3,"t":12.5,"pressure":0.5,"tiltX":0,"tiltY":0,"pointerType":"pen"}],"baseWidth":3.5,"pressureEnabled":true,"color":"#000000","purpose":"handwriting","brush":"fineliner","opacity":1,"colorEffect":"solid"}]}""",
             json,
         )
     }

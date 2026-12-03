@@ -48,7 +48,7 @@ try {
   const commit = board.slice(board.indexOf('const commitLasso'), board.indexOf('const commitLasso') + 900)
   assert.ok(commit.includes('liveIndexes') && commit.includes('index < strokesRef.current.length'), 'commitLasso filters vanished indexes')
   for (const fn of ['activateDrawing', 'activateEraser', 'activateLaser']) {
-    const start = board.indexOf(`const ${fn} = () => {`)
+    const start = board.indexOf(`const ${fn} = (`)
     assert.ok(board.slice(start, start + 500).includes('closeLasso()'), `${fn} closes the lasso`)
   }
   const eraser = board.slice(board.indexOf('const activateEraser = () => {'), board.indexOf('const activateEraser = () => {') + 500)

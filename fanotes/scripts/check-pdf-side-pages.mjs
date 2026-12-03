@@ -560,8 +560,9 @@ try {
     await page.locator('.lw-draw-toolbar button', { hasText: name }).first().click().catch(() => {})
     await settle(300)
   }
-  await tool('Zeichnen')
-  await page.locator('button[aria-label="Textmarker"], button[title^="Textmarker"]').first().click().catch(() => {})
+  await tool('Marker')
+  await page.locator('.lw-art-studio-button').first().click()
+  await page.locator('.lw-art-brushes button[title^="Textmarker"]').first().click().catch(() => {})
   await settle(300)
   await drag(await sidePoint(3, 0.2, 0.3), await sidePoint(3, 0.8, 0.3))
   ok('a highlighter stroke on side page 3 is saved', await waitFor(() => sideInk()?.ink.some((item) => item.page === 3), 10_000))
