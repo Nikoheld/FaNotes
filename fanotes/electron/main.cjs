@@ -2428,7 +2428,7 @@ async function resolveFanoteMount(logical, { allowMissing = false, expected = nu
   if (logical.startsWith(fanoteLayout.WORKSHEETS_PREFIX) && !logical.slice(fanoteLayout.WORKSHEETS_PREFIX.length).includes('/')) {
     const name = logical.slice(fanoteLayout.WORKSHEETS_PREFIX.length)
     const id = name.split('.')[0]
-    const directory = currentVaultPath && /^[a-zA-Z0-9_-]{1,96}$/u.test(id) ? fanoteVaultInstance?.worksheetDirectory(currentVaultPath, id) : null
+    const directory = currentVaultPath && /^[a-zA-Z0-9_-]{1,96}$/u.test(id) ? await fanoteVaultInstance?.worksheetDirectory(currentVaultPath, id) : null
     if (!directory) return null
     const target = path.join(directory, name)
     if (!allowMissing) await fsp.lstat(target)
@@ -4376,7 +4376,7 @@ function assertWorksheetId(value) {
 /** Where a worksheet's files live: `pictures/` of an open archive note that holds it, else `.fanotes/worksheets`. */
 async function worksheetsDirectoryFor(id) {
   const root = await assertCurrentVaultRoot()
-  const inArchive = fanoteVaultInstance?.worksheetDirectory(root, id)
+  const inArchive = await fanoteVaultInstance?.worksheetDirectory(root, id)
   if (inArchive) return { root, worksheetsDirectory: inArchive }
   return ensureInternalWorksheetsDirectory()
 }

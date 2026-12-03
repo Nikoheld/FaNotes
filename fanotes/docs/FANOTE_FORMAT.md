@@ -474,7 +474,18 @@ appears only in archives from a platform that has never been able to render one.
     lastPackAt }`.
 
   It lives outside the vault, so the vault watcher and sync never see half-written state. At most 16 clean sessions
-  stay open; a clean session closes after 10 minutes without use.
+  stay open; a clean session closes after 10 minutes without use. A worksheet of an archive note (`pictures/<id>.*`)
+  stays reachable after that: the vault remembers which archive holds it and reopens the working copy on demand.
+- **Session keys.** The directory and lock key is the archive path, NFC-normalised and lower-cased when the vault's
+  file system ignores case (probed per vault: the root is looked up with its name's case swapped; Windows and macOS
+  by default), so two spellings of one file share one working copy. Two spellings that fold together but are
+  different files are refused. Working copies of older versions (keyed by the path as typed) are still recovered.
+- **A working copy is never deleted in place.** A (re)extraction is written to `<work>/.staging/` and renamed over the
+  session directory; a replaced or closed copy is renamed to `<work>/.trash/` and deleted there, with retries for
+  Windows `EBUSY`/`EPERM`. If that rename fails, `session.json` is renamed to `session.dropped.json` before anything
+  is deleted. A half-deleted copy therefore never has a `session.json` and is never packed (a pack refuses a working
+  copy without one). Both folders are swept at the next start. A leftover that cannot be recovered (unreadable
+  `session.json`) is moved to `<work>/kept/` when its note opens, never deleted.
 - **Path mapping** (`electron/fanote-mount.cjs`, `resolveVaultPath` in `main.cjs`). Editors keep their IPC
   (`readFile`, `writeFile`, companions, `read/writePdfSidePages`, worksheets, story files…). When no plain file
   holds a logical path, the main process maps it to the working-copy file of the archive (2.7): text → `note.md`,
@@ -520,7 +531,7 @@ Desktop and Android use the same values.
 | Continuous editing | pack at least every 2 min (≤ 32 MiB stored data) or every 10 min (larger) |
 | Note closed, or another note takes its place | render the preview if stale (10 s budget), then pack |
 | Before rename, move, trash, share, export or "Inhalt anzeigen" of the note | pack (no preview wait) |
-| App quit, window close, logout, system suspend (`powerMonitor`), vault switch | pack every dirty session. The desktop holds the quit for up to 15 s in total; previews only if time remains |
+| App quit, window close, logout, system suspend (`powerMonitor`), vault switch | pack every dirty session. The desktop holds the quit for up to 15 s in total (a hard limit, also when one pack hangs); previews only if time remains. A copy not packed in time stays on disk and is packed by the crash recovery at the next start |
 | Remote change for an open note | clean session: apply to disk, reload the working copy. Dirty: deferred, as today (`isPathBusy`), and merged at the next pack (7.5) |
 
 Since the working copy persists, a longer interval risks nothing except sync latency. The intervals bound
@@ -556,7 +567,15 @@ At start, and before a session reopens, every session directory is checked:
      `<Name> (Konflikt <device> <YYYY-MM-DD HH-mm>).fanote` next to it, listed in Settings → Konto & Sync like other
      conflict copies. **Both versions are kept; nothing is dropped.**
 4. Session directory unreadable: keep it, and log and report it in the diagnostics. It is never deleted
-   automatically.
+   automatically (when its note is opened it moves to `kept/` and the note opens from the archive).
+5. Dirty, but the pack fails (archive locked or unreadable, disk full): the working copy stays. When its note is
+   opened, the working copy is opened as it is (still dirty) instead of a fresh extraction.
+
+Recovery of a directory runs under the archive's lock, so a note opened while the start-up recovery runs waits for
+it instead of recovering it a second time. Working copies are kept per vault path; when a vault was moved or
+renamed, recovery also looks at the other vault work folders: a working copy whose old vault root no longer exists
+moves to this vault when this vault holds the same archive (same relative path and manifest `created`), and is then
+recovered as above.
 
 Sync uses the same rules for two devices that changed the same `.fanote` (sections 8.3 and 8.4).
 

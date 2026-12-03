@@ -12,13 +12,17 @@ const fsp = require('node:fs/promises')
 const path = require('node:path')
 const layout = require('./fanote-layout.cjs')
 const store = require('./fanote-store.cjs')
-const { FanoteSessions } = require('./fanote-sessions.cjs')
+const { FanoteSessions, canonicalPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, writeJsonAtomic } = require('./fanote-sessions.cjs')
 
 const { core } = store
 
 const HISTORY_KEEP = 30
 
-const vaultKey = (root) => crypto.createHash('sha1').update(path.resolve(root)).digest('hex').slice(0, 16)
+/** The work folder name of a vault: its path, case-folded on a case-insensitive file system. */
+const vaultKey = (root, caseInsensitive = false) => crypto.createHash('sha1').update(canonicalPath(root, caseInsensitive)).digest('hex').slice(0, 16)
+
+const WORKSHEET_FILE = /^pictures\/([a-zA-Z0-9_-]{1,96})\.json$/u
+const exists = (target) => fsp.lstat(target).then(() => true, () => false)
 
 const isInside = (parent, candidate) => {
   const relative = path.relative(parent, candidate)
@@ -78,39 +82,126 @@ class FanoteVault {
   constructor(options) {
     this.options = options
     this.byRoot = new Map()
+    this.caseByRoot = new Map()
+    // Worksheets (pictures/<id>.json) seen in archive notes: vault key -> id -> archive path. A worksheet stays
+    // reachable after its note's clean working copy was closed for being idle.
+    this.worksheetOwners = new Map()
+  }
+
+  /** Whether the vault's file system ignores case (probed once per vault; `options.caseInsensitive` overrides). */
+  caseInsensitiveFor(root) {
+    if (typeof this.options.caseInsensitive === 'boolean') return this.options.caseInsensitive
+    const resolved = path.resolve(root)
+    let value = this.caseByRoot.get(resolved)
+    if (value === undefined) {
+      value = probeCaseInsensitive(resolved)
+      this.caseByRoot.set(resolved, value)
+    }
+    return value
+  }
+
+  rootKey(root) {
+    return canonicalPath(root, this.caseInsensitiveFor(root))
   }
 
   workRoot(root) {
-    return path.join(this.options.userDataDir, 'fanote-work', vaultKey(root))
+    return path.join(this.options.userDataDir, 'fanote-work', vaultKey(root, this.caseInsensitiveFor(root)))
   }
 
   /** The sessions of one vault (created on first use; crash recovery runs separately via recover()). */
   sessions(root) {
-    const key = path.resolve(root)
+    const key = this.rootKey(root)
     let sessions = this.byRoot.get(key)
     if (sessions) return sessions
+    // Callbacks name the vault as the app does (main.cjs compares it with the current vault path).
+    const rootPath = path.resolve(root)
     sessions = new FanoteSessions({
-      workRoot: this.workRoot(key),
+      workRoot: this.workRoot(rootPath),
+      caseInsensitive: this.caseInsensitiveFor(rootPath),
       appVersion: this.options.appVersion,
       deviceName: this.options.deviceName?.(),
       timings: this.options.timings,
       log: this.options.log,
       now: this.options.now,
-      serializeWrite: this.options.serializeArchiveWrite ? (archivePath, operation) => this.options.serializeArchiveWrite(key, archivePath, operation) : undefined,
-      onPacked: (info) => this.options.onPacked?.({ root: key, ...info }),
-      onReloaded: (info) => this.options.onReloaded?.({ root: key, ...info }),
-      onConflict: (info) => this.options.onConflict?.({ root: key, ...info }),
-      renderPreview: this.options.renderPreview ? (session, contentHash) => this.options.renderPreview(key, session, contentHash) : null,
-      snapshotPrevious: (archivePath, bytes, manifest) => this.snapshotPrevious(key, archivePath, bytes, manifest),
-      prepareEntries: (session) => this.absorbWorksheets(key, session),
+      serializeWrite: this.options.serializeArchiveWrite ? (archivePath, operation) => this.options.serializeArchiveWrite(rootPath, archivePath, operation) : undefined,
+      onPacked: (info) => this.options.onPacked?.({ root: rootPath, ...info }),
+      onReloaded: (info) => this.options.onReloaded?.({ root: rootPath, ...info }),
+      onConflict: (info) => this.options.onConflict?.({ root: rootPath, ...info }),
+      renderPreview: this.options.renderPreview ? (session, contentHash) => this.options.renderPreview(rootPath, session, contentHash) : null,
+      snapshotPrevious: (archivePath, bytes, manifest) => this.snapshotPrevious(rootPath, archivePath, bytes, manifest),
+      prepareEntries: (session) => this.absorbWorksheets(rootPath, session),
     })
     this.byRoot.set(key, sessions)
     return sessions
   }
 
-  /** Crash recovery for a vault: every leftover working copy (7.5). */
+  /**
+   * Crash recovery for a vault: every leftover working copy (7.5), including those left under the vault's previous
+   * location after it was moved or renamed (see adoptMovedWorkingCopies).
+   */
   async recover(root) {
-    return this.sessions(root).recoverAll()
+    const moved = await this.adoptMovedWorkingCopies(root).catch((error) => {
+      this.options.log?.('fanote: looking for working copies of a moved vault failed', { error: String(error?.message || error) })
+      return []
+    })
+    const recovered = await this.sessions(root).recoverAll()
+    return [...moved, ...recovered]
+  }
+
+  /**
+   * Working copies are kept per vault path. When a vault folder is moved or renamed (or an older version keyed it
+   * without case folding), its unpacked edits would sit in a work folder nobody recovers. Each other vault work
+   * folder is checked: the vault root of a working copy is the ancestor of its archive path whose key names the
+   * folder. If that root is this vault (another key spelling) or no longer exists, and this vault holds the same
+   * archive at the same relative path (same manifest `created`), the working copy moves here and is recovered like
+   * any other; the three-way merge (or a conflict copy) takes care of later changes. Nothing is deleted.
+   */
+  async adoptMovedWorkingCopies(root) {
+    const rootPath = path.resolve(root)
+    const key = this.rootKey(rootPath)
+    const caseInsensitive = this.caseInsensitiveFor(rootPath)
+    const base = path.join(this.options.userDataDir, 'fanote-work')
+    const own = this.workRoot(rootPath)
+    const active = new Set([...this.byRoot.values()].map((item) => item.workRoot))
+    const vaultNames = await fsp.readdir(base).catch(() => [])
+    const results = []
+    for (const vaultName of vaultNames) {
+      const vaultDirectory = path.join(base, vaultName)
+      if (!/^[0-9a-f]{16}$/u.test(vaultName) || vaultDirectory === own || active.has(vaultDirectory)) continue
+      for (const name of await fsp.readdir(vaultDirectory).catch(() => [])) {
+        if (!/^[0-9a-f]{24}$/u.test(name)) continue
+        const directory = path.join(vaultDirectory, name)
+        let record
+        try {
+          record = JSON.parse(await fsp.readFile(path.join(directory, 'session.json'), 'utf8'))
+        } catch {
+          continue
+        }
+        if (typeof record?.archivePath !== 'string' || !path.isAbsolute(record.archivePath)) continue
+        const oldRoot = rootOfWorkFolder(record.archivePath, vaultName)
+        if (!oldRoot) continue
+        const sameVault = canonicalPath(oldRoot, caseInsensitive) === key
+        if (!sameVault && await exists(oldRoot)) continue
+        const relative = path.relative(oldRoot, record.archivePath)
+        if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue
+        const archivePath = path.join(rootPath, relative)
+        if (!sameVault) {
+          // Only the same note: a vault elsewhere that happens to use the same path is left alone.
+          const here = await store.readFanoteFile(archivePath).catch(() => null)
+          if (!here || !record.manifest?.created || here.archive.manifest.created !== record.manifest.created) continue
+        }
+        const target = path.join(own, sessionIdFor(archivePath, caseInsensitive))
+        if (await exists(target)) {
+          this.options.log?.('fanote: working copy of a moved vault kept; the note has another one here', { directory })
+          continue
+        }
+        await fsp.mkdir(own, { recursive: true, mode: 0o700 })
+        await renameWithRetry(directory, target)
+        await writeJsonAtomic(path.join(target, 'session.json'), { ...record, archivePath, movedFrom: record.archivePath })
+        results.push({ directory: target, action: 'moved', movedFrom: directory })
+      }
+    }
+    return results
   }
 
   /** The session owning an absolute path inside a working copy, or null. */
@@ -159,6 +250,7 @@ class FanoteVault {
       if (!layout.candidateMatches(candidate, summary.kind, summary.legacyExtension)) continue
       const sessions = this.sessions(archive.root)
       const session = await sessions.open(archive.target)
+      this.rememberWorksheets(archive.root, session)
       return {
         root: archive.root,
         target: sessions.entryPath(session, candidate.entry),
@@ -192,9 +284,11 @@ class FanoteVault {
 
   /** Packs (no preview wait) and forgets every session of archives at or below `absolutePath`. */
   async release(root, absolutePath) {
-    const sessions = this.byRoot.get(path.resolve(root))
+    const sessions = this.byRoot.get(this.rootKey(root))
     if (!sessions) return
     const resolved = path.resolve(absolutePath)
+    const owners = this.worksheetOwners.get(this.rootKey(root))
+    if (owners) for (const [id, archivePath] of owners) if (archivePath === resolved || isInside(resolved, archivePath)) owners.delete(id)
     for (const session of sessions.list()) {
       if (session.archivePath !== resolved && !isInside(resolved, session.archivePath)) continue
       await sessions.flush(session.archivePath, 'structure')
@@ -204,7 +298,7 @@ class FanoteVault {
 
   /** Before a share or export of one note: the archive holds every edit. */
   async flush(root, archivePath, reason = 'flush') {
-    const sessions = this.byRoot.get(path.resolve(root))
+    const sessions = this.byRoot.get(this.rootKey(root))
     return sessions ? sessions.flush(archivePath, reason) : { written: false }
   }
 
@@ -213,7 +307,7 @@ class FanoteVault {
    * uploads the edit now instead of the archive from before it (and again after the idle pack).
    */
   async packSettled(root, minIdleMs = 2_000) {
-    const sessions = this.byRoot.get(path.resolve(root))
+    const sessions = this.byRoot.get(this.rootKey(root))
     if (!sessions) return []
     const results = []
     for (const session of sessions.list()) {
@@ -228,22 +322,56 @@ class FanoteVault {
     return results
   }
 
-  /** Quit, suspend, vault switch: pack every dirty working copy of every vault within the budget. */
-  async packAll(options = {}) {
+  /** Quit, suspend, vault switch: pack every dirty working copy of every vault within one budget in total. */
+  async packAll({ budgetMs = 15_000, ...options } = {}) {
+    const deadline = typeof options.deadline === 'number' ? options.deadline : Date.now() + budgetMs
     const results = []
-    for (const sessions of this.byRoot.values()) results.push(...await sessions.packAll(options))
+    for (const sessions of this.byRoot.values()) results.push(...await sessions.packAll({ ...options, deadline }))
     return results
   }
 
-  /** Worksheet files of an open archive (pictures/<id>.*): the directory that holds them, or null. */
-  worksheetDirectory(root, id) {
-    const sessions = this.byRoot.get(path.resolve(root))
+  /** Notes which worksheets an archive note holds, so they can be found after its working copy was closed. */
+  rememberWorksheets(root, session) {
+    const key = this.rootKey(root)
+    let owners = this.worksheetOwners.get(key)
+    if (!owners) this.worksheetOwners.set(key, owners = new Map())
+    const names = new Set(Object.keys(session.baseEntries || {}))
+    try {
+      for (const name of fs.readdirSync(path.join(session.entriesDir, 'pictures'))) names.add(`pictures/${name}`)
+    } catch { /* no pictures */ }
+    for (const name of names) {
+      const match = WORKSHEET_FILE.exec(name)
+      if (match) owners.set(match[1], session.archivePath)
+    }
+  }
+
+  /**
+   * Worksheet files of an archive note (pictures/<id>.*): the directory that holds them, or null. An open working
+   * copy is used as it is; a note whose clean copy was closed meanwhile (10 idle minutes) is opened again.
+   */
+  async worksheetDirectory(root, id) {
+    const sessions = this.byRoot.get(this.rootKey(root))
     if (!sessions) return null
     for (const session of sessions.list()) {
       const directory = path.join(session.entriesDir, 'pictures')
-      if (Object.prototype.hasOwnProperty.call(session.baseEntries || {}, `pictures/${id}.json`) || fs.existsSync(path.join(directory, `${id}.json`))) return directory
+      if (Object.prototype.hasOwnProperty.call(session.baseEntries || {}, `pictures/${id}.json`) || fs.existsSync(path.join(directory, `${id}.json`))) {
+        session.lastAccessAt = sessions.now()
+        this.rememberWorksheets(root, session)
+        return directory
+      }
     }
-    return null
+    const owners = this.worksheetOwners.get(this.rootKey(root))
+    const archivePath = owners?.get(id)
+    if (!archivePath) return null
+    const summary = await store.peekFanote(archivePath)
+    if (summary.error || summary.readOnly || !summary.entries?.includes(`pictures/${id}.json`)) {
+      owners.delete(id)
+      return null
+    }
+    const session = await sessions.open(archivePath)
+    this.rememberWorksheets(root, session)
+    const directory = path.join(session.entriesDir, 'pictures')
+    return fs.existsSync(path.join(directory, `${id}.json`)) ? directory : null
   }
 
   /**
@@ -260,6 +388,7 @@ class FanoteVault {
     if (!ids.length) return
     const pictures = path.join(session.entriesDir, 'pictures')
     const present = new Set(await fsp.readdir(pictures).catch(() => []))
+    let absorbed = false
     const vaultDirectory = path.join(root, '.fanotes', 'worksheets')
     let vaultFiles = null
     for (const id of ids) {
@@ -274,13 +403,15 @@ class FanoteVault {
         const info = await fsp.lstat(source).catch(() => null)
         if (!info?.isFile()) continue
         await fsp.copyFile(source, path.join(pictures, name))
+        absorbed = true
       }
     }
+    if (absorbed) this.rememberWorksheets(root, session)
   }
 
   /** An archive changed on disk (sync, another program): reload or merge its working copy. */
   async archiveChanged(root, archivePath) {
-    const sessions = this.byRoot.get(path.resolve(root))
+    const sessions = this.byRoot.get(this.rootKey(root))
     if (!sessions) return { action: 'none' }
     store.forgetPeek(archivePath)
     return sessions.archiveChanged(archivePath)
@@ -297,7 +428,7 @@ class FanoteVault {
 
   /** After a watcher event: every open working copy of the vault whose archive changed reloads or waits to merge. */
   async checkArchives(root) {
-    const sessions = this.byRoot.get(path.resolve(root))
+    const sessions = this.byRoot.get(this.rootKey(root))
     if (!sessions) return
     for (const session of sessions.list()) {
       try {
@@ -352,6 +483,17 @@ class FanoteVault {
     const temporary = `${indexPath}.${crypto.randomBytes(4).toString('hex')}.tmp`
     await fsp.writeFile(temporary, `${JSON.stringify(index, null, 2)}\n`, { mode: 0o600 })
     await fsp.rename(temporary, indexPath)
+  }
+}
+
+/** The vault root of a working copy: the ancestor of its archive path whose key (either spelling) names the folder. */
+const rootOfWorkFolder = (archivePath, vaultName) => {
+  let current = path.dirname(path.resolve(archivePath))
+  for (;;) {
+    if (vaultKey(current, false) === vaultName || vaultKey(current, true) === vaultName) return current
+    const parent = path.dirname(current)
+    if (parent === current) return null
+    current = parent
   }
 }
 
