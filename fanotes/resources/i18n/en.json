@@ -6537,6 +6537,8 @@
   "Zoomstufe wählen (Strg+0: an Breite anpassen)": "Choose zoom level (Ctrl+0: fit width)",
   "Zu den Konto-Einstellungen": "Go to account settings",
   "Zu den Notizen": "Back to notes",
+  "Zu groß für die Verbindung zum Sync-Server.": "Too large for the connection to the sync server.",
+  "Zu groß für die Verbindung zum Sync-Server. Die Datei bleibt unverändert auf diesem Gerät, wird aber nicht synchronisiert.": "Too large for the connection to the sync server. The file stays unchanged on this device but is not synced.",
   "Zu viele AI-Anfragen. Warte kurz und versuche es erneut.": "Too many AI requests. Wait a moment and try again.",
   "Zu viele Anfragen. Bitte später erneut versuchen.": "Too many requests. Please try again later.",
   "Zu viele Backup-Anfragen. Bitte versuche es später erneut.": "Too many backup requests. Please try again later.",

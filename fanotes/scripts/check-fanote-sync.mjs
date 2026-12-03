@@ -47,7 +47,7 @@ httpServer.requestTimeout = 0
 await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
-const { SyncEngine, isNoteSyncPath, isSyncablePath, FORMAT_REJECTED_MESSAGE } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+const { SyncEngine, isNoteSyncPath, isSyncablePath, FORMAT_REJECTED_MESSAGE, UPLOAD_TOO_LARGE_MESSAGE } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
 const core = await vite.ssrLoadModule('/src/lib/fanote/index.ts')
 
@@ -103,13 +103,21 @@ const createMemoryHost = (id) => {
 // ── The server side of the format, around the real server ──
 /** One wrapper per device: the request log, the 426 gate, the account patch and a hook before the next upload. */
 const createWire = () => {
-  const wire = { log: [], reject426: false, accountMaxFileBytes: undefined, beforeUpload: null }
+  const wire = { log: [], reject426: false, accountMaxFileBytes: undefined, beforeUpload: null, proxyMaxBody: null, json413Above: null }
   wire.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === 'string' ? input : input.url)
     const method = init.method ?? 'GET'
     const headers = new Headers(init.headers)
     const tail = url.pathname.replace('/api/v1/sync', '')
-    wire.log.push({ method, path: tail, client: headers.get('x-fanotes-client') })
+    const size = Number(headers.get('content-length') ?? 0)
+    wire.log.push({ method, path: tail, client: headers.get('x-fanotes-client'), size })
+    // A proxy in front of the server (Cloudflare) refuses a large body with its own HTML page; the server is never reached.
+    if (wire.proxyMaxBody !== null && size > wire.proxyMaxBody) {
+      return new Response('<html><head><title>413 Request Entity Too Large</title></head><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>cloudflare</center></body></html>', { status: 413, headers: { 'Content-Type': 'text/html' } })
+    }
+    if (wire.json413Above !== null && method === 'PUT' && size > wire.json413Above) {
+      return new Response(JSON.stringify({ error: 'Die Datei ist zu groß.' }), { status: 413, headers: { 'Content-Type': 'application/json' } })
+    }
     if (wire.reject426 && /^\/(changes|files)/u.test(tail)) {
       return new Response(JSON.stringify({ error: 'Dieses Konto verwendet das neue Notizformat.', reason: 'format', required: 'fanote1' }), { status: 426, headers: { 'Content-Type': 'application/json', 'X-FaNotes-Rejected': 'format' } })
     }
@@ -132,7 +140,7 @@ const createWire = () => {
   return wire
 }
 
-const createDevice = (name, { busy = () => false } = {}) => {
+const createDevice = (name, { busy = () => false, now = undefined } = {}) => {
   const host = createMemoryHost(name)
   const wire = createWire()
   const flags = { fanote: false, attachments: false, busy }
@@ -146,6 +154,7 @@ const createDevice = (name, { busy = () => false } = {}) => {
     isPathBusy: (file) => flags.busy(file),
     fanoteEnabled: () => flags.fanote,
     appVersion: () => '2026.12.1',
+    ...(now ? { now } : {}),
   })
   return { name, host, wire, flags, engine }
 }
@@ -561,6 +570,83 @@ try {
     assert.equal(large.wire.count((request) => request.method === 'PUT'), 1, 'the big archive was uploaded')
     assert.ok(!large.engine.getState().failed.some((item) => item.path === 'Gross.fanote'))
     large.engine.dispose()
+
+    // ── A 413 from the proxy in front of the server (Cloudflare refuses bodies over ~100 MB with an HTML page) ──
+    let clock = Date.parse('2026-12-03T08:00:00.000Z')
+    const proxy = createDevice('Proxy100', { now: () => clock })
+    await proxy.engine.start()
+    await proxy.engine.login('fanote-sync@example.com', PASSWORD)
+    proxy.wire.proxyMaxBody = 100 * 1000 * 1000
+    const big = (request) => request.method === 'PUT' && request.size > 100 * 1000 * 1000
+    const smallPuts = (request) => request.method === 'PUT' && request.size <= 100 * 1000 * 1000
+    const klein = await makeNote({ md: 'Klein bleibt im Sync\n', title: 'Klein' })
+    const second = await core.writeFanote({ kind: 'pdf', title: 'Zweit', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: GENERATOR, entries: { 'document.pdf': randomBytes(120 * MiB) } })
+    // Not the archive above (that one is on the server already, from the 256 MiB device).
+    const riesig = await core.writeFanote({ kind: 'pdf', title: 'Riesig', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: GENERATOR, entries: { 'document.pdf': new Uint8Array(150 * MiB) } })
+    proxy.host.put('Riesig.fanote', riesig.bytes)
+    proxy.host.put('Klein.fanote', klein.bytes)
+    proxy.wire.log.length = 0
+    let proxyState = await syncOk(proxy, 'a 150 MiB archive behind a 100 MB proxy')
+    assert.equal(proxy.wire.count(big), 1, 'the big archive was tried once')
+    assert.ok(proxy.wire.count(smallPuts) >= 1, 'the small note was uploaded in the same cycle')
+    let refusal = proxyState.failed.find((item) => item.path === 'Riesig.fanote')
+    assert.ok(refusal, 'the big archive is listed as not synced')
+    assert.equal(refusal.reason ?? refusal.message, UPLOAD_TOO_LARGE_MESSAGE, 'a clear reason, not "answered with 413"')
+    assert.ok(!proxyState.failed.some((item) => item.path === 'Klein.fanote'))
+    assert.deepEqual(proxy.host.bytes('Riesig.fanote'), riesig.bytes, 'the local archive is untouched')
+    assert.ok(logText(proxy).includes(UPLOAD_TOO_LARGE_MESSAGE))
+    // No loop: later cycles, whatever starts them, do not send it (or another file of that size) again.
+    proxy.host.put('Zweit.fanote', second.bytes)
+    for (const reason of ['timer', 'focus', 'online', 'queued', 'local', 'manual']) {
+      await proxy.engine.syncNow(reason)
+      assert.equal(proxy.engine.getState().status, 'idle', `${reason}: no error state for one file`)
+    }
+    // A smaller big file (120 MiB) may still fit: it is tried once, then it holds back everything from its size up.
+    assert.equal(proxy.wire.count(big), 2, 'the smaller file was tried once; nothing was sent twice')
+    const dritt = await core.writeFanote({ kind: 'pdf', title: 'Noch eins', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: GENERATOR, entries: { 'document.pdf': new Uint8Array(130 * MiB) } })
+    proxy.host.put('Noch eins.fanote', dritt.bytes)
+    await syncOk(proxy, 'a third big file')
+    assert.equal(proxy.wire.count(big), 2, 'a file above the smallest refused size is not sent')
+    proxy.host.files.delete('Noch eins.fanote')
+    proxyState = proxy.engine.getState()
+    for (const file of ['Riesig.fanote', 'Zweit.fanote']) {
+      refusal = proxyState.failed.find((item) => item.path === file)
+      assert.equal(refusal?.reason ?? refusal?.message, UPLOAD_TOO_LARGE_MESSAGE, `${file} keeps its reason`)
+    }
+    assert.deepEqual(proxy.host.bytes('Riesig.fanote'), riesig.bytes)
+    assert.deepEqual(proxy.host.bytes('Zweit.fanote'), second.bytes)
+    // After six hours one more try (the proxy limit may have been raised); it is refused again and waits again.
+    clock += 6 * 60 * 60_000
+    await syncOk(proxy, 'six hours later')
+    const retried = proxy.wire.count(big)
+    assert.equal(retried, 4, 'one new try per held-back file after the wait')
+    await syncOk(proxy, 'right after that')
+    assert.equal(proxy.wire.count(big), retried, 'and then the wait again')
+    assert.equal(proxy.engine.getState().failed.find((item) => item.path === 'Zweit.fanote')?.reason, UPLOAD_TOO_LARGE_MESSAGE)
+    // The proxy takes the body again (limit raised, or a direct host): after the wait the files go through.
+    proxy.wire.proxyMaxBody = null
+    clock += 6 * 60 * 60_000
+    await syncOk(proxy, 'proxy limit lifted')
+    proxyState = proxy.engine.getState()
+    assert.ok(!proxyState.failed.some((item) => item.path === 'Riesig.fanote' || item.path === 'Zweit.fanote'), 'both archives synced')
+    proxy.engine.dispose()
+
+    // ── A 413 from the sync server itself (JSON): its own sentence, the same wait ──
+    const server = createDevice('Server413', { now: () => clock })
+    await server.engine.start()
+    await server.engine.login('fanote-sync@example.com', PASSWORD)
+    await syncOk(server, 'pull first')
+    server.wire.json413Above = 100 * 1000 * 1000
+    const third = await core.writeFanote({ kind: 'pdf', title: 'Dritt', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: GENERATOR, entries: { 'document.pdf': randomBytes(110 * MiB) } })
+    server.host.put('Dritt.fanote', third.bytes)
+    server.wire.log.length = 0
+    proxyState = await syncOk(server, 'a JSON 413')
+    refusal = proxyState.failed.find((item) => item.path === 'Dritt.fanote')
+    assert.equal(refusal?.reason ?? refusal?.message, 'Die Datei ist zu groß.', "the server's own sentence")
+    await syncOk(server, 'again')
+    assert.equal(server.wire.count(big), 1, 'not sent again')
+    assert.deepEqual(server.host.bytes('Dritt.fanote'), third.bytes)
+    server.engine.dispose()
   }
 
   A.engine.dispose()

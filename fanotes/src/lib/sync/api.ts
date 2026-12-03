@@ -80,6 +80,14 @@ export class SyncApiError extends Error {
   get throttled() { return this.status === 429 }
   /** 426 Upgrade Required (`X-FaNotes-Rejected: format`): the account uses the `.fanote` format and this client did not say it can read it. Nothing was read or written. */
   get formatRejected() { return this.status === 426 }
+  /**
+   * 413: the body is too large. The sync server answers with JSON and its own sentence; a proxy in front of it
+   * (Cloudflare takes at most ~100 MB per request) answers with its own HTML page, and then `proxied` is true.
+   * Sending the same file again cannot succeed either way.
+   */
+  get tooLarge() { return this.status === 413 }
+  /** The answer did not come from the sync server itself (no JSON body), for example a proxy's error page. */
+  proxied = false
 }
 
 /** The web build talks to its own origin (nginx proxies /api/v1/sync); the desktop renderer talks to the public host. */
@@ -94,14 +102,20 @@ const parseError = async (response: Response): Promise<SyncApiError> => {
   let entry: SyncRemoteEntry | null = null
   let reason: SyncRejectReason | null = response.headers.get('X-FaNotes-Rejected') === 'guard' ? 'guard' : null
   let retryAfterMs: number | null = null
+  let proxied = false
   try {
     const body = await response.json() as { error?: unknown; entry?: SyncRemoteEntry; reason?: unknown; retryAfter?: unknown }
     if (typeof body.error === 'string') message = body.error
     if (typeof body.retryAfter === 'number' && Number.isFinite(body.retryAfter) && body.retryAfter > 0) retryAfterMs = body.retryAfter * 1000
     if (body.entry && typeof body.entry === 'object') entry = body.entry
     if (body.reason === 'guard' || body.reason === 'stale') reason = body.reason
-  } catch { /* not JSON */ }
-  return new SyncApiError(response.status, message, entry, reason, retryAfterMs)
+  } catch {
+    proxied = true
+    if (response.status === 413) message = 'Zu groß für die Verbindung zum Sync-Server.'
+  }
+  const error = new SyncApiError(response.status, message, entry, reason, retryAfterMs)
+  error.proxied = proxied
+  return error
 }
 
 export class SyncApi {

@@ -158,6 +158,10 @@ const ENCRYPTION_OVERHEAD_BYTES = 28
 /** After a 426 the engine waits this long before it asks again, instead of hammering a server that will refuse every file request. */
 const FORMAT_RETRY_MS = 5 * 60_000
 export const FORMAT_REJECTED_MESSAGE = 'Dieses Konto nutzt das neue Notizformat. Bitte FaNotes aktualisieren.'
+/** A 413 that did not come from the sync server: the proxy in front of it (Cloudflare, ~100 MB per request) refused the body. */
+export const UPLOAD_TOO_LARGE_MESSAGE = 'Zu groß für die Verbindung zum Sync-Server. Die Datei bleibt unverändert auf diesem Gerät, wird aber nicht synchronisiert.'
+/** How long a 413 holds back files of that size or larger before one of them is tried again (a proxy limit can be raised). */
+const TOO_LARGE_RETRY_MS = 6 * 60 * 60_000
 /** Largest PDF text sidecar read to find the PDF it belongs to (the writer caps them at 4 MiB). */
 const SIDECAR_READ_MAX = 32 * 1024 * 1024
 /**
@@ -435,6 +439,11 @@ export class SyncEngine {
   /** Compare the local manifest with the server's in the next cycle: after sign-in or start, and after the connection came back. */
   private needsReconcile = true
   private failures = new Map<string, string>()
+  /**
+   * The smallest upload (ciphertext bytes) refused with 413, its reason and when. Files at least this large are not
+   * sent again until TOO_LARGE_RETRY_MS has passed: an upload of 100+ MB on every cycle could never succeed.
+   */
+  private tooLarge: { bytes: number; reason: string; at: number } | null = null
   /** Remote names this Windows device cannot store: recorded once, shown in the failure list, never retried. */
   private unsupportedNames = new Map<string, string>()
   private timer: number | null = null
@@ -749,6 +758,22 @@ export class SyncEngine {
   }
 
   /** The per-file limit for plain bytes: what the server said (GET /account) less the encryption overhead, else 100 MiB. */
+  /** Records a 413 for an upload of `bytes` (ciphertext) and returns the reason shown for the files it holds back. */
+  private noteTooLarge(bytes: number, error: SyncApiError) {
+    const reason = error.proxied ? UPLOAD_TOO_LARGE_MESSAGE : error.message
+    const at = this.options?.now?.() ?? Date.now()
+    const current = this.refusedUploadSize()
+    if (!current || bytes <= current.bytes) this.tooLarge = { bytes, reason, at }
+    return reason
+  }
+
+  /** The 413 that still holds back uploads of its size, or null once it is older than TOO_LARGE_RETRY_MS. */
+  private refusedUploadSize() {
+    if (!this.tooLarge) return null
+    if ((this.options?.now?.() ?? Date.now()) - this.tooLarge.at >= TOO_LARGE_RETRY_MS) this.tooLarge = null
+    return this.tooLarge
+  }
+
   private maxFileBytes() {
     const told = this.snapshot.info?.usage?.maxFileBytes
     if (typeof told !== 'number' || !Number.isFinite(told) || told <= ENCRYPTION_OVERHEAD_BYTES) return DEFAULT_MAX_FILE_BYTES
@@ -2146,9 +2171,15 @@ export class SyncEngine {
     // 100 MiB (so nothing changes for vaults without such files), and then at most once a minute.
     if (entries.some((entry) => entry.size > DEFAULT_MAX_FILE_BYTES) && (!this.snapshot.info || Date.now() - this.accountFetchedAt > 60_000)) await this.refreshAccount().catch(() => undefined)
     const maxFileBytes = this.maxFileBytes()
+    const refusedSize = this.refusedUploadSize()
     for (const entry of entries) {
       if (entry.size > maxFileBytes) {
         this.failures.set(entry.path, `Größer als ${Math.round(maxFileBytes / 1024 / 1024)} MB, das Limit des Syncs.`)
+        continue
+      }
+      if (refusedSize && entry.size + ENCRYPTION_OVERHEAD_BYTES >= refusedSize.bytes) {
+        // Not changed and not lost: the file stays as it is here and waits until a smaller version or a retry.
+        this.failures.set(entry.path, refusedSize.reason)
         continue
       }
       const base = this.state.files[entry.path]
@@ -2442,6 +2473,14 @@ export class SyncEngine {
         return 'uploaded'
       } catch (error) {
         if (!(error instanceof SyncApiError && error.conflict)) {
+          if (error instanceof SyncApiError && error.tooLarge) {
+            // Too large for the server or for the proxy in front of it. The local file is kept as it is, and files
+            // of this size wait (see refusedUploadSize) instead of being sent again on every cycle.
+            const reason = this.noteTooLarge(blob.byteLength, error)
+            this.log('error', `„${entry.path}“ wurde nicht hochgeladen: ${reason}`)
+            this.failures.set(entry.path, reason)
+            return 'skipped'
+          }
           if (error instanceof SyncApiError && error.status === 507) {
             this.log('error', `„${entry.path}“ passt nicht mehr in den Speicher des Kontos: ${error.message}`)
             this.failures.set(entry.path, `Der Speicher des Kontos ist voll: ${error.message}`)
