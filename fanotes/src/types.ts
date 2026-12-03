@@ -882,6 +882,12 @@ export type FaNotesApi = {
   importWorksheet: () => Promise<WorksheetDocument | null>
   importWorksheetFromData?: (payload: { name: string; mimeType: string; bytes: Uint8Array }) => Promise<WorksheetDocument>
   importPdfNote: (parentPath?: string) => Promise<CreateResult | null>
+  /** Desktop only: asks for one PDF and returns its bytes (the page dialog comes before anything is stored). */
+  pickPdfToInsert?: () => Promise<{ name: string; bytes: Uint8Array } | null>
+  /** Desktop only: swaps a PDF note's PDF for the same PDF with pages appended; refuses when the file changed since `expectedSha256`. */
+  appendPdfNoteBytes?: (payload: { relativePath: string; expectedSha256: string; bytes: Uint8Array }) => Promise<{ sha256: string; backupId: string; size: number }>
+  /** Desktop only: takes an append back while the PDF is still exactly its result. */
+  restorePdfNoteBytes?: (payload: { relativePath: string; backupId: string; expectedSha256: string }) => Promise<{ sha256: string }>
   /** Desktop only: Word/PowerPoint file in the vault -> PDF note next to it (reuses an earlier conversion). `lookupOnly` never converts and resolves null when there is no PDF note yet. */
   /** Word, PowerPoint and picture files. For a picture the renderer builds the PDF and passes it as `pdf`. */
   importOfficeDocument?: (relativePath: string, options?: { reconvert?: boolean; lookupOnly?: boolean; pdf?: Uint8Array }) => Promise<OfficeImportResult>

@@ -91,13 +91,15 @@ import { StudyAnnotationLayer } from './components/StudyAnnotationLayer'
 import type { GlyphenWerkView } from './components/GlyphenWerkWorkspace'
 import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/MarkdownEditor'
 import type { WorksheetLayerHandle } from './components/WorksheetLayer'
+import type { InsertPdfChoice } from './components/InsertPdfDialog'
+import { ENCRYPTED_INSERT_MESSAGE, formatPageRange, isAllPages, isPdfFileLike, placeWorksheetMarker, sha256Hex } from './lib/pdfInsertCore'
 import { activeAiConnection, hasConnectedAiProvider } from './lib/aiProviderConnection'
 import { setAiAskAvailable } from './lib/aiAskInk'
 import { AiSelectionAsk } from './components/AiSelectionAsk'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { watchDevicePixelRatio } from './lib/devicePixelRatio'
 import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
-import { clipboardImageFile } from './lib/clipboardImage'
+import { clipboardImageFile, clipboardPdfFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
 import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
 import { isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
@@ -416,6 +418,7 @@ const SubjectBookPane = lazy(() => import('./components/SubjectBookPane').then((
 const VaultOverview = lazy(() => import('./components/VaultOverview').then((module) => ({ default: module.VaultOverview })))
 const HomeworkBoard = lazy(() => import('./components/HomeworkBoard').then((module) => ({ default: module.HomeworkBoard })))
 const CalendarView = lazy(() => import('./components/CalendarView').then((module) => ({ default: module.CalendarView })))
+const InsertPdfDialog = lazy(() => import('./components/InsertPdfDialog').then((module) => ({ default: module.InsertPdfDialog })))
 const WorksheetLayer = lazy(() => import('./components/WorksheetLayer').then((module) => ({ default: module.WorksheetLayer })))
 import { usePdfSidePages } from './components/usePdfSidePages'
 const loadPdfNoteViewModule = () => import('./components/PdfNoteView')
@@ -444,6 +447,17 @@ type AppProps = { startupBootstrap?: Promise<BootstrapData> }
 
 type SaveState = 'saved' | 'saving' | 'error'
 /** How long a toast with an undo button stays; the removed file is deleted after the same time. */
+/** A PDF waiting for the "PDF einfügen" dialog: where it goes and what the dialog may offer. */
+type InsertPdfRequest = {
+  name: string
+  bytes: Uint8Array
+  pageCount: number
+  notePath: string
+  target: 'note' | 'pdf-note'
+  /** Screen point of a drop; the pages go to the text position under it. */
+  at: { x: number; y: number } | null
+}
+
 const UNDO_TOAST_MS = 9000
 const LIGHT_THEMES: string[] = ['light', 'sepia', 'snow']
 /** Shortcuts that are handled outside the command list (tabs, zoom, dialogs), so the overview is complete. */
@@ -913,13 +927,15 @@ export default function App({ startupBootstrap }: AppProps) {
   /** The note the last render showed; `updateContent` writes to that one, not to `activePathRef`. */
   const renderedActivePathRef = useRef<string | null>(null)
   const dropImageRef = useRef<((file: File) => Promise<void>) | null>(null)
+  const pdfInsertPointRef = useRef<{ x: number; y: number } | null>(null)
+  const startInsertPdfRef = useRef<((source?: { name: string; bytes: Uint8Array }, at?: { x: number; y: number }) => Promise<void>) | null>(null)
   /** PDF notes: the spot of the last click on a page (fractions of it); a paste without a point goes there. */
   const pdfPastePointRef = useRef<{ page: number; side: boolean; u: number; v: number } | null>(null)
   /** When the PDF page menu asked for a paste (a paste without a picture then says so). */
   const pictureMenuPasteRef = useRef(0)
   const pictureInputRef = useRef<HTMLInputElement>(null)
   const pdfActiveRef = useRef(false)
-  const [pdfPictureMenu, setPdfPictureMenu] = useState<{ x: number; y: number; canCopy: boolean } | null>(null)
+  const [pdfPictureMenu, setPdfPictureMenu] = useState<{ x: number; y: number; canCopy: boolean; kind: 'pdf' | 'note' } | null>(null)
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [tabs, setTabs] = useState<NoteTab[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
@@ -949,6 +965,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const [worksheetSession, setWorksheetSession] = useState<WorksheetSession>({ key: 0, documents: [] })
   const [worksheetImportOpen, setWorksheetImportOpen] = useState(false)
   const [worksheetImportBusy, setWorksheetImportBusy] = useState(false)
+  const [insertPdf, setInsertPdf] = useState<InsertPdfRequest | null>(null)
+  const [insertPdfBusy, setInsertPdfBusy] = useState(false)
+  const [insertPdfProgress, setInsertPdfProgress] = useState<number | null>(null)
+  const [insertPdfError, setInsertPdfError] = useState<string | null>(null)
   const [oneNoteDialogOpen, setOneNoteDialogOpen] = useState(false)
   const [mutatingEntryPaths, setMutatingEntryPaths] = useState<string[]>([])
   const [overviewOpen, setOverviewOpen] = useState(false)
@@ -4391,6 +4411,19 @@ export default function App({ startupBootstrap }: AppProps) {
     pdfPastePointRef.current = null
     setPdfPictureMenu(null)
     const paper = unifiedPaperRef.current
+    if (!isPdfActive && paper && !isWeb && window.fanotes.pickPdfToInsert) {
+      // A text or handwriting note: the right-click offers "PDF einfügen" at the clicked spot (a misspelled word's own menu
+      // and the fields of the note keep theirs).
+      const onNoteMenu = (event: MouseEvent) => {
+        if (event.defaultPrevented || drawingOpenRef.current || !(event.target instanceof Element)) return
+        if (event.target.closest('.sheet-image, .note-text-field, .note-link, textarea, input, select, .worksheet-textbox, .editor-more-menu')) return
+        event.preventDefault()
+        pdfInsertPointRef.current = { x: event.clientX, y: event.clientY }
+        setPdfPictureMenu({ x: event.clientX, y: event.clientY, canCopy: Boolean(window.getSelection()?.toString().trim()), kind: 'note' })
+      }
+      paper.addEventListener('contextmenu', onNoteMenu)
+      return () => paper.removeEventListener('contextmenu', onNoteMenu)
+    }
     if (!isPdfActive || !paper) return
     const onMenu = (event: MouseEvent) => {
       if (drawingOpenRef.current || !(event.target instanceof Element)) return
@@ -4398,7 +4431,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const onPage = pdfPageRects(paper).some((item) => event.clientX >= item.left && event.clientX <= item.left + item.width && event.clientY >= item.top && event.clientY <= item.top + item.height)
       if (!onPage) return
       event.preventDefault()
-      setPdfPictureMenu({ x: event.clientX, y: event.clientY, canCopy: Boolean(window.getSelection()?.toString().trim()) })
+      setPdfPictureMenu({ x: event.clientX, y: event.clientY, canCopy: Boolean(window.getSelection()?.toString().trim()), kind: 'pdf' })
     }
     paper.addEventListener('contextmenu', onMenu)
     const remember = (event: PointerEvent) => {
@@ -4412,7 +4445,7 @@ export default function App({ startupBootstrap }: AppProps) {
       paper.removeEventListener('pointerdown', remember, true)
       paper.removeEventListener('contextmenu', onMenu)
     }
-  }, [activeTab?.path, isPdfActive])
+  }, [activeTab?.path, isPdfActive, isWeb])
   useLayoutEffect(() => {
     unifiedPaperRef.current?.classList.toggle('has-worksheet', sheetHasWorksheet)
   })
@@ -7354,7 +7387,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * A picture goes at once and comes back with one click: only the note's marker and the layer disappear, the files
    * are deleted when the undo toast is gone.
    */
-  const removeSheetImageWithUndo = useCallback(async (document: WorksheetDocument) => {
+  const removeSheetImageWithUndo = useCallback(async (document: WorksheetDocument, removedMessage = 'Bild entfernt') => {
     const notePath = activePathRef.current
     if (!notePath) return
     const id = document.id
@@ -7374,7 +7407,7 @@ export default function App({ startupBootstrap }: AppProps) {
         .then(() => window.fanotes.worksheetJournal?.({ op: 'remove', id, notePath: '' }))
         .catch(() => undefined)
     }, UNDO_TOAST_MS + 1500))
-    toast('Bild entfernt', 'info', {
+    toast(removedMessage, 'info', {
       label: 'Rückgängig',
       run: () => {
         const timer = pendingWorksheetDeletes.current.get(id)
@@ -7411,6 +7444,14 @@ export default function App({ startupBootstrap }: AppProps) {
       await removeSheetImageWithUndo(document)
       return
     }
+    if (document?.kind === 'pdf') {
+      // Inserted PDF pages: nothing is lost when they are taken out (the files wait until the undo toast is gone), but what
+      // the user wrote on them is worth one question first.
+      const written = document.textBoxes.length + (document.highlights?.length ?? 0)
+      if (written > 0 && !await requestConfirm(`„${label}“ aus dieser Notiz entfernen? ${written} Textfelder und Markierungen darauf gehen mit.`, { title: 'PDF-Seiten entfernen' })) return
+      await removeSheetImageWithUndo(document, 'PDF-Seiten entfernt')
+      return
+    }
     if (!await requestConfirm(`„${label}“ wirklich aus dieser Notiz entfernen? Die PDF-/Bilddatei wird aus dem Vault gelöscht.`, { title: 'Arbeitsblatt entfernen' })) {
       return
     }
@@ -7433,6 +7474,226 @@ export default function App({ startupBootstrap }: AppProps) {
       toast(error instanceof Error ? error.message : 'Das Arbeitsblatt konnte nicht entfernt werden.', 'error')
     }
   }, [removeSheetImageWithUndo, requestConfirm, toast, updateContent, worksheetSession.documents])
+
+  // ---- "PDF einfügen": the pages of another PDF go into the open note (lib/pdfInsertCore.ts) ----
+
+  /** Puts marker lines for the worksheets at the caret (or the drop point) of the open note, one after the other. */
+  const placeWorksheetMarkers = useCallback((notePath: string, ids: string[], at: { x: number; y: number } | null) => {
+    const editor = activePathRef.current === notePath ? editorRef.current : null
+    if (!editor) return false
+    editor.flushChanges()
+    let text = editor.getText() ?? noteContentFlushed(notePath)
+    const selection = editor.getSelection()
+    let offset = (at ? editor.offsetAtPoint(at.x, at.y) : null) ?? selection?.to ?? text.length
+    for (const id of ids) {
+      const placed = placeWorksheetMarker(text, id, offset)
+      if (placed.insertText && !editor.insertAtOffset(placed.insertText, placed.insertAt)) {
+        // A read-only editor (pen mode): the note text changes through the tab instead.
+        text = placed.content
+        updateContent(text)
+      }
+      text = placed.content
+      offset = placed.insertAt + placed.insertText.length
+    }
+    return true
+  }, [noteContentFlushed, updateContent])
+
+  /** Takes freshly inserted worksheets out of the note again and deletes their files (the "Rückgängig" of the toast). */
+  const undoInsertedWorksheets = useCallback(async (notePath: string, ids: string[]) => {
+    try {
+      for (const id of ids) await worksheetLayerRefs.current.get(id)?.flush().catch(() => undefined)
+      if (activePathRef.current === notePath) {
+        const current = noteContentFlushed(notePath)
+        const next = ids.reduce((text, id) => detachWorksheet(text, id), current)
+        if (next !== current) updateContent(next)
+        for (const id of ids) { worksheetDirtyIdsRef.current.delete(id); worksheetLayerRefs.current.delete(id) }
+        setWorksheetSession((session) => ({ key: session.key + 1, documents: session.documents.filter((item) => !ids.includes(item.id)) }))
+      } else {
+        const current = await window.fanotes.readFile(notePath)
+        await window.fanotes.writeFile(notePath, ids.reduce((text, id) => detachWorksheet(text, id), current))
+      }
+      for (const id of ids) await window.fanotes.deleteWorksheet(id).catch(() => undefined)
+    } catch {
+      toast('Das Einfügen ließ sich nicht zurücknehmen.', 'error')
+    }
+  }, [noteContentFlushed, toast, updateContent])
+
+  /** Opens the dialog for a PDF (a picked file, a dropped or pasted one) and the open note. */
+  const startInsertPdf = useCallback(async (source?: { name: string; bytes: Uint8Array }, at?: { x: number; y: number }) => {
+    if (isWeb || !window.fanotes.pickPdfToInsert) {
+      toast('PDF einfügen gibt es in der Linux- und Windows-App.', 'info')
+      return
+    }
+    const tab = tabsRef.current.find((item) => item.path === activePathRef.current)
+    if (!tab) {
+      toast('Öffne zuerst eine Notiz, dann PDF einfügen.', 'info')
+      return
+    }
+    if (tabHoldsRef.current[tab.path] || mutatingEntryPathsRef.current.has(tab.path)) {
+      toast('Diese Notiz ist gerade gesperrt. Versuche es gleich noch einmal.', 'info')
+      return
+    }
+    try {
+      const picked = source ?? await window.fanotes.pickPdfToInsert()
+      if (!picked) return
+      if (activePathRef.current !== tab.path) return
+      const bytes = picked.bytes instanceof Uint8Array ? picked.bytes : new Uint8Array(picked.bytes as ArrayBufferLike)
+      if (!bytes.length) throw new Error('Das PDF ist leer.')
+      const { countPdfPages } = await import('./lib/pdfInsertRender')
+      let pageCount = 0
+      try {
+        pageCount = await countPdfPages(bytes)
+      } catch (error) {
+        const name = (error as { name?: string } | null)?.name
+        throw new Error(name === 'PasswordException' ? ENCRYPTED_INSERT_MESSAGE : 'Diese Datei ist kein lesbares PDF.')
+      }
+      if (pageCount < 1) throw new Error('Das PDF hat keine Seiten.')
+      setInsertPdfError(null)
+      setInsertPdfProgress(null)
+      setInsertPdf({ name: picked.name, bytes, pageCount, notePath: tab.path, target: tab.kind === 'pdf' || isPdfNotePath(tab.path) ? 'pdf-note' : 'note', at: at ?? null })
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Das PDF konnte nicht geöffnet werden.', 'error')
+    }
+  }, [isWeb, toast])
+  startInsertPdfRef.current = startInsertPdf
+
+  const closeInsertPdf = useCallback(() => {
+    setInsertPdf(null)
+    setInsertPdfError(null)
+    setInsertPdfProgress(null)
+  }, [])
+
+  /** The pages as one PDF worksheet of the note: its own PDF, drawn by the worksheet layer, written on with pen and text boxes. */
+  const insertPdfAsPages = useCallback(async (request: InsertPdfRequest, pages: number[]) => {
+    const stem = request.name.replace(/\.pdf$/iu, '') || 'PDF'
+    const partial = !isAllPages(pages, request.pageCount)
+    let bytes = request.bytes
+    if (partial) {
+      const { extractPagesOffThread } = await import('./lib/pdfInsertJob')
+      bytes = await extractPagesOffThread(request.bytes, pages)
+    }
+    setInsertPdfProgress(0.6)
+    const document = await window.fanotes.importWorksheetFromData!({
+      name: `${partial ? `${stem} (S. ${formatPageRange(pages)})` : stem}.pdf`,
+      mimeType: 'application/pdf',
+      bytes,
+    })
+    if (activePathRef.current !== request.notePath || !placeWorksheetMarkers(request.notePath, [document.id], request.at)) {
+      await window.fanotes.deleteWorksheet(document.id).catch(() => undefined)
+      throw new Error('Die Notiz wurde gewechselt. Es wurde nichts eingefügt.')
+    }
+    setWorksheetSession((current) => current.documents.some((item) => item.id === document.id)
+      ? current
+      : { key: current.key + 1, documents: [...current.documents, document] })
+    return [document.id]
+  }, [placeWorksheetMarkers])
+
+  /** Every page as a picture block of the note (a raster at 1800 px wide); for people who want plain pictures. */
+  const insertPdfAsImages = useCallback(async (request: InsertPdfRequest, pages: number[]) => {
+    const { renderPdfPagesToPng } = await import('./lib/pdfInsertRender')
+    const stem = request.name.replace(/\.pdf$/iu, '') || 'PDF'
+    const created: WorksheetDocument[] = []
+    try {
+      const png = await renderPdfPagesToPng(request.bytes, pages, (done, total) => { setInsertPdfProgress((done / total) * 0.8) })
+      for (let index = 0; index < png.length; index += 1) {
+        created.push(await window.fanotes.importWorksheetFromData!({ name: `${stem} S. ${pages[index]}.png`, mimeType: 'image/png', bytes: png[index] }))
+        setInsertPdfProgress(0.8 + ((index + 1) / png.length) * 0.2)
+      }
+      if (activePathRef.current !== request.notePath || !placeWorksheetMarkers(request.notePath, created.map((item) => item.id), request.at)) {
+        throw new Error('Die Notiz wurde gewechselt. Es wurde nichts eingefügt.')
+      }
+    } catch (error) {
+      for (const document of created) await window.fanotes.deleteWorksheet(document.id).catch(() => undefined)
+      throw error
+    }
+    setWorksheetSession((current) => ({ key: current.key + 1, documents: [...current.documents, ...created.filter((item) => !current.documents.some((known) => known.id === item.id))] }))
+    return created.map((item) => item.id)
+  }, [placeWorksheetMarkers])
+
+  /**
+   * A PDF note: the pages go behind its last page. The note's PDF is read, extended in a worker and written back only
+   * when it is still the file that was read; the old bytes are kept so the toast can take the step back. Pages 1..n keep
+   * their numbers, so ink, text boxes and marks stay where they are.
+   */
+  const appendToPdfNote = useCallback(async (request: InsertPdfRequest, pages: number[]) => {
+    const api = window.fanotes
+    if (!api.readAssetBytes || !api.appendPdfNoteBytes || !api.restorePdfNoteBytes) throw new Error('Das Anhängen von PDF-Seiten gibt es in dieser Version nicht.')
+    const path = request.notePath
+    if (!await flushDocumentLayers()) throw new Error('Die Notiz ließ sich nicht speichern. Es wurde nichts verändert.')
+    const raw = await api.readAssetBytes(path)
+    const current = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBufferLike)
+    const expectedSha256 = await sha256Hex(current)
+    setInsertPdfProgress(0.3)
+    const { appendPagesOffThread } = await import('./lib/pdfInsertJob')
+    const { bytes, oldCount } = await appendPagesOffThread(current, request.bytes, pages)
+    setInsertPdfProgress(0.7)
+    const saved = await api.appendPdfNoteBytes({ relativePath: path, expectedSha256, bytes })
+    const reopen = async (page: number) => {
+      const prepare = await import('./lib/pdfPrepare')
+      const { requestPdfReveal } = await import('./lib/docSearch/reveal')
+      await closeTab(path)
+      // The closed view hands its document back to the prepared slot while it unmounts: let that happen, then drop it, so
+      // the reopened note reads the file as it is now.
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())))
+      prepare.discardPreparedPdfDocument()
+      if (tabsRef.current.some((tab) => tab.path === path) && activePathRef.current === path) {
+        // The tab would not close (a failed save keeps it): the view keeps what it has.
+        toast('Öffne die Notiz neu, um die angehängten Seiten zu sehen.', 'info')
+        return
+      }
+      await openNote(path)
+      requestPdfReveal(path, page, '')
+    }
+    await reopen(oldCount + 1)
+    toast(pages.length === 1 ? '1 Seite am Ende angehängt.' : `${pages.length} Seiten am Ende angehängt.`, 'success', {
+      label: 'Rückgängig',
+      run: () => {
+        void (async () => {
+          try {
+            if (!await flushDocumentLayers()) throw new Error('Die Notiz ließ sich nicht speichern.')
+            await api.restorePdfNoteBytes!({ relativePath: path, backupId: saved.backupId, expectedSha256: saved.sha256 })
+            await reopen(Math.max(1, oldCount))
+          } catch (error) {
+            toast(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Das Anhängen ließ sich nicht zurücknehmen.', 'error')
+          }
+        })()
+      },
+    })
+    return []
+  }, [closeTab, flushDocumentLayers, openNote, toast])
+
+  const confirmInsertPdf = useCallback(async (choice: InsertPdfChoice) => {
+    const request = insertPdf
+    if (!request || insertPdfBusy) return
+    if (activePathRef.current !== request.notePath) {
+      closeInsertPdf()
+      toast('Die Notiz wurde gewechselt. Es wurde nichts eingefügt.', 'info')
+      return
+    }
+    setInsertPdfBusy(true)
+    setInsertPdfError(null)
+    setInsertPdfProgress(0.05)
+    try {
+      const ids = request.target === 'pdf-note'
+        ? await appendToPdfNote(request, choice.pages)
+        : choice.mode === 'images'
+          ? await insertPdfAsImages(request, choice.pages)
+          : await insertPdfAsPages(request, choice.pages)
+      closeInsertPdf()
+      if (request.target === 'note') {
+        const noteKey = request.notePath
+        toast(choice.pages.length === 1 ? '1 Seite eingefügt.' : `${choice.pages.length} Seiten eingefügt.`, 'success', {
+          label: 'Rückgängig',
+          run: () => { void undoInsertedWorksheets(noteKey, ids) },
+        })
+      }
+    } catch (error) {
+      setInsertPdfError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Das PDF konnte nicht eingefügt werden.')
+      setInsertPdfProgress(null)
+    } finally {
+      setInsertPdfBusy(false)
+    }
+  }, [appendToPdfNote, closeInsertPdf, insertPdf, insertPdfAsImages, insertPdfAsPages, insertPdfBusy, toast, undoInsertedWorksheets])
 
   /** Opens the OneNote page picker; the dialog asks for the file, converts it and imports the chosen pages. */
   const importOneNote = useCallback(async (): Promise<null> => {
@@ -7492,6 +7753,7 @@ export default function App({ startupBootstrap }: AppProps) {
       toggleBookView()
     } },
     { id: 'worksheet', label: 'Bild oder PDF als Arbeitsblatt', detail: 'In die aktuelle oder eine neue Notiz importieren und ausfüllen', shortcut: 'Ctrl ⇧ I', group: 'Werkzeuge', keywords: 'pdf bild import arbeitsblatt ausfüllen', icon: <FileUp size={15} />, run: openWorksheetImport },
+    ...(isWeb ? [] : [{ id: 'insert-pdf', label: 'PDF in Notiz einfügen', detail: 'Seiten oder einen Seitenbereich eines PDFs in die offene Notiz einfügen', group: 'Werkzeuge', keywords: 'pdf einfügen seiten anhängen notiz ausdruck arbeitsblatt', icon: <FileUp size={15} />, run: () => void startInsertPdf() }]),
     { id: 'onenote-import', label: 'Microsoft OneNote importieren', detail: 'Seiten und Zielordner wählen, Handschrift als .famd-Ink übernehmen', group: 'Dateien', keywords: 'one onetoc2 onepkg onedrive migration', icon: <NotebookTabs size={15} />, run: () => { void importOneNote().catch((error) => toast(error instanceof Error ? error.message : 'OneNote-Import fehlgeschlagen.', 'error')) } },
     { id: 'ai-assistant', label: 'AI-Assistent', detail: 'LM Studio, Ollama, OpenAI, Gemini, Anthropic, Grok oder OpenCode nutzen', shortcut: 'Ctrl ⇧ A', group: 'Werkzeuge', keywords: 'ki ai lm studio ollama openai gemini anthropic grok opencode rechtschreibung fakten', icon: <Bot size={15} />, run: openLmStudio },
     { id: 'glyphenwerk', label: 'GlyphenWerk öffnen', detail: 'Handschrift trainieren, live testen, korrigieren und verwalten', shortcut: 'Ctrl ⇧ G', group: 'Werkzeuge', keywords: 'training erkennung symbole test datensatz', icon: <Database size={15} />, run: openGlyphenWerk },
@@ -7564,7 +7826,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is
@@ -8139,8 +8401,21 @@ export default function App({ startupBootstrap }: AppProps) {
       void importImageBytes(file, at).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
     }
     // A dialog or a plain text field gets its own paste; the picture import only serves the note itself.
+    const takePdf = (data: DataTransfer | null, event: Event, at?: { x: number; y: number }) => {
+      if (isWeb || !activePathRef.current) return false
+      const pdf = clipboardPdfFile(data)
+      if (!pdf) return false
+      event.preventDefault()
+      event.stopPropagation()
+      void pdf.arrayBuffer()
+        .then((buffer) => startInsertPdfRef.current?.({ name: pdf.name || 'PDF.pdf', bytes: new Uint8Array(buffer) }, at))
+        .catch(() => toast('Das PDF konnte nicht gelesen werden.', 'error'))
+      return true
+    }
     const onPaste = (event: ClipboardEvent) => {
       if (isModalOpen() || isPlainTextField(event.target)) return
+      // A copied PDF file: its pages go into the open note.
+      if (takePdf(event.clipboardData, event)) return
       const asked = Date.now() - pictureMenuPasteRef.current < 3000
       pictureMenuPasteRef.current = 0
       // A PDF page takes only pictures: say so instead of doing nothing.
@@ -8169,6 +8444,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       if (isModalOpen()) return
+      if (takePdf(event.dataTransfer, event, { x: event.clientX, y: event.clientY })) return
       if (event.dataTransfer?.files?.length && !clipboardImageFile(event.dataTransfer)) {
         // Not a picture: the drop must not navigate the window, and the tree is the place that imports files.
         event.preventDefault()
@@ -8184,7 +8460,7 @@ export default function App({ startupBootstrap }: AppProps) {
         if (inTree(event)) { event.preventDefault(); return }
         // Only pictures can land in the note: show the no-drop cursor for everything else.
         const items = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === 'file')
-        if (items.length > 0 && !items.some((item) => item.type.startsWith('image/'))) {
+        if (items.length > 0 && !items.some((item) => item.type.startsWith('image/') || (item.type === 'application/pdf' && !isWeb && activePathRef.current))) {
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
           event.preventDefault()
           return
@@ -8201,7 +8477,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('drop', onDrop, true)
       window.removeEventListener('dragover', onDragOver)
     }
-  }, [importImageBytes, toast])
+  }, [importImageBytes, isWeb, toast])
 
   const theme = effectiveTheme(settings, systemDark, desktopTheme)
   const desktopVars = theme === 'hyprland' ? desktopTheme?.vars ?? null : null
@@ -8525,12 +8801,13 @@ export default function App({ startupBootstrap }: AppProps) {
               canCopy={pdfPictureMenu.canCopy}
               onClose={closePdfPictureMenu}
               onCopy={() => { void (window.fanotes.editCommand?.('copy') ?? Promise.resolve(document.execCommand('copy'))) }}
-              onPaste={() => {
+              onPaste={pdfPictureMenu.kind === 'pdf' ? () => {
                 pictureMenuPasteRef.current = Date.now()
                 if (window.fanotes.editCommand) void window.fanotes.editCommand('paste').catch(() => toast('Mit Strg+V einfügen.', 'info'))
                 else toast('Mit Strg+V einfügen.', 'info')
-              }}
-              onPickFile={() => pictureInputRef.current?.click()}
+              } : undefined}
+              onPickFile={pdfPictureMenu.kind === 'pdf' ? () => pictureInputRef.current?.click() : undefined}
+              onInsertPdf={isWeb ? undefined : () => { void startInsertPdf(undefined, pdfPictureMenu.kind === 'note' ? pdfInsertPointRef.current ?? undefined : undefined) }}
             />
           )}
           {tabMenu && (() => {
@@ -8780,6 +9057,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   <span className="editor-menu-label">Schreiben</span>
                   <button type="button" role="menuitem" disabled={!activeTab || isPdfActive} onClick={() => { setEditorMenuOpen(false); insertStamp(false) }}><span><CalendarDays size={15} /></span><span><strong>Datum einfügen</strong><small>Setzt das Datumsformat an der Schreibmarke ein</small></span><kbd>⌃⇧D</kbd></button>
                   <button type="button" role="menuitem" disabled={!activeTab || isPdfActive} onClick={() => { setEditorMenuOpen(false); insertStamp(true) }}><span><Clock size={15} /></span><span><strong>Datum und Uhrzeit einfügen</strong><small>Datum plus Stunde und Minute</small></span></button>
+                  {!isWeb && <button type="button" role="menuitem" disabled={!activeTab} onClick={() => { setEditorMenuOpen(false); void startInsertPdf() }}><span><FileUp size={15} /></span><span><strong>PDF einfügen</strong><small>{isPdfActive ? 'Seiten eines PDFs hinter die letzte Seite anhängen' : 'Seiten eines PDFs an der Schreibmarke einfügen'}</small></span></button>}
                   <button type="button" role="menuitem" disabled={!activeTab || isPdfActive} onClick={() => { setEditorMenuOpen(false); toggleTask() }}><span><ListChecks size={15} /></span><span><strong>Aufgabe umschalten</strong><small>Erledigt oder offen</small></span><kbd>⌃↵</kbd></button>
                   <span className="editor-menu-separator" role="separator" />
                   <span className="editor-menu-label">Datei</span>
@@ -9330,6 +9608,18 @@ export default function App({ startupBootstrap }: AppProps) {
         updateContentFor(activeTab.path, highlightPdfImportantMarks(current, found))
         toast('Wichtige Stellen wurden mit dem Textmarker markiert.', 'success')
       }} onClose={() => setLmStudioOpen(false)} /></Suspense>}
+      {insertPdf && <Suspense fallback={null}>
+        <InsertPdfDialog
+          name={insertPdf.name}
+          pageCount={insertPdf.pageCount}
+          target={insertPdf.target}
+          busy={insertPdfBusy}
+          progress={insertPdfProgress}
+          error={insertPdfError}
+          onConfirm={(choice) => void confirmInsertPdf(choice)}
+          onCancel={closeInsertPdf}
+        />
+      </Suspense>}
       {worksheetImportOpen && <div className="modal-backdrop worksheet-import-backdrop" role="presentation" onPointerDown={(event) => { if (event.target === event.currentTarget) setWorksheetImportOpen(false) }}>
         <section ref={worksheetDialogRef} className="worksheet-import-dialog" role="dialog" aria-modal="true" aria-labelledby="worksheet-import-title">
           <header><div><span><FileUp size={19} /></span><div><small>Bild oder PDF</small><h2 id="worksheet-import-title">Arbeitsblatt importieren</h2></div></div><button type="button" aria-label="Schließen" onClick={() => setWorksheetImportOpen(false)}><X size={17} /></button></header>

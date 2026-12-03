@@ -276,6 +276,10 @@ export type MarkdownEditorHandle = {
   replaceSelection: (text: string) => boolean
   /** Inserts at the document position under a screen point (a note dragged from the tree); false when the point is outside this editor. */
   insertTextAtPoint: (text: string, x: number, y: number) => boolean
+  /** Inserts at a document offset without moving the caret away from the user's text (a marker line for an inserted PDF). */
+  insertAtOffset: (text: string, at: number) => boolean
+  /** The document offset under a screen point; null when the point is outside this editor. */
+  offsetAtPoint: (x: number, y: number) => number | null
   setText: (text: string) => boolean
   /** Turn the selected lines into tasks, or tick the tasks that are already there. */
   toggleTasks: () => boolean
@@ -2045,6 +2049,20 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       if (x < box.left || x > box.right || y < box.top || y > box.bottom) return false
       const at = view.posAtCoords({ x, y }) ?? view.state.selection.main.head
       return commitEditorChange(view, at, at, text, at + text.length)
+    },
+    insertAtOffset: (text, at) => {
+      const view = viewRef.current
+      if (!view || readOnly) return false
+      const position = Math.min(Math.max(0, Math.floor(at)), view.state.doc.length)
+      const head = view.state.selection.main.head
+      return commitEditorChange(view, position, position, text, head >= position ? head + text.length : head)
+    },
+    offsetAtPoint: (x, y) => {
+      const view = viewRef.current
+      if (!view) return null
+      const box = view.dom.getBoundingClientRect()
+      if (x < box.left || x > box.right || y < box.top || y > box.bottom) return null
+      return view.posAtCoords({ x, y }) ?? null
     },
     replaceSelection: (text) => {
       const view = viewRef.current
