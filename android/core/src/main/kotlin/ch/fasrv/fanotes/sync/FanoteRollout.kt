@@ -53,12 +53,21 @@ class FanoteRollout(
     private val migration: (FanoteLease?) -> FanoteMigration,
     private val syncCycle: suspend () -> Unit,
     private val flag: () -> Boolean,
+    /**
+     * Whether this vault ever synced with an account ([SyncEngine.vaultHadAccount]). Such a vault never converts as a
+     * local one: an expired session, a sign-out or sync switched off would otherwise convert it, and the archives
+     * would later go up to an account that does not use `.fanote` (FANOTE-REVIEW-1 blocker 8).
+     */
+    private val hadAccount: suspend () -> Boolean = { false },
 ) {
     suspend fun step(): FanoteRolloutStatus {
         if (!flag()) return FanoteRolloutStatus.FlagOff
         val api = api
         val active = session()
-        if (api == null || active == null) return FanoteRolloutStatus.Ran(migration(null).run(), "local")
+        if (api == null || active == null) {
+            if (hadAccount()) return FanoteRolloutStatus.Waiting("signed-out")
+            return FanoteRolloutStatus.Ran(migration(null).run(), "local")
+        }
         val state = api.fanoteState(active)
         return when (state.state) {
             "none", "pending" -> when {
@@ -128,4 +137,15 @@ class FanoteRollout(
             is FanoteStepResult.Refused -> FanoteRolloutStatus.Stopped(done.reason)
         }
     }
+}
+
+/**
+ * Tells [engine] what a conversion (or its undo) does to the vault's files (FANOTE-REVIEW-1 blocker 1), so a removed
+ * legacy file is neither downloaded again nor deleted on the server before its archive is there. The conversion runs
+ * on an IO thread, never on the engine's own, so waiting for the engine here is safe.
+ */
+fun syncHooksFor(engine: SyncEngine): ch.fasrv.fanotes.vault.MigrationSyncHooks = object : ch.fasrv.fanotes.vault.MigrationSyncHooks {
+    override fun legacyRemoved(legacy: String, archive: String) = runBlocking { engine.markConverted(legacy, archive) }
+    override fun archiveRemoved(archive: String) = runBlocking { engine.markDeleted(archive) }
+    override fun legacyRestored(legacy: String) = runBlocking { engine.unmarkConverted(legacy) }
 }

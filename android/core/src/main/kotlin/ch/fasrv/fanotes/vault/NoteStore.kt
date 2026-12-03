@@ -630,9 +630,10 @@ class NoteStore(
         if (fanote == null) {
             return readFanoteNoteSnapshot(io, path, limit) ?: throw IllegalStateException("Notizen im neuen Format (.fanote) können hier nicht geöffnet werden.")
         }
-        val session = workspaceFor().open(path)
-        val opened = session.store.readNote(session.mainTreePath, limit)
-        return opened.copy(path = path, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN)
+        return workspaceFor().editing(path) { session ->
+            val opened = session.store.readNote(session.mainTreePath, limit)
+            opened.copy(path = path, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN)
+        }
     }
 
     /**
@@ -649,15 +650,17 @@ class NoteStore(
         payloadPatch: ((JsonValue.Obj) -> Unit)?,
     ): OpenNote {
         val workspace = workspaceFor()
-        val session = workspace.open(note.path)
-        if (session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
-        val inner = note.copy(path = session.mainTreePath)
-        val saved = try {
-            session.store.save(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch)
-        } catch (changed: NoteChangedOnDiskException) {
-            throw NoteChangedOnDiskException(workspace.adoptTreeConflict(session, changed.conflictPath))
+        // Under the note's lock: no pack can replace the working copy while this save writes into it.
+        return workspace.editing(note.path) { session ->
+            if (session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
+            val inner = note.copy(path = session.mainTreePath)
+            val saved = try {
+                session.store.save(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch)
+            } catch (changed: NoteChangedOnDiskException) {
+                throw NoteChangedOnDiskException(workspace.adoptTreeConflict(session, changed.conflictPath))
+            }
+            saved.copy(path = note.path)
         }
-        return saved.copy(path = note.path)
     }
 
     /**

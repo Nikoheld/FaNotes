@@ -1792,6 +1792,70 @@ class SyncEngineTest {
         }
     }
 
+    /**
+     * FANOTE-REVIEW-1 blockers 1 and 8: legacy files a conversion removed are neither downloaded again nor deleted on
+     * the server, and archives stay here, until the account uses `.fanote`; then the archive goes up first and the
+     * legacy copy is deleted, so the other device ends up with the archive alone.
+     */
+    @Test
+    fun convertedLegacyFilesWaitForTheAccountAndAreDeletedOnlyAfterTheirArchive() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "none"
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Kanti+")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            hostA.put("Bio/Zelle.md", "# Zelle\n".encodeToByteArray(), 1_000)
+            a.syncNow()
+            b.syncNow()
+            assertContentEquals("# Zelle\n".encodeToByteArray(), hostB.read("Bio/Zelle.md"))
+            // The conversion on the tablet (as FanoteMigration does it: the sync is told before the file goes).
+            val archive = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", archive, 2_000)
+            a.markConverted("Bio/Zelle.md", "Bio/Zelle.fanote")
+            hostA.remove("Bio/Zelle.md")
+            a.syncNow()
+            assertFalse(hostA.files.containsKey("Bio/Zelle.md"), "not downloaded again")
+            assertEquals(0, server.callCount { it.method == "DELETE" }, "the account does not use .fanote yet")
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.md"))
+            assertFalse(hostB.files.containsKey("Bio/Zelle.fanote"), "no archive goes to an account in none")
+            // The account converts.
+            server.fanoteFormat = "converting"
+            a.recheckFanoteState()
+            a.syncNow()
+            assertEquals(1, server.callCount { it.method == "DELETE" })
+            b.syncNow()
+            assertContentEquals(archive, hostB.read("Bio/Zelle.fanote"))
+            assertFalse(hostB.files.containsKey("Bio/Zelle.md"))
+            a.syncNow()
+            assertFalse(hostA.files.containsKey("Bio/Zelle.md"))
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    /** Blocker 8: a vault that synced once (now signed out) is known as such; the conversion then waits. */
+    @Test
+    fun aVaultThatSyncedOnceIsNeverTakenForALocalOne() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("a")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            assertFalse(engine.vaultHadAccount())
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            assertTrue(engine.vaultHadAccount())
+            engine.logout()
+            assertTrue(engine.vaultHadAccount(), "signed out: the marker remembers the account")
+        } finally {
+            engine.close()
+        }
+    }
+
     /** `.fanote` phase 2: every authenticated request names the client and its formats (FANOTE_FORMAT.md 11.2). */
     @Test
     fun everyAuthenticatedRequestSendsTheClientHeader() = runBlocking {
@@ -1928,6 +1992,8 @@ class SyncEngineTest {
     @Test
     fun aFanoteSyncsAsOneFileAndAnUnreadableOneStaysLocal() = runBlocking {
         val server = MemorySyncServer()
+        // Archives go up only to an account that uses `.fanote` (FANOTE-REVIEW-1 blocker 8).
+        server.fanoteFormat = "converted"
         val hostA = MemoryHost("a")
         val hostB = MemoryHost("b")
         val engineA = engine(SyncApi(server), hostA, "A")
@@ -2066,6 +2132,9 @@ private class MemorySyncServer : SyncTransport {
     /** Every request fails like a lost connection. */
     @Volatile var failTransport = false
 
+    /** The account's `.fanote` state in `GET /account` (`formats.fanote.state`); null: `/account` answers 404. */
+    @Volatile var fanoteFormat: String? = null
+
     override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse {
         beforeRequest?.invoke()
         beforeRequestWith?.invoke(request)
@@ -2104,6 +2173,8 @@ private class MemorySyncServer : SyncTransport {
                     val since = path.substringAfter("since=", "0").toLong()
                     changes(requireNotNull(account), since)
                 }
+                path == "/account" && request.method == "GET" && fanoteFormat != null ->
+                    json(200, """{"accountId":"${requireNotNull(account).id}","email":"${account.email}","revision":${account.revision},"usage":{"files":0,"bytes":0,"quotaBytes":0},"devices":[],"formats":{"fanote":{"state":"$fanoteFormat"}}}""")
                 path.startsWith("/files/") && request.method == "GET" -> download(requireNotNull(account), path.removePrefix("/files/"))
                 path.startsWith("/files/") && request.method == "PUT" -> upload(requireNotNull(account), path.removePrefix("/files/"), request)
                 path.startsWith("/files/") && request.method == "DELETE" -> remove(requireNotNull(account), path.removePrefix("/files/"), request)

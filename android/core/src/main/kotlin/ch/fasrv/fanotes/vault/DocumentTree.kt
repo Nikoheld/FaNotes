@@ -87,6 +87,15 @@ class DocumentTree(private val source: DocumentSource, private val rootId: Strin
         return source.open(child.id)?.use { it.readBytes() }
     }
 
+    /** A stream of the file (a large upload reads it in pieces instead of whole), or null when it is missing. */
+    fun openInput(path: String): InputStream? {
+        val child = find(path)?.takeIf { it.file } ?: return null
+        return source.open(child.id)
+    }
+
+    /** The provider's document id of a file, or null when it is missing. */
+    fun documentIdOf(path: String): String? = find(path)?.takeIf { it.file }?.id
+
     fun readHead(path: String, maxBytes: Int): VaultHead? {
         val child = find(path)?.takeIf { it.file } ?: return null
         return source.open(child.id)?.use { readHeadFrom(it, maxBytes, child.size) }

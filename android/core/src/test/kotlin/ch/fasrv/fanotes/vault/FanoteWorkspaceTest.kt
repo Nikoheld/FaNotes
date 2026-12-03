@@ -226,6 +226,125 @@ class FanoteWorkspaceTest {
         assertTrue(archive.names.any { it.startsWith("pictures/${stored.id}.") && !it.endsWith(".json") }, archive.names.toString())
     }
 
+    // --- FANOTE-REVIEW-1 ------------------------------------------------------------------------------------------
+
+    /** Blocker 7: an edit that lands while the archive is written stays an edit; it is never taken as packed. */
+    @Test
+    fun anEditMadeWhileThePackWritesIsNotLost() {
+        var edit: (() -> Unit)? = null
+        val f = fixture(afterTemp = { edit?.invoke(); edit = null })
+        val path = "Chemie/Säuren.fanote"
+        val note = f.store.readNote(path)
+        f.store.save(note, note.document, note.markdown + "\nerste", guardDisk = true)
+        val session = f.workspace.sessionIfOpen(path)!!
+        val file = session.treeFile(session.mainTreePath)
+        edit = { file.writeText(file.readText() + "\nwährend des Packens\n") }
+        assertIs<FanotePackResult.Written>(f.workspace.pack(path))
+        assertFalse(openFanote(bytes(f, path)).readText(ENTRY_NOTE_MD).contains("während des Packens"), "not in this pack")
+        assertTrue(session.dirty, "the edit made during the pack is still to be packed")
+        // Leaving the note packs it; the working copy goes only once everything is in the archive.
+        assertIs<FanotePackResult.Written>(f.workspace.close(path))
+        val text = openFanote(bytes(f, path)).readText(ENTRY_NOTE_MD)
+        assertTrue(text.contains("erste") && text.contains("während des Packens"), text)
+        assertNull(f.workspace.sessionIfOpen(path))
+    }
+
+    /** Blocker 7: a working copy with edits whose dirty mark is missing is never thrown away when the note changed. */
+    @Test
+    fun openingANoteChangedElsewhereKeepsEditsEvenWithoutTheirMark() {
+        val f = fixture()
+        val path = "Chemie/Säuren.fanote"
+        f.store.readNote(path)
+        val session = f.workspace.sessionIfOpen(path)!!
+        val file = session.treeFile(session.mainTreePath)
+        file.writeText(file.readText() + "\nunmarkiert\n")
+        val remote = replaceFanoteEntries(bytes(f, path), mapOf(ENTRY_NOTE_MD to "# Säuren\n\nanderswo\n".toByteArray()), FanoteTestVault.generator, "2026-12-02T09:00:00.000Z")!!
+        f.io.write(path, remote)
+        f.workspace.open(path)
+        val copies = Files.list(f.root.resolve("Chemie")).map { it.fileName.toString() }.filter { it.startsWith("Säuren (Konflikt") }.toList()
+        assertEquals(1, copies.size, copies.toString())
+        assertTrue(openFanote(bytes(f, "Chemie/${copies.single()}")).readText(ENTRY_NOTE_MD).contains("unmarkiert"))
+        assertContentEquals(remote, bytes(f, path))
+    }
+
+    /** A save into a working copy that was packed and removed fails instead of landing where nobody packs it. */
+    @Test
+    fun aWriteIntoAClosedWorkingCopyFails() {
+        val f = fixture()
+        val path = "Chemie/Säuren.fanote"
+        f.store.readNote(path)
+        val session = f.workspace.sessionIfOpen(path)!!
+        f.workspace.close(path)
+        val error = assertFailsWith<IllegalStateException> { session.treeIo.write(session.mainTreePath, "verloren".toByteArray()) }
+        assertEquals(FANOTE_SESSION_CLOSED_MESSAGE, error.message)
+        assertFalse(session.dir.exists())
+    }
+
+    /** High: text boxes and highlights of a worksheet the archive already holds are saved into the archive. */
+    @Test
+    fun worksheetRecordsAreSavedIntoTheArchiveAfterTheFirstPack() {
+        val f = fixture()
+        val overlay = FanoteOverlayIo(f.io) { f.workspace }
+        val stored = f.store.storeImageWorksheet("Bild.png", byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10, 9, 9), "image/png")
+        val path = "Chemie/Säuren.fanote"
+        val note = f.store.readNote(path)
+        f.store.save(note, note.document, note.markdown + "\n<!-- fanotes-worksheet:${stored.id} -->\n", guardDisk = true)
+        assertIs<FanotePackResult.Written>(f.workspace.pack(path))
+        val record = ".fanotes/worksheets/${stored.id}.json"
+        assertTrue(f.io.exists(record), "the vault keeps its copy for other notes")
+        val withBoxes = """{"schemaVersion":1,"kind":"image","id":"${stored.id}","textBoxes":[{"text":"Mitochondrium"}]}""".toByteArray()
+        overlay.write(record, withBoxes)
+        assertContentEquals(withBoxes, overlay.read(record), "the editor reads back what it saved")
+        assertIs<FanotePackResult.Written>(f.workspace.pack(path))
+        assertContentEquals(withBoxes, openFanote(bytes(f, path)).read("pictures/${stored.id}.json"))
+        assertContentEquals(withBoxes, bytes(f, record), "legacy notes showing it see the same")
+    }
+
+    /** High: edits of a note whose archive cannot be read any more become a conflict copy, never stuck. */
+    @Test
+    fun editsOfANoteWhoseArchiveBecameUnreadableAreKeptAsACopy() {
+        val f = fixture()
+        val path = "Chemie/Säuren.fanote"
+        val note = f.store.readNote(path)
+        f.store.save(note, note.document, note.markdown + "\ngerettet", guardDisk = true)
+        f.io.write(path, "kein Archiv".toByteArray())
+        val copy = assertIs<FanotePackResult.Conflict>(f.workspace.pack(path)).copyPath
+        assertTrue(openFanote(bytes(f, copy)).readText(ENTRY_NOTE_MD).contains("gerettet"))
+        assertContentEquals("kein Archiv".toByteArray(), bytes(f, path), "the unreadable file is left alone")
+        assertNull(f.workspace.sessionIfOpen(path))
+    }
+
+    /** Medium: edits made while the flag was on still reach the archive after it was switched off. */
+    @Test
+    fun editsMadeBeforeTheFlagWentOffAreStillPacked() {
+        val f = fixture()
+        val path = "Chemie/Säuren.fanote"
+        val note = f.store.readNote(path)
+        f.store.save(note, note.document, note.markdown + "\nvor dem Ausschalten", guardDisk = true)
+        flag = false
+        assertIs<FanotePackResult.Written>(f.workspace.pack(path))
+        assertTrue(openFanote(bytes(f, path)).readText(ENTRY_NOTE_MD).contains("vor dem Ausschalten"))
+        // Nothing new can be edited without the flag.
+        val reread = f.store.readNote(path)
+        assertFailsWith<IllegalStateException> { f.store.save(reread, reread.document, reread.markdown + "neu", guardDisk = true) }
+    }
+
+    /** Medium: a working copy whose session.json cannot be read is moved aside when the note opens, never deleted. */
+    @Test
+    fun aWorkingCopyThatCannotBeReopenedIsKeptAside() {
+        val work = Files.createTempDirectory("fanote-work").toFile()
+        val first = fixture(work = work)
+        val path = "Chemie/Säuren.fanote"
+        val note = first.store.readNote(path)
+        first.store.save(note, note.document, note.markdown + "\nim Arbeitsordner", guardDisk = true)
+        val dir = first.workspace.sessionIfOpen(path)!!.dir
+        File(dir, "session.json").writeText("{ kaputt")
+        val second = fixture(root = first.root, work = work)
+        assertTrue(second.store.readNote(path).markdown.contains("pH < 7"))
+        val kept = work.walkTopDown().filter { it.isFile && it.readText().contains("im Arbeitsordner") && !it.startsWith(dir) }.toList()
+        assertTrue(kept.isNotEmpty(), work.walkTopDown().toList().toString())
+    }
+
     @Test
     fun renameAndTrashPackFirstAndMoveTheOneFile() {
         val f = fixture()
