@@ -117,7 +117,7 @@ const server = http.createServer(async (request, response) => {
   assert.match(browserApi, /aiAsk: askBrowserAi/u)
   assert.match(app, /\{aiAskConnected && <AiSelectionAsk /u)
   assert.match(app, /const aiAskConnected = activeAiConnection\(settings\) !== null/u)
-  assert.equal((board.match(/\{aiAskOn && <button/gu) ?? []).length, 2, 'Beide Handschrift-Auswahlen (Auswahl und Lasso) bieten die AI-Frage an.')
+  assert.equal((board.match(/\{aiAskOn && <button/gu) ?? []).length, 1, 'Die Lasso-Auswahl bietet die AI-Frage an.')
   assert.match(proxy, /const image = askImage\(body\.image\)/u)
 
   const { askImage } = await import('../../fanotes-site/ai-proxy.mjs')
