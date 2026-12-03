@@ -204,6 +204,9 @@ const runOnce = async () => {
   }
 
   assert.equal(i18n.translateUiText('Experimentell'), 'Experimental')
+  assert.equal(localizeText('GitHub hat zu viele Anfragen gemeldet. FaNotes versucht es später erneut.', 'en'), 'GitHub reported too many requests. FaNotes will try again later.')
+  assert.equal(localizeText('Der Update-Download von fanotes.fasrv.ch wurde mit HTTP 403 abgewiesen.', 'en'), 'The update download from fanotes.fasrv.ch was rejected with HTTP 403.')
+  assert.equal(localizeText('Die Updateprüfung von api.github.com wurde mit HTTP 403 abgewiesen („Gesperrt“). Ein Schul- oder Netzfilter blockiert api.github.com.', 'en'), 'The update check from api.github.com was rejected with HTTP 403 (“Gesperrt”). A school or network filter is blocking api.github.com.')
   assert.equal(localizeText('Experimentell', 'en'), 'Experimental')
   assert.equal(i18n.translateUiText('Buch schließen'), 'Close book')
   assert.equal(localizeText('Links', 'en'), 'Left')
