@@ -1795,13 +1795,13 @@ export function PdfNoteView({
     <>
       <header className="pdf-note-toolbar">
         <span className="pdf-note-identity">
-          <FileText size={15} />
+          <FileText size={16} />
           <strong>{title}</strong>
           <small>{pageCount ? `${pageCount} ${pageCount === 1 ? 'Seite' : 'Seiten'}` : '…'}</small>
           {ocrRunning ? <small>Text wird erkannt …</small> : null}
         </span>
         <span className="pdf-note-pager">
-          <button type="button" aria-label="Vorherige Seite" title="Vorherige Seite (Bild auf)" disabled={!pdf || currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)}><ChevronUp size={14} /></button>
+          <button type="button" aria-label="Vorherige Seite" title="Vorherige Seite (Bild auf)" disabled={!pdf || currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)}><ChevronUp size={16} /></button>
           <form onSubmit={(event) => { event.preventDefault(); scrollToPage(Number(pageDraft) || 1); pageInputRef.current?.blur(); viewRef.current?.focus({ preventScroll: true }) }}>
             <input
               value={pageDraft}
@@ -1816,12 +1816,12 @@ export function PdfNoteView({
               disabled={!pdf}
             />
           </form>
-          <button type="button" aria-label="Auswahl markieren" title="Markiert die ausgewählte PDF-Textstelle und macht sie suchbar. Auf einer Markierung entfernt es sie wieder (Strg+Umschalt+H)." onClick={markSelection}><Highlighter size={14} /></button>
+          <button type="button" aria-label="Auswahl markieren" title="Markiert die ausgewählte PDF-Textstelle und macht sie suchbar. Auf einer Markierung entfernt es sie wieder (Strg+Umschalt+H)." onClick={markSelection}><Highlighter size={16} /></button>
           <span>/ {pageCount || (error ? 0 : '…')}</span>
-          <button type="button" aria-label="Nächste Seite" title="Nächste Seite (Bild ab, Leertaste)" disabled={!pdf || currentPage >= pageCount} onClick={() => scrollToPage(currentPage + 1)}><ChevronDown size={14} /></button>
+          <button type="button" aria-label="Nächste Seite" title="Nächste Seite (Bild ab, Leertaste)" disabled={!pdf || currentPage >= pageCount} onClick={() => scrollToPage(currentPage + 1)}><ChevronDown size={16} /></button>
         </span>
         <span className="pdf-note-zoom">
-          <button type="button" aria-label="Verkleinern" disabled={!pdf || zoomOutDisabled} onClick={zoomOut}><ZoomOut size={14} /></button>
+          <button type="button" aria-label="Verkleinern" disabled={!pdf || zoomOutDisabled} onClick={zoomOut}><ZoomOut size={16} /></button>
           <button
             type="button"
             className={zoomMenu ? 'pdf-zoom-button is-active' : 'pdf-zoom-button'}
@@ -1834,23 +1834,23 @@ export function PdfNoteView({
               setZoomMenu((open) => open ? null : { left: Math.max(4, Math.min(window.innerWidth - 100, box.left)), top: box.bottom + 4 })
             }}
           >{zoomLabel}</button>
-          <button type="button" aria-label="Vergrößern" disabled={!pdf || zoomInDisabled} onClick={zoomIn}><ZoomIn size={14} /></button>
-          <button type="button" className={shownMode === 'fit-width' ? 'is-active' : ''} title="An Breite anpassen" aria-label="An Breite anpassen" disabled={!pdf} onClick={fitWidth}><MoveHorizontal size={14} /></button>
-          <button type="button" className={shownMode === 'fit-page' ? 'is-active' : ''} title="Ganze Seite" aria-label="Ganze Seite" disabled={!pdf} onClick={fitPage}><Maximize2 size={14} /></button>
+          <button type="button" aria-label="Vergrößern" disabled={!pdf || zoomInDisabled} onClick={zoomIn}><ZoomIn size={16} /></button>
+          <button type="button" className={shownMode === 'fit-width' ? 'is-active' : ''} title="An Breite anpassen" aria-label="An Breite anpassen" disabled={!pdf} onClick={fitWidth}><MoveHorizontal size={16} /></button>
+          <button type="button" className={shownMode === 'fit-page' ? 'is-active' : ''} title="Ganze Seite" aria-label="Ganze Seite" disabled={!pdf} onClick={fitPage}><Maximize2 size={16} /></button>
         </span>
         <span className="pdf-note-tools">
-          <button type="button" className={find.open ? 'is-active' : ''} title="Im PDF suchen (Strg+F)" aria-label="Im PDF suchen" aria-pressed={find.open} onClick={() => { if (find.open) find.close(); else find.openBar() }}><Search size={14} /></button>
-          <button type="button" className={sidebar === 'thumbs' ? 'is-active' : ''} title="Miniaturen" aria-label="Miniaturen" onClick={() => setSidebar((value) => value === 'thumbs' ? 'none' : 'thumbs')}><PanelLeft size={14} /></button>
-          <button type="button" className={sidebar === 'outline' ? 'is-active' : ''} title="Gliederung" aria-label="PDF-Gliederung" disabled={!outline.length} onClick={() => setSidebar((value) => value === 'outline' ? 'none' : 'outline')}><ListTree size={14} /></button>
-          <button type="button" title="Drehen" aria-label="Seite drehen" onClick={() => { void rotatePages() }}><RotateCw size={14} /></button>
+          <button type="button" className={find.open ? 'is-active' : ''} title="Im PDF suchen (Strg+F)" aria-label="Im PDF suchen" aria-pressed={find.open} onClick={() => { if (find.open) find.close(); else find.openBar() }}><Search size={16} /></button>
+          <button type="button" className={sidebar === 'thumbs' ? 'is-active' : ''} title="Miniaturen" aria-label="Miniaturen" onClick={() => setSidebar((value) => value === 'thumbs' ? 'none' : 'thumbs')}><PanelLeft size={16} /></button>
+          <button type="button" className={sidebar === 'outline' ? 'is-active' : ''} title="Gliederung" aria-label="PDF-Gliederung" disabled={!outline.length} onClick={() => setSidebar((value) => value === 'outline' ? 'none' : 'outline')}><ListTree size={16} /></button>
+          <button type="button" title="Drehen" aria-label="Seite drehen" onClick={() => { void rotatePages() }}><RotateCw size={16} /></button>
           {onCopyPageLink ? (
-            <button type="button" title="Link zu dieser Seite kopieren" aria-label="Link zu dieser Seite kopieren" disabled={!pdf} onClick={() => onCopyPageLink(currentPageRef.current)}><ClipboardCopy size={14} /></button>
+            <button type="button" title="Link zu dieser Seite kopieren" aria-label="Link zu dieser Seite kopieren" disabled={!pdf} onClick={() => onCopyPageLink(currentPageRef.current)}><ClipboardCopy size={16} /></button>
           ) : null}
           {onPagesOrganized && window.fanotes.createPdfNoteFromBytes ? (
-            <button type="button" title="Seiten verwalten (löschen, anordnen)" aria-label="Seiten verwalten" disabled={!pdf} onClick={() => setOrganizerOpen(true)}><LayoutGrid size={14} /></button>
+            <button type="button" title="Seiten verwalten (löschen, anordnen)" aria-label="Seiten verwalten" disabled={!pdf} onClick={() => setOrganizerOpen(true)}><LayoutGrid size={16} /></button>
           ) : null}
           {onToggleSidePages ? (
-            <button type="button" className={sidePages ? 'is-active' : ''} aria-pressed={sidePages} title="Leere Seiten daneben" aria-label="Leere Seiten daneben" disabled={!pdf} onClick={onToggleSidePages}><SquareSplitHorizontal size={14} /></button>
+            <button type="button" className={sidePages ? 'is-active' : ''} aria-pressed={sidePages} title="Leere Seiten daneben" aria-label="Leere Seiten daneben" disabled={!pdf} onClick={onToggleSidePages}><SquareSplitHorizontal size={16} /></button>
           ) : null}
         </span>
       </header>

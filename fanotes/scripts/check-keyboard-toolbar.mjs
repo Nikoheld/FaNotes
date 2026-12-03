@@ -34,36 +34,31 @@ const runOnce = () => {
 
   assert.match(typeBlock, /display:\s*flex/)
   assert.match(typeBlock, /align-items:\s*center/)
-  assert.match(typeBlock, /min-height:\s*30px/)
-  assert.match(typeBlock, /height:\s*30px/)
+  // Unified toolbar design: 36 px docked bar, 28 px buttons, accent-tint active state (see the "Unified editing toolbars" block).
+  assert.match(typeBlock, /min-height:\s*36px/)
+  assert.match(typeBlock, /height:\s*36px/)
   assert.match(typeBlock, /background:\s*var\(--bg\)/)
   assert.match(typeBlock, /color:\s*var\(--text\)/)
   assert.doesNotMatch(typeBlock, /color:\s*#/)
   assert.doesNotMatch(typeBlock, /background:\s*#/)
 
-  assert.match(typeBlock, /\.editor-toolbar\.is-type \.mode-switch \{/)
-  assert.match(typeBlock, /\.editor-toolbar\.is-type \.mode-switch button\.is-active \{/)
-  const activeStart = typeBlock.indexOf('.editor-toolbar.is-type .mode-switch button.is-active {')
+  const unified = css.slice(css.indexOf('/* ---- Unified editing toolbars'))
+  assert.ok(unified.length > 0, 'the unified toolbar block exists')
+  const activeStart = unified.indexOf('.mode-switch button.is-active,')
   assert.ok(activeStart >= 0)
-  const activeBlock = typeBlock.slice(activeStart, typeBlock.indexOf('}', activeStart) + 1)
-  assert.match(activeBlock, /color:\s*var\(--text\)/)
-  assert.match(activeBlock, /background:\s*var\(--panel-active\)/)
-  assert.match(activeBlock, /var\(--accent\)/)
-  assert.doesNotMatch(activeBlock, /\.is-ink/)
+  const activeBlock = unified.slice(activeStart, unified.indexOf('}', activeStart) + 1)
+  assert.match(activeBlock, /color:\s*var\(--accent-readable/)
+  assert.match(activeBlock, /background:\s*var\(--panel-strong/)
+  assert.doesNotMatch(activeBlock, /inset 0 0 0 1px/)
 
   assert.match(typeBlock, /\.editor-toolbar\.is-type \.formatting-toolbar \{/)
   const formatStart = typeBlock.indexOf('.editor-toolbar.is-type .formatting-toolbar {')
   const formatBlock = typeBlock.slice(formatStart, typeBlock.indexOf('}', formatStart) + 1)
-  assert.match(formatBlock, /height:\s*24px/)
+  assert.match(formatBlock, /height:\s*28px/)
   assert.match(formatBlock, /mask-image:\s*none/)
-  assert.match(typeBlock, /\.editor-toolbar\.is-type \.formatting-toolbar button \{/)
-  assert.match(typeBlock, /height:\s*24px/)
+  assert.match(unified, /\.formatting-toolbar button,[\s\S]*?\{[^}]*width:\s*28px;[^}]*height:\s*28px;[^}]*border-radius:\s*7px/)
 
-  const inkActive = css.slice(
-    css.indexOf('.editor-toolbar.is-ink .mode-switch button.is-active {'),
-    css.indexOf('.editor-toolbar.is-ink .mode-switch button.is-active {') + 220,
-  )
-  assert.match(inkActive, /background:\s*var\(--accent\)/)
+  assert.match(unified, /\.lw-draw-toolbar\.is-docked-chrome \.lw-segmented button\.is-active,[\s\S]*?background:\s*var\(--toolbar-active-bg\)/)
   assert.match(css, /\.lw-draw-toolbar\.is-docked-chrome \{/)
   assert.doesNotMatch(typeBlock, /lw-draw-toolbar/)
 

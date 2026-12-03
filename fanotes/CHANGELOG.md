@@ -1,7 +1,40 @@
 # Änderungsverlauf
 
+## 2026.12.1-beta.4
+
+- Unify toolbar design across desktop, tablet and Kanti+ (#1672)
+- Keep the English catalog in canonical order
+- Polish tablet and phone settings
+- Homework: keep and honour the desktop's deletedTasks tombstones on Android
+- qol-night-settings check: read the changed count from its own element
+- check-sync: the sync nginx body limit is 270m now
+- Sync: merge .fanotes/ metadata instead of making conflict copies
+- Drop the removed option counts from two settings source checks
+- Leave the release-generated changelog to the release bot
+- Polish the settings: accent tints, pills, shorter copy, accent buttons
+- fanotes-site: allow 1200 migration steps per account and hour
+- fanotes-site: .fanote migration gate, client capability records, 256 MiB files
+- Sync statistics with the account: one stats file per device, summed everywhere
+- Kanti+ web: settings polish, phone tab bar with More sheet, line nav icons
+- Use an English OpenCode session title for AI answers (i18n catalog check)
+- Add "Answer with AI" for selected text and handwriting
+- check-pdf-pictures: hold at device scale factor 2 (small window)
+- Export quality: Word-like formats, footnotes, title, math, LaTeX, ink text
+- Update source checks for the search-driven tag filter
+- Only treat #tag search as a filter when the tag is known
+- fanote: keep JSON literals out of the i18n source scan
+- Pictures on PDF notes: shown on their page, movable, in the export
+- fanote format: design and core libraries
+- Remove the tag chip strip from the sidebar; filter by typing #tag in the search
+- Keep PDF note text boxes and ink visible after a picture is pasted
+- Sync notes between the desktop, the tablet app and Kanti+ on one account
+- Settings search finds "show formatting marks"
+- Keep autocorrect undo on Backspace; split check accepts hidden heading marks
+- Word-like inline formatting in the note editor
+
 ## 2026.12.1-beta.3
 
+- Unified toolbars: markdown, ink, PDF and writing mode share one 36 px docked bar (28 px buttons, accent-tint active state, 1 px dividers); the ink pen size is a chip with a slider popover and rare tools moved into the "…" menu
 - Android build: more Gradle heap and metaspace
 - Android QA: ink, PDF, image, memory and editor fixes (A-15..A-83 subset)
 - Android PDF notes: first-page trace marker, bench limits, docs
