@@ -121,10 +121,15 @@ const runOnce = () => {
   const ribbonEnd = css.indexOf('.toolbar-group {', ribbonStart)
   assert.ok(ribbonStart >= 0 && ribbonEnd > ribbonStart)
   const ribbon = css.slice(ribbonStart, ribbonEnd)
-  assert.match(ribbon, /\.toolbar-context \.pdf-note-toolbar button \{[\s\S]*?background:\s*transparent/)
-  assert.match(ribbon, /\.toolbar-context \.pdf-note-toolbar button\.is-active \{[\s\S]*?background:\s*var\(--panel-active\)/)
-  assert.match(ribbon, /\.toolbar-context \.pdf-note-pager input \{[\s\S]*?background:\s*var\(--panel\)/)
-  assert.match(ribbon, /\.toolbar-context \.pdf-note-identity svg \{ color: var\(--accent-readable\)/)
+  // The bar is docked (no floating card) and themed through variables only; the buttons live in the base rule.
+  const barStart = css.indexOf('.pdf-note-toolbar {\n  box-sizing: border-box;')
+  assert.ok(barStart >= 0, 'the PDF bar is a docked bar, not a sticky card')
+  const bar = css.slice(barStart, css.indexOf('.pdf-note-zoom button {', barStart))
+  assert.doesNotMatch(bar, /position:\s*sticky|backdrop-filter|box-shadow/)
+  assert.match(css, /\.pdf-note-toolbar button \{[^}]*?background:\s*transparent/)
+  assert.match(css, /\.pdf-note-toolbar button\.is-active \{[^}]*?background:\s*var\(--toolbar-active-bg\)/)
+  assert.match(css, /\.pdf-note-pager input \{[^}]*?background:\s*var\(--panel\)/)
+  assert.match(css, /\.pdf-note-identity svg \{ flex: none; color: var\(--accent-readable/)
   assert.doesNotMatch(ribbon, /#fff|#f1f2f6|249,\s*249,\s*252/)
 }
 

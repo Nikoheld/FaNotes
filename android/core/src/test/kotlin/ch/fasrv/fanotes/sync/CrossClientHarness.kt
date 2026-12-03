@@ -116,9 +116,9 @@ class DesktopDriver private constructor(private val process: Process, val origin
 }
 
 /** A desktop device of the driver, named [name]. */
-class Desktop(private val driver: DesktopDriver, val name: String, platform: String = "linux") {
+class Desktop(private val driver: DesktopDriver, val name: String, platform: String = "linux", mergeBases: Boolean = false) {
     init {
-        driver.call("device", "name" to name, "platform" to platform)
+        driver.call("device", "name" to name, "platform" to platform, "mergeBases" to mergeBases)
     }
 
     fun createAccount(username: String, password: String) = driver.call("createAccount", "device" to name, "username" to username, "password" to password)
@@ -154,6 +154,12 @@ class Desktop(private val driver: DesktopDriver, val name: String, platform: Str
     fun files(): List<String> = driver.call("list", "device" to name).array("files")!!.items.map { (it as JsonValue.Str).value }
     fun folders(): List<String> = driver.call("folders", "device" to name).array("folders")!!.items.map { (it as JsonValue.Str).value }
     fun remove(path: String) = driver.call("remove", "device" to name, "path" to path)
+    /** The desktop's homework view deletes task [id] (with its tombstone). */
+    fun deleteHomework(id: String) = driver.call("homeworkDelete", "device" to name, "taskId" to id)
+    /** Task ids the desktop's homework view shows, and the ids of its tombstones. */
+    fun homework(): Pair<List<String>, List<String>> = driver.call("homeworkIds", "device" to name).let { result ->
+        result.array("ids")!!.items.map { (it as JsonValue.Str).value } to result.array("deleted")!!.items.map { (it as JsonValue.Str).value }
+    }
     fun rename(from: String, to: String) = driver.call("rename", "device" to name, "from" to from, "to" to to)
 
     companion object {
@@ -190,6 +196,9 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
                 return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
             }
             override suspend fun remove(path: String) { vault.delete(path) }
+            override suspend fun trash(path: String) {
+                ch.fasrv.fanotes.vault.trashVaultFile(vault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
+            }
             override suspend fun readState(vaultId: String): String? = stateDir.resolve("state.json").toFile().takeIf { it.isFile }?.readText()
             override suspend fun writeState(vaultId: String, json: String?) {
                 val file = stateDir.resolve("state.json").toFile()

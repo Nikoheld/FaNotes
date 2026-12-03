@@ -712,7 +712,9 @@ try {
     const figureAt = await sidePoint(3, 0.3, 0.6)
     await page.mouse.click(figureAt.x, figureAt.y)
     ok('a figure is stamped on the side page', await waitFor(() => strokesOn(3).some((item) => item.figureId), 10_000), JSON.stringify([before, strokesOn(3).length]))
-    await page.locator('.lw-draw-toolbar button[aria-label="Funktionsgraph einfügen"]').first().click()
+    // The function graph lives in the ink toolbar's "…" menu.
+    await page.locator('.lw-draw-toolbar button[aria-label="Mehr Werkzeuge"]').first().click()
+    await page.locator('.ftb-popover button[aria-label="Funktionsgraph einfügen"]').first().click()
     await settle(800)
     const graphAt = await sidePoint(3, 0.3, 0.85)
     await page.mouse.click(graphAt.x, graphAt.y)

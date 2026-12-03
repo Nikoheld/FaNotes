@@ -47,8 +47,9 @@ internal fun penChromeColors(themeId: String, systemDark: Boolean, dark: Boolean
         ink = ink,
         muted = (ink and 0x00FFFFFF) or (0x9A shl 24),
         track = ch.fasrv.fanotes.desk.modeSwitchTrackColor(themeId, systemDark),
-        active = (accent and 0x00FFFFFF) or (if (dark) 0x3D shl 24 else 0x26 shl 24),
-        activeInk = ink,
+        // Selected wash: accent at ~16 % (light) / ~24 % (dark), as the unified toolbar design asks.
+        active = (accent and 0x00FFFFFF) or (if (dark) 0x3D shl 24 else 0x29 shl 24),
+        activeInk = accent,
         accent = accent,
         border = if (dark) 0x33FFFFFF else 0x22000000,
         dark = dark,
@@ -168,7 +169,7 @@ internal class PenToolbarKit(private val context: Context) {
                 gravity = Gravity.CENTER_HORIZONTAL
             }
         } else {
-            LinearLayout.LayoutParams(dp(1), dp(28)).apply {
+            LinearLayout.LayoutParams(dp(1), dp(24)).apply {
                 marginStart = dp(8)
                 marginEnd = dp(4)
                 gravity = Gravity.CENTER_VERTICAL
@@ -263,7 +264,7 @@ internal class SwatchView(
         ring.color = colors.border
         canvas.drawCircle(cx, cy, r, ring)
         if (selected) {
-            ring.strokeWidth = 2.5f * resources.displayMetrics.density
+            ring.strokeWidth = 2f * resources.displayMetrics.density
             ring.color = colors.accent
             canvas.drawCircle(cx, cy, r + 3f * resources.displayMetrics.density, ring)
         }

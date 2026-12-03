@@ -1008,7 +1008,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     }
     fun deleteHomeworkTask(id: String) {
         val current = homework()
-        writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = current.tasks.filterNot { it.id == id })))
+        // With a tombstone, as on the desktop: a merge with another device's list does not bring the task back.
+        val next = ch.fasrv.fanotes.desk.deleteHomeworkTask(current, id) ?: return
+        writeManaged(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(next))
         engine.notifyLocalChange()
     }
     fun saveCalendarEvent(event: CalendarEvent) {
@@ -1150,6 +1152,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             return SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
         override suspend fun remove(path: String) { baseVault.delete(path) }
+        override suspend fun trash(path: String) {
+            // A merged conflict copy goes to the trash, where it can be restored.
+            ch.fasrv.fanotes.vault.trashVaultFile(baseVault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
+        }
         override suspend fun readState(vaultId: String): String? = File(stateDir, fingerprint(vaultId) + ".json").takeIf { it.isFile }?.readText()
         override suspend fun writeState(vaultId: String, json: String?) {
             val file = File(stateDir, fingerprint(vaultId) + ".json")

@@ -25,12 +25,12 @@ val SETTINGS_SEARCH_ITEMS: List<SettingsSearchItem> = listOf(
     SettingsSearchItem("Freigaben & Links", "Sync", "sync", "settings-shares", "teilen link freigabe freigeben share live kopie beenden"),
     SettingsSearchItem("Öffentliches Profil", "Sync", "sync", "settings-profile", "profil benutzername name öffentlich übersicht aktivität user"),
     SettingsSearchItem("Erinnerungen", "Bedienung", "accessibility", "settings-reminders", "erinnerung benachrichtigung alarm termin kalender hausaufgaben notification"),
-    SettingsSearchItem("Farbschema & Themes", "Darstellung", "appearance", "settings-surface", "theme dunkel hell system graphit klar mitternacht wald aurora sepia farbe"),
+    SettingsSearchItem("Farbschema", "Darstellung", "appearance", "settings-surface", "farbschema themes theme dunkel hell system graphit klar mitternacht wald aurora sepia farbe"),
     SettingsSearchItem("Arbeitsflächen-Design", "Darstellung", "appearance", "settings-surface", "hintergrund verlauf mesh papier clean"),
-    SettingsSearchItem("Akzentfarben", "Darstellung", "appearance", "settings-accent", "farbe primär sekundär eigene accent"),
+    SettingsSearchItem("Akzentfarbe", "Darstellung", "appearance", "settings-accent", "akzentfarben farbe primär sekundär eigene accent"),
     SettingsSearchItem("Kompakte Oberfläche", "Darstellung", "appearance", "settings-surface", "dichte platz klein kompakt"),
     SettingsSearchItem("Glas-Effekte", "Darstellung", "appearance", "settings-surface", "transparenz blur unschärfe glass"),
-    SettingsSearchItem("Schriften & Textgrößen", "Darstellung", "appearance", "settings-typography", "typografie font editor schrift zeilenhöhe vorschau"),
+    SettingsSearchItem("Typografie", "Darstellung", "appearance", "settings-typography", "schriften textgrößen textgrössen font editor schrift zeilenhöhe vorschau"),
     SettingsSearchItem("Inhaltsbreite & Zeilenlänge", "Editor", "editor", "settings-width", "breite lesen zeile word seite"),
     SettingsSearchItem("Zoom-Geschwindigkeit", "Editor", "editor", "settings-zoom", "zoom geschwindigkeit mausrad pinch trackpad"),
     SettingsSearchItem("Zoom-Limit", "Editor", "editor", "settings-zoom", "zoom limit maximum hinein 50 325 600 prozent"),
@@ -44,14 +44,14 @@ val SETTINGS_SEARCH_ITEMS: List<SettingsSearchItem> = listOf(
     SettingsSearchItem("Handschrifterkennung", "Stift & Erkennung", "drawing", "settings-recognition", "erkennung konvertieren umwandeln mathe formel löser korrigierer modell download transkript suche ink"),
     SettingsSearchItem("Werkzeugleiste", "Editor", "editor", "settings-editor", "toolbar leiste oben seitlich rand vertikal horizontal links rechts rail"),
     SettingsSearchItem("Alte Notizen auf den aktuellen Standard", "Stift & Erkennung", "drawing", "settings-note-standard", "hidpi scharf qualität standard konvertieren alte notizen pixel"),
-    SettingsSearchItem("Notiz-Backup", "Experimentell", "experimental", "settings-note-backup", "backup sichern wiederherstellen snapshot notiz"),
+    SettingsSearchItem("Notiz-Sicherungen", "Experimentell", "experimental", "settings-note-backup", "notiz-backup backup sicherung sichern wiederherstellen snapshot notiz"),
     SettingsSearchItem("Vault & Speicherort", "Dateien & Vault", "files", "settings-vault", "ordner wechseln pfad notizen markdown vault"),
-    SettingsSearchItem("Automatisches Speichern", "Dateien & Vault", "files", "settings-save", "autosave verzögerung dateiverhalten speichern"),
+    SettingsSearchItem("Automatisch speichern", "Dateien & Vault", "files", "settings-save", "automatisches speichern autosave verzögerung dateiverhalten speichern"),
     SettingsSearchItem("Standardordner & Tagesnotizen", "Dateien & Vault", "files", "settings-daily", "daily notes datum format folder tagesnotiz standardordner"),
     SettingsSearchItem("Automatische Updates", "Updates", "updates", "settings-updates", "download installieren starten prüfen version release"),
     SettingsSearchItem("Update-Kanal", "Updates", "updates", "settings-updates", "stable beta nightly kanal vorab version apk"),
     SettingsSearchItem("Bewegung reduzieren", "Bedienung", "accessibility", "settings-comfort", "animation transition barrierefrei fokus bewegung"),
-    SettingsSearchItem("Touch-Bedienung gross", "Bedienung", "accessibility", "settings-comfort", "touch finger tippfläche gross tablet bedienung"),
+    SettingsSearchItem("Grosse Touch-Bedienung", "Bedienung", "accessibility", "settings-comfort", "touch-bedienung gross touch finger tippfläche gross tablet bedienung"),
     SettingsSearchItem("Seitenleisten-Breite", "Bedienung", "accessibility", "settings-comfort", "sidebar informationsleiste panel breite layout"),
     SettingsSearchItem("Statistik", "Statistik", "statistics", "settings-stat-activity", "statistik aktivität kalender heatmap serie streak wörter notizen größe fächer lernzeit hausaufgaben karteikarten sync"),
     SettingsSearchItem("Diagnose & Verbesserung", "Statistik", "statistics", "settings-diagnostics", "diagnose logs senden nutzungsstatistik telemetrie anonym absturz fehlerbericht daten löschen datenschutz"),
@@ -81,20 +81,20 @@ fun searchSettings(
     }
 }
 
-/** One row in the desktop settings navigation. [count] is the desktop option count in the eyebrow. */
-data class SettingsNavItem(val id: String, val label: String, val detail: String, val group: String, val count: Int)
+/** One row in the desktop settings navigation. */
+data class SettingsNavItem(val id: String, val label: String, val detail: String, val group: String)
 
 val SETTINGS_NAV: List<SettingsNavItem> = listOf(
-    SettingsNavItem("appearance", "Darstellung", "Farben, Schriften und Dichte", "Aussehen & Schreiben", 12),
-    SettingsNavItem("editor", "Editor", "Markdown und Schreiben", "Aussehen & Schreiben", 8),
-    SettingsNavItem("drawing", "Stift & Erkennung", "Tablet, Papier und Handschrift", "Stift & Arbeitsbereich", 16),
-    SettingsNavItem("files", "Dateien & Vault", "Import, Ordner und Speichern", "Stift & Arbeitsbereich", 7),
-    SettingsNavItem("sync", "Sync", "Konto, Geräte und Verschlüsselung", "FaNotes & System", 6),
-    SettingsNavItem("statistics", "Statistik", "Vault, Aktivität, Schule und Diagnose", "FaNotes & System", 0),
-    SettingsNavItem("addons", "Add-ons", "Nur im Desktop verfügbar", "FaNotes & System", 0),
-    SettingsNavItem("updates", "Updates", "Stable, Beta und Sicherheit", "FaNotes & System", 4),
-    SettingsNavItem("accessibility", "Bedienung", "Bewegung und Lesbarkeit", "FaNotes & System", 3),
-    SettingsNavItem("experimental", "Experimentell", "Unfertige Funktionen, standardmässig aus", "FaNotes & System", 5),
+    SettingsNavItem("appearance", "Darstellung", "Farben, Schriften und Dichte", "Aussehen & Schreiben"),
+    SettingsNavItem("editor", "Editor", "Markdown und Schreiben", "Aussehen & Schreiben"),
+    SettingsNavItem("drawing", "Stift & Erkennung", "Tablet, Papier und Handschrift", "Stift & Arbeitsbereich"),
+    SettingsNavItem("files", "Dateien & Vault", "Import, Ordner und Speichern", "Stift & Arbeitsbereich"),
+    SettingsNavItem("sync", "Sync", "Konto, Geräte und Verschlüsselung", "FaNotes & System"),
+    SettingsNavItem("statistics", "Statistik", "Vault, Aktivität, Schule und Diagnose", "FaNotes & System"),
+    SettingsNavItem("addons", "Add-ons", "Nur im Desktop verfügbar", "FaNotes & System"),
+    SettingsNavItem("updates", "Updates", "Stable, Beta und Sicherheit", "FaNotes & System"),
+    SettingsNavItem("accessibility", "Bedienung", "Bewegung und Lesbarkeit", "FaNotes & System"),
+    SettingsNavItem("experimental", "Experimentell", "Unfertige Funktionen, standardmässig aus", "FaNotes & System"),
 )
 
 /** The settings page the desktop `openSettings` call would show. An unknown id stays on Darstellung. */
@@ -103,10 +103,7 @@ fun settingsSectionToOpen(requested: String?): String {
     return if (SETTINGS_NAV.any { it.id == id }) id else "appearance"
 }
 
-/** Eyebrow above the section title: „Anpassung · 12 Optionen“. */
-fun settingsEyebrow(count: Int) = "Anpassung · $count Optionen"
-
-/** The Statistik page has no options to count; it says where the numbers come from. */
+/** The eyebrow above a page title is its nav group; Statistik says where the numbers come from, Add-ons where they run. */
 const val SETTINGS_ADDONS_EYEBROW = "Nur im Desktop"
 
 const val SETTINGS_STATISTICS_EYEBROW = "Nur auf diesem Gerät berechnet"
@@ -124,6 +121,8 @@ const val SETTINGS_NAV_PAGE_ROW_DP = 36
 /** Space above and below the thin divider between two groups. */
 const val SETTINGS_NAV_DIVIDER_PAD_DP = 4
 const val SETTINGS_NAV_RADIUS_DP = 9
+/** Selected nav row and section heading icon: accent at this alpha behind accent-coloured icon and text. */
+const val SETTINGS_ACTIVE_TINT_ALPHA = 0.16f
 const val SETTINGS_NAV_LABEL_WEIGHT = 650
 const val SETTINGS_NAV_GROUP_WEIGHT = 750
 const val SETTINGS_NAV_GROUP_TRACKING = 0.08f

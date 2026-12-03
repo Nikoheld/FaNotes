@@ -1374,7 +1374,7 @@ try {
   const serverSource = read('../fanotes-site/server.mjs')
   assert.match(serverSource, /import \{[^}]*\bhandleSyncRequest\b[^}]*\} from '\.\/sync-api\.mjs'/u)
   assert.ok(serverSource.indexOf('handleSyncRequest(request, response, url)') < serverSource.indexOf('Nur GET und HEAD sind erlaubt'), 'sync is routed before the GET/HEAD guard')
-  assert.match(read('../fanotes-site/deploy/fanotes-fasrv.conf'), /location \^~ \/api\/v1\/sync\/ \{[\s\S]*?client_max_body_size 110m;[\s\S]*?proxy_request_buffering off;/u)
+  assert.match(read('../fanotes-site/deploy/fanotes-fasrv.conf'), /location \^~ \/api\/v1\/sync\/ \{[\s\S]*?client_max_body_size 270m;[\s\S]*?proxy_request_buffering off;/u)
   const service = read('../fanotes-site/deploy/fanotes-site.service')
   assert.match(service, /Environment=FANOTES_SYNC_DIR=\/var\/lib\/fanotes-sync/u)
   assert.match(service, /ReadWritePaths=\/var\/lib\/fanotes-sync/u)

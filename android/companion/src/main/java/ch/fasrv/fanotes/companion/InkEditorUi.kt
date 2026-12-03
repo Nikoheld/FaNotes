@@ -20,7 +20,10 @@ import androidx.compose.material.icons.outlined.Title
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +46,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -109,43 +113,110 @@ private fun highlightName(color: String) = when (color) {
 fun InkToolbar(editor: NoteEditorController, tools: InkTools, onTools: (InkTools) -> Unit, pdf: Boolean) {
     val scheme = MaterialTheme.colorScheme
     val selected = editor.selectedTextField?.let { id -> editor.textFields.firstOrNull { it.id == id } }
-    Surface(color = LocalCompanionSemantics.current.raised, shadowElevation = 2.dp, shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)) {
-        if (selected != null) { TextBoxPanel(editor, selected); return@Surface }
-        Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                ChoiceRow(listOf("pen" to t(R.string.pen), "highlighter" to t(R.string.highlighter), "eraser" to t(R.string.eraser), "text" to t(R.string.text_tool), "pan" to t(R.string.move)),
-                    tools.tool, { onTools(tools.copy(tool = it)) }, Modifier.weight(1f))
-                ActionIcon(Icons.AutoMirrored.Outlined.Undo, t(R.string.undo_stroke), editor.canUndo, editor::undo)
-                ActionIcon(Icons.AutoMirrored.Outlined.Redo, t(R.string.redo_stroke), editor.canRedo, editor::redo)
-            }
-            when (tools.tool) {
-                "pen", "highlighter" -> {
-                    val colors = if (tools.highlighter) INK_MARK_COLORS else INK_PEN_COLORS
-                    val widths = if (tools.highlighter) INK_MARK_WIDTHS else INK_PEN_WIDTHS
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) {
-                            if (tools.highlighter) HighlightChoices(colors, tools.color) { onTools(tools.copy(markColor = it)) }
-                            else ColorChoices(colors, tools.color) { onTools(tools.copy(penColor = it)) }
+    if (selected != null) {
+        Surface(color = LocalCompanionSemantics.current.raised, shadowElevation = 2.dp, shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)) { TextBoxPanel(editor, selected) }
+        return
+    }
+    var sizeMenu by remember { mutableStateOf(false) }
+    var moreMenu by remember { mutableStateOf(false) }
+    val hint = when (tools.tool) {
+        "text" -> t(R.string.text_tool_hint)
+        "eraser" -> t(R.string.eraser_hint)
+        "pan" -> t(R.string.move_hint)
+        else -> if (pdf) t(R.string.pdf_ink_hint) else t(R.string.two_fingers_move_and_zoom_the_page)
+    }
+    // Two floating pills over the page background: tools | undo/redo, then colours, size and the "..." menu.
+    Column(Modifier.fillMaxWidth().background(scheme.background).padding(horizontal = 12.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ToolbarPill {
+            ToolbarButton(lucide("pen-line"), t(R.string.pen), tools.tool == "pen") { onTools(tools.copy(tool = "pen")) }
+            ToolbarButton(lucide("highlighter"), t(R.string.highlighter), tools.tool == "highlighter") { onTools(tools.copy(tool = "highlighter")) }
+            ToolbarButton(lucide("eraser"), t(R.string.eraser), tools.tool == "eraser") { onTools(tools.copy(tool = "eraser")) }
+            ToolbarButton(lucide("type"), t(R.string.text_tool), tools.tool == "text") { onTools(tools.copy(tool = "text")) }
+            ToolbarButton(lucide("move"), t(R.string.move), tools.tool == "pan") { onTools(tools.copy(tool = "pan")) }
+            ToolbarDivider()
+            ToolbarButton(lucide("undo-2"), t(R.string.undo_stroke), enabled = editor.canUndo, onClick = editor::undo)
+            ToolbarButton(lucide("redo-2"), t(R.string.redo_stroke), enabled = editor.canRedo, onClick = editor::redo)
+        }
+        ToolbarPill {
+            if (tools.tool == "pen" || tools.tool == "highlighter") {
+                val colors = if (tools.highlighter) INK_MARK_COLORS else INK_PEN_COLORS
+                val widths = if (tools.highlighter) INK_MARK_WIDTHS else INK_PEN_WIDTHS
+                colors.forEach { color ->
+                    ToolbarDot(Color(android.graphics.Color.parseColor(color)), if (tools.highlighter) highlightName(color) else colorName(color), tools.color.equals(color, ignoreCase = true)) {
+                        onTools(if (tools.highlighter) tools.copy(markColor = color) else tools.copy(penColor = color))
+                    }
+                }
+                ToolbarDivider()
+                Box {
+                    ToolbarChip(formatInkWidth(tools.width), t(R.string.ink_width)) { sizeMenu = true }
+                    DropdownMenu(expanded = sizeMenu, onDismissRequest = { sizeMenu = false }) {
+                        val names = listOf(t(R.string.ink_thin), t(R.string.ink_medium), t(R.string.ink_thick))
+                        widths.forEachIndexed { index, width ->
+                            val chosen = width == tools.width
+                            DropdownMenuItem(
+                                text = { Text(t(R.string.ink_width_option, names[index], formatInkWidth(width)), color = if (chosen) scheme.primary else scheme.onSurface, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal) },
+                                onClick = { sizeMenu = false; onTools(if (tools.highlighter) tools.copy(markWidth = width) else tools.copy(penWidth = width)) },
+                                modifier = Modifier.semantics { contentDescription = "${names[index]} ${formatInkWidth(width)}" },
+                            )
                         }
                     }
-                    ChoiceRow(widths.mapIndexed { index, width -> width.toString() to listOf(t(R.string.ink_thin), t(R.string.ink_medium), t(R.string.ink_thick))[index] },
-                        tools.width.toString(), { value ->
-                            val width = value.toDouble()
-                            onTools(if (tools.highlighter) tools.copy(markWidth = width) else tools.copy(penWidth = width))
-                        }, Modifier.semantics { contentDescription = t(R.string.ink_width) })
                 }
-                else -> Unit
             }
-            val hint = when (tools.tool) {
-                "text" -> t(R.string.text_tool_hint)
-                "eraser" -> t(R.string.eraser_hint)
-                "pan" -> t(R.string.move_hint)
-                else -> if (pdf) t(R.string.pdf_ink_hint) else t(R.string.two_fingers_move_and_zoom_the_page)
-            }
-            Text(hint, style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+            // "..." opens a bottom sheet with the rarer controls (stroke width, more colours, reset zoom, the finger hint).
+            ToolbarButton(lucide("ellipsis"), t(R.string.more_options)) { moreMenu = true }
         }
     }
+    if (moreMenu) InkMoreSheet(editor, tools, onTools, hint) { moreMenu = false }
 }
+
+val INK_MORE_PEN_COLORS = INK_PEN_COLORS + listOf("#6b4fc4", "#d6406e", "#d9791c", "#8a5a2b", "#7a7a7a", "#e0b400")
+val INK_MORE_MARK_COLORS = INK_MARK_COLORS + listOf("#ffa94d", "#d0bfff", "#ced4da", "#fff3bf")
+
+/** The "..." sheet of the ink toolbar: 48 dp rows, 40 dp swatches with an accent ring on the chosen one. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InkMoreSheet(editor: NoteEditorController, tools: InkTools, onTools: (InkTools) -> Unit, hint: String, onDismiss: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val drawing = tools.tool == "pen" || tools.tool == "highlighter"
+    KantiSheet(onDismiss) {
+        if (drawing) {
+            val widths = if (tools.highlighter) INK_MARK_WIDTHS else INK_PEN_WIDTHS
+            val range = widths.first().toFloat()..widths.last().toFloat()
+            Text(t(R.string.stroke_width), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+            Slider(tools.width.toFloat().coerceIn(range), { value ->
+                val step = if (tools.highlighter) 1.0 else 0.5
+                val snapped = (Math.round(value / step) * step).coerceIn(range.start.toDouble(), range.endInclusive.toDouble())
+                onTools(if (tools.highlighter) tools.copy(markWidth = snapped) else tools.copy(penWidth = snapped))
+            }, valueRange = range, modifier = Modifier.semantics { contentDescription = t(R.string.ink_width) })
+            Text(t(R.string.more_colours), style = MaterialTheme.typography.labelLarge, color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
+            val colors = if (tools.highlighter) INK_MORE_MARK_COLORS else INK_MORE_PEN_COLORS
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                colors.forEach { color ->
+                    ToolbarDot(Color(android.graphics.Color.parseColor(color)), if (tools.highlighter) highlightName(color) else colorName(color), tools.color.equals(color, ignoreCase = true)) {
+                        onTools(if (tools.highlighter) tools.copy(markColor = color) else tools.copy(penColor = color))
+                    }
+                }
+            }
+            HorizontalDivider(Modifier.padding(vertical = 8.dp), color = LocalCompanionSemantics.current.hairline)
+        }
+        SheetRow(lucide("rotate-ccw"), t(R.string.reset_zoom)) { editor.resetInkZoom(); onDismiss() }
+        SheetRow(lucide("hand"), hint, onClick = null)
+    }
+}
+
+/** A 48 dp row of a toolbar sheet: Lucide icon and text; [onClick] null makes it a plain note. */
+@Composable
+internal fun SheetRow(icon: ImageVector, label: String, selected: Boolean = false, onClick: (() -> Unit)?) {
+    val scheme = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Icon(icon, null, Modifier.size(22.dp), tint = if (selected) scheme.primary else scheme.onSurfaceVariant)
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = if (onClick == null) scheme.onSurfaceVariant else scheme.onSurface)
+    }
+}
+
+/** 2.0 shows as "2", 3.5 as "3.5". */
+private fun formatInkWidth(width: Double): String = if (width % 1.0 == 0.0) width.toInt().toString() else width.toString()
 
 @Composable
 private fun HighlightChoices(colors: List<String>, selected: String, onSelect: (String) -> Unit) {
@@ -291,6 +362,7 @@ fun MarkdownInkPane(editor: NoteEditorController, tools: InkTools, modifier: Mod
             AndroidView(factory = { context -> CompanionInkView(context, session, editor::inkChanged).also { it.textHost = editor } },
                 update = { view ->
                     view.applyTools(tools)
+                    if (view.zoomResetSeen != editor.zoomResets) { view.zoomResetSeen = editor.zoomResets; view.resetZoom() }
                     view.accentColor = accent
                     view.syncFromSession()
                     if (fields.isNotEmpty() || selected != null) view.invalidate()
@@ -345,6 +417,7 @@ fun PdfInkPane(editor: NoteEditorController, source: PdfPageSource, tools: InkTo
                 }
             }, update = { view ->
                 view.applyTools(tools)
+                if (view.zoomResetSeen != editor.zoomResets) { view.zoomResetSeen = editor.zoomResets; view.resetZoom() }
                 view.accentColor = accent
                 view.syncFromSession()
                 if (fields.isNotEmpty() || selected != null) view.invalidate()

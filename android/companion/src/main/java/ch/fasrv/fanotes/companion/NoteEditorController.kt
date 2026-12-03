@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes.companion
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import ch.fasrv.fanotes.desk.NoteLinkPoint
@@ -40,6 +41,9 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     var document by mutableStateOf<InkDocument?>(null); private set
     var session: InkSession? = null; private set
     var loading by mutableStateOf(true); private set
+    /** Counts the "Reset zoom" taps of the ink sheet; the ink view compares it with the last one it served. */
+    var zoomResets by mutableIntStateOf(0); private set
+    fun resetInkZoom() { zoomResets++ }
     var error by mutableStateOf<String?>(null); private set
     var saving by mutableStateOf(false); private set
     var dirty by mutableStateOf(false); private set

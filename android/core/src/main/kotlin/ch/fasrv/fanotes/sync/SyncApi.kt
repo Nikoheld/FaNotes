@@ -148,6 +148,24 @@ const val FANOTE_CAPABILITY = "fanote1"
 const val SYNC_UPGRADE_REQUIRED_MESSAGE =
     "Bitte FaNotes aktualisieren: Dieses Konto verwendet das neue Notizformat (.fanote). Die Notizen auf diesem Gerät bleiben unverändert."
 
+/**
+ * The message for HTTP 413: the request was larger than the server (or the proxy in front of it, which answers with
+ * its own HTML page) accepts. The file stays on this device unchanged; it is not uploaded again until it changes.
+ */
+const val SYNC_FILE_TOO_LARGE_MESSAGE =
+    "Eine Datei ist zu gross für die Synchronisierung. Sie bleibt unverändert auf diesem Gerät, wird aber nicht hochgeladen."
+
+/** [SYNC_FILE_TOO_LARGE_MESSAGE] for the files this device holds back, named for the user. */
+fun syncFilesTooLargeMessage(paths: Collection<String>): String {
+    val names = paths.sorted().map { "„${it.substringAfterLast('/')}“" }
+    return when (names.size) {
+        0 -> SYNC_FILE_TOO_LARGE_MESSAGE
+        1 -> "${names[0]} ist zu gross für die Synchronisierung. Die Datei bleibt unverändert auf diesem Gerät, wird aber nicht hochgeladen."
+        else -> "${names.size} Dateien sind zu gross für die Synchronisierung (${names.take(3).joinToString(", ")}${if (names.size > 3) ", …" else ""}). " +
+            "Sie bleiben unverändert auf diesem Gerät, werden aber nicht hochgeladen."
+    }
+}
+
 private val HEADER_VERSION = Regex("""^\d{1,5}(?:\.\d{1,5}){0,3}(?:-[0-9A-Za-z.-]{1,32})?(?:\+[0-9A-Za-z.-]{1,32})?""")
 
 /**
@@ -182,6 +200,12 @@ class SyncApiError(
 
     /** HTTP 426: the account uses `.fanote` and this client does not report it. Not retried soon; never per file. */
     val upgradeRequired get() = status == 426
+
+    /**
+     * HTTP 413: the body was too large for the server or for the proxy in front of it (which sends HTML, not JSON).
+     * Never retried for the same bytes; the file is kept and named to the user.
+     */
+    val tooLarge get() = status == 413
     val conflict get() = status == 409
     val offline get() = status == 0
 
@@ -503,6 +527,7 @@ private fun parseError(response: SyncHttpResponse): SyncApiError {
     }
     val retryAfter = if (response.status == 429 || response.status == 503) parseRetryAfterMs(header(response.headers, "retry-after")) else null
     if (response.status == 426) message = SYNC_UPGRADE_REQUIRED_MESSAGE
+    if (response.status == 413) message = SYNC_FILE_TOO_LARGE_MESSAGE
     return SyncApiError(response.status, message, entry, reason, retryAfter).also { error ->
         if (response.status == 409) {
             runCatching {

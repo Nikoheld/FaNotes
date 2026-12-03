@@ -5217,8 +5217,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeHomework(id: String) {
-        val next = homework.value.copy(tasks = ch.fasrv.fanotes.desk.removeHomeworkTask(homework.value.tasks, id))
-        if (next.tasks.size == homework.value.tasks.size) return
+        // With a tombstone, as on the desktop: a merge with another device's list does not bring the task back.
+        val next = ch.fasrv.fanotes.desk.deleteHomeworkTask(homework.value, id) ?: return
         homework.value = next
         persistHomeworkNote(serializeHomeworkMarkdown(next))
         publishHomeworkCalendar(next)

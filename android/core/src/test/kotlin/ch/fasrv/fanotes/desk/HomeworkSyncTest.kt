@@ -3,6 +3,7 @@ package ch.fasrv.fanotes.desk
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class HomeworkSyncTest {
     @Test
@@ -103,6 +104,68 @@ class HomeworkSyncTest {
         val merged = mergeHomeworkMarkdownBytes(a.encodeToByteArray(), b.encodeToByteArray())!!
         assertEquals(setOf("a", "b"), parseHomeworkMarkdown(merged.decodeToString()).tasks.map { it.id }.toSet())
         assertNull(mergeHomeworkMarkdownBytes(a.encodeToByteArray(), "<!-- fanotes-homework-v1 {".encodeToByteArray()))
+    }
+
+    /** `Hausaufgaben.md` as the desktop writes it (homeworkStore.serializeHomeworkMarkdown), with a deleted task. */
+    private fun desktopNote(tasks: List<String>, deleted: List<Pair<String, String>>): String {
+        val list = tasks.joinToString(",\n") { id ->
+            """    {"id": "$id", "title": "Aufgabe $id", "notes": "", "subject": "Mathe", "dueDate": null, "dueTime": null, "done": false, "kind": "homework", "priority": "normal", "createdAt": "2026-12-01T10:00:00.000Z", "updatedAt": "2026-12-01T10:00:00.000Z"}"""
+        }
+        val stones = deleted.joinToString(",\n") { (id, at) -> """    {"id": "$id", "deletedAt": "$at"}""" }
+        return "# Hausaufgaben\n\nDiese Notiz wird von der **Hausaufgaben-Ansicht** in FaNotes verwaltet.\n" +
+            "Trage Aufgaben und Termine dort ein – sie bleiben in deinem lokalen Vault.\n\n<!-- fanotes-homework-v1\n{\n  \"version\": 1,\n  \"tasks\": [\n$list\n  ],\n  \"deletedTasks\": [\n$stones\n  ]\n}\n-->\n"
+    }
+
+    private val tombstoneOfB = Regex(""""deletedTasks"\s*:\s*\[\s*\{\s*"id"\s*:\s*"b"\s*,\s*"deletedAt"\s*:\s*"2026-12-02T09:00:00.000Z"\s*}\s*]""")
+
+    @Test
+    fun anAndroidSaveKeepsTheDesktopTombstones() {
+        val desktop = desktopNote(listOf("a", "c"), listOf("b" to "2026-12-02T09:00:00.000Z"))
+        val document = parseHomeworkMarkdown(desktop)
+        val saved = serializeHomeworkMarkdown(document.copy(tasks = document.tasks.map { if (it.id == "a") it.copy(done = true) else it }))
+        assertTrue(tombstoneOfB.containsMatchIn(saved), saved)
+        assertEquals(listOf(HomeworkTombstone("b", "2026-12-02T09:00:00.000Z")), parseHomeworkMarkdown(saved).deletedTasks)
+    }
+
+    @Test
+    fun theFileMergeHonoursTheDesktopTombstonesLikeTheDesktop() {
+        // Kanti+ still has b (and ticked a); the desktop deleted b meanwhile.
+        val android = serializeHomeworkMarkdown(
+            HomeworkDocument(listOf(task("a", "Aufgabe a", "2026-12-02T10:00:00Z").copy(done = true), task("b", "Aufgabe b", "2026-12-01T10:00:00.000Z"), task("c", "Aufgabe c", "2026-12-01T10:00:00.000Z"))),
+        )
+        val desktop = desktopNote(listOf("a", "c"), listOf("b" to "2026-12-02T09:00:00.000Z"))
+        for (merged in listOf(mergeHomeworkMarkdownText(android, desktop)!!, mergeHomeworkMarkdownText(desktop, android)!!)) {
+            val document = parseHomeworkMarkdown(merged)
+            assertEquals(listOf("a", "c"), document.tasks.map { it.id }.sorted(), "b stays deleted")
+            assertTrue(document.tasks.single { it.id == "a" }.done)
+            assertTrue(tombstoneOfB.containsMatchIn(merged), "the tombstone is kept")
+        }
+        // Changed after the delete (on another device): the task is kept, as on the desktop.
+        val editedLater = serializeHomeworkMarkdown(HomeworkDocument(listOf(task("b", "Aufgabe b neu", "2026-12-02T11:00:00Z"))))
+        assertEquals(listOf("a", "b", "c"), parseHomeworkMarkdown(mergeHomeworkMarkdownText(editedLater, desktop)!!).tasks.map { it.id }.sorted())
+    }
+
+    @Test
+    fun deletesOnAndroidRecordATombstoneAndThePublishedListHonoursIt() {
+        val start = HomeworkDocument(listOf(task("a", "A", "2026-12-01T10:00:00Z"), task("b", "B", "2026-12-01T10:00:00Z")), publishedIds = listOf("a", "b"))
+        val deleted = deleteHomeworkTask(start, "b", java.time.Instant.parse("2026-12-02T09:00:00Z"))!!
+        assertEquals(listOf("a"), deleted.tasks.map { it.id })
+        assertEquals(listOf(HomeworkTombstone("b", "2026-12-02T09:00:00.000Z")), deleted.deletedTasks)
+        assertNull(deleteHomeworkTask(start, "missing"))
+        // The published list does not know the delete yet: b stays gone and the tombstone waits for the publish.
+        val pulled = mergeHomeworkFromRemote(deleted, listOf(task("a", "A", "2026-12-01T10:00:00Z"), task("b", "B", "2026-12-01T10:00:00Z")))
+        assertEquals(listOf("a"), pulled.tasks.map { it.id })
+        assertEquals(listOf("b"), pulled.deletedTasks.map { it.id })
+        // Changed on the server after the delete: kept.
+        assertEquals(listOf("a", "b"), mergeHomeworkFromRemote(deleted, listOf(task("a", "A", "2026-12-01T10:00:00Z"), task("b", "B", "2026-12-02T10:00:00Z"))).tasks.map { it.id })
+        // The server no longer lists b: the tombstone is done. A confirmed publish clears them all.
+        assertEquals(emptyList(), mergeHomeworkFromRemote(deleted, listOf(task("a", "A", "2026-12-01T10:00:00Z"))).deletedTasks)
+        assertEquals(emptyList(), rememberPublishedHomeworkIds(pulled, listOf("a")).deletedTasks)
+        // Sanitised like the desktop: invalid entries dropped, the later delete of an id kept.
+        assertEquals(
+            listOf(HomeworkTombstone("x", "2026-12-03T00:00:00Z")),
+            sanitizeHomeworkTombstones(listOf(HomeworkTombstone("x", "2026-12-01T00:00:00Z"), HomeworkTombstone(" ", "2026-12-01T00:00:00Z"), HomeworkTombstone("y", "kein Datum"), HomeworkTombstone("x", "2026-12-03T00:00:00Z"))),
+        )
     }
 
     private fun task(id: String, title: String, updatedAt: String) =

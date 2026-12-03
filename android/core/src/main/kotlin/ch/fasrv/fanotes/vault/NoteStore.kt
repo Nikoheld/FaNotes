@@ -1545,6 +1545,17 @@ fun normalize(path: String): String {
     return cleaned
 }
 
+/**
+ * True when [path] is a FaNotes data file (`.fanotes/…json`) that already holds exactly [bytes]. Such a write is
+ * skipped: rewriting unchanged data gives sync a new version to carry and another device a chance to clash with it.
+ */
+fun VaultIo.holdsSameDataFile(path: String, bytes: ByteArray): Boolean {
+    val normal = path.replace('\\', '/').trim('/')
+    if (!normal.startsWith(".fanotes/") || !normal.endsWith(".json", ignoreCase = true)) return false
+    if (size(normal) != bytes.size.toLong()) return false
+    return runCatching { read(normal)?.contentEquals(bytes) == true }.getOrDefault(false)
+}
+
 /** Real directory vault. Writes are temp-file plus move, and `*.tmp` is skipped by sync. */
 class DirectoryVault(val root: Path) : VaultIo {
     override fun read(path: String): ByteArray? {
@@ -1573,6 +1584,7 @@ class DirectoryVault(val root: Path) : VaultIo {
      * stays.
      */
     override fun write(path: String, bytes: ByteArray) {
+        if (holdsSameDataFile(path, bytes)) return
         val target = resolve(path)
         Files.createDirectories(target.parent)
         // Not "<name>.<uuid>.tmp": a long name plus the suffix passes the 255-byte name limit.

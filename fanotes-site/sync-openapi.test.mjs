@@ -9,6 +9,16 @@ const document = syncOpenApiDocument(source)
 const committed = JSON.parse(readFileSync(new URL('./openapi/sync-v1.json', import.meta.url), 'utf8'))
 
 const EXPECTED = [
+  'GET /limits',
+  'GET /formats/fanote',
+  'POST /formats/fanote/request',
+  'POST /formats/fanote/claim',
+  'POST /formats/fanote/heartbeat',
+  'POST /formats/fanote/progress',
+  'POST /formats/fanote/release',
+  'POST /formats/fanote/done',
+  'POST /formats/fanote/abort',
+  'POST /formats/fanote/revert',
   'POST /prelogin',
   'POST /register',
   'POST /login',

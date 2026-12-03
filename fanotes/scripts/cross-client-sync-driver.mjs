@@ -84,11 +84,12 @@ vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error',
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
+const homeworkStore = await vite.ssrLoadModule('/src/lib/homeworkStore.ts')
 const accountStats = await vite.ssrLoadModule('/src/lib/accountStats.ts')
 const { createAccountStatsStore } = await vite.ssrLoadModule('/src/lib/accountStatsStore.ts')
 
 /** One desktop: a vault folder, a user-data folder (sync state, secrets) and the app's settings that sync reads. */
-const createDevice = ({ name, platform = 'linux', attachments = true, excluded = [] }) => {
+const createDevice = ({ name, platform = 'linux', attachments = true, excluded = [], mergeBases = false }) => {
   if (devices.has(name)) throw new Error(`device ${name} exists`)
   const root = path.join(temporary, `device-${devices.size}`)
   const vault = path.join(root, 'vault')
@@ -121,8 +122,10 @@ const createDevice = ({ name, platform = 'linux', attachments = true, excluded =
     includeAttachments: () => settings.attachments,
     excludedPrefixes: () => settings.excluded,
     onApplied: (change) => applied.push(change),
+    // As the desktop app (App.tsx) when asked: keep the version last synced so a clash merges three-way.
+    mergeBases,
   })
-  const device = { name, vault, engine, settings, applied, platform }
+  const device = { name, vault, engine, settings, applied, platform, trash }
   devices.set(name, device)
   return device
 }
@@ -166,6 +169,7 @@ const summary = (device) => {
     conflicts: state.conflicts.map((conflict) => ({ path: conflict.path, copyPath: conflict.copyPath })),
     failed: state.failed.map((item) => ({ path: item.path, reason: item.reason ?? item.message ?? '' })),
     heldRemote: state.heldRemote,
+    openConflicts: state.openConflicts,
     log: state.log.slice(-12).map((entry) => `${entry.level}: ${entry.text}`),
   }
 }
@@ -257,6 +261,7 @@ const ops = {
   async sync({ device }) {
     const target = deviceOf(device)
     await target.engine.syncNow('manual')
+    await target.engine.flushMergeBases()
     return summary(target)
   },
   async state({ device }) {
@@ -289,6 +294,23 @@ const ops = {
     const parsed = famd.parseFamd(fs.readFileSync(file, 'utf8'))
     const strokes = parsed.payload?.ink && Array.isArray(parsed.payload.ink.strokes) ? parsed.payload.ink.strokes.length : -1
     return { markdown: parsed.markdown, strokes }
+  },
+  /** The desktop's homework view deletes a task (homeworkStore.removeHomeworkTask: with a tombstone). */
+  async homeworkDelete({ device, taskId: id }) {
+    const target = deviceOf(device)
+    const file = inVault(target, homeworkStore.HOMEWORK_NOTE_PATH)
+    const document = homeworkStore.parseHomeworkMarkdown(fs.readFileSync(file, 'utf8'))
+    const next = homeworkStore.removeHomeworkTask(document, id)
+    if (!next) throw new Error(`no homework task ${id}`)
+    fs.writeFileSync(file, homeworkStore.serializeHomeworkMarkdown(next))
+    target.engine.notifyLocalChange?.()
+    return {}
+  },
+  /** The task ids the desktop's homework view shows. */
+  async homeworkIds({ device }) {
+    const file = inVault(deviceOf(device), homeworkStore.HOMEWORK_NOTE_PATH)
+    const document = homeworkStore.parseHomeworkMarkdown(fs.readFileSync(file, 'utf8'))
+    return { ids: document.tasks.map((task) => task.id), deleted: (document.deletedTasks ?? []).map((entry) => entry.id) }
   },
   async read({ device, path: relative }) {
     const file = inVault(deviceOf(device), relative)
