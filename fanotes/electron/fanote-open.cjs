@@ -185,15 +185,33 @@ function contentsDirectoryFor(root, archivePath) {
   return path.join(root, `${safeStem(path.basename(archivePath))}-${hash}`)
 }
 
+let privateContentsRoot = null
+
 /**
- * Extracts every entry of a validated archive into a fresh read-only folder below `root` (default
- * `<tmp>/FaNotes Inhalt`). An earlier extraction of the same archive is replaced. Entry names come from the format core
+ * The default parent of extractions: a folder that only this user can enter, made by mkdtemp (random name, 0700) once
+ * per process and again if a temp cleaner removed it. A fixed name in the shared temp folder could be created first
+ * by another local user (as a symlink, or with loose permissions) and redirect or expose the note's content.
+ */
+async function defaultContentsRoot() {
+  if (privateContentsRoot) {
+    const info = await fsp.lstat(privateContentsRoot).catch(() => null)
+    if (info?.isDirectory() && !info.isSymbolicLink() && (process.platform === 'win32' || (info.mode & 0o077) === 0)) return privateContentsRoot
+  }
+  privateContentsRoot = await fsp.mkdtemp(path.join(os.tmpdir(), `${CONTENTS_FOLDER}-`))
+  await fsp.chmod(privateContentsRoot, 0o700)
+  return privateContentsRoot
+}
+
+/**
+ * Extracts every entry of a validated archive into a fresh read-only folder below `root` (default: a private mkdtemp
+ * folder in the temp directory, see defaultContentsRoot). An earlier extraction of the same archive is replaced. Entry names come from the format core
  * (no `..`, absolute paths, devices, backslashes) and are checked again here, so nothing is written outside the folder.
  * @param {{ names: string[], read: (name: string) => Promise<Uint8Array> }} archive
  * @returns {Promise<{ directory: string, files: string[] }>}
  */
-async function extractReadOnlyCopy(archive, archivePath, { root = path.join(os.tmpdir(), CONTENTS_FOLDER), assertEntryName = null } = {}) {
-  const directory = contentsDirectoryFor(root, archivePath)
+async function extractReadOnlyCopy(archive, archivePath, { root = null, assertEntryName = null } = {}) {
+  const parent = root ?? await defaultContentsRoot()
+  const directory = contentsDirectoryFor(parent, archivePath)
   // Check every name before anything is touched.
   const targets = archive.names.map((name) => {
     if (assertEntryName) assertEntryName(name)
@@ -203,7 +221,7 @@ async function extractReadOnlyCopy(archive, archivePath, { root = path.join(os.t
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Die Notiz enthält einen Eintrag außerhalb des Zielordners.')
     return { name, target }
   })
-  await fsp.mkdir(root, { recursive: true, mode: 0o700 })
+  await fsp.mkdir(parent, { recursive: true, mode: 0o700 })
   await unlockTree(directory)
   await fsp.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   await fsp.mkdir(directory, { recursive: true, mode: 0o755 })
