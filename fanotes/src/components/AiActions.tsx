@@ -1,0 +1,828 @@
+import {
+  BookOpenCheck, Check, CircleAlert, CircleHelp, Copy, Expand, Highlighter, Languages, Layers, Link2, ListChecks, ListTree, LoaderCircle,
+  MoreHorizontal, Pencil, Plus, RefreshCw, ScanText, Send, Settings2, Shrink, Smile, Sparkles, SpellCheck2, Trash2, WandSparkles, X, Lightbulb, Baby, TextQuote,
+} from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import type { AppSettings } from '../types'
+import { uiText, getUiLanguage } from '../i18n'
+import { AI_ACTIONS, GROUP_ORDER, GROUP_TITLES, effectiveKind, isAvailable, optionLabel, type AiActionDef, type AiActionIcon, type AiSource } from '../lib/aiActions/actions'
+import { customToDef, loadCustomActions, removeCustomAction, saveCustomActions, upsertCustomAction, type CustomAiAction } from '../lib/aiActions/custom'
+import { applyHunks, changesFor, diffText, hunksOf, type DiffSegment, type TextChange } from '../lib/aiActions/diff'
+import { endInsertionPoint, insertionBlock, interpretResult, prepareRun, spacedInsertion, type Interpreted, type PreparedRun, type RunInput } from '../lib/aiActions/flow'
+import { extractResult } from '../lib/aiActions/parse'
+import { readableError, resolveConnection, startAiRun, type AiRunHandle, type AiRunStatus } from '../lib/aiActions/run'
+import { AI_ASK_INK_EVENT, type AiAskInkDetail } from '../lib/aiAskInk'
+import { buildPdfImportantPrompt, parsePdfImportantMarks, PDF_IMPORTANT_SYSTEM, type PdfImportantMark, type PdfPageText } from '../lib/pdfImportantMarks'
+import { readPdfPageTexts } from '../lib/pdfPageText'
+import { appendQuestionCard } from '../lib/flashcards'
+import type { MarkdownEditorHandle } from './MarkdownEditor'
+import { MarkdownPreview } from './MarkdownPreview'
+
+type Anchor = { left: number; top: number; bottom: number }
+type Target = {
+  source: AiSource
+  scope: 'selection' | 'note'
+  text: string
+  /** Position of `text` inside `doc` (editor notes). */
+  from: number
+  to: number
+  /** The whole document the positions refer to. */
+  doc: string | null
+  imageDataUrl?: string
+  editable: boolean
+  anchor: Anchor
+}
+
+type Session = {
+  id: number
+  def: AiActionDef
+  target: Target
+  option?: string
+  instruction: string
+  status: 'input' | 'running' | 'done' | 'error'
+  phase?: AiRunStatus
+  raw: string
+  prepared?: PreparedRun
+  input?: RunInput
+  result?: Interpreted
+  pdfPages?: PdfPageText[]
+  pdfMarks?: PdfImportantMark[]
+  picked: Set<number>
+  error?: string
+  truncated?: boolean
+}
+
+type Menu = { anchor: Anchor; target: Target; mode: 'pill' | 'list' }
+
+export type AiActionsRequest = { token: number; actionId?: string } | null
+
+const ICONS: Record<AiActionIcon, ReactNode> = {
+  spell: <SpellCheck2 size={15} />, sparkles: <WandSparkles size={15} />, shorter: <Shrink size={15} />, longer: <Expand size={15} />, tone: <Smile size={15} />,
+  simple: <Baby size={15} />, translate: <Languages size={15} />, explain: <Lightbulb size={15} />, summary: <TextQuote size={15} />, question: <CircleHelp size={15} />,
+  cards: <Layers size={15} />, quiz: <ListChecks size={15} />, structure: <ListTree size={15} />, links: <Link2 size={15} />, highlight: <Highlighter size={15} />,
+  transcribe: <ScanText size={15} />, custom: <Sparkles size={15} />,
+}
+
+const PILL_NOTE = ['fix', 'clarity', 'shorter', 'explain', 'ask']
+const PILL_READ = ['explain', 'summarize', 'ask', 'translate']
+const IGNORE = '.ai-actions-card, .ai-actions-pill, .ai-actions-menu, input, textarea, select, [contenteditable="true"]:not(.cm-content), .modal-backdrop, [role="dialog"]'
+const AUTO_INSERT_KEY = 'fanotes.ai.autoInsert.v1'
+const MIN_TEXT = 2
+
+const english = () => getUiLanguage() === 'en'
+const label = (pair: readonly [string, string]) => pair[english() ? 1 : 0]
+
+const sourceOf = (node: Node | null): 'note' | 'pdf' | null => {
+  const element = node instanceof Element ? node : node?.parentElement ?? null
+  if (!element || element.closest(IGNORE)) return null
+  if (element.closest('.pdf-note-text-layer, .textLayer')) return 'pdf'
+  if (element.closest('.cm-editor, .markdown-preview, .note-text-field-render, [data-ai-selectable]')) return 'note'
+  return null
+}
+
+const anchorOfRange = (range: Range): Anchor | null => {
+  const rects = Array.from(range.getClientRects()).filter((rect) => rect.width > 0 || rect.height > 0)
+  const last = rects[rects.length - 1] ?? range.getBoundingClientRect()
+  const first = rects[0] ?? last
+  if (!last || (!last.width && !last.height)) return null
+  return { left: Math.max(first.left, Math.min(last.right, first.left + 8)), top: first.top, bottom: last.bottom }
+}
+
+const place = (anchor: Anchor, width: number, height: number) => {
+  const margin = 10
+  const left = Math.max(margin, Math.min(window.innerWidth - width - margin, anchor.left))
+  const below = anchor.bottom + 8
+  const top = below + height + margin <= window.innerHeight ? below : Math.max(margin, anchor.top - height - 8)
+  return { left, top }
+}
+
+/** One editor transaction from "before" to "after": the unchanged head and tail stay out of the change. */
+export const docChange = (before: string, after: string): TextChange[] => {
+  if (before === after) return []
+  let head = 0
+  while (head < before.length && head < after.length && before[head] === after[head]) head += 1
+  let tail = 0
+  while (tail < before.length - head && tail < after.length - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail += 1
+  return [{ from: head, to: before.length - tail, insert: after.slice(head, after.length - tail) }]
+}
+
+const readAutoInsert = () => { try { return localStorage.getItem(AUTO_INSERT_KEY) === '1' } catch { return false } }
+
+const errorText = (reason: string): string => ({
+  empty: uiText('Die AI hat nichts zurückgegeben.', 'The AI returned nothing.'),
+  protected: uiText('Das Ergebnis hätte Handschrift oder Notiz-Markierungen verändert und wurde verworfen. Nichts wurde geändert.', 'The result would have changed handwriting or note markers and was discarded. Nothing was changed.'),
+  fence: uiText('Das Ergebnis hat einen Codeblock zerbrochen und wurde verworfen. Versuch es noch einmal.', 'The result broke a code block and was discarded. Try again.'),
+  math: uiText('Das Ergebnis hat eine Formel zerbrochen und wurde verworfen. Versuch es noch einmal.', 'The result broke a formula and was discarded. Try again.'),
+  format: uiText('Die Antwort hatte nicht das erwartete Format. Versuch es noch einmal oder wähle ein anderes Modell.', 'The answer was not in the expected format. Try again or choose another model.'),
+  'content-lost': uiText('Das Ergebnis hat Inhalt weggelassen und wurde verworfen. Nichts wurde geändert.', 'The result left out content and was discarded. Nothing was changed.'),
+  'too-long': uiText('Die Notiz ist für eine Aktion zu lang. Markiere einen Abschnitt und versuche es erneut.', 'The note is too long for one action. Select a section and try again.'),
+  'empty-input': uiText('Wähle Text aus oder öffne eine Notiz mit Inhalt.', 'Select some text or open a note with content.'),
+}[reason] ?? uiText('Die AI-Anfrage ist fehlgeschlagen.', 'The AI request failed.'))
+
+export function AiActions({
+  settings, connected, title, notePath, isPdf, pdfPath, readOnly, request, getEditor, getVaultNotes, transformNote, onSettingsChange, onOpenProvider, onApplyPdfMarks, toast,
+}: {
+  settings: AppSettings
+  connected: boolean
+  title: string
+  notePath: string | null
+  isPdf: boolean
+  pdfPath: string | null
+  readOnly: boolean
+  request: AiActionsRequest
+  getEditor: () => MarkdownEditorHandle | null
+  getVaultNotes: () => Array<{ title: string; relativePath: string }>
+  /** Changes the open note without the editor (handwriting selections). Returns an undo function, or null when it could not. */
+  transformNote: (change: (doc: string) => string) => (() => void) | null
+  onSettingsChange: (changes: Partial<AppSettings>) => void
+  onOpenProvider: () => void
+  onApplyPdfMarks: (marks: PdfImportantMark[]) => void
+  toast: (message: string, kind?: 'success' | 'error' | 'info', action?: { label: string; run: () => void }) => void
+}) {
+  const [menu, setMenu] = useState<Menu | null>(null)
+  const [pill, setPill] = useState<{ anchor: Anchor; source: 'note' | 'pdf' } | null>(null)
+  const [session, setSession] = useState<Session | null>(null)
+  const [customActions, setCustomActions] = useState<CustomAiAction[]>(() => loadCustomActions())
+  const [autoInsert, setAutoInsert] = useState(readAutoInsert)
+  const [cardHeight, setCardHeight] = useState(220)
+  const idRef = useRef(0)
+  const sessionRef = useRef<Session | null>(null)
+  const handleRef = useRef<AiRunHandle | null>(null)
+  const cardRef = useRef<HTMLElement>(null)
+  const frameRef = useRef(0)
+  const rawRef = useRef('')
+  sessionRef.current = session
+  const settingsRef = useRef(settings); settingsRef.current = settings
+  const propsRef = useRef({ getEditor, getVaultNotes, transformNote, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected })
+  propsRef.current = { getEditor, getVaultNotes, transformNote, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected }
+
+  const customDefs = useMemo(() => customActions.map(customToDef), [customActions])
+  const allDefs = useMemo(() => [...AI_ACTIONS, ...customDefs], [customDefs])
+
+  // ---- what the action works on -------------------------------------------
+
+  const captureTarget = useCallback((hint?: Anchor, domSource?: 'note' | 'pdf'): Target | null => {
+    const props = propsRef.current
+    const fallback: Anchor = (() => {
+      const host = document.querySelector('.cm-editor, .pdf-note-text-layer, .textLayer, .markdown-preview')?.getBoundingClientRect()
+      return host ? { left: host.left + 48, top: host.top + 64, bottom: host.top + 84 } : { left: 80, top: 120, bottom: 140 }
+    })()
+    const selection = window.getSelection()
+    const domRange = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null
+    const domAnchor = domRange ? anchorOfRange(domRange) : null
+    const anchor = hint ?? domAnchor ?? fallback
+    const squeeze = (value: string) => value.replace(/[ \t]+/gu, ' ').trim()
+    if (props.isPdf || domSource === 'pdf') {
+      const text = domRange && sourceOf(selection?.anchorNode ?? null) === 'pdf' ? squeeze(selection?.toString() ?? '') : ''
+      return { source: 'pdf', scope: text ? 'selection' : 'note', text, from: 0, to: 0, doc: null, editable: false, anchor }
+    }
+    const editor = props.getEditor()
+    if (editor) {
+      editor.flushChanges()
+      const doc = editor.getText()
+      if (doc !== null) {
+        const sel = editor.getSelection()
+        const editable = !props.readOnly
+        if (sel && sel.to > sel.from && sel.text.trim()) return { source: 'note', scope: 'selection', text: sel.text, from: sel.from, to: sel.to, doc, editable, anchor }
+        return { source: 'note', scope: 'note', text: doc, from: 0, to: doc.length, doc, editable, anchor }
+      }
+    }
+    // Rendered view: only a read-only selection is available.
+    const text = domRange ? squeeze(selection?.toString() ?? '') : ''
+    return text ? { source: 'note', scope: 'selection', text, from: 0, to: 0, doc: null, editable: false, anchor } : null
+  }, [])
+
+  // ---- selection pill -----------------------------------------------------
+
+  useEffect(() => {
+    if (!connected) { setPill(null); return undefined }
+    let frame = 0
+    const read = () => {
+      const selection = window.getSelection()
+      if (!selection || selection.isCollapsed || !selection.rangeCount) { setPill(null); return }
+      const source = sourceOf(selection.anchorNode)
+      if (!source || sourceOf(selection.focusNode) !== source) { setPill(null); return }
+      const anchor = anchorOfRange(selection.getRangeAt(0))
+      if (!anchor || selection.toString().trim().length < MIN_TEXT) { setPill(null); return }
+      setPill({ anchor, source })
+    }
+    const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(read) }
+    const onPointerUp = (event: PointerEvent) => { if (!(event.target instanceof Element && event.target.closest('.ai-actions-pill, .ai-actions-card, .ai-actions-menu'))) window.setTimeout(schedule, 0) }
+    const onKeyUp = (event: KeyboardEvent) => { if (event.shiftKey || event.key === 'Shift' || (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey))) schedule() }
+    const onSelectionChange = () => { const selection = window.getSelection(); if (!selection || selection.isCollapsed) setPill(null) }
+    const hide = () => setPill(null)
+    document.addEventListener('pointerup', onPointerUp, true)
+    document.addEventListener('keyup', onKeyUp, true)
+    document.addEventListener('selectionchange', onSelectionChange)
+    window.addEventListener('scroll', hide, true)
+    window.addEventListener('resize', hide)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('pointerup', onPointerUp, true)
+      document.removeEventListener('keyup', onKeyUp, true)
+      document.removeEventListener('selectionchange', onSelectionChange)
+      window.removeEventListener('scroll', hide, true)
+      window.removeEventListener('resize', hide)
+    }
+  }, [connected])
+
+  // ---- context menu in the editor -----------------------------------------
+
+  useEffect(() => {
+    if (!connected) return undefined
+    const onContextMenu = (event: MouseEvent) => {
+      if (!(event.target instanceof Element) || event.target.closest(IGNORE) || !event.target.closest('.cm-editor, .markdown-preview, .pdf-note-text-layer, .textLayer')) return
+      const domSource = event.target.closest('.pdf-note-text-layer, .textLayer') ? 'pdf' : 'note'
+      const anchor = { left: event.clientX, top: event.clientY, bottom: event.clientY }
+      const target = captureTarget(anchor, domSource)
+      if (!target) return
+      event.preventDefault()
+      setPill(null)
+      setMenu({ anchor, target, mode: 'list' })
+    }
+    document.addEventListener('contextmenu', onContextMenu)
+    return () => document.removeEventListener('contextmenu', onContextMenu)
+  }, [connected, captureTarget])
+
+  // ---- run -----------------------------------------------------------------
+
+  const cancelRun = useCallback(() => {
+    idRef.current += 1
+    cancelAnimationFrame(frameRef.current)
+    handleRef.current?.cancel()
+    handleRef.current = null
+  }, [])
+
+  const closeAll = useCallback(() => { cancelRun(); setSession(null); setMenu(null); setPill(null) }, [cancelRun])
+  useEffect(() => cancelRun, [cancelRun])
+  // A different note: nothing from the old one may be applied to it.
+  useEffect(() => { closeAll() }, [notePath, closeAll])
+
+  const patch = useCallback((id: number, change: Partial<Session> | ((current: Session) => Partial<Session>)) => {
+    setSession((current) => current && current.id === id ? { ...current, ...(typeof change === 'function' ? change(current) : change) } : current)
+  }, [])
+
+  const execute = useCallback(async (id: number, base: Session, extra: { previous?: string } = {}) => {
+    const props = propsRef.current
+    const { def, target } = base
+    const fail = (message: string) => patch(id, { status: 'error', error: message })
+    try {
+      let text = target.text
+      let pdfPages: PdfPageText[] | undefined
+      const pdfMarking = target.source === 'pdf' && def.id === 'important'
+      if (target.source === 'pdf' && (pdfMarking || !text)) {
+        if (!props.pdfPath) throw new Error(errorText('empty-input'))
+        const extracted = await readPdfPageTexts(props.pdfPath)
+        if (id !== idRef.current) return
+        pdfPages = extracted.pages
+        if (!pdfPages.length) throw new Error(uiText('Dieses PDF enthält keinen auswählbaren Text.', 'This PDF has no selectable text.'))
+        if (!text) text = pdfPages.map((page) => page.text).join('\n\n')
+        patch(id, { pdfPages })
+      }
+      const doc = target.doc
+      const input: RunInput = {
+        def, source: target.source, editable: target.editable, scope: target.scope, text, title: props.title,
+        option: base.option, instruction: base.instruction.trim() || undefined, previous: extra.previous,
+        hasImage: Boolean(target.imageDataUrl),
+        labels: { answer: uiText('Antwort', 'Answer'), quiz: uiText('Quiz', 'Quiz') },
+        ...(target.scope === 'selection' && doc ? { before: doc.slice(Math.max(0, target.from - 500), target.from), after: doc.slice(target.to, target.to + 500) } : {}),
+        ...(def.id === 'links' ? { vaultNotes: props.getVaultNotes() } : {}),
+      }
+      const prepared: PreparedRun = pdfMarking && pdfPages
+        ? { system: PDF_IMPORTANT_SYSTEM, prompt: buildPdfImportantPrompt(pdfPages), temperature: 0.1, maxTokens: 3_000, spans: [], kind: 'marks' }
+        : prepareRun(input)
+      if (prepared.error) throw new Error(errorText(prepared.error === 'empty' ? 'empty-input' : prepared.error))
+      patch(id, { status: 'running', raw: '', phase: undefined, prepared, input, result: undefined, error: undefined })
+      rawRef.current = ''
+      const connection = await resolveConnection(settingsRef.current, props.onSettingsChange)
+      if (id !== idRef.current) return
+      const handle = startAiRun({ connection, system: prepared.system, prompt: prepared.prompt, imageDataUrl: target.imageDataUrl, maxTokens: prepared.maxTokens, temperature: prepared.temperature }, (streamed) => {
+        rawRef.current = streamed
+        if (!frameRef.current) frameRef.current = window.setTimeout(() => { frameRef.current = 0; if (id === idRef.current) patch(id, { raw: rawRef.current, phase: 'generating' }) }, 90)
+      }, (phase) => { if (id === idRef.current) patch(id, { phase }) })
+      handleRef.current = handle
+      const result = await handle.done
+      if (id !== idRef.current) return
+      window.clearTimeout(frameRef.current); frameRef.current = 0
+      let interpreted: Interpreted
+      if (pdfMarking && pdfPages) {
+        const marks = parsePdfImportantMarks(result.text, pdfPages)
+        patch(id, { status: 'done', raw: result.text, pdfMarks: marks, picked: new Set(marks.map((_m, index) => index)), result: marks.length ? { kind: 'marks', marks: [] } : { kind: 'error', reason: 'format' }, truncated: result.truncated })
+        return
+      }
+      interpreted = interpretResult(input, prepared, result.text)
+      if (result.truncated && interpreted.kind === 'edit') interpreted = { kind: 'error', reason: 'format' }
+      const picked = new Set<number>(
+        interpreted.kind === 'edit' ? hunksOf(interpreted.segments).map((hunk) => hunk.id)
+          : interpreted.kind === 'cards' ? interpreted.cards.map((_c, index) => index)
+            : interpreted.kind === 'marks' ? interpreted.marks.map((_m, index) => index) : [],
+      )
+      if (interpreted.kind === 'error') { patch(id, { status: 'error', raw: result.text, error: errorText(interpreted.reason) }); return }
+      patch(id, { status: 'done', raw: result.text, result: interpreted, picked, truncated: result.truncated })
+      if (interpreted.kind === 'insert' && readAutoInsert() && target.editable) window.setTimeout(() => applyRef.current?.(id), 0)
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return
+      if (id === idRef.current) fail(readableError(error))
+    }
+  }, [patch])
+
+  const applyRef = useRef<((id: number) => void) | null>(null)
+
+  const begin = useCallback((def: AiActionDef, target: Target, options: { option?: string; instruction?: string } = {}) => {
+    cancelRun()
+    setMenu(null); setPill(null)
+    const id = ++idRef.current
+    const needsOption = Boolean(def.option) && options.option === undefined
+    const needsText = Boolean(def.needsInput) && !options.instruction?.trim()
+    const base: Session = { id, def, target, option: options.option ?? def.option?.fallback, instruction: options.instruction ?? '', status: 'input', raw: '', picked: new Set() }
+    setSession(base)
+    if (needsOption || needsText) return
+    void execute(id, base)
+  }, [cancelRun, execute])
+
+  const retry = (refine = '') => {
+    if (!session) return
+    cancelRun()
+    const id = ++idRef.current
+    const base: Session = { ...session, id, instruction: refine || session.instruction, status: 'running', error: undefined }
+    setSession(base)
+    void execute(id, base, refine ? { previous: session.raw } : {})
+  }
+
+  // ---- apply -------------------------------------------------------------
+
+  const applyDocTransform = (change: (doc: string) => string, expectedDoc: string | null, summary: string, explicit?: TextChange[]) => {
+    const props = propsRef.current
+    const editor = props.getEditor()
+    if (editor && expectedDoc !== null) {
+      editor.flushChanges()
+      const current = editor.getText()
+      if (current !== expectedDoc) { props.toast(uiText('Die Notiz hat sich geändert. Führe die Aktion noch einmal aus.', 'The note changed. Run the action again.'), 'error'); return false }
+      const next = change(expectedDoc)
+      // One transaction, so one undo step reverts the whole action.
+      if (!editor.applyChanges(explicit ?? docChange(expectedDoc, next), expectedDoc)) { props.toast(uiText('Die Änderung konnte nicht übernommen werden.', 'The change could not be applied.'), 'error'); return false }
+      props.toast(summary, 'success', { label: uiText('Rückgängig', 'Undo'), run: () => {
+        const live = propsRef.current.getEditor()
+        if (live && live.getText() === next && live.undo()) return
+        propsRef.current.toast(uiText('Die Notiz wurde seitdem geändert. Mit Strg+Z gehst du Schritt für Schritt zurück.', 'The note changed since. Use Ctrl+Z to step back.'), 'info')
+      } })
+      return true
+    }
+    const undo = props.transformNote(change)
+    if (!undo) { props.toast(uiText('Die Änderung konnte nicht übernommen werden.', 'The change could not be applied.'), 'error'); return false }
+    props.toast(summary, 'success', { label: uiText('Rückgängig', 'Undo'), run: undo })
+    return true
+  }
+
+  const apply = useCallback((id: number) => {
+    const current = sessionRef.current
+    if (!current || current.id !== id || current.status !== 'done' || !current.result) return
+    const { result, target, def, picked } = current
+    let ok = false
+    if (result.kind === 'edit') {
+      if (!picked.size) return
+      const changes = changesFor(result.segments, picked, target.from)
+      ok = applyDocTransform((live) => applyChangesToDoc(live, changes), target.doc ?? '',
+        uiText(`${picked.size} Änderung${picked.size === 1 ? '' : 'en'} übernommen.`, `${picked.size} change${picked.size === 1 ? '' : 's'} applied.`), changes)
+    } else if (result.kind === 'insert') {
+      const block = insertionBlock(def, result.markdown, { summary: uiText('Zusammenfassung', 'Summary') })
+      const doc = target.doc
+      ok = applyDocTransform((live) => {
+        const at = target.scope === 'selection' && doc !== null && live === doc ? target.to : endInsertionPoint(live)
+        return `${live.slice(0, at)}${spacedInsertion(live, at, block)}${live.slice(at)}`
+      }, doc, uiText('Eingefügt.', 'Inserted.'))
+    } else if (result.kind === 'cards') {
+      const chosen = result.cards.filter((_card, index) => picked.has(index))
+      if (!chosen.length) return
+      ok = applyDocTransform((live) => chosen.reduce((text, card) => appendQuestionCard(text, card.front, card.back), live), target.doc,
+        uiText(`${chosen.length} Lernkarte${chosen.length === 1 ? '' : 'n'} unter „Lernfragen“ angelegt.`, `${chosen.length} flashcard${chosen.length === 1 ? '' : 's'} added under “Lernfragen”.`))
+    } else if (result.kind === 'marks') {
+      if (current.pdfMarks) {
+        const chosen = current.pdfMarks.filter((_mark, index) => picked.has(index))
+        if (!chosen.length) return
+        propsRef.current.onApplyPdfMarks(chosen)
+        ok = true
+      } else {
+        const chosen = result.marks.filter((_mark, index) => picked.has(index))
+        if (!chosen.length) return
+        const changes: TextChange[] = chosen.flatMap((mark) => [{ from: target.from + mark.from, to: target.from + mark.from, insert: '<mark>' }, { from: target.from + mark.to, to: target.from + mark.to, insert: '</mark>' }])
+        ok = applyDocTransform((live) => applyChangesToDoc(live, changes), target.doc, uiText(`${chosen.length} Stellen markiert.`, `${chosen.length} passages highlighted.`), changes)
+      }
+    }
+    if (ok) { cancelRun(); setSession(null) }
+  }, [cancelRun])
+  applyRef.current = apply
+
+  // ---- opening from the palette / shortcut ---------------------------------
+
+  const lastRequest = useRef(0)
+  useEffect(() => {
+    if (!request || request.token === lastRequest.current) return
+    lastRequest.current = request.token
+    if (!propsRef.current.connected) { onOpenProvider(); return }
+    const target = captureTarget()
+    if (!target) { propsRef.current.toast(errorText('empty-input'), 'info'); return }
+    const def = request.actionId ? allDefs.find((entry) => entry.id === request.actionId) : undefined
+    const context = { source: target.source, editable: target.editable, hasText: true }
+    if (def) {
+      if (!isAvailable(def, context)) { propsRef.current.toast(uiText('Diese Aktion passt nicht zu dieser Auswahl.', 'This action does not fit this selection.'), 'info'); return }
+      begin(def, target)
+    } else { setPill(null); setMenu({ anchor: target.anchor, target, mode: 'list' }) }
+  }, [request, captureTarget, begin, allDefs, onOpenProvider])
+
+  // ---- handwriting selection ------------------------------------------------
+
+  useEffect(() => {
+    const onInk = (event: Event) => {
+      const detail = (event as CustomEvent<AiAskInkDetail>).detail
+      if (!detail?.imageDataUrl || !propsRef.current.connected) return
+      const anchor = { left: detail.rect.left, top: detail.rect.top, bottom: detail.rect.bottom }
+      const target: Target = { source: 'ink', scope: 'selection', text: '', from: 0, to: 0, doc: null, imageDataUrl: detail.imageDataUrl, editable: !propsRef.current.readOnly, anchor }
+      setPill(null)
+      setMenu({ anchor, target, mode: 'list' })
+    }
+    window.addEventListener(AI_ASK_INK_EVENT, onInk)
+    return () => window.removeEventListener(AI_ASK_INK_EVENT, onInk)
+  }, [])
+
+  // ---- closing ---------------------------------------------------------------
+
+  const open = Boolean(session || menu)
+  useEffect(() => {
+    if (!open) return undefined
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.stopPropagation(); closeAll() } }
+    const onPointerDown = (event: PointerEvent) => { if (!(event.target instanceof Element && event.target.closest('.ai-actions-card, .ai-actions-menu, .ai-actions-pill'))) { if (session?.status === 'running' || session?.status === 'done') return; closeAll() } }
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => { window.removeEventListener('keydown', onKey, true); window.removeEventListener('pointerdown', onPointerDown, true) }
+  }, [open, closeAll, session?.status])
+
+  useLayoutEffect(() => {
+    const height = cardRef.current?.offsetHeight
+    if (height && Math.abs(height - cardHeight) > 2) setCardHeight(height)
+  })
+
+  // ---- custom actions -------------------------------------------------------
+
+  const [editing, setEditing] = useState<{ id?: string; title: string; prompt: string; kind: CustomAiAction['kind'] } | null>(null)
+  const persistCustom = (next: CustomAiAction[]) => { setCustomActions(next); saveCustomActions(next) }
+  const saveEditing = () => {
+    if (!editing) return
+    const next = upsertCustomAction(customActions, editing)
+    if (!next) return
+    persistCustom(next)
+    setEditing(null)
+  }
+
+  // ---- render --------------------------------------------------------------
+
+  if (!connected && !menu && !session) return null
+
+  const pillPosition = pill && !menu && !session ? place(pill.anchor, 250, 34) : null
+  const pillIds = pill?.source === 'pdf' ? PILL_READ : PILL_NOTE
+  const openPill = () => {
+    if (!pill) return
+    const target = captureTarget(pill.anchor, pill.source)
+    if (target) { setMenu({ anchor: pill.anchor, target, mode: 'list' }); setPill(null) }
+  }
+  const runFromPill = (id: string) => {
+    const def = allDefs.find((entry) => entry.id === id)
+    const target = pill ? captureTarget(pill.anchor, pill.source) : null
+    if (def && target) begin(def, target)
+  }
+
+  const cardWidth = Math.min(440, window.innerWidth - 20)
+  const cardPosition = session ? place(session.target.anchor, cardWidth, cardHeight) : null
+
+  return <>
+    {pill && pillPosition && (
+      <div className="ai-actions-pill" role="toolbar" aria-label={uiText('AI-Aktionen', 'AI actions')} style={{ left: pillPosition.left, top: pillPosition.top }}
+        onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()}>
+        <span className="ai-actions-pill-mark" aria-hidden="true"><Sparkles size={13} /></span>
+        {pillIds.map((id) => {
+          const def = AI_ACTIONS.find((entry) => entry.id === id)
+          if (!def) return null
+          return <button type="button" key={id} title={label(def.title)} aria-label={label(def.title)} onClick={() => runFromPill(id)}>{ICONS[def.icon]}</button>
+        })}
+        <button type="button" title={uiText('Alle AI-Aktionen', 'All AI actions')} aria-label={uiText('Alle AI-Aktionen', 'All AI actions')} onClick={openPill}><MoreHorizontal size={15} /></button>
+      </div>
+    )}
+
+    {menu && (
+      <ActionMenu
+        menu={menu} defs={allDefs} customIds={new Set(customDefs.map((def) => def.id))} editing={editing} connected={connected}
+        onPick={(def) => begin(def, menu.target)}
+        onEditCustom={(id) => { const action = customActions.find((entry) => entry.id === id); if (action) setEditing({ id: action.id, title: action.title, prompt: action.prompt, kind: action.kind }) }}
+        onNewCustom={() => setEditing({ title: '', prompt: '', kind: 'edit' })}
+        onChangeEditing={setEditing} onSaveEditing={saveEditing} onCancelEditing={() => setEditing(null)}
+        onDeleteCustom={(id) => { persistCustom(removeCustomAction(customActions, id)); setEditing(null) }}
+        onProvider={() => { closeAll(); onOpenProvider() }}
+      />
+    )}
+
+    {session && cardPosition && (
+      <ResultCard
+        key={session.def.id}
+        session={session} position={cardPosition} width={cardWidth} cardRef={cardRef} autoInsert={autoInsert}
+        onAutoInsert={(value) => { setAutoInsert(value); try { localStorage.setItem(AUTO_INSERT_KEY, value ? '1' : '0') } catch { /* not persisted */ } }}
+        onClose={closeAll}
+        onStart={(changes) => {
+          const next = { ...session, ...changes }
+          setSession(next)
+          if (next.def.needsInput && !next.instruction.trim()) return
+          cancelRun()
+          const id = ++idRef.current
+          const run = { ...next, id, status: 'running' as const }
+          setSession(run)
+          void execute(id, run)
+        }}
+        onTogglePick={(index) => setSession((current) => {
+          if (!current) return current
+          const picked = new Set(current.picked)
+          if (picked.has(index)) picked.delete(index); else picked.add(index)
+          return { ...current, picked }
+        })}
+        onPickAll={(all) => setSession((current) => {
+          if (!current) return current
+          const count = current.result?.kind === 'edit' ? hunksOf(current.result.segments).length : current.result?.kind === 'cards' ? current.result.cards.length : current.pdfMarks?.length ?? (current.result?.kind === 'marks' ? current.result.marks.length : 0)
+          return { ...current, picked: all ? new Set(Array.from({ length: count }, (_v, index) => index)) : new Set() }
+        })}
+        onApply={() => apply(session.id)}
+        onRetry={retry}
+      />
+    )}
+  </>
+}
+
+/** Applies editor-style changes to a string. */
+const applyChangesToDoc = (text: string, changes: readonly TextChange[]): string => {
+  let result = ''
+  let cursor = 0
+  for (const change of [...changes].sort((a, b) => a.from - b.from)) {
+    result += text.slice(cursor, change.from) + change.insert
+    cursor = change.to
+  }
+  return result + text.slice(cursor)
+}
+
+// ---------------------------------------------------------------------------
+
+function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditCustom, onNewCustom, onChangeEditing, onSaveEditing, onCancelEditing, onDeleteCustom, onProvider }: {
+  menu: Menu
+  defs: readonly AiActionDef[]
+  customIds: ReadonlySet<string>
+  editing: { id?: string; title: string; prompt: string; kind: CustomAiAction['kind'] } | null
+  connected: boolean
+  onPick: (def: AiActionDef) => void
+  onEditCustom: (id: string) => void
+  onNewCustom: () => void
+  onChangeEditing: (value: { id?: string; title: string; prompt: string; kind: CustomAiAction['kind'] }) => void
+  onSaveEditing: () => void
+  onCancelEditing: () => void
+  onDeleteCustom: (id: string) => void
+  onProvider: () => void
+}) {
+  const [query, setQuery] = useState('')
+  const [active, setActive] = useState(0)
+  const ref = useRef<HTMLDivElement>(null)
+  const [height, setHeight] = useState(360)
+  const { target } = menu
+  const context = { source: target.source, editable: target.editable, hasText: true }
+  const available = useMemo(() => defs.filter((def) => isAvailable(def, context)), [defs, target.source, target.editable]) // eslint-disable-line react-hooks/exhaustive-deps
+  const needle = query.trim().toLowerCase()
+  const shown = needle ? available.filter((def) => `${def.title[0]} ${def.title[1]} ${def.hint[0]} ${def.hint[1]}`.toLowerCase().includes(needle)) : available
+  useEffect(() => { setActive(0) }, [needle])
+  useLayoutEffect(() => { const next = ref.current?.offsetHeight; if (next && Math.abs(next - height) > 2) setHeight(next) })
+  const width = Math.min(320, window.innerWidth - 20)
+  const position = place(menu.anchor, width, height)
+  const grouped = GROUP_ORDER.map((group) => ({ group, items: shown.filter((def) => def.group === group) })).filter((entry) => entry.items.length)
+  const flat = grouped.flatMap((entry) => entry.items)
+  const scopeText = target.source === 'ink' ? uiText('Handschrift-Auswahl', 'Handwriting selection') : target.scope === 'selection' ? uiText('Auswahl', 'Selection') : uiText('Ganze Notiz', 'Whole note')
+
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.key === 'ArrowDown') { event.preventDefault(); setActive((value) => Math.min(flat.length - 1, value + 1)) }
+    else if (event.key === 'ArrowUp') { event.preventDefault(); setActive((value) => Math.max(0, value - 1)) }
+    else if (event.key === 'Enter' && flat[active]) { event.preventDefault(); onPick(flat[active]) }
+  }
+  useEffect(() => { ref.current?.querySelector('[data-active="true"]')?.scrollIntoView({ block: 'nearest' }) }, [active])
+
+  if (editing) {
+    return (
+      <div ref={ref} className="ai-actions-menu ai-actions-form" role="dialog" aria-label={uiText('Eigene Aktion', 'Custom action')} style={{ left: position.left, top: position.top, width }}>
+        <label><span>{uiText('Name', 'Name')}</span><input autoFocus value={editing.title} maxLength={60} placeholder={uiText('z. B. Prüfungsfrage', 'e.g. Exam question')} onChange={(event) => onChangeEditing({ ...editing, title: event.target.value })} /></label>
+        <label><span>{uiText('Anweisung', 'Instruction')}</span><textarea rows={4} value={editing.prompt} maxLength={4000} placeholder={uiText('Was soll die AI mit dem Text machen?', 'What should the AI do with the text?')} onChange={(event) => onChangeEditing({ ...editing, prompt: event.target.value })} /></label>
+        <label><span>{uiText('Ergebnis', 'Result')}</span>
+          <select value={editing.kind} onChange={(event) => onChangeEditing({ ...editing, kind: event.target.value as CustomAiAction['kind'] })}>
+            <option value="edit">{uiText('Text ersetzen (mit Vorschau)', 'Replace text (with preview)')}</option>
+            <option value="answer">{uiText('Nur antworten', 'Answer only')}</option>
+            <option value="insert">{uiText('Unter der Auswahl einfügen', 'Insert below the selection')}</option>
+          </select>
+        </label>
+        <div className="ai-actions-form-buttons">
+          {editing.id && <button type="button" className="ai-actions-danger" onClick={() => onDeleteCustom(editing.id!)} title={uiText('Aktion löschen', 'Delete action')} aria-label={uiText('Aktion löschen', 'Delete action')}><Trash2 size={14} /></button>}
+          <span />
+          <button type="button" onClick={onCancelEditing}>{uiText('Abbrechen', 'Cancel')}</button>
+          <button type="button" className="ai-actions-primary" disabled={!editing.title.trim() || !editing.prompt.trim()} onClick={onSaveEditing}>{uiText('Speichern', 'Save')}</button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div ref={ref} className="ai-actions-menu" role="menu" aria-label={uiText('AI-Aktionen', 'AI actions')} style={{ left: position.left, top: position.top, width }} onKeyDown={onKeyDown}>
+      <div className="ai-actions-menu-head">
+        <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder={connected ? uiText('Aktion suchen …', 'Search actions …') : uiText('AI nicht verbunden', 'AI not connected')} aria-label={uiText('Aktion suchen', 'Search actions')} disabled={!connected} />
+        <small>{scopeText}</small>
+      </div>
+      <div className="ai-actions-menu-list">
+        {!connected && <button type="button" className="ai-actions-connect" onClick={onProvider}><Settings2 size={15} /><span><strong>{uiText('AI-Anbieter verbinden', 'Connect an AI provider')}</strong><small>{uiText('Lokal oder in der Cloud', 'Local or in the cloud')}</small></span></button>}
+        {connected && grouped.map(({ group, items }) => (
+          <div key={group} role="group" aria-label={label(GROUP_TITLES[group])}>
+            <p className="ai-actions-group">{label(GROUP_TITLES[group])}</p>
+            {items.map((def) => {
+              const index = flat.indexOf(def)
+              return (
+                <div className="ai-actions-row" key={def.id}>
+                  <button type="button" role="menuitem" data-active={index === active} className={index === active ? 'is-active' : ''} onMouseEnter={() => setActive(index)} onClick={() => onPick(def)}>
+                    <span className="ai-actions-icon">{ICONS[def.icon]}</span>
+                    <span><strong>{label(def.title)}</strong><small>{label(def.hint)}</small></span>
+                  </button>
+                  {customIds.has(def.id) && <button type="button" className="ai-actions-edit" title={uiText('Bearbeiten', 'Edit')} aria-label={uiText('Aktion bearbeiten', 'Edit action')} onClick={() => onEditCustom(def.id)}><Pencil size={13} /></button>}
+                </div>
+              )
+            })}
+          </div>
+        ))}
+        {connected && !grouped.length && <p className="ai-actions-empty">{uiText('Keine passende Aktion.', 'No matching action.')}</p>}
+      </div>
+      {connected && <div className="ai-actions-menu-foot">
+        <button type="button" onClick={onNewCustom}><Plus size={14} />{uiText('Eigene Aktion', 'New custom action')}</button>
+        <button type="button" onClick={onProvider} title={uiText('Anbieter und Modell', 'Provider and model')} aria-label={uiText('Anbieter und Modell', 'Provider and model')}><Settings2 size={14} /></button>
+      </div>}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+
+function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInsert, onClose, onStart, onTogglePick, onPickAll, onApply, onRetry }: {
+  session: Session
+  position: { left: number; top: number }
+  width: number
+  cardRef: React.RefObject<HTMLElement | null>
+  autoInsert: boolean
+  onAutoInsert: (value: boolean) => void
+  onClose: () => void
+  onStart: (changes: Partial<Session>) => void
+  onTogglePick: (index: number) => void
+  onPickAll: (all: boolean) => void
+  onApply: () => void
+  onRetry: (refine?: string) => void
+}) {
+  const { def, target, status, result } = session
+  const [draft, setDraft] = useState('')
+  const [copied, setCopied] = useState(false)
+  const kind = effectiveKind(def, { source: target.source, editable: target.editable, hasText: true })
+  const streamed = extractResult(session.raw, false).text
+  const inputRef = useRef<HTMLInputElement>(null)
+  useEffect(() => { if (status === 'input') inputRef.current?.focus() }, [status])
+
+  const onKeyDown = (event: React.KeyboardEvent) => {
+    if (status !== 'done' || !result) return
+    const inInput = event.target instanceof HTMLInputElement
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey || !inInput) && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); onApply() }
+  }
+
+  const refine = (event: React.FormEvent) => { event.preventDefault(); const text = draft.trim(); if (text) { setDraft(''); onRetry(text) } }
+  const copy = async (text: string) => { try { await navigator.clipboard.writeText(text); setCopied(true) } catch { setCopied(false) } }
+  const where = target.source === 'ink' ? uiText('Handschrift', 'Handwriting') : target.scope === 'selection' ? uiText('Auswahl', 'Selection') : uiText('Ganze Notiz', 'Whole note')
+  const optionText = def.option ? optionLabel(def, session.option, english()) : ''
+
+  const hunks = result?.kind === 'edit' ? hunksOf(result.segments) : []
+  const pickedCount = session.picked.size
+  const total = result?.kind === 'edit' ? hunks.length : result?.kind === 'cards' ? result.cards.length : session.pdfMarks?.length ?? (result?.kind === 'marks' ? result.marks.length : 0)
+  const noChange = result?.kind === 'edit' && hunks.length === 0
+
+  return (
+    <section ref={cardRef} className={`ai-actions-card ${status === 'running' ? 'is-running' : ''}`} role="dialog" aria-label={label(def.title)} style={{ left: position.left, top: position.top, width }} onKeyDown={onKeyDown}>
+      <header>
+        <span className="ai-actions-icon">{ICONS[def.icon]}</span>
+        <div><strong>{label(def.title)}{optionText ? ` · ${optionText}` : ''}</strong><small>{where}</small></div>
+        <button type="button" className="ai-actions-x" onClick={onClose} aria-label={uiText('Schließen', 'Close')} title={uiText('Schließen (Esc)', 'Close (Esc)')}><X size={15} /></button>
+      </header>
+
+      <div className="ai-actions-body" aria-live="polite">
+        {status === 'input' && (
+          <div className="ai-actions-input">
+            {def.option && (
+              <div className="ai-actions-chips" role="group" aria-label={label(def.title)}>
+                {def.option.choices.map((choice) => (
+                  <button type="button" key={choice.value} className={session.option === choice.value ? 'is-on' : ''} onClick={() => { if (def.needsInput) onStart({ option: choice.value }); else onStart({ option: choice.value }) }}>{label(choice.label)}</button>
+                ))}
+              </div>
+            )}
+            {def.needsInput && (
+              <form onSubmit={(event) => { event.preventDefault(); if (draft.trim()) onStart({ instruction: draft.trim() }) }}>
+                <input ref={inputRef} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={uiText('Deine Frage zu dieser Auswahl …', 'Your question about this selection …')} aria-label={uiText('Frage', 'Question')} />
+                <button type="submit" className="ai-actions-x" disabled={!draft.trim()} aria-label={uiText('Frage senden', 'Send question')}><Send size={14} /></button>
+              </form>
+            )}
+          </div>
+        )}
+
+        {status === 'running' && (
+          <div className="ai-actions-stream">
+            <p className="ai-actions-status"><LoaderCircle size={14} className="spin" />{session.phase === 'loading' ? uiText('Das Modell wird geladen …', 'The model is loading …') : session.phase === 'retrying' ? uiText('Der Anbieter ist ausgelastet, neuer Versuch …', 'The provider is busy, retrying …') : uiText('Die AI arbeitet …', 'The AI is working …')}</p>
+            {streamed && (kind === 'answer' || kind === 'insert'
+              ? <MarkdownPreview content={streamed} className="ai-actions-answer" />
+              : kind === 'edit' ? <pre className="ai-actions-raw">{streamed}</pre> : null)}
+          </div>
+        )}
+
+        {status === 'error' && <p className="ai-actions-error" role="alert"><CircleAlert size={15} />{session.error}</p>}
+
+        {status === 'done' && result?.kind === 'edit' && (
+          noChange ? <p className="ai-actions-note">{uiText('Hier gibt es nichts zu ändern.', 'There is nothing to change here.')}</p> : <>
+            {result.check.warnings.includes('much-shorter') && <p className="ai-actions-warn"><CircleAlert size={13} />{uiText('Das Ergebnis ist deutlich kürzer. Prüfe, dass nichts fehlt.', 'The result is much shorter. Check that nothing is missing.')}</p>}
+            {result.check.warnings.includes('much-longer') && <p className="ai-actions-warn"><CircleAlert size={13} />{uiText('Das Ergebnis ist deutlich länger.', 'The result is much longer.')}</p>}
+            <DiffView segments={result.segments} picked={session.picked} onToggle={onTogglePick} />
+          </>
+        )}
+
+        {status === 'done' && result?.kind === 'answer' && <MarkdownPreview content={result.markdown} className="ai-actions-answer" />}
+
+        {status === 'done' && result?.kind === 'insert' && <>
+          <MarkdownPreview content={insertionBlock(def, result.markdown, { summary: uiText('Zusammenfassung', 'Summary') })} className="ai-actions-answer ai-actions-insertion" />
+          <p className="ai-actions-note">{target.source === 'ink' ? uiText('Wird am Ende der Notiz eingefügt.', 'Will be inserted at the end of the note.') : target.scope === 'selection' ? uiText('Wird unter der Auswahl eingefügt.', 'Will be inserted below the selection.') : uiText('Wird am Ende der Notiz eingefügt.', 'Will be inserted at the end of the note.')}</p>
+        </>}
+
+        {status === 'done' && result?.kind === 'cards' && (
+          <ul className="ai-actions-picks">
+            {result.cards.map((card, index) => (
+              <li key={index}><label><input type="checkbox" checked={session.picked.has(index)} onChange={() => onTogglePick(index)} /><span><strong>{card.front}</strong><small>{card.back}</small></span></label></li>
+            ))}
+          </ul>
+        )}
+
+        {status === 'done' && result?.kind === 'marks' && (
+          <ul className="ai-actions-picks">
+            {(session.pdfMarks ?? result.marks).map((mark, index) => (
+              <li key={index}><label><input type="checkbox" checked={session.picked.has(index)} onChange={() => onTogglePick(index)} /><span><mark>{mark.quote}</mark>{'page' in mark && <small>{uiText('Seite', 'Page')} {mark.page}</small>}</span></label></li>
+            ))}
+          </ul>
+        )}
+        {status === 'done' && result?.kind === 'error' && <p className="ai-actions-error" role="alert"><CircleAlert size={15} />{errorText(result.reason)}</p>}
+      </div>
+
+      {status === 'done' && result && result.kind !== 'error' && (
+        <footer>
+          {(result.kind === 'edit' && !noChange) && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><Check size={14} />{pickedCount === total ? uiText('Alle übernehmen', 'Accept all') : uiText(`${pickedCount} von ${total} übernehmen`, `Accept ${pickedCount} of ${total}`)}</button>}
+          {result.kind === 'insert' && <button type="button" className="ai-actions-primary" disabled={!target.editable} onClick={onApply}><Check size={14} />{uiText('Einfügen', 'Insert')}</button>}
+          {result.kind === 'cards' && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><BookOpenCheck size={14} />{uiText(`${pickedCount} Karten anlegen`, `Add ${pickedCount} cards`)}</button>}
+          {result.kind === 'marks' && <button type="button" className="ai-actions-primary" disabled={!pickedCount} onClick={onApply}><Highlighter size={14} />{uiText(`${pickedCount} markieren`, `Highlight ${pickedCount}`)}</button>}
+          {result.kind === 'answer' && <button type="button" onClick={() => void copy(result.markdown)}><Copy size={14} />{copied ? uiText('Kopiert', 'Copied') : uiText('Kopieren', 'Copy')}</button>}
+          {(result.kind === 'edit' && hunks.length > 1) && <button type="button" onClick={() => onPickAll(pickedCount < total)}>{pickedCount < total ? uiText('Alle wählen', 'Select all') : uiText('Keine', 'None')}</button>}
+          {(result.kind === 'cards' || result.kind === 'marks') && total > 1 && <button type="button" onClick={() => onPickAll(pickedCount < total)}>{pickedCount < total ? uiText('Alle wählen', 'Select all') : uiText('Keine', 'None')}</button>}
+          <span className="ai-actions-spacer" />
+          {result.kind === 'insert' && def.kind === 'insert' && <label className="ai-actions-auto" title={uiText('Zusätzliche Inhalte künftig sofort einfügen. Rückgängig geht immer.', 'Insert added content right away from now on. Undo always works.')}><input type="checkbox" checked={autoInsert} onChange={(event) => onAutoInsert(event.target.checked)} />{uiText('Künftig direkt', 'Auto-insert')}</label>}
+          <button type="button" className="ai-actions-x" onClick={() => onRetry()} title={uiText('Nochmal versuchen', 'Try again')} aria-label={uiText('Nochmal versuchen', 'Try again')}><RefreshCw size={14} /></button>
+          <button type="button" onClick={onClose}>{result.kind === 'answer' ? uiText('Schließen', 'Close') : uiText('Verwerfen', 'Reject')}</button>
+        </footer>
+      )}
+      {status === 'done' && result && result.kind !== 'error' && result.kind !== 'marks' && (
+        <form className="ai-actions-refine" onSubmit={refine}>
+          <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={result.kind === 'answer' ? uiText('Nachfragen …', 'Ask a follow-up …') : uiText('Anpassen, z. B. „kürzer“ …', 'Refine, e.g. “shorter” …')} aria-label={uiText('Ergebnis anpassen', 'Refine the result')} />
+          <button type="submit" className="ai-actions-x" disabled={!draft.trim()} aria-label={uiText('Senden', 'Send')}><Send size={14} /></button>
+        </form>
+      )}
+      {(status === 'error') && <footer><button type="button" className="ai-actions-primary" onClick={() => onRetry()}><RefreshCw size={14} />{uiText('Nochmal', 'Try again')}</button><span className="ai-actions-spacer" /><button type="button" onClick={onClose}>{uiText('Schließen', 'Close')}</button></footer>}
+      {status === 'running' && <footer><span className="ai-actions-spacer" /><button type="button" onClick={onClose}>{uiText('Abbrechen', 'Cancel')}</button></footer>}
+    </section>
+  )
+}
+
+function DiffView({ segments, picked, onToggle }: { segments: readonly DiffSegment[]; picked: ReadonlySet<number>; onToggle: (id: number) => void }) {
+  return (
+    <div className="ai-actions-diff" role="group" aria-label={uiText('Änderungen', 'Changes')}>
+      {segments.map((segment, index) => segment.kind === 'same'
+        ? <span key={index}>{trimSame(segment.text, index === 0, index === segments.length - 1)}</span>
+        : (
+          <button type="button" key={index} role="checkbox" aria-checked={picked.has(segment.hunk.id)} className={`ai-actions-hunk ${picked.has(segment.hunk.id) ? 'is-on' : 'is-off'}`}
+            title={picked.has(segment.hunk.id) ? uiText('Änderung übernehmen: an. Klicken zum Ablehnen.', 'Change accepted. Click to reject.') : uiText('Änderung abgelehnt. Klicken zum Übernehmen.', 'Change rejected. Click to accept.')}
+            onClick={() => onToggle(segment.hunk.id)}>
+            {segment.hunk.before && <del>{showWhitespace(segment.hunk.before)}</del>}
+            {segment.hunk.after && <ins>{showWhitespace(segment.hunk.after)}</ins>}
+          </button>
+        ))}
+    </div>
+  )
+}
+
+const showWhitespace = (text: string) => text.trim() ? text : text.replace(/\n/gu, '↵').replace(/ /gu, '·')
+
+/** Long unchanged stretches are cut to their edges so the review stays short. */
+const trimSame = (text: string, first: boolean, last: boolean): string => {
+  const limit = 140
+  if (text.length <= limit * 2 + 20) return text
+  return `${first ? '' : text.slice(0, limit)} … ${last ? '' : text.slice(-limit)}`
+}

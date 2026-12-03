@@ -12,6 +12,7 @@ import {
   history,
   historyKeymap,
   redo,
+  undo,
   indentMore,
   indentLess,
 } from '@codemirror/commands'
@@ -274,6 +275,13 @@ export type MarkdownEditorHandle = {
   getSelection: () => { from: number; to: number; text: string; line: number } | null
   insertText: (text: string, where: 'cursor' | 'start' | 'end' | 'line-end') => boolean
   replaceSelection: (text: string) => boolean
+  /**
+   * Applies several edits as ONE transaction (one undo step). `expected` is the document the positions refer to:
+   * when the note changed in the meantime nothing is applied and false is returned.
+   */
+  applyChanges: (changes: ReadonlyArray<{ from: number; to: number; insert: string }>, expected?: string) => boolean
+  /** Undoes the last editor transaction (the editor's own undo step). */
+  undo: () => boolean
   /** Inserts at the document position under a screen point (a note dragged from the tree); false when the point is outside this editor. */
   insertTextAtPoint: (text: string, x: number, y: number) => boolean
   setText: (text: string) => boolean
@@ -2051,6 +2059,23 @@ export const MarkdownEditor = forwardRef<MarkdownEditorHandle, MarkdownEditorPro
       if (!view || readOnly) return false
       const { from, to } = view.state.selection.main
       return commitEditorChange(view, from, to, text, from + text.length)
+    },
+    applyChanges: (changes, expected) => {
+      const view = viewRef.current
+      if (!view || readOnly || !changes.length) return false
+      if (expected !== undefined && view.state.doc.toString() !== expected) return false
+      const length = view.state.doc.length
+      if (changes.some((change) => change.from < 0 || change.to < change.from || change.to > length)) return false
+      view.dispatch({ changes: changes.map((change) => ({ from: change.from, to: change.to, insert: change.insert })), userEvent: 'ai.apply', scrollIntoView: true })
+      view.focus()
+      return true
+    },
+    undo: () => {
+      const view = viewRef.current
+      if (!view || readOnly) return false
+      const done = undo(view)
+      view.focus()
+      return done
     },
     setText: (text) => {
       const view = viewRef.current
