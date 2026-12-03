@@ -1,6 +1,6 @@
 name: Data integrity checks
 
-# Homework API and bug-report server tests, the recurring-event expansion and the bug-report payload scrubbing.
+# Homework API and bug-report server tests, the recurring-event expansion, the bug-report payload scrubbing and the note backup checks.
 # Pure Node checks on synthetic data; never builds or publishes a release.
 on:
   pull_request:
@@ -15,6 +15,12 @@ on:
       - 'fanotes/scripts/check-ics-import.mjs'
       - 'fanotes/src/lib/icsCalendar.ts'
       - 'fanotes/scripts/check-bug-report-submit.mjs'
+      - 'fanotes/src/lib/backupBrowser.ts'
+      - 'fanotes/src/lib/noteBackup.ts'
+      - 'fanotes/src/components/BackupBrowser.tsx'
+      - 'fanotes/scripts/check-backup-browser.mjs'
+      - 'fanotes/scripts/check-note-backup-*.mjs'
+      - 'fanotes/scripts/check-night-backups.mjs'
       - '.github/workflows/data-integrity.yml'
   workflow_dispatch:
 
@@ -40,3 +46,8 @@ jobs:
       - run: npm run check:calendar-recurrence
       - run: npm run check:ics-import
       - run: node scripts/check-bug-report-submit.mjs
+      - run: npm run check:backup-browser
+      - run: npm run check:note-backup-ui
+      - run: npm run check:note-backup-actions
+      - run: npm run check:note-backup-roundtrip
+      - run: node scripts/check-night-backups.mjs

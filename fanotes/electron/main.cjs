@@ -390,6 +390,7 @@ const IPC = Object.freeze({
   readNoteLinks: 'fanotes:read-note-links',
   writeNoteLinks: 'fanotes:write-note-links',
   readNoteBackups: 'fanotes:read-note-backups',
+  readNoteBackupSummary: 'fanotes:read-note-backup-summary',
   writeNoteBackups: 'fanotes:write-note-backups',
   writeNoteTextFields: 'fanotes:write-note-text-fields',
   mergeNoteTextFields: 'fanotes:merge-note-text-fields',
@@ -2339,6 +2340,8 @@ const ACCOUNT_STATS_MAX_BYTES = 2_000_000
 
 /** relative .famd path -> { signature: mtime:size, pageStats } for the statistics page. */
 const pageStatsByCompanion = new Map()
+// Backup summaries (no content) per companion, keyed by `mtime:size`. The backup browser asks for every note.
+const backupSummaryByCompanion = new Map()
 
 async function loadFamdCompanion(notePath) {
   const famdRelative = companionNotePath(notePath, '.famd')
@@ -6203,6 +6206,40 @@ function registerIpcHandlers() {
     assertNotePath(notePath)
     const loaded = await loadFamdCompanion(notePath)
     return loaded?.noteBackups ?? []
+  })
+
+  handle(IPC.readNoteBackupSummary, async (_event, relativePath) => {
+    await ensureBootstrap()
+    if (typeof relativePath !== 'string') throw new Error('Ungültiger Notizpfad.')
+    const notePath = normalizeRelativePath(relativePath).split(path.sep).join('/')
+    assertNotePath(notePath)
+    const famdRelative = companionNotePath(notePath, '.famd')
+    let signature = null
+    try {
+      const { target } = await resolveVaultPath(famdRelative, { allowMissing: true, expected: 'file' })
+      const info = await statRegularFileNoFollow(target, MAX_FAMD_BYTES)
+      signature = `${info.mtimeMs}:${info.size}`
+    } catch { signature = null }
+    if (!signature) return null
+    const known = backupSummaryByCompanion.get(famdRelative)
+    if (known && known.signature === signature) return known.summary
+    let summary = null
+    // Cheap precheck: most companions hold only ink or statistics. Skip the parse for them.
+    const raw = await readOptionalNoteFile(famdRelative).catch(() => null)
+    if (raw && raw.includes('noteBackups')) {
+      const loaded = await loadFamdCompanion(notePath)
+      const entries = (loaded?.noteBackups ?? []).map((snapshot) => ({
+        id: snapshot.id,
+        createdAt: snapshot.createdAt,
+        ...(snapshot.label ? { label: snapshot.label } : {}),
+        chars: snapshot.content.length,
+      }))
+      summary = entries.length ? { notePath, entries } : null
+    }
+    backupSummaryByCompanion.delete(famdRelative)
+    backupSummaryByCompanion.set(famdRelative, { signature, summary })
+    while (backupSummaryByCompanion.size > 20000) backupSummaryByCompanion.delete(backupSummaryByCompanion.keys().next().value)
+    return summary
   })
 
   handle(IPC.readNoteCompanion, async (_event, relativePath) => {

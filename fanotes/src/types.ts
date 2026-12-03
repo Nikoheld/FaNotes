@@ -1,4 +1,4 @@
-import type { NoteBackupSnapshot } from './lib/noteBackup'
+import type { NoteBackupSnapshot, NoteBackupSummary } from './lib/noteBackup'
 import type { SendDataLinuxRuntime } from './lib/sendData'
 import type { NoteLinkRecord } from './lib/noteLink'
 import type { NoteTextField } from './lib/noteTextField'
@@ -854,6 +854,8 @@ export type FaNotesApi = {
   readNoteLinks?: (relativePath: string) => Promise<NoteLinkRecord[]>
   writeNoteLinks?: (relativePath: string, links: NoteLinkRecord[]) => Promise<NoteLinkRecord[]>
   readNoteBackups?: (relativePath: string) => Promise<NoteBackupSnapshot[]>
+  /** Backups of one note without their text (id, time, label, length). Null when the note has none. */
+  readNoteBackupSummary?: (relativePath: string) => Promise<NoteBackupSummary | null>
   writeNoteBackups?: (relativePath: string, backups: NoteBackupSnapshot[]) => Promise<NoteBackupSnapshot[]>
   writeNoteTextFields?: (relativePath: string, fields: NoteTextField[]) => Promise<NoteTextField[]>
   /**

@@ -12,6 +12,19 @@ export type NoteBackupSnapshot = {
   label?: string
 }
 
+/** One backup without its text, for lists that scan the whole vault. */
+export type NoteBackupSummaryEntry = {
+  id: string
+  createdAt: string
+  label?: string
+  chars: number
+}
+
+export type NoteBackupSummary = {
+  notePath: string
+  entries: NoteBackupSummaryEntry[]
+}
+
 export const NOTE_BACKUP_TOO_LARGE_MESSAGE = 'Die Notiz ist zu groß für ein Backup (mehr als 2 Millionen Zeichen). Es wurde kein Backup gespeichert.'
 export const NOTE_BACKUP_LABEL_MAX = 80
 export const NOTE_BACKUP_BEFORE_RESTORE_LABEL = 'Vor Wiederherstellung'
@@ -117,6 +130,14 @@ export const createNoteBackup = (
   if (!snapshot) throw new Error('Das Backup konnte nicht erstellt werden.')
   const others = parseNoteBackups(list).filter((item) => item.id !== snapshot.id)
   return { list: [...others, snapshot].slice(-NOTE_BACKUP_LIMIT), snapshot }
+}
+
+/** The list without one backup. Unknown ids leave it unchanged. */
+export const deleteNoteBackup = (list: unknown, id: unknown, notePath?: string): NoteBackupSnapshot[] => {
+  const snapshots = parseNoteBackups(list)
+  if (typeof id !== 'string' || !BACKUP_ID.test(id)) return snapshots
+  const path = sanitizePath(notePath)
+  return snapshots.filter((snapshot) => !(snapshot.id === id && (!path || snapshot.notePath === path)))
 }
 
 export const restoreNoteBackup = (list: unknown, id: unknown, notePath?: string) => {

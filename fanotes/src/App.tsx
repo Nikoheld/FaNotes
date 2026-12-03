@@ -252,6 +252,7 @@ import {
 import {
   createNoteBackup,
   checkNoteBackupRestore,
+  deleteNoteBackup,
   NOTE_BACKUP_BEFORE_RESTORE_LABEL,
   listNoteBackups,
   noteBackupControlPolicy,
@@ -351,6 +352,7 @@ import { readPdfMarks, writePdfMarks, addPdfMark } from './lib/pdfTextMarks'
 import { createPdfMarkEraseHost, unmarkPdfNote } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
+import type { TimelineFilter } from './lib/backupBrowser'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
 import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
@@ -362,7 +364,7 @@ import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } fr
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
 import { isPrimaryModifier } from './lib/shortcutModifiers'
-import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteHistorySnapshot, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
+import type { AppSettings, BootstrapData, DesktopThemeState, CreateResult, DrawingLibraryDocument, NoteTab, OfficeImportResult, OneNoteImportResult, PaperStyle, SearchHit, UpdateState, VaultEntry, WorksheetDocument } from './types'
 
 /** Set once the ink board module is loaded (see InkBoardComponent). */
 let loadedDrawingBoard: typeof import('./components/DrawingBoard').DrawingBoard | null = null
@@ -376,6 +378,7 @@ const loadDrawingBoardModule = () => import('./components/DrawingBoard').then((m
   return module
 })
 const DrawingBoard = lazy(() => loadDrawingBoardModule().then((module) => ({ default: module.DrawingBoard })))
+const BackupBrowser = lazy(() => import('./components/BackupBrowser').then((module) => ({ default: module.BackupBrowser })))
 const NoteExportDialog = lazy(() => import('./components/NoteExportDialog').then((module) => ({ default: module.NoteExportDialog })))
 const FirstRunOnboarding = lazy(() => import('./components/FirstRunOnboarding').then((module) => ({ default: module.FirstRunOnboarding })))
 const GlyphenWerkWorkspace = lazy(() => import('./components/GlyphenWerkWorkspace').then((module) => ({ default: module.GlyphenWerkWorkspace })))
@@ -672,6 +675,9 @@ const GLYPHENWERK_VIEW_LABELS: Record<GlyphenWerkView, string> = {
 }
 
 const noteInkId = (content: string) => NOTE_INK_MARKER.exec(content)?.[1] ?? null
+
+/** History of a PDF note lives in its .famd companion. */
+const historyPathFor = (path: string) => isPdfNotePath(path) ? companionNotePath(path, '.famd') : path
 
 type NoteCompanionFields = {
   ink: DrawingLibraryDocument | null
@@ -1136,7 +1142,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const [tabMenu, setTabMenu] = useState<TabMenuState | null>(null)
   const [tabDrag, setTabDrag] = useState<{ path: string; over: string | null; side: 'before' | 'after' } | null>(null)
   const [paletteMode, setPaletteMode] = useState<'commands' | 'notes' | 'shortcuts'>('commands')
-  const [historyOpen, setHistoryOpen] = useState(false)
+  /** The backup browser (manual backups and automatic versions); the note list is taken when it opens. */
+  const [backupBrowser, setBackupBrowser] = useState<{ filter: TimelineFilter; notePaths: string[] } | null>(null)
   const worksheetDialogRef = useRef<HTMLElement>(null)
   const shareJoinDialogRef = useRef<HTMLElement>(null)
   const shareLinkDialogRef = useRef<HTMLElement>(null)
@@ -1151,8 +1158,6 @@ export default function App({ startupBootstrap }: AppProps) {
   const [folderPathBusy, setFolderPathBusy] = useState(false)
   const [folderPathMoved, setFolderPathMoved] = useState<number | null>(null)
   const [folderPathConflicts, setFolderPathConflicts] = useState<string[]>([])
-  const [historySnapshots, setHistorySnapshots] = useState<NoteHistorySnapshot[]>([])
-  const [historyBusy, setHistoryBusy] = useState(false)
   const tabsRef = useRef(tabs)
   const activePathRef = useRef(activePath)
   const splitPathRef = useRef<string | null>(null)
@@ -4328,48 +4333,156 @@ export default function App({ startupBootstrap }: AppProps) {
     if (window.fanotes.writeSubjectBooks) void window.fanotes.writeSubjectBooks(patched)
   }, [currentBook])
 
-  const snapshotCurrentNote = useCallback(async () => {
+  /** Backs up the open note. Throws a readable error; callers decide how to show it. */
+  const snapshotActiveNote = useCallback(async () => {
     const path = activePathRef.current
-    if (!path) {
+    if (!path) throw new Error('Öffne zuerst eine Notiz, die gesichert werden kann.')
+    editorRef.current?.flushChanges()
+    const live = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content ?? ''
+    const { list } = createNoteBackup(noteBackupsRef.current, { notePath: path, content: live })
+    await persistNoteBackups(path, list)
+  }, [persistNoteBackups])
+
+  const snapshotCurrentNote = useCallback(async () => {
+    if (!activePathRef.current) {
       toast('Öffne zuerst eine Notiz, die gesichert werden kann.', 'info')
       return
     }
-    editorRef.current?.flushChanges()
-    const live = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content ?? ''
     try {
-      const { list } = createNoteBackup(noteBackupsRef.current, { notePath: path, content: live })
-      await persistNoteBackups(path, list)
+      await snapshotActiveNote()
       toast('Backup gespeichert.', 'success')
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Das Backup konnte nicht erstellt werden.', 'error')
     }
-  }, [persistNoteBackups, toast])
+  }, [snapshotActiveNote, toast])
 
-  const restoreCurrentNoteBackup = useCallback(async (id: string) => {
-    const path = activePathRef.current
-    if (!path) return
-    editorRef.current?.flushChanges()
-    const live = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content ?? ''
-    const checked = checkNoteBackupRestore(noteBackupsRef.current, id, path, live)
-    if (!checked.ok) {
-      toast(checked.reason === 'truncated'
-        ? 'Dieses Backup ist unvollständig (die Notiz war beim Sichern zu groß). Es wird nicht über die längere Notiz geschrieben.'
-        : 'Dieses Backup gibt es nicht.', 'error')
-      return
-    }
-    if (!await requestConfirm('Den aktuellen Text durch dieses Backup ersetzen? Der aktuelle Text wird vorher als Backup „Vor Wiederherstellung“ gesichert.', { title: 'Backup wiederherstellen', confirmLabel: 'Wiederherstellen' })) return
+  /**
+   * A note's text as it is right now. An unreadable note throws: a failed read must never turn into an
+   * empty "current text" that then gets backed up or compared.
+   */
+  const readLiveNoteText = useCallback(async (path: string): Promise<string> => {
+    if (path === activePathRef.current) editorRef.current?.flushChanges()
+    const pending = pendingWrites.current.get(path)
+    if (pending !== undefined) return pending
+    const tab = tabsRef.current.find((candidate) => candidate.path === path)
+    if (tab && tab.content !== '') return tab.content
+    // No tab yet, or an empty one that may still be loading: the file decides.
+    const stored = (await readNoteTab(path)).content
+    return stored !== '' ? stored : tab?.content ?? ''
+  }, [readNoteTab])
+
+  const readStoredBackups = useCallback(async (path: string): Promise<NoteBackupSnapshot[]> => {
+    const unreadable = 'Die vorhandenen Backups konnten nicht gelesen werden. Es wurde nichts überschrieben.'
+    if (!window.fanotes.readNoteBackups) throw new Error(unreadable)
+    let stored: unknown
     try {
-      // The text being replaced is stored first; if that fails nothing is replaced.
-      const { list } = createNoteBackup(noteBackupsRef.current, { notePath: path, content: live, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL })
-      await persistNoteBackups(path, list)
-    } catch (error) {
-      toast(error instanceof Error ? error.message : 'Das Backup konnte nicht erstellt werden.', 'error')
-      return
+      stored = await window.fanotes.readNoteBackups(path)
+    } catch {
+      throw new Error(unreadable)
     }
-    updateContent(checked.content)
-    await saveContent(path, checked.content)
-    toast('Backup wiederhergestellt.', 'success')
-  }, [persistNoteBackups, requestConfirm, saveContent, toast, updateContent])
+    if (!Array.isArray(stored)) throw new Error(unreadable)
+    return listNoteBackups(stored, path)
+  }, [])
+
+  /** Writes a note's full backup list and keeps the toolbar's list in step when it is the open note. */
+  const writeStoredBackups = useCallback(async (path: string, list: NoteBackupSnapshot[]) => {
+    if (!window.fanotes.writeNoteBackups) throw new Error('Backups können in dieser Umgebung nicht gespeichert werden.')
+    const next = listNoteBackups(list, path)
+    await window.fanotes.writeNoteBackups(path, next)
+    if (activePathRef.current === path) {
+      noteBackupsRef.current = next
+      noteBackupsReadyPathRef.current = path
+      setNoteBackups(next)
+    }
+  }, [])
+
+  /** Puts an automatic version's text (and handwriting) into the note's tab. Returns the restored text; saving is the caller's job. */
+  const applyHistoryVersion = useCallback(async (path: string, snapshotId: string): Promise<string> => {
+    if (!window.fanotes.readNoteHistory) throw new Error('Der Verlauf ist hier nicht verfügbar.')
+    const snapshot = await window.fanotes.readNoteHistory(historyPathFor(path), snapshotId)
+    const raw = typeof snapshot.content === 'string' ? snapshot.content : ''
+    const companion = typeof snapshot.companion === 'string' ? snapshot.companion : ''
+    // A markdown snapshot stores the text. Its .famd companion, or a PDF
+    // snapshot that is the .famd file itself, carries the handwriting.
+    const restored = stripFamdPayload(raw)
+    const inkSource = companion || raw
+    const ink = parseFamd(inkSource).payload?.ink
+    if (ink && typeof ink === 'object' && !Array.isArray(ink)) {
+      pendingHistoryInkRef.current.set(path, ink)
+      const markerId = noteInkId(restored)
+      const id = markerId || (typeof ink.id === 'string' ? ink.id : 'famd-ink')
+      setDrawingSession({
+        key: drawingSessionKeyRef.current + 1,
+        document: {
+          id,
+          title: typeof ink.title === 'string' ? ink.title : 'Handschrift',
+          updatedAt: new Date().toISOString(),
+          imageRelativePath: '',
+          dataRelativePath: companionNotePath(path, '.famd'),
+          drawingJson: JSON.stringify({ ...ink, id }),
+        },
+        path,
+      })
+      drawingSessionKeyRef.current += 1
+    } else {
+      pendingHistoryInkRef.current.delete(path)
+    }
+    updateContentFor(path, restored)
+    return restored
+  }, [updateContentFor])
+
+  /**
+   * Restores a manual backup or an automatic version of any note. The text being replaced is stored first as
+   * "Vor Wiederherstellung"; if that fails nothing is replaced. The caller has already confirmed.
+   */
+  const restoreBackupEntry = useCallback(async (path: string, kind: 'backup' | 'version', id: string) => {
+    if (path !== activePathRef.current) {
+      if (!await openNote(path)) throw new Error('Die Notiz konnte nicht geöffnet werden.')
+      // Let the opened tab settle before its text is replaced.
+      await new Promise<void>((resolve) => { window.setTimeout(resolve, 60) })
+    }
+    const live = await readLiveNoteText(path)
+    const stored = await readStoredBackups(path)
+    let backupText = ''
+    if (kind === 'backup') {
+      const checked = checkNoteBackupRestore(stored, id, path, live)
+      if (!checked.ok) {
+        throw new Error(checked.reason === 'truncated'
+          ? 'Dieses Backup ist unvollständig (die Notiz war beim Sichern zu groß). Es wird nicht über die längere Notiz geschrieben.'
+          : 'Dieses Backup gibt es nicht.')
+      }
+      backupText = checked.content
+    }
+    // The text being replaced is stored first; if that fails nothing is replaced.
+    const { list } = createNoteBackup(stored, { notePath: path, content: live, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL })
+    await writeStoredBackups(path, list)
+    let restored = backupText
+    if (kind === 'backup') updateContentFor(path, backupText)
+    else restored = await applyHistoryVersion(path, id)
+    if (!await saveContent(path, restored)) throw new Error('Der wiederhergestellte Stand konnte nicht gespeichert werden.')
+    toast('Wiederhergestellt. Der vorherige Stand liegt als Backup „Vor Wiederherstellung“ bereit.', 'success')
+  }, [applyHistoryVersion, openNote, readLiveNoteText, readStoredBackups, saveContent, toast, updateContentFor, writeStoredBackups])
+
+  const deleteBackupEntry = useCallback(async (path: string, id: string) => {
+    const stored = await readStoredBackups(path)
+    await writeStoredBackups(path, deleteNoteBackup(stored, id, path))
+  }, [readStoredBackups, writeStoredBackups])
+
+  const copyBackupAsNote = useCallback(async (path: string, name: string, content: string) => {
+    const slash = path.lastIndexOf('/')
+    vaultStructureRevisionRef.current += 1
+    const created = await window.fanotes.createNote(slash > 0 ? path.slice(0, slash) : undefined, name)
+    await window.fanotes.writeFile(created.relativePath, content)
+    vaultStructureRevisionRef.current += 1
+    await refreshTree().catch(() => undefined)
+    toast('Als neue Notiz gespeichert.', 'success')
+    setBackupBrowser(null)
+    await openNote(created.relativePath)
+  }, [openNote, refreshTree, toast])
+
+  const openBackupBrowser = useCallback((filter: TimelineFilter = 'all') => {
+    setBackupBrowser({ filter, notePaths: collectNotePaths(treeRef.current) })
+  }, [])
 
   // Toggled on the element, not through className: the drawing board adds its own classes
   // (has-ink-extent) to the sheet, and a className re-render would wipe them and squish the ink.
@@ -7075,62 +7188,10 @@ export default function App({ startupBootstrap }: AppProps) {
     updateContent(applyNoteTags(activeTab.content, tags))
   }, [activeTab, updateContent])
 
-  const historyPathFor = (path: string) => isPdfNotePath(path) ? companionNotePath(path, '.famd') : path
-
   const openHistory = useCallback(async () => {
-    if (!activePath || !window.fanotes.listNoteHistory) return
-    setHistoryOpen(true)
-    setHistoryBusy(true)
-    try {
-      setHistorySnapshots(await window.fanotes.listNoteHistory(historyPathFor(activePath)))
-    } catch (error) {
-      toast(error instanceof Error ? error.message : 'Verlauf konnte nicht geladen werden.', 'error')
-    } finally {
-      setHistoryBusy(false)
-    }
-  }, [activePath, toast])
-
-  const restoreHistory = useCallback(async (snapshotId: string) => {
-    if (!activePath || !window.fanotes.readNoteHistory) return
-    setHistoryBusy(true)
-    try {
-      const snapshot = await window.fanotes.readNoteHistory(historyPathFor(activePath), snapshotId)
-      const raw = typeof snapshot.content === 'string' ? snapshot.content : ''
-      const companion = typeof snapshot.companion === 'string' ? snapshot.companion : ''
-      // A markdown snapshot stores the text. Its .famd companion, or a PDF
-      // snapshot that is the .famd file itself, carries the handwriting.
-      const restored = stripFamdPayload(raw)
-      const inkSource = companion || raw
-      const ink = parseFamd(inkSource).payload?.ink
-      if (ink && typeof ink === 'object' && !Array.isArray(ink)) {
-        pendingHistoryInkRef.current.set(activePath, ink)
-        const markerId = noteInkId(restored)
-        const id = markerId || (typeof ink.id === 'string' ? ink.id : 'famd-ink')
-        setDrawingSession({
-          key: drawingSessionKeyRef.current + 1,
-          document: {
-            id,
-            title: typeof ink.title === 'string' ? ink.title : 'Handschrift',
-            updatedAt: new Date().toISOString(),
-            imageRelativePath: '',
-            dataRelativePath: companionNotePath(activePath, '.famd'),
-            drawingJson: JSON.stringify({ ...ink, id }),
-          },
-          path: activePath,
-        })
-        drawingSessionKeyRef.current += 1
-      } else {
-        pendingHistoryInkRef.current.delete(activePath)
-      }
-      updateContent(restored)
-      setHistoryOpen(false)
-      toast('Ältere Version wiederhergestellt. Speichern sichert sie.', 'success')
-    } catch (error) {
-      toast(error instanceof Error ? error.message : 'Version konnte nicht geladen werden.', 'error')
-    } finally {
-      setHistoryBusy(false)
-    }
-  }, [activePath, toast, updateContent])
+    if (!activePath) return
+    openBackupBrowser('version')
+  }, [activePath, openBackupBrowser])
 
   /** The note's latest text and title: the active note from the editor, any other open note from its pending edits. */
   const readExportNote = useCallback((pinnedPath?: string) => {
@@ -7532,6 +7593,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'insert-date-time', label: 'Datum und Uhrzeit einfügen', detail: 'Datum plus Stunde und Minute', group: 'Werkzeuge', keywords: 'datum uhrzeit date time stempel', icon: <CalendarDays size={15} />, run: () => insertStamp(true) },
     { id: 'toggle-task', label: 'Aufgabe umschalten', detail: 'Die Aufgabe der aktuellen Zeile umschalten', shortcut: 'Ctrl Enter', group: 'Schreiben', keywords: 'aufgabe checkbox todo erledigt task', icon: <ListChecks size={15} />, run: toggleTask },
     { id: 'export-note', label: 'Notiz exportieren …', detail: 'PDF, Word, LaTeX oder Markdown', shortcut: 'Ctrl ⇧ X', group: 'Dateien', keywords: 'pdf export drucken print formel word docx latex tex markdown md', icon: <FileDown size={15} />, run: () => openExportDialog() },
+    { id: 'backups', label: 'Backups & Versionen öffnen', detail: 'Gesicherte Stände aller Notizen ansehen und wiederherstellen', group: 'Dateien', keywords: 'backup sicherung version verlauf wiederherstellen snapshot', icon: <Archive size={15} />, run: () => openBackupBrowser('all') },
     { id: 'history', label: 'Versionsverlauf', detail: 'Frühere Stände dieser Notiz ansehen und wiederherstellen', group: 'Dateien', keywords: 'history version wiederherstellen', icon: <History size={15} />, run: () => void openHistory() },
     { id: 'quick-open', label: 'Notiz öffnen …', detail: 'Schnell zu einer Notiz springen', shortcut: 'Ctrl O', group: 'Navigation', keywords: 'quick open switcher wechseln springen', icon: <Files size={15} />, run: () => { setPaletteMode('notes'); setPaletteOpen(true) } },
     { id: 'nav-back', label: 'Zurück', detail: 'Zur zuvor geöffneten Notiz', shortcut: 'Alt ←', group: 'Navigation', keywords: 'zurück verlauf history', icon: <ArrowLeft size={15} />, run: () => void navigateHistory(-1) },
@@ -7564,7 +7626,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is
@@ -8690,20 +8752,10 @@ export default function App({ startupBootstrap }: AppProps) {
                         <strong>Weiteres Backup</strong>
                         <small>Aktuelle Notiz so sichern, wie sie ist</small>
                       </button>
-                      {[...noteBackups].reverse().map((snapshot) => (
-                        <button
-                          key={snapshot.id}
-                          type="button"
-                          role="menuitem"
-                          onClick={() => { setBackupMenuOpen(false); void restoreCurrentNoteBackup(snapshot.id) }}
-                        >
-                          <strong>Wiederherstellen</strong>
-                          <small>
-                            {Number.isFinite(Date.parse(snapshot.createdAt)) ? new Date(snapshot.createdAt).toLocaleString(getUiLocale(), { dateStyle: 'short', timeStyle: 'short' }) : snapshot.createdAt}
-                            {snapshot.label ? <> · <span>{snapshot.label}</span></> : null}
-                          </small>
-                        </button>
-                      ))}
+                      <button type="button" role="menuitem" onClick={() => { setBackupMenuOpen(false); openBackupBrowser('all') }}>
+                        <strong>Backups ansehen…</strong>
+                        <small>Stände vergleichen und wiederherstellen</small>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -9179,7 +9231,7 @@ export default function App({ startupBootstrap }: AppProps) {
           </div>
         </main>
 
-        {inspectorVisible && settings.showOutline && !overviewOpen && !studyOpen && !homeworkOpen && !calendarOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} history={historySnapshots} onShowHistory={() => { void openHistory() }} onRestoreHistory={(id) => { void restoreHistory(id) }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
+        {inspectorVisible && settings.showOutline && !overviewOpen && !studyOpen && !homeworkOpen && !calendarOpen && !glyphenWerkOpen && !(inspectorTab && (inspectorTab.kind === 'pdf' || isPdfNotePath(inspectorTab.path))) && <Suspense fallback={null}><RightInspector content={inspectorTab?.content ?? ''} path={inspectorTab?.path} notes={inspectorNotes} onShowHistory={() => { void openHistory() }} onJumpToLine={(line) => { commandEditor()?.revealLine(line) }} onOpenNote={(path) => { void openNote(path) }} /></Suspense>}
         {addonState.dockOpen && addonState.panels.length > 0 && !glyphenWerkOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Dock" fallbackTitle="Das Add-on-Dock ist abgestürzt"><AddonPanelDock panels={addonState.panels} activeKey={addonState.activePanel} runtime={addonRuntime} onClose={() => addonRuntime.setDockOpen(false)} /></SafeBoundary></Suspense>}
         {searchOpen && <Suspense fallback={null}><SearchPanel query={searchQuery} hits={searchHits} loading={searchLoading} failed={searchFailed} onQueryChange={setSearchQuery} onOpen={(hit) => { void openSearchHit(hit) }} onClose={() => setSearchOpen(false)} /></Suspense>}
       </div>
@@ -9213,22 +9265,22 @@ export default function App({ startupBootstrap }: AppProps) {
         />
       )}
       {cardsOpen && activeTab && <Suspense fallback={null}><FlashcardReview markdown={activeTab.content} title={activeTab.title} onSave={(markdown) => updateContentFor(activeTab.path, markdown)} onClose={() => setCardsOpen(false)} /></Suspense>}
-      {historyOpen && (
-        <DialogFrame icon={<History size={18} />} eyebrow="Lokaler Verlauf" title="Frühere Versionen" titleId="history-title" onClose={() => setHistoryOpen(false)} size="md" className="history-dialog">
-          {historyBusy && <p className="history-empty"><LoaderCircle className="spin" size={16} /> Verlauf wird geladen …</p>}
-          {!historyBusy && historySnapshots.length === 0 && <p className="history-empty">Noch keine älteren Stände. Nach dem nächsten Speichern erscheint hier die vorherige Version.</p>}
-          <ul>
-            {historySnapshots.map((snapshot) => (
-              <li key={snapshot.id}>
-                <div>
-                  <strong>{new Date(snapshot.createdAt).toLocaleString()}</strong>
-                  <small>{Math.max(1, Math.round(snapshot.bytes / 1024))} KB</small>
-                </div>
-                <button type="button" className="secondary-button" onClick={() => void restoreHistory(snapshot.id)}>Wiederherstellen</button>
-              </li>
-            ))}
-          </ul>
-        </DialogFrame>
+      {backupBrowser && (
+        <Suspense fallback={null}>
+          <SafeBoundary name="Backups" fallbackTitle="Die Backups sind abgestürzt">
+            <BackupBrowser
+              notePaths={backupBrowser.notePaths}
+              activePath={activePath || null}
+              initialFilter={backupBrowser.filter}
+              onClose={() => setBackupBrowser(null)}
+              readCurrent={readLiveNoteText}
+              onSnapshotActive={snapshotActiveNote}
+              onRestore={restoreBackupEntry}
+              onDeleteBackup={deleteBackupEntry}
+              onCopyAsNote={copyBackupAsNote}
+            />
+          </SafeBoundary>
+        </Suspense>
       )}
       {whatsNew.openVersion && <Suspense fallback={null}><SafeBoundary name="Neuigkeiten"><WhatsNewCard version={whatsNew.openVersion} onClose={whatsNew.close} /></SafeBoundary></Suspense>}
       {paletteOpen && <Suspense fallback={null}><SafeBoundary name="Befehlspalette"><CommandPalette actions={paletteMode === 'shortcuts' ? shortcutOverviewActions : paletteActions} mode={paletteMode} rankNotes={rankNotesForPalette} activePath={activePath} onOpenNote={(path) => void openNote(path)} onOpenNoteInSplit={(path) => void openInSplit(path)} onClose={closePalette} /></SafeBoundary></Suspense>}
@@ -9247,7 +9299,7 @@ export default function App({ startupBootstrap }: AppProps) {
         </Suspense>
       )}
       {oneNoteDialogOpen && <Suspense fallback={null}><SafeBoundary name="OneNote-Import" fallbackTitle="Der OneNote-Import ist abgestürzt"><OneNoteImportDialog folders={oneNoteFolders} onClose={() => setOneNoteDialogOpen(false)} onImported={finishOneNoteImport} /></SafeBoundary></Suspense>}
-      {settingsOpen && <Suspense fallback={null}><SafeBoundary name="Einstellungen" fallbackTitle="Die Einstellungen sind abgestürzt"><SettingsModal syncEngine={syncApi ? syncEngine : undefined} syncState={syncState} initialSection={settingsSection} initialTarget={settingsTarget} platform={window.fanotes.platform} settings={settings} vaultPath={bootstrap.vaultPath} updateState={updateState} onChange={applySettings} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsTarget(undefined) }} onSelectVault={() => void selectVault()} onOpenGlyphenWerk={() => { setSettingsOpen(false); openGlyphenWerk() }} onOpenAddonStore={() => { setSettingsOpen(false); openAddonStore() }} addonSummary={{ installed: addonState.installed.length, running: addonState.installed.filter((record) => addonState.statuses[record.id]?.state === 'running').length }} onImportTraining={importTrainingFromSettings} onImportOneNote={importOneNote} onCheckUpdate={checkForUpdates} onDownloadUpdate={downloadUpdate} onInstallUpdate={installUpdate} onInstallUpdateOnQuit={installUpdateOnQuit} onResetSettings={resetSettings} onResetAppData={resetAppData} onOpenWhatsNew={whatsNew.openManually} onOpenBugReport={() => { setSettingsOpen(false); setBugReportOpen(true) }} onConvertNotes={convertAllNotesToCurrentStandard} onConvertFamd={convertAllFamdNotes} remoteSupportSession={remoteSupportSession} onRemoteSupportStart={startRemoteSupport} onRemoteSupportStop={stopRemoteSupport} /></SafeBoundary></Suspense>}
+      {settingsOpen && <Suspense fallback={null}><SafeBoundary name="Einstellungen" fallbackTitle="Die Einstellungen sind abgestürzt"><SettingsModal syncEngine={syncApi ? syncEngine : undefined} syncState={syncState} initialSection={settingsSection} initialTarget={settingsTarget} platform={window.fanotes.platform} settings={settings} vaultPath={bootstrap.vaultPath} updateState={updateState} onChange={applySettings} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsTarget(undefined) }} onSelectVault={() => void selectVault()} onOpenGlyphenWerk={() => { setSettingsOpen(false); openGlyphenWerk() }} onOpenBackups={() => { setSettingsOpen(false); openBackupBrowser('all') }} onOpenAddonStore={() => { setSettingsOpen(false); openAddonStore() }} addonSummary={{ installed: addonState.installed.length, running: addonState.installed.filter((record) => addonState.statuses[record.id]?.state === 'running').length }} onImportTraining={importTrainingFromSettings} onImportOneNote={importOneNote} onCheckUpdate={checkForUpdates} onDownloadUpdate={downloadUpdate} onInstallUpdate={installUpdate} onInstallUpdateOnQuit={installUpdateOnQuit} onResetSettings={resetSettings} onResetAppData={resetAppData} onOpenWhatsNew={whatsNew.openManually} onOpenBugReport={() => { setSettingsOpen(false); setBugReportOpen(true) }} onConvertNotes={convertAllNotesToCurrentStandard} onConvertFamd={convertAllFamdNotes} remoteSupportSession={remoteSupportSession} onRemoteSupportStart={startRemoteSupport} onRemoteSupportStop={stopRemoteSupport} /></SafeBoundary></Suspense>}
       {addonStoreOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Store" fallbackTitle="Der Add-on-Store ist abgestürzt"><AddonStoreModal open onClose={() => setAddonStoreOpen(false)} runtime={addonRuntime} runtimeState={addonState} source={addonSource} fetchText={addonFetchText} onOpenExternal={(url) => { void window.fanotes.openExternal(url).catch(() => toast('Der Link konnte nicht geöffnet werden.', 'error')) }} toast={toast} sourceText={settings.addonSource} onChangeSource={(value) => { addonIndexCache.reset(); applySettings({ ...settingsRef.current, addonSource: value }) }} autoUpdate={settings.addonsAutoUpdate} onChangeAutoUpdate={(value) => applySettings({ ...settingsRef.current, addonsAutoUpdate: value })} /></SafeBoundary></Suspense>}
       {addonPrompt && <Suspense fallback={null}><SafeBoundary name="Add-on-Eingabe" fallbackTitle="Der Add-on-Dialog ist abgestürzt"><AddonPromptDialog request={addonPrompt} /></SafeBoundary></Suspense>}
       {shareJoin && (

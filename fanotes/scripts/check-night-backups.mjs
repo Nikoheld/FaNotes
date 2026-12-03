@@ -37,9 +37,9 @@ try {
   assert.equal(payload.noteBackups[0].label, 'Vor Wiederherstellung')
   assert.equal(lib.listNoteBackups(small, 'A.md')[0].label, undefined, 'no label key when unlabelled')
 
-  // BK6: confirm first, store the current text second, replace third.
-  const restore = app.slice(app.indexOf('const restoreCurrentNoteBackup'), app.indexOf('// Toggled on the element'))
-  const order = ['requestConfirm(', 'NOTE_BACKUP_BEFORE_RESTORE_LABEL', 'await persistNoteBackups(', 'updateContent(checked.content)']
+  // BK6: check the backup first (the backup browser confirmed inline), store the current text second, replace third.
+  const restore = app.slice(app.indexOf('const restoreBackupEntry'), app.indexOf('const deleteBackupEntry'))
+  const order = ['checkNoteBackupRestore(', 'NOTE_BACKUP_BEFORE_RESTORE_LABEL', 'await writeStoredBackups(', 'updateContentFor(path, backupText)', 'await saveContent(path, restored)']
   let at = -1
   for (const needle of order) { const next = restore.indexOf(needle); assert.ok(next > at, `restore step in order: ${needle}`); at = next }
   assert.match(restore, /checkNoteBackupRestore\(/u)
