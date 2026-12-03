@@ -214,6 +214,8 @@ import {
 import { bitmapPatchesTouch, clearMarkerCoverageRect, createMarkerCoverage, decideCommittedEraseHole, drawInkStroke as paintInkStroke, eraseInkKeepingNoteText, inkBudgetSliceClearsBitmap, inkStrokeIsTranslucent, inkStrokeNeedsMarkerCoverage, inkStrokePaintMargin, shiftMarkerCoverage, strokeBitmapPatch, unionBitmapPatch, type BitmapPatch, type InkPaintOptions, type MarkerCoverage } from '../lib/inkStrokePaint'
 import { paperNoteTextOf } from '../lib/noteTextStay'
 import { liveTranslucentCanGrow, paintGrowingTranslucentStroke, type LiveTranslucentSession } from '../lib/liveTranslucentInk'
+import { PointCanvasPanel } from './PointCanvasPanel'
+import { emptyPointDrawing, pointDrawingIsEmpty, pointDrawingPolylines, reshapePointDrawing, tapDot, undoDot, type GridDot, type PointDrawing, type PointGridKind, type PointPenState } from '../lib/pointCanvas'
 import { MATH_FIGURES, FIGURE_LINE_MAX, FIGURE_LINE_MIN, FIGURE_LINE_STEP, clampFigureLineWidth, clampFigureParams, defaultFigureParams, figureLineWidthForSize, isMathFigureId, mathFigurePaths, type MathFigureGroup, type MathFigureId, type MathFigureParam } from '../lib/mathFigures'
 import {
   DEFAULT_GRAPH_EXPRESSION,
@@ -428,6 +430,7 @@ import {
   setParallelMode,
   snapAngle,
   snapToDraftingTools,
+  strokeRunsAlongDraftingTool,
   snapToThroughPoints,
   stepParallelPose,
   type SheetPoint,
@@ -2052,7 +2055,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [figureSize, setFigureSize] = useState(initialToolMemory.figureSize)
   const [figureRotation, setFigureRotation] = useState(initialToolMemory.figureRotation)
   const [figureLineWidth, setFigureLineWidth] = useState(initialToolMemory.figureLineWidth)
-  const [figureGroup, setFigureGroup] = useState<MathFigureGroup>(initialToolMemory.figureGroup)
+  const [figureGroup, setFigureGroup] = useState<MathFigureGroup | 'points'>(initialToolMemory.figureGroup)
+  // "Punkte" tab of the figure library: dots tapped on a grid, placed on the page as ink lines.
+  const [pointDrawing, setPointDrawing] = useState<PointDrawing>(() => emptyPointDrawing())
+  const [pointPen, setPointPen] = useState<PointPenState>({ lifted: true })
+  const pointDrawingRef = useRef(pointDrawing)
+  pointDrawingRef.current = pointDrawing
   const [graphPanelOpen, setGraphPanelOpen] = useState(false)
   const [graphExpression, setGraphExpression] = useState(DEFAULT_GRAPH_EXPRESSION)
   const [graphXMin, setGraphXMin] = useState(DEFAULT_GRAPH_X_MIN)
@@ -5537,12 +5545,28 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const readShapeSnapProfile = useCallback(() => shapeSnapProfile(settings.shapeSnapSensitivity ?? 50), [settings.shapeSnapSensitivity])
 
+  /**
+   * A stroke the pen drew on a ruler, set square or compass is a construction:
+   * it is already exact and must never be swapped for a recognized figure.
+   * The magnet lock covers the usual case; the distance check covers drawing
+   * along the edge with the magnet off.
+   */
+  const strokeUsesDraftingTool = useCallback((points: ReadonlyArray<{ x: number; y: number }>) => {
+    if (draftingLockRef.current) return true
+    const guides: DraftingToolState[] = []
+    if (rulerPoseRef.current) guides.push({ kind: 'ruler', pose: rulerPoseRef.current })
+    if (setSquarePoseRef.current) guides.push({ kind: 'setSquare', pose: setSquarePoseRef.current })
+    if (!guides.length) return false
+    return strokeRunsAlongDraftingTool(points, guides, sourceWidthRef.current, sourceHeightRef.current)
+  }, [])
+
   /** Snap only a confidently recognized figure after a deliberate still hold. */
   const trySnapActiveShape = useCallback(() => {
     if (gestureToolRef.current !== 'pen' || selectionStartRef.current) return false
     const stroke = activeStrokeRef.current
     const profile = readShapeSnapProfile()
     if (!inkStrokeAllowsShapeSnap(stroke) || stroke.points.length < profile.minPoints) return false
+    if (strokeUsesDraftingTool(stroke.points)) return false
     const snapped = snapStrokeToShape(stroke, sourceWidth, sourceHeight, settings.shapeSnapSensitivity ?? 50)
     if (!snapped || snapped.confidence < profile.minConfidence) return false
     activeStrokeRef.current = {
@@ -5557,7 +5581,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     gestureChangedRef.current = true
     scheduleRedraw()
     return true
-  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, sourceHeight, sourceWidth])
+  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, sourceHeight, sourceWidth, strokeUsesDraftingTool])
 
   const onShapeDwellElapsed = useCallback(() => {
     shapeDwellTimerRef.current = null
@@ -5577,10 +5601,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const stroke = activeStrokeRef.current
     const profile = readShapeSnapProfile()
     if (!inkStrokeAllowsShapeSnap(stroke) || stroke.points.length < profile.minPoints) return
+    if (strokeUsesDraftingTool(stroke.points)) return
     if (shapeDwellTimerRef.current === null) {
       shapeDwellTimerRef.current = window.setTimeout(onShapeDwellElapsed, profile.dwellMs)
     }
-  }, [onShapeDwellElapsed, readShapeSnapProfile])
+  }, [onShapeDwellElapsed, readShapeSnapProfile, strokeUsesDraftingTool])
 
   const paintActiveStrokeNow = useCallback((predicted: PointerEvent[] = []) => {
     const canvas = canvasRef.current
@@ -6613,6 +6638,54 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inline, inputActive, markPenContact, tool])
 
+  /** Puts the point-canvas drawing on the page as plain ink lines centred on `center` (0–1 page coordinates). */
+  const placePointDrawingAt = useCallback((center: StrokePoint) => {
+    const drawing = pointDrawingRef.current
+    if (pointDrawingIsEmpty(drawing) || !(sourceWidth > 0) || !(sourceHeight > 0)) return false
+    const polylines = pointDrawingPolylines(drawing, { x: center.x * sourceWidth, y: center.y * sourceHeight }, figureSize)
+    if (!polylines.length) return false
+    const drawingInk = inkMode === 'drawing'
+    const seed = Math.max(1, Math.round((performance.now() * 1_000) % 2_147_483_647))
+    const strokes: InkStroke[] = polylines.map((line, index) => ({
+      points: line.map((point, step) => ({
+        x: point.x / sourceWidth,
+        y: point.y / sourceHeight,
+        t: center.t + step,
+        pressure: 0.5,
+        tiltX: 0,
+        tiltY: 0,
+        pointerType: center.pointerType || 'mouse',
+      })),
+      baseWidth: drawingInk ? artWidth : penWidth,
+      pressureEnabled: false,
+      color: drawingInk ? inkColorForBrush(artBrush, penColor, artColor) : penColor,
+      purpose: 'art',
+      brush: 'fineliner',
+      colorEffect: drawingInk ? artEffect : 'solid',
+      opacity: drawingInk ? artOpacity : 1,
+      textureSeed: seed + index,
+    }))
+    const snapshot = snapshotStrokes(strokesRef.current)
+    clearRecognitionScope()
+    closeMathSolverSelection()
+    closeMathCorrectionSession()
+    for (const stroke of strokes) {
+      strokesRef.current.push(stroke)
+      commitStrokeToCanvas(stroke)
+    }
+    undoRef.current.push(snapshot)
+    if (undoRef.current.length > 80) undoRef.current.shift()
+    redoRef.current = []
+    setTokens([])
+    setCorrection('')
+    setAutomaticResult(null)
+    bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
+    setDirty(true)
+    updateHistoryState()
+    scheduleRedraw()
+    return true
+  }, [artBrush, artColor, artEffect, artOpacity, artWidth, bumpInkRevision, clearRecognitionScope, closeMathCorrectionSession, closeMathSolverSelection, commitStrokeToCanvas, figureSize, inkMode, penColor, penWidth, scheduleRedraw, setDirty, sourceHeight, sourceWidth, updateHistoryState])
+
   const handlePointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     // A packed page is still restoring strokes or painting its first slice.
     // An eraser on that partial model would delete ink the pointer never touched.
@@ -6864,6 +6937,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       if (stamp) scheduleRedraw()
       return
     }
+    if (firstPoint && figureLibraryOpen && figureGroup === 'points' && tool === 'pen' && !pointerEraser) {
+      // A tap on the page places the point drawing. With nothing drawn yet the tap does nothing,
+      // so a stray tap while picking dots never leaves a dot of ink behind.
+      placePointDrawingAt(firstPoint)
+      gestureChangedRef.current = false
+      activePointerRef.current = null
+      inkSessionRef.current = null
+      pointerBoundsRef.current = null
+      releasePointerCaptureSafe(event.currentTarget, event.pointerId)
+      if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
+      activePointerTargetRef.current = null
+      if (event.pointerType === 'pen' || event.pointerType === 'touch') {
+        queueMicrotask(() => releaseStuckInputFocus(boardRef.current))
+      }
+      return
+    }
     if (firstPoint && figureLibraryOpen && isMathFigureId(figureId) && tool === 'pen' && !pointerEraser) {
       const snapshot = snapshotStrokes(strokesRef.current)
       const figureStroke: InkStroke = {
@@ -6993,7 +7082,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // inputActive is a dependency: a board mounted inert (keyboard mode showing
   // saved ink) kept a handler that still saw inputActive=false after the pen
   // turned on, and every pen-down was refused until an unrelated grow rebuilt it.
-  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStrokeToCanvas, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, syncInkWindow, tool, updateHistoryState])
+  }, [activeArtBrush.pressure, activeArtSymbol, appendPointerEvent, artBrush, artColor, artEffect, artOpacity, artSymbolRotation, artSymbolSize, artWidth, bumpInkRevision, cancelFingerPanFling, clearRecognitionScope, clearShapeDwellTimer, closeMathCorrectionSession, closeMathSolverSelection, commitPendingSolverTap, commitStrokeToCanvas, figureGroup, figureId, figureLibraryOpen, figureLineWidth, figureParams, figureRotation, figureSize, inkMode, inline, inputActive, insertSectionAt, insertSubsectionAt, markPenContact, markerKeepColor, mathSolverEnabled, penColor, penWidth, placePointDrawingAt, pointFromEvent, readOriginSurface, redraw, restoreUnmovedSelection, scheduleRedraw, sectionPlacing, selectionMode, selectionPurpose, setDirty, settings.penOnly, settings.pressureEnabled, settings.tabletButtons, sourceHeight, sourceWidth, syncInkWindow, tool, updateHistoryState])
 
   const handlePointerMove = useCallback((event: ReactPointerEvent<HTMLElement>) => {
     if (dragSheetWithPointer(event.pointerId, event.clientX, event.clientY, event.buttons)) {
@@ -10218,11 +10307,62 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     requestAnimationFrame(() => boardRef.current?.focus({ preventScroll: true }))
   }
 
-  const showFigureGroup = (group: MathFigureGroup) => {
+  const showFigureGroup = (group: MathFigureGroup | 'points') => {
     setFigureGroup(group)
+    if (group === 'points') {
+      setArtSymbolId(null)
+      setGraphPanelOpen(false)
+      setTool('pen')
+      return
+    }
     if (MATH_FIGURES.find((figure) => figure.id === figureId)?.group === group) return
     const next = MATH_FIGURES.find((figure) => figure.group === group)
     if (next) selectMathFigure(next.id)
+  }
+
+  const tapPointDot = (dot: GridDot) => {
+    const next = tapDot(pointDrawing, pointPen, dot)
+    setPointDrawing(next.drawing)
+    setPointPen(next.pen)
+  }
+
+  const undoPointDot = () => {
+    const next = undoDot(pointDrawing)
+    setPointDrawing(next.drawing)
+    setPointPen(next.pen)
+  }
+
+  const changePointGrid = (grid: PointGridKind, cells: number) => {
+    const next = reshapePointDrawing(pointDrawing, grid, cells)
+    setPointDrawing(next)
+    if (next.paths.length !== pointDrawing.paths.length || grid !== pointDrawing.grid) setPointPen({ lifted: true })
+  }
+
+  /** "Einfügen": the middle of the part of the page that is on screen and not under the panel. */
+  const insertPointDrawingInView = () => {
+    const canvas = canvasRef.current
+    const origin = (inline ? (canvas?.closest('.unified-paper') as HTMLElement | null) ?? surfaceRef.current : null) ?? canvas
+    const rect = origin?.getBoundingClientRect()
+    if (!rect) return
+    let left = Math.max(rect.left, 0)
+    const right = Math.min(rect.right, window.innerWidth)
+    const top = Math.max(rect.top, 0)
+    const bottom = Math.min(rect.bottom, window.innerHeight)
+    const panel = document.querySelector('.lw-figure-library')?.getBoundingClientRect()
+    if (panel && panel.right > left && panel.right < right - 120 && panel.left <= left + 40) left = panel.right
+    if (right <= left || bottom <= top) return
+    const probe = {
+      clientX: (left + right) / 2,
+      clientY: (top + bottom) / 2,
+      timeStamp: performance.now(),
+      pressure: 0.5,
+      tiltX: 0,
+      tiltY: 0,
+      pointerType: 'mouse',
+      buttons: 0,
+    } as unknown as PointerEvent
+    const center = pointFromEvent(probe, true)
+    if (center) placePointDrawingAt(center)
   }
 
   const toggleFigureLibrary = () => {
@@ -11537,14 +11677,35 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             <span><Box size={16} /></span>
             <div>
               <strong>Figuren und Körper</strong>
-              <small>Tippen setzt die Figur. Die Regler gelten für die nächste Figur.</small>
+              <small>{figureGroup === 'points' ? 'Punkte verbinden, dann auf die Seite tippen.' : 'Tippen setzt die Figur. Die Regler gelten für die nächste Figur.'}</small>
             </div>
             <button type="button" className="lw-draw-icon" aria-label="Figurenbibliothek schließen" onClick={() => setFigureLibraryOpen(false)}><X size={16} /></button>
           </header>
           <div className="lw-figure-groups" role="group" aria-label="Figuren und Körper">
             <button type="button" className={figureGroup === 'plane' ? 'is-active' : ''} aria-pressed={figureGroup === 'plane'} onClick={() => showFigureGroup('plane')}>Fläche</button>
             <button type="button" className={figureGroup === 'solid' ? 'is-active' : ''} aria-pressed={figureGroup === 'solid'} onClick={() => showFigureGroup('solid')}>Körper</button>
+            <button type="button" className={figureGroup === 'points' ? 'is-active' : ''} aria-pressed={figureGroup === 'points'} onClick={() => showFigureGroup('points')}>Punkte</button>
           </div>
+          {figureGroup === 'points' ? <>
+            <PointCanvasPanel
+              drawing={pointDrawing}
+              pen={pointPen}
+              color={inkMode === 'drawing' ? inkColorForBrush(artBrush, penColor, artColor) : penColor}
+              onTap={tapPointDot}
+              onUndo={undoPointDot}
+              onClear={() => { setPointDrawing(emptyPointDrawing(pointDrawing.grid, pointDrawing.cells)); setPointPen({ lifted: true }) }}
+              onLift={() => setPointPen({ lifted: true })}
+              onGrid={changePointGrid}
+              onInsert={insertPointDrawingInView}
+            />
+            <div className="lw-figure-controls">
+              <label>
+                <span>Größe</span>
+                <input aria-label="Größe der Zeichnung" type="range" min={40} max={320} step={2} value={figureSize} onChange={(event) => setFigureSize(Number(event.target.value))} />
+                <output>{figureSize}</output>
+              </label>
+            </div>
+          </> : <>
           <div className="lw-figure-grid">
             {MATH_FIGURES.filter((figure) => figure.group === figureGroup).map((figure) => (
               <button
@@ -11608,6 +11769,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               <output>{figureRotation}°</output>
             </label>
           </div>
+          </>}
         </aside>,
       )}
 
@@ -12376,7 +12538,7 @@ const drawingBoardStyles = `
 .lw-drafting-readout-bg{fill:rgba(21,48,90,.92);stroke:rgba(255,255,255,.7);stroke-width:1}
 .lw-drafting-readout-text{fill:#fff;font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums}
 .lw-figure-library{position:relative;z-index:13;flex:0 0 auto;display:flex;flex-direction:column;gap:8px;margin:10px 14px 0;padding:10px;width:min(360px,calc(100% - 28px));max-height:calc(100vh - 170px);overflow:auto;border:1px solid color-mix(in srgb,var(--draw-accent) 36%,var(--draw-border));border-radius:12px;background:linear-gradient(145deg,color-mix(in srgb,var(--background-secondary) 96%,var(--draw-accent) 4%),color-mix(in srgb,var(--background) 94%,transparent));box-shadow:0 22px 65px rgba(0,0,0,.24);color:var(--text,#fff);font-size:12px}
-.lw-figure-library.is-viewport-chrome{position:fixed;z-index:79;top:78px;left:14px;right:auto;width:min(360px,calc(100vw - 28px));margin:0;background:color-mix(in srgb,var(--background-secondary) 95%,transparent);backdrop-filter:blur(18px);pointer-events:auto}
+.lw-figure-library.is-viewport-chrome{--draw-accent:var(--accent,#2a6f97);--draw-border:var(--border-strong,color-mix(in srgb,var(--text,#e9e9ef) 20%,transparent));position:fixed;z-index:79;top:78px;left:14px;right:auto;width:min(360px,calc(100vw - 28px));margin:0;background:color-mix(in srgb,var(--background-secondary) 95%,transparent);backdrop-filter:blur(18px);pointer-events:auto}
 .lw-figure-library-head{display:flex;align-items:center;gap:8px}
 .lw-figure-library-head>span{width:28px;height:28px;display:grid;place-items:center;border-radius:9px;color:var(--on-accent,#111);background:var(--draw-accent)}
 .lw-figure-library-head>div{display:flex;min-width:0;flex:1;flex-direction:column;gap:2px}
@@ -12403,6 +12565,28 @@ const drawingBoardStyles = `
 .lw-graph-error{margin:0;color:#ff8d8d;font-size:11px;line-height:1.35}
 .lw-graph-preview{display:grid;place-items:center;height:108px;border-radius:10px;background:color-mix(in srgb,#fff 6%,transparent)}
 .lw-graph-preview svg{width:96px;height:96px}
+.lw-point-canvas{display:flex;flex-direction:column;gap:8px}
+.lw-point-canvas-options{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.lw-point-canvas-density{display:grid;grid-template-columns:auto minmax(70px,1fr) 22px;align-items:center;gap:6px;flex:1;min-width:150px;color:var(--text-muted,#aaa)}
+.lw-point-canvas-density input{width:100%;min-width:0}
+.lw-point-canvas-density output{text-align:right;font-variant-numeric:tabular-nums}
+.lw-point-canvas-board{display:block;width:100%;height:auto;max-height:340px;aspect-ratio:1/1;border:1px solid var(--draw-border,rgba(255,255,255,.16));border-radius:10px;background:color-mix(in srgb,var(--background) 80%,transparent);cursor:crosshair;touch-action:none;user-select:none;-webkit-user-select:none;outline:none}
+.lw-point-canvas-board:focus-visible{box-shadow:0 0 0 2px color-mix(in srgb,var(--draw-accent,#6af) 60%,transparent)}
+.lw-point-canvas-dot{fill:color-mix(in srgb,var(--text,#fff) 38%,transparent);transition:r .12s ease,fill .12s ease}
+.lw-point-canvas-dot.is-used{fill:var(--point-ink,var(--text,#fff))}
+.lw-point-canvas-dot.is-hover{r:.16px;fill:var(--draw-accent,#6af)}
+.lw-point-canvas-dot.is-start{r:.15px;fill:none;stroke:var(--draw-accent,#6af);stroke-width:.05px}
+.lw-point-canvas-current{fill:color-mix(in srgb,var(--draw-accent,#6af) 22%,transparent);stroke:var(--draw-accent,#6af);stroke-width:.05px;pointer-events:none}
+.lw-point-canvas-line{fill:none;stroke:var(--point-ink,var(--text,#fff));stroke-width:2.25px;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.lw-point-canvas-preview{stroke:var(--draw-accent,#6af);stroke-width:1.5px;vector-effect:non-scaling-stroke;stroke-dasharray:4 4;stroke-linecap:round;pointer-events:none}
+.lw-point-canvas-hint{margin:0;min-height:2.7em;color:var(--text-muted,#999);font-size:11px;line-height:1.35}
+.lw-point-canvas-actions{display:flex;align-items:center;gap:4px}
+.lw-point-canvas-actions .lw-draw-icon:disabled,.lw-point-canvas-lift:disabled{opacity:.4;cursor:default}
+.lw-point-canvas-lift{height:32px;padding:0 10px;border:1px solid var(--draw-border,rgba(255,255,255,.16));border-radius:8px;background:transparent;color:inherit;font:600 12px/1 var(--ui-font,system-ui);cursor:pointer}
+.lw-point-canvas-lift:hover:not(:disabled){background:color-mix(in srgb,var(--text,#fff) 8%,transparent)}
+.lw-point-canvas-insert{margin-left:auto;min-height:32px;height:32px;padding:0 14px;font:700 12px/1 var(--ui-font,system-ui)}
+.lw-point-canvas-insert:disabled{opacity:.45;cursor:default;box-shadow:none}
+@media (pointer:coarse){.lw-point-canvas-actions .lw-draw-icon,.lw-point-canvas-lift,.lw-point-canvas-insert{min-height:44px;height:44px}.lw-point-canvas-actions .lw-draw-icon{width:44px}}
 .lw-graph-domain{display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .lw-graph-domain label{display:flex;flex-direction:column;gap:3px;font-size:11px}
 .lw-laser-layer{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;z-index:70}
