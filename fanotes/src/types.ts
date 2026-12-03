@@ -672,6 +672,8 @@ export type AiAskPayload = {
   imageDataUrl?: string
   /** Optional follow-up question; empty asks for a short answer to the selection itself. */
   question?: string
+  /** The whole note or PDF text, as context; long documents are cut around the selection. */
+  context?: string
 }
 
 export type AiAskResult = { answer: string; provider: AiProviderId; model: string }

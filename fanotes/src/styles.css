@@ -4528,10 +4528,6 @@ label.cal-icon { position: relative; }
   .toolbar-context .pdf-note-identity { flex: 0 1 auto; }
 .toolbar-context .pdf-note-identity strong { max-width: 120px; }
 .toolbar-context .pdf-note-identity small { display: none; }
-  .toolbar-context .pdf-note-zoom button[title="An Breite anpassen"] { display: none; }
-}
-@container pdftoolbar (max-width: 560px) {
-  .toolbar-context .pdf-note-pager button[aria-label="Auswahl markieren"] { display: none; }
 }
 @container pdftoolbar (max-width: 470px) {
   .toolbar-context .pdf-note-toolbar { gap: 2px; padding-inline: 2px; }
@@ -4550,9 +4546,6 @@ label.cal-icon { position: relative; }
 /* The floating zoom control covers zoom, so a very narrow bar gives that group up first. */
 @container pdftoolbar (max-width: 340px) {
   .toolbar-context .pdf-note-zoom { display: none; }
-}
-@container pdftoolbar (max-width: 230px) {
-  .toolbar-context .pdf-note-tools button[aria-label="PDF-Gliederung"] { display: none; }
 }
 .lw-error { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--danger); border-radius: 7px; color: var(--danger); background: color-mix(in srgb, var(--danger) 4%, var(--panel)); font-size: 13px; }
 .lw-raw { max-height: 40vh; margin: 0; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-strong); color: var(--text); font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; }
