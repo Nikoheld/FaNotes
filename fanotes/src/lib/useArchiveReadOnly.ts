@@ -18,6 +18,12 @@ export const archiveNotePaths = (tree: readonly VaultEntry[]): Set<string> => {
   return found
 }
 
+/** What to do with a tab's hold: `set` the archive hold, `clear` a stale one, or `keep` what is there (a deleted/conflict hold carries the user's choices). */
+export const archiveHoldAction = (archived: boolean, existing: TabHold | undefined): 'set' | 'clear' | 'keep' => {
+  if (archived) return existing ? 'keep' : 'set'
+  return existing?.kind === 'archive' ? 'clear' : 'keep'
+}
+
 export function useArchiveReadOnly(
   enabled: boolean,
   tree: readonly VaultEntry[],
@@ -30,9 +36,9 @@ export function useArchiveReadOnly(
   useEffect(() => {
     if (!enabled) return
     for (const path of tabPaths) {
-      if (archived.has(path)) {
-        if (holdsRef.current[path]?.kind !== 'archive') setHold(path, { kind: 'archive', at: 0 })
-      } else if (holdsRef.current[path]?.kind === 'archive') setHold(path, null)
+      const action = archiveHoldAction(archived.has(path), holdsRef.current[path])
+      if (action === 'set') setHold(path, { kind: 'archive', at: 0 })
+      else if (action === 'clear') setHold(path, null)
     }
   }, [archived, enabled, holds, holdsRef, setHold, tabPaths])
 }

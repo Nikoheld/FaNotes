@@ -293,6 +293,14 @@ export class WebArchiveStore {
   }
 }
 
+/**
+ * What a server-backup restore may put back next to the archives the vault keeps: rows (notes, PDFs) whose path an
+ * archive note claims are the note's pre-conversion legacy files; restoring them would shadow the archive.
+ */
+export const dropRestoredShadows = <T extends { path: string }>(store: Pick<WebArchiveStore, 'claims'>, rows: readonly T[]): T[] => (
+  rows.filter((row) => !store.claims(row.path))
+)
+
 /** `.fanotes/worksheets/<file>` -> `pictures/<file>`, `.fanotes/assets/<file>` -> `assets/<file>` (the layout of docs section 3). */
 export const sharedEntryName = (path: string): string | null => {
   const worksheet = /^\.fanotes\/worksheets\/([^/]+)$/u.exec(path)

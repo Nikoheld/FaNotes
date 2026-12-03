@@ -491,7 +491,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   const restoreTab = (path: string) => withBusy(path, async () => {
     const d = depsRef.current
     const tab = d.tabsRef.current.find((candidate) => candidate.path === path)
-    if (!tab || d.holdsRef.current[path]?.kind !== 'deleted' || isPdfNotePath(path)) return
+    const holdKind = d.holdsRef.current[path]?.kind
+    // `archive`: the web shows a .fanote note read-only; its text can still be kept as an ordinary new note (not ink pages or PDFs).
+    if (!tab || (holdKind !== 'deleted' && holdKind !== 'archive') || isPdfNotePath(path) || (holdKind === 'archive' && /\.famd$/iu.test(path))) return
     const text = d.pendingWrites.current.get(path) ?? tab.content
     try {
       const created = await window.fanotes.createNote(folderOf(path), fileNameOf(path))
@@ -511,7 +513,9 @@ export function useExternalTabChanges(deps: ExternalTabChangeDeps) {
   const saveTabAs = (path: string, name: string) => withBusy(path, async () => {
     const d = depsRef.current
     const tab = d.tabsRef.current.find((candidate) => candidate.path === path)
-    if (!tab || d.holdsRef.current[path]?.kind !== 'deleted' || isPdfNotePath(path)) return
+    const holdKind = d.holdsRef.current[path]?.kind
+    // `archive`: the web shows a .fanote note read-only; its text can still be kept as an ordinary new note (not ink pages or PDFs).
+    if (!tab || (holdKind !== 'deleted' && holdKind !== 'archive') || isPdfNotePath(path) || (holdKind === 'archive' && /\.famd$/iu.test(path))) return
     const stem = name.replace(/[\\/:*?"<>|\0-\x1f]/gu, ' ').replace(/\.(md|markdown|famd)$/iu, '').replace(/\s+/gu, ' ').trim()
     if (!stem) {
       d.toast('Gib einen Namen für die Notiz ein.', 'error')

@@ -20,6 +20,7 @@ const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'e
 const core = await vite.ssrLoadModule('/src/lib/fanote/index.ts')
 const web = await vite.ssrLoadModule('/src/lib/fanote/webArchives.ts')
 const header = await vite.ssrLoadModule('/src/lib/sync/webClientHeader.ts')
+const holds = await vite.ssrLoadModule('/src/lib/useArchiveReadOnly.ts')
 const hostModule = await vite.ssrLoadModule('/src/lib/sync/browserSyncHost.ts')
 const { parseClientHeader, clientHasFanote } = await import(pathToFileURL(path.join(appRoot, '..', 'fanotes-site', 'fanote-migration.mjs')).href)
 
@@ -258,7 +259,7 @@ await test('browserApi: every write path refuses archive notes and no archive wr
     const next = source.slice(start + 10).search(/\n    [a-zA-Z]+: /u)
     return source.slice(start, start + 10 + next)
   }
-  for (const name of ['writeFile', 'writeNoteLinks', 'writeNoteBackups', 'writeNoteAnnotations', 'writeNoteTextFields', 'mergeNoteTextFields', 'storyWrite']) {
+  for (const name of ['writeFile', 'saveDrawing', 'writeNoteLinks', 'writeNoteBackups', 'writeNoteAnnotations', 'writeNoteTextFields', 'mergeNoteTextFields', 'storyWrite']) {
     assert.match(method(name), /refuseArchiveWrite\(/u, name)
   }
   for (const name of ['renameEntry', 'moveEntry', 'trashEntry']) assert.match(method(name), /refuseArchiveStructure\(/u, name)
@@ -267,6 +268,46 @@ await test('browserApi: every write path refuses archive notes and no archive wr
   assert.match(source, /const taken = \(candidate: string\) => folders\.has\(candidate\) \|\| files\.has\(candidate\) \|\| archives\.claims\(candidate\)/u)
   // A server-backup restore keeps the archives it does not know.
   assert.match(source, /keptArchives/u)
+})
+
+await test('N2: saveDrawing for an archive note is refused before anything is written, and no other writer slipped through', () => {
+  const source = readFileSync(path.join(appRoot, 'src', 'lib', 'browserApi.ts'), 'utf8')
+  const start = source.indexOf('    saveDrawing: async')
+  const body = source.slice(start, source.indexOf('\n    listDrawings:', start))
+  const guard = body.indexOf('refuseArchiveWrite(logical)')
+  assert.ok(guard > 0)
+  assert.ok(guard < body.indexOf('await writeMany('), 'the guard comes before the first write')
+  // Audit: every method of the api object that puts a note/companion record into `files` is either guarded or only ever creates a fresh, unclaimed name.
+  const methods = source.slice(source.indexOf('  return {\n    platform: \'web\'')).split(/\n    (?=[a-zA-Z]+: )/u)
+  const writers = methods.filter((chunk) => /stores\.get\('files'\)!\.put\(|store\.put\((record|famdRecord|link)\)|files\.set\((famdPath|path|link)/u.test(chunk))
+  const names = writers.map((chunk) => /^([a-zA-Z]+):/u.exec(chunk)?.[1]).filter(Boolean)
+  const fresh = new Set(['createNote', 'createFolder', 'storyCreate', 'setFolderColor', 'writeSubjectBooks', 'importSubjectBook', 'sync', 'importPdfNote', 'importWorksheet', 'importWorksheetFromData', 'writeRecognitionModel', 'restoreTrashed', 'setFolderLocations', 'resetAppData', 'restoreServerBackup'])
+  const guarded = new Set(['writeFile', 'saveDrawing', 'writeNoteLinks', 'writeNoteBackups', 'writeNoteAnnotations', 'writeNoteTextFields', 'mergeNoteTextFields', 'renameEntry', 'moveEntry', 'trashEntry'])
+  for (const name of names) assert.ok(fresh.has(name) || guarded.has(name), `unreviewed writer ${name}`)
+  for (const name of names.filter((item) => guarded.has(item))) assert.match(methods.find((chunk) => chunk.startsWith(`${name}:`)), /refuseArchive(Write|Structure)\(/u, name)
+})
+
+await test('M3: an archive hold never replaces a deleted/conflict hold; saving the text as a copy works from the archive banner', () => {
+  const { archiveHoldAction } = holds
+  assert.equal(archiveHoldAction(true, undefined), 'set')
+  assert.equal(archiveHoldAction(true, { kind: 'deleted', at: 1 }), 'keep')
+  assert.equal(archiveHoldAction(true, { kind: 'conflict', at: 1, external: 'x' }), 'keep')
+  assert.equal(archiveHoldAction(true, { kind: 'archive', at: 0 }), 'keep')
+  assert.equal(archiveHoldAction(false, { kind: 'archive', at: 0 }), 'clear')
+  assert.equal(archiveHoldAction(false, { kind: 'deleted', at: 1 }), 'keep')
+  const tabs = readFileSync(path.join(appRoot, 'src', 'lib', 'useExternalTabChanges.ts'), 'utf8')
+  assert.match(tabs, /holdKind !== 'deleted' && holdKind !== 'archive'/u, 'save-as accepts the archive hold')
+  const banner = readFileSync(path.join(appRoot, 'src', 'components', 'ExternalChangeBanner.tsx'), 'utf8')
+  assert.match(banner, /Text als Kopie speichern/u)
+})
+
+await test('M4: a server-backup restore drops the pre-conversion legacy files an archive note claims', async () => {
+  const store = await indexed(new Map([['Mathe/Notiz.fanote', fixture('markdown-basic.fanote')], ['Skript/Blatt.fanote', fixture('pdf-note.fanote')]]))
+  const rows = ['Mathe/Notiz.md', 'Mathe/Notiz.famd', 'Mathe/Anderes.md', 'Skript/Blatt.pdf', 'Skript/Blatt.famd', 'Skript/Neu.pdf'].map((p) => ({ path: p }))
+  assert.deepEqual(web.dropRestoredShadows(store, rows).map((row) => row.path), ['Mathe/Anderes.md', 'Skript/Neu.pdf'])
+  const source = readFileSync(path.join(appRoot, 'src', 'lib', 'browserApi.ts'), 'utf8')
+  assert.match(source, /filesToRestore = dropRestoredShadows\(archives, restoredFiles\)/u)
+  assert.match(source, /assetsToRestore = \[\.\.\.dropRestoredShadows\(archives, assetRows\), \.\.\.keptArchives\]/u)
 })
 
 await test('api: a web SyncApi request carries the header, a desktop one does not (its own hook decides)', async () => {

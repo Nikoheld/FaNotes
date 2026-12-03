@@ -29,7 +29,7 @@ import { listBrowserLmStudioModels, transformWithBrowserLmStudio } from './lmStu
 import { askBrowserAi, listBrowserAiModels, transformWithBrowserAi } from './aiProviderBrowser'
 import { createBrowserAddonsApi } from './addons/browserAddonsApi'
 import { createBrowserSyncHost } from './sync/browserSyncHost'
-import { WEB_ARCHIVE_READ_ONLY_MESSAGE, WebArchiveStore, type WebArchiveInfo } from './fanote/webArchives'
+import { WEB_ARCHIVE_READ_ONLY_MESSAGE, WebArchiveStore, dropRestoredShadows, type WebArchiveInfo } from './fanote/webArchives'
 import { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from './spellingResources'
 import { loadBrowserHandwritingRecognitionResources } from './handwritingRecognitionResources'
 import {
@@ -963,11 +963,13 @@ export function createBrowserApi(): FaNotesApi {
       serverBackupSuppressed = true
       // The backup never holds `.fanote` archives (they travel through sync); a restore must not wipe them either.
       const keptArchives = [...assets].filter(([path]) => WebArchiveStore.isArchivePath(path) && !assetRows.some((row) => row.path === path)).map(([path, value]) => ({ path, value }))
-      assetRows.push(...keptArchives)
+      // ... and the backup's pre-conversion X.md/X.famd/X.pdf of a kept archive note must not come back beside it.
+      const filesToRestore = dropRestoredShadows(archives, restoredFiles)
+      const assetsToRestore = [...dropRestoredShadows(archives, assetRows), ...keptArchives]
       await writeMany([...STORES], (stores) => {
-        stores.get('files')!.clear(); restoredFiles.forEach((row) => stores.get('files')!.put(row))
+        stores.get('files')!.clear(); filesToRestore.forEach((row) => stores.get('files')!.put(row))
         stores.get('folders')!.clear(); restoredFolders.forEach((row) => stores.get('folders')!.put(row))
-        stores.get('assets')!.clear(); assetRows.forEach((row) => stores.get('assets')!.put(row))
+        stores.get('assets')!.clear(); assetsToRestore.forEach((row) => stores.get('assets')!.put(row))
         stores.get('drawings')!.clear(); restoredDrawings.forEach((row) => stores.get('drawings')!.put(row))
         stores.get('worksheets')!.clear(); restoredWorksheets.forEach((row) => stores.get('worksheets')!.put(row))
         stores.get('meta')!.put({ key: 'initialized', value: true } satisfies MetaRecord)
@@ -1802,6 +1804,9 @@ export function createBrowserApi(): FaNotesApi {
         const logical = normalizePath(noteRelativePath)
         const target = isPdfNotePath(logical) ? companionNotePath(logical, '.famd') : logical
         const stored = resolveStored(target, true)
+        // The ink link goes into the note's own file (or a PDF note's new X.famd): never beside an archive note.
+        refuseArchiveWrite(logical)
+        refuseArchiveWrite(stored)
         const previous = files.get(stored)
         // A text note that is gone is not made again; a PDF note's companion is made like the app's text save makes it.
         const linked = previous || isPdfNotePath(logical) ? noteContentLinkedToInk(previous?.content ?? '', id) : null

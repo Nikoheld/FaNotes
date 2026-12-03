@@ -8862,7 +8862,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   key={tab.path}
                   kind={hold.kind}
                   title={tab.title}
-                  canRestore={!isPdfNotePath(tab.path)}
+                  canRestore={!isPdfNotePath(tab.path) && !(hold.kind === 'archive' && /\.famd$/iu.test(tab.path))}
                   busy={externalTabs.busyPath === tab.path}
                   onRestore={() => void externalTabs.restoreTab(tab.path)}
                   onSaveAs={(name) => void externalTabs.saveTabAs(tab.path, name)}

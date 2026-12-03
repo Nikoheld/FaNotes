@@ -42,6 +42,26 @@ export function ExternalChangeBanner({ kind, title, canRestore, busy, onRestore,
           <strong>Nur lesbar im Browser</strong>
           <span>Diese Notiz liegt in einem .fanote-Archiv. Hier kannst du sie lesen, bearbeiten kannst du sie in der Desktop- oder Android-App.</span>
         </div>
+        {canRestore && !naming && (
+          <div className="external-banner__actions">
+            <button type="button" className="secondary-button" disabled={busy} onClick={() => { setName(title); setNaming(true) }}>Text als Kopie speichern …</button>
+          </div>
+        )}
+        {canRestore && naming && (
+          <form className="external-banner__actions external-banner__form" onSubmit={submit}>
+            <input
+              ref={nameRef}
+              value={name}
+              maxLength={120}
+              aria-label="Name der neuen Notiz"
+              spellCheck={false}
+              onChange={(event) => setName(event.target.value)}
+              onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); setNaming(false) } }}
+            />
+            <button type="submit" className="primary-button" disabled={busy || !name.trim()}>Speichern</button>
+            <button type="button" className="secondary-button" disabled={busy} onClick={() => setNaming(false)}>Abbrechen</button>
+          </form>
+        )}
       </section>
     )
   }
