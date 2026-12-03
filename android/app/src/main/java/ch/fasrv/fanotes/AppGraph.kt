@@ -321,7 +321,10 @@ class AppGraph(context: Context) {
      * converted it; read-only notes would leave this device unable to write at all). While a conversion is reverted,
      * archives stay read-only.
      */
-    fun fanoteWritable(): Boolean = fanoteEnabled() || runCatching { engine.state.value.info?.fanote?.usesFanote == true }.getOrDefault(false)
+    fun fanoteWritable(): Boolean = fanoteEnabled() || accountUsesFanote()
+
+    /** Whether the sync account uses `.fanote` (another device converted it). A test replaces it. */
+    internal var accountUsesFanote: () -> Boolean = { runCatching { engine.state.value.info?.fanote?.usesFanote == true }.getOrDefault(false) }
 
     /** What the conversion of this vault did last (Einstellungen → Konto & Sync). */
     val fanoteRolloutStatus = kotlinx.coroutines.flow.MutableStateFlow<ch.fasrv.fanotes.sync.FanoteRolloutStatus?>(null)
@@ -352,10 +355,17 @@ class AppGraph(context: Context) {
                         fanoteGenerator(),
                         deviceName = { deviceName().ifBlank { Build.MODEL.ifBlank { "Android tablet" } } },
                         lease = lease,
+                        // The sync learns every file the conversion removes or writes back (FANOTE-REVIEW-1 blocker 1).
+                        hooks = ch.fasrv.fanotes.sync.syncHooksFor(engine),
                     )
                 },
-                syncCycle = { engine.syncNow("fanote") },
+                syncCycle = {
+                    engine.recheckFanoteState()
+                    engine.syncNow("fanote")
+                },
                 flag = { fanoteEnabled() },
+                // A vault that ever synced waits for its account; it never converts as a local one (blocker 8).
+                hadAccount = { engine.vaultHadAccount() },
             )
             val status = try {
                 rollout.step()
@@ -394,6 +404,21 @@ class AppGraph(context: Context) {
     /** Packs every working copy with edits (leaving the app, a vault switch). Safe to call from any thread. */
     fun packFanotes() {
         runCatching { fanoteWorkspace.packAll() }
+    }
+
+    /**
+     * The background job's work (SyncWorker): `.fanote` working copies are packed first (also those a killed process
+     * left), so edits still unpacked when the app went away reach their archives even without a visible app; then one
+     * sync cycle when signed in. False when signed out.
+     */
+    suspend fun backgroundSync(): Boolean {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            recoverFanotes()
+            packFanotes()
+        }
+        if (!engine.startIfNeeded()) return false
+        engine.syncNow("background")
+        return true
     }
 
     /** Packs the working copies that are due (idle or long open); a failed pack keeps its edits for the next try. */

@@ -6641,7 +6641,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (graph.vault.exists(twin)) {
                 // A converted note: its working copy (if open in the editor) is packed first, then `note.md` changes.
                 graph.fanoteWorkspace.close(twin)
-                ch.fasrv.fanotes.vault.writeManagedNoteText(graph.vault, path, text, graph.fanoteGenerator(), isoNow(), graph.fanoteEnabled())
+                ch.fasrv.fanotes.vault.writeManagedNoteText(graph.vault, path, text, graph.fanoteGenerator(), isoNow(), graph.fanoteWritable())
                 graph.noteSaved(twin)
                 return@withContext
             }

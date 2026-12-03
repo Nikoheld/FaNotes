@@ -148,6 +148,39 @@ class FanoteTabletTest {
         assertTrue(crashes.toString(), crashes.isEmpty())
     }
 
+    /** FANOTE-REVIEW-1: with the flag off on this tablet but an account that uses `.fanote`, tasks are still saved. */
+    @Test
+    fun tasksAreSavedIntoTheArchiveWhenTheAccountUsesFanoteAndTheFlagIsOff() {
+        flag(false)
+        graph.accountUsesFanote = { true }
+        try {
+            val first = ch.fasrv.fanotes.desk.HomeworkTask("t1", "Mine", updatedAt = "2026-12-01T10:00:00Z")
+            val text = ch.fasrv.fanotes.desk.serializeHomeworkMarkdown(ch.fasrv.fanotes.desk.HomeworkDocument(listOf(first)))
+            put("Hausaufgaben.fanote", newMarkdownFanote("Hausaufgaben", text.toByteArray(), generator, "2026-12-01T08:00:00.000Z"))
+            val model = started()
+            model.loadHomework()
+            settle("tasks") { model.homework.value.tasks.size == 1 }
+            model.toggleHomework("t1")
+            fun onDisk() = ch.fasrv.fanotes.desk.parseHomeworkMarkdown(readManagedNote(DirectoryVault(graph.defaultRoot.toPath()), "Hausaufgaben.md")!!.decodeToString()).tasks
+            settle("written into the archive") { onDisk().single().done }
+            assertTrue(crashes.toString(), crashes.isEmpty())
+        } finally {
+            graph.accountUsesFanote = { false }
+        }
+    }
+
+    /** FANOTE-REVIEW-1: the background job packs working copies first, so unpacked edits reach the archive. */
+    @Test
+    fun theBackgroundJobPacksEditsLeftInWorkingCopies() {
+        flag(true)
+        put("Bio/Hinten.fanote", newMarkdownFanote("Hinten", "# Hinten\n\nalt\n".toByteArray(), generator, "2026-12-01T08:00:00.000Z"))
+        val note = graph.store.readNote("Bio/Hinten.fanote")
+        graph.store.save(note, note.document, "# Hinten\n\nim Hintergrund\n")
+        assertFalse(archiveText("Bio/Hinten.fanote").contains("im Hintergrund"))
+        kotlinx.coroutines.runBlocking { graph.backgroundSync() }
+        assertTrue(archiveText("Bio/Hinten.fanote").contains("im Hintergrund"))
+    }
+
     @Test
     fun pdfReadersGetTheDocumentOfAPdfNote() {
         val pdf = ByteArray(40_000) { (it % 97).toByte() }.also { "%PDF-1.7\n".toByteArray().copyInto(it) }

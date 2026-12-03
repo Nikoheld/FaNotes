@@ -43,12 +43,11 @@ class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWork
         val app = applicationContext as FaNotesApplication
         val engine = app.graph.engine
         return try {
-            if (!engine.startIfNeeded()) {
+            if (!app.graph.backgroundSync()) {
                 // Signed out (or the session ended): nothing to keep alive.
                 SyncWork.cancel(applicationContext)
                 return Result.success()
             }
-            engine.syncNow("background")
             // The engine arms a one-minute timer after a cycle. Without a visible app that would keep a cached
             // process busy until the system kills it, so the job stops it again; the next job (or the app) restarts it.
             if (!app.appVisible) engine.pauseAutomaticSync()
