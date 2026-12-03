@@ -63,6 +63,15 @@ try {
   assert.match(read('src/components/PdfNoteView.tsx'), /useLayoutEffect\(\(\) => \{\s*const live = document\.getElementById\(toolbarSlotId\)\s*setToolbarHost\([^\n]*\n\s*\}\)/, 'host is re-resolved on every commit')
   assert.match(read('src/components/PdfNoteView.tsx'), /Leere Seiten daneben/)
 
+  // 5b. Trimmed PDF bar: rarely used actions (page link, rotate, organize, outline) sit in its "…" menu, not on the bar.
+  const pdfView = read('src/components/PdfNoteView.tsx')
+  const pdfMore = pdfView.indexOf('label="Weitere PDF-Aktionen"')
+  assert.ok(pdfMore > 0, 'the PDF bar has a "…" menu')
+  for (const label of ['Link zu dieser Seite kopieren', 'Seite drehen', 'Seiten verwalten', 'PDF-Gliederung']) {
+    assert.ok(pdfView.indexOf(`aria-label="${label}"`, pdfMore) > pdfMore && !pdfView.slice(pdfView.indexOf("className=\"pdf-note-tools\""), pdfMore).includes(`aria-label="${label}"`), `${label} is in the "…" menu`)
+  }
+  assert.match(app, /\(noteLinkPlacing \|\| selectedNoteLinkId\) && \(\s*<div className="note-link-styles"/, 'link style shows only while placing or editing a link')
+
   // 6. Fullscreen wiring.
   for (const file of ['electron/main.cjs', 'electron/preload.cjs']) assert.match(read(file), /fanotes:window-fullscreen/, file)
   assert.match(read('electron/main.cjs'), /win\.setFullScreen\(Boolean\(on\)\)/)

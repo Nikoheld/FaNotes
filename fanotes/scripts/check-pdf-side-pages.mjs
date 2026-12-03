@@ -652,12 +652,12 @@ try {
   ok('toggle on again shows the side ink at the same spot', (await inkAlphaAt(await sidePoint(2, 0.5, 0.5))) > 0)
 
   // 6. Rotation: the side pages follow the rotated PDF pages; the ink stays page-local.
-  await page.locator('.pdf-note-toolbar button[aria-label="Seite drehen"]').click()
+  await page.locator('.pdf-note-toolbar button[aria-label="Weitere PDF-Aktionen"]').first().click(); await page.locator('.ftb-popover button[aria-label="Seite drehen"]').click()
   await page.waitForSelector('[data-pdf-side-page="3"]', { timeout: 20_000 })
   await settle(1800)
   await checkBoxes('rotated')
   for (let turn = 0; turn < 3; turn += 1) {
-    await page.locator('.pdf-note-toolbar button[aria-label="Seite drehen"]').click()
+    await page.locator('.pdf-note-toolbar button[aria-label="Weitere PDF-Aktionen"]').first().click(); await page.locator('.ftb-popover button[aria-label="Seite drehen"]').click()
     await settle(1400)
   }
   await page.waitForSelector('[data-pdf-side-page="3"]', { timeout: 20_000 })
