@@ -95,4 +95,50 @@ class ShapeSnapTest {
         assertTrue(!restarted.showHint)
         assertEquals(440L, restarted.waitMs)
     }
+
+    private fun tiltedLine(degrees: Double) = (0 until 40).map { index ->
+        val t = index / 39.0
+        val rad = Math.toRadians(degrees)
+        StrokePoint((200 + cos(rad) * 400 * t) / 1000.0, (500 - sin(rad) * 400 * t) / 800.0, index.toDouble(), 0.5, 0.0, 0.0, "pen")
+    }
+
+    private fun angleOf(snap: ShapeSnap): Double {
+        val a = snap.points.first()
+        val b = snap.points.last()
+        return Math.toDegrees(kotlin.math.atan2(-(b.y - a.y) * 800.0, (b.x - a.x) * 1000.0))
+    }
+
+    @Test
+    fun aSlantedLineOnlyGoesFlatWhenReallyCloseToTheAxis() {
+        for (sensitivity in listOf(0, 50, 100)) {
+            for (degrees in listOf(6.0, 10.0, 15.0)) {
+                val snapped = snapStrokeToShape(tiltedLine(degrees), 1000.0, 800.0, sensitivity)
+                assertEquals("line", snapped?.kind, "$degrees° at $sensitivity")
+                assertTrue(kotlin.math.abs(angleOf(snapped!!) - degrees) < 0.5, "$degrees° keeps its slant at $sensitivity")
+            }
+            val flat = snapStrokeToShape(tiltedLine(1.5), 1000.0, 800.0, sensitivity)
+            assertTrue(kotlin.math.abs(angleOf(flat!!)) < 1e-6, "1.5° goes flat at $sensitivity")
+        }
+    }
+
+    @Test
+    fun aRoughRectangleSnapsAtMaxSensitivity() {
+        // Sides bow outward by about 7 % of their length and the pen stops a little past the start.
+        val corners = listOf(260.0 to 300.0, 640.0 to 300.0, 640.0 to 520.0, 260.0 to 520.0, 260.0 to 300.0)
+        val points = ArrayList<StrokePoint>()
+        for (side in 1 until corners.size) {
+            val (ax, ay) = corners[side - 1]
+            val (bx, by) = corners[side]
+            val length = kotlin.math.hypot(bx - ax, by - ay)
+            val nx = -(by - ay) / length
+            val ny = (bx - ax) / length
+            for (step in (if (side == 1) 0 else 1)..40) {
+                val t = step / 40.0
+                val off = length * 0.07 * sin(Math.PI * t) * (if (side % 2 == 0) 1 else -1)
+                points += StrokePoint((ax + (bx - ax) * t + nx * off) / 1000.0, (ay + (by - ay) * t + ny * off) / 800.0, points.size.toDouble(), 0.5, 0.0, 0.0, "pen")
+            }
+        }
+        points += StrokePoint(272.0 / 1000.0, 296.0 / 800.0, points.size.toDouble(), 0.5, 0.0, 0.0, "pen")
+        assertEquals("rectangle", snapStrokeToShape(points, 1000.0, 800.0, 100)?.kind)
+    }
 }
