@@ -721,6 +721,32 @@ export const distanceToDrawingEdgeMm = (
   return Math.min(...lines.map((line) => pointToLocalLineMm(local.x, local.y, line)))
 }
 
+/** Ink within this distance of a ruler or set square edge counts as drawn along it. */
+export const ALONG_EDGE_MM = 3
+
+/**
+ * True when most of a stroke runs along a ruler or set square edge. Such a line is already exact and is the user's construction:
+ * shape recognition must leave it alone, also with the magnet switched off.
+ */
+export const strokeRunsAlongDraftingTool = (
+  points: ReadonlyArray<{ x: number; y: number }>,
+  tools: ReadonlyArray<DraftingToolState>,
+  sourceWidth: number,
+  sourceHeight: number,
+  toleranceMm = ALONG_EDGE_MM,
+  share = 0.5,
+) => {
+  const guides = tools.filter((tool) => tool.kind !== 'compass')
+  if (!guides.length || !points.length) return false
+  let near = 0
+  for (const point of points) {
+    if (guides.some((tool) => distanceToDrawingEdgeMm(tool.kind, tool.pose, point.x, point.y, sourceWidth, sourceHeight) <= toleranceMm)) {
+      near += 1
+    }
+  }
+  return near / points.length >= share
+}
+
 /**
  * A pen landing on the tool body this close to a drawing edge is meant to draw
  * along it, not to move the tool; further inside, the body is a handle.
