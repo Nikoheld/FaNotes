@@ -11466,24 +11466,26 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 <span style={{ background: stripColor }} />
               </label>
             </div>
-            <label className="lw-draw-range">
-              <span>{activeArtSymbol ? 'Größe' : 'Breite'}</span>
-              <input
-                type="range"
-                aria-label={activeArtSymbol ? 'Piktogrammgröße' : 'Breite'}
-                min={activeArtSymbol ? 20 : 0.75}
-                max={activeArtSymbol ? 180 : 42}
-                step={activeArtSymbol ? 2 : 0.25}
-                value={activeArtSymbol ? artSymbolSize : artWidth}
-                onChange={(event) => activeArtSymbol ? setArtSymbolSize(Number(event.target.value)) : setArtWidth(Number(event.target.value))}
-              />
-              <output>{activeArtSymbol ? artSymbolSize : artWidth.toFixed(artWidth % 1 ? 1 : 0)} px</output>
-            </label>
-            <label className="lw-draw-range">
-              <span>Deckkraft</span>
-              <input aria-label="Deckkraft" type="range" min="12" max="100" step="1" value={Math.round(artOpacity * 100)} onChange={(event) => setArtOpacity(Number(event.target.value) / 100)} />
-              <output>{Math.round(artOpacity * 100)}%</output>
-            </label>
+            {sizeChip(
+              activeArtSymbol ? 'Größe' : 'Breite',
+              activeArtSymbol ? 'Piktogrammgröße' : 'Pinselbreite und Deckkraft',
+              activeArtSymbol ? artSymbolSize : artWidth,
+              activeArtSymbol ? 20 : 0.75, activeArtSymbol ? 180 : 42, activeArtSymbol ? 2 : 0.25,
+              (value) => activeArtSymbol ? setArtSymbolSize(value) : setArtWidth(value),
+              activeArtSymbol ? String(artSymbolSize) : artWidth.toFixed(artWidth % 1 ? 1 : 0),
+              Math.max(3, Math.min(12, activeArtSymbol ? artSymbolSize / 15 : artWidth / 3)),
+              {
+                palette: (
+                  <div className="lw-size-palette" role="group" aria-label="Deckkraft">
+                    <span className="ftb-label">Deckkraft</span>
+                    <label className="lw-size-slider">
+                      <input aria-label="Deckkraft" type="range" min="12" max="100" step="1" value={Math.round(artOpacity * 100)} onChange={(event) => setArtOpacity(Number(event.target.value) / 100)} />
+                      <output>{Math.round(artOpacity * 100)}%</output>
+                    </label>
+                  </div>
+                ),
+              },
+            )}
             {brushHasKeepColor(artBrush) && <button
               type="button"
               className={`lw-draw-icon${markerKeepColor ? ' is-active' : ''}`}
