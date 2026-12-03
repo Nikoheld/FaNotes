@@ -75,6 +75,93 @@ class FanoteMigrationTest {
         }
     }
 
+    // --- FANOTE-REVIEW-1 ------------------------------------------------------------------------------------------
+
+    private class Recorder(val root: Path) : MigrationSyncHooks {
+        val removed = ArrayList<Pair<String, String>>()
+        val archives = ArrayList<String>()
+        val restored = ArrayList<String>()
+        val presentWhenTold = ArrayList<Boolean>()
+        override fun legacyRemoved(legacy: String, archive: String) {
+            removed += legacy to archive
+            presentWhenTold += Files.exists(root.resolve(legacy)) && Files.exists(root.resolve(archive))
+        }
+        override fun archiveRemoved(archive: String) { archives += archive }
+        override fun legacyRestored(legacy: String) { restored += legacy }
+    }
+
+    private fun migration(root: Path, hooks: MigrationSyncHooks, excluded: List<String> = emptyList()) =
+        FanoteMigration(DirectoryVault(root), Files.createTempDirectory("fanote-work").toFile(), FanoteTestVault.generator, deviceName = { "Test" }, now = { 1_765_000_000_000L }, hooks = hooks, excludedRoots = { excluded })
+
+    /** Blocker 1: the sync learns every legacy file the conversion removes (and every one its undo writes back). */
+    @Test
+    fun theSyncIsToldOfEveryRemovedAndRestoredFile() {
+        val root = FanoteTestVault.build()
+        val before = FanoteTestVault.snapshot(root)
+        val hooks = Recorder(root)
+        assertTrue(migration(root, hooks).run().finished)
+        val after = FanoteTestVault.snapshot(root)
+        val gone = before.keys.filter { it !in after }.toSet()
+        assertEquals(gone, hooks.removed.map { it.first }.toSet())
+        assertTrue(hooks.presentWhenTold.all { it }, "told before the file goes, with its archive written")
+        assertEquals("Bio/Zelle.fanote", hooks.removed.first { it.first == "Bio/Zelle.md" }.second)
+        migration(root, hooks).revert()
+        assertEquals(gone, hooks.restored.toSet())
+        assertTrue("Bio/Zelle.fanote" in hooks.archives)
+    }
+
+    /** Medium: a worksheet picture two notes show ends up in both archives and stays in the vault. */
+    @Test
+    fun aWorksheetShownByTwoNotesIsInBothArchives() {
+        val root = FanoteTestVault.build()
+        Files.writeString(root.resolve("Bio/Zweites Blatt.md"), "# Zweites\n\n<!-- fanotes-worksheet:${FanoteTestVault.WORKSHEET_ID} -->\n")
+        assertTrue(migration(root).run().finished)
+        for (note in listOf("Bio/Blatt.fanote", "Bio/Zweites Blatt.fanote")) {
+            val archive = openFanote(Files.readAllBytes(root.resolve(note)))
+            assertTrue("pictures/${FanoteTestVault.WORKSHEET_ID}.png" in archive.names, "$note: ${archive.names}")
+        }
+        assertTrue(Files.exists(root.resolve(".fanotes/worksheets/${FanoteTestVault.WORKSHEET_ID}.png")))
+    }
+
+    /** Medium: undoing a conversion whose backup is gone writes the note back from its archive and keeps the archive. */
+    @Test
+    fun undoWithoutTheBackupNeverJustDeletesTheArchive() {
+        val root = FanoteTestVault.build()
+        val before = FanoteTestVault.snapshot(root)
+        val conversion = migration(root)
+        assertTrue(conversion.run().finished)
+        val journal = conversion.readJournal()!!
+        root.resolve("$FANOTE_LEGACY_BACKUP_DIR/${journal.id}").toFile().walkTopDown().filter { it.isFile && it.name != "fanote-migration.json" }.forEach { it.delete() }
+        val report = migration(root).revert()
+        assertEquals(emptyList(), report.failed)
+        val after = FanoteTestVault.snapshot(root)
+        assertContentEquals(before.getValue("Chemie/Säuren.md"), after["Chemie/Säuren.md"])
+        assertContentEquals(before.getValue("Bio/Zelle.famd"), after["Bio/Zelle.famd"])
+        assertTrue(after.keys.any { it.startsWith("$FANOTE_LEGACY_BACKUP_DIR/${journal.id}/") && it.endsWith("Chemie/Säuren.fanote") }, "the archive is kept")
+    }
+
+    /** Lead decision: shares stay legacy in v1, both the desktop's inbox and roots the app names. */
+    @Test
+    fun sharedNotesAreNeverConverted() {
+        val root = manyShared()
+        val report = migration(root, object : MigrationSyncHooks {}, excluded = listOf("Geteilt/Klasse")).run()
+        assertTrue(report.finished)
+        assertTrue(Files.exists(root.resolve("$SHARED_INBOX_FOLDER/Lea/Notiz.md")))
+        assertTrue(Files.exists(root.resolve("Geteilt/Klasse/Plan.md")))
+        assertTrue(Files.exists(root.resolve("Eigen.fanote")))
+        assertFalse(isMigrationCandidate("$SHARED_INBOX_FOLDER/Lea/Notiz.md"))
+    }
+
+    private fun manyShared(): Path {
+        val root = Files.createTempDirectory("shared")
+        Files.createDirectories(root.resolve("$SHARED_INBOX_FOLDER/Lea"))
+        Files.writeString(root.resolve("$SHARED_INBOX_FOLDER/Lea/Notiz.md"), "# Von Lea\n")
+        Files.createDirectories(root.resolve("Geteilt/Klasse"))
+        Files.writeString(root.resolve("Geteilt/Klasse/Plan.md"), "# Plan\n")
+        Files.writeString(root.resolve("Eigen.md"), "# Eigen\n")
+        return root
+    }
+
     @Test
     fun convertBackGivesTheOriginalFilesByteForByte() {
         val root = FanoteTestVault.build()

@@ -47,6 +47,9 @@ const val LARGE_FANOTE_BYTES = 32L * 1024 * 1024
 /** The message for a `.fanote` that a newer FaNotes wrote (minReaderVersion) and that has no preview to show. */
 const val FANOTE_NEEDS_UPDATE_MESSAGE = "Diese Notiz wurde mit einer neueren FaNotes-Version erstellt. Bitte aktualisiere FaNotes, um sie zu öffnen."
 
+/** A save into a working copy that was packed and closed meanwhile: the editor saves again into a fresh one. */
+const val FANOTE_SESSION_CLOSED_MESSAGE = "Die Notiz wurde inzwischen gespeichert und neu geöffnet. Bitte noch einmal speichern."
+
 /** The message for an edit of a `.fanote` while writing the new format is switched off. */
 const val FANOTE_READ_ONLY_MESSAGE = "Notizen im neuen Format (.fanote) lassen sich erst bearbeiten, wenn unter Einstellungen → Konto & Sync „Neues Notizformat“ eingeschaltet ist."
 
@@ -126,8 +129,15 @@ class FanoteSession internal constructor(
     val treeRoot: File get() = File(dir, "tree")
     internal val treeVault = DirectoryVault(treeRoot.toPath())
 
+    /** Set when the working copy was packed and removed: a late write must not land in a folder nobody packs. */
+    @Volatile
+    internal var closed = false
+
+    /** Counts the edits reported for this working copy; a pack tells an edit made while it ran by it. */
+    internal val edits = java.util.concurrent.atomic.AtomicLong()
+
     /** The working copy as a vault: history snapshots go to the real vault (keyed by the legacy path), the rest stays here. */
-    val treeIo: VaultIo = SessionTreeIo(treeVault, vault)
+    val treeIo: VaultIo = SessionTreeIo(treeVault, vault) { if (closed) throw IllegalStateException(FANOTE_SESSION_CLOSED_MESSAGE) }
     val kind: FanoteKind get() = FanoteKind.of(meta.kind) ?: FanoteKind.PDF
     val readOnly: Boolean get() = meta.readOnly
 
@@ -151,12 +161,12 @@ class FanoteSession internal constructor(
 private fun folderOf(path: String) = path.substringBeforeLast('/', "")
 
 /** The working copy's vault: `.fanotes/history/` goes to the real vault so snapshots outlive the session. */
-private class SessionTreeIo(private val tree: DirectoryVault, private val vault: VaultIo) : VaultIo by tree {
+private class SessionTreeIo(private val tree: DirectoryVault, private val vault: VaultIo, private val open: () -> Unit) : VaultIo by tree {
     private fun history(path: String) = normalize(path).startsWith(".fanotes/history/")
     override fun read(path: String) = if (history(path)) vault.read(path) else tree.read(path)
-    override fun write(path: String, bytes: ByteArray) = if (history(path)) vault.write(path, bytes) else tree.write(path, bytes)
-    override fun delete(path: String) = if (history(path)) vault.delete(path) else tree.delete(path)
-    override fun move(from: String, to: String) = if (history(from)) vault.move(from, to) else tree.move(from, to)
+    override fun write(path: String, bytes: ByteArray) = if (history(path)) vault.write(path, bytes) else { open(); tree.write(path, bytes) }
+    override fun delete(path: String) = if (history(path)) vault.delete(path) else { open(); tree.delete(path) }
+    override fun move(from: String, to: String) = if (history(from)) vault.move(from, to) else { open(); tree.move(from, to) }
     override fun exists(path: String) = if (history(path)) vault.exists(path) else tree.exists(path)
     override fun mtime(path: String) = if (history(path)) vault.mtime(path) else tree.mtime(path)
     override fun size(path: String) = if (history(path)) vault.size(path) else tree.size(path)
@@ -282,10 +292,13 @@ class FanoteWorkspace(
         val normalized = normalize(path)
         synchronized(lockOf(normalized)) {
             sessions[normalized]?.let { existing ->
-                if (!existing.dirty && archiveChanged(existing)) {
-                    return reopen(existing)
-                }
-                return existing
+                if (!archiveChanged(existing)) return existing
+                // The note changed elsewhere (sync). A working copy without edits starts again from it; one with edits
+                // (by its flag or, should a flag have been lost, by its content) is merged or kept as a copy first.
+                if (!existing.dirty && !hasChangesLocked(existing)) return reopen(existing)
+                packLocked(existing, force = true)
+                sessions[normalized]?.let { if (!it.dirty && !hasChangesLocked(it)) return reopen(it) else return it }
+                return unpack(normalized)
             }
             val dir = sessionDir(normalized)
             val metaFile = File(dir, "session.json")
@@ -293,10 +306,12 @@ class FanoteWorkspace(
                 val restored = runCatching { attach(normalized, dir, SessionMeta.parse(metaFile.readText())) }.getOrNull()
                 if (restored != null && restored.meta.path == normalized) {
                     if (!archiveChanged(restored)) return restored
-                    if (!restored.dirty) return reopen(restored)
-                    // Dirty and the archive moved on: merge or keep both (7.5), then start from the result.
+                    if (!restored.dirty && !hasChangesLocked(restored)) return reopen(restored)
+                    // Edits and the archive moved on: merge or keep both (7.5), then start from the result.
                     packLocked(restored, force = true)
                     sessions[normalized]?.let { return it }
+                } else if (restored != null) {
+                    sessions.remove(normalized)
                 }
             }
             return unpack(normalized)
@@ -309,12 +324,29 @@ class FanoteWorkspace(
         return session
     }
 
+    /**
+     * Runs [block] with the working copy of [path] while no pack, merge or close can run on it: a save goes into
+     * the copy the next pack reads, never into one a pack is just replacing.
+     */
+    fun <T> editing(path: String, block: (FanoteSession) -> T): T {
+        val normalized = normalize(path)
+        synchronized(lockOf(normalized)) {
+            return block(open(normalized))
+        }
+    }
+
+    /** Runs [block] under the lock of [path] (with the session open now, if any). */
+    internal fun <T> locked(path: String, block: () -> T): T = synchronized(lockOf(normalize(path))) { block() }
+
     /** The working copy was saved: mark it dirty (the pack happens at the next safe point). */
     private fun edited(session: FanoteSession) {
         if (session.readOnly || !writable) return
-        val now = options.now()
-        session.meta = session.meta.copy(dirty = true, lastEditAt = now)
-        writeMeta(session)
+        session.edits.incrementAndGet()
+        synchronized(session) {
+            val now = options.now()
+            session.meta = session.meta.copy(dirty = true, lastEditAt = now)
+            if (!session.closed) writeMeta(session)
+        }
     }
 
     /** True when the note's file is not the archive the session was opened from (size, time, then content). */
@@ -339,8 +371,24 @@ class FanoteWorkspace(
     }
 
     private fun discard(session: FanoteSession) {
+        session.closed = true
         sessions.remove(session.path)
         session.dir.deleteRecursively()
+    }
+
+    /**
+     * A working-copy folder that is about to be replaced but still holds a session.json (a session that could not be
+     * read, or of another path) is moved aside, never deleted: recovery looks at it again at the next start.
+     */
+    private fun setAside(dir: File) {
+        if (!dir.exists()) return
+        if (!File(dir, "session.json").exists() && !File(dir, "tree").exists()) {
+            dir.deleteRecursively()
+            return
+        }
+        val aside = File(root, "${dir.name}-kept-${options.now()}-${java.util.UUID.randomUUID().toString().take(8)}")
+        if (!dir.renameTo(aside)) throw java.io.IOException("The working copy ${dir.name} could not be moved aside")
+        options.onProblem(dir.name, IllegalStateException("A working copy that could not be reopened was kept as ${aside.name}"))
     }
 
     private fun writeMeta(session: FanoteSession) {
@@ -370,7 +418,7 @@ class FanoteWorkspace(
     /** Extracts [path] into a fresh session (streamed entry by entry; CRC checked; nothing held in memory). */
     private fun unpack(path: String): FanoteSession {
         val dir = sessionDir(path)
-        dir.deleteRecursively()
+        setAside(dir)
         val tree = File(dir, "tree")
         val extra = File(dir, "extra")
         tree.mkdirs()
@@ -521,15 +569,21 @@ class FanoteWorkspace(
     private fun packLocked(session: FanoteSession, force: Boolean): FanotePackResult {
         if (session.readOnly) return FanotePackResult.ReadOnly
         if (!force && !session.dirty) return FanotePackResult.Clean
-        if (writable) runCatching { importReferencedWorksheets(session) }
+        // Edits made while writing was allowed are still packed after the flag went off: they must not stay stuck in
+        // the working copy. Nothing new can be edited without the flag (the store refuses the save).
+        val mayWrite = writable || session.dirty
+        if (mayWrite) runCatching { importReferencedWorksheets(session) }
+        val editsBefore = session.edits.get()
         val (localHashes, stamps) = stampTree(session)
         session.meta = session.meta.copy(stamps = stamps)
         if (localHashes == session.meta.baseHashes) {
-            session.meta = session.meta.copy(dirty = false)
-            writeMeta(session)
+            synchronized(session) {
+                session.meta = session.meta.copy(dirty = session.edits.get() != editsBefore)
+                writeMeta(session)
+            }
             return FanotePackResult.Clean
         }
-        if (!writable) return FanotePackResult.ReadOnly
+        if (!mayWrite) return FanotePackResult.ReadOnly
         checkTreeIntegrity(session)
         val files = treeEntries(session)
         val result = if (!archiveChanged(session)) {
@@ -547,18 +601,25 @@ class FanoteWorkspace(
         }
         when (result) {
             is FanotePackResult.Written -> {
-                val (afterHashes, afterStamps) = stampTree(session)
-                session.meta = session.meta.copy(
-                    archiveSha256 = io.openInput(session.path)?.use { streamSha256(it).first },
-                    archiveSize = io.size(session.path),
-                    archiveMtime = io.mtime(session.path),
-                    baseHashes = afterHashes,
-                    baseContentHash = fanoteContentHash(afterHashes.mapValues { FanoteEntryRecord(it.value, files[it.key]?.length() ?: 0L) }),
-                    dirty = false,
-                    lastPackAt = options.now(),
-                    stamps = afterStamps,
-                )
-                writeMeta(session)
+                // The new base is what was written (the hashes read before the write), never a re-read of the folder:
+                // an edit that landed while the archive was written stays an edit (dirty) and goes into the next pack.
+                val sizes = stamps.mapValues { it.value.substringBefore(':').toLongOrNull() ?: 0L }
+                val writtenHash = fanoteContentHash(localHashes.mapValues { FanoteEntryRecord(it.value, sizes[it.key] ?: 0L) })
+                val after = stampTree(session)
+                synchronized(session) {
+                    val changedMeanwhile = after.first != localHashes || session.edits.get() != editsBefore || writtenHash != result.contentHash
+                    session.meta = session.meta.copy(
+                        archiveSha256 = io.openInput(session.path)?.use { streamSha256(it).first },
+                        archiveSize = io.size(session.path),
+                        archiveMtime = io.mtime(session.path),
+                        baseHashes = localHashes,
+                        baseContentHash = writtenHash,
+                        dirty = changedMeanwhile,
+                        lastPackAt = options.now(),
+                        stamps = after.second,
+                    )
+                    writeMeta(session)
+                }
                 options.onPacked(session.path)
             }
             else -> {}
@@ -694,7 +755,22 @@ class FanoteWorkspace(
 
     private fun mergeWithArchive(session: FanoteSession, files: Map<String, File>, local: Map<String, String>): FanotePackResult {
         val base = session.meta.baseHashes
-        openArchive(session.path).use { remoteArchive ->
+        val opened = try {
+            openArchive(session.path)
+        } catch (error: Exception) {
+            // The note's file cannot be read any more (damaged, or not an archive): the edits are kept beside it as a
+            // conflict copy, never left stuck in the working copy.
+            options.onProblem(session.path, error)
+            null
+        }
+        if (opened == null) {
+            val copy = freeConflictCopy(session.path)
+            writeArchive(session, copy, files.mapValues { streamOf(it.value) }, local, useCurrentPreview = false)
+            options.onPacked(copy)
+            discard(session)
+            return FanotePackResult.Conflict(copy)
+        }
+        opened.use { remoteArchive ->
             val remote = LinkedHashMap<String, String>()
             val readable = runCatching {
                 for (name in remoteArchive.names) if (name != ENTRY_PREVIEW_PDF) remote[name] = remoteArchive.sha256Of(name)
@@ -820,7 +896,7 @@ class FanoteWorkspace(
         synchronized(lockOf(normalized)) {
             val session = sessions[normalized] ?: return FanotePackResult.Clean
             val result = packLocked(session, force = true)
-            sessions[normalized]?.let { if (!it.dirty) discard(it) }
+            sessions[normalized]?.let { if (!it.dirty && !hasChangesLocked(it)) discard(it) }
             return result
         }
     }

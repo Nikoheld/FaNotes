@@ -24,21 +24,24 @@ class FanoteOverlayIo(val base: VaultIo, private val workspace: () -> FanoteWork
         return Target(session, session.treeIo, pdfSidePagesPath(session.pdfTreePath))
     }
 
-    /** A worksheet or ink record that only an open working copy holds. */
-    private fun sessionFileTarget(path: String): Target? {
-        if (!path.startsWith(WORKSHEETS_DIR) && !path.startsWith(INK_ASSETS_DIR)) return null
-        val workspace = workspace() ?: return null
-        if (base.exists(path)) return null
-        for (open in workspace.openPaths()) {
-            val session = workspace.sessionIfOpen(open) ?: continue
-            if (session.treeIo.exists(path)) return Target(session, session.treeIo, path)
+    /**
+     * Worksheet or ink records an open working copy holds. The working copy wins over a vault file of the same name:
+     * a pack copies the pictures a note shows into its working copy and leaves the vault file for other notes, so
+     * after that the note's text boxes and highlights must be read from and saved into the working copy, or they
+     * would never reach the archive.
+     */
+    private fun sessionFileTargets(path: String): List<Target> {
+        if (!path.startsWith(WORKSHEETS_DIR) && !path.startsWith(INK_ASSETS_DIR)) return emptyList()
+        val workspace = workspace() ?: return emptyList()
+        return workspace.openPaths().sorted().mapNotNull { open ->
+            val session = workspace.sessionIfOpen(open) ?: return@mapNotNull null
+            if (session.treeIo.exists(path)) Target(session, session.treeIo, path) else null
         }
-        return null
     }
 
     private fun target(path: String, open: Boolean = false): Target? {
         val normalized = normalize(path)
-        return sidePagesTarget(normalized, open) ?: sessionFileTarget(normalized)
+        return sidePagesTarget(normalized, open) ?: sessionFileTargets(normalized).firstOrNull()
     }
 
     /** The file of [path] inside an open working copy (a picture a viewer loads by file), or null when it is a vault file. */
@@ -53,21 +56,36 @@ class FanoteOverlayIo(val base: VaultIo, private val workspace: () -> FanoteWork
     override fun openInput(path: String): java.io.InputStream? = target(path, open = true)?.let { it.io.openInput(it.path) } ?: base.openInput(path)
     override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = base.openSource(path)
 
+    /** Writes into the working copy of [target]'s note under its lock (never into one a pack is replacing). */
+    private fun writeInto(workspace: FanoteWorkspace, target: Target, change: (VaultIo, String) -> Unit) {
+        val notePath = target.session!!.path
+        workspace.locked(notePath) {
+            val live = workspace.sessionIfOpen(notePath)?.takeIf { !it.closed } ?: workspace.open(notePath)
+            if (live.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
+            change(live.treeIo, target.path)
+            workspace.markEdited(live)
+        }
+    }
+
     override fun write(path: String, bytes: ByteArray) {
-        val target = target(path, open = true)
-        if (target?.session == null) return base.write(path, bytes)
+        val normalized = normalize(path)
         val workspace = workspace() ?: return base.write(path, bytes)
-        if (target.session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
-        target.io.write(target.path, bytes)
-        workspace.markEdited(target.session)
+        sidePagesTarget(normalized, open = true)?.let { side -> return writeInto(workspace, side) { io, at -> io.write(at, bytes) } }
+        val targets = sessionFileTargets(normalized)
+        if (targets.isEmpty()) return base.write(path, bytes)
+        if (targets.any { it.session!!.readOnly } || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
+        // Every open note that shows this picture gets the change; the vault copy (other, legacy notes) too.
+        for (target in targets) writeInto(workspace, target) { io, at -> io.write(at, bytes) }
+        if (base.exists(normalized)) base.write(path, bytes)
     }
 
     override fun delete(path: String) {
-        val target = target(path)
-        if (target?.session == null) return base.delete(path)
+        val normalized = normalize(path)
         val workspace = workspace() ?: return base.delete(path)
-        if (target.session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
-        target.io.delete(target.path)
-        workspace.markEdited(target.session)
+        sidePagesTarget(normalized, open = false)?.let { side -> return writeInto(workspace, side) { io, at -> io.delete(at) } }
+        // A vault file goes as before; a record only working copies hold goes from the first one (as before).
+        if (base.exists(normalized)) return base.delete(path)
+        val target = sessionFileTargets(normalized).firstOrNull() ?: return base.delete(path)
+        writeInto(workspace, target) { io, at -> io.delete(at) }
     }
 }
