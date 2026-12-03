@@ -304,7 +304,7 @@ export type AppSettings = {
 export type UpdateStatus = 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'downloaded' | 'installing' | 'error'
 
 export type UpdateBlock = {
-  kind: 'redirect' | 'http-filter' | 'captive-portal' | 'tls-intercept' | 'dns' | 'dns-hijack' | 'connection' | 'timeout' | 'offline' | 'http' | 'unknown'
+  kind: 'redirect' | 'http-filter' | 'rate-limit' | 'captive-portal' | 'tls-intercept' | 'dns' | 'dns-hijack' | 'connection' | 'timeout' | 'offline' | 'http' | 'unknown'
   summary: string
   host: string
   status: number | null
