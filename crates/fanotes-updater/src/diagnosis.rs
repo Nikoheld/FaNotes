@@ -29,7 +29,7 @@ impl Phase {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnosis {
-    /// `redirect`, `http-filter`, `captive-portal`, `http`, `tls-intercept`,
+    /// `redirect`, `http-filter`, `rate-limit`, `captive-portal`, `http`, `tls-intercept`,
     /// `dns-hijack`, `dns`, `connection`, `timeout` or `unknown`.
     pub kind: &'static str,
     pub summary: String,
@@ -51,6 +51,8 @@ pub struct ResponseMeta {
     pub status: u16,
     pub location: Option<String>,
     pub content_type: Option<String>,
+    pub rate_limit_remaining: Option<String>,
+    pub retry_after: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +203,34 @@ pub fn safe_error_message(error: Option<&UpdateError>) -> String {
     js_slice(&message.replace(GITHUB_API_RELEASES, "Update-Server"), 900)
 }
 
+const EXPECTED_UPDATE_HOSTS: [&str; 4] = [
+    "fanotes.fasrv.ch",
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+];
+
+/// `isGithubRateLimit`: 403/429 from github.com or api.github.com with an exhausted quota.
+fn is_github_rate_limit(host: &str, status: u16, input: &DiagnoseInput<'_>) -> bool {
+    if !matches!(host, "github.com" | "api.github.com") || !matches!(status, 403 | 429) {
+        return false;
+    }
+    let present = |v: &Option<String>| js_trim(v.as_deref().unwrap_or("")).to_owned();
+    if status == 429 {
+        return true;
+    }
+    if let Some(meta) = input.response {
+        if present(&meta.rate_limit_remaining) == "0" || !present(&meta.retry_after).is_empty() {
+            return true;
+        }
+    }
+    let body: String = input.body_text.chars().take(2048).collect();
+    let body = body.to_lowercase();
+    body.contains("rate limit")
+        || body.contains("abuse detection")
+        || body.contains("secondary rate")
+}
+
 pub fn diagnose_update_failure(input: &DiagnoseInput<'_>) -> Diagnosis {
     let host = host_of(input.url).unwrap_or_else(|| "fanotes.fasrv.ch".to_owned());
     let status = input.response.map(|r| r.status).filter(|s| *s > 0);
@@ -261,12 +291,33 @@ pub fn diagnose_update_failure(input: &DiagnoseInput<'_>) -> Diagnosis {
                 "{phase_label} von {host} verlangt eine Proxy-Anmeldung (HTTP {s}). Das Schulnetz lässt den Download erst nach der Anmeldung am Proxy durch."
             );
         }
+        Some(s @ (403 | 429)) if is_github_rate_limit(&host, s, input) => {
+            kind = "rate-limit";
+            summary = format!("HTTP {s} (GitHub-Limit)");
+            message = "GitHub hat zu viele Anfragen gemeldet. FaNotes versucht es später erneut."
+                .to_owned();
+        }
         Some(s @ (403 | 451 | 406)) => {
-            kind = "http-filter";
-            summary = format!("HTTP {s} (Inhaltsfilter)");
+            // Only blame a filter when the answer looks like one (HTML page, title, 451 or a host
+            // that is not an update host); a bare 403 from a known host is a plain rejection.
+            let evidence = s == 451
+                || page_title.is_some()
+                || html
+                || !EXPECTED_UPDATE_HOSTS.contains(&host.as_str());
+            kind = if evidence { "http-filter" } else { "http" };
+            summary = if evidence {
+                format!("HTTP {s} (Inhaltsfilter)")
+            } else {
+                format!("HTTP {s}")
+            };
             message = format!(
-                "{phase_label} von {host} wurde mit HTTP {s} abgewiesen{}. Ein Schul- oder Netzfilter blockiert fanotes.fasrv.ch.",
+                "{phase_label} von {host} wurde mit HTTP {s} abgewiesen{}.{}",
                 title_part(" („"),
+                if evidence {
+                    format!(" Ein Schul- oder Netzfilter blockiert {host}.")
+                } else {
+                    String::new()
+                },
             );
         }
         Some(s) if s != 200 && s != 206 => {
@@ -390,6 +441,7 @@ mod tests {
             status: 302,
             location: Some("http://login.schule.local/start".into()),
             content_type: Some("text/html".into()),
+            ..ResponseMeta::default()
         };
         let body = "<html><title>WLAN-Anmeldung</title></html>";
         let d = diagnose_update_failure(&DiagnoseInput {

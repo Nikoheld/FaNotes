@@ -70,6 +70,8 @@ impl Response {
             status: self.status,
             location: self.header("location").map(str::to_owned),
             content_type: self.header("content-type").map(str::to_owned),
+            rate_limit_remaining: self.header("x-ratelimit-remaining").map(str::to_owned),
+            retry_after: self.header("retry-after").map(str::to_owned),
         }
     }
 }
