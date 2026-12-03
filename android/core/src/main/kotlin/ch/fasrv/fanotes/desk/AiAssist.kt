@@ -195,9 +195,7 @@ fun aiActionText(action: String, instruction: String): String = when (action) {
 
 /** Drop a leading think block and one outer markdown fence. */
 fun unwrapAiMarkdown(value: String): String {
-    var output = value.trim()
-    val think = Regex("""(?i)^<think>[\s\S]*?</think>\s*""").find(output)
-    if (think != null) output = output.removeRange(think.range).trim()
+    var output = stripReasoning(value)
     val fence = Regex("""^```(?:markdown|md)?\s*\n([\s\S]*?)\n```$""", RegexOption.IGNORE_CASE).find(output)
     if (fence != null) output = fence.groupValues[1]
     if (output.isEmpty() || output.length > 4 * 1024 * 1024) {
@@ -212,8 +210,10 @@ fun localAiOrigin(raw: String, provider: String): String {
         "ollama" -> "Ollama"
         else -> "OpenCode"
     }
-    val trimmed = raw.trim()
+    var trimmed = raw.trim()
     if (trimmed.length > 2048) throw IllegalArgumentException("Die $label-Adresse ist ungültig.")
+    // `192.168.1.5:1234` as typed on a tablet: the scheme is optional.
+    if (trimmed.isNotEmpty() && !trimmed.contains("://")) trimmed = "http://$trimmed"
     val uri = try {
         URI(trimmed)
     } catch (_: Exception) {
@@ -312,7 +312,7 @@ fun prepareAiJob(
 
 private fun limitedInstruction(value: String): String = value.trim().take(12_000)
 
-fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
+fun aiTransformCall(job: AiJob, apiKey: String, username: String, stream: Boolean = false): AiCall {
     val headers = authHeaders(job.provider, apiKey, username)
     return when (job.provider) {
         "ollama" -> AiCall(
@@ -324,7 +324,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
                     jsonObject("role" to jsonString("system"), "content" to jsonString(AI_SYSTEM_PROMPT)),
                     jsonObject("role" to jsonString("user"), "content" to jsonString(job.prompt)),
                 ),
-                "stream" to jsonBool(false),
+                "stream" to jsonBool(stream),
                 "think" to jsonBool(false),
                 "options" to jsonObject("temperature" to jsonNumber(job.temperature)),
             ).stringify(),
@@ -338,10 +338,15 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
                 "input" to jsonString(job.prompt),
                 "max_output_tokens" to jsonNumber(job.maxTokens.toDouble()),
                 "store" to jsonBool(false),
+                "stream" to jsonBool(stream),
             ).stringify(),
         )
         "gemini" -> AiCall(
-            "https://generativelanguage.googleapis.com/v1beta/models/${encodeAiModel(job.model)}:generateContent",
+            if (stream) {
+                "https://generativelanguage.googleapis.com/v1beta/models/${encodeAiModel(job.model)}:streamGenerateContent?alt=sse"
+            } else {
+                "https://generativelanguage.googleapis.com/v1beta/models/${encodeAiModel(job.model)}:generateContent"
+            },
             headers,
             jsonObject(
                 "systemInstruction" to jsonObject("parts" to ch.fasrv.fanotes.json.jsonArray(jsonObject("text" to jsonString(AI_SYSTEM_PROMPT)))),
@@ -367,6 +372,7 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
                 "messages" to ch.fasrv.fanotes.json.jsonArray(
                     jsonObject("role" to jsonString("user"), "content" to jsonString(job.prompt)),
                 ),
+                "stream" to jsonBool(stream),
             ).stringify(),
         )
         "opencode" -> AiCall(job.origin, headers, "")
@@ -379,10 +385,10 @@ fun aiTransformCall(job: AiJob, apiKey: String, username: String): AiCall {
                     jsonObject("role" to jsonString("system"), "content" to jsonString(AI_SYSTEM_PROMPT)),
                     jsonObject("role" to jsonString("user"), "content" to jsonString(job.prompt)),
                 ),
-                "stream" to jsonBool(false),
+                "stream" to jsonBool(stream),
                 "temperature" to jsonNumber(job.temperature),
                 "max_tokens" to jsonNumber(job.maxTokens.toDouble()),
-            ).stringify(),
+            ).let { body -> if (stream) body.put("stream_options", jsonObject("include_usage" to jsonBool(true))) else body }.stringify(),
         )
     }
 }
@@ -464,7 +470,16 @@ fun authHeaders(provider: String, apiKey: String, username: String): List<Pair<S
     }
 }
 
-data class AiListedModel(val key: String, val title: String, val detail: String)
+data class AiListedModel(
+    val key: String,
+    val title: String,
+    val detail: String,
+    /** Local servers: the model is in memory. Others: always true. */
+    val loaded: Boolean = true,
+    /** Accepts images; null when the provider does not say. */
+    val vision: Boolean? = null,
+    val contextLength: Int? = null,
+)
 
 data class AiGet(val url: String, val headers: List<Pair<String, String>>)
 
@@ -476,10 +491,16 @@ fun aiModelsGet(provider: String, origin: String, apiKey: String, username: Stri
         "gemini" -> "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
         "anthropic" -> "https://api.anthropic.com/v1/models?limit=1000"
         "opencode" -> "$origin/provider"
+        // LM Studio's native list knows loaded/not loaded, llm/vlm and the context length.
+        "lmstudio" -> "$origin/api/v0/models"
         else -> "$origin/v1/models"
     }
     return AiGet(url, headers)
 }
+
+/** Where to look when [aiModelsGet] answered "not found" (older LM Studio without the native list). */
+fun aiModelsFallbackGet(provider: String, origin: String, apiKey: String, username: String): AiGet? =
+    if (provider == "lmstudio") AiGet("$origin/v1/models", authHeaders(provider, apiKey, username)) else null
 
 fun parseAiModels(provider: String, body: String): List<AiListedModel> {
     val root = parseJson(body) as? JsonValue.Obj
@@ -487,9 +508,11 @@ fun parseAiModels(provider: String, body: String): List<AiListedModel> {
     return when (provider) {
         "ollama" -> parseOllamaModels(root)
         "gemini" -> parseGeminiModels(root)
-        "anthropic" -> parseNamedModels(root, "data", "id", "display_name", "Anthropic")
+        "anthropic" -> parseAnthropicModels(root)
         "opencode" -> parseOpenCodeModels(root)
-        else -> parseIdModels(root, if (provider == "openai" || provider == "lmstudio") "data" else "data", provider)
+        "lmstudio" -> parseLmStudioModels(root)
+        "openai" -> parseOpenAiModels(root)
+        else -> parseIdModels(root, "data", provider)
     }
 }
 
@@ -527,8 +550,73 @@ private fun parseGeminiModels(root: JsonValue.Obj): List<AiListedModel> {
         val name = entry.string("name") ?: return@mapNotNull null
         val key = name.removePrefix("models/")
         val title = entry.string("displayName")?.takeIf { it.isNotEmpty() } ?: key
-        AiListedModel(key.take(500), title.take(500), "Google")
+        val context = entry.double("inputTokenLimit")?.toInt()
+        val detail = listOfNotNull("Google", if (key.contains("gemini")) "Bild" else null, contextLabel(context).ifEmpty { null }).joinToString(" · ")
+        AiListedModel(key.take(500), title.take(500), detail, vision = key.contains("gemini"), contextLength = context)
+    }.sortedWith(
+        // Stable ids before dated previews, newest version first, flash before pro.
+        compareBy<AiListedModel> { Regex("preview|exp|\\d{2}-\\d{2}").containsMatchIn(it.key) }
+            .thenByDescending { versionScore(it.key) }
+            .thenByDescending { it.key.contains("flash") }
+            .thenBy { it.key },
+    )
+}
+
+private fun contextLabel(tokens: Int?): String = if (tokens == null || tokens <= 0) "" else "${(tokens / 1000.0).roundToInt()}k Kontext"
+
+/** LM Studio: native `/api/v0/models` (state, type, context) or the plain OpenAI list. Embedding models are dropped, loaded ones come first. */
+private fun parseLmStudioModels(root: JsonValue.Obj): List<AiListedModel> {
+    val models = root.array("data")?.items ?: throw IllegalArgumentException(missingModels("lmstudio"))
+    val listed = models.mapNotNull { item ->
+        val entry = item as? JsonValue.Obj ?: return@mapNotNull null
+        val id = entry.string("id")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val type = entry.string("type")
+        if (type == "embeddings" || type == "embedding") return@mapNotNull null
+        if (type == null && id.contains("embed", ignoreCase = true)) return@mapNotNull null
+        val native = entry.string("state") != null
+        val loaded = !native || entry.string("state") == "loaded"
+        val vision = if (native) type == "vlm" else null
+        val context = (entry.double("loaded_context_length") ?: entry.double("max_context_length"))?.toInt()
+        val detail = listOfNotNull(
+            if (native) (if (loaded) "geladen" else "lädt bei Nutzung") else null,
+            if (vision == true) "Bild" else null,
+            contextLabel(context).ifEmpty { null },
+        ).joinToString(" · ")
+        AiListedModel(id.take(500), id.take(500), detail, loaded, vision, context)
     }
+    return listed.sortedWith(compareByDescending<AiListedModel> { it.loaded }.thenBy { it.title })
+}
+
+private val OPENAI_CHAT = Regex("^(gpt-|o\\d|chatgpt-)")
+private val OPENAI_SKIP = Regex("(audio|realtime|transcribe|tts|image|embedding|moderation|search|whisper|dall-e|davinci|babbage|instruct|computer-use|codex)")
+private val OPENAI_VISION = Regex("^(gpt-4o|gpt-4\\.1|gpt-4-turbo|gpt-4\\.5|gpt-5|o1|o3|o4|chatgpt-4o)")
+
+private fun versionScore(id: String): Double = Regex("\\d+(\\.\\d+)?").find(id)?.value?.toDoubleOrNull() ?: 0.0
+
+/** OpenAI: chat-capable models only (no audio, image, embedding), newest generation first. */
+private fun parseOpenAiModels(root: JsonValue.Obj): List<AiListedModel> {
+    val models = root.array("data")?.items ?: throw IllegalArgumentException(missingModels("openai"))
+    return models.mapNotNull { item ->
+        val id = (item as? JsonValue.Obj)?.string("id")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        if (!OPENAI_CHAT.containsMatchIn(id) || OPENAI_SKIP.containsMatchIn(id)) return@mapNotNull null
+        val vision = OPENAI_VISION.containsMatchIn(id)
+        AiListedModel(id.take(500), id.take(500), if (vision) "OpenAI · Bild" else "OpenAI", vision = vision)
+    }.sortedWith(compareByDescending<AiListedModel> { versionScore(it.key) }.thenBy { it.key.length })
+}
+
+/** Anthropic: newest first, with the declared (or assumed for Claude 3 and later) image support and context. */
+private fun parseAnthropicModels(root: JsonValue.Obj): List<AiListedModel> {
+    val models = root.array("data")?.items ?: throw IllegalArgumentException(missingModels("anthropic"))
+    return models.mapNotNull { item ->
+        val entry = item as? JsonValue.Obj ?: return@mapNotNull null
+        val id = entry.string("id")?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        val declared = entry.obj("capabilities")?.obj("image_input")?.bool("supported")
+        val vision = declared ?: Regex("^claude-(3|[a-z]+-[3-9]|opus|sonnet|haiku)").containsMatchIn(id)
+        val context = entry.double("max_input_tokens")?.toInt()
+        val title = entry.string("display_name")?.takeIf { it.isNotEmpty() } ?: id
+        val detail = listOfNotNull("Anthropic", if (vision) "Bild" else null, contextLabel(context).ifEmpty { null }).joinToString(" · ")
+        Triple(entry.string("created_at").orEmpty(), AiListedModel(id.take(500), title.take(500), detail, vision = vision, contextLength = context), id)
+    }.sortedByDescending { it.first }.map { it.second }
 }
 
 private fun parseIdModels(root: JsonValue.Obj, arrayName: String, provider: String): List<AiListedModel> {

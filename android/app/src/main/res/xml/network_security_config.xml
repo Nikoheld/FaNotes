@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- HTTPS only, except localhost: a local AI server (Ollama, LM Studio) that runs on the device itself, for example in
-     Termux. The network security config cannot name address ranges, so LAN hosts need an HTTPS address (B-20). -->
+<!-- LM Studio (and Ollama) run on the owner's PC and speak plain HTTP; they have no TLS. The network security config
+     cannot name address ranges, so a tablet reaching http://192.168.x.x:1234 needs cleartext to be permitted here.
+     The app keeps it narrow in code instead: every fixed endpoint (sync server, providers, updates) is an https URL, and
+     the AI client only accepts localhost and private-LAN hosts for plain http (see localAiOrigin, AiAssistTest). -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false" />
-    <domain-config cleartextTrafficPermitted="true">
-        <domain includeSubdomains="false">localhost</domain>
-        <domain includeSubdomains="false">127.0.0.1</domain>
-    </domain-config>
+    <base-config cleartextTrafficPermitted="true" />
 </network-security-config>
