@@ -8708,7 +8708,8 @@ export default function App({ startupBootstrap }: AppProps) {
                   )}
                 </div>
               )}
-              {activeTab && (
+              {/* The link style only matters while placing or editing a link, so it shows then and not all the time. */}
+              {activeTab && (noteLinkPlacing || selectedNoteLinkId) && (
                 <div className="note-link-styles" role="group" aria-label="Verlinkungsstil">
                   {NOTE_LINK_STYLES.map((style) => (
                     <button

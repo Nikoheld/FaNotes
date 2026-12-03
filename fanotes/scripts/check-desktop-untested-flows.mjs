@@ -97,7 +97,7 @@ section('pdf', async () => {
       await waitPdfRendered(page)
       await sleep(1200)
       const toolbar = await labelsOf(page, '.pdf-note-toolbar button')
-      ok('PDF toolbar buttons are present', ['Vorherige Seite', 'Nächste Seite', 'Auswahl markieren', 'Im PDF suchen', 'Seite drehen', 'Leere Seiten daneben'].every((label) => toolbar.includes(label)), toolbar.join(', '))
+      ok('PDF toolbar buttons are present', ['Vorherige Seite', 'Nächste Seite', 'Auswahl markieren', 'Im PDF suchen', 'Leere Seiten daneben', 'Weitere PDF-Aktionen'].every((label) => toolbar.includes(label)), toolbar.join(', '))
       const main = await labelsOf(page, '.toolbar button, .toolbar-button')
       ok('text field and link buttons are offered on a PDF, the worksheet import is not', main.includes('Textfeld einfügen') && main.includes('Verlinkung setzen') && !main.includes('Arbeitsblatt importieren'), main.join(', '))
 
