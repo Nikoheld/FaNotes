@@ -300,7 +300,7 @@ export function BackupBrowser({ notePaths, activePath, initialFilter = 'all', on
       className="backup-browser"
     >
       <div className="backup-browser__grid" data-pane={pane}>
-        <section className="bb-pane bb-pane--notes" aria-label="Notizen">
+        <div role="group" className="bb-pane bb-pane--notes" aria-label="Notizen">
           <div className="bb-search">
             <Search size={14} aria-hidden="true" />
             <input type="text" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Notiz suchen" aria-label="Notiz suchen" />
@@ -327,9 +327,9 @@ export function BackupBrowser({ notePaths, activePath, initialFilter = 'all', on
               ))}
             </ul>
           </div>
-        </section>
+        </div>
 
-        <section className="bb-pane bb-pane--timeline" aria-label="Verlauf">
+        <div role="group" className="bb-pane bb-pane--timeline" aria-label="Verlauf">
           <div className="bb-pane-head">
             <button type="button" className="icon-button bb-back" aria-label="Zurück zu den Notizen" onClick={() => setPane('notes')}><ChevronLeft size={16} /></button>
             <div className="bb-head-title">
@@ -379,9 +379,9 @@ export function BackupBrowser({ notePaths, activePath, initialFilter = 'all', on
               </div>
             ))}
           </div>
-        </section>
+        </div>
 
-        <section className="bb-pane bb-pane--preview" aria-label="Vorschau">
+        <div role="group" className="bb-pane bb-pane--preview" aria-label="Vorschau">
           <div className="bb-pane-head">
             <button type="button" className="icon-button bb-back" aria-label="Zurück zum Verlauf" onClick={() => setPane('timeline')}><ChevronLeft size={16} /></button>
             <div className="bb-head-title">
@@ -438,7 +438,7 @@ export function BackupBrowser({ notePaths, activePath, initialFilter = 'all', on
                       type="button"
                       className="primary-button"
                       disabled={!canAct}
-                      onClick={() => selected && selectedPath && void run(() => onRestore(selectedPath, selected.kind, selected.id), () => { setConfirm(null); refreshAll() })}
+                      onClick={() => selected && selectedPath && void run(() => onRestore(selectedPath, selected.kind, selected.id), () => { setConfirm(null); setFilter('all'); refreshAll() })}
                     >
                       {busy && <LoaderCircle className="spin" size={14} />} Ja, wiederherstellen
                     </button>
@@ -485,7 +485,7 @@ export function BackupBrowser({ notePaths, activePath, initialFilter = 'all', on
               </footer>
             </>
           )}
-        </section>
+        </div>
       </div>
     </DialogFrame>
   )

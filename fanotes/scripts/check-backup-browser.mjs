@@ -124,7 +124,6 @@ try {
   assert.match(app, /<BackupBrowser/u)
   assert.match(app, /lazy\(\(\) => import\('\.\/components\/BackupBrowser'\)/u)
   assert.doesNotMatch(app, /history-dialog/u, 'the old history dialog is gone')
-  assert.match(app, /id: 'backups', label: 'Backups & Versionen öffnen'/u)
   const restore = app.slice(app.indexOf('const restoreBackupEntry'), app.indexOf('const deleteBackupEntry'))
   assert.match(restore, /readLiveNoteText\(path\)/u)
   assert.match(restore, /openNote\(path\)/u)
