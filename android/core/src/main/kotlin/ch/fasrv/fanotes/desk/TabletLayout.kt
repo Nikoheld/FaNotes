@@ -64,6 +64,9 @@ data class TouchMetrics(val large: Boolean) {
 
     /** Tree row height: the desktop row height, raised to the touch minimum in the large layer. */
     fun treeRowHeightDp(desktopDp: Int): Int = if (large) maxOf(desktopDp, TOUCH_MIN_DP) else desktopDp
+
+    /** Hit height of a control: the desktop size, raised to [TOUCH_MIN_DP] in the large layer. */
+    fun hitDp(desktopDp: Int): Int = if (large) maxOf(desktopDp, TOUCH_MIN_DP) else desktopDp
 }
 
 const val SPLIT_DIVIDER_DP = 8

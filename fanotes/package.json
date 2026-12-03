@@ -1,7 +1,7 @@
 {
   "name": "fanotes",
   "productName": "FaNotes",
-  "version": "2026.12.1-beta.3",
+  "version": "2026.12.1-beta.4",
   "description": "Lokale Markdown-Notizen mit Handschrift für Schule, UNI, Privatleben und Arbeit",
   "author": "FaNotes",
   "license": "MIT",
@@ -374,6 +374,7 @@
     "check:sync-conflicts": "node scripts/check-sync-conflicts.mjs",
     "check:sync-fuzz": "node scripts/check-sync-fuzz.mjs",
     "check:sync-data-safety": "node scripts/check-sync-data-safety.mjs",
+    "check:sync-meta": "node scripts/meta-merge-vectors.mjs --check && node scripts/check-sync-meta.mjs",
     "check:account-share": "node scripts/check-account-share.mjs",
     "check:username": "node scripts/check-username.mjs",
     "check:qol-night-sharing": "node scripts/check-qol-night-sharing.mjs",

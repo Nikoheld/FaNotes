@@ -140,7 +140,8 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
         <span>{signedIn ? <ShieldCheck size={18} /> : <Cloud size={18} />}</span>
         <div>
           <strong>Deine Notizen auf allen Geräten – Ende-zu-Ende verschlüsselt</strong>
-          <p>Sync verschlüsselt jede Datei auf diesem Gerät mit einem Schlüssel, den nur dein Passwort (oder der Schlüssel dieses Geräts) entsperrt. Der Server speichert ausschließlich Chiffrate und zufällige IDs – weder Inhalte noch Dateinamen sind dort lesbar. Deshalb kann ein vergessenes Passwort nicht zurückgesetzt werden. Cloud-Sync ist für neue Konten zuerst aus; das Konto selbst dient auch zum direkten Teilen mit anderen Benutzern.</p>
+          <p>Jede Datei wird auf diesem Gerät verschlüsselt. Der Server speichert nur Chiffrate und zufällige IDs, weder Inhalte noch Dateinamen sind lesbar. Ein vergessenes Passwort kann deshalb nicht zurückgesetzt werden.</p>
+          <details className="setting-more"><summary>Mehr erfahren</summary><p>Den Schlüssel entsperrt nur dein Passwort (oder der Schlüssel dieses Geräts). Cloud-Sync ist für neue Konten zuerst aus; das Konto dient auch zum direkten Teilen mit anderen Benutzern.</p></details>
         </div>
       </div>
 

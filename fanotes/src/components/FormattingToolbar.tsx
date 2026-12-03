@@ -102,8 +102,6 @@ const PRIMARY: Array<ActionEntry & { group: number }> = [
   { action: 'italic', label: 'Kursiv', shortcut: 'Strg+I', icon: Italic, group: 1 },
   { action: 'underline', label: 'Unterstrichen', shortcut: 'Strg+U', icon: Underline, group: 1 },
   { action: 'strike', label: 'Durchgestrichen', icon: Strikethrough, group: 1 },
-  { action: 'subscript', label: 'Text tiefgestellt', shortcut: 'Strg+#', icon: Subscript, group: 1 },
-  { action: 'superscript', label: 'Text hochgestellt', shortcut: 'Strg+Umschalt++', icon: Superscript, group: 1 },
   { action: 'highlight', label: 'Hervorheben', icon: Highlighter, group: 1 },
   { action: 'inlineCode', label: 'Code', icon: Code, group: 1 },
   { action: 'link', label: 'Link', shortcut: 'Strg+K', icon: Link2, group: 1 },
@@ -111,6 +109,12 @@ const PRIMARY: Array<ActionEntry & { group: number }> = [
   { action: 'numberedList', label: 'Nummerierte Liste', icon: ListOrdered, group: 2 },
   { action: 'checklist', label: 'Aufgabenliste', icon: ListChecks, group: 2 },
   { action: 'quote', label: 'Zitat', icon: Quote, group: 2 },
+]
+
+/** Text styles that left the main row; first section of the "Mehr" menu. */
+const TEXT_STYLES: ActionEntry[] = [
+  { action: 'subscript', label: 'Text tiefgestellt', shortcut: 'Strg+#', icon: Subscript },
+  { action: 'superscript', label: 'Text hochgestellt', shortcut: 'Strg+Umschalt++', icon: Superscript },
 ]
 
 /** Rarely used blocks: always grouped in the "Mehr" menu. `typeable` ones are hidden by the settings toggle. */
@@ -172,8 +176,8 @@ function TableGridPicker({ disabled, onPick }: { disabled: boolean; onPick: (row
 }
 
 /** Width of one button plus the gap, in px (matches the CSS). */
-const UNIT = 26
-const SEPARATOR_RESERVE = 20
+const UNIT = 30
+const SEPARATOR_RESERVE = 28
 
 export const FormattingToolbar = memo(function FormattingToolbar({
   disabled = false,
@@ -193,7 +197,7 @@ export const FormattingToolbar = memo(function FormattingToolbar({
   const activeSnapshot = useSyncExternalStore(trackActive ? editorFormatStore.subscribe : noSubscribe, trackActive ? editorFormatStore.getSnapshot : noSnapshot, noSnapshot)
   const active = new Set(activeSnapshot ? activeSnapshot.split(' ') : [])
   const marksToggle = Boolean(onToggleMarks)
-  const reservedSlots = trailingSlots + (marksToggle ? 1 : 0)
+  const reservedSlots = trailingSlots
   // How many primary items fit; everything else moves into "Mehr". Vertical bars scroll, so they show all.
   const [fit, setFit] = useState(PRIMARY.length + 1)
   useLayoutEffect(() => {
@@ -251,13 +255,14 @@ export const FormattingToolbar = memo(function FormattingToolbar({
     )
   }
 
-  const hasMore = (!headingVisible && showPrimary) || overflowPrimary.length > 0 || rare.length > 0 || !hideLatex
+  const hasMore = showPrimary || marksToggle || overflowPrimary.length > 0 || rare.length > 0 || !hideLatex
+  const textSection = showPrimary || marksToggle
 
   let previousGroup = 0
   return (
     <div className="formatting-toolbar" ref={rootRef} aria-label="Markdown formatieren" role="toolbar">
       {headingVisible && (
-        <ToolbarMenu label="Überschrift" icon={<Heading aria-hidden="true" size={14} strokeWidth={2} />} disabled={disabled}>
+        <ToolbarMenu label="Überschrift" icon={<Heading aria-hidden="true" size={16} strokeWidth={2} />} disabled={disabled}>
           {HEADINGS.map((entry) => row(entry))}
         </ToolbarMenu>
       )}
@@ -277,7 +282,7 @@ export const FormattingToolbar = memo(function FormattingToolbar({
             title={shortcut ? `${label} (${shortcut})` : label}
             type="button"
           >
-            <Icon aria-hidden="true" size={14} strokeWidth={2} />
+            <Icon aria-hidden="true" size={16} strokeWidth={2} />
           </button>
         )
       })}
@@ -285,15 +290,36 @@ export const FormattingToolbar = memo(function FormattingToolbar({
         <ToolbarMenu
           className="ftb-more"
           label="Mehr"
-          icon={<MoreHorizontal aria-hidden="true" size={14} strokeWidth={2} />}
+          icon={<MoreHorizontal aria-hidden="true" size={16} strokeWidth={2} />}
           disabled={disabled}
           defaultOpen={defaultMoreOpen}
         >
           {!headingVisible && showPrimary && HEADINGS.map((entry) => row(entry))}
           {overflowPrimary.map((entry) => row(entry))}
-          {rare.length > 0 && (!headingVisible || overflowPrimary.length > 0) && showPrimary ? <hr className="ftb-rule" /> : null}
-          <TableGridPicker disabled={disabled} onPick={(rows, columns) => onFormat(`table:${rows}x${columns}`)} />
-          {rare.map((entry) => row(entry))}
+          {textSection && (!headingVisible || overflowPrimary.length > 0) && showPrimary ? <hr className="ftb-rule" /> : null}
+          {textSection && <span className="ftb-label">Text</span>}
+          {showPrimary && TEXT_STYLES.map((entry) => row(entry))}
+          {marksToggle && (
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              className={showMarks ? 'ftb-row is-active' : 'ftb-row'}
+              data-note-only
+              aria-checked={Boolean(showMarks)}
+              aria-label="Formatierungszeichen anzeigen"
+              title="Formatierungszeichen anzeigen (Strg+Umschalt+8)"
+              disabled={disabled}
+              onClick={onToggleMarks}
+            >
+              <Pilcrow aria-hidden="true" size={15} strokeWidth={2} />
+              <span>Formatierungszeichen anzeigen</span>
+            </button>
+          )}
+          <div className="ftb-insert">
+            <span className="ftb-label">Block einfügen</span>
+            <TableGridPicker disabled={disabled} onPick={(rows, columns) => onFormat(`table:${rows}x${columns}`)} />
+            {rare.map((entry) => row(entry))}
+          </div>
           {!hideLatex && (
             <div className="ftb-section simple-latex-tools" role="group" aria-label="Einfaches LaTeX" title="Zahlen oder Wörter. Die Schaltflächen setzen die Formel.">
               <span className="ftb-heading"><Sigma aria-hidden="true" size={13} /> Formel</span>
@@ -333,21 +359,6 @@ export const FormattingToolbar = memo(function FormattingToolbar({
             </div>
           )}
         </ToolbarMenu>
-      )}
-      {marksToggle && (
-        <button
-          aria-label="Formatierungszeichen anzeigen"
-          aria-pressed={Boolean(showMarks)}
-          data-note-only
-          className={showMarks ? 'has-divider is-active' : 'has-divider'}
-          disabled={disabled}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={onToggleMarks}
-          title="Formatierungszeichen anzeigen (Strg+Umschalt+8)"
-          type="button"
-        >
-          <Pilcrow aria-hidden="true" size={14} strokeWidth={2} />
-        </button>
       )}
       {trailing ? <><i className="ftb-sep" aria-hidden="true" />{trailing}</> : null}
     </div>

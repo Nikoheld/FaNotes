@@ -16,6 +16,8 @@ type ToolbarMenuProps = {
   className?: string
   /** The popover holds form controls (sliders, inputs) that need their own press. */
   panelLabel?: string
+  /** Keep pointer and key events of the popover from bubbling through the React tree (menus portalled out of a canvas). */
+  isolate?: boolean
 }
 
 /**
@@ -24,7 +26,7 @@ type ToolbarMenuProps = {
  * of the window) never cut it off. Shared by the formatting bar, the text-box bar and
  * the PDF bar so all of them look and behave the same.
  */
-export function ToolbarMenu({ label, icon, children, disabled = false, defaultOpen = false, className = '', panelLabel }: ToolbarMenuProps) {
+export function ToolbarMenu({ label, icon, children, disabled = false, defaultOpen = false, className = '', panelLabel, isolate = false }: ToolbarMenuProps) {
   const [open, setOpen] = useState(defaultOpen)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -75,7 +77,8 @@ export function ToolbarMenu({ label, icon, children, disabled = false, defaultOp
       className="ftb-popover"
       role="menu"
       aria-label={panelLabel ?? label}
-      onKeyDown={onPanelKeyDown}
+      onKeyDown={isolate ? (event) => { onPanelKeyDown(event); event.stopPropagation() } : onPanelKeyDown}
+      onPointerDown={isolate ? (event) => event.stopPropagation() : undefined}
       style={place ? { left: place.left, top: place.top, maxHeight: place.maxHeight } : { left: 0, top: 0, visibility: 'hidden' }}
       onClick={(event) => {
         // A plain action button closes the menu; controls inside keep it open.

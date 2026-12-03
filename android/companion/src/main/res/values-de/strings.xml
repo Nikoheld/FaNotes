@@ -12,7 +12,7 @@
     <string name="about_kanti">Über Kanti+</string>
     <string name="absence">Absenz</string>
     <string name="absences">Absenzen</string>
-    <string name="accent">Akzent</string>
+    <string name="accent">Akzentfarbe</string>
     <string name="accent_contrast_adjusts_to_your_theme">Der Kontrast des Akzents passt sich deinem Thema an.</string>
     <string name="account">Konto</string>
     <string name="account_sync">Konto und Sync</string>
@@ -289,7 +289,7 @@
     <string name="include_saved_school_pages_2">Gespeicherte Schulseiten einschliessen?</string>
     <string name="include_weekends">Wochenenden anzeigen</string>
     <string name="includes_your_grades">enthält deine Noten</string>
-    <string name="ink_accent">Tintenfarbe</string>
+    <string name="ink_accent">Akzentfarbe (Tinte)</string>
     <string name="instant_via_push">Sofort per Push</string>
     <string name="it_is_no_longer_in_the_last_school_snapshot">Sie ist nicht mehr im letzten Schulstand.</string>
     <string name="it_leaves_your_list_overall_average_and_promotio">Sie verschwindet aus der Liste, dem Gesamtschnitt und den Pluspunkten. Die Noten bleiben in der Schule gespeichert. Stelle sie unter Archivierte Fächer wieder her.</string>
@@ -687,7 +687,7 @@
     <string name="the_mark_is_not_in_the_last_school_snapshot_yet">Die Note ist noch nicht im letzten Schulstand.</string>
     <string name="the_school_mark_stays_on_this_page">Die Schulnote bleibt auf dieser Seite.</string>
     <string name="theme">Thema</string>
-    <string name="theme_accent_and_app_icon">Thema, Akzent und App-Symbol</string>
+    <string name="theme_accent_and_app_icon">Thema, Akzentfarbe und App-Symbol</string>
     <string name="these_pages_contain_grades_absences_and_names">Diese Seiten enthalten Noten, Absenzen und Namen.</string>
     <string name="they_stay_on_this_device_until_you_upload_them_s">Sie bleiben auf diesem Gerät, bis du sie hochlädst. Die Schuldaten sind schon verbunden.</string>
     <string name="this_document_may_be_encrypted_or_unreadable_its">Dieses Dokument ist vielleicht verschlüsselt oder nicht lesbar. Die Originaldatei ist unverändert.</string>
@@ -871,8 +871,8 @@
     <string name="untitled_note">Unbenannte Notiz</string>
     <string name="web_signin_unavailable">Die Webanmeldung ist für diese Schule nicht verfügbar.</string>
     <string name="worksheet">Arbeitsblatt</string>
-    <string name="notify_master">Schulmeldungen</string>
-    <string name="notify_master_body">Hauptschalter für alle Hinweise aus Schulnetz</string>
+    <string name="notify_master">Schul-Benachrichtigungen</string>
+    <string name="notify_master_body">Hauptschalter für alle Benachrichtigungen aus Schulnetz</string>
     <string name="notify_grade_new">Neue Noten</string>
     <string name="notify_grade_new_body">Eine Note erscheint neu im Notenblatt</string>
     <string name="notify_grade_changed">Notenänderungen</string>
@@ -982,7 +982,7 @@
     <string name="ends_in_minutes">noch %1$d Min.</string>
     <string name="until_time">bis %1$s</string>
     <string name="notify_tip_title">Benachrichtigungen erlauben?</string>
-    <string name="notify_tip_body">Kanti+ meldet neue Noten, verschobene Prüfungen und ausfallende Lektionen. Du kannst jede Meldung einzeln abschalten.</string>
+    <string name="notify_tip_body">Kanti+ meldet neue Noten, verschobene Prüfungen und ausfallende Lektionen. Du kannst jede Benachrichtigung einzeln abschalten.</string>
     <string name="calendar_week_short">KW %1$d</string>
     <string name="seg_day">Tag</string>
     <string name="seg_week">Woche</string>
@@ -1006,7 +1006,7 @@
     <string name="no_school_marks_yet">Noch keine Schulnoten.</string>
     <string name="local_only">Nur auf diesem Handy</string>
     <string name="snow_theme">Schnee</string>
-    <string name="settings_school_account">Schule und Konto</string>
+    <string name="settings_school_account">Schulkonto</string>
     <string name="replay_onboarding">Einführung erneut ansehen</string>
     <string name="replay_onboarding_body">Ein kurzer Rundgang. Verbindungen und Einstellungen bleiben, wie sie sind.</string>
     <string name="from_label">Von</string>
@@ -1429,7 +1429,7 @@
     <string name="commute_type_cableway">Seilbahn</string>
     <string name="commute_type_other">Haltestelle</string>
     <string name="commute_notify_section">Pendeln</string>
-    <string name="commute_notify_master">Pendel-Hinweise</string>
+    <string name="commute_notify_master">Pendel-Benachrichtigungen</string>
     <string name="commute_notify_master_body">Verspätungen, Ausfälle und früher Schluss auf deinen Strecken.</string>
     <string name="commute_notify_delay">Verspätungen und Gleisänderungen</string>
     <string name="commute_notify_delay_body">Wenn deine Verbindung zu spät ist oder das Gleis wechselt.</string>
@@ -1734,7 +1734,14 @@
     <string name="ink_thin">Fein</string>
     <string name="ink_medium">Mittel</string>
     <string name="ink_thick">Breit</string>
+    <string name="more_options">Weitere Optionen</string>
+    <string name="stroke_width">Strichstärke</string>
+    <string name="more_colours">Weitere Farben</string>
+    <string name="reset_zoom">Zoom zurücksetzen</string>
+    <string name="fmt_group_text">Text</string>
+    <string name="fmt_group_insert">Einfügen</string>
     <string name="ink_width">Strichbreite</string>
+    <string name="ink_width_option">%1$s · %2$s</string>
     <string name="pdf_draw">Auf dem PDF schreiben</string>
     <string name="pdf_read">Zurück zum Lesen</string>
     <string name="pdf_measuring_pages">Die Seiten werden ausgemessen …</string>
@@ -1770,4 +1777,9 @@
         <item quantity="one">%d Textfeld auf Zusatzseiten (nur am Computer)</item>
         <item quantity="other">%d Textfelder auf Zusatzseiten (nur am Computer)</item>
     </plurals>
+    <string name="diagnostic_delivery_tests">Zustelltests</string>
+    <string name="color_slate">Schiefer</string>
+    <string name="color_orange">Orange</string>
+    <string name="notify_absences_body">Neue und geänderte Absenzeinträge</string>
+    <string name="notify_deadlines_body">Erinnerung, bevor eine Entschuldigungsfrist abläuft</string>
 </resources>

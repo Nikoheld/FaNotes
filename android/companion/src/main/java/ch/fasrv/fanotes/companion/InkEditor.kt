@@ -179,6 +179,16 @@ class CompanionInkView(context: Context, val session: InkSession, private val on
         invalidate()
     }
 
+    /** The last [NoteEditorController.zoomResets] this view served. */
+    var zoomResetSeen = 0
+
+    /** Back to the whole sheet width, keeping the row at the top of the view. */
+    fun resetZoom() {
+        val doc = session.document
+        camera = clampInkCamera(InkCamera(1f, 0f, camera.pageY), width.toFloat(), height.toFloat(), doc.sourceWidth, doc.sourceHeight)
+        invalidate()
+    }
+
     /** The sheet px at the top of the view (where a reader opened from here should start). */
     val sheetTop: Float get() = camera.pageY
 

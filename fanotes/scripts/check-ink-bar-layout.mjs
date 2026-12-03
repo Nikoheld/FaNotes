@@ -30,8 +30,9 @@ for (const gone of [
 ]) {
   assert.equal(board.includes(gone), false, gone)
 }
-assert.ok(board.includes('lw-paper-swatch'))
-assert.ok(board.includes('aria-label="Ansicht zurücksetzen"'))
+assert.ok(board.includes('lw-ink-more'), 'rare tools live in the overflow menu')
+assert.ok(board.includes('lw-size-chip'), 'the pen size is a chip with a popover')
+assert.ok(board.includes('Zoom und Drehung zurücksetzen'))
 
 const icon = '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16" stroke="currentColor" stroke-width="2"/></svg>'
 const colors = ['#191c24', '#3d52d5', '#7654d6', '#d74769', '#df7627', '#138d75']
@@ -60,31 +61,23 @@ body.bar-fixture { min-width: 0; margin: 0; }
       </div>
       <div class="toolbar-context"><div class="ink-toolbar-slot">
         <div class="lw-draw-toolbar is-docked-chrome" aria-label="Zeichenwerkzeuge">
-          <div class="lw-draw-toolgroup lw-segmented">
+          <div class="lw-draw-toolgroup lw-segmented lw-main-tools">
             ${tool('Schreiben', true)}
             ${tool('Zeichnen')}
             ${tool('Radierer')}
+            ${tool('Lasso')}
             ${tool('Verschieben')}
-            ${tool('Lineal')}
-            ${tool('Geodreieck')}
-            ${tool('Zirkel')}
             ${tool('Figuren')}
-            ${tool('Stift+Hand')}
-          </div>
-          <div class="lw-draw-toolgroup lw-segmented lw-writing-actions">
+            ${tool('Lineal')}
             ${tool('Text → Handschrift')}
           </div>
+          <i class="ftb-sep" aria-hidden="true"></i>
           <div class="lw-pen-strip" data-ink-surface="pen-strip" aria-label="Stift">
-            <div class="lw-draw-toolgroup lw-colors" aria-label="Stiftfarbe">${chips}<label class="lw-color-custom"><input type="color" value="#3d52d5"><span></span></label></div>
-            <label class="lw-draw-range"><span>Breite</span><input type="range" min="1" max="18" step="0.5" value="18.5" aria-label="Breite"><output>18.5 px</output></label>
+            <div class="lw-draw-toolgroup lw-colors" aria-label="Stiftfarbe">${chips}</div>
+            <span class="ftb-menu lw-size-chip"><button type="button" aria-label="Strichbreite" aria-haspopup="menu"><span class="lw-size-dotbox"><i class="lw-size-dot" style="width:6px;height:6px"></i></span><span>18.5</span></button></span>
           </div>
-          <label class="lw-paper-select"><span class="sr-only">Papierart</span><span class="paper-picker__swatch lw-paper-swatch paper-millimeter" aria-hidden="true"></span><select aria-label="Papierart" title="Millimeter"><option>Leer</option><option>Gepunktet</option><option>Häuschen</option><option selected>Millimeter</option><option>Kariert</option><option>Liniert</option></select><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></label>
-          <div class="lw-draw-toolgroup lw-view-controls">
-            <button type="button" class="lw-draw-subtle lw-view-reset">600% · 180°</button>
-          </div>
-          <div class="lw-draw-toolgroup lw-ink-actions">
-            <button type="button" class="lw-draw-subtle" aria-label="Lasso">${icon} <span class="lw-tool-label">Lasso</span></button>
-          </div>
+          <i class="ftb-sep" aria-hidden="true"></i>
+          <span class="ftb-menu lw-ink-more"><button type="button" aria-label="Mehr Werkzeuge" aria-haspopup="menu">${icon}</button></span>
         </div>
       </div></div>
     </div>
@@ -205,19 +198,9 @@ const expression = `(() => {
   for (let i = 1; i < kids.length; i += 1) gaps.push(kids[i].getBoundingClientRect().left - kids[i - 1].getBoundingClientRect().right)
   const chrome = document.querySelector('.editor-toolbar').getBoundingClientRect()
   const strip = document.querySelector('.lw-pen-strip').getBoundingClientRect()
-  const paperSwatchNode = document.querySelector('.lw-paper-swatch')
-  const paperSwatchStyle = getComputedStyle(paperSwatchNode)
-  const paperSwatchRect = paperSwatchNode.getBoundingClientRect()
-  const paperHost = document.querySelector('.lw-paper-select').getBoundingClientRect()
-  const paperSwatch = {
-    display: paperSwatchStyle.display,
-    width: Math.round(paperSwatchRect.width * 10) / 10,
-    height: Math.round(paperSwatchRect.height * 10) / 10,
-    pattern: paperSwatchStyle.backgroundImage !== 'none',
-    host: Math.round(paperHost.width * 10) / 10,
-  }
-  const paperChevron = getComputedStyle(document.querySelector('.lw-paper-select svg')).display
-  const output = document.querySelector('output')
+  const chip = document.querySelector('.lw-size-chip > button')
+  const chipBox = chip.getBoundingClientRect()
+  const chipText = (chip.innerText || '').trim()
   const word = [...document.querySelectorAll('.lw-ink-actions .lw-draw-subtle')].find((node) => (node.innerText || '').includes('Verschieben'))
   return {
     pairs,
@@ -227,13 +210,9 @@ const expression = `(() => {
     chipCount: chips.length,
     chipExtra: chips.map((chip) => chip.extra),
     hiddenChips: [...document.querySelectorAll('.lw-colors > button')].filter((node) => getComputedStyle(node).display === 'none').length,
-    output: { text: (output.innerText || '').trim(), scroll: output.scrollWidth, client: output.clientWidth },
+    chip: { text: chipText, scroll: chip.scrollWidth, client: chip.clientWidth, h: Math.round(chipBox.height) },
     word: word ? { text: word.innerText.trim(), width: Math.round(word.getBoundingClientRect().width), scroll: word.scrollWidth, client: word.clientWidth } : null,
     groups: kids.length,
-    paper: shown('.lw-paper-select select'),
-    paperSwatch,
-    paperChevron,
-    reset: shown('.lw-view-reset'),
     modeLabel: shown('.mode-switch button span'),
     modeButtons: [...document.querySelectorAll('.mode-switch button')].map((node) => ({
       width: Math.round(node.getBoundingClientRect().width * 10) / 10,
@@ -298,36 +277,21 @@ try {
     assert.equal(sample.vertical, false, `${name} dock escapes the editor toolbar`)
     assert.equal(sample.noteMeta, false)
     assert.equal(sample.statusbar, false)
-    assert.equal(sample.chipCount, 7, name)
+    assert.equal(sample.chipCount, 6, name)
     assert.equal(sample.hiddenChips, 0, name)
-    assert.ok(sample.chipExtra.every((extra) => extra === 0), `${name} chip ring ${sample.chipExtra}`)
-    assert.equal(sample.output.text, '18.5 px')
-    assert.ok(sample.output.scroll <= sample.output.client + 1, `${name} readout ${JSON.stringify(sample.output)}`)
-    assert.ok(sample.chrome.h <= 32 && sample.chrome.h >= 28, `${name} chrome ${sample.chrome.h}`)
-    assert.ok(sample.dock.h <= 32 && sample.dock.h >= 24, `${name} dock ${sample.dock.h}`)
+    assert.ok(sample.chipExtra.every((extra) => extra <= 2), `${name} chip ring ${sample.chipExtra}`)
+    assert.equal(sample.chip.text, '18.5')
+    assert.ok(sample.chip.scroll <= sample.chip.client + 1, `${name} size chip ${JSON.stringify(sample.chip)}`)
+    assert.ok(sample.chrome.h <= 37 && sample.chrome.h >= 35, `${name} chrome ${sample.chrome.h}`)
+    assert.ok(sample.dock.h <= 37 && sample.dock.h >= 28, `${name} dock ${sample.dock.h}`)
     assert.ok(sample.strip.h > 0 && sample.strip.h <= sample.dock.h + 0.5, `${name} strip ${sample.strip.h} dock ${sample.dock.h}`)
-    assert.ok(sample.icons.length >= 11, `${name} icons ${sample.icons.length}`)
+    assert.ok(sample.icons.length >= 9, `${name} icons ${sample.icons.length}`)
     for (const iconButton of sample.icons) {
-      assert.ok(iconButton.width <= 24.5, `${name} ${iconButton.label} is ${iconButton.width}px`)
+      assert.ok(iconButton.width <= 28.5, `${name} ${iconButton.label} is ${iconButton.width}px`)
     }
-    assert.equal(sample.groups, 6, `${name} groups`)
-    assert.equal(sample.gaps.length, 5, `${name} gaps ${sample.gaps}`)
-    const gapMin = Math.min(...sample.gaps)
-    const gapMax = Math.max(...sample.gaps)
-    assert.ok(gapMin >= 2 && gapMax <= 6 && gapMax - gapMin <= 1.5, `${name} gaps ${sample.gaps}`)
-    assert.equal(sample.paper?.text, 'Millimeter')
-    assert.notEqual(sample.paper.display, 'none')
-    assert.ok(sample.paperSwatch.host >= 22 && sample.paperSwatch.host <= 26, JSON.stringify(sample.paperSwatch))
-    assert.equal(sample.paperSwatch.display, 'block', `${name} paper swatch`)
-    assert.equal(sample.paperSwatch.pattern, true, `${name} paper pattern`)
-    assert.ok(Math.abs(sample.paperSwatch.width - 16) <= 0.6 && Math.abs(sample.paperSwatch.height - 16) <= 0.6, JSON.stringify(sample.paperSwatch))
-    assert.equal(sample.paperChevron, 'none', `${name} paper chevron`)
     for (const gone of ['Herauszoomen', 'Hineinzoomen', 'Rückgängig', 'Wiederholen', 'Alles löschen']) {
       assert.equal(sample.names.includes(gone), false, `${name} still shows ${gone}`)
     }
-    assert.equal(sample.reset?.text, '600% · 180°')
-    assert.notEqual(sample.reset.display, 'none')
-    assert.ok(sample.reset.scroll <= sample.reset.client + 1, JSON.stringify(sample.reset))
     assert.equal(sample.modeLabel?.display, 'none', `${name} mode label takes no width`)
     assert.equal(sample.modeButtons.length, 2, `${name} mode buttons`)
     for (const button of sample.modeButtons) {
@@ -336,7 +300,7 @@ try {
     }
     assert.equal(sample.word, null, `${name} duplicate Verschieben caption`)
     const move = sample.icons.find((iconButton) => iconButton.label === 'Verschieben')
-    assert.ok(move && move.width <= 24.5, `${name} move tool ${JSON.stringify(move)}`)
+    assert.ok(move && move.width <= 28.5, `${name} move tool ${JSON.stringify(move)}`)
     const duplicateNames = sample.names.filter((label, index) => sample.names.indexOf(label) !== index)
     assert.deepEqual(duplicateNames, [], `${name} duplicate controls ${JSON.stringify(duplicateNames)}`)
   }

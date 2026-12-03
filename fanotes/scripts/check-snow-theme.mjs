@@ -146,12 +146,10 @@ const farbschema = settings.slice(settings.indexOf('title="Farbschema"'), settin
 assert.match(farbschema, /THEMES\.map\(\(theme\)/)
 assert.match(farbschema, /applyThemeChoice\(settings, theme\)/)
 assert.doesNotMatch(farbschema, /setting-row/)
-assert.match(settings, /`Anpassung · \$\{section\.count\} Optionen`/)
+assert.doesNotMatch(settings, /Anpassung · /)
 const appearance = settings.slice(settings.indexOf("active === 'appearance'"), settings.indexOf("active === 'editor'"))
 const appearanceRows = appearance.match(/<SettingRow\b/g)?.length ?? 0
-const appearanceCount = Number(settings.match(/case 'appearance': return (\d+)/)?.[1])
-assert.equal(appearanceCount, appearanceRows)
-assert.equal(appearanceCount, 12)
+assert.equal(appearanceRows, 12)
 
 const css = read('src/styles.css')
 const blockFor = (selector) => {
@@ -190,5 +188,5 @@ assert.ok(layerUses.length >= 1)
 assert.equal(layerUses.length, guarded.length)
 assert.equal(app.includes("snow: ['#eef5fc', '#dfecf8', '#e1edf8', '#fafdff']"), true)
 
-console.log(`appearance Anpassung · ${appearanceCount} Optionen matches ${appearanceRows} setting rows`)
+console.log(`appearance page has ${appearanceRows} setting rows`)
 console.log('snow-theme ok')

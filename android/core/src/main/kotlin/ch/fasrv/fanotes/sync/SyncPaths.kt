@@ -117,6 +117,20 @@ fun conflictCopyPath(path: String, deviceName: String, at: Instant, zone: ZoneId
     return "$directory$fitted$suffix"
 }
 
+private val CONFLICT_COPY_STEM = Regex("""^(.+) \(Konflikt (.+?) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})(?: (\d{1,13}))?\)$""")
+
+/** The original path a conflict copy's name records (`parseConflictCopyPath` in conflicts.ts), or null for any other file. */
+fun parseConflictCopyName(path: String): String? {
+    val slash = path.lastIndexOf('/')
+    val directory = if (slash >= 0) path.substring(0, slash + 1) else ""
+    val name = if (slash >= 0) path.substring(slash + 1) else path
+    val dot = name.lastIndexOf('.')
+    val stem = if (dot > 0) name.substring(0, dot) else name
+    val extension = if (dot > 0) name.substring(dot) else ""
+    val match = CONFLICT_COPY_STEM.matchEntire(stem) ?: return null
+    return directory + match.groupValues[1] + extension
+}
+
 fun diffLines(before: String, after: String): List<DiffRow> {
     val left = before.replace("\r\n", "\n").split('\n')
     val right = after.replace("\r\n", "\n").split('\n')

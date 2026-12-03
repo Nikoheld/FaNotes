@@ -66,7 +66,7 @@ try {
     return { magenta, cyan }
   })
   const activeColor = () => page.evaluate(() => document.querySelector('.lw-colors button.is-active')?.getAttribute('aria-label') ?? '')
-  const widthText = () => page.evaluate(() => document.querySelector('.lw-pen-strip output')?.textContent ?? '')
+  const widthText = () => page.evaluate(() => (document.querySelector('.lw-pen-strip .lw-size-chip > button') ?? document.querySelector('.lw-size-chip > button'))?.textContent?.trim() ?? '')
   const press = async (key) => { await page.keyboard.press(key); await sleep(250) }
   await page.locator('.lw-tablet-canvas-live').first().focus().catch(() => {})
 
