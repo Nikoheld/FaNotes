@@ -21,6 +21,9 @@ These replace the open questions of phase 1. Where an older paragraph below diff
    writing mode, shares, Kanti+ homework/planner, web app, server share pages) reads and writes them inside the
    archive. Because paths stay *logical* (section 2.7), `Hausaufgaben.md` is still addressed as `Hausaufgaben.md`;
    on disk it is `Hausaufgaben.fanote`.
+   - **Exception for v1 (lead decision after review 1, 2026-12-03, for safety):** shares stay in the legacy format.
+     The conversion skips every shared root (the owner's shared notes and folders) and `Mit mir geteilt/`, until a
+     later version implements archive shares end to end (section 9).
 2. **Existing notes are converted automatically, with a recoverable backup first, in every vault**: synced vaults
    once the server gate allows it (11.2), and also local vaults without FaNotes sync, on the first start of a
    capable version with the flag on. The owner accepted that other editors can no longer edit the `.md` files
@@ -605,6 +608,16 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
      not re-uploaded on every cycle. Android: to do (it should do the same).
 7. **Rename and move** are one file, so `pendingRenames` covers them. The `pdf-ocr`/`page-text` sidecars move as
    today (`rewritePdfOcrSidecars`), now keyed by the `.fanote` path.
+   - The app shows an archive note under its logical path (`A/X.md`), but sync tracks the file on disk. A trash,
+     rename or move marks the tree entry's `archivePath` (`A/X.fanote`) deleted; the engine also maps a logical path
+     it does not track to the tracked `A/X.fanote`. Otherwise the archive counts as "vanished" and comes back.
+8. **The format gate on the client** (review 1). The engine sends archives, and the deletes of legacy notes that a
+   local archive of the same stem replaced, only while the account's migration state closes the server's gate
+   (`leader-leased`, `converting`, `converted`, `reverting`; `GET /formats/fanote`, asked at most once a minute and
+   updated by every migration step). Before, they wait (`formatHeld` in the sync state, not a failure), so an old
+   client never receives a file it cannot read or loses a note it can. A legacy note that vanished next to its
+   archive without a delete mark is neither downloaded again (a duplicate) nor deleted; the conversion marks the
+   ones its journal removed (11.3).
 
 ---
 
@@ -614,7 +627,10 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
   `share-files.mjs` are unchanged: they still receive PDFs and pictures, never archives (`share-files` accepts only
   pdf/png/jpeg/webp/gif). Joiners write `.fanote`
   once their vault has migrated, legacy files before.
-- **User shares:** decision 0.5. The share family becomes `{X.fanote}` once both accounts have migrated; until then
+- **User shares, v1:** shares stay legacy (0.1). The conversion never touches a shared root or `Mit mir geteilt/`, and
+  a share never sends the delete of a legacy file that a local archive of the same stem replaced (the other side
+  would lose the note). The design below is for a later version.
+- **User shares, later:** decision 0.5. The share family becomes `{X.fanote}` once both accounts have migrated; until then
   the owner's app sends the legacy family and converts the recipient's edits back. The server cannot convert
   (ciphertext only); every share object carries `formats.fanote = { owner, recipient, wire }`, and `wire` is
   `fanote` only when both accounts are `converted`. The owner app re-reads `GET /shares` before each send and, when
@@ -696,9 +712,9 @@ including `/login` and `/register`:
 - `formats=fanote1` means "this build reads and writes `.fanote`", independent of its migration flag.
   - Android (tablet and Kanti+) sends it from every capable build. With its flag off it edits archives only once
     the account is `converting`/`converted` (otherwise it could not edit them at all).
-  - The desktop sends the header only with `experimentalFanoteFormat` on (section 15). A flag-off desktop therefore
-    counts as not capable and blocks `ready`, which is the safe side; whether it should announce `fanote1` always
-    (it does read and edit archives with the flag off) is an open question for the flag flip.
+  - The desktop sends it from every build that reads and writes archives, whatever `experimentalFanoteFormat` says
+    (lead decision after review 1): a flag-off desktop does read and edit archives, and without the header it
+    would block `ready` and then meet the 426 gate. The web build sends no desktop header.
 - The server keeps the parsed header per device (`devices[].client = { product, version, platform, formats,
   seenAt }` in `GET /account`), written only when it changes. The 426 gate is decided per request from that
   request's own header, never from the record.
@@ -767,8 +783,16 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 ### 11.3 Conversion (the leader device)
 
 1. **Preconditions.**
+   - Only a vault that never synced converts without the server. A vault that ever had an account (a sync state,
+     or the marker a sign-out leaves) converts only signed in with cloud sync on; an expired session, a sign-out or
+     sync turned off never makes it "local" (review 1).
+   - Before the claim, without touching anything: a full sync cycle, the shared roots (fresh from the server; not
+     known for sure means wait), the free space and the plan (`preflight`: sizes only). Nothing is claimed when one
+     of them fails.
    - `claim` succeeded (the gate is closed, 11.2) and a full sync cycle finished after it: no pending uploads, no
      notes held for 409s. Old clients are refused from the claim on, so nothing new can arrive from them.
+   - Any failure after the claim sends `release`: before the first converted note the state goes back to `pending`
+     (gate open); after it the lease is free and this or another device continues.
    - `progress {done: 0, total: N}` is sent **before the first archive is written**, `progress` after every
      batch, and a `heartbeat` at least every `leaseMs/3`. On `not-leader` / `no-lease` the leader stops writing
      and re-reads the state: if the lease merely expired it claims again and continues idempotently (step 6),
@@ -783,7 +807,10 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    - worksheets and ink assets by their markers.
 
    - `X.story/` (folder) → story (3.1);
-   - `Hausaufgaben.md`, `Kalender.md` and the notes in `Mit mir geteilt/` → markdown like any other note.
+   - `Hausaufgaben.md`, `Kalender.md` → markdown like any other note;
+   - shared roots and `Mit mir geteilt/` are skipped (0.1, v1); a note under a share made after the plan is left
+     alone (`excluded`);
+   - a note bigger than the server's per-file limit stays legacy (as an archive it could never sync).
 
    Skip `.fanotes/`, attachments and files held by name rules. Conflict copies are notes and are converted with
    their names.
@@ -797,9 +824,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 3. **Journal** `.fanotes/fanote-migration.json` (local, written atomically every 20 notes):
    `{ id, startedAt, device, items: [{ legacy: { path: sha256 }, target, state: planned|written|verified|removed }] }`.
    A restart continues from the journal; an item whose legacy hashes changed since it was planned is re-planned.
-   A later run (a straggler run, 11.4) first keeps the earlier journal at
-   `.fanotes/legacy-backup/<id>/fanote-migration.json`, so convert back still reverts every run. A run with nothing
-   to convert writes no journal.
+   Later runs (straggler runs, 11.4) add their items to the same journal under their own `migrationId`, so convert
+   back reverts every run. A run with nothing to convert writes no journal and no backup folder.
 4. **Backup.** Every legacy file that will be removed or moved into an archive (notes, companions, side pages,
    worksheets) goes to `.fanotes/legacy-backup/<migrationId>/<original path>`, as a hard link when the file system
    allows it and a copy otherwise. Hard links cost no space because the originals are removed afterwards. The backup
@@ -810,11 +836,20 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    - render the preview (30 s budget, else the placeholder of 6.3);
    - write `X.fanote` with `O_EXCL`;
    - verify: open it, read every entry and compare its SHA-256 with the legacy file → `verified`;
-   - delete the legacy files → `removed`.
+   - check the SHA-256 of **every** legacy file of the note, then delete them → `removed`. A file edited meanwhile
+     removes nothing: the note is planned again whole, and the archive written from the old bytes goes into the
+     backup (`edited-archives/`), so the edit converts under the note's own name instead of a stale twin.
+   - A note that fails is tried again in the same run, at most 3 times in all; then it stays legacy (its archive,
+     a duplicate of the files that stay, goes into the backup) until the user presses "Erneut prüfen". Later
+     automatic runs do not plan it again, so no run, backup folder or Konflikt archive is added per start.
 
    `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
    writes the same bytes and the conversion is idempotent.
-6. **Sync** runs between batches of 50 notes: it uploads `X.fanote` and deletes the legacy paths. The leader renews
+6. **Sync** runs between batches of 50 notes; a batch runs while no sync cycle does, and returns the paths it
+   removed, which the renderer marks deleted before the next cycle (otherwise sync takes them for vanished and
+   downloads them again). A run killed between the delete and the mark leaves them held (8.8); the next start asks
+   the journal which held paths the conversion removed and marks those. The cycle uploads `X.fanote` and deletes
+   the legacy paths. The leader renews
    its lease. If the lease runs out (the leader crashed or went offline), another capable device may take over and
    continues idempotently: an existing `X.fanote` whose entries match the legacy bytes is accepted as written.
 7. **Metadata.** Nothing is re-keyed: path-keyed records use logical paths (2.7), which the conversion keeps. Only
@@ -826,8 +861,10 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
 
 - **Capable non-leader devices** keep syncing. They receive `X.fanote` together with the tombstones of `X.md` and
   `X.famd`, and apply both as usual.
-- **Stragglers.** After the state is `converting` or `on` (`converted`), never while `reverting`, any capable
-  device with its flag on converts every legacy note it finds
+- A device that finds another device's active lease does nothing and looks again every 15 minutes; once the state
+  is `converted` it converts its own leftovers as stragglers.
+- **Stragglers.** After the state is `on` (`converted`), never while `reverting` or while another device converts,
+  any capable device with its flag on converts every legacy note it finds (shared roots excepted)
   locally: its own local-only notes, files from excluded folders, notes restored from elsewhere, and a legacy file
   re-uploaded because a device edited it during the conversion window. If `X.fanote` already exists:
   - the legacy file's main content equals the archive's: the legacy file is just removed (backup first);
@@ -852,6 +889,14 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      - **edited since:** write the legacy family from the current archive (newer content), and move the `.fanote`
        into the backup.
   3. Only the alias map is removed; path-keyed metadata never changed (2.7).
+  4. Every run that is not converted back yet is reverted (the first conversion and every straggler run), newest
+     first. The feature flag stays on until the revert and `done` succeeded (the steps need the capability), then it
+     is turned off. A converted note whose archive is gone since (renamed, moved or deleted) is not brought back:
+     that would duplicate the renamed note or undo the delete; its files stay in the backup.
+  5. Notes converted back are not converted again by an automatic run (also with `FANOTES_FANOTE_FORMAT=1`), and an
+     undo that did not finish stops automatic runs; turning the flag on again or "Erneut prüfen" converts them.
+  6. "Diese Sicherung wiederherstellen" reverts one run. With an account it is allowed only when that run is the
+     last one not converted back (otherwise the device would differ from the server and the other devices).
 
 ---
 
@@ -954,7 +999,7 @@ bounded the same way; deflate is the line-by-line port.
 Everything that changes what a desktop writes is behind the setting `experimentalFanoteFormat` (default **off**;
 Settings → Experimentell; `FANOTES_FANOTE_FORMAT=1` turns it on for one run). With it off:
 
-- no note is converted, new notes are plain files, and the sync capability header does not announce `fanote1`;
+- no note is converted and new notes are plain files; the sync capability header still announces `fanote1` (11.2);
 - archives that are already in the vault (another device, a test, a double-clicked file) are still listed, opened,
   edited, packed and synced, because refusing to edit an existing note would be worse.
 
@@ -969,7 +1014,6 @@ Before the flag can default to on:
 
 - the public upload limit (8.6): chunked uploads or a non-proxied sync host, otherwise archives over ~100 MB stay
   local;
-- the capability header with the flag off (11.2);
 - a two-app sync test of the desktop against the tablet and Kanti+ with real archives (the cross-client harness
   has the desktop ops; the Android case runs once both sides are on main);
 - Android: kind `story` in the Kotlin core (3.1), the `413` handling, and the open points of its PRs.
