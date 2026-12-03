@@ -1734,7 +1734,14 @@
     <string name="ink_thin">Thin</string>
     <string name="ink_medium">Medium</string>
     <string name="ink_thick">Thick</string>
+    <string name="more_options">More options</string>
+    <string name="stroke_width">Stroke width</string>
+    <string name="more_colours">More colours</string>
+    <string name="reset_zoom">Reset zoom</string>
+    <string name="fmt_group_text">Text</string>
+    <string name="fmt_group_insert">Insert</string>
     <string name="ink_width">Line width</string>
+    <string name="ink_width_option">%1$s · %2$s</string>
     <string name="pdf_draw">Write on the PDF</string>
     <string name="pdf_read">Back to reading</string>
     <string name="pdf_measuring_pages">Measuring the pages…</string>

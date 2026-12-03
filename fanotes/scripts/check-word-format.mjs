@@ -18,6 +18,26 @@ import { EditorSelection, EditorState } from '@codemirror/state'
 import { markdown, insertNewlineContinueMarkup } from '@codemirror/lang-markdown'
 import { history, undo, redo, insertNewlineAndIndent } from '@codemirror/commands'
 
+
+// Subscript, superscript and the ¶ toggle live in the toolbar's "…" menu.
+const MORE_BUTTON = '.formatting-toolbar button[aria-label="Mehr"][aria-haspopup="menu"]'
+async function openMore(page) {
+  if (await page.$eval(MORE_BUTTON, (node) => node.getAttribute('aria-expanded')) !== 'true') await page.click(MORE_BUTTON)
+  await page.waitForSelector('.ftb-popover')
+}
+async function moreRowAttr(page, label, attr) {
+  await openMore(page)
+  const value = await page.$eval(`.ftb-popover button[aria-label="${label}"]`, (node, name) => node.getAttribute(name), attr)
+  await page.keyboard.press('Escape')
+  // Back into the note without moving the caret, so an armed typing mode keeps going.
+  await page.focus('.cm-content')
+  return value
+}
+async function clickMoreRow(page, label) {
+  await openMore(page)
+  await page.click(`.ftb-popover button[aria-label="${label}"]`)
+}
+
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const server = await createServer({
@@ -515,8 +535,8 @@ try {
         assert.equal(sub, 'sub')
         const sup = await page.$eval('.cm-live-sup', (node) => getComputedStyle(node).verticalAlign)
         assert.equal(sup, 'super')
-        assert.equal(await page.$eval('button[aria-label="Text tiefgestellt"]', (node) => node.getAttribute('aria-pressed')), 'true', 'the subscript button is pressed in subscript text')
-        assert.equal(await page.$eval('button[aria-label="Text hochgestellt"]', (node) => node.getAttribute('aria-pressed')), 'false')
+        assert.equal(await moreRowAttr(page, 'Text tiefgestellt', 'aria-pressed'), 'true', 'the subscript button is pressed in subscript text')
+        assert.equal(await moreRowAttr(page, 'Text hochgestellt', 'aria-pressed'), 'false')
         if (shots) await page.screenshot({ path: join(shots, 'word-mode.png') })
         assert.deepEqual(errors, [])
         await page.close()
@@ -527,7 +547,7 @@ try {
         await page.click('.cm-content')
         await page.keyboard.press('End')
         await page.keyboard.press('Control+Shift+Equal')
-        assert.equal(await page.$eval('button[aria-label="Text hochgestellt"]', (node) => node.getAttribute('aria-pressed')), 'true', 'the armed typing mode shows as pressed')
+        assert.equal(await moreRowAttr(page, 'Text hochgestellt', 'aria-pressed'), 'true', 'the armed typing mode shows as pressed')
         await page.keyboard.type('2')
         assert.equal(await page.evaluate(() => window.__text()), 'E = mc<sup>2</sup>')
         await page.keyboard.type('3')
@@ -542,7 +562,7 @@ try {
         assert.equal(await visibleText(page), 'E = mc23 und H2O')
         // Select "23" and switch it to subscript with the button.
         await page.evaluate(() => window.__setSelection(11, 13))
-        await page.click('button[aria-label="Text tiefgestellt"]')
+        await clickMoreRow(page, 'Text tiefgestellt')
         assert.equal(await page.evaluate(() => window.__text()), 'E = mc<sub>23</sub> und H<sub>2</sub>O')
         // Arrows step over the hidden tags: from the end of "mc" one press lands behind "2".
         await page.evaluate(() => window.__setSelection(6))
@@ -562,13 +582,13 @@ try {
 
       await test('browser: the ¶ toggle shows the raw Markdown and hides it again', async () => {
         const { page, errors } = await open()
-        await page.click('button[aria-label="Formatierungszeichen anzeigen"]')
+        await clickMoreRow(page, 'Formatierungszeichen anzeigen')
         await page.waitForTimeout(150)
         let text = await visibleText(page)
         for (const marker of ['<sup>', '<sub>', '**', '# Chemie', '- erster', '<u>', '<mark>']) assert.ok(text.includes(marker), `${marker} shows: ${text}`)
-        assert.equal(await page.$eval('button[aria-label="Formatierungszeichen anzeigen"]', (node) => node.getAttribute('aria-pressed')), 'true')
+        assert.equal(await moreRowAttr(page, 'Formatierungszeichen anzeigen', 'aria-checked'), 'true')
         if (shots) await page.screenshot({ path: join(shots, 'show-formatting-marks.png') })
-        await page.click('button[aria-label="Formatierungszeichen anzeigen"]')
+        await clickMoreRow(page, 'Formatierungszeichen anzeigen')
         await page.waitForTimeout(150)
         text = await visibleText(page)
         assert.doesNotMatch(text, MARKERS, text)
