@@ -339,6 +339,12 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private val worksheetBoxMutex = Mutex()
     @Volatile private var worksheetBoxGeneration = 0
 
+    /** The start (tree, restored note, tag index, sync engine); tests wait for it so no start work races their setup. */
+    @Volatile internal var startupJob: Job? = null
+
+    /** The latest [openPath]; tests wait for it instead of sleeping. */
+    @Volatile internal var openJob: Job? = null
+
     init {
         val pen = ch.fasrv.fanotes.desk.penSettings(graph.readDesk())
         style.value = style.value.copy(
@@ -356,7 +362,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
         // Dispatched (not Main.immediate): this start must not run inside the constructor. A fast vault read would let it
         // reach properties declared further down while they are still null (folderColors, newPaths, the split state).
-        viewModelScope.launch(Dispatchers.Main) {
+        startupJob = viewModelScope.launch(Dispatchers.Main) {
             // The chosen folder lost its permission: say so instead of silently showing the tablet's vault (B-17).
             if (graph.vaultPermissionLost) message.value = VAULT_PERMISSION_LOST_NOTICE
             loadTree()
@@ -636,7 +642,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val generation = ++openGeneration
-        viewModelScope.launch {
+        openJob = viewModelScope.launch {
             try {
                 if (swappedSplit(open.value?.path, splitPath.value)?.first == path) {
                     swapSplitNow()
