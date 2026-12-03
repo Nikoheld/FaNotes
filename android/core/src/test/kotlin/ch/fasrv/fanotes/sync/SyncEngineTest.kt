@@ -1961,6 +1961,17 @@ class SyncEngineTest {
             assertNotNull(engineA.state.value.error)
             assertContentEquals(big, hostA.read("Bio/Skript.pdf"))
 
+            // Nor after a restart (FANOTE-REVIEW-1): the refusal is kept in the sync state.
+            val restarted = engine(SyncApi(cloudflare), hostA, "Tablet")
+            try {
+                restarted.start()
+                restarted.syncNow()
+                assertEquals(1, bigPuts.get(), "the refused version is not sent again after a restart")
+                assertTrue(restarted.state.value.error.orEmpty().contains("Skript.pdf"), restarted.state.value.error.orEmpty())
+            } finally {
+                restarted.close()
+            }
+
             engineB.syncNow()
             assertEquals("# Zelle\n", hostB.read("Bio/Zelle.md").decodeToString())
             assertFalse(hostB.files.containsKey("Bio/Skript.pdf"))
@@ -1986,6 +1997,286 @@ class SyncEngineTest {
         assertTrue(error.tooLarge)
         assertFalse(error.transient, "a refused body is not retried soon")
         assertEquals(SYNC_FILE_TOO_LARGE_MESSAGE, error.message)
+    }
+
+    // --- Chunked (resumable) uploads, FANOTE-CHUNKED-UPLOAD.md -------------------------------------------------------
+
+    /** Small numbers so a 5 000-byte file needs eight chunks of 700 bytes. */
+    private val chunkLimits =
+        """{"maxFileBytes":1000000,"maxSingleRequestBytes":3000,"chunkedUpload":{"minBytes":2000,"chunkBytes":700,"maxChunkBytes":4000,"maxBytes":1000000,"idleExpiryMs":86400000,"maxSessions":32}}"""
+
+    private fun bigPdf(size: Int, seed: Int) = ByteArray(size) { ((it * 31 + seed * 7 + it / 97) % 251).toByte() }.also { "%PDF-1.7\n".encodeToByteArray().copyInto(it) }
+
+    private fun MemorySyncServer.creates() = callCount { it.method == "POST" && it.fileId?.endsWith("/uploads") == true }
+    private fun MemorySyncServer.patches() = callCount { it.method == "PATCH" }
+    private fun MemorySyncServer.completes() = callCount { it.method == "POST" && it.fileId?.endsWith("/complete") == true }
+    private fun MemorySyncServer.puts() = callCount { it.method == "PUT" }
+
+    private class Pair2(val server: MemorySyncServer, val hostA: MemoryHost, val hostB: MemoryHost, val a: SyncEngine, val b: SyncEngine)
+
+    private fun chunkedPair(streamingA: Boolean = true, limits: String? = chunkLimits, block: suspend Pair2.() -> Unit) = runBlocking {
+        val server = MemorySyncServer()
+        server.limitsJson = limits
+        val hostA = MemoryHost("a").also { it.streaming = streamingA }
+        val hostB = MemoryHost("b").also { it.streaming = true }
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Kanti+")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            Pair2(server, hostA, hostB, a, b).block()
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    @Test
+    fun theStreamedGcmIsByteForByteTheCipherOfEncryptBytes() {
+        val keys = deriveSyncKeys(ByteArray(32) { it.toByte() })
+        val id = "f".repeat(64)
+        for (size in listOf(0, 1, 15, 16, 17, 255, 4096, 100_003)) {
+            val plain = ByteArray(size) { (it * 13 + 5).toByte() }
+            val iv = ByteArray(12) { (it + size).toByte() }
+            val expected = encryptBytes(keys, id, plain, iv)
+            val gcm = StreamingGcm(keys, id, iv)
+            val sealed = gcm.seal(BytesUploadPlain(plain))
+            assertEquals(expected.size.toLong(), sealed.size, "size $size")
+            assertEquals(sha256Hex(expected), sealed.sha256, "sha $size")
+            assertContentEquals(expected, gcm.range(BytesUploadPlain(plain), sealed.tag, 0, expected.size), "whole $size")
+            // Any range, as a resumed upload asks for it.
+            for ((from, length) in listOf(0 to minOf(5, expected.size), 3 to minOf(20, expected.size - 3), expected.size / 2 to expected.size - expected.size / 2, expected.size - 16 to 16)) {
+                if (from < 0 || length < 0 || from + length > expected.size) continue
+                assertContentEquals(expected.copyOfRange(from, from + length), gcm.range(BytesUploadPlain(plain), sealed.tag, from.toLong(), length), "range $from+$length of $size")
+            }
+            assertContentEquals(plain, decryptBytes(keys, id, expected))
+        }
+    }
+
+    @Test
+    fun aLargeFileGoesUpInChunksFromItsStreamAndArrivesWhole() = chunkedPair {
+        val labels = java.util.Collections.synchronizedList(ArrayList<String>())
+        server.beforeRequestWith = { request -> if (request.method == "PATCH") labels += syncStatusLabel(a.state.value) }
+        val big = bigPdf(5_000, 1)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        hostA.put("Bio/Zelle.md", "# Zelle\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(1, server.creates())
+        assertEquals(8, server.patches(), "5 028 ciphertext bytes in chunks of 700")
+        assertEquals(1, server.completes())
+        assertEquals(1, server.puts(), "only the small note went by PUT")
+        assertEquals(0, server.openUploads())
+        assertTrue(labels.any { it.startsWith("Lädt hoch") && it.endsWith("%") }, labels.toString())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+        // Unchanged: nothing is sent again.
+        a.syncNow()
+        assertEquals(8, server.patches())
+    }
+
+    @Test
+    fun aChunkedUploadResumesAfterTheProcessWasKilled() = chunkedPair {
+        val big = bigPdf(5_000, 2)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 3) throw java.io.IOException("the process was killed") }
+        a.syncNow()
+        assertTrue(a.hasPendingUploads(), "the apps hand the rest to a WorkManager job")
+        a.close()
+        assertEquals(1, server.openUploads(), "the server keeps the two chunks it has")
+        assertEquals(2, server.patches())
+        server.beforeRequestWith = null
+        // A new process: the same host (its sync state names the upload), a new engine.
+        val restarted = engine(SyncApi(server), hostA, "Tablet")
+        try {
+            restarted.start()
+            restarted.syncNow()
+            assertEquals(SyncStatus.IDLE, restarted.state.value.status, restarted.state.value.error.orEmpty())
+        } finally {
+            restarted.close()
+        }
+        assertEquals(1, server.creates(), "resumed, not started again")
+        assertEquals(8, server.patches(), "only the missing chunks were sent")
+        assertEquals(0, server.openUploads())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    @Test
+    fun aLostChunkAnswerIsNotSentAgainAndTheUploadGoesOnFromTheServersOffset() = chunkedPair {
+        val big = bigPdf(5_000, 3)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        var patches = 0
+        server.loseAnswer = { request -> request.method == "PATCH" && ++patches == 2 }
+        a.syncNow()
+        server.loseAnswer = { false }
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(1, server.creates())
+        assertEquals(8, server.patches(), "the stored chunk was not sent twice")
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    @Test
+    fun aChunkDamagedOnTheWayIsSentAgain() = chunkedPair {
+        val big = bigPdf(5_000, 4)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        var damaged = false
+        server.transit = { request ->
+            if (request.method == "PATCH" && !damaged) {
+                damaged = true
+                request.copy(body = request.body!!.copyOf().also { it[10] = (it[10].toInt() xor 1).toByte() })
+            } else {
+                request
+            }
+        }
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(9, server.patches(), "the damaged chunk once more")
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    @Test
+    fun aLostCompleteAnswerAdoptsTheUploadInsteadOfUploadingAgain() = chunkedPair {
+        val big = bigPdf(5_000, 5)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        var lost = false
+        server.loseAnswer = { request -> request.method == "POST" && request.url.endsWith("/complete") && !lost.also { lost = true } }
+        a.syncNow()
+        server.loseAnswer = { false }
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(1, server.creates())
+        assertEquals(8, server.patches())
+        assertTrue(hostA.files.keys.none { "Konflikt" in it }, hostA.files.keys.toString())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+        a.syncNow()
+        assertEquals(1, server.creates(), "nothing was uploaded again")
+    }
+
+    @Test
+    fun aRepeatedCompleteAfterALostAnswerIsAdoptedByItsHash() = chunkedPair {
+        val big = bigPdf(5_000, 6)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        var lost = false
+        server.loseAnswer = { request -> request.method == "POST" && request.url.endsWith("/complete") && !lost.also { lost = true } }
+        a.syncNow()
+        server.loseAnswer = { false }
+        // The pull does not see the new revision yet, so the push repeats complete: 409 stale with this upload's hash.
+        val fileId = server.callsSince(0).first { it.fileId?.endsWith("/complete") == true }.fileId!!.substringBefore("/")
+        server.hiddenIds = setOf(fileId)
+        a.syncNow()
+        server.hiddenIds = emptySet()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(2, server.completes())
+        assertEquals(1, server.creates())
+        assertTrue(hostA.files.keys.none { "Konflikt" in it }, hostA.files.keys.toString())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    @Test
+    fun aStaleBaseAtCompleteNeverOverwritesTheOtherDevicesVersion() = chunkedPair {
+        val first = bigPdf(5_000, 7)
+        hostA.put("Bio/Skript.pdf", first, 1_000)
+        a.syncNow()
+        b.syncNow()
+        assertContentEquals(first, hostB.read("Bio/Skript.pdf"))
+        val ours = bigPdf(5_000, 8)
+        val theirs = bigPdf(5_000, 9)
+        hostA.put("Bio/Skript.pdf", ours, 2_000)
+        var armed = true
+        server.beforeRequestWith = { request ->
+            if (armed && request.method == "PATCH") {
+                // While the tablet's upload runs, Kanti+ saves another version of the same file.
+                armed = false
+                hostB.put("Bio/Skript.pdf", theirs, 3_000)
+                b.syncNow()
+            }
+        }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertEquals(0, server.openUploads(), "the useless upload was given up")
+        assertContentEquals(theirs, hostA.read("Bio/Skript.pdf"), "the newer version from the other device is in place")
+        val copy = hostA.files.keys.single { "Konflikt" in it }
+        assertContentEquals(ours, hostA.read(copy), "this device's version is kept as a conflict copy")
+        b.syncNow()
+        assertContentEquals(theirs, hostB.read("Bio/Skript.pdf"), "nothing overwrote the other device's version")
+    }
+
+    @Test
+    fun aFileChangedDuringTheUploadAbortsTheOldUploadAndSendsTheNewVersion() = chunkedPair {
+        val old = bigPdf(5_000, 10)
+        hostA.put("Bio/Skript.pdf", old, 1_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 2) throw java.io.IOException("connection lost") }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertEquals(1, server.openUploads())
+        val changed = bigPdf(6_000, 11)
+        hostA.put("Bio/Skript.pdf", changed, 2_000)
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(1, server.callCount { it.method == "DELETE" && it.fileId?.contains("/uploads/") == true }, "the old upload was aborted")
+        assertEquals(2, server.creates())
+        assertEquals(0, server.openUploads())
+        b.syncNow()
+        assertContentEquals(changed, hostB.read("Bio/Skript.pdf"))
+    }
+
+    /** A server whose limits name no `chunkedUpload` (deployed before the upload routes) gets a single PUT, as before. */
+    @Test
+    fun aServerWithoutChunkedUploadsGetsAPutAsBefore() = chunkedPair(limits = """{"maxFileBytes":1000000,"maxSingleRequestBytes":1000000}""") {
+        val big = bigPdf(5_000, 14)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(0, server.creates())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    /** Limits that promise chunks while the routes are not there yet (404): the file still goes up by PUT. */
+    @Test
+    fun missingUploadRoutesFallBackToAPut() = chunkedPair {
+        server.uploadRoutes = false
+        val big = bigPdf(5_000, 15)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(1, server.puts())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    @Test
+    fun cloudflaresHtml413OnAPutSwitchesToTheChunkedUpload() = chunkedPair(
+        streamingA = false,
+        limits = """{"maxFileBytes":1000000,"maxSingleRequestBytes":1000000,"chunkedUpload":{"minBytes":1000000,"chunkBytes":700,"maxChunkBytes":4000}}""",
+    ) {
+        server.proxyLimit = 3_000
+        val puts = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeRequestWith = { request -> if (request.method == "PUT" && request.url.contains("/files/")) puts.incrementAndGet() }
+        val big = bigPdf(5_000, 12)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertNull(a.state.value.error, "no 'too large' message: the file went up in chunks")
+        assertEquals(1, puts.get(), "the one PUT the proxy refused")
+        assertEquals(8, server.patches())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+        // The next version goes in chunks straight away.
+        val next = bigPdf(5_000, 13)
+        hostA.put("Bio/Skript.pdf", next, 2_000)
+        a.syncNow()
+        assertEquals(1, puts.get(), "the next version goes in chunks straight away")
+        b.syncNow()
+        assertContentEquals(next, hostB.read("Bio/Skript.pdf"))
     }
 
     /** An unreadable `.fanote` is never uploaded (the guard of 8.2); a readable one syncs as one file. */
@@ -2064,6 +2355,13 @@ private class MemoryHost(private val id: String) : SyncHost {
     fun put(path: String, bytes: ByteArray, mtime: Long) = synchronized(files) {
         files[path] = bytes to mtime
     }
+
+    /** Serves files as streams, like the apps' hosts: a large file then goes up without being read whole. */
+    @Volatile var streaming = false
+    override val streams: Boolean get() = streaming
+    override fun openStream(path: String): java.io.InputStream? = synchronized(files) { files[path]?.first }?.inputStream()
+    override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? =
+        synchronized(files) { files[path]?.first }?.let { ch.fasrv.fanotes.fanote.ByteArrayFanoteSource(it) }
 
     override suspend fun vaultId() = id
     override suspend fun scan() = synchronized(files) {
@@ -2145,7 +2443,135 @@ private class MemorySyncServer : SyncTransport {
                 return json(failStatus, """{"error":"synthetic"}""")
             }
         }
-        return handle(request)
+        if ((request.body?.size ?: 0) > proxyLimit) {
+            // Cloudflare in front of fanotes.fasrv.ch: its own HTML page, before the server sees anything.
+            return SyncHttpResponse(
+                413,
+                mapOf("content-type" to "text/html"),
+                "<html><head><title>413 Request Entity Too Large</title></head><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>cloudflare</center></body></html>".toByteArray(),
+            )
+        }
+        val response = handle(transit(request))
+        if (loseAnswer(request)) throw java.io.IOException("synthetic: the answer was lost on the way back")
+        return response
+    }
+
+    /** `GET /limits`; null answers 404 like a server from before the chunked upload (everything goes by PUT). */
+    @Volatile var limitsJson: String? = null
+
+    /** False: a server from before the chunked upload (its routes answer 404). */
+    @Volatile var uploadRoutes = true
+
+    /** Request bodies above this many bytes get Cloudflare's HTML 413. */
+    @Volatile var proxyLimit: Int = Int.MAX_VALUE
+
+    /** The request was handled, but its answer never arrives (a dropped connection). */
+    @Volatile var loseAnswer: (SyncHttpRequest) -> Boolean = { false }
+
+    /** What arrives at the server (a test damages a chunk on the way). */
+    @Volatile var transit: (SyncHttpRequest) -> SyncHttpRequest = { it }
+
+    private class Upload(
+        val id: String,
+        val token: String,
+        val fileId: String,
+        val size: Long,
+        val sha256: String,
+        val base: Long,
+        val meta: String?,
+        val blank: Boolean?,
+        val clear: Boolean,
+        val body: java.io.ByteArrayOutputStream = java.io.ByteArrayOutputStream(),
+    )
+
+    private val uploads = linkedMapOf<String, Upload>()
+    private val finishedUploads = linkedMapOf<String, Upload>()
+
+    fun openUploads(): Int = synchronized(this) { uploads.size }
+
+    /** The live (newest, not deleted) blob of a file, by its id. */
+    fun blobOf(fileId: String): ByteArray? = synchronized(this) { accounts.values.firstNotNullOfOrNull { it.files[fileId] }?.takeIf { !it.deleted }?.blob }
+
+    private fun uploadJson(upload: Upload) =
+        """{"uploadId":"${upload.id}","fileId":"${upload.fileId}","offset":${upload.body.size()},"size":${upload.size},"chunkBytes":700,"maxChunkBytes":4000,"expiresAt":"2099-01-01T00:00:00.000Z"}"""
+
+    private fun ownUpload(request: SyncHttpRequest, fileId: String, uploadId: String): Upload? {
+        val token = header(request, "Authorization")?.removePrefix("Bearer ")?.trim()
+        return uploads[uploadId]?.takeIf { it.fileId == fileId && it.token == token }
+    }
+
+    private fun uploadRoute(account: Account, path: String, request: SyncHttpRequest): SyncHttpResponse? {
+        val create = Regex("^/files/([0-9a-f]+)/uploads$").find(path)
+        if (create != null && request.method == "POST") {
+            val fileId = create.groupValues[1]
+            val base = header(request, "If-Match")?.trim('"')?.toLongOrNull() ?: return json(400, """{"error":"if-match"}""")
+            val sha = header(request, "X-FaNotes-Sha256") ?: return json(400, """{"error":"sha"}""")
+            val size = (parseJson(request.body!!.decodeToString()) as JsonValue.Obj).double("size")!!.toLong()
+            if (size < 28) return json(400, """{"error":"size"}""")
+            val blank = when (header(request, "X-FaNotes-Blank")) { "1" -> true; "0" -> false; else -> null }
+            val upload = Upload(
+                UUID.randomUUID().toString().replace("-", ""),
+                header(request, "Authorization")!!.removePrefix("Bearer ").trim(),
+                fileId, size, sha, base, header(request, "X-FaNotes-Meta"), blank, header(request, "X-FaNotes-Clear") == "1",
+            )
+            uploads[upload.id] = upload
+            return json(201, uploadJson(upload))
+        }
+        val complete = Regex("^/files/([0-9a-f]+)/uploads/([0-9a-f]+)/complete$").find(path)
+        if (complete != null && request.method == "POST") {
+            val (fileId, uploadId) = complete.destructured
+            val current = account.files[fileId]
+            finishedUploads[uploadId]?.let { done ->
+                // A repeated complete (its answer was lost): the same answers a PUT of these bytes would get now.
+                val ifMatch = header(request, "If-Match")?.trim('"')?.toLongOrNull()
+                if (current != null && ifMatch == current.revision && current.sha256 == done.sha256) return json(200, """{"revision":${current.revision},"tableRevision":${account.revision},"uploadId":"$uploadId"}""")
+                return conflict(current, fileId, "stale")
+            }
+            val upload = ownUpload(request, fileId, uploadId) ?: return json(404, """{"error":"upload"}""")
+            if (upload.body.size().toLong() != upload.size) return json(409, """{"error":"incomplete","reason":"incomplete","offset":${upload.body.size()},"size":${upload.size}}""")
+            val body = upload.body.toByteArray()
+            if (sha256Hex(body) != upload.sha256) return json(400, """{"error":"checksum"}""")
+            // The base revision and flags stored at create win.
+            if ((current?.revision ?: 0L) != upload.base) return conflict(current, fileId, "stale")
+            val refused = refuseOverwrites && !upload.clear && current != null && !current.deleted
+            if (refused || rejectsBlank(current, body.size, upload.blank, upload.clear)) {
+                uploads.remove(uploadId)
+                return conflict(current, fileId, "guard")
+            }
+            account.revision += 1
+            account.files[fileId] = FileEntry(fileId, account.revision, false, body.size.toLong(), upload.sha256, header(request, "X-FaNotes-Meta") ?: upload.meta, body)
+            uploads.remove(uploadId)
+            finishedUploads[uploadId] = upload
+            return json(200, """{"revision":${account.revision},"tableRevision":${account.revision},"uploadId":"$uploadId"}""")
+        }
+        val one = Regex("^/files/([0-9a-f]+)/uploads/([0-9a-f]+)$").find(path) ?: return null
+        val (fileId, uploadId) = one.destructured
+        val upload = ownUpload(request, fileId, uploadId) ?: return json(404, """{"error":"upload"}""")
+        return when (request.method) {
+            "GET" -> json(200, uploadJson(upload))
+            "DELETE" -> {
+                uploads.remove(uploadId)
+                SyncHttpResponse(204, emptyMap(), ByteArray(0))
+            }
+            "PATCH" -> {
+                val offset = header(request, "Upload-Offset")?.toLongOrNull() ?: return json(400, """{"error":"offset"}""")
+                val chunk = request.body ?: ByteArray(0)
+                val declared = header(request, "X-FaNotes-Chunk-Sha256")
+                if (declared != null && declared != sha256Hex(chunk)) return json(400, """{"error":"chunk","reason":"chunk-hash"}""")
+                val stored = upload.body.size().toLong()
+                if (offset != stored) {
+                    val stored = upload.body.toByteArray()
+                    val resend = offset < stored.size && offset + chunk.size <= stored.size &&
+                        chunk.contentEquals(stored.copyOfRange(offset.toInt(), offset.toInt() + chunk.size))
+                    if (resend) return json(200, uploadJson(upload))
+                    return json(409, """{"error":"offset","reason":"offset","offset":${stored.size},"size":${upload.size}}""")
+                }
+                if (stored + chunk.size > upload.size) return json(400, """{"error":"past the end"}""")
+                upload.body.write(chunk)
+                SyncHttpResponse(200, mapOf("content-type" to "application/json", "Upload-Offset" to upload.body.size().toString()), uploadJson(upload).toByteArray())
+            }
+            else -> json(405, """{"error":"method"}""")
+        }
     }
 
     private fun handle(request: SyncHttpRequest): SyncHttpResponse = synchronized(this) {
@@ -2163,6 +2589,10 @@ private class MemorySyncServer : SyncTransport {
     private fun route(path: String, request: SyncHttpRequest): SyncHttpResponse {
         val account = accountFor(request)
         return try {
+            if (path.contains("/uploads") && account != null) {
+                if (!uploadRoutes) return json(404, """{"error":"not found"}""")
+                uploadRoute(account, path, request)?.let { return it }
+            }
             when {
                 path == "/prelogin" && request.method == "POST" -> prelogin(request)
                 path == "/register" && request.method == "POST" -> register(request)
@@ -2173,6 +2603,7 @@ private class MemorySyncServer : SyncTransport {
                     val since = path.substringAfter("since=", "0").toLong()
                     changes(requireNotNull(account), since)
                 }
+                path == "/limits" && request.method == "GET" -> limitsJson?.let { json(200, it) } ?: json(404, """{"error":"not found"}""")
                 path == "/account" && request.method == "GET" && fanoteFormat != null ->
                     json(200, """{"accountId":"${requireNotNull(account).id}","email":"${account.email}","revision":${account.revision},"usage":{"files":0,"bytes":0,"quotaBytes":0},"devices":[],"formats":{"fanote":{"state":"$fanoteFormat"}}}""")
                 path.startsWith("/files/") && request.method == "GET" -> download(requireNotNull(account), path.removePrefix("/files/"))

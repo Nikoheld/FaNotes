@@ -69,7 +69,8 @@ open class FaNotesApplication : Application() {
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {
-                startedActivities.decrementAndGet()
+                // Left with a large upload not finished: it goes on in a WorkManager job.
+                if (startedActivities.decrementAndGet() == 0 && graph.engine.hasPendingUploads()) SyncWork.continueSoon(this@FaNotesApplication)
             }
 
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit

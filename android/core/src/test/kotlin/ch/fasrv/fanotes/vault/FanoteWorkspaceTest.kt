@@ -226,6 +226,31 @@ class FanoteWorkspaceTest {
         assertTrue(archive.names.any { it.startsWith("pictures/${stored.id}.") && !it.endsWith(".json") }, archive.names.toString())
     }
 
+    /** A story archive (desktop `Name.story/` folder, FANOTE_FORMAT.md 3.1) is known, syncs and opens read-only. */
+    @Test
+    fun aStoryArchiveIsKnownSyncsAndOpensReadOnly() {
+        val f = fixture()
+        val preview = placeholderPreviewPdf()
+        val story = writeFanote(
+            FanoteWriteInput(
+                "story", "Roman", "2026-12-01T08:00:00.000Z", "2026-12-01T08:00:00.000Z", FanoteGenerator("FaNotes", "2026.12.3", "linux"),
+                mapOf("story.json" to "{}".toByteArray(), "scenes/a.md" to "Szene\n".toByteArray(), ENTRY_PREVIEW_PDF to preview),
+                FanotePreviewInput.Current,
+            ),
+        ).bytes
+        f.io.write("Roman.fanote", story)
+        assertEquals(FanoteKind.STORY, openFanote(story).kind)
+        assertFalse(openFanote(story).readOnly)
+        assertEquals(NoteSyncKind.PRESENT, fanoteSyncKind(story))
+        assertNotNull(fanoteIdentityBytes(story))
+        assertNull(readFanoteNoteSnapshot(f.io, "Roman.fanote"))
+        val note = f.store.readNote("Roman.fanote")
+        assertEquals(NoteKind.PDF, note.kind)
+        assertTrue(f.workspace.open("Roman.fanote").readOnly)
+        assertEquals(FanotePackResult.ReadOnly, f.workspace.pack("Roman.fanote", force = true))
+        assertContentEquals(story, bytes(f, "Roman.fanote"))
+    }
+
     // --- FANOTE-REVIEW-1 ------------------------------------------------------------------------------------------
 
     /** Blocker 7: an edit that lands while the archive is written stays an edit; it is never taken as packed. */

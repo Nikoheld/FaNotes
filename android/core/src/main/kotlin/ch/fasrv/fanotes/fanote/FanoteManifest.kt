@@ -24,11 +24,23 @@ const val DIR_PICTURES = "pictures/"
 const val DIR_ASSETS = "assets/"
 const val DIR_FILES = "files/"
 
+/** The main entry of a story archive. */
+const val ENTRY_STORY_JSON = "story.json"
+
 enum class FanoteKind(val id: String, val main: String) {
     MARKDOWN("markdown", ENTRY_NOTE_MD),
     FAMD("famd", ENTRY_NOTE_FAMD),
     PDF("pdf", ENTRY_DOCUMENT_PDF),
+
+    /**
+     * A story (`Name.story/` folder on the desktop, FANOTE_FORMAT.md 3.1): every file of the folder is an entry under
+     * its relative path, `story.json` the main one. Android reads it (preview, sync) but does not edit it.
+     */
+    STORY("story", ENTRY_STORY_JSON),
     ;
+
+    /** Whether Android edits this kind in a working copy (a story is shown by its preview only). */
+    val editable: Boolean get() = this != STORY
 
     companion object {
         fun of(id: String): FanoteKind? = entries.firstOrNull { it.id == id }
