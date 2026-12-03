@@ -427,6 +427,7 @@ import {
   setParallelMode,
   snapAngle,
   snapToDraftingTools,
+  strokeRunsAlongDraftingTool,
   snapToThroughPoints,
   stepParallelPose,
   type SheetPoint,
@@ -5536,12 +5537,28 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const readShapeSnapProfile = useCallback(() => shapeSnapProfile(settings.shapeSnapSensitivity ?? 50), [settings.shapeSnapSensitivity])
 
+  /**
+   * A stroke the pen drew on a ruler, set square or compass is a construction:
+   * it is already exact and must never be swapped for a recognized figure.
+   * The magnet lock covers the usual case; the distance check covers drawing
+   * along the edge with the magnet off.
+   */
+  const strokeUsesDraftingTool = useCallback((points: ReadonlyArray<{ x: number; y: number }>) => {
+    if (draftingLockRef.current) return true
+    const guides: DraftingToolState[] = []
+    if (rulerPoseRef.current) guides.push({ kind: 'ruler', pose: rulerPoseRef.current })
+    if (setSquarePoseRef.current) guides.push({ kind: 'setSquare', pose: setSquarePoseRef.current })
+    if (!guides.length) return false
+    return strokeRunsAlongDraftingTool(points, guides, sourceWidthRef.current, sourceHeightRef.current)
+  }, [])
+
   /** Snap only a confidently recognized figure after a deliberate still hold. */
   const trySnapActiveShape = useCallback(() => {
     if (gestureToolRef.current !== 'pen' || selectionStartRef.current) return false
     const stroke = activeStrokeRef.current
     const profile = readShapeSnapProfile()
     if (!inkStrokeAllowsShapeSnap(stroke) || stroke.points.length < profile.minPoints) return false
+    if (strokeUsesDraftingTool(stroke.points)) return false
     const snapped = snapStrokeToShape(stroke, sourceWidth, sourceHeight, settings.shapeSnapSensitivity ?? 50)
     if (!snapped || snapped.confidence < profile.minConfidence) return false
     activeStrokeRef.current = {
@@ -5556,7 +5573,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     gestureChangedRef.current = true
     scheduleRedraw()
     return true
-  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, sourceHeight, sourceWidth])
+  }, [readShapeSnapProfile, scheduleRedraw, settings.shapeSnapSensitivity, sourceHeight, sourceWidth, strokeUsesDraftingTool])
 
   const onShapeDwellElapsed = useCallback(() => {
     shapeDwellTimerRef.current = null
@@ -5576,10 +5593,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const stroke = activeStrokeRef.current
     const profile = readShapeSnapProfile()
     if (!inkStrokeAllowsShapeSnap(stroke) || stroke.points.length < profile.minPoints) return
+    if (strokeUsesDraftingTool(stroke.points)) return
     if (shapeDwellTimerRef.current === null) {
       shapeDwellTimerRef.current = window.setTimeout(onShapeDwellElapsed, profile.dwellMs)
     }
-  }, [onShapeDwellElapsed, readShapeSnapProfile])
+  }, [onShapeDwellElapsed, readShapeSnapProfile, strokeUsesDraftingTool])
 
   const paintActiveStrokeNow = useCallback((predicted: PointerEvent[] = []) => {
     const canvas = canvasRef.current
