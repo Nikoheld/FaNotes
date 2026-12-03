@@ -322,6 +322,33 @@ await test('vault mount: logical paths resolve into the working copy; sync hooks
   mount.stop()
 })
 
+await test('a pack reads and replaces the archive inside the per-path write queue (no sync write in between)', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Queue.fanote')
+  await makeArchive(file, { entries: { 'note.md': utf8('# Queue\n') } })
+  const order = []
+  let tail = Promise.resolve()
+  const queue = (archivePath, operation) => {
+    const next = tail.then(async () => { order.push(`start ${path.basename(archivePath)}`); try { return await operation() } finally { order.push('end') } })
+    tail = next.catch(() => {})
+    return next
+  }
+  const sessions = manager(work, { serializeWrite: queue })
+  const session = await sessions.open(file)
+  await fsp.writeFile(sessions.entryPath(session, 'note.md'), '# Queue\n\nmehr\n')
+  await sessions.markEdited(file)
+  // A "sync write" queued first replaces the archive; the pack that follows must see it and merge, not overwrite it.
+  const syncWrite = queue(file, async () => { await makeArchive(file, { entries: { 'note.md': utf8('# Queue\n'), 'note.famd': utf8('{"v":2}') } }) })
+  const packed = sessions.pack(file)
+  await syncWrite
+  await packed
+  assert.deepEqual(order, ['start Queue.fanote', 'end', 'start Queue.fanote', 'end'])
+  const archive = await readArchive(file)
+  assert.equal(await archive.readText('note.md'), '# Queue\n\nmehr\n', 'our edit')
+  assert.equal(await archive.readText('note.famd'), '{"v":2}', 'and the entry the sync brought')
+  sessions.stop()
+})
+
 await test('hostile archive: a zip-slip entry never leaves the working copy', async () => {
   const { vault, work } = await fresh()
   const file = path.join(vault, 'Slip.fanote')

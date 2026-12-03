@@ -157,6 +157,7 @@ class FanoteSessions {
     this.log = options.log || (() => {})
     this.now = options.now || (() => Date.now())
     this.timings = { ...DEFAULT_TIMINGS, ...(options.timings || {}) }
+    this.serializeWrite = typeof options.serializeWrite === 'function' ? options.serializeWrite : (_archivePath, operation) => operation()
     this.sessions = new Map()
     this.locks = new Map()
     this.timer = null
@@ -350,7 +351,15 @@ class FanoteSessions {
     return this.withLock(archivePath, () => this.packLocked(archivePath, options))
   }
 
-  async packLocked(archivePath, { preview = null, previewFor = null, force = false, reason = 'idle' } = {}) {
+  /**
+   * The archive is read and replaced inside `serializeWrite` (the app's per-path write queue, which the sync uses for
+   * its own writes of the archive), so a sync write never lands between our read of the disk and our rename.
+   */
+  packLocked(archivePath, options = {}) {
+    return this.serializeWrite(archivePath, () => this.packSerialized(archivePath, options))
+  }
+
+  async packSerialized(archivePath, { preview = null, previewFor = null, force = false, reason = 'idle' } = {}) {
     const session = this.get(archivePath)
     if (!session) return { written: false, reason: 'no-session' }
     if (session.readOnly) return { written: false, reason: 'read-only' }
