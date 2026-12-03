@@ -157,6 +157,15 @@ type OutlineItem = {
 }
 
 const RESIZE_DEBOUNCE_MS = 180
+/** The element that scrolls the PDF pages (the pages box itself or its nearest scrolling ancestor). */
+const pdfScroller = (pages: HTMLElement | null): HTMLElement | null => {
+  for (let node: HTMLElement | null = pages; node; node = node.parentElement) {
+    const style = getComputedStyle(node)
+    if (/(auto|scroll)/u.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1) return node
+  }
+  return null
+}
+
 /** Scroll re-plan cadence; the plan itself is a no-op while the painted window still covers the viewport. */
 const SCROLL_PAINT_THROTTLE_MS = 140
 const HIDE_DEBOUNCE_MS = 360
@@ -165,6 +174,7 @@ const HIDE_DEBOUNCE_MS = 360
  * so the sheet appears once, painted, instead of as grey then white frames that
  * fill in. Longest hold before the frames show anyway (huge or broken page).
  */
+
 export const PDF_OPEN_REVEAL_CAP_MS = 320
 /** Class on the sheet (or the bare view) while that first bitmap is pending. */
 export const PDF_OPENING_CLASS = 'is-pdf-opening'
@@ -1474,12 +1484,25 @@ export function PdfNoteView({
     if (spacePage) {
       event.preventDefault()
       scrollToPage(currentPage + (event.shiftKey ? -1 : 1))
-    } else if (event.key === 'PageDown' || event.key === 'ArrowDown') {
+    } else if (event.key === 'PageDown') {
       event.preventDefault()
       scrollToPage(currentPage + 1)
-    } else if (event.key === 'PageUp' || event.key === 'ArrowUp') {
+    } else if (event.key === 'PageUp') {
       event.preventDefault()
       scrollToPage(currentPage - 1)
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      // Up / Down read through a page line by line (a whole page per key skipped the middle of tall pages).
+      const scroller = pdfScroller(pagesRef.current)
+      if (!scroller) return
+      event.preventDefault()
+      const step = Math.max(40, Math.round(scroller.clientHeight * 0.08))
+      scroller.scrollBy({ top: event.key === 'ArrowDown' ? step : -step, behavior: event.repeat ? 'auto' : 'smooth' })
+    } else if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      // Left / Right turn the page, unless the zoomed page is wider than the view: then they pan sideways.
+      const scroller = pdfScroller(pagesRef.current)
+      if (scroller && scroller.scrollWidth > scroller.clientWidth + 2) return
+      event.preventDefault()
+      scrollToPage(currentPage + (event.key === 'ArrowRight' ? 1 : -1))
     } else if (event.key === 'Home') {
       event.preventDefault()
       scrollToPage(1)
