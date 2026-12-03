@@ -8,16 +8,16 @@
  * the way the note showed it. Side pages become extra pages after their PDF
  * page: those with writing on them always, empty ones with `blankSidePages`.
  */
-import { PDFDocument } from 'pdf-lib'
+import { PDFDocument, type PDFImage } from 'pdf-lib'
 import { unrotatePagePoint } from '../pdfSidePages'
 import { spanIndexesForQuotes, type PdfTextMark } from '../pdfTextMarks'
 import type { PaperStyle } from '../../types'
 import { emitStroke, fmt, parseInkColor, rgbOperands, strokeBox, symbolStampLineWidth, type ExportInkStroke } from './inkGeometry'
-import { paperOps } from './inkPdf'
-import { PdfFontBook, type FontFace, type FontFileLoader } from './pdfFonts'
+import { HIGHLIGHT_RGB, paperOps } from './inkPdf'
+import { canvasGlyphRaster, PdfFontBook, type FontFace, type FontFileLoader, type GlyphRaster } from './pdfFonts'
 import { PageSurface } from './pdfSurface'
 import { svgPathOperators } from './svgPath'
-import { layoutMarkdown } from './textLayout'
+import { drawnFieldText, layoutMarkdown } from './textLayout'
 
 export type PdfNoteBox = { page: number; side: boolean; left: number; top: number; width: number; height: number; rotation: number }
 
@@ -48,6 +48,22 @@ export type PdfNoteMarksSnapshot = {
   squareMm?: number
 }
 
+/**
+ * A picture on a page of the PDF note, as the note shows it (lib/pdfSheetImage.ts): x and width are fractions of the
+ * page width, y is the top edge in page widths, aspect is height / width. The bytes are embedded as they are (a JPEG
+ * stays the original JPEG).
+ */
+export type PdfNotePicture = {
+  page: number
+  side?: boolean
+  x: number
+  y: number
+  width: number
+  aspect: number
+  bytes: Uint8Array
+  mime: 'image/png' | 'image/jpeg'
+}
+
 /** One run of text as pdf.js reports it (`getTextContent` item). */
 export type PdfTextItem = { str: string; transform: number[]; width: number; height: number }
 
@@ -64,8 +80,12 @@ export type AnnotatedPdfInput = {
   /** Also add the side pages nothing is written on. */
   blankSidePages?: boolean
   title?: string
+  /** Draws characters no bundled font has; the default uses the renderer's canvas (none outside a browser). */
+  raster?: GlyphRaster | null
   /** The note's ink frame (pdfFrame.ts): 'legacy' places ink as if the page had no /Rotate of its own. Default 'page'. */
   frame?: 'legacy' | 'page'
+  /** Pictures on the pages; drawn over the page and its text marks, under the ink and text boxes. */
+  pictures?: readonly PdfNotePicture[]
 }
 
 const fmt3 = (value: number) => {
@@ -106,17 +126,50 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
   const pageCount = doc.getPageCount()
   const plain = () => Array.from({ length: pageCount }, (_unused, index) => ({ page: index + 1, side: false }))
   const addsBlankPages = Boolean(input.blankSidePages && snapshot?.pages.some((box) => box.side))
-  if (!marks.length && !hasInk(snapshot) && !addsBlankPages) return { bytes: await doc.save(), pages: plain() }
+  const pictures = (input.pictures ?? []).filter((picture) => picture.page >= 1 && picture.page <= pageCount && picture.width > 0 && picture.aspect > 0)
+  if (!marks.length && !hasInk(snapshot) && !addsBlankPages && !pictures.length) return { bytes: await doc.save(), pages: plain() }
 
-  const fonts = new PdfFontBook(doc, input.loadFont)
+  const embedded = new Map<PdfNotePicture, PDFImage | null>()
+  for (const picture of pictures) {
+    try {
+      embedded.set(picture, picture.mime === 'image/jpeg' ? await doc.embedJpg(picture.bytes) : await doc.embedPng(picture.bytes))
+    } catch {
+      // A picture that cannot be read is left out; the export still runs.
+      embedded.set(picture, null)
+    }
+  }
+  /** The pictures of one page (or its side page); `toPage` maps fractions of the page as shown (0-1) to page space. */
+  const drawPictures = (surface: PageSurface, number: number, side: boolean, ratio: number, toPage: (u: number, v: number) => [number, number], clip: string) => {
+    for (const picture of pictures) {
+      const image = embedded.get(picture)
+      if (!image || picture.page !== number || Boolean(picture.side) !== side) continue
+      const top = picture.y / ratio
+      const height = (picture.width * picture.aspect) / ratio
+      // The image's unit square (y up) onto its box on the page.
+      const matrix = affineOf((s, t) => toPage(picture.x + s * picture.width, top + (1 - t) * height))
+      surface.push(`q ${clip} W n`, `${affineText(matrix)} cm`, `/${surface.image(image)} Do`, 'Q')
+    }
+  }
+
+  const fonts = new PdfFontBook(doc, input.loadFont, input.raster === undefined ? canvasGlyphRaster() : input.raster)
   const fieldFaces = new Set<FontFace>()
   const fieldTexts = (snapshot?.fields ?? []).map((field) => field.text.replace(/[*_`~#>\\[\]()]/gu, ''))
   for (const field of snapshot?.fields ?? []) {
+    // Math is drawn as Unicode ("α ≤ β", italic letters): its characters choose the fonts too.
+    const drawn = drawnFieldText(field.text)
+    fieldTexts.push(drawn.text)
+    for (const face of drawn.faces) if (face !== 'regular') fieldFaces.add(face)
     if (field.bold || /\*\*|^\s{0,3}#/mu.test(field.text)) fieldFaces.add('bold')
     if (/(^|[^*_])[*_][^*_\s]/u.test(field.text)) fieldFaces.add('italic')
   }
   if (fieldTexts.length) await fonts.prepare(fieldTexts, 'sans', fieldFaces)
+  // Inline code and code blocks need the monospace font, or their text is left out.
+  const monoTexts = (snapshot?.fields ?? []).filter((field) => field.text.includes('`')).map((field) => field.text)
+  if (monoTexts.length) await fonts.prepare(monoTexts, 'mono', new Set<FontFace>(['regular', ...fieldFaces]))
   const measure = (text: string, face: FontFace, mono: boolean, size: number) => fonts.width(text, mono ? 'mono' : 'sans', face, size)
+  // Characters no bundled font has (CJK, emoji) are drawn with the system fonts, per laid-out run as drawField uses them.
+  await fonts.prepareRaster((snapshot?.fields ?? []).flatMap((field) => layoutMarkdown(field.text, Math.max(8, field.width - (0.8 * field.fontSize + 2)), field.fontSize, measure, { bold: field.bold })
+    .lines.flatMap((line) => line.runs.map((run) => ({ text: run.text, family: run.mono ? 'mono' as const : 'sans' as const, face: run.face, color: field.color ?? '#20222b' })))))
 
   const boxes = new Map<number, PdfNoteBox>()
   const sideBoxes = new Map<number, PdfNoteBox>()
@@ -166,8 +219,25 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
       for (const run of line.runs) {
         if (!run.text) continue
         let cursor = field.left + padX + run.x
-        for (const piece of fonts.encode(run.text, run.mono ? 'mono' : 'sans', run.face)) {
-          const [px, py] = toPage(cursor, baseline)
+        const runBaseline = baseline - (run.rise ?? 0)
+        // Highlight under the text; underline and strike-through over it (sheet px, turned with the page).
+        const band = (from: number, to: number) => [toPage(cursor, from), toPage(cursor + run.width, from), toPage(cursor + run.width, to), toPage(cursor, to)]
+        if (run.highlight) ops.push(`q /${surface.gs(1, 'Multiply')} gs ${rgbOperands(HIGHLIGHT_RGB)} rg ${band(baseline + line.size * 0.24, baseline - line.size * 0.88).map(([x, y], index) => `${fmt3(x)} ${fmt3(y)} ${index ? 'l' : 'm'}`).join(' ')} h f Q`)
+        for (const [on, offset] of [[run.underline, -0.12], [run.strike, 0.3]] as const) {
+          if (!on) continue
+          const [[x0, y0], [x1, y1]] = band(runBaseline - run.size * offset, runBaseline - run.size * offset)
+          ops.push(`q ${color} RG ${fmt3(Math.max(0.4, run.size * 0.06) * scale)} w ${fmt3(x0)} ${fmt3(y0)} m ${fmt3(x1)} ${fmt3(y1)} l S Q`)
+        }
+        for (const piece of fonts.encode(run.text, run.mono ? 'mono' : 'sans', run.face, field.color ?? '#20222b')) {
+          if (piece.raster) {
+            const w = fonts.width(piece.text, run.mono ? 'mono' : 'sans', run.face, run.size)
+            const h = (piece.raster.ascent + piece.raster.descent) * run.size
+            const [ox, oy] = toPage(cursor, runBaseline + piece.raster.descent * run.size)
+            ops.push(`q ${fmt3(a * w)} ${fmt3(b * w)} ${fmt3(-c * h)} ${fmt3(-d * h)} ${fmt3(ox)} ${fmt3(oy)} cm /${surface.image(piece.raster.image)} Do Q`)
+            cursor += w
+            continue
+          }
+          const [px, py] = toPage(cursor, runBaseline)
           ops.push(`BT ${color} rg /${surface.font(piece.entry.font)} ${fmt3(run.size)} Tf ${fmt3(a)} ${fmt3(b)} ${fmt3(-c)} ${fmt3(-d)} ${fmt3(px)} ${fmt3(py)} Tm ${piece.hex} Tj ET`)
           cursor += fonts.width(piece.text, run.mono ? 'mono' : 'sans', run.face, run.size)
         }
@@ -219,6 +289,15 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
       }
     }
 
+    if (pictures.some((picture) => picture.page === number && !picture.side)) {
+      const ratio = quarter % 180 === 90 ? crop.width / crop.height : crop.height / crop.width
+      const toPage = (u: number, v: number): [number, number] => {
+        const [u0, v0] = unrotatePagePoint(u, v, quarter)
+        return [crop.x + u0 * crop.width, crop.y + crop.height - v0 * crop.height]
+      }
+      drawPictures(surface, number, false, ratio, toPage, `${fmt3(crop.x)} ${fmt3(crop.y)} ${fmt3(crop.width)} ${fmt3(crop.height)} re`)
+    }
+
     if (box && snapshot) {
       const map = (x: number, y: number): [number, number] => {
         const [u0, v0] = unrotatePagePoint((x - box.left) / box.width, (y - box.top) / box.height, quarter)
@@ -244,7 +323,8 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
         return bounds && bounds.x1 >= box.left && bounds.x0 <= box.left + box.width && bounds.y1 >= box.top && bounds.y0 <= box.top + box.height
       })
       const hasFields = snapshot.fields.some((field) => field.side && field.page === number)
-      if (!hasMarks && !hasFields && !input.blankSidePages) continue
+      const hasPictures = pictures.some((picture) => picture.side && picture.page === number)
+      if (!hasMarks && !hasFields && !hasPictures && !input.blankSidePages) continue
       added.add(number)
       const page = doc.insertPage(number, [width, height])
       const surface = new PageSurface(doc, page)
@@ -253,6 +333,7 @@ export const exportAnnotatedPdfNoteDetailed = async (input: AnnotatedPdfInput): 
       if (input.paperBackground && snapshot.paperStyle) {
         surface.push('q', `${fmt3(k)} 0 0 ${fmt3(-k)} 0 ${fmt3(height)} cm`, ...paperOps(surface, snapshot.paperStyle, snapshot.squareMm ?? 0, box.width, 0, box.height), 'Q')
       }
+      drawPictures(surface, number, true, height / width, (u, v) => [u * width, height - v * height], `0 0 ${fmt3(width)} ${fmt3(height)} re`)
       drawMarks(surface, box, matrix, `0 0 ${fmt3(width)} ${fmt3(height)} re`, number)
       await surface.finish()
     }

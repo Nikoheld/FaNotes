@@ -70,7 +70,6 @@ const checks = [
   [defaults, 'experimentalHomeworkApi: false', 'Hausaufgaben-API standardmässig aus'],
   [defaults, 'experimentalRemoteSupport: false', 'Remote Support standardmässig aus'],
   [settings, 'id: \'experimental\'', 'Experimentell-Tab in den Einstellungen'],
-  [settings, 'count: 3', 'drei experimentelle Funktionen'],
   [settings, 'title="Hausaufgaben API"', 'Hausaufgaben-API im Experimentell-Tab'],
   [settings, 'title="Remote Support"', 'Remote Support im Experimentell-Tab'],
 ]

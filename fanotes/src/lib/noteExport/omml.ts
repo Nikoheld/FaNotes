@@ -402,3 +402,102 @@ export const latexToOmml = (latex: string) => `<m:oMath>${latexToOmmlContent(lat
 
 /** A display equation: a paragraph-level `m:oMathPara` (put it inside a `w:p`). */
 export const latexToOmmlPara = (latex: string) => `<m:oMathPara><m:oMath>${latexToOmmlContent(latex)}</m:oMath></m:oMathPara>`
+
+/** A formula as plain text runs: what a PDF text box shows where the screen shows KaTeX. */
+export type LinearMath = { text: string; script?: 'sup' | 'sub'; italic?: boolean }
+
+/**
+ * A LaTeX formula as readable linear text: `\frac{a+1}{2}` → (a+1)/2, `x^{2}` → x with a raised 2, `\sqrt{x}` → √x,
+ * Greek letters and operators as Unicode, single Latin letters in italic like KaTeX. Never throws.
+ */
+export function latexToLinear(latex: string): LinearMath[] {
+  const out: LinearMath[] = []
+  const add = (text: string, script?: 'sup' | 'sub', italic = false) => {
+    if (!text) return
+    const last = out[out.length - 1]
+    if (last && last.script === script && Boolean(last.italic) === italic) last.text += text
+    else out.push({ text, ...(script ? { script } : {}), ...(italic ? { italic: true } : {}) })
+  }
+  const flat = (nodes: Nodes | undefined): string => {
+    const saved = out.length
+    walk(nodes ?? [], undefined)
+    const text = out.splice(saved).map((piece) => (piece.script === 'sup' ? `^${piece.text}` : piece.script === 'sub' ? `_${piece.text}` : piece.text)).join('')
+    return text
+  }
+  const wrapped = (nodes: Nodes | undefined) => {
+    const text = flat(nodes)
+    return [...text].length > 1 && !/^\(.*\)$/u.test(text) ? `(${text})` : text
+  }
+  function walk(nodes: Nodes, script: 'sup' | 'sub' | undefined) {
+    for (const node of nodes) {
+      switch (node.t) {
+        case 'ch': {
+          // Relations and binary + − ± × get spaces around them, as KaTeX shows them ("x = 1", not "x=1").
+          const spaced = !script && (/^[=<>≤≥≠≈≡∼≅∝∈∉⊂⊃⊆⊇→←↔⇒⇐⇔↦]$/u.test(node.s) || (/^[+\-−±∓×·÷]$/u.test(node.s) && out.length > 0 && !/[(\[{\s]$/u.test(out[out.length - 1]?.text ?? '')))
+          if (spaced) add(` ${node.s === '-' ? '−' : node.s} `, script)
+          else add(node.s, script, !script && /^[A-Za-z]$/u.test(node.s) && node.sty !== 'p' && node.sty !== 'nor')
+          break
+        }
+        case 'group': walk(node.e, script); break
+        case 'frac': add(`${wrapped(node.n)}/${wrapped(node.d)}`, script); break
+        case 'script':
+          walk(node.base, script)
+          if (script) {
+            if (node.sub) add(`_${flat(node.sub)}`, script)
+            if (node.sup) add(`^${flat(node.sup)}`, script)
+          } else {
+            if (node.sub) add(flat(node.sub), 'sub')
+            if (node.sup) add(flat(node.sup), 'sup')
+          }
+          break
+        case 'rad': {
+          const degree = node.deg ? flat(node.deg) : ''
+          const sign = degree === '3' ? '∛' : degree === '4' ? '∜' : '√'
+          if (degree && sign === '√') add(degree, 'sup')
+          const saved = out.length
+          const inner = flat(node.e)
+          if ([...inner].length === 1) {
+            // One letter under the root keeps its italic: √x.
+            add(sign, script)
+            walk(node.e, script)
+          } else {
+            out.length = saved
+            add(`${sign}${[...inner].length > 1 && !/^\(.*\)$/u.test(inner) ? `(${inner})` : inner}`, script)
+          }
+          break
+        }
+        case 'delim': add(`${node.l}${flat(node.e)}${node.r}`, script); break
+        case 'nary':
+          add(node.chr, script)
+          if (node.sub) add(flat(node.sub), script ?? 'sub')
+          if (node.sup) add(flat(node.sup), script ?? 'sup')
+          walk(node.e, script)
+          break
+        case 'limfn':
+          add(node.name, script)
+          if (node.sub) add(flat(node.sub), script ?? 'sub')
+          if (node.sup) add(flat(node.sup), script ?? 'sup')
+          break
+        case 'matrix': add(`[${node.rows.map((row) => row.map((cell) => flat(cell)).join(', ')).join('; ')}]`, script); break
+        case 'eqarr': add(node.rows.map((row) => flat(row)).join('; '), script); break
+        case 'acc': {
+          const inner = flat(node.e)
+          add([...inner].length === 1 ? `${inner}${node.chr}` : inner, script)
+          break
+        }
+        case 'bar': {
+          const inner = flat(node.e)
+          add(node.pos === 'top' ? [...inner].map((char) => `${char}̅`).join('') : inner, script)
+          break
+        }
+      }
+    }
+  }
+  try {
+    walk(new Parser(tokenize(latex)).seq(() => false), undefined)
+    if (out.length) return out
+  } catch {
+    // The source text below.
+  }
+  return [{ text: latex.trim() }]
+}

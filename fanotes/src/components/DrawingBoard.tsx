@@ -148,6 +148,8 @@ const logInkRecognitionDiagnostics = (result: InkRecognitionResult) => {
   console.groupEnd()
 }
 import { cycleInkColor, stepPenWidth } from '../lib/penShortcuts'
+import { uiText } from '../i18n'
+import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
 import { appendLoopPoint, applyLasso, lassoSelectionAfter, loopIsDrawable, strokesInsideLasso, strokesTouchingLasso, type LassoPoint } from '../lib/inkLasso'
 import { MarginTranscript } from './MarginTranscript'
 import { addPersonalWord } from '../lib/spellingSuggest'
@@ -9322,6 +9324,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionRect(null)
   }, [closeMathCorrectionSession, closeMathSolverSelection, restoreUnmovedSelection])
 
+  const aiAskOn = useSyncExternalStore(subscribeAiAskAvailable, aiAskAvailable, aiAskAvailable)
+  /** "Mit AI beantworten": the selected strokes go to the AI provider as one picture. */
+  const askAiAboutStrokes = useCallback((indexes: readonly number[], anchor: Element | null) => {
+    const strokes = indexes.flatMap((index) => strokesRef.current[index] ? [strokesRef.current[index]] : [])
+    const imageDataUrl = renderInkSelectionImage(strokes, sourceWidthRef.current, sourceHeightRef.current)
+    if (!imageDataUrl) return
+    const box = (anchor?.closest('.lw-selection-rect, .lw-lasso-selection') ?? anchor)?.getBoundingClientRect()
+    askAiAboutInk({ imageDataUrl, rect: box ? { left: box.left, top: box.top, bottom: box.bottom } : { left: window.innerWidth / 2 - 180, top: 80, bottom: 80 } })
+  }, [])
+
   const copySelectedInk = useCallback(() => {
     const indexes = selectedStrokeIndexesRef.current
     if (!indexes.length) return
@@ -11849,6 +11861,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               ))}
               {selectionPurpose === 'edit' && !selectionMode && (
                 <div className="lw-selection-actions" role="toolbar" aria-label="Auswahl bearbeiten" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()}>
+                  {aiAskOn && <button type="button" className="lw-ai-ask" onClick={(event) => askAiAboutStrokes(selectedStrokeIndexesRef.current, event.currentTarget)} title={uiText('Mit AI beantworten: die Handschrift als Bild an deinen AI-Anbieter senden', 'Answer with AI: send the handwriting to your AI provider as a picture')} aria-label={uiText('Mit AI beantworten', 'Answer with AI')}><Sparkles size={14} /></button>}
                   <button type="button" onClick={copySelectedInk} title="Auswahl duplizieren (D)" aria-label="Duplizieren"><Copy size={14} /></button>
                   <button type="button" onClick={recolorSelectedInk} title="Auswahl in der aktuellen Stiftfarbe färben (R)" aria-label="Färben"><span className="lw-selection-swatch" style={{ background: penColor }} /></button>
                   <button type="button" className="lw-danger" onClick={deleteSelectedInk} title="Auswahl löschen (Entf)" aria-label="Löschen"><Trash2 size={14} /></button>
@@ -12201,6 +12214,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             {lassoBounds && (
               <div className="lw-lasso-selection" style={{ left: `${lassoBounds.x * 100}%`, top: `${lassoBounds.y * 100}%`, width: `${lassoBounds.width * 100}%`, height: `${lassoBounds.height * 100}%` }}>
                 <div className="lw-selection-actions" role="toolbar" aria-label="Lasso-Auswahl bearbeiten" onPointerDown={(event) => event.stopPropagation()} onPointerUp={(event) => event.stopPropagation()}>
+                  {aiAskOn && <button type="button" className="lw-ai-ask" onClick={(event) => askAiAboutStrokes(lassoIndexes.filter((index) => index >= 0 && index < strokesRef.current.length), event.currentTarget)} title={uiText('Mit AI beantworten: die Handschrift als Bild an deinen AI-Anbieter senden', 'Answer with AI: send the handwriting to your AI provider as a picture')} aria-label={uiText('Mit AI beantworten', 'Answer with AI')}><Sparkles size={14} /></button>}
                   <button type="button" onClick={() => commitLasso('move')} title="Auswahl ein Stück verschieben (Pfeiltasten verschieben feiner)" aria-label="Verschieben"><Move size={14} /></button>
                   <button type="button" onClick={() => commitLasso('copy')} title="Auswahl duplizieren (D)" aria-label="Duplizieren"><Copy size={14} /></button>
                   <button type="button" onClick={() => commitLasso('recolor')} title="Auswahl in der aktuellen Stiftfarbe färben (R)" aria-label="Färben"><span className="lw-selection-swatch" style={{ background: penColor }} /></button>

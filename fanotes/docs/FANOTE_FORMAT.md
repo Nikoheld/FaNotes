@@ -1,0 +1,766 @@
+# The `.fanote` note format
+
+Status: **design + core libraries (phase 1)**. Nothing in the apps reads or writes `.fanote` yet. The format core is
+in `fanotes/src/lib/fanote/` (TypeScript) and `android/core/src/main/kotlin/ch/fasrv/fanotes/fanote/` (Kotlin). Both
+are tested against the shared golden vectors in `fanotes/scripts/fixtures/fanote/`.
+
+A `.fanote` is one ZIP archive per note. It holds the note's text, ink, PDF, pictures and a finished `preview.pdf`.
+Every note kind becomes one (text, handwriting, drawing sheet, worksheet, PDF note). Existing notes are converted
+automatically, but only once every device of the account can read the new format.
+
+---
+
+## 0. Open questions and risks for the owner
+
+Decisions needed before phase 3 (writing) and phase 4 (migration). Each has a recommendation.
+
+1. **PDF notes double in size and can exceed sync limits.** `document.pdf` plus a `preview.pdf` with the marks
+   drawn in is about 2x the PDF. Current limits: 100 MiB per synced file (`FANOTES_SYNC_MAX_FILE_BYTES`, nginx 110m)
+   and 50 MiB per user-share file. So a PDF over roughly 45 MiB (roughly 22 MiB for user shares) could no longer
+   sync, although it syncs today.
+   *Recommendation:* raise the sync per-file limit to 256 MiB (server env + nginx 270m). Clients should read
+   `usage.maxFileBytes` from `GET /account` instead of the hard-coded 100 MiB. Above the limit, write `preview.pdf`
+   as a one-page "Vorschau zu gross" PDF (the manifest keeps the preview marked stale, see 6.3) instead of failing
+   the sync.
+2. **Saving a PDF note re-uploads the whole archive.** Today an annotation only re-uploads the small `.famd`. After
+   the change, every pack re-uploads PDF + preview, because sync is per file and end-to-end encrypted.
+   *Recommendation:* accept this for v1. Large archives pack less often (section 7). The writer is deterministic,
+   so v2 can sync archive *entries* as content-addressed blobs and rebuild identical archives on the other side.
+3. **Vaults without FaNotes sync.** Examples: a local folder, Syncthing, Nextcloud, a USB stick, a second
+   installation, or Obsidian/VS Code editing the `.md` files. Nothing can tell whether an old FaNotes or another
+   editor still uses those files. After conversion, `.md` files are no longer editable in other apps (only through
+   "Inhalt anzeigen" or "convert back").
+   *Recommendation:* convert automatically only for vaults on a FaNotes sync account, once the gate in 11.2 passes.
+   For every other vault, ask once ("Notizen ins neue Format umwandeln?"), with "Später" and "Nie für diesen Ordner".
+4. **Minimal server addition for the migration gate.** Proposed in 11.2: a client header with version and
+   capabilities, a per-device capability record, a per-account migration state with a leader lease, and
+   `426 Upgrade Required` on file routes for clients without `.fanote` support once conversion has started. Please
+   approve. The server deploy has to come before the first capable client release.
+5. **User shares with people on old versions.** A share recipient's devices are unknown to the owner.
+   *Recommendation:* the wire format of a share stays the legacy family (`.md`/`.famd`/`.pdf`) until the recipient's
+   account has migrated (`/users/lookup` returns the account's migration state). The owner's app converts both ways.
+6. **File associations.** For Windows "Inhalt anzeigen", the recommendation is an app verb (`FaNotes.exe
+   --show-contents "%1"`). It extracts a read-only copy and opens it in Explorer, which works for installer and
+   portable builds alike. Handing the file to the built-in ZIP folder is possible only through undocumented shell
+   registrations and must be tested on Windows 11 first; renaming to `.zip` always works.
+   **Kanti+ gets no intent filter in v1.** It would need a new exported activity. Kanti+ receives `.fanote` notes
+   through sync anyway. The tablet app gets a VIEW filter (section 12).
+7. **Out of scope, please confirm.** Writing projects (`*.story` folders), `Hausaufgaben.md`, `Kalender.md` and the
+   `Mit mir geteilt/` share inbox are not converted. They are app data or have their own format.
+
+Other risks, handled in the design but worth knowing:
+
+- **The preview is not byte-stable.** Chromium `printToPDF` and `pdf-lib` embed dates and IDs, so rendering the same
+  note twice gives different bytes. The format therefore re-renders only when the content hash changed (6.3). The
+  export code (`noteExport`, owned by another agent) should take a fixed date (`manifest.modified`) for previews.
+- **Memory.** Both cores read archives from a byte array: fine for notes, wasteful for a 500 MB PDF. Phase 2 adds
+  ranged reads of stored entries (offsets are already exposed) and a two-pass streaming writer (CRC first, then
+  write). The format needs no change for either.
+- **Android SAF folders write in place**, guarded by `WriteJournal`, not atomically. A `.fanote` interrupted mid-write
+  is unreadable until the journal replays it. The journal must hold the full archive before the in-place write
+  starts. This is already the rule; it must stay so for large files.
+- **Windows file locks.** Antivirus, OneDrive or the indexer may hold the old archive during rename-over. The
+  existing `renameWithRetry` covers this; the working copy keeps the edit when every retry fails.
+- **Migration time.** Rendering previews for thousands of notes is the slow part. Conversion is resumable and
+  batched (11.3).
+- **Unicode versions.** NFC normalisation and case folding of entry names use the platform's Unicode tables
+  (ICU in Node, JDK 17 on Android). They agree for every character that existed before Unicode 13. Names using
+  characters added later could be judged differently. FaNotes itself only writes ASCII entry names except for
+  `files/`.
+
+---
+
+## 1. Goals and non-goals
+
+Goals:
+
+- One file per note: copy, mail, trash, back up, conflict-copy and share it as a unit, with no families or
+  orphaned sidecars.
+- Open with any ZIP tool. Nothing is hidden, and a user can always get the text, PDF and pictures back.
+- Deterministic: the same content gives the same bytes on desktop and Android, so sync never re-uploads an unchanged
+  note. It also makes a future entry-level sync verifiable.
+- Never lose a note: atomic saves, a previous version kept, crash recovery from the working copy, conflict copies
+  for whole archives, and a migration that is gated, resumable, backed up and reversible.
+- Forward compatible: unknown manifest keys and unknown entries survive a save by an older version. A file that
+  needs a newer reader opens read-only (preview only).
+
+Non-goals in v1: entry-level sync, streaming of huge archives, encryption inside the archive (sync already
+encrypts end to end), editing in the web app.
+
+---
+
+## 2. Today's layout (what the change touches)
+
+Facts below are from the code as of `main` 2026-12-02. File references are given so later phases can find them.
+
+### 2.1 Note kinds and files
+
+| Kind | Files today | How the app decides |
+|---|---|---|
+| Text note | `Name.md` (or `.markdown`), plus `Name.famd` companion once it has ink, text boxes, links, backups or annotations | `famd.cjs` / `src/lib/famd.ts` `MARKDOWN_NOTE_EXTENSIONS`, `companionNotePath`; the tree hides the `.famd` (`omitFamdCompanions`, `main.cjs`) |
+| Handwriting page / drawing sheet | `Name.famd` with no `.md`/`.markdown`/`.pdf` sibling | sibling check (`note-companions.cjs`, Android `buildTree` in `NoteStore.kt`) |
+| Worksheet (picture in a note) | `<!-- fanotes-worksheet:<id> -->` marker in the text plus `.fanotes/worksheets/<id>.<png/jpg/webp/gif/pdf/html>` and `<id>.json` (placement) | not a file kind; Android imports a picture as `Name.md` + worksheet |
+| PDF note | `Name.pdf` + `Name.famd` companion (ink, text boxes, body text) in the same folder, created on the first annotation; blank side pages in `.fanotes/pdf-side/<pdf path>.famd` | `isPdfNotePath`, `noteMarkdownSourcePath` |
+| Word / PowerPoint / picture opened as a note | converted to `Stem.pdf` / `Stem (Word).pdf` / `Stem (Bild).pdf` + `.famd` carrying `officeSource`; the original stays in the vault | `officePdfName`, `findLinkedOfficePdf` (`main.cjs`) |
+| Ink marker | `<!-- fanotes-ink:<id> -->` pointing at a drawing-library record `.fanotes/assets/<id>.json/.png` (ink is read from the `.famd` first) | `readNoteInk` (`App.tsx`) |
+| Writing project | `Name.story/` folder (`story.json`, `scenes/`, `bible/`, `snapshots/`) | `STORY_FOLDER`; **not converted** |
+| Homework, calendar | `Hausaufgaben.md`, `Kalender.md` at the vault root (embedded JSON blocks) | `homeworkStore.ts`, `calendarModel.ts`, `DeskVault.kt`; **not converted** |
+
+The `.famd` format (v1 JSON, v2 packed with CRC-32, `electron/famdV2.mjs`, `FamdV2.kt`) is the Markdown body
+followed by a payload: `ink`, `worksheets`, `paperStyle`, `noteLinks`, `noteBackups` (up to 40 manual backups),
+`pageStats`, `textFields`, `textFieldTombstones`, `annotations`, `officeSource`, `pdfFrame`. **The archive stores
+`.famd` files byte for byte.** The famd readers, writers, integrity checks and merge code are reused unchanged.
+
+### 2.2 The `.fanotes/` folder (keyed by path unless noted)
+
+| Path | Keyed by | Synced | Goes into the archive? |
+|---|---|---|---|
+| `pdf-side/<pdf path>.famd` | mirrored note path | yes | **yes** → `side-pages.famd` |
+| `worksheets/<uuid>.*` + `<uuid>.json` | random id, owned by one note (duplicates clone) | yes | **yes** → `pictures/` |
+| `assets/<id>.json/.png` (drawing library), `assets/onenote/<sha>.*` | id / content hash, shared | yes | referenced ink records are **copied** to `assets/`; OneNote images stay (shared, linked by path) |
+| `pdf-ocr/<sha256(path)[:32]>.json`, `page-text/...` | hash of path, record holds `path` | yes | no: derived, regenerable, and large to re-upload. Keyed by the `.fanote` path from then on |
+| `history/<sha1(path)>/` | hash of path | no (local) | no; snapshots become thin `.fanote` files (7.4) |
+| `trash/` (Android), `tree-cache` | | no | n/a |
+| `folder-colors.json`, `file-colors.json`, `subject-books.json` | note/folder path | yes | no; keys rewritten by the migration (11.3) |
+| `onboarding.json`, `recognition-model.json`, `schulnetz/` | global | partly | no |
+
+Device-local, keyed by path (renamed with the note today): page stats (`userData/page-stats`), heading folds,
+paper view and PDF turn state (`localStorage`), the main search index (`userData/search-index`), the renderer
+document index (IndexedDB), OS search sidecars (`Documents/FaNotes Search/...fnsearch`), Android `DocIndex`
+(`filesDir/doc-index/*.jsonl`) and Kanti+ SQLite FTS. All of them simply see one more extension (`.fanote`) and
+read its contents through the format core.
+
+### 2.3 Pictures, attachments and links
+
+- **Pasted or dropped pictures** become worksheets (above), not Markdown image links. A worksheet belongs to one
+  note, so it moves into that note's archive.
+- **`![alt](path)` Markdown images** are resolved only when reading (`noteImagePaths.ts`): relative to the note's
+  folder, then from the vault root (a leading `/` means the root). Several notes may point at the same image, and
+  OneNote imports share `.fanotes/assets/onenote/<hash>` on purpose. Renames rewrite nothing.
+  **Decision:** linked vault images stay in the vault. Links from other notes keep working, and the conversion does
+  not duplicate shared files. Inside an archive, `pictures/…`, `files/…` and `assets/…` paths resolve to entries
+  first, then the vault rules apply as today. An explicit "Bilder einbetten" command (for sending a note outside the
+  vault) copies linked images into `files/` and rewrites the links in that copy only.
+- **`[[…]]` note links** (`hyperlinks.ts` `resolveNoteLinkPath`) resolve in this order: vault path, path relative to
+  the note, then file name anywhere (same folder first, then shallowest). Case is ignored (de-DE plus NFC). Without
+  an extension the order is `.md`, `.markdown`, `.pdf`, `.story`. Placed links (`noteLinks.targetPath`), calendar
+  events (`notePath`), `subject-books.json` and share bindings hold paths too. **Nothing rewrites links on rename
+  today.**
+  **Decision:**
+  - `.fanote` goes first in the extension order.
+  - A link or path with a legacy extension (`Zelle.md`, `Doc.pdf#page=3`) falls back to the `.fanote` with the same
+    stem when the legacy file is gone.
+  - The few notes renamed by the migration (name collisions) are found through `.fanotes/fanote-aliases.json`.
+  - Links in other notes are **not** rewritten. That would touch every note on every device and multiply conflicts.
+
+### 2.4 Sync (desktop TS `src/lib/sync/engine.ts`, Kotlin `android/core/.../sync/SyncEngine.kt`, server `fanotes-site/sync-api.mjs`)
+
+- **Per-file, end to end.** Each file is encrypted (AES-GCM), its id is an HMAC of the path, and the metadata
+  (path, size, mtime) is encrypted too. The server stores `{ id, revision, size, sha256(plain), meta, deleted }`
+  and never sees names or contents.
+- **Scope.**
+  - `isNoteSyncPath` (TS) counts `.md|.markdown|.famd|.pdf`, everything under `.fanotes/` and `*.story` as notes.
+    Everything else is an *attachment*, skipped when "Anhänge synchronisieren" is off.
+  - **A `.fanote` would be an attachment today**: an old desktop with attachments off never sees it. Kotlin has no
+    attachment switch and syncs every file.
+  - Skipped everywhere: `.fanotes/{history,trash,tree-cache,onboarding.json}`, dot files, lock and temp files,
+    and the share inbox.
+- **Guards**, all keyed on note *content*, which for `.fanote` means the entries:
+  - `noteSyncKind` (present/blank/unreadable): an unreadable file is never uploaded and never overwritten.
+  - Severe-shrink and blank-over-content guards turn into `restoreInstead` plus a conflict copy.
+  - The server repeats the check (`rejectsBlankOverwrite`, 409 `guard`).
+  - Cleared-note markers (`markCleared`, Kotlin `clearedSyncPaths`) let an intentionally emptied note through.
+  - A newer remote revision holds the upload (`holdUpload`). A dirty open note defers the pull.
+- **Conflicts.**
+  - "Same note" is decided by raw, canonical (page stats stripped) or identity (timestamps neutralised) hash, or by
+    equal text up to line endings.
+  - The desktop then tries a strict three-way merge of prose and ink (`autoMerge.ts`) with an encrypted merge base.
+  - Otherwise it writes a conflict copy `<stem> (Konflikt <device> <YYYY-MM-DD HH-mm>).<ext>`. Per path, so today a
+    `.md` copy loses its `.famd`: the family splits. A single archive fixes that.
+- **Devices on the server** (`account.json`) are `{ id, name, platform, createdAt, lastSeenAt }`.
+  - Every login creates a new device. At most 20 are kept; the oldest is evicted.
+  - `lastSeenAt` is refreshed at most every 6 h by any authenticated request.
+  - Sessions expire after 90 days without use.
+  - **No app version or capability is recorded or sent** (no version header in `api.ts` or `SyncApi.kt`).
+
+### 2.5 Shares and live editing (what the server reads)
+
+- **Link shares** (`share-api.mjs`) are plaintext by design. The desktop (`src/lib/sync/share.ts`,
+  `shareFiles.ts`) builds a record per note: markdown or the PDF note's famd body, `ink`, `textFields`, `type`, and
+  `sheet`/`pages`.
+  - PDFs and pictures are uploaded as raw files by SHA-256 (`share-files.mjs`, types pdf/png/jpeg/webp/gif only).
+  - **The server never needs to read a `.fanote`.** The desktop extracts the entries when it builds the record.
+  - Joiners create notes from the downloaded parts (`createPdfNoteFromBytes`, `placedExtension`). After migration
+    they write `.fanote`.
+- **User shares** (`user-shares.mjs`, `userShares.ts`) are end to end encrypted. A note share uploads the note's
+  family (`noteFamily`: `.md`, `.famd`, `.pdf`), at most 50 MiB per file. See decision 0.5.
+- **Live editing** (Yjs, `live-relay.mjs`, `share-live.mjs`, `collab/`) works on the text, ink and fields, not on
+  files. The persistence hooks (`readFile`/`writeFile`, `sharedNotePage.ts` `readPage`/`writePage`) then write
+  through the working copy (7.1).
+
+### 2.6 Other clients
+
+- **Android tablet app.**
+  - `VaultIo`: `DirectoryVault` (app-private; temp + fsync + `ATOMIC_MOVE`) or `SafVault` (picked folder; writes in
+    place, guarded by `WriteJournal`).
+  - Kinds via `buildTree`/`isNotePath`. Today a `.fanote` is `NoteKind.FILE` ("open in another app"); it is not
+    broken.
+  - Saving records history (`.fanotes/history/<sha1(path)>`) and checks `famdIntegrity`.
+  - It can write PDFs (`NotePdfExport.kt` `writeNotePdf`, `android.graphics.pdf.PdfDocument`) and render them
+    (`PdfRenderer`).
+- **Kanti+.** A full note browser and editor on the same `NoteStore` (app-private `DirectoryVault` only), homework
+  and calendar files, SQLite FTS search. No intent filters, no flavors. `applicationId ch.fasrv.kantiplus`, signing
+  from env vars: **left untouched**.
+- **Web app** (fanotes web build). `browserSyncHost.ts` keeps text notes in the IndexedDB `files` store. Every other
+  synced file, a `.fanote` included, is a Blob in `assets`: kept and re-uploaded, but not shown in the tree
+  (`browserApi.ts` lists only `.pdf` and `.story` from assets). Not broken.
+- **kanti-web** (`fanotes-site/kanti-web`, the `/notes/` web vault client) parses `.famd` itself (`src/lib/famd.ts`,
+  `src/vault/notes.ts`). It ignores unknown extensions: not broken, but it shows nothing until phase 2 adds reading.
+- **Desktop tree.** It lists only known extensions (`TREE_EXTENSIONS`, `main.cjs`). A `.fanote` is hidden today, and
+  the tree-cache validator would refuse it ("unknown file type"). Phase 2 adds it.
+
+---
+
+## 3. Archive layout
+
+```
+mimetype            stored, first entry, "application/vnd.fasrv.fanote+zip" (no newline)
+manifest.json       deflated, canonical JSON (section 4)
+note.md             kind "markdown": the note text, byte for byte as the old Name.md
+note.famd           kind "famd": the page; kinds "markdown"/"pdf": the companion (optional until it has content)
+document.pdf        kind "pdf": the original PDF, byte-identical, stored
+side-pages.famd     kind "pdf": blank side pages (was .fanotes/pdf-side/<path>.famd)
+pictures/<id>.<ext> worksheet pictures in original quality (was .fanotes/worksheets/<id>.<ext>)
+pictures/<id>.json  worksheet placement (was .fanotes/worksheets/<id>.json)
+assets/<id>.*       drawing-library records the note's ink markers point at (copies)
+files/…             attachments embedded by "Bilder einbetten" / future use
+preview.pdf         a finished PDF with every mark drawn in (section 6), stored
+<anything else>     unknown entries: preserved verbatim by every writer
+```
+
+- **Kinds:** `markdown` (`note.md`), `famd` (a handwriting page, drawing sheet or worksheet page: `note.famd`), `pdf`
+  (`document.pdf`, plus `note.famd` and `side-pages.famd` when they have content). `manifest.main` names the
+  defining entry: `note.md`, `note.famd` or `document.pdf`.
+- **Convert back** is a fixed mapping, so it can be done with any unzip tool:
+  - `note.md` → `<Name>.md` (or `manifest.legacyExtension`)
+  - `note.famd` → `<Name>.famd`
+  - `document.pdf` → `<Name>.pdf`
+  - `side-pages.famd` → `.fanotes/pdf-side/<folder>/<Name>.pdf.famd`
+  - `pictures/*` → `.fanotes/worksheets/*`
+  - `assets/*` → `.fanotes/assets/*` (only if missing)
+- **Entry names.** FaNotes writes ASCII names except below `files/`. Worksheet ids keep their UUIDs, so markers
+  stay valid.
+
+---
+
+## 4. Manifest (`manifest.json`, schema v1)
+
+```json
+{
+  "contentHash": "4c1f…64 hex",
+  "created": "2026-11-30T08:15:00.000Z",
+  "entries": {
+    "note.famd": { "sha256": "…", "size": 123 },
+    "note.md": { "sha256": "…", "size": 456 },
+    "preview.pdf": { "sha256": "…", "size": 7890 }
+  },
+  "format": "fanote",
+  "formatVersion": 1,
+  "generator": { "app": "FaNotes", "platform": "linux", "version": "2026.12.3" },
+  "kind": "markdown",
+  "main": "note.md",
+  "minReaderVersion": 1,
+  "modified": "2026-12-01T17:42:10.500Z",
+  "preview": { "path": "preview.pdf", "source": "4c1f…", "stale": false },
+  "title": "Zellbiologie – Überblick"
+}
+```
+
+| Key | Rule |
+|---|---|
+| `format` | always `"fanote"` |
+| `formatVersion` | version of the writer's spec (1). Informational |
+| `minReaderVersion` | lowest reader version that may **edit** the file. A reader whose `FANOTE_READER_VERSION` is lower opens it read-only (shows `preview.pdf`, offers "update FaNotes"), and never writes it |
+| `kind` | `markdown`, `famd` or `pdf`. An unknown kind also means read-only |
+| `title` | the note's title at the last content save, for viewers outside FaNotes. The file name stays the title in the app; a rename does **not** rewrite the archive (so a rename stays a cheap sync rename) |
+| `created`, `modified` | ISO-8601 UTC. `modified` changes only when `contentHash` changes |
+| `generator` | app, version, platform of the last writer |
+| `main` | the defining entry of the kind |
+| `entries` | every entry except `mimetype` and `manifest.json`: SHA-256 (hex) and size of the uncompressed bytes |
+| `contentHash` | SHA-256 over `name NUL sha256 LF` of every entry except `preview.pdf`, in UTF-8 byte order of the names. Equal content gives an equal hash on every platform; sync uses it as the note's identity |
+| `preview` | `null` or `{ path, source, stale }`. `source` is the `contentHash` the preview was rendered from; `stale` = `source != contentHash` (derived, written for people and tools) |
+| `legacyExtension` | optional: `.markdown` when the note came from such a file (convert back) |
+| anything else | **unknown key: preserved verbatim on every save**. Extensions go at the top level; the nested objects of v1 are closed |
+
+Serialisation (canonical JSON, identical on both platforms):
+
+- keys sorted by UTF-16 code units;
+- two-space indentation exactly like `JSON.stringify(v, null, 2)`, plus a final `\n`;
+- strings escaped like `JSON.stringify`;
+- **numbers only as safe integers**. A future field that needs a fraction stores it as a string. A manifest with any
+  other number is invalid, so no platform has to agree on float formatting.
+
+Readers accept a UTF-8 BOM and refuse non-UTF-8, bad JSON, missing or ill-typed known keys, malformed hashes and
+entry names (`manifest-invalid`).
+
+---
+
+## 5. The container: byte-exact writing, hardened reading
+
+### 5.1 Deterministic writing (same content → byte-identical archive)
+
+- **Entry order:** `mimetype`, `manifest.json`, then all other entries sorted by the UTF-8 bytes of their names. No
+  directory entries.
+- **Header fields:**
+  - local header: version needed 20, flags `0x0800` (UTF-8 names), time 0, date `0x0021` (1980-01-01), CRC-32,
+    sizes, no extra field, no data descriptor;
+  - central directory: version made by 20 (MS-DOS), no comments, attributes 0;
+  - end record without comment;
+  - no ZIP64: an archive past 4 GiB or 65,535 entries is refused.
+- **Compression.** Method 0 (stored) applies to:
+  - `mimetype` and empty entries;
+  - already-compressed types: pdf, png, jpg/jpeg, gif, webp, avif, heic/heif, jxl, zip, fanote, docx/xlsx/pptx,
+    odt/ods/odp, epub, the audio/video containers, gz, bz2, xz, zst, br, 7z, woff/woff2;
+  - any entry whose deflate output would not be smaller.
+
+  Everything else (text, JSON, `.famd`, `.md`) uses method 8 (deflate).
+- **Deflate is the format's own encoder** (`deflate.ts` / `FanoteDeflate.kt`):
+  - Why: zlib, Chromium's zlib (Node, Electron, browsers, Android) and the JDK's `Deflater` all produce valid but
+    different bytes, so a platform-native deflater would make the same note differ by platform.
+  - LZ77: greedy, 3-byte multiplicative hash (15 bits), 32 KiB window, at most 64 chain candidates, the first
+    longest match wins.
+  - Blocks: one dynamic-Huffman block per 16,384 symbols. Code lengths come from package-merge (limits 15/15/7),
+    with ties broken by symbol, leaves before packages.
+  - Code-length run-length coding as in zlib.
+  - Cost: output 3-7 % larger than zlib level 6 (measured on `App.tsx` and synthetic ink). About 25 MB/s in V8;
+    inflate about 70 MB/s.
+  - Any inflater decodes it. A change to any constant changes the bytes and needs a new `formatVersion`.
+- **Writers must not rewrite an archive whose content did not change** (`sameFanoteContent`: same `contentHash`,
+  same preview source, same title). `modified` is bumped only with `contentHash`.
+
+### 5.2 Reading untrusted archives (zip bombs, zip slip, tricks)
+
+Every archive is untrusted: double-clicked, synced from another device, shared by a stranger, or repacked by an
+archive tool. `openFanote` checks the container and the manifest **before inflating anything else**. Both
+implementations run the same checks in the same order, so they refuse with the same code (`FanoteErrorCode`):
+
+| Check | Code |
+|---|---|
+| archive ≤ 1 GiB, end record closes the file (no prepended/appended data), central directory ends at the end record, entry walk matches its size | `too-large`, `not-zip`, `corrupt` |
+| no ZIP64 locator or markers, no multi-disk | `zip64`, `corrupt` |
+| ≤ 10,000 entries | `too-many-entries` |
+| methods 0 and 8 only; no encryption flag | `unsupported-method`, `encrypted` |
+| names: UTF-8 (CP437 only without the UTF-8 flag), NFC-normalised, relative, no `.`/`..`/empty segments, no `\ : * ? " < > |` or control characters, no leading space or trailing space/dot, no Windows device names (`con`, `nul.txt`, `com1`…), ≤ 255 bytes per segment, ≤ 1024 bytes and 8 levels | `bad-entry-name` |
+| no duplicates, also after case folding (a working copy on Windows or Android must not collide) | `duplicate-entry` |
+| no Unix symlinks | `symlink` |
+| declared size ≤ 1 GiB per entry, ≤ 2 GiB in total; stored entries have equal sizes | `too-large`, `corrupt` |
+| local header matches the central entry (method, name); data does not run into the directory; **no two entries overlap** (the overlapping-file bomb) | `corrupt`, `overlap` |
+| inflate never writes past the declared size and must produce exactly it; CRC-32 must match | `size-mismatch`, `corrupt`, `crc-mismatch` |
+| `mimetype`, when present, must be ours | `bad-mimetype` |
+| `manifest.json` exists and is ≤ 1 MiB; valid (section 4) | `manifest-missing`, `too-large`, `manifest-invalid` |
+| the kind's main entry exists, unless read-only | `missing-entry` |
+
+Non-fatal **warnings** tell the app to rewrite the manifest on the next save:
+
+- `mimetype-missing` / `mimetype-not-first`: an archive tool repacked the note;
+- `unlisted-entry` / `listed-entry-missing`;
+- `hash-mismatch` and `content-hash-mismatch`: someone edited `note.md` inside an archive tool. CRC-32 still
+  proves the bytes are intact, so this is a user edit, not damage, and the app takes it as the new content.
+
+Extraction to a working copy writes only validated names below the session directory. Names are compared after
+NFC and case folding, and files are created with `O_EXCL`/no-follow (the desktop's existing `atomicWrite`
+flags). That is the zip-slip protection on top of the name rules.
+
+---
+
+## 6. `preview.pdf`
+
+### 6.1 Content
+
+A finished PDF with everything drawn in, made by the existing export code (`src/lib/noteExport`):
+
+- **text notes:** `exportTextNote` (Electron `printToPDF`; the pdf-lib fallback elsewhere);
+- **ink, drawing and worksheet pages:** `exportNonTextNoteBytes` / `exportInkPdf`;
+- **PDF notes:** `exportAnnotatedPdfNote` (the marks on the original pages, side pages included).
+
+A password-protected PDF cannot carry marks (`ENCRYPTED_PDF_EXPORT_MESSAGE`). Its preview is the unmarked document,
+with `source` = contentHash: it is accurate for what can be shown.
+
+### 6.2 When it is regenerated
+
+- **Desktop:**
+  - when the note is closed, if `preview.source != contentHash`, with a 10 s budget before the pack (else pack with
+    the old preview and render again later);
+  - in the background for notes idle ≥ 5 minutes whose preview is stale, at most once per 5 minutes per note;
+  - on explicit export (which also refreshes it);
+  - on quit, only if time remains (7.3).
+  - **Never when `contentHash` is unchanged**: renderers are not byte-stable (dates, IDs), and a re-render of
+    unchanged content would cause an upload.
+- **Android tablet and Kanti+:**
+  - keep the last `preview.pdf` and mark it stale (`preview.source` stays the old hash);
+  - a note *created* on Android with no preview at all gets one from `writeNotePdf` (text, ink, text boxes,
+    worksheets);
+  - a PDF imported on Android gets `preview.pdf` = `document.pdf` bytes, which is correct while it has no marks.
+
+  The next desktop that has the note idle refreshes stale previews.
+- **Web:** never renders; read-only in v1.
+
+### 6.3 Preview-only writes never win
+
+A rewrite that only changed `preview.pdf` (same `contentHash` as the sync base) loses silently against any remote
+change: no conflict copy, no 409 retry. Two desktops refreshing the same preview therefore cannot fight.
+
+If the preview cannot be rendered (renderer error, too large for the sync limit), the writer stores a one-page PDF
+saying so, with `source` = the old hash. The preview stays stale and the archive stays valid. `preview: null`
+appears only in archives from a platform that has never been able to render one.
+
+---
+
+## 7. Working model: edit unpacked, write the archive at safe points
+
+### 7.1 Desktop (Electron)
+
+- **Working copy.** Opening a `.fanote` creates a session in `<userData>/fanote-work/<vaultKey>/<sessionId>/`:
+  - the extracted entries; big **stored** entries (`document.pdf`, pictures) are not copied but read in place from
+    the archive by offset, since stored data is the file's bytes;
+  - `base/`: the small entries as opened, the merge base for 7.5;
+  - `session.json`: `{ path, archiveSha256, baseContentHash, openedAt, dirty, lastEditAt, lastPackAt }`.
+
+  It lives outside the vault, so the vault watcher and sync never see half-written state.
+- **Path mapping.** Editors keep their IPC (`readFile`, `writeFile`, `readNoteCompanion`, `mutateFamdCompanion`,
+  `read/writePdfSidePages`, worksheets…). The main process maps the logical note path plus role to working-copy
+  files: text → `note.md`, companion → `note.famd`, side pages → `side-pages.famd`, worksheets → `pictures/`. The
+  renderer barely changes.
+- **Packing** writes the archive with the core library and replaces the file atomically (7.4). Then it calls
+  `syncEngine.notifyLocalChange()`, as a save does today.
+
+### 7.2 Android tablet and Kanti+
+
+- The same model, in shared `NoteStore` code. The session directory is
+  `noBackupFilesDir/fanote-work/<vaultHash>/<sessionId>/`, not the cache, which the system may purge.
+- Packs happen:
+  - when leaving the note;
+  - after the idle pause;
+  - when the process goes to the background (`ProcessLifecycleOwner` `ON_STOP`, in a `NonCancellable` coroutine,
+    with an expedited WorkManager job as a fallback);
+  - on recovery at the next start.
+- Writes go through `VaultIo`: `DirectoryVault` writes atomically, and `SafVault` writes the full archive to its
+  journal before the in-place write.
+
+### 7.3 Timings
+
+| Event | Action |
+|---|---|
+| Each edit | written to the working copy (today's autosave cadence and debounce, unchanged) |
+| 10 s without edits | pack, keeping the old preview (stale). Archives whose stored data exceeds 32 MiB: 60 s |
+| Continuous editing | pack at least every 2 min (≤ 32 MiB stored data) or every 10 min (larger) |
+| Note closed, or another note takes its place | render the preview if stale (10 s budget), then pack |
+| Before rename, move, trash, share, export or "Inhalt anzeigen" of the note | pack (no preview wait) |
+| App quit, window close, logout, system suspend (`powerMonitor`), vault switch | pack every dirty session. The desktop holds the quit for up to 15 s in total; previews only if time remains |
+| Remote change for an open note | clean session: apply to disk, reload the working copy. Dirty: deferred, as today (`isPathBusy`), and merged at the next pack (7.5) |
+
+Since the working copy persists, a longer interval risks nothing except sync latency. The intervals bound
+re-uploads of large archives (risk 0.2).
+
+### 7.4 Atomic save and the previous version
+
+- **Write.** A temp file `.fanotes-<pid>.<hex>.tmp` goes in the same folder (`O_EXCL|O_NOFOLLOW`), then fsync, then
+  rename over the archive (`renameWithRetry` on Windows), then fsync of the folder. This is `atomicWrite` in
+  `main.cjs` as it is; Android `DirectoryVault` already does the same.
+- **Verify.** Before the rename, the new archive is read back (`openFanote` + CRC of every entry). A writer bug
+  cannot replace a good note with a bad one.
+- **Previous version.** The replaced archive goes to the local history
+  (`.fanotes/history/<sha1(path)>/<id>.fanote`, existing pruning policy) as a **thin snapshot**: every entry except
+  `document.pdf` and `preview.pdf`. `document.pdf` is included only when its hash changed. The index records the
+  document hash so a restore can re-attach it. History stays local (not synced), as today.
+
+### 7.5 Crash recovery and archive-level conflicts
+
+At start, and before a session reopens, every session directory is checked:
+
+1. Clean and archive unchanged: delete the session.
+2. Dirty, and the archive on disk is still `archiveSha256` (nothing else wrote it): pack. This is the normal crash
+   case: nothing is lost, at most the last 10 s were not yet packed.
+3. Dirty, and the archive changed meanwhile (sync pulled a newer version, or an external edit): run a three-way
+   merge per entry against `base/`:
+   - an entry changed on one side only: take that side;
+   - `note.md`/`note.famd` changed on both: the existing strict merge (`autoMerge.ts` `mergeNoteStrict`);
+   - `preview.pdf`: either side, marked stale.
+   - If anything cannot be merged losslessly: keep the archive as it is and write the working copy as
+     `<Name> (Konflikt <device> <YYYY-MM-DD HH-mm>).fanote` next to it, listed in Settings → Konto & Sync like other
+     conflict copies. **Both versions are kept; nothing is dropped.**
+4. Session directory unreadable: keep it, and log and report it in the diagnostics. It is never deleted
+   automatically.
+
+Sync uses the same rules for two devices that changed the same `.fanote` (sections 8.3 and 8.4).
+
+---
+
+## 8. Sync, guards and conflicts with `.fanote`
+
+Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
+
+1. **Scope.**
+   - TS `isNoteSyncPath` and the Kotlin path rules count `.fanote` as a note, never as an attachment.
+   - Working-copy directories, the migration journal and `.fanotes/legacy-backup/` are never synced (new
+     `SKIPPED_INTERNAL` entries).
+2. **Kinds and guards.**
+   - `noteSyncKind` for `.fanote`:
+     - `unreadable` if `openFanote` fails or the main entry fails its integrity check (famd CRC). Never uploaded,
+       never overwritten.
+     - `blank` if the main entry is blank by today's famd rules and there is no `document.pdf`.
+     - otherwise `present`.
+   - The shrink guards compare archive sizes as today. Removing a stored PDF is a severe shrink, as it should be.
+   - Cleared-note markers apply to the `.fanote` path.
+3. **Identity.**
+   - Two `.fanote` files with equal `contentHash` are the same note: the server version is taken and no copy is
+     made. This replaces the canonical/identity hashes. Page statistics are not in the archive; they stay local.
+4. **Merge.**
+   - The desktop keeps a merge base per `.fanote` with the manifest and the small entries only (no PDF or preview;
+     8 MiB cap as today).
+   - Both sides changed: the entry-wise three-way merge of 7.5. Otherwise a whole-archive conflict copy
+     `X (Konflikt …).fanote` (one file, the family can no longer split).
+   - Kotlin has no text merge today and keeps producing conflict copies, which is safe.
+5. **Preview-only changes** lose silently (6.3).
+6. **Size.** `MAX_FILE_BYTES` comes from the server (`usage.maxFileBytes`), see 0.1.
+7. **Rename and move** are one file, so `pendingRenames` covers them. The `pdf-ocr`/`page-text` sidecars move as
+   today (`rewritePdfOcrSidecars`), now keyed by the `.fanote` path.
+
+---
+
+## 9. Shares, live editing, server pages
+
+- **Link shares:** the desktop reads entries with the core library and builds the same records. The server and
+  `share-files.mjs` are unchanged: they still receive PDFs and pictures, never archives. Joiners write `.fanote`
+  once their vault has migrated, legacy files before.
+- **User shares:** decision 0.5. The share family becomes `{X.fanote}` once both accounts have migrated; until then
+  the owner's app sends the legacy family and converts the recipient's edits back. `noteFamily` and the 50 MiB
+  limit get the same treatment as 0.1.
+- **Live editing** is unaffected: Yjs state, presence and relay are file-agnostic. `publicShareLive` and
+  `sharedNotePage` read and write through the working copy (7.1); a bound note that is not open is packed by the
+  live module after its write, with the same timings.
+- **Server web pages:** `share/` and `viewer/` render records and raw PDFs, unchanged. kanti-web `/notes/` gains
+  read support through the TS core (phase 2); until then it ignores `.fanote` files.
+
+---
+
+## 10. Search, metadata and everything keyed by path
+
+- **Indexes** read `.fanote` through the core library:
+  - the desktop main search index (`vault-search-index.cjs`), the renderer document index (`docSearch`), OS search
+    sidecars, Android `DocIndex` and Kanti+ FTS;
+  - fingerprint: size + mtime of the `.fanote`, plus the `pdf-ocr`/`page-text` sidecars;
+  - text from `note.md`/`note.famd` (prose, `searchTranscript`, text boxes), `side-pages.famd`, and the PDF text of
+    `document.pdf` (read in place, it is stored).
+- **Keys.** Page stats, heading folds, paper view, reading spot, colors and subject books keep their path keys. The
+  path is now the `.fanote` path; the migration rewrites the synced ones and the device-local stores re-key on
+  first open.
+- **Calendar.**
+  - `notePath` values with legacy extensions resolve through the stem fallback and the alias map (2.3).
+  - The migration leader also rewrites them in `Kalender.md`, the only synced data file that holds note paths.
+  - Daily notes (`DeskVault.kt` requires `.md`) create `.fanote` after migration.
+- **Trash:** one file. The desktop's system trash and undo copy, and Android's `.fanotes/trash`, need nothing new.
+  Worksheet pictures now go with the note instead of being orphaned.
+- **Office originals:** `findLinkedOfficePdf` also looks for `Stem (Word).fanote`; `officeSource` stays in the
+  famd payload.
+
+---
+
+## 11. Migration
+
+### 11.1 Principles
+
+Older desktop, Android and Kanti+ versions in the field must never lose a note. Conversion:
+
+- starts only when every device of the account can read `.fanote`;
+- keeps every old file in a recoverable backup;
+- is resumable and idempotent;
+- can be undone.
+
+Release order:
+
+1. **Server deploy** of the capability record and the gate (11.2). No behaviour change for old clients.
+2. **Capable release.** Desktop, tablet and Kanti+ read and write `.fanote` and report `fanote1`. New notes are
+   still created in the legacy format, and **no conversion runs**. The web app and kanti-web ship with the server
+   and gain read support.
+3. **Migration release** (or a server-side switch in the capable release), once the device table shows most
+   accounts are ready.
+
+### 11.2 Server addition (minimal, additive)
+
+| Piece | Behaviour |
+|---|---|
+| Request header `X-FaNotes-Client: <product>/<version> (<platform>); formats=fanote1` | sent by capable clients (`desktop`, `tablet`, `kantiplus`, `web`, `kanti-web`) on every authenticated sync request |
+| `devices[id].client` in `account.json` | `{ product, version, platform, formats, seenAt }`, stored in `touchSession` only when it changes (no extra writes); returned by `GET /account` |
+| `account.formats.fanote` | `{ state: 'off' \| 'converting' \| 'on', leader, leaseUntil, startedAt, finishedAt }`, returned by `GET /account` and `/users/lookup` (state only) |
+| `POST /formats/fanote/start` | 409 with the blocking devices (name, platform, version, last seen) unless **every device with a live session** (not expired, seen in the last 90 days) reports `fanote1`. On success: `converting`, leader = calling device, 15-minute lease |
+| `POST /formats/fanote/heartbeat`, `/done`, `/revert` | renew the lease; `on`; back to `off` (convert back, 11.5) |
+| Gate | while the state is not `off`, `PUT`/`DELETE /files/:id` and `GET /changes` from a session **without** `fanote1` get `426 Upgrade Required` with `X-FaNotes-Rejected: format`. Old clients treat it as a server error and retry later; their local files stay untouched. Their UI shows "Synchronisierung fehlgeschlagen" (to be verified for each old client in the cross-client test). Sign-in itself is not blocked, so the user can still remove an old device |
+
+The UI lists the blocking devices with "Aktualisieren oder abmelden". `DELETE /devices/:id` already exists for
+devices that are gone. A device that never sends the header counts as not capable.
+
+### 11.3 Conversion (the leader device)
+
+1. **Preconditions.**
+   - The gate passed and a full sync cycle finished: no pending uploads, no notes held for 409s.
+   - Free disk space of at least 1.2x the size of the notes (the backup uses hard links where possible).
+   - Every open note has been packed or saved.
+2. **Plan.** Walk the vault and group families:
+   - `X.md`(+`X.famd`) → markdown;
+   - `X.famd` alone → famd;
+   - `X.pdf`(+`X.famd`, +side pages) → pdf;
+   - worksheets and ink assets by their markers.
+
+   Skip `.fanotes/`, `*.story`, `Hausaufgaben.md`, `Kalender.md`, `Mit mir geteilt/`, attachments and files held by
+   name rules. Conflict copies are notes and are converted with their names.
+
+   **Collisions:**
+   - `X.md` and `X.pdf` both present: the `.famd` goes to the note whose prose it mirrors (otherwise to the PDF), and
+     the other note gets `X (2).fanote`.
+   - An existing `X.fanote`: numbered name.
+
+   Each rename is recorded in `.fanotes/fanote-aliases.json` (synced): `{ "v": 1, "aliases": { "old/path.md": "old/path (2).fanote" } }`.
+3. **Journal** `.fanotes/fanote-migration.json` (local, written atomically every 20 notes):
+   `{ id, startedAt, device, items: [{ legacy: { path: sha256 }, target, state: planned|written|verified|removed }] }`.
+   A restart continues from the journal; an item whose legacy hashes changed since it was planned is re-planned.
+4. **Backup.** Every legacy file that will be removed or moved into an archive (notes, companions, side pages,
+   worksheets) goes to `.fanotes/legacy-backup/<migrationId>/<original path>`, as a hard link when the file system
+   allows it and a copy otherwise. Hard links cost no space because the originals are removed afterwards. The backup
+   is not synced, is listed in Settings with "Wiederherstellen" and "Löschen", and is offered for deletion after 90
+   days, never deleted silently.
+5. **Per note:**
+   - build the entries from the legacy bytes, byte for byte;
+   - render the preview (30 s budget, else the placeholder of 6.3);
+   - write `X.fanote` with `O_EXCL`;
+   - verify: open it, read every entry and compare its SHA-256 with the legacy file → `verified`;
+   - delete the legacy files → `removed`.
+
+   `created` comes from the oldest of the family's birth/mtime values and `modified` from the newest, so a re-run
+   writes the same bytes and the conversion is idempotent.
+6. **Sync** runs between batches of 50 notes: it uploads `X.fanote` and deletes the legacy paths. The leader renews
+   its lease. If the lease runs out (the leader crashed or went offline), another capable device may take over and
+   continues idempotently: an existing `X.fanote` whose entries match the legacy bytes is accepted as written.
+7. **Metadata.** Rewrite path keys in `folder-colors.json`, `file-colors.json`, `subject-books.json` and the
+   `notePath`s in `Kalender.md`. Then `POST /formats/fanote/done`.
+
+### 11.4 Other devices during and after conversion
+
+- **Capable non-leader devices** keep syncing. They receive `X.fanote` together with the tombstones of `X.md` and
+  `X.famd`, and apply both as usual.
+- **Stragglers.** After the state is `converting` or `on`, any capable device converts every legacy note it finds
+  locally: its own local-only notes, files from excluded folders, notes restored from elsewhere, and a legacy file
+  re-uploaded because a device edited it during the conversion window. If `X.fanote` already exists:
+  - the legacy file's main content equals the archive's: the legacy file is just removed (backup first);
+  - otherwise it becomes `X (Konflikt <device> <date>).fanote`.
+
+  Never lost.
+- **New sign-ins** from old versions get the 426 gate. From capable versions, nothing special happens.
+- **Vaults without a sync account** follow decision 0.3: the same steps run locally after the user agrees.
+
+### 11.5 Undo and "convert back"
+
+- **Per note:** "Im alten Format exportieren" writes the legacy family (mapping in section 3) to a chosen folder. Any
+  unzip tool does the same by hand.
+- **Whole vault** ("Umwandlung rückgängig machen", while the backup exists):
+  1. `POST /formats/fanote/revert` sets the state back to `off`, so old clients may sync again.
+  2. For each converted note:
+     - **unchanged since the conversion:** the `contentHash` equals the journal's → restore the backup files and
+       remove the `.fanote`;
+     - **edited since:** write the legacy family from the current archive (newer content), and move the `.fanote`
+       into the backup.
+  3. Synced metadata keys are rewritten back.
+
+---
+
+## 12. File association and opening
+
+- **Windows (NSIS, per user).**
+  - electron-builder registers the extension:
+    `fileAssociations: [{ ext: "fanote", name: "FaNotes.Note", description: "FaNotes-Notiz", mimeType: "application/vnd.fasrv.fanote+zip", icon: "build/fanote.ico", role: "Editor" }]`,
+    which writes `HKCU\Software\Classes\.fanote` and the ProgID.
+  - `build/installer.nsh` adds the verb `HKCU\Software\Classes\FaNotes.Note\shell\inhalt` ("Inhalt anzeigen") →
+    `"$INSTDIR\FaNotes.exe" --show-contents "%1"` (decision 0.6), and the uninstaller removes it (as it removes
+    `.fnsearch`).
+  - The portable build registers nothing; double-click works after "Mit FaNotes öffnen".
+- **Linux.**
+  - `packaging/fanotes.desktop` gets `MimeType=x-scheme-handler/fanotes;application/vnd.fasrv.fanote+zip;` (it
+    already uses `%U`).
+  - A shared-mime-info package `fanotes-fanote.xml`:
+    `<mime-type type="application/vnd.fasrv.fanote+zip"><comment>FaNotes-Notiz</comment><sub-class-of type="application/zip"/><glob pattern="*.fanote"/><magic priority="60"><match type="string" offset="30" value="mimetypeapplication/vnd.fasrv.fanote+zip"/></magic></mime-type>`.
+    `sub-class-of application/zip` makes file managers offer their archive tools under "Öffnen mit". The magic
+    matches because `mimetype` is the first, stored entry (as in ODF and EPUB).
+  - Where it is installed:
+    - the Arch package installs it to `/usr/share/mime/packages` (as `application/x-fanotes-search` today);
+    - the AppImage and tar.gz write it to `~/.local/share/mime/packages` and run `update-mime-database` at first
+      start, the way `protocol-handler.cjs` writes the URL handler.
+- **Desktop opening.**
+  - `main.cjs` gains argv handling (first start and `second-instance`) for `.fanote` paths; today only `fanotes://`
+    and `.fnsearch` are accepted (`queueNoteLinkFromArgv`).
+  - A file inside the current vault opens as that note.
+  - A file outside the vault opens as an external note (working copy, packed back to that file, not synced), with
+    "In Tresor übernehmen".
+  - The file is validated with `openFanote` before anything is shown.
+- **Android tablet app.**
+  - `ShareIntakeActivity` (already exported) gets VIEW and SEND filters for `application/vnd.fasrv.fanote+zip`.
+  - For `application/octet-stream`, a `pathSuffix=".fanote"` filter is added. Content URIs often carry no name, so
+    intake checks `looksLikeFanote` (the first 100 bytes) before treating a file as a note.
+  - No `application/zip` filter: it would claim every ZIP.
+  - Manifest change only; no applicationId, signing or flavor change.
+- **Kanti+:** no change (decision 0.6).
+
+---
+
+## 13. The core libraries (this phase)
+
+**TypeScript, `fanotes/src/lib/fanote/`.** Pure and dependency-free. It runs in the renderer, web, workers and
+Node; the only platform API is WebCrypto (SHA-256).
+
+| Module | Contents |
+|---|---|
+| `deflate.ts` / `inflate.ts` | the deterministic encoder (5.1); a bounded decoder (all block types, never past the declared size) |
+| `zip.ts` | `writeZip` (byte-exact fields), `readZipDirectory` (all checks in 5.2), `extractZipEntry` (CRC-checked) |
+| `paths.ts` | `entryNameProblem`, fold keys, UTF-8 byte order, stored-extension list |
+| `canonicalJson.ts` | canonical manifest JSON |
+| `manifest.ts` | constants, kinds, `parseManifest`, known keys |
+| `archive.ts` | `writeFanote(input)` → `{ bytes, manifest }`; `openFanote(bytes, limits)` → `{ manifest, kind, readOnly, names, warnings, unknownKeys, read, readAll, actualContentHash }`; `fanoteContentHash`, `looksLikeFanote`, `sameFanoteContent` |
+
+**Kotlin, `android/core/src/main/kotlin/ch/fasrv/fanotes/fanote/`.** The same API (`writeFanote`, `openFanote`,
+`FanoteArchive`, `FanoteException(code)`) in the JVM-only core module. Inflate uses `java.util.zip.Inflater`,
+bounded the same way; deflate is the line-by-line port.
+
+**Golden vectors, `fanotes/scripts/fixtures/fanote/`.**
+
+- `vectors.json` describes every input: text, base64, an xorshift32 generator, and repeats.
+- Deflate vectors give the expected output hash.
+- 4 valid archives (markdown, famd sheet with unknown keys and entries and a stale preview, PDF note, legacy
+  `.markdown` without preview) give the expected bytes.
+- 21 hostile archives give the expected error code: zip slip, absolute paths, backslashes, Windows device names,
+  duplicates, case duplicates, a symlink, overlapping entries, a shared header, a bomb, CRC, encryption, method,
+  huge declared size, no manifest, wrong mimetype, a float in the manifest, broken JSON, missing main entry, not a
+  ZIP, trailing garbage.
+- 2 archives from other tools give the expected warnings: data descriptors, directory entries, zlib deflate, no
+  mimetype, a comment, Unix attributes, and a note edited by hand.
+
+**Checks.**
+
+- `npm run check:fanote` (`fanotes/scripts/check-fanote.mjs`, CI `fanote-format.yml`):
+  - unit tests, including Kraft completeness of the length-limited codes;
+  - deflate output checked against zlib, and zlib streams of every level read by our inflate;
+  - bounds, names, canonical JSON, write/open round trips;
+  - Python `zipfile` and `unzip -t` reading our archives;
+  - the vectors byte for byte. `--write` regenerates them after an intended format change.
+- `FanoteVectorsTest` (android/core, `:core:test`, CI `android-app.yml`, which now also runs on fixture changes):
+  the same vectors in Kotlin, and Kotlin writing **the same bytes** as TypeScript.
+
+---
+
+## 14. Phase plan
+
+| Phase | Content |
+|---|---|
+| 1 (this) | design, core libraries, vectors, CI |
+| 2 | read support everywhere: desktop tree, opening, double-click, search, links, sync as a note; tablet and Kanti+ listing and opening; web and kanti-web read-only; server capability header and record (11.2, deploy first); ranged reads |
+| 3 | write support: working copies, packing, preview, entry-wise merge, conflict copies, history snapshots; new notes as `.fanote` only once the account's state is `on`. **The first capable release ships phases 2 and 3 together, migration off** |
+| 4 | migration: gate, leader, backup, journal, stragglers, convert back, file associations, Android intent filters |
+| 5 | later: entry-level sync, streaming writer for huge archives |

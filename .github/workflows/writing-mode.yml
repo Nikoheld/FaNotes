@@ -38,6 +38,11 @@ on:
       - 'fanotes/electron/page-text.cjs'
       - 'fanotes/scripts/check-html-paste.mjs'
       - 'fanotes/scripts/check-vault-stats.mjs'
+      - 'fanotes/src/lib/accountStats*.ts'
+      - 'fanotes/src/lib/pageStats.ts'
+      - 'fanotes/src/lib/vaultStatsLoader.ts'
+      - 'fanotes/scripts/check-account-stats.mjs'
+      - 'fanotes/scripts/check-page-stats.mjs'
       - 'fanotes/scripts/check-search-excerpt.mjs'
       - 'fanotes/scripts/check-transcript-update.mjs'
       - 'fanotes/src/lib/transcriptUpdate.ts'
@@ -56,6 +61,12 @@ on:
       - 'fanotes/electron/worksheet-journal.cjs'
       - 'fanotes/electron/page-stats-local.cjs'
       - 'fanotes/scripts/fixtures/writing-sync/**'
+      - 'fanotes/scripts/meta-merge-vectors.mjs'
+      - 'fanotes/scripts/fixtures/meta-merge-vectors.json'
+      - 'fanotes/scripts/cross-client-sync-driver.mjs'
+      - 'fanotes/electron/data-file-write.cjs'
+      - 'fanotes/src/lib/famd.ts'
+      - 'android/core/src/**/famd/SyncBytes.kt'
       - 'android/core/src/**/vault/StoryFiles*.kt'
       - 'android/core/src/**/sync/**'
       - '.github/workflows/writing-mode.yml'
@@ -95,6 +106,9 @@ jobs:
       - run: node scripts/check-sync-conflicts.mjs
       - run: node scripts/check-sync-excluded-sidecars.mjs
       - run: node scripts/check-sync-data-safety.mjs
+      # `.fanotes/` metadata: shared merge vectors (also read by the Kotlin MetaMergeTest) and the two-device check.
+      - run: node scripts/meta-merge-vectors.mjs --check
+      - run: node scripts/check-sync-meta.mjs
       - run: node scripts/check-night-sync-ui-2.mjs
       # Fast seed set of the sync safety fuzz (run SYNC_FUZZ_SEEDS=500 locally for the long one).
       - run: node scripts/check-sync-fuzz.mjs
@@ -109,6 +123,8 @@ jobs:
       - run: node scripts/check-doc-search.mjs
       - run: node scripts/check-html-paste.mjs
       - run: node scripts/check-vault-stats.mjs
+      - run: node scripts/check-account-stats.mjs
+      - run: node scripts/check-page-stats.mjs
       - run: node scripts/check-search-excerpt.mjs
       - run: node scripts/check-transcript-update.mjs
 

@@ -664,9 +664,33 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * Account statistics (AccountStats.kt): the time notes are open here goes to `.fanotes/stats/<id>.json`, synced
+     * with the FaNotes account; the Statistik screen shows the sum of all devices. Kanti+ had no statistics before,
+     * so there is nothing to import.
+     */
+    val accountStats: ch.fasrv.fanotes.desk.AccountStatsRecorder by lazy {
+        ch.fasrv.fanotes.desk.AccountStatsRecorder(
+            vault,
+            ch.fasrv.fanotes.desk.loadOrCreateAccountStatsDevice(File(context.noBackupFilesDir, "account-stats-device")),
+            "phone",
+            onWritten = { engine.notifyLocalChange() },
+        )
+    }
+    private val accountStatsLastSyncAtStart: String? = engine.state.value.lastSyncAt
+
     init {
         if (plannerHold()) busy.set(PLANNER_HOLD_OWNER, PLANNER_HOLD_PATHS)
         engine.attach(host())
+        scope.launch {
+            engine.state.collect { state ->
+                // Signed in, this device creates its stats file only after a finished cycle (it may come back from the account).
+                if (!accountStats.canCreate && ch.fasrv.fanotes.desk.AccountStatsRecorder.mayCreate(state, accountStatsLastSyncAtStart)) {
+                    accountStats.canCreate = true
+                    accountStats.flush()
+                }
+            }
+        }
         connections.value = loadRegistry()
         scope.launch {
             try {
@@ -855,7 +879,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     }
     fun deleteHomeworkTask(id: String) {
         val current = homework()
-        vault.write(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(current.copy(tasks = current.tasks.filterNot { it.id == id })).encodeToByteArray())
+        // With a tombstone, as on the desktop: a merge with another device's list does not bring the task back.
+        val next = ch.fasrv.fanotes.desk.deleteHomeworkTask(current, id) ?: return
+        vault.write(HOMEWORK_NOTE_PATH, serializeHomeworkMarkdown(next).encodeToByteArray())
         engine.notifyLocalChange()
     }
     fun saveCalendarEvent(event: CalendarEvent) {
@@ -997,6 +1023,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             return SyncScanEntry(path, bytes.size.toLong(), vault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
         override suspend fun remove(path: String) { vault.delete(path) }
+        override suspend fun trash(path: String) {
+            // A merged conflict copy goes to the trash, where it can be restored.
+            ch.fasrv.fanotes.vault.trashVaultFile(vault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())
+        }
         override suspend fun readState(vaultId: String): String? = File(stateDir, fingerprint(vaultId) + ".json").takeIf { it.isFile }?.readText()
         override suspend fun writeState(vaultId: String, json: String?) {
             val file = File(stateDir, fingerprint(vaultId) + ".json")

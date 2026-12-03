@@ -87,11 +87,14 @@ const png = (() => {
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
 })()
 fs.writeFileSync(path.join(vault, 'bild.png'), png)
-fs.writeFileSync(path.join(vault, 'Export.famd'), serializeFamd('# Export\n\n<!-- fanotes-ink:export-ink -->\n\nGetippter Absatz.\n\n![Bild](bild.png)\n\nZweiter Absatz.\n', {
+fs.writeFileSync(path.join(vault, 'Export.famd'), serializeFamd('# Export\n\n<!-- fanotes-ink:export-ink -->\n\nGetippter Absatz mit **fett** und Ümläuten.\n\n![Bild](bild.png)\n\nZweiter Absatz.\n', {
   ...emptyFamdPayload(at),
   ink,
   paperStyle: 'lines',
-  textFields: [{ id: 'tf-math', page: 1, x: 0.5, y: 0.6, width: 0.4, fontSize: 18, text: 'x ≤ 1 α' }],
+  textFields: [
+    { id: 'tf-math', page: 1, x: 0.5, y: 0.6, width: 0.4, fontSize: 18, text: 'x ≤ 1 α' },
+    { id: 'tf-cjk', page: 1, x: 0.1, y: 0.62, width: 0.35, fontSize: 18, text: 'Kanji 日本語 hier' },
+  ],
 }))
 
 // A two page PDF note.
@@ -230,7 +233,8 @@ try {
   const pdf = await openPdf(first.bytes)
   const lowest = ink.strokes.reduce((value, stroke) => Math.max(value, ...stroke.points.map((point) => point.y)), 0) * sheet.height
   const scale = (595.28 - 96) / sheet.width
-  const pageCapPx = (841.89 - 96 - 30) / scale
+  // The note starts with "# Export", its title: the sheet shows the title, so the PDF has no title band above it.
+  const pageCapPx = (841.89 - 96) / scale
   const expected = Math.max(1, Math.ceil((lowest + 16) / pageCapPx))
   ok('the page count fits the sheet', pdf.numPages >= expected && pdf.numPages <= expected + 1, `${pdf.numPages} pages, expected ${expected}`)
   let rasterFullPage = 0
@@ -249,6 +253,16 @@ try {
   const allText = (await Promise.all(Array.from({ length: pdf.numPages }, (_, index) => pageText(pdf, index + 1)))).join(' ')
   ok('the text box text is extractable', allText.includes('x ≤ 1 α'), allText.slice(0, 160))
   ok('the typed text is extractable', allText.includes('Getippter Absatz'), allText.slice(0, 160))
+  ok('the title is printed once (the typed heading is the title)', allText.split('Export').length - 1 === 1, allText.slice(0, 160))
+  // A piece of typed text is drawn at its own width: a piece squeezed or stretched to the limit (80 % / 125 %) means
+  // its measured width was wrong and it runs into the next piece ("mit fett" printed as "mitfett").
+  const scales = []
+  for (let number = 1; number <= pdf.numPages; number += 1) {
+    const list = await (await pdf.getPage(number)).getOperatorList()
+    list.fnArray.forEach((fn, index) => { if (fn === pdfjs.OPS.setHScale) scales.push(list.argsArray[index][0]) })
+  }
+  ok('typed text keeps its width (no clamped horizontal scaling)', scales.length > 0 && scales.every((value) => value > 81 && value < 124), scales.join(' '))
+  ok('CJK in a text box is drawn (as a picture with the system font), not as empty boxes', imagesTotal >= 2 && allText.includes('Kanji') && allText.includes('hier'), `${imagesTotal} images`)
   ok('the picture is embedded', imagesTotal >= 1, `${imagesTotal}`)
   ok('the vector PDF is far smaller than the page picture', first.bytes.length < 1_500_000, `${(first.bytes.length / 1024).toFixed(0)} KB in ${exportMs} ms`)
 
@@ -266,7 +280,7 @@ try {
     }
     const handle = find(document.querySelector('.lw-drawing-board'))
     if (!handle) return null
-    const bytes = await handle.exportInkDocument('docx', { format: 'docx', pageSize: 'a4', margins: 'normal', includeTitle: true, pageNumbers: false, paperBackground: false, annotations: true })
+    const bytes = await handle.exportInkDocument('docx', { format: 'docx', pageSize: 'a4', margins: 'normal', includeTitle: true, pageNumbers: false, paperBackground: false, annotations: true }, 'Export')
     if (!bytes) return null
     let text = ''
     for (let i = 0; i < bytes.length; i += 32_768) text += String.fromCharCode(...bytes.subarray(i, i + 32_768))
@@ -281,6 +295,7 @@ try {
     ok('the DOCX has one picture per PDF page', pictures.length === pdf.numPages, `${pictures.length}`)
     ok('the DOCX lists the text box as a paragraph under Textfelder', documentXml.includes('Textfelder') && documentXml.includes('x ≤ 1 α'))
     pagePng = await zip.file('word/media/page1.png').async('nodebuffer')
+    if (process.env.INK_EXPORT_DUMP) fs.writeFileSync(`${process.env.INK_EXPORT_DUMP}.docx-page1.png`, pagePng)
     ok('the DOCX page picture is about 200 dpi', pagePng.readUInt32BE(16) >= 1600, `${pagePng.readUInt32BE(16)} px wide`)
   }
 
@@ -331,8 +346,8 @@ try {
       const dpiScale = pdfImage.width / 595.28
       const margin = 48
       const sheetScale = sheetImage.width / sheetWidth
-      // PDF page 1: the title band (30 pt) sits above the sheet.
-      const pdfMask = mask(pdfImage, margin * dpiScale, (margin + 30) * dpiScale, (((595.28 - 2 * margin) / sheetWidth) * dpiScale), rows)
+      // PDF page 1: no title band (the sheet's own heading is the title), the sheet starts at the margin.
+      const pdfMask = mask(pdfImage, margin * dpiScale, margin * dpiScale, (((595.28 - 2 * margin) / sheetWidth) * dpiScale), rows)
       const sheetMask = mask(sheetImage, 0, 0, sheetScale, rows)
       const inked = (value) => value > 0.06
       let both = 0

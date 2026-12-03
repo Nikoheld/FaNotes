@@ -52,7 +52,7 @@ try {
   expect(!(await hasDot(page, 'Editor')), 'Editor has a dot although nothing changed there')
   expect(await rowChanged(page, 'Editor-Schriftgröße'), 'Editor-Schriftgröße row is not marked changed')
   expect(await rowChanged(page, 'Farbschema'), 'Farbschema (dark) should be marked changed')
-  expect((await page.locator('.settings-content .eyebrow').textContent()).includes('geändert'), 'header shows no changed count')
+  expect((await page.locator('.settings-content .settings-changed-count').textContent()).includes('geändert'), 'header shows no changed count')
   if (shots) await page.screenshot({ path: path.join(shots, 'settings-changed-dark.png') })
   const resetButtons = await page.locator('.setting-reset').count()
   expect(resetButtons >= 3, `expected 3 reset buttons, found ${resetButtons}`)

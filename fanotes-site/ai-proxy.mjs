@@ -134,28 +134,44 @@ const listModels = async (provider) => {
   return data.data.flatMap((entry) => isObject(entry) && typeof entry.id === 'string' ? [aiModel('anthropic', entry.id, entry.display_name, { publisher: 'Anthropic', maxContextLength: entry.max_input_tokens })] : [])
 }
 
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp'])
+const MAX_IMAGE_BASE64 = 1_400_000
+
+// "Answer with AI" sends selected handwriting as one picture with the prompt.
+export const askImage = (value) => {
+  if (value === undefined || value === null) return null
+  if (!isObject(value) || !IMAGE_TYPES.has(value.mediaType) || typeof value.data !== 'string' || !value.data || value.data.length > MAX_IMAGE_BASE64 || !/^[A-Za-z0-9+/]+={0,2}$/u.test(value.data)) {
+    const error = new Error('Das Bild der Auswahl ist ungültig oder zu groß.')
+    error.status = 400
+    throw error
+  }
+  return { mediaType: value.mediaType, data: value.data, dataUrl: `data:${value.mediaType};base64,${value.data}` }
+}
+
 const transform = async (provider, body) => {
   const model = cleanString(body.model, 500, 'Das Modell')
   const systemPrompt = cleanString(body.systemPrompt, 4000, 'Die Systemanweisung')
   const prompt = cleanString(body.prompt, 1_800_000, 'Der AI-Auftrag')
   const maxTokens = Number.isSafeInteger(body.maxTokens) ? Math.min(16_000, Math.max(512, body.maxTokens)) : 4096
   const temperature = typeof body.temperature === 'number' && Number.isFinite(body.temperature) ? Math.min(1, Math.max(0, body.temperature)) : 0.15
+  const image = askImage(body.image)
   let markdown = ''
   let stats = {}
   if (provider.provider === 'openai') {
-    const data = await providerJson('https://api.openai.com/v1/responses', provider, { method: 'POST', timeoutMs: 10 * 60_000, body: { model, instructions: systemPrompt, input: prompt, max_output_tokens: maxTokens, store: false } })
+    const input = image ? [{ role: 'user', content: [{ type: 'input_text', text: prompt }, { type: 'input_image', image_url: image.dataUrl }] }] : prompt
+    const data = await providerJson('https://api.openai.com/v1/responses', provider, { method: 'POST', timeoutMs: 10 * 60_000, body: { model, instructions: systemPrompt, input, max_output_tokens: maxTokens, store: false } })
     markdown = typeof data?.output_text === 'string' ? data.output_text : Array.isArray(data?.output) ? data.output.flatMap((item) => Array.isArray(item?.content) ? item.content : []).filter((part) => part?.type === 'output_text' && typeof part.text === 'string').map((part) => part.text).join('\n\n') : ''
     stats = { inputTokens: data?.usage?.input_tokens, outputTokens: data?.usage?.output_tokens }
   } else if (provider.provider === 'gemini') {
-    const data = await providerJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, provider, { method: 'POST', timeoutMs: 10 * 60_000, body: { systemInstruction: { parts: [{ text: systemPrompt }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { maxOutputTokens: maxTokens, temperature: 0.15 } } })
+    const data = await providerJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, provider, { method: 'POST', timeoutMs: 10 * 60_000, body: { systemInstruction: { parts: [{ text: systemPrompt }] }, contents: [{ role: 'user', parts: image ? [{ inline_data: { mime_type: image.mediaType, data: image.data } }, { text: prompt }] : [{ text: prompt }] }], generationConfig: { maxOutputTokens: maxTokens, temperature: 0.15 } } })
     markdown = Array.isArray(data?.candidates?.[0]?.content?.parts) ? data.candidates[0].content.parts.filter((part) => typeof part?.text === 'string').map((part) => part.text).join('\n\n') : ''
     stats = { inputTokens: data?.usageMetadata?.promptTokenCount, outputTokens: data?.usageMetadata?.candidatesTokenCount }
   } else if (provider.provider === 'grok') {
-    const data = await providerJson('https://api.x.ai/v1/responses', provider, { method: 'POST', timeoutMs: 10 * 60_000, body: { model, input: [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }], temperature, store: false } })
+    const data = await providerJson('https://api.x.ai/v1/responses', provider, { method: 'POST', timeoutMs: 10 * 60_000, body: { model, input: [{ role: 'system', content: systemPrompt }, { role: 'user', content: image ? [{ type: 'input_text', text: prompt }, { type: 'input_image', image_url: image.dataUrl }] : prompt }], temperature, store: false } })
     markdown = typeof data?.output_text === 'string' ? data.output_text : Array.isArray(data?.output) ? data.output.flatMap((item) => Array.isArray(item?.content) ? item.content : []).filter((part) => part?.type === 'output_text' && typeof part.text === 'string').map((part) => part.text).join('\n\n') : ''
     stats = { inputTokens: data?.usage?.input_tokens, outputTokens: data?.usage?.output_tokens }
   } else {
-    const data = await providerJson('https://api.anthropic.com/v1/messages', provider, { method: 'POST', timeoutMs: 10 * 60_000, body: { model, max_tokens: maxTokens, system: systemPrompt, messages: [{ role: 'user', content: prompt }] } })
+    const data = await providerJson('https://api.anthropic.com/v1/messages', provider, { method: 'POST', timeoutMs: 10 * 60_000, body: { model, max_tokens: maxTokens, system: systemPrompt, messages: [{ role: 'user', content: image ? [{ type: 'image', source: { type: 'base64', media_type: image.mediaType, data: image.data } }, { type: 'text', text: prompt }] : prompt }] } })
     markdown = Array.isArray(data?.content) ? data.content.filter((part) => part?.type === 'text' && typeof part.text === 'string').map((part) => part.text).join('\n\n') : ''
     stats = { inputTokens: data?.usage?.input_tokens, outputTokens: data?.usage?.output_tokens }
   }
