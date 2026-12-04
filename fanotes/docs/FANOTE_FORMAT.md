@@ -918,7 +918,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      `reverting` (the gate closed) while one cannot be converted back. The undo is offered on every device of a
      converted account, also one that never converted itself. A local vault keeps archives it had before.
   8. After an undo (`revertedAt` of the server's view) no device converts again by itself, flag or not; only turning
-     the flag on or "Erneut prüfen" does.
+     the flag on in Settings (the click, a user event) or "Erneut prüfen" does. Loading the settings at a start is
+     not turning it on, whatever the default: the app attaches the conversion only once the saved settings are in.
 
 ---
 

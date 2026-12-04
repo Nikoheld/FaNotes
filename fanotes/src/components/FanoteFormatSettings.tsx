@@ -44,7 +44,11 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
             aria-checked={settings.experimentalFanoteFormat}
             aria-label="Neues Notizformat (.fanote)"
             disabled={busy}
-            onClick={() => onToggle(!settings.experimentalFanoteFormat)}
+            onClick={() => {
+              // A user event: only this switches a conversion that was undone back on (not loading the settings).
+              if (!settings.experimentalFanoteFormat) fanoteMigration.userTurnedOn()
+              onToggle(!settings.experimentalFanoteFormat)
+            }}
           ><span /></button>
         </div>
       </div>

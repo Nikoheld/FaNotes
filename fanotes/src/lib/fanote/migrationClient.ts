@@ -86,8 +86,8 @@ export class FanoteMigrationController {
 
   /** Desktop only: `host` is `window.fanotes.fanoteConvert`. The flag decides whether anything is converted. */
   attach(host: FanoteConvertHostApi | undefined, engine: FanoteMigrationEngine | null, enabled: boolean, options: FanoteMigrationOptions = {}) {
-    // The flag turned on while the app runs: the user asked, so notes converted back before are converted again.
-    if (enabled && !this.enabled && this.host) this.explicit = true
+    // Turning on here is not a user request: the app attaches with its defaults and again with the saved settings, and
+    // a default may be on. Only `userTurnedOn()` (the Settings toggle) converts notes converted back before.
     this.host = host ?? null
     this.engine = engine
     this.enabled = enabled
@@ -447,6 +447,15 @@ export class FanoteMigrationController {
       this.set({ message: error instanceof Error ? error.message : String(error) })
     }
     await this.refresh()
+  }
+
+  /**
+   * The user switched the format on in Settings (a click, not a settings load): notes converted back before, and an
+   * account whose conversion was undone (`revertedAt`), are converted again by the next start.
+   */
+  userTurnedOn() {
+    this.explicit = true
+    this.lastFailureAt = 0
   }
 
   /** Retry now (also after a failed attempt), including notes that failed before or were converted back. */

@@ -30,10 +30,19 @@ globalThis.window = Object.assign(Object.create(null), {
   location: { origin: 'http://127.0.0.1' },
 })
 const nodeFetch = globalThis.fetch
-globalThis.fetch = (input, init = {}) => {
+/** `strip` / `advertise`: GET /limits without or with `chunkedUpload`, whatever the server module says; null: as it is. */
+let limitsMode = null
+globalThis.fetch = async (input, init = {}) => {
   const headers = new Headers(init.headers)
   if (!headers.has('accept-language')) headers.set('Accept-Language', 'de-CH,de;q=0.9')
-  return nodeFetch(input, { ...init, headers })
+  const response = await nodeFetch(input, { ...init, headers })
+  if (limitsMode && (init.method ?? 'GET') === 'GET' && /\/limits$/u.test(String(input)) && response.ok) {
+    const body = await response.json()
+    if (limitsMode === 'strip') delete body.chunkedUpload
+    else body.chunkedUpload = { minBytes: 16 * 1024 * 1024, chunkBytes: 32 * 1024 * 1024, maxChunkBytes: 90 * 1024 * 1024, ...(body.chunkedUpload ?? {}) }
+    return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } })
+  }
+  return response
 }
 
 const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || tmpdir(), 'fanotes-fanote-migration-'))
@@ -53,7 +62,7 @@ const httpServer = createHttpServer(async (request, response) => {
 await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
-const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
+const { SyncEngine, CHUNKED_UPLOAD_CLIENT } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const { FanoteMigrationController, SYNC_HISTORY_MESSAGE, REVERTED_MESSAGE } = await vite.ssrLoadModule('/src/lib/fanote/migrationClient.ts')
 const core = await vite.ssrLoadModule('/src/lib/fanote/index.ts')
 const MiB = 1024 * 1024
@@ -133,9 +142,10 @@ const createDevice = (name, { sharedRoots = async () => [], vaultName = name } =
     deleteBackup: (id) => call(C.deleteBackup, id),
     exportLegacy: async () => ({ canceled: true }),
   }
+  const attachOptions = { sharedRoots, busyWaitMs: 10, recheckMs: 60_000 }
   const controller = new FanoteMigrationController()
-  controller.attach(ipc, engine, true, { sharedRoots, busyWaitMs: 10, recheckMs: 60_000 })
-  return { name, root, host, engine, settings, ipc, controller, faults }
+  controller.attach(ipc, engine, true, attachOptions)
+  return { name, root, host, engine, settings, ipc, controller, faults, attachOptions }
 }
 
 const syncOk = async (device, label) => {
@@ -171,8 +181,22 @@ try {
   assert.ok(has(B.root, 'Bio/Zelle.md') && has(B.root, 'Mathe.md'))
   const before = notes(A.root)
 
-  // ── Review 2, B-new: an archive may not be bigger than one request while the server offers no chunked upload ──
-  assert.equal(await A.engine.uploadLimitBytes(), 90 * MiB - 28, 'min(server limit, one request ~90 MiB) less the encryption overhead')
+  // ── Review 2, B-new: an archive may not be bigger than what this device can upload ──
+  // Without a chunkedUpload advertisement, or without the chunked client (#1702), that is one request; with both, the
+  // server's per-file limit. Both cases are checked against the server module of this tree.
+  const serverLimits = await (await nodeFetch(`${ORIGIN}/api/v1/sync/limits`)).json()
+  const oneRequest = typeof serverLimits.maxSingleRequestBytes === 'number' ? serverLimits.maxSingleRequestBytes : 90 * MiB
+  const archiveLimit = async (mode) => {
+    limitsMode = mode
+    A.engine.uploadLimitsCache = null
+    try { return await A.engine.uploadLimitBytes() } finally { limitsMode = null; A.engine.uploadLimitsCache = null }
+  }
+  const withoutChunks = await archiveLimit('strip')
+  const serverFileLimit = Math.min(256 * MiB, A.engine.getState().info?.usage?.maxFileBytes ?? 100 * MiB + 28)
+  assert.ok(serverFileLimit > oneRequest, `the server takes files above one request (${serverFileLimit} > ${oneRequest})`)
+  assert.equal(withoutChunks, Math.min(serverFileLimit, oneRequest) - 28, 'no chunked upload advertised: min(server limit, one request) less the encryption overhead')
+  assert.equal(await archiveLimit('advertise'), (CHUNKED_UPLOAD_CLIENT ? serverFileLimit : Math.min(serverFileLimit, oneRequest)) - 28,
+    CHUNKED_UPLOAD_CLIENT ? 'advertised and this client chunks: the server limit' : 'advertised, but this client sends one request: still one request')
 
   // ── Review 2, H1: with the flag on, new notes stay legacy files until the account is converted ──
   await A.controller.updateNotePolicy(true)
@@ -320,6 +344,27 @@ try {
   await B.controller.updateNotePolicy(true)
   assert.equal(convert.newNoteAsArchive(A.root, ''), false)
   assert.equal(convert.newNoteAsArchive(B.root, ''), false)
+
+  // ── Review 2 (final), H3: a normal app start does not convert an undone account again ──
+  // The app attaches with its default settings first and again once the saved ones are loaded (flag on). Neither is
+  // the user turning the format on, with the default off or (later) on.
+  for (const defaultOn of [false, true]) {
+    const started = new FanoteMigrationController()
+    started.attach(B.ipc, B.engine, defaultOn, B.attachOptions)
+    started.attach(B.ipc, B.engine, true, B.attachOptions)
+    await started.maybeStart()
+    assert.equal(started.getState().message, REVERTED_MESSAGE, `app start (default ${defaultOn ? 'on' : 'off'}): no conversion after the undo`)
+    assert.equal(await serverState(B), 'none')
+    assert.ok(!notes(B.root).some((file) => file.endsWith('.fanote')), 'nothing converted on B')
+  }
+  // The Settings switch (a user event) does convert again.
+  const toggled = new FanoteMigrationController()
+  toggled.attach(B.ipc, B.engine, false, B.attachOptions)
+  toggled.userTurnedOn()
+  toggled.attach(B.ipc, B.engine, true, B.attachOptions)
+  await toggled.maybeStart()
+  assert.equal(await serverState(B), 'converted', toggled.getState().message)
+  assert.ok(has(B.root, 'Mathe.fanote'), 'the user turned it on: converted again')
 
   A.engine.dispose()
   B.engine.dispose()
