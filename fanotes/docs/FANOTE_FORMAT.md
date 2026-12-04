@@ -819,7 +819,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    - `Hausaufgaben.md`, `Kalender.md` → markdown like any other note;
    - shared roots and `Mit mir geteilt/` are skipped (0.1, v1); a note under a share made after the plan is left
      alone (`excluded`);
-   - a note bigger than the server's per-file limit stays legacy (as an archive it could never sync).
+   - a note bigger than what this device can upload stays legacy (as an archive it could never sync): the server's
+     per-file limit, and one request unless the server offers the chunked upload (8.6).
 
    Skip `.fanotes/`, attachments and files held by name rules. Conflict copies are notes and are converted with
    their names.
@@ -863,8 +864,12 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    continues idempotently: an existing `X.fanote` whose entries match the legacy bytes is accepted as written.
 7. **Metadata.** Nothing is re-keyed: path-keyed records use logical paths (2.7), which the conversion keeps. Only
    collision renames are added to `.fanotes/fanote-aliases.json`. Then a last sync cycle and
-   `POST /formats/fanote/done` (→ `converted`). New notes are created as `.fanote` only once the state is
-   `converted` (or in a vault without an account).
+   `POST /formats/fanote/done` (→ `converted`). After the claim every full sync cycle also requires `formatHeld = 0`
+   (8.8), so `done` never passes while an archive or a legacy delete waits.
+8. **New notes** (review 2) are `.fanote` only with the flag on and once the state is `converted`, or in a vault that
+   never synced; never under a shared root or in `Mit mir geteilt/`. The renderer's controller tells main (per vault,
+   after every run, undo and sync cycle, at most once a minute); until it did, main creates legacy files, which a
+   later straggler run converts.
 
 ### 11.4 Other devices during and after conversion
 
@@ -906,6 +911,14 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      undo that did not finish stops automatic runs; turning the flag on again or "Erneut prüfen" converts them.
   6. "Diese Sicherung wiederherstellen" reverts one run. With an account it is allowed only when that run is the
      last one not converted back (otherwise the device would differ from the server and the other devices).
+  7. **With an account the undo is for the whole account** (review 2): after this device's runs, every archive still
+     in the vault goes back too (other devices' runs, new archive notes, renamed ones), in place, with a free name
+     when a legacy name holds other content, the archive into a backup. Revert and a sync cycle repeat until no
+     archive is left (one may arrive from another device meanwhile); `done` waits until then, and the state stays
+     `reverting` (the gate closed) while one cannot be converted back. The undo is offered on every device of a
+     converted account, also one that never converted itself. A local vault keeps archives it had before.
+  8. After an undo (`revertedAt` of the server's view) no device converts again by itself, flag or not; only turning
+     the flag on or "Erneut prüfen" does.
 
 ---
 
@@ -1013,7 +1026,7 @@ Settings → Experimentell; `FANOTES_FANOTE_FORMAT=1` turns it on for one run). 
   edited, packed and synced, because refusing to edit an existing note would be worse.
 
 With it on, the conversion (11.3/11.4) runs for local vaults at the first start and for synced accounts under the
-leader lease, and new text notes are created as `.fanote`. Turning it off again stops new conversions; converted
+leader lease, and new text notes are created as `.fanote` once the vault may hold them (11.3 step 8). Turning it off again stops new conversions; converted
 notes stay archives until "convert back" (11.5).
 
 Not behind the flag, because they protect every vault: the server's file limit (8.6), the `413` handling (8.6:
