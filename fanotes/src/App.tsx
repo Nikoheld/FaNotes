@@ -4535,8 +4535,11 @@ export default function App({ startupBootstrap }: AppProps) {
     const disk = await readDiskNoteText(path)
     const tab = tabsRef.current.find((candidate) => candidate.path === path)
     const tabText = pendingWrites.current.get(path) ?? tab?.content ?? disk
-    const tabDiffers = tabText !== disk
-    const diskChanged = shown !== null && shown !== disk
+    // A PDF note has no editable text: its tab and the dialog hold other forms of it than the companion's text, so only
+    // text notes compare. Its current state (with the ink) is kept as a history entry below before anything is replaced.
+    const textNote = !isPdfNotePath(path)
+    const tabDiffers = textNote && tabText !== disk
+    const diskChanged = textNote && shown !== null && shown !== disk
     if (tabDiffers || diskChanged) {
       const question = tabDiffers
         ? 'Die Notiz hat Änderungen, die noch nicht gespeichert sind oder neuer sind als die Datei. Beide Stände werden vorher als Backup „Vor Wiederherstellung“ gesichert. Trotzdem wiederherstellen?'
