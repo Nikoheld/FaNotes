@@ -262,6 +262,7 @@ import {
   checkNoteBackupRestore,
   deleteNoteBackup,
   NOTE_BACKUP_BEFORE_RESTORE_LABEL,
+  capNoteBackups,
   listNoteBackups,
   noteBackupControlPolicy,
   type NoteBackupSnapshot,
@@ -360,7 +361,7 @@ import { readPdfMarks, writePdfMarks, addPdfMark } from './lib/pdfTextMarks'
 import { createPdfMarkEraseHost, unmarkPdfNote } from './lib/pdfMarkEraseHost'
 import { getHandwritingSamples, getMathLayoutExamples, getImportedLabels, putHandwritingSamples, putMathLayoutExamples, putHandwritingLabels } from './lib/handwritingDb'
 import { SafeBoundary } from './components/SafeBoundary'
-import type { TimelineFilter } from './lib/backupBrowser'
+import { isBackupNotePath, type TimelineFilter } from './lib/backupBrowser'
 import { createTreeSync, type TreeSync } from './lib/treeSync.mjs'
 import { touchTreeEntry } from './lib/treeRecency.mjs'
 import { useSettledValue, LARGE_NOTE_CHARS, LARGE_NOTE_SETTLE_MS } from './lib/useSettledValue'
@@ -4410,6 +4411,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const snapshotActiveNote = useCallback(async () => {
     const path = activePathRef.current
     if (!path) throw new Error('Öffne zuerst eine Notiz, die gesichert werden kann.')
+    if (!isBackupNotePath(path)) throw new Error('Für diesen Notiztyp gibt es keine Textbackups.')
     editorRef.current?.flushChanges()
     const live = pendingWrites.current.get(path) ?? tabsRef.current.find((tab) => tab.path === path)?.content ?? ''
     const { list } = createNoteBackup(noteBackupsRef.current, { notePath: path, content: live })
@@ -4504,21 +4506,49 @@ export default function App({ startupBootstrap }: AppProps) {
     return restored
   }, [updateContentFor])
 
+  /** The note's text as it is on disk right now (a PDF note's text lives in its `.famd` companion). */
+  const readDiskNoteText = useCallback(async (path: string): Promise<string> => {
+    try {
+      return stripFamdPayload(await window.fanotes.readFile(isPdfNotePath(path) ? companionNotePath(path, '.famd') : path))
+    } catch {
+      throw new Error('Die Notiz konnte nicht von der Festplatte gelesen werden. Es wurde nichts überschrieben.')
+    }
+  }, [])
+
   /**
-   * Restores a manual backup or an automatic version of any note. The text being replaced is stored first as
-   * "Vor Wiederherstellung"; if that fails nothing is replaced. The caller has already confirmed.
+   * Restores a manual backup or an automatic version of any note. Nothing is replaced before the current state is kept:
+   *  - the text ON DISK (it may be newer than the tab, e.g. a sync pulled it) is stored as "Vor Wiederherstellung";
+   *  - unsaved tab text that differs from the disk is stored as well;
+   *  - when the disk or the tab differs from what the dialog showed, the user is asked first;
+   *  - a version restore also keeps the current text and handwriting (companion) as a history entry.
+   * If any of that fails nothing is replaced. The caller has already confirmed the restore itself.
    */
-  const restoreBackupEntry = useCallback(async (path: string, kind: 'backup' | 'version', id: string) => {
+  const restoreBackupEntry = useCallback(async (path: string, kind: 'backup' | 'version', id: string, shown: string | null = null) => {
+    // A `.fanote` (ZIP) or another non-text file is never read or written as text.
+    if (!isBackupNotePath(path)) throw new Error('Dieser Notiztyp lässt sich nicht über Backups wiederherstellen.')
     if (path !== activePathRef.current) {
       if (!await openNote(path)) throw new Error('Die Notiz konnte nicht geöffnet werden.')
       // Let the opened tab settle before its text is replaced.
       await new Promise<void>((resolve) => { window.setTimeout(resolve, 60) })
     }
-    const live = await readLiveNoteText(path)
+    editorRef.current?.flushChanges()
+    const disk = await readDiskNoteText(path)
+    const tab = tabsRef.current.find((candidate) => candidate.path === path)
+    const tabText = pendingWrites.current.get(path) ?? tab?.content ?? disk
+    const tabDiffers = tabText !== disk
+    const diskChanged = shown !== null && shown !== disk
+    if (tabDiffers || diskChanged) {
+      const question = tabDiffers
+        ? 'Die Notiz hat Änderungen, die noch nicht gespeichert sind oder neuer sind als die Datei. Beide Stände werden vorher als Backup „Vor Wiederherstellung“ gesichert. Trotzdem wiederherstellen?'
+        : 'Die Notiz hat sich geändert, seit sie hier angezeigt wurde (zum Beispiel durch die Synchronisierung). Der neuere Stand wird vorher als Backup „Vor Wiederherstellung“ gesichert. Trotzdem wiederherstellen?'
+      if (!await requestConfirm(question, { title: 'Notiz wiederherstellen', confirmLabel: 'Wiederherstellen' })) {
+        throw new Error('Abgebrochen. Es wurde nichts überschrieben.')
+      }
+    }
     const stored = await readStoredBackups(path)
     let backupText = ''
     if (kind === 'backup') {
-      const checked = checkNoteBackupRestore(stored, id, path, live)
+      const checked = checkNoteBackupRestore(stored, id, path, disk)
       if (!checked.ok) {
         throw new Error(checked.reason === 'truncated'
           ? 'Dieses Backup ist unvollständig (die Notiz war beim Sichern zu groß). Es wird nicht über die längere Notiz geschrieben.'
@@ -4526,15 +4556,35 @@ export default function App({ startupBootstrap }: AppProps) {
       }
       backupText = checked.content
     }
-    // The text being replaced is stored first; if that fails nothing is replaced.
-    const { list } = createNoteBackup(stored, { notePath: path, content: live, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL })
+    if (kind === 'version') {
+      // The history entry keeps the handwriting companion too; without it a restore could lose ink.
+      const hasInk = isPdfNotePath(path) || /\.famd$/iu.test(path) || Boolean(noteInkId(disk))
+      if (window.fanotes.keepNoteHistoryPoint) {
+        try {
+          await window.fanotes.keepNoteHistoryPoint(historyPathFor(path))
+        } catch {
+          throw new Error('Der aktuelle Stand konnte nicht im Verlauf gesichert werden. Es wurde nichts überschrieben.')
+        }
+      } else if (hasInk) {
+        throw new Error('Handschrift lässt sich hier nicht aus dem Verlauf wiederherstellen, weil der aktuelle Stand nicht gesichert werden kann. Es wurde nichts überschrieben.')
+      }
+    }
+    // The states being replaced are stored first; if that fails nothing is replaced.
+    let { list } = createNoteBackup(stored, { notePath: path, content: disk, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL })
+    if (tabDiffers && tabText !== '') {
+      list = createNoteBackup(list, { notePath: path, content: tabText, label: NOTE_BACKUP_BEFORE_RESTORE_LABEL, id: `nb-${Date.now().toString(36)}-tab` }).list
+    }
+    // Backups another window or device added since the list was read are merged in by id (the write replaces the whole list).
+    const known = new Set(stored.map((item) => item.id))
+    const fresh = (await readStoredBackups(path)).filter((item) => !known.has(item.id) && !list.some((item2) => item2.id === item.id))
+    if (fresh.length) list = capNoteBackups([...list, ...fresh].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)))
     await writeStoredBackups(path, list)
     let restored = backupText
     if (kind === 'backup') updateContentFor(path, backupText)
     else restored = await applyHistoryVersion(path, id)
     if (!await saveContent(path, restored)) throw new Error('Der wiederhergestellte Stand konnte nicht gespeichert werden.')
     toast('Wiederhergestellt. Der vorherige Stand liegt als Backup „Vor Wiederherstellung“ bereit.', 'success')
-  }, [applyHistoryVersion, openNote, readLiveNoteText, readStoredBackups, saveContent, toast, updateContentFor, writeStoredBackups])
+  }, [applyHistoryVersion, openNote, readDiskNoteText, readStoredBackups, requestConfirm, saveContent, toast, updateContentFor, writeStoredBackups])
 
   const deleteBackupEntry = useCallback(async (path: string, id: string) => {
     const stored = await readStoredBackups(path)
@@ -4554,7 +4604,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [openNote, refreshTree, toast])
 
   const openBackupBrowser = useCallback((filter: TimelineFilter = 'all') => {
-    setBackupBrowser({ filter, notePaths: collectNotePaths(treeRef.current) })
+    setBackupBrowser({ filter, notePaths: collectNotePaths(treeRef.current).filter(isBackupNotePath) })
   }, [])
 
   // Toggled on the element, not through className: the drawing board adds its own classes

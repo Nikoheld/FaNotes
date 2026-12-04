@@ -425,6 +425,7 @@ const IPC = Object.freeze({
   worksheetJournal: 'fanotes:worksheet-journal',
   listNoteHistory: 'fanotes:list-note-history',
   readNoteHistory: 'fanotes:read-note-history',
+  keepNoteHistoryPoint: 'fanotes:keep-note-history-point',
   exportNotePdf: 'fanotes:export-note-pdf',
   renderNoteHtmlPdf: 'fanotes:render-note-html-pdf',
   cancelNoteHtmlPdf: 'fanotes:render-note-html-pdf-cancel',
@@ -2549,7 +2550,7 @@ async function recordInkForEmptyCompanion(loaded, markerId) {
  * other's stale half (old ink under new text, or old text under new ink). A
  * caller that already holds that queue slot passes it as `heldQueueTarget`.
  */
-async function snapshotNoteHistory(relativePath) {
+async function snapshotNoteHistory(relativePath, { force = false, strict = false } = {}) {
   if (!currentVaultPath || typeof relativePath !== 'string' || !relativePath) return
   const { recordNoteHistorySnapshot } = require('./note-history.cjs')
   const extension = path.extname(relativePath).toLocaleLowerCase('en-US')
@@ -2557,7 +2558,7 @@ async function snapshotNoteHistory(relativePath) {
     if (extension === '.famd') {
       const previous = await readOptionalNoteFile(relativePath)
       if (typeof previous !== 'string') return
-      await recordNoteHistorySnapshot(currentVaultPath, relativePath, previous)
+      await recordNoteHistorySnapshot(currentVaultPath, relativePath, previous, { force })
       return
     }
     const previous = await readOptionalNoteFile(relativePath)
@@ -2567,9 +2568,10 @@ async function snapshotNoteHistory(relativePath) {
       currentVaultPath,
       relativePath,
       typeof previous === 'string' ? previous : '',
-      { companion },
+      { companion, force },
     )
   } catch (error) {
+    if (strict) throw error
     if (error?.code !== 'ENOENT') {
       console.warn('FaNotes: Verlauf konnte nicht gesichert werden:', error?.message ?? error)
     }
@@ -7072,6 +7074,16 @@ function registerIpcHandlers() {
     assertMarkdownPath(normalized)
     const { readNoteHistory } = require('./note-history.cjs')
     return readNoteHistory(await assertCurrentVaultRoot(), normalized, snapshotId)
+  })
+
+  // Before a restore replaces a note: the state on disk (text and handwriting companion) is kept as a history entry now,
+  // whatever the 12-hour pacing says. Throws when it could not be kept, so the restore does not go on.
+  handle(IPC.keepNoteHistoryPoint, async (_event, relativePath) => {
+    await ensureBootstrap()
+    const normalized = normalizeRelativePath(relativePath).split(path.sep).join('/')
+    assertMarkdownPath(normalized)
+    await snapshotNoteHistory(normalized, { force: true, strict: true })
+    return true
   })
 
   handle(IPC.exportNotePdf, async () => {

@@ -2,6 +2,12 @@ import type { NoteBackupSummary } from './noteBackup'
 
 /** Pure helpers of the backup browser: merging, grouping, filtering and naming. No DOM, no IPC. */
 
+/**
+ * Notes whose file is text (or whose handwriting companion is): the only ones backups and restores may read or write.
+ * An allow-list on purpose: a `.fanote` archive is a ZIP, and reading it as text would corrupt it on restore.
+ */
+export const isBackupNotePath = (path: unknown): path is string => typeof path === 'string' && /\.(?:md|markdown|famd|pdf)$/iu.test(path)
+
 export type TimelineKind = 'backup' | 'version'
 export type TimelineFilter = 'all' | 'backup' | 'version'
 

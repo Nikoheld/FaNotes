@@ -4,7 +4,6 @@ import { DialogFrame } from './DialogFrame'
 import { getUiLocale, uiText } from '../i18n'
 import { companionNotePath, inkHasMarks, isPdfNotePath, parseFamd, stripFamdPayload } from '../lib/famd'
 import { diffNoteLines } from '../lib/markdownDiff'
-import { isOpenableNotePath } from '../lib/lastOpenNote'
 import { NOTE_BACKUP_BEFORE_RESTORE_LABEL, type NoteBackupSnapshot, type NoteBackupSummary } from '../lib/noteBackup'
 import {
   backupCopyName,
@@ -14,6 +13,7 @@ import {
   groupByDay,
   mergeTimeline,
   sameNoteText,
+  isBackupNotePath,
   summarizeDiff,
   summarizeNotes,
   type NoteRow,
@@ -34,7 +34,8 @@ export type BackupBrowserProps = {
   /** Back up the open note. Throws a readable error on failure. */
   onSnapshotActive: () => Promise<void>
   /** Restore one entry; the current text is backed up first. Throws a readable error on failure. */
-  onRestore: (path: string, kind: 'backup' | 'version', id: string) => Promise<void>
+  /** `shown` is the text the dialog compared against (what the user saw as "current"). */
+  onRestore: (path: string, kind: 'backup' | 'version', id: string, shown: string | null) => Promise<void>
   onDeleteBackup: (path: string, id: string) => Promise<void>
   /** Save the text as a new note next to `path`. Throws a readable error on failure. */
   onCopyAsNote: (path: string, name: string, content: string) => Promise<void>
@@ -76,10 +77,12 @@ const summaryOf = (path: string, backups: NoteBackupSnapshot[]): NoteBackupSumma
     : null
 )
 
-export function BackupBrowser({ notePaths, activePath, initialFilter = 'all', onClose, readCurrent, onSnapshotActive, onRestore, onDeleteBackup, onCopyAsNote }: BackupBrowserProps) {
+export function BackupBrowser({ notePaths, activePath: openPath, initialFilter = 'all', onClose, readCurrent, onSnapshotActive, onRestore, onDeleteBackup, onCopyAsNote }: BackupBrowserProps) {
   const [summaries, setSummaries] = useState<Map<string, NoteBackupSummary>>(() => new Map())
   const [scanning, setScanning] = useState(true)
   const [query, setQuery] = useState('')
+  // A `.fanote` (ZIP) or any other non-text note is never listed, backed up or restored here.
+  const activePath = isBackupNotePath(openPath) ? openPath : null
   const [selectedPath, setSelectedPath] = useState<string | null>(activePath)
   const [snapshots, setSnapshots] = useState<NoteBackupSnapshot[]>([])
   const [versions, setVersions] = useState<VersionListing[]>([])
@@ -121,7 +124,7 @@ export function BackupBrowser({ notePaths, activePath, initialFilter = 'all', on
   // Vault-wide scan: a few notes at a time, results shown while it runs.
   useEffect(() => {
     let cancelled = false
-    const paths = [...new Set(notePaths.filter(isOpenableNotePath))]
+    const paths = [...new Set(notePaths.filter(isBackupNotePath))]
     const found = new Map<string, NoteBackupSummary>()
     let timer: ReturnType<typeof setTimeout> | null = null
     const flush = () => { timer = null; if (!cancelled) setSummaries(new Map(found)) }
@@ -438,7 +441,7 @@ export function BackupBrowser({ notePaths, activePath, initialFilter = 'all', on
                       type="button"
                       className="primary-button"
                       disabled={!canAct}
-                      onClick={() => selected && selectedPath && void run(() => onRestore(selectedPath, selected.kind, selected.id), () => { setConfirm(null); setFilter('all'); refreshAll() })}
+                      onClick={() => selected && selectedPath && void run(() => onRestore(selectedPath, selected.kind, selected.id, current), () => { setConfirm(null); setFilter('all'); refreshAll() })}
                     >
                       {busy && <LoaderCircle className="spin" size={14} />} Ja, wiederherstellen
                     </button>

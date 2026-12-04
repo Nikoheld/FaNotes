@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
 
@@ -125,11 +128,56 @@ try {
   assert.match(app, /lazy\(\(\) => import\('\.\/components\/BackupBrowser'\)/u)
   assert.doesNotMatch(app, /history-dialog/u, 'the old history dialog is gone')
   const restore = app.slice(app.indexOf('const restoreBackupEntry'), app.indexOf('const deleteBackupEntry'))
-  assert.match(restore, /readLiveNoteText\(path\)/u)
+  assert.match(restore, /readDiskNoteText\(path\)/u, 'the restore reads the note from disk, not only the tab')
   assert.match(restore, /openNote\(path\)/u)
+  assert.match(restore, /isBackupNotePath\(path\)/u, 'a non-text note is refused')
+  assert.match(restore, /requestConfirm/u, 'a differing disk or unsaved tab is confirmed first')
+  assert.match(restore, /keepNoteHistoryPoint/u, 'a version restore keeps the current ink in the history first')
+  assert.match(restore, /nb-\$\{Date\.now\(\)\.toString\(36\)\}-tab/u, 'unsaved tab text gets its own backup')
+  assert.match(restore, /fresh/u, 'backups added meanwhile are merged by id')
+  assert.ok(read('electron/preload.cjs').includes('fanotes:keep-note-history-point') && read('electron/main.cjs').includes('fanotes:keep-note-history-point'))
   const component = read('src/components/BackupBrowser.tsx')
+  assert.match(component, /notePaths\.filter\(isBackupNotePath\)/u)
   for (const text of ['Wiederherstellen…', 'Ja, wiederherstellen', 'Als neue Notiz', 'Backup löschen', 'Jetzt sichern', 'Identisch mit dem aktuellen Stand.', 'Geöffnete Notiz']) {
     assert.ok(component.includes(text), `component has "${text}"`)
+  }
+
+  // Only text notes are listed and restored: a .fanote ZIP must never be read or written as text.
+  for (const path of ['a.md', 'dir/b.markdown', 'c.famd', 'd.pdf', 'E.MD']) assert.equal(lib.isBackupNotePath(path), true, path)
+  for (const path of ['a.fanote', 'dir/b.FANOTE', 'c.png', 'd.docx', 'e.fanote.md.bak', '', null]) assert.equal(lib.isBackupNotePath(path), false, String(path))
+
+  // Restore-created copies have their own cap and never push manual backups out.
+  const mk = (n, label) => ({ id: `nb-${n}`, notePath: 'a.md', createdAt: new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString(), content: 'x', ...(label ? { label } : {}) })
+  const manual = Array.from({ length: 40 }, (_, n) => mk(n))
+  const restores = Array.from({ length: 30 }, (_, n) => mk(100 + n, 'Vor Wiederherstellung'))
+  const capped = backups.capNoteBackups([...manual.slice(0, 10), ...restores, ...manual.slice(10)])
+  assert.equal(capped.filter((item) => !item.label).length, 40, 'all manual backups stay')
+  assert.equal(capped.filter((item) => item.label).length, 20, 'restore copies are capped at 20')
+  assert.equal(capped.filter((item) => item.label)[0].id, 'nb-110', 'the oldest restore copies go first')
+  const created = backups.createNoteBackup([...manual, ...restores.slice(0, 20)], { notePath: 'a.md', content: 'now', label: 'Vor Wiederherstellung' })
+  assert.equal(created.list.filter((item) => !item.label).length, 40)
+  assert.equal(created.list.filter((item) => item.label).length, 20)
+  const famd = createRequire(import.meta.url)('../electron/famd.cjs')
+  const parsed = famd.parseNoteBackups([...manual, ...restores])
+  assert.equal(parsed.filter((item) => !item.label).length, 40, 'main process keeps the same split')
+  assert.equal(parsed.filter((item) => item.label).length, 20)
+
+  // A forced history entry keeps the current text and ink even inside the 12-hour window.
+  const history = createRequire(import.meta.url)('../electron/note-history.cjs')
+  const vault = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'fanotes-bb-'))
+  try {
+    const t0 = Date.UTC(2026, 11, 3, 8)
+    await history.recordNoteHistorySnapshot(vault, 'n.md', 'v1', { companion: '{"ink":1}', now: t0 })
+    await history.recordNoteHistorySnapshot(vault, 'n.md', 'v2', { companion: '{"ink":2}', now: t0 + 60_000 })
+    assert.equal((await history.listNoteHistory(vault, 'n.md')).length, 1, 'paced: the second state is not kept')
+    await history.recordNoteHistorySnapshot(vault, 'n.md', 'v2', { companion: '{"ink":2}', now: t0 + 120_000, force: true })
+    const list = await history.listNoteHistory(vault, 'n.md')
+    assert.equal(list.length, 2, 'forced: the current state is kept')
+    const kept = await history.readNoteHistory(vault, 'n.md', list[0].id)
+    assert.equal(kept.content, 'v2')
+    assert.equal(kept.companion, '{"ink":2}', 'the ink companion is kept')
+  } finally {
+    rmSync(vault, { recursive: true, force: true })
   }
   assert.match(read('package.json'), /"check:backup-browser": "node scripts\/check-backup-browser\.mjs"/u)
   console.log('backup-browser ok')

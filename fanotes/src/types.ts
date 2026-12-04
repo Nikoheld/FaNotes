@@ -990,6 +990,8 @@ export type FaNotesApi = {
   /** Desktop only: journal of pictures removed with an undo toast (add / remove an id, sweep leftovers at start). */
   worksheetJournal?: (request: { op: 'add' | 'remove'; id: string; notePath: string } | { op: 'sweep' }) => Promise<{ count: number; deleted?: string[] }>
   listNoteHistory?: (relativePath: string) => Promise<NoteHistorySnapshot[]>
+  /** Desktop only: keeps the note's current state (text and handwriting) as a history entry before a restore replaces it. */
+  keepNoteHistoryPoint?: (relativePath: string) => Promise<boolean>
   readNoteHistory?: (relativePath: string, snapshotId: string) => Promise<{ id: string; createdAt: string; content: string; companion?: string }>
   exportNotePdf?: () => Promise<{ filePath: string } | null>
   /** Desktop only: prints a self-contained note HTML page to PDF bytes from a hidden window. */
