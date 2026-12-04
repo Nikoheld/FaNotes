@@ -32,7 +32,7 @@ const SUMMARY = {
   'POST /files/{fileId}/restore': 'Put an archived revision back as the live blob.',
   'POST /files/{fileId}/uploads': 'Start a resumable upload. The live note is unchanged.',
   'GET /files/{fileId}/uploads/{uploadId}': 'Return how many bytes a partial upload has stored.',
-  'PATCH /files/{fileId}/uploads/{uploadId}': 'Append one chunk at the current offset.',
+  'PATCH /files/{fileId}/uploads/{uploadId}': 'Append one chunk (at most maxSingleRequestBytes) at the current offset. A chunk sent again with the same bytes is accepted once more.',
   'DELETE /files/{fileId}/uploads/{uploadId}': 'Drop a partial upload. The live note stays.',
   'POST /files/{fileId}/uploads/{uploadId}/complete': 'Store the partial only when its size, checksum, and merge guard accept it.',
   'GET /files/{fileId}': 'Download one ciphertext blob.',
@@ -101,7 +101,7 @@ const operationObject = (operation) => {
     parameters.push(parameter('meta'), parameter('sha256'), parameter('blank'), parameter('clear'))
   }
   if (operation.method === 'DELETE' && operation.path === '/files/{fileId}') parameters.push(parameter('confirmDelete'))
-  if (operation.method === 'PATCH') parameters.push(parameter('uploadOffset'))
+  if (operation.method === 'PATCH') parameters.push(parameter('uploadOffset'), parameter('chunkSha256'))
   const spec = {
     operationId: operation.method.toLowerCase() + operation.path.replace(/\{|\}/gu, '').replace(/\/(.)/gu, (_, letter) => letter.toUpperCase()),
     summary: SUMMARY[key] || 'Sync route.',
@@ -266,6 +266,7 @@ export const buildSyncOpenApi = (operations) => {
         blank: headerParam('X-FaNotes-Blank', '1 when the client says the note is empty, 0 when it still has content.'),
         clear: headerParam('X-FaNotes-Clear', '1 is the only header that may store an empty or collapsed body over a note.'),
         confirmDelete: headerParam('X-FaNotes-Delete', 'Must be 1. A delete without it does not tombstone the file.', true),
+        chunkSha256: headerParam('X-FaNotes-Chunk-Sha256', 'Optional hex SHA-256 of this chunk. A mismatch is refused with 400 (reason chunk-hash) and nothing is stored.'),
         uploadOffset: headerParam('Upload-Offset', 'Must equal the number of bytes already stored for this upload.', true),
       },
       schemas: {
@@ -348,6 +349,18 @@ export const buildSyncOpenApi = (operations) => {
             quotaBytes: { type: 'integer' },
             newAccountQuotaBytes: { type: 'integer' },
             shareMaxFileBytes: { type: 'integer' },
+            maxSingleRequestBytes: { type: 'integer', description: 'No request body may be larger (the proxy in front refuses it). Bigger files use the chunked upload.' },
+            chunkedUpload: {
+              type: 'object',
+              properties: {
+                minBytes: { type: 'integer' },
+                chunkBytes: { type: 'integer' },
+                maxChunkBytes: { type: 'integer' },
+                maxBytes: { type: 'integer' },
+                idleExpiryMs: { type: 'integer' },
+                maxSessions: { type: 'integer' },
+              },
+            },
           },
         },
         FanoteProgress: { type: 'object', required: ['done', 'total'], properties: { done: { type: 'integer', minimum: 0 }, total: { type: 'integer', minimum: 0 } } },
@@ -374,7 +387,7 @@ export const buildSyncOpenApi = (operations) => {
         FanoteRefused: { type: 'object', required: ['reason'], properties: { error: { type: 'string' }, reason: { type: 'string' }, fanote: { $ref: '#/components/schemas/FanoteState' }, blocking: { type: 'array', items: { type: 'object', additionalProperties: true } } } },
         FormatRejected: { type: 'object', required: ['reason'], properties: { error: { type: 'string' }, reason: { type: 'string', enum: ['format'] }, required: { type: 'string' }, state: { type: 'string' } } },
         UploadCreate: { type: 'object', required: ['size'], properties: { size: { type: 'integer', minimum: 28 } } },
-        Upload: { type: 'object', properties: { uploadId: { type: 'string' }, fileId: { type: 'string' }, offset: { type: 'integer' }, size: { type: 'integer' } } },
+        Upload: { type: 'object', properties: { uploadId: { type: 'string' }, fileId: { type: 'string' }, offset: { type: 'integer' }, size: { type: 'integer' }, chunkBytes: { type: 'integer' }, maxChunkBytes: { type: 'integer' }, expiresAt: { type: 'string' } } },
         RestoreRequest: { type: 'object', required: ['revision'], properties: { revision: { type: 'integer', minimum: 0 } } },
         RevisionList: { type: 'object', properties: { revisions: { type: 'array', items: { type: 'object', properties: { revision: { type: 'integer' }, size: { type: 'integer' }, collapse: { type: 'boolean' } } } } } },
         IntegrityReport: {

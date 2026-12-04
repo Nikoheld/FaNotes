@@ -400,6 +400,8 @@ const IPC = Object.freeze({
   readNoteCompanion: 'fanotes:read-note-companion',
   readSubjectBooks: 'fanotes:read-subject-books',
   writeSubjectBooks: 'fanotes:write-subject-books',
+  readToolbarProfiles: 'fanotes:read-toolbar-profiles',
+  writeToolbarProfiles: 'fanotes:write-toolbar-profiles',
   importSubjectBook: 'fanotes:import-subject-book',
   openSubjectBookPopout: 'fanotes:open-subject-book-popout',
   closeSubjectBookPopout: 'fanotes:close-subject-book-popout',
@@ -409,6 +411,9 @@ const IPC = Object.freeze({
   importOfficeDocument: 'fanotes:import-office-document',
   readOfficeSource: 'fanotes:read-office-source',
   createPdfNoteFromBytes: 'fanotes:create-pdf-note-from-bytes',
+  pickPdfToInsert: 'fanotes:pick-pdf-to-insert',
+  appendPdfNoteBytes: 'fanotes:append-pdf-note-bytes',
+  restorePdfNoteBytes: 'fanotes:restore-pdf-note-bytes',
   importDroppedFile: 'fanotes:import-dropped-file',
   importOneNote: 'fanotes:import-onenote',
   importOneNotePages: 'fanotes:import-onenote-pages',
@@ -444,6 +449,11 @@ const IPC = Object.freeze({
   aiListModels: 'fanotes:ai-list-models',
   aiTransform: 'fanotes:ai-transform',
   aiAsk: 'fanotes:ai-ask',
+  aiTest: 'fanotes:ai-test',
+  aiChat: 'fanotes:ai-chat',
+  aiCancel: 'fanotes:ai-cancel',
+  aiStream: 'fanotes:ai-stream',
+  aiCapabilities: 'fanotes:ai-capabilities',
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
@@ -682,6 +692,7 @@ const MAX_TREE_DEPTH = 80
 const MAX_FOLDER_COLOR_BYTES = 512 * 1024
 const MAX_FOLDER_COLOR_ENTRIES = 5000
 const MAX_SUBJECT_BOOK_BYTES = 512 * 1024
+const MAX_TOOLBAR_PROFILE_BYTES = 512 * 1024
 const MAX_ONBOARDING_STATE_BYTES = 4096
 const MAX_TREE_CACHE_BYTES = 24 * 1024 * 1024
 const MAX_TREE_CACHE_ENTRIES = 100_000
@@ -1542,6 +1553,49 @@ function writeDataFileIfChanged(targetPath, text, { ignored = null, maxBytes = 3
     read: async (target) => (await readRegularFileNoFollow(target, maxBytes)).toString('utf8'),
     write: (target, data) => atomicWrite(target, data, { encoding: 'utf8', mode: 0o600 }),
   })
+}
+
+// Toolbar profiles: `.fanotes/toolbar.json` (src/lib/toolbar/profiles.ts). Synced like the other `.fanotes/` data
+// files; renames and moves of folders rewrite its folder assignments.
+const toolbarProfiles = require('./toolbar-profiles.cjs')
+const toolbarMutationQueues = new Map()
+
+async function readToolbarProfilesText(root) {
+  const internalDirectory = await ensureInternalVaultDirectory(root)
+  const metadataPath = path.join(internalDirectory, 'toolbar.json')
+  try {
+    const info = await fsp.lstat(metadataPath)
+    if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_TOOLBAR_PROFILE_BYTES) throw new Error('Die Werkzeugleisten-Profile sind ungültig oder zu groß.')
+    return (await readRegularFileNoFollow(metadataPath, MAX_TOOLBAR_PROFILE_BYTES)).toString('utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function readToolbarProfilesFromVault(root) {
+  const text = await readToolbarProfilesText(root)
+  return text === null ? { version: 1 } : toolbarProfiles.parseToolbarDocument(text)
+}
+
+function mutateToolbarProfiles(root, vaultGeneration, mutation) {
+  const key = `${vaultGeneration}\0${root}`
+  const previous = toolbarMutationQueues.get(key) ?? Promise.resolve()
+  const next = previous.catch(() => {}).then(async () => {
+    assertVaultWriteContext(root, vaultGeneration)
+    const current = await readToolbarProfilesFromVault(root)
+    const updated = mutation(current)
+    if (updated === current || updated === null || updated === undefined) return current
+    const snapshot = toolbarProfiles.serializeToolbarDocument(updated)
+    if (Buffer.byteLength(snapshot, 'utf8') > MAX_TOOLBAR_PROFILE_BYTES) throw new Error('Zu viele Werkzeugleisten-Profile für diesen Vault.')
+    const internalDirectory = await ensureInternalVaultDirectory(root)
+    await writeDataFileIfChanged(path.join(internalDirectory, 'toolbar.json'), snapshot)
+    assertVaultWriteContext(root, vaultGeneration)
+    return updated
+  })
+  toolbarMutationQueues.set(key, next)
+  next.finally(() => { if (toolbarMutationQueues.get(key) === next) toolbarMutationQueues.delete(key) }).catch(() => {})
+  return next
 }
 
 async function readSubjectBooksFromVault(root) {
@@ -6008,6 +6062,11 @@ function registerIpcHandlers() {
       } catch (error) {
         console.warn('Dokumentfarben konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
       }
+      if (info.isDirectory()) {
+        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+          console.warn('Werkzeugleisten-Profile konnten nach dem Umbenennen nicht verschoben werden:', error?.message ?? error)
+        })
+      }
       await rewritePdfOcrSidecars(root, oldRelativePath, nextRelativePath).catch((error) => {
         console.warn('FaNotes: PDF-Texterkennung konnte nicht mit umbenannt werden:', error?.message ?? error)
       })
@@ -6173,6 +6232,11 @@ function registerIpcHandlers() {
         await mutateFileColors(root, requestedVaultGeneration, (colors) => retargetColorEntries(colors, oldRelativePath, nextRelativePath))
       } catch (error) {
         console.warn('Dokumentfarben konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
+      }
+      if (info.isDirectory()) {
+        await mutateToolbarProfiles(root, requestedVaultGeneration, (doc) => toolbarProfiles.retargetToolbarFolders(doc, oldRelativePath, nextRelativePath)).catch((error) => {
+          console.warn('Werkzeugleisten-Profile konnten nach dem Verschieben nicht mitgezogen werden:', error?.message ?? error)
+        })
       }
       await rewritePdfOcrSidecars(root, oldRelativePath, nextRelativePath).catch((error) => {
         console.warn('FaNotes: PDF-Texterkennung konnte nicht mit verschoben werden:', error?.message ?? error)
@@ -6865,6 +6929,22 @@ function registerIpcHandlers() {
     return writeSubjectBooksToVault(root, rawBooks)
   })
 
+  handle(IPC.readToolbarProfiles, async () => {
+    await ensureBootstrap({ allowOnboarding: true })
+    if (currentOnboardingRequired) return { version: 1 }
+    const root = await assertCurrentVaultRoot()
+    return readToolbarProfilesFromVault(root)
+  })
+
+  handle(IPC.writeToolbarProfiles, async (_event, rawDocument) => {
+    await ensureBootstrap()
+    if (typeof rawDocument !== 'object' || rawDocument === null || Array.isArray(rawDocument)) throw new Error('Ungültige Werkzeugleisten-Profile.')
+    const requestedVaultGeneration = currentVaultGeneration
+    const root = await assertCurrentVaultRoot()
+    const document = { ...rawDocument, version: 1 }
+    return mutateToolbarProfiles(root, requestedVaultGeneration, () => document)
+  })
+
   handle(IPC.importSubjectBook, async (_event, rawSubjectPath) => {
     await ensureBootstrap()
     if (typeof rawSubjectPath !== 'string' || !rawSubjectPath.trim()) {
@@ -7093,6 +7173,82 @@ function registerIpcHandlers() {
     validateWorksheetBytes(source, '.pdf')
     const name = typeof payload?.name === 'string' && payload.name.trim() ? payload.name : 'PDF-Notiz.pdf'
     return createPdfNoteFromSource(source, payload?.parentPath, name)
+  })
+
+  // ---- "Insert PDF" into an existing note (renderer: src/lib/pdfInsert.ts) ----
+  // Asks for one PDF and returns its bytes; the renderer shows the page dialog before anything is stored.
+  handle(IPC.pickPdfToInsert, async () => {
+    await ensureBootstrap()
+    const result = await dialog.showOpenDialog(mainWindow, localizedDialog({
+      title: 'PDF in die Notiz einfügen',
+      buttonLabel: 'PDF einfügen',
+      properties: ['openFile'],
+      filters: [{ name: 'PDF-Dokumente', extensions: ['pdf'] }],
+    }))
+    if (result.canceled || result.filePaths.length !== 1) return null
+    const selectedPath = result.filePaths[0]
+    if (path.extname(selectedPath).toLocaleLowerCase('en-US') !== '.pdf') throw new Error('Es können nur PDF-Dateien eingefügt werden.')
+    const source = await readRegularFileNoFollow(selectedPath, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB und kann nicht eingefügt werden.')
+    if (!source.length) throw new Error('Die ausgewählte PDF-Datei ist leer.')
+    validateWorksheetBytes(source, '.pdf')
+    return { name: path.basename(selectedPath), bytes: source }
+  })
+
+  const pdfAppendBackupDirectory = (root, relativePath) => path.join(
+    root, INTERNAL_VAULT_DIRECTORY, 'history', crypto.createHash('sha1').update(relativePath.replace(/\\/gu, '/')).digest('hex'),
+  )
+  const sha256Of = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
+
+  // Replaces the PDF of a PDF note by the same PDF with pages appended. The write only happens when the file on disk is
+  // still the one the renderer read (sync or another window may have changed it), and the old bytes are kept next to
+  // the note's history (not synced) so the step can be taken back.
+  handle(IPC.appendPdfNoteBytes, async (_event, payload) => {
+    await ensureBootstrap()
+    if (!isPlainObject(payload) || typeof payload.relativePath !== 'string' || !/^[a-f0-9]{64}$/u.test(payload.expectedSha256 ?? '')) {
+      throw new Error('Ungültige Anfrage zum Anhängen von PDF-Seiten.')
+    }
+    if (path.extname(payload.relativePath).toLocaleLowerCase('en-US') !== '.pdf') throw new Error('Nur PDF-Notizen können PDF-Seiten aufnehmen.')
+    const next = coerceWorksheetBytes(payload.bytes, MAX_PDF_FILE_BYTES)
+    if (!next.length) throw new Error('Das PDF ist leer.')
+    validateWorksheetBytes(next, '.pdf')
+    const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
+    const logical = normalizeRelativePath(payload.relativePath).split(path.sep).join('/')
+    return queueFileWrite(target, async () => {
+      const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
+      if (sha256Of(current) !== payload.expectedSha256) {
+        throw new Error('Das PDF hat sich inzwischen geändert (zum Beispiel durch die Synchronisierung). Es wurde nichts verändert; füge die Seiten bitte noch einmal ein.')
+      }
+      const directory = pdfAppendBackupDirectory(root, logical)
+      await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+      const backupId = `append-${Date.now()}-${payload.expectedSha256.slice(0, 8)}.pdf`
+      await atomicWrite(path.join(directory, backupId), current, { mode: 0o600 })
+      await atomicWrite(target, next, { mode: 0o600 })
+      // Keep the last few pre-append copies; they can be large.
+      const kept = (await fsp.readdir(directory).catch(() => [])).filter((name) => /^append-\d+-[a-f0-9]{8}\.pdf$/u.test(name)).sort()
+      for (const name of kept.slice(0, Math.max(0, kept.length - 3))) await fsp.rm(path.join(directory, name), { force: true }).catch(() => {})
+      return { sha256: sha256Of(next), backupId, size: next.length }
+    })
+  })
+
+  // Takes an append back: only when the PDF on disk is still exactly the result of that append.
+  handle(IPC.restorePdfNoteBytes, async (_event, payload) => {
+    await ensureBootstrap()
+    if (!isPlainObject(payload) || typeof payload.relativePath !== 'string' || !/^append-\d+-[a-f0-9]{8}\.pdf$/u.test(payload.backupId ?? '') || !/^[a-f0-9]{64}$/u.test(payload.expectedSha256 ?? '')) {
+      throw new Error('Ungültige Anfrage zum Zurücknehmen.')
+    }
+    const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
+    const logical = normalizeRelativePath(payload.relativePath).split(path.sep).join('/')
+    const backupPath = path.join(pdfAppendBackupDirectory(root, logical), payload.backupId)
+    return queueFileWrite(target, async () => {
+      const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
+      if (sha256Of(current) !== payload.expectedSha256) {
+        throw new Error('Das PDF wurde seit dem Einfügen verändert; die Seiten bleiben, damit nichts verloren geht.')
+      }
+      const previous = await readRegularFileNoFollow(backupPath, MAX_PDF_FILE_BYTES, 'Die Sicherung ist zu groß.')
+      validateWorksheetBytes(previous, '.pdf')
+      await atomicWrite(target, previous, { mode: 0o600 })
+      return { sha256: sha256Of(previous) }
+    })
   })
 
   // A file dragged from the file manager onto the tree: PDF -> PDF note, Markdown/text -> note, Word/PowerPoint -> copied
@@ -7916,22 +8072,48 @@ function registerIpcHandlers() {
     return transformWithLmStudio(payload)
   })
 
-  handle(IPC.aiListModels, async (_event, connection) => {
-    await ensureBootstrap()
+  // Provider calls (ai-provider.cjs). A request with a `requestId` streams partial text to the renderer
+  // that asked (IPC.aiStream) and can be stopped with IPC.aiCancel.
+  const withAiRequest = async (event, payload, run) => {
     aiProviderModule ??= require('./ai-provider.cjs')
-    return aiProviderModule.listAiModels(connection)
+    const sender = event.sender
+    const hooks = aiProviderModule.createRequestHooks(payload?.requestId, (message) => { if (!sender.isDestroyed()) sender.send(IPC.aiStream, message) })
+    try { return await run(aiProviderModule, hooks) } finally { hooks.finish() }
+  }
+
+  handle(IPC.aiListModels, async (event, connection) => {
+    await ensureBootstrap()
+    return withAiRequest(event, null, (ai, hooks) => ai.listAiModels(connection, hooks))
   })
 
-  handle(IPC.aiTransform, async (_event, payload) => {
+  handle(IPC.aiTest, async (event, connection) => {
     await ensureBootstrap()
-    aiProviderModule ??= require('./ai-provider.cjs')
-    return aiProviderModule.transformWithAi(payload)
+    return withAiRequest(event, null, (ai, hooks) => ai.testAi(connection, hooks))
   })
 
-  handle(IPC.aiAsk, async (_event, payload) => {
+  handle(IPC.aiTransform, async (event, payload) => {
     await ensureBootstrap()
+    return withAiRequest(event, payload, (ai, hooks) => ai.transformWithAi(payload, hooks))
+  })
+
+  handle(IPC.aiAsk, async (event, payload) => {
+    await ensureBootstrap()
+    return withAiRequest(event, payload, (ai, hooks) => ai.askAi(payload, hooks))
+  })
+
+  handle(IPC.aiChat, async (event, payload) => {
+    await ensureBootstrap()
+    return withAiRequest(event, payload, (ai, hooks) => ai.chatAi(payload, hooks))
+  })
+
+  handle(IPC.aiCancel, async (_event, requestId) => {
     aiProviderModule ??= require('./ai-provider.cjs')
-    return aiProviderModule.askAi(payload)
+    aiProviderModule.cancelAiRequest(requestId)
+  })
+
+  handle(IPC.aiCapabilities, async (_event, provider) => {
+    aiProviderModule ??= require('./ai-provider.cjs')
+    return aiProviderModule.CAPABILITIES[provider] ?? null
   })
 
   handle(IPC.grokBuild, async (_event, request) => {
@@ -8145,7 +8327,9 @@ function registerIpcHandlers() {
     for (const name of geometry) {
       if (!Number.isSafeInteger(request[name])) throw new Error('Die PDF-Rasteranfrage ist unvollständig.')
     }
-    const { target } = await resolveVaultPath(request.path, { expected: 'file' })
+    // The PDFs of a note's PDF worksheets (pages inserted into a note) live in the internal folder and are drawn the same way.
+    const worksheetPdf = /^\.fanotes\/worksheets\/[a-zA-Z0-9_-]{1,96}\.pdf$/u.test(request.path)
+    const { target } = await resolveVaultPath(request.path, { expected: 'file', allowInternal: worksheetPdf })
     const info = await fsp.lstat(target)
     if (!info.isFile() || info.isSymbolicLink()) throw new Error('Die PDF-Datei konnte nicht gelesen werden.')
     const pdfium = require('./pdfium.cjs')

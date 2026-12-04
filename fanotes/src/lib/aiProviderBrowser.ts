@@ -1,8 +1,8 @@
-import type { AiAskPayload, AiAskResult, AiConnection, AiModel, AiProviderId, AiTransformResult, LmStudioAction } from '../types'
+import type { AiAskPayload, AiAskResult, AiChatRequest, AiChatResult, AiConnection, AiModel, AiProviderId, AiTransformResult, LmStudioAction } from '../types'
 import { isPdfImportantAction, PDF_IMPORTANT_SYSTEM } from './pdfImportantMarks'
 import { listBrowserLmStudioModels, transformWithBrowserLmStudio } from './lmStudioBrowser'
 import { isLocalAiHostname } from '../../electron/localAiHost.mjs'
-import { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, buildAskPrompt, cleanAskAnswer, validateAskRequest } from '../../electron/aiAsk.mjs'
+import { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, askContextBudget, buildAskPrompt, cleanAskAnswer, validateAskRequest } from '../../electron/aiAsk.mjs'
 
 type JsonObject = Record<string, unknown>
 type TransformPayload = {
@@ -179,7 +179,7 @@ export const askBrowserAi = async (payload: AiAskPayload): Promise<AiAskResult> 
   const { connection } = payload
   rejectGrokBuildInBrowser(connection)
   if (!connection.model.trim()) throw new Error('Wähle zuerst ein AI-Modell.')
-  const request = validateAskRequest(payload)
+  const request = validateAskRequest(payload, { contextChars: askContextBudget(connection.provider) })
   const prompt = buildAskPrompt(request)
   const { image } = request
   const done = (answer: unknown): AiAskResult => ({ answer: cleanAskAnswer(answer), provider: connection.provider, model: connection.model })
@@ -211,4 +211,42 @@ export const askBrowserAi = async (payload: AiAskPayload): Promise<AiAskResult> 
     const response = await localJson(connection, `/session/${encodeURIComponent(session.id)}/message`, { method: 'POST', timeoutMs: 3 * 60_000, body: { model: { providerID, modelID }, system: ASK_SYSTEM_PROMPT, tools: { bash: false, edit: false, write: false, patch: false, read: false, glob: false, grep: false, webfetch: false, websearch: false, task: false }, parts: messageParts } })
     return done(isObject(response) && Array.isArray(response.parts) ? response.parts.filter((part) => isObject(part) && part.type === 'text' && typeof part.text === 'string').map((part) => String((part as JsonObject).text)).join('\n\n') : '')
   } finally { await localJson(connection, `/session/${encodeURIComponent(session.id)}`, { method: 'DELETE' }).catch(() => undefined) }
+}
+
+/**
+ * The provider-independent chat (the AI actions) in the browser: local servers directly, cloud providers
+ * through the FaNotes proxy. One block of text, no streaming.
+ */
+export const chatWithBrowserAi = async (request: AiChatRequest): Promise<AiChatResult> => {
+  const { connection } = request
+  rejectGrokBuildInBrowser(connection)
+  if (!connection.model.trim()) throw new Error('Wähle zuerst ein AI-Modell.')
+  const system = request.messages.filter((message) => message.role === 'system').map((message) => message.content).join('\n\n')
+  const user = request.messages.filter((message) => message.role !== 'system').at(-1)
+  if (!user?.content.trim()) throw new Error('Der AI-Auftrag ist leer.')
+  const imageUrl = user.images?.[0]
+  const image = imageUrl ? /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/u.exec(imageUrl) : null
+  if (imageUrl && !image) throw new Error('Die Auswahl konnte nicht als Bild gelesen werden.')
+  const maxTokens = request.maxTokens ?? 4_096
+  const temperature = request.temperature ?? 0.2
+  const done = (text: unknown, stats: AiChatResult['stats'] = {}): AiChatResult => {
+    const clean = typeof text === 'string' ? text.replace(/<think>[\s\S]*?<\/think>\s*/giu, '').trim() : ''
+    if (!clean) throw new Error('Der AI-Anbieter hat keine Antwort geliefert.')
+    return { text: clean, provider: connection.provider, model: connection.model, stats, truncated: false }
+  }
+  if (CLOUD.has(connection.provider)) {
+    const response = await cloudProxy<AiTransformResult>('transform', { provider: connection.provider, apiKey: connection.apiKey, model: connection.model, systemPrompt: system, prompt: user.content, maxTokens, temperature, ...(image ? { image: { mediaType: image[1], data: image[2] } } : {}) })
+    return done(response.markdown, response.stats)
+  }
+  if (connection.provider === 'lmstudio') {
+    const content = imageUrl ? [{ type: 'text', text: user.content }, { type: 'image_url', image_url: { url: imageUrl } }] : user.content
+    const response = await localJson(connection, '/v1/chat/completions', { method: 'POST', timeoutMs: 10 * 60_000, body: { model: connection.model, messages: [{ role: 'system', content: system }, { role: 'user', content }], stream: false, temperature, max_tokens: maxTokens } })
+    const choice = isObject(response) && Array.isArray(response.choices) && isObject(response.choices[0]) ? response.choices[0] : null
+    return done(choice && isObject(choice.message) ? choice.message.content : '')
+  }
+  if (connection.provider === 'ollama') {
+    const response = await localJson(connection, '/api/chat', { method: 'POST', timeoutMs: 10 * 60_000, body: { model: connection.model, messages: [{ role: 'system', content: system }, { role: 'user', content: user.content, ...(image ? { images: [image[2]] } : {}) }], stream: false, think: false, options: { temperature, num_predict: maxTokens } } })
+    return done(isObject(response) && isObject(response.message) ? response.message.content : '')
+  }
+  throw new Error('OpenCode nutzt du in der Desktop-App.')
 }
