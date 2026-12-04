@@ -23,11 +23,11 @@ class StartTabTest {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-    private fun settle(what: String, done: () -> Boolean) {
+    private fun settle(what: String, model: CompanionModel, done: () -> Boolean) {
         val end = System.currentTimeMillis() + 30_000
         while (!done() && System.currentTimeMillis() < end) { idle(); Thread.sleep(10) }
         idle()
-        assertTrue("timed out waiting for $what", done())
+        assertTrue("timed out waiting for $what: route=${model.route} tree=${model.tree.size} error=${model.loadError}", done())
     }
 
     /** Like [ReaderFixture.model], with the planner as the start tab. The first load starts in the constructor. */
@@ -45,7 +45,7 @@ class StartTabTest {
         val model = model()
         // The first load is reading the vault; its result can only land on the main thread, which the test holds.
         model.openNote("Bio/Zelle.md")
-        settle("first load") { model.tree.isNotEmpty() }
+        settle("first load", model) { model.tree.isNotEmpty() }
         assertEquals(Page.Editor, model.route.page)
         assertEquals("Bio/Zelle.md", model.editorPath)
     }
@@ -54,7 +54,7 @@ class StartTabTest {
     fun withoutATapTheStartTabIsApplied() {
         fixture.write("Bio/Zelle.md", "# Zelle\n")
         val model = model()
-        settle("start tab") { model.tree.isNotEmpty() && model.route.destination == Destination.Planner }
+        settle("start tab", model) { model.tree.isNotEmpty() && model.route.destination == Destination.Planner }
         assertEquals(null, model.route.page)
     }
 }
