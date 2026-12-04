@@ -11,6 +11,12 @@
 //   session.json   { v, archivePath, archiveSha256, baseEntries, manifest, fileState, dirty, ... }
 //   entries/       the note's entries as plain files (zip names, validated by the format core)
 //   base/          small entries as last opened or packed: the merge base
+//
+// A working copy is never deleted in place. A new extraction is written to `<workRoot>/.staging/` and renamed over the
+// session directory; a discarded one is renamed to `<workRoot>/.trash/` first and deleted there (with retries for
+// Windows EBUSY/EPERM). If even the rename fails, session.json is renamed to session.dropped.json before anything is
+// deleted, so a half-deleted copy is never taken for an edit. Leftovers in both folders are swept at the next start.
+// A working copy that cannot be recovered is never deleted: it is moved to `<workRoot>/kept/`.
 
 const crypto = require('node:crypto')
 const fs = require('node:fs')
@@ -18,6 +24,7 @@ const fsp = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const store = require('./fanote-store.cjs')
+const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('./fs-retry.cjs')
 const { ENTRY } = require('./fanote-layout.cjs')
 
 const { core } = store
@@ -38,9 +45,75 @@ const DEFAULT_TIMINGS = Object.freeze({
   previewRetryMs: 5 * 60_000,
 })
 
+const TRASH_DIR = '.trash'
+const STAGING_DIR = '.staging'
+const KEPT_DIR = 'kept'
+const RECORD = 'session.json'
+const DROPPED_RECORD = 'session.dropped.json'
+// Our own temp files (`.fanotes-<pid>.<hex>.tmp`, as atomicWrite in main.cjs and fanote-store.cjs name them).
+const OWN_TEMP_FILE = /^\.fanotes-\d+\.[0-9a-f]+\.tmp$/u
+const ownTempName = () => `.fanotes-${process.pid}.${crypto.randomBytes(10).toString('hex')}.tmp`
+
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
 const toUint8 = (buffer) => new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
-const sessionIdFor = (archivePath) => crypto.createHash('sha1').update(path.resolve(archivePath)).digest('hex').slice(0, 24)
+const PLATFORM_CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin'
+/**
+ * The key of a path: resolved, and on a case-insensitive file system also NFC-normalised and lower-cased, so
+ * `C:\Notes\X.fanote` and `c:\notes\x.fanote` are one note with one working copy.
+ */
+const canonicalPath = (target, caseInsensitive = false) => {
+  const resolved = path.resolve(target)
+  return caseInsensitive ? resolved.normalize('NFC').toLowerCase() : resolved
+}
+const sessionIdFor = (archivePath, caseInsensitive = false) => crypto.createHash('sha1').update(canonicalPath(archivePath, caseInsensitive)).digest('hex').slice(0, 24)
+
+const swapCase = (text) => [...text].map((char) => (char === char.toLowerCase() ? char.toUpperCase() : char.toLowerCase())).join('')
+/**
+ * Whether the file system holding `directory` ignores case: the directory is looked up again with the case of its
+ * name swapped and compared by device and inode. Falls back to the platform default when no name has letters or the
+ * directory does not exist.
+ */
+const probeCaseInsensitive = (directory, fallback = PLATFORM_CASE_INSENSITIVE) => {
+  let current = path.resolve(directory)
+  for (;;) {
+    const name = path.basename(current)
+    const swapped = swapCase(name)
+    if (name && swapped !== name) {
+      try {
+        const original = fs.statSync(current)
+        let variant
+        try {
+          variant = fs.statSync(path.join(path.dirname(current), swapped))
+        } catch (error) {
+          if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false
+          return fallback
+        }
+        return original.dev === variant.dev && original.ino === variant.ino
+      } catch {
+        return fallback
+      }
+    }
+    const parent = path.dirname(current)
+    if (parent === current) return fallback
+    current = parent
+  }
+}
+
+const exists = (target) => fsp.lstat(target).then(() => true, () => false)
+
+// Windows keeps files busy (virus scanner, indexer, an editor still closing its handle): such failures are retried
+// (fs-retry.cjs; tests set `platform` to exercise the retries on Linux).
+const RETRY = { platform: process.platform, delays: DEFAULT_DELAYS_MS }
+const withRetry = (operation) => retryWhileBusy(operation, { platform: RETRY.platform, delays: RETRY.delays })
+// `.trash/` and `.staging/` go once empty (a concurrent user recreates them).
+const removeIfEmpty = (directory) => fsp.rmdir(directory).catch(() => {})
+const removeTree = (target) => withRetry(() => fsp.rm(target, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 }))
+const renameWithRetry = (from, to) => withRetry(() => fsp.rename(from, to))
+
+const keptError = (detail) => Object.assign(
+  new Error('Die Arbeitskopie dieser Notiz konnte nicht geprüft werden und bleibt erhalten. Bitte die Notiz später erneut öffnen.'),
+  { code: 'fanote-working-copy-kept', detail },
+)
 
 /** Resolves an entry name below `directory`; refuses anything the format core would refuse or that escapes. */
 const entryTarget = (directory, name) => {
@@ -58,7 +131,7 @@ const writeNewFile = async (target, data) => {
 }
 
 const writeJsonAtomic = async (target, value) => {
-  const temporary = `${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`
+  const temporary = path.join(path.dirname(target), ownTempName())
   const handle = await fsp.open(temporary, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY, 0o600)
   try {
     await handle.writeFile(`${JSON.stringify(value, null, 2)}\n`)
@@ -66,7 +139,7 @@ const writeJsonAtomic = async (target, value) => {
   } finally {
     await handle.close()
   }
-  await fsp.rename(temporary, target)
+  await renameWithRetry(temporary, target)
 }
 
 /** Every regular file below `directory` as zip names (`a/b.json`), with size, mtime and inode. */
@@ -85,8 +158,8 @@ const walkFiles = async (directory) => {
       const name = prefix ? `${prefix}/${entry.name}` : entry.name
       if (entry.isDirectory()) await visit(absolute, name)
       else if (entry.isFile()) {
-        // Temp files of an atomic write in progress are not entries.
-        if (/^\.fanotes-\d+\.[0-9a-f]+\.tmp$/u.test(entry.name) || entry.name.endsWith('.tmp')) continue
+        // Our own temp files of an atomic write in progress are not entries; any other `.tmp` file is.
+        if (OWN_TEMP_FILE.test(entry.name)) continue
         const info = await fsp.lstat(absolute).catch(() => null)
         if (info?.isFile()) result.set(name, { size: info.size, mtimeMs: info.mtimeMs, ino: info.ino })
       }
@@ -158,8 +231,10 @@ class FanoteSessions {
     this.now = options.now || (() => Date.now())
     this.timings = { ...DEFAULT_TIMINGS, ...(options.timings || {}) }
     this.serializeWrite = typeof options.serializeWrite === 'function' ? options.serializeWrite : (_archivePath, operation) => operation()
+    this.caseInsensitive = typeof options.caseInsensitive === 'boolean' ? options.caseInsensitive : PLATFORM_CASE_INSENSITIVE
     this.sessions = new Map()
     this.locks = new Map()
+    this.staging = new Set()
     this.timer = null
     this.stopped = false
   }
@@ -176,9 +251,14 @@ class FanoteSessions {
     this.timer = null
   }
 
-  /** Serialises every operation on one archive (open, pack, reload, close). */
+  /** The map and lock key of an archive path (case-folded on a case-insensitive file system). */
+  keyOf(archivePath) {
+    return canonicalPath(archivePath, this.caseInsensitive)
+  }
+
+  /** Serialises every operation on one archive (open, pack, reload, close, recovery). */
   withLock(archivePath, operation) {
-    const key = path.resolve(archivePath)
+    const key = this.keyOf(archivePath)
     const previous = this.locks.get(key) || Promise.resolve()
     const next = previous.catch(() => {}).then(operation)
     const tail = next.catch(() => {})
@@ -188,97 +268,256 @@ class FanoteSessions {
   }
 
   sessionDir(archivePath) {
-    return path.join(this.workRoot, sessionIdFor(archivePath))
+    return path.join(this.workRoot, sessionIdFor(archivePath, this.caseInsensitive))
   }
 
+  /** The session of an archive, also one that crash recovery is packing right now. */
   get(archivePath) {
-    return this.sessions.get(path.resolve(archivePath)) || null
+    return this.sessions.get(this.keyOf(archivePath)) || null
   }
 
+  /** The open sessions (not those that crash recovery is still packing). */
   list() {
-    return [...this.sessions.values()]
+    return [...this.sessions.values()].filter((session) => !session.recovering)
+  }
+
+  /**
+   * Two spellings that fold to the same key must be the same file; otherwise (a name that only a Unicode case rule
+   * tells apart) the note is refused rather than shown with another note's working copy.
+   */
+  async assertSameFile(sessionPath, requestedPath) {
+    if (path.resolve(sessionPath) === path.resolve(requestedPath)) return
+    const [left, right] = await Promise.all([fsp.stat(sessionPath).catch(() => null), fsp.stat(requestedPath).catch(() => null)])
+    if (!left && !right) return
+    if (left && right && left.dev === right.dev && left.ino === right.ino) return
+    throw Object.assign(new Error('Eine andere Notiz mit fast gleichem Namen ist bereits geöffnet.'), { code: 'fanote-path-ambiguous' })
   }
 
   /** The open session of the archive, or a new one (after crash recovery of a leftover directory). */
   open(archivePath, { readOnlyOk = false } = {}) {
-    const key = path.resolve(archivePath)
-    const existing = this.sessions.get(key)
-    if (existing) {
+    const resolved = path.resolve(archivePath)
+    const existing = this.get(resolved)
+    if (existing && !existing.recovering && existing.archivePath === resolved) {
       existing.lastAccessAt = this.now()
       return Promise.resolve(existing)
     }
-    return this.withLock(key, async () => {
-      const again = this.sessions.get(key)
-      if (again) return again
-      const directory = this.sessionDir(key)
-      if (await fsp.lstat(path.join(directory, 'session.json')).then(() => true, () => false)) {
-        // A session left by a crash or an unclean quit: recover it before opening the note again (7.5).
-        await this.recoverDirectory(directory)
+    return this.withLock(resolved, async () => {
+      const again = this.get(resolved)
+      if (again && !again.recovering) {
+        await this.assertSameFile(again.archivePath, resolved)
+        again.lastAccessAt = this.now()
+        return again
       }
-      const session = await this.extract(key, { readOnlyOk })
-      this.sessions.set(key, session)
+      const directory = this.sessionDir(resolved)
+      await this.adoptLegacyDirectory(resolved)
+      if (await exists(path.join(directory, RECORD))) {
+        // A session left by a crash or an unclean quit: recover it before opening the note again (7.5). A working
+        // copy that could not be packed (archive locked or unreadable, disk full) is opened as it is, still dirty.
+        let recovered
+        try {
+          recovered = await this.recoverDirectoryLocked(directory, { adopt: true })
+        } catch (error) {
+          this.log('fanote: working copy could not be checked; kept, note not opened', { archivePath: resolved, error: String(error?.message || error) })
+          throw keptError(String(error?.message || error))
+        }
+        if (recovered.session) {
+          this.start()
+          // The recovered copy may belong to another file whose name folds to the same key (Kelvin sign K and k):
+          // it stays that note's open session, but is not shown for this one.
+          await this.assertSameFile(recovered.session.archivePath, resolved)
+          return recovered.session
+        }
+      }
+      if (await exists(directory)) await this.clearLeftover(directory)
+      const session = await this.extract(resolved, { readOnlyOk })
+      this.sessions.set(this.keyOf(resolved), session)
       this.start()
       return session
     })
   }
 
-  async extract(archivePath, { readOnlyOk = false } = {}) {
+  /**
+   * A directory still at a session's place after recovery: a copy dropped half-way (session.dropped.json) is removed;
+   * anything else (an unreadable session.json, a copy of another archive) is moved to `kept/`, never deleted.
+   */
+  async clearLeftover(directory) {
+    if (!(await exists(path.join(directory, RECORD))) && await exists(path.join(directory, DROPPED_RECORD))) {
+      await this.discardDirectory(directory)
+      if (!(await exists(directory))) return
+    }
+    const target = path.join(this.workRoot, KEPT_DIR, `${path.basename(directory)}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`)
+    try {
+      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+      await renameWithRetry(directory, target)
+    } catch (error) {
+      this.log('fanote: leftover working copy could not be moved aside; note not opened', { directory, error: String(error?.message || error) })
+      throw keptError(String(error?.message || error))
+    }
+    this.log('fanote: unreadable working copy moved aside for inspection', { directory, keptAt: target })
+  }
+
+  /**
+   * Older versions keyed working copies by the path as typed. On a case-insensitive file system that directory is
+   * renamed to the case-folded key (if that one is free), so it is recovered before the note opens.
+   */
+  async adoptLegacyDirectory(archivePath) {
+    if (!this.caseInsensitive) return
+    const legacy = path.join(this.workRoot, sessionIdFor(archivePath, false))
+    const directory = this.sessionDir(archivePath)
+    if (legacy === directory || !(await exists(path.join(legacy, RECORD))) || await exists(directory)) return
+    await renameWithRetry(legacy, directory).catch((error) => this.log('fanote: legacy working copy could not be renamed', { legacy, error: String(error?.message || error) }))
+  }
+
+  /** Moves a directory into `.trash/` (one rename, so it disappears from its place at once). */
+  async moveToTrash(directory) {
+    const target = path.join(this.workRoot, TRASH_DIR, `${path.basename(directory)}-${crypto.randomBytes(6).toString('hex')}`)
+    await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
+    await renameWithRetry(directory, target)
+    return target
+  }
+
+  /**
+   * Removes a working copy that is clean (its content is in the archive). It is first renamed into `.trash/`; when
+   * that fails, session.json is renamed to session.dropped.json before anything is deleted. A partly failed delete
+   * therefore never leaves a session.json next to missing entries, which a later pack would take as deletions.
+   */
+  async discardDirectory(directory) {
+    let trash
+    try {
+      trash = await this.moveToTrash(directory)
+    } catch (error) {
+      if (error?.code === 'ENOENT') return
+      await renameWithRetry(path.join(directory, RECORD), path.join(directory, DROPPED_RECORD)).catch((renameError) => {
+        if (renameError?.code !== 'ENOENT') throw renameError
+      })
+      await removeTree(directory).catch((removeError) => this.log('fanote: removing a dropped working copy failed; removed at the next start', { directory, error: String(removeError?.message || removeError) }))
+      return
+    }
+    await removeTree(trash).catch((error) => this.log('fanote: removing a discarded working copy failed; removed at the next start', { directory: trash, error: String(error?.message || error) }))
+    await removeIfEmpty(path.dirname(trash))
+  }
+
+  /** Deletes what `.trash/` or `.staging/` hold (best effort; never touches an extraction in progress). */
+  async sweep(directory, active = null) {
+    const names = await fsp.readdir(directory).catch(() => [])
+    for (const name of names) {
+      const target = path.join(directory, name)
+      if (active?.has(target)) continue
+      await removeTree(target).catch((error) => this.log('fanote: sweeping a leftover failed', { target, error: String(error?.message || error) }))
+    }
+    await removeIfEmpty(directory)
+  }
+
+  /**
+   * Extracts the archive into a fresh directory below `.staging/` and renames it into the session's place. The
+   * working copy it replaces (`replacing`, a clean session reloading) is renamed away first and only deleted after the
+   * swap; if the swap fails it is put back. A directory at the session's place is never overwritten otherwise.
+   */
+  async extract(archivePath, { readOnlyOk = false, replacing = null, expectedState = null } = {}) {
     const { archive, sha256: archiveSha256, info: archiveInfo } = await store.readFanoteFile(archivePath)
     if (archive.readOnly && !readOnlyOk) throw Object.assign(new Error('Diese Notiz braucht eine neuere FaNotes-Version.'), { code: 'fanote-read-only' })
     const directory = this.sessionDir(archivePath)
-    await fsp.rm(directory, { recursive: true, force: true })
-    await fsp.mkdir(path.join(directory, 'entries'), { recursive: true, mode: 0o700 })
-    await fsp.mkdir(path.join(directory, 'base'), { recursive: true, mode: 0o700 })
-    const entriesDir = path.join(directory, 'entries')
-    const baseDir = path.join(directory, 'base')
-    const baseEntries = {}
-    for (const name of archive.names) {
-      const data = await archive.read(name)
-      baseEntries[name] = sha256(data)
-      await writeNewFile(entryTarget(entriesDir, name), data)
-      if (data.length <= BASE_MAX_BYTES && name !== ENTRY.preview) await writeNewFile(entryTarget(baseDir, name), data)
+    const staging = path.join(this.workRoot, STAGING_DIR, `${path.basename(directory)}-${crypto.randomBytes(6).toString('hex')}`)
+    this.staging.add(staging)
+    try {
+      const stagedEntries = path.join(staging, 'entries')
+      const stagedBase = path.join(staging, 'base')
+      await fsp.mkdir(stagedEntries, { recursive: true, mode: 0o700 })
+      await fsp.mkdir(stagedBase, { recursive: true, mode: 0o700 })
+      const baseEntries = {}
+      for (const name of archive.names) {
+        const data = await archive.read(name)
+        baseEntries[name] = sha256(data)
+        await writeNewFile(entryTarget(stagedEntries, name), data)
+        if (data.length <= BASE_MAX_BYTES && name !== ENTRY.preview) await writeNewFile(entryTarget(stagedBase, name), data)
+      }
+      // A rename keeps size, mtime and inode of every file, so the state taken here holds after the swap.
+      const fileState = await walkFiles(stagedEntries)
+      const manifest = archive.manifest
+      const session = {
+        v: SESSION_VERSION,
+        id: path.basename(directory),
+        directory,
+        entriesDir: path.join(directory, 'entries'),
+        baseDir: path.join(directory, 'base'),
+        archivePath,
+        archiveSha256,
+        archiveIdentity: store.fileIdentity(archiveInfo),
+        kind: archive.kind,
+        readOnly: archive.readOnly,
+        manifest: {
+          kind: manifest.kind,
+          title: manifest.title,
+          created: manifest.created,
+          modified: manifest.modified,
+          contentHash: manifest.contentHash,
+          previewSource: manifest.preview?.source ?? null,
+          legacyExtension: manifest.legacyExtension,
+          unknownKeys: archive.unknownKeys,
+        },
+        // A hand edit inside an archive tool (hash-mismatch warnings) is taken as the content: pack once to fix it.
+        needsRewrite: archive.warnings.length > 0,
+        baseEntries,
+        fileState: fileStateObject(fileState),
+        dirty: false,
+        conflictSaved: null,
+        firstDirtyAt: 0,
+        lastEditAt: 0,
+        lastPackAt: 0,
+        lastPreviewAttemptAt: 0,
+        openedAt: this.now(),
+        lastAccessAt: this.now(),
+        large: archiveIsLarge(new Map(archive.names.map((name) => [name, { size: archive.directory.byName.get(name).size }]))),
+      }
+      await this.persist(session, staging)
+      let retired = null
+      if (await exists(directory)) {
+        if (!replacing || replacing.directory !== directory) throw keptError('a working copy is in the way')
+        retired = await this.moveToTrash(directory)
+        // An edit saved while we extracted (after the caller found the copy clean) is never thrown away: the old
+        // copy goes back, the caller marks the session dirty and the next pack merges.
+        const now = await walkFiles(path.join(retired, 'entries'))
+        if (!sameFileState(now, expectedState ?? replacing.fileState)) {
+          await this.putBack(retired, directory)
+          throw Object.assign(new Error('The working copy changed while it was being reloaded.'), { code: 'fanote-working-copy-changed' })
+        }
+      }
+      try {
+        await renameWithRetry(staging, directory)
+      } catch (error) {
+        if (retired) await this.putBack(retired, directory)
+        throw error
+      }
+      if (retired) {
+        await removeTree(retired).catch((error) => this.log('fanote: removing a replaced working copy failed; removed at the next start', { directory: retired, error: String(error?.message || error) }))
+        await removeIfEmpty(path.dirname(retired))
+      }
+      return session
+    } catch (error) {
+      await removeTree(staging).catch(() => {})
+      throw error
+    } finally {
+      this.staging.delete(staging)
+      if (!this.staging.size) await removeIfEmpty(path.dirname(staging))
     }
-    const fileState = await walkFiles(entriesDir)
-    const manifest = archive.manifest
-    const session = {
-      v: SESSION_VERSION,
-      id: sessionIdFor(archivePath),
-      directory,
-      entriesDir,
-      baseDir,
-      archivePath,
-      archiveSha256,
-      archiveIdentity: store.fileIdentity(archiveInfo),
-      kind: archive.kind,
-      readOnly: archive.readOnly,
-      manifest: {
-        kind: manifest.kind,
-        title: manifest.title,
-        created: manifest.created,
-        modified: manifest.modified,
-        contentHash: manifest.contentHash,
-        previewSource: manifest.preview?.source ?? null,
-        legacyExtension: manifest.legacyExtension,
-        unknownKeys: archive.unknownKeys,
-      },
-      // A hand edit inside an archive tool (hash-mismatch warnings) is taken as the content: pack once to fix it.
-      needsRewrite: archive.warnings.length > 0,
-      baseEntries,
-      fileState: fileStateObject(fileState),
-      dirty: false,
-      firstDirtyAt: 0,
-      lastEditAt: 0,
-      lastPackAt: 0,
-      lastPreviewAttemptAt: 0,
-      openedAt: this.now(),
-      lastAccessAt: this.now(),
-      large: archiveIsLarge(new Map(archive.names.map((name) => [name, { size: archive.directory.byName.get(name).size }]))),
-    }
-    await this.persist(session)
-    return session
   }
 
-  async persist(session) {
+  /**
+   * Moves a retired working copy back into place. If its place is taken meanwhile, it goes to `kept/` instead of
+   * staying in `.trash/` (which is swept): a working copy that may hold edits is never deleted.
+   */
+  async putBack(retired, directory) {
+    try {
+      await renameWithRetry(retired, directory)
+    } catch (error) {
+      const target = path.join(this.workRoot, KEPT_DIR, `${path.basename(directory)}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`)
+      await fsp.mkdir(path.dirname(target), { recursive: true, mode: 0o700 }).catch(() => {})
+      await renameWithRetry(retired, target).catch(() => {})
+      this.log('fanote: the previous working copy could not be put back; kept for inspection', { directory, keptAt: target, error: String(error?.message || error) })
+    }
+  }
+
+  async persist(session, directory = session.directory) {
     const record = {
       v: SESSION_VERSION,
       archivePath: session.archivePath,
@@ -287,11 +526,12 @@ class FanoteSessions {
       manifest: session.manifest,
       fileState: session.fileState,
       dirty: session.dirty,
+      conflictSaved: session.conflictSaved ?? null,
       openedAt: session.openedAt,
       lastEditAt: session.lastEditAt,
       lastPackAt: session.lastPackAt,
     }
-    await writeJsonAtomic(path.join(session.directory, 'session.json'), record)
+    await writeJsonAtomic(path.join(directory, RECORD), record)
   }
 
   /** Absolute path of an entry in the working copy (the file may not exist yet). */
@@ -363,6 +603,12 @@ class FanoteSessions {
     const session = this.get(archivePath)
     if (!session) return { written: false, reason: 'no-session' }
     if (session.readOnly) return { written: false, reason: 'read-only' }
+    // Never pack a working copy that is not whole: one whose session.json is gone was dropped or half replaced, and
+    // its missing files are not deletions.
+    if (session.broken || !(await exists(path.join(session.directory, RECORD)))) {
+      this.log('fanote: working copy incomplete; not packed', { archivePath })
+      return { written: false, reason: 'working-copy-incomplete' }
+    }
     if (this.prepareEntries) {
       try {
         await this.prepareEntries(session)
@@ -387,8 +633,23 @@ class FanoteSessions {
     if (onDisk && onDisk.sha256 !== session.archiveSha256) {
       const merged = await this.mergeWithDisk(session, entries, onDisk)
       if (merged.conflict) {
-        const conflictPath = await this.writeConflictCopy(session, entries)
-        await this.reloadLocked(session, onDisk)
+        // The same working copy against the same archive is kept once: when the reload after a conflict copy fails
+        // (directory busy), the next packs retry the reload instead of writing a copy each time.
+        const saved = session.conflictSaved
+        let conflictPath
+        if (saved && saved.archiveSha256 === onDisk.sha256 && sameFileState(state, saved.fileState) && await exists(saved.conflictPath)) {
+          conflictPath = saved.conflictPath
+        } else {
+          conflictPath = await this.writeConflictCopy(session, entries)
+          session.conflictSaved = { archiveSha256: onDisk.sha256, fileState: fileStateObject(state), conflictPath }
+          await this.persist(session).catch(() => {})
+        }
+        try {
+          await this.reloadLocked(session, onDisk, state)
+        } catch (error) {
+          this.log('fanote: reload after a conflict copy failed; retried at the next pack', { archivePath, error: String(error?.message || error) })
+          return { written: false, conflictPath, reason: 'conflict', reloadFailed: true }
+        }
         return { written: false, conflictPath, reason: 'conflict' }
       }
       entries = merged.entries
@@ -474,9 +735,9 @@ class FanoteSessions {
         await fsp.rm(target, { force: true })
         continue
       }
-      const temporary = `${target}.${crypto.randomBytes(6).toString('hex')}.tmp`
+      const temporary = path.join(path.dirname(target), ownTempName())
       await writeNewFile(temporary, data)
-      await fsp.rename(temporary, target)
+      await renameWithRetry(temporary, target)
     }
     session.archiveSha256 = archiveSha256
     session.archiveIdentity = await fsp.lstat(session.archivePath).then((info) => store.fileIdentity(info), () => null)
@@ -490,9 +751,14 @@ class FanoteSessions {
     }
     const contentEntries = [...entries].filter(([name]) => name !== ENTRY.preview)
     session.baseEntries = Object.fromEntries(contentEntries.map(([name, data]) => [name, sha256(data)]))
-    await fsp.rm(session.baseDir, { recursive: true, force: true })
-    await fsp.mkdir(session.baseDir, { recursive: true, mode: 0o700 })
-    for (const [name, data] of contentEntries) if (data.length <= BASE_MAX_BYTES) await writeNewFile(entryTarget(session.baseDir, name), data)
+    try {
+      // base/ only mirrors baseEntries (the hashes decide every merge); a failure here costs nothing but the copy.
+      await removeTree(session.baseDir)
+      await fsp.mkdir(session.baseDir, { recursive: true, mode: 0o700 })
+      for (const [name, data] of contentEntries) if (data.length <= BASE_MAX_BYTES) await writeNewFile(entryTarget(session.baseDir, name), data)
+    } catch (error) {
+      this.log('fanote: refreshing the merge base copy failed', { archivePath: session.archivePath, error: String(error?.message || error) })
+    }
     const current = await walkFiles(session.entriesDir)
     // Our own updates changed some files on purpose; any other difference is an edit made while packing.
     const untouched = (map) => new Map([...map].filter(([name]) => !updates.has(name)))
@@ -570,12 +836,30 @@ class FanoteSessions {
     return target
   }
 
-  /** Replaces a clean working copy with the archive on disk (sync pulled a newer version). */
-  async reloadLocked(session, onDisk = null) {
+  /**
+   * Replaces a clean working copy with the archive on disk (sync pulled a newer version). The new copy is extracted
+   * next to the old one and swapped in; when that fails the old copy stays as it was (or, if it could not be put
+   * back, the session is closed and never packed).
+   */
+  async reloadLocked(session, onDisk = null, expectedState = null) {
     const current = onDisk || await store.readFanoteFile(session.archivePath)
-    const fresh = await this.extract(session.archivePath)
+    let fresh
+    try {
+      fresh = await this.extract(session.archivePath, { replacing: session, expectedState })
+    } catch (error) {
+      if (error?.code === 'fanote-working-copy-changed') await this.refreshDirty(session).catch(() => {})
+      if (!(await exists(path.join(session.directory, RECORD)))) {
+        session.broken = true
+        if (this.get(session.archivePath) === session) this.sessions.delete(this.keyOf(session.archivePath))
+      }
+      throw error
+    }
+    const previousDirectory = session.directory
     Object.assign(session, fresh, { lastAccessAt: this.now() })
-    this.sessions.set(path.resolve(session.archivePath), session)
+    this.sessions.set(this.keyOf(session.archivePath), session)
+    // A legacy-named directory (recovered with a conflict copy) is not the one replaced: its content is kept in the
+    // conflict copy, so it goes now instead of conflicting again at the next start.
+    if (previousDirectory !== session.directory) await this.discardDirectory(previousDirectory).catch(() => {})
     this.onReloaded({ archivePath: session.archivePath, contentHash: current.archive.manifest.contentHash })
   }
 
@@ -609,14 +893,19 @@ class FanoteSessions {
         return { action: 'none' }
       }
       if (live.dirty) return { action: 'pending' }
-      await this.reloadLocked(live, onDisk)
+      try {
+        await this.reloadLocked(live, onDisk)
+      } catch (error) {
+        if (error?.code === 'fanote-working-copy-changed') return { action: 'pending' }
+        throw error
+      }
       return { action: 'reloaded' }
     })
   }
 
   async dropLocked(session) {
-    this.sessions.delete(path.resolve(session.archivePath))
-    await fsp.rm(session.directory, { recursive: true, force: true })
+    if (this.get(session.archivePath) === session) this.sessions.delete(this.keyOf(session.archivePath))
+    await this.discardDirectory(session.directory)
   }
 
   /** Packs a dirty session, then removes the working copy. */
@@ -645,23 +934,42 @@ class FanoteSessions {
     return this.pack(archivePath, { reason })
   }
 
-  /** Quit, logout, suspend, vault switch: pack every dirty session within the budget (7.3). */
-  async packAll({ budgetMs = 15_000, reason = 'quit' } = {}) {
-    const started = this.now()
+  /**
+   * Quit, logout, suspend, vault switch: pack every dirty session within the budget (7.3). The budget is a hard
+   * limit (`deadline`, a Date.now() time, wins over `budgetMs`): a pack that hangs (a busy network drive) does not
+   * hold the quit. What is not packed in time stays as a dirty working copy on disk and is packed by the crash
+   * recovery at the next start; nothing is dropped.
+   */
+  async packAll({ budgetMs = 15_000, reason = 'quit', deadline = null } = {}) {
+    const end = typeof deadline === 'number' ? deadline : Date.now() + budgetMs
     const results = []
-    for (const session of this.list()) {
-      if (this.now() - started > budgetMs) {
-        results.push({ archivePath: session.archivePath, skipped: true })
-        continue
+    const pending = new Map(this.list().map((session) => [session, session.archivePath]))
+    const work = (async () => {
+      for (const session of pending.keys()) {
+        if (Date.now() >= end) break
+        try {
+          await this.refreshDirty(session)
+          if (session.dirty || session.needsRewrite) results.push({ archivePath: session.archivePath, ...(await this.pack(session.archivePath, { reason })) })
+        } catch (error) {
+          results.push({ archivePath: session.archivePath, error: String(error?.message || error) })
+        }
+        pending.delete(session)
       }
-      try {
-        await this.refreshDirty(session)
-        if (session.dirty || session.needsRewrite) results.push({ archivePath: session.archivePath, ...(await this.pack(session.archivePath, { reason })) })
-      } catch (error) {
-        results.push({ archivePath: session.archivePath, error: String(error?.message || error) })
-      }
+    })()
+    let timer = null
+    const timeout = new Promise((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, end - Date.now()))
+      timer.unref?.()
+    })
+    await Promise.race([work, timeout])
+    clearTimeout(timer)
+    const finished = [...results]
+    for (const [session, archivePath] of pending) {
+      const kept = Boolean(session.dirty || session.needsRewrite)
+      if (kept) this.log('fanote: not packed in time; the working copy is packed at the next start', { archivePath, reason })
+      finished.push({ archivePath, skipped: true, kept })
     }
-    return results
+    return finished
   }
 
   /** Forgets an archive that was renamed, moved or trashed by the app after a flush (the session is clean). */
@@ -729,7 +1037,11 @@ class FanoteSessions {
     return { rendered: result.written === true, ...result }
   }
 
-  /** Crash recovery at start: every leftover session directory of this vault (7.5). */
+  /**
+   * Crash recovery at start: every leftover session directory of this vault (7.5), and what an interrupted swap or
+   * delete left in `.trash/` and `.staging/`. Each directory is recovered under its archive's lock, so a note that
+   * opens meanwhile waits for it instead of recovering it a second time.
+   */
   async recoverAll() {
     let names = []
     try {
@@ -741,31 +1053,84 @@ class FanoteSessions {
     const results = []
     for (const name of names) {
       const directory = path.join(this.workRoot, name)
+      if (name === TRASH_DIR) {
+        await this.sweep(directory)
+        continue
+      }
+      if (name === STAGING_DIR) {
+        await this.sweep(directory, this.staging)
+        continue
+      }
       if (!/^[0-9a-f]{24}$/u.test(name)) continue
-      if ([...this.sessions.values()].some((session) => session.directory === directory)) continue
-      results.push({ directory, ...(await this.recoverDirectory(directory)) })
+      if (this.list().some((session) => session.directory === directory)) continue
+      let result
+      try {
+        result = await this.recoverOne(directory)
+      } catch (error) {
+        this.log('fanote: recovery failed; working copy kept', { directory, error: String(error?.message || error) })
+        result = { action: 'kept-error', error: String(error?.message || error) }
+      }
+      if (result) results.push({ directory, ...result })
     }
     return results
   }
 
-  async recoverDirectory(directory) {
-    let record
+  async readRecord(directory) {
     try {
-      record = JSON.parse(await fsp.readFile(path.join(directory, 'session.json'), 'utf8'))
+      const record = JSON.parse(await fsp.readFile(path.join(directory, RECORD), 'utf8'))
       if (record?.v !== SESSION_VERSION || typeof record.archivePath !== 'string') throw new Error('unknown session record')
+      return { record }
     } catch (error) {
+      return { error }
+    }
+  }
+
+  async recoverOne(directory) {
+    if (!(await exists(path.join(directory, RECORD))) && await exists(path.join(directory, DROPPED_RECORD))) {
+      // Dropped while clean, but the delete did not finish: only leftovers of an archived state.
+      await this.discardDirectory(directory)
+      return { action: 'removed-dropped' }
+    }
+    const { record } = await this.readRecord(directory)
+    if (!record) return this.recoverDirectoryLocked(directory)
+    return this.withLock(record.archivePath, async () => {
+      const live = this.get(record.archivePath)
+      if (live && !live.recovering && live.directory === directory) return null
+      if (!(await exists(path.join(directory, RECORD)))) return null
+      return this.recoverDirectoryLocked(directory)
+    })
+  }
+
+  /** Kept for callers of the previous API: recovers one directory under its archive's lock. */
+  async recoverDirectory(directory) {
+    return (await this.recoverOne(directory)) ?? { action: 'none' }
+  }
+
+  /**
+   * Recovers one session directory; the caller holds the archive's lock. With `adopt` (open() of that note), a dirty
+   * working copy that could not be packed becomes the open session instead of being left behind.
+   */
+  async recoverDirectoryLocked(directory, { adopt = false } = {}) {
+    const { record, error: recordError } = await this.readRecord(directory)
+    if (!record) {
       // Never delete what cannot be understood: it may hold the only copy of an edit.
-      this.log('fanote: unreadable working copy kept for inspection', { directory, error: String(error?.message || error) })
+      this.log('fanote: unreadable working copy kept for inspection', { directory, error: String(recordError?.message || recordError) })
       return { action: 'kept-unreadable' }
     }
     const archivePath = record.archivePath
-    if (sessionIdFor(archivePath) !== path.basename(directory)) {
+    const name = path.basename(directory)
+    const ownIds = [archivePath, ...(typeof record.movedFrom === 'string' ? [record.movedFrom] : [])]
+      .flatMap((candidate) => [sessionIdFor(candidate, this.caseInsensitive), sessionIdFor(candidate, false)])
+    if (!ownIds.includes(name)) {
       this.log('fanote: working copy does not belong to its archive path; kept', { directory })
       return { action: 'kept-unreadable' }
     }
+    const key = this.keyOf(archivePath)
+    // A legacy (not case-folded) directory while another copy holds the note's place is packed, never adopted.
+    const canAdopt = adopt && directory === this.sessionDir(archivePath)
     const session = {
       ...record,
-      id: path.basename(directory),
+      id: name,
       directory,
       entriesDir: path.join(directory, 'entries'),
       baseDir: path.join(directory, 'base'),
@@ -775,33 +1140,53 @@ class FanoteSessions {
       firstDirtyAt: 0,
       lastPreviewAttemptAt: 0,
       lastAccessAt: this.now(),
+      archiveIdentity: null,
+      recovering: true,
     }
     // Dirty is decided by content, not by the flag: a crash can come before the flag was written.
     const { entries } = await this.readWorkingCopy(session)
-    const changed = [...entries].some(([name, data]) => name !== ENTRY.preview && session.baseEntries[name] !== sha256(data))
-      || Object.keys(session.baseEntries).some((name) => name !== ENTRY.preview && !entries.has(name))
-    const key = path.resolve(archivePath)
+    session.large = archiveIsLarge(entries)
+    const changed = [...entries].some(([entry, data]) => entry !== ENTRY.preview && session.baseEntries[entry] !== sha256(data))
+      || Object.keys(session.baseEntries).some((entry) => entry !== ENTRY.preview && !entries.has(entry))
     if (!changed) {
-      await fsp.rm(directory, { recursive: true, force: true })
+      await this.discardDirectory(directory)
       return { action: 'removed-clean' }
     }
     session.dirty = true
+    session.firstDirtyAt = this.now()
     session.lastEditAt = this.now()
-    this.sessions.set(key, session)
-    try {
-      const archiveExists = await fsp.lstat(archivePath).then(() => true, () => false)
-      if (!archiveExists) await fsp.mkdir(path.dirname(archivePath), { recursive: true })
-      const result = await this.packLocked(archivePath, { reason: 'recovery' })
-      const live = this.get(archivePath)
-      if (live && !live.dirty) await this.dropLocked(live)
-      else this.sessions.delete(key)
-      return { action: result.conflictPath ? 'conflict-copy' : 'packed', ...result }
-    } catch (error) {
-      this.sessions.delete(key)
-      this.log('fanote: recovery could not pack; working copy kept', { archivePath, error: String(error?.message || error) })
-      return { action: 'kept-error', error: String(error?.message || error) }
+    if (this.sessions.has(key)) {
+      // The note is open from another directory (a legacy one): leave this one for the next start.
+      return { action: 'kept-unpacked' }
     }
+    this.sessions.set(key, session)
+    let result = null
+    let failure = null
+    try {
+      const archiveExists = await exists(archivePath)
+      if (!archiveExists) await fsp.mkdir(path.dirname(archivePath), { recursive: true })
+      result = await this.packLocked(archivePath, { reason: 'recovery' })
+    } catch (error) {
+      failure = error
+    }
+    const live = this.sessions.get(key)
+    if (live && !live.dirty && !failure) {
+      await this.dropLocked(live)
+      return { action: result.conflictPath ? 'conflict-copy' : 'packed', ...result }
+    }
+    if (canAdopt && live && !live.broken) {
+      delete live.recovering
+      live.lastAccessAt = this.now()
+      if (failure) this.log('fanote: recovery could not pack; the working copy is opened as it is', { archivePath, error: String(failure?.message || failure) })
+      return { action: 'adopted', session: live, ...(failure ? { error: String(failure?.message || failure) } : result) }
+    }
+    if (live) this.sessions.delete(key)
+    if (failure) {
+      this.log('fanote: recovery could not pack; working copy kept', { archivePath, error: String(failure?.message || failure) })
+      return { action: 'kept-error', error: String(failure?.message || failure) }
+    }
+    return { action: 'kept-unpacked', ...result }
   }
 }
 
-module.exports = { DEFAULT_TIMINGS, FanoteSessions, conflictCopyPath, sessionIdFor, walkFiles }
+module.exports = { DEFAULT_TIMINGS, FanoteSessions, RETRY, canonicalPath, conflictCopyPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, walkFiles, writeJsonAtomic }
