@@ -1,3 +1,5 @@
+import { isPdfFileLike } from './pdfInsertCore'
+
 const IMAGE_NAME = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/iu
 
 type ClipboardFileItem = {
@@ -54,4 +56,24 @@ export const clipboardImageFile = (data: ClipboardImageSource | null): File | nu
   if (!image) return null
   if (plain.trim() && !onlyLocations(plain) && !onlyPicture(readData(data, 'text/html'))) return null
   return image
+}
+
+/**
+ * A PDF file from a paste or drop (a copied file in the file manager, a PDF dragged in), when the clipboard has no
+ * text to insert. Its path or file:// address beside it does not count as text.
+ */
+export const clipboardPdfFile = (data: ClipboardImageSource | null): File | null => {
+  if (!data) return null
+  const plain = readData(data, 'text/plain')
+  let found = [...data.files].find((file) => isPdfFileLike(file)) ?? null
+  if (!found) {
+    for (const item of data.items) {
+      if (item.kind !== 'file' || item.type !== 'application/pdf') continue
+      found = item.getAsFile()
+      if (found) break
+    }
+  }
+  if (!found) return null
+  if (plain.trim() && !onlyLocations(plain)) return null
+  return found
 }
