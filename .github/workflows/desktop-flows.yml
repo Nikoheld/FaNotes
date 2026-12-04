@@ -22,6 +22,7 @@ on:
       - 'fanotes/scripts/check-sheet-images.mjs'
       - 'fanotes/scripts/check-pdf-text-boxes-worksheet.mjs'
       - 'fanotes/scripts/check-pdf-pictures*.mjs'
+      - 'fanotes/scripts/check-pdf-insert*.mjs'
       - 'fanotes/scripts/check-tth-flow.mjs'
       - 'fanotes/scripts/check-ai-actions-flow.mjs'
       - 'fanotes/src/lib/aiActions/**'
@@ -124,6 +125,10 @@ jobs:
         run: npm run check:pdf-pictures-unit
       - name: Pictures on PDF notes (paste, X11 clipboard, drop, picture tool, move, resize, undo, restart, legacy, export)
         run: npm run check:pdf-pictures || { echo "::warning::pdf pictures check failed once; retrying"; npm run check:pdf-pictures; }
+      - name: Insert PDF into a note (page ranges, marker line, cut and append pages; unit)
+        run: npm run check:pdf-insert
+      - name: Insert PDF into a note (drop, paste, menu, range, pictures, undo, rename, export, handwriting note, PDF note append and restore)
+        run: npm run check:pdf-insert-desktop || { echo "::warning::pdf insert check failed once; retrying"; npm run check:pdf-insert-desktop; }
       - name: Worksheet follow-ups (export, replace keeps marks, removal on quit)
         run: npm run check:worksheet-followups || { echo "::warning::worksheet follow-ups check failed once; retrying"; npm run check:worksheet-followups; }
       - name: Large PDF notes (opens above 96 MB, readable message above 512 MB)
