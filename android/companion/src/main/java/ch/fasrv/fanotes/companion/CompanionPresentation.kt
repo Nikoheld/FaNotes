@@ -153,7 +153,7 @@ fun companionRoute(route: NotifyRoute): CompanionRoute = when {
 fun flattenNotes(tree: List<VaultNode>): List<VaultNode> = tree.flatMap { node ->
     if (node.kind == NoteKind.FOLDER) flattenNotes(node.children) else listOf(node)
     // Notes only: media files and story folders have no text or handwriting to list, count or search.
-}.filter { it.kind.isNote && it.path !in setOf(HOMEWORK_NOTE_PATH, CALENDAR_NOTE_PATH) }
+}.filter { it.kind.isNote && it.path !in CompanionGraph.MANAGED_NOTE_PATHS }
 fun flattenFolders(tree: List<VaultNode>): List<VaultNode> = tree.filter { it.kind == NoteKind.FOLDER }.flatMap { listOf(it) + flattenFolders(it.children) }
 fun taskBucket(task: HomeworkTask, today: LocalDate): String = when (classifyHomeworkTask(task, today)) {
     "overdue" -> "Overdue"
