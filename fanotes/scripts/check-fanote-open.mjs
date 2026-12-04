@@ -166,6 +166,35 @@ await test('Inhalt anzeigen: read-only copy of every entry, replaced on each cal
   assert.equal(existsSync(path.join(dir2, 'r')), false)
 })
 
+await test('Inhalt anzeigen: the default folder is a private mkdtemp folder (0700), never a fixed name in the shared temp folder', async () => {
+  const { vault, dir } = fresh()
+  const file = path.join(vault, 'Privat.fanote')
+  await makeArchive(file, { 'note.md': utf8('# geheim\n') })
+  const sharedTmp = path.join(dir, 'shared-tmp')
+  mkdirSync(sharedTmp)
+  // Another local user created the old fixed folder name first, as a symlink to a folder they can read.
+  const attacker = path.join(dir, 'attacker')
+  mkdirSync(attacker)
+  symlinkSync(attacker, path.join(sharedTmp, open.CONTENTS_FOLDER), 'dir')
+  const previous = process.env.TMPDIR
+  process.env.TMPDIR = sharedTmp
+  try {
+    const first = await open.prepareContents(file, { flush: async () => {} })
+    const parent = path.dirname(first.directory)
+    assert.equal(path.dirname(parent), sharedTmp)
+    assert.match(path.basename(parent), /^FaNotes Inhalt-[A-Za-z0-9]{6}$/u)
+    if (posix) assert.equal(statSync(parent).mode & 0o777, 0o700)
+    assert.deepEqual(readdirSync(attacker), [], 'nothing went through the planted symlink')
+    assert.equal(readFileSync(path.join(first.directory, 'note.md'), 'utf8'), '# geheim\n')
+    // The same archive again replaces its extraction in the same private folder.
+    const second = await open.prepareContents(file, { flush: async () => {} })
+    assert.equal(second.directory, first.directory)
+  } finally {
+    if (previous === undefined) delete process.env.TMPDIR
+    else process.env.TMPDIR = previous
+  }
+})
+
 await test('extraction is zip-slip safe: a hostile archive is refused and nothing leaves the folder', async () => {
   const { dir } = fresh()
   const root2 = path.join(dir, 'tmp-root')
