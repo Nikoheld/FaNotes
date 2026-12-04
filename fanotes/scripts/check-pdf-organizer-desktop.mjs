@@ -49,7 +49,7 @@ try {
   assert.notEqual(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Seitennummer', 'Enter leaves the field')
   console.log('PASS Ctrl+G go to page')
 
-  await page.locator('button[aria-label="Seiten verwalten"]').click()
+  await page.locator('.pdf-note-toolbar button[aria-label="Weitere PDF-Aktionen"]').first().click(); await page.locator('.ftb-popover button[aria-label="Seiten verwalten"]').click()
   await page.waitForSelector('.pdf-organizer__tile')
   await sleep(800)
   const tiles = () => page.locator('.pdf-organizer__tile').count()
