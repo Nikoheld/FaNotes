@@ -890,7 +890,7 @@
       },
       "patch": {
         "operationId": "patchFilesFileIdUploadsUploadId",
-        "summary": "Append one chunk at the current offset.",
+        "summary": "Append one chunk (at most maxSingleRequestBytes) at the current offset. A chunk sent again with the same bytes is accepted once more.",
         "parameters": [
           {
             "$ref": "#/components/parameters/fileId"
@@ -906,6 +906,9 @@
           },
           {
             "$ref": "#/components/parameters/uploadOffset"
+          },
+          {
+            "$ref": "#/components/parameters/chunkSha256"
           }
         ],
         "responses": {
@@ -2152,6 +2155,15 @@
           "type": "string"
         }
       },
+      "chunkSha256": {
+        "name": "X-FaNotes-Chunk-Sha256",
+        "in": "header",
+        "required": false,
+        "description": "Optional hex SHA-256 of this chunk. A mismatch is refused with 400 (reason chunk-hash) and nothing is stored.",
+        "schema": {
+          "type": "string"
+        }
+      },
       "uploadOffset": {
         "name": "Upload-Offset",
         "in": "header",
@@ -2548,6 +2560,33 @@
           },
           "shareMaxFileBytes": {
             "type": "integer"
+          },
+          "maxSingleRequestBytes": {
+            "type": "integer",
+            "description": "No request body may be larger (the proxy in front refuses it). Bigger files use the chunked upload."
+          },
+          "chunkedUpload": {
+            "type": "object",
+            "properties": {
+              "minBytes": {
+                "type": "integer"
+              },
+              "chunkBytes": {
+                "type": "integer"
+              },
+              "maxChunkBytes": {
+                "type": "integer"
+              },
+              "maxBytes": {
+                "type": "integer"
+              },
+              "idleExpiryMs": {
+                "type": "integer"
+              },
+              "maxSessions": {
+                "type": "integer"
+              }
+            }
           }
         }
       },
@@ -2713,6 +2752,15 @@
           },
           "size": {
             "type": "integer"
+          },
+          "chunkBytes": {
+            "type": "integer"
+          },
+          "maxChunkBytes": {
+            "type": "integer"
+          },
+          "expiresAt": {
+            "type": "string"
           }
         }
       },

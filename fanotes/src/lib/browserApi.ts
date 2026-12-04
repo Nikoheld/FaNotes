@@ -26,7 +26,7 @@ import { parseSubjectBooks, type SubjectBookRecord } from './subjectBook'
 import { isPaperStyle } from './paperStyles'
 import { browserInitialFiles, browserStarterFolders, browserStarterSubjects } from './browserPreview'
 import { listBrowserLmStudioModels, transformWithBrowserLmStudio } from './lmStudioBrowser'
-import { askBrowserAi, listBrowserAiModels, transformWithBrowserAi } from './aiProviderBrowser'
+import { askBrowserAi, chatWithBrowserAi, listBrowserAiModels, transformWithBrowserAi } from './aiProviderBrowser'
 import { createBrowserAddonsApi } from './addons/browserAddonsApi'
 import { createBrowserSyncHost } from './sync/browserSyncHost'
 import { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from './spellingResources'
@@ -2079,6 +2079,9 @@ export function createBrowserApi(): FaNotesApi {
     aiListModels: listBrowserAiModels,
     aiTransform: transformWithBrowserAi,
     aiAsk: askBrowserAi,
+    aiChat: chatWithBrowserAi,
+    aiCancel: async () => undefined,
+    onAiStream: () => () => undefined,
     grokBuild: async () => { throw new Error('Grok Build verbindest du in der Desktop-App. Im Browser bleibt der API-Schlüssel.') },
     saveSettings: async (next) => {
       await ready

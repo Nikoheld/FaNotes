@@ -82,6 +82,8 @@ private const val BLOCK_MARKER_CHARS = "`~\$|<-\n"
  * sibling of the canvas, so a zoomed sheet cannot paint over it, and hiding
  * the bar does not resize the page under an active pen.
  */
+private const val AI_MENU_ID = 0x41490001
+
 class NotePageView(context: Context) : FrameLayout(context) {
     val ink = InkSurfaceView(context)
     private var previewReady = false
@@ -118,6 +120,41 @@ class NotePageView(context: Context) : FrameLayout(context) {
 
         init {
             constructed = true
+            customSelectionActionModeCallback = object : android.view.ActionMode.Callback {
+                override fun onCreateActionMode(mode: android.view.ActionMode, menu: android.view.Menu): Boolean {
+                    if (selectionEnd > selectionStart && !writing) {
+                        menu.add(0, AI_MENU_ID, 100, ch.fasrv.fanotes.desk.ChromeText.ui("AI")).setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+                    }
+                    return true
+                }
+                override fun onPrepareActionMode(mode: android.view.ActionMode, menu: android.view.Menu) = false
+                override fun onActionItemClicked(mode: android.view.ActionMode, item: android.view.MenuItem): Boolean {
+                    if (item.itemId != AI_MENU_ID) return false
+                    val from = selectionStart.coerceAtLeast(0)
+                    val to = selectionEnd.coerceAtLeast(from)
+                    val whole = text?.toString().orEmpty()
+                    mode.finish()
+                    onAiSelection(whole, from, to)
+                    return true
+                }
+                override fun onDestroyActionMode(mode: android.view.ActionMode) {}
+            }
+        }
+
+        /** Replaces the whole text in one history step (one undo) and keeps the caret near [cursor]. */
+        fun applyAiText(next: String, cursor: Int): Boolean {
+            if (writing) return false
+            val origin = text?.toString().orEmpty()
+            if (origin == next) return true
+            val before = selectionEnd.coerceAtLeast(0)
+            writing = true
+            setText(next)
+            setSelection(cursor.coerceIn(0, next.length))
+            writing = false
+            editBefore = next
+            rememberChange(origin, next, before)
+            onVisibleMarkdown(origin, next)
+            return true
         }
 
         fun captureCursor() {
@@ -957,6 +994,12 @@ class NotePageView(context: Context) : FrameLayout(context) {
     var onTextMode: (Boolean) -> Unit = {}
     var onDeleteSelection: () -> Unit = {}
     var onDuplicate: () -> Unit = {}
+    /** The user chose "AI" in the text selection menu: whole editor text, selection start and end. */
+    var onAiSelection: (String, Int, Int) -> Unit = { _, _, _ -> }
+    /** Current editor text and selection, for AI actions without a selection (whole note). */
+    fun editorState(): Triple<String, Int, Int> = Triple(editor.text?.toString().orEmpty(), editor.selectionStart.coerceAtLeast(0), editor.selectionEnd.coerceAtLeast(0))
+    fun applyAiText(next: String, cursor: Int): Boolean = editor.applyAiText(next, cursor)
+    fun undoEditor(): Boolean = editor.undoTyping()
     var onClear: () -> Unit = {}
     var onFinger: (Boolean) -> Unit = {}
     var onMath: () -> Unit = {}
