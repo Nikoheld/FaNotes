@@ -53,7 +53,7 @@ fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   settings: {
     uiLanguage: 'de',
     defaultFolder: 'Nicht mehr vorhanden',
-    autoCheckUpdates: false,
+    experimentalFanoteFormat: false, autoCheckUpdates: false,
     autoDownloadUpdates: false,
     reduceMotion: true,
   },

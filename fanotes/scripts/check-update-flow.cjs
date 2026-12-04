@@ -147,7 +147,7 @@ async function main() {
     await fsp.writeFile(target, oldContents, { mode: 0o755 })
     const events = []
     const options = {
-      autoCheckUpdates: false,
+      experimentalFanoteFormat: false, autoCheckUpdates: false,
       autoDownloadUpdates: false,
       installUpdatesOnQuit: true,
       updateChannel: 'stable',

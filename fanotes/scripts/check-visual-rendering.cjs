@@ -51,7 +51,7 @@ fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   vaultPath: vault,
   settings: {
     uiLanguage: 'de',
-    autoCheckUpdates: false,
+    experimentalFanoteFormat: false, autoCheckUpdates: false,
     autoDownloadUpdates: false,
     spellcheck: true,
     reduceMotion: true,

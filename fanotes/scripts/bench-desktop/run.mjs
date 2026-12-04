@@ -60,7 +60,7 @@ const waitForCalm = async () => {
 
 // ── Profiles ────────────────────────────────────────────────────────────────
 
-const settings = { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, spellcheck: false, lastOpenNotePath: LAST_NOTE }
+const settings = { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, spellcheck: false, lastOpenNotePath: LAST_NOTE }
 
 const createProfile = (name) => {
   const root = path.join(work, name)

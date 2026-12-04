@@ -62,7 +62,7 @@ async function once(index, reuse) {
   if (!reuse?.reuse) {
     for (const dir of [home, config, path.join(work, 'data'), path.join(work, 'cache'), path.join(work, 'runtime')]) fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     fs.cpSync(fixture, vault, { recursive: true, preserveTimestamps: true })
-    fs.writeFileSync(path.join(config, 'config.json'), JSON.stringify({ version: 3, vaultPath: vault, settings: { uiLanguage: args.lang || 'en', autoCheckUpdates: false, autoDownloadUpdates: false, lastOpenNotePath: LAST_NOTE }, onboarding: { version: 1, completed: true } }))
+    fs.writeFileSync(path.join(config, 'config.json'), JSON.stringify({ version: 3, vaultPath: vault, settings: { uiLanguage: args.lang || 'en', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, lastOpenNotePath: LAST_NOTE }, onboarding: { version: 1, completed: true } }))
   }
   const port = 20_000 + Math.floor(Math.random() * 20_000)
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(work, 'config'), XDG_DATA_HOME: path.join(work, 'data'), XDG_CACHE_HOME: path.join(work, 'cache'), XDG_RUNTIME_DIR: path.join(work, 'runtime'), NO_AT_BRIDGE: '1' }
