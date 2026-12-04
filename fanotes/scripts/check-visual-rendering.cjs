@@ -479,7 +479,9 @@ void (async () => {
     }
     await capture(cdp, 'pen-layer')
 
-    await cdp.evaluate(`[...document.querySelectorAll('.lw-draw-toolbar button')].find((button) => button.title?.startsWith('Zeichenstudio mit Pinseln'))?.click()`)
+    await cdp.evaluate(`[...document.querySelectorAll('.lw-draw-toolbar button')].find((button) => button.title?.startsWith('Marker:'))?.click()`)
+    await waitFor(cdp, `Boolean(document.querySelector('.lw-art-studio-button'))`, 'Die Marker-Leiste')
+    await cdp.evaluate(`document.querySelector('.lw-art-studio-button')?.click()`)
     await waitFor(cdp, `Boolean(document.querySelector('.lw-drawing-board.is-art-mode') && document.querySelector('.lw-art-studio'))`, 'Das Zeichenstudio')
     const artStudio = await cdp.evaluate(`(() => {
       const panel = document.querySelector('.lw-art-studio').getBoundingClientRect()
@@ -563,7 +565,7 @@ void (async () => {
     if (savedArt.purpose !== 'art' || savedArt.brush !== 'spray' || savedArt.colorEffect !== 'aurora' || savedArt.opacity !== 1 || !Number.isSafeInteger(savedArt.textureSeed) || savedArt.transcript) {
       throw new Error(`Der Kunststrich wurde nicht stabil und getrennt von der Handschrifterkennung gespeichert: ${JSON.stringify(savedArt)}`)
     }
-    await cdp.evaluate(`document.querySelector('.lw-art-studio-trigger')?.click()`)
+    await cdp.evaluate(`document.querySelector('.lw-art-studio-button')?.click()`)
     await waitFor(cdp, `Boolean(document.querySelector('.lw-art-studio'))`, 'Das erneute Öffnen des Zeichenstudios')
     await cdp.evaluate(`document.querySelector('.lw-art-studio-tabs > button[aria-controls="lw-art-symbols-panel"]')?.click()`)
     await waitFor(cdp, `document.querySelectorAll('.lw-art-symbols > button').length === 25 && document.querySelectorAll('.lw-art-symbol-categories > button').length === 4 && document.querySelectorAll('.lw-art-studio-body > [role="tabpanel"]').length === 1`, 'Den übersichtlichen Piktogrammbereich')
@@ -603,7 +605,7 @@ void (async () => {
     if (savedSymbol.purpose !== 'art' || savedSymbol.symbolId !== 'star' || savedSymbol.symbolRotation !== 35 || savedSymbol.baseWidth !== 72 || savedSymbol.points !== 1 || savedSymbol.transcript) {
       throw new Error(`Das Piktogramm wurde nicht korrekt platziert oder gespeichert: ${JSON.stringify(savedSymbol)}`)
     }
-    await cdp.evaluate(`document.querySelector('.lw-art-studio-trigger')?.click()`)
+    await cdp.evaluate(`document.querySelector('.lw-art-studio-button')?.click()`)
     await waitFor(cdp, `Boolean(document.querySelector('.lw-art-studio'))`, 'Das erneute Öffnen der Piktogrammbibliothek')
     await capture(cdp, 'drawing-studio')
     await cdp.evaluate(`[...document.querySelectorAll('.lw-draw-toolbar button')].find((button) => button.title?.startsWith('Handschrift schreiben'))?.click()`)
