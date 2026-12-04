@@ -2,7 +2,7 @@ import type { AiAskPayload, AiAskResult, AiConnection, AiModel, AiProviderId, Ai
 import { isPdfImportantAction, PDF_IMPORTANT_SYSTEM } from './pdfImportantMarks'
 import { listBrowserLmStudioModels, transformWithBrowserLmStudio } from './lmStudioBrowser'
 import { isLocalAiHostname } from '../../electron/localAiHost.mjs'
-import { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, buildAskPrompt, cleanAskAnswer, validateAskRequest } from '../../electron/aiAsk.mjs'
+import { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, askContextBudget, buildAskPrompt, cleanAskAnswer, validateAskRequest } from '../../electron/aiAsk.mjs'
 
 type JsonObject = Record<string, unknown>
 type TransformPayload = {
@@ -179,7 +179,7 @@ export const askBrowserAi = async (payload: AiAskPayload): Promise<AiAskResult> 
   const { connection } = payload
   rejectGrokBuildInBrowser(connection)
   if (!connection.model.trim()) throw new Error('Wähle zuerst ein AI-Modell.')
-  const request = validateAskRequest(payload)
+  const request = validateAskRequest(payload, { contextChars: askContextBudget(connection.provider) })
   const prompt = buildAskPrompt(request)
   const { image } = request
   const done = (answer: unknown): AiAskResult => ({ answer: cleanAskAnswer(answer), provider: connection.provider, model: connection.model })

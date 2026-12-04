@@ -666,6 +666,9 @@ try {
   assert.match(ada.documentText(), new RegExp(adaSentence, 'u'))
   assert.match(ada.documentText(), new RegExp(beaSentence, 'u'))
   assert.match(bea.documentText(), new RegExp(beaSentence, 'u'))
+  // Presence is per note: an edit says which note it came from, and another note of the share lists nobody from it.
+  assert.ok(ada.peopleEditing('Blatt.md').includes('Bea Beispiel'), `editingInNote ${ada.peopleEditing('Blatt.md').join('|')}`)
+  assert.equal(ada.peopleEditing('Anderes.md').includes('Bea Beispiel'), false, `editingElsewhere ${ada.peopleEditing('Anderes.md').join('|')}`)
   await bea.leave()
   await ada.pull()
   assert.equal(ada.peopleEditing().includes('Bea Beispiel'), false)

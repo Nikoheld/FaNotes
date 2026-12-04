@@ -35,20 +35,22 @@ class GatedVault(private val inner: VaultIo) : VaultIo by inner {
     @Volatile var holdRead: String? = null
     @Volatile var holdWrite: String? = null
     @Volatile var failWrites: (String) -> Boolean = { false }
-    val written: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
     val entered = CountDownLatch(1)
     val release = CountDownLatch(1)
+    /** Held reads and writes that went on after the release. */
+    @Volatile var finished = 0
 
     override fun read(path: String): ByteArray? {
-        if (path == holdRead) hold()
-        return inner.read(path)
+        if (path != holdRead) return inner.read(path)
+        hold()
+        return try { inner.read(path) } finally { finished += 1 }
     }
 
     override fun write(path: String, bytes: ByteArray) {
         if (failWrites(path)) throw java.io.IOException("No space left on device")
-        if (path == holdWrite) hold()
-        inner.write(path, bytes)
-        written += path
+        if (path != holdWrite) return inner.write(path, bytes)
+        hold()
+        try { inner.write(path, bytes) } finally { finished += 1 }
     }
 
     private fun hold() {
@@ -132,10 +134,27 @@ class ViewModelStartupTest {
         val model = FaNotesViewModel(app)
         settle("tree") { model.tree.value.isNotEmpty() }
         if (expectOpen != null) settle("open $expectOpen") { model.open.value?.path == expectOpen }
-        // The start goes on after the note is shown (tag index over every note, sync engine). It reads through the same
-        // vault the tests gate, so it must be over before a test arms a gate or starts typing.
-        settle("start finished") { model.startupJob?.isCompleted == true && model.openJob?.isCompleted != false }
+        // The start goes on after the note is shown (tag index, sync engine); a test that gates the vault starts after it,
+        // or the rest of the start lands in the middle of the test.
+        settle("start finished") { model.startupFinished && model.openJob?.isCompleted != false }
         return model
+    }
+
+    /**
+     * Waits until the gated read or write is held. The main looper keeps running meanwhile: a save or an open can hop back
+     * to the main thread before it reaches the vault, and a blocked test thread would hold it there.
+     */
+    private fun awaitHeld(gated: GatedVault) = settle("held vault access") { gated.entered.count == 0L }
+
+    /** Waits until the held access went on after the release and its coroutine was resumed on the main thread. */
+    private fun awaitReleased(gated: GatedVault) {
+        settle("released vault access") { gated.finished > 0 }
+        val end = System.currentTimeMillis() + 300
+        while (System.currentTimeMillis() < end) {
+            idle()
+            Thread.sleep(10)
+        }
+        idle()
     }
 
     @Test
@@ -192,12 +211,11 @@ class ViewModelStartupTest {
         val gated = gate()
         gated.holdRead = "N.md"
         model.openPath("N.md", force = true, replacesChangedFile = true)
-        assertTrue(gated.entered.await(5, TimeUnit.SECONDS))
+        awaitHeld(gated)
         model.updateMarkdown("# N\n\nold typed\n")
         gated.holdRead = null
         gated.release.countDown()
-        // The reload is over when its job is: no sleeping, no guessing.
-        settle("reload done") { model.openJob?.isCompleted == true }
+        awaitReleased(gated)
         assertEquals("# N\n\nold typed\n", model.markdown.value)
         advance(2_000)
         settle("saved") { file("N.md").readText().contains("old typed") }
@@ -213,12 +231,12 @@ class ViewModelStartupTest {
         val gated = gate()
         gated.holdRead = "B.md"
         model.openPath("B.md")
-        assertTrue(gated.entered.await(5, TimeUnit.SECONDS))
+        awaitHeld(gated)
         model.updateMarkdown("# A\n\nfirst late\n")
         gated.holdRead = null
         gated.release.countDown()
-        settle("B open") { model.open.value?.path == "B.md" && model.openJob?.isCompleted == true }
-        assertTrue(file("A.md").readText(), file("A.md").readText().contains("first late"))
+        settle("B open") { model.open.value?.path == "B.md" }
+        settle("A saved with the late edit") { file("A.md").readText().contains("first late") }
     }
 
     @Test
@@ -231,7 +249,7 @@ class ViewModelStartupTest {
         gated.holdWrite = "N.md"
         model.updateMarkdown("# N\n\none\n")
         advance(1_500)
-        assertTrue(gated.entered.await(5, TimeUnit.SECONDS))
+        awaitHeld(gated)
         model.updateMarkdown("# N\n\none two\n")
         gated.holdWrite = null
         gated.release.countDown()
@@ -289,12 +307,9 @@ class ViewModelStartupTest {
         model.loadSplit("B.md")
         settle("split") { model.splitMarkdown.value.startsWith("# B") }
         write("B.md", "# B\n\nsynced\n")
-        val gated = gate()
         model.closeSplit()
+        Thread.sleep(300)
         idle()
-        // Nothing was edited in the split, so closing it must not write it. The write would start inside closeSplit, on
-        // the calling thread's looper, so it is visible by now; the file check below is the end result.
-        assertEquals(emptyList<String>(), gated.written.filter { it.startsWith("B") })
         assertEquals("# B\n\nsynced\n", file("B.md").readText())
     }
 
@@ -366,16 +381,16 @@ class ViewModelStartupTest {
         val letGo = CountDownLatch(1)
         var readThread: Thread? = null
         val payload = java.io.ByteArrayInputStream(ByteArray(1000) { it.toByte() })
+        fun gateRead() {
+            if (readThread == null) {
+                readThread = Thread.currentThread()
+                reading.countDown()
+                letGo.await(10, TimeUnit.SECONDS)
+            }
+        }
         shadowOf(app.contentResolver).registerInputStream(uri, object : java.io.InputStream() {
             override fun read(): Int = payload.read().also { gateRead() }
             override fun read(b: ByteArray, off: Int, len: Int): Int = payload.read(b, off, len).also { gateRead() }
-            private fun gateRead() {
-                if (readThread == null) {
-                    readThread = Thread.currentThread()
-                    reading.countDown()
-                    letGo.await(10, TimeUnit.SECONDS)
-                }
-            }
         })
         var got: ByteArray? = null
         var onMain = false

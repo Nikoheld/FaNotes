@@ -333,17 +333,20 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var saveJob: Job? = null
     /** The save-failure toast currently owed to the user; cleared when a retry writes the note. */
     private var saveErrorNotice: String? = null
+    /** The start (tree, restored note, tag index, sync engine) has run through; tests wait for it. */
+    @Volatile
+    @androidx.annotation.VisibleForTesting
+    internal var startupFinished = false
+        private set
+    /** The latest [openPath]; tests wait for it instead of sleeping. */
+    @Volatile
+    @androidx.annotation.VisibleForTesting
+    internal var openJob: Job? = null
     private var editRevision = 0
     private var dirty = false
     private val saveMutex = Mutex()
     private val worksheetBoxMutex = Mutex()
     @Volatile private var worksheetBoxGeneration = 0
-
-    /** The start (tree, restored note, tag index, sync engine); tests wait for it so no start work races their setup. */
-    @Volatile internal var startupJob: Job? = null
-
-    /** The latest [openPath]; tests wait for it instead of sleeping. */
-    @Volatile internal var openJob: Job? = null
 
     init {
         val pen = ch.fasrv.fanotes.desk.penSettings(graph.readDesk())
@@ -362,7 +365,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
         // Dispatched (not Main.immediate): this start must not run inside the constructor. A fast vault read would let it
         // reach properties declared further down while they are still null (folderColors, newPaths, the split state).
-        startupJob = viewModelScope.launch(Dispatchers.Main) {
+        viewModelScope.launch(Dispatchers.Main) {
             // The chosen folder lost its permission: say so instead of silently showing the tablet's vault (B-17).
             if (graph.vaultPermissionLost) message.value = VAULT_PERMISSION_LOST_NOTICE
             loadTree()
@@ -388,7 +391,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             if (!restoreWorkspace()) openRestoredNote()
             refreshTagIndex()
             graph.engine.start()
-        }
+        }.invokeOnCompletion { startupFinished = true }
         viewModelScope.launch {
             // Only a changed note or a changed set of picture sources reloads the pictures: typing text decodes nothing (A-29).
             combine(open, markdown) { note, text -> note to paperImageSourceKey(text) }

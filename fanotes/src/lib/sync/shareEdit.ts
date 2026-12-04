@@ -141,6 +141,22 @@ export const editorNames = (value: unknown): string[] => {
   return names
 }
 
+/** The server's present list: names, each with the share path of the note the person is in ('' = unknown, older client). */
+export const presentPeople = (value: unknown): Array<{ name: string; path: string }> => {
+  if (!Array.isArray(value)) return []
+  const people: Array<{ name: string; path: string }> = []
+  for (const entry of value) {
+    const [name] = editorNames([entry])
+    if (!name) continue
+    const rawPath = entry && typeof entry === 'object' ? (entry as { path?: unknown }).path : undefined
+    const path = typeof rawPath === 'string' ? rawPath.slice(0, 1024) : ''
+    if (people.some((person) => person.name === name && person.path === path)) continue
+    people.push({ name, path })
+    if (people.length >= 80) break
+  }
+  return people
+}
+
 const postShare = (id: string, action: string, body: unknown, origin: string, token = ''): ShareHttpRequestLike => ({
   method: 'POST',
   url: `${shareApiUrl(id, origin)}/${action}`,
@@ -223,7 +239,8 @@ export type ShareEditClient = {
   noteInk: (sharePath: string) => ShareInk | undefined
   noteFields: (sharePath: string) => ShareTextField[]
   hasNote: (sharePath: string) => boolean
-  peopleEditing: () => string[]
+  /** People in the share right now; with a note path only those in that note (and older clients that send no path). */
+  peopleEditing: (sharePath?: string) => string[]
   peopleWhoCanEdit: () => string[]
   prepareLocalEdit: (sharePath: string, patch: ShareEditPatch) => ShareNoteSnapshot
   editNote: (sharePath: string, patch: ShareEditPatch) => Promise<void>
@@ -449,7 +466,7 @@ export async function openShareEditor(input: {
   let remoteRevision = basisRevision
   let version = 0
   let editors = editorNames(readJson(joined.body)?.editors)
-  let present: string[] = []
+  let present: Array<{ name: string; path: string }> = []
   let left = false
   let editChain: Promise<unknown> = Promise.resolve()
   const vaultPaths = input.vaultPaths ?? {}
@@ -464,9 +481,7 @@ export async function openShareEditor(input: {
     }
     if (Number.isInteger(body.revision)) remoteRevision = body.revision as number
     if (body.editors) editors = editorNames(body.editors)
-    if (Array.isArray(body.present)) present = editorNames(body.present.map((item) => (
-      item && typeof item === 'object' ? (item as { name?: string }).name ?? '' : item
-    )))
+    if (Array.isArray(body.present)) present = presentPeople(body.present)
   }
 
   const syncBasisRevision = () => {
@@ -515,6 +530,7 @@ export async function openShareEditor(input: {
       baseRevision: basisRevision,
       baseNotes: baseSnapshot,
       notes: merged,
+      path: sharePath,
       ...(token ? { liveText: true } : {}),
     }, input.origin, token))
     if (response.status < 200 || response.status >= 300) {
@@ -583,7 +599,10 @@ export async function openShareEditor(input: {
     adoptRemote(body, true)
   }
 
-  await input.port.exchange(postShare(input.share.id, 'presence', { clientId, name, present: true }, input.origin, token))
+  // A session opened for one note says which one, so the others in the share only list it there.
+  const openedPaths = [...new Set(Object.values(vaultPaths).filter(Boolean))]
+  const presencePath = openedPaths.length === 1 ? { path: openedPaths[0] } : {}
+  await input.port.exchange(postShare(input.share.id, 'presence', { clientId, name, present: true, ...presencePath }, input.origin, token))
   await pull()
 
   return {
@@ -595,7 +614,15 @@ export async function openShareEditor(input: {
     noteInk: (sharePath: string) => shown(sharePath)?.ink,
     noteFields: (sharePath: string) => (shown(sharePath)?.textFields ?? []).map((field) => ({ ...field })),
     hasNote: (sharePath: string) => basis.some((note) => note.path === sharePath) || remote.some((note) => note.path === sharePath),
-    peopleEditing: () => present.filter((person) => !left || person !== name),
+    peopleEditing: (sharePath?: string) => {
+      const names: string[] = []
+      for (const person of present) {
+        if (left && person.name === name) continue
+        if (sharePath && person.path && person.path !== sharePath) continue
+        if (!names.includes(person.name)) names.push(person.name)
+      }
+      return names
+    },
     peopleWhoCanEdit: () => editors.slice(),
     prepareLocalEdit,
     editNote,
@@ -604,7 +631,7 @@ export async function openShareEditor(input: {
     pull,
     leave: async () => {
       left = true
-      present = present.filter((person) => person !== name)
+      present = present.filter((person) => person.name !== name)
       await input.port.exchange(postShare(input.share.id, 'presence', { clientId, name, present: false }, input.origin, token))
     },
     sharePathFor: (path: string) => {
