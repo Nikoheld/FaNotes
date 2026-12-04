@@ -93,8 +93,9 @@ const place = (anchor: Anchor, width: number, height: number) => {
   const margin = 10
   const left = Math.max(margin, Math.min(window.innerWidth - width - margin, anchor.left))
   const below = anchor.bottom + 8
-  const top = below + height + margin <= window.innerHeight ? below : Math.max(margin, anchor.top - height - 8)
-  return { left, top }
+  const top = below + height + margin <= window.innerHeight ? below : anchor.top - height - 8
+  // The anchor can be scrolled out of view (a long note); the box must still open inside the window.
+  return { left, top: Math.max(margin, Math.min(window.innerHeight - height - margin, top)) }
 }
 
 /** One editor transaction from "before" to "after": the unchanged head and tail stay out of the change. */
@@ -168,7 +169,10 @@ export function AiActions({
     const props = propsRef.current
     const fallback: Anchor = (() => {
       const host = document.querySelector('.cm-editor, .pdf-note-text-layer, .textLayer, .markdown-preview')?.getBoundingClientRect()
-      return host ? { left: host.left + 48, top: host.top + 64, bottom: host.top + 84 } : { left: 80, top: 120, bottom: 140 }
+      if (!host) return { left: 80, top: 120, bottom: 140 }
+      // A note's editor grows with its text and the paper scrolls: use the top of its visible part.
+      const top = Math.max(host.top, 40)
+      return { left: host.left + 48, top: top + 64, bottom: top + 84 }
     })()
     const selection = window.getSelection()
     const domRange = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null
