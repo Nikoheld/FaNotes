@@ -3636,9 +3636,14 @@ private fun EditorMoreMenu(
         }
         MoreAction("GlyphenWerk öffnen") { model.performDesktopCommand("glyphenwerk") }
     }
-    // Rarely needed, so it lives here and not in the pen bar.
-    if (noteKind != NoteKind.PDF) MoreGroup("Werkzeuge") {
-        MoreAction("Mittelpunkt") { model.runPageTool("midpoint") }
+    // Rarely needed, so these live here and not in the pen bar; a tool that is on shows in the bar until it is turned off.
+    MoreGroup("Werkzeuge") {
+        MoreAction("Laser") { model.runPageTool("laser") }
+        MoreAction("Zirkel") { model.runPageTool("compass") }
+        MoreAction("Figuren") { model.runPageTool("figures") }
+        MoreAction("Graph") { model.runPageTool("graph") }
+        if (noteKind != NoteKind.PDF) MoreAction("Mittelpunkt") { model.runPageTool("midpoint") }
+        MoreAction("Nur Stift") { model.runPageTool("pen-only") }
     }
     if (DESKTOP_ONLY_TOOLS) MoreGroup("Importieren") {
         MoreAction("Microsoft OneNote importieren") { model.performDesktopCommand("onenote-import") }
