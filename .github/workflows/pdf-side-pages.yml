@@ -20,6 +20,8 @@ on:
       - 'fanotes/electron/famd*.cjs'
       - 'fanotes/electron/famd*.mjs'
       - 'fanotes/scripts/check-pdf-side-pages.mjs'
+      - 'fanotes/electron/fanote-*.cjs'
+      - 'fanotes/scripts/lib/fanote-fixture.mjs'
       - 'fanotes/scripts/check-famd*.cjs'
       - 'android/core/src/**/famd/**'
       - '.github/workflows/pdf-side-pages.yml'
@@ -60,6 +62,11 @@ jobs:
           npm install --no-save --no-audit --no-fund playwright-core@1.65.0
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - run: npm run check:pdf-side-pages
+      # Blatt.pdf as a .fanote archive: companion and side pages are entries of it.
+      - name: PDF side pages (archive vault)
+        run: npm run check:pdf-side-pages
+        env:
+          FANOTES_E2E_ARCHIVES: '1'
 
   android:
     runs-on: ubuntu-24.04

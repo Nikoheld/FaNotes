@@ -3,7 +3,8 @@
 import { exportNotePdf, noteExportBaseName } from '../simpleLatex'
 import { collectImageSources, parseNoteMarkdown } from './ast'
 import { noteToDocx } from './docx'
-import { printSettings, renderNoteHtml } from './html'
+import { printSettings } from './html'
+import { renderNoteHtmlOffThread } from './htmlOffThread'
 import { noteToLatex } from './latex'
 import { prepareNoteMarkdown, resolveNoteImages } from './prepare'
 import type { NoteExportInput, NoteExportOptions } from './types'
@@ -33,7 +34,8 @@ async function exportPdf(input: NoteExportInput, options: NoteExportOptions): Pr
     // Browser and Android builds have no print window: the plain-text PDF is the fallback.
     return exportNotePdf(prepareNoteMarkdown(input.markdown), input.title)
   }
-  const { html } = await renderNoteHtml(input, options)
+  // Parsed and rendered in a worker: a long note no longer freezes the window (previews of the .fanote conversion).
+  const { html } = await renderNoteHtmlOffThread(input, options)
   abortIfNeeded(input.signal)
   const settings = printSettings(options)
   const id = `export-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`

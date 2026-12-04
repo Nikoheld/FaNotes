@@ -860,7 +860,7 @@ class FanoteSessions {
     // A legacy-named directory (recovered with a conflict copy) is not the one replaced: its content is kept in the
     // conflict copy, so it goes now instead of conflicting again at the next start.
     if (previousDirectory !== session.directory) await this.discardDirectory(previousDirectory).catch(() => {})
-    this.onReloaded({ archivePath: session.archivePath, contentHash: current.archive.manifest.contentHash })
+    this.onReloaded({ archivePath: session.archivePath, contentHash: current.archive.manifest.contentHash, kind: session.manifest.kind, legacyExtension: session.manifest.legacyExtension, entries: Object.keys(session.baseEntries) })
   }
 
   /**
@@ -901,6 +901,13 @@ class FanoteSessions {
       }
       return { action: 'reloaded' }
     })
+  }
+
+  /** True when the archive on disk is not the file this copy last read or wrote (size, time or inode differ). */
+  async archiveMoved(session) {
+    if (!session.archiveIdentity) return false
+    const info = await fsp.lstat(session.archivePath).catch(() => null)
+    return !info || store.fileIdentity(info) !== session.archiveIdentity
   }
 
   async dropLocked(session) {
@@ -991,6 +998,13 @@ class FanoteSessions {
       let clean = 0
       for (const session of this.list().sort((a, b) => b.lastAccessAt - a.lastAccessAt)) {
         try {
+          // The vault watcher can miss an archive written by sync or another program (its event folded into a tree
+          // the window had just fetched, a network drive without events). One lstat per open copy finds it anyway:
+          // a clean copy reloads instead of serving the old content, a dirty one merges at its pack.
+          if (await this.archiveMoved(session)) {
+            const { action } = await this.archiveChanged(session.archivePath)
+            if (action === 'closed' || action === 'reloaded') continue
+          }
           await this.refreshDirty(session)
           if (session.dirty || session.needsRewrite) {
             const idle = session.large ? this.timings.idleLargeMs : this.timings.idleMs

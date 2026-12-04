@@ -83,6 +83,7 @@
     "check:share-pdf-pages": "node scripts/check-share-pdf-pages.mjs",
     "check:share-poll-cost": "node scripts/check-share-poll-cost.mjs",
     "check:no-periodic-stalls": "node scripts/check-no-periodic-stalls.mjs",
+    "check:note-html-worker": "node scripts/check-note-html-worker.mjs",
     "check:desktop-memory": "node scripts/check-desktop-memory.mjs",
     "check:note-open-cost": "node scripts/check-note-open-cost.mjs",
     "check:pdf-side-pages": "node scripts/check-pdf-side-pages.mjs",

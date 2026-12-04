@@ -44,6 +44,8 @@ on:
       - 'fanotes/src/lib/noteTextCaret.ts'
       - 'fanotes/src/lib/noteTextFieldFormat.ts'
       - 'fanotes/scripts/check-famd-open-stable.mjs'
+      - 'fanotes/electron/fanote-*.cjs'
+      - 'fanotes/scripts/lib/fanote-fixture.mjs'
       - 'fanotes/scripts/check-ink-open-flicker.mjs'
       - 'fanotes/scripts/check-ink-grow-electron.mjs'
       - 'fanotes/scripts/check-text-field-position.mjs'
@@ -87,6 +89,11 @@ jobs:
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: Every frame of a note opening
         run: npm run check:famd-open-stable
+      # The same notes as .fanote archives (the vault after the first start with the format on).
+      - name: Every frame of a note opening (archive vault)
+        run: npm run check:famd-open-stable
+        env:
+          FANOTES_E2E_ARCHIVES: '1'
       - name: Handwriting complete from the first frame of every open
         run: npm run check:ink-open-flicker
       - name: Text boxes never select text and stay put

@@ -2437,7 +2437,14 @@ async function fanoteArchiveReloaded(event) {
   if (!currentVaultPath || event?.root !== currentVaultPath || !mainWindow || mainWindow.isDestroyed()) return
   const archiveRelative = toRelativePosix(currentVaultPath, event.archivePath)
   const logical = await fanoteLogicalPathOf(currentVaultPath, archiveRelative).catch(() => null)
-  if (logical) mainWindow.webContents.send(IPC.vaultChanged, { added: [], removed: [], changed: [logical] })
+  if (!logical) return
+  // The note and the files it stands for as a legacy note (its .famd companion): an open
+  // PDF reloads its boxes and ink as it does when a legacy companion changes on disk.
+  const legacy = typeof event.kind === 'string' && Array.isArray(event.entries)
+    ? fanoteLayout.legacyPathsForArchive(archiveRelative, event.kind, event.entries, event.legacyExtension).map((mapped) => mapped.legacyPath)
+    : []
+  const changed = [...new Set([logical, ...legacy.filter((relative) => typeof relative === 'string' && !vaultWatch.isIgnoredWatchPath(relative))])]
+  mainWindow.webContents.send(IPC.vaultChanged, { added: [], removed: [], changed })
 }
 
 /** Resolves a vault path to an existing archive file without mounting (used by the mount itself). */
@@ -5586,6 +5593,9 @@ function registerIpcHandlers() {
     ensureVaultWatch(root)
     // What the renderer shows is the watcher's baseline: a later change back to the earlier state is then a change.
     if (vaultWatcherRoot === root) vaultWatcher?.adopt(entries)
+    // A change adopted here never reaches the watcher's diff: an open archive copy checks its file now (one lstat
+    // each) and reloads if sync or another program replaced it.
+    if (fanoteVaultInstance) void fanoteVaultInstance.checkArchives(root).catch(() => {})
     return entries
   })
 

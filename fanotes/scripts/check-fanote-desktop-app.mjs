@@ -56,6 +56,7 @@ try {
   const ende = await writeArchive('Zuletzt/Ende.fanote', 'markdown', { 'note.md': text('# Ende\n\nalt\n') })
   const blatt = await writeArchive('Mathe/Blatt.fanote', 'pdf', { 'document.pdf': new Uint8Array(makePdf(['[0 0 595 842]'], 'Blatt')) })
   fs.writeFileSync(path.join(profile.vault, 'Alt.md'), '# Alt\n\nlegacy\n')
+  const skizze = await writeArchive('Kurs/Skizze.fanote', 'famd', { 'note.famd': text('# Skizze\n\nErste Zeile\n') })
   const story = await writeArchive('Geschichte.fanote', 'story', { 'story.json': text('{"title":"Geschichte"}\n'), 'scenes/abc123.json': text('{"text":"Es war einmal."}\n') })
 
   await relaunch()
@@ -131,6 +132,58 @@ try {
   await writeArchive('Mathe/Vektoren.fanote', 'markdown', { 'note.md': text('# Vektoren\n\nvon aussen\n') })
   const reloaded = await until(async () => ((await page.evaluate(() => window.fanotes.readFile('Mathe/Vektoren.md'))).includes('von aussen') ? true : null), 'reload', 15_000, 250).catch(() => false)
   ok('an archive changed on disk reloads the working copy', reloaded)
+
+  // ---- the core flow on an archive in the UI: open from the tree, type, draw, rename, trash (release review) ----
+  {
+    const { parseFamd } = require(path.join(root, 'electron', 'famd.cjs'))
+    const strokesOf = (payload) => {
+      const ink = typeof payload?.ink === 'string' ? JSON.parse(payload.ink) : payload?.ink
+      return ink?.strokes?.length ?? 0
+    }
+    const folder = page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Kurs' }).first()
+    const row = page.locator('.file-tree__row', { hasText: 'Skizze' }).first()
+    for (let attempt = 0; attempt < 3 && !(await row.isVisible().catch(() => false)); attempt += 1) {
+      await folder.click().catch(() => {})
+      await row.waitFor({ state: 'visible', timeout: 4000 }).catch(() => {})
+    }
+    await row.click()
+    const editor = page.locator('.cm-content', { hasText: 'Erste Zeile' }).first()
+    const opened = await editor.waitFor({ timeout: 30_000 }).then(() => true, () => false)
+    ok('a handwriting archive opens from the tree', opened)
+    await editor.click()
+    await page.keyboard.press('Control+End')
+    await page.keyboard.type(' im Archiv getippt', { delay: 15 })
+    await page.locator('button[aria-label="Stift"]').first().click().catch(() => {})
+    const penOn = await page.waitForSelector('.lw-drawing-board.is-input-active', { timeout: 20_000 }).then(() => true, () => false)
+    const board = await page.locator('.lw-drawing-board canvas, .paper-view canvas').first().boundingBox().catch(() => null)
+    if (penOn && board) {
+      for (const offset of [0, 60]) {
+        await page.mouse.move(board.x + 120, board.y + 160 + offset)
+        await page.mouse.down()
+        for (let step = 1; step <= 20; step += 1) await page.mouse.move(board.x + 120 + step * 9, board.y + 160 + offset + Math.sin(step / 2) * 12)
+        await page.mouse.up()
+        await sleep(300)
+      }
+    }
+    ok('the pen draws on the archive note', penOn && Boolean(board))
+    await page.locator('button[aria-label="Tastatur"], button[aria-label="Zur Tastatur wechseln"]').first().click().catch(() => {})
+    const saved = await until(async () => {
+      const note = await archiveNote(skizze, 'note.famd')
+      const parsed = note.text ? parseFamd(note.text) : null
+      return parsed && parsed.markdown.includes('im Archiv getippt') && strokesOf(parsed.payload) >= 2 ? parsed : null
+    }, 'typed text and ink packed into the archive', 30_000, 500).catch(() => null)
+    ok('typed text and both strokes are packed into the archive', Boolean(saved), describeApp(app))
+    ok('no legacy Skizze.famd was written', !fs.existsSync(path.join(profile.vault, 'Kurs', 'Skizze.famd')))
+    const renamedSkizze = await page.evaluate(() => window.fanotes.renameEntry('Kurs/Skizze.famd', 'Entwurf.famd').catch((error) => ({ error: String(error?.message || error) })))
+    const entwurf = path.join(profile.vault, 'Kurs', 'Entwurf.fanote')
+    ok('rename of the open archive note moves the archive with its ink', fs.existsSync(entwurf) && !fs.existsSync(skizze) && strokesOf(parseFamd((await archiveNote(entwurf, 'note.famd')).text ?? '').payload) >= 2, JSON.stringify(renamedSkizze))
+    const listed = await until(async () => ((await page.evaluate(() => window.fanotes.getTree())).some(function walk(entry) { return entry.relativePath === 'Kurs/Entwurf.famd' || (entry.children ?? []).some(walk) }) ? true : null), 'renamed in tree', 10_000, 250).catch(() => false)
+    ok('the tree lists the renamed archive under its logical name', listed)
+    const trashed = await page.evaluate(() => window.fanotes.trashEntry('Kurs/Entwurf.famd').then(() => 'ok', (error) => String(error?.message || error)))
+    ok('trash removes the archive from the vault', trashed === 'ok' && !fs.existsSync(entwurf) && !fs.existsSync(path.join(profile.vault, 'Kurs', 'Entwurf.famd')), trashed)
+    const gone = await until(async () => (!(await page.evaluate(() => window.fanotes.getTree())).some(function walk(entry) { return /Entwurf|Skizze/u.test(entry.relativePath) || (entry.children ?? []).some(walk) }) ? true : null), 'trashed gone from tree', 10_000, 250).catch(() => false)
+    ok('the trashed archive is gone from the tree', gone)
+  }
 
   // ---- quit packs ------------------------------------------------------------------------------------------------
   // A note no tab has open: a write behind an open tab's back is overwritten by the tab at quit (legacy notes too).

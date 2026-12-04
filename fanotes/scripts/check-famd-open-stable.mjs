@@ -31,6 +31,7 @@ import { fileURLToPath } from 'node:url'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
+const { fanoteSetting, prepareFixtureVault, readNoteText } = await import('./lib/fanote-fixture.mjs')
 
 const executable = path.join(root, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron')
 const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
@@ -86,9 +87,11 @@ for (const [name, note] of Object.entries(notes)) {
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false },
+  settings: { uiLanguage: 'de', experimentalFanoteFormat: fanoteSetting, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
+// FANOTES_E2E_ARCHIVES=1: the same notes as .fanote archives (the vault after the first start with the format on).
+await prepareFixtureVault(vault, 'famd open stable')
 
 const port = 19_300 + Math.floor(Math.random() * 600)
 const child = spawn(xvfb, ['-a', '-s', '-screen 0 1440x900x24', executable, root, `--remote-debugging-port=${port}`, '--no-sandbox'], {
@@ -240,7 +243,7 @@ try {
   await sleep(2500)
   // Opening is not an edit: no stored text box moved.
   for (const name of Object.keys(notes)) {
-    const stored = parseFamd(fs.readFileSync(path.join(vault, `${name}.famd`), 'utf8')).payload?.textFields ?? []
+    const stored = parseFamd(await readNoteText(vault, `${name}.famd`) ?? '').payload?.textFields ?? []
     boxes(name).forEach((expected, index) => {
       const field = stored[index]
       assert.ok(field && Math.abs(field.x - expected.x) < 1e-6 && Math.abs(field.y - expected.y) < 1e-6 && Math.abs(field.width - expected.width) < 1e-6,

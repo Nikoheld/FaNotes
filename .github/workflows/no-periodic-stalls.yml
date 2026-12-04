@@ -11,6 +11,12 @@ on:
       - 'fanotes/src/styles.css'
       - 'fanotes/electron/main.cjs'
       - 'fanotes/scripts/check-no-periodic-stalls.mjs'
+      - 'fanotes/electron/fanote-*.cjs'
+      - 'fanotes/src/lib/fanote/**'
+      - 'fanotes/src/lib/fanotePreview.ts'
+      - 'fanotes/src/lib/noteExport/**'
+      - 'fanotes/vite.config.ts'
+      - 'fanotes/scripts/check-note-html-worker.mjs'
       - 'fanotes/scripts/check-share-poll-cost.mjs'
       - 'fanotes/src/lib/sync/shareEdit.ts'
       - '.github/workflows/no-periodic-stalls.yml'
@@ -22,7 +28,7 @@ permissions:
 jobs:
   desktop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: fanotes
@@ -41,6 +47,8 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Renderer
         run: npx vite build
+      - name: The note export worker loads and renders without a DOM
+        run: npm run check:note-html-worker
       - name: Xvfb and playwright-core
         run: |
           command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
@@ -52,4 +60,11 @@ jobs:
         run: npm run check:share-poll-cost
       - name: No periodic stalls
         timeout-minutes: 14
+        run: npm run check:no-periodic-stalls || { echo "::warning::stall check failed once; retrying"; npm run check:no-periodic-stalls; }
+      # .fanote on (the beta.5 default): the big legacy vault converts at start. No stall while it converts (idle and
+      # in use), then the same idle/use/heap checks on the archive vault (release review: a 33 s stall).
+      - name: No stalls while the vault converts to .fanote, none afterwards
+        timeout-minutes: 24
+        env:
+          FANOTES_STALLS_FANOTE: '1'
         run: npm run check:no-periodic-stalls || { echo "::warning::stall check failed once; retrying"; npm run check:no-periodic-stalls; }

@@ -212,6 +212,44 @@ await test('the archive changed on disk: a clean session reloads, a dirty one me
   sessions.stop()
 })
 
+await test('an archive replaced without any watcher event: the tick reloads a clean copy and names the companion', async () => {
+  // Release beta.5: the window fetched the tree right after a sync wrote the archive, the watcher took that tree as
+  // its baseline and never reported the change. The open PDF kept showing the old boxes.
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Blatt.fanote')
+  await makeArchive(file, { kind: 'pdf', entries: { 'document.pdf': utf8('%PDF-1.4 a'), 'note.famd': utf8('boxes-1') } })
+  const reloaded = []
+  const sessions = manager(work, { onReloaded: (info) => reloaded.push(info) })
+  const session = await sessions.open(file)
+  assert.equal((await sessions.archiveChanged(file)).action, 'none', 'an untouched archive is not reloaded')
+  const replacement = `${file}.sync`
+  await makeArchive(replacement, { kind: 'pdf', entries: { 'document.pdf': utf8('%PDF-1.4 a'), 'note.famd': utf8('boxes-2 von Gerät B') } })
+  await fsp.rename(replacement, file)
+  await sessions.tick()
+  assert.equal(text(await fsp.readFile(sessions.entryPath(session, 'note.famd'))), 'boxes-2 von Gerät B')
+  assert.equal(reloaded.length, 1)
+  assert.equal(reloaded[0].kind, 'pdf')
+  assert.deepEqual([...reloaded[0].entries].sort(), ['document.pdf', 'note.famd'])
+  // Nothing changed since: the next ticks only look (no second reload).
+  await sessions.tick()
+  assert.equal(reloaded.length, 1)
+  // A dirty copy is never replaced by the tick; its next pack merges.
+  await fsp.writeFile(sessions.entryPath(session, 'document.pdf'), '%PDF-1.4 lokal')
+  await sessions.markEdited(file)
+  await makeArchive(replacement, { kind: 'pdf', entries: { 'document.pdf': utf8('%PDF-1.4 a'), 'note.famd': utf8('boxes-3') } })
+  await fsp.rename(replacement, file)
+  session.lastEditAt = Date.now()
+  await sessions.tick()
+  assert.equal(text(await fsp.readFile(sessions.entryPath(session, 'document.pdf'))), '%PDF-1.4 lokal')
+  assert.equal(reloaded.length, 1)
+  const packed = await sessions.pack(file)
+  assert.equal(packed.written, true)
+  const archive = await readArchive(file)
+  assert.equal(await archive.readText('note.famd'), 'boxes-3')
+  assert.equal(await archive.readText('document.pdf'), '%PDF-1.4 lokal')
+  sessions.stop()
+})
+
 await test('both sides changed the same entry: both versions are kept (conflict copy), nothing is dropped', async () => {
   const { vault, work } = await fresh()
   const file = path.join(vault, 'Konflikt.fanote')

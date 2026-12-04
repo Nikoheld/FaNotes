@@ -1,26 +1,15 @@
 // Note -> standalone, script-free HTML for printing to PDF. It uses the same Markdown pipeline as the
 // note preview (GFM, math with KaTeX, sanitized raw HTML), with every picture and the KaTeX fonts
 // inlined as data URLs so the page needs no file or network access.
-import { createElement, type ReactNode } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
-import ReactMarkdown from 'react-markdown'
-import rehypeKatex from 'rehype-katex'
-import rehypeRaw from 'rehype-raw'
-import rehypeSanitize from 'rehype-sanitize'
-import remarkGfm from 'remark-gfm'
-import remarkMath from 'remark-math'
-import { markdownSanitizeSchema } from '../markdownSanitizeSchema'
-import { parseSheetAlt } from './worksheetExport'
+import { renderMarkdownBody, scanPreparedNote, type NoteHtmlScan } from './htmlBody'
 import { imageDataUrl, prepareNoteMarkdown, resolveNoteImages } from './prepare'
-import { collectImageSources, leadingTitleHeading, parseNoteMarkdown, remarkDisplayMathLines } from './ast'
 import { MARGINS_MM, PAGE_SIZES_MM, type NoteExportInput, type NoteExportOptions } from './types'
 
 const escapeHtml = (value: string) => value.replace(/[&<>"']/gu, (char) => (
   char === '&' ? '&amp;' : char === '<' ? '&lt;' : char === '>' ? '&gt;' : char === '"' ? '&quot;' : '&#39;'
 ))
 
-// Footnote links point inside the page; the sanitizer prefixes every id with "user-content-", so the target does too.
-const safeHref = (value: string) => /^(?:https?:|mailto:)/iu.test(value.trim()) ? value.trim() : /^#[\w-]+$/u.test(value.trim()) ? `#user-content-${value.trim().slice(1)}` : ''
+export { renderMarkdownBody, type NoteHtmlScan }
 
 /** The print stylesheet. Light colours only, whatever the app theme is. */
 export const PRINT_CSS = `
@@ -108,66 +97,36 @@ export type NoteHtml = { html: string; hasMath: boolean }
 /** The app's language (labels the export adds itself, such as the footnote heading). */
 export const exportLanguage = (): 'de' | 'en' => (typeof document !== 'undefined' && /^en\b/iu.test(document.documentElement.lang) ? 'en' : 'de')
 
-/** Renders the Markdown body (no document shell). Pictures are replaced by their data URLs. */
-export function renderMarkdownBody(markdown: string, images: Map<string, string>, language: 'de' | 'en' = 'de'): string {
-  const components = {
-    // A folded section prints open: the page shows everything the note holds.
-    details: ({ children }: { children?: ReactNode }): ReactNode => createElement('details', { open: true }, children),
-    img: ({ src, alt }: { src?: string; alt?: string }): ReactNode => {
-      const url = src ? images.get(src) : undefined
-      const sheet = parseSheetAlt(alt)
-      return url
-        ? createElement('img', sheet
-          ? { src: url, alt: '', style: { width: `${sheet.width * 100}%`, marginLeft: `${sheet.x * 100}%` } }
-          : { src: url, alt: alt ?? '' })
-        : createElement('span', { className: 'missing-image' }, alt ? `[${alt}]` : '[Bild]')
-    },
-    a: ({ href, children }: { href?: string; children?: ReactNode }): ReactNode => {
-      const target = href ? safeHref(href) : ''
-      return target ? createElement('a', { href: target }, children) : createElement('span', null, children)
-    },
-    pre: ({ children, node }: { children?: ReactNode; node?: { children?: Array<{ children?: Array<{ value?: string }> }> } }): ReactNode => {
-      const text = node?.children?.[0]?.children?.map((child) => child.value ?? '').join('') ?? ''
-      return createElement('pre', { className: text.split('\n').length > 38 ? 'long' : undefined }, children)
-    },
-    table: ({ children, node }: { children?: ReactNode; node?: { children?: unknown[] } }): ReactNode => {
-      const rows = JSON.stringify(node ?? {}).split('"tagName":"tr"').length - 1
-      return createElement('table', { className: rows > 22 ? 'long' : undefined }, children)
-    },
-  }
-  return renderToStaticMarkup(createElement(ReactMarkdown, {
-    remarkPlugins: [remarkGfm, remarkMath, remarkDisplayMathLines],
-    remarkRehypeOptions: language === 'en'
-      ? { footnoteLabel: 'Footnotes', footnoteBackLabel: 'Back to the text' }
-      : { footnoteLabel: 'Fußnoten', footnoteBackLabel: 'Zurück zum Text' },
-    rehypePlugins: [
-      rehypeRaw,
-      [rehypeSanitize, markdownSanitizeSchema],
-      [rehypeKatex, { output: 'html', strict: false, trust: false, maxExpand: 1000, maxSize: 50, throwOnError: false }],
-    ],
-    // Local image paths stay as written: they are looked up in the resolved map above.
-    urlTransform: (value: string) => value,
-    components,
-  } as never, markdown))
+/** Cleans and parses the note (the parse is the heavy part on a long note, with `renderMarkdownBody`). */
+export function scanNoteHtml(rawMarkdown: string, title: string): NoteHtmlScan {
+  return scanPreparedNote(prepareNoteMarkdown(rawMarkdown), title)
 }
 
-/** A complete HTML document of the note, ready for `printToPDF`. */
-export async function renderNoteHtml(input: NoteExportInput, options: NoteExportOptions): Promise<NoteHtml> {
-  const markdown = prepareNoteMarkdown(input.markdown)
-  const tree = parseNoteMarkdown(markdown)
-  const resolved = await resolveNoteImages(collectImageSources(tree), input.resolveImage, input.signal)
-  const images = new Map([...resolved].map(([source, data]) => [source, imageDataUrl(data)]))
-  const language = exportLanguage()
-  const body = renderMarkdownBody(markdown, images, language)
+/** The pictures of a scanned note as data URLs (read through `input.resolveImage`). */
+export async function noteHtmlImages(sources: string[], input: NoteExportInput): Promise<Map<string, string>> {
+  const resolved = await resolveNoteImages(sources, input.resolveImage, input.signal)
+  return new Map([...resolved].map(([source, data]) => [source, imageDataUrl(data)]))
+}
+
+/** The document shell around a rendered body. */
+export async function noteHtmlDocument(body: string, scan: NoteHtmlScan, input: NoteExportInput, options: NoteExportOptions, language: 'de' | 'en'): Promise<NoteHtml> {
   const hasMath = body.includes('class="katex')
   const css = hasMath ? await katexCss() : ''
   const title = input.title.trim() || 'FaNotes'
   // A note that starts with "# <title>" (every new note does) shows that heading as its title, not the title twice.
-  const heading = options.includeTitle && !leadingTitleHeading(tree, title) ? `<h1 class="note-title">${escapeHtml(title)}</h1>` : ''
+  const heading = options.includeTitle && !scan.startsWithTitle ? `<h1 class="note-title">${escapeHtml(title)}</h1>` : ''
   const html = `<!doctype html><html lang="${language}"><head><meta charset="utf-8">`
     + `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'">`
     + `<title>${escapeHtml(title)}</title><style>${css}${PRINT_CSS}</style></head><body>${heading}<article>${body}</article></body></html>`
   return { html, hasMath }
+}
+
+/** A complete HTML document of the note, ready for `printToPDF` (on this thread; see `htmlOffThread.ts`). */
+export async function renderNoteHtml(input: NoteExportInput, options: NoteExportOptions): Promise<NoteHtml> {
+  const scan = scanNoteHtml(input.markdown, input.title)
+  const images = await noteHtmlImages(scan.sources, input)
+  const language = exportLanguage()
+  return noteHtmlDocument(renderMarkdownBody(scan.markdown, images, language), scan, input, options, language)
 }
 
 /** Electron `printToPDF` settings for the chosen options (margins in inches). */

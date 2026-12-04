@@ -2230,6 +2230,7 @@
   "die neue Textabsicherung wird gegen „minimum ist neun“, „summe ist neun“, „mathe ist toll“, „hello math“ und „hello computer“ geprüft; eine echte Gleichung `1+2=3`, Brüche, Wurzeln, Integrale und Grenzen bleiben unverändert Mathematik": "the new text safeguard is tested against “minimum ist neun”, “summe ist neun”, “mathe ist toll”, “hello math”, and “hello computer”; a genuine equation `1+2=3`, fractions, roots, integrals, and limits remain mathematics",
   "Die neue Version ist installiert, hat den Start-Test aber nicht bestanden. Die bisherige Version konnte nicht wiederhergestellt werden.": "The new version is installed but did not pass the start self-test. The previous version could not be restored.",
   "Die neue Version ließ sich nicht starten.": "The new version could not be started.",
+  "Die Notiz brauchte zu lange für den Export.": "The note took too long to export.",
   "Die Notiz enthält einen Eintrag außerhalb des Zielordners.": "The note contains an entry outside the target folder.",
   "Die Notiz enthält einen ungültigen Eintrag.": "The note contains an invalid entry.",
   "Die Notiz gehört nicht mehr zum aktiven Vault.": "The note no longer belongs to the active vault.",
