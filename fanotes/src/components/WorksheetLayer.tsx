@@ -72,6 +72,8 @@ const loadVaultPdfBytes = async (relativePath: string): Promise<Uint8Array> => {
   return loadPdfBytes(await api.readAssetDataUrl(relativePath))
 }
 
+/** Page boxes a PDF worksheet lays out (the pages themselves are drawn only while near the view). */
+const MAX_WORKSHEET_PDF_PAGES = 500
 const RESIZE_DEBOUNCE_MS = 180
 const SCROLL_PAINT_THROTTLE_MS = 140
 const VIEWPORT_ROOT_MARGIN = '96px 0px'
@@ -467,9 +469,9 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
           await task.destroy()
           return
         }
-        if (loaded.numPages > 250) {
+        if (loaded.numPages > MAX_WORKSHEET_PDF_PAGES) {
           await task.destroy()
-          throw new Error('PDFs mit mehr als 250 Seiten werden nicht als Arbeitsblatt geöffnet.')
+          throw new Error('PDFs mit mehr als 500 Seiten werden nicht als Arbeitsblatt geöffnet.')
         }
         try {
           const first = await loaded.getPage(1)

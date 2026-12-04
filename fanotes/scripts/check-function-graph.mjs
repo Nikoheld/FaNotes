@@ -91,8 +91,8 @@ try {
   assert.match(board, /The dot follows the pointer\. The line is only the stroke while it is held down\./u)
   assert.match(board, /graphPlaceRef\.current/u)
   // Both live in the ink toolbar's "…" menu (rows get their aria-label from inkMoreRow).
-  assert.match(board, /inkMoreRow\(Crosshair, 'Laserpointer'/u)
-  assert.match(board, /inkMoreRow\(ChartSpline, 'Funktionsgraph einfügen'/u)
+  assert.match(board, /icon: Crosshair, label: 'Laserpointer'/u)
+  assert.match(board, /icon: ChartSpline, label: 'Funktionsgraph einfügen'/u)
   console.log('function graph ok')
 } finally {
   await server.close()

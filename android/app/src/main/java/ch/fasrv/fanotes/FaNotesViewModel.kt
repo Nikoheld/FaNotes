@@ -338,6 +338,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     @androidx.annotation.VisibleForTesting
     internal var startupFinished = false
         private set
+    /** The latest [openPath]; tests wait for it instead of sleeping. */
+    @Volatile
+    @androidx.annotation.VisibleForTesting
+    internal var openJob: Job? = null
     private var editRevision = 0
     private var dirty = false
     private val saveMutex = Mutex()
@@ -641,7 +645,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val generation = ++openGeneration
-        viewModelScope.launch {
+        openJob = viewModelScope.launch {
             try {
                 if (swappedSplit(open.value?.path, splitPath.value)?.first == path) {
                     swapSplitNow()
@@ -3432,7 +3436,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             .header("Content-Type", "application/json")
                             .post(request.json.toByteArray().toRequestBody("application/json".toMediaType()))
                             .build()
-                        okhttp3.OkHttpClient().newCall(call).execute().use { response ->
+                        ch.fasrv.fanotes.net.httpsOnlyClient().newCall(call).execute().use { response ->
                             when {
                                 response.isSuccessful -> "Bericht gesendet."
                                 response.code == 400 -> "Bitte beschreibe den Fehler kurz. Die letzten fünf Minuten müssen am Bericht hängen."
@@ -4162,9 +4166,23 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var aiPreviewPath: String? = null
     val aiBusy = MutableStateFlow(false)
     val aiOpen = MutableStateFlow(false)
+    /** Set by the note editor while it is on screen; the AI actions read and change the text through it. */
+    var aiEditor: AiEditorBridge? = null
+    val aiActions = AiActionsController(
+        scope = viewModelScope,
+        settings = { deskSettings.value },
+        runJob = { job, key, user -> runAiJob(job, key, user) },
+        notes = { flatNotes().map { it.name to it.path } },
+        title = { open.value?.title.orEmpty() },
+        saveCustoms = { updateDesk("ai-custom-actions", it) },
+        loadCustoms = { deskSettings.value["ai-custom-actions"] },
+        bridge = { aiEditor },
+    )
     val settingsOpen = MutableStateFlow(false)
     val aiStatus = MutableStateFlow("")
     val aiModels = MutableStateFlow<List<ch.fasrv.fanotes.desk.AiListedModel>>(emptyList())
+    /** State of the last connection test, for the status dot: unknown, testing, ready, idle (no model loaded) or error. */
+    val aiConnection = MutableStateFlow("unknown")
     val paletteOpen = MutableStateFlow(false)
     val paletteNotes = MutableStateFlow(false)
 
@@ -4632,6 +4650,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The AI dialog covers the current screen and leaves that screen in place. */
     fun openAi() {
+        if (aiEditor != null && aiActions.hasProvider && open.value != null && destination.value == ch.fasrv.fanotes.desk.destinationUnderOverlay(destination.value)) {
+            paletteOpen.value = false
+            aiActions.openWhole()
+            if (aiActions.ui.value != null) return
+        }
         destination.value = ch.fasrv.fanotes.desk.destinationUnderOverlay(destination.value)
         paletteOpen.value = false
         aiOpen.value = true
@@ -5472,7 +5495,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         .header("Authorization", "Bearer $authorization")
                         .put(body.toByteArray().toRequestBody("application/json".toMediaType()))
                         .build()
-                    okhttp3.OkHttpClient().newCall(request).execute().use { response ->
+                    ch.fasrv.fanotes.net.httpsOnlyClient().newCall(request).execute().use { response ->
                         if (response.isSuccessful) "Hausaufgaben veröffentlicht." else "Veröffentlichen fehlgeschlagen (${response.code})."
                     }
                 }.getOrElse { "Veröffentlichen fehlgeschlagen." }
@@ -5497,7 +5520,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             .header("Authorization", "Bearer $secret")
             .get()
             .build()
-        okhttp3.OkHttpClient().newCall(request).execute().use { response ->
+        ch.fasrv.fanotes.net.httpsOnlyClient().newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             homeworkTasksFromApiJson(response.body?.string().orEmpty())
         }
@@ -6340,6 +6363,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Stops the running AI request (the note stays unchanged). */
+    fun cancelAi() {
+        aiCancel?.cancel()
+    }
+
+    private var aiCancel: ch.fasrv.fanotes.desk.AiCancel? = null
+
     fun runAi(
         provider: String,
         baseUrl: String,
@@ -6357,6 +6387,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
         val notes = flatNotes().filter { it.path != note.path }.map { it.name to it.path }
         val source = markdown.value
+        val cancel = ch.fasrv.fanotes.desk.AiCancel()
+        aiCancel = cancel
         aiBusy.value = true
         viewModelScope.launch {
             aiStatus.value = "Die Notiz wird bearbeitet…"
@@ -6368,8 +6400,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         )
                         if (job.provider == "opencode") openCodeTransform(job, apiKey, username, note.title)
                         else {
-                            val call = ch.fasrv.fanotes.desk.aiTransformCall(job, apiKey, username)
-                            ch.fasrv.fanotes.desk.aiReplyText(job.provider, executeAi(call))
+                            val call = ch.fasrv.fanotes.desk.aiTransformCall(job, apiKey, username, stream = true)
+                            val result = ch.fasrv.fanotes.desk.AiStreamClient().run(
+                                call,
+                                job.provider,
+                                cancel,
+                                onText = { text -> aiStatus.value = "Die Notiz wird bearbeitet… ${text.length} Zeichen" },
+                                onStatus = { state ->
+                                    if (state == "retrying") aiStatus.value = "Der Anbieter ist ausgelastet. Neuer Versuch …"
+                                },
+                            )
+                            // A document cut off at the token limit would replace the note with a fragment.
+                            if (result.truncated) throw ch.fasrv.fanotes.desk.AiProviderException(ch.fasrv.fanotes.desk.AiFailure.Truncated, job.provider)
+                            ch.fasrv.fanotes.desk.unwrapAiMarkdown(result.text)
                         }
                     }
                 }
@@ -6382,13 +6425,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } finally {
                 aiBusy.value = false
+                aiCancel = null
             }
         }
     }
 
+    /** Connection test and model list in one: the status line says what is wrong (server off, bad token, no model loaded ...). */
     fun loadAiModels(provider: String, baseUrl: String, apiKey: String, username: String) {
         viewModelScope.launch {
-            aiStatus.value = "Modelle werden geladen…"
+            aiStatus.value = "Verbindung wird geprüft…"
+            aiConnection.value = "testing"
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
                     val local = ch.fasrv.fanotes.desk.AI_PROVIDERS.firstOrNull { it.id == provider }?.local == true
@@ -6398,14 +6444,35 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         ""
                     }
                     val request = ch.fasrv.fanotes.desk.aiModelsGet(provider, origin, apiKey, username)
-                    ch.fasrv.fanotes.desk.parseAiModels(provider, executeAiGet(request))
+                    val body = try {
+                        executeAiGet(request, provider)
+                    } catch (error: ch.fasrv.fanotes.desk.AiProviderException) {
+                        val fallback = ch.fasrv.fanotes.desk.aiModelsFallbackGet(provider, origin, apiKey, username)
+                        if (fallback != null && error.failure == ch.fasrv.fanotes.desk.AiFailure.ModelMissing) executeAiGet(fallback, provider) else throw error
+                    }
+                    ch.fasrv.fanotes.desk.parseAiModels(provider, body)
                 }
             }
             outcome.onSuccess { models ->
                 aiModels.value = models
-                aiStatus.value = if (models.isEmpty()) "Keine Modelle gefunden." else "${models.size} Modelle."
+                val local = provider == "lmstudio" || provider == "ollama"
+                val loaded = models.count { it.loaded }
+                aiConnection.value = if (models.isEmpty()) "error" else if (local && loaded == 0) "idle" else "ready"
+                aiStatus.value = when {
+                    models.isEmpty() -> ch.fasrv.fanotes.desk.aiFailureText(ch.fasrv.fanotes.desk.AiFailure.NoModels, provider)
+                    local && provider == "lmstudio" -> "Verbunden · ${models.size} Modelle, $loaded geladen"
+                    else -> "Verbunden · ${models.size} Modelle"
+                }
+                // The saved model is gone: fall back to a loaded or the recommended one instead of failing on the next run.
+                val saved = deskSettings.value["ai-$provider-model"].orEmpty()
+                if (models.isNotEmpty() && models.none { it.key == saved }) {
+                    val next = models.firstOrNull { it.loaded } ?: models.first()
+                    updateDesk("ai-$provider-model", next.key)
+                    if (saved.isNotBlank()) aiStatus.value = "Das gespeicherte Modell gibt es nicht mehr. Ein anderes wurde gewählt."
+                }
             }.onFailure { error ->
                 aiModels.value = emptyList()
+                aiConnection.value = "error"
                 aiStatus.value = ch.fasrv.fanotes.desk.aiErrorText(error, "Die Modellliste ist fehlgeschlagen.")
             }
         }
@@ -6423,16 +6490,49 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         aiStatus.value = "Die Notiz wurde übernommen."
     }
 
-    private fun executeAiGet(request: ch.fasrv.fanotes.desk.AiGet): String {
+    /** One blocking provider call for the AI actions (the same transport as the whole-note flow). */
+    fun runAiJob(job: ch.fasrv.fanotes.desk.AiJob, apiKey: String, username: String): String {
+        if (job.provider == "opencode") {
+            val headers = ch.fasrv.fanotes.desk.authHeaders("opencode", apiKey, username)
+            val session = executeAi(ch.fasrv.fanotes.desk.AiCall("${job.origin}/session", headers, ch.fasrv.fanotes.desk.openCodeSessionBody("AI")))
+            val id = (ch.fasrv.fanotes.json.parseJson(session) as? ch.fasrv.fanotes.json.JsonValue.Obj)?.string("id")
+                ?: throw IllegalArgumentException("OpenCode konnte keine kurzlebige Sitzung erstellen.")
+            val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+            return try {
+                val message = executeAi(ch.fasrv.fanotes.desk.AiCall("${job.origin}/session/$encoded/message", headers,
+                    ch.fasrv.fanotes.desk.openCodeMessageBody(job.model, job.prompt, job.system)))
+                ch.fasrv.fanotes.desk.aiReplyText("opencode", message)
+            } finally {
+                runCatching {
+                    val delete = okhttp3.Request.Builder().url("${job.origin}/session/$encoded").delete()
+                    headers.forEach { (name, value) -> delete.header(name, value) }
+                    aiHttp().newCall(delete.build()).execute().close()
+                }
+            }
+        }
+        return ch.fasrv.fanotes.desk.aiReplyText(job.provider, executeAi(ch.fasrv.fanotes.desk.aiTransformCall(job, apiKey, username)))
+    }
+
+    private fun executeAiGet(request: ch.fasrv.fanotes.desk.AiGet, provider: String): String {
         val builder = okhttp3.Request.Builder().url(request.url).get()
         request.headers.forEach { (name, value) -> builder.header(name, value) }
         val client = okhttp3.OkHttpClient.Builder()
             .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .addInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) }).addNetworkInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) })
             .build()
-        return client.newCall(builder.build()).execute().use { response ->
-            val text = response.body?.string().orEmpty()
-            if (!response.isSuccessful) throw IllegalArgumentException("Der Anbieter antwortete mit HTTP ${response.code}.")
+        val response = try {
+            client.newCall(builder.build()).execute()
+        } catch (error: java.io.IOException) {
+            val timedOut = error is java.net.SocketTimeoutException
+            if (error.message.orEmpty().contains("CLEARTEXT", ignoreCase = true)) throw error
+            throw ch.fasrv.fanotes.desk.AiProviderException(if (timedOut) ch.fasrv.fanotes.desk.AiFailure.Timeout else ch.fasrv.fanotes.desk.AiFailure.Unreachable, provider)
+        }
+        return response.use {
+            val text = it.body?.string().orEmpty()
+            if (!it.isSuccessful) {
+                throw ch.fasrv.fanotes.desk.AiProviderException(ch.fasrv.fanotes.desk.classifyAiHttpFailure(it.code, text.take(300)), provider, it.code, text.take(300))
+            }
             text
         }
     }
@@ -6476,6 +6576,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
         .readTimeout(600, java.util.concurrent.TimeUnit.SECONDS)
         .writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+        .addInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) }).addNetworkInterceptor(ch.fasrv.fanotes.net.AiCleartextInterceptor { ch.fasrv.fanotes.desk.isLocalAiHost(it) })
         .build()
 
     fun askAi(prompt: String) {
@@ -6496,7 +6597,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                         .header("Authorization", "Bearer $key")
                         .post(body.toByteArray().toRequestBody("application/json".toMediaType()))
                         .build()
-                    okhttp3.OkHttpClient().newCall(request).execute().use { response ->
+                    ch.fasrv.fanotes.net.httpsOnlyClient().newCall(request).execute().use { response ->
                         val text = response.body?.string().orEmpty()
                         if (!response.isSuccessful) "Der Anbieter antwortete mit ${response.code}."
                         else Regex(""""content"\s*:\s*"((?:\\.|[^"])*)"""").find(text)?.groupValues?.get(1)

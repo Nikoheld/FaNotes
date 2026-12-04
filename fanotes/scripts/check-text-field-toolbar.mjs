@@ -136,7 +136,7 @@ try {
   // The ¶ toggle sits in the note toolbar's "Mehr" menu.
   await page.locator(`.editor-toolbar .formatting-toolbar button[aria-label="${t('Mehr')}"]`).first().click()
   await page.locator(OPEN_MENU).waitFor()
-  assert.equal(await page.locator(`${OPEN_MENU} button[data-note-only]`).count(), 1, 'the note toolbar has the ¶ toggle')
+  assert.equal(await page.locator(`${OPEN_MENU} button[data-note-only][role="menuitemcheckbox"]`).count(), 1, 'the note toolbar has the ¶ toggle')
   await page.locator(`.editor-toolbar .formatting-toolbar button[aria-label="${t('Mehr')}"]`).first().click()
   await page.locator('.ftb-popover').waitFor({ state: 'detached' })
 
