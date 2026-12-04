@@ -260,6 +260,8 @@ class FanoteTabletTest {
     /** Desktop re-review 3: switching the flag on records when, so an undo after that is not converted again. */
     @Test
     fun switchingTheFlagOnRecordsWhenForTheUndoRule() {
+        // Explicitly off first, whatever the default (the beta switches it on by default).
+        flag(false)
         val model = started()
         assertEquals(0L, graph.fanoteOnSince())
         val before = System.currentTimeMillis()
