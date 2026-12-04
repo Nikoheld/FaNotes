@@ -103,6 +103,8 @@ jobs:
       - run: node scripts/check-writing-sync.mjs
       - run: node scripts/check-sync.mjs
       - run: node scripts/check-sync-stress.mjs
+      # Every note reaches the server or is listed with its reason (also the per-file and per-request limits).
+      - run: node scripts/check-sync-all-notes.mjs
       - run: node scripts/check-sync-conflicts.mjs
       - run: node scripts/check-sync-excluded-sidecars.mjs
       - run: node scripts/check-sync-data-safety.mjs

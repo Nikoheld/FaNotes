@@ -51,6 +51,7 @@ const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'e
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine, isNoteSyncPath, isSyncablePath, FORMAT_REJECTED_MESSAGE, UPLOAD_TOO_LARGE_MESSAGE } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
 const { syncPathOfEntry } = await vite.ssrLoadModule('/src/lib/sync/archivePaths.ts')
+const { syncStatusLabel } = await vite.ssrLoadModule('/src/lib/sync/status.ts')
 const famd = await vite.ssrLoadModule('/src/lib/famd.ts')
 const core = await vite.ssrLoadModule('/src/lib/fanote/index.ts')
 
@@ -106,7 +107,7 @@ const createMemoryHost = (id) => {
 // ── The server side of the format, around the real server ──
 /** One wrapper per device: the request log, the 426 gate, the account patch and a hook before the next upload. */
 const createWire = () => {
-  const wire = { log: [], reject426: false, accountMaxFileBytes: undefined, beforeUpload: null, proxyMaxBody: null, json413Above: null }
+  const wire = { log: [], reject426: false, accountMaxFileBytes: undefined, beforeUpload: null, proxyMaxBody: null, json413Above: null, maxSingleRequestBytes: undefined }
   wire.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === 'string' ? input : input.url)
     const method = init.method ?? 'GET'
@@ -131,6 +132,12 @@ const createWire = () => {
     }
     if (!headers.has('accept-language')) headers.set('Accept-Language', 'de-CH,de;q=0.9')
     const response = await nodeFetch(input, { ...init, headers })
+    if (method === 'GET' && tail === '/limits' && response.ok && wire.maxSingleRequestBytes !== undefined) {
+      // A server that says how big one request may be (a direct host, or a proxy it knows about).
+      const body = await response.json()
+      body.maxSingleRequestBytes = wire.maxSingleRequestBytes
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }
     if (method === 'GET' && tail === '/account' && response.ok && 'accountMaxFileBytes' in wire && wire.accountMaxFileBytes !== undefined) {
       const body = await response.json()
       if (wire.accountMaxFileBytes === null) delete body.usage.maxFileBytes
@@ -315,6 +322,55 @@ try {
     for (const name of ['Weg1', 'Weg2', 'Umbenannt', 'Verschoben']) assert.equal(B.host.bytes(`Ordner/${name}.fanote`), null, `${name}: gone on B`)
     assert.ok(B.host.bytes('Ordner/Neu benannt.fanote'))
     assert.ok(B.host.bytes('Anderswo/Verschoben.fanote'))
+  }
+
+  // ── A legacy delete goes out only once the archive that replaced it is on the server (review 2, B-new) ──
+  {
+    let clock = Date.parse('2026-12-04T08:00:00.000Z')
+    const C = createDevice('Umwandler', { now: () => clock })
+    await C.engine.start()
+    await C.engine.login('fanote-sync@example.com', PASSWORD)
+    await syncOk(C, 'C pulls')
+    const pdf = new Uint8Array([...pdfBytes('Buch'), ...randomBytes(40 * 1024)])
+    const md = encoder.encode(`# Buch\n\n${'Zeile mit Text. '.repeat(2000)}`)
+    C.host.put('Buch.pdf', pdf)
+    C.host.put('Buch.md', md)
+    await syncOk(C, 'C uploads the legacy note')
+    await syncOk(B, 'B pulls it')
+    assert.deepEqual(B.host.bytes('Buch.pdf'), pdf)
+    // The conversion on C: one archive bigger than what the proxy takes, while each legacy file was smaller.
+    const archive = await core.writeFanote({ kind: 'pdf', title: 'Buch', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: GENERATOR, entries: { 'document.pdf': new Uint8Array([...pdf, ...randomBytes(80 * 1024)]), 'note.md': md } })
+    C.wire.proxyMaxBody = 60 * 1024
+    assert.ok(archive.bytes.byteLength > C.wire.proxyMaxBody && pdf.byteLength + 28 < C.wire.proxyMaxBody && md.byteLength + 28 < C.wire.proxyMaxBody)
+    C.host.put('Buch.fanote', archive.bytes)
+    C.host.files.delete('Buch.pdf')
+    C.host.files.delete('Buch.md')
+    C.engine.markDeleted('Buch.pdf')
+    C.engine.markDeleted('Buch.md')
+    C.wire.log.length = 0
+    let state = await syncOk(C, 'C: the archive meets the proxy 413')
+    assert.ok(state.failed.some((item) => item.path === 'Buch.fanote'), 'the archive is listed as not synced')
+    assert.equal(C.wire.count((request) => request.method === 'DELETE'), 0, 'no legacy delete was sent')
+    assert.equal(state.formatHeld, 2, 'both deletes wait, and the status says so')
+    assert.match(syncStatusLabel(state), / · 2 Notizen im neuen Format warten$/u, 'the status line shows what waits')
+    await syncOk(B, 'B pulls')
+    assert.deepEqual(B.host.bytes('Buch.pdf'), pdf, 'the note is still on the other device')
+    assert.deepEqual(B.host.bytes('Buch.md'), md)
+    // A later cycle that still cannot send the archive keeps waiting; the legacy files are not put back on C either.
+    state = await syncOk(C, 'C again')
+    assert.equal(C.host.bytes('Buch.pdf'), null)
+    assert.equal(state.formatHeld, 2)
+    // Once the archive goes through, the deletes follow in the same cycle.
+    clock += 7 * 60 * 60 * 1000
+    C.wire.proxyMaxBody = null
+    state = await syncOk(C, 'C after the limit is gone')
+    assert.ok(!state.failed.some((item) => item.path === 'Buch.fanote'))
+    assert.equal(state.formatHeld, 0)
+    await syncOk(B, 'B pulls the conversion')
+    assert.deepEqual(B.host.bytes('Buch.fanote'), archive.bytes)
+    assert.equal(B.host.bytes('Buch.pdf'), null)
+    assert.equal(B.host.bytes('Buch.md'), null)
+    C.engine.dispose()
   }
 
   // ── An edit on A reaches B ──
@@ -626,6 +682,7 @@ try {
     const small = createDevice('Limit100')
     await small.engine.start()
     await small.engine.login('fanote-sync@example.com', PASSWORD)
+    small.wire.maxSingleRequestBytes = 300 * MiB
     small.wire.accountMaxFileBytes = 100 * MiB
     small.host.put('Gross.fanote', bigNote.bytes)
     await syncOk(small, 'a 150 MiB archive with a 100 MiB limit')
@@ -639,10 +696,22 @@ try {
     await syncOk(small, 'the field is missing: 100 MiB applies')
     assert.equal(small.wire.count((request) => request.method === 'PUT'), 0)
     small.engine.dispose()
-    // The server says 256 MiB: the same archive syncs.
+    // The server says 256 MiB, but one request may carry ~90 MiB (the proxy; no chunked upload advertised): the file
+    // can never arrive in one PUT, so it is listed with the limit that applies and never sent (review 2).
+    const proxied = createDevice('Limit256Proxy')
+    await proxied.engine.start()
+    await proxied.engine.login('fanote-sync@example.com', PASSWORD)
+    proxied.host.put('Gross.fanote', bigNote.bytes)
+    await syncOk(proxied, 'a 150 MiB archive, 256 MiB limit, one request ~90 MiB')
+    assert.equal(proxied.wire.count((request) => request.method === 'PUT'), 0, 'nothing was sent')
+    assert.match(proxied.engine.getState().failed.find((item) => item.path === 'Gross.fanote')?.reason ?? '', /^Größer als 90 MB/u)
+    assert.equal(proxied.wire.count((request) => request.path === '/limits'), 1, 'the limits were asked once')
+    proxied.engine.dispose()
+    // The server says 256 MiB and one request may be that big (a direct host): the same archive syncs.
     const large = createDevice('Limit256')
     await large.engine.start()
     await large.engine.login('fanote-sync@example.com', PASSWORD)
+    large.wire.maxSingleRequestBytes = 300 * MiB
     large.host.put('Gross.fanote', bigNote.bytes)
     await syncOk(large, 'a 150 MiB archive with a 256 MiB limit')
     assert.equal(large.wire.count((request) => request.method === 'PUT'), 1, 'the big archive was uploaded')
@@ -654,6 +723,8 @@ try {
     const proxy = createDevice('Proxy100', { now: () => clock })
     await proxy.engine.start()
     await proxy.engine.login('fanote-sync@example.com', PASSWORD)
+    // The server believes one request may be large (an older nginx-only setup); Cloudflare in front still refuses it.
+    proxy.wire.maxSingleRequestBytes = 300 * MiB
     proxy.wire.proxyMaxBody = 100 * 1000 * 1000
     const big = (request) => request.method === 'PUT' && request.size > 100 * 1000 * 1000
     const smallPuts = (request) => request.method === 'PUT' && request.size <= 100 * 1000 * 1000
@@ -713,6 +784,7 @@ try {
     const server = createDevice('Server413', { now: () => clock })
     await server.engine.start()
     await server.engine.login('fanote-sync@example.com', PASSWORD)
+    server.wire.maxSingleRequestBytes = 300 * MiB
     await syncOk(server, 'pull first')
     server.wire.json413Above = 100 * 1000 * 1000
     const third = await core.writeFanote({ kind: 'pdf', title: 'Dritt', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: GENERATOR, entries: { 'document.pdf': randomBytes(110 * MiB) } })

@@ -216,7 +216,10 @@ try {
   expectNone('a refused file does not starve the files after it', missing(present, later))
   const failed = new Map(A.getState().failed.map((item) => [item.path, item.reason]))
   expectTrue('the refused file is listed with the server reason', /lehnt diese Datei ab/u.test(failed.get('Aaa Kaputt.md') ?? ''))
-  expectTrue('a file above 100 MB is listed with the limit', /100 MB/u.test(failed.get('Docs/Riesig.pdf') ?? ''))
+  // One request carries ~90 MiB (the proxy in front of the server) and this server offers no chunked upload: a
+  // 101 MiB file is listed with the limit that applies, never sent (docs/FANOTE_FORMAT.md 8.6).
+  expectTrue('a file above one request is listed with the limit', /^Größer als 90 MB/u.test(failed.get('Docs/Riesig.pdf') ?? ''))
+  expectNone('and never sent', present.has('Docs/Riesig.pdf') ? ['Docs/Riesig.pdf'] : [])
   if (unreadable) expectTrue('an unreadable file is listed', failed.has(unreadable))
   expectTrue('the failure count is exposed for the status line', A.getState().failed.length >= 2)
   globalThis.fetch = realFetch
