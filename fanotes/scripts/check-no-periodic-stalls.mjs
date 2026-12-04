@@ -123,19 +123,23 @@ assert.ok(notes.length > 50 && inkNotes.length > 3, 'synthetic vault did not sho
 await sleep(6000) // startup work (tree scan, index kick-off) is not part of the measurement
 
 /** Notes typed into (the conversion defers a note edited in the last 15 s to a later run). */
-const typedNotes = new Set()
+// Notes the use loop wrote to (typed into or drew on). The converter leaves a note alone for a while after a write,
+// so one of these may still be legacy when the conversion pass ends; it is converted at the next pass.
+const editedNotes = new Set()
 const useStep = async (cycle) => {
   try {
     const kind = cycle % 3
     if (kind === 0) {
-      typedNotes.add(notes[(cycle * 7) % notes.length])
+      editedNotes.add(notes[(cycle * 7) % notes.length])
       await tree(notes[(cycle * 7) % notes.length]).click({ timeout: 4000 })
       await sleep(500)
       await page.keyboard.type('hello world the quick brown fox ', { delay: 20 })
       await page.mouse.wheel(0, 600)
       await sleep(400)
     } else {
-      await tree(kind === 1 ? 'Schwer 3000' : inkNotes[cycle % inkNotes.length]).click({ timeout: 4000 })
+      const drawnOn = kind === 1 ? 'Schwer 3000' : inkNotes[cycle % inkNotes.length]
+      editedNotes.add(drawnOn)
+      await tree(drawnOn).click({ timeout: 4000 })
       await sleep(1500)
       const box = await page.locator('canvas').first().boundingBox().catch(() => null)
       if (box) {
@@ -173,8 +177,8 @@ if (FANOTE) {
     convertCycle += 1
   }
   // Typed into while it converted: those may still wait for the next run (deferred as busy); nothing else may.
-  const typedWhileConverting = new Set(typedNotes)
-  const untouchedLeft = legacyFiles().filter((file) => !typedWhileConverting.has(path.basename(file).replace(/\.(?:md|famd)$/u, '')))
+  const editedWhileConverting = new Set(editedNotes)
+  const untouchedLeft = legacyFiles().filter((file) => !editedWhileConverting.has(path.basename(file).replace(/\.(?:md|famd)$/u, '')))
   conversion = { legacyBefore, legacyLeft: legacyLeft(), untouchedLeft, archives: archives(), seconds: Math.round((Date.now() - convertStarted) / 1000), useCycles: convertCycle }
   await phase('converted')
   await sleep(4000)
