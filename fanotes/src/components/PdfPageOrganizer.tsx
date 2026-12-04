@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Copy, FilePlus2, LoaderCircle, RotateCcw, Rotate
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { enqueuePdfRender, loadVaultPdfBytes } from '../lib/pdfDocument'
 import { buildPdfFromEntries, insertAfter, moveEntry, rotateEntry, type BlankPageStyle, type OrganizerEntry } from '../lib/pdfPageOrder'
+import { keyOf } from '../lib/shortcutGuards'
 
 const TILE_WIDTH = 110
 
@@ -106,7 +107,7 @@ export function PdfPageOrganizer({
     const onKey = (event: KeyboardEvent) => {
       if (busy) return
       if (event.key === 'Escape') onClose()
-      else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'z') { event.preventDefault(); undo() }
+      else if ((event.ctrlKey || event.metaKey) && !event.shiftKey && keyOf(event).toLowerCase() === 'z') { event.preventDefault(); undo() }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)

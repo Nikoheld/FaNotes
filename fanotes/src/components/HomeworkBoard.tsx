@@ -33,6 +33,7 @@ import { calendarMarkdownWithHomework } from '../lib/homeworkCalendar'
 import { bindHandGestures } from '../../../src/lib/handGestures'
 import { getUiLanguage } from '../i18n'
 import { nextDayFor, popHistory, pushHistory, quickDueDate, type QuickDue } from '../lib/calendarQol'
+import { keyOf } from '../lib/shortcutGuards'
 
 export type HomeworkBoardProps = {
   subjects: string[]
@@ -446,7 +447,7 @@ export function HomeworkBoard({ subjects, reloadToken = 0, onClose, onOpenNote, 
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || event.key.toLowerCase() !== 'z') return
+      if (!(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey || keyOf(event).toLowerCase() !== 'z') return
       if ((event.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable="true"]')) return
       if (!historyRef.current.length) return
       event.preventDefault()

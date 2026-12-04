@@ -448,6 +448,7 @@ import {
   type DraftingSettings,
   type DraftingToolState,
 } from '../lib/draftingTools'
+import { keyOf } from '../lib/shortcutGuards'
 import {
   createHandwritingSeed,
   synthesizeHandwriting,
@@ -7942,7 +7943,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setDraftingPose(kind, nudgePose(pose, nudge[0] * stepMm, nudge[1] * stepMm, sourceWidthRef.current, sourceHeightRef.current))
       return true
     }
-    const key = event.key.toLowerCase()
+    const key = keyOf(event).toLowerCase()
     if (parallelTools && kind !== 'compass' && (key === 'g' || key === 'z')) {
       event.preventDefault()
       if (key === 'g') toggleParallelShift(kind)
@@ -10729,14 +10730,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         deleteSelectedInk()
         return
       }
-      if (!(event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'd') {
+      if (!(event.ctrlKey || event.metaKey) && !event.shiftKey && keyOf(event).toLowerCase() === 'd') {
         event.preventDefault()
         copySelectedInk()
         return
       }
     }
     if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.repeat) {
-      const toolKey = event.key.toLowerCase()
+      const toolKey = keyOf(event).toLowerCase()
       if (toolKey === 'p') { event.preventDefault(); activateWriting(); return }
       if (toolKey === 'e') {
         event.preventDefault()
@@ -10774,7 +10775,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         return
       }
     }
-    if (!typing && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'a' && tool === 'select') {
+    if (!typing && (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && keyOf(event).toLowerCase() === 'a' && tool === 'select') {
       event.preventDefault()
       selectAllInk()
       return
@@ -10811,17 +10812,17 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       resetView()
       return
     }
-    if ((event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y') && typing) {
+    if ((keyOf(event).toLowerCase() === 'z' || keyOf(event).toLowerCase() === 'y') && typing) {
       // A text field (e.g. the handwriting correction) keeps its own undo.
       return
     }
-    if (event.key.toLowerCase() === 'z') {
+    if (keyOf(event).toLowerCase() === 'z') {
       event.preventDefault()
       event.shiftKey ? redo() : undo()
-    } else if (event.key.toLowerCase() === 'y') {
+    } else if (keyOf(event).toLowerCase() === 'y') {
       event.preventDefault()
       redo()
-    } else if (event.key.toLowerCase() === 's') {
+    } else if (keyOf(event).toLowerCase() === 's') {
       event.preventDefault()
       void saveDrawing(false)
     }
@@ -11183,7 +11184,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       onKeyDown={(event) => {
         const actions = sectionActions.current
         if ((event.ctrlKey || event.metaKey) && !event.altKey && /^[zy]$/i.test(event.key)) {
-          const redo = event.key.toLowerCase() === 'y' || event.shiftKey
+          const redo = keyOf(event).toLowerCase() === 'y' || event.shiftKey
           if (actions.undoBodyResize(redo)) { event.preventDefault(); event.stopPropagation() }
           return
         }
@@ -11213,7 +11214,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const key = (event: ReactKeyboardEvent<HTMLElement>) => {
       const actions = sectionActions.current
       if ((event.ctrlKey || event.metaKey) && !event.altKey && /^[zy]$/i.test(event.key)) {
-        const redo = event.key.toLowerCase() === 'y' || event.shiftKey
+        const redo = keyOf(event).toLowerCase() === 'y' || event.shiftKey
         if (actions.undoBodyResize(redo)) { event.preventDefault(); event.stopPropagation() }
         return
       }

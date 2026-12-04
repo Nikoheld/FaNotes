@@ -23,6 +23,9 @@ const INSTALL_ID = /^[0-9a-f]{32}$/u
 const ERROR_CLASSES = ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError', 'AggregateError', 'DOMException', 'AbortError', 'NetworkError', 'QuotaExceededError', 'NotFoundError', 'SecurityError', 'NotAllowedError', 'InvalidStateError', 'DataError', 'OperationError']
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{1,39}$/u
 const ERROR_HASH = /^[0-9a-f]{12}$/u
+// The app version an entry happened in (queued entries can be sent after an update); optional.
+const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,39}$/u
+const entryVersion = (value) => (typeof value === 'string' && APP_VERSION.test(value) ? { appVersion: value } : {})
 const ERROR_KEY = /^[A-Za-z]{2,24}\|[A-Z0-9_]{0,40}\|[0-9a-f]{12}$/u
 const BUNDLE_FILE = /^[A-Za-z0-9_]{1,40}-[A-Za-z0-9_-]{6,12}\.m?js$/u
 // Android frames: a class of the app itself (ch.fasrv.fanotes...), never a framework or library.
@@ -154,6 +157,7 @@ export const validateDiagnosticsPayload = (body) => {
       if (!ERROR_CLASSES.includes(entry?.class) || !ERROR_HASH.test(entry?.hash ?? '')) return []
       return [{
         at: int(entry.at, 4e12),
+        ...entryVersion(entry.appVersion),
         class: entry.class,
         code: typeof entry.code === 'string' && ERROR_CODE.test(entry.code) ? entry.code : '',
         ...errorMessage(entry.msg),
@@ -168,6 +172,7 @@ export const validateDiagnosticsPayload = (body) => {
       if (!CRASH_TYPES.includes(entry?.type) || !CRASH_PROCESSES.includes(entry?.process) || !ERROR_CLASSES.includes(entry?.class) || !ERROR_HASH.test(entry?.hash ?? '')) return []
       return [{
         type: entry.type,
+        ...entryVersion(entry.appVersion),
         process: entry.process,
         class: entry.class,
         code: typeof entry.code === 'string' && ERROR_CODE.test(entry.code) ? entry.code : '',
