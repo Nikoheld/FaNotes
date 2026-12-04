@@ -22,6 +22,11 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.test.assertContentEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class SyncEngineTest {
     @Test
@@ -1787,6 +1792,375 @@ class SyncEngineTest {
         }
     }
 
+    /**
+     * FANOTE-REVIEW-1 blockers 1 and 8: legacy files a conversion removed are neither downloaded again nor deleted on
+     * the server, and archives stay here, until the account uses `.fanote`; then the archive goes up first and the
+     * legacy copy is deleted, so the other device ends up with the archive alone.
+     */
+    @Test
+    fun convertedLegacyFilesWaitForTheAccountAndAreDeletedOnlyAfterTheirArchive() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "none"
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Kanti+")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            hostA.put("Bio/Zelle.md", "# Zelle\n".encodeToByteArray(), 1_000)
+            a.syncNow()
+            b.syncNow()
+            assertContentEquals("# Zelle\n".encodeToByteArray(), hostB.read("Bio/Zelle.md"))
+            // The conversion on the tablet (as FanoteMigration does it: the sync is told before the file goes).
+            val archive = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", archive, 2_000)
+            a.markConverted("Bio/Zelle.md", "Bio/Zelle.fanote")
+            hostA.remove("Bio/Zelle.md")
+            a.syncNow()
+            assertFalse(hostA.files.containsKey("Bio/Zelle.md"), "not downloaded again")
+            assertEquals(0, server.callCount { it.method == "DELETE" }, "the account does not use .fanote yet")
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.md"))
+            assertFalse(hostB.files.containsKey("Bio/Zelle.fanote"), "no archive goes to an account in none")
+            // The account converts.
+            server.fanoteFormat = "converting"
+            a.recheckFanoteState()
+            a.syncNow()
+            assertEquals(1, server.callCount { it.method == "DELETE" })
+            b.syncNow()
+            assertContentEquals(archive, hostB.read("Bio/Zelle.fanote"))
+            assertFalse(hostB.files.containsKey("Bio/Zelle.md"))
+            a.syncNow()
+            assertFalse(hostA.files.containsKey("Bio/Zelle.md"))
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    /**
+     * Re-review H1: the account was converting, another device reverted it to none. The cached account info (still
+     * "converting") must not let this device upload the next archive and DELETE the legacy note it replaced.
+     */
+    @Test
+    fun anAccountRevertedElsewhereStopsArchivesAndLegacyDeletes() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "converting"
+        val host = MemoryHost("a")
+        val other = MemoryHost("b")
+        var clock = 1_000_000L
+        val a = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, now = { clock }))
+        a.attach(host)
+        val b = engine(SyncApi(server), other, "Kanti+")
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        suspend fun convert(name: String) {
+            val archive = ch.fasrv.fanotes.vault.newMarkdownFanote(name, "# $name\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z")
+            host.put("Bio/$name.fanote", archive, clock)
+            a.markConverted("Bio/$name.md", "Bio/$name.fanote")
+            host.remove("Bio/$name.md")
+        }
+        /** What the server holds, as another device sees it. */
+        suspend fun serverHas(path: String): Boolean {
+            b.syncNow()
+            return other.files.containsKey(path)
+        }
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            for (name in listOf("Zelle", "Atom", "Licht")) host.put("Bio/$name.md", "# $name\n".encodeToByteArray(), 1_000)
+            a.syncNow()
+            convert("Zelle")
+            a.syncNow()
+            assertTrue(serverHas("Bio/Zelle.fanote"), "the converting account takes the archive")
+            assertFalse(serverHas("Bio/Zelle.md"))
+            // Another device reverts the account; this one still holds "converting" from its last account answer.
+            server.fanoteFormat = "none"
+            clock += ARCHIVE_ALLOWED_REUSE_MS + 1
+            convert("Atom")
+            a.syncNow()
+            assertFalse(serverHas("Bio/Atom.fanote"), "no archive goes up to a reverted account")
+            assertEquals(1, a.state.value.heldNotes, "the held note shows in the status")
+            assertTrue(syncStatusLabel(a.state.value).contains("1 Notiz wartet"), syncStatusLabel(a.state.value))
+            assertTrue(serverHas("Bio/Atom.md"), "the legacy note is not deleted on the server")
+            // Converting again: a recheck drops the "no" at once.
+            server.fanoteFormat = "converting"
+            a.recheckFanoteState()
+            a.syncNow()
+            assertTrue(serverHas("Bio/Atom.fanote"))
+            assertFalse(serverHas("Bio/Atom.md"))
+            // Reverted again and rechecked right away: the fresh "yes" is dropped too.
+            server.fanoteFormat = "none"
+            a.recheckFanoteState()
+            convert("Licht")
+            a.syncNow()
+            assertFalse(serverHas("Bio/Licht.fanote"))
+            assertTrue(serverHas("Bio/Licht.md"))
+            assertTrue(host.files.containsKey("Bio/Licht.fanote"), "the archive stays local")
+            assertFalse(host.files.containsKey("Bio/Licht.md"), "the legacy note is not downloaded again")
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    /**
+     * Desktop re-review 1: the legacy delete waits until the archive is on the server in its current version. An older
+     * upload of the archive is not enough when the new one failed (507 here; a 413 or a refusal alike).
+     */
+    @Test
+    fun aLegacyDeleteWaitsForTheArchivesCurrentVersion() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "converted"
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Kanti+")
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            hostA.put("Bio/Zelle.md", "# Zelle\n\nalt\n".encodeToByteArray(), 1_000)
+            hostA.put("Bio/Zelle.fanote", ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z"), 1_000)
+            a.syncNow()
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.fanote"), "an older version of the archive is on the server")
+            // The conversion rewrites the archive with the legacy note's text; its upload is refused (account full).
+            val current = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n\nalt\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", current, 3_000)
+            a.markConverted("Bio/Zelle.md", "Bio/Zelle.fanote")
+            hostA.remove("Bio/Zelle.md")
+            server.answerWith = { request ->
+                if (request.method == "PUT") SyncHttpResponse(507, mapOf("content-type" to "application/json"), """{"error":"quota"}""".toByteArray()) else null
+            }
+            a.syncNow()
+            assertEquals(0, server.callCount { it.method == "DELETE" }, "the old archive upload does not let the legacy delete go")
+            assertEquals(1, a.state.value.heldNotes)
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.md"), "the legacy note with its text stays on the server")
+            // The account has room again: the archive goes up, then the legacy delete.
+            server.answerWith = { null }
+            a.syncNow()
+            assertEquals(1, server.callCount { it.method == "DELETE" })
+            assertEquals(0, a.state.value.heldNotes)
+            b.syncNow()
+            assertContentEquals(current, hostB.read("Bio/Zelle.fanote"))
+            assertFalse(hostB.files.containsKey("Bio/Zelle.md"))
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    /** Desktop re-review 2: new notes become archives only for a converted account or a vault that never synced. */
+    @Test
+    fun newNotesAreArchivesOnlyForAConvertedAccountOrALocalVault() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("a")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            assertTrue(archivesForNewNotes(engine), "a local vault")
+            server.fanoteFormat = "converting"
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            assertFalse(archivesForNewNotes(engine), "converting: new notes stay legacy until the account is converted")
+            server.fanoteFormat = "converted"
+            engine.recheckFanoteState()
+            host.put("Bio/Neu.fanote", ch.fasrv.fanotes.vault.newMarkdownFanote("Neu", "# Neu\n".toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-01T00:00:00.000Z"), 1_000)
+            engine.syncNow()
+            assertTrue(archivesForNewNotes(engine))
+            engine.logout()
+            assertFalse(archivesForNewNotes(engine), "signed out, the vault is still the account's")
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** Blocker 8: a vault that synced once (now signed out) is known as such; the conversion then waits. */
+    @Test
+    fun aVaultThatSyncedOnceIsNeverTakenForALocalOne() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("a")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            assertFalse(engine.vaultHadAccount())
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            assertTrue(engine.vaultHadAccount())
+            engine.logout()
+            assertTrue(engine.vaultHadAccount(), "signed out: the marker remembers the account")
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** `.fanote` phase 2: every authenticated request names the client and its formats (FANOTE_FORMAT.md 11.2). */
+    @Test
+    fun everyAuthenticatedRequestSendsTheClientHeader() = runBlocking {
+        val server = MemorySyncServer()
+        val seen = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        server.beforeRequestWith = { request ->
+            if (request.headers.containsKey("Authorization")) seen.add(request.headers["X-FaNotes-Client"])
+        }
+        var capable = false
+        val api = SyncApi(server, clientHeader = { syncClientHeader("tablet", "2026.12.3", "android", if (capable) listOf(FANOTE_CAPABILITY) else emptyList()) })
+        val host = MemoryHost("vault")
+        val engine = engine(api, host, "Tablet")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Bio/Zelle.fanote", "PK".encodeToByteArray(), 1_000)
+            engine.syncNow()
+            assertTrue(seen.isNotEmpty())
+            assertTrue(seen.all { it == "tablet/2026.12.3 (android)" }, seen.toString())
+            capable = true
+            seen.clear()
+            host.put("Bio/Neu.md", "neu\n".encodeToByteArray(), 2_000)
+            engine.syncNow()
+            assertTrue(seen.isNotEmpty() && seen.all { it == "tablet/2026.12.3 (android); formats=fanote1" }, seen.toString())
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun theClientHeaderOnlyHoldsWhatTheServerAccepts() {
+        assertEquals("tablet/2026.12.3 (android); formats=fanote1", syncClientHeader("tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)))
+        assertEquals("kantiplus/2.50.0-beta.2 (android)", syncClientHeader("kantiplus", "2.50.0-beta.2 (play)", "android", emptyList()))
+        assertEquals("tablet/0 (android); formats=fanote1", syncClientHeader("tablet", "", "android", listOf("fanote1", "Bad Token!", "fanote1")))
+        val pattern = Regex("""^([a-z][a-z-]{1,15})/(\S{1,64}) \(([a-z0-9]{2,12})\)((?:; ?[^;]{1,96}){0,8})$""")
+        assertTrue(pattern.matches(syncClientHeader("tablet", "2026.12.3+build.7", "android", listOf(FANOTE_CAPABILITY))))
+    }
+
+    /** HTTP 426 (the account uses `.fanote`, this client does not): a clear message, files untouched, no fast retry. */
+    @Test
+    fun upgradeRequiredStopsTheCycleWithAClearMessage() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Notes/Hello.md", "Hello\n".encodeToByteArray(), 1_000)
+            server.failWith(426)
+            engine.syncNow()
+            assertEquals(SyncStatus.ERROR, engine.state.value.status)
+            assertEquals(SYNC_UPGRADE_REQUIRED_MESSAGE, engine.state.value.error)
+            assertEquals("Hello\n", host.read("Notes/Hello.md").decodeToString())
+        } finally {
+            server.failWith(0, 0)
+            engine.close()
+        }
+    }
+
+    /**
+     * Cloudflare in front of the server refuses bodies over 100 MB with its own HTML 413 (not JSON), although the server
+     * advertises 256 MiB. The file is named to the user, stays on the device byte for byte with its base, is not sent
+     * again (no retry loop), and the other files still sync. Once it changes, the new version is tried again.
+     */
+    @Test
+    fun aBodyTheProxyRefusesWith413StaysLocalWithAClearMessageAndNoRetryLoop() = runBlocking {
+        val server = MemorySyncServer()
+        val edgeLimit = 4_000
+        val bigPuts = java.util.concurrent.atomic.AtomicInteger()
+        val cloudflare = SyncTransport { request ->
+            val size = request.body?.size ?: 0
+            if (request.method == "PUT" && size > edgeLimit) {
+                bigPuts.incrementAndGet()
+                SyncHttpResponse(
+                    413,
+                    mapOf("Content-Type" to "text/html", "Server" to "cloudflare"),
+                    "<html><head><title>413 Request Entity Too Large</title></head><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>cloudflare</center></body></html>".encodeToByteArray(),
+                )
+            } else {
+                server.execute(request)
+            }
+        }
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val engineA = engine(SyncApi(cloudflare), hostA, "Tablet")
+        val engineB = engine(SyncApi(server), hostB, "Kanti+")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            val big = ByteArray(10_000) { (it % 251).toByte() }.also { "%PDF-1.7\n".encodeToByteArray().copyInto(it) }
+            hostA.put("Bio/Skript.pdf", big, 1_000)
+            hostA.put("Bio/Zelle.md", "# Zelle\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            assertEquals(1, bigPuts.get(), "the refused body was sent once")
+            assertEquals(SyncStatus.IDLE, engineA.state.value.status, "one refused file does not fail the account")
+            val message = assertNotNull(engineA.state.value.error)
+            assertTrue("„Skript.pdf“" in message && "zu gross" in message, message)
+            assertContentEquals(big, hostA.read("Bio/Skript.pdf"), "the local file is never dropped or overwritten")
+            assertTrue(engineA.state.value.log.any { it.text.contains("Skript.pdf") && it.text.contains("zu gross") })
+
+            // No retry loop: the next cycles leave the same bytes alone, and the message stays.
+            engineA.syncNow()
+            engineA.syncNow()
+            assertEquals(1, bigPuts.get())
+            assertNotNull(engineA.state.value.error)
+            assertContentEquals(big, hostA.read("Bio/Skript.pdf"))
+
+            engineB.syncNow()
+            assertEquals("# Zelle\n", hostB.read("Bio/Zelle.md").decodeToString())
+            assertFalse(hostB.files.containsKey("Bio/Skript.pdf"))
+
+            // The user made it smaller: that version is sent and the message is gone.
+            hostA.put("Bio/Skript.pdf", big.copyOf(2_000), 2_000)
+            engineA.syncNow()
+            assertNull(engineA.state.value.error)
+            engineB.syncNow()
+            assertContentEquals(big.copyOf(2_000), hostB.read("Bio/Skript.pdf"))
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aNonJson413IsReadAsFileTooLarge() = runBlocking {
+        val transport = SyncTransport { SyncHttpResponse(413, mapOf("Content-Type" to "text/html"), "<html>413 Request Entity Too Large</html>".encodeToByteArray()) }
+        val error = assertFailsWith<SyncApiError> {
+            SyncApi(transport).upload(SyncSession("a", "d", "t", "", "e"), "f", 0, "m", "s", ByteArray(8))
+        }
+        assertTrue(error.tooLarge)
+        assertFalse(error.transient, "a refused body is not retried soon")
+        assertEquals(SYNC_FILE_TOO_LARGE_MESSAGE, error.message)
+    }
+
+    /** An unreadable `.fanote` is never uploaded (the guard of 8.2); a readable one syncs as one file. */
+    @Test
+    fun aFanoteSyncsAsOneFileAndAnUnreadableOneStaysLocal() = runBlocking {
+        val server = MemorySyncServer()
+        // Archives go up only to an account that uses `.fanote` (FANOTE-REVIEW-1 blocker 8).
+        server.fanoteFormat = "converted"
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val engineA = engine(SyncApi(server), hostA, "A")
+        val engineB = engine(SyncApi(server), hostB, "B")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            val good = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".encodeToByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "1", "android"), "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", good, 1_000)
+            hostA.put("Bio/Kaputt.fanote", good.copyOf(good.size / 2), 1_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            assertContentEquals(good, hostB.read("Bio/Zelle.fanote"))
+            assertFalse(hostB.files.containsKey("Bio/Kaputt.fanote"))
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun theAccountCarriesTheServerFileLimitAndTheFormatState() = runBlocking {
+        val transport = SyncTransport { request ->
+            SyncHttpResponse(200, emptyMap(), """{"accountId":"a","email":"e","revision":3,"usage":{"files":1,"bytes":2,"quotaBytes":3,"maxFileBytes":268435456},"devices":[],"formats":{"fanote":{"state":"converting","leader":"d1","leaseUntil":"2026-12-02T10:15:00.000Z"}}}""".encodeToByteArray())
+        }
+        val info = SyncApi(transport).account(SyncSession("a", "d", "t", "", "e"))
+        assertEquals(268435456L, info.maxFileBytes)
+        assertEquals("converting", info.fanote?.state)
+        assertTrue(info.fanote!!.active)
+    }
+
     private fun engine(api: SyncApi, host: MemoryHost, name: String): SyncEngine {
         val engine = SyncEngine(api, SyncEngineOptions(platform = "android", deviceName = { name }, automatic = { true }))
         engine.attach(host)
@@ -1894,6 +2268,12 @@ private class MemorySyncServer : SyncTransport {
     /** Every request fails like a lost connection. */
     @Volatile var failTransport = false
 
+    /** A canned answer instead of the server's (null: the server handles the request). Not recorded as a call. */
+    @Volatile var answerWith: (SyncHttpRequest) -> SyncHttpResponse? = { null }
+
+    /** The account's `.fanote` state in `GET /account` (`formats.fanote.state`); null: `/account` answers 404. */
+    @Volatile var fanoteFormat: String? = null
+
     override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse {
         beforeRequest?.invoke()
         beforeRequestWith?.invoke(request)
@@ -1904,6 +2284,7 @@ private class MemorySyncServer : SyncTransport {
                 return json(failStatus, """{"error":"synthetic"}""")
             }
         }
+        answerWith(request)?.let { return it }
         return handle(request)
     }
 
@@ -1932,6 +2313,8 @@ private class MemorySyncServer : SyncTransport {
                     val since = path.substringAfter("since=", "0").toLong()
                     changes(requireNotNull(account), since)
                 }
+                path == "/account" && request.method == "GET" && fanoteFormat != null ->
+                    json(200, """{"accountId":"${requireNotNull(account).id}","email":"${account.email}","revision":${account.revision},"usage":{"files":0,"bytes":0,"quotaBytes":0},"devices":[],"formats":{"fanote":{"state":"$fanoteFormat"}}}""")
                 path.startsWith("/files/") && request.method == "GET" -> download(requireNotNull(account), path.removePrefix("/files/"))
                 path.startsWith("/files/") && request.method == "PUT" -> upload(requireNotNull(account), path.removePrefix("/files/"), request)
                 path.startsWith("/files/") && request.method == "DELETE" -> remove(requireNotNull(account), path.removePrefix("/files/"), request)

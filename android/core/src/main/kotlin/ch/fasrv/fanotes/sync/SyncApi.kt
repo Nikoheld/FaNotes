@@ -82,7 +82,106 @@ data class SyncAccountInfo(
     val bytes: Long,
     val quotaBytes: Long,
     val devices: List<SyncDevice>,
+    /** The server's per-file limit (`usage.maxFileBytes`); null from a server before it was sent. */
+    val maxFileBytes: Long? = null,
+    /** The account's `.fanote` migration state (`formats.fanote`); null from a server without it. */
+    val fanote: FanoteFormatState? = null,
 )
+
+/**
+ * The account's `.fanote` migration state (FANOTE-SERVER-API.md 3): the full view of `GET /formats/fanote` and of
+ * every step, or the short form in `GET /account` → `formats.fanote` (then the view-only fields keep their defaults).
+ */
+data class FanoteFormatState(
+    /** `none`, `pending`, `leader-leased`, `converting`, `converted` or `reverting`. */
+    val state: String,
+    /** The leader's device id, or null. */
+    val leader: String? = null,
+    val leaseUntil: String? = null,
+    val leaseActive: Boolean = false,
+    val youAreLeader: Boolean = false,
+    /** The server switch (`FANOTES_FANOTE_MIGRATION=1`): without it no conversion can start. */
+    val enabled: Boolean = false,
+    /** Every live device reports `fanote1`. */
+    val ready: Boolean = false,
+    /** Requests without `fanote1` are refused with 426. */
+    val gate: Boolean = false,
+    val leaseMs: Long = 900_000L,
+    val epoch: Long = 0L,
+    val migrationId: String? = null,
+    val progressDone: Long? = null,
+    val progressTotal: Long? = null,
+    val blocking: List<FanoteBlockingDevice> = emptyList(),
+    /** When the last undo finished (`none` again), ISO; null when the account was never reverted. */
+    val revertedAt: String? = null,
+) {
+    /** The account is being converted or uses `.fanote` (the old formats are refused). */
+    val active: Boolean get() = state == "leader-leased" || state == "converting" || state == "converted"
+
+    /** Notes of this account are archives: open ones may be edited by any capable device. */
+    val usesFanote: Boolean get() = state == "converting" || state == "converted"
+}
+
+/** A live device that holds the conversion back (`no-client-header` or `no-fanote1`). */
+data class FanoteBlockingDevice(
+    val id: String,
+    val name: String,
+    val platform: String,
+    val lastSeenAt: String,
+    val product: String? = null,
+    val version: String? = null,
+    val reason: String = "",
+)
+
+/** The answer of a migration step: done (with the state after it), or refused with the server's reason. */
+sealed class FanoteStepResult {
+    abstract val state: FanoteFormatState?
+
+    data class Ok(override val state: FanoteFormatState) : FanoteStepResult()
+
+    /** 409 `not-capable`, `disabled`, `not-ready`, `lease-held`, `not-leader`, `no-lease`, `use-revert` or `reverting`. */
+    data class Refused(val reason: String, override val state: FanoteFormatState?) : FanoteStepResult()
+}
+
+/** The capability of every build that reads and writes `.fanote` (FANOTE-SERVER-API.md 1). */
+const val FANOTE_CAPABILITY = "fanote1"
+
+/** The message for HTTP 426 (the account converted to `.fanote` and this client cannot sync it). */
+const val SYNC_UPGRADE_REQUIRED_MESSAGE =
+    "Bitte FaNotes aktualisieren: Dieses Konto verwendet das neue Notizformat (.fanote). Die Notizen auf diesem Gerät bleiben unverändert."
+
+/**
+ * The message for HTTP 413: the request was larger than the server (or the proxy in front of it, which answers with
+ * its own HTML page) accepts. The file stays on this device unchanged; it is not uploaded again until it changes.
+ */
+const val SYNC_FILE_TOO_LARGE_MESSAGE =
+    "Eine Datei ist zu gross für die Synchronisierung. Sie bleibt unverändert auf diesem Gerät, wird aber nicht hochgeladen."
+
+/** [SYNC_FILE_TOO_LARGE_MESSAGE] for the files this device holds back, named for the user. */
+fun syncFilesTooLargeMessage(paths: Collection<String>): String {
+    val names = paths.sorted().map { "„${it.substringAfterLast('/')}“" }
+    return when (names.size) {
+        0 -> SYNC_FILE_TOO_LARGE_MESSAGE
+        1 -> "${names[0]} ist zu gross für die Synchronisierung. Die Datei bleibt unverändert auf diesem Gerät, wird aber nicht hochgeladen."
+        else -> "${names.size} Dateien sind zu gross für die Synchronisierung (${names.take(3).joinToString(", ")}${if (names.size > 3) ", …" else ""}). " +
+            "Sie bleiben unverändert auf diesem Gerät, werden aber nicht hochgeladen."
+    }
+}
+
+private val HEADER_VERSION = Regex("""^\d{1,5}(?:\.\d{1,5}){0,3}(?:-[0-9A-Za-z.-]{1,32})?(?:\+[0-9A-Za-z.-]{1,32})?""")
+
+/**
+ * `X-FaNotes-Client: <product>/<version> (<platform>); formats=<list>` (FANOTE-SERVER-API.md 1). The server refuses a
+ * malformed header with 400 on every route, so every part is reduced to what it accepts: [product] and [platform]
+ * are fixed lowercase tokens, the version keeps its leading `1.2.3[-pre][+build]` (else `0`), and an empty format
+ * list leaves the parameter out.
+ */
+fun syncClientHeader(product: String, version: String, platform: String, formats: List<String>): String {
+    val cleanVersion = HEADER_VERSION.find(version.trim())?.value ?: "0"
+    val tokens = formats.map { it.lowercase() }.filter { Regex("^[a-z][a-z0-9]{0,15}$").matches(it) }.distinct().take(8)
+    val params = if (tokens.isEmpty()) "" else "; formats=${tokens.joinToString(",")}"
+    return "${product.lowercase()}/$cleanVersion (${platform.lowercase()})$params"
+}
 
 /**
  * [entry] is the server's current entry on a 409. [reason] is `stale` (the base
@@ -100,6 +199,15 @@ class SyncApiError(
     val abort: String? = null,
 ) : Exception(message) {
     val unauthorized get() = status == 401
+
+    /** HTTP 426: the account uses `.fanote` and this client does not report it. Not retried soon; never per file. */
+    val upgradeRequired get() = status == 426
+
+    /**
+     * HTTP 413: the body was too large for the server or for the proxy in front of it (which sends HTML, not JSON).
+     * Never retried for the same bytes; the file is kept and named to the user.
+     */
+    val tooLarge get() = status == 413
     val conflict get() = status == 409
     val offline get() = status == 0
 
@@ -108,6 +216,12 @@ class SyncApiError(
 
     /** No complete answer in time. Counts as offline. */
     val timedOut get() = abort == "timeout"
+
+    /** 409 `not-ready` of a migration step: the devices without `.fanote` support. */
+    var blockingDevices: List<FanoteBlockingDevice> = emptyList()
+        internal set
+    var fanoteState: FanoteFormatState? = null
+        internal set
 
     /** A failure that a later attempt can fix: no connection, timeout, rate limit, or a server or edge 5xx. */
     val transient get() = status == 0 || status == 408 || status == 425 || status == 429 || status in 500..599
@@ -134,6 +248,8 @@ class SyncApi(
     private val origin: String = SYNC_ORIGIN,
     /** Base deadline of every request (tests shorten it); see [syncRequestTimeoutMs]. */
     private val requestTimeoutMs: Long = SYNC_REQUEST_TIMEOUT_MS,
+    /** `X-FaNotes-Client` of every authenticated request ([syncClientHeader]); null sends none. */
+    private val clientHeader: () -> String? = { null },
 ) {
     private val inFlight: MutableSet<CompletableDeferred<Unit>> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
@@ -208,8 +324,35 @@ class SyncApi(
             usage?.double("bytes")?.toLong() ?: 0L,
             usage?.double("quotaBytes")?.toLong() ?: 0L,
             devices,
+            maxFileBytes = usage?.double("maxFileBytes")?.toLong()?.takeIf { it > 0 },
+            fanote = json.obj("formats")?.obj("fanote")?.let(::parseFanoteState),
         )
     }
+
+    /** `GET /formats/fanote`: the full migration state view. */
+    suspend fun fanoteState(session: SyncSession): FanoteFormatState {
+        val json = request("GET", "/formats/fanote", session) as? JsonValue.Obj ?: JsonValue.Obj()
+        return parseFanoteState(json)
+    }
+
+    /**
+     * One migration step (`request`, `claim`, `heartbeat`, `progress`, `release`, `done`, `abort`, `revert`). A 409
+     * is the server's answer, not a failure: it comes back as [FanoteStepResult.Refused] with its reason.
+     */
+    suspend fun fanoteStep(session: SyncSession, step: String, body: String = "{}"): FanoteStepResult {
+        require(step in FANOTE_STEPS) { "unknown step" }
+        return try {
+            val json = post("/formats/fanote/$step", body, session) as? JsonValue.Obj ?: JsonValue.Obj()
+            FanoteStepResult.Ok(parseFanoteState(json))
+        } catch (error: SyncApiError) {
+            if (error.status != 409) throw error
+            FanoteStepResult.Refused(error.reason ?: "", error.fanoteState?.copy(blocking = error.blockingDevices))
+        }
+    }
+
+    /** `progress {done, total}`: renews the lease; the first call moves `leader-leased` to `converting`. */
+    suspend fun fanoteProgress(session: SyncSession, done: Int, total: Int): FanoteStepResult =
+        fanoteStep(session, "progress", """{"done":${done.coerceIn(0, total.coerceAtLeast(0))},"total":${total.coerceAtLeast(0)}}""")
 
     suspend fun logout(session: SyncSession) {
         request("POST", "/logout", session)
@@ -319,6 +462,7 @@ class SyncApi(
             all["Authorization"] = "Bearer ${session.token}"
             all["X-FaNotes-Account"] = session.accountId
         }
+        clientHeader()?.let { all["X-FaNotes-Client"] = it }
         val request = SyncHttpRequest(method, "$origin$SYNC_API_PATH$path", all, body)
         val timeoutMs = syncRequestTimeoutMs(transferBytes.coerceAtLeast(0) + (body?.size ?: 0), requestTimeoutMs)
         var last: Exception? = null
@@ -384,7 +528,54 @@ private fun parseError(response: SyncHttpResponse): SyncApiError {
         // Not JSON.
     }
     val retryAfter = if (response.status == 429 || response.status == 503) parseRetryAfterMs(header(response.headers, "retry-after")) else null
-    return SyncApiError(response.status, message, entry, reason, retryAfter)
+    if (response.status == 426) message = SYNC_UPGRADE_REQUIRED_MESSAGE
+    if (response.status == 413) message = SYNC_FILE_TOO_LARGE_MESSAGE
+    return SyncApiError(response.status, message, entry, reason, retryAfter).also { error ->
+        if (response.status == 409) {
+            runCatching {
+                val body = parseJson(response.body.toString(StandardCharsets.UTF_8)) as? JsonValue.Obj
+                error.blockingDevices = parseBlocking(body?.array("blocking") ?: body?.obj("fanote")?.array("blocking"))
+                error.fanoteState = (body?.obj("fanote") ?: body?.obj("formats")?.obj("fanote"))?.let(::parseFanoteState)
+            }
+        }
+    }
+}
+
+private val FANOTE_STEPS = setOf("request", "claim", "heartbeat", "progress", "release", "done", "abort", "revert")
+
+private fun parseBlocking(items: JsonValue.Arr?): List<FanoteBlockingDevice> = items?.items.orEmpty().mapNotNull { item ->
+    val obj = item as? JsonValue.Obj ?: return@mapNotNull null
+    FanoteBlockingDevice(
+        id = obj.string("deviceId") ?: obj.string("id").orEmpty(),
+        name = obj.string("name").orEmpty(),
+        platform = obj.string("platform").orEmpty(),
+        lastSeenAt = obj.string("lastSeenAt").orEmpty(),
+        product = obj.string("product"),
+        version = obj.string("version"),
+        reason = obj.string("reason").orEmpty(),
+    )
+}
+
+/** The full view (`leader` is an object) or the short form of `GET /account` (`leader` is the device id). */
+internal fun parseFanoteState(obj: JsonValue.Obj): FanoteFormatState {
+    val progress = obj.obj("progress")
+    return FanoteFormatState(
+        state = obj.string("state") ?: "none",
+        leader = obj.string("leader") ?: obj.obj("leader")?.string("deviceId"),
+        leaseUntil = obj.string("leaseUntil"),
+        leaseActive = obj.bool("leaseActive") ?: false,
+        youAreLeader = obj.bool("youAreLeader") ?: false,
+        enabled = obj.bool("enabled") ?: false,
+        ready = obj.bool("ready") ?: false,
+        gate = obj.bool("gate") ?: false,
+        leaseMs = obj.double("leaseMs")?.toLong()?.takeIf { it > 0 } ?: 900_000L,
+        epoch = obj.double("epoch")?.toLong() ?: 0L,
+        migrationId = obj.string("migrationId"),
+        progressDone = progress?.double("done")?.toLong(),
+        progressTotal = progress?.double("total")?.toLong(),
+        blocking = parseBlocking(obj.array("blocking")),
+        revertedAt = obj.string("revertedAt"),
+    )
 }
 
 private fun JsonValue.Obj.toEntry(): SyncRemoteEntry = SyncRemoteEntry(

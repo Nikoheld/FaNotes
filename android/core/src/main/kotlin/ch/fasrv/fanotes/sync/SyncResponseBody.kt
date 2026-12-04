@@ -23,5 +23,5 @@ fun readSyncResponseBody(input: InputStream, declaredBytes: Long, maxBytes: Long
 private fun syncResponseBudget(): Long {
     val runtime = Runtime.getRuntime()
     val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
-    return minOf(MAX_FILE_BYTES + 1024 * 1024, available / 4)
+    return minOf(syncMaxFileBytes + 1024 * 1024, available / 4)
 }

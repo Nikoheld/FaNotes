@@ -33,6 +33,13 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 const val AUTO_INTERVAL_MS = 60_000L
+
+/** How long a "the account uses .fanote" answer is reused before archives or legacy deletes go up again. */
+const val ARCHIVE_ALLOWED_REUSE_MS = 15_000L
+
+/** How long a "the account does not use .fanote" answer is reused while archives wait (a recheck drops it). */
+const val ARCHIVE_REFUSED_REUSE_MS = 5 * 60_000L
+
 const val LOCAL_DEBOUNCE_MS = 2_500L
 /** Coming back to the app syncs at once when the last cycle is at least this old; a quick app switch does not. */
 const val RESUME_SYNC_AFTER_MS = 20_000L
@@ -49,6 +56,24 @@ const val TRANSIENT_VISIBLE_FAILURES = 3
 const val TRANSIENT_VISIBLE_AFTER_MS = 120_000L
 val TRANSIENT_RETRY_BACKOFF_MS = listOf(5_000L, 15_000L, 45_000L)
 const val MAX_FILE_BYTES = 100L * 1024L * 1024L
+
+/**
+ * The per-file limit in force: the server's `usage.maxFileBytes` once `GET /account` sent it (256 MiB since the
+ * `.fanote` server release), [MAX_FILE_BYTES] before. Also bounds a download's body.
+ */
+@Volatile
+var syncMaxFileBytes: Long = MAX_FILE_BYTES
+    private set
+
+/** What encryption adds to a file; the server's `maxFileBytes` counts the ciphertext (FANOTE-SERVER-API.md 2). */
+const val SYNC_ENCRYPTION_OVERHEAD_BYTES = 28L
+
+internal fun adoptServerFileLimit(limit: Long?) {
+    if (limit != null && limit > SYNC_ENCRYPTION_OVERHEAD_BYTES) syncMaxFileBytes = minOf(limit - SYNC_ENCRYPTION_OVERHEAD_BYTES, 1024L * 1024 * 1024)
+}
+
+/** How often a cycle asks `GET /account` for the limit and the `.fanote` state. */
+private const val ACCOUNT_REFRESH_MS = 60L * 60_000L
 private const val MAX_LOG = 120
 
 enum class SyncStatus { UNAVAILABLE, SIGNED_OUT, IDLE, SYNCING, OFFLINE, ERROR, PAUSED }
@@ -95,6 +120,11 @@ data class SyncPublicState(
      * `SyncPublicState.foreignVault`.
      */
     val foreignVault: String? = null,
+    /**
+     * Notes held on this device: `.fanote` archives (and the legacy deletes they replace) that wait until the account
+     * uses `.fanote`, or until their own upload went through.
+     */
+    val heldNotes: Int = 0,
 )
 
 /** Desktop `syncStatusLabel` for the account card and the status line. */
@@ -111,7 +141,11 @@ fun syncStatusLabel(state: SyncPublicState): String = if (state.stopping && stat
             "Synchronisiert …"
         }
     } ?: "Synchronisiert …"
-    SyncStatus.IDLE -> "Synchron"
+    SyncStatus.IDLE -> when {
+        state.heldNotes == 1 -> "Synchron · 1 Notiz wartet auf das neue Format"
+        state.heldNotes > 1 -> "Synchron · ${state.heldNotes} Notizen warten auf das neue Format"
+        else -> "Synchron"
+    }
     SyncStatus.OFFLINE -> "Offline – wartet auf Verbindung"
     SyncStatus.ERROR -> "Sync-Fehler"
     SyncStatus.PAUSED -> "Sync pausiert"
@@ -248,6 +282,12 @@ private data class EngineState(
     var foreignAccountId: String? = null,
     /** `.fanotes/` data files as this device last synced them, for the per-key merge (MetaMerge.kt). Older builds ignore it. */
     val metaBases: LinkedHashMap<String, MetaBase> = linkedMapOf(),
+    /**
+     * Legacy files a `.fanote` conversion removed here, with the archive that holds them now. The server copy is
+     * deleted only once the account uses `.fanote` and that archive is on the server; until then the file is neither
+     * deleted nor brought back (FANOTE-REVIEW-1 blockers 1 and 8).
+     */
+    val conversionDeletes: LinkedHashMap<String, String> = linkedMapOf(),
 )
 
 /** A metadata file's text at [revision] ([sha256] of its bytes): the version both devices had, for [mergeMetaJson]. */
@@ -420,25 +460,116 @@ class SyncEngine(
 
     /** The user deleted or renamed this path. A missing file is not a delete. */
     suspend fun markDeleted(path: String) {
+        val normal = normalMark(path) ?: return
+        editState { table ->
+            table.conversionDeletes.remove(normal)
+            if (normal !in table.pendingDeletes) table.pendingDeletes += normal
+        }
+        notifyLocalChange()
+    }
+
+    /**
+     * A `.fanote` conversion removes [legacy], now held by [archive] (call it before the file goes). Its server copy
+     * is deleted only once the account uses `.fanote` and the archive is on the server; until then the missing file is
+     * neither deleted on the server nor downloaded again (which would make the conversion run in a loop).
+     */
+    suspend fun markConverted(legacy: String, archive: String) {
+        val normal = normalMark(legacy) ?: return
+        val target = normalMark(archive) ?: return
+        editState { table -> table.conversionDeletes[normal] = target }
+        notifyLocalChange()
+    }
+
+    /** [legacy] was written back (the conversion was undone): it is a file to sync again, not one to delete. */
+    suspend fun unmarkConverted(legacy: String) {
+        val normal = normalMark(legacy) ?: return
+        editState { table -> table.conversionDeletes.remove(normal) }
+    }
+
+    /**
+     * Whether this vault ever synced with an account (signed in now, the session expired, or signed out with the
+     * marker that remembers the account). Such a vault never converts to `.fanote` as a local one (blocker 8).
+     */
+    suspend fun vaultHadAccount(): Boolean = onEngine {
+        if (session != null || engineState != null) return@onEngine true
+        val current = host ?: return@onEngine false
+        val raw = current.readState(vaultId ?: current.vaultId())
+        stateAccountId(raw) != null || formerAccountOf(raw) != null
+    }
+
+    private fun normalMark(path: String): String? {
         val normal = path.trim().trim('/')
-        if (normal.isEmpty() || normal.split('/').any { it.isEmpty() || it == "." || it == ".." }) return
+        if (normal.isEmpty() || normal.split('/').any { it.isEmpty() || it == "." || it == ".." }) return null
+        return normal
+    }
+
+    /** Changes the sync state now, or the kept state of a session that expired (it applies at the next sign-in, B-16). */
+    private suspend fun editState(change: (EngineState) -> Unit) {
         onEngine {
             val table = engineState
             if (table == null) {
-                // Signed out because the session expired: the kept state takes the delete for the next sign-in (B-16).
                 val current = host ?: return@onEngine
                 val id = vaultId ?: current.vaultId()
                 val raw = current.readState(id)
                 val account = stateAccountId(raw) ?: return@onEngine
                 val kept = parseState(raw, account)
-                if (normal !in kept.pendingDeletes) kept.pendingDeletes += normal
+                change(kept)
                 current.writeState(id, encodeState(kept))
                 return@onEngine
             }
-            if (normal !in table.pendingDeletes) table.pendingDeletes += normal
+            change(table)
             persistState()
         }
-        notifyLocalChange()
+    }
+
+    /** The account's `.fanote` state is asked for again at the next push (a conversion or revert just moved it on). */
+    fun recheckFanoteState() {
+        archiveState = null
+    }
+
+    /** The answer of the last `.fanote` state check made because archives waited, and when it was asked for. */
+    private class ArchiveStateCheck(val allowed: Boolean, val at: Long)
+
+    @Volatile
+    private var archiveState: ArchiveStateCheck? = null
+
+    /**
+     * Archives (and deletes of the legacy files they replaced) go to the server only while the account uses `.fanote`
+     * (`converting` or `converted`): a vault converted as a local one must not upload them to an account in `none`.
+     * The cached account info (up to an hour old) is never trusted for this: another device may have reverted the
+     * account meanwhile. While some wait, the state is asked for again; a yes is reused for at most
+     * [ARCHIVE_ALLOWED_REUSE_MS], a no (only delays uploads) for [ARCHIVE_REFUSED_REUSE_MS]. A failed check allows
+     * nothing.
+     */
+    private suspend fun archivesAllowed(waiting: Boolean, active: SyncSession): Boolean {
+        if (!waiting) return false
+        val now = options.now()
+        archiveState?.let { last ->
+            val reuse = if (last.allowed) ARCHIVE_ALLOWED_REUSE_MS else ARCHIVE_REFUSED_REUSE_MS
+            if (now >= last.at && now - last.at < reuse) return last.allowed
+        }
+        archiveState = null
+        try {
+            val info = api.account(active)
+            adoptServerFileLimit(info.maxFileBytes)
+            publish(state.value.copy(info = info))
+            val allowed = info.fanote?.usesFanote == true
+            archiveState = ArchiveStateCheck(allowed, now)
+            return allowed
+        } catch (error: SyncApiError) {
+            if (error.unauthorized || error.upgradeRequired) throw error
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+        }
+        return false
+    }
+
+    /** The archive's base is a stored revision of exactly the file on disk now (same size and time, a hash). */
+    private fun archiveUploadedAsIs(base: LocalBase?, local: SyncScanEntry?): Boolean {
+        if (base == null || local == null) return false
+        if (base.revision <= 0 || base.sha256.isEmpty()) return false
+        return local.mtimeMs != 0L && base.size == local.size && base.mtimeMs == local.mtimeMs && !refusedAsTooLarge(local)
     }
 
     /** Runs one cycle. Overlapping calls collapse into a single follow-up cycle. */
@@ -546,6 +677,7 @@ class SyncEngine(
         val active = session ?: return@onEngine null
         try {
             val info = api.account(active)
+            adoptServerFileLimit(info.maxFileBytes)
             publish(state.value.copy(info = info))
             info
         } catch (error: SyncApiError) {
@@ -672,8 +804,38 @@ class SyncEngine(
         }
     }
 
+    private var accountCheckedAt = 0L
+
+    /**
+     * Files the server (or its proxy) refused with 413, by path, with the size and mtime that were refused. They are
+     * not sent again until they change, and the user is told which ones stay on this device only.
+     */
+    private val refusedTooLarge = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    private fun refusedAsTooLarge(entry: SyncScanEntry): Boolean = refusedTooLarge[entry.path] == (entry.size to entry.mtimeMs)
+
+    /** The server's file limit and `.fanote` state, at most hourly; a failure here never fails the cycle. */
+    private suspend fun refreshLimits() {
+        val active = session ?: return
+        val now = options.now()
+        if (now - accountCheckedAt < ACCOUNT_REFRESH_MS && accountCheckedAt != 0L) return
+        accountCheckedAt = now
+        try {
+            val info = api.account(active)
+            adoptServerFileLimit(info.maxFileBytes)
+            publish(state.value.copy(info = info))
+        } catch (error: SyncApiError) {
+            if (error.unauthorized || error.upgradeRequired) throw error
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Keep the last known limit.
+        }
+    }
+
     private suspend fun runCycleBody(reason: String, manual: Boolean) {
         try {
+            refreshLimits()
             var conflicts = pull()
             checkStop()
             val pushed = push()
@@ -685,7 +847,14 @@ class SyncEngine(
             failingSince = 0L
             engineState?.lastSyncAt = isoNow(options.now())
             persistState()
-            publish(state.value.copy(status = SyncStatus.IDLE, progress = null, pendingLocal = 0, error = null, lastSyncAt = engineState?.lastSyncAt))
+            val heldBack = refusedTooLarge.keys.toList()
+            publish(
+                state.value.copy(
+                    status = SyncStatus.IDLE, progress = null, pendingLocal = 0,
+                    error = if (heldBack.isEmpty()) null else syncFilesTooLargeMessage(heldBack),
+                    lastSyncAt = engineState?.lastSyncAt,
+                ),
+            )
             if (reason != "timer" || pushed.uploads > 0 || pushed.deletes > 0 || conflicts > 0) {
                 log("info", "Sync finished (${pushed.uploads} uploaded, ${pushed.deletes} deleted${if (conflicts > 0) ", $conflicts conflict(s)" else ""}).")
             }
@@ -744,6 +913,17 @@ class SyncEngine(
      */
     private fun handleCycleFailure(error: Exception, reason: String, manual: Boolean) {
         val api = error as? SyncApiError
+        if (api?.upgradeRequired == true) {
+            // The account converted to .fanote and this client is not allowed to sync it: say so plainly, keep the
+            // local files, and only look again at the normal pace (FANOTE_FORMAT.md 11.2).
+            failureStreak = 0
+            failingSince = 0L
+            diagnostic("sync cycle failed trigger=${safeLogToken(reason)} status=426 rejected=${api.reason?.let(::safeLogToken) ?: "none"}")
+            publish(state.value.copy(status = SyncStatus.ERROR, error = SYNC_UPGRADE_REQUIRED_MESSAGE, progress = null))
+            log("error", SYNC_UPGRADE_REQUIRED_MESSAGE)
+            schedule(AUTO_INTERVAL_MS)
+            return
+        }
         val offline = api?.offline == true
         val transient = api?.transient == true || isNetworkCause(error)
         val now = options.now()
@@ -1046,7 +1226,7 @@ class SyncEngine(
         } catch (error: SyncApiError) {
             // Sign-in, network, rate-limit, and server errors concern the whole cycle. Anything
             // else (a blob the server no longer has) concerns this file only.
-            if (error.unauthorized || error.transient) throw error
+            if (error.unauthorized || error.transient || error.upgradeRequired) throw error
             throw RemoteEntryUnusable("download", path)
         }
         when (val download = response) {
@@ -1081,9 +1261,12 @@ class SyncEngine(
                 if (metaPolicy != null && local != null && changedLocal != null && local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT) {
                     settleMetaClash(path, metaPolicy, entry, meta, download.revision, plain, plainIdentity, local.bytes, base, idIndex, table, currentHost)?.let { return it }
                 }
-                val mergedHomework = if (path == HOMEWORK_NOTE_PATH && local != null && changedLocal != null &&
+                val mergedHomework = if (ch.fasrv.fanotes.vault.isManagedNotePath(path, HOMEWORK_NOTE_PATH) && local != null && changedLocal != null &&
                     local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT
-                ) mergeHomeworkMarkdownBytes(local.bytes, plain) else null
+                ) {
+                    if (ch.fasrv.fanotes.vault.isFanotePath(path)) ch.fasrv.fanotes.desk.mergeHomeworkFanoteBytes(local.bytes, plain, options.now())
+                    else mergeHomeworkMarkdownBytes(local.bytes, plain)
+                } else null
                 if (mergedHomework != null) {
                     // Task-by-task merge instead of a conflict copy. The base is the remote revision, so the next push uploads the merge.
                     log("info", "“$path” was merged task by task.")
@@ -1185,14 +1368,26 @@ class SyncEngine(
         val present = entries.map { it.path }.toSet()
         // Deletes the user asked for before this scan. One marked while the push runs waits for the next cycle.
         val consideredDeletes = table.pendingDeletes.toSet()
-        val changed = entries.filter { entry ->
-            if (entry.size > MAX_FILE_BYTES || pathBusy(entry.path)) return@filter false
+        // A refusal is forgotten once its file changed or is gone; the new version is tried again.
+        val byPath = entries.associateBy { it.path }
+        refusedTooLarge.keys.removeAll { path -> byPath[path]?.let(::refusedAsTooLarge) != true }
+        val candidates = entries.filter { entry ->
+            if (entry.size > syncMaxFileBytes || pathBusy(entry.path) || refusedAsTooLarge(entry)) return@filter false
             val base = table.files[entry.path]
             base == null || base.size != entry.size || base.mtimeMs != entry.mtimeMs || entry.mtimeMs == 0L || base.sha256.isEmpty()
         }
         val missing = table.files.keys.filter { acceptsPath(it) && it !in present && !pathBusy(it) }
+        // A conversion mark of a file the server no longer has (deleted elsewhere) has nothing left to do.
+        table.conversionDeletes.keys.removeAll { it !in table.files && it !in present }
+        val converted = missing.filter { !isPendingDelete(table, it) && it in table.conversionDeletes }
+        val allowArchives = archivesAllowed(converted.isNotEmpty() || candidates.any { ch.fasrv.fanotes.vault.isFanotePath(it.path) }, active)
+        val held = candidates.filter { !allowArchives && ch.fasrv.fanotes.vault.isFanotePath(it.path) }
+        if (held.isNotEmpty() || (converted.isNotEmpty() && !allowArchives)) {
+            diagnostic("sync fanote held archives=${held.size} legacyDeletes=${converted.size}")
+        }
+        val changed = candidates - held.toSet()
         val deleted = missing.filter { isPendingDelete(table, it) }
-        val vanished = missing.filter { !isPendingDelete(table, it) }
+        val vanished = missing.filter { !isPendingDelete(table, it) && it !in table.conversionDeletes }
         for (path in vanished) {
             checkStop()
             restoreVanished(path, table, syncKeys, active, currentHost)
@@ -1235,6 +1430,28 @@ class SyncEngine(
                 publish(state.value.copy(progress = SyncProgress("push", done, total)))
             }
         }
+        // Notes held on this device (shown in the status): archives not sent and legacy deletes waiting for them.
+        val heldNotes = held.map { it.path }.toMutableSet()
+        if (!allowArchives) converted.mapNotNullTo(heldNotes) { table.conversionDeletes[it] }
+        if (allowArchives) {
+            for (path in converted) {
+                checkStop()
+                // The legacy copy goes from the server only once the archive holding it is there in its current
+                // version (a device that is behind then gets the archive, never just the delete). An archive upload
+                // that failed (413, 507, a refusal, offline) or an archive changed since its upload holds the delete.
+                val archive = table.conversionDeletes[path] ?: continue
+                if (!archiveUploadedAsIs(table.files[archive], byPath[archive])) {
+                    heldNotes += archive
+                    continue
+                }
+                when (deletePath(path, table, active)) {
+                    "deleted" -> deletes += 1
+                    "conflict" -> conflicts += 1
+                }
+                table.conversionDeletes.remove(path)
+            }
+        }
+        publish(state.value.copy(heldNotes = heldNotes.size))
         settlePendingDeletes(table, consideredDeletes, currentHost)
         persistState()
         return PushResult(uploads, deletes, conflicts)
@@ -1518,6 +1735,14 @@ class SyncEngine(
             } catch (error: SyncApiError) {
                 if (error.status == 507) {
                     log("error", "“${entry.path}” does not fit in the account: ${error.message}")
+                    return "skipped"
+                }
+                if (error.tooLarge) {
+                    // The server or its proxy refused the body (Cloudflare answers > 100 MB with its own HTML 413). The
+                    // local file and its base stay as they are; this version is not sent again, so no retry loop.
+                    refusedTooLarge[entry.path] = entry.size to entry.mtimeMs
+                    diagnostic("sync upload refused status=413 bytes=${blob.size}")
+                    log("error", syncFilesTooLargeMessage(listOf(entry.path)))
                     return "skipped"
                 }
                 if (!error.conflict) throw error
@@ -1889,6 +2114,7 @@ class SyncEngine(
 
     /** [keepState]: the vault's bases, cursor and pending deletes stay for a sign-in to the same account. */
     private suspend fun forgetSession(keepState: Boolean = false) {
+        refusedTooLarge.clear()
         failureStreak = 0
         failingSince = 0L
         // An account that never took these notes over (the hold was not lifted) leaves them with their owner.
@@ -2049,6 +2275,7 @@ private fun encodeState(state: EngineState): String {
         "excluded" to (state.excluded?.let { list -> JsonValue.Arr(list.map { jsonString(it) }.toMutableList()) } ?: ch.fasrv.fanotes.json.jsonNull()),
         *foreignFields(state),
         *metaBaseFields(state),
+        *conversionDeleteFields(state),
         "skipped" to JsonValue.Arr(state.skipped.map { entry ->
             jsonObject(
                 "id" to jsonString(entry.id),
@@ -2068,6 +2295,22 @@ private fun encodeState(state: EngineState): String {
 private fun stateAccountId(raw: String?): String? {
     if (raw.isNullOrBlank()) return null
     return runCatching { (parseJson(raw) as? JsonValue.Obj)?.string("accountId") }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
+private fun conversionDeleteFields(state: EngineState): Array<Pair<String, JsonValue>> {
+    if (state.conversionDeletes.isEmpty()) return emptyArray()
+    return arrayOf("conversionDeletes" to JsonValue.Obj(LinkedHashMap(state.conversionDeletes.mapValues { jsonString(it.value) })))
+}
+
+private fun parseConversionDeletes(raw: JsonValue.Obj?): LinkedHashMap<String, String> {
+    val out = linkedMapOf<String, String>()
+    for ((path, value) in raw?.fields.orEmpty()) {
+        val archive = (value as? JsonValue.Str)?.value ?: continue
+        if (path.isEmpty() || path.length > 1024 || archive.isEmpty() || archive.length > 1024) continue
+        out[path] = archive
+        if (out.size >= 20_000) break
+    }
+    return out
 }
 
 private fun metaBaseFields(state: EngineState): Array<Pair<String, JsonValue>> {
@@ -2217,6 +2460,7 @@ private fun parseState(raw: String?, accountId: String): EngineState {
             parsed.string("foreignAccountId")?.takeIf { it.isNotBlank() }?.let { parsed.string("foreignVault")?.take(200) },
             parsed.string("foreignAccountId")?.takeIf { it.isNotBlank() && parsed.string("foreignVault") != null }?.take(64),
             parseMetaBases(parsed.obj("metaBases"), files.keys),
+            parseConversionDeletes(parsed.obj("conversionDeletes")),
         )
     } catch (_: Exception) {
         EngineState(accountId, 0, null, linkedMapOf(), mutableListOf())

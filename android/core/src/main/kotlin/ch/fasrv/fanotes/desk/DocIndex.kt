@@ -53,6 +53,11 @@ data class DocSource(
     val famdPath: String? = null,
     val sidecars: List<String> = emptyList(),
     val markdownPath: String? = null,
+    /**
+     * A `.fanote`: its text and handwriting come from the archive's entries (read by offset), a PDF note's text from
+     * its stored `document.pdf` and the desktop's text files keyed by the `.fanote` path.
+     */
+    val fanote: Boolean = false,
 )
 
 private fun stamp(entry: VaultEntry?) = if (entry == null) "-" else "${entry.size}:${entry.mtimeMs}"
@@ -84,6 +89,18 @@ fun docSources(files: List<VaultEntry>): List<DocSource> {
                 signature = (listOf(stamp(file)) + sidecars.map { stamp(byPath[it]) } + stamp(byPath[famd])).joinToString("|"),
                 famdPath = famd.takeIf { it in byPath },
                 sidecars = sidecars.filter { it in byPath },
+            )
+        }
+    }
+    for ((path, file) in byPath) {
+        if (path.endsWith(".fanote", true) && !path.startsWith(".")) {
+            val sidecars = listOf(desktopPageTextSidecar(path), desktopPdfOcrSidecar(path))
+            sources += DocSource(
+                path = path,
+                type = DOC_INDEX_NOTE,
+                signature = (listOf(stamp(file)) + sidecars.map { stamp(byPath[it]) }).joinToString("|"),
+                sidecars = sidecars.filter { it in byPath },
+                fanote = true,
             )
         }
     }

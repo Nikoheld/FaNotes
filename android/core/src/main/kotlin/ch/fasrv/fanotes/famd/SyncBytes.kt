@@ -77,6 +77,7 @@ fun isFamdSyncPath(path: String): Boolean {
 
 fun noteSyncKind(path: String, bytes: ByteArray): NoteSyncKind {
     if (bytes.isEmpty()) return NoteSyncKind.BLANK
+    if (ch.fasrv.fanotes.vault.isFanotePath(path)) return fanoteSyncKind(bytes)
     if (!isFamdSyncPath(path)) return NoteSyncKind.PRESENT
     // A note this large is not blank and is not parsed, but its payload is still checked in one pass (header, length,
     // checksum): a cut-off one is unreadable and must never be uploaded over the good copy.
@@ -103,6 +104,7 @@ fun noteSyncKind(path: String, bytes: ByteArray): NoteSyncKind {
 
 /** Bytes compared for "did this note change": page statistics and timestamps are ignored. */
 fun identitySyncBytes(path: String, bytes: ByteArray, onShape: (JsonShape) -> Unit = {}): ByteArray? {
+    if (ch.fasrv.fanotes.vault.isFanotePath(path)) return fanoteIdentityBytes(bytes)
     // A `.fanotes/` data file is the same when its data is: another writer's layout or key order is not an edit.
     if (ch.fasrv.fanotes.sync.isMetaJsonPath(path)) return if (bytes.isEmpty()) bytes else ch.fasrv.fanotes.sync.canonicalMetaBytes(bytes) ?: bytes
     if (!isFamdSyncPath(path)) return bytes
@@ -203,3 +205,46 @@ private fun documentIsBlank(parsed: FamdDocument): Boolean {
 }
 
 
+
+/**
+ * A `.fanote` for the sync guards (FANOTE_FORMAT.md 8.2): unreadable when the archive is refused, an entry fails its
+ * CRC or the main `.famd` fails its integrity check (never uploaded, never overwritten); blank when the main entry is
+ * blank by the famd rules and there is no `document.pdf`; otherwise present. An archive from a newer version counts
+ * as present (it is never judged blank by a reader that cannot read it).
+ */
+fun fanoteSyncKind(bytes: ByteArray): NoteSyncKind {
+    val archive = try {
+        ch.fasrv.fanotes.fanote.openFanote(bytes)
+    } catch (_: Exception) {
+        return NoteSyncKind.UNREADABLE
+    }
+    try {
+        archive.verifyAll()
+    } catch (_: Exception) {
+        return NoteSyncKind.UNREADABLE
+    }
+    val kind = archive.kind ?: return NoteSyncKind.PRESENT
+    if (archive.readOnly) return NoteSyncKind.PRESENT
+    if (archive.has(ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF)) return NoteSyncKind.PRESENT
+    val parts = listOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD, ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD).filter { archive.has(it) }
+    var present = false
+    for (name in parts) {
+        val data = archive.read(name)
+        val sub = noteSyncKind(if (name.endsWith(".famd")) "note.famd" else "note.md", data)
+        if (sub == NoteSyncKind.UNREADABLE) return NoteSyncKind.UNREADABLE
+        if (sub == NoteSyncKind.PRESENT) present = true
+    }
+    if (kind.main !in parts) return NoteSyncKind.UNREADABLE
+    return if (present) NoteSyncKind.PRESENT else NoteSyncKind.BLANK
+}
+
+/**
+ * Identity of a `.fanote` for "did this note change": its content hash (8.3). Two archives with equal `contentHash`
+ * are the same note, whatever their preview or write time; an unreadable archive has none.
+ */
+fun fanoteIdentityBytes(bytes: ByteArray): ByteArray? = try {
+    val archive = ch.fasrv.fanotes.fanote.openFanote(bytes)
+    ("fanote:" + archive.actualContentHash()).toByteArray(Charsets.UTF_8)
+} catch (_: Exception) {
+    null
+}

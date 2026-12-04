@@ -1,0 +1,190 @@
+package ch.fasrv.fanotes.vault
+
+import ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD
+import ch.fasrv.fanotes.fanote.ENTRY_PREVIEW_PDF
+import ch.fasrv.fanotes.fanote.FANOTE_EXTENSION
+import ch.fasrv.fanotes.fanote.FanoteGenerator
+import ch.fasrv.fanotes.fanote.FanoteKind
+import ch.fasrv.fanotes.fanote.FanotePreviewInput
+import ch.fasrv.fanotes.fanote.FanoteWriteInput
+import ch.fasrv.fanotes.fanote.openFanote
+import ch.fasrv.fanotes.fanote.writeFanote
+
+/*
+ * App data notes (`Hausaufgaben.md`, `Kalender.md`) become `Hausaufgaben.fanote` / `Kalender.fanote` with the same
+ * text in `note.md` (owner decision 2026-12-02: every note is converted). Homework, calendar, planner and reminders of
+ * both apps read and write the text through these helpers, whichever format the vault holds. The archives are small,
+ * so they are rewritten in memory, deterministically, and checked before they replace the file.
+ */
+
+/** `Hausaufgaben.md` -> `Hausaufgaben.fanote`. */
+fun fanoteTwinOf(legacyPath: String): String = legacyPath.substringBeforeLast('.') + FANOTE_EXTENSION
+
+/** The file that holds a managed note right now: the archive when there is one, else the legacy file. */
+fun managedNotePath(io: VaultIo, legacyPath: String): String {
+    val twin = fanoteTwinOf(legacyPath)
+    return if (io.exists(twin)) twin else legacyPath
+}
+
+/** True for a managed note under either name (sync and reload hooks compare paths with it). */
+fun isManagedNotePath(path: String, legacyPath: String): Boolean = path == legacyPath || path == fanoteTwinOf(legacyPath)
+
+/**
+ * The text bytes of a managed note, or null when there is none. An archive that cannot be read throws (the caller
+ * must not treat a damaged file as "no tasks" and write an empty one over it).
+ */
+fun readManagedNote(io: VaultIo, legacyPath: String): ByteArray? {
+    val twin = fanoteTwinOf(legacyPath)
+    if (io.exists(twin)) {
+        val bytes = io.read(twin) ?: return null
+        val archive = openFanote(bytes)
+        if (archive.readOnly) throw IllegalStateException(FANOTE_NEEDS_UPDATE_MESSAGE)
+        return if (archive.has(ENTRY_NOTE_MD)) archive.read(ENTRY_NOTE_MD) else null
+    }
+    return io.read(legacyPath)
+}
+
+/**
+ * Archive bytes of [archive] with [replace] entries swapped in. Everything else (other entries, unknown entries and
+ * manifest keys, the preview, which stays as it was and so becomes stale) is kept. Null when nothing changes.
+ */
+fun replaceFanoteEntries(archive: ByteArray, replace: Map<String, ByteArray>, generator: FanoteGenerator, modified: String): ByteArray? {
+    val opened = openFanote(archive)
+    if (opened.readOnly) throw IllegalStateException(FANOTE_NEEDS_UPDATE_MESSAGE)
+    val entries = opened.readAll()
+    var changed = false
+    for ((name, bytes) in replace) {
+        if (!entries[name].contentEquals(bytes)) changed = true
+        entries[name] = bytes
+    }
+    if (!changed) return null
+    val manifest = opened.manifest
+    val preview = if (entries.containsKey(ENTRY_PREVIEW_PDF)) FanotePreviewInput.Source(manifest.preview?.source ?: UNRENDERED_PREVIEW_SOURCE) else null
+    val written = writeFanote(
+        FanoteWriteInput(
+            kind = manifest.kind,
+            title = manifest.title,
+            created = manifest.created,
+            modified = modified,
+            generator = generator,
+            entries = entries,
+            preview = preview,
+            legacyExtension = manifest.legacyExtension,
+            unknownKeys = manifest.unknownKeys,
+        ),
+    )
+    verifyArchiveBytes(written.bytes, written.manifest.contentHash)
+    return written.bytes
+}
+
+/** The in-memory read-back of a rewritten archive: it opens, every entry passes its CRC, it holds the meant content. */
+fun verifyArchiveBytes(bytes: ByteArray, contentHash: String) {
+    val archive = openFanote(bytes)
+    archive.verifyAll()
+    if (archive.actualContentHash() != contentHash) throw IllegalStateException("The written archive does not hold the note's content")
+}
+
+/** A new small markdown archive (a managed note created in a vault that already uses `.fanote`). */
+fun newMarkdownFanote(title: String, text: ByteArray, generator: FanoteGenerator, now: String): ByteArray {
+    val written = writeFanote(
+        FanoteWriteInput(
+            kind = FanoteKind.MARKDOWN.id,
+            title = title,
+            created = now,
+            modified = now,
+            generator = generator,
+            entries = mapOf(ENTRY_NOTE_MD to text, ENTRY_PREVIEW_PDF to placeholderPreviewPdf()),
+            preview = FanotePreviewInput.Source(UNRENDERED_PREVIEW_SOURCE),
+        ),
+    )
+    verifyArchiveBytes(written.bytes, written.manifest.contentHash)
+    return written.bytes
+}
+
+/**
+ * Writes a managed note's text: into its archive when there is one (only `note.md` changes), as a new archive when
+ * [createArchive] (the vault uses `.fanote` already), else as the legacy file. Returns the path written.
+ */
+fun writeManagedNote(
+    io: VaultIo,
+    legacyPath: String,
+    text: ByteArray,
+    generator: FanoteGenerator,
+    now: String,
+    createArchive: Boolean = false,
+): String {
+    val twin = fanoteTwinOf(legacyPath)
+    if (io.exists(twin)) {
+        val current = io.read(twin) ?: throw IllegalStateException("$twin could not be read")
+        val next = replaceFanoteEntries(current, mapOf(ENTRY_NOTE_MD to text), generator, now) ?: return twin
+        io.write(twin, next)
+        return twin
+    }
+    if (createArchive && !io.exists(legacyPath)) {
+        io.write(twin, newMarkdownFanote(titleOf(legacyPath), text, generator, now))
+        return twin
+    }
+    io.write(legacyPath, text)
+    return legacyPath
+}
+
+/**
+ * The text of a managed note for the task and calendar screens. An archive that cannot be read gives
+ * [ch.fasrv.fanotes.desk.UNREADABLE_MANAGED_NOTE_TEXT], which their loaders refuse, so a damaged note is never shown
+ * (or saved) as an empty list.
+ */
+fun readManagedNoteText(io: VaultIo, legacyPath: String): String? = try {
+    readManagedNote(io, legacyPath)?.decodeToString()
+} catch (error: Exception) {
+    if (error is kotlinx.coroutines.CancellationException) throw error
+    ch.fasrv.fanotes.desk.UNREADABLE_MANAGED_NOTE_TEXT
+}
+
+/**
+ * Writes a managed note's text where it lives (see [writeManagedNote]). An archive is written only while the
+ * `.fanote` flag is on ([writable]); otherwise this throws [FANOTE_READ_ONLY_MESSAGE] and nothing changes.
+ */
+fun writeManagedNoteText(io: VaultIo, legacyPath: String, text: String, generator: FanoteGenerator, now: String, writable: Boolean): String {
+    if (io.exists(fanoteTwinOf(legacyPath)) && !writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
+    return writeManagedNote(io, legacyPath, text.encodeToByteArray(), generator, now)
+}
+
+/**
+ * [writeManagedNoteText] for the task and calendar screens with the working copy of the archive twin packed and
+ * closed in the same locked step: no save into that copy, no pack and no merge can come between the close and the
+ * read-modify-write of the archive (an edit there would otherwise end as a conflict copy or be overwritten).
+ */
+fun writeManagedNoteClosing(
+    workspace: FanoteWorkspace,
+    io: VaultIo,
+    legacyPath: String,
+    text: String,
+    generator: FanoteGenerator,
+    now: String,
+    writable: Boolean,
+): String {
+    val twin = fanoteTwinOf(legacyPath)
+    return workspace.locked(twin) {
+        if (io.exists(twin)) workspace.close(twin)
+        writeManagedNoteText(io, legacyPath, text, generator, now, writable)
+    }
+}
+
+/**
+ * Where a path from before the conversion lives now (a link, a reminder, a remembered open note): null when [path]
+ * exists or nothing took its place, else the archive named in `.fanotes/fanote-aliases.json` or the `.fanote` of the
+ * same stem.
+ */
+fun convertedPathOf(io: VaultIo, path: String): String? {
+    val clean = path.trim('/')
+    if (clean.isEmpty() || isFanotePath(clean) || io.exists(clean)) return null
+    val legacy = clean.substringAfterLast('/').substringAfterLast('.', "").lowercase()
+    if (legacy !in setOf("md", "markdown", "famd", "pdf")) return null
+    val aliased = runCatching {
+        (ch.fasrv.fanotes.json.parseJson(io.read(FANOTE_ALIASES_PATH)?.decodeToString() ?: "{}") as? ch.fasrv.fanotes.json.JsonValue.Obj)
+            ?.obj("aliases")?.string(clean)
+    }.getOrNull()
+    if (aliased != null && io.exists(aliased)) return aliased
+    val twin = fanoteTwinOf(clean)
+    return twin.takeIf { io.exists(it) }
+}
