@@ -14,6 +14,7 @@ on:
       - 'fanotes/electron/folder-locations.cjs'
       - 'fanotes/electron/config-recovery.cjs'
       - 'fanotes/scripts/check-account-share.mjs'
+      - 'fanotes/scripts/check-share-sync-safety.mjs'
       - 'fanotes/scripts/check-username.mjs'
       - 'fanotes/scripts/check-qol-night-sharing.mjs'
       - 'fanotes/src/lib/username.ts'
@@ -118,7 +119,9 @@ jobs:
       - run: node scripts/check-night-sync-ui-2.mjs
       # Fast seed set of the sync safety fuzz (run SYNC_FUZZ_SEEDS=500 locally for the long one).
       - run: node scripts/check-sync-fuzz.mjs
+      - run: node scripts/check-sync-case-collision.mjs
       - run: node scripts/check-account-share.mjs
+      - run: node scripts/check-share-sync-safety.mjs
       - run: node scripts/check-username.mjs
       - run: node scripts/check-qol-night-sharing.mjs
       - run: node scripts/check-live-collab.mjs

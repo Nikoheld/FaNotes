@@ -143,6 +143,8 @@ export class UserShareManager {
   private readonly selfInitiated = new Set<string>()
   private firstRefresh = true
   private generation = 0
+  /** The vault the share state was loaded for; file calls are bound to it. */
+  private vaultId: string | null = null
   private disposed = false
   /** Open live notes by share id: they receive the "live" push events. */
   private readonly liveChannels = new Map<string, Set<LiveChannel>>()
@@ -184,7 +186,18 @@ export class UserShareManager {
   // ── Lifecycle ───────────────────────────────────────────────────────────
 
   attach(host: SyncHostApi, hooks: UserShareHooks) {
-    this.host = host
+    // Every file operation names the vault this manager is bound to; the desktop host refuses it after a vault
+    // switch, so a share cycle that is still running can never push or delete against another vault's files.
+    const id = () => this.vaultId ?? undefined
+    this.host = {
+      ...host,
+      scan: () => host.scan(id()),
+      read: (path) => host.read(path, id()),
+      write: (path, bytes, mtimeMs) => host.write(path, bytes, mtimeMs, id()),
+      remove: (path) => host.remove(path, id()),
+      ...(host.unavailable ? { unavailable: () => host.unavailable!(id()) } : {}),
+      ...(host.stat ? { stat: (path: string) => host.stat!(path, id()) } : {}),
+    }
     this.hooks = hooks
   }
 
@@ -248,6 +261,8 @@ export class UserShareManager {
         return
       }
       const vaultId = await this.host.vaultId()
+      if (generation !== this.generation) return
+      this.vaultId = vaultId
       this.stateId = await sha256Hex(new TextEncoder().encode(`shares:${vaultId}`))
       this.persisted = await this.loadPersisted(session.accountId)
       this.firstRefresh = true
@@ -582,9 +597,9 @@ export class UserShareManager {
       const written: string[] = []
       const removed: string[] = []
       await this.pull(session, entry, root.dir, written, removed)
-      if (generation !== this.generation) return
+      if (generation !== this.generation || this.session !== session) return
       if (this.canPush(entry)) {
-        const conflicted = await this.push(session, entry, root.dir)
+        const conflicted = await this.push(session, entry, root.dir, generation)
         if (conflicted) await this.pull(session, entry, root.dir, written, removed)
       }
       await this.save()
@@ -628,7 +643,8 @@ export class UserShareManager {
           const path = this.pathFor(dir, base.rel)
           const current = byPath.get(path)
           // A local edit that the owner's delete never saw is kept as a plain local file.
-          if (current && (current.size !== base.size || current.mtimeMs !== base.mtimeMs) && await this.hashOf(path) !== base.sha256) {
+          // The scan above may be older than a save made while entries were downloaded: the file itself decides.
+          if (current && await this.hashOf(path) !== base.sha256) {
             delete local.files[remote.id]
             continue
           }
@@ -655,8 +671,9 @@ export class UserShareManager {
       if (this.livePaths.has(`${entry.view.id}\n${path}`)) { deferred = true; continue }
       const existing = byPath.get(path)
       if (existing) {
-        const unchanged = base && existing.size === base.size && existing.mtimeMs === base.mtimeMs
-        const currentHash = unchanged ? base!.sha256 : await this.hashOf(path)
+        // Never trust the scan's size and mtime here: it was taken before the downloads, and a save since then
+        // would be replaced without a conflict copy.
+        const currentHash = await this.hashOf(path)
         if (currentHash === meta.sha256) {
           local.files[remote.id] = { rel: meta.path, revision: download.revision, sha256: meta.sha256, size: existing.size, mtimeMs: existing.mtimeMs }
           continue
@@ -696,7 +713,8 @@ export class UserShareManager {
   }
 
   /** Returns true when the server held a newer version of something that was uploaded (a pull should follow). */
-  private async push(session: SyncSession, entry: Opened, dir: string): Promise<boolean> {
+  private async push(session: SyncSession, entry: Opened, dir: string, generation: number): Promise<boolean> {
+    const stale = () => generation !== this.generation || this.session !== session
     const host = this.host!
     const local = this.localFor(entry.view.id)
     const scan = await host.scan()
@@ -705,6 +723,7 @@ export class UserShareManager {
     const files = this.listLocal(entry, scan, maxBytes, oversized)
     let conflicted = false
     for (const [rel, file] of files) {
+      if (stale()) return false
       const fileId = await fileIdFor(entry.keys, rel)
       const base = local.files[fileId]
       if (base && base.size === file.size && base.mtimeMs === file.mtimeMs) continue
@@ -748,8 +767,13 @@ export class UserShareManager {
     // A legacy note that a .fanote archive replaced here is not gone for the share: shares stay in the legacy format
     // (docs/FANOTE_FORMAT.md 9), so removing it would delete the note on the other side.
     const missing = known.filter(([, base]) => !files.has(base.rel) && !onDisk.has(this.pathFor(dir, base.rel)) && !replacedByArchive(this.pathFor(dir, base.rel), onDisk))
-    if (missing.length && (files.size > 0 || known.length === 1)) {
+    // Only while other files of the share are still found: a share whose whole source is gone looks the same when the
+    // last file was deleted and when the note or folder was renamed, moved or its drive unmounted. A rename is not
+    // told apart here, so the recipients keep their copy instead of losing it (nothing is lost; a deleted last
+    // file simply stays in the share).
+    if (missing.length && files.size > 0) {
       for (const [fileId, base] of missing) {
+        if (stale()) return conflicted
         try {
           await this.api.shareRemoveFile(session, entry.view.id, fileId, base.revision)
           delete local.files[fileId]

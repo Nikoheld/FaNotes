@@ -507,6 +507,8 @@ export class SyncEngine {
   private uploadingFiles = new Set<string>()
   /** Remote names this Windows device cannot store: recorded once, shown in the failure list, never retried. */
   private unsupportedNames = new Map<string, string>()
+  /** During a pull on a case-folding disk: the folded name of each tracked or just-pulled note and the path that holds it. */
+  private foldIndex: Map<string, { path: string; id: string }> | null = null
   private timer: number | null = null
   /** While the server throttles, nothing starts a request: only the scheduled resume runs, at this time (epoch ms). A manual sync waits for it too. */
   private throttledUntil = 0
@@ -713,6 +715,15 @@ export class SyncEngine {
       includeAttachments: this.options?.includeAttachments?.() ?? true,
       windowsNames: this.options?.platform === 'win32',
     }
+  }
+
+  /** Windows and macOS disks hold one file for names that differ only in case (macOS also in Unicode form). */
+  private foldsCase() {
+    return this.options?.platform === 'win32' || this.options?.platform === 'darwin'
+  }
+
+  private foldedPath(path: string) {
+    return path.normalize('NFC').toLowerCase()
   }
 
   private acceptsPath(path: string) {
@@ -1998,6 +2009,11 @@ export class SyncEngine {
     const idIndex = new Map(Object.entries(this.state.files).map(([path, base]) => [base.id, path]))
     let done = 0
     let completed = false
+    this.foldIndex = null
+    if (this.foldsCase()) {
+      this.foldIndex = new Map()
+      for (const [path, base] of Object.entries(this.state.files)) if (!this.foldIndex.has(this.foldedPath(path))) this.foldIndex.set(this.foldedPath(path), { path, id: base.id })
+    }
     try {
       await runLimited(pending, PULL_CONCURRENCY, async (entry) => {
         this.checkStop()
@@ -2027,6 +2043,7 @@ export class SyncEngine {
       })
       completed = true
     } finally {
+      this.foldIndex = null
       if (this.state) {
         // Everything before the first entry that is still open has been dealt with. After a failure that is where
         // the next pull goes on: it neither skips an entry nor lists the finished ones again.
@@ -2135,6 +2152,23 @@ export class SyncEngine {
         return { result: 'noop', path: null }
       }
       return { result: 'skipped', path: null }
+    }
+    // Another note whose path differs only in case (or Unicode form) would share one file on this disk: writing it
+    // would replace the other note, and the next push would upload that text to the other note's server copy. It
+    // stays on the server and on the other devices until the name is free here (a rename elsewhere resolves it).
+    if (this.foldIndex) {
+      const key = this.foldedPath(path)
+      const holder = this.foldIndex.get(key)
+      if (holder && holder.path !== path && holder.id !== entry.id) {
+        if (!this.unsupportedNames.has(path)) {
+          this.unsupportedNames.set(path, 'Eine Notiz mit gleichem Namen (nur anders geschrieben) gibt es hier schon; Windows und macOS unterscheiden Gross- und Kleinschreibung nicht. Die Notiz bleibt auf den anderen Geräten und wird hier nicht synchronisiert.')
+          this.log('warn', `„${path}“ unterscheidet sich von „${holder.path}“ nur durch Gross-/Kleinschreibung und wird auf diesem Gerät nicht synchronisiert.`)
+          this.publishFailures()
+        }
+        return { result: 'deferred', path: null }
+      }
+      this.foldIndex.set(key, { path, id: entry.id })
+      this.unsupportedNames.delete(path)
     }
     const base = this.state.files[path]
     // We already hold this or a newer revision (our own upload, or a re-fetch after a held cursor).
@@ -2594,7 +2628,10 @@ export class SyncEngine {
     const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !present.has(path) && !this.pathBusy(path) && !this.offlineFolderOf(path))
     for (const folder of this.offlineFolders) this.failures.set(folder, 'Der verknüpfte Ordner ist nicht erreichbar. Änderungen darin werden abgeglichen, sobald er wieder da ist.')
     let deleted = missing.filter((path) => this.isPendingDelete(path))
-    let vanished = missing.filter((path) => !this.isPendingDelete(path))
+    // On a case-folding disk the other spelling of a name that is present is not vanished: restoring it would
+    // write that note over the one file both names share.
+    const presentFolded = this.foldsCase() ? new Set([...present].map((path) => this.foldedPath(path))) : null
+    let vanished = missing.filter((path) => !this.isPendingDelete(path) && !presentFolded?.has(this.foldedPath(path)))
     // The .fanote gate (docs/FANOTE_FORMAT.md 11.2): a legacy note that vanished next to its archive is neither put
     // back (a duplicate of the converted note) nor deleted without an explicit delete; archives and the deletes of
     // the legacy notes they replace wait until the account moved to the new format.
