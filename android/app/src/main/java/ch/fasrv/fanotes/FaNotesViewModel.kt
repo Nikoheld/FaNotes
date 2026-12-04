@@ -338,6 +338,10 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     @androidx.annotation.VisibleForTesting
     internal var startupFinished = false
         private set
+    /** The latest [openPath]; tests wait for it instead of sleeping. */
+    @Volatile
+    @androidx.annotation.VisibleForTesting
+    internal var openJob: Job? = null
     private var editRevision = 0
     private var dirty = false
     private val saveMutex = Mutex()
@@ -641,7 +645,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val generation = ++openGeneration
-        viewModelScope.launch {
+        openJob = viewModelScope.launch {
             try {
                 if (swappedSplit(open.value?.path, splitPath.value)?.first == path) {
                     swapSplitNow()
