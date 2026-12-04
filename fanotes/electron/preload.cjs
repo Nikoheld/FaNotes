@@ -144,6 +144,17 @@ const CHANNELS = Object.freeze({
   addonsReadData: 'fanotes:addons-read-data',
   addonsWriteData: 'fanotes:addons-write-data',
   addonsNetFetch: 'fanotes:addons-net-fetch',
+  fanoteConvertStatus: 'fanotes:fanote-convert-status',
+  fanoteConvertBatch: 'fanotes:fanote-convert-batch',
+  fanoteConvertStragglers: 'fanotes:fanote-convert-stragglers',
+  fanoteConvertRevert: 'fanotes:fanote-convert-revert',
+  fanoteConvertBackups: 'fanotes:fanote-convert-backups',
+  fanoteConvertDeleteBackup: 'fanotes:fanote-convert-delete-backup',
+  fanoteConvertExport: 'fanotes:fanote-convert-export',
+  fanoteConvertPreflight: 'fanotes:fanote-convert-preflight',
+  fanoteConvertRemoved: 'fanotes:fanote-convert-removed',
+  fanoteConvertArchives: 'fanotes:fanote-convert-archives',
+  fanoteNewNotePolicy: 'fanotes:fanote-new-note-policy',
   syncVaultId: 'fanotes:sync-vault-id',
   syncScan: 'fanotes:sync-scan',
   syncRead: 'fanotes:sync-read',
@@ -419,6 +430,19 @@ const api = Object.freeze({
     writeData: (id, value) => invoke(CHANNELS.addonsWriteData, id, value),
     netFetch: (url, init) => invoke(CHANNELS.addonsNetFetch, url, init),
   },
+  fanoteConvert: {
+    status: () => invoke(CHANNELS.fanoteConvertStatus),
+    batch: (options) => invoke(CHANNELS.fanoteConvertBatch, options),
+    stragglers: (options) => invoke(CHANNELS.fanoteConvertStragglers, options),
+    preflight: (options) => invoke(CHANNELS.fanoteConvertPreflight, options),
+    removed: (paths) => invoke(CHANNELS.fanoteConvertRemoved, paths),
+    archives: () => invoke(CHANNELS.fanoteConvertArchives),
+    setNewNotePolicy: (policy) => invoke(CHANNELS.fanoteNewNotePolicy, policy),
+    revert: (migrationId, options) => invoke(CHANNELS.fanoteConvertRevert, migrationId, options),
+    backups: () => invoke(CHANNELS.fanoteConvertBackups),
+    deleteBackup: (id) => invoke(CHANNELS.fanoteConvertDeleteBackup, id),
+    exportLegacy: (archivePath) => invoke(CHANNELS.fanoteConvertExport, archivePath),
+  },
   sync: {
     vaultId: () => invoke(CHANNELS.syncVaultId),
     scan: (expectedVaultId) => invoke(CHANNELS.syncScan, expectedVaultId),
@@ -434,6 +458,8 @@ const api = Object.freeze({
     secretsProtected: true,
   },
   platform: process.platform,
+  /** FANOTES_FANOTE_FORMAT=1 (tests, early testers): the .fanote format is on without the setting. */
+  fanoteFormatForced: process.env.FANOTES_FANOTE_FORMAT === '1',
 })
 
 contextBridge.exposeInMainWorld('fanotes', api)

@@ -164,6 +164,7 @@ const {
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
 const { createSyncHost, registerSyncIpc } = require('./sync.cjs')
+const { newNoteAsArchive, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'fanotes-model',
@@ -5742,8 +5743,9 @@ function registerIpcHandlers() {
     else if (!MARKDOWN_EXTENSIONS.has(requestedExtension)) throw new Error('Neue Notizen müssen Markdown-Dateien sein.')
 
     const noteRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
-    if (fanoteFormatEnabled()) {
-      // New notes are .fanote archives once the format is on (docs/FANOTE_FORMAT.md 11.1).
+    if (fanoteFormatEnabled() && newNoteAsArchive(root, normalizedParent)) {
+      // New notes are .fanote archives once the format is on and the vault may hold them (docs/FANOTE_FORMAT.md 11.1;
+      // review 2: a local vault or a converted account, never in a share), else legacy files that convert later.
       return createFanoteTextNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, desiredName)
     }
     let candidate = await availableName(noteRoots.mapped ? noteRoots.roots : parentTarget, desiredName)
@@ -8289,6 +8291,32 @@ function registerIpcHandlers() {
       await snapshotNoteHistory(relativePath)
     },
   }))
+  // .fanote conversion (docs/FANOTE_FORMAT.md 11). The working-copy layer gives the preview renderer and the busy check
+  // (fanoteConversionHooks); the note lock is the same queue sync writes use. Converting back and exporting in the old
+  // format first pack and close every open working copy, so no session outlives its archive.
+  const conversionHooks = fanoteConversionHooks()
+  const { CONVERT_CHANNELS } = require('./fanote-convert.cjs')
+  registerFanoteConversionIpc({
+    handle: (channel, listener) => handle(channel, async (...args) => {
+      if (channel === CONVERT_CHANNELS.revert || channel === CONVERT_CHANNELS.exportLegacy) {
+        await conversionHooks.releaseSessions(await assertCurrentVaultRoot())
+      }
+      return listener(...args)
+    }),
+    host: {
+      renderPreview: conversionHooks.renderPreview,
+      isBusy: conversionHooks.isBusy,
+      vaultRoot: () => assertCurrentVaultRoot(),
+      isEnabled: () => fanoteFormatEnabled(),
+      appVersion: app.getVersion(),
+      deviceName: os.hostname(),
+      withNoteLock: (paths, operation) => paths.reduceRight((inner, relativePath) => () => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, relativePath, inner), operation)(),
+      chooseDirectory: async () => {
+        const picked = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
+        return picked.canceled ? null : picked.filePaths[0] || null
+      },
+    },
+  })
   handle(IPC.uiZoom, (event, action) => {
     const contents = event.sender
     const factor = shellState.nextZoomFactor(contents.getZoomFactor(), action === 'in' || action === 'out' ? action : 'reset')

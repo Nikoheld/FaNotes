@@ -126,6 +126,8 @@ export type FanoteFormatView = {
   progress: { done: number; total: number; updatedAt: string } | null
   ready: boolean
   blocking: FanoteBlockingDevice[]
+  /** When the last undo finished (state back to `none`); automatic runs do not convert again after it. */
+  revertedAt?: string | null
 }
 export type FanoteStep = 'request' | 'claim' | 'heartbeat' | 'progress' | 'release' | 'done' | 'abort' | 'revert'
 

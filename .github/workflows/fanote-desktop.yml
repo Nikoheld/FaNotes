@@ -46,8 +46,12 @@ jobs:
         run: node scripts/build-fanote-core.mjs --check
       - name: Working copies
         run: node --expose-gc scripts/check-fanote-sessions.mjs --big
+      - name: Conversion, backup, journal, convert back
+        run: node --expose-gc scripts/check-fanote-convert.mjs --big
       - name: Sync engine (.fanote as one note, capability header, server limit, 426)
         run: node scripts/check-fanote-sync.mjs
+      - name: Conversion of a synced vault (two devices, server migration steps, undo)
+        run: node scripts/check-fanote-migration.mjs
       - name: Readers (ranged entry reads, AI/MCP vault)
         run: node scripts/check-fanote-readers.mjs
       - run: npm run build:spelling
@@ -64,3 +68,5 @@ jobs:
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: The app with .fanote notes (tree, open/edit/pack, preview, search, new notes, rename, reload, quit, crash recovery)
         run: node scripts/check-fanote-desktop-app.mjs || { echo "::warning::fanote app check failed once; retrying"; node scripts/check-fanote-desktop-app.mjs; }
+      - name: The conversion in the app (first start converts, edit packs, convert back restores)
+        run: node scripts/check-fanote-convert-app.mjs || { echo "::warning::fanote conversion app check failed once; retrying"; node scripts/check-fanote-convert-app.mjs; }

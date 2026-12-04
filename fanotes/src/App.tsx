@@ -120,6 +120,7 @@ import { addonIndexCache } from './lib/addons/indexCache'
 import { parseAddonSource } from './lib/addons/registry'
 import { addonRuntime, AddonUpdateHeldError } from './lib/addons/runtime'
 import { syncEngine } from './lib/sync/engine'
+import { exportNoteLegacy, fanoteMigration } from './lib/fanote/migrationClient'
 import { syncPathOfEntry } from './lib/sync/archivePaths'
 import { userShares } from './lib/sync/userShares'
 import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
@@ -1090,6 +1091,19 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [accountStats])
   const syncApi = window.fanotes?.sync ?? null
+  // .fanote conversion (docs/FANOTE_FORMAT.md 11): starts when the flag is on, after sign-in changes and sync settles.
+  const fanoteFormatOn = settings.experimentalFanoteFormat === true || window.fanotes?.fanoteFormatForced === true
+  // The saved settings are in once the bootstrap arrived; before, `settings` are the defaults (review 2, H3).
+  const settingsLoaded = bootstrap !== null
+  useEffect(() => {
+    if (!settingsLoaded) return
+    // Shared notes stay in the legacy format (docs/FANOTE_FORMAT.md 9): the conversion skips every shared root.
+    fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn, { sharedRoots: () => userShares.sharedRoots() })
+    void fanoteMigration.maybeStart()
+  }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
+  // Whether new notes may be archives follows the account's state (another device converts or converts back): asked
+  // again after sync cycles, at most once a minute.
+  useEffect(() => { void fanoteMigration.updateNotePolicy() }, [syncState.lastSyncAt])
   useEffect(() => {
     let cancelled = false
     setWorkRequestsAllowed(false)
@@ -8815,6 +8829,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 onOfficeShowPdf={window.fanotes.importOfficeDocument ? (path) => void showOfficePdf(path) : undefined}
                 onDuplicate={(path) => void duplicateNote(path)}
                 onMoveTo={openMoveTo}
+                onExportLegacy={window.fanotes.fanoteConvert ? (archivePath) => void exportNoteLegacy(archivePath).then((result) => { if (result.message) toast(result.message, 'error'); else if (!result.canceled) toast(`Alte Dateien exportiert: ${result.directory}`, 'success') }) : undefined}
                 onDuplicateFolder={window.fanotes.duplicateFolder ? (path) => void duplicateFolder(path) : undefined}
                 onExportFolder={isWeb ? undefined : exportFolderZip}
                 onCopyWikiLink={copyWikiLink}
