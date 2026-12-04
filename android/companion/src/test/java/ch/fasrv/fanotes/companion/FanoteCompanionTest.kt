@@ -161,6 +161,22 @@ class FanoteCompanionTest {
         assertTrue(model.graph.fanoteWorkspace.openPaths().isEmpty())
     }
 
+    /** Desktop re-review 3: switching the flag on records when, so an undo after that is not converted again. */
+    @Test
+    fun switchingTheFlagOnRecordsWhenForTheUndoRule() {
+        val model = fixture.model()
+        val prefs = ApplicationProvider.getApplicationContext<Application>().getSharedPreferences("fanotes-companion", android.content.Context.MODE_PRIVATE)
+        assertEquals(0L, prefs.getLong(CompanionGraph.FANOTE_FORMAT_SINCE_PREF, 0L))
+        val before = System.currentTimeMillis()
+        model.graph.setFanoteEnabled(true)
+        val since = prefs.getLong(CompanionGraph.FANOTE_FORMAT_SINCE_PREF, 0L)
+        assertTrue(since >= before)
+        // Switching it on while on keeps the time; off and on again moves it.
+        model.graph.setFanoteEnabled(true)
+        assertEquals(since, prefs.getLong(CompanionGraph.FANOTE_FORMAT_SINCE_PREF, 0L))
+        idle()
+    }
+
     @Test
     fun kantiPlusKeepsItsPackaging() {
         val manifest = File("src/main/AndroidManifest.xml").readText()

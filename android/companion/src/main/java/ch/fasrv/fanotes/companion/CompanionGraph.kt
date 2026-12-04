@@ -184,7 +184,10 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     fun fanoteEnabled(): Boolean = prefs.getBoolean(FANOTE_FORMAT_PREF, false)
 
     fun setFanoteEnabled(on: Boolean) {
-        prefs.edit().putBoolean(FANOTE_FORMAT_PREF, on).apply()
+        val edit = prefs.edit().putBoolean(FANOTE_FORMAT_PREF, on)
+        // When it was switched on: an account undone (reverted) after that is not converted again by this device.
+        if (on && !fanoteEnabled()) edit.putLong(FANOTE_FORMAT_SINCE_PREF, System.currentTimeMillis())
+        edit.apply()
         scope.launch { runFanoteRollout() }
     }
 
@@ -260,6 +263,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 flag = { fanoteEnabled() },
                 // A vault that ever synced waits for its account; it never converts as a local one (blocker 8).
                 hadAccount = { engine.vaultHadAccount() },
+                // An undo on another device is respected: no reconversion until the flag is switched on again.
+                flagOnSince = { prefs.getLong(FANOTE_FORMAT_SINCE_PREF, 0L) },
             )
             fanoteRolloutStatus.value = try {
                 rollout.step()
@@ -1222,6 +1227,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         /** The task and calendar notes, under their legacy and their `.fanote` names: never listed as notes. */
         val MANAGED_NOTE_PATHS = setOf(HOMEWORK_NOTE_PATH, CALENDAR_NOTE_PATH, ch.fasrv.fanotes.vault.fanoteTwinOf(HOMEWORK_NOTE_PATH), ch.fasrv.fanotes.vault.fanoteTwinOf(CALENDAR_NOTE_PATH))
         const val FANOTE_FORMAT_PREF = "fanote-format"
+        /** When the `.fanote` flag was last switched on (ms). */
+        const val FANOTE_FORMAT_SINCE_PREF = "fanote-format-since"
         const val PLANNER_HOLD_OWNER = "planner-hold"
         const val SERVER_POLL_MS = 60_000L
         const val SILENT_AT = "schulnetz-silent-at"

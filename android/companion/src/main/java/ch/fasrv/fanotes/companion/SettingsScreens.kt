@@ -168,6 +168,8 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                             Text(sync.account?.email ?: t(R.string.work_on_this_device), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val shownStatus = shownSyncStatus(sync.status, rememberDebouncedFlag(model.syncOffline.confirmedOffline(LocalOnline.current)))
                             StatusLine(syncDescription(shownStatus), when (shownStatus) { SyncStatus.ERROR -> StateTone.Error; SyncStatus.OFFLINE -> StateTone.Offline; SyncStatus.IDLE -> StateTone.Accent; else -> StateTone.Neutral }, Modifier.padding(top = 6.dp))
+                            // `.fanote` notes held back until the account uses the new format (or their upload went through).
+                            if (sync.heldNotes > 0) Text(tp(R.plurals.notes_waiting_for_new_format, sync.heldNotes, sync.heldNotes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                             Text(t(R.string.your_notes_stay_available_offline_a_connected_ac), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 14.dp))
                             if (sync.account == null) PrimaryButton(t(R.string.connect_an_account), { model.navigate(Page.Auth) }, Modifier.fillMaxWidth())
                             else {
