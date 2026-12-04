@@ -65,6 +65,7 @@ import {
   type RecurrenceFreq,
 } from '../lib/calendarModel'
 import { windowIsInactive } from '../lib/windowFocus'
+import { keyOf } from '../lib/shortcutGuards'
 
 export type CalendarViewProps = {
   reloadToken?: number
@@ -457,7 +458,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
       // The event editor or any other dialog owns the keyboard: n would discard the typed draft, 1-5 and the
       // arrows would change the view behind it, Ctrl+Z would swap the document under it.
       if (editor || window.document.querySelector('[aria-modal="true"], dialog[open]')) return
-      const key = event.key.toLowerCase()
+      const key = keyOf(event).toLowerCase()
       if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && key === 'z') {
         if (!historyRef.current.length) return
         event.preventDefault()

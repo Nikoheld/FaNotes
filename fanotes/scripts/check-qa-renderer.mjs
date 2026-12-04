@@ -42,6 +42,8 @@ try {
   assert.equal(guards.shortcutLetter({ key: ',', code: 'Comma' }), ',')
   assert.equal(guards.shortcutLetter({ code: 'KeyN' }), '', 'a keydown without key (autofill, IME) must not throw')
   assert.equal(guards.shortcutLetter({ key: undefined, code: undefined }), '')
+  assert.equal(guards.keyOf({}), '')
+  assert.equal(guards.keyOf({ key: 'Tab' }), 'Tab')
   const field = (selector) => ({ closest: (query) => (query.includes(selector) ? {} : null) })
   assert.equal(guards.isPlainTextField(field('input')), true)
   assert.equal(guards.isPlainTextField({ closest: (query) => (query.startsWith('.cm-editor') ? {} : {}) }), false, 'the note editor is not a plain field')

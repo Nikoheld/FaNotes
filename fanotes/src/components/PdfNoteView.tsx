@@ -99,6 +99,7 @@ import type { PdfSideLayoutHandle } from './usePdfSidePages'
 import type { PaperStyle } from '../types'
 import { sidePagePaperStepPercent } from '../lib/paperStyles'
 import { windowIsInactive } from '../lib/windowFocus'
+import { keyOf } from '../lib/shortcutGuards'
 
 type PdfNoteViewProps = {
   path: string
@@ -1442,22 +1443,22 @@ export function PdfNoteView({
     if (inputDisabled) return
     const target = event.target as HTMLElement
     if (target.closest('input, textarea')) return
-    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && keyOf(event).toLowerCase() === 'f') {
       event.preventDefault()
       find.openBar()
       return
     }
-    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === 'g') {
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && keyOf(event).toLowerCase() === 'g') {
       event.preventDefault()
       pageInputRef.current?.focus()
       return
     }
-    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'h') {
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && keyOf(event).toLowerCase() === 'h') {
       event.preventDefault()
       find.openBar(undefined, undefined, true)
       return
     }
-    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'h') {
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && keyOf(event).toLowerCase() === 'h') {
       event.preventDefault()
       markSelectionRef.current()
       return

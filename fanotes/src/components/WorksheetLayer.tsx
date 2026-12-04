@@ -10,6 +10,7 @@ import { createPdfPagePainter, type PdfPagePainter } from '../lib/pdfPagePainter
 import { clampPagePlacement, isPagePlacement, legacyPlacementBox, pagePlacementBox, pageRectFor, pdfPageRects, placementOnPages, type PdfPageRect } from '../lib/pdfSheetImage'
 import { paperPagesSized, watchPaperPages } from '../lib/watchPaperPages'
 import { resolvePaperZoomScroller, SHEET_ZOOM_REPAINT_DEBOUNCE_MS, watchSheetZoom } from '../lib/paperView'
+import { keyOf } from '../lib/shortcutGuards'
 
 export type WorksheetLayerHandle = {
   flush: () => Promise<void>
@@ -873,7 +874,7 @@ export const WorksheetLayer = forwardRef<WorksheetLayerHandle, WorksheetLayerPro
 
   const onFrameKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (inputDisabled || event.target !== event.currentTarget) return
-    const letter = event.key.length === 1 ? event.key.toLowerCase() : ''
+    const letter = keyOf(event).length === 1 ? keyOf(event).toLowerCase() : ''
     if (isImage && (event.ctrlKey || event.metaKey) && !event.altKey && (letter === 'z' || letter === 'y')) {
       // The picture's own history; the note's undo (text, trash) must not run on top of it.
       event.preventDefault()

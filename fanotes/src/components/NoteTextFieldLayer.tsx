@@ -28,6 +28,7 @@ import { HAS_INK_EXTENT_CLASS } from '../lib/paperGrow'
 import { toggleNoteTextTask } from '../lib/noteTextMarkdown'
 import { noteTextCaretFromPoint } from '../lib/noteTextCaret'
 import { NoteTextFieldMarkdown } from './NoteTextFieldMarkdown'
+import { keyOf } from '../lib/shortcutGuards'
 
 type FieldLayout = {
   id: string
@@ -628,7 +629,7 @@ export function NoteTextFieldLayer({
       }
     }
     // Same shortcuts as the note editor (Strg+B / I / K): they write markdown around the selection.
-    const shortcut = mod && !event.shiftKey ? ({ b: 'bold', i: 'italic', k: 'link' } as const)[event.key.toLowerCase() as 'b' | 'i' | 'k'] : undefined
+    const shortcut = mod && !event.shiftKey ? ({ b: 'bold', i: 'italic', k: 'link' } as const)[keyOf(event).toLowerCase() as 'b' | 'i' | 'k'] : undefined
     if (shortcut) {
       event.preventDefault()
       event.stopPropagation()
@@ -636,7 +637,7 @@ export function NoteTextFieldLayer({
       return
     }
     // Typing must never reach tool keys, delete or undo handlers of the sheet.
-    if (!mod || ['z', 'y', 'a', 'c', 'v', 'x'].includes(event.key.toLowerCase())) event.stopPropagation()
+    if (!mod || ['z', 'y', 'a', 'c', 'v', 'x'].includes(keyOf(event).toLowerCase())) event.stopPropagation()
   }
 
   return (

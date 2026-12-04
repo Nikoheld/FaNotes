@@ -17,6 +17,7 @@ import { readPdfPageTexts } from '../lib/pdfPageText'
 import { appendQuestionCard } from '../lib/flashcards'
 import type { MarkdownEditorHandle } from './MarkdownEditor'
 import { MarkdownPreview } from './MarkdownPreview'
+import { keyOf } from '../lib/shortcutGuards'
 
 type Anchor = { left: number; top: number; bottom: number }
 type Target = {
@@ -210,7 +211,7 @@ export function AiActions({
     }
     const schedule = () => { cancelAnimationFrame(frame); frame = requestAnimationFrame(read) }
     const onPointerUp = (event: PointerEvent) => { if (!(event.target instanceof Element && event.target.closest('.ai-actions-pill, .ai-actions-card, .ai-actions-menu'))) window.setTimeout(schedule, 0) }
-    const onKeyUp = (event: KeyboardEvent) => { if (event.shiftKey || event.key === 'Shift' || (event.key.toLowerCase() === 'a' && (event.ctrlKey || event.metaKey))) schedule() }
+    const onKeyUp = (event: KeyboardEvent) => { if (event.shiftKey || event.key === 'Shift' || (keyOf(event).toLowerCase() === 'a' && (event.ctrlKey || event.metaKey))) schedule() }
     const onSelectionChange = () => { const selection = window.getSelection(); if (!selection || selection.isCollapsed) setPill(null) }
     const hide = () => setPill(null)
     document.addEventListener('pointerup', onPointerUp, true)
