@@ -406,6 +406,9 @@ const IPC = Object.freeze({
   importOfficeDocument: 'fanotes:import-office-document',
   readOfficeSource: 'fanotes:read-office-source',
   createPdfNoteFromBytes: 'fanotes:create-pdf-note-from-bytes',
+  pickPdfToInsert: 'fanotes:pick-pdf-to-insert',
+  appendPdfNoteBytes: 'fanotes:append-pdf-note-bytes',
+  restorePdfNoteBytes: 'fanotes:restore-pdf-note-bytes',
   importDroppedFile: 'fanotes:import-dropped-file',
   importOneNote: 'fanotes:import-onenote',
   importOneNotePages: 'fanotes:import-onenote-pages',
@@ -6534,6 +6537,82 @@ function registerIpcHandlers() {
     return createPdfNoteFromSource(source, payload?.parentPath, name)
   })
 
+  // ---- "Insert PDF" into an existing note (renderer: src/lib/pdfInsert.ts) ----
+  // Asks for one PDF and returns its bytes; the renderer shows the page dialog before anything is stored.
+  handle(IPC.pickPdfToInsert, async () => {
+    await ensureBootstrap()
+    const result = await dialog.showOpenDialog(mainWindow, localizedDialog({
+      title: 'PDF in die Notiz einfügen',
+      buttonLabel: 'PDF einfügen',
+      properties: ['openFile'],
+      filters: [{ name: 'PDF-Dokumente', extensions: ['pdf'] }],
+    }))
+    if (result.canceled || result.filePaths.length !== 1) return null
+    const selectedPath = result.filePaths[0]
+    if (path.extname(selectedPath).toLocaleLowerCase('en-US') !== '.pdf') throw new Error('Es können nur PDF-Dateien eingefügt werden.')
+    const source = await readRegularFileNoFollow(selectedPath, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB und kann nicht eingefügt werden.')
+    if (!source.length) throw new Error('Die ausgewählte PDF-Datei ist leer.')
+    validateWorksheetBytes(source, '.pdf')
+    return { name: path.basename(selectedPath), bytes: source }
+  })
+
+  const pdfAppendBackupDirectory = (root, relativePath) => path.join(
+    root, INTERNAL_VAULT_DIRECTORY, 'history', crypto.createHash('sha1').update(relativePath.replace(/\\/gu, '/')).digest('hex'),
+  )
+  const sha256Of = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
+
+  // Replaces the PDF of a PDF note by the same PDF with pages appended. The write only happens when the file on disk is
+  // still the one the renderer read (sync or another window may have changed it), and the old bytes are kept next to
+  // the note's history (not synced) so the step can be taken back.
+  handle(IPC.appendPdfNoteBytes, async (_event, payload) => {
+    await ensureBootstrap()
+    if (!isPlainObject(payload) || typeof payload.relativePath !== 'string' || !/^[a-f0-9]{64}$/u.test(payload.expectedSha256 ?? '')) {
+      throw new Error('Ungültige Anfrage zum Anhängen von PDF-Seiten.')
+    }
+    if (path.extname(payload.relativePath).toLocaleLowerCase('en-US') !== '.pdf') throw new Error('Nur PDF-Notizen können PDF-Seiten aufnehmen.')
+    const next = coerceWorksheetBytes(payload.bytes, MAX_PDF_FILE_BYTES)
+    if (!next.length) throw new Error('Das PDF ist leer.')
+    validateWorksheetBytes(next, '.pdf')
+    const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
+    const logical = normalizeRelativePath(payload.relativePath).split(path.sep).join('/')
+    return queueFileWrite(target, async () => {
+      const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
+      if (sha256Of(current) !== payload.expectedSha256) {
+        throw new Error('Das PDF hat sich inzwischen geändert (zum Beispiel durch die Synchronisierung). Es wurde nichts verändert; füge die Seiten bitte noch einmal ein.')
+      }
+      const directory = pdfAppendBackupDirectory(root, logical)
+      await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
+      const backupId = `append-${Date.now()}-${payload.expectedSha256.slice(0, 8)}.pdf`
+      await atomicWrite(path.join(directory, backupId), current, { mode: 0o600 })
+      await atomicWrite(target, next, { mode: 0o600 })
+      // Keep the last few pre-append copies; they can be large.
+      const kept = (await fsp.readdir(directory).catch(() => [])).filter((name) => /^append-\d+-[a-f0-9]{8}\.pdf$/u.test(name)).sort()
+      for (const name of kept.slice(0, Math.max(0, kept.length - 3))) await fsp.rm(path.join(directory, name), { force: true }).catch(() => {})
+      return { sha256: sha256Of(next), backupId, size: next.length }
+    })
+  })
+
+  // Takes an append back: only when the PDF on disk is still exactly the result of that append.
+  handle(IPC.restorePdfNoteBytes, async (_event, payload) => {
+    await ensureBootstrap()
+    if (!isPlainObject(payload) || typeof payload.relativePath !== 'string' || !/^append-\d+-[a-f0-9]{8}\.pdf$/u.test(payload.backupId ?? '') || !/^[a-f0-9]{64}$/u.test(payload.expectedSha256 ?? '')) {
+      throw new Error('Ungültige Anfrage zum Zurücknehmen.')
+    }
+    const { root, target } = await resolveVaultPath(payload.relativePath, { expected: 'file', asContent: true })
+    const logical = normalizeRelativePath(payload.relativePath).split(path.sep).join('/')
+    const backupPath = path.join(pdfAppendBackupDirectory(root, logical), payload.backupId)
+    return queueFileWrite(target, async () => {
+      const current = await readRegularFileNoFollow(target, MAX_PDF_FILE_BYTES, 'Das PDF ist größer als 512 MB.')
+      if (sha256Of(current) !== payload.expectedSha256) {
+        throw new Error('Das PDF wurde seit dem Einfügen verändert; die Seiten bleiben, damit nichts verloren geht.')
+      }
+      const previous = await readRegularFileNoFollow(backupPath, MAX_PDF_FILE_BYTES, 'Die Sicherung ist zu groß.')
+      validateWorksheetBytes(previous, '.pdf')
+      await atomicWrite(target, previous, { mode: 0o600 })
+      return { sha256: sha256Of(previous) }
+    })
+  })
+
   // A file dragged from the file manager onto the tree: PDF -> PDF note, Markdown/text -> note, Word/PowerPoint -> copied
   // next to the notes (converted on first open). Everything else is refused with a readable message.
   handle(IPC.importDroppedFile, async (_event, payload) => {
@@ -7592,7 +7671,9 @@ function registerIpcHandlers() {
     for (const name of geometry) {
       if (!Number.isSafeInteger(request[name])) throw new Error('Die PDF-Rasteranfrage ist unvollständig.')
     }
-    const { target } = await resolveVaultPath(request.path, { expected: 'file' })
+    // The PDFs of a note's PDF worksheets (pages inserted into a note) live in the internal folder and are drawn the same way.
+    const worksheetPdf = /^\.fanotes\/worksheets\/[a-zA-Z0-9_-]{1,96}\.pdf$/u.test(request.path)
+    const { target } = await resolveVaultPath(request.path, { expected: 'file', allowInternal: worksheetPdf })
     const info = await fsp.lstat(target)
     if (!info.isFile() || info.isSymbolicLink()) throw new Error('Die PDF-Datei konnte nicht gelesen werden.')
     const pdfium = require('./pdfium.cjs')
