@@ -63,7 +63,7 @@ body.bar-fixture { min-width: 0; margin: 0; }
         <div class="lw-draw-toolbar is-docked-chrome" aria-label="Zeichenwerkzeuge">
           <div class="lw-draw-toolgroup lw-segmented lw-main-tools">
             ${tool('Schreiben', true)}
-            ${tool('Zeichnen')}
+            ${tool('Marker')}
             ${tool('Radierer')}
             ${tool('Lasso')}
             ${tool('Verschieben')}

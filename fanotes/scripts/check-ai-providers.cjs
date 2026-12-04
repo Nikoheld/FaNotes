@@ -253,7 +253,7 @@ const payload = (connection) => ({ connection, title: 'Test', relativePath: 'Tes
   assert.match(panel, /Bei Grok Build anmelden/u)
   assert.match(panel, /Grok Build ist verbunden/u)
   assert.match(panel, /grokUsage === 'build' \? 'Abo' : 'API'/u)
-  assert.match(app, /\{hasConnectedAiProvider\(settings\) && \([\s\S]*?aria-label="AI-Aktionen öffnen"[\s\S]*?<span>AI<\/span><\/button>/u)
+  assert.match(app, /ai: hasConnectedAiProvider\(settings\) \? \{[^\n]*aria: 'AI-Aktionen öffnen'[^\n]*short: 'AI'/u)
   for (const key of ['ollamaApiToken', 'openAiApiKey', 'geminiApiKey', 'anthropicApiKey', 'grokApiKey', 'grokBuildAccessToken', 'grokBuildRefreshToken', 'openCodePassword']) assert.match(browserApi, new RegExp(`delete safeSettings\\.${key}`, 'u'))
   assert.match(browserProvider, /connection\.grokUsage === 'build'/u)
   assert.match(browserProvider, /Desktop-App/u)

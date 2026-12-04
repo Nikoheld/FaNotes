@@ -43,7 +43,7 @@ try {
   assert.equal(hasConnectedAiProvider({ ...empty, grokBuildRefreshToken: 'refresh-token' }), true)
   assert.equal(hasConnectedAiProvider({ ...empty, grokBuildRefreshToken: '  ' }), false)
   const app = readFileSync(join(root, 'src/App.tsx'), 'utf8')
-  assert.match(app, /\{hasConnectedAiProvider\(settings\) && \([\s\S]*?aria-label="AI-Aktionen öffnen"/u)
+  assert.match(app, /hasConnectedAiProvider\(settings\) \? \{[^\n]*aria: 'AI-Aktionen öffnen'/u)
   console.log('ai provider button ok')
 } finally {
   await server.close()

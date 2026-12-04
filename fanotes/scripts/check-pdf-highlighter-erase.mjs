@@ -270,8 +270,9 @@ try {
 
   // 2. Highlighter ink: erase a piece, the rest and a neighbour stay.
   await enterPen()
-  await tool('Zeichnen')
-  await page.locator('button[aria-label="Textmarker"], button[title^="Textmarker"]').first().click()
+  await tool('Marker')
+  await page.locator('.lw-art-studio-button').first().click()
+  await page.locator('.lw-art-brushes button[title^="Textmarker"]').first().click()
   await settle(300)
   const rect = await pageBox()
   const row = (fy) => ({ a: { x: rect.x + rect.w * 0.25, y: rect.y + rect.h * fy }, b: { x: rect.x + rect.w * 0.75, y: rect.y + rect.h * fy } })
@@ -288,7 +289,7 @@ try {
   assert.ok(await inkAlphaAt(mid(keep)) > 0, 'a stroke not under the eraser stays')
 
   // 3. Undo takes a fresh highlighter stroke off.
-  await tool('Zeichnen')
+  await tool('Marker')
   const third = row(0.65)
   await drag(third.a, third.b)
   assert.ok(await inkAlphaAt(mid(third)) > 0)
@@ -310,7 +311,7 @@ try {
   await tool('Schreiben')
   const pen = row(0.38)
   await drag(pen.a, pen.b)
-  await tool('Zeichnen')
+  await tool('Marker')
   await drag(pen.a, pen.b)
   await tool('Radierer')
   const px = pen.a.x + 120

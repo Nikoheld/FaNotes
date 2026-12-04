@@ -20,6 +20,9 @@ const EARLIER = { localMtimeMs: 1000, remoteMtimeMs: 2000, localDevice: 'a', rem
 const SAME_TIME_LOCAL_DEVICE_BIGGER = { localMtimeMs: 1000, remoteMtimeMs: 1000, localDevice: 'z', remoteDevice: 'b' }
 const SAME_TIME_REMOTE_DEVICE_BIGGER = { localMtimeMs: 1000, remoteMtimeMs: 1000, localDevice: 'a', remoteDevice: 'b' }
 
+const T1 = '2026-12-01T10:00:00.000Z'
+const T2 = '2026-12-02T10:00:00.000Z'
+const T3 = '2026-12-03T10:00:00.000Z'
 const cases = [
   ['folder colours: each side recolours another folder', pretty({ Bio: '#f00', Chemie: '#0f0' }), pretty({ Bio: '#00f', Chemie: '#0f0' }), pretty({ Bio: '#f00', Chemie: '#ff0' }), LATER],
   ['folder colours: one side adds, the other deletes', pretty({ Bio: '#f00', Chemie: '#0f0' }), pretty({ Bio: '#f00', Chemie: '#0f0', Physik: '#123' }), pretty({ Bio: '#f00' }), LATER],
@@ -55,6 +58,12 @@ const cases = [
   ['flat records: another book picked on one side replaces the old entry', pretty({ books: [{ subjectPath: 'Bio', bookPath: 'Bio/A.pdf', lastPage: 1 }] }), pretty({ books: [{ subjectPath: 'Bio', bookPath: 'Bio/B.pdf', lastPage: 1 }] }), pretty({ books: [{ subjectPath: 'Bio', bookPath: 'Bio/A.pdf', lastPage: 1 }] }), LATER],
   ['flat records with nested values stay a set', pretty({ l: [{ a: 'x', n: [1] }] }), pretty({ l: [{ a: 'x', n: [1] }, { a: 'y', n: [2] }] }), pretty({ l: [] }), LATER],
   ['duplicate strings are not a set: one side wins', pretty({ list: ['a', 'a'] }), pretty({ list: ['a', 'a', 'b'] }), pretty({ list: ['c'] }), EARLIER],
+  // Toolbar profiles (src/lib/toolbar/profiles.ts): `.fanotes/toolbar.json` is a plain `merge` file; the layout is built so the generic rules keep both devices' edits.
+  ['toolbar: each device hides another item, one shows an item again', pretty({ version: 1, default: { updatedAt: T1, surfaces: { format: { hidden: ['strike', 'quote'], order: ['heading', 'bold'] } } } }), pretty({ version: 1, default: { updatedAt: T2, surfaces: { format: { hidden: ['strike', 'underline'], order: ['heading', 'bold'] } } } }), pretty({ version: 1, default: { updatedAt: T3, surfaces: { format: { hidden: ['quote', 'link'], order: ['heading', 'bold'] } } } }), LATER],
+  ['toolbar: folders assigned on both devices, one folder renamed, one assignment removed', pretty({ version: 1, folders: { Mathe: { profile: 'p1', updatedAt: T1 }, Alt: { profile: 'p1', updatedAt: T1 } } }), pretty({ version: 1, folders: { Mathe: { profile: 'p1', updatedAt: T1 }, Sprachen: { profile: 'p2', updatedAt: T2 } } }), pretty({ version: 1, folders: { Algebra: { profile: 'p1', updatedAt: T1 }, Alt: { profile: 'p1', updatedAt: T1 } } }), EARLIER],
+  ['toolbar: a profile renamed on one device, its layout edited on the other', pretty({ version: 1, profiles: { p1: { name: 'Mathe', updatedAt: T1, surfaces: { ink: { more: ['write'] } } } } }), pretty({ version: 1, profiles: { p1: { name: 'Mathematik', updatedAt: T2, surfaces: { ink: { more: ['write'] } } } } }), pretty({ version: 1, profiles: { p1: { name: 'Mathe', updatedAt: T3, surfaces: { ink: { more: ['write', 'ruler'] } } } } }), EARLIER],
+  ['toolbar: two new profiles, ids and surfaces of a newer version are kept', pretty({ version: 1, profiles: { p1: { name: 'A', surfaces: { format: { hidden: ['future-item'] } } } } }), pretty({ version: 1, profiles: { p1: { name: 'A', surfaces: { format: { hidden: ['future-item', 'bold'] } } }, pa: { name: 'Mathe' } } }), pretty({ version: 1, profiles: { p1: { name: 'A', surfaces: { format: { hidden: ['future-item'] }, future: { order: ['x', 'y'] } } }, pb: { name: 'Sprachen' } } }), LATER],
+  ['toolbar: no base (first sync of the second desktop): union of profiles and folders', null, pretty({ version: 1, default: { surfaces: { pdf: { hidden: ['rotate'] } } }, folders: { Mathe: { profile: 'p1' } } }), pretty({ version: 1, profiles: { p1: { name: 'Mathe' } }, folders: { Physik: { profile: 'p1' } } }), LATER],
 ]
 
 const encoder = new TextEncoder()
@@ -65,7 +74,7 @@ const vectors = cases.map(([name, base, local, remote, tie]) => {
   return { name, base, local, remote, tie, expected: out ? decoder.decode(out) : null, canonicalLocal: canonical ? decoder.decode(canonical) : null }
 })
 const policyPaths = [
-  '.fanotes/folder-colors.json', '.fanotes/file-colors.json', '.fanotes/subject-books.json', '.fanotes/recognition-model.json',
+  '.fanotes/folder-colors.json', '.fanotes/file-colors.json', '.fanotes/subject-books.json', '.fanotes/toolbar.json', '.fanotes/recognition-model.json',
   '.fanotes/onenote/imports.json', '.fanotes/stats/device-1.json', '.fanotes/schulnetz/desk.json', '.fanotes/schulnetz/grade-book.json',
   '.fanotes/schulnetz/hidden-lessons.json', '.fanotes/schulnetz/connections/slot-2/colors.json',
   '.fanotes/schulnetz/snapshot.json', '.fanotes/schulnetz/lease.json', '.fanotes/schulnetz/link.json', '.fanotes/schulnetz/connections/slot-2/snapshot.json',
