@@ -37,6 +37,7 @@ import {
   FileType2,
   Folder,
   FolderInput,
+  SlidersHorizontal,
   FolderOpen,
   FolderPlus,
   Link2,
@@ -89,6 +90,8 @@ export type FileTreeProps = {
   /** Colours a note or PDF icon in the tree; `null` restores the default. */
   onSetFileColor?: (relativePath: string, color: string | null) => MaybePromise
   onEditFolderPath?: (relativePath: string) => MaybePromise
+  /** Opens the toolbar profile choice of a folder (desktop). */
+  onToolbarForFolder?: (relativePath: string) => void
   /** Resolves to the entry's new path when it was renamed. */
   onRename: (relativePath: string, nextName: string) => MaybePromise<string | void>
   /** Resolves to the entry's new path when it moved (it can be renamed to stay unique). */
@@ -304,6 +307,7 @@ export const FileTree = memo(function FileTree({
   onSetFolderColor,
   onSetFileColor,
   onEditFolderPath,
+  onToolbarForFolder,
   onRename,
   onMove,
   onTrash,
@@ -1399,6 +1403,20 @@ export const FileTree = memo(function FileTree({
                 >
                   <FolderInput aria-hidden="true" size={15} />
                   Ordnerpfad …
+                </button>
+              )}
+              {onToolbarForFolder && (
+                <button
+                  onClick={() => {
+                    const path = contextMenu.entry.relativePath
+                    setContextMenu(null)
+                    onToolbarForFolder(path)
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <SlidersHorizontal aria-hidden="true" size={15} />
+                  Werkzeugleiste für diesen Ordner …
                 </button>
               )}
               {onToggleLocalOnly && (

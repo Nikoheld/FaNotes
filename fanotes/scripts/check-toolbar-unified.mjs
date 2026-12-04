@@ -63,6 +63,18 @@ try {
   assert.match(read('src/components/PdfNoteView.tsx'), /useLayoutEffect\(\(\) => \{\s*const live = document\.getElementById\(toolbarSlotId\)\s*setToolbarHost\([^\n]*\n\s*\}\)/, 'host is re-resolved on every commit')
   assert.match(read('src/components/PdfNoteView.tsx'), /Leere Seiten daneben/)
 
+  // 5b. Trimmed PDF bar: rarely used actions (page link, rotate, organize, outline) sit in its "…" menu, not on the bar.
+  const pdfView = read('src/components/PdfNoteView.tsx')
+  const pdfMore = pdfView.indexOf('label="Weitere PDF-Aktionen"')
+  assert.ok(pdfMore > 0, 'the PDF bar has a "…" menu')
+  // The defaults live in the toolbar registry (lib/toolbar/registry.ts); the bar draws the "bar" ones, the menu the "more" ones.
+  const registry = read('src/lib/toolbar/registry.ts')
+  for (const [id, place] of [['copyLink', 'more'], ['rotate', 'more'], ['organize', 'more'], ['outline', 'more'], ['fitWidth', 'hidden'], ['fitPage', 'hidden'], ['search', 'bar'], ['markSelection', 'bar']]) {
+    assert.match(registry, new RegExp(`${place}\\('${id}'`), `${id} is ${place} by default`)
+  }
+  assert.match(pdfView, /pdfMoreIds\.map/, 'the PDF "…" menu lists the "more" items')
+  assert.match(app, /\(noteLinkPlacing \|\| selectedNoteLinkId\) && \(\s*<div className="note-link-styles"/, 'link style shows only while placing or editing a link')
+
   // 6. Fullscreen wiring.
   for (const file of ['electron/main.cjs', 'electron/preload.cjs']) assert.match(read(file), /fanotes:window-fullscreen/, file)
   assert.match(read('electron/main.cjs'), /win\.setFullScreen\(Boolean\(on\)\)/)

@@ -17,7 +17,7 @@ const server = http.createServer(async (request, response) => {
   requests.push({ method: request.method, url: request.url, headers: request.headers, body })
   const send = (value, status = 200) => { const data = JSON.stringify(value); response.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }); response.end(data) }
   if (request.url === '/api/v1/models') return send({ models: [{ type: 'llm', key: 'local/lm', display_name: 'LM lokal', publisher: 'FaNotes', loaded_instances: [{}], max_context_length: 32768 }] })
-  if (request.url === '/api/v1/chat') return send({ output: [{ type: 'message', content: '# LM Studio\n\nKorrigiert' }], stats: { input_tokens: 10, total_output_tokens: 5 } })
+  if (request.url === '/v1/chat/completions') return send({ choices: [{ message: { content: '# LM Studio\n\nKorrigiert' }, finish_reason: 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5 } })
   if (request.url === '/api/tags') return send({ models: [{ model: 'qwen:latest', name: 'Qwen', details: { family: 'qwen', parameter_size: '8B', quantization_level: 'Q4' } }] })
   if (request.url === '/api/chat') return send({ message: { role: 'assistant', content: '# Ollama\n\nKorrigiert' }, prompt_eval_count: 10, eval_count: 5, eval_duration: 1_000_000_000 })
   if (request.url === '/global/health') return send({ healthy: true, version: 'test' })
@@ -239,19 +239,21 @@ const payload = (connection) => ({ connection, title: 'Test', relativePath: 'Tes
   assert.equal(refreshCalls, 1)
 
   const root = path.resolve(__dirname, '..')
-  const [panel, app, browserApi, browserProvider, main, proxy] = await Promise.all([
+  const [panelSource, providerSettings, app, browserApi, browserProvider, main, proxy] = await Promise.all([
     fs.readFile(path.join(root, 'src/components/AiPanel.tsx'), 'utf8'),
+    fs.readFile(path.join(root, 'src/components/AiProviderSettings.tsx'), 'utf8'),
     fs.readFile(path.join(root, 'src/App.tsx'), 'utf8'),
     fs.readFile(path.join(root, 'src/lib/browserApi.ts'), 'utf8'),
     fs.readFile(path.join(root, 'src/lib/aiProviderBrowser.ts'), 'utf8'),
     fs.readFile(path.join(root, 'electron/main.cjs'), 'utf8'),
     fs.readFile(path.resolve(root, '..', 'fanotes-site/ai-proxy.mjs'), 'utf8'),
   ])
+  const panel = `${panelSource}\n${providerSettings}`
   for (const name of ['LM Studio', 'Ollama', 'OpenAI', 'Gemini', 'Anthropic', 'Grok', 'OpenCode']) assert.match(panel, new RegExp(name, 'u'))
   assert.match(panel, /Bei Grok Build anmelden/u)
   assert.match(panel, /Grok Build ist verbunden/u)
   assert.match(panel, /grokUsage === 'build' \? 'Abo' : 'API'/u)
-  assert.match(app, /\{hasConnectedAiProvider\(settings\) && \([\s\S]*?aria-label="AI-Assistent öffnen"[\s\S]*?<span>AI<\/span><\/button>/u)
+  assert.match(app, /ai: hasConnectedAiProvider\(settings\) \? \{[^\n]*aria: 'AI-Aktionen öffnen'[^\n]*short: 'AI'/u)
   for (const key of ['ollamaApiToken', 'openAiApiKey', 'geminiApiKey', 'anthropicApiKey', 'grokApiKey', 'grokBuildAccessToken', 'grokBuildRefreshToken', 'openCodePassword']) assert.match(browserApi, new RegExp(`delete safeSettings\\.${key}`, 'u'))
   assert.match(browserProvider, /connection\.grokUsage === 'build'/u)
   assert.match(browserProvider, /Desktop-App/u)
