@@ -1880,6 +1880,8 @@ class SyncEngineTest {
             convert("Atom")
             a.syncNow()
             assertFalse(serverHas("Bio/Atom.fanote"), "no archive goes up to a reverted account")
+            assertEquals(1, a.state.value.heldNotes, "the held note shows in the status")
+            assertTrue(syncStatusLabel(a.state.value).contains("1 Notiz wartet"), syncStatusLabel(a.state.value))
             assertTrue(serverHas("Bio/Atom.md"), "the legacy note is not deleted on the server")
             // Converting again: a recheck drops the "no" at once.
             server.fanoteFormat = "converting"
@@ -1896,6 +1898,54 @@ class SyncEngineTest {
             assertTrue(serverHas("Bio/Licht.md"))
             assertTrue(host.files.containsKey("Bio/Licht.fanote"), "the archive stays local")
             assertFalse(host.files.containsKey("Bio/Licht.md"), "the legacy note is not downloaded again")
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    /**
+     * Desktop re-review 1: the legacy delete waits until the archive is on the server in its current version. An older
+     * upload of the archive is not enough when the new one failed (507 here; a 413 or a refusal alike).
+     */
+    @Test
+    fun aLegacyDeleteWaitsForTheArchivesCurrentVersion() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "converted"
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Kanti+")
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            hostA.put("Bio/Zelle.md", "# Zelle\n\nalt\n".encodeToByteArray(), 1_000)
+            hostA.put("Bio/Zelle.fanote", ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z"), 1_000)
+            a.syncNow()
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.fanote"), "an older version of the archive is on the server")
+            // The conversion rewrites the archive with the legacy note's text; its upload is refused (account full).
+            val current = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n\nalt\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", current, 3_000)
+            a.markConverted("Bio/Zelle.md", "Bio/Zelle.fanote")
+            hostA.remove("Bio/Zelle.md")
+            server.answerWith = { request ->
+                if (request.method == "PUT") SyncHttpResponse(507, mapOf("content-type" to "application/json"), """{"error":"quota"}""".toByteArray()) else null
+            }
+            a.syncNow()
+            assertEquals(0, server.callCount { it.method == "DELETE" }, "the old archive upload does not let the legacy delete go")
+            assertEquals(1, a.state.value.heldNotes)
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.md"), "the legacy note with its text stays on the server")
+            // The account has room again: the archive goes up, then the legacy delete.
+            server.answerWith = { null }
+            a.syncNow()
+            assertEquals(1, server.callCount { it.method == "DELETE" })
+            assertEquals(0, a.state.value.heldNotes)
+            b.syncNow()
+            assertContentEquals(current, hostB.read("Bio/Zelle.fanote"))
+            assertFalse(hostB.files.containsKey("Bio/Zelle.md"))
         } finally {
             a.close()
             b.close()
@@ -2195,6 +2245,9 @@ private class MemorySyncServer : SyncTransport {
     /** Every request fails like a lost connection. */
     @Volatile var failTransport = false
 
+    /** A canned answer instead of the server's (null: the server handles the request). Not recorded as a call. */
+    @Volatile var answerWith: (SyncHttpRequest) -> SyncHttpResponse? = { null }
+
     /** The account's `.fanote` state in `GET /account` (`formats.fanote.state`); null: `/account` answers 404. */
     @Volatile var fanoteFormat: String? = null
 
@@ -2208,6 +2261,7 @@ private class MemorySyncServer : SyncTransport {
                 return json(failStatus, """{"error":"synthetic"}""")
             }
         }
+        answerWith(request)?.let { return it }
         return handle(request)
     }
 

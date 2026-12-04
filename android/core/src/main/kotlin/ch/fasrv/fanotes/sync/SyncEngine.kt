@@ -120,6 +120,11 @@ data class SyncPublicState(
      * `SyncPublicState.foreignVault`.
      */
     val foreignVault: String? = null,
+    /**
+     * Notes held on this device: `.fanote` archives (and the legacy deletes they replace) that wait until the account
+     * uses `.fanote`, or until their own upload went through.
+     */
+    val heldNotes: Int = 0,
 )
 
 /** Desktop `syncStatusLabel` for the account card and the status line. */
@@ -136,7 +141,11 @@ fun syncStatusLabel(state: SyncPublicState): String = if (state.stopping && stat
             "Synchronisiert …"
         }
     } ?: "Synchronisiert …"
-    SyncStatus.IDLE -> "Synchron"
+    SyncStatus.IDLE -> when {
+        state.heldNotes == 1 -> "Synchron · 1 Notiz wartet auf das neue Format"
+        state.heldNotes > 1 -> "Synchron · ${state.heldNotes} Notizen warten auf das neue Format"
+        else -> "Synchron"
+    }
     SyncStatus.OFFLINE -> "Offline – wartet auf Verbindung"
     SyncStatus.ERROR -> "Sync-Fehler"
     SyncStatus.PAUSED -> "Sync pausiert"
@@ -554,6 +563,13 @@ class SyncEngine(
         } catch (_: Exception) {
         }
         return false
+    }
+
+    /** The archive's base is a stored revision of exactly the file on disk now (same size and time, a hash). */
+    private fun archiveUploadedAsIs(base: LocalBase?, local: SyncScanEntry?): Boolean {
+        if (base == null || local == null) return false
+        if (base.revision <= 0 || base.sha256.isEmpty()) return false
+        return local.mtimeMs != 0L && base.size == local.size && base.mtimeMs == local.mtimeMs && !refusedAsTooLarge(local)
     }
 
     /** Runs one cycle. Overlapping calls collapse into a single follow-up cycle. */
@@ -1414,14 +1430,20 @@ class SyncEngine(
                 publish(state.value.copy(progress = SyncProgress("push", done, total)))
             }
         }
+        // Notes held on this device (shown in the status): archives not sent and legacy deletes waiting for them.
+        val heldNotes = held.map { it.path }.toMutableSet()
+        if (!allowArchives) converted.mapNotNullTo(heldNotes) { table.conversionDeletes[it] }
         if (allowArchives) {
             for (path in converted) {
                 checkStop()
-                // The legacy copy goes from the server only once the archive holding it is there (a device that is
-                // behind then gets the archive, never just the delete).
+                // The legacy copy goes from the server only once the archive holding it is there in its current
+                // version (a device that is behind then gets the archive, never just the delete). An archive upload
+                // that failed (413, 507, a refusal, offline) or an archive changed since its upload holds the delete.
                 val archive = table.conversionDeletes[path] ?: continue
-                val uploaded = table.files[archive]?.let { it.revision > 0 && it.sha256.isNotEmpty() } == true
-                if (!uploaded) continue
+                if (!archiveUploadedAsIs(table.files[archive], byPath[archive])) {
+                    heldNotes += archive
+                    continue
+                }
                 when (deletePath(path, table, active)) {
                     "deleted" -> deletes += 1
                     "conflict" -> conflicts += 1
@@ -1429,6 +1451,7 @@ class SyncEngine(
                 table.conversionDeletes.remove(path)
             }
         }
+        publish(state.value.copy(heldNotes = heldNotes.size))
         settlePendingDeletes(table, consideredDeletes, currentHost)
         persistState()
         return PushResult(uploads, deletes, conflicts)

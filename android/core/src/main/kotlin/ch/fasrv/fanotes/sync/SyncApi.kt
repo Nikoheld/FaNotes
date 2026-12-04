@@ -112,6 +112,8 @@ data class FanoteFormatState(
     val progressDone: Long? = null,
     val progressTotal: Long? = null,
     val blocking: List<FanoteBlockingDevice> = emptyList(),
+    /** When the last undo finished (`none` again), ISO; null when the account was never reverted. */
+    val revertedAt: String? = null,
 ) {
     /** The account is being converted or uses `.fanote` (the old formats are refused). */
     val active: Boolean get() = state == "leader-leased" || state == "converting" || state == "converted"
@@ -572,6 +574,7 @@ internal fun parseFanoteState(obj: JsonValue.Obj): FanoteFormatState {
         progressDone = progress?.double("done")?.toLong(),
         progressTotal = progress?.double("total")?.toLong(),
         blocking = parseBlocking(obj.array("blocking")),
+        revertedAt = obj.string("revertedAt"),
     )
 }
 

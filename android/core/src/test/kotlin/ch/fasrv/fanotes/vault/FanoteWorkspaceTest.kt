@@ -418,6 +418,20 @@ class FanoteWorkspaceTest {
         assertEquals(listOf(path), copies, "no conflict copy")
     }
 
+    /** Desktop re-review 2: a `.fanote` received into `Mit mir geteilt/` is stored legacy even with archives allowed. */
+    @Test
+    fun aFanoteImportedIntoTheSharedInboxStaysLegacy() {
+        val f = fixture()
+        val bytes = newMarkdownFanote("Geteilt", "# Geteilt\n\nvon Ada\n".toByteArray(), FanoteTestVault.generator, "2026-12-02T10:00:00.000Z")
+        val shared = f.store.importFanote("$SHARED_INBOX_FOLDER/Ada", "Geteilt.fanote", bytes, asArchive = true)
+        assertFalse(isFanotePath(shared), shared)
+        assertTrue(Files.exists(f.root.resolve(shared)))
+        assertTrue(Files.readString(f.root.resolve(shared)).contains("von Ada"))
+        // Elsewhere the same import stays an archive.
+        val own = f.store.importFanote("Bio", "Geteilt.fanote", bytes, asArchive = true)
+        assertTrue(isFanotePath(own), own)
+    }
+
     @Test
     fun syncGuardsJudgeArchivesByTheirContent() {
         val generator = FanoteTestVault.generator
