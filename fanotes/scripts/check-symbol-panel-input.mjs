@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop, until } from './lib/desktop-flow.mjs'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, makePdf, root, sleep, stop, until, waitPdfRendered } from './lib/desktop-flow.mjs'
 
 const require = createRequire(import.meta.url)
 const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
@@ -29,13 +29,15 @@ try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch {
 }
 
 const { ok, failed } = createReporter()
-const profile = createProfile('symbol-panel-')
+const profile = createProfile('symbol-panel-', { aiProvider: 'lmstudio', lmStudioBaseUrl: 'http://127.0.0.1:9', lmStudioModel: 'none' })
 const SYMBOLS = ['😀', '→', '°']
 const at = '2026-12-01T00:00:00.000Z'
 fs.writeFileSync(path.join(profile.vault, 'Text.md'), '# Text\n\n| A | B |\n| --- | --- |\n| eins | zwei |\n\nAnfang \n')
 fs.writeFileSync(path.join(profile.vault, 'Skizze.famd'), serializeFamd('# Skizze\n\nText.\n', { ...emptyFamdPayload(at), paperStyle: 'lines' }))
 fs.writeFileSync(path.join(profile.vault, 'Umbenennen.md'), '# U\n')
+fs.writeFileSync(path.join(profile.vault, 'Blatt.pdf'), makePdf())
 fs.mkdirSync(path.join(profile.vault, 'Deutsch'))
+fs.mkdirSync(path.join(profile.vault, 'Ordner'))
 fs.writeFileSync(path.join(profile.vault, 'Deutsch', 'Aufsatz.md'), '# Aufsatz\n')
 
 const app = launch(profile)
@@ -149,7 +151,74 @@ try {
   await page.keyboard.press('Escape')
   await sleep(300)
 
-  // 5. Writing mode (a story): its own text engine behind a hidden textarea.
+  // 4b. Rename field of a folder.
+  const folderRow = page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Ordner' }).first()
+  await folderRow.locator('button').first().focus()
+  await page.keyboard.press('F2')
+  const folderRename = page.locator('input.file-tree__rename-input')
+  await folderRename.waitFor()
+  await typeAll(() => folderRename.inputValue(), 'folder rename field', async () => { await folderRename.focus(); await folderRename.press('End') })
+  await page.keyboard.press('Escape')
+  await sleep(300)
+
+  // 5. Command palette (Ctrl+P) and the AI actions menu (Ctrl+Shift+A).
+  await open('Text')
+  await page.waitForSelector('.cm-content')
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('Control+p')
+  const palette = page.locator('.command-palette input')
+  await palette.waitFor({ timeout: 8000 })
+  await typeAll(() => palette.inputValue(), 'command palette', async () => { await palette.focus() })
+  ok('command palette stays open', await page.locator('.command-palette').count() === 1)
+  await page.keyboard.press('Escape')
+  await sleep(300)
+  await page.locator('.cm-content').click()
+  await page.keyboard.press('Control+Shift+A')
+  const aiMenu = page.locator('.ai-actions-menu input').first()
+  await aiMenu.waitFor({ timeout: 8000 })
+  await typeAll(() => aiMenu.inputValue(), 'AI actions menu', async () => { await aiMenu.focus() })
+  ok('AI actions menu stays open', await page.locator('.ai-actions-menu').count() === 1)
+  await page.keyboard.press('Escape')
+  await sleep(300)
+
+  // 6. Formula fields of the toolbar's "Mehr" menu.
+  await page.locator('.cm-content').click()
+  await page.locator('.editor-toolbar .formatting-toolbar button[aria-label="Mehr"]').first().click()
+  const formula = page.locator('.ftb-popover:not(.motion-ghost) input[aria-label="Erstes Stück"]')
+  if (await formula.count()) {
+    await typeAll(() => formula.inputValue(), 'formula field', async () => { await formula.focus() })
+    ok('formula menu stays open', await formula.count() === 1)
+  } else ok('formula field exists in the Mehr menu', false)
+  await page.keyboard.press('Escape')
+  await sleep(300)
+
+  // 7. Toolbar customize dialog: the name of a new profile.
+  await page.locator('button[aria-label="Weitere Notizaktionen"]').click()
+  await page.getByRole('menuitem', { name: /Werkzeugleiste anpassen/u }).click()
+  await page.waitForSelector('.toolbar-dialog')
+  await page.locator('.toolbar-dialog button', { hasText: 'Neues Profil' }).click()
+  const profileName = page.locator('.tbd-new input')
+  await typeAll(() => profileName.inputValue(), 'toolbar profile name', async () => { await profileName.focus() })
+  ok('toolbar dialog stays open', await page.locator('.toolbar-dialog').count() === 1)
+  await page.keyboard.press('Escape')
+  await sleep(300)
+  if (await page.locator('.toolbar-dialog').count()) {
+    await page.locator('.toolbar-dialog button.primary-button', { hasText: 'Fertig' }).click()
+    await page.waitForSelector('.toolbar-dialog', { state: 'detached', timeout: 8000 })
+  }
+
+  // 8. Text box on a PDF note.
+  await open('Blatt')
+  await waitPdfRendered(page, 1)
+  await page.locator('button[aria-label="Textfeld einfügen"]').first().click()
+  const pdfPage = await page.locator('[data-pdf-page="1"]').boundingBox()
+  await page.mouse.click(pdfPage.x + pdfPage.width * 0.3, pdfPage.y + pdfPage.height * 0.3)
+  const pdfArea = page.locator('textarea[data-note-text-field]').first()
+  await pdfArea.waitFor()
+  await typeAll(() => pdfArea.inputValue(), 'PDF text box', async () => { await pdfArea.focus(); await page.keyboard.press('Control+End') })
+  ok('PDF text box stays', await page.locator('textarea[data-note-text-field]').count() === 1)
+
+  // 9. Writing mode (a story): its own text engine behind a hidden textarea.
   const folder = page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Deutsch' }).first()
   await folder.hover()
   await folder.locator('button[aria-haspopup="menu"]').click({ force: true })

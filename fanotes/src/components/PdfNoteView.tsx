@@ -98,6 +98,7 @@ import { pdfSidePageRatio, type PaperBox, type PdfSideLayout, type PdfSidePageSi
 import type { PdfSideLayoutHandle } from './usePdfSidePages'
 import type { PaperStyle } from '../types'
 import { sidePagePaperStepPercent } from '../lib/paperStyles'
+import { windowIsInactive } from '../lib/windowFocus'
 
 type PdfNoteViewProps = {
   path: string
@@ -1857,7 +1858,7 @@ export function PdfNoteView({
               aria-label="Seitennummer"
               title="Gehe zu Seite (Strg+G). Alt+Pfeil links: zurück zur vorigen Stelle"
               onFocus={(event) => event.currentTarget.select()}
-              onBlur={() => window.setTimeout(() => setPageDraft(String(currentPageRef.current)), 0)}
+              onBlur={() => { if (!windowIsInactive()) window.setTimeout(() => setPageDraft(String(currentPageRef.current)), 0) }}
               onKeyDown={(event) => { if (event.key === 'Escape') { event.stopPropagation(); event.currentTarget.blur(); viewRef.current?.focus() } }}
               inputMode="numeric"
               disabled={!pdf}

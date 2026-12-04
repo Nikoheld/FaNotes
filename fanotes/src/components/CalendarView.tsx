@@ -64,6 +64,7 @@ import {
   type CalendarViewId,
   type RecurrenceFreq,
 } from '../lib/calendarModel'
+import { windowIsInactive } from '../lib/windowFocus'
 
 export type CalendarViewProps = {
   reloadToken?: number
@@ -706,6 +707,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
                   calendars: pendingDocument.current.calendars.map((item) => item.id === calendar.id ? { ...item, name: event.target.value } : item),
                 })}
                 onBlur={(event) => {
+                  if (windowIsInactive()) return
                   const name = event.target.value.trim()
                   if (!name) {
                     const restored = committedDocument.current.calendars.find((item) => item.id === calendar.id)?.name ?? ''
