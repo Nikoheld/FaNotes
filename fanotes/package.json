@@ -37,6 +37,7 @@
     "check:notes": "node scripts/check-note-creation.cjs",
     "check:qa-desktop-files": "node scripts/check-qa-desktop-files.mjs",
     "check:desktop-guards": "node scripts/check-desktop-guards.cjs",
+    "check:launcher-icons": "node scripts/check-launcher-icons.cjs",
     "check:qa-desktop-ui": "node scripts/check-qa-desktop-ui.mjs",
     "check:tauri-channels": "node scripts/check-tauri-channel-parity.mjs",
     "check:qa-linux-editor": "node scripts/check-qa-linux-editor.mjs",

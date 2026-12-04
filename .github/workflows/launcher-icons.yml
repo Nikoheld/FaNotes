@@ -1,0 +1,28 @@
+name: Launcher icons
+
+on:
+  pull_request:
+    paths:
+      - 'android/app/src/**/res/**'
+      - 'android/app/src/main/AndroidManifest.xml'
+      - 'fanotes/build/**'
+      - 'fanotes/packaging/fanotes.svg'
+      - 'fanotes/electron/launcher-icons.cjs'
+      - 'fanotes/scripts/check-launcher-icons.cjs'
+      - 'fanotes/package.json'
+      - '.github/workflows/launcher-icons.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  icons:
+    name: No old logo, icons refresh after an update
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: node fanotes/scripts/check-launcher-icons.cjs
