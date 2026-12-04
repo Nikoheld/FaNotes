@@ -31,7 +31,7 @@ import {
 import { CALENDAR_NOTE_PATH, CALENDAR_NOTE_TITLE, addMonths, isMissingNoteError } from '../lib/calendarModel'
 import { calendarMarkdownWithHomework } from '../lib/homeworkCalendar'
 import { bindHandGestures } from '../../../src/lib/handGestures'
-import { getUiLanguage } from '../i18n'
+import { getUiLanguage, getUiLocale, getUiSourceLanguage } from '../i18n'
 import { nextDayFor, popHistory, pushHistory, quickDueDate, type QuickDue } from '../lib/calendarQol'
 import { keyOf } from '../lib/shortcutGuards'
 
@@ -180,7 +180,7 @@ const HOMEWORK_COPY = {
   },
 } as const
 
-const homeworkText = () => HOMEWORK_COPY[getUiLanguage()]
+const homeworkText = () => HOMEWORK_COPY[getUiSourceLanguage()]
 
 const bucketLabel = (bucket: HomeworkBucket) => {
   const copy = homeworkText()
@@ -193,7 +193,7 @@ const bucketLabel = (bucket: HomeworkBucket) => {
   }[bucket]
 }
 
-const homeworkLocale = () => (getUiLanguage() === 'en' ? 'en-GB' : 'de-CH')
+const homeworkLocale = () => (getUiLanguage() === 'en' ? 'en-GB' : getUiLocale())
 
 const startOfMondayWeek = (date: Date) => {
   const start = new Date(date.getFullYear(), date.getMonth(), date.getDate())

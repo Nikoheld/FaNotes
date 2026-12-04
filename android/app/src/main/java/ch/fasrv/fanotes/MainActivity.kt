@@ -351,7 +351,10 @@ class MainActivity : ComponentActivity() {
         restorePickerState(savedInstanceState)
         if (ch.fasrv.fanotes.desk.ChromeText.catalog.isEmpty()) {
             val catalog = runCatching { (application as FaNotesApplication).englishCatalog.get() }.getOrNull().orEmpty()
-            if (catalog.isNotEmpty()) ch.fasrv.fanotes.desk.ChromeText.catalog = catalog
+            if (catalog.isNotEmpty()) {
+                ch.fasrv.fanotes.desk.ChromeText.catalog = catalog
+                ch.fasrv.fanotes.desk.ChromeText.catalogLanguage = "en"
+            }
         }
         // targetSdk 36 enforces edge-to-edge; draw behind the bars and inset the Compose root instead.
         enableEdgeToEdge(
@@ -393,13 +396,16 @@ class MainActivity : ComponentActivity() {
             val catalogEpoch by model.uiCatalogEpoch.collectAsStateWithLifecycle()
             val deviceLanguages = listOf(java.util.Locale.getDefault().toLanguageTag())
             ch.fasrv.fanotes.desk.ChromeText.language = ch.fasrv.fanotes.desk.resolveUiLanguage(desk["ui-language"], deviceLanguages)
-            LaunchedEffect(catalogEpoch) {
-                if (ch.fasrv.fanotes.desk.ChromeText.catalog.isEmpty()) {
+            val uiLanguage = ch.fasrv.fanotes.desk.ChromeText.language
+            LaunchedEffect(catalogEpoch, uiLanguage) {
+                // The catalog is the German -> language map of the active language; a switch loads the other one.
+                if (uiLanguage != "de" && (ch.fasrv.fanotes.desk.ChromeText.catalog.isEmpty() || ch.fasrv.fanotes.desk.ChromeText.catalogLanguage != uiLanguage)) {
                     val catalog = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        ch.fasrv.fanotes.desk.loadEnglishCatalogResource()
+                        ch.fasrv.fanotes.desk.loadCatalogResource(uiLanguage)
                     }
                     if (catalog.isNotEmpty()) {
                         ch.fasrv.fanotes.desk.ChromeText.catalog = catalog
+                        ch.fasrv.fanotes.desk.ChromeText.catalogLanguage = uiLanguage
                         model.uiCatalogEpoch.value = model.uiCatalogEpoch.value + 1
                     }
                 }

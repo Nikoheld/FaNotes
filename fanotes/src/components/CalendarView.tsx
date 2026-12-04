@@ -15,7 +15,7 @@ import {
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { bindHandGestures } from '../../../src/lib/handGestures'
-import { getUiLanguage } from '../i18n'
+import { getUiLanguage, getUiSourceLanguage } from '../i18n'
 import { dueReminders, formatMoreReminders, formatReminder } from '../lib/calendarReminders'
 import { applyIcsImport, exportIcs } from '../lib/icsCalendar'
 import { initialScrollTop, popHistory, pushHistory, readStoredView, storeView, withStartChange } from '../lib/calendarQol'
@@ -198,7 +198,7 @@ type EditorState = { key: string | null, event: CalendarEvent, recurring?: boole
 
 const text = (): Copy => (getUiLanguage() === 'en' ? COPY.en : COPY.de)
 
-const locale = () => (getUiLanguage() === 'en' ? 'en' : 'de')
+const locale = () => getUiLanguage()
 
 const timeLabel = (date: Date) => new Intl.DateTimeFormat(locale(), { hour: '2-digit', minute: '2-digit' }).format(date)
 
@@ -790,7 +790,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
             }).catch(() => setError(copy.importFailed))
           }} /></label>
         </header>
-        {reminders[0] && <p className="cal-error" role="status">{formatReminder(reminders[0], getUiLanguage())} {formatMoreReminders(reminders.length - 1, getUiLanguage())} <button type="button" onClick={() => setDismissedReminders((current) => [...current, reminders[0].key])}>{copy.close}</button></p>}
+        {reminders[0] && <p className="cal-error" role="status">{formatReminder(reminders[0], getUiSourceLanguage())} {formatMoreReminders(reminders.length - 1, getUiSourceLanguage())} <button type="button" onClick={() => setDismissedReminders((current) => [...current, reminders[0].key])}>{copy.close}</button></p>}
         {error && <p className="cal-error" role="alert">{error}</p>}
         {seriesOffer && pendingDocument.current === seriesOffer.result && (
           <p className="cal-error" role="status">{copy.movedOne} <button type="button" className="cal-series-offer" onClick={() => { const offer = seriesOffer; setSeriesOffer(null); void offer.redo() }}>{copy.scopeSeries}</button></p>

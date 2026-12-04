@@ -2,10 +2,18 @@
   const root = document.documentElement
   // Pages may point at a smaller catalogue (data-catalog); the statistics page
   // and older callers keep the full shared catalogue.
-  const catalogUrl = document.currentScript?.dataset.catalog || '/i18n/en.json'
   const languages = navigator.languages?.length ? navigator.languages : [navigator.language]
-  const language = languages.some((value) => /^de(?:-|$)/iu.test(value || '')) ? 'de' : 'en'
-  root.lang = language === 'de' ? 'de-CH' : 'en'
+  // First browser language that the site ships (de, fr, it; en is the fallback and the English catalog).
+  const language = (() => {
+    for (const value of languages) {
+      const match = /^(de|en|fr|it)(?:-|_|$)/iu.exec(value || '')
+      if (match) return match[1].toLowerCase()
+    }
+    return 'en'
+  })()
+  // data-catalog names the English catalogue; fr and it sit next to it (en.json -> fr.json, site.en.json -> site.fr.json).
+  const catalogUrl = (document.currentScript?.dataset.catalog || '/i18n/en.json').replace(/en\.json/u, `${language}.json`)
+  root.lang = language === 'en' ? 'en' : `${language}-CH`
   root.dataset.uiLanguage = language
   if (language === 'de') return
 
@@ -96,13 +104,14 @@
       replacements = Object.entries(catalog)
         .filter(([source, translated]) => source !== translated && source.length >= 4)
         .sort(([left], [right]) => right.length - left.length)
-      replacementExpression = new RegExp(replacements.map(([source]) => source.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|'), 'gu')
+      // Whole words only (like the app): "Sync" never matches inside "Synchro", so a translation is never translated again.
+      replacementExpression = new RegExp(`(?<![\\p{L}\\p{N}])(?:${replacements.map(([source]) => source.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'gu')
       window.fanotesTranslate = translate
       translateTree(document.body)
       document.title = translate(document.title)
       const description = document.querySelector('meta[name="description"]')
       if (description) description.setAttribute('content', translate(description.getAttribute('content') || ''))
-      document.querySelector('meta[property="og:locale"]')?.setAttribute('content', 'en_US')
+      document.querySelector('meta[property="og:locale"]')?.setAttribute('content', { en: 'en_US', fr: 'fr_CH', it: 'it_CH' }[language])
       for (const property of ['og:title', 'og:description']) {
         const meta = document.querySelector(`meta[property="${property}"]`)
         if (meta) meta.setAttribute('content', translate(meta.getAttribute('content') || ''))

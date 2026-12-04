@@ -1,12 +1,18 @@
-import { translateTemplatedText } from './lib/uiTemplates'
+import { applyTemplateRules } from './lib/templateText'
+import { compileForeignTemplates, translateTemplatedText, type CompiledUiTemplates } from './lib/uiTemplates'
 import type { UiLanguagePreference } from './types'
 
-export type UiLanguage = 'de' | 'en'
+export type UiLanguage = 'de' | 'en' | 'fr' | 'it'
+
+/** Languages whose catalog is a German -> target map (de is the source language and needs none). */
+export const TRANSLATED_UI_LANGUAGES = ['en', 'fr', 'it'] as const
+const isTranslatedLanguage = (language: UiLanguage) => language !== 'de'
 
 type EnglishCatalog = Record<string, string>
 type AttributeSnapshot = { source: string; translated: string }
 
 const STORAGE_KEY = 'fanotes.uiLanguage'
+const LANGUAGE_PATTERN = /^(de|en|fr|it)(?:[-_]|$)/iu
 const TRANSLATED_ATTRIBUTES = ['aria-label', 'alt', 'placeholder', 'title', 'data-tooltip'] as const
 const USER_CONTENT_SELECTOR = [
   '[data-i18n-ignore]',
@@ -54,7 +60,7 @@ const attributeSnapshots = new WeakMap<Element, Map<string, AttributeSnapshot>>(
 function readStoredPreference(): UiLanguagePreference {
   try {
     const value = window.localStorage.getItem(STORAGE_KEY)
-    return value === 'de' || value === 'en' || value === 'system' ? value : 'system'
+    return value === 'de' || value === 'en' || value === 'fr' || value === 'it' || value === 'system' ? value : 'system'
   } catch {
     return 'system'
   }
@@ -62,7 +68,12 @@ function readStoredPreference(): UiLanguagePreference {
 
 function systemLanguage(): UiLanguage {
   const languages = navigator.languages?.length ? navigator.languages : [navigator.language]
-  return languages.some((language) => /^de(?:-|$)/iu.test(language || '')) ? 'de' : 'en'
+  // The first language of the OS list that FaNotes ships wins; anything else falls back to English.
+  for (const language of languages) {
+    const match = LANGUAGE_PATTERN.exec(language || '')
+    if (match) return match[1].toLowerCase() as UiLanguage
+  }
+  return 'en'
 }
 
 export function resolveUiLanguage(value: UiLanguagePreference): UiLanguage {
@@ -70,25 +81,70 @@ export function resolveUiLanguage(value: UiLanguagePreference): UiLanguage {
 }
 
 /** Picks the German or English variant for text that embeds user data (names, paths) and so must bypass the DOM translator. */
-export const uiText = (german: string, english: string): string => (activeLanguage === 'en' ? english : german)
+export const uiText = (german: string, english: string): string => {
+  if (activeLanguage === 'de') return german
+  if (activeLanguage === 'en') return english
+  // fr / it: the catalog entry for the German source when it exists, else the English text.
+  return catalog?.[german] ?? english
+}
+
+/** German or English text for places that only ship those two (templates, files written to disk): fr and it use English. */
+export function getUiContentLanguage(): 'de' | 'en' {
+  return activeLanguage === 'de' ? 'de' : 'en'
+}
+
+/** German or English source text that is rendered in the DOM: fr and it keep the German source so the catalog translates it. */
+export function getUiSourceLanguage(): 'de' | 'en' {
+  return activeLanguage === 'en' ? 'en' : 'de'
+}
 
 export function getUiLanguage(): UiLanguage {
   return activeLanguage
 }
 
-export function getUiLocale(): 'de-CH' | 'en-US' {
-  return activeLanguage === 'de' ? 'de-CH' : 'en-US'
+export function getUiLocale(): 'de-CH' | 'en-US' | 'fr-CH' | 'it-CH' {
+  return activeLanguage === 'de' ? 'de-CH' : activeLanguage === 'fr' ? 'fr-CH' : activeLanguage === 'it' ? 'it-CH' : 'en-US'
 }
 
 export function getUiLanguagePreference(): UiLanguagePreference {
   return preference
 }
 
+const CATALOG_LOADERS: Record<'en' | 'fr' | 'it', () => Promise<{ default: unknown }>> = {
+  en: () => import('../resources/i18n/en.json'),
+  fr: () => import('../resources/i18n/fr.json'),
+  it: () => import('../resources/i18n/it.json'),
+}
+const TEMPLATE_LOADERS: Record<'fr' | 'it', () => Promise<{ default: unknown }>> = {
+  fr: () => import('../resources/i18n/templates.fr.json'),
+  it: () => import('../resources/i18n/templates.it.json'),
+}
+let catalogLanguage: UiLanguage | null = null
+let foreignTemplates: CompiledUiTemplates | null = null
+
+/** Loads the catalog of the active language (German -> target); switching language drops the previous catalog and its indexes. */
 async function loadEnglishCatalog(): Promise<EnglishCatalog> {
-  if (catalog) return catalog
-  catalogPromise ??= import('../resources/i18n/en.json').then((module) => {
-    catalog = module.default as EnglishCatalog
-    return catalog
+  const wanted = activeLanguage
+  if (wanted === 'de') return {}
+  if (catalog && catalogLanguage === wanted) return catalog
+  if (catalogLanguage !== wanted) {
+    catalog = null
+    catalogPromise = null
+    replacements = []
+    replacementExpression = null
+    derivedMemo.clear()
+    foreignTemplates = null
+    catalogLanguage = wanted
+  }
+  catalogPromise ??= Promise.all([
+    CATALOG_LOADERS[wanted](),
+    wanted === 'en' ? null : TEMPLATE_LOADERS[wanted](),
+  ]).then(([module, templates]) => {
+    if (catalogLanguage === wanted) {
+      catalog = module.default as EnglishCatalog
+      if (templates && wanted !== 'en') foreignTemplates = compileForeignTemplates(wanted, templates.default as Record<string, string>)
+    }
+    return module.default as EnglishCatalog
   })
   return catalogPromise
 }
@@ -100,7 +156,7 @@ function prepareReplacementIndex() {
     .sort(([left], [right]) => right.length - left.length)
   // Whole-word matches only: a catalog key must never be replaced inside a longer word ("ein" in "einem").
   replacementExpression = new RegExp(`(?<![\\p{L}\\p{N}])(?:${replacements.map(([source]) => source.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'gu')
-  if (activeLanguage === 'en') translateTree(document)
+  if (isTranslatedLanguage(activeLanguage)) translateTree(document)
 }
 
 /** Builds the fragment index right away (the app defers it until idle); used by the i18n checks. */
@@ -109,7 +165,7 @@ export function warmUiTranslator() {
 }
 
 function scheduleReplacementIndex() {
-  if (replacementPreparationScheduled || replacementExpression || activeLanguage !== 'en') return
+  if (replacementPreparationScheduled || replacementExpression || !isTranslatedLanguage(activeLanguage)) return
   replacementPreparationScheduled = true
   // Built right after the catalog is loaded (a one-time build): composed strings must not stay German for long.
   window.setTimeout(() => {
@@ -142,12 +198,15 @@ function rememberDerived(source: string, translated: string): string {
 }
 
 function translateCore(source: string): string {
-  if (activeLanguage !== 'en' || !catalog) return source
+  if (activeLanguage === 'de' || !catalog) return source
   const exact = catalog[source]
   if (exact !== undefined) return exact
   const remembered = derivedMemo.get(source)
   if (remembered !== undefined) return remembered
-  const derived = translateDerived(source, catalog)
+  // The rule chain builds English sentences; fr / it translate through the catalog and its fragments only.
+  const derived = activeLanguage === 'en'
+    ? translateDerived(source, catalog)
+    : foreignTemplates ? applyTemplateRules(foreignTemplates, source, translateCore) : null
   if (derived !== null) return rememberDerived(source, derived)
 
   if (!GERMAN_HINT.test(source)) return rememberDerived(source, source)
@@ -640,7 +699,7 @@ function translateDraftingReadout(source: string): string | null {
 }
 
 export function translateUiText(value: string): string {
-  if (activeLanguage !== 'en' || !catalog || !value.trim()) return value
+  if (activeLanguage === 'de' || !catalog || !value.trim()) return value
   const core = value.trim()
   return preserveOuterWhitespace(value, translateCore(core))
 }
@@ -656,7 +715,7 @@ function translateTextNode(node: Text) {
   const source = previous && (current === previous.source || current === previous.translated)
     ? previous.source
     : current
-  const translated = activeLanguage === 'en' ? translateUiText(source) : source
+  const translated = isTranslatedLanguage(activeLanguage) ? translateUiText(source) : source
   textSnapshots.set(node, { source, translated })
   if (current !== translated) node.data = translated
 }
@@ -672,7 +731,7 @@ function translateAttributes(element: Element) {
     const source = previous && (current === previous.source || current === previous.translated)
       ? previous.source
       : current
-    const translated = activeLanguage === 'en' ? translateUiText(source) : source
+    const translated = isTranslatedLanguage(activeLanguage) ? translateUiText(source) : source
     snapshots.set(attribute, { source, translated })
     if (translated !== current) element.setAttribute(attribute, translated)
   }
@@ -698,7 +757,7 @@ function translateTree(root: Node) {
 function observeDocument() {
   observer?.disconnect()
   observer = null
-  if (activeLanguage !== 'en') return
+  if (!isTranslatedLanguage(activeLanguage)) return
   observer = new MutationObserver((mutations) => {
     const addedRoots: Node[] = []
     for (const mutation of mutations) {
@@ -724,7 +783,7 @@ function observeDocument() {
 }
 
 function updateDocumentLanguage() {
-  document.documentElement.lang = activeLanguage === 'de' ? 'de-CH' : 'en'
+  document.documentElement.lang = activeLanguage === 'en' ? 'en' : `${activeLanguage}-CH`
   document.documentElement.dataset.uiLanguage = activeLanguage
   document.querySelector('link[rel="manifest"]')?.setAttribute(
     'href',
@@ -738,7 +797,7 @@ export async function setUiLanguage(nextPreference: UiLanguagePreference): Promi
   preference = nextPreference
   try { window.localStorage.setItem(STORAGE_KEY, nextPreference) } catch { /* private storage */ }
   activeLanguage = resolveUiLanguage(nextPreference)
-  if (activeLanguage === 'en') await loadEnglishCatalog()
+  if (isTranslatedLanguage(activeLanguage)) await loadEnglishCatalog()
   updateDocumentLanguage()
   if (previousPreference === preference && previousLanguage === activeLanguage) return
   observeDocument()
@@ -747,7 +806,7 @@ export async function setUiLanguage(nextPreference: UiLanguagePreference): Promi
 }
 
 export async function initializeUiLocalization(): Promise<void> {
-  if (activeLanguage === 'en') await loadEnglishCatalog()
+  if (isTranslatedLanguage(activeLanguage)) await loadEnglishCatalog()
   updateDocumentLanguage()
   observeDocument()
 

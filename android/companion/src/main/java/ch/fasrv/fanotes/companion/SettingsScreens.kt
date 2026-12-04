@@ -122,7 +122,7 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                             Text(t(R.string.language), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 14.dp))
                         }
                         ChoiceRow(
-                            listOf("system" to t(R.string.system), "de" to t(R.string.language_german), "en" to t(R.string.language_english)),
+                            listOf("system" to t(R.string.system), "de" to t(R.string.language_german), "en" to t(R.string.language_english), "fr" to t(R.string.language_french), "it" to t(R.string.language_italian)),
                             AppLanguage.selectedTag(),
                             onSelect = { tag ->
                                 if (tag != AppLanguage.selectedTag()) {

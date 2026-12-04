@@ -20,6 +20,10 @@ for (const archive of archives) {
 
   assert.equal(englishCatalog['Unbenannte Notiz'], 'Untitled note')
   assert.equal(englishCatalog['Neuer Ordner'], 'New folder')
+  for (const language of ['fr', 'it']) {
+    const catalog = JSON.parse(asar.extractFile(archive, `electron/i18n-${language}.json`).toString('utf8'))
+    assert.ok(typeof catalog['Neuer Ordner'] === 'string' && catalog['Neuer Ordner'].trim(), `Der ${language}-Katalog fehlt im Paket.`)
+  }
 
   // Execute the exact i18n module from the package without its resource tree.
   // Core vault operations must still work if a legacy/damaged delta omitted the

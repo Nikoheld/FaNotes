@@ -8,7 +8,7 @@ const { sanitizeTabletButtonMap } = require('./tablet-buttons.cjs')
 const DANGEROUS_CUSTOM_CSS = /(?:@import|@charset|@namespace|@font-face|expression\s*\(|url\s*\(|-moz-binding|behavior\s*:|javascript\s*:|vbscript\s*:|<\/)/iu
 
 const SETTINGS_SCHEMA = Object.freeze({
-  uiLanguage: { type: 'enum', values: ['system', 'de', 'en'] },
+  uiLanguage: { type: 'enum', values: ['system', 'de', 'en', 'fr', 'it'] },
   theme: { type: 'enum', values: ['dark', 'light', 'system', 'midnight', 'forest', 'aurora', 'sepia', 'snow', 'oled', 'hyprland'] },
   workspaceBackground: { type: 'enum', values: ['clean', 'gradient', 'mesh', 'paper'] },
   accent: { type: 'color' },

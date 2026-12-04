@@ -927,6 +927,8 @@ export function SettingsModal({
                       <button type="button" className={settings.uiLanguage === 'system' ? 'active' : ''} onClick={() => update('uiLanguage', 'system')}>System</button>
                       <button type="button" className={settings.uiLanguage === 'de' ? 'active' : ''} onClick={() => update('uiLanguage', 'de')}>Deutsch</button>
                       <button type="button" className={settings.uiLanguage === 'en' ? 'active' : ''} onClick={() => update('uiLanguage', 'en')}>English</button>
+                      <button type="button" className={settings.uiLanguage === 'fr' ? 'active' : ''} onClick={() => update('uiLanguage', 'fr')}>Français</button>
+                      <button type="button" className={settings.uiLanguage === 'it' ? 'active' : ''} onClick={() => update('uiLanguage', 'it')}>Italiano</button>
                     </div>
                   </SettingRow>
                   <SettingRow title="Farbschema" keys={['theme']} description="Kann automatisch dem System folgen.">

@@ -372,7 +372,7 @@ import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
 import { useArchiveReadOnly } from './lib/useArchiveReadOnly'
-import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } from './i18n'
+import { getUiContentLanguage, getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } from './i18n'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
 import { isPrimaryModifier } from './lib/shortcutModifiers'
@@ -2883,7 +2883,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const data = await window.fanotes.completeOnboarding(subjects)
     setBootstrap(data)
     try {
-      const language = getUiLanguage()
+      const language = getUiContentLanguage()
       const folderName = templatesFolderName(language)
       await window.fanotes.createFolder(undefined, folderName)
       for (const seed of templatesToSeed([], profile)) {
@@ -8012,7 +8012,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'flashcard-cloze', label: 'Lückenkarte aus Auswahl', detail: 'Markiertes Wort im Satz wird zur Lücke', group: 'Lernen', keywords: 'cloze lücke lückentext karteikarte', icon: <Sparkles size={15} />, run: () => addCardFromSelection('cloze') },
     { id: 'flashcards', label: 'Karteikarten', detail: activeTab && !isPdfNotePath(activeTab.path) && hasStudyCards(activeTab.content) ? `Lernfragen dieser Notiz wiederholen · ${dueCards(cardsFromMarkdown(activeTab.content)).length} fällig` : 'Lernfragen dieser Notiz wiederholen', group: 'Lernen', keywords: 'flashcards karten spaced', icon: <Sparkles size={15} />, run: () => { editorRef.current?.flushChanges(); setCardsOpen(true) } },
     ...NOTE_TEMPLATES.map((german) => {
-      const template = localizeTemplate(german, getUiLanguage())
+      const template = localizeTemplate(german, getUiContentLanguage())
       return {
       id: `template-${template.id}`,
       label: `Vorlage: ${german.title}`,

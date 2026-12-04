@@ -1,8 +1,11 @@
 'use strict'
 
+// Per language state: 'en' (with the rule helpers below) and the plain German -> target catalogs 'fr' and 'it'.
+const catalogs = Object.create(null)
 let englishCatalog = null
 let replacements = null
 let fragmentExpression = null
+const TRANSLATED_LANGUAGES = ['en', 'fr', 'it']
 
 // Core file operations must remain available even when a package is damaged or
 // an old delta update omitted the full localization catalog. The complete
@@ -203,6 +206,42 @@ function applyEnglishUnits(source) {
   return null
 }
 
+function loadForeignCatalog(language) {
+  if (catalogs[language]) return catalogs[language]
+  let loaded = {}
+  for (const candidate of [`./i18n-${language}.json`, `../resources/i18n/${language}.json`]) {
+    try {
+      const value = require(candidate)
+      if (value && typeof value === 'object' && !Array.isArray(value)) { loaded = value; break }
+    } catch { /* try the next location */ }
+  }
+  const entries = Object.entries(loaded)
+    .filter(([source, translated]) => typeof translated === 'string' && source !== translated && source.length >= 4 && !EXACT_ONLY_REPLACEMENTS.has(source))
+    .sort(([left], [right]) => right.length - left.length)
+  catalogs[language] = { translations: loaded, entries, expression: null }
+  return catalogs[language]
+}
+
+function localizeForeign(source, language) {
+  const state = loadForeignCatalog(language)
+  if (state.translations[source] !== undefined) return state.translations[source]
+  if (!/[·–—:;,()|/]|\s-\s|[.!?]\s/u.test(source) || !state.entries.length) return source
+  state.expression ??= new RegExp(`(?<![\\p{L}\\p{N}])(?:${state.entries.map(([german]) => german.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'gu')
+  let result = ''
+  let cursor = 0
+  let matched = false
+  for (const match of source.matchAll(state.expression)) {
+    const between = source.slice(cursor, match.index)
+    if (GERMAN_HINT.test(between)) return source
+    result += between + (state.translations[match[0]] ?? match[0])
+    cursor = match.index + match[0].length
+    matched = true
+  }
+  const tail = source.slice(cursor)
+  if (matched && GERMAN_HINT.test(tail)) return source
+  return matched ? result + tail : source
+}
+
 function catalog() {
   if (!englishCatalog) {
     englishCatalog = loadEnglishCatalog()
@@ -238,16 +277,18 @@ function replaceCatalogFragments(source) {
 }
 
 function resolveLanguage(preference = 'system', systemLocale = '') {
-  if (preference === 'de' || preference === 'en') return preference
+  if (preference === 'de' || TRANSLATED_LANGUAGES.includes(preference)) return preference
   const locale = systemLocale || process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || ''
-  return /^de(?:[-_.@]|$)/iu.test(locale) ? 'de' : 'en'
+  const match = /^(de|fr|it)(?:[-_.@]|$)/iu.exec(locale)
+  return match ? match[1].toLowerCase() : 'en'
 }
 
 function localizeText(value, language) {
-  if (language !== 'en' || typeof value !== 'string' || !value.trim()) return value
+  if (language === 'de' || !TRANSLATED_LANGUAGES.includes(language) || typeof value !== 'string' || !value.trim()) return value
   const leading = value.match(/^\s*/u)?.[0] || ''
   const trailing = value.match(/\s*$/u)?.[0] || ''
   const source = value.trim()
+  if (language !== 'en') return `${leading}${localizeForeign(source, language)}${trailing}`
   // These names are used by the vault IPC handlers on the note/folder creation
   // hot path. Resolve them before touching the optional catalog so a damaged
   // package or an incomplete delta can never turn a basic file operation into
@@ -262,7 +303,7 @@ function localizeText(value, language) {
 }
 
 function localizeDialogOptions(options, language) {
-  if (language !== 'en' || !options || typeof options !== 'object') return options
+  if (language === 'de' || !TRANSLATED_LANGUAGES.includes(language) || !options || typeof options !== 'object') return options
   const localized = { ...options }
   for (const key of ['title', 'message', 'detail', 'buttonLabel', 'nameLabel']) {
     if (typeof localized[key] === 'string') localized[key] = localizeText(localized[key], language)

@@ -23,6 +23,9 @@ import java.util.Locale
  * [wrap] reads the stored tag and the settings screen recreates the activity.
  */
 object AppLanguage {
+    /** Languages with their own string resources (values-de, values-fr, values-it; English is the default). */
+    private val SUPPORTED = setOf("de", "en", "fr", "it")
+    private fun isChosen(tag: String) = tag in SUPPORTED
     private const val PREF = "kanti_language"
     private const val KEY = "tag"
     private lateinit var app: Context
@@ -47,7 +50,7 @@ object AppLanguage {
 
     fun locale(): Locale {
         val tag = if (::app.isInitialized) tagOf(app) else currentTag
-        if (tag == "de" || tag == "en") return Locale.forLanguageTag(tag)
+        if (isChosen(tag)) return Locale.forLanguageTag(tag)
         val system = Resources.getSystem().configuration.locales
         return if (system.isEmpty) Locale.getDefault() else system[0]
     }
@@ -57,12 +60,12 @@ object AppLanguage {
         if (locale().language.equals("de", ignoreCase = true)) Locale.GERMAN else Locale.ENGLISH
 
     fun acceptLanguage(): String =
-        if (locale().language.equals("de", ignoreCase = true)) "de" else "en"
+        locale().language.lowercase().takeIf { it in SUPPORTED } ?: "en"
 
     fun selectedTag(): String = currentTag
 
     fun choose(tag: String) {
-        val next = if (tag == "de" || tag == "en") tag else "system"
+        val next = if (isChosen(tag)) tag else "system"
         if (::app.isInitialized) app.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, next).commit()
         knownTag = next
         synchronized(resourcesLock) { localized = null; localizedBase = null }
@@ -73,7 +76,7 @@ object AppLanguage {
 
     fun applyDefaultLocale() {
         val tag = if (::app.isInitialized) tagOf(app) else currentTag
-        if (tag == "de" || tag == "en") Locale.setDefault(Locale.forLanguageTag(tag))
+        if (isChosen(tag)) Locale.setDefault(Locale.forLanguageTag(tag))
         else {
             val system = Resources.getSystem().configuration.locales
             if (!system.isEmpty) Locale.setDefault(system[0])
@@ -82,7 +85,7 @@ object AppLanguage {
 
     fun wrap(base: Context): Context {
         val tag = tagOf(base)
-        if (tag != "de" && tag != "en") return base
+        if (!isChosen(tag)) return base
         val config = Configuration(base.resources.configuration)
         config.setLocales(LocaleList.forLanguageTags(tag))
         return base.createConfigurationContext(config)
@@ -91,11 +94,13 @@ object AppLanguage {
     private fun storedTag(context: Context): String = when (context.getSharedPreferences(PREF, Context.MODE_PRIVATE).getString(KEY, "system")) {
         "de" -> "de"
         "en" -> "en"
+        "fr" -> "fr"
+        "it" -> "it"
         else -> "system"
     }
 
     private fun localesFor(tag: String): LocaleListCompat = when (tag) {
-        "de", "en" -> LocaleListCompat.forLanguageTags(tag)
+        "de", "en", "fr", "it" -> LocaleListCompat.forLanguageTags(tag)
         else -> LocaleListCompat.getEmptyLocaleList()
     }
 
@@ -108,7 +113,7 @@ object AppLanguage {
     private fun resources(): Resources {
         val tag = tagOf(app)
         val baseResources = app.resources
-        if (tag != "de" && tag != "en") return baseResources
+        if (!isChosen(tag)) return baseResources
         val base = baseResources.configuration
         synchronized(resourcesLock) {
             val hit = localized

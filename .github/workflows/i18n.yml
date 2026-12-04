@@ -9,6 +9,8 @@ on:
       - 'fanotes/resources/i18n/**'
       - 'fanotes-site/public/i18n/**'
       - 'fanotes/scripts/sort-i18n.cjs'
+      - 'fanotes/scripts/check-i18n-locales.mjs'
+      - 'android/companion/src/main/res/values*/strings.xml'
       - 'fanotes/scripts/check-startup-errors.mjs'
       - 'fanotes/src/lib/fileErrors.ts'
       - 'fanotes/src/lib/whatsNew.ts'
@@ -33,4 +35,5 @@ jobs:
         with:
           node-version: 22
       - run: node fanotes/scripts/sort-i18n.cjs --check
+      - run: node fanotes/scripts/check-i18n-locales.mjs
       - run: node --experimental-strip-types --disable-warning=ExperimentalWarning fanotes/scripts/check-startup-errors.mjs

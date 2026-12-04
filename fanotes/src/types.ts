@@ -43,7 +43,7 @@ export type DesktopThemeState = {
 export type ThemeMode = 'dark' | 'light' | 'system' | 'midnight' | 'forest' | 'aurora' | 'sepia' | 'snow' | 'oled' | 'hyprland'
 export type WorkspaceBackground = 'clean' | 'gradient' | 'mesh' | 'paper'
 export type PaperStyle = 'blank' | 'dots' | 'squares' | 'grid' | 'lines' | 'millimeter'
-export type UiLanguagePreference = 'system' | 'de' | 'en'
+export type UiLanguagePreference = 'system' | 'de' | 'en' | 'fr' | 'it'
 
 export type SpellingLanguage = 'de' | 'en'
 /** Languages the editor spellchecks. French has a dictionary for spelling only (no handwriting recognition). */
