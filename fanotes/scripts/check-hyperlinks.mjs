@@ -202,7 +202,7 @@ try {
   // Copy link to this page.
   await sleep(800)
   await page.evaluate(() => { navigator.clipboard.writeText = async (text) => { window.__copiedLink = text } })
-  await page.locator('button[aria-label="Link zu dieser Seite kopieren"]').first().click()
+  await page.locator('.pdf-note-toolbar button[aria-label="Weitere PDF-Aktionen"]').first().click(); await page.locator('.ftb-popover button[aria-label="Link zu dieser Seite kopieren"]').click()
   await sleep(500)
   const copied = await page.evaluate(() => window.__copiedLink)
   report.ok('copy link to this page', copied === '[[Skript.pdf#page=4|Skript, S. 4]]', copied)

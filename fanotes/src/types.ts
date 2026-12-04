@@ -657,6 +657,78 @@ export type AiConnection = {
 
 export type AiModel = LmStudioModel & {
   provider: AiProviderId
+  /** `vlm` accepts images. Absent on providers that do not say. */
+  type?: 'llm' | 'vlm'
+  /** True when the model accepts image input (false: known not to, undefined: unknown). */
+  vision?: boolean
+  /** Context length of the loaded instance (LM Studio), when different from `maxContextLength`. */
+  loadedContextLength?: number | null
+}
+
+/**
+ * Why a provider call failed, as a stable code. The message is already a
+ * user-facing (German, translated by the UI) sentence naming the provider.
+ */
+export type AiErrorCode =
+  | 'unreachable' | 'unauthorized' | 'noCredit' | 'rateLimit' | 'modelMissing' | 'noModel' | 'loadFailed'
+  | 'timeout' | 'stalled' | 'cancelled' | 'contextTooLong' | 'notVision' | 'badResponse' | 'empty'
+  | 'reasoningOnly' | 'truncated' | 'serverError' | 'http' | 'tooBig' | 'noModels' | 'badUrl'
+
+/** What a provider can do; the UI and the callers read this instead of branching on the provider id. */
+export type AiCapabilities = {
+  /** Text arrives in pieces (`onAiStream` events). */
+  streaming: boolean
+  /** Some of its models accept images; check `AiModel.vision` per model. */
+  vision: boolean
+  /** Runs on this device or in the LAN; nothing leaves the private network. */
+  local: boolean
+  /** The model list reports whether a model is loaded. */
+  reportsLoadState: boolean
+}
+
+/** Result of the connection test: one precise state for the status dot and the message under it. */
+export type AiTestResult = {
+  ok: boolean
+  /** ready: usable; idle: reachable but no model loaded yet (loads on first use); error: see `code`. */
+  state: 'ready' | 'idle' | 'error'
+  code?: AiErrorCode
+  message: string
+  modelCount: number
+  loadedCount: number
+  models: AiModel[]
+}
+
+/** One turn of a provider-independent conversation. `images` are PNG/JPEG/WebP data URLs. */
+export type AiChatMessage = { role: 'system' | 'user' | 'assistant'; content: string; images?: string[] }
+
+/** A provider-independent chat request: `connection` picks the provider, everything else is the same for all of them. */
+export type AiChatRequest = {
+  connection: AiConnection
+  messages: AiChatMessage[]
+  maxTokens?: number
+  temperature?: number
+  /** Id chosen by the caller; `onAiStream` events and `aiCancel` use it. */
+  requestId?: string
+}
+
+export type AiChatResult = {
+  /** The answer with reasoning blocks removed. */
+  text: string
+  provider: AiProviderId
+  model: string
+  stats: { inputTokens?: number; outputTokens?: number }
+  /** True when the model stopped at the token limit. */
+  truncated: boolean
+}
+
+/** Progress of a request that has a `requestId`; sent from the main process while the call is running. */
+export type AiStreamEvent = {
+  requestId: string
+  kind: 'text' | 'status'
+  /** `text`: everything visible so far (reasoning already removed). */
+  text?: string
+  /** `status`: loading = model is being loaded; retrying = waiting after a rate limit or server error; generating = first token arrived. */
+  status?: 'loading' | 'retrying' | 'generating'
 }
 
 export type AiTransformResult = LmStudioTransformResult & {
@@ -672,6 +744,10 @@ export type AiAskPayload = {
   imageDataUrl?: string
   /** Optional follow-up question; empty asks for a short answer to the selection itself. */
   question?: string
+  /** Streams partial text through `onAiStream` and lets `aiCancel` stop the request. */
+  requestId?: string
+  /** The whole note or PDF text, as context; long documents are cut around the selection. */
+  context?: string
 }
 
 export type AiAskResult = { answer: string; provider: AiProviderId; model: string }
@@ -882,6 +958,12 @@ export type FaNotesApi = {
   importWorksheet: () => Promise<WorksheetDocument | null>
   importWorksheetFromData?: (payload: { name: string; mimeType: string; bytes: Uint8Array }) => Promise<WorksheetDocument>
   importPdfNote: (parentPath?: string) => Promise<CreateResult | null>
+  /** Desktop only: asks for one PDF and returns its bytes (the page dialog comes before anything is stored). */
+  pickPdfToInsert?: () => Promise<{ name: string; bytes: Uint8Array } | null>
+  /** Desktop only: swaps a PDF note's PDF for the same PDF with pages appended; refuses when the file changed since `expectedSha256`. */
+  appendPdfNoteBytes?: (payload: { relativePath: string; expectedSha256: string; bytes: Uint8Array }) => Promise<{ sha256: string; backupId: string; size: number }>
+  /** Desktop only: takes an append back while the PDF is still exactly its result. */
+  restorePdfNoteBytes?: (payload: { relativePath: string; backupId: string; expectedSha256: string }) => Promise<{ sha256: string }>
   /** Desktop only: Word/PowerPoint file in the vault -> PDF note next to it (reuses an earlier conversion). `lookupOnly` never converts and resolves null when there is no PDF note yet. */
   /** Word, PowerPoint and picture files. For a picture the renderer builds the PDF and passes it as `pdf`. */
   importOfficeDocument?: (relativePath: string, options?: { reconvert?: boolean; lookupOnly?: boolean; pdf?: Uint8Array }) => Promise<OfficeImportResult>
@@ -929,8 +1011,18 @@ export type FaNotesApi = {
     actions: LmStudioAction[]
     instruction: string
     vaultNotes: Array<{ title: string; relativePath: string }>
+    requestId?: string
   }) => Promise<AiTransformResult>
   aiAsk?: (payload: AiAskPayload) => Promise<AiAskResult>
+  /** Connection test with a precise state (bad key, no credit, rate limit, server down, no model loaded ...). Desktop only. */
+  aiTest?: (connection: AiConnection) => Promise<AiTestResult>
+  /** Provider-independent chat; streams through `onAiStream` when `requestId` is set. Desktop only. */
+  aiChat?: (request: AiChatRequest) => Promise<AiChatResult>
+  /** Cancels a running aiChat / aiAsk / aiTransform with that `requestId`. */
+  aiCancel?: (requestId: string) => Promise<void>
+  onAiStream?: (callback: (event: AiStreamEvent) => void) => () => void
+  /** Static capabilities of a provider. */
+  aiCapabilities?: (provider: AiProviderId) => Promise<AiCapabilities>
   grokBuild: (request: {
     action: 'start' | 'status' | 'take' | 'cancel' | 'refresh'
     refreshToken?: string

@@ -3,7 +3,8 @@ import { openPdfDocument } from '../pdfDocument'
 
 export type RenderedPage = { png: Uint8Array; widthPt: number; heightPt: number; widthPx: number; heightPx: number }
 
-export const renderPdfPagesToPng = async (pdfBytes: Uint8Array, dpi = 200): Promise<RenderedPage[]> => {
+/** `dpi` may depend on the page count, so a long PDF keeps its memory in check while a short one stays sharp. */
+export const renderPdfPagesToPng = async (pdfBytes: Uint8Array, dpi: number | ((pageCount: number) => number) = 200): Promise<RenderedPage[]> => {
   const copy = new Uint8Array(pdfBytes.byteLength)
   copy.set(pdfBytes)
   const { pdf, task } = await openPdfDocument(copy)
@@ -12,7 +13,7 @@ export const renderPdfPagesToPng = async (pdfBytes: Uint8Array, dpi = 200): Prom
     for (let number = 1; number <= pdf.numPages; number += 1) {
       const page = await pdf.getPage(number)
       const base = page.getViewport({ scale: 1 })
-      const scale = dpi / 72
+      const scale = (typeof dpi === 'function' ? dpi(pdf.numPages) : dpi) / 72
       const viewport = page.getViewport({ scale })
       const canvas = document.createElement('canvas')
       canvas.width = Math.max(1, Math.round(viewport.width))

@@ -6,6 +6,7 @@ import ch.fasrv.fanotes.desk.DiagnosticsTransport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import ch.fasrv.fanotes.net.httpsOnly
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -29,6 +30,7 @@ class OkHttpDiagnosticsTransport(
         .writeTimeout(20, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
+        .httpsOnly()
         .build(),
 ) : DiagnosticsTransport {
     override suspend fun post(url: String, json: String): Boolean = withContext(Dispatchers.IO) {

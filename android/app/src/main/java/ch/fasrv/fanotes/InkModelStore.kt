@@ -1,6 +1,7 @@
 package ch.fasrv.fanotes
 
 import android.content.Context
+import ch.fasrv.fanotes.net.httpsOnly
 import ch.fasrv.fanotes.recognition.INK_MODEL_BASE_URL
 import ch.fasrv.fanotes.recognition.InkModelFile
 import ch.fasrv.fanotes.recognition.InkModelManifest
@@ -111,6 +112,7 @@ class InkModelStore(context: Context, private val scope: CoroutineScope) {
         val client = okhttp3.OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
+            .httpsOnly()
             .build()
         val request = okhttp3.Request.Builder().url(INK_MODEL_BASE_URL + entry.file).get().build()
         val part = File(directory, "${entry.file}.part")

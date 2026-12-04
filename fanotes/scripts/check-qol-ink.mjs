@@ -48,7 +48,7 @@ for (const key of [
   'Zuletzt benutzte Farbe',
   'Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)',
   'Radierer: löscht den Buchstaben, den er wirklich berührt (E)',
-  'Handschrift einrahmen und dann verschieben (V) · Pfeiltasten schieben, Entf löscht, D dupliziert',
+  'Lasso (L): Handschrift einkreisen, dann ziehen zum Verschieben · an den Griffen größer, kleiner oder gespiegelt ziehen · Pfeiltasten schieben, D dupliziert, R färbt, Entf löscht',
   'Auswahl duplizieren (D)',
   'Auswahl löschen (Entf)',
   'Stiftbreite (Tasten 1, 2, 3 für dünn, mittel, dick)',
@@ -56,7 +56,7 @@ for (const key of [
 
 assert.match(handler, /event\.key\.toLowerCase\(\) === 'a' && tool === 'select'[\s\S]{0,80}selectAllInk\(\)/, 'Ctrl+A selects all ink in edit mode')
 assert.match(handler, /toolKey === 'h'[\s\S]{0,200}chooseArtBrush\(marker\)/, 'H picks the highlighter')
-assert.match(handler, /lassoOn && lassoIndexes\.length > 0 && \(event\.key === 'Delete'/, 'Delete removes the lasso selection')
+assert.match(handler, /if \(event\.key === 'Delete' \|\| event\.key === 'Backspace'\) \{\s*event\.preventDefault\(\)\s*deleteSelectedInk\(\)/, 'Delete removes the lasso selection')
 assert.match(board, /text: 'Nichts rückgängig zu machen\.'/)
 assert.match(board, /text: 'Nichts wiederherzustellen\.'/)
 assert.match(board, /className="lw-selection-actions" role="toolbar"/, 'quick actions sit on the selection')
