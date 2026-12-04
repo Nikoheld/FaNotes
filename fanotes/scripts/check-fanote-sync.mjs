@@ -133,9 +133,9 @@ const createWire = () => {
     }
     if (!headers.has('accept-language')) headers.set('Accept-Language', 'de-CH,de;q=0.9')
     const response = await nodeFetch(input, { ...init, headers })
-    if (method === 'GET' && tail === '/limits' && response.ok && (wire.maxSingleRequestBytes !== undefined || wire.chunkedUpload !== undefined)) {
-      // A server that says how big one request may be (a direct host, or a proxy it knows about), and whether it
-      // takes chunked uploads.
+    if (method === 'GET' && tail === '/limits' && response.ok) {
+      // A server that says how big one request may be (a direct host, or a proxy it knows about). Chunked uploads
+      // are advertised only where a case asks for them (the server module may offer them).
       const body = await response.json()
       if (wire.maxSingleRequestBytes !== undefined) body.maxSingleRequestBytes = wire.maxSingleRequestBytes
       if (wire.chunkedUpload) body.chunkedUpload = wire.chunkedUpload
