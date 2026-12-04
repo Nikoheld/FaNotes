@@ -175,7 +175,7 @@ fun copyFanotePdf(io: VaultIo, path: String, out: java.io.OutputStream): Boolean
  */
 fun readFanoteNoteSnapshot(io: VaultIo, path: String, maxEntryBytes: Long = 8L * 1024 * 1024): OpenNote? {
     val parts = readFanoteParts(io, path, maxEntryBytes) ?: return null
-    val kind = parts.kind ?: return null
+    val kind = parts.kind?.takeIf { it.editable } ?: return null
     val scratch = java.nio.file.Files.createTempDirectory("fanote-peek")
     try {
         val main = legacyMainPath(kind, "", "n", parts.manifest.legacyExtension)

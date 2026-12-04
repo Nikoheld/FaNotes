@@ -40,6 +40,12 @@ class IoSyncHost(
 
     override fun holdsName(path: String): Boolean = io().holdsName(path)
 
+    override val streams: Boolean get() = true
+
+    override fun openStream(path: String): java.io.InputStream? = io().openInput(path)
+
+    override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = io().openSource(path)
+
     /** A merged conflict copy goes to the app's trash, where it can be restored. */
     override suspend fun trash(path: String) {
         ch.fasrv.fanotes.vault.trashVaultFile(io(), path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())

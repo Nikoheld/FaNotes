@@ -33,6 +33,19 @@ object NotesSyncWork {
 
     fun cancel(context: Context) {
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC)
+        WorkManager.getInstance(context).cancelUniqueWork(CONTINUE)
+    }
+
+    /** One job soon (with a network) for a chunked upload that is not finished yet. */
+    const val CONTINUE = "kanti-notes-sync-continue"
+
+    fun continueRequest(): androidx.work.OneTimeWorkRequest = androidx.work.OneTimeWorkRequestBuilder<NotesSyncWorker>()
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .build()
+
+    /** A large upload goes on in the background (see the tablet's SyncWork.continueSoon). */
+    fun continueSoon(context: Context) {
+        WorkManager.getInstance(context).enqueueUniqueWork(CONTINUE, androidx.work.ExistingWorkPolicy.APPEND_OR_REPLACE, continueRequest())
     }
 
     enum class Action { SCHEDULE, CANCEL, NONE }
@@ -55,12 +68,17 @@ class NotesSyncWorker(context: Context, parameters: WorkerParameters) : Coroutin
         return try {
             graph.awaitBoot()
             val engine = graph.engine
+            val progress = engine.uploadProgress()
             if (!graph.backgroundSync()) {
                 NotesSyncWork.cancel(applicationContext)
                 return Result.success()
             }
             // The engine arms a one-minute timer after a cycle; without a visible app it is stopped again.
-            if (!graph.inForeground) engine.pauseAutomaticSync()
+            if (!graph.inForeground) {
+                engine.pauseAutomaticSync()
+                // Another job only when this one moved an unfinished upload on (never a chain of jobs that send nothing).
+                if (engine.continueUploadsAfter(progress)) NotesSyncWork.continueSoon(applicationContext)
+            }
             Result.success()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

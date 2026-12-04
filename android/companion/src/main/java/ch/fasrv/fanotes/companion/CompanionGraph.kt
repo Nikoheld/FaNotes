@@ -295,9 +295,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
     private fun managedText(legacy: String): String? = ch.fasrv.fanotes.vault.readManagedNoteText(vault, legacy)
 
     private fun writeManaged(legacy: String, text: String) {
-        val twin = ch.fasrv.fanotes.vault.fanoteTwinOf(legacy)
-        if (vault.exists(twin)) fanoteWorkspace.close(twin)
-        ch.fasrv.fanotes.vault.writeManagedNoteText(vault, legacy, text, fanoteGenerator(), isoNow(), fanoteWritable())
+        // The working copy of the archive is packed and `note.md` rewritten in one locked step (no save in between).
+        ch.fasrv.fanotes.vault.writeManagedNoteClosing(fanoteWorkspace, vault, legacy, text, fanoteGenerator(), isoNow(), fanoteWritable())
     }
     val vaultId: String = fingerprint(root.absolutePath)
     /** Paths the sync leaves alone, per owner (open editors, the planner hold); owners never clear each other's. */
@@ -1165,7 +1164,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
         return zip
     }
 
-    private fun host() = object : SyncHost {
+    /** The sync's view of the vault: [baseVault], the files on disk (internal for the tests). */
+    internal fun host() = object : SyncHost {
         override suspend fun vaultId(): String = vaultId
         override suspend fun scan(): List<SyncScanEntry> = baseVault.walkFiles().map { SyncScanEntry(it.path, it.size, it.mtimeMs) }
         override suspend fun read(path: String): ByteArray = baseVault.read(path) ?: throw NoSuchElementException(path)
@@ -1173,7 +1173,11 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
             baseVault.write(path, bytes)
             return SyncScanEntry(path, bytes.size.toLong(), baseVault.mtime(path).takeIf { it > 0 } ?: mtimeMs)
         }
+        // The real files, never the overlay (which serves an open note's working copy for some paths).
         override suspend fun remove(path: String) { baseVault.delete(path) }
+        override val streams: Boolean get() = true
+        override fun openStream(path: String): java.io.InputStream? = baseVault.openInput(path)
+        override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = baseVault.openSource(path)
         override suspend fun trash(path: String) {
             // A merged conflict copy goes to the trash, where it can be restored.
             ch.fasrv.fanotes.vault.trashVaultFile(baseVault, path, "sync-${java.util.UUID.randomUUID()}", ch.fasrv.fanotes.famd.isoNow())

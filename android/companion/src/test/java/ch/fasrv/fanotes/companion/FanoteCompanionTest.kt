@@ -130,6 +130,37 @@ class FanoteCompanionTest {
         assertTrue(openFanote(file("Bio/Hinten.fanote").readBytes()).readText(ENTRY_NOTE_MD).contains("im Hintergrund"))
     }
 
+    /**
+     * Re-review merge of #1704 into #1685: the sync streams the files on disk (baseVault), never through the overlay,
+     * which serves (and opens) an open note's working copy for some paths, such as a PDF note's side pages.
+     */
+    @Test
+    fun theSyncStreamsTheFilesOnDiskNotTheWorkingCopies() {
+        val pdf = ByteArray(30_000) { (it % 89).toByte() }.also { "%PDF-1.7\n".toByteArray().copyInto(it) }
+        fixture.writeBytes(
+            "Skript.fanote",
+            writeFanote(
+                FanoteWriteInput(
+                    "pdf", "Skript", now, now, generator,
+                    mapOf(ENTRY_DOCUMENT_PDF to pdf, "note.famd" to ByteArray(0), ENTRY_PREVIEW_PDF to pdf),
+                    FanotePreviewInput.Current,
+                ),
+            ).bytes,
+        )
+        val side = ".fanotes/pdf-side/Skript.fanote.famd"
+        val onDisk = "side pages as the sync knows them".toByteArray()
+        fixture.writeBytes(side, onDisk)
+        val model = fixture.model()
+        val host = model.graph.host()
+        assertTrue(host.streams)
+        assertArrayEquals(onDisk, host.openStream(side)!!.use { it.readBytes() })
+        assertTrue("the sync opened no working copy", model.graph.fanoteWorkspace.openPaths().isEmpty())
+        assertTrue(host.openSource("Skript.fanote") != null)
+        kotlinx.coroutines.runBlocking { host.remove(side) }
+        assertFalse(file(side).exists())
+        assertTrue(model.graph.fanoteWorkspace.openPaths().isEmpty())
+    }
+
     @Test
     fun kantiPlusKeepsItsPackaging() {
         val manifest = File("src/main/AndroidManifest.xml").readText()

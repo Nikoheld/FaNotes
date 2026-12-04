@@ -431,7 +431,8 @@ class FanoteWorkspace(
                 val stem = fanoteStem(path).substringAfterLast('/')
                 val treeVault = DirectoryVault(tree.toPath())
                 val hashes = LinkedHashMap<String, String>()
-                val readOnly = archive.readOnly || archive.kind == null
+                // A newer format, or a kind Android only shows (a story): the preview, read-only.
+                val readOnly = archive.readOnly || archive.kind?.editable != true
                 if (readOnly) {
                     // A newer format: only the finished preview can be shown, as a read-only PDF.
                     if (!archive.has(ENTRY_PREVIEW_PDF)) throw IllegalStateException(FANOTE_NEEDS_UPDATE_MESSAGE)
