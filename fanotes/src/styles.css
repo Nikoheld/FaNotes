@@ -2781,16 +2781,24 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .lm-step-heading > span { min-width: 0; display: flex; flex-direction: column; }
 .lm-step-heading strong { font-size: 12px; }
 .lm-step-heading small { margin-top: 2px; color: var(--text-muted); font-size: 12px; }
-.ai-provider-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.ai-provider-grid > button { min-width: 0; min-height: 67px; position: relative; display: grid; grid-template-columns: 27px minmax(0, 1fr); align-items: start; gap: 7px; padding: 9px 7px; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; color: var(--text-soft); background: color-mix(in srgb, var(--bg) 63%, transparent); cursor: pointer; text-align: left; }
-.ai-provider-grid > button:hover { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); background: var(--panel-hover); }
-.ai-provider-grid > button.is-selected { border-color: rgba(var(--accent-rgb), .52); color: var(--text); background: linear-gradient(130deg, rgba(var(--accent-rgb), .17), color-mix(in srgb, var(--accent-secondary) 6%, transparent)); box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), .07); }
-.ai-provider-grid > button > span:first-child { width: 27px; height: 27px; display: grid; place-items: center; border-radius: 8px; color: var(--accent-readable); background: rgba(var(--accent-rgb), .11); }
-.ai-provider-grid > button > span:nth-child(2) { min-width: 0; }
-.ai-provider-grid strong, .ai-provider-grid small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-provider-grid strong { font-size: 12px; }.ai-provider-grid small { margin-top: 3px; color: var(--text-muted); font-size: 12px; }
-.ai-provider-grid em { position: absolute; right: 5px; bottom: 4px; color: var(--text-muted); font-size: 12px; font-style: normal; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
-.ai-provider-grid > button.is-selected em { color: var(--accent-secondary-readable); }
+.ai-provider-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.ai-provider-list button { min-width: 0; min-height: 34px; display: grid; grid-template-columns: 10px auto minmax(0, 1fr); align-items: center; gap: 9px; padding: 0 11px; border: 0; color: var(--text-soft); background: transparent; cursor: pointer; text-align: left; }
+.ai-provider-list button:hover { background: var(--panel-hover); }
+.ai-provider-list button.is-selected { color: var(--text); background: rgba(var(--accent-rgb), .13); }
+.ai-provider-list strong { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.ai-provider-list small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 12px; text-align: right; }
+.ai-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: none; background: var(--border-strong); }
+.ai-dot.is-ready { background: var(--success); }
+.ai-dot.is-saved { background: color-mix(in srgb, var(--success) 45%, var(--border-strong)); }
+.ai-dot.is-idle { background: var(--warning); }
+.ai-dot.is-error { background: var(--danger); }
+.ai-dot.is-testing { background: var(--accent); animation: ai-dot-pulse 1s ease-in-out infinite; }
+@keyframes ai-dot-pulse { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .ai-dot.is-testing { animation: none; } }
+.ai-status { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0 0; font-size: 12px; line-height: 1.4; color: var(--text-muted); }
+.ai-status .ai-dot { margin-top: 4px; }
+.ai-status.is-error { color: var(--text); }
+.ai-hint { margin: 6px 0 0; font-size: 12px; line-height: 1.4; color: var(--text-muted); }
 .ai-connection-head { display: flex; align-items: center; gap: 9px; margin: 12px -2px 0; padding: 9px 8px 0; border-top: 1px solid var(--border); }
 .ai-connection-head > span { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 8px; color: var(--accent-readable); background: var(--panel-active); }
 .ai-connection-head > div { min-width: 0; }.ai-connection-head strong, .ai-connection-head small { display: block; }.ai-connection-head strong { font-size: 12px; }.ai-connection-head small { margin-top: 2px; color: var(--text-muted); font-size: 12px; line-height: 1.35; }
@@ -3459,7 +3467,6 @@ kbd { padding: 3px 6px; border: 1px solid var(--border-strong); border-bottom-wi
   .visual-theme-card > .setting-row:nth-child(2) .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lm-studio-panel { width: 98vw; height: 96vh; }
   .lm-studio-body { grid-template-columns: minmax(360px, 43%) minmax(0, 1fr); }
-  .ai-provider-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .lm-action-grid { grid-template-columns: 1fr; }
   .first-run { width: min(900px, calc(100% - 48px)); }
   .first-run-progress > button { min-width: 66px; }
@@ -4528,10 +4535,6 @@ label.cal-icon { position: relative; }
   .toolbar-context .pdf-note-identity { flex: 0 1 auto; }
 .toolbar-context .pdf-note-identity strong { max-width: 120px; }
 .toolbar-context .pdf-note-identity small { display: none; }
-  .toolbar-context .pdf-note-zoom button[title="An Breite anpassen"] { display: none; }
-}
-@container pdftoolbar (max-width: 560px) {
-  .toolbar-context .pdf-note-pager button[aria-label="Auswahl markieren"] { display: none; }
 }
 @container pdftoolbar (max-width: 470px) {
   .toolbar-context .pdf-note-toolbar { gap: 2px; padding-inline: 2px; }
@@ -4550,9 +4553,6 @@ label.cal-icon { position: relative; }
 /* The floating zoom control covers zoom, so a very narrow bar gives that group up first. */
 @container pdftoolbar (max-width: 340px) {
   .toolbar-context .pdf-note-zoom { display: none; }
-}
-@container pdftoolbar (max-width: 230px) {
-  .toolbar-context .pdf-note-tools button[aria-label="PDF-Gliederung"] { display: none; }
 }
 .lw-error { margin: 0 0 8px; padding: 6px 10px; border: 1px solid var(--danger); border-radius: 7px; color: var(--danger); background: color-mix(in srgb, var(--danger) 4%, var(--panel)); font-size: 13px; }
 .lw-raw { max-height: 40vh; margin: 0; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-strong); color: var(--text); font: 12px/1.45 ui-monospace, monospace; white-space: pre-wrap; }

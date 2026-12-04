@@ -1,0 +1,16 @@
+.insert-pdf-dialog { width: min(480px, 92vw); }
+.insert-pdf-body { display: grid; gap: 14px; padding: 4px 19px 16px; font-size: 13px; }
+.insert-pdf-body > p { margin: 0; padding: 12px 0 0; color: var(--text-muted); font-size: 12px; line-height: 1.55; }
+.insert-pdf-body fieldset { display: grid; gap: 7px; margin: 0; padding: 0; border: 0; }
+.insert-pdf-body legend { padding: 0 0 5px; color: var(--text-muted); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.insert-pdf-body label.insert-pdf-choice { display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-strong, var(--panel)); cursor: pointer; }
+.insert-pdf-body label.insert-pdf-choice:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.insert-pdf-body label.insert-pdf-choice[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
+.insert-pdf-choice small { display: block; margin-top: 2px; color: var(--text-muted); font-size: 11px; line-height: 1.4; }
+.insert-pdf-range { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 6px 9px; border: 1px solid var(--border-strong); border-radius: 8px; color: var(--text); background: var(--panel); font: inherit; }
+.insert-pdf-range[aria-invalid="true"] { border-color: var(--danger, var(--accent)); }
+.insert-pdf-note { min-height: 1.4em; color: var(--text-muted); font-size: 12px; }
+.insert-pdf-note.is-error { color: var(--danger, var(--accent)); }
+.insert-pdf-progress { height: 4px; overflow: hidden; border-radius: 2px; background: var(--border); }
+.insert-pdf-progress > span { display: block; height: 100%; background: var(--accent); transition: width .15s linear; }
+.insert-pdf-dialog > footer .insert-pdf-actions { display: flex; gap: 8px; }

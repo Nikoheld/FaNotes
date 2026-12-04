@@ -388,15 +388,15 @@ void (async () => {
       const bounds = panel.getBoundingClientRect()
       return {
         title: panel.querySelector('h2')?.textContent,
-        providers: [...panel.querySelectorAll('.ai-provider-grid > button strong')].map((node) => node.textContent),
-        selected: panel.querySelectorAll('.ai-provider-grid > button[aria-selected="true"]').length,
+        providers: [...panel.querySelectorAll('.ai-provider-list button strong')].map((node) => node.textContent),
+        selected: panel.querySelectorAll('.ai-provider-list button[aria-selected="true"]').length,
         bounds: { left: bounds.left, top: bounds.top, right: bounds.right, bottom: bounds.bottom },
       }
     })()`)
     if (aiPanel.title !== 'AI' || aiPanel.providers.join('|') !== 'LM Studio|Ollama|OpenAI|Gemini|Anthropic|Grok|OpenCode' || aiPanel.selected !== 1 || aiPanel.bounds.left < 0 || aiPanel.bounds.top < 0 || aiPanel.bounds.right > 1480 || aiPanel.bounds.bottom > 940) {
       throw new Error(`Der AI-Bereich ist unvollständig oder verlässt das Fenster: ${JSON.stringify(aiPanel)}`)
     }
-    await cdp.evaluate(`[...document.querySelectorAll('.ai-provider-grid > button')].find((button) => button.textContent.includes('OpenCode'))?.click()`)
+    await cdp.evaluate(`[...document.querySelectorAll('.ai-provider-list button')].find((button) => button.textContent.includes('OpenCode'))?.click()`)
     await waitFor(cdp, `Boolean([...document.querySelectorAll('.ai-privacy-note strong')].find((node) => node.textContent.includes('Sicherer Vorschau-Modus')))`, 'Die OpenCode-Sicherheitsanzeige')
     await capture(cdp, 'ai-providers')
     await cdp.evaluate(`document.querySelector('.ai-panel button[aria-label="AI-Menü schließen"]').click()`)

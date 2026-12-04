@@ -59,18 +59,34 @@ export const clampShapeSnapSensitivity = (value: number) => {
 
 const lerp = (from: number, to: number, amount: number) => from + (to - from) * amount
 
-/** 0 = nur sehr klare Figuren, 50 = bisheriges Verhalten, 100 = früher und großzügiger. */
+/** Two straight pieces through the slider's ends and its middle (50). */
+const curve = (low: number, mid: number, high: number, t: number) => (
+  t <= 0.5 ? lerp(low, mid, t * 2) : lerp(mid, high, (t - 0.5) * 2)
+)
+
+/**
+ * Tilt below which a straightened line becomes exactly horizontal or vertical.
+ * It stays small at every sensitivity: a line drawn on purpose at 6–10° kept
+ * its slant only on a low slider, and on max even 18° went flat.
+ */
+export const AXIS_SNAP_MAX_DEG = 4
+
+/**
+ * 0 = nur sehr klare Figuren, 50 = bisheriges Verhalten, 100 = auch grob
+ * gezeichnete Figuren. Above 50 the tolerances widen much more than before:
+ * at max a quickly drawn, wobbly figure is enough.
+ */
 export const shapeSnapProfile = (sensitivity = SHAPE_SNAP_SENSITIVITY_DEFAULT) => {
   const t = clampShapeSnapSensitivity(sensitivity) / 100
   return {
-    minConfidence: lerp(0.88, 0.56, t),
+    minConfidence: curve(0.88, 0.72, 0.4, t),
     dwellMs: Math.round(lerp(1_100, 300, t)),
     hintMs: Math.round(lerp(400, 120, t)),
-    axisSnapRad: lerp(6, 18, t) * Math.PI / 180,
-    loosen: lerp(0.76, 1.24, t),
+    axisSnapRad: curve(2, 3, AXIS_SNAP_MAX_DEG, t) * Math.PI / 180,
+    loosen: curve(0.76, 1, 1.75, t),
     // Two samples are a segment. A higher minimum dropped short lines.
     minPoints: 2,
-    ambiguity: lerp(0.08, 0.02, t),
+    ambiguity: curve(0.08, 0.05, 0.02, t),
   }
 }
 
@@ -478,9 +494,9 @@ export const snapStrokeToShape = (
     }
     const meanDev = sumDev / pts.length
     const straight = chord / Math.max(1, length)
-    const minStraight = 0.9 - (loose - 1) * 0.08
+    const minStraight = 0.9 - (loose - 1) * 0.11
     if (straight >= minStraight && maxDev <= Math.max(6 * loose, chord * 0.055 * loose) && meanDev <= Math.max(3.5 * loose, chord * 0.03 * loose)) {
-      lineScore = clamp01((straight - (minStraight - 0.02)) / 0.12) * clamp01(1 - meanDev / Math.max(4 * loose, chord * 0.045 * loose))
+      lineScore = clamp01((straight - (minStraight - 0.02)) / (0.12 * Math.min(1, loose))) * clamp01(1 - meanDev / Math.max(4 * loose, chord * 0.045 * loose))
     }
   }
 
@@ -503,9 +519,9 @@ export const snapStrokeToShape = (
     if (
       (closed || turns >= 1)
       && (!overlapping || ellipse.residual <= OVERLAP_MAX_RESIDUAL)
-      && coverage >= 0.68 / loose
+      && coverage >= Math.max(0.6, 0.68 / loose)
       && radiusMean >= 18 / loose
-      && length >= radiusMean * Math.PI * (1.05 / loose)
+      && length >= radiusMean * Math.PI * Math.max(0.85, 1.05 / loose)
       && length <= radiusMean * Math.PI * 3.6 * loose
     ) {
       if (circular && ellipse.residual <= 0.18 * loose) {
@@ -517,7 +533,9 @@ export const snapStrokeToShape = (
   }
 
   // --- Polygons via corner simplification ---
-  const epsilon = Math.max(5, diagonal * 0.055)
+  // A rough hand wobbles more: above 50 small bends are not corners.
+  const rough = Math.max(1, loose)
+  const epsilon = Math.max(5, diagonal * 0.055 * rough)
   let corners = rdp(pts, epsilon)
   if (closed && corners.length >= 3) {
     const first = corners[0]
@@ -530,11 +548,11 @@ export const snapStrokeToShape = (
   const unique: Phys[] = []
   for (const corner of corners) {
     const previous = unique[unique.length - 1]
-    if (!previous || hypot(corner.x - previous.x, corner.y - previous.y) > Math.max(10, diagonal * 0.06)) {
+    if (!previous || hypot(corner.x - previous.x, corner.y - previous.y) > Math.max(10, diagonal * 0.06 * rough)) {
       unique.push(corner)
     }
   }
-  if (unique.length >= 3 && hypot(unique[0].x - unique[unique.length - 1].x, unique[0].y - unique[unique.length - 1].y) <= Math.max(10, diagonal * 0.06)) {
+  if (unique.length >= 3 && hypot(unique[0].x - unique[unique.length - 1].x, unique[0].y - unique[unique.length - 1].y) <= Math.max(10, diagonal * 0.06 * rough)) {
     unique.pop()
   }
 
@@ -551,7 +569,7 @@ export const snapStrokeToShape = (
     const minSide = Math.min(...sides)
     const sharp = angles.every((angle) => angle > 28 && angle < 142)
     if (minSide >= 22 / loose && sharp && residual <= Math.max(5 * loose, diagonal * 0.055 * loose)) {
-      triangleScore = clamp01(1 - residual / Math.max(6, diagonal * 0.07))
+      triangleScore = clamp01(1 - residual / (Math.max(6, diagonal * 0.07) * rough))
       triangleVertices = unique
       const similar = Math.max(...sides) / Math.max(1, Math.min(...sides))
       if (similar < 1.22 && angles.every((angle) => Math.abs(angle - 60) < 18)) {
@@ -565,17 +583,19 @@ export const snapStrokeToShape = (
     const angles = interiorAngles(unique)
     const residual = meanResidualToPolygon(pts, unique, true)
     const minSide = Math.min(...sides)
-    const right = angles.every((angle) => Math.abs(angle - 90) <= 18)
+    const angleSlack = 18 * rough
+    const sideSlack = 0.22 * rough
+    const right = angles.every((angle) => Math.abs(angle - 90) <= angleSlack)
     const oppositeSimilar = (
-      Math.abs(sides[0] - sides[2]) / Math.max(1, (sides[0] + sides[2]) / 2) <= 0.22
-      && Math.abs(sides[1] - sides[3]) / Math.max(1, (sides[1] + sides[3]) / 2) <= 0.22
+      Math.abs(sides[0] - sides[2]) / Math.max(1, (sides[0] + sides[2]) / 2) <= sideSlack
+      && Math.abs(sides[1] - sides[3]) / Math.max(1, (sides[1] + sides[3]) / 2) <= sideSlack
     )
     if (minSide >= 20 / loose && right && oppositeSimilar && residual <= Math.max(5.5 * loose, diagonal * 0.055 * loose)) {
       const sideRatio = Math.max(sides[0], sides[1]) / Math.max(1, Math.min(sides[0], sides[1]))
-      const score = clamp01(1 - residual / Math.max(6, diagonal * 0.07))
-        * clamp01(1 - Math.max(...angles.map((angle) => Math.abs(angle - 90))) / 22)
+      const score = clamp01(1 - residual / (Math.max(6, diagonal * 0.07) * rough))
+        * clamp01(1 - Math.max(...angles.map((angle) => Math.abs(angle - 90))) / (22 * rough))
       quadVertices = unique
-      if (sideRatio <= 1.2) squareScore = Math.min(1, score + 0.04)
+      if (sideRatio <= 1.12 + 0.08 * rough) squareScore = Math.min(1, score + 0.04)
       else rectangleScore = score
     }
   }
@@ -687,7 +707,7 @@ const regularizeRectangle = (vertices: Array<{ x: number; y: number }>, forceSqu
   }
   let rotation = Math.atan2(edge.y, edge.x)
   const snapped = Math.round(rotation / (Math.PI / 2)) * (Math.PI / 2)
-  if (Math.abs(rotation - snapped) < (10 * Math.PI) / 180) rotation = snapped
+  if (Math.abs(rotation - snapped) < (AXIS_SNAP_MAX_DEG * 1.5 * Math.PI) / 180) rotation = snapped
   const cos = Math.cos(-rotation)
   const sin = Math.sin(-rotation)
   let maxX = 0
