@@ -91,7 +91,7 @@ export const BUILTIN_PROFILES: readonly BuiltinProfile[] = [
     surfaces: {
       format: { bar: [...FORMAT_TEXT, 'highlight', ...LISTS, 'checklist'], more: ['table', 'strike', 'link', 'quote', 'subscript', 'superscript'] },
       ink: { bar: ['draw', 'write', 'fill', 'eraser', 'lasso', 'figures'], more: ['ruler', 'textToHandwriting'] },
-      pdf: { bar: ['search', 'markSelection', 'thumbs'], more: ['sidePages'] },
+      pdf: { bar: ['search', 'markSelection', 'thumbs', 'sidePages'], more: [] },
     },
   },
   {
