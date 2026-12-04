@@ -26,6 +26,8 @@ on:
       - 'fanotes/scripts/check-ai-actions-flow.mjs'
       - 'fanotes/src/lib/aiActions/**'
       - 'fanotes/src/components/AiActions.tsx'
+      - 'fanotes/scripts/check-select-lasso.mjs'
+      - 'fanotes/scripts/check-lasso-electron.mjs'
       - 'fanotes/scripts/check-office-to-pdf.mjs'
       - 'fanotes/scripts/check-desktop-shell.mjs'
       - 'fanotes/scripts/check-qol-shell.mjs'
@@ -102,6 +104,10 @@ jobs:
         run: npm run check:qol-night-pen-3
       - name: Pen shortcuts and lasso in the real app (QoL night)
         run: npm run check:qol-night-pen-3-electron || { echo "::warning::pen shortcuts check failed once; retrying"; npm run check:qol-night-pen-3-electron; }
+      - name: Lasso box math (eight grips, mirror through zero, proportions, page edges)
+        run: npm run check:select-lasso
+      - name: Lasso box in the real app (grips, mirror, move, nudge, undo, saved note)
+        run: npm run check:lasso-electron || { echo "::warning::lasso check failed once; retrying"; npm run check:lasso-electron; }
       - name: Share presence avatars
         run: npm run check:share-presence
       - name: Note export (unit)

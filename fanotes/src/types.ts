@@ -746,6 +746,8 @@ export type AiAskPayload = {
   question?: string
   /** Streams partial text through `onAiStream` and lets `aiCancel` stop the request. */
   requestId?: string
+  /** The whole note or PDF text, as context; long documents are cut around the selection. */
+  context?: string
 }
 
 export type AiAskResult = { answer: string; provider: AiProviderId; model: string }

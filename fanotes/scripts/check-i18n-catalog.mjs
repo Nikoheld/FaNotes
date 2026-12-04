@@ -27,6 +27,7 @@ const CHROME_FILES = [
   'src/components/SearchPanel.tsx',
   'src/components/PaperView.tsx',
   'src/components/DrawingBoard.tsx',
+  'src/components/PointCanvasPanel.tsx',
   'src/components/DraftingGuides.tsx',
   'src/components/DraftingPanel.tsx',
   'src/components/VaultOverview.tsx',

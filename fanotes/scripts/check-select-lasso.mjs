@@ -83,44 +83,86 @@ try {
   const nearRect = (actual, expected, message) => {
     for (const key of ['x', 'y', 'width', 'height']) assert.ok(near(actual[key], expected[key]), `${message}: ${key} ${actual[key]} != ${expected[key]}`)
   }
+  const resize = (handle, dx, dy, options) => select.resizeInkRect(box, handle, dx, dy, options)
   // Every corner follows the pointer on both axes; the opposite corner stays where it was.
   for (const [corner, dx, dy, expected] of [
     ['se', 0.2, 0.02, { x: 0.2, y: 0.3, width: 0.6, height: 0.22 }],
     ['sw', -0.1, 0.1, { x: 0.1, y: 0.3, width: 0.5, height: 0.3 }],
     ['ne', 0.1, -0.2, { x: 0.2, y: 0.1, width: 0.5, height: 0.4 }],
     ['nw', 0.1, 0.02, { x: 0.3, y: 0.32, width: 0.3, height: 0.18 }],
-  ]) nearRect(select.stretchInkRect(box, corner, dx, dy), expected, corner)
-  nearRect(select.stretchInkRect(box, 'se', 0.2, 0, true), { x: 0.2, y: 0.3, width: 0.5, height: 0.25 }, 'Shift keeps the proportions')
-  nearRect(select.stretchInkRect(box, 'nw', -0.1, -0.052), { x: 0.098, y: 0.249, width: 0.502, height: 0.251 }, 'a diagonal drag snaps to the proportions')
-  const collapsed = select.stretchInkRect(box, 'se', -5, -5)
-  nearRect(collapsed, { x: 0.2, y: 0.3, width: 0.012, height: 0.012 }, 'the box does not collapse')
-  const flattened = select.stretchInkRect(box, 'nw', 5, 0)
-  nearRect(flattened, { x: 0.588, y: 0.3, width: 0.012, height: 0.2 }, 'a corner never flips past its opposite')
-  nearRect(select.stretchInkRect(box, 'se', 5, 0), { x: 0.2, y: 0.3, width: 0.8, height: 0.2 }, 'the right page edge limits the width')
-  nearRect(select.stretchInkRect(box, 'nw', 0, -5), { x: 0.2, y: 0, width: 0.4, height: 0.5 }, 'the top page edge limits the height')
+  ]) nearRect(resize(corner, dx, dy).rect, expected, corner)
+  // Side grips change one axis only, whatever the pointer does on the other.
+  for (const [side, dx, dy, expected] of [
+    ['e', 0.1, 0.3, { x: 0.2, y: 0.3, width: 0.5, height: 0.2 }],
+    ['w', -0.1, -0.3, { x: 0.1, y: 0.3, width: 0.5, height: 0.2 }],
+    ['n', 0.3, -0.1, { x: 0.2, y: 0.2, width: 0.4, height: 0.3 }],
+    ['s', -0.3, 0.05, { x: 0.2, y: 0.3, width: 0.4, height: 0.25 }],
+  ]) {
+    const step = resize(side, dx, dy)
+    nearRect(step.rect, expected, side)
+    assert.ok(side === 'e' || side === 'w' ? near(step.scaleY, 1) : near(step.scaleX, 1), `${side} keeps the other axis`)
+  }
+  assert.deepEqual([...select.INK_SELECT_HANDLES].sort(), ['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'w'])
+  // Shift keeps the proportions on a corner.
+  const locked = resize('se', 0.2, 0, { keepProportions: true, pageAspect: 1 })
+  assert.ok(near(locked.scaleX, locked.scaleY) && locked.scaleX > 1, `Shift keeps the proportions ${JSON.stringify(locked)}`)
+  nearRect(resize('nw', -0.1, -0.052).rect, { x: 0.098, y: 0.249, width: 0.502, height: 0.251 }, 'a diagonal drag snaps to the proportions')
 
-  const beforeScale = remember(strokes)
-  const undoScale = select.inkEditUndoSnapshot(strokes)
-  const target = select.stretchInkRect(box, 'nw', -0.1, 0.05)
-  const scaled = select.stretchInkSelection(strokes, undoScale, indexes, box, target)
-  assert.equal(scaled[3], outside)
-  for (const index of indexes) {
-    for (let point = 0; point < strokes[index].points.length; point += 1) {
-      const from = strokes[index].points[point]
-      const to = scaled[index].points[point]
-      assert.ok(near(to.x, Math.max(0, target.x + (from.x - box.x) * target.width / box.width)))
-      assert.ok(near(to.y, target.y + (from.y - box.y) * target.height / box.height))
-    }
+  // Past the opposite side the box flips (negative scale) and grows again, mirrored around the fixed side.
+  const flipE = resize('e', -0.6, 0)
+  assert.ok(near(flipE.scaleX, -0.5) && near(flipE.scaleY, 1), `e past the left side mirrors: ${JSON.stringify(flipE)}`)
+  nearRect(flipE.rect, { x: 0, y: 0.3, width: 0.2, height: 0.2 }, 'the mirrored box grows to the left of the old left side')
+  const flipN = resize('n', 0, 0.5)
+  assert.ok(near(flipN.scaleY, -1.5) && near(flipN.anchorY, 0.5), `n past the bottom mirrors: ${JSON.stringify(flipN)}`)
+  nearRect(flipN.rect, { x: 0.2, y: 0.5, width: 0.4, height: 0.3 }, 'n past the bottom')
+  const flipCorner = resize('se', -0.6, 0.1)
+  assert.ok(flipCorner.scaleX < 0 && flipCorner.scaleY > 0, 'a corner mirrors only the axis it crossed')
+  const flipBoth = resize('se', -0.8, -0.4)
+  assert.ok(flipBoth.scaleX < 0 && flipBoth.scaleY < 0, 'a corner past the opposite corner mirrors both axes')
+  // Smooth through zero: the factor shrinks to a sliver, changes sign, then grows; it never jumps.
+  let previous = resize('e', 0, 0).scaleX
+  for (let dx = -0.01; dx >= -0.8; dx -= 0.01) {
+    const factor = resize('e', dx, 0).scaleX
+    assert.ok(Math.abs(factor - previous) < 0.04, `no jump at dx=${dx.toFixed(2)}: ${previous} -> ${factor}`)
+    assert.ok(Math.abs(factor) * box.width >= 0.004 - 1e-12, 'the box never collapses to a line')
+    previous = factor
   }
-  // The next frame of the same drag starts from the untouched ink, so nothing adds up.
-  const back = select.stretchInkSelection(scaled, undoScale, indexes, box, box)
-  for (const index of indexes) {
-    for (let point = 0; point < strokes[index].points.length; point += 1) {
-      assert.ok(near(back[index].points[point].x, strokes[index].points[point].x))
-      assert.ok(near(back[index].points[point].y, strokes[index].points[point].y))
-    }
-  }
-  assert.deepEqual(remember(undoScale), beforeScale)
+  const lockedFlip = resize('se', -0.9, -0.5, { keepProportions: true, pageAspect: 1 })
+  assert.ok(lockedFlip.scaleX < 0 && near(lockedFlip.scaleX, lockedFlip.scaleY), 'Shift past the anchor mirrors both axes with one factor')
+  // The page edges limit growth in either direction.
+  nearRect(resize('se', 5, 0).rect, { x: 0.2, y: 0.3, width: 0.8, height: 0.2 }, 'the right page edge limits the width')
+  nearRect(resize('nw', 0, -5).rect, { x: 0.2, y: 0, width: 0.4, height: 0.5 }, 'the top page edge limits the height')
+  nearRect(resize('e', -5, 0).rect, { x: 0, y: 0.3, width: 0.2, height: 0.2 }, 'a mirrored box stops at the left page edge')
+  // The cursor follows the flipped grip.
+  assert.equal(select.inkSelectHandleCursor('se'), 'nwse-resize')
+  assert.equal(select.inkSelectHandleCursor('se', -1, 1), 'nesw-resize')
+  assert.equal(select.inkSelectHandleCursor('se', -1, -1), 'nwse-resize')
+  assert.equal(select.inkSelectHandleCursor('ne', 1, -1), 'nwse-resize')
+  assert.equal(select.inkSelectHandleCursor('e', -1, 1), 'ew-resize')
+  assert.equal(select.inkSelectHandleCursor('n'), 'ns-resize')
+
+  // Applying a resize: points map around the anchor, pen width, pressure, timing and colour stay.
+  const rich = [
+    { id: 'a', color: '#ff0000', baseWidth: 6, points: [{ x: 0.25, y: 0.35, t: 1, pressure: 0.2 }, { x: 0.5, y: 0.45, t: 9, pressure: 0.9 }] },
+    { id: 'b', color: '#00ff00', baseWidth: 3, points: [{ x: 0.9, y: 0.9, t: 1, pressure: 0.5 }] },
+  ]
+  const undoScale = select.inkEditUndoSnapshot(rich)
+  const beforeScale = remember(rich)
+  const mirrored = select.resizeInkSelection(rich, undoScale, [0], flipE)
+  assert.equal(mirrored[1], rich[1], 'unselected strokes stay the same objects')
+  assert.equal(mirrored[0].color, '#ff0000')
+  assert.equal(mirrored[0].baseWidth, 6)
+  assert.deepEqual(mirrored[0].points.map((p) => [p.t, p.pressure]), [[1, 0.2], [9, 0.9]])
+  assert.ok(near(mirrored[0].points[0].x, 0.2 - 0.05 * 0.5) && near(mirrored[0].points[1].x, 0.2 - 0.3 * 0.5), 'mirrored left of the anchor')
+  assert.ok(mirrored[0].points[0].x > mirrored[0].points[1].x, 'left and right swap: the ink is mirrored')
+  assert.ok(near(mirrored[0].points[0].y, 0.35) && near(mirrored[0].points[1].y, 0.45), 'a side grip keeps the other axis')
+  // The next frame of the same drag starts from the untouched ink, so dragging back restores it exactly.
+  const back = select.resizeInkSelection(mirrored, undoScale, [0], resize('e', 0, 0))
+  assert.deepEqual(remember(back), beforeScale)
+  assert.deepEqual(remember(undoScale), beforeScale, 'the undo snapshot is not touched')
+  // Mirroring twice (flip, then flip back the same way) is the identity.
+  const twice = select.resizeInkSelection(mirrored, mirrored, [0], { anchorX: flipE.anchorX, anchorY: 0, scaleX: -2, scaleY: 1 })
+  assert.ok(near(twice[0].points[0].x, 0.25) && near(twice[0].points[1].x, 0.5))
 
   const beforeCopy = remember(strokes)
   const undoCopy = select.inkEditUndoSnapshot(strokes)
@@ -140,19 +182,29 @@ try {
   assert.match(board, /selectionPurpose === 'edit'/)
   assert.match(board, /const selection = selectionBetween\(start, finalPoint/)
   assert.doesNotMatch(board, /takeInkSelection/)
-  assert.match(board, /INK_SELECT_CORNERS\.map\(\(corner\) => \(\s*<i key=\{corner\} data-handle="scale" data-corner=\{corner\}/)
-  assert.deepEqual([...select.INK_SELECT_CORNERS].sort(), ['ne', 'nw', 'se', 'sw'])
+  assert.match(board, /INK_SELECT_HANDLES\.map\(\(handle\) => \(\s*<i key=\{handle\} data-handle=\{handle\}/)
   assert.match(board, /copySelectedInk/)
   assert.match(board, /Auswahl duplizieren/)
-  const drag = board.slice(board.indexOf('if (!drag.committed &&'), board.indexOf('onPointerUp={() => { flushInkMove(); inkDragRef.current = null'))
+  const drag = board.slice(board.indexOf('if (!drag.committed &&'), board.indexOf('onPointerUp={(event) => endInkDrag(event.currentTarget)}'))
   assert.equal((drag.match(/undoRef\.current\.push/g) ?? []).length, 1)
   assert.match(drag, /inkEditUndoSnapshot\(strokesRef\.current\)/)
   // Moves are batched per frame: the drag handler queues dx/dy and flushInkMove commits them.
   assert.match(drag, /inkMovePendingRef\.current/)
   const flushMove = board.slice(board.indexOf('const flushInkMove = useCallback'), board.indexOf('const beginInkEdit = useCallback'))
   assert.match(flushMove, /commitTransformedInk\(moveInkSelection\(strokesRef\.current, selectedStrokeIndexesRef\.current, dx, dy\)\)/)
-  assert.match(drag, /drag\.target = stretchInkRect\(drag\.origin, drag\.corner, dx, dy, event\.shiftKey\)/)
-  assert.match(flushMove, /stretchInkSelection\(strokesRef\.current, drag\.base, selectedStrokeIndexesRef\.current, drag\.origin, next\)/)
+  assert.match(drag, /drag\.target = resizeInkRect\(drag\.origin, drag\.handle, dx, dy, \{\s*keepProportions: event\.shiftKey/)
+  assert.match(flushMove, /resizeInkSelection\(strokesRef\.current, drag\.base, selectedStrokeIndexesRef\.current, next\)/)
+  // A resize ends with the box shrunk back around the ink; one undo step per drag (pushed once above).
+  const endDrag = board.slice(board.indexOf('const endInkDrag = useCallback'), board.indexOf('const beginInkEdit = useCallback'))
+  assert.match(endDrag, /boundsOfInkIndexes\(strokesRef\.current, selectedStrokeIndexesRef\.current\)/)
+  assert.doesNotMatch(endDrag, /undoRef\.current\.push/)
+  // Regression (2026.12.1-beta.4): the toolbar's Lasso button opened a second, older lasso overlay that drew a
+  // dashed box with no grips and could not be dragged. The Lasso button and L must open the one selection tool.
+  assert.doesNotMatch(board, /lw-lasso-layer|setLassoOn|commitLasso|lassoIndexes/)
+  assert.match(board, /aria-pressed=\{tool === 'select'\} title=\{LASSO_TITLE\} aria-label="Lasso" onClick=\{toggleLasso\}/)
+  const toggle = board.slice(board.indexOf('const toggleLasso = () => {'), board.indexOf('const toggleLasso = () => {') + 300)
+  assert.match(toggle, /beginInkEdit\(\)/)
+  assert.match(board, /toolKey === 'l'\) \{ event\.preventDefault\(\); toggleLasso\(\); return \}/)
   const copyFn = board.slice(board.indexOf('const copySelectedInk'), board.indexOf('const deleteSelectedInk'))
   assert.equal((copyFn.match(/undoRef\.current\.push/g) ?? []).length, 1)
   assert.match(copyFn, /inkEditUndoSnapshot\(strokesRef\.current\)/)
@@ -161,7 +213,7 @@ try {
   console.log(JSON.stringify({
     indexes,
     moved: moved[0].points[0],
-    stretched: scaled[0].points[0],
+    mirrored: mirrored[0].points[0],
     copies: copied.strokes.length,
   }))
   console.log('select-lasso ok')

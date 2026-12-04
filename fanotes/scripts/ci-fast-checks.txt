@@ -110,6 +110,7 @@ check-select-lasso.mjs
 check-send-data-battery.mjs
 check-send-data-policy.mjs
 check-shape-snap-hold.mjs
+check-shape-snap-rough.mjs
 check-sheet-write.mjs
 check-share-protocol.mjs
 check-simple-latex.mjs
@@ -179,3 +180,6 @@ check-famd-open.cjs
 check-onenote-images.cjs
 check-office-to-pdf.mjs
 check-whats-new.mjs
+check-ai-streaming.mjs
+check-ai-providers.cjs
+check-ai-ask.cjs

@@ -120,7 +120,7 @@ const errorText = (reason: string): string => ({
 }[reason] ?? uiText('Die AI-Anfrage ist fehlgeschlagen.', 'The AI request failed.'))
 
 export function AiActions({
-  settings, connected, title, notePath, isPdf, pdfPath, readOnly, request, getEditor, getVaultNotes, transformNote, onSettingsChange, onOpenProvider, onApplyPdfMarks, toast,
+  settings, connected, title, notePath, isPdf, pdfPath, readOnly, request, getEditor, getDocumentContext, getVaultNotes, transformNote, onSettingsChange, onOpenProvider, onApplyPdfMarks, toast,
 }: {
   settings: AppSettings
   connected: boolean
@@ -132,6 +132,8 @@ export function AiActions({
   request: AiActionsRequest
   getEditor: () => MarkdownEditorHandle | null
   getVaultNotes: () => Array<{ title: string; relativePath: string }>
+  /** The whole note or PDF text, for answers about a selection. */
+  getDocumentContext?: (source: 'pdf' | 'note' | 'ink') => Promise<string>
   /** Changes the open note without the editor (handwriting selections). Returns an undo function, or null when it could not. */
   transformNote: (change: (doc: string) => string) => (() => void) | null
   onSettingsChange: (changes: Partial<AppSettings>) => void
@@ -153,8 +155,8 @@ export function AiActions({
   const rawRef = useRef('')
   sessionRef.current = session
   const settingsRef = useRef(settings); settingsRef.current = settings
-  const propsRef = useRef({ getEditor, getVaultNotes, transformNote, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected })
-  propsRef.current = { getEditor, getVaultNotes, transformNote, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected }
+  const propsRef = useRef({ getEditor, getDocumentContext, getVaultNotes, transformNote, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected })
+  propsRef.current = { getEditor, getDocumentContext, getVaultNotes, transformNote, isPdf, pdfPath, readOnly, title, notePath, onSettingsChange, onApplyPdfMarks, toast, connected }
 
   const customDefs = useMemo(() => customActions.map(customToDef), [customActions])
   const allDefs = useMemo(() => [...AI_ACTIONS, ...customDefs], [customDefs])
@@ -286,6 +288,7 @@ export function AiActions({
         hasImage: Boolean(target.imageDataUrl),
         labels: { answer: uiText('Antwort', 'Answer'), quiz: uiText('Quiz', 'Quiz') },
         ...(target.scope === 'selection' && doc ? { before: doc.slice(Math.max(0, target.from - 500), target.from), after: doc.slice(target.to, target.to + 500) } : {}),
+        ...(target.scope === 'selection' && props.getDocumentContext ? { context: await props.getDocumentContext(target.source) } : {}),
         ...(def.id === 'links' ? { vaultNotes: props.getVaultNotes() } : {}),
       }
       const prepared: PreparedRun = pdfMarking && pdfPages

@@ -1284,6 +1284,19 @@ export function createShareLive({ root, readRecord, writeRecord, withShareLock, 
       return state && !state.unloaded ? presentNames(state) : []
     },
 
+    /** The same people, each with the note (share path) they are in, so a client lists only those in its note. */
+    presentPeople(id) {
+      const state = shares.get(id)
+      if (!state || state.unloaded) return []
+      presentNames(state)
+      const people = []
+      for (const person of state.present.values()) {
+        const path = typeof person.c === 'string' ? person.c : ''
+        if (!people.some((entry) => entry.name === person.name && entry.path === path)) people.push({ name: person.name, path })
+      }
+      return people
+    },
+
     /** Writes pending text into the records (shutdown, tests). */
     async flushAll() {
       for (const state of [...shares.values()]) {
