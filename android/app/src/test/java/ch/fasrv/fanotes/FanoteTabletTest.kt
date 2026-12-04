@@ -285,37 +285,56 @@ class FanoteTabletTest {
      * Beta.5 check: the conversion (on by default) runs while the editor is in use. The note shown in the editor is
      * left alone, so the next save goes to its own file (no conflict copy); everything else converts, and the note
      * converts once another one is opened.
+     *
+     * Deterministic: the app's own conversion rounds are off in tests (TestFaNotesApplication), the conversion does
+     * not wait for open notes (fanoteBusyWaitMs = 0), each round is run here and its result checked, and every other
+     * step waits for its state (the screen holding the note, the save), never for time.
      */
     @Test
     fun aNoteOpenInTheEditorIsNotConvertedUnderIt() {
-        // The app's own start-up round (15 s after start) may come early on a slow machine: until the screen holds
-        // the note, the test holds it.
-        graph.openNotes.set("test", setOf("Bio/Zelle.md"))
         graph.fanoteBusyWaitMs = 0
         flag(true)
         put("Bio/Zelle.md", "# Zelle\n\nalt\n".toByteArray())
         put("Bio/Andere.md", "# Andere\n".toByteArray())
         val model = FaNotesViewModel(app)
-        settle("tree", 30_000) { model.tree.value.isNotEmpty() }
+        // The screen's own start (tree, welcome note, last workspace) is over before the test opens a note: a late
+        // restore of the remembered tabs would otherwise open the note shown before.
+        settle("start finished", 30_000) { model.startupFinished && model.openJob?.isCompleted != false }
         model.openPath("Bio/Zelle.md")
         settle("open", 30_000) { model.open.value?.path == "Bio/Zelle.md" }
-        settle("held by the screen") { graph.openNotes.all() != setOf("Bio/Zelle.md") && "Bio/Zelle.md" in graph.openNotes }
-        graph.openNotes.clear("test")
-        kotlinx.coroutines.runBlocking { graph.runFanoteRollout() }
+        settle("held by the screen", 30_000) { "Bio/Zelle.md" in graph.openNotes }
+
+        val first = convert()
+        // Only the open note is left (the vault may hold the app's own first notes too).
+        assertEquals(first.toString(), 1, first.report.skipped)
+        assertFalse(first.toString(), first.report.finished)
         assertTrue(file("Bio/Zelle.md").exists())
         assertFalse("no archive under the open note", file("Bio/Zelle.fanote").exists())
         assertTrue(file("Bio/Andere.fanote").exists())
+
         model.updateMarkdown("# Zelle\n\nneu vom Tablet\n")
         model.saveInBackground()
         settle("saved", 30_000) { file("Bio/Zelle.md").readText().contains("neu vom Tablet") && model.savePhase.value == "saved" }
         assertEquals("Bio/Zelle.md", model.open.value?.path)
         assertEquals(listOf("Andere.fanote", "Zelle.md"), file("Bio").list()!!.sorted())
+
         model.openPath("Bio/Andere.fanote")
         settle("other note", 30_000) { model.open.value?.path == "Bio/Andere.fanote" }
-        idle()
-        kotlinx.coroutines.runBlocking { graph.runFanoteRollout() }
+        settle("released by the screen", 30_000) { "Bio/Zelle.md" !in graph.openNotes }
+        val second = convert()
+        assertEquals(second.toString(), 0, second.report.skipped)
+        assertTrue(second.toString(), second.report.finished)
         assertFalse(file("Bio/Zelle.md").exists())
         assertTrue(archiveText("Bio/Zelle.fanote").contains("neu vom Tablet"))
         assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    /** One conversion round, run here; nothing else runs one in a test, so it must have run (not skipped by the lock). */
+    private fun convert(): ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran {
+        graph.fanoteRolloutStatus.value = null
+        kotlinx.coroutines.runBlocking { graph.runFanoteRollout() }
+        val status = graph.fanoteRolloutStatus.value
+        assertTrue("the round ran: $status", status is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran)
+        return status as ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran
     }
 }
