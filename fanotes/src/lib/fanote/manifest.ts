@@ -19,11 +19,14 @@ export const ENTRY_NOTE_FAMD = 'note.famd'
 export const ENTRY_DOCUMENT_PDF = 'document.pdf'
 export const ENTRY_SIDE_PAGES = 'side-pages.famd'
 export const ENTRY_PREVIEW_PDF = 'preview.pdf'
+/** Main entry of a writing project (kind `story`): the `Name.story/story.json` file. */
+export const ENTRY_STORY_JSON = 'story.json'
 export const DIR_PICTURES = 'pictures/'
 export const DIR_ASSETS = 'assets/'
 export const DIR_FILES = 'files/'
 
-export const FANOTE_KINDS = ['markdown', 'famd', 'pdf'] as const
+// `story` (writing projects) came with phase 2; phase-1 readers open such files read-only (unknown kind).
+export const FANOTE_KINDS = ['markdown', 'famd', 'pdf', 'story'] as const
 export type FanoteKind = typeof FANOTE_KINDS[number]
 
 /** The entry that defines each kind (`main` in the manifest). */
@@ -31,6 +34,7 @@ export const MAIN_ENTRY: Record<FanoteKind, string> = {
   markdown: ENTRY_NOTE_MD,
   famd: ENTRY_NOTE_FAMD,
   pdf: ENTRY_DOCUMENT_PDF,
+  story: ENTRY_STORY_JSON,
 }
 
 export const isFanoteKind = (value: unknown): value is FanoteKind => (FANOTE_KINDS as readonly unknown[]).includes(value)

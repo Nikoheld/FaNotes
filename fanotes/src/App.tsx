@@ -3418,7 +3418,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [flushDocumentLayers, prepareDocumentOpen, saveContent, tabHoldsRef])
 
   /** True while this device holds unsaved work for a path – the sync engine then leaves that file alone until the next cycle. */
-  const isSyncPathBusy = useCallback((path: string) => {
+  const isLogicalSyncPathBusy = useCallback((path: string) => {
     // The open story's files: the writing mode holds them in memory and saves from there.
     // Its other files wait until it is closed (the sync then merges them paragraph by paragraph).
     // Its scenes and manifest may be written while nothing is unsaved there; the editor then merges them live.
@@ -3434,6 +3434,17 @@ export default function App({ startupBootstrap }: AppProps) {
     if (path.endsWith('.famd') && activePathRef.current === notePath && (drawingOpenRef.current || drawingDirtyRef.current)) return true
     return false
   }, [tabHoldsRef])
+
+  const isSyncPathBusy = useCallback((path: string): boolean => {
+    // A .fanote archive is busy when the note it holds is (its logical paths, docs/FANOTE_FORMAT.md 2.7). An edit
+    // that is already in its working copy is merged entry by entry when the archive is packed.
+    if (/\.fanote$/iu.test(path)) {
+      const stem = path.slice(0, -'.fanote'.length)
+      if (writingPathRef.current === `${stem}.story`) return true
+      return ['.md', '.markdown', '.famd', '.pdf'].some((extension) => isLogicalSyncPathBusy(`${stem}${extension}`))
+    }
+    return isLogicalSyncPathBusy(path)
+  }, [isLogicalSyncPathBusy])
 
   /**
    * A file changed under an open tab (another device through the sync, another
@@ -7329,47 +7340,53 @@ export default function App({ startupBootstrap }: AppProps) {
     setExportDialog({ kind, title: current.title, path: pdfPath ?? '' })
   }, [readExportNote, toast])
 
+  /** The export file of a note (the export dialog, and preview.pdf of .fanote notes). */
+  const buildNoteExportFile = useCallback(async (options: NoteExportOptions, signal: AbortSignal, notePath: string, kind: NoteExportKind) => {
+    const current = readExportNote(notePath)
+    if (!current) throw new Error('Öffne eine Notiz im Editor, um sie zu exportieren.')
+    const stillActive = notePath === activePathRef.current
+    if (kind !== 'text' && !stillActive) throw new Error('Die Notiz ist nicht mehr geöffnet. Öffne sie und exportiere erneut.')
+    let file: { filename: string; blob: Blob }
+    let message = 'Export gespeichert.'
+    if (kind === 'text') {
+      // Loaded on first use: Markdown, KaTeX, OOXML and JSZip stay off the startup path.
+      const { exportTextNote, createVaultImageResolver } = await import('./lib/noteExport')
+      const sheetItems = stillActive && (options.format === 'pdf' || options.format === 'docx') ? await collectWorksheetExports() : []
+      let markdown = current.note
+      let resolveImage = createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath))
+      if (sheetItems.length) {
+        const { placeWorksheetPagesInMarkdown, withWorksheetImages } = await import('./lib/noteExport/worksheetExport')
+        const { paperZoom } = await import('./lib/noteExport/sheetCapture')
+        const paper = document.querySelector<HTMLElement>('.unified-paper')
+        const zoom = paper ? paperZoom(paper) : 1
+        markdown = placeWorksheetPagesInMarkdown(markdown, sheetItems, (item) => {
+          const frame = document.querySelector<HTMLElement>(`[data-worksheet-id="${CSS.escape(item.id)}"] .sheet-image`)
+          return frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null
+        })
+        resolveImage = withWorksheetImages(sheetItems, resolveImage)
+      }
+      file = await exportTextNote({
+        markdown,
+        title: current.title,
+        signal,
+        resolveImage,
+      }, options)
+      message = options.format === 'pdf' ? 'PDF gespeichert.' : options.format === 'docx' ? 'Word-Dokument gespeichert.' : options.format === 'latex' ? 'LaTeX-Code exportiert.' : 'Markdown exportiert.'
+    } else {
+      const result = await exportNonTextNote(kind, options.format === 'docx' ? 'docx' : 'pdf', options, current, notePath)
+      if (!result) throw new Error('Der Export ist fehlgeschlagen.')
+      file = result
+      message = result.message
+    }
+    return { file, message }
+  }, [collectWorksheetExports, exportNonTextNote, readExportNote])
+
   const runNoteExport = useCallback(async (options: NoteExportOptions, signal: AbortSignal) => {
     // The note the dialog was opened for, not whichever note is active now.
     const notePath = exportDialog?.path ?? activePathRef.current ?? ''
-    const current = readExportNote(notePath)
-    if (!current) throw new Error('Öffne eine Notiz im Editor, um sie zu exportieren.')
     const kind = exportDialog?.kind ?? 'text'
-    const stillActive = notePath === activePathRef.current
-    if (kind !== 'text' && !stillActive) throw new Error('Die Notiz ist nicht mehr geöffnet. Öffne sie und exportiere erneut.')
     try {
-      let file: { filename: string; blob: Blob }
-      let message = 'Export gespeichert.'
-      if (kind === 'text') {
-        // Loaded on first use: Markdown, KaTeX, OOXML and JSZip stay off the startup path.
-        const { exportTextNote, createVaultImageResolver } = await import('./lib/noteExport')
-        const sheetItems = stillActive && (options.format === 'pdf' || options.format === 'docx') ? await collectWorksheetExports() : []
-        let markdown = current.note
-        let resolveImage = createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath))
-        if (sheetItems.length) {
-          const { placeWorksheetPagesInMarkdown, withWorksheetImages } = await import('./lib/noteExport/worksheetExport')
-          const { paperZoom } = await import('./lib/noteExport/sheetCapture')
-          const paper = document.querySelector<HTMLElement>('.unified-paper')
-          const zoom = paper ? paperZoom(paper) : 1
-          markdown = placeWorksheetPagesInMarkdown(markdown, sheetItems, (item) => {
-            const frame = document.querySelector<HTMLElement>(`[data-worksheet-id="${CSS.escape(item.id)}"] .sheet-image`)
-            return frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null
-          })
-          resolveImage = withWorksheetImages(sheetItems, resolveImage)
-        }
-        file = await exportTextNote({
-          markdown,
-          title: current.title,
-          signal,
-          resolveImage,
-        }, options)
-        message = options.format === 'pdf' ? 'PDF gespeichert.' : options.format === 'docx' ? 'Word-Dokument gespeichert.' : options.format === 'latex' ? 'LaTeX-Code exportiert.' : 'Markdown exportiert.'
-      } else {
-        const result = await exportNonTextNote(kind, options.format === 'docx' ? 'docx' : 'pdf', options, current, notePath)
-        if (!result) throw new Error('Der Export ist fehlgeschlagen.')
-        file = result
-        message = result.message
-      }
+      const { file, message } = await buildNoteExportFile(options, signal, notePath, kind)
       if (signal.aborted) throw new DOMException('Der Export wurde abgebrochen.', 'AbortError')
       saveExportFile(file.filename, file.blob)
       toast(message, kind === 'pdf' ? 'info' : 'success')
@@ -7378,7 +7395,33 @@ export default function App({ startupBootstrap }: AppProps) {
       if (signal.aborted) throw new DOMException('Der Export wurde abgebrochen.', 'AbortError')
       throw error
     }
-  }, [collectWorksheetExports, exportDialog?.kind, exportDialog?.path, exportNonTextNote, readExportNote, toast])
+  }, [buildNoteExportFile, exportDialog?.kind, exportDialog?.path, toast])
+
+  // .fanote notes: packed archives wake sync, and preview.pdf is rendered with the export code (docs/FANOTE_FORMAT.md 6).
+  useEffect(() => window.fanotes?.onFanoteArchiveWritten?.(() => syncEngine.notifyLocalChange()), [])
+  useEffect(() => {
+    if (!window.fanotes?.onFanotePreviewRequest) return undefined
+    let dispose: (() => void) | null = null
+    let cancelled = false
+    void import('./lib/fanotePreview').then(({ installFanotePreviewRenderer }) => {
+      if (cancelled) return
+      dispose = installFanotePreviewRenderer({
+        activePath: () => activePathRef.current ?? null,
+        renderActive: async (notePath) => {
+          const current = readExportNote(notePath)
+          if (!current) return null
+          const kind: NoteExportKind = isPdfNotePath(notePath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
+          const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./lib/noteExport/types')
+          const { file } = await buildNoteExportFile({ ...DEFAULT_NOTE_EXPORT_OPTIONS, format: 'pdf' }, new AbortController().signal, notePath, kind)
+          return new Uint8Array(await file.blob.arrayBuffer())
+        },
+      })
+    })
+    return () => {
+      cancelled = true
+      dispose?.()
+    }
+  }, [buildNoteExportFile, readExportNote])
 
   /**
    * Folder context menu: every note below the folder in one ZIP. Text notes are Markdown files (with the pictures they
