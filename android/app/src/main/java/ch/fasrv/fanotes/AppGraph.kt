@@ -351,6 +351,8 @@ class AppGraph(context: Context) {
     /** What the conversion of this vault did last (Einstellungen → Konto & Sync). */
     val fanoteRolloutStatus = kotlinx.coroutines.flow.MutableStateFlow<ch.fasrv.fanotes.sync.FanoteRolloutStatus?>(null)
     private val fanoteRolloutLock = kotlinx.coroutines.sync.Mutex()
+    /** How long the conversion waits before trying notes open in an editor again (tests shorten it). */
+    @Volatile internal var fanoteBusyWaitMs = 10_000L
 
     /**
      * Converts the vault when it is due (FANOTE-SERVER-API.md 4): a local vault at once, a synced one only as the
@@ -380,6 +382,7 @@ class AppGraph(context: Context) {
                         // The sync learns every file the conversion removes or writes back (FANOTE-REVIEW-1 blocker 1).
                         hooks = ch.fasrv.fanotes.sync.syncHooksFor(engine),
                         inUse = { path -> path in openNotes || path in busy },
+                        busyWaitMs = fanoteBusyWaitMs,
                     )
                 },
                 syncCycle = {

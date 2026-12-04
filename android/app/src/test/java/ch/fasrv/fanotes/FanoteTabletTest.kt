@@ -288,24 +288,30 @@ class FanoteTabletTest {
      */
     @Test
     fun aNoteOpenInTheEditorIsNotConvertedUnderIt() {
+        // The app's own start-up round (15 s after start) may come early on a slow machine: until the screen holds
+        // the note, the test holds it.
+        graph.openNotes.set("test", setOf("Bio/Zelle.md"))
+        graph.fanoteBusyWaitMs = 0
         flag(true)
         put("Bio/Zelle.md", "# Zelle\n\nalt\n".toByteArray())
         put("Bio/Andere.md", "# Andere\n".toByteArray())
-        val model = started()
+        val model = FaNotesViewModel(app)
+        settle("tree", 30_000) { model.tree.value.isNotEmpty() }
         model.openPath("Bio/Zelle.md")
-        settle("open") { model.open.value?.path == "Bio/Zelle.md" }
-        idle()
+        settle("open", 30_000) { model.open.value?.path == "Bio/Zelle.md" }
+        settle("held by the screen") { graph.openNotes.all() != setOf("Bio/Zelle.md") && "Bio/Zelle.md" in graph.openNotes }
+        graph.openNotes.clear("test")
         kotlinx.coroutines.runBlocking { graph.runFanoteRollout() }
         assertTrue(file("Bio/Zelle.md").exists())
         assertFalse("no archive under the open note", file("Bio/Zelle.fanote").exists())
         assertTrue(file("Bio/Andere.fanote").exists())
         model.updateMarkdown("# Zelle\n\nneu vom Tablet\n")
         model.saveInBackground()
-        settle("saved") { file("Bio/Zelle.md").readText().contains("neu vom Tablet") && model.savePhase.value == "saved" }
+        settle("saved", 30_000) { file("Bio/Zelle.md").readText().contains("neu vom Tablet") && model.savePhase.value == "saved" }
         assertEquals("Bio/Zelle.md", model.open.value?.path)
         assertEquals(listOf("Andere.fanote", "Zelle.md"), file("Bio").list()!!.sorted())
         model.openPath("Bio/Andere.fanote")
-        settle("other note") { model.open.value?.path == "Bio/Andere.fanote" }
+        settle("other note", 30_000) { model.open.value?.path == "Bio/Andere.fanote" }
         idle()
         kotlinx.coroutines.runBlocking { graph.runFanoteRollout() }
         assertFalse(file("Bio/Zelle.md").exists())
