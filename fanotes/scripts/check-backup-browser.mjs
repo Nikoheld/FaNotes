@@ -134,6 +134,7 @@ try {
   assert.match(restore, /requestConfirm/u, 'a differing disk or unsaved tab is confirmed first')
   assert.match(restore, /keepNoteHistoryPoint/u, 'a version restore keeps the current ink in the history first')
   assert.match(restore, /nb-\$\{Date\.now\(\)\.toString\(36\)\}-tab/u, 'unsaved tab text gets its own backup')
+  assert.match(restore, /sameText\(tabText, disk\)/u, 'trailing newlines alone do not raise the prompt (PDF note flow)')
   assert.match(restore, /fresh/u, 'backups added meanwhile are merged by id')
   assert.ok(read('electron/preload.cjs').includes('fanotes:keep-note-history-point') && read('electron/main.cjs').includes('fanotes:keep-note-history-point'))
   const component = read('src/components/BackupBrowser.tsx')

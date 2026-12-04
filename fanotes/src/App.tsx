@@ -4535,8 +4535,10 @@ export default function App({ startupBootstrap }: AppProps) {
     const disk = await readDiskNoteText(path)
     const tab = tabsRef.current.find((candidate) => candidate.path === path)
     const tabText = pendingWrites.current.get(path) ?? tab?.content ?? disk
-    const tabDiffers = tabText !== disk
-    const diskChanged = shown !== null && shown !== disk
+    // Line endings and trailing blank lines do not count: the editor and the file differ in them without any edit.
+    const sameText = (a: string, b: string) => a === b || a.replace(/\r\n/gu, '\n').trimEnd() === b.replace(/\r\n/gu, '\n').trimEnd()
+    const tabDiffers = !sameText(tabText, disk)
+    const diskChanged = shown !== null && !sameText(shown, disk)
     if (tabDiffers || diskChanged) {
       const question = tabDiffers
         ? 'Die Notiz hat Änderungen, die noch nicht gespeichert sind oder neuer sind als die Datei. Beide Stände werden vorher als Backup „Vor Wiederherstellung“ gesichert. Trotzdem wiederherstellen?'
