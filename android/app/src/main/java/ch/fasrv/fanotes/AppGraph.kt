@@ -86,8 +86,13 @@ open class FaNotesApplication : Application() {
             }
 
             override fun onActivityStopped(activity: android.app.Activity) {
+                // One decrement per stop: true once, when the last screen stops.
+                val last = startedActivities.decrementAndGet() == 0
+                if (!last) return
                 // The app left the screen: open `.fanote` notes are packed (the process may be killed from here on).
-                if (startedActivities.decrementAndGet() == 0) graph.scope.launch(kotlinx.coroutines.NonCancellable) { graph.packFanotes() }
+                graph.scope.launch(kotlinx.coroutines.NonCancellable) { graph.packFanotes() }
+                // Left with a large upload not finished: it goes on in a WorkManager job.
+                if (graph.engine.hasPendingUploads()) SyncWork.continueSoon(this@FaNotesApplication)
             }
 
             override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) = Unit

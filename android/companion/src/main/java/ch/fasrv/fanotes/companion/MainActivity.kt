@@ -142,6 +142,8 @@ class MainActivity : ComponentActivity() {
         model.pauseAccountStats()
         model.graph.inForeground = false
         model.graph.engine.pauseAutomaticSync()
+        // A large upload that is not finished goes on in a WorkManager job.
+        if (model.graph.engine.hasPendingUploads()) NotesSyncWork.continueSoon(applicationContext)
         // Long OCR continues in WorkManager, within Android's background limits.
         model.graph.docSearch.handOff()
         super.onStop()

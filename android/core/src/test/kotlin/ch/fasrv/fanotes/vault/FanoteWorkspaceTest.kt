@@ -226,6 +226,31 @@ class FanoteWorkspaceTest {
         assertTrue(archive.names.any { it.startsWith("pictures/${stored.id}.") && !it.endsWith(".json") }, archive.names.toString())
     }
 
+    /** A story archive (desktop `Name.story/` folder, FANOTE_FORMAT.md 3.1) is known, syncs and opens read-only. */
+    @Test
+    fun aStoryArchiveIsKnownSyncsAndOpensReadOnly() {
+        val f = fixture()
+        val preview = placeholderPreviewPdf()
+        val story = writeFanote(
+            FanoteWriteInput(
+                "story", "Roman", "2026-12-01T08:00:00.000Z", "2026-12-01T08:00:00.000Z", FanoteGenerator("FaNotes", "2026.12.3", "linux"),
+                mapOf("story.json" to "{}".toByteArray(), "scenes/a.md" to "Szene\n".toByteArray(), ENTRY_PREVIEW_PDF to preview),
+                FanotePreviewInput.Current,
+            ),
+        ).bytes
+        f.io.write("Roman.fanote", story)
+        assertEquals(FanoteKind.STORY, openFanote(story).kind)
+        assertFalse(openFanote(story).readOnly)
+        assertEquals(NoteSyncKind.PRESENT, fanoteSyncKind(story))
+        assertNotNull(fanoteIdentityBytes(story))
+        assertNull(readFanoteNoteSnapshot(f.io, "Roman.fanote"))
+        val note = f.store.readNote("Roman.fanote")
+        assertEquals(NoteKind.PDF, note.kind)
+        assertTrue(f.workspace.open("Roman.fanote").readOnly)
+        assertEquals(FanotePackResult.ReadOnly, f.workspace.pack("Roman.fanote", force = true))
+        assertContentEquals(story, bytes(f, "Roman.fanote"))
+    }
+
     // --- FANOTE-REVIEW-1 ------------------------------------------------------------------------------------------
 
     /** Blocker 7: an edit that lands while the archive is written stays an edit; it is never taken as packed. */
@@ -377,6 +402,45 @@ class FanoteWorkspaceTest {
         val legacy = DirectoryVault(Files.createTempDirectory("legacy"))
         assertEquals("Hausaufgaben.md", writeManagedNote(legacy, "Hausaufgaben.md", "x".toByteArray(), FanoteTestVault.generator, "2026-12-02T10:00:00.000Z"))
         assertEquals("x", readManagedNote(legacy, "Hausaufgaben.md")!!.decodeToString())
+    }
+
+    /**
+     * Re-review M2: the task screen writes `note.md` of a converted note while the editor saves the same note. The
+     * close of the working copy and the read-modify-write of the archive are one locked step: the editor's save waits
+     * and lands on the new archive (no conflict copy, nothing overwritten).
+     */
+    @Test
+    fun aManagedWriteClosesAndWritesTheArchiveInOneLockedStep() {
+        val f = fixture()
+        val path = "Hausaufgaben.fanote"
+        val note = f.store.readNote(path)
+        f.store.save(note, note.document, "# Hausaufgaben\n\n- [ ] Bio\n", guardDisk = true)
+        val editorSaved = java.util.concurrent.CountDownLatch(1)
+        var editor: Thread? = null
+        val io = object : VaultIo by f.io {
+            override fun read(path: String): ByteArray? {
+                if (path == "Hausaufgaben.fanote" && editor == null) {
+                    // The editor saves while the task screen reads the archive it is about to change.
+                    editor = Thread {
+                        val open = f.store.readNote(path)
+                        f.store.save(open, open.document, open.markdown.trimEnd() + "\n- [ ] Chemie\n", guardDisk = true)
+                        editorSaved.countDown()
+                    }.also { it.start() }
+                    editorSaved.await(500, java.util.concurrent.TimeUnit.MILLISECONDS)
+                }
+                return f.io.read(path)
+            }
+        }
+        val written = writeManagedNoteClosing(f.workspace, io, "Hausaufgaben.md", "# Hausaufgaben\n\n- [x] Bio\n- [ ] Mathe\n", FanoteTestVault.generator, "2026-12-02T10:00:00.000Z", writable = true)
+        assertEquals(path, written)
+        editor!!.join(10_000)
+        assertEquals(0L, editorSaved.count, "the editor's save went through")
+        clock += 20_000
+        assertIs<FanotePackResult.Written>(f.workspace.close(path))
+        val text = openFanote(bytes(f, path)).readText(ENTRY_NOTE_MD)
+        assertEquals(listOf("# Hausaufgaben", "- [x] Bio", "- [ ] Mathe", "- [ ] Chemie"), text.lines().filter { it.isNotBlank() }, "the save landed on the task screen's write")
+        val copies = Files.list(f.root).use { files -> files.map { it.fileName.toString() }.filter { it.startsWith("Hausaufgaben") }.toList() }
+        assertEquals(listOf(path), copies, "no conflict copy")
     }
 
     @Test

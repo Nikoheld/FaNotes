@@ -87,6 +87,30 @@ class FanoteTabletTest {
 
     private fun archiveText(path: String) = openFanote(file(path).readBytes()).readText(ENTRY_NOTE_MD)
 
+    /**
+     * Re-review merge of #1704 into #1686: a screen that stops counts down once (the pack on leaving and the
+     * upload job both hang on that one decrement). Counted twice, the app looked gone while a screen was still up.
+     */
+    @Test
+    fun aStoppedScreenCountsDownOnce() {
+        val field = android.app.Application::class.java.getDeclaredField("mActivityLifecycleCallbacks").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val callbacks = (field.get(app) as ArrayList<android.app.Application.ActivityLifecycleCallbacks>)
+            .filter { it.javaClass.name.startsWith(FaNotesApplication::class.java.name) }
+        assertEquals(1, callbacks.size)
+        val screens = callbacks.single()
+        val first = android.app.Activity()
+        val second = android.app.Activity()
+        screens.onActivityStarted(first)
+        screens.onActivityStarted(second)
+        assertTrue(app.appVisible)
+        screens.onActivityStopped(first)
+        assertTrue("one screen is still up", app.appVisible)
+        screens.onActivityStopped(second)
+        assertFalse(app.appVisible)
+        idle()
+    }
+
     @Test
     fun aNoteOpensFromItsArchiveAndAnEditIsPackedWhenTheAppLeaves() {
         flag(true)
