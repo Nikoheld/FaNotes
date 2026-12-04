@@ -24,10 +24,18 @@ globalThis.window = Object.assign(Object.create(null), {
   location: { origin: 'http://127.0.0.1' },
 })
 const nodeFetch = globalThis.fetch
-globalThis.fetch = (input, init = {}) => {
+globalThis.fetch = async (input, init = {}) => {
   const headers = new Headers(init.headers)
   if (!headers.has('accept-language')) headers.set('Accept-Language', 'de-CH,de;q=0.9')
-  return nodeFetch(input, { ...init, headers })
+  const response = await nodeFetch(input, { ...init, headers })
+  // This server offers no chunked upload (an older one, or none advertised): /limits without `chunkedUpload`, so
+  // every file has to fit one request (docs/FANOTE_FORMAT.md 8.6).
+  if ((init.method ?? 'GET') === 'GET' && /\/limits$/u.test(String(input)) && response.ok) {
+    const body = await response.json()
+    delete body.chunkedUpload
+    return new Response(JSON.stringify(body), { status: response.status, headers: { 'content-type': 'application/json' } })
+  }
+  return response
 }
 
 const scratch = mkdtempSync(join(tmpdir(), 'fanotes-sync-notes-'))
@@ -216,7 +224,10 @@ try {
   expectNone('a refused file does not starve the files after it', missing(present, later))
   const failed = new Map(A.getState().failed.map((item) => [item.path, item.reason]))
   expectTrue('the refused file is listed with the server reason', /lehnt diese Datei ab/u.test(failed.get('Aaa Kaputt.md') ?? ''))
-  expectTrue('a file above 100 MB is listed with the limit', /100 MB/u.test(failed.get('Docs/Riesig.pdf') ?? ''))
+  // One request carries ~90 MiB (the proxy in front of the server) and this server offers no chunked upload: a
+  // 101 MiB file is listed with the limit that applies, never sent (docs/FANOTE_FORMAT.md 8.6).
+  expectTrue('a file above one request is listed with the limit', /^Größer als 90 MB/u.test(failed.get('Docs/Riesig.pdf') ?? ''))
+  expectNone('and never sent', present.has('Docs/Riesig.pdf') ? ['Docs/Riesig.pdf'] : [])
   if (unreadable) expectTrue('an unreadable file is listed', failed.has(unreadable))
   expectTrue('the failure count is exposed for the status line', A.getState().failed.length >= 2)
   globalThis.fetch = realFetch

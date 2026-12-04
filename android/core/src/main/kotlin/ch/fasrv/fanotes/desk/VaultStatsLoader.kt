@@ -154,7 +154,7 @@ class VaultStatsLoader(
         latest = snapshot()
 
         val notes = scan.files.filter { it.base == StatBase.NOTE || it.base == StatBase.PDF }
-            .filter { it.path != HOMEWORK_NOTE_PATH }
+            .filter { !ch.fasrv.fanotes.vault.isManagedNotePath(it.path, HOMEWORK_NOTE_PATH) }
         seen.notePaths = notes.mapTo(HashSet()) { it.path }
         val finished = AtomicInteger()
         pool(notes) { file ->
@@ -294,7 +294,11 @@ class VaultStatsLoader(
     }
 
     private fun readHomework(): List<HomeworkTask>? = try {
-        val bytes = readSmall(HOMEWORK_NOTE_PATH, maxNoteBytes)
+        val bytes = if (io.exists(ch.fasrv.fanotes.vault.fanoteTwinOf(HOMEWORK_NOTE_PATH))) {
+            ch.fasrv.fanotes.vault.readManagedNote(io, HOMEWORK_NOTE_PATH)
+        } else {
+            readSmall(HOMEWORK_NOTE_PATH, maxNoteBytes)
+        }
         if (bytes == null) null else when (val loaded = loadHomeworkMarkdown(bytes.decodeToString())) {
             is NoteMarkdownLoad.Ready -> loaded.document.tasks
             NoteMarkdownLoad.Unreadable -> null
@@ -341,6 +345,16 @@ class VaultStatsLoader(
                 if (entry.path in consumed) continue
                 val ext = extOf(entry.path)
                 if (ext == "tmp") continue
+                if (ext == "fanote") {
+                    // One file per note: its facts are read from its entries (readFacts), the PDF never.
+                    val pdfNote = ch.fasrv.fanotes.vault.fanoteKindOf(io, entry) == ch.fasrv.fanotes.fanote.FanoteKind.PDF
+                    companions[entry.path] = entry
+                    files += StatScanFile(
+                        entry.path, entry.path.substringAfterLast('/'), if (pdfNote) StatBase.PDF else StatBase.NOTE,
+                        entry.size, entry.mtimeMs, subject ?: STATS_NO_SUBJECT, color,
+                    )
+                    continue
+                }
                 files += StatScanFile(
                     entry.path, entry.path.substringAfterLast('/'),
                     if (ext in IMAGE_EXT) StatBase.IMAGE else StatBase.MEDIA,
@@ -409,6 +423,13 @@ class VaultStatsLoader(
     }
 
     private fun readFacts(entry: VaultEntry): StoredFacts? {
+        if (ch.fasrv.fanotes.vault.isFanotePath(entry.path)) {
+            // The note's own entries, read by offset: the companion first, then the prose; never document.pdf.
+            val parts = ch.fasrv.fanotes.vault.readFanoteParts(io, entry.path, maxNoteBytes.toLong()) ?: return null
+            val bytes = parts.famd ?: parts.markdown ?: return null
+            val text = bytes.decodeToString()
+            return if (parts.complete) storedFactsFromNote(text) else partialFactsFromHead(text)
+        }
         val head = io.readHead(entry, maxNoteBytes) ?: return null
         val text = head.bytes.decodeToString()
         return if (head.complete) storedFactsFromNote(text) else partialFactsFromHead(text)

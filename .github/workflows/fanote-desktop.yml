@@ -1,0 +1,79 @@
+name: fanote desktop
+
+# The desktop side of the .fanote format (docs/FANOTE_FORMAT.md): the bundled format core for the main process,
+# working copies (open/edit/pack/crash recovery/merge), the vault mount, readers, sync, conversion and file
+# association checks on synthetic temp vaults, then the app itself (Electron under Xvfb, temp profile) with the
+# format flag on. Never builds or publishes a release.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/src/lib/fanote/**'
+      - 'fanotes/electron/fanote-*.cjs'
+      - 'fanotes/electron/main.cjs'
+      - 'fanotes/electron/sync.cjs'
+      - 'fanotes/src/lib/sync/**'
+      - 'fanotes/src/lib/famd.ts'
+      - 'fanotes/scripts/cross-client-sync-driver.mjs'
+      - 'fanotes/src/lib/fanotePreview.ts'
+      - 'fanotes/src/App.tsx'
+      - 'fanotes/electron/preload.cjs'
+      - 'fanotes/electron/local-mcp-*.cjs'
+      - 'fanotes/scripts/check-fanote-*.mjs'
+      - 'fanotes/scripts/build-fanote-icon.mjs'
+      - 'fanotes/electron/protocol-handler.cjs'
+      - 'fanotes/packaging/**'
+      - 'fanotes/build/**'
+      - 'fanotes/package.json'
+      - 'fanotes/scripts/build-fanote-core.mjs'
+      - 'fanotes/scripts/fanote-electron-entry.ts'
+      - '.github/workflows/fanote-desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Bundled format core is up to date
+        run: node scripts/build-fanote-core.mjs --check
+      - name: Working copies
+        run: node --expose-gc scripts/check-fanote-sessions.mjs --big
+      - name: Conversion, backup, journal, convert back
+        run: node --expose-gc scripts/check-fanote-convert.mjs --big
+      - name: Sync engine (.fanote as one note, capability header, server limit, 426)
+        run: node scripts/check-fanote-sync.mjs
+      - name: Conversion of a synced vault (two devices, server migration steps, undo)
+        run: node scripts/check-fanote-migration.mjs
+      - name: File association and Inhalt anzeigen
+        run: node scripts/check-fanote-open.mjs
+      - name: Readers (ranged entry reads, AI/MCP vault)
+        run: node scripts/check-fanote-readers.mjs
+      - run: npm run build:spelling
+      - run: node scripts/stage-main-i18n.cjs
+      - name: Root packages the renderer imports (hershey)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - name: Renderer
+        run: npx vite build
+      - name: Xvfb and playwright-core
+        run: |
+          command -v xvfb-run || (sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 xvfb)
+          npm install --no-save --no-audit --no-fund playwright-core@1.65.0
+          test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
+      - name: The app with .fanote notes (tree, open/edit/pack, preview, search, new notes, rename, reload, quit, crash recovery)
+        run: node scripts/check-fanote-desktop-app.mjs || { echo "::warning::fanote app check failed once; retrying"; node scripts/check-fanote-desktop-app.mjs; }
+      - name: The conversion in the app (first start converts, edit packs, convert back restores)
+        run: node scripts/check-fanote-convert-app.mjs || { echo "::warning::fanote conversion app check failed once; retrying"; node scripts/check-fanote-convert-app.mjs; }

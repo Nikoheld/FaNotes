@@ -63,7 +63,7 @@ fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
   settings: {
-    autoCheckUpdates: false,
+    experimentalFanoteFormat: false, autoCheckUpdates: false,
     autoDownloadUpdates: false,
     spellcheck: false,
     ...(useDefaultEffects ? {} : { reduceMotion: true, glassEffects: false }),

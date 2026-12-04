@@ -61,6 +61,24 @@ export default defineConfig({
       },
     },
   },
+  worker: {
+    // Workers have no DOM. Vite resolves the `browser` export condition for them too, which gives packages' DOM builds
+    // (decode-named-character-reference decodes entities with `document.createElement`,
+    // and hast-util-from-html-isomorphic calls `new DOMParser`, both at load): the note export worker
+    // (src/lib/noteExport/htmlWorker.ts) would die before its first message. Use their `worker` builds instead.
+    // scripts/check-note-html-worker.mjs loads the built worker without a DOM.
+    plugins: () => [{
+      name: 'fanotes-worker-dom-free',
+      enforce: 'pre' as const,
+      resolveId(source: string) {
+        const workerBuild: Record<string, string> = {
+          'decode-named-character-reference': 'node_modules/decode-named-character-reference/index.js',
+          'hast-util-from-html-isomorphic': 'node_modules/hast-util-from-html-isomorphic/index.js',
+        }
+        return workerBuild[source] ? path.resolve(__dirname, workerBuild[source]) : null
+      },
+    }],
+  },
   build: {
     target: 'es2022',
     rollupOptions: {

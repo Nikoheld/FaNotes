@@ -81,7 +81,7 @@ for (let index = 0; index < noteCount; index += 1) {
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { autoCheckUpdates: false, autoDownloadUpdates: false, spellcheck: true },
+  settings: { experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, spellcheck: true },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 

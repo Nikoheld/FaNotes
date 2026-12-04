@@ -286,13 +286,7 @@ export const sheetAlt = (placement?: WorksheetPlacement) => (
   placement ? `fanotes-sheet x=${placement.x.toFixed(4)} w=${placement.width.toFixed(4)}` : 'fanotes-sheet'
 )
 
-export const parseSheetAlt = (alt: string | undefined): { x: number; width: number } | null => {
-  const match = /^fanotes-sheet(?: x=([0-9.]+) w=([0-9.]+))?$/u.exec(alt ?? '')
-  if (!match) return null
-  if (match[1] === undefined) return { x: 0, width: 1 }
-  const width = Math.min(1, Math.max(0.05, Number(match[2]) || 1))
-  return { x: Math.min(1 - width, Math.max(0, Number(match[1]) || 0)), width }
-}
+export { parseSheetAlt } from './sheetAlt'
 
 const WORKSHEET_MARKER_LINE = /^\s*<!--\s*fanotes-worksheet:[a-zA-Z0-9_-]{1,96}\s*-->\s*$/u
 

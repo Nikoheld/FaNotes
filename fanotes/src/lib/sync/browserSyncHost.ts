@@ -12,6 +12,7 @@
 //   meta       →  .fanotes/subject-books.json  { version: 1, books: [...] }
 import type { DrawingLibraryDocument, SyncHostApi, SyncScanEntry, WorksheetDocument } from '../../types'
 import { parseSubjectBooks, type SubjectBookRecord } from '../subjectBook'
+import { FANOTE_MIME_TYPE } from '../fanote/manifest'
 
 export type BrowserSyncVault = {
   files: Map<string, { path: string; content: string; modifiedAt: string }>
@@ -54,6 +55,7 @@ const decoder = new TextDecoder()
 const mimeForPath = (path: string) => {
   const extension = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
   return extension === 'pdf' ? 'application/pdf'
+    : extension === 'fanote' ? FANOTE_MIME_TYPE
     : extension === 'png' ? 'image/png'
       : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg'
         : extension === 'webp' ? 'image/webp'

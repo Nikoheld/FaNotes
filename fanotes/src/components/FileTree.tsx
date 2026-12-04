@@ -36,12 +36,14 @@ import {
   FileImage,
   FileType2,
   Folder,
+  FileArchive,
   FolderInput,
   SlidersHorizontal,
   FolderOpen,
   FolderPlus,
   Link2,
   MoreHorizontal,
+  PackageOpen,
   Palette,
   Pencil,
   Plus,
@@ -113,12 +115,16 @@ export type FileTreeProps = {
   onDuplicate?: (relativePath: string) => MaybePromise
   /** Opens the searchable "Verschieben nach …" dialog for these entries. */
   onMoveTo?: (relativePaths: string[]) => void
+  /** Desktop: writes the legacy files of a note stored as .fanote (`archivePath`) into a folder the user picks. */
+  onExportLegacy?: (archivePath: string) => void
   /** Copies a folder with everything in it (desktop only). */
   onDuplicateFolder?: (relativePath: string) => MaybePromise
   /** Saves every text note of this folder as Markdown files in one ZIP. */
   onExportFolder?: (relativePath: string) => MaybePromise
   onCopyWikiLink?: (relativePath: string) => MaybePromise
   onCopyPath?: (relativePath: string) => MaybePromise
+  /** Desktop only: extracts a read-only copy of a .fanote note (entries with `archivePath`) and opens the folder. */
+  onShowContents?: (relativePath: string) => MaybePromise
   /** Upload this note, or every note in this folder, as a frozen copy, a live link, or an editable share. */
   onShare?: (relativePath: string, mode: 'copy' | 'live' | 'edit') => MaybePromise
   /** Share this note or folder end-to-end encrypted with a FaNotes username (desktop). */
@@ -319,9 +325,11 @@ export const FileTree = memo(function FileTree({
   onOfficeShowPdf,
   onDuplicate,
   onMoveTo,
+  onExportLegacy,
   onDuplicateFolder,
   onCopyWikiLink,
   onCopyPath,
+  onShowContents,
   onExportFolder,
   onShare,
   onShareWithUser,
@@ -1539,7 +1547,21 @@ export const FileTree = memo(function FileTree({
               Verschieben nach …
             </button>
           )}
-          {(onDuplicate || onDuplicateFolder || onCopyWikiLink || onCopyPath) && (
+          {onExportLegacy && contextMenu.entry.kind === 'file' && contextMenu.entry.archivePath && (
+            <button
+              onClick={() => {
+                const archivePath = contextMenu.entry.archivePath
+                setContextMenu(null)
+                if (archivePath) onExportLegacy(archivePath)
+              }}
+              role="menuitem"
+              type="button"
+            >
+              <FileArchive aria-hidden="true" size={15} />
+              Im alten Format exportieren
+            </button>
+          )}
+          {(onDuplicate || onDuplicateFolder || onCopyWikiLink || onCopyPath || onShowContents) && (
             <>
               <span className="file-tree__menu-label">Kopieren</span>
               {contextMenu.entry.kind === 'file' && onDuplicate && !isPdfEntry(contextMenu.entry) && !officeKindOf(contextMenu.entry) && !isStoryEntry(contextMenu.entry) && (
@@ -1610,6 +1632,20 @@ export const FileTree = memo(function FileTree({
                 >
                   <Copy aria-hidden="true" size={15} />
                   Pfad kopieren
+                </button>
+              )}
+              {contextMenu.entry.kind === 'file' && contextMenu.entry.archivePath && onShowContents && (
+                <button
+                  onClick={() => {
+                    const path = contextMenu.entry.relativePath
+                    setContextMenu(null)
+                    void Promise.resolve(onShowContents(path))
+                  }}
+                  role="menuitem"
+                  type="button"
+                >
+                  <PackageOpen aria-hidden="true" size={15} />
+                  Inhalt anzeigen
                 </button>
               )}
               <span className="file-tree__menu-separator" role="separator" />

@@ -30,6 +30,8 @@ on:
       - 'fanotes/electron/famd*'
       - 'fanotes/electron/noteTextFieldMerge.mjs'
       - 'fanotes/scripts/check-open-lag-positions.mjs'
+      - 'fanotes/electron/fanote-*.cjs'
+      - 'fanotes/scripts/lib/fanote-fixture.mjs'
       - '.github/workflows/open-lag-positions.yml'
   workflow_dispatch:
 
@@ -69,3 +71,9 @@ jobs:
         run: npm run check:open-lag-positions
         env:
           OPEN_LAG_ROUNDS: '2'
+      # The same notes as .fanote archives: positions are read from the archives (and their working copies).
+      - name: Opening notes under lag moves nothing (archive vault)
+        run: npm run check:open-lag-positions
+        env:
+          OPEN_LAG_ROUNDS: '2'
+          FANOTES_E2E_ARCHIVES: '1'

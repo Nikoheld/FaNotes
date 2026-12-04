@@ -150,6 +150,16 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
             item(key = "version") { Text(t(R.string.version_line, BuildConfig.VERSION_NAME), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 28.dp)) }
         }
         Page.Connections -> ScreenList {
+            item(key = "fanote-format") {
+                val rollout by model.graph.fanoteRolloutStatus.collectAsStateWithLifecycle()
+                var fanoteOn by remember { mutableStateOf(model.graph.fanoteEnabled()) }
+                Group {
+                    ToggleRow(t(R.string.fanote_format), fanoteRolloutText(rollout) ?: t(R.string.fanote_format_body), fanoteOn) {
+                        fanoteOn = it
+                        model.graph.setFanoteEnabled(it)
+                    }
+                }
+            }
             if (model.notesAccount) {
                 item(key = "fanotes-head") { SectionLabel(t(R.string.fanotes_account)) }
                 item(key = "fanotes") {
@@ -158,6 +168,8 @@ fun SettingsScreen(model: CompanionModel, page: Page) {
                             Text(sync.account?.email ?: t(R.string.work_on_this_device), style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val shownStatus = shownSyncStatus(sync.status, rememberDebouncedFlag(model.syncOffline.confirmedOffline(LocalOnline.current)))
                             StatusLine(syncDescription(shownStatus), when (shownStatus) { SyncStatus.ERROR -> StateTone.Error; SyncStatus.OFFLINE -> StateTone.Offline; SyncStatus.IDLE -> StateTone.Accent; else -> StateTone.Neutral }, Modifier.padding(top = 6.dp))
+                            // `.fanote` notes held back until the account uses the new format (or their upload went through).
+                            if (sync.heldNotes > 0) Text(tp(R.plurals.notes_waiting_for_new_format, sync.heldNotes, sync.heldNotes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
                             Text(t(R.string.your_notes_stay_available_offline_a_connected_ac), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 14.dp))
                             if (sync.account == null) PrimaryButton(t(R.string.connect_an_account), { model.navigate(Page.Auth) }, Modifier.fillMaxWidth())
                             else {
@@ -1066,4 +1078,15 @@ private fun WebOfferDialog(model: CompanionModel, offer: ch.fasrv.fanotes.schuln
         },
         dismissButton = if (left > 0) null else ({ TextButton(onClick = { model.dismissWebOffer() }) { Text(t(R.string.web_offer_close)) } }),
     )
+}
+
+/** What the `.fanote` conversion did last, for the switch's subtitle; null before it ran. */
+private fun fanoteRolloutText(status: ch.fasrv.fanotes.sync.FanoteRolloutStatus?): String? = when (status) {
+    null -> null
+    ch.fasrv.fanotes.sync.FanoteRolloutStatus.FlagOff -> t(R.string.fanote_format_off)
+    is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Waiting -> if (status.state == "converted") t(R.string.fanote_format_done) else t(R.string.fanote_format_waiting)
+    is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Blocked -> t(R.string.fanote_format_blocked, status.devices.joinToString(", ") { it.name.ifBlank { it.platform } })
+    is ch.fasrv.fanotes.sync.FanoteRolloutStatus.OtherLeader -> t(R.string.fanote_format_other)
+    is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Ran -> if (status.report.failed.isEmpty()) t(R.string.fanote_format_done) else t(R.string.fanote_format_failed, status.report.failed.size)
+    is ch.fasrv.fanotes.sync.FanoteRolloutStatus.Stopped -> t(R.string.fanote_format_stopped)
 }

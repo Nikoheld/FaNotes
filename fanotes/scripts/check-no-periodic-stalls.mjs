@@ -9,6 +9,10 @@
 //   node scripts/check-no-periodic-stalls.mjs      (skips without xvfb, dist/, playwright)
 //   FANOTES_STALLS_REPORT=1                        print every long task and the heap table
 //   FANOTES_STALLS_IDLE_S / FANOTES_STALLS_USE_S   phase lengths in seconds (default 40 / 100)
+//   FANOTES_STALLS_FANOTE=1                        .fanote on: the legacy vault converts at start (release review,
+//                                                  beta.5: a 33 s stall). While it converts: idle with a note open
+//                                                  (IDLE_MAX_MS), then the use loop (USE_MAX_MS) until every note is
+//                                                  an archive; then the phases above run on the archive vault.
 // Needs `vite build` (dist/), xvfb-run and playwright-core (PLAYWRIGHT_CORE).
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -31,6 +35,9 @@ try { playwright = await import(process.env.PLAYWRIGHT_CORE || 'playwright-core'
 const chromium = playwright.chromium ?? playwright.default.chromium
 
 const report = process.env.FANOTES_STALLS_REPORT === '1'
+const FANOTE = process.env.FANOTES_STALLS_FANOTE === '1'
+const CONVERT_IDLE_S = Number(process.env.FANOTES_STALLS_CONVERT_IDLE_S || 20)
+const CONVERT_MAX_S = Number(process.env.FANOTES_STALLS_CONVERT_MAX_S || 360)
 const IDLE_S = Number(process.env.FANOTES_STALLS_IDLE_S || 40)
 const USE_S = Number(process.env.FANOTES_STALLS_USE_S || 100)
 // Generous: CI runners are slow and noisy. The owner saw ~2 s stalls; anything in this range is a regression.
@@ -56,7 +63,7 @@ buildVault(vault, { notes: 300 })
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: true, diagnosticsCrashes: true, diagnosticsLogs: true, diagnosticsPerf: true, diagnosticsUsage: true, diagnosticsSettingsVersion: 1, diagnosticsNoticeSeen: true },
+  settings: { uiLanguage: 'de', experimentalFanoteFormat: FANOTE, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: true, diagnosticsCrashes: true, diagnosticsLogs: true, diagnosticsPerf: true, diagnosticsUsage: true, diagnosticsSettingsVersion: 1, diagnosticsNoticeSeen: true },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 
@@ -72,7 +79,7 @@ child.stderr.on('data', (chunk) => { output += chunk })
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const cleanup = () => { try { process.kill(-child.pid, 'SIGKILL') } catch { /* gone */ } fs.rmSync(temporary, { recursive: true, force: true }) }
 const fail = (message) => { console.error(`${message}\nelectron output (tail):\n${output.slice(-1200)}`); cleanup(); process.exit(1) }
-const watchdog = setTimeout(() => fail('watchdog: check did not finish in time'), (IDLE_S + USE_S) * 1000 + 4 * 60_000)
+const watchdog = setTimeout(() => fail('watchdog: check did not finish in time'), (IDLE_S + USE_S + (FANOTE ? CONVERT_MAX_S : 0)) * 1000 + 4 * 60_000)
 
 let browser = null
 for (let attempt = 0; attempt < 90 && !browser; attempt += 1) {
@@ -115,6 +122,68 @@ const inkNotes = names.filter((text) => /^Hand \d/.test(text))
 assert.ok(notes.length > 50 && inkNotes.length > 3, 'synthetic vault did not show up in the file tree')
 await sleep(6000) // startup work (tree scan, index kick-off) is not part of the measurement
 
+/** Notes typed into (the conversion defers a note edited in the last 15 s to a later run). */
+// Notes the use loop wrote to (typed into or drew on). The converter leaves a note alone for a while after a write,
+// so one of these may still be legacy when the conversion pass ends; it is converted at the next pass.
+const editedNotes = new Set()
+const useStep = async (cycle) => {
+  try {
+    const kind = cycle % 3
+    if (kind === 0) {
+      editedNotes.add(notes[(cycle * 7) % notes.length])
+      await tree(notes[(cycle * 7) % notes.length]).click({ timeout: 4000 })
+      await sleep(500)
+      await page.keyboard.type('hello world the quick brown fox ', { delay: 20 })
+      await page.mouse.wheel(0, 600)
+      await sleep(400)
+    } else {
+      const drawnOn = kind === 1 ? 'Schwer 3000' : inkNotes[cycle % inkNotes.length]
+      editedNotes.add(drawnOn)
+      await tree(drawnOn).click({ timeout: 4000 })
+      await sleep(1500)
+      const box = await page.locator('canvas').first().boundingBox().catch(() => null)
+      if (box) {
+        await page.mouse.move(box.x + 100, box.y + 100)
+        await page.mouse.down()
+        for (let step = 0; step < 30; step += 1) await page.mouse.move(box.x + 100 + step * 8, box.y + 100 + Math.sin(step / 3) * 30)
+        await page.mouse.up()
+      }
+      await sleep(600)
+    }
+    await closeTab()
+  } catch (error) { if (report) console.log(`step ${cycle}: ${String(error.message).split('\n')[0]}`) }
+}
+
+// --- .fanote: the conversion at start (FANOTES_STALLS_FANOTE=1) ----------------
+const legacyFiles = () => fs.readdirSync(vault, { recursive: true }).map(String).filter((file) => !file.split(path.sep).some((part) => part.startsWith('.')) && /\.(?:md|famd)$/u.test(file))
+const legacyLeft = () => legacyFiles().length
+const archives = () => fs.readdirSync(vault, { recursive: true }).map(String).filter((file) => file.endsWith('.fanote')).length
+let conversion = null
+if (FANOTE) {
+  const legacyBefore = legacyLeft()
+  const convertStarted = Date.now()
+  await tree(notes[1]).click({ timeout: 8000 })
+  await sleep(1000)
+  await phase('convert-idle')
+  await sleep(CONVERT_IDLE_S * 1000)
+  await phase('convert-use')
+  let convertCycle = 0
+  let last = { left: legacyLeft(), at: Date.now() }
+  while (Date.now() - convertStarted < CONVERT_MAX_S * 1000) {
+    const left = legacyLeft()
+    if (left !== last.left) last = { left, at: Date.now() }
+    if (left === 0 || (archives() > 0 && Date.now() - last.at > 30_000)) break
+    await useStep(convertCycle)
+    convertCycle += 1
+  }
+  // Typed into while it converted: those may still wait for the next run (deferred as busy); nothing else may.
+  const editedWhileConverting = new Set(editedNotes)
+  const untouchedLeft = legacyFiles().filter((file) => !editedWhileConverting.has(path.basename(file).replace(/\.(?:md|famd)$/u, '')))
+  conversion = { legacyBefore, legacyLeft: legacyLeft(), untouchedLeft, archives: archives(), seconds: Math.round((Date.now() - convertStarted) / 1000), useCycles: convertCycle }
+  await phase('converted')
+  await sleep(4000)
+}
+
 // --- idle with a note open ---------------------------------------------------
 await tree(notes[3]).click({ timeout: 8000 })
 await sleep(2500)
@@ -131,28 +200,7 @@ const started = Date.now()
 const warmCycles = 6
 while (Date.now() - started < USE_S * 1000 || cycle < warmCycles + 6) {
   if (Date.now() - started > (USE_S + 120) * 1000) break
-  try {
-    const kind = cycle % 3
-    if (kind === 0) {
-      await tree(notes[(cycle * 7) % notes.length]).click({ timeout: 4000 })
-      await sleep(500)
-      await page.keyboard.type('hello world the quick brown fox ', { delay: 20 })
-      await page.mouse.wheel(0, 600)
-      await sleep(400)
-    } else {
-      await tree(kind === 1 ? 'Schwer 3000' : inkNotes[cycle % inkNotes.length]).click({ timeout: 4000 })
-      await sleep(1500)
-      const box = await page.locator('canvas').first().boundingBox().catch(() => null)
-      if (box) {
-        await page.mouse.move(box.x + 100, box.y + 100)
-        await page.mouse.down()
-        for (let step = 0; step < 30; step += 1) await page.mouse.move(box.x + 100 + step * 8, box.y + 100 + Math.sin(step / 3) * 30)
-        await page.mouse.up()
-      }
-      await sleep(600)
-    }
-    await closeTab()
-  } catch (error) { if (report) console.log(`step ${cycle}: ${String(error.message).split('\n')[0]}`) }
+  await useStep(cycle)
   cycle += 1
   if (cycle === warmCycles) await sample()
 }
@@ -175,7 +223,10 @@ const idle = stalls.filter((entry) => entry.phase === 'idle')
 const use = stalls.filter((entry) => entry.phase === 'use')
 const worst = (list) => Math.max(0, ...list.map((entry) => entry.ms))
 const minutes = (IDLE_S + USE_S) / 60
+const convertIdle = stalls.filter((entry) => entry.phase === 'convert-idle')
+const convertUse = stalls.filter((entry) => entry.phase === 'convert-use')
 console.log(JSON.stringify({
+  ...(conversion ? { conversion, convertIdleWorstMs: worst(convertIdle), convertIdleLongTasks: convertIdle.length, convertUseWorstMs: worst(convertUse), convertUseLongTasks: convertUse.length } : {}),
   cycles: cycle,
   idleSeconds: IDLE_S,
   idleLongTasks: idle.length,
@@ -190,6 +241,11 @@ console.log(JSON.stringify({
 }))
 if (report) for (const entry of stalls.filter((candidate) => candidate.ms > 100)) console.log(`${entry.phase} +${Math.round(entry.at / 1000)} s  ${entry.ms} ms`)
 clearTimeout(watchdog)
+if (conversion) {
+  assert.ok(conversion.archives >= 300 && conversion.untouchedLeft.length === 0, `the conversion did not finish: ${JSON.stringify(conversion)}`)
+  assert.ok(worst(convertIdle) <= IDLE_MAX_MS, `a main-thread task of ${worst(convertIdle)} ms while the vault converted (idle, limit ${IDLE_MAX_MS} ms): ${JSON.stringify(convertIdle.filter((entry) => entry.ms > IDLE_MAX_MS))}`)
+  assert.ok(worst(convertUse) <= USE_MAX_MS, `a main-thread task of ${worst(convertUse)} ms while using the app during the conversion (limit ${USE_MAX_MS} ms)`)
+}
 assert.ok(worst(idle) <= IDLE_MAX_MS, `a main-thread task of ${worst(idle)} ms while idle (limit ${IDLE_MAX_MS} ms): ${JSON.stringify(idle.filter((entry) => entry.ms > IDLE_MAX_MS))}`)
 assert.ok(worst(use) <= USE_MAX_MS, `a main-thread task of ${worst(use)} ms while using the app (limit ${USE_MAX_MS} ms)`)
 assert.ok(cycle > warmCycles + 3, `only ${cycle} use cycles ran`)

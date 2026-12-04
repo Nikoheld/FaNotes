@@ -120,6 +120,8 @@ import { addonIndexCache } from './lib/addons/indexCache'
 import { parseAddonSource } from './lib/addons/registry'
 import { addonRuntime, AddonUpdateHeldError } from './lib/addons/runtime'
 import { syncEngine } from './lib/sync/engine'
+import { exportNoteLegacy, fanoteMigration } from './lib/fanote/migrationClient'
+import { syncPathOfEntry } from './lib/sync/archivePaths'
 import { userShares } from './lib/sync/userShares'
 import { SHARED_INBOX_FOLDER } from './lib/sync/sharedInbox'
 import { SharedWithMePanel } from './components/SharedWithMePanel'
@@ -369,6 +371,7 @@ import { applyNoteTags, filterTreeByTag, isSystemNote, parseNoteTags, tagFromSea
 import { applyRendererResourceLimits } from './lib/resourceLimits'
 import { useModalFocus } from './lib/useModalFocus'
 import { useMenuKeyboard } from './lib/useMenuKeyboard'
+import { useArchiveReadOnly } from './lib/useArchiveReadOnly'
 import { getUiLanguage, getUiLocale, setUiLanguage, translateUiText, uiText } from './i18n'
 import { snowLayerActive } from './lib/snowTheme'
 import { SnowLayer } from './components/SnowLayer'
@@ -1095,6 +1098,19 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [accountStats])
   const syncApi = window.fanotes?.sync ?? null
+  // .fanote conversion (docs/FANOTE_FORMAT.md 11): starts when the flag is on, after sign-in changes and sync settles.
+  const fanoteFormatOn = settings.experimentalFanoteFormat === true || window.fanotes?.fanoteFormatForced === true
+  // The saved settings are in once the bootstrap arrived; before, `settings` are the defaults (review 2, H3).
+  const settingsLoaded = bootstrap !== null
+  useEffect(() => {
+    if (!settingsLoaded) return
+    // Shared notes stay in the legacy format (docs/FANOTE_FORMAT.md 9): the conversion skips every shared root.
+    fanoteMigration.attach(window.fanotes?.fanoteConvert, syncEngine, fanoteFormatOn, { sharedRoots: () => userShares.sharedRoots() })
+    void fanoteMigration.maybeStart()
+  }, [settingsLoaded, fanoteFormatOn, syncAccountId, syncState.vaultSync, syncState.status === 'signed-out', syncState.status === 'unavailable'])
+  // Whether new notes may be archives follows the account's state (another device converts or converts back): asked
+  // again after sync cycles, at most once a minute.
+  useEffect(() => { void fanoteMigration.updateNotePolicy() }, [syncState.lastSyncAt])
   useEffect(() => {
     let cancelled = false
     setWorkRequestsAllowed(false)
@@ -1653,7 +1669,7 @@ export default function App({ startupBootstrap }: AppProps) {
   /** The open note's file was deleted or edited outside FaNotes; it is read-only until the user decides. */
   const activeHeld = Boolean(activePath && tabHolds[activePath])
   // A paused tab (file deleted or changed outside) is not saved, whatever the last write said.
-  const shownSaveState: SaveState = activeHeld ? 'error' : saveState
+  const shownSaveState: SaveState = activeHeld && tabHolds[activePath ?? '']?.kind !== 'archive' ? 'error' : saveState
   const counts = useMemo(() => countEntries(tree), [tree])
   // A sidebar search of exactly `#tag` filters the tree to the notes with that tag (no chip strip in the sidebar).
   // It only acts as a filter when it names a tag the vault knows; a half-typed tag stays a normal search.
@@ -3424,7 +3440,7 @@ export default function App({ startupBootstrap }: AppProps) {
   }, [flushDocumentLayers, prepareDocumentOpen, saveContent, tabHoldsRef])
 
   /** True while this device holds unsaved work for a path – the sync engine then leaves that file alone until the next cycle. */
-  const isSyncPathBusy = useCallback((path: string) => {
+  const isLogicalSyncPathBusy = useCallback((path: string) => {
     // The open story's files: the writing mode holds them in memory and saves from there.
     // Its other files wait until it is closed (the sync then merges them paragraph by paragraph).
     // Its scenes and manifest may be written while nothing is unsaved there; the editor then merges them live.
@@ -3440,6 +3456,17 @@ export default function App({ startupBootstrap }: AppProps) {
     if (path.endsWith('.famd') && activePathRef.current === notePath && (drawingOpenRef.current || drawingDirtyRef.current)) return true
     return false
   }, [tabHoldsRef])
+
+  const isSyncPathBusy = useCallback((path: string): boolean => {
+    // A .fanote archive is busy when the note it holds is (its logical paths, docs/FANOTE_FORMAT.md 2.7). An edit
+    // that is already in its working copy is merged entry by entry when the archive is packed.
+    if (/\.fanote$/iu.test(path)) {
+      const stem = path.slice(0, -'.fanote'.length)
+      if (writingPathRef.current === `${stem}.story`) return true
+      return ['.md', '.markdown', '.famd', '.pdf'].some((extension) => isLogicalSyncPathBusy(`${stem}${extension}`))
+    }
+    return isLogicalSyncPathBusy(path)
+  }, [isLogicalSyncPathBusy])
 
   /**
    * A file changed under an open tab (another device through the sync, another
@@ -3582,6 +3609,7 @@ export default function App({ startupBootstrap }: AppProps) {
       includeHistory: () => settingsRef.current.syncNoteHistory === true,
       includeAttachments: () => settingsRef.current.syncAttachments !== false,
       isPathBusy: (path) => syncDepsRef.current.isSyncPathBusy(path),
+      appVersion: () => APP_VERSION,
       // Desktop: keep the last synced version of each note so edits on two devices merge instead of clashing.
       mergeBases: window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview',
       onApplied: (change) => { void syncDepsRef.current.applyRemoteChanges(change) },
@@ -5132,8 +5160,10 @@ export default function App({ startupBootstrap }: AppProps) {
       }
     }
     vaultStructureRevisionRef.current += 1
+    // A note stored as .fanote is tracked by sync under its archive path, not under the logical `path`.
+    const syncPath = syncPathOfEntry(treeRef.current, path)
     const nextPath = await window.fanotes.renameEntry(path, nextName)
-    if (nextPath && nextPath !== path) syncEngine.markDeleted(path)
+    if (nextPath && nextPath !== path) syncEngine.markDeleted(syncPath)
     if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
     if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
     if (session !== vaultSessionGenerationRef.current) return
@@ -5219,6 +5249,7 @@ export default function App({ startupBootstrap }: AppProps) {
     return moved
   }, [moveTabState, remapNotePaperPaths, remapPageStats, remapWorkspacePaths])
 
+  useArchiveReadOnly(window.fanotes?.platform === 'web', tree, useMemo(() => tabs.map((tab) => tab.path), [tabs]), tabHolds, tabHoldsRef, setTabHold)
   const externalTabs = useExternalTabChanges({
     holdsRef: tabHoldsRef,
     setHold: setTabHold,
@@ -5260,8 +5291,9 @@ export default function App({ startupBootstrap }: AppProps) {
     }
     vaultStructureRevisionRef.current += 1
     try {
+      const syncPath = syncPathOfEntry(treeRef.current, path)
       const nextPath = await window.fanotes.moveEntry(path, destFolder)
-      if (nextPath !== path) syncEngine.markDeleted(path)
+      if (nextPath !== path) syncEngine.markDeleted(syncPath)
       if (nextPath && nextPath !== path) accountStatsRef.current?.move(path, nextPath)
       if (nextPath && nextPath !== path) void publicShareLive.renamed(path, nextPath)
       if (session !== vaultSessionGenerationRef.current) return
@@ -5398,13 +5430,14 @@ export default function App({ startupBootstrap }: AppProps) {
       // A trashed note stops following its share (a new note at the same path must not join it); undo restores it.
       const shareBindings = await publicShareLive.unbindUnder(path).catch(() => [])
       let undoToken: Awaited<ReturnType<typeof window.fanotes.trashEntry>>
+      const syncPath = syncPathOfEntry(treeRef.current, path)
       try {
         undoToken = await window.fanotes.trashEntry(path)
       } catch (error) {
         if (shareBindings.length && session === vaultSessionGenerationRef.current) void publicShareLive.restoreBindings(shareBindings)
         throw error
       }
-      syncEngine.markDeleted(path)
+      syncEngine.markDeleted(syncPath)
       if (session !== vaultSessionGenerationRef.current) return
       remapNotePaperPaths(path, null)
       vaultStructureRevisionRef.current += 1
@@ -7445,47 +7478,53 @@ export default function App({ startupBootstrap }: AppProps) {
     setExportDialog({ kind, title: current.title, path: pdfPath ?? '' })
   }, [readExportNote, toast])
 
+  /** The export file of a note (the export dialog, and preview.pdf of .fanote notes). */
+  const buildNoteExportFile = useCallback(async (options: NoteExportOptions, signal: AbortSignal, notePath: string, kind: NoteExportKind) => {
+    const current = readExportNote(notePath)
+    if (!current) throw new Error('Öffne eine Notiz im Editor, um sie zu exportieren.')
+    const stillActive = notePath === activePathRef.current
+    if (kind !== 'text' && !stillActive) throw new Error('Die Notiz ist nicht mehr geöffnet. Öffne sie und exportiere erneut.')
+    let file: { filename: string; blob: Blob }
+    let message = 'Export gespeichert.'
+    if (kind === 'text') {
+      // Loaded on first use: Markdown, KaTeX, OOXML and JSZip stay off the startup path.
+      const { exportTextNote, createVaultImageResolver } = await import('./lib/noteExport')
+      const sheetItems = stillActive && (options.format === 'pdf' || options.format === 'docx') ? await collectWorksheetExports() : []
+      let markdown = current.note
+      let resolveImage = createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath))
+      if (sheetItems.length) {
+        const { placeWorksheetPagesInMarkdown, withWorksheetImages } = await import('./lib/noteExport/worksheetExport')
+        const { paperZoom } = await import('./lib/noteExport/sheetCapture')
+        const paper = document.querySelector<HTMLElement>('.unified-paper')
+        const zoom = paper ? paperZoom(paper) : 1
+        markdown = placeWorksheetPagesInMarkdown(markdown, sheetItems, (item) => {
+          const frame = document.querySelector<HTMLElement>(`[data-worksheet-id="${CSS.escape(item.id)}"] .sheet-image`)
+          return frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null
+        })
+        resolveImage = withWorksheetImages(sheetItems, resolveImage)
+      }
+      file = await exportTextNote({
+        markdown,
+        title: current.title,
+        signal,
+        resolveImage,
+      }, options)
+      message = options.format === 'pdf' ? 'PDF gespeichert.' : options.format === 'docx' ? 'Word-Dokument gespeichert.' : options.format === 'latex' ? 'LaTeX-Code exportiert.' : 'Markdown exportiert.'
+    } else {
+      const result = await exportNonTextNote(kind, options.format === 'docx' ? 'docx' : 'pdf', options, current, notePath)
+      if (!result) throw new Error('Der Export ist fehlgeschlagen.')
+      file = result
+      message = result.message
+    }
+    return { file, message }
+  }, [collectWorksheetExports, exportNonTextNote, readExportNote])
+
   const runNoteExport = useCallback(async (options: NoteExportOptions, signal: AbortSignal) => {
     // The note the dialog was opened for, not whichever note is active now.
     const notePath = exportDialog?.path ?? activePathRef.current ?? ''
-    const current = readExportNote(notePath)
-    if (!current) throw new Error('Öffne eine Notiz im Editor, um sie zu exportieren.')
     const kind = exportDialog?.kind ?? 'text'
-    const stillActive = notePath === activePathRef.current
-    if (kind !== 'text' && !stillActive) throw new Error('Die Notiz ist nicht mehr geöffnet. Öffne sie und exportiere erneut.')
     try {
-      let file: { filename: string; blob: Blob }
-      let message = 'Export gespeichert.'
-      if (kind === 'text') {
-        // Loaded on first use: Markdown, KaTeX, OOXML and JSZip stay off the startup path.
-        const { exportTextNote, createVaultImageResolver } = await import('./lib/noteExport')
-        const sheetItems = stillActive && (options.format === 'pdf' || options.format === 'docx') ? await collectWorksheetExports() : []
-        let markdown = current.note
-        let resolveImage = createVaultImageResolver(notePath, (relativePath) => window.fanotes.readAssetBytes(relativePath))
-        if (sheetItems.length) {
-          const { placeWorksheetPagesInMarkdown, withWorksheetImages } = await import('./lib/noteExport/worksheetExport')
-          const { paperZoom } = await import('./lib/noteExport/sheetCapture')
-          const paper = document.querySelector<HTMLElement>('.unified-paper')
-          const zoom = paper ? paperZoom(paper) : 1
-          markdown = placeWorksheetPagesInMarkdown(markdown, sheetItems, (item) => {
-            const frame = document.querySelector<HTMLElement>(`[data-worksheet-id="${CSS.escape(item.id)}"] .sheet-image`)
-            return frame ? editorRef.current?.lineAtClientY(frame.getBoundingClientRect().top, zoom) ?? null : null
-          })
-          resolveImage = withWorksheetImages(sheetItems, resolveImage)
-        }
-        file = await exportTextNote({
-          markdown,
-          title: current.title,
-          signal,
-          resolveImage,
-        }, options)
-        message = options.format === 'pdf' ? 'PDF gespeichert.' : options.format === 'docx' ? 'Word-Dokument gespeichert.' : options.format === 'latex' ? 'LaTeX-Code exportiert.' : 'Markdown exportiert.'
-      } else {
-        const result = await exportNonTextNote(kind, options.format === 'docx' ? 'docx' : 'pdf', options, current, notePath)
-        if (!result) throw new Error('Der Export ist fehlgeschlagen.')
-        file = result
-        message = result.message
-      }
+      const { file, message } = await buildNoteExportFile(options, signal, notePath, kind)
       if (signal.aborted) throw new DOMException('Der Export wurde abgebrochen.', 'AbortError')
       saveExportFile(file.filename, file.blob)
       toast(message, kind === 'pdf' ? 'info' : 'success')
@@ -7494,7 +7533,33 @@ export default function App({ startupBootstrap }: AppProps) {
       if (signal.aborted) throw new DOMException('Der Export wurde abgebrochen.', 'AbortError')
       throw error
     }
-  }, [collectWorksheetExports, exportDialog?.kind, exportDialog?.path, exportNonTextNote, readExportNote, toast])
+  }, [buildNoteExportFile, exportDialog?.kind, exportDialog?.path, toast])
+
+  // .fanote notes: packed archives wake sync, and preview.pdf is rendered with the export code (docs/FANOTE_FORMAT.md 6).
+  useEffect(() => window.fanotes?.onFanoteArchiveWritten?.(() => syncEngine.notifyLocalChange()), [])
+  useEffect(() => {
+    if (!window.fanotes?.onFanotePreviewRequest) return undefined
+    let dispose: (() => void) | null = null
+    let cancelled = false
+    void import('./lib/fanotePreview').then(({ installFanotePreviewRenderer }) => {
+      if (cancelled) return
+      dispose = installFanotePreviewRenderer({
+        activePath: () => activePathRef.current ?? null,
+        renderActive: async (notePath) => {
+          const current = readExportNote(notePath)
+          if (!current) return null
+          const kind: NoteExportKind = isPdfNotePath(notePath) ? 'pdf' : noteInkId(current.note) ? 'ink' : 'text'
+          const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./lib/noteExport/types')
+          const { file } = await buildNoteExportFile({ ...DEFAULT_NOTE_EXPORT_OPTIONS, format: 'pdf' }, new AbortController().signal, notePath, kind)
+          return new Uint8Array(await file.blob.arrayBuffer())
+        },
+      })
+    })
+    return () => {
+      cancelled = true
+      dispose?.()
+    }
+  }, [buildNoteExportFile, readExportNote])
 
   /**
    * Folder context menu: every note below the folder in one ZIP. Text notes are Markdown files (with the pictures they
@@ -8880,10 +8945,12 @@ export default function App({ startupBootstrap }: AppProps) {
                 onOfficeShowPdf={window.fanotes.importOfficeDocument ? (path) => void showOfficePdf(path) : undefined}
                 onDuplicate={(path) => void duplicateNote(path)}
                 onMoveTo={openMoveTo}
+                onExportLegacy={window.fanotes.fanoteConvert ? (archivePath) => void exportNoteLegacy(archivePath).then((result) => { if (result.message) toast(result.message, 'error'); else if (!result.canceled) toast(`Alte Dateien exportiert: ${result.directory}`, 'success') }) : undefined}
                 onDuplicateFolder={window.fanotes.duplicateFolder ? (path) => void duplicateFolder(path) : undefined}
                 onExportFolder={isWeb ? undefined : exportFolderZip}
                 onCopyWikiLink={copyWikiLink}
                 onCopyPath={(path) => { void copyPlainText(path, 'Pfad kopiert.') }}
+                onShowContents={isWeb || !window.fanotes.showFanoteContents ? undefined : (path) => { void window.fanotes.showFanoteContents?.(path).catch((error) => toast(error instanceof Error ? error.message : 'Der Inhalt der Notiz ließ sich nicht anzeigen.', 'error')) }}
                 onShare={shareVaultEntry}
                 onShareWithUser={syncApi && window.fanotes.platform !== 'web' && window.fanotes.platform !== 'browser-preview' ? (path, kind) => setShareWithUser({ path, kind, name: fileName(path) }) : undefined}
                 confirmTrash={(message) => requestConfirm(message, { title: 'In den Papierkorb', confirmLabel: 'Verschieben' })}
@@ -8956,7 +9023,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   inSplit={tab.path === splitPath}
                   dirty={tab.content !== tab.savedContent}
                   pinned={Boolean(tab.pinned)}
-                  hold={tabHolds[tab.path]?.kind}
+                  hold={(() => { const kind = tabHolds[tab.path]?.kind; return kind === 'archive' ? undefined : kind })()}
                   path={tab.path}
                   title={tab.title}
                   index={index}
@@ -9285,7 +9352,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   key={tab.path}
                   kind={hold.kind}
                   title={tab.title}
-                  canRestore={!isPdfNotePath(tab.path)}
+                  canRestore={!isPdfNotePath(tab.path) && !(hold.kind === 'archive' && /\.famd$/iu.test(tab.path))}
                   busy={externalTabs.busyPath === tab.path}
                   onRestore={() => void externalTabs.restoreTab(tab.path)}
                   onSaveAs={(name) => void externalTabs.saveTabAs(tab.path, name)}

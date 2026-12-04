@@ -58,7 +58,7 @@ async function main() {
     const manager = createUpdateManager({
       app: { getVersion: () => BASE, getPath: () => path.join(root, `p${counter}`), isPackaged: true },
       getWindow: () => null,
-      getSettings: () => ({ autoCheckUpdates: false, autoDownloadUpdates: false, installUpdatesOnQuit: true, updateChannel: 'beta' }),
+      getSettings: () => ({ experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, installUpdatesOnQuit: true, updateChannel: 'beta' }),
       forceSupported: true,
       platform: 'linux',
       appImagePath: path.join(root, 'FaNotes.AppImage'),

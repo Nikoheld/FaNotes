@@ -125,6 +125,7 @@ const PUBLIC_REMOTE_SUPPORT_SETTINGS = new Set([
   'experimentalHandwritingToText',
   'experimentalNoteBackup',
   'experimentalSendData',
+  'experimentalFanoteFormat',
   'enhancedMathRecognition',
   'qwenVisionRecognition',
 ])

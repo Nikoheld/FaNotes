@@ -136,6 +136,7 @@ const CHANNELS = Object.freeze({
   updateInstallLater: 'fanotes:update-install-later',
   updateState: 'fanotes:update-state',
   revealInFolder: 'fanotes:reveal-in-folder',
+  showFanoteContents: 'fanotes:fanote-show-contents',
   openExternal: 'fanotes:open-external',
   addonsFetch: 'fanotes:addons-fetch',
   addonsList: 'fanotes:addons-list',
@@ -146,12 +147,24 @@ const CHANNELS = Object.freeze({
   addonsReadData: 'fanotes:addons-read-data',
   addonsWriteData: 'fanotes:addons-write-data',
   addonsNetFetch: 'fanotes:addons-net-fetch',
+  fanoteConvertStatus: 'fanotes:fanote-convert-status',
+  fanoteConvertBatch: 'fanotes:fanote-convert-batch',
+  fanoteConvertStragglers: 'fanotes:fanote-convert-stragglers',
+  fanoteConvertRevert: 'fanotes:fanote-convert-revert',
+  fanoteConvertBackups: 'fanotes:fanote-convert-backups',
+  fanoteConvertDeleteBackup: 'fanotes:fanote-convert-delete-backup',
+  fanoteConvertExport: 'fanotes:fanote-convert-export',
+  fanoteConvertPreflight: 'fanotes:fanote-convert-preflight',
+  fanoteConvertRemoved: 'fanotes:fanote-convert-removed',
+  fanoteConvertArchives: 'fanotes:fanote-convert-archives',
+  fanoteNewNotePolicy: 'fanotes:fanote-new-note-policy',
   syncVaultId: 'fanotes:sync-vault-id',
   syncScan: 'fanotes:sync-scan',
   syncRead: 'fanotes:sync-read',
   syncWrite: 'fanotes:sync-write',
   syncRemove: 'fanotes:sync-remove',
   syncUnavailable: 'fanotes:sync-unavailable',
+  syncStat: 'fanotes:sync-stat',
   syncReadState: 'fanotes:sync-read-state',
   syncWriteState: 'fanotes:sync-write-state',
   syncReadSecrets: 'fanotes:sync-read-secrets',
@@ -176,6 +189,9 @@ const CHANNELS = Object.freeze({
   setFullscreen: 'fanotes:window-fullscreen',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
+  fanoteArchiveWritten: 'fanotes:fanote-archive-written',
+  fanotePreviewRequest: 'fanotes:fanote-preview-request',
+  fanotePreviewResult: 'fanotes:fanote-preview-result',
 })
 
 const invoke = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
@@ -335,6 +351,7 @@ const api = Object.freeze({
     return () => ipcRenderer.removeListener(CHANNELS.updateState, listener)
   },
   revealInFolder: (relativePath) => invoke(CHANNELS.revealInFolder, relativePath),
+  showFanoteContents: (relativePath) => invoke(CHANNELS.showFanoteContents, relativePath),
   openExternal: (url) => invoke(CHANNELS.openExternal, url),
   onShareOpen: (callback) => {
     if (typeof callback !== 'function') return () => {}
@@ -359,6 +376,20 @@ const api = Object.freeze({
     ipcRenderer.on(CHANNELS.vaultChanged, listener)
     return () => ipcRenderer.removeListener(CHANNELS.vaultChanged, listener)
   },
+  // .fanote notes (docs/FANOTE_FORMAT.md 6, 7): an archive was written (sync should look), and preview renders.
+  onFanoteArchiveWritten: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, change) => callback(change)
+    ipcRenderer.on(CHANNELS.fanoteArchiveWritten, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.fanoteArchiveWritten, listener)
+  },
+  onFanotePreviewRequest: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, request) => callback(request)
+    ipcRenderer.on(CHANNELS.fanotePreviewRequest, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.fanotePreviewRequest, listener)
+  },
+  fanotePreviewResult: (requestId, bytes) => invoke(CHANNELS.fanotePreviewResult, requestId, bytes ?? null),
   onBeforeClose: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = () => callback()
@@ -405,6 +436,19 @@ const api = Object.freeze({
     writeData: (id, value) => invoke(CHANNELS.addonsWriteData, id, value),
     netFetch: (url, init) => invoke(CHANNELS.addonsNetFetch, url, init),
   },
+  fanoteConvert: {
+    status: () => invoke(CHANNELS.fanoteConvertStatus),
+    batch: (options) => invoke(CHANNELS.fanoteConvertBatch, options),
+    stragglers: (options) => invoke(CHANNELS.fanoteConvertStragglers, options),
+    preflight: (options) => invoke(CHANNELS.fanoteConvertPreflight, options),
+    removed: (paths) => invoke(CHANNELS.fanoteConvertRemoved, paths),
+    archives: () => invoke(CHANNELS.fanoteConvertArchives),
+    setNewNotePolicy: (policy) => invoke(CHANNELS.fanoteNewNotePolicy, policy),
+    revert: (migrationId, options) => invoke(CHANNELS.fanoteConvertRevert, migrationId, options),
+    backups: () => invoke(CHANNELS.fanoteConvertBackups),
+    deleteBackup: (id) => invoke(CHANNELS.fanoteConvertDeleteBackup, id),
+    exportLegacy: (archivePath) => invoke(CHANNELS.fanoteConvertExport, archivePath),
+  },
   sync: {
     vaultId: () => invoke(CHANNELS.syncVaultId),
     scan: (expectedVaultId) => invoke(CHANNELS.syncScan, expectedVaultId),
@@ -412,6 +456,7 @@ const api = Object.freeze({
     write: (relativePath, bytes, mtimeMs, expectedVaultId) => invoke(CHANNELS.syncWrite, relativePath, bytes, mtimeMs, expectedVaultId),
     remove: (relativePath, expectedVaultId) => invoke(CHANNELS.syncRemove, relativePath, expectedVaultId),
     unavailable: (expectedVaultId) => invoke(CHANNELS.syncUnavailable, expectedVaultId),
+    stat: (relativePath, expectedVaultId) => invoke(CHANNELS.syncStat, relativePath, expectedVaultId),
     readState: (vaultId) => invoke(CHANNELS.syncReadState, vaultId),
     writeState: (vaultId, json) => invoke(CHANNELS.syncWriteState, vaultId, json),
     readSecrets: (slot) => invoke(CHANNELS.syncReadSecrets, slot),
@@ -419,6 +464,8 @@ const api = Object.freeze({
     secretsProtected: true,
   },
   platform: process.platform,
+  /** FANOTES_FANOTE_FORMAT=1 (tests, early testers): the .fanote format is on without the setting. */
+  fanoteFormatForced: process.env.FANOTES_FANOTE_FORMAT === '1',
 })
 
 contextBridge.exposeInMainWorld('fanotes', api)

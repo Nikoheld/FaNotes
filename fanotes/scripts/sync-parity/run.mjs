@@ -359,7 +359,9 @@ const buildRecord = async (scenario, devices, steps) => {
     return {
       do: 'sync', device: step.device, ok: result.ok, status: result.status, error: result.error ?? null,
       written: sortStrings(written), removed: sortStrings(removed), conflicts: sortStrings(conflicts), logs: sortStrings(logs), signedOut,
-      requests: sortStrings((result.requests ?? []).map(mapRequest)),
+      // GET /limits is the TypeScript engine's read-only probe for the chunked upload sizes (docs/FANOTE_FORMAT.md 8.6);
+      // the Rust engine has no chunked uploads yet. Every request that changes or reads sync data is still compared.
+      requests: sortStrings((result.requests ?? []).filter((line) => !line.startsWith('GET /limits ')).map(mapRequest)),
     }
   })
   // Long lists (the 2,000-file scenario) are kept as a count and a hash so the committed records stay small.

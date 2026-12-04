@@ -138,7 +138,7 @@ for (const directory of [home, configHome, runtime, vault, userData]) fs.mkdirSy
 fs.writeFileSync(join(vault, 'Alpha.md'), '# Alpha\n')
 fs.writeFileSync(join(userData, 'config.json'), `${JSON.stringify({
   version: 3, vaultPath: vault,
-  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', reduceMotion: true },
+  settings: { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', reduceMotion: true },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 const shots = process.env.FANOTES_QOL_CAL_SHOTS || ''

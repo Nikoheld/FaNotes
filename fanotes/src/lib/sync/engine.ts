@@ -14,15 +14,25 @@
 import { trackActivity } from '../stallMonitor'
 import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { HOMEWORK_NOTE_PATH, mergeHomeworkMarkdownBytes } from '../homeworkStore'
-import { canonicalSyncBytes, identitySyncBytes, isFamdSyncPath, noteSyncKind, withLocalPageStats, type NoteSyncKind } from '../famd'
+import { canonicalSyncBytes, identitySyncBytes, isFamdSyncPath, isFanoteSyncPath, noteSyncKind, withLocalPageStats, type NoteSyncKind } from '../famd'
+import { buildFanoteBase, mergeFanote, parseFanoteBase } from './fanoteMerge'
+import { openFanote } from '../fanote'
 
 const syncText = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 const strictDecoder = new TextDecoder('utf-8', { fatal: true })
 /** The text of valid UTF-8, or null: two different invalid byte runs must never compare equal. */
 const strictText = (bytes: Uint8Array) => { try { return strictDecoder.decode(bytes) } catch { return null } }
+/** True when the `.fanote` stores the original `document.pdf` (a PDF note). */
+const fanoteHoldsPdf = (bytes: Uint8Array) => {
+  try {
+    return openFanote(bytes).has('document.pdf')
+  } catch {
+    return false
+  }
+}
 const sameBytes = (left: Uint8Array, right: Uint8Array) => left.byteLength === right.byteLength && left.every((value, index) => value === right[index])
 /** Sign-in, network, rate-limit and server errors concern every entry, so they end the cycle instead of skipping one file. */
-const cycleWide = (error: unknown) => error instanceof SyncStopped || (error instanceof SyncApiError && (error.unauthorized || error.offline || error.status === 429 || error.status >= 500))
+const cycleWide = (error: unknown) => error instanceof SyncStopped || (error instanceof SyncApiError && (error.unauthorized || error.offline || error.formatRejected || error.status === 429 || error.status >= 500))
 
 /** Thrown at the gates between files once a stop was requested (logout, sync switched off, vault switch, quit). Ends the cycle quietly. */
 class SyncStopped extends Error {
@@ -33,11 +43,12 @@ import { judgeStoryShrink, mergeStoryFile, storyRoleOf } from '../../writing/syn
 import { mergeNoteStrict, sameTextIgnoringLineEndings } from './autoMerge'
 import { canonicalMetaBytes, mergeMetaJson, metaLocalWins, metaSyncPolicy, type MetaMergeTie, type MetaSyncPolicy } from './metaMerge'
 import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, parseConflictCopyPath, type ConflictGroup, type ConflictKeep } from './conflicts'
-import { SyncApi, SyncApiError, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession } from './api'
+import { DEFAULT_UPLOAD_LIMITS, SyncApi, SyncApiError, type FanoteFormatView, type FanoteStep, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession, type SyncUploadLimits } from './api'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
+import { archivesReplacing, replacedByArchive } from './archivePaths'
 import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
-  isValidKdf, newKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
+  isValidKdf, newKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
 } from './crypto'
 
 export type SyncStatus = 'unavailable' | 'signed-out' | 'idle' | 'syncing' | 'offline' | 'error' | 'paused' | 'stopping'
@@ -56,7 +67,7 @@ export type SyncPublicState = {
   vaultId: string | null
   lastSyncAt: string | null
   error: string | null
-  progress: { phase: 'pull' | 'scan' | 'push'; done: number; total: number } | null
+  progress: { phase: 'pull' | 'scan' | 'push'; done: number; total: number; /** A chunked upload under way: ciphertext bytes on the server of all of its bytes. */ bytes?: { done: number; total: number } } | null
   /** While `status` is 'paused' (the server throttles): when the sync goes on by itself, as epoch milliseconds. Otherwise null. */
   pausedUntil: number | null
   pendingLocal: number
@@ -76,13 +87,35 @@ export type SyncPublicState = {
    * another person's account (shared or school computers).
    */
   foreignVault?: string | null
+  /**
+   * Local `.fanote` uploads and deletes of legacy notes that an archive replaced, held back because the account has
+   * not moved to the new format on the server (docs/FANOTE_FORMAT.md 11.2). They go out once it has.
+   */
+  formatHeld?: number
 }
 
-type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean }
+type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
-type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
+type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
 /** What `applyRemote` did with one entry. `unreadable`: it was put off because the local file exists but cannot be read. */
+/**
+ * A chunked upload in flight. `iv` is the nonce of its ciphertext: after a restart the same plaintext (checked by
+ * `plainSha256`) is encrypted with it again, which gives exactly the bytes the server already holds.
+ */
+type PendingUpload = { path: string; fileId: string; uploadId: string; size: number; sha256: string; baseRevision: number; plainSha256: string; iv: string; createdAt: string }
+
+/** The local file changed while its chunked upload ran: the upload is dropped and the next cycle sends the new version. */
+class UploadSuperseded extends Error {
+  constructor(path: string) { super(`„${path}“ wurde während des Hochladens geändert.`) }
+}
+
+/** The smallest chunk tried after a proxy refused a larger one. */
+const MIN_CHUNK_BYTES = 1024 * 1024
+/** How often a chunk or `complete` is sent again after its answer was lost (network error, timeout). */
+const CHUNK_RETRIES = 3
+const CHUNK_RETRY_DELAY_MS = 250
+
 type RemoteOutcome = { result: 'written' | 'removed' | 'conflict' | 'skipped' | 'deferred' | 'noop'; path: string | null; unreadable?: true; /** Both sides' edits were merged into the file here; the merge still has to be uploaded. */ merged?: true }
 type Secrets = { v: 1; accountId: string; deviceId: string; token: string; expiresAt: string; email: string; vaultSecret: string; username?: string | null; credential?: SyncCredential }
 /** Device keys stand in for the password of accounts without one. They live in a separate keychain-protected file that survives sign-out. */
@@ -114,6 +147,14 @@ export type SyncEngineOptions = {
    * three-way instead of becoming a conflict copy. Off: every clash keeps both files, as before.
    */
   mergeBases?: boolean
+  /**
+   * This build reads and writes `.fanote` archives: every request carries the capability header (`formats=fanote1`),
+   * whatever the feature flag says (the flag only decides about converting and new archives). Default yes; the
+   * header is only ever sent from the desktop platforms.
+   */
+  fanoteCapable?: () => boolean
+  /** The app version for the capability header and the generator of merged archives. */
+  appVersion?: () => string
   /** Files the engine wrote or removed on behalf of another device – the app refreshes its tree and open tabs. */
   onApplied?: (change: { written: string[]; removed: string[] }) => void
   onConflict?: (conflict: SyncConflict) => void
@@ -135,7 +176,24 @@ const THROTTLE_RETRY_MS = 20_000
 const THROTTLE_MAX_MS = 65_000
 const MAX_LOG = 120
 const MAX_SKIPPED = 1000
-const MAX_FILE_BYTES = 100 * 1024 * 1024
+/** The per-file limit when the server has not told another one (`usage.maxFileBytes` of GET /account). */
+const DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024
+/** The largest limit honoured, whatever the server says (the host reads at most this much). */
+const MAX_FILE_BYTES_CEILING = 256 * 1024 * 1024
+/**
+ * Whether this build sends large files as chunked uploads (FANOTE-CHUNKED-UPLOAD, 8.6). A server that advertises
+ * `chunkedUpload` raises the per-file limit above one request only for a client that can use it.
+ */
+export const CHUNKED_UPLOAD_CLIENT = true
+/** Encryption adds a nonce and a tag to every file; `maxFileBytes` of the server counts the ciphertext. */
+const ENCRYPTION_OVERHEAD_BYTES = 28
+/** After a 426 the engine waits this long before it asks again, instead of hammering a server that will refuse every file request. */
+const FORMAT_RETRY_MS = 5 * 60_000
+export const FORMAT_REJECTED_MESSAGE = 'Dieses Konto nutzt das neue Notizformat. Bitte FaNotes aktualisieren.'
+/** A 413 that did not come from the sync server: the proxy in front of it (Cloudflare, ~100 MB per request) refused the body. */
+export const UPLOAD_TOO_LARGE_MESSAGE = 'Zu groß für die Verbindung zum Sync-Server. Die Datei bleibt unverändert auf diesem Gerät, wird aber nicht synchronisiert.'
+/** How long a 413 holds back files of that size or larger before one of them is tried again (a proxy limit can be raised). */
+const TOO_LARGE_RETRY_MS = 6 * 60 * 60_000
 /** Largest PDF text sidecar read to find the PDF it belongs to (the writer caps them at 4 MiB). */
 const SIDECAR_READ_MAX = 32 * 1024 * 1024
 /**
@@ -172,8 +230,11 @@ const MAX_MERGE_BASE_BYTES = 8 * 1024 * 1024
 const MAX_PENDING_BASE_BYTES = 64 * 1024 * 1024
 
 const INTERNAL_DIRECTORY = '.fanotes'
+/** Migration states in which the server refuses clients without `.fanote` support (FANOTE-SERVER-API 3). */
+const FANOTE_GATE_STATES: ReadonlySet<string> = new Set(['leader-leased', 'converting', 'converted', 'reverting'])
 const SIDECAR_PATH = /^\.fanotes\/(?:pdf-ocr|page-text)\/[^/]+\.json$/u
-const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash'])
+/** Local only: caches, and the `.fanote` conversion's journal and backup of the legacy files (docs/FANOTE_FORMAT.md 8.1). `fanote-aliases.json` is synced. */
+const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash', 'legacy-backup', 'fanote-migration.json'])
 const SKIPPED_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
 
 export type SyncPathOptions = {
@@ -200,7 +261,7 @@ export const isWindowsUnsafeSyncName = (segment: string) => (
 
 /** A note, PDF note or shared metadata file. Everything else is an attachment. */
 export const isNoteSyncPath = (path: string) => (
-  /\.(?:md|markdown|famd|pdf)$/iu.test(path) || path.startsWith('.fanotes/') || path.split('/').some((segment) => /\.story$/iu.test(segment))
+  /\.(?:md|markdown|famd|pdf|fanote)$/iu.test(path) || path.startsWith('.fanotes/') || path.split('/').some((segment) => /\.story$/iu.test(segment))
 )
 
 /** Which vault paths take part in sync: notes, assets and the shared `.fanotes/` metadata, but no local caches or temp files. */
@@ -287,6 +348,7 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
         mtimeMs: Number(candidate.mtimeMs) || 0,
         ...(typeof candidate.contentSha256 === 'string' && candidate.contentSha256 ? { contentSha256: candidate.contentSha256 } : {}),
         ...(candidate.blank === true ? { blank: true } : {}),
+        ...(candidate.pdf === true ? { pdf: true as const } : {}),
       }
     }
     const ctimes: Record<string, number> = {}
@@ -305,6 +367,7 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
       ...(Array.isArray(parsed.excluded) ? { excluded: parsed.excluded.filter((item): item is string => typeof item === 'string' && item.length > 0 && item.length <= 1024).slice(0, 500) } : {}),
       ...(typeof parsed.foreignVault === 'string' ? { foreignVault: parsed.foreignVault.slice(0, 200) } : {}),
       ...(typeof parsed.foreignVault === 'string' && typeof parsed.foreignAccountId === 'string' ? { foreignAccountId: parsed.foreignAccountId.slice(0, 64) } : {}),
+      ...parsePendingUploads(parsed.uploads),
     }
   } catch {
     return emptyState(accountId)
@@ -312,6 +375,22 @@ export const loadPersistedSyncState = (raw: string | null, accountId: string): P
 }
 
 const parseState = loadPersistedSyncState
+
+/** The open chunked uploads of a stored state; anything malformed is dropped (the server expires it). */
+function parsePendingUploads(raw: unknown): { uploads?: Record<string, PendingUpload> } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const uploads: Record<string, PendingUpload> = {}
+  for (const [path, value] of Object.entries(raw as Record<string, unknown>).slice(0, 64)) {
+    const item = value as Partial<PendingUpload> | null
+    if (!item || typeof item !== 'object' || item.path !== path || !isSyncablePath(path, PERSISTED_SYNC_PATHS)) continue
+    if (typeof item.fileId !== 'string' || !/^[0-9a-f]{64}$/u.test(item.fileId) || typeof item.uploadId !== 'string' || !/^[0-9a-f]{32}$/u.test(item.uploadId)) continue
+    if (!Number.isSafeInteger(item.size) || item.size! < 28 || typeof item.sha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(item.sha256)) continue
+    if (!Number.isSafeInteger(item.baseRevision) || item.baseRevision! < 0 || typeof item.plainSha256 !== 'string' || !/^[0-9a-f]{64}$/u.test(item.plainSha256)) continue
+    if (typeof item.iv !== 'string' || !/^[0-9a-f]{24}$/u.test(item.iv)) continue
+    uploads[path] = { path, fileId: item.fileId, uploadId: item.uploadId, size: item.size!, sha256: item.sha256, baseRevision: item.baseRevision!, plainSha256: item.plainSha256, iv: item.iv, createdAt: typeof item.createdAt === 'string' ? item.createdAt.slice(0, 40) : '' }
+  }
+  return Object.keys(uploads).length ? { uploads } : {}
+}
 
 /** The account the stored state (or the sign-out marker in its place) belongs to, when it holds anything. */
 const formerAccountOf = (raw: string | null): { accountId: string; label: string } | null => {
@@ -332,6 +411,12 @@ const noteCompanionPaths = (path: string): string[] => {
   const stem = match[1]
   if (match[2].toLowerCase() === 'famd') return [`${stem}.md`, `${stem}.markdown`]
   return [`${stem}.famd`]
+}
+
+/** `A/X.fanote` for a logical note path (`A/X.md`, `A/X.markdown`, `A/X.famd`, `A/X.pdf`, `A/X.story`), else null. */
+const archiveOfLogicalPath = (path: string): string | null => {
+  const match = /^(.*)\.(?:md|markdown|famd|pdf|story)$/iu.exec(path)
+  return match && match[1] && !match[1].endsWith('/') ? `${match[1]}.fanote` : null
 }
 
 const heldCount = (state: PersistedState) => state.skipped.reduce((count, item) => count + (item.held ? 1 : 0), 0)
@@ -411,6 +496,15 @@ export class SyncEngine {
   /** Compare the local manifest with the server's in the next cycle: after sign-in or start, and after the connection came back. */
   private needsReconcile = true
   private failures = new Map<string, string>()
+  /**
+   * The smallest upload (ciphertext bytes) refused with 413, its reason and when. Files at least this large are not
+   * sent again until TOO_LARGE_RETRY_MS has passed: an upload of 100+ MB on every cycle could never succeed.
+   */
+  private tooLarge: { bytes: number; reason: string; at: number } | null = null
+  /** `GET /limits`, read at most once an hour (every 5 minutes while the fallbacks are in use). */
+  private uploadLimitsCache: { limits: SyncUploadLimits; until: number } | null = null
+  /** File ids with a chunked upload running here: at most one upload per file. */
+  private uploadingFiles = new Set<string>()
   /** Remote names this Windows device cannot store: recorded once, shown in the failure list, never retried. */
   private unsupportedNames = new Map<string, string>()
   private timer: number | null = null
@@ -452,7 +546,7 @@ export class SyncEngine {
 
   private mergeBasesOn(path: string) {
     if (!this.options?.mergeBases) return false
-    if (isFamdSyncPath(path)) return true
+    if (isFamdSyncPath(path) || isFanoteSyncPath(path)) return true
     // `.fanotes/` data files merge per key against the version both devices had (see metaMerge.ts).
     const policy = metaSyncPolicy(path)
     return policy === 'merge' || policy === 'three-way'
@@ -463,8 +557,18 @@ export class SyncEngine {
   }
 
   /** Remembers the canonical bytes of revision `revision` (server ciphertext `blob`, or the plain bytes to encrypt). */
-  private keepBase(path: string, id: string, revision: number, sha256: string, source: { blob?: Uint8Array; plain?: Uint8Array }) {
+  private keepBase(path: string, id: string, revision: number, sha256: string, source: { blob?: Uint8Array; plain?: Uint8Array; /** The whole `.fanote` when `blob` is its ciphertext: a base keeps only its manifest facts and text entries. */ archive?: Uint8Array }) {
     if (!this.mergeBasesOn(path) || !sha256) return
+    if (isFanoteSyncPath(path)) {
+      const archive = source.archive ?? source.plain
+      const built = archive ? buildFanoteBase(archive, sha256) : null
+      if (!built) {
+        // Too big or unreadable: no older base of this file is used for the next clash either.
+        this.dropBase(id)
+        return
+      }
+      source = { plain: built }
+    }
     const size = source.blob?.byteLength ?? source.plain?.byteLength ?? 0
     const previous = this.pendingBases.get(id)
     const previousSize = previous?.record ? (previous.record.blob?.byteLength ?? previous.record.plain?.byteLength ?? 0) : 0
@@ -559,7 +663,8 @@ export class SyncEngine {
         blob = fromBase64(record.blob)
       }
       const bytes = plain ?? (blob ? await decryptBytes(this.keys, base.id, blob) : null)
-      if (!bytes || await sha256Hex(bytes) !== base.sha256) return null
+      // A `.fanote` base is not the archive: it names the archive's hash inside (`parseFanoteBase` checks it).
+      if (!bytes || (!isFanoteSyncPath(path) && await sha256Hex(bytes) !== base.sha256)) return null
       return bytes
     } catch {
       return null
@@ -684,9 +789,329 @@ export class SyncEngine {
       write: (path, bytes, mtimeMs) => host.write(path, bytes, mtimeMs, id()),
       remove: (path) => host.remove(path, id()),
       ...(host.unavailable ? { unavailable: () => host.unavailable!(id()) } : {}),
+      ...(host.stat ? { stat: (path: string) => host.stat!(path, id()) } : {}),
     }
     this.options = options
+    this.api.clientHeader = () => (options.fanoteCapable?.() === false ? null : this.capabilityHeader())
   }
+
+  // ── .fanote migration state (docs/FANOTE_FORMAT.md 11.2) ──────────────────────────────────────────────
+
+  private fanoteView: FanoteFormatView | null = null
+  private fanoteViewAt = 0
+
+  private noteFanoteView(view: FanoteFormatView | null | undefined) {
+    if (!view || typeof view !== 'object' || typeof view.state !== 'string') return
+    this.fanoteView = view
+    this.fanoteViewAt = Date.now()
+  }
+
+  /** The account's migration state. Goes through this engine's API, so it carries the capability header. */
+  async fanoteFormatState(): Promise<FanoteFormatView> {
+    if (!this.session) throw new Error('Nicht angemeldet.')
+    const view = await this.api.fanoteFormatState(this.session)
+    this.noteFanoteView(view)
+    return view
+  }
+
+  /** One migration step (claim, heartbeat, progress, release, done, abort, revert) with this engine's session and header. */
+  async fanoteFormatStep(step: FanoteStep, body: { done?: number; total?: number } = {}): Promise<FanoteFormatView> {
+    if (!this.session) throw new Error('Nicht angemeldet.')
+    try {
+      const view = await this.api.fanoteFormatStep(this.session, step, body)
+      this.noteFanoteView(view)
+      return view
+    } catch (error) {
+      if (error instanceof SyncApiError) this.noteFanoteView(error.body?.fanote as FanoteFormatView | undefined)
+      throw error
+    }
+  }
+
+  /**
+   * True once the server closed its gate for clients without `.fanote` support (a device converts, or the account
+   * was converted or is converting back). Only then may archives and the deletes of the legacy notes they replace go
+   * out: before, old clients would get files they cannot read and lose notes they can. Asked at most once a minute;
+   * unknown (offline, an older server) counts as no.
+   */
+  private async archivesAllowed(): Promise<boolean> {
+    if (!this.session) return false
+    if (!this.fanoteView || Date.now() - this.fanoteViewAt > 60_000) {
+      try { await this.fanoteFormatState() } catch { /* the last known state, else no */ }
+    }
+    const view = this.fanoteView
+    return Boolean(view && (view.gate || FANOTE_GATE_STATES.has(view.state)))
+  }
+
+  /** A legacy note path with a local archive of the same stem (`.fanotes/` data is never a note). */
+  private shadowedByArchive(path: string, present: ReadonlySet<string>) {
+    return !path.startsWith(`${INTERNAL_DIRECTORY}/`) && replacedByArchive(path, present)
+  }
+
+  /** `desktop/<version> (<platform>); formats=fanote1` (the server's FANOTE-SERVER-API 1). */
+  private capabilityHeader() {
+    const raw = this.options?.appVersion?.() ?? ''
+    const version = /^\d+(?:\.\d+)*(?:-[0-9A-Za-z.]+)?(?:\+[0-9A-Za-z.]+)?$/u.test(raw) ? raw : '0.0.0'
+    // The web build is read-only for archives and has its own product name; it sends no desktop header.
+    const platform = this.options?.platform === 'win32' ? 'windows' : this.options?.platform === 'darwin' ? 'macos' : this.options?.platform === 'linux' ? 'linux' : null
+    if (!platform) return null
+    return `desktop/${version} (${platform}); formats=fanote1`
+  }
+
+  private fanoteGenerator() {
+    return { app: 'FaNotes', version: this.options?.appVersion?.() || '0.0.0', platform: this.options?.platform === 'win32' ? 'windows' : this.options?.platform ?? 'linux' }
+  }
+
+  /** The renderer's busy check knows logical paths (`A/X.md`); a `.fanote` is busy when the note it holds is open under any of them. */
+  private pathBusy(path: string) {
+    const busy = this.options?.isPathBusy
+    if (!busy) return false
+    if (busy(path)) return true
+    if (!isFanoteSyncPath(path)) return false
+    const stem = path.slice(0, -'.fanote'.length)
+    return ['.md', '.markdown', '.famd', '.pdf', '.story'].some((extension) => busy(`${stem}${extension}`))
+  }
+
+  /** The server's upload limits (`GET /limits`); the documented fallbacks when it cannot be read. */
+  private async uploadLimits(): Promise<SyncUploadLimits> {
+    const now = Date.now()
+    if (this.uploadLimitsCache && now < this.uploadLimitsCache.until) return this.uploadLimitsCache.limits
+    try {
+      const limits = await this.api.uploadLimits()
+      this.uploadLimitsCache = { limits, until: now + 60 * 60_000 }
+      return limits
+    } catch (error) {
+      if (error instanceof SyncApiError && error.aborted) throw error
+      this.uploadLimitsCache = { limits: DEFAULT_UPLOAD_LIMITS, until: now + 5 * 60_000 }
+      return DEFAULT_UPLOAD_LIMITS
+    }
+  }
+
+  /**
+   * Encrypts a file for upload. When a chunked upload of exactly this plaintext against this base is still open, its
+   * nonce is used again, so the ciphertext is the one the server already holds and the upload resumes. A different
+   * plaintext always gets a fresh nonce (reusing it would break AES-GCM).
+   */
+  private async encryptForUpload(path: string, fileId: string, baseRevision: number, plain: Uint8Array, plainSha256: string) {
+    if (!this.keys) throw new Error('Nicht angemeldet.')
+    const pending = this.state?.uploads?.[path]
+    if (pending && pending.fileId === fileId && pending.baseRevision === baseRevision && pending.plainSha256 === plainSha256 && /^[0-9a-f]{24}$/u.test(pending.iv)) {
+      const iv = new Uint8Array(pending.iv.match(/../gu)!.map((pair) => parseInt(pair, 16)))
+      return encryptBytes(this.keys, fileId, plain, iv)
+    }
+    return encryptBytes(this.keys, fileId, plain)
+  }
+
+  /** Forgets a chunked upload and asks the server to drop it. A failed DELETE is harmless: the server expires it. */
+  private async dropPendingUpload(path: string, abort = true) {
+    const pending = this.state?.uploads?.[path]
+    if (!pending || !this.state) return
+    delete this.state.uploads![path]
+    if (!Object.keys(this.state.uploads!).length) delete this.state.uploads
+    if (abort && this.session) await this.api.abortUpload(this.session, pending.fileId, pending.uploadId).catch(() => undefined)
+    await this.persistState().catch(() => undefined)
+  }
+
+  /**
+   * Sends one encrypted file: a plain PUT, or the chunked upload for bodies above `minBytes` (and whenever a proxy
+   * refuses the PUT as too large) when the server advertises it (`limits.chunked`); without it a proxy's 413 means
+   * "too large" like the server's. Resolves to the new revision; refusals are thrown as the same `SyncApiError`s a
+   * PUT gives (409 stale / guard with the entry), so the callers settle both the same way.
+   */
+  private async sendBlob(path: string, fileId: string, baseRevision: number, meta: string, blobSha256: string, blob: Uint8Array, flags: { blank?: boolean; clear?: boolean }, plainSha256: string, watch?: { size: number; mtimeMs: number }): Promise<number> {
+    if (!this.session) throw new Error('Nicht angemeldet.')
+    const pending = this.state?.uploads?.[path]
+    // An open upload of other bytes (the file changed, or the base moved): drop it before anything else is sent.
+    if (pending && !(pending.fileId === fileId && pending.sha256 === blobSha256 && pending.size === blob.byteLength && pending.baseRevision === baseRevision)) await this.dropPendingUpload(path)
+    const limits = await this.uploadLimits()
+    // The server no longer offers chunked uploads (an older one is back): an open upload cannot be finished.
+    if (!limits.chunked && this.state?.uploads?.[path]) await this.dropPendingUpload(path, false)
+    if (limits.chunked && (blob.byteLength > limits.minChunkedBytes || this.state?.uploads?.[path])) return this.uploadChunked(path, fileId, baseRevision, meta, blobSha256, blob, flags, plainSha256, watch)
+    try {
+      return await this.api.upload(this.session, fileId, baseRevision, meta, blobSha256, blob, flags)
+    } catch (error) {
+      // A proxy in front of the server refused the body (HTML 413): too large for one request, not for the sync.
+      if (limits.chunked && error instanceof SyncApiError && error.tooLarge && error.proxied) {
+        this.log('info', `„${path}“ ist zu groß für eine einzelne Anfrage und wird in Teilen hochgeladen.`)
+        return this.uploadChunked(path, fileId, baseRevision, meta, blobSha256, blob, flags, plainSha256, watch)
+      }
+      throw error
+    }
+  }
+
+  private async uploadChunked(path: string, fileId: string, baseRevision: number, meta: string, blobSha256: string, blob: Uint8Array, flags: { blank?: boolean; clear?: boolean }, plainSha256: string, watch?: { size: number; mtimeMs: number }): Promise<number> {
+    if (this.uploadingFiles.has(fileId)) throw new Error(`„${path}“ wird schon hochgeladen.`)
+    this.uploadingFiles.add(fileId)
+    try {
+      return await this.runChunkedUpload(path, fileId, baseRevision, meta, blobSha256, blob, flags, plainSha256, watch)
+    } finally {
+      this.uploadingFiles.delete(fileId)
+      const progress = this.snapshot.progress
+      if (progress?.bytes) this.setState({ progress: { phase: progress.phase, done: progress.done, total: progress.total } })
+    }
+  }
+
+  /** True while the local file still has the size and time it had when it was read (hosts without `stat`: always). */
+  private async stillUnchanged(path: string, watch?: { size: number; mtimeMs: number }) {
+    if (!watch || !this.host?.stat) return true
+    const now = await this.host.stat(path).catch(() => undefined)
+    if (now === undefined) return true
+    return Boolean(now) && now!.size === watch.size && now!.mtimeMs === watch.mtimeMs
+  }
+
+  /** FANOTE-CHUNKED-UPLOAD: create (or resume), sequential chunks with their SHA-256, then complete. */
+  private async runChunkedUpload(path: string, fileId: string, baseRevision: number, meta: string, blobSha256: string, blob: Uint8Array, flags: { blank?: boolean; clear?: boolean }, plainSha256: string, watch?: { size: number; mtimeMs: number }): Promise<number> {
+    const session = this.session
+    if (!session || !this.state) throw new Error('Nicht angemeldet.')
+    const limits = await this.uploadLimits()
+    const size = blob.byteLength
+    let chunkBytes = Math.max(1, Math.min(limits.chunkBytes, limits.maxChunkBytes))
+    let offset = 0
+    let upload: PendingUpload | null = this.state.uploads?.[path] ?? null
+    let restarts = 0
+    let retries = 0
+    const start = async () => {
+      if (upload) await this.dropPendingUpload(path)
+      const created = await this.api.createUpload(session, fileId, baseRevision, meta, blobSha256, size, flags)
+      upload = { path, fileId, uploadId: created.uploadId, size, sha256: blobSha256, baseRevision, plainSha256, iv: toHex(blob.subarray(0, 12)), createdAt: new Date(this.options?.now?.() ?? Date.now()).toISOString() }
+      ;(this.state!.uploads ??= {})[path] = upload
+      // Saved before the first chunk: a stop or a crash from here on resumes this upload instead of starting over.
+      await this.persistState()
+      offset = Number.isInteger(created.offset) && created.offset >= 0 && created.offset <= size ? created.offset : 0
+      if (typeof created.chunkBytes === 'number' && created.chunkBytes > 0) chunkBytes = Math.min(chunkBytes, created.chunkBytes, created.maxChunkBytes ?? created.chunkBytes)
+    }
+    if (upload) {
+      try {
+        const status = await this.api.uploadStatus(session, fileId, upload.uploadId)
+        if (status.size !== size || !Number.isInteger(status.offset) || status.offset < 0 || status.offset > size) throw new SyncApiError(404, 'Der Upload passt nicht mehr zur Datei.')
+        offset = status.offset
+        this.log('info', `„${path}“: der unterbrochene Upload geht bei ${Math.round((offset / size) * 100)} % weiter.`)
+      } catch (error) {
+        if (!(error instanceof SyncApiError && error.notFound)) throw error
+        await start()
+      }
+    } else {
+      await start()
+    }
+    const pause = (attempt: number) => new Promise((resolve) => setTimeout(resolve, CHUNK_RETRY_DELAY_MS * attempt))
+    const maxSteps = Math.ceil(size / MIN_CHUNK_BYTES) * 3 + 30
+    for (let step = 0; step < maxSteps; step += 1) {
+      this.checkStop()
+      if (!(await this.stillUnchanged(path, watch))) {
+        await this.dropPendingUpload(path)
+        throw new UploadSuperseded(path)
+      }
+      const current = upload as PendingUpload | null
+      if (!current) throw new Error('Der Upload ging verloren.')
+      const progress = this.snapshot.progress
+      this.setState({ progress: { phase: progress?.phase ?? 'push', done: progress?.done ?? 0, total: progress?.total ?? 1, bytes: { done: offset, total: size } } })
+      if (offset >= size) {
+        try {
+          const revision = await this.api.completeUpload(session, fileId, current.uploadId, baseRevision, meta, blobSha256, flags)
+          await this.dropPendingUpload(path, false)
+          return revision
+        } catch (error) {
+          if (!(error instanceof SyncApiError) || error.aborted) throw error
+          if (error.conflict && error.reason === 'incomplete' && error.offset !== null && error.offset < size) {
+            offset = error.offset
+            continue
+          }
+          // The answer to an earlier complete was lost and these bytes are the live note now: adopt its revision.
+          if (error.conflict && error.entry && error.entry.id === fileId && !error.entry.deleted && error.entry.sha256 === blobSha256 && error.entry.size === size) {
+            await this.dropPendingUpload(path, false)
+            return error.entry.revision
+          }
+          if (error.offline && retries < CHUNK_RETRIES) {
+            // No answer: complete is repeated (never the upload). The server answers 200, or 409 with this entry.
+            retries += 1
+            await pause(retries)
+            continue
+          }
+          if ((error.status === 400 || error.notFound) && restarts < 1) {
+            // The stored bytes do not match (400) or the upload is gone (404): start once more from the beginning.
+            restarts += 1
+            await start()
+            continue
+          }
+          // stale / guard / quota: settled by the caller like a PUT. The upload is of no use any more (a guard
+          // already removed it). Offline, 426, 429 and 5xx keep it, so the next cycle resumes.
+          if (error.conflict || error.status === 507 || error.tooLarge) await this.dropPendingUpload(path)
+          throw error
+        }
+      }
+      const end = Math.min(size, offset + chunkBytes)
+      const chunk = blob.subarray(offset, end)
+      try {
+        const next = await this.api.sendChunk(session, fileId, current.uploadId, offset, chunk, await sha256Hex(chunk))
+        if (next < offset || next > size) throw new SyncApiError(409, 'Der Upload setzt an der falschen Stelle fort.', null, 'offset')
+        offset = next
+        retries = 0
+      } catch (error) {
+        if (!(error instanceof SyncApiError) || error.aborted) throw error
+        if (error.conflict && error.reason === 'offset') {
+          // The server holds another number of bytes (an answer or a chunk was lost): go on from its offset.
+          const known = error.offset ?? (await this.api.uploadStatus(session, fileId, current.uploadId)).offset
+          if (Number.isInteger(known) && known >= 0 && known <= size) {
+            offset = known
+            continue
+          }
+        }
+        if (error.status === 400 && error.reason === 'chunk-hash' && retries < CHUNK_RETRIES) {
+          // Damaged on the way: nothing was stored, the same chunk goes again.
+          retries += 1
+          continue
+        }
+        if (error.notFound && restarts < 2) {
+          // Expired or removed on the server: a new upload.
+          restarts += 1
+          await start()
+          continue
+        }
+        if (error.tooLarge && chunkBytes > MIN_CHUNK_BYTES) {
+          chunkBytes = Math.max(MIN_CHUNK_BYTES, Math.floor(chunkBytes / 2))
+          continue
+        }
+        if (error.offline && retries < CHUNK_RETRIES) {
+          // The answer was lost (or never came): the same chunk again. Bytes already stored are answered with 200.
+          retries += 1
+          await pause(retries)
+          continue
+        }
+        throw error
+      }
+    }
+    throw new Error(`Der Upload von „${path}“ kam nicht voran.`)
+  }
+
+  /** Records a 413 for an upload of `bytes` (ciphertext) and returns the reason shown for the files it holds back. */
+  private noteTooLarge(bytes: number, error: SyncApiError) {
+    const reason = error.proxied ? UPLOAD_TOO_LARGE_MESSAGE : error.message
+    const at = this.options?.now?.() ?? Date.now()
+    const current = this.refusedUploadSize()
+    if (!current || bytes <= current.bytes) this.tooLarge = { bytes, reason, at }
+    return reason
+  }
+
+  /** The 413 that still holds back uploads of its size, or null once it is older than TOO_LARGE_RETRY_MS. */
+  private refusedUploadSize() {
+    if (!this.tooLarge) return null
+    if ((this.options?.now?.() ?? Date.now()) - this.tooLarge.at >= TOO_LARGE_RETRY_MS) this.tooLarge = null
+    return this.tooLarge
+  }
+
+  /**
+   * The per-file limit for plain bytes: what the server said (GET /account) less the encryption overhead, else
+   * 100 MiB. A file has to fit one request unless the server takes chunked uploads (`limits.chunked`, 8.6): the proxy
+   * in front of it refuses bodies over ~100 MB, so trusting the 256 MiB alone sends files that can never arrive.
+   */
+  private maxFileBytes(limits: SyncUploadLimits | null = this.uploadLimitsCache?.limits ?? null) {
+    const told = this.snapshot.info?.usage?.maxFileBytes
+    const server = typeof told !== 'number' || !Number.isFinite(told) || told <= ENCRYPTION_OVERHEAD_BYTES ? DEFAULT_MAX_FILE_BYTES + ENCRYPTION_OVERHEAD_BYTES : Math.min(MAX_FILE_BYTES_CEILING, told)
+    const request = CHUNKED_UPLOAD_CLIENT && (limits ?? DEFAULT_UPLOAD_LIMITS).chunked ? server : Math.min(server, (limits ?? DEFAULT_UPLOAD_LIMITS).maxSingleRequestBytes)
+    return request - ENCRYPTION_OVERHEAD_BYTES
+  }
+
+  /** Until this time (epoch ms) a 426 holds every request back; only a manual sync or the scheduled retry asks again. */
+  private formatBlockedUntil = 0
 
   /** Restores a signed-in session (if any) and starts the automatic cycle. */
   async start() {
@@ -1235,6 +1660,62 @@ export class SyncEngine {
 
   getSession() { return this.session }
 
+  /**
+   * Whether this vault ever synced with an account (a sync state, or the marker a sign-out leaves). Such a vault is
+   * never converted to .fanote without the server (review 1, blocker 8): an expired session or sync turned off must
+   * not make it look local. Unknown counts as yes.
+   */
+  async vaultHasSyncHistory(): Promise<boolean> {
+    if (this.state && (this.state.lastSyncAt || this.state.cursor > 0 || Object.keys(this.state.files).length > 0)) return true
+    if (!this.host) return true
+    try {
+      const id = this.vaultId ?? await this.host.vaultId()
+      const raw = await this.host.readState(id)
+      if (!raw) return false
+      const parsed = JSON.parse(raw) as Partial<PersistedState>
+      return Boolean(parsed.signedOutFrom || parsed.lastSyncAt || (typeof parsed.cursor === 'number' && parsed.cursor > 0) || (parsed.files && Object.keys(parsed.files).length > 0))
+    } catch {
+      return true
+    }
+  }
+
+  /**
+   * Runs `operation` while no sync cycle runs (a running one is waited for; a new one waits until it is done). The
+   * .fanote conversion removes legacy files in a batch and marks them deleted right after: a cycle in between would
+   * take them for vanished.
+   */
+  async whileQuiet<T>(operation: () => Promise<T>): Promise<T> {
+    this.quiet += 1
+    try {
+      await this.waitIdle()
+      return await operation()
+    } finally {
+      this.quiet -= 1
+      if (!this.quiet && this.quietQueued) {
+        this.quietQueued = false
+        void this.syncNow('queued')
+      }
+    }
+  }
+
+  private quiet = 0
+  private quietQueued = false
+
+  /** Legacy notes the last cycle held back because they vanished next to their archive (no delete mark). */
+  heldLegacyPaths(): string[] { return [...this.formatHeldVanished] }
+
+  private formatHeldVanished = new Set<string>()
+
+  /**
+   * The largest plain file this device can upload, the limit for one .fanote archive: the server's per-file limit
+   * (GET /account), and one request (GET /limits `maxSingleRequestBytes`, ~90 MiB) unless the server advertises the
+   * chunked upload (review 2: an archive above it would meet the proxy's 413 while its legacy files passed).
+   */
+  async uploadLimitBytes() {
+    if (this.session && (!this.snapshot.info || Date.now() - this.accountFetchedAt > 60_000)) await this.refreshAccount().catch(() => undefined)
+    return this.maxFileBytes(this.session ? await this.uploadLimits() : null)
+  }
+
   private currentSecrets(): Secrets | null {
     if (!this.session || !this.vaultSecretBase64) return null
     return {
@@ -1295,6 +1776,11 @@ export class SyncEngine {
     for (const companion of noteCompanionPaths(normal)) {
       if (!this.state.pendingDeletes.includes(companion)) this.state.pendingDeletes.push(companion)
     }
+    // A note stored as `.fanote` is shown and handled under its logical path (`A/X.md`) but tracked under its archive.
+    // The app passes the archive path where it knows it; this covers callers that only know the logical one. A mark on
+    // a file that is still there changes nothing (only missing files are deleted).
+    const archive = archiveOfLogicalPath(normal)
+    if (archive && !this.state.files[normal] && this.state.files[archive] && !this.state.pendingDeletes.includes(archive)) this.state.pendingDeletes.push(archive)
     void this.persistState()
     this.notifyLocalChange()
   }
@@ -1337,7 +1823,17 @@ export class SyncEngine {
   /** Runs one full cycle; concurrent calls coalesce into at most one follow-up cycle. The promise settles when the engine is idle again. */
   syncNow(reason = 'manual'): Promise<void> {
     if (!this.session || !this.host || this.leaving || this.switching) return Promise.resolve()
+    if (this.quiet > 0) {
+      this.quietQueued = true
+      return Promise.resolve()
+    }
     if (reason === 'manual' || reason === 'online') for (const listener of [...this.syncRequestListeners]) { try { listener() } catch (error) { console.error('[sync] sync-request listener failed', error) } }
+    // A 426 means every file request is refused until the server accepts this client again: no edit, focus or
+    // timer may start another cycle before the retry (the user's own "sync now" always asks).
+    if (this.formatBlockedUntil > Date.now() && reason !== 'manual' && reason !== 'resume') {
+      if (this.timer === null) this.schedule(this.formatBlockedUntil - Date.now(), true)
+      return Promise.resolve()
+    }
     if (reason !== 'resume') {
       const wait = this.pauseRemaining()
       if (wait > 0) {
@@ -1368,6 +1864,7 @@ export class SyncEngine {
     // A cycle starts outside a pause, or as its end: the server's window is over. What this cycle meets decides
     // what comes next (a new 429 sets the pause again). The file listing of an earlier cycle is out of date too.
     this.throttledUntil = 0
+    this.formatBlockedUntil = 0
     this.scanCache = null
     this.stopRequested = false
     if (!this.vaultSyncOn()) {
@@ -1422,6 +1919,15 @@ export class SyncEngine {
       }
       if (error instanceof SyncApiError && error.unauthorized) {
         await this.handleUnauthorized()
+        return
+      }
+      if (error instanceof SyncApiError && error.formatRejected) {
+        // The account moved to the .fanote format and this client does not carry the capability (or the setting is
+        // off). Local files stay exactly as they are; the engine asks again after a while.
+        this.formatBlockedUntil = Date.now() + FORMAT_RETRY_MS
+        this.setState({ status: 'error', error: FORMAT_REJECTED_MESSAGE, progress: null })
+        this.log('warn', FORMAT_REJECTED_MESSAGE)
+        this.schedule(FORMAT_RETRY_MS, true)
         return
       }
       if (error instanceof SyncApiError && error.throttled) {
@@ -1582,7 +2088,7 @@ export class SyncEngine {
         idIndex.delete(entry.id)
         return { result: 'noop', path: knownPath }
       }
-      if (this.options?.isPathBusy?.(knownPath)) return { result: 'deferred', path: knownPath }
+      if (this.pathBusy(knownPath)) return { result: 'deferred', path: knownPath }
       // On a drive that is not connected: the delete waits until the note can be looked at again.
       if (this.offlineFolderOf(knownPath)) return { result: 'deferred', path: knownPath }
       const local = await this.localSnapshot(knownPath)
@@ -1633,7 +2139,7 @@ export class SyncEngine {
     const base = this.state.files[path]
     // We already hold this or a newer revision (our own upload, or a re-fetch after a held cursor).
     if (base && base.id === entry.id && entry.revision <= base.revision) return { result: 'noop', path }
-    if (this.options?.isPathBusy?.(path)) return { result: 'deferred', path }
+    if (this.pathBusy(path)) return { result: 'deferred', path }
     // On a drive that is not connected: written beside it, the file would hide the real one, and that older copy
     // would be uploaded over this version once the drive is back. The change waits until the folder is reachable.
     if (this.offlineFolderOf(path)) return { result: 'deferred', path }
@@ -1655,6 +2161,7 @@ export class SyncEngine {
         mtimeMs: stat?.mtimeMs ?? local.stat.mtimeMs,
         contentSha256: local.identity,
         ...(local.kind === 'blank' ? { blank: true } : {}),
+        ...(isFanoteSyncPath(path) && fanoteHoldsPdf(local.bytes) ? { pdf: true as const } : {}),
       }
       if (local.sha256 === meta.sha256) this.keepBase(path, entry.id, entry.revision, meta.sha256, { plain: canonicalSyncBytes(path, local.bytes) })
       idIndex.set(entry.id, path)
@@ -1680,7 +2187,9 @@ export class SyncEngine {
     const plainCanonicalSha = plainCanonical === plain ? meta.sha256 : await sha256Hex(plainCanonical)
     const plainIdentityBytes = identitySyncBytes(path, plain)
     const plainIdentity = plainIdentityBytes ? await sha256Hex(plainIdentityBytes) : ''
-    if (local && local.kind !== 'unreadable' && (plainCanonicalSha === local.sha256 || (plainIdentity && plainIdentity === local.identity))) {
+    // Two archives with the same content are the same note whatever their preview says: the server's version is taken, no copy.
+    if (isFanoteSyncPath(path) && local && local.kind !== 'unreadable' && plainIdentity && plainIdentity === local.identity) localChanged = false
+    if (local && local.kind !== 'unreadable' && (plainCanonicalSha === local.sha256 || (plainIdentity && plainIdentity === local.identity && !isFanoteSyncPath(path)))) {
       // The note matches. Only page statistics or the timestamp differ, and those stay on this device.
       const stat = await this.statOf(path)
       this.state.files[path] = {
@@ -1708,7 +2217,7 @@ export class SyncEngine {
       const merged = mergeHomeworkMarkdownBytes(local.bytes, plain)
       if (merged) {
         // The download took a while: an editor may have started on this file meanwhile (writing mode).
-        if (this.options?.isPathBusy?.(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
+        if (this.pathBusy(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
         await this.host.write(path, merged, Date.now())
         // Size and mtime of the remote copy, so the push scan sees the merged file as changed.
         this.state.files[path] = {
@@ -1736,7 +2245,7 @@ export class SyncEngine {
         storyAdopt = true
       } else if (outcome?.kind === 'merged') {
         // The download took a while: an editor may have started on this file meanwhile (writing mode).
-        if (this.options?.isPathBusy?.(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
+        if (this.pathBusy(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
         if (!outcome.sameAsLocal) await this.host.write(path, outcome.bytes, Date.now())
         this.state.files[path] = remoteBase()
         idIndex.set(entry.id, path)
@@ -1762,6 +2271,32 @@ export class SyncEngine {
         return { result, path }
       }
     }
+    if (local && localChanged && local.kind === 'present' && remoteKind === 'present' && isFanoteSyncPath(path)) {
+      // A `.fanote` changed on both sides (docs/FANOTE_FORMAT.md 8.4).
+      if (base?.contentSha256 && plainIdentity === base.contentSha256) {
+        // The server's newer revision differs from the one this device synced only in its preview: that never
+        // beats a real edit. The local archive stays, on top of the new revision, and is uploaded next.
+        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, contentSha256: plainIdentity }
+        this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
+        idIndex.set(entry.id, path)
+        return { result: 'noop', path, merged: true }
+      }
+      const baseBytes = await this.loadBase(path, base)
+      const baseRecord = baseBytes && base ? parseFanoteBase(baseBytes, base.sha256) : null
+      const outcome = baseRecord ? await mergeFanote({ base: baseRecord, local: local.bytes, remote: plain, generator: this.fanoteGenerator(), now: new Date(this.options?.now?.() ?? Date.now()) }) : null
+      if (outcome?.kind === 'merged') {
+        if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
+        await this.host.write(path, outcome.bytes, Date.now())
+        // The base is the remote revision with the remote size and no mtime, so the push sends the merge.
+        this.state.files[path] = { id: entry.id, revision: download.revision, sha256: meta.sha256, size: plain.byteLength, mtimeMs: 0, ...(plainIdentity ? { contentSha256: plainIdentity } : {}) }
+        this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
+        idIndex.set(entry.id, path)
+        this.log('info', `„${path}“ wurde auf beiden Geräten geändert; die Änderungen wurden zusammengeführt.`)
+        return { result: 'written', path, merged: true }
+      }
+      // Everything this device had is in the server's archive already.
+      if (outcome?.kind === 'remote') localChanged = false
+    }
     if (local && !storyAdopt && localChanged && local.kind === 'present' && remoteKind === 'present' && isFamdSyncPath(path) && !storyRoleOf(path)) {
       const localCanonical = canonicalSyncBytes(path, local.bytes)
       if (sameTextIgnoringLineEndings(strictText(localCanonical) ?? '\u0000local', strictText(plainCanonical) ?? '\u0000remote')) {
@@ -1772,7 +2307,7 @@ export class SyncEngine {
         const merged = baseBytes ? mergeNoteStrict(baseBytes, localCanonical, plainCanonical) : null
         if (merged && !sameBytes(merged, plainCanonical)) {
           // Both sides changed different parts: the merge keeps every edit of both (see autoMerge.ts).
-          if (this.options?.isPathBusy?.(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
+          if (this.pathBusy(path) || await this.changedSince(path, local.bytes)) return { result: 'deferred', path }
           const body = new TextEncoder().encode(withLocalPageStats(syncText(merged), syncText(local.bytes)))
           await this.host.write(path, body, Date.now())
           // The base is the remote revision with the remote size and no mtime, so the push sends the merge.
@@ -1795,7 +2330,7 @@ export class SyncEngine {
       // The download took a while: an editor may have started on this file meanwhile (writing mode). Ask before the
       // copy is written, not after: a deferral that leaves a copy and a conflict entry behind would write a second
       // copy and a second entry for the same remote version when it is tried again.
-      if (this.options?.isPathBusy?.(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
+      if (this.pathBusy(path) || (local && await this.changedSince(path, local.bytes))) return { result: 'deferred', path }
       const at = new Date(this.options?.now?.() ?? Date.now())
       const copyPath = await this.freeConflictCopyPath(path, at)
       await this.host.write(copyPath, local.bytes, at.getTime())
@@ -1808,7 +2343,7 @@ export class SyncEngine {
       body = new TextEncoder().encode(spliced)
     }
     // The download took a while: an editor may have started on this file meanwhile (writing mode).
-    if (this.options?.isPathBusy?.(path) || (local && await this.changedSince(path, local.bytes))) {
+    if (this.pathBusy(path) || (local && await this.changedSince(path, local.bytes))) {
       // The copy just written holds bytes that are already outdated, and the next cycle writes a fresh one: drop it,
       // so the same remote version does not leave two copies and two conflict entries.
       if (newCopy) await this.host.remove(newCopy.copyPath).catch(() => undefined)
@@ -1821,7 +2356,7 @@ export class SyncEngine {
     }
     const stat = await this.host.write(path, body, meta.mtimeMs || Date.now())
     this.rememberStoryBase(path, download.revision, plain)
-    this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob })
+    this.keepBase(path, entry.id, download.revision, meta.sha256, { blob: download.blob, archive: plain })
     const storedKind = noteSyncKind(path, body)
     const storedIdentity = identitySyncBytes(path, body)
     this.state.files[path] = {
@@ -1832,6 +2367,7 @@ export class SyncEngine {
       mtimeMs: stat.mtimeMs,
       ...(storedIdentity ? { contentSha256: await sha256Hex(storedIdentity) } : {}),
       ...(storedKind === 'blank' ? { blank: true } : {}),
+      ...(isFanoteSyncPath(path) && fanoteHoldsPdf(body) ? { pdf: true as const } : {}),
     }
     idIndex.set(entry.id, path)
     return { result, path }
@@ -2026,9 +2562,21 @@ export class SyncEngine {
     this.failures.clear()
     for (const [path, reason] of this.sidecarProblems) this.failures.set(path, reason)
     const ctimes = (this.state.ctimes ??= {})
+    // The server's limit comes with the account details. They are only fetched when a file is bigger than the old
+    // 100 MiB (so nothing changes for vaults without such files), and then at most once a minute.
+    if (entries.some((entry) => entry.size > DEFAULT_MAX_FILE_BYTES) && (!this.snapshot.info || Date.now() - this.accountFetchedAt > 60_000)) await this.refreshAccount().catch(() => undefined)
+    // Files that may not fit one request: the server's upload limits decide (at most once an hour).
+    const limits = entries.some((entry) => entry.size > DEFAULT_UPLOAD_LIMITS.minChunkedBytes) ? await this.uploadLimits() : null
+    const maxFileBytes = this.maxFileBytes(limits)
+    const refusedSize = this.refusedUploadSize()
     for (const entry of entries) {
-      if (entry.size > MAX_FILE_BYTES) {
-        this.failures.set(entry.path, `Größer als ${MAX_FILE_BYTES / 1024 / 1024} MB, das Limit des Syncs.`)
+      if (entry.size > maxFileBytes) {
+        this.failures.set(entry.path, `Größer als ${Math.round(maxFileBytes / 1024 / 1024)} MB, das Limit des Syncs.`)
+        continue
+      }
+      if (refusedSize && entry.size + ENCRYPTION_OVERHEAD_BYTES >= refusedSize.bytes) {
+        // Not changed and not lost: the file stays as it is here and waits until a smaller version or a retry.
+        this.failures.set(entry.path, refusedSize.reason)
         continue
       }
       const base = this.state.files[entry.path]
@@ -2039,12 +2587,32 @@ export class SyncEngine {
       else if (entry.ctimeMs) ctimes[entry.path] ??= entry.ctimeMs
     }
     for (const path of Object.keys(ctimes)) if (!present.has(path)) delete ctimes[path]
+    // A chunked upload of a file that is gone here (deleted, renamed, no longer synced) is dropped on the server.
+    for (const path of Object.keys(this.state.uploads ?? {})) if (!present.has(path) || !this.acceptsPath(path)) await this.dropPendingUpload(path)
     // A file in a linked folder that is offline is not missing: it is neither restored (that would write a second
     // copy beside the drive) nor deleted.
-    const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !present.has(path) && !this.options?.isPathBusy?.(path) && !this.offlineFolderOf(path))
+    const missing = Object.keys(this.state.files).filter((path) => this.acceptsPath(path) && !present.has(path) && !this.pathBusy(path) && !this.offlineFolderOf(path))
     for (const folder of this.offlineFolders) this.failures.set(folder, 'Der verknüpfte Ordner ist nicht erreichbar. Änderungen darin werden abgeglichen, sobald er wieder da ist.')
-    const deleted = missing.filter((path) => this.isPendingDelete(path))
-    const vanished = missing.filter((path) => !this.isPendingDelete(path))
+    let deleted = missing.filter((path) => this.isPendingDelete(path))
+    let vanished = missing.filter((path) => !this.isPendingDelete(path))
+    // The .fanote gate (docs/FANOTE_FORMAT.md 11.2): a legacy note that vanished next to its archive is neither put
+    // back (a duplicate of the converted note) nor deleted without an explicit delete; archives and the deletes of
+    // the legacy notes they replace wait until the account moved to the new format.
+    const formatHeld = new Set(vanished.filter((path) => this.shadowedByArchive(path, present)))
+    this.formatHeldVanished = new Set(formatHeld)
+    const archiveWork = changed.some((entry) => isFanoteSyncPath(entry.path)) || deleted.some((path) => this.shadowedByArchive(path, present))
+    if (archiveWork && !await this.archivesAllowed()) {
+      for (const entry of changed) if (isFanoteSyncPath(entry.path)) formatHeld.add(entry.path)
+      for (const path of deleted) if (this.shadowedByArchive(path, present)) formatHeld.add(path)
+    }
+    if (formatHeld.size) {
+      vanished = vanished.filter((path) => !formatHeld.has(path))
+      deleted = deleted.filter((path) => !formatHeld.has(path))
+      for (let index = changed.length - 1; index >= 0; index -= 1) if (formatHeld.has(changed[index].path)) changed.splice(index, 1)
+      for (const path of formatHeld) consideredDeletes.delete(path)
+      if (this.snapshot.formatHeld !== formatHeld.size) this.log('info', formatHeld.size === 1 ? '1 Änderung im neuen Notizformat wartet, bis das Konto umgewandelt ist.' : `${formatHeld.size} Änderungen im neuen Notizformat warten, bis das Konto umgewandelt ist.`)
+    }
+    this.setState({ formatHeld: formatHeld.size })
     // A rename made outside the app (file manager, shell) looks like a vanished file plus a new one. When the new
     // file holds exactly the vanished file's bytes, it is the same note under a new name: the old path is deleted
     // on the server after the new one is uploaded, instead of being downloaded again beside it.
@@ -2135,6 +2703,22 @@ export class SyncEngine {
         if (cycleWide(error)) throw error
         this.log('error', `„${oldPath}“ konnte nicht auf dem Server gelöscht werden: ${error instanceof Error ? error.message : 'unbekannt'}`)
       }
+    }
+    // A legacy note that a local archive replaced is deleted on the server only once that archive is there with the
+    // bytes this device holds now (review 1, B-new): an archive the server or a proxy refused (413, 507, any failure),
+    // or one still being written, would otherwise leave the other devices with neither form of the note.
+    const scannedEntries = new Map(entries.map((entry) => [entry.path, entry]))
+    const unconfirmedArchive = (path: string) => archivesReplacing(path, present).some((archive) => {
+      const base = this.state?.files[archive]
+      const now = scannedEntries.get(archive)
+      return !base || !now || this.failures.has(archive) || base.size !== now.size || base.mtimeMs !== now.mtimeMs
+    })
+    const waiting = deleted.filter((path) => this.shadowedByArchive(path, present) && unconfirmedArchive(path))
+    if (waiting.length) {
+      for (const path of waiting) consideredDeletes.delete(path)
+      deleted = deleted.filter((path) => !waiting.includes(path))
+      this.setState({ formatHeld: formatHeld.size + waiting.length })
+      this.log('info', waiting.length === 1 ? `„${waiting[0]}“ wird erst gelöscht, wenn die umgewandelte Notiz auf dem Server ist.` : `${waiting.length} alte Notizen werden erst gelöscht, wenn die umgewandelten Notizen auf dem Server sind.`)
     }
     for (const path of deleted) {
       try {
@@ -2252,7 +2836,8 @@ export class SyncEngine {
     const sha256 = bytes === raw ? rawSha256 : await sha256Hex(bytes)
     const identity = await sha256Hex(identityBytes)
     const base = this.state.files[entry.path]
-    if (base && (base.contentSha256 === identity || base.sha256 === sha256 || base.sha256 === rawSha256)) {
+    // An archive that differs only in its preview still goes up (doc 6.3): the refreshed preview must reach the other devices, and it loses silently when a revision arrived meanwhile.
+    if (base && ((!isFanoteSyncPath(entry.path) && base.contentSha256 === identity) || base.sha256 === sha256 || base.sha256 === rawSha256)) {
       // Touched but the same note (a statistics write, a new timestamp, or the
       // editor saved the same text): nothing to send.
       this.state.files[entry.path] = {
@@ -2267,7 +2852,7 @@ export class SyncEngine {
       return 'unchanged'
     }
     const clearing = this.cleared.has(entry.path)
-    const severeShrink = Boolean(base) && !base?.blank && base!.size >= 4096 && (raw.byteLength <= 1024 || raw.byteLength * 4 < base!.size)
+    const severeShrink = Boolean(base) && !base?.blank && ((base!.size >= 4096 && (raw.byteLength <= 1024 || raw.byteLength * 4 < base!.size)) || (Boolean(base!.pdf) && isFanoteSyncPath(entry.path) && !fanoteHoldsPdf(raw)))
     const baseHoldsContent = Boolean(base) && !base?.blank && (base!.size > raw.byteLength + 64 || kind === 'blank' || severeShrink)
     // A scene or manifest that shrank a lot is checked against the server's version:
     // a cut the writer made (every paragraph still there, deleted ones as tombstones)
@@ -2295,19 +2880,19 @@ export class SyncEngine {
     const waiting = this.newerRemoteWaiting(id, base?.revision ?? 0)
     if (waiting) return this.holdUpload(entry.path, waiting)
     const meta = await encryptMeta(this.keys, id, { path: entry.path, mtimeMs: entry.mtimeMs, size: bytes.byteLength, sha256 })
-    const blob = await encryptBytes(this.keys, id, bytes)
-    const blobSha256 = await sha256Hex(blob)
     let baseRevision = base?.revision ?? 0
+    const blob = await this.encryptForUpload(entry.path, id, baseRevision, bytes, sha256)
+    const blobSha256 = await sha256Hex(blob)
     // A 409 is resolved here from the entry the server sends back. Waiting for
     // the next pull is not enough: that entry can be older than the pull cursor
     // (a tombstone from weeks ago, a change that was skipped), and then the same
     // upload would be refused on every cycle and the note would never sync.
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
-        const revision = await this.api.upload(this.session, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear })
+        const revision = await this.sendBlob(entry.path, id, baseRevision, meta, blobSha256, blob, { blank: kind === 'blank', clear: (clearing && kind === 'blank') || storyClear }, sha256, { size: entry.size, mtimeMs: entry.mtimeMs })
         this.cleared.delete(entry.path)
         this.rememberStoryBase(entry.path, revision, bytes)
-        this.keepBase(entry.path, id, revision, sha256, { blob })
+        this.keepBase(entry.path, id, revision, sha256, { blob, archive: bytes })
         this.state.files[entry.path] = {
           id,
           revision,
@@ -2316,10 +2901,24 @@ export class SyncEngine {
           mtimeMs: entry.mtimeMs,
           contentSha256: identity,
           ...(kind === 'blank' ? { blank: true } : {}),
+          ...(isFanoteSyncPath(entry.path) && fanoteHoldsPdf(raw) ? { pdf: true as const } : {}),
         }
         return 'uploaded'
       } catch (error) {
+        if (error instanceof UploadSuperseded) {
+          // Not lost: the new version is on disk and goes up in the next cycle.
+          this.log('info', error.message)
+          return 'skipped'
+        }
         if (!(error instanceof SyncApiError && error.conflict)) {
+          if (error instanceof SyncApiError && error.tooLarge) {
+            // Too large for the server or for the proxy in front of it. The local file is kept as it is, and files
+            // of this size wait (see refusedUploadSize) instead of being sent again on every cycle.
+            const reason = this.noteTooLarge(blob.byteLength, error)
+            this.log('error', `„${entry.path}“ wurde nicht hochgeladen: ${reason}`)
+            this.failures.set(entry.path, reason)
+            return 'skipped'
+          }
           if (error instanceof SyncApiError && error.status === 507) {
             this.log('error', `„${entry.path}“ passt nicht mehr in den Speicher des Kontos: ${error.message}`)
             this.failures.set(entry.path, `Der Speicher des Kontos ist voll: ${error.message}`)
@@ -2380,7 +2979,7 @@ export class SyncEngine {
               return this.holdUpload(entry.path, applied.result === 'deferred' ? 'held' : 'unusable')
             }
             this.forgetSkip(current.id)
-            if (applied.result === 'written' && applied.path === entry.path && (storyRole || applied.merged) && depth === 0) {
+            if ((applied.result === 'written' || (applied.result === 'noop' && applied.merged)) && applied.path === entry.path && (storyRole || applied.merged) && depth === 0) {
               // Merged with the newer version (a story file, or both sides' edits of a note): upload the merge in this cycle.
               const fresh = (await this.host.scan()).find((item) => item.path === entry.path)
               if (fresh) {
@@ -2427,7 +3026,7 @@ export class SyncEngine {
 
   /** Writes a merged story file here and uploads it (once per push). The editor still holding the file waits for the next cycle. */
   private async rewriteStory(entry: SyncScanEntry, bytes: Uint8Array, depth: number, raw: Uint8Array): Promise<'uploaded' | 'conflict' | 'skipped' | 'unchanged' | 'held' | 'resolved'> {
-    if (!this.host || this.options?.isPathBusy?.(entry.path)) return 'skipped'
+    if (!this.host || this.pathBusy(entry.path)) return 'skipped'
     // The merge was made from `raw`. A save since then (the verdict may have waited on a download) must not be overwritten.
     if (await this.changedSince(entry.path, raw)) return 'skipped'
     const stat = await this.host.write(entry.path, bytes, Date.now())
@@ -2440,7 +3039,7 @@ export class SyncEngine {
   private async restoreInstead(entry: SyncScanEntry, base: LocalBase, localBytes: Uint8Array, why: 'blank' | 'guard' = 'blank'): Promise<'conflict' | 'skipped'> {
     if (!this.session || !this.host || !this.state || !this.keys) return 'skipped'
     // The editor still holds this note. Writing under it would be saved over again; try once it is quiet.
-    if (this.options?.isPathBusy?.(entry.path)) return 'skipped'
+    if (this.pathBusy(entry.path)) return 'skipped'
     const download = await this.api.download(this.session, base.id)
     if ('deleted' in download) {
       // Deleted on the other devices: there is nothing to put back, and the server keeps refusing a much shorter
@@ -2652,7 +3251,7 @@ export class SyncEngine {
       const stat = await this.host.write(path, plain, Date.now())
       const identityBytes = identitySyncBytes(path, plain)
       const plainSha = await sha256Hex(plain)
-      this.keepBase(path, base.id, download.revision, plainSha, { blob: download.blob })
+      this.keepBase(path, base.id, download.revision, plainSha, { blob: download.blob, archive: plain })
       this.state.files[path] = {
         ...base,
         revision: download.revision,
@@ -2753,7 +3352,7 @@ export class SyncEngine {
     for (const pair of group.pairs) {
       for (const path of [pair.path, pair.copyPath]) {
         if (!this.acceptsPath(path)) throw new Error(`„${path}“ wird nicht synchronisiert.`)
-        if (this.options?.isPathBusy?.(path)) throw new Error(`„${path}“ ist gerade geöffnet und noch nicht gespeichert. Speichere die Notiz und versuche es dann erneut.`)
+        if (this.pathBusy(path)) throw new Error(`„${path}“ ist gerade geöffnet und noch nicht gespeichert. Speichere die Notiz und versuche es dann erneut.`)
       }
     }
     if (keep === 'original' && group.pairs.some((pair) => expected[pair.path] === null)) {
@@ -2905,8 +3504,8 @@ export class SyncEngine {
     const base = this.state.files[path]
     const id = base?.id ?? await fileIdFor(this.keys, path)
     const meta = await encryptMeta(this.keys, id, { path, mtimeMs, size: bytes.byteLength, sha256 })
-    const blob = await encryptBytes(this.keys, id, bytes)
-    const revision = await this.api.upload(this.session, id, base?.revision ?? 0, meta, await sha256Hex(blob), blob, { blank: kind === 'blank', clear: true })
+    const blob = await this.encryptForUpload(path, id, base?.revision ?? 0, bytes, sha256)
+    const revision = await this.sendBlob(path, id, base?.revision ?? 0, meta, await sha256Hex(blob), blob, { blank: kind === 'blank', clear: true }, sha256)
     this.state.files[path] = {
       id,
       revision,

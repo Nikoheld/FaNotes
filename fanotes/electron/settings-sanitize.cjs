@@ -100,6 +100,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   experimentalHomeworkApi: { type: 'boolean' },
   experimentalRemoteSupport: { type: 'boolean' },
   experimentalNoteBackup: { type: 'boolean' },
+  experimentalFanoteFormat: { type: 'boolean' },
   experimentalSendData: { type: 'boolean' },
   diagnosticsEnabled: { type: 'boolean' },
   diagnosticsCrashes: { type: 'boolean' },

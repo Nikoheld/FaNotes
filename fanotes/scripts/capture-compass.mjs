@@ -22,7 +22,7 @@ for (const d of [home, cfg, run, vault, userData]) fs.mkdirSync(d, { recursive: 
 fs.writeFileSync(path.join(vault, 'Geometrie.md'), '# Geometrie\n\nKonstruktion.\n\n'.repeat(1))
 const writeConfig = (theme) => fs.writeFileSync(path.join(userData, 'config.json'), JSON.stringify({
   version: 3, vaultPath: vault,
-  settings: { uiLanguage: 'de', theme, autoCheckUpdates: false, autoDownloadUpdates: false },
+  settings: { uiLanguage: 'de', theme, experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false },
   onboarding: { version: 1, completed: true },
 }))
 const port = 19_800 + Math.floor(Math.random() * 90)

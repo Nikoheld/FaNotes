@@ -132,7 +132,10 @@ class KantiDocExtractor(private val graph: CompanionGraph, private val ocr: () -
         if (source.kind == DOC_KIND_PDF) PdfSession(source) else NoteSession(source)
 
     private inner class NoteSession(val source: DocSource) : ExtractionSession {
-        private val note = try { graph.store.readNote(source.path) } catch (error: Exception) { throw DocExtractionException(DocProblem.Unreadable, true) }
+        // A `.fanote` is read from its entries by offset: indexing never unpacks a working copy.
+        private val note = try {
+            graph.store.peekNote(source.path)
+        } catch (error: Exception) { throw DocExtractionException(DocProblem.Unreadable, true) }
         override val pageCount = 1
         override fun page(index: Int) = PageEntry(1, searchableNoteText(note.markdown), PageSource.Markdown)
         override fun extras(): List<PageEntry> {
@@ -160,7 +163,16 @@ class KantiDocExtractor(private val graph: CompanionGraph, private val ocr: () -
     }
 
     private inner class PdfSession(val source: DocSource) : ExtractionSession {
-        private val file = graph.root.resolve(source.path)
+        private val fanote = ch.fasrv.fanotes.vault.isFanotePath(source.path)
+        /** A `.fanote` PDF note: its stored `document.pdf` is streamed into a cache file the renderer can open. */
+        private val file = if (!fanote) graph.root.resolve(source.path) else {
+            val size = ch.fasrv.fanotes.vault.fanoteEntrySize(graph.vault, source.path, ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF)
+            if (size > 96L * 1024 * 1024) throw DocExtractionException(DocProblem.TooLarge, false)
+            val temp = File.createTempFile("kanti-index", ".pdf")
+            val copied = runCatching { temp.outputStream().use { ch.fasrv.fanotes.vault.copyFanotePdf(graph.vault, source.path, it) } }.getOrDefault(false)
+            if (!copied) { temp.delete(); throw DocExtractionException(DocProblem.Unreadable, true) }
+            temp
+        }
         private val descriptor: ParcelFileDescriptor
         private val renderer: PdfRenderer
         private val desktop: Map<Int, String>
@@ -197,11 +209,12 @@ class KantiDocExtractor(private val graph: CompanionGraph, private val ocr: () -
         }
         override fun extras(): List<PageEntry> {
             val companion = source.path.removeSuffix(".pdf") + ".famd"
-            val markdown = runCatching { graph.store.readNote(source.path).markdown }.getOrDefault("")
+            val markdown = if (fanote) ch.fasrv.fanotes.vault.readFanoteNoteSnapshot(graph.vault, source.path)?.markdown.orEmpty()
+                else runCatching { graph.store.readNote(source.path).markdown }.getOrDefault("")
             val annotations = searchableNoteText(markdown).trim()
-            return if (annotations.isBlank() || !graph.vault.exists(companion)) emptyList() else listOf(PageEntry(1, annotations, PageSource.Markdown, label = "annotations"))
+            return if (annotations.isBlank() || (!fanote && !graph.vault.exists(companion))) emptyList() else listOf(PageEntry(1, annotations, PageSource.Markdown, label = "annotations"))
         }
-        override fun close() { renderer.close(); descriptor.close() }
+        override fun close() { renderer.close(); descriptor.close(); if (fanote) file.delete() }
     }
 
     /** OCR with an orientation retry: rotated or upside-down scans read at 90/180/270 degrees. */

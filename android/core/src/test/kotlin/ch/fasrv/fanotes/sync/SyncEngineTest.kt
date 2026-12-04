@@ -22,6 +22,11 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.test.assertContentEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 class SyncEngineTest {
     @Test
@@ -1787,6 +1792,816 @@ class SyncEngineTest {
         }
     }
 
+    /**
+     * FANOTE-REVIEW-1 blockers 1 and 8: legacy files a conversion removed are neither downloaded again nor deleted on
+     * the server, and archives stay here, until the account uses `.fanote`; then the archive goes up first and the
+     * legacy copy is deleted, so the other device ends up with the archive alone.
+     */
+    @Test
+    fun convertedLegacyFilesWaitForTheAccountAndAreDeletedOnlyAfterTheirArchive() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "none"
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Kanti+")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            hostA.put("Bio/Zelle.md", "# Zelle\n".encodeToByteArray(), 1_000)
+            a.syncNow()
+            b.syncNow()
+            assertContentEquals("# Zelle\n".encodeToByteArray(), hostB.read("Bio/Zelle.md"))
+            // The conversion on the tablet (as FanoteMigration does it: the sync is told before the file goes).
+            val archive = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", archive, 2_000)
+            a.markConverted("Bio/Zelle.md", "Bio/Zelle.fanote")
+            hostA.remove("Bio/Zelle.md")
+            a.syncNow()
+            assertFalse(hostA.files.containsKey("Bio/Zelle.md"), "not downloaded again")
+            assertEquals(0, server.callCount { it.method == "DELETE" }, "the account does not use .fanote yet")
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.md"))
+            assertFalse(hostB.files.containsKey("Bio/Zelle.fanote"), "no archive goes to an account in none")
+            // The account converts.
+            server.fanoteFormat = "converting"
+            a.recheckFanoteState()
+            a.syncNow()
+            assertEquals(1, server.callCount { it.method == "DELETE" })
+            b.syncNow()
+            assertContentEquals(archive, hostB.read("Bio/Zelle.fanote"))
+            assertFalse(hostB.files.containsKey("Bio/Zelle.md"))
+            a.syncNow()
+            assertFalse(hostA.files.containsKey("Bio/Zelle.md"))
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    /**
+     * Re-review H1: the account was converting, another device reverted it to none. The cached account info (still
+     * "converting") must not let this device upload the next archive and DELETE the legacy note it replaced.
+     */
+    @Test
+    fun anAccountRevertedElsewhereStopsArchivesAndLegacyDeletes() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "converting"
+        val host = MemoryHost("a")
+        val other = MemoryHost("b")
+        var clock = 1_000_000L
+        val a = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, now = { clock }))
+        a.attach(host)
+        val b = engine(SyncApi(server), other, "Kanti+")
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        suspend fun convert(name: String) {
+            val archive = ch.fasrv.fanotes.vault.newMarkdownFanote(name, "# $name\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z")
+            host.put("Bio/$name.fanote", archive, clock)
+            a.markConverted("Bio/$name.md", "Bio/$name.fanote")
+            host.remove("Bio/$name.md")
+        }
+        /** What the server holds, as another device sees it. */
+        suspend fun serverHas(path: String): Boolean {
+            b.syncNow()
+            return other.files.containsKey(path)
+        }
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            for (name in listOf("Zelle", "Atom", "Licht")) host.put("Bio/$name.md", "# $name\n".encodeToByteArray(), 1_000)
+            a.syncNow()
+            convert("Zelle")
+            a.syncNow()
+            assertTrue(serverHas("Bio/Zelle.fanote"), "the converting account takes the archive")
+            assertFalse(serverHas("Bio/Zelle.md"))
+            // Another device reverts the account; this one still holds "converting" from its last account answer.
+            server.fanoteFormat = "none"
+            clock += ARCHIVE_ALLOWED_REUSE_MS + 1
+            convert("Atom")
+            a.syncNow()
+            assertFalse(serverHas("Bio/Atom.fanote"), "no archive goes up to a reverted account")
+            assertEquals(1, a.state.value.heldNotes, "the held note shows in the status")
+            assertTrue(syncStatusLabel(a.state.value).contains("1 Notiz wartet"), syncStatusLabel(a.state.value))
+            assertTrue(serverHas("Bio/Atom.md"), "the legacy note is not deleted on the server")
+            // Converting again: a recheck drops the "no" at once.
+            server.fanoteFormat = "converting"
+            a.recheckFanoteState()
+            a.syncNow()
+            assertTrue(serverHas("Bio/Atom.fanote"))
+            assertFalse(serverHas("Bio/Atom.md"))
+            // Reverted again and rechecked right away: the fresh "yes" is dropped too.
+            server.fanoteFormat = "none"
+            a.recheckFanoteState()
+            convert("Licht")
+            a.syncNow()
+            assertFalse(serverHas("Bio/Licht.fanote"))
+            assertTrue(serverHas("Bio/Licht.md"))
+            assertTrue(host.files.containsKey("Bio/Licht.fanote"), "the archive stays local")
+            assertFalse(host.files.containsKey("Bio/Licht.md"), "the legacy note is not downloaded again")
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    /**
+     * Desktop re-review 1: the legacy delete waits until the archive is on the server in its current version. An older
+     * upload of the archive is not enough when the new one failed (507 here; a 413 or a refusal alike).
+     */
+    @Test
+    fun aLegacyDeleteWaitsForTheArchivesCurrentVersion() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "converted"
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Kanti+")
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            hostA.put("Bio/Zelle.md", "# Zelle\n\nalt\n".encodeToByteArray(), 1_000)
+            hostA.put("Bio/Zelle.fanote", ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z"), 1_000)
+            a.syncNow()
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.fanote"), "an older version of the archive is on the server")
+            // The conversion rewrites the archive with the legacy note's text; its upload is refused (account full).
+            val current = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n\nalt\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", current, 3_000)
+            a.markConverted("Bio/Zelle.md", "Bio/Zelle.fanote")
+            hostA.remove("Bio/Zelle.md")
+            server.answerWith = { request ->
+                if (request.method == "PUT") SyncHttpResponse(507, mapOf("content-type" to "application/json"), """{"error":"quota"}""".toByteArray()) else null
+            }
+            a.syncNow()
+            assertEquals(0, server.callCount { it.method == "DELETE" }, "the old archive upload does not let the legacy delete go")
+            assertEquals(1, a.state.value.heldNotes)
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.md"), "the legacy note with its text stays on the server")
+            // The account has room again: the archive goes up, then the legacy delete.
+            server.answerWith = { null }
+            a.syncNow()
+            assertEquals(1, server.callCount { it.method == "DELETE" })
+            assertEquals(0, a.state.value.heldNotes)
+            b.syncNow()
+            assertContentEquals(current, hostB.read("Bio/Zelle.fanote"))
+            assertFalse(hostB.files.containsKey("Bio/Zelle.md"))
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    /** Desktop re-review 2: new notes become archives only for a converted account or a vault that never synced. */
+    @Test
+    fun newNotesAreArchivesOnlyForAConvertedAccountOrALocalVault() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("a")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            assertTrue(archivesForNewNotes(engine), "a local vault")
+            server.fanoteFormat = "converting"
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            assertFalse(archivesForNewNotes(engine), "converting: new notes stay legacy until the account is converted")
+            server.fanoteFormat = "converted"
+            engine.recheckFanoteState()
+            host.put("Bio/Neu.fanote", ch.fasrv.fanotes.vault.newMarkdownFanote("Neu", "# Neu\n".toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-01T00:00:00.000Z"), 1_000)
+            engine.syncNow()
+            assertTrue(archivesForNewNotes(engine))
+            engine.logout()
+            assertFalse(archivesForNewNotes(engine), "signed out, the vault is still the account's")
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** Blocker 8: a vault that synced once (now signed out) is known as such; the conversion then waits. */
+    @Test
+    fun aVaultThatSyncedOnceIsNeverTakenForALocalOne() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("a")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            assertFalse(engine.vaultHadAccount())
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            assertTrue(engine.vaultHadAccount())
+            engine.logout()
+            assertTrue(engine.vaultHadAccount(), "signed out: the marker remembers the account")
+        } finally {
+            engine.close()
+        }
+    }
+
+    /** `.fanote` phase 2: every authenticated request names the client and its formats (FANOTE_FORMAT.md 11.2). */
+    @Test
+    fun everyAuthenticatedRequestSendsTheClientHeader() = runBlocking {
+        val server = MemorySyncServer()
+        val seen = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        server.beforeRequestWith = { request ->
+            if (request.headers.containsKey("Authorization")) seen.add(request.headers["X-FaNotes-Client"])
+        }
+        var capable = false
+        val api = SyncApi(server, clientHeader = { syncClientHeader("tablet", "2026.12.3", "android", if (capable) listOf(FANOTE_CAPABILITY) else emptyList()) })
+        val host = MemoryHost("vault")
+        val engine = engine(api, host, "Tablet")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Bio/Zelle.fanote", "PK".encodeToByteArray(), 1_000)
+            engine.syncNow()
+            assertTrue(seen.isNotEmpty())
+            assertTrue(seen.all { it == "tablet/2026.12.3 (android)" }, seen.toString())
+            capable = true
+            seen.clear()
+            host.put("Bio/Neu.md", "neu\n".encodeToByteArray(), 2_000)
+            engine.syncNow()
+            assertTrue(seen.isNotEmpty() && seen.all { it == "tablet/2026.12.3 (android); formats=fanote1" }, seen.toString())
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun theClientHeaderOnlyHoldsWhatTheServerAccepts() {
+        assertEquals("tablet/2026.12.3 (android); formats=fanote1", syncClientHeader("tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)))
+        assertEquals("kantiplus/2.50.0-beta.2 (android)", syncClientHeader("kantiplus", "2.50.0-beta.2 (play)", "android", emptyList()))
+        assertEquals("tablet/0 (android); formats=fanote1", syncClientHeader("tablet", "", "android", listOf("fanote1", "Bad Token!", "fanote1")))
+        val pattern = Regex("""^([a-z][a-z-]{1,15})/(\S{1,64}) \(([a-z0-9]{2,12})\)((?:; ?[^;]{1,96}){0,8})$""")
+        assertTrue(pattern.matches(syncClientHeader("tablet", "2026.12.3+build.7", "android", listOf(FANOTE_CAPABILITY))))
+    }
+
+    /** HTTP 426 (the account uses `.fanote`, this client does not): a clear message, files untouched, no fast retry. */
+    @Test
+    fun upgradeRequiredStopsTheCycleWithAClearMessage() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("vault")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            host.put("Notes/Hello.md", "Hello\n".encodeToByteArray(), 1_000)
+            server.failWith(426)
+            engine.syncNow()
+            assertEquals(SyncStatus.ERROR, engine.state.value.status)
+            assertEquals(SYNC_UPGRADE_REQUIRED_MESSAGE, engine.state.value.error)
+            assertEquals("Hello\n", host.read("Notes/Hello.md").decodeToString())
+        } finally {
+            server.failWith(0, 0)
+            engine.close()
+        }
+    }
+
+    /**
+     * Cloudflare in front of the server refuses bodies over 100 MB with its own HTML 413 (not JSON), although the server
+     * advertises 256 MiB. The file is named to the user, stays on the device byte for byte with its base, is not sent
+     * again (no retry loop), and the other files still sync. Once it changes, the new version is tried again.
+     */
+    @Test
+    fun aBodyTheProxyRefusesWith413StaysLocalWithAClearMessageAndNoRetryLoop() = runBlocking {
+        val server = MemorySyncServer()
+        val edgeLimit = 4_000
+        val bigPuts = java.util.concurrent.atomic.AtomicInteger()
+        val cloudflare = SyncTransport { request ->
+            val size = request.body?.size ?: 0
+            if (request.method == "PUT" && size > edgeLimit) {
+                bigPuts.incrementAndGet()
+                SyncHttpResponse(
+                    413,
+                    mapOf("Content-Type" to "text/html", "Server" to "cloudflare"),
+                    "<html><head><title>413 Request Entity Too Large</title></head><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>cloudflare</center></body></html>".encodeToByteArray(),
+                )
+            } else {
+                server.execute(request)
+            }
+        }
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val engineA = engine(SyncApi(cloudflare), hostA, "Tablet")
+        val engineB = engine(SyncApi(server), hostB, "Kanti+")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            val big = ByteArray(10_000) { (it % 251).toByte() }.also { "%PDF-1.7\n".encodeToByteArray().copyInto(it) }
+            hostA.put("Bio/Skript.pdf", big, 1_000)
+            hostA.put("Bio/Zelle.md", "# Zelle\n".encodeToByteArray(), 1_000)
+            engineA.syncNow()
+            assertEquals(1, bigPuts.get(), "the refused body was sent once")
+            assertEquals(SyncStatus.IDLE, engineA.state.value.status, "one refused file does not fail the account")
+            val message = assertNotNull(engineA.state.value.error)
+            assertTrue("„Skript.pdf“" in message && "zu gross" in message, message)
+            assertContentEquals(big, hostA.read("Bio/Skript.pdf"), "the local file is never dropped or overwritten")
+            assertTrue(engineA.state.value.log.any { it.text.contains("Skript.pdf") && it.text.contains("zu gross") })
+
+            // No retry loop: the next cycles leave the same bytes alone, and the message stays.
+            engineA.syncNow()
+            engineA.syncNow()
+            assertEquals(1, bigPuts.get())
+            assertNotNull(engineA.state.value.error)
+            assertContentEquals(big, hostA.read("Bio/Skript.pdf"))
+
+            // Nor after a restart (FANOTE-REVIEW-1): the refusal is kept in the sync state.
+            val restarted = engine(SyncApi(cloudflare), hostA, "Tablet")
+            try {
+                restarted.start()
+                restarted.syncNow()
+                assertEquals(1, bigPuts.get(), "the refused version is not sent again after a restart")
+                assertTrue(restarted.state.value.error.orEmpty().contains("Skript.pdf"), restarted.state.value.error.orEmpty())
+            } finally {
+                restarted.close()
+            }
+
+            engineB.syncNow()
+            assertEquals("# Zelle\n", hostB.read("Bio/Zelle.md").decodeToString())
+            assertFalse(hostB.files.containsKey("Bio/Skript.pdf"))
+
+            // The user made it smaller: that version is sent and the message is gone.
+            hostA.put("Bio/Skript.pdf", big.copyOf(2_000), 2_000)
+            engineA.syncNow()
+            assertNull(engineA.state.value.error)
+            engineB.syncNow()
+            assertContentEquals(big.copyOf(2_000), hostB.read("Bio/Skript.pdf"))
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun aNonJson413IsReadAsFileTooLarge() = runBlocking {
+        val transport = SyncTransport { SyncHttpResponse(413, mapOf("Content-Type" to "text/html"), "<html>413 Request Entity Too Large</html>".encodeToByteArray()) }
+        val error = assertFailsWith<SyncApiError> {
+            SyncApi(transport).upload(SyncSession("a", "d", "t", "", "e"), "f", 0, "m", "s", ByteArray(8))
+        }
+        assertTrue(error.tooLarge)
+        assertFalse(error.transient, "a refused body is not retried soon")
+        assertEquals(SYNC_FILE_TOO_LARGE_MESSAGE, error.message)
+    }
+
+    // --- Chunked (resumable) uploads, FANOTE-CHUNKED-UPLOAD.md -------------------------------------------------------
+
+    /** Small numbers so a 5 000-byte file needs eight chunks of 700 bytes. */
+    private val chunkLimits =
+        """{"maxFileBytes":1000000,"maxSingleRequestBytes":3000,"chunkedUpload":{"minBytes":2000,"chunkBytes":700,"maxChunkBytes":4000,"maxBytes":1000000,"idleExpiryMs":86400000,"maxSessions":32}}"""
+
+    private fun bigPdf(size: Int, seed: Int) = ByteArray(size) { ((it * 31 + seed * 7 + it / 97) % 251).toByte() }.also { "%PDF-1.7\n".encodeToByteArray().copyInto(it) }
+
+    private fun MemorySyncServer.creates() = callCount { it.method == "POST" && it.fileId?.endsWith("/uploads") == true }
+    private fun MemorySyncServer.patches() = callCount { it.method == "PATCH" }
+    private fun MemorySyncServer.completes() = callCount { it.method == "POST" && it.fileId?.endsWith("/complete") == true }
+    private fun MemorySyncServer.puts() = callCount { it.method == "PUT" }
+
+    private class Pair2(val server: MemorySyncServer, val hostA: MemoryHost, val hostB: MemoryHost, val a: SyncEngine, val b: SyncEngine)
+
+    private fun chunkedPair(streamingA: Boolean = true, limits: String? = chunkLimits, block: suspend Pair2.() -> Unit) = runBlocking {
+        val server = MemorySyncServer()
+        server.limitsJson = limits
+        val hostA = MemoryHost("a").also { it.streaming = streamingA }
+        val hostB = MemoryHost("b").also { it.streaming = true }
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Kanti+")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            Pair2(server, hostA, hostB, a, b).block()
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    @Test
+    fun theStreamedGcmIsByteForByteTheCipherOfEncryptBytes() {
+        val keys = deriveSyncKeys(ByteArray(32) { it.toByte() })
+        val id = "f".repeat(64)
+        for (size in listOf(0, 1, 15, 16, 17, 255, 4096, 100_003)) {
+            val plain = ByteArray(size) { (it * 13 + 5).toByte() }
+            val iv = ByteArray(12) { (it + size).toByte() }
+            val expected = encryptBytes(keys, id, plain, iv)
+            val gcm = StreamingGcm(keys, id, iv)
+            val sealed = gcm.seal(BytesUploadPlain(plain))
+            assertEquals(expected.size.toLong(), sealed.size, "size $size")
+            assertEquals(sha256Hex(expected), sealed.sha256, "sha $size")
+            assertContentEquals(expected, gcm.range(BytesUploadPlain(plain), sealed.tag, 0, expected.size), "whole $size")
+            // Any range, as a resumed upload asks for it.
+            for ((from, length) in listOf(0 to minOf(5, expected.size), 3 to minOf(20, expected.size - 3), expected.size / 2 to expected.size - expected.size / 2, expected.size - 16 to 16)) {
+                if (from < 0 || length < 0 || from + length > expected.size) continue
+                assertContentEquals(expected.copyOfRange(from, from + length), gcm.range(BytesUploadPlain(plain), sealed.tag, from.toLong(), length), "range $from+$length of $size")
+            }
+            assertContentEquals(plain, decryptBytes(keys, id, expected))
+        }
+    }
+
+    @Test
+    fun aLargeFileGoesUpInChunksFromItsStreamAndArrivesWhole() = chunkedPair {
+        val labels = java.util.Collections.synchronizedList(ArrayList<String>())
+        server.beforeRequestWith = { request -> if (request.method == "PATCH") labels += syncStatusLabel(a.state.value) }
+        val big = bigPdf(5_000, 1)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        hostA.put("Bio/Zelle.md", "# Zelle\n".encodeToByteArray(), 1_000)
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(1, server.creates())
+        assertEquals(8, server.patches(), "5 028 ciphertext bytes in chunks of 700")
+        assertEquals(1, server.completes())
+        assertEquals(1, server.puts(), "only the small note went by PUT")
+        assertEquals(0, server.openUploads())
+        assertTrue(labels.any { it.startsWith("Lädt hoch") && it.endsWith("%") }, labels.toString())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+        // Unchanged: nothing is sent again.
+        a.syncNow()
+        assertEquals(8, server.patches())
+    }
+
+    @Test
+    fun aChunkedUploadResumesAfterTheProcessWasKilled() = chunkedPair {
+        val big = bigPdf(5_000, 2)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 3) throw java.io.IOException("the process was killed") }
+        a.syncNow()
+        assertTrue(a.hasPendingUploads(), "the apps hand the rest to a WorkManager job")
+        a.close()
+        assertEquals(1, server.openUploads(), "the server keeps the two chunks it has")
+        assertEquals(2, server.patches())
+        server.beforeRequestWith = null
+        // A new process: the same host (its sync state names the upload), a new engine.
+        val restarted = engine(SyncApi(server), hostA, "Tablet")
+        try {
+            restarted.start()
+            restarted.syncNow()
+            assertEquals(SyncStatus.IDLE, restarted.state.value.status, restarted.state.value.error.orEmpty())
+        } finally {
+            restarted.close()
+        }
+        assertEquals(1, server.creates(), "resumed, not started again")
+        assertEquals(8, server.patches(), "only the missing chunks were sent")
+        assertEquals(0, server.openUploads())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    @Test
+    fun aLostChunkAnswerIsNotSentAgainAndTheUploadGoesOnFromTheServersOffset() = chunkedPair {
+        val big = bigPdf(5_000, 3)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        var patches = 0
+        server.loseAnswer = { request -> request.method == "PATCH" && ++patches == 2 }
+        a.syncNow()
+        server.loseAnswer = { false }
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(1, server.creates())
+        assertEquals(8, server.patches(), "the stored chunk was not sent twice")
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    @Test
+    fun aChunkDamagedOnTheWayIsSentAgain() = chunkedPair {
+        val big = bigPdf(5_000, 4)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        var damaged = false
+        server.transit = { request ->
+            if (request.method == "PATCH" && !damaged) {
+                damaged = true
+                request.copy(body = request.body!!.copyOf().also { it[10] = (it[10].toInt() xor 1).toByte() })
+            } else {
+                request
+            }
+        }
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(9, server.patches(), "the damaged chunk once more")
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    @Test
+    fun aLostCompleteAnswerAdoptsTheUploadInsteadOfUploadingAgain() = chunkedPair {
+        val big = bigPdf(5_000, 5)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        var lost = false
+        server.loseAnswer = { request -> request.method == "POST" && request.url.endsWith("/complete") && !lost.also { lost = true } }
+        a.syncNow()
+        server.loseAnswer = { false }
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(1, server.creates())
+        assertEquals(8, server.patches())
+        assertTrue(hostA.files.keys.none { "Konflikt" in it }, hostA.files.keys.toString())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+        a.syncNow()
+        assertEquals(1, server.creates(), "nothing was uploaded again")
+    }
+
+    @Test
+    fun aRepeatedCompleteAfterALostAnswerIsAdoptedByItsHash() = chunkedPair {
+        val big = bigPdf(5_000, 6)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        var lost = false
+        server.loseAnswer = { request -> request.method == "POST" && request.url.endsWith("/complete") && !lost.also { lost = true } }
+        a.syncNow()
+        server.loseAnswer = { false }
+        // The pull does not see the new revision yet, so the push repeats complete: 409 stale with this upload's hash.
+        val fileId = server.callsSince(0).first { it.fileId?.endsWith("/complete") == true }.fileId!!.substringBefore("/")
+        server.hiddenIds = setOf(fileId)
+        a.syncNow()
+        server.hiddenIds = emptySet()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(2, server.completes())
+        assertEquals(1, server.creates())
+        assertTrue(hostA.files.keys.none { "Konflikt" in it }, hostA.files.keys.toString())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    @Test
+    fun aStaleBaseAtCompleteNeverOverwritesTheOtherDevicesVersion() = chunkedPair {
+        val first = bigPdf(5_000, 7)
+        hostA.put("Bio/Skript.pdf", first, 1_000)
+        a.syncNow()
+        b.syncNow()
+        assertContentEquals(first, hostB.read("Bio/Skript.pdf"))
+        val ours = bigPdf(5_000, 8)
+        val theirs = bigPdf(5_000, 9)
+        hostA.put("Bio/Skript.pdf", ours, 2_000)
+        var armed = true
+        server.beforeRequestWith = { request ->
+            if (armed && request.method == "PATCH") {
+                // While the tablet's upload runs, Kanti+ saves another version of the same file.
+                armed = false
+                hostB.put("Bio/Skript.pdf", theirs, 3_000)
+                b.syncNow()
+            }
+        }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertEquals(0, server.openUploads(), "the useless upload was given up")
+        assertContentEquals(theirs, hostA.read("Bio/Skript.pdf"), "the newer version from the other device is in place")
+        val copy = hostA.files.keys.single { "Konflikt" in it }
+        assertContentEquals(ours, hostA.read(copy), "this device's version is kept as a conflict copy")
+        b.syncNow()
+        assertContentEquals(theirs, hostB.read("Bio/Skript.pdf"), "nothing overwrote the other device's version")
+    }
+
+    @Test
+    fun aFileChangedDuringTheUploadAbortsTheOldUploadAndSendsTheNewVersion() = chunkedPair {
+        val old = bigPdf(5_000, 10)
+        hostA.put("Bio/Skript.pdf", old, 1_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 2) throw java.io.IOException("connection lost") }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertEquals(1, server.openUploads())
+        val changed = bigPdf(6_000, 11)
+        hostA.put("Bio/Skript.pdf", changed, 2_000)
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(1, server.callCount { it.method == "DELETE" && it.fileId?.contains("/uploads/") == true }, "the old upload was aborted")
+        assertEquals(2, server.creates())
+        assertEquals(0, server.openUploads())
+        b.syncNow()
+        assertContentEquals(changed, hostB.read("Bio/Skript.pdf"))
+    }
+
+    private fun MemorySyncServer.uploadAborts() = callCount { it.method == "DELETE" && it.fileId?.contains("/uploads/") == true }
+
+    /** Re-review H2: an upload cut off midway, then the file is deleted. The upload is aborted, not kept for a day. */
+    @Test
+    fun anUnfinishedUploadOfADeletedFileIsAbortedAndForgotten() = chunkedPair {
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 20), 1_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 3) throw java.io.IOException("connection lost") }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertTrue(a.hasPendingUploads())
+        assertEquals(1, server.openUploads())
+        hostA.remove("Bio/Skript.pdf")
+        a.syncNow()
+        assertFalse(a.hasPendingUploads(), "nothing is left for the background jobs")
+        assertEquals(1, server.uploadAborts())
+        assertEquals(0, server.openUploads(), "the reserved space is given back")
+    }
+
+    /** Re-review H2: the file went back to the version the server has: the half-sent upload of the other one goes. */
+    @Test
+    fun anUnfinishedUploadOfAFileRevertedToItsSyncedVersionIsAborted() = chunkedPair {
+        val first = bigPdf(5_000, 21)
+        hostA.put("Bio/Skript.pdf", first, 1_000)
+        a.syncNow()
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 22), 2_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 3) throw java.io.IOException("connection lost") }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertTrue(a.hasPendingUploads())
+        hostA.put("Bio/Skript.pdf", first, 3_000)
+        a.syncNow()
+        assertFalse(a.hasPendingUploads())
+        assertEquals(1, server.uploadAborts())
+        assertEquals(0, server.openUploads())
+        b.syncNow()
+        assertContentEquals(first, hostB.read("Bio/Skript.pdf"))
+    }
+
+    /** Re-review H2: a file that grew past the per-file limit (never sent now) drops its unfinished upload too. */
+    @Test
+    fun anUnfinishedUploadOfAFileNowTooLargeIsAborted() = chunkedPair {
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 23), 1_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 3) throw java.io.IOException("connection lost") }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertTrue(a.hasPendingUploads())
+        // The file grew past the per-file limit: the scan no longer offers it for upload.
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 24), 2_000)
+        hostA.reportedSizes["Bio/Skript.pdf"] = 4L * 1024 * 1024 * 1024
+        a.syncNow()
+        assertFalse(a.hasPendingUploads())
+        assertEquals(1, server.uploadAborts())
+        assertEquals(0, server.openUploads())
+    }
+
+    /** Re-review H2: a 507 at complete (the quota filled meanwhile) gives the upload up instead of keeping it. */
+    @Test
+    fun aFullAccountAtCompleteGivesTheUploadUp() = chunkedPair {
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 25), 1_000)
+        server.answerWith = { request ->
+            if (request.method == "POST" && request.url.endsWith("/complete")) {
+                SyncHttpResponse(507, mapOf("content-type" to "application/json"), """{"error":"quota"}""".toByteArray())
+            } else {
+                null
+            }
+        }
+        a.syncNow()
+        server.answerWith = { null }
+        assertFalse(a.hasPendingUploads(), "no job keeps coming back for it")
+        assertEquals(1, server.uploadAborts())
+        assertEquals(0, server.openUploads())
+        assertTrue(hostA.files.containsKey("Bio/Skript.pdf"), "the local file stays")
+    }
+
+    /** Re-review H2: the background jobs chain only while a cycle moves an unfinished upload on. */
+    @Test
+    fun theJobsChainOnlyWhileTheUploadMovesOn() = chunkedPair {
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 26), 1_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 3) throw java.io.IOException("connection lost") }
+        var mark = a.uploadProgress()
+        a.syncNow()
+        assertTrue(a.continueUploadsAfter(mark), "two chunks went up: the next job follows")
+        // Every chunk now fails (a server that refuses them): the upload stays, but no further job is chained.
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" || request.method == "GET" && request.url.contains("/uploads/")) throw java.io.IOException("connection lost") }
+        mark = a.uploadProgress()
+        a.syncNow()
+        assertTrue(a.hasPendingUploads())
+        assertFalse(a.continueUploadsAfter(mark), "a job that sent nothing chains no other")
+        server.beforeRequestWith = null
+        mark = a.uploadProgress()
+        a.syncNow()
+        assertFalse(a.hasPendingUploads())
+        assertFalse(a.continueUploadsAfter(mark), "finished")
+    }
+
+    /** Re-review M1: the file changes between the hash for the meta and the pass that seals it: nothing is sent. */
+    @Test
+    fun aFileChangedBetweenItsHashAndItsSealIsNotSent() = chunkedPair {
+        val first = bigPdf(5_000, 27)
+        val second = bigPdf(5_000, 28)
+        hostA.put("Bio/Skript.pdf", first, 1_000)
+        var opens = 0
+        hostA.beforeOpenStream = { path ->
+            // The second open is the seal: the file is swapped (same size and time) just before it.
+            if (path == "Bio/Skript.pdf" && ++opens == 2) hostA.put("Bio/Skript.pdf", second, 1_000)
+        }
+        a.syncNow()
+        hostA.beforeOpenStream = null
+        assertEquals(0, server.creates(), "no upload whose meta names other bytes")
+        assertEquals(0, server.patches())
+        // The next cycle sends what is on disk, with matching meta.
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        b.syncNow()
+        assertContentEquals(second, hostB.read("Bio/Skript.pdf"))
+        assertEquals(SyncStatus.IDLE, b.state.value.status, b.state.value.error.orEmpty())
+    }
+
+    /**
+     * Desktop re-review 1: a server without the chunked upload takes one request at most (`maxSingleRequestBytes`). A
+     * larger archive is refused before any request, and the legacy note it replaced stays on the server.
+     */
+    @Test
+    fun anArchiveTooLargeForOneRequestIsRefusedUpFrontAndKeepsItsLegacyNote() = chunkedPair(limits = """{"maxFileBytes":1000000,"maxSingleRequestBytes":3000}""") {
+        server.fanoteFormat = "converted"
+        val big = mutableListOf<Int>()
+        server.beforeRequestWith = { request -> if ((request.body?.size ?: 0) > 3000) big += request.body!!.size }
+        val random = java.util.Random(7)
+        val text = "# Gross\n\n" + (1..20_000).map { ('a' + random.nextInt(26)) }.joinToString("") + "\n"
+        hostA.put("Bio/Gross.md", text.encodeToByteArray(), 1_000)
+        a.syncNow()
+        val archive = ch.fasrv.fanotes.vault.newMarkdownFanote("Gross", text.toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-01T00:00:00.000Z")
+        assertTrue(archive.size > 3000, "archive ${archive.size} bytes")
+        hostA.put("Bio/Gross.fanote", archive, 2_000)
+        a.markConverted("Bio/Gross.md", "Bio/Gross.fanote")
+        hostA.remove("Bio/Gross.md")
+        big.clear()
+        a.syncNow()
+        assertEquals(emptyList(), big, "no request above the single-request limit")
+        assertEquals(0, server.callCount { it.method == "DELETE" }, "the legacy note stays")
+        assertTrue(a.state.value.log.any { "Gross.fanote" in it.text }, a.state.value.log.toString())
+        b.syncNow()
+        assertTrue(hostB.files.containsKey("Bio/Gross.md"))
+        assertFalse(hostB.files.containsKey("Bio/Gross.fanote"))
+    }
+
+    /** A server whose limits name no `chunkedUpload` (deployed before the upload routes) gets a single PUT, as before. */
+    @Test
+    fun aServerWithoutChunkedUploadsGetsAPutAsBefore() = chunkedPair(limits = """{"maxFileBytes":1000000,"maxSingleRequestBytes":1000000}""") {
+        val big = bigPdf(5_000, 14)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(0, server.creates())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    /** Limits that promise chunks while the routes are not there yet (404): the file still goes up by PUT. */
+    @Test
+    fun missingUploadRoutesFallBackToAPut() = chunkedPair {
+        server.uploadRoutes = false
+        val big = bigPdf(5_000, 15)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertEquals(1, server.puts())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+    }
+
+    @Test
+    fun cloudflaresHtml413OnAPutSwitchesToTheChunkedUpload() = chunkedPair(
+        streamingA = false,
+        limits = """{"maxFileBytes":1000000,"maxSingleRequestBytes":1000000,"chunkedUpload":{"minBytes":1000000,"chunkBytes":700,"maxChunkBytes":4000}}""",
+    ) {
+        server.proxyLimit = 3_000
+        val puts = java.util.concurrent.atomic.AtomicInteger()
+        server.beforeRequestWith = { request -> if (request.method == "PUT" && request.url.contains("/files/")) puts.incrementAndGet() }
+        val big = bigPdf(5_000, 12)
+        hostA.put("Bio/Skript.pdf", big, 1_000)
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        assertNull(a.state.value.error, "no 'too large' message: the file went up in chunks")
+        assertEquals(1, puts.get(), "the one PUT the proxy refused")
+        assertEquals(8, server.patches())
+        b.syncNow()
+        assertContentEquals(big, hostB.read("Bio/Skript.pdf"))
+        // The next version goes in chunks straight away.
+        val next = bigPdf(5_000, 13)
+        hostA.put("Bio/Skript.pdf", next, 2_000)
+        a.syncNow()
+        assertEquals(1, puts.get(), "the next version goes in chunks straight away")
+        b.syncNow()
+        assertContentEquals(next, hostB.read("Bio/Skript.pdf"))
+    }
+
+    /** An unreadable `.fanote` is never uploaded (the guard of 8.2); a readable one syncs as one file. */
+    @Test
+    fun aFanoteSyncsAsOneFileAndAnUnreadableOneStaysLocal() = runBlocking {
+        val server = MemorySyncServer()
+        // Archives go up only to an account that uses `.fanote` (FANOTE-REVIEW-1 blocker 8).
+        server.fanoteFormat = "converted"
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val engineA = engine(SyncApi(server), hostA, "A")
+        val engineB = engine(SyncApi(server), hostB, "B")
+        try {
+            engineA.registerAndSettle("ada@example.com", "correct horse")
+            engineB.loginAndSettle("ada@example.com", "correct horse")
+            val good = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".encodeToByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "1", "android"), "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", good, 1_000)
+            hostA.put("Bio/Kaputt.fanote", good.copyOf(good.size / 2), 1_000)
+            engineA.syncNow()
+            engineB.syncNow()
+            assertContentEquals(good, hostB.read("Bio/Zelle.fanote"))
+            assertFalse(hostB.files.containsKey("Bio/Kaputt.fanote"))
+        } finally {
+            engineA.close()
+            engineB.close()
+        }
+    }
+
+    @Test
+    fun theAccountCarriesTheServerFileLimitAndTheFormatState() = runBlocking {
+        val transport = SyncTransport { request ->
+            SyncHttpResponse(200, emptyMap(), """{"accountId":"a","email":"e","revision":3,"usage":{"files":1,"bytes":2,"quotaBytes":3,"maxFileBytes":268435456},"devices":[],"formats":{"fanote":{"state":"converting","leader":"d1","leaseUntil":"2026-12-02T10:15:00.000Z"}}}""".encodeToByteArray())
+        }
+        val info = SyncApi(transport).account(SyncSession("a", "d", "t", "", "e"))
+        assertEquals(268435456L, info.maxFileBytes)
+        assertEquals("converting", info.fanote?.state)
+        assertTrue(info.fanote!!.active)
+    }
+
     private fun engine(api: SyncApi, host: MemoryHost, name: String): SyncEngine {
         val engine = SyncEngine(api, SyncEngineOptions(platform = "android", deviceName = { name }, automatic = { true }))
         engine.attach(host)
@@ -1826,6 +2641,18 @@ private class MemoryHost(private val id: String) : SyncHost {
     fun put(path: String, bytes: ByteArray, mtime: Long) = synchronized(files) {
         files[path] = bytes to mtime
     }
+
+    /** Serves files as streams, like the apps' hosts: a large file then goes up without being read whole. */
+    @Volatile var streaming = false
+    override val streams: Boolean get() = streaming
+    /** Runs before each stream is opened (a test changes the file between two reads of one upload). */
+    @Volatile var beforeOpenStream: ((String) -> Unit)? = null
+    override fun openStream(path: String): java.io.InputStream? {
+        beforeOpenStream?.invoke(path)
+        return synchronized(files) { files[path]?.first }?.inputStream()
+    }
+    override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? =
+        synchronized(files) { files[path]?.first }?.let { ch.fasrv.fanotes.fanote.ByteArrayFanoteSource(it) }
 
     override suspend fun vaultId() = id
     override suspend fun scan() = synchronized(files) {
@@ -1894,6 +2721,12 @@ private class MemorySyncServer : SyncTransport {
     /** Every request fails like a lost connection. */
     @Volatile var failTransport = false
 
+    /** A canned answer instead of the server's (null: the server handles the request). Not recorded as a call. */
+    @Volatile var answerWith: (SyncHttpRequest) -> SyncHttpResponse? = { null }
+
+    /** The account's `.fanote` state in `GET /account` (`formats.fanote.state`); null: `/account` answers 404. */
+    @Volatile var fanoteFormat: String? = null
+
     override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse {
         beforeRequest?.invoke()
         beforeRequestWith?.invoke(request)
@@ -1904,7 +2737,136 @@ private class MemorySyncServer : SyncTransport {
                 return json(failStatus, """{"error":"synthetic"}""")
             }
         }
-        return handle(request)
+        answerWith(request)?.let { return it }
+        if ((request.body?.size ?: 0) > proxyLimit) {
+            // Cloudflare in front of fanotes.fasrv.ch: its own HTML page, before the server sees anything.
+            return SyncHttpResponse(
+                413,
+                mapOf("content-type" to "text/html"),
+                "<html><head><title>413 Request Entity Too Large</title></head><body><center><h1>413 Request Entity Too Large</h1></center><hr><center>cloudflare</center></body></html>".toByteArray(),
+            )
+        }
+        val response = handle(transit(request))
+        if (loseAnswer(request)) throw java.io.IOException("synthetic: the answer was lost on the way back")
+        return response
+    }
+
+    /** `GET /limits`; null answers 404 like a server from before the chunked upload (everything goes by PUT). */
+    @Volatile var limitsJson: String? = null
+
+    /** False: a server from before the chunked upload (its routes answer 404). */
+    @Volatile var uploadRoutes = true
+
+    /** Request bodies above this many bytes get Cloudflare's HTML 413. */
+    @Volatile var proxyLimit: Int = Int.MAX_VALUE
+
+    /** The request was handled, but its answer never arrives (a dropped connection). */
+    @Volatile var loseAnswer: (SyncHttpRequest) -> Boolean = { false }
+
+    /** What arrives at the server (a test damages a chunk on the way). */
+    @Volatile var transit: (SyncHttpRequest) -> SyncHttpRequest = { it }
+
+    private class Upload(
+        val id: String,
+        val token: String,
+        val fileId: String,
+        val size: Long,
+        val sha256: String,
+        val base: Long,
+        val meta: String?,
+        val blank: Boolean?,
+        val clear: Boolean,
+        val body: java.io.ByteArrayOutputStream = java.io.ByteArrayOutputStream(),
+    )
+
+    private val uploads = linkedMapOf<String, Upload>()
+    private val finishedUploads = linkedMapOf<String, Upload>()
+
+    fun openUploads(): Int = synchronized(this) { uploads.size }
+
+    /** The live (newest, not deleted) blob of a file, by its id. */
+    fun blobOf(fileId: String): ByteArray? = synchronized(this) { accounts.values.firstNotNullOfOrNull { it.files[fileId] }?.takeIf { !it.deleted }?.blob }
+
+    private fun uploadJson(upload: Upload) =
+        """{"uploadId":"${upload.id}","fileId":"${upload.fileId}","offset":${upload.body.size()},"size":${upload.size},"chunkBytes":700,"maxChunkBytes":4000,"expiresAt":"2099-01-01T00:00:00.000Z"}"""
+
+    private fun ownUpload(request: SyncHttpRequest, fileId: String, uploadId: String): Upload? {
+        val token = header(request, "Authorization")?.removePrefix("Bearer ")?.trim()
+        return uploads[uploadId]?.takeIf { it.fileId == fileId && it.token == token }
+    }
+
+    private fun uploadRoute(account: Account, path: String, request: SyncHttpRequest): SyncHttpResponse? {
+        val create = Regex("^/files/([0-9a-f]+)/uploads$").find(path)
+        if (create != null && request.method == "POST") {
+            val fileId = create.groupValues[1]
+            val base = header(request, "If-Match")?.trim('"')?.toLongOrNull() ?: return json(400, """{"error":"if-match"}""")
+            val sha = header(request, "X-FaNotes-Sha256") ?: return json(400, """{"error":"sha"}""")
+            val size = (parseJson(request.body!!.decodeToString()) as JsonValue.Obj).double("size")!!.toLong()
+            if (size < 28) return json(400, """{"error":"size"}""")
+            val blank = when (header(request, "X-FaNotes-Blank")) { "1" -> true; "0" -> false; else -> null }
+            val upload = Upload(
+                UUID.randomUUID().toString().replace("-", ""),
+                header(request, "Authorization")!!.removePrefix("Bearer ").trim(),
+                fileId, size, sha, base, header(request, "X-FaNotes-Meta"), blank, header(request, "X-FaNotes-Clear") == "1",
+            )
+            uploads[upload.id] = upload
+            return json(201, uploadJson(upload))
+        }
+        val complete = Regex("^/files/([0-9a-f]+)/uploads/([0-9a-f]+)/complete$").find(path)
+        if (complete != null && request.method == "POST") {
+            val (fileId, uploadId) = complete.destructured
+            val current = account.files[fileId]
+            finishedUploads[uploadId]?.let { done ->
+                // A repeated complete (its answer was lost): the same answers a PUT of these bytes would get now.
+                val ifMatch = header(request, "If-Match")?.trim('"')?.toLongOrNull()
+                if (current != null && ifMatch == current.revision && current.sha256 == done.sha256) return json(200, """{"revision":${current.revision},"tableRevision":${account.revision},"uploadId":"$uploadId"}""")
+                return conflict(current, fileId, "stale")
+            }
+            val upload = ownUpload(request, fileId, uploadId) ?: return json(404, """{"error":"upload"}""")
+            if (upload.body.size().toLong() != upload.size) return json(409, """{"error":"incomplete","reason":"incomplete","offset":${upload.body.size()},"size":${upload.size}}""")
+            val body = upload.body.toByteArray()
+            if (sha256Hex(body) != upload.sha256) return json(400, """{"error":"checksum"}""")
+            // The base revision and flags stored at create win.
+            if ((current?.revision ?: 0L) != upload.base) return conflict(current, fileId, "stale")
+            val refused = refuseOverwrites && !upload.clear && current != null && !current.deleted
+            if (refused || rejectsBlank(current, body.size, upload.blank, upload.clear)) {
+                uploads.remove(uploadId)
+                return conflict(current, fileId, "guard")
+            }
+            account.revision += 1
+            account.files[fileId] = FileEntry(fileId, account.revision, false, body.size.toLong(), upload.sha256, header(request, "X-FaNotes-Meta") ?: upload.meta, body)
+            uploads.remove(uploadId)
+            finishedUploads[uploadId] = upload
+            return json(200, """{"revision":${account.revision},"tableRevision":${account.revision},"uploadId":"$uploadId"}""")
+        }
+        val one = Regex("^/files/([0-9a-f]+)/uploads/([0-9a-f]+)$").find(path) ?: return null
+        val (fileId, uploadId) = one.destructured
+        val upload = ownUpload(request, fileId, uploadId) ?: return json(404, """{"error":"upload"}""")
+        return when (request.method) {
+            "GET" -> json(200, uploadJson(upload))
+            "DELETE" -> {
+                uploads.remove(uploadId)
+                SyncHttpResponse(204, emptyMap(), ByteArray(0))
+            }
+            "PATCH" -> {
+                val offset = header(request, "Upload-Offset")?.toLongOrNull() ?: return json(400, """{"error":"offset"}""")
+                val chunk = request.body ?: ByteArray(0)
+                val declared = header(request, "X-FaNotes-Chunk-Sha256")
+                if (declared != null && declared != sha256Hex(chunk)) return json(400, """{"error":"chunk","reason":"chunk-hash"}""")
+                val stored = upload.body.size().toLong()
+                if (offset != stored) {
+                    val stored = upload.body.toByteArray()
+                    val resend = offset < stored.size && offset + chunk.size <= stored.size &&
+                        chunk.contentEquals(stored.copyOfRange(offset.toInt(), offset.toInt() + chunk.size))
+                    if (resend) return json(200, uploadJson(upload))
+                    return json(409, """{"error":"offset","reason":"offset","offset":${stored.size},"size":${upload.size}}""")
+                }
+                if (stored + chunk.size > upload.size) return json(400, """{"error":"past the end"}""")
+                upload.body.write(chunk)
+                SyncHttpResponse(200, mapOf("content-type" to "application/json", "Upload-Offset" to upload.body.size().toString()), uploadJson(upload).toByteArray())
+            }
+            else -> json(405, """{"error":"method"}""")
+        }
     }
 
     private fun handle(request: SyncHttpRequest): SyncHttpResponse = synchronized(this) {
@@ -1922,6 +2884,10 @@ private class MemorySyncServer : SyncTransport {
     private fun route(path: String, request: SyncHttpRequest): SyncHttpResponse {
         val account = accountFor(request)
         return try {
+            if (path.contains("/uploads") && account != null) {
+                if (!uploadRoutes) return json(404, """{"error":"not found"}""")
+                uploadRoute(account, path, request)?.let { return it }
+            }
             when {
                 path == "/prelogin" && request.method == "POST" -> prelogin(request)
                 path == "/register" && request.method == "POST" -> register(request)
@@ -1932,6 +2898,9 @@ private class MemorySyncServer : SyncTransport {
                     val since = path.substringAfter("since=", "0").toLong()
                     changes(requireNotNull(account), since)
                 }
+                path == "/limits" && request.method == "GET" -> limitsJson?.let { json(200, it) } ?: json(404, """{"error":"not found"}""")
+                path == "/account" && request.method == "GET" && fanoteFormat != null ->
+                    json(200, """{"accountId":"${requireNotNull(account).id}","email":"${account.email}","revision":${account.revision},"usage":{"files":0,"bytes":0,"quotaBytes":0},"devices":[],"formats":{"fanote":{"state":"$fanoteFormat"}}}""")
                 path.startsWith("/files/") && request.method == "GET" -> download(requireNotNull(account), path.removePrefix("/files/"))
                 path.startsWith("/files/") && request.method == "PUT" -> upload(requireNotNull(account), path.removePrefix("/files/"), request)
                 path.startsWith("/files/") && request.method == "DELETE" -> remove(requireNotNull(account), path.removePrefix("/files/"), request)

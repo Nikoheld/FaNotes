@@ -20,6 +20,7 @@ import { createServer } from 'vite'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
 const famdMain = require('../electron/famd.cjs')
+const { fanoteSetting, noteFileExistsSync, prepareFixtureVault, readNoteTextSync } = await import('./lib/fanote-fixture.mjs')
 const server = await createServer({
   root,
   appType: 'custom',
@@ -348,11 +349,16 @@ fs.writeFileSync(path.join(vault, 'Biologie', 'Blatt.pdf'), makePdf())
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', reduceMotion: true },
+  settings: { uiLanguage: 'de', experimentalFanoteFormat: fanoteSetting, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', reduceMotion: true },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
-const sideFile = path.join(vault, '.fanotes', 'pdf-side', 'Biologie', 'Blatt.pdf.famd')
-const companion = path.join(vault, 'Biologie', 'Blatt.famd')
+// FANOTES_E2E_ARCHIVES=1: Blatt.pdf as a .fanote archive. Its companion and side pages are then entries of the archive,
+// read from the open working copy (saved at once) or the archive (packed after an idle pause).
+await prepareFixtureVault(vault, 'pdf side pages')
+const sideFile = '.fanotes/pdf-side/Biologie/Blatt.pdf.famd'
+const companion = 'Biologie/Blatt.famd'
+const noteText = (relative) => readNoteTextSync(vault, relative, { userData })
+const noteExists = (relative) => noteFileExistsSync(vault, relative, { userData })
 
 const results = []
 const ok = (name, pass, detail = '') => {
@@ -407,8 +413,8 @@ const openBlatt = async (page) => {
   await page.waitForFunction(() => [...document.querySelectorAll('[data-pdf-page="1"] canvas')].some((canvas) => canvas.width > 0), null, { timeout: 60_000 })
 }
 
-const sideInk = () => (fs.existsSync(sideFile) ? side.parsePdfSidePages(fs.readFileSync(sideFile, 'utf8')) : null)
-const pdfInk = () => (fs.existsSync(companion) ? famdMain.parseFamd(fs.readFileSync(companion, 'utf8')).payload?.ink ?? null : null)
+const sideInk = () => { const text = noteText(sideFile); return text === null ? null : side.parsePdfSidePages(text) }
+const pdfInk = () => { const text = noteText(companion); return text === null ? null : famdMain.parseFamd(text).payload?.ink ?? null }
 
 let app = launch()
 let browser = null
@@ -532,7 +538,7 @@ try {
   // 3. Empty side pages cost nothing.
   await penOn()
   await settle(2500)
-  ok('no file is written for empty side pages', !fs.existsSync(sideFile))
+  ok('no file is written for empty side pages', !noteExists(sideFile))
 
   // 4. Ink on side page 2 saves page-local and reopens at the same spot.
   const sideA = await sidePoint(2, 0.25, 0.5)
@@ -580,7 +586,7 @@ try {
   await keyboardOn()
 
   // Text boxes: placed on a PDF page, dragged onto the blank page and back, hidden with the side pages.
-  const fieldsOnDisk = () => (fs.existsSync(companion) ? famdMain.parseFamd(fs.readFileSync(companion, 'utf8')).payload?.textFields ?? [] : [])
+  const fieldsOnDisk = () => { const text = noteText(companion); return text === null ? [] : famdMain.parseFamd(text).payload?.textFields ?? [] }
   const fieldBox = () => page.locator('.note-text-field').first()
   const dragFieldTo = async (target) => {
     await fieldBox().hover()
@@ -630,7 +636,7 @@ try {
   await page.locator('button[aria-label="Verlinkung setzen"]').first().click()
   const linkAt = await sidePoint(1, 0.6, 0.8)
   await page.mouse.click(linkAt.x, linkAt.y)
-  const linksOnDisk = () => (fs.existsSync(companion) ? famdMain.parseFamd(fs.readFileSync(companion, 'utf8')).payload?.noteLinks ?? [] : [])
+  const linksOnDisk = () => { const text = noteText(companion); return text === null ? [] : famdMain.parseFamd(text).payload?.noteLinks ?? [] }
   ok('a note link lands on the side page', await waitFor(() => linksOnDisk()[0]?.side === true && linksOnDisk()[0].page === 1 && Math.abs(linksOnDisk()[0].x - 0.6) < 0.02), JSON.stringify(linksOnDisk()))
   await settle(1500)
   // Setting the link may open nothing: the PDF stays the open note.
@@ -774,13 +780,13 @@ try {
   // Renaming and moving the PDF note takes its side pages along.
   {
     const renamed = await page.evaluate(() => window.fanotes.renameEntry('Biologie/Blatt.pdf', 'Arbeitsblatt.pdf'))
-    const movedSide = path.join(vault, '.fanotes', 'pdf-side', 'Biologie', 'Arbeitsblatt.pdf.famd')
-    ok('rename moves the side pages', renamed === 'Biologie/Arbeitsblatt.pdf' && fs.existsSync(movedSide) && !fs.existsSync(sideFile))
+    const movedSide = '.fanotes/pdf-side/Biologie/Arbeitsblatt.pdf.famd'
+    ok('rename moves the side pages', renamed === 'Biologie/Arbeitsblatt.pdf' && noteExists(movedSide) && !noteExists(sideFile))
     await page.evaluate(() => window.fanotes.renameEntry('Biologie', 'Bio'))
-    ok('a renamed folder takes its side pages along', fs.existsSync(path.join(vault, '.fanotes', 'pdf-side', 'Bio', 'Arbeitsblatt.pdf.famd')))
+    ok('a renamed folder takes its side pages along', noteExists('.fanotes/pdf-side/Bio/Arbeitsblatt.pdf.famd'))
     await page.evaluate(() => window.fanotes.renameEntry('Bio', 'Biologie'))
     await page.evaluate(() => window.fanotes.renameEntry('Biologie/Arbeitsblatt.pdf', 'Blatt.pdf'))
-    ok('renaming back restores the original path', fs.existsSync(sideFile))
+    ok('renaming back restores the original path', noteExists(sideFile))
     await page.evaluate(() => window.fanotes.getTree())
     await settle(1200)
   }

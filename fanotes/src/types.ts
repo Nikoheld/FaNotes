@@ -9,6 +9,9 @@ import type { SubjectBookRecord } from './lib/subjectBook'
 export type OfficeImportResult = { pdfPath: string; created: boolean; changed: boolean; engine: 'word' | 'powerpoint' | 'libreoffice' | 'builtin' | 'image'; fallback: boolean }
 export type OfficeSourceStatus = { sourcePath: string; engine: OfficeImportResult['engine']; fallback: boolean; missing: boolean; changed: boolean }
 
+/** Main process -> renderer: render preview.pdf of a .fanote note for exactly this content (docs/FANOTE_FORMAT.md 6). */
+export type FanotePreviewRequest = { requestId: number; path: string; kind: 'markdown' | 'famd' | 'pdf' | 'story'; contentHash: string }
+
 export type VaultEntry = {
   name: string
   relativePath: string
@@ -22,6 +25,8 @@ export type VaultEntry = {
   /** Absolute directories on the desktop, or other vault folders in the browser, whose files appear in this folder. */
   locations?: string[]
   children?: VaultEntry[]
+  /** Desktop: the note is stored in this .fanote archive (vault path); `relativePath` is its logical path (docs/FANOTE_FORMAT.md 2.7). */
+  archivePath?: string
 }
 
 export type DesktopThemeState = {
@@ -243,6 +248,8 @@ export type AppSettings = {
   experimentalRemoteSupport: boolean
   /** Experimental: explicit Backup of the current note in the top bar. Off by default. */
   experimentalNoteBackup: boolean
+  /** The .fanote note format (docs/FANOTE_FORMAT.md): conversion, new notes as archives, the capability header. Off until the lead enables it. */
+  experimentalFanoteFormat: boolean
   /** Experimental: ongoing batched diagnostics to fasrv. Off by default. */
   experimentalSendData: boolean
   /** Send data: master switch. On by default (migrated once, see diagnosticsSettingsVersion). */
@@ -1069,6 +1076,8 @@ export type FaNotesApi = {
   installUpdateOnQuit?: (requested?: boolean) => Promise<UpdateState>
   onUpdateState: (callback: (state: UpdateState) => void) => () => void
   revealInFolder: (relativePath: string) => Promise<void>
+  /** Desktop only: extracts a read-only copy of a .fanote note and opens the folder ("Inhalt anzeigen"). */
+  showFanoteContents?: (relativePath: string) => Promise<void>
   openExternal: (url: string) => Promise<void>
   onBeforeClose: (callback: () => void) => () => void
   confirmClose: () => void
@@ -1092,9 +1101,16 @@ export type FaNotesApi = {
   renderPdfPage?: (request: PdfiumRasterRequest) => Promise<PdfiumRasterResult>
   addons?: AddonsHostApi
   sync?: SyncHostApi
+  /** Desktop only: conversion of the vault to .fanote and back (docs/FANOTE_FORMAT.md 11). */
+  fanoteConvert?: FanoteConvertHostApi
   /** An editable share opened from fanotes://share/<id>. Missing until the desktop build that registers the protocol. */
   /** Files added, changed or removed outside FaNotes. Desktop only. */
   onVaultChanged?: (callback: (change: { added: string[]; removed: string[]; changed: string[]; truncated?: boolean }) => void) => () => void
+  /** Desktop: a .fanote archive was written (packed); sync should look at the vault. */
+  onFanoteArchiveWritten?: (callback: (change: { archivePath: string }) => void) => () => void
+  /** Desktop: the main process asks for preview.pdf of a .fanote note (logical path); answer with fanotePreviewResult. */
+  onFanotePreviewRequest?: (callback: (request: FanotePreviewRequest) => void) => () => void
+  fanotePreviewResult?: (requestId: number, bytes: Uint8Array | null) => Promise<boolean>
   onShareOpen?: (callback: (id: string) => void) => () => void
   /** Desktop only: the share id a fanotes://share/<id> link started FaNotes with, once ('' when none). */
   takePendingShareOpen?: () => Promise<string>
@@ -1105,6 +1121,8 @@ export type FaNotesApi = {
   setupOsSearch?: () => Promise<OsSearchSetupResult>
   getOsSearchStatus?: () => Promise<OsSearchStatus>
   platform: string
+  /** Desktop: FANOTES_FANOTE_FORMAT=1 turns the .fanote format on without the setting. */
+  fanoteFormatForced?: boolean
 }
 
 /**
@@ -1134,6 +1152,11 @@ export type SyncHostApi = {
    * them is not gone: nothing there is restored, deleted or written until they are back. Desktop only.
    */
   unavailable?: (expectedVaultId?: string) => Promise<string[]>
+  /**
+   * Size and modification time of one file (as `scan` reports them), or null when it is gone. A chunked upload checks
+   * it between chunks, so a file changed meanwhile is not committed in its old form. Optional.
+   */
+  stat?: (path: string, expectedVaultId?: string) => Promise<{ size: number; mtimeMs: number } | null>
   readState: (vaultId: string) => Promise<string | null>
   writeState: (vaultId: string, json: string | null) => Promise<void>
   /** `slot` names a separate secret file ('device-keys'); the default slot holds the account session. */
@@ -1141,6 +1164,74 @@ export type SyncHostApi = {
   writeSecrets: (json: string | null, slot?: string) => Promise<void>
   /** True when secrets are protected by the OS keychain (Electron). Accounts without a password need this. */
   secretsProtected?: boolean
+}
+
+export type FanoteBackupInfo = {
+  id: string
+  createdAt: string | null
+  device: string | null
+  notes: number | null
+  files: number
+  bytes: number
+  ageDays: number
+  /** 90 days old or more: Settings offers to delete it (never deleted silently). */
+  offerDelete: boolean
+  reverted: boolean
+  inProgress: boolean
+}
+export type FanoteConvertStatus = {
+  enabled: boolean
+  phase: 'none' | 'running' | 'finished' | 'reverted'
+  migrationId: string | null
+  total: number
+  done: number
+  failed: number
+  pending: number
+  backups: FanoteBackupInfo[]
+  /** An undo started and did not finish: no automatic run converts again. */
+  revertPending?: boolean
+  /** Conversion runs that are not converted back yet. */
+  runsToRevert?: number
+}
+export type FanoteBatchResult = {
+  migrationId: string | null
+  total: number
+  done: number
+  failed: number
+  pending: number
+  finished: boolean
+  converted: number
+  deferred: number
+  stopped: boolean
+  empty: boolean
+  /** Vault paths this batch removed (legacy files, archives moved into the backup): marked deleted for sync. */
+  removedPaths?: string[]
+  skipped?: Array<{ path: string; reason: string; bytes?: number }>
+}
+/** Shared roots to leave alone, the sync server's per-file limit, and whether the user started the run. */
+export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean }
+export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; failed: Array<{ path: string; error: string }>; total: number; removedPaths?: string[]; stopped?: boolean; /** Whole-vault undo: archives still in the vault afterwards (the server's `done` waits for none). */ remainingArchives?: string[] }
+export type FanoteConvertError = { error: { code: string; message: string; needed?: number; free?: number } }
+/** `archives`: new notes may be .fanote (a local vault, or the account is converted); never under `excluded` roots or "Mit mir geteilt/". */
+export type FanoteNewNotePolicy = { archives: boolean; excluded: string[] }
+export type FanoteConvertHostApi = {
+  status: () => Promise<FanoteConvertStatus | FanoteConvertError>
+  /** `limit: 0` only plans (journal, backup folder) and reports the total. */
+  batch: (options?: { limit?: number; stragglers?: boolean } & FanoteRunOptions) => Promise<FanoteBatchResult | FanoteConvertError>
+  stragglers: (options?: FanoteRunOptions) => Promise<{ converted: number; skipped?: string; removedPaths?: string[] } | FanoteConvertError>
+  /** Before the claim: what would be converted and whether there is room (throws no-space as an error result). */
+  preflight?: (options?: FanoteRunOptions) => Promise<{ total: number; bytes: number; needed: number; free: number | null; tooLarge: Array<{ path: string; bytes: number }> } | FanoteConvertError>
+  /** Of `paths`, the legacy files a conversion removed (still absent). */
+  removed?: (paths: string[]) => Promise<{ paths: string[] } | FanoteConvertError>
+  /** `allArchives`: the account-level undo also converts back archives no run of this device wrote (review 2, H2). */
+  revert: (migrationId?: string | null, options?: { allArchives?: boolean }) => Promise<FanoteRevertResult | FanoteConvertError>
+  /** The .fanote archives in the vault now. */
+  archives?: () => Promise<{ paths: string[] } | FanoteConvertError>
+  /** Whether new notes may be archives (review 2, H1): main creates legacy notes unless told otherwise. */
+  setNewNotePolicy?: (policy: FanoteNewNotePolicy) => Promise<{ ok: true } | FanoteConvertError>
+  backups: () => Promise<FanoteBackupInfo[] | FanoteConvertError>
+  deleteBackup: (id: string) => Promise<{ deleted: string } | FanoteConvertError>
+  exportLegacy: (archivePath: string) => Promise<{ canceled: true } | { directory: string; written: string[]; skipped: string[] } | FanoteConvertError>
 }
 
 export type AddonsHostApi = {

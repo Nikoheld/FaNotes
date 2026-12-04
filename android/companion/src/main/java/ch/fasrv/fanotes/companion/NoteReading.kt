@@ -55,7 +55,7 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
         Column(Modifier.fillMaxSize()) {
             if (target != null && pdfTools == null) Box(Modifier.padding(horizontal = Space.page, vertical = 4.dp)) { HitBanner(editor, target) }
             // One open file for reading and writing: switching to the pen keeps the pages and the place.
-            PdfReader(model.graph.root.resolve(editor.path), if (target?.label.isNullOrBlank()) target?.page ?: 0 else 0, target?.query.orEmpty(), editor.document, Modifier.weight(1f),
+            PdfReader(model.graph.pdfFileOf(editor.path), if (target?.label.isNullOrBlank()) target?.page ?: 0 else 0, target?.query.orEmpty(), editor.document, Modifier.weight(1f),
                 payload = editor.note?.payload, textFields = editor.textFields, editing = pdfTools != null,
                 editPane = { source, page, onPage ->
                     if (pdfTools != null) PdfInkPane(editor, source, pdfTools, page, sidePagesExist = { model.graph.vault.exists(".fanotes/pdf-side/${editor.path.trim('/')}.famd") }, onPage = onPage)
@@ -83,9 +83,9 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
                     "rule" -> FineDivider()
                     "image" -> {
                         val relative by produceState<String?>(null, editor.path, line.source) {
-                            value = withContext(Dispatchers.IO) { resolvePaperImagePaths(editor.path, line.source).firstOrNull { model.graph.root.resolve(it).isFile } }
+                            value = withContext(Dispatchers.IO) { resolvePaperImagePaths(editor.path, line.source).firstOrNull { model.graph.vaultFile(it).isFile } }
                         }
-                        LocalNoteImage(relative?.let { model.graph.root.resolve(it) }, line.text.ifBlank { t(R.string.note_image) }, textZoom) { relative?.let(model::openFile) }
+                        LocalNoteImage(relative?.let { model.graph.vaultFile(it) }, line.text.ifBlank { t(R.string.note_image) }, textZoom) { relative?.let(model::openFile) }
                     }
                     else -> ReadingLine(line, terms, textZoom)
                 }
@@ -98,7 +98,7 @@ fun NoteReading(model: CompanionModel, editor: NoteEditorController, target: Doc
                         safeWorksheetSource(id, data?.string("sourceRelativePath"))
                     }
                 }
-                LocalNoteImage(relative?.let { model.graph.root.resolve(it) }, t(R.string.worksheet), textZoom) { relative?.takeIf { fileKindOf(it) == ch.fasrv.fanotes.vault.NoteKind.IMAGE }?.let(model::openFile) }
+                LocalNoteImage(relative?.let { model.graph.vaultFile(it) }, t(R.string.worksheet), textZoom) { relative?.takeIf { fileKindOf(it) == ch.fasrv.fanotes.vault.NoteKind.IMAGE }?.let(model::openFile) }
             }
             handwriting?.let { ink -> item(key = "ink:${ink.updatedAt}") {
                 SectionLabel(t(R.string.handwriting_preview))

@@ -419,7 +419,7 @@ async function main() {
         },
       })
     }
-    const settings = { autoCheckUpdates: false, autoDownloadUpdates: false, installUpdatesOnQuit: true, updateChannel: 'stable' }
+    const settings = { experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, installUpdatesOnQuit: true, updateChannel: 'stable' }
     const app = {
       getVersion: () => baseVersion,
       getPath: (name) => name === 'home' ? path.join(temporary, 'home') : path.join(temporary, 'user-data'),
@@ -683,7 +683,7 @@ async function main() {
       let hung = false
       let hungAborted = false
       const switchBetaManifestUrl = githubReleaseAssetUrl('99.0.0-beta.1', 'FaNotes-update-linux-x64-beta.json')
-      const channelSettings = { ...settings, updateChannel: 'stable', autoCheckUpdates: false }
+      const channelSettings = { ...settings, updateChannel: 'stable', experimentalFanoteFormat: false, autoCheckUpdates: false }
       const bothRows = [
         { tag_name: `v${targetVersion}`, draft: false, prerelease: false, assets: [{ name: 'FaNotes-update-linux-x64.json', browser_download_url: manifestAssetUrl }] },
         { tag_name: 'v99.0.0-beta.1', draft: false, prerelease: true, assets: [{ name: 'FaNotes-update-linux-x64-beta.json', browser_download_url: switchBetaManifestUrl }] },

@@ -36,6 +36,7 @@ class CompanionApplication : Application() {
         CompanionAlerts.ensureChannels(this)
         CompanionAlerts.retireLegacyPush(this)
         prepareFirebase(this)
+        graph.startFanoteUpkeep()
         graph.scope.launch {
             graph.recordOpenToday()
             graph.boot()

@@ -489,7 +489,7 @@ try {
       block: null,
       checkedAt: null,
       installationKind: 'appimage',
-      autoCheckUpdates: false,
+      experimentalFanoteFormat: false, autoCheckUpdates: false,
       autoDownloadUpdates: false,
       whatsNewSeenVersion: '9999.0.0',
       installUpdatesOnQuit: false,

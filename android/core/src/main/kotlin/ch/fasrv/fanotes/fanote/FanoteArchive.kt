@@ -56,7 +56,68 @@ class FanoteWriteInput(
 
 class FanoteWriteResult(val bytes: ByteArray, val manifest: FanoteManifest)
 
-fun writeFanote(input: FanoteWriteInput): FanoteWriteResult {
+/** An entry's bytes for the streaming writer: in memory, or a stream opened twice (hash pass, then write). */
+sealed class FanoteEntryData {
+    abstract val size: Long
+
+    class Bytes(val bytes: ByteArray) : FanoteEntryData() {
+        override val size: Long get() = bytes.size.toLong()
+    }
+
+    /**
+     * A big entry (a PDF, a picture) read from a file. [open] must give the same [size] bytes every time; [sha256]
+     * and [crc32] may be passed when known (a stored entry of the archive being rewritten), otherwise a first pass
+     * computes them. An entry the format deflates is read into memory instead (only small text entries are).
+     */
+    class Stream(
+        override val size: Long,
+        val open: () -> java.io.InputStream,
+        val sha256: String? = null,
+        val crc32: Long? = null,
+    ) : FanoteEntryData()
+}
+
+class FanoteStreamInput(
+    val kind: String,
+    val title: String,
+    val created: String,
+    val modified: String,
+    val generator: FanoteGenerator,
+    val entries: Map<String, FanoteEntryData>,
+    val preview: FanotePreviewInput? = null,
+    val legacyExtension: String? = null,
+    val unknownKeys: Map<String, JsonValue> = emptyMap(),
+)
+
+private fun hashStream(data: FanoteEntryData.Stream): Pair<String, Long> {
+    if (data.sha256 != null && data.crc32 != null) return data.sha256 to data.crc32
+    val digest = MessageDigest.getInstance("SHA-256")
+    val crc = java.util.zip.CRC32()
+    var total = 0L
+    data.open().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            digest.update(buffer, 0, n)
+            crc.update(buffer, 0, n)
+            total += n
+        }
+    }
+    if (total != data.size) throw java.io.IOException("An entry changed size while it was read ($total of ${data.size} bytes)")
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) } to crc.value
+}
+
+private fun readStreamFully(data: FanoteEntryData.Stream): ByteArray {
+    if (data.size > Int.MAX_VALUE - 8L) throw fanoteError(FanoteErrorCode.TOO_LARGE, "Entry too large to compress")
+    val bytes = data.open().use { it.readNBytes(data.size.toInt()) }
+    if (bytes.size.toLong() != data.size) throw java.io.IOException("An entry changed size while it was read")
+    return bytes
+}
+
+private class PlannedFanote(val plans: List<ZipEntryPlan>, val manifest: FanoteManifest)
+
+private fun planFanote(input: FanoteStreamInput): PlannedFanote {
     val kind = FanoteKind.of(input.kind) ?: throw fanoteError(FanoteErrorCode.INVALID_INPUT, "Unknown kind ${input.kind}")
     val names = input.entries.keys.toList()
     val folded = HashSet<String>()
@@ -80,10 +141,25 @@ fun writeFanote(input: FanoteWriteInput): FanoteWriteResult {
     }
 
     val sorted = names.sortedWith(entryNameOrder)
-    val records = LinkedHashMap<String, FanoteEntryRecord>()
+    // Entries the format deflates are small text; a streamed one of those is read into memory (same bytes either way).
+    val resolved = LinkedHashMap<String, FanoteEntryData>()
     for (name in sorted) {
         val data = input.entries.getValue(name)
-        records[name] = FanoteEntryRecord(sha256Hex(data), data.size.toLong())
+        resolved[name] = if (data is FanoteEntryData.Stream && data.size > 0 && !isStoredByName(name)) {
+            FanoteEntryData.Bytes(readStreamFully(data))
+        } else data
+    }
+    val records = LinkedHashMap<String, FanoteEntryRecord>()
+    val crcs = HashMap<String, Long>()
+    for ((name, data) in resolved) {
+        when (data) {
+            is FanoteEntryData.Bytes -> records[name] = FanoteEntryRecord(sha256Hex(data.bytes), data.size)
+            is FanoteEntryData.Stream -> {
+                val (sha, crc) = hashStream(data)
+                records[name] = FanoteEntryRecord(sha, data.size)
+                crcs[name] = crc
+            }
+        }
     }
     val contentHash = fanoteContentHash(records)
     val previewSource = when (val preview = input.preview) {
@@ -109,21 +185,61 @@ fun writeFanote(input: FanoteWriteInput): FanoteWriteResult {
     )
     val manifestBytes = canonicalJson(manifest.toJson()).toByteArray(Charsets.UTF_8)
     parseManifest(manifestBytes)
-    val zipEntries = ArrayList<ZipWriteEntry>()
-    zipEntries.add(ZipWriteEntry(ENTRY_MIMETYPE, MIMETYPE_BYTES, METHOD_STORED))
-    zipEntries.add(ZipWriteEntry(ENTRY_MANIFEST, manifestBytes, METHOD_DEFLATED))
-    for (name in sorted) {
-        val data = input.entries.getValue(name)
-        zipEntries.add(ZipWriteEntry(name, data, if (data.isEmpty() || isStoredByName(name)) METHOD_STORED else METHOD_DEFLATED))
+    val plans = ArrayList<ZipEntryPlan>()
+    plans.add(planZipEntry(ZipWriteEntry(ENTRY_MIMETYPE, MIMETYPE_BYTES, METHOD_STORED)))
+    plans.add(planZipEntry(ZipWriteEntry(ENTRY_MANIFEST, manifestBytes, METHOD_DEFLATED)))
+    for ((name, data) in resolved) {
+        plans.add(
+            when (data) {
+                is FanoteEntryData.Bytes -> planZipEntry(
+                    ZipWriteEntry(name, data.bytes, if (data.bytes.isEmpty() || isStoredByName(name)) METHOD_STORED else METHOD_DEFLATED),
+                )
+                is FanoteEntryData.Stream -> planStoredZipEntry(name, crcs.getValue(name), data.size, data.open)
+            },
+        )
     }
-    return FanoteWriteResult(writeZip(zipEntries), manifest)
+    return PlannedFanote(plans, manifest)
 }
+
+fun writeFanote(input: FanoteWriteInput): FanoteWriteResult {
+    val planned = planFanote(
+        FanoteStreamInput(
+            kind = input.kind,
+            title = input.title,
+            created = input.created,
+            modified = input.modified,
+            generator = input.generator,
+            entries = input.entries.mapValues { FanoteEntryData.Bytes(it.value) },
+            preview = input.preview,
+            legacyExtension = input.legacyExtension,
+            unknownKeys = input.unknownKeys,
+        ),
+    )
+    val total = zipSizeOf(planned.plans)
+    if (total > Int.MAX_VALUE - 8L) throw fanoteError(FanoteErrorCode.TOO_LARGE, "Archive would exceed 4 GiB")
+    val out = java.io.ByteArrayOutputStream(total.toInt())
+    writeZipTo(planned.plans, out)
+    return FanoteWriteResult(out.toByteArray(), planned.manifest)
+}
+
+/**
+ * The streaming twin of [writeFanote]: the same bytes for the same content, but big stored entries are copied from
+ * their streams instead of being held (two passes: hash, then write). Returns the manifest and the archive size.
+ */
+fun writeFanoteTo(input: FanoteStreamInput, out: java.io.OutputStream): Pair<FanoteManifest, Long> {
+    val planned = planFanote(input)
+    writeZipTo(planned.plans, out)
+    return planned.manifest to zipSizeOf(planned.plans)
+}
+
+/** The manifest [writeFanoteTo] would write, without writing (for "is a rewrite needed" checks). */
+fun planFanoteManifest(input: FanoteStreamInput): FanoteManifest = planFanote(input).manifest
 
 /** Non-fatal findings, the same codes as FanoteWarning in archive.ts. */
 data class FanoteWarning(val code: String, val name: String? = null)
 
 class FanoteArchive internal constructor(
-    private val data: ByteArray,
+    private val source: FanoteSource,
     val manifest: FanoteManifest,
     val kind: FanoteKind?,
     /** Needs a newer reader or has an unknown kind: show the preview, never write. */
@@ -131,12 +247,16 @@ class FanoteArchive internal constructor(
     /** Entry names except mimetype and manifest.json, in archive order. */
     val names: List<String>,
     val directory: ZipDirectory,
-) {
+    private val ownsSource: Boolean = false,
+) : java.io.Closeable {
     private val warningList = ArrayList<FanoteWarning>()
     private val hashes = HashMap<String, String>()
     private val present = names.toHashSet()
 
     val warnings: List<FanoteWarning> get() = warningList.toList()
+
+    /** Size of the archive in bytes. */
+    val archiveSize: Long get() = source.length
 
     internal fun warn(warning: FanoteWarning) {
         warningList.add(warning)
@@ -144,23 +264,66 @@ class FanoteArchive internal constructor(
 
     fun has(name: String) = name in present
 
-    /** Uncompressed, CRC-checked bytes; a sha256 other than the manifest's adds a hash-mismatch warning. */
-    fun read(name: String): ByteArray {
+    private fun entryOf(name: String): ZipEntryInfo {
         val entry = directory.byName[name]
         if (entry == null || entry.directory || name == ENTRY_MIMETYPE || name == ENTRY_MANIFEST) {
             throw fanoteError(FanoteErrorCode.MISSING_ENTRY, "No entry \"$name\"")
         }
-        val bytes = extractZipEntry(data, entry)
-        if (name !in hashes) {
-            val hash = sha256Hex(bytes)
-            hashes[name] = hash
-            val listed = manifest.entries[name]
-            if (listed != null && (listed.sha256 != hash || listed.size != bytes.size.toLong())) warn(FanoteWarning("hash-mismatch", name))
-        }
+        return entry
+    }
+
+    /** Uncompressed size of an entry, or -1 when there is none. Reads nothing. */
+    fun sizeOf(name: String): Long = directory.byName[name]?.takeIf { !it.directory && name in present }?.size ?: -1L
+
+    private fun noteHash(name: String, hash: String, size: Long) {
+        if (name in hashes) return
+        hashes[name] = hash
+        val listed = manifest.entries[name]
+        if (listed != null && (listed.sha256 != hash || listed.size != size)) warn(FanoteWarning("hash-mismatch", name))
+    }
+
+    /** Uncompressed, CRC-checked bytes; a sha256 other than the manifest's adds a hash-mismatch warning. */
+    fun read(name: String): ByteArray {
+        val entry = entryOf(name)
+        val bytes = extractZipEntry(source, entry)
+        noteHash(name, sha256Hex(bytes), bytes.size.toLong())
         return bytes
     }
 
     fun readText(name: String): String = String(read(name), Charsets.UTF_8)
+
+    /**
+     * Streams an entry to [out] (64 KiB at a time, CRC and size checked at the end) and returns its SHA-256. For big
+     * entries: nothing is held in memory. When it throws, what was written is not the entry and must be discarded.
+     */
+    fun copyTo(name: String, out: java.io.OutputStream): String {
+        val entry = entryOf(name)
+        val hash = copyZipEntry(source, entry, out)
+        noteHash(name, hash, entry.size)
+        return hash
+    }
+
+    /**
+     * The archive offset and length of a stored entry's bytes (stored data is the file's own bytes), or null for a
+     * deflated or missing entry. Not CRC-checked: use [copyTo] where integrity matters.
+     */
+    fun storedRange(name: String): LongArray? {
+        val entry = directory.byName[name] ?: return null
+        if (entry.directory || entry.method != METHOD_STORED || name !in present) return null
+        return longArrayOf(entry.dataOffset, entry.size)
+    }
+
+    /** An unchecked stream of a stored entry's bytes (see [storedRange]), or null when it is not stored. */
+    fun openStored(name: String): java.io.InputStream? {
+        val range = storedRange(name) ?: return null
+        return FanoteRangeStream(source, range[0], range[1])
+    }
+
+    /** SHA-256 of an entry, streamed (nothing held in memory) and remembered. */
+    fun sha256Of(name: String): String {
+        hashes[name]?.let { return it }
+        return copyTo(name, NullOutput)
+    }
 
     fun readAll(): LinkedHashMap<String, ByteArray> {
         val all = LinkedHashMap<String, ByteArray>()
@@ -168,12 +331,16 @@ class FanoteArchive internal constructor(
         return all
     }
 
+    /** Reads and CRC-checks every entry (streamed) without keeping it: the read-back of a fresh write. */
+    fun verifyAll() {
+        for (name in names) sha256Of(name)
+    }
+
     /** The contentHash of what the archive actually holds (the manifest's can be stale after a hand edit). */
     fun actualContentHash(): String {
         val records = LinkedHashMap<String, FanoteEntryRecord>()
         for (name in names) {
-            if (name !in hashes) read(name)
-            records[name] = FanoteEntryRecord(hashes.getValue(name), directory.byName.getValue(name).size)
+            records[name] = FanoteEntryRecord(sha256Of(name), directory.byName.getValue(name).size)
         }
         val actual = fanoteContentHash(records)
         if (actual != manifest.contentHash && warningList.none { it.code == "content-hash-mismatch" }) {
@@ -181,11 +348,38 @@ class FanoteArchive internal constructor(
         }
         return actual
     }
+
+    override fun close() {
+        if (ownsSource) source.close()
+    }
+}
+
+private object NullOutput : java.io.OutputStream() {
+    override fun write(b: Int) {}
+    override fun write(b: ByteArray, off: Int, len: Int) {}
 }
 
 /** Opens untrusted bytes: checks the container and the manifest; other entries are inflated only when read. */
-fun openFanote(data: ByteArray, limits: FanoteLimits = FanoteLimits()): FanoteArchive {
-    val directory = readZipDirectory(data, limits.zip)
+fun openFanote(data: ByteArray, limits: FanoteLimits = FanoteLimits()): FanoteArchive =
+    openFanote(ByteArrayFanoteSource(data), limits)
+
+/** Opens an archive file for ranged reads; close the result to release the file. */
+fun openFanoteFile(file: java.io.File, limits: FanoteLimits = FanoteLimits()): FanoteArchive {
+    val source = ChannelFanoteSource.open(file)
+    try {
+        return openFanote(source, limits, ownsSource = true)
+    } catch (error: Throwable) {
+        source.close()
+        throw error
+    }
+}
+
+/**
+ * [openFanote] over a random-access source: only the end record, the directory, the local headers, `mimetype` and
+ * `manifest.json` are read. With [ownsSource], closing the archive closes the source.
+ */
+fun openFanote(source: FanoteSource, limits: FanoteLimits = FanoteLimits(), ownsSource: Boolean = false): FanoteArchive {
+    val directory = readZipDirectory(source, limits.zip)
     val early = ArrayList<FanoteWarning>()
     val files = directory.entries.filter { !it.directory }
     val mimetype = directory.byName[ENTRY_MIMETYPE]
@@ -194,12 +388,12 @@ fun openFanote(data: ByteArray, limits: FanoteLimits = FanoteLimits()): FanoteAr
     } else {
         if (files.firstOrNull() !== mimetype) early.add(FanoteWarning("mimetype-not-first"))
         if (mimetype.size > 256) throw fanoteError(FanoteErrorCode.BAD_MIMETYPE, "mimetype entry is too large")
-        val value = String(extractZipEntry(data, mimetype), Charsets.UTF_8).trim()
+        val value = String(extractZipEntry(source, mimetype), Charsets.UTF_8).trim()
         if (value != FANOTE_MIME_TYPE) throw fanoteError(FanoteErrorCode.BAD_MIMETYPE, "Unexpected mimetype \"${value.take(80)}\"")
     }
     val manifestEntry = directory.byName[ENTRY_MANIFEST] ?: throw fanoteError(FanoteErrorCode.MANIFEST_MISSING, "The archive has no manifest.json")
     if (manifestEntry.size > limits.maxManifestBytes) throw fanoteError(FanoteErrorCode.TOO_LARGE, "manifest.json is too large")
-    val manifest = parseManifest(extractZipEntry(data, manifestEntry))
+    val manifest = parseManifest(extractZipEntry(source, manifestEntry))
     val names = files.map { it.name }.filter { it != ENTRY_MIMETYPE && it != ENTRY_MANIFEST }
     val present = names.toHashSet()
     val kind = FanoteKind.of(manifest.kind)
@@ -210,7 +404,7 @@ fun openFanote(data: ByteArray, limits: FanoteLimits = FanoteLimits()): FanoteAr
     }
     for (name in names) if (name !in manifest.entries) early.add(FanoteWarning("unlisted-entry", name))
     for (name in manifest.entries.keys) if (name !in present) early.add(FanoteWarning("listed-entry-missing", name))
-    val archive = FanoteArchive(data, manifest, kind, readOnly, names, directory)
+    val archive = FanoteArchive(source, manifest, kind, readOnly, names, directory, ownsSource)
     early.forEach(archive::warn)
     return archive
 }

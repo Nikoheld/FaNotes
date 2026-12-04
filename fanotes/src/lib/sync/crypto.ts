@@ -101,8 +101,13 @@ export const deriveSyncKeys = async (vaultSecret: CryptoKey): Promise<SyncKeys> 
 export const fileIdFor = async (keys: SyncKeys, path: string) => toHex(await subtle().sign('HMAC', keys.id, new TextEncoder().encode(path.normalize('NFC'))))
 
 /** iv || ciphertext, authenticated with the file id so a blob cannot be swapped between paths. */
-export const encryptBytes = async (keys: SyncKeys, fileId: string, plain: Uint8Array): Promise<Uint8Array> => {
-  const iv = randomBytes(GCM_IV_BYTES)
+/**
+ * `iv` is only for re-creating the exact ciphertext of an interrupted chunked upload: the caller passes the nonce of
+ * that upload, and only after it checked that `plain` is byte for byte the plaintext encrypted then (same SHA-256).
+ * Reusing a nonce for other plaintext would break AES-GCM, so every other caller leaves it out.
+ */
+export const encryptBytes = async (keys: SyncKeys, fileId: string, plain: Uint8Array, iv: Uint8Array = randomBytes(GCM_IV_BYTES)): Promise<Uint8Array> => {
+  if (iv.length !== GCM_IV_BYTES) throw new Error('Ungültiger Nonce.')
   const cipher = new Uint8Array(await subtle().encrypt({ name: 'AES-GCM', iv: iv as BufferSource, additionalData: new TextEncoder().encode(fileId) }, keys.data, plain as BufferSource))
   const out = new Uint8Array(iv.length + cipher.length)
   out.set(iv, 0)

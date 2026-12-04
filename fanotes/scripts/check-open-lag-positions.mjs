@@ -31,6 +31,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
+const { archivesMode, fanoteSetting, noteFileExists, prepareFixtureVault, readNoteText, writeNoteText } = await import('./lib/fanote-fixture.mjs')
 const { serializeFamd, emptyFamdPayload } = require('../electron/famd.cjs')
 
 // ---- Format: the additive sheet basis of note links (no browser needed).
@@ -184,7 +185,7 @@ const pdfFields = [
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3,
   vaultPath: vault,
-  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false, reduceMotion: true },
+  settings: { uiLanguage: 'de', experimentalFanoteFormat: fanoteSetting, autoCheckUpdates: false, autoDownloadUpdates: false, whatsNewSeenVersion: '9999.0.0', diagnosticsEnabled: false, reduceMotion: true },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 
@@ -198,7 +199,7 @@ const withoutStats = (text) => {
   const { pageStats: _stats, ...rest } = parsed.payload
   return `${parsed.markdown}\u0000${JSON.stringify(rest)}`
 }
-const noteFiles = () => {
+const legacyNoteFiles = () => {
   const out = {}
   const walk = (directory) => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
@@ -215,6 +216,24 @@ const noteFiles = () => {
   walk(vault)
   return out
 }
+
+// The note files the fixture wrote (legacy names). On the archive vault (FANOTES_E2E_ARCHIVES=1) the same names are
+// read from inside the archives (note.famd, note.md, side-pages.famd), so both variants compare the same contents.
+const fixtureFiles = Object.keys(legacyNoteFiles())
+await prepareFixtureVault(vault, 'open lag positions')
+const noteText = async (file) => archivesMode ? readNoteText(vault, file) : (fs.existsSync(path.join(vault, file)) ? fs.readFileSync(path.join(vault, file), 'utf8') : null)
+const noteFiles = async () => {
+  if (!archivesMode) return legacyNoteFiles()
+  const out = {}
+  for (const file of fixtureFiles) {
+    const text = await noteText(file)
+    if (text !== null) out[file] = crypto.createHash('sha256').update(withoutStats(text)).digest('hex')
+  }
+  return out
+}
+// An open archive is edited in its working copy and packed after an idle pause (fanote-sessions: 10 s): wait for it
+// before the files are compared, or a position written on open would not be in the archive yet.
+const settlePacks = () => (archivesMode ? sleep(13_000) : Promise.resolve())
 
 const port = 19_300 + Math.floor(Math.random() * 600)
 const inspectPort = port + 1000
@@ -450,7 +469,17 @@ try {
   const treeOpen = (file) => page.locator(`.file-tree__entry-button[data-path="${file}"]`).first().click({ timeout: 120_000 })
   const tabOpen = (name) => page.locator('.note-tab', { hasText: name }).first().click({ timeout: 120_000 })
   const headingOf = { 'Plan.famd': 'Plan', 'Schwer.famd': 'Schwer', 'Lang.famd': 'Lang' }
-  const waitOpen = async (file) => {
+  const waitOpen = (file) => waitOpenUntil(file).catch(async (error) => {
+    const seen = await page.evaluate(() => ({
+      pdfNote: Boolean(document.querySelector('.unified-paper.is-pdf-note')),
+      sidePages: document.querySelectorAll('[data-pdf-side-page]').length,
+      renderedPages: [...document.querySelectorAll('[data-pdf-page] canvas')].filter((canvas) => canvas.width > 0).length,
+      textFields: document.querySelectorAll('.note-text-field').length,
+      firstLine: document.querySelector('.paper-view .cm-line')?.textContent ?? null,
+    })).catch(() => null)
+    throw new Error(`${file} did not open as expected: ${JSON.stringify(seen)} (${String(error?.message ?? error).split('\n')[0]})`)
+  })
+  const waitOpenUntil = async (file) => {
     if (file === 'Heft.pdf') {
       await page.waitForFunction(() => document.querySelector('.unified-paper.is-pdf-note')
         && !document.querySelector('[data-pdf-side-page]')
@@ -543,31 +572,34 @@ try {
   await page.evaluate(() => { const view = document.querySelector('.paper-view'); if (view) view.scrollTop = 0 })
   await page.locator('button[aria-label="Tastatur"], button[aria-label="Zur Tastatur wechseln"]').first().click().catch(() => {})
   await sleep(2500)
-  const heftCompanion = path.join(vault, 'Heft.famd')
-  assert.ok(fs.existsSync(heftCompanion), 'the plain PDF ink was saved to its companion')
+  // On the archive vault the ink reaches the archive when its working copy is packed.
+  await treeOpen('Anfang.md')
+  await settlePacks()
+  const heftCompanion = 'Heft.famd'
+  assert.ok(await noteFileExists(vault, heftCompanion), 'the plain PDF ink was saved to its companion')
   // Boxes on the PDF and its side pages go in the companion next to the ink just saved.
-  const companion = path.join(vault, 'Blatt.famd')
-  assert.ok(fs.existsSync(companion), 'the PDF ink was saved to its companion')
-  assert.ok(fs.existsSync(path.join(vault, '.fanotes', 'pdf-side', 'Blatt.pdf.famd')), 'the side ink was saved')
+  const companion = 'Blatt.famd'
+  assert.ok(await noteFileExists(vault, companion), 'the PDF ink was saved to its companion')
+  assert.ok(await noteFileExists(vault, '.fanotes/pdf-side/Blatt.pdf.famd'), 'the side ink was saved')
   await treeOpen('Anfang.md')
   await page.locator('.cm-content', { hasText: 'beim Start offen' }).waitFor({ timeout: 30_000 })
   await sleep(1500)
   {
     const { parseFamd } = require('../electron/famd.cjs')
-    const parsed = parseFamd(fs.readFileSync(companion, 'utf8'))
+    const parsed = parseFamd(await readNoteText(vault, companion))
     const red = (ink) => {
       const doc = typeof ink === 'string' ? JSON.parse(ink) : ink
       for (const stroke of doc?.strokes ?? []) stroke.color = INK_RED
       return typeof ink === 'string' ? JSON.stringify(doc) : doc
     }
-    fs.writeFileSync(companion, serializeFamd(parsed.markdown, { ...parsed.payload, ink: red(parsed.payload.ink), textFields: pdfFields }))
-    const heft = parseFamd(fs.readFileSync(heftCompanion, 'utf8'))
-    fs.writeFileSync(heftCompanion, serializeFamd(heft.markdown, { ...heft.payload, ink: red(heft.payload.ink), textFields: heftFields }))
-    const sideFile = path.join(vault, '.fanotes', 'pdf-side', 'Blatt.pdf.famd')
-    const side = parseFamd(fs.readFileSync(sideFile, 'utf8'))
+    await writeNoteText(vault, companion, serializeFamd(parsed.markdown, { ...parsed.payload, ink: red(parsed.payload.ink), textFields: pdfFields }))
+    const heft = parseFamd(await readNoteText(vault, heftCompanion))
+    await writeNoteText(vault, heftCompanion, serializeFamd(heft.markdown, { ...heft.payload, ink: red(heft.payload.ink), textFields: heftFields }))
+    const sideFile = '.fanotes/pdf-side/Blatt.pdf.famd'
+    const side = parseFamd(await readNoteText(vault, sideFile))
     const store = typeof side.payload.ink === 'string' ? JSON.parse(side.payload.ink) : side.payload.ink
     for (const entry of store?.ink ?? []) red(entry.ink)
-    fs.writeFileSync(sideFile, serializeFamd(side.markdown, { ...side.payload, ink: typeof side.payload.ink === 'string' ? JSON.stringify(store) : store }))
+    await writeNoteText(vault, sideFile, serializeFamd(side.markdown, { ...side.payload, ink: typeof side.payload.ink === 'string' ? JSON.stringify(store) : store }))
   }
   // Reload so no window holds an older copy of the companion.
   await page.reload()
@@ -583,7 +615,8 @@ try {
   await page.evaluate((anchors) => { window.__openLagAnchors = anchors }, Object.fromEntries([...pdfFields, ...heftFields].map((field) => [field.id, field.side ? `[data-pdf-side-page="${field.page}"]` : `[data-pdf-page="${field.page}"]`])))
   await page.evaluate(installSampler)
   // ---- Calm baseline: each note opened without lag, settled. A first open writes nothing either.
-  const initial = noteFiles()
+  await settlePacks()
+  const initial = await noteFiles()
   const baseline = {}
   let savedBases = false
   for (const file of files) {
@@ -602,11 +635,12 @@ try {
   await treeOpen('Anfang.md')
   await sleep(2500)
   // Taken after one calm open of each note: that open may add derived statistics (pageStats) once.
-  const before = noteFiles()
+  await settlePacks()
+  const before = await noteFiles()
   for (const [file, hash] of Object.entries(initial)) {
     report(`${file}: the first calm open wrote nothing but statistics`, before[file] === hash, before[file] ? 'changed' : 'missing')
   }
-  const beforeText = Object.fromEntries(Object.keys(before).map((file) => [file, fs.readFileSync(path.join(vault, file), 'utf8')]))
+  const beforeText = Object.fromEntries(await Promise.all(Object.keys(before).map(async (file) => [file, await noteText(file)])))
   console.log(`stored files: ${Object.keys(before).join(', ')}`)
 
 
@@ -735,20 +769,22 @@ try {
   await throttle(1)
   await treeOpen('Anfang.md')
   await sleep(3000)
-  const after = noteFiles()
+  await settlePacks()
+  const after = await noteFiles()
+  const afterText = Object.fromEntries(await Promise.all(Object.keys(after).map(async (file) => [file, await noteText(file)])))
   for (const [file, hash] of Object.entries(before)) {
-    report(`${file} is byte-identical after the lagged opens`, after[file] === hash, after[file] ? `changed: ${whatChanged(beforeText[file], fs.readFileSync(path.join(vault, file), 'utf8'))}` : 'missing')
+    report(`${file} is byte-identical after the lagged opens`, after[file] === hash, after[file] ? `changed: ${whatChanged(beforeText[file], afterText[file])}` : 'missing')
   }
   for (const file of Object.keys(after)) if (!(file in before)) report(`no new note file ${file}`, false, 'written by opening')
 
   // ---- One real edit saves the basis the marks are shown with; from then on every open shows them alike.
   const { parseFamd: readFamd } = require('../electron/famd.cjs')
-  const lacking = (name) => {
-    const payload = readFamd(fs.readFileSync(path.join(vault, `${name}.famd`), 'utf8')).payload ?? {}
+  const lacking = async (name) => {
+    const payload = readFamd(await noteText(`${name}.famd`) ?? '').payload ?? {}
     return [...(payload.textFields ?? []), ...(payload.noteLinks ?? [])].filter((item) => item.aspect === undefined).map((item) => item.id)
   }
   for (const name of Object.keys(famdNotes)) {
-    if (!lacking(name).length) continue
+    if (!(await lacking(name)).length) continue
     await treeOpen(`${name}.famd`)
     const shown = await settledPlaces(`${name}.famd`, `${name} before the edit`)
     await page.locator('.paper-view .cm-content').first().click({ position: { x: 20, y: 10 } })
@@ -756,7 +792,10 @@ try {
     await page.keyboard.type('!')
     await page.keyboard.press('Backspace')
     await sleep(3000)
-    report(`${name}.famd: the first edit after opening saves the sheet basis of every box and link`, lacking(name).length === 0, lacking(name).join(', '))
+    // On the archive vault the edit reaches the file when the working copy is packed (after an idle pause).
+    let missing = await lacking(name)
+    for (let waited = 0; archivesMode && missing.length && waited < 25_000; waited += 1000) { await sleep(1000); missing = await lacking(name) }
+    report(`${name}.famd: the first edit after opening saves the sheet basis of every box and link`, missing.length === 0, missing.join(', '))
     compare(`${name}.famd: saving the basis moves nothing`, `${name}.famd`, await settledPlaces(`${name}.famd`, `${name} after the edit`), shown)
     if (name === 'Lang') {
       savedBases = true

@@ -29,6 +29,7 @@ import { listBrowserLmStudioModels, transformWithBrowserLmStudio } from './lmStu
 import { askBrowserAi, chatWithBrowserAi, listBrowserAiModels, transformWithBrowserAi } from './aiProviderBrowser'
 import { createBrowserAddonsApi } from './addons/browserAddonsApi'
 import { createBrowserSyncHost } from './sync/browserSyncHost'
+import { WEB_ARCHIVE_READ_ONLY_MESSAGE, WebArchiveStore, dropRestoredShadows, type WebArchiveInfo } from './fanote/webArchives'
 import { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from './spellingResources'
 import { loadBrowserHandwritingRecognitionResources } from './handwritingRecognitionResources'
 import {
@@ -292,6 +293,17 @@ export function createBrowserApi(): FaNotesApi {
   const assetUrls = new Map<string, string>()
   const drawings = new Map<string, DrawingLibraryDocument>()
   const worksheets = new Map<string, WorksheetDocument>()
+  /**
+   * `.fanote` notes (synced as opaque blobs in `assets`), shown under their logical paths and READ-ONLY: this build never
+   * writes an archive and never creates the legacy file of an archive note. A real file at a logical path always wins it.
+   */
+  const archives = new WebArchiveStore({
+    readBytes: async (archivePath) => {
+      const blob = assets.get(archivePath)
+      return blob ? new Uint8Array(await blob.arrayBuffer()) : null
+    },
+    isTaken: (path) => files.has(path) || folders.has(path) || (assets.has(path) && !path.startsWith('.fanotes/')) || (/\.story$/iu.test(path) && [...assets.keys()].some((stored) => stored.startsWith(`${path}/`))),
+  })
   const pdfOcr = new Map<string, PdfOcrCache>()
   /** `fanotes-page-text-v1` records of browser-vault PDFs (document search). */
   const pageText = new Map<string, PageTextRecord>()
@@ -477,6 +489,8 @@ export function createBrowserApi(): FaNotesApi {
     assetRows.forEach((row) => assets.set(row.path, row.value))
     drawingRows.forEach((row) => drawings.set(row.id, row))
     worksheetRows.forEach((row) => worksheets.set(row.id, row))
+    // Read each archive's directory and manifest once (one at a time: a PDF note can be large). Nothing is written.
+    for (const archivePath of [...assets.keys()]) if (WebArchiveStore.isArchivePath(archivePath)) await archives.index(archivePath)
     for (const [key, value] of meta) {
       if (key.startsWith('page-text:')) {
         const record = sanitizePageTextRecord(value)
@@ -505,7 +519,7 @@ export function createBrowserApi(): FaNotesApi {
 
   const webTrash = createWebTrash()
   if (typeof window !== 'undefined') window.setTimeout(() => { void webTrash.purge().catch(() => undefined) }, 15_000)
-  const storedExists = (candidate: string) => files.has(candidate) || folders.has(candidate) || (assets.has(candidate) && !candidate.startsWith('.fanotes/'))
+  const storedExists = (candidate: string) => files.has(candidate) || folders.has(candidate) || (assets.has(candidate) && !candidate.startsWith('.fanotes/')) || archives.claims(candidate)
   /** Taken by an entry, or by the `.famd` this name would share with another note or PDF (desktop: companionNameTaken). */
   const nameTaken = (candidate: string) => {
     if (storedExists(candidate)) return true
@@ -514,6 +528,74 @@ export function createBrowserApi(): FaNotesApi {
   }
   const resolveStored = (logical: string, allowMissing = false) => resolveWebStoredPath(folderLocations, logical, storedExists, allowMissing)
   const persistFolderLocations = () => setMeta('folderLocations', folderLocations)
+  /** Archive notes are read-only in the browser: every write to one of their paths (or to the legacy file beside it) is refused. */
+  const refuseArchiveWrite = (path: string) => {
+    if (archives.claims(path)) throw new Error(WEB_ARCHIVE_READ_ONLY_MESSAGE)
+  }
+  /** Renaming, moving or trashing a folder moves or deletes what is in it; the browser never does that to an archive. */
+  const refuseArchiveStructure = (path: string) => {
+    if (archives.claims(path) || archives.containsArchive(path)) throw new Error(WEB_ARCHIVE_READ_ONLY_MESSAGE)
+  }
+  const archiveAssetUrls = new Map<string, string>()
+  /** Object URLs of an archive's PDF and pictures are dropped when the archive changes (sync delivered a new version). */
+  const dropArchiveUrls = () => {
+    archiveAssetUrls.forEach((url) => URL.revokeObjectURL(url))
+    archiveAssetUrls.clear()
+  }
+  const reindexArchive = async (archivePath: string) => {
+    dropArchiveUrls()
+    await archives.index(archivePath)
+    cachedTree = null
+  }
+  const forgetArchive = (archivePath: string) => {
+    dropArchiveUrls()
+    archives.remove(archivePath)
+    cachedTree = null
+  }
+  /** The bytes of a path that only an archive holds: a PDF note, or a picture or drawing record a note's markers point at. */
+  const archiveBytes = async (path: string): Promise<Uint8Array | null> => {
+    if (path.startsWith('.fanotes/')) return archives.readSharedFile(path)
+    const found = archives.find(path)
+    if (!found) return null
+    if (found.role === 'story-file') return archives.readStoryFile(path)
+    return archives.readPdf(path)
+  }
+  const archiveMime = (path: string) => (/\.pdf$/iu.test(path) ? 'application/pdf' : /\.png$/iu.test(path) ? 'image/png' : /\.jpe?g$/iu.test(path) ? 'image/jpeg' : /\.webp$/iu.test(path) ? 'image/webp' : /\.gif$/iu.test(path) ? 'image/gif' : 'application/octet-stream')
+  const archiveEntryOf = (info: WebArchiveInfo): VaultEntry => ({
+    name: fileName(info.logicalPath), relativePath: info.logicalPath, kind: 'file', extension: info.extension,
+    modifiedAt: info.modifiedAt, size: info.size, archivePath: info.archivePath, ...colorOf(info.logicalPath),
+  })
+
+  const ARCHIVE_ID = /^[a-z0-9][a-z0-9_-]{2,80}$/iu
+  /** A drawing-library record that only an archive holds (`assets/<id>.json`), shaped like the browser's own. */
+  const archivedDrawing = async (id: string): Promise<DrawingLibraryDocument | null> => {
+    if (!ARCHIVE_ID.test(id)) return null
+    const dataRelativePath = `.fanotes/assets/${id}.json`
+    const bytes = await archives.readSharedFile(dataRelativePath)
+    if (!bytes) return null
+    const drawingJson = new TextDecoder().decode(bytes)
+    let title = id
+    let updatedAt = new Date(0).toISOString()
+    try {
+      const parsed = JSON.parse(drawingJson) as { title?: unknown; updatedAt?: unknown }
+      if (typeof parsed.title === 'string' && parsed.title.trim()) title = parsed.title.trim().slice(0, 120)
+      if (typeof parsed.updatedAt === 'string' && Number.isFinite(Date.parse(parsed.updatedAt))) updatedAt = parsed.updatedAt
+    } catch { /* shown verbatim */ }
+    return { id, title, updatedAt, imageRelativePath: `.fanotes/assets/${id}.png`, dataRelativePath, drawingJson }
+  }
+  /** A worksheet record that only an archive holds (`pictures/<id>.json`; its picture is `pictures/<id>.<ext>`). */
+  const archivedWorksheet = async (id: string): Promise<WorksheetDocument | null> => {
+    if (!ARCHIVE_ID.test(id)) return null
+    const bytes = await archives.readSharedFile(`.fanotes/worksheets/${id}.json`)
+    if (!bytes) return null
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(bytes)) as WorksheetDocument
+      return parsed && parsed.id === id && parsed.schemaVersion === 1 && Array.isArray(parsed.textBoxes) ? parsed : null
+    } catch {
+      return null
+    }
+  }
+
   const logicalResult = (logical: string, storedResult: string) => [parentPath(logical), fileName(storedResult)].filter(Boolean).join('/')
 
   const colorOf = (path: string) => {
@@ -569,6 +651,12 @@ export function createBrowserApi(): FaNotesApi {
       const entry: VaultEntry = { name: fileName(path), relativePath: path, kind: 'file', extension: 'pdf', size: blob.size, ...colorOf(path) }
       ;(directories.get(parentPath(path)) ?? root).push(entry)
     })
+    // `.fanote` notes appear under their logical names (A/X.fanote -> A/X.md, .famd, .pdf or .story), read-only.
+    const archiveInfos = archives.list()
+    archiveInfos.forEach((info) => {
+      if (isPlaceholderDescendant(info.logicalPath, folderLocations)) return
+      ;(directories.get(parentPath(info.logicalPath)) ?? root).push(archiveEntryOf(info))
+    })
     const listStored = (parent: string): VaultEntry[] => {
       const items: VaultEntry[] = []
       folders.forEach((folder) => {
@@ -584,6 +672,7 @@ export function createBrowserApi(): FaNotesApi {
         if (path.startsWith('.') || !/\.pdf$/iu.test(path) || parentPath(path) !== parent) return
         items.push({ name: fileName(path), relativePath: path, kind: 'file', extension: 'pdf', size: blob.size, ...colorOf(path) })
       })
+      archiveInfos.forEach((info) => { if (parentPath(info.logicalPath) === parent) items.push(archiveEntryOf(info)) })
       return items
     }
     applyFolderLocations(root, folderLocations, listStored)
@@ -626,7 +715,7 @@ export function createBrowserApi(): FaNotesApi {
   }
 
   const uniquePath = (preferred: string, kind: 'file' | 'folder' | 'pdf') => {
-    const exists = (candidate: string) => files.has(candidate) || folders.has(candidate) || (assets.has(candidate) && !candidate.startsWith('.fanotes/'))
+    const exists = (candidate: string) => files.has(candidate) || folders.has(candidate) || (assets.has(candidate) && !candidate.startsWith('.fanotes/')) || archives.claims(candidate)
     if (!exists(preferred)) return preferred
     const extension = kind === 'folder' ? '' : kind === 'pdf' ? '.pdf' : '.md'
     const base = extension ? preferred.replace(new RegExp(`${extension.replace('.', '\\.')}$`, 'iu'), '') : preferred
@@ -691,6 +780,8 @@ export function createBrowserApi(): FaNotesApi {
     try {
       const assetReferences: ServerAssetReference[] = []
       for (const [path, blob] of assets) {
+        // `.fanote` archives travel through sync (they are not an image or PDF the backup format knows).
+        if (WebArchiveStore.isArchivePath(path)) continue
         if (!SERVER_ASSET_MIME.has(blob.type)) throw new Error(`Die lokale Datei „${path}“ besitzt einen nicht unterstützten Typ.`)
         const sourceDigest = await sha256Blob(blob)
         const response = await backupFetch(`/api/v1/backups/assets/${sourceDigest}`, {
@@ -870,10 +961,15 @@ export function createBrowserApi(): FaNotesApi {
       serverBackup.automatic = true
       serverBackup.error = null
       serverBackupSuppressed = true
+      // The backup never holds `.fanote` archives (they travel through sync); a restore must not wipe them either.
+      const keptArchives = [...assets].filter(([path]) => WebArchiveStore.isArchivePath(path) && !assetRows.some((row) => row.path === path)).map(([path, value]) => ({ path, value }))
+      // ... and the backup's pre-conversion X.md/X.famd/X.pdf of a kept archive note must not come back beside it.
+      const filesToRestore = dropRestoredShadows(archives, restoredFiles)
+      const assetsToRestore = [...dropRestoredShadows(archives, assetRows), ...keptArchives]
       await writeMany([...STORES], (stores) => {
-        stores.get('files')!.clear(); restoredFiles.forEach((row) => stores.get('files')!.put(row))
+        stores.get('files')!.clear(); filesToRestore.forEach((row) => stores.get('files')!.put(row))
         stores.get('folders')!.clear(); restoredFolders.forEach((row) => stores.get('folders')!.put(row))
-        stores.get('assets')!.clear(); assetRows.forEach((row) => stores.get('assets')!.put(row))
+        stores.get('assets')!.clear(); assetsToRestore.forEach((row) => stores.get('assets')!.put(row))
         stores.get('drawings')!.clear(); restoredDrawings.forEach((row) => stores.get('drawings')!.put(row))
         stores.get('worksheets')!.clear(); restoredWorksheets.forEach((row) => stores.get('worksheets')!.put(row))
         stores.get('meta')!.put({ key: 'initialized', value: true } satisfies MetaRecord)
@@ -919,21 +1015,35 @@ export function createBrowserApi(): FaNotesApi {
     getTree: async () => { await ready; return buildTree() },
     readFile: async (rawPath) => {
       await ready
-      const record = files.get(resolveStored(normalizePath(rawPath), false))
-      if (!record) throw new Error('Die Notiz wurde im Browser-Vault nicht gefunden.')
+      const stored = resolveStored(normalizePath(rawPath), false)
+      const record = files.get(stored)
+      if (!record) {
+        const archived = await archives.readText(stored)
+        if (archived !== null) return parseFamd(archived).markdown
+        throw new Error('Die Notiz wurde im Browser-Vault nicht gefunden.')
+      }
       return parseFamd(record.content).markdown
     },
     readNotePageStats: async (rawPath) => {
       await ready
       const logical = resolveStored(normalizePath(rawPath), false)
-      const source = files.get(companionNotePath(logical, '.famd'))?.content ?? files.get(logical)?.content ?? ''
+      const source = files.get(companionNotePath(logical, '.famd'))?.content ?? files.get(logical)?.content
+        ?? await archives.readText(companionNotePath(logical, '.famd')) ?? await archives.readText(logical) ?? ''
       try { return parseFamd(source).payload?.pageStats ?? null } catch { return null }
     },
     readAssetDataUrl: async (rawPath) => {
       await ready
       const path = resolveStored(normalizePath(rawPath), false)
       const blob = assets.get(path)
-      if (!blob) throw new Error('Die lokale Bild- oder PDF-Datei wurde nicht gefunden.')
+      if (!blob) {
+        const shown = archiveAssetUrls.get(path)
+        if (shown) return shown
+        const bytes = await archiveBytes(path)
+        if (!bytes) throw new Error('Die lokale Bild- oder PDF-Datei wurde nicht gefunden.')
+        const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: archiveMime(path) }))
+        archiveAssetUrls.set(path, url)
+        return url
+      }
       const previous = assetUrls.get(path)
       if (previous) return previous
       const url = URL.createObjectURL(blob)
@@ -944,7 +1054,11 @@ export function createBrowserApi(): FaNotesApi {
       await ready
       const path = resolveStored(normalizePath(rawPath), false)
       const blob = assets.get(path)
-      if (!blob) throw new Error('Die lokale Bild- oder PDF-Datei wurde nicht gefunden.')
+      if (!blob) {
+        const bytes = await archiveBytes(path)
+        if (!bytes) throw new Error('Die lokale Bild- oder PDF-Datei wurde nicht gefunden.')
+        return bytes
+      }
       return new Uint8Array(await blob.arrayBuffer())
     },
     readRecognitionModel: async () => {
@@ -1012,6 +1126,7 @@ export function createBrowserApi(): FaNotesApi {
       await ready
       const logical = normalizePath(rawPath)
       const path = resolveStored(logical, true)
+      refuseArchiveWrite(path)
       const previous = files.get(path)
       if (!previous && !/\.famd$/iu.test(path)) throw new Error('Die Notiz wurde im Browser-Vault nicht gefunden.')
       if (typeof content !== 'string' || textBytes(content) > MAX_NOTE_BYTES) throw new Error('Die Notiz ist zu groß.')
@@ -1135,13 +1250,16 @@ export function createBrowserApi(): FaNotesApi {
       const path = normalizePath(rawPath)
       if (!STORY_FILE.test(path)) throw new Error('Nur Dateien in einem .story-Ordner.')
       const blob = assets.get(path)
-      return blob ? blob.text() : null
+      if (blob) return blob.text()
+      const archived = await archives.readStoryFile(path)
+      return archived ? new TextDecoder().decode(archived) : null
     },
     storyWrite: async (rawPath, content) => {
       await ready
       const path = normalizePath(rawPath)
       const match = STORY_FILE.exec(path)
       if (!match) throw new Error('Nur Dateien in einem .story-Ordner.')
+      refuseArchiveWrite(match[1])
       if (typeof content !== 'string' || content.length > 16 * 1024 * 1024) throw new Error('Der Inhalt ist ungültig oder zu gross.')
       if (path.toLowerCase().endsWith('.json')) JSON.parse(content)
       const blob = new Blob([content], { type: path.endsWith('.md') ? 'text/markdown' : 'application/json' })
@@ -1157,6 +1275,8 @@ export function createBrowserApi(): FaNotesApi {
       await ready
       const story = normalizePath(rawPath)
       if (!/\.story$/iu.test(story)) throw new Error('Kein .story-Ordner.')
+      const archivedFiles = archives.storyFiles(story)
+      if (archivedFiles) return archivedFiles
       return [...assets.keys()].filter((path) => path.startsWith(`${story}/`)).map((path) => path.slice(story.length + 1))
     },
     storyCreate: async (rawParent, name) => {
@@ -1164,7 +1284,7 @@ export function createBrowserApi(): FaNotesApi {
       const parent = rawParent ? normalizePath(rawParent) : ''
       const clean = name.replace(/[\\/:*?"<>|\u0000-\u001f]/gu, ' ').trim() || 'Geschichte.story'
       if (!/\.story$/iu.test(clean)) throw new Error('Ein Geschichten-Ordner endet auf .story.')
-      const taken = (candidate: string) => folders.has(candidate) || files.has(candidate) || [...assets.keys()].some((path) => path === candidate || path.startsWith(`${candidate}/`))
+      const taken = (candidate: string) => folders.has(candidate) || files.has(candidate) || archives.claims(candidate) || [...assets.keys()].some((path) => path === candidate || path.startsWith(`${candidate}/`))
       const base = clean.replace(/\.story$/iu, '')
       let chosen = [parent, clean].filter(Boolean).join('/')
       for (let index = 2; taken(chosen); index += 1) chosen = [parent, `${base} ${index}.story`].filter(Boolean).join('/')
@@ -1177,7 +1297,7 @@ export function createBrowserApi(): FaNotesApi {
     setFileColor: async (rawPath, color) => {
       await ready
       const path = normalizePath(rawPath)
-      if (!files.has(path) && !(assets.has(path) && /\.pdf$/iu.test(path) && !path.startsWith('.'))) throw new Error('Das Dokument wurde nicht gefunden.')
+      if (!files.has(path) && !archives.find(path) && !(assets.has(path) && /\.pdf$/iu.test(path) && !path.startsWith('.'))) throw new Error('Das Dokument wurde nicht gefunden.')
       if (color !== null && !/^#[a-f0-9]{6}$/iu.test(color)) throw new Error('Die Dokumentfarbe ist ungültig.')
       if (color) fileColors.set(path, color.toLowerCase())
       else fileColors.delete(path)
@@ -1267,6 +1387,7 @@ export function createBrowserApi(): FaNotesApi {
       await ready
       const logical = normalizePath(rawPath)
       const path = resolveStored(logical, false)
+      refuseArchiveStructure(path)
       const wasFolder = folders.has(path) && !files.has(path) && !(assets.has(path) && /\.pdf$/iu.test(path))
       const present = async (next: string) => {
         const shown = logicalResult(logical, next)
@@ -1361,6 +1482,7 @@ export function createBrowserApi(): FaNotesApi {
       await ready
       const logical = normalizePath(rawPath)
       const path = resolveStored(logical, false)
+      refuseArchiveStructure(path)
       const logicalDest = typeof rawDestFolder === 'string' && rawDestFolder.trim() ? normalizePath(rawDestFolder) : ''
       const movingFolder = folders.has(path) && !files.has(path) && !(assets.has(path) && /\.pdf$/iu.test(path))
       const dest = movingFolder ? logicalDest : contentDirectory(folderLocations, logicalDest, (candidate) => folders.has(candidate))
@@ -1389,7 +1511,7 @@ export function createBrowserApi(): FaNotesApi {
         ? (files.has(path.replace(/\.famd$/iu, '.markdown')) ? '.markdown' : '.md')
         : ''
       const companionExt = /\.(md|markdown|pdf)$/iu.test(name) ? '.famd' : proseSibling
-      const occupied = (candidate: string) => files.has(candidate) || folders.has(candidate) || (assets.has(candidate) && !candidate.startsWith('.fanotes/'))
+      const occupied = (candidate: string) => files.has(candidate) || folders.has(candidate) || (assets.has(candidate) && !candidate.startsWith('.fanotes/')) || archives.claims(candidate)
       const companionExtForPdf = /\.pdf$/iu.test(name) ? '.famd' : companionExt
       const companionOf = (candidate: string) => companionExtForPdf ? `${candidate.replace(/\.[^.]+$/u, '')}${companionExtForPdf}` : ''
       let nextName = name
@@ -1530,6 +1652,7 @@ export function createBrowserApi(): FaNotesApi {
       await ready
       const logical = normalizePath(rawPath)
       const path = resolveStored(logical, false)
+      refuseArchiveStructure(path)
       const forgotten = forgetFolderLocations(folderLocations, logical)
       const forgottenLocations = forgotten !== folderLocations
         ? Object.fromEntries(Object.entries(folderLocations).filter(([key]) => key === logical || key.startsWith(`${logical}/`)))
@@ -1681,6 +1804,9 @@ export function createBrowserApi(): FaNotesApi {
         const logical = normalizePath(noteRelativePath)
         const target = isPdfNotePath(logical) ? companionNotePath(logical, '.famd') : logical
         const stored = resolveStored(target, true)
+        // The ink link goes into the note's own file (or a PDF note's new X.famd): never beside an archive note.
+        refuseArchiveWrite(logical)
+        refuseArchiveWrite(stored)
         const previous = files.get(stored)
         // A text note that is gone is not made again; a PDF note's companion is made like the app's text save makes it.
         const linked = previous || isPdfNotePath(logical) ? noteContentLinkedToInk(previous?.content ?? '', id) : null
@@ -1711,7 +1837,7 @@ export function createBrowserApi(): FaNotesApi {
     },
     readDrawing: async (id) => {
       await ready
-      const document = drawings.get(id)
+      const document = drawings.get(id) ?? await archivedDrawing(id)
       if (!document) throw new Error('Die gespeicherte Handschriftseite wurde nicht gefunden.')
       return clone(document)
     },
@@ -1724,8 +1850,9 @@ export function createBrowserApi(): FaNotesApi {
       const path = normalizePath(rawPath)
       const famdPath = companionNotePath(path, '.famd')
       const record = files.get(famdPath)
-      if (!record) return null
-      const parsed = parseFamd(record.content)
+      const archivedFamd = record ? null : await archives.readText(famdPath)
+      if (!record && archivedFamd === null) return null
+      const parsed = parseFamd(record?.content ?? archivedFamd ?? '')
       const payload = parsed.payload
       const inkStyle = payload?.ink && isPaperStyle(payload.ink.paperStyle) ? payload.ink.paperStyle : null
       return {
@@ -1755,12 +1882,14 @@ export function createBrowserApi(): FaNotesApi {
       const path = normalizePath(rawPath)
       const famdPath = companionNotePath(path, '.famd')
       const record = files.get(famdPath)
-      if (!record) return []
-      return parseNoteLinks(parseFamd(record.content).payload?.noteLinks)
+      const archivedFamd = record ? null : await archives.readText(famdPath)
+      if (!record && archivedFamd === null) return []
+      return parseNoteLinks(parseFamd(record?.content ?? archivedFamd ?? '').payload?.noteLinks)
     },
     writeNoteLinks: async (rawPath, rawLinks) => {
       await ready
       const path = normalizePath(rawPath)
+      refuseArchiveWrite(path)
       const links = parseNoteLinks(rawLinks).map((link: NoteLinkRecord) => ({ ...link, sourcePath: path }))
       const famdPath = companionNotePath(path, '.famd')
       const existing = files.get(famdPath)
@@ -1785,8 +1914,9 @@ export function createBrowserApi(): FaNotesApi {
       const path = normalizePath(rawPath)
       const famdPath = companionNotePath(path, '.famd')
       const record = files.get(famdPath)
-      if (!record) return []
-      return parseNoteBackups(parseFamd(record.content).payload?.noteBackups)
+      const archivedFamd = record ? null : await archives.readText(famdPath)
+      if (!record && archivedFamd === null) return []
+      return parseNoteBackups(parseFamd(record?.content ?? archivedFamd ?? '').payload?.noteBackups)
     },
     readNoteBackupSummary: async (rawPath) => {
       await ready
@@ -1804,6 +1934,7 @@ export function createBrowserApi(): FaNotesApi {
     writeNoteBackups: async (rawPath, rawBackups) => {
       await ready
       const path = normalizePath(rawPath)
+      refuseArchiveWrite(path)
       const backups = parseNoteBackups(rawBackups).map((snapshot: NoteBackupSnapshot) => ({ ...snapshot, notePath: path }))
       const famdPath = companionNotePath(path, '.famd')
       const existing = files.get(famdPath)
@@ -1826,6 +1957,7 @@ export function createBrowserApi(): FaNotesApi {
     writeNoteAnnotations: async (rawPath, rawList) => {
       await ready
       const path = normalizePath(rawPath)
+      refuseArchiveWrite(path)
       const list = parseAnnotations(rawList)
       const famdPath = companionNotePath(path, '.famd')
       const existing = files.get(famdPath)
@@ -1848,6 +1980,7 @@ export function createBrowserApi(): FaNotesApi {
     writeNoteTextFields: async (rawPath, rawFields) => {
       await ready
       const path = normalizePath(rawPath)
+      refuseArchiveWrite(path)
       const fields = parseNoteTextFields(rawFields)
       const famdPath = companionNotePath(path, '.famd')
       const existing = files.get(famdPath)
@@ -1870,6 +2003,7 @@ export function createBrowserApi(): FaNotesApi {
     mergeNoteTextFields: async (rawPath, rawOps) => {
       await ready
       const path = normalizePath(rawPath)
+      refuseArchiveWrite(path)
       const famdPath = companionNotePath(path, '.famd')
       const source = rawOps && typeof rawOps === 'object' ? rawOps as { upserts?: unknown; deletes?: unknown } : {}
       const ops = { upserts: parseNoteTextFields(source.upserts), deletes: parseNoteTextFieldTombstones(source.deletes) }
@@ -2054,7 +2188,7 @@ export function createBrowserApi(): FaNotesApi {
     },
     readWorksheet: async (id) => {
       await ready
-      const document = worksheets.get(id)
+      const document = worksheets.get(id) ?? await archivedWorksheet(id)
       if (!document) throw new Error('Das Arbeitsblatt wurde nicht gefunden.')
       return clone(document)
     },
@@ -2210,12 +2344,15 @@ export function createBrowserApi(): FaNotesApi {
         const previous = assetUrls.get(path)
         if (previous) { URL.revokeObjectURL(previous); assetUrls.delete(path) }
         assets.set(path, blob)
+        // Sync delivers an archive as the exact bytes of the other device; the web reads it, it never rewrites it.
+        if (WebArchiveStore.isArchivePath(path)) await reindexArchive(path)
       },
       deleteAsset: async (path) => {
         await write('assets', (store) => { store.delete(path) })
         const previous = assetUrls.get(path)
         if (previous) { URL.revokeObjectURL(previous); assetUrls.delete(path) }
         assets.delete(path)
+        if (archives.isArchiveStored(path)) forgetArchive(path)
       },
       putDrawing: async (document) => { await write('drawings', (store) => { store.put(document) }); drawings.set(document.id, document) },
       deleteDrawing: async (id) => { await write('drawings', (store) => { store.delete(id) }); drawings.delete(id) },

@@ -33,6 +33,13 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 const val AUTO_INTERVAL_MS = 60_000L
+
+/** How long a "the account uses .fanote" answer is reused before archives or legacy deletes go up again. */
+const val ARCHIVE_ALLOWED_REUSE_MS = 15_000L
+
+/** How long a "the account does not use .fanote" answer is reused while archives wait (a recheck drops it). */
+const val ARCHIVE_REFUSED_REUSE_MS = 5 * 60_000L
+
 const val LOCAL_DEBOUNCE_MS = 2_500L
 /** Coming back to the app syncs at once when the last cycle is at least this old; a quick app switch does not. */
 const val RESUME_SYNC_AFTER_MS = 20_000L
@@ -49,11 +56,36 @@ const val TRANSIENT_VISIBLE_FAILURES = 3
 const val TRANSIENT_VISIBLE_AFTER_MS = 120_000L
 val TRANSIENT_RETRY_BACKOFF_MS = listOf(5_000L, 15_000L, 45_000L)
 const val MAX_FILE_BYTES = 100L * 1024L * 1024L
+
+/**
+ * The per-file limit in force: the server's `usage.maxFileBytes` once `GET /account` sent it (256 MiB since the
+ * `.fanote` server release), [MAX_FILE_BYTES] before. Also bounds a download's body.
+ */
+@Volatile
+var syncMaxFileBytes: Long = MAX_FILE_BYTES
+    private set
+
+/** What encryption adds to a file; the server's `maxFileBytes` counts the ciphertext (FANOTE-SERVER-API.md 2). */
+const val SYNC_ENCRYPTION_OVERHEAD_BYTES = 28L
+
+internal fun adoptServerFileLimit(limit: Long?) {
+    if (limit != null && limit > SYNC_ENCRYPTION_OVERHEAD_BYTES) syncMaxFileBytes = minOf(limit - SYNC_ENCRYPTION_OVERHEAD_BYTES, 1024L * 1024 * 1024)
+}
+
+/** How often a cycle asks `GET /account` for the limit and the `.fanote` state. */
+private const val ACCOUNT_REFRESH_MS = 60L * 60_000L
 private const val MAX_LOG = 120
 
 enum class SyncStatus { UNAVAILABLE, SIGNED_OUT, IDLE, SYNCING, OFFLINE, ERROR, PAUSED }
 
-data class SyncProgress(val phase: String, val done: Int, val total: Int)
+data class SyncProgress(
+    val phase: String,
+    val done: Int,
+    val total: Int,
+    /** Ciphertext bytes of the chunked uploads running now, sent and in all; 0 when none runs. */
+    val bytesDone: Long = 0L,
+    val bytesTotal: Long = 0L,
+)
 data class SyncConflict(val path: String, val copyPath: String, val at: String)
 data class SyncLogEntry(val at: String, val level: String, val text: String)
 
@@ -95,6 +127,11 @@ data class SyncPublicState(
      * `SyncPublicState.foreignVault`.
      */
     val foreignVault: String? = null,
+    /**
+     * Notes held on this device: `.fanote` archives (and the legacy deletes they replace) that wait until the account
+     * uses `.fanote`, or until their own upload went through.
+     */
+    val heldNotes: Int = 0,
 )
 
 /** Desktop `syncStatusLabel` for the account card and the status line. */
@@ -106,12 +143,18 @@ fun syncStatusLabel(state: SyncPublicState): String = if (state.stopping && stat
                 "push" -> "Lädt hoch"
                 else -> "Prüft"
             }
-            "$verb ${progress.done}/${progress.total}"
+            // A large file goes up in chunks: its share is shown, so a long upload visibly moves.
+            val share = if (progress.bytesTotal > 0) " · ${(progress.bytesDone * 100 / progress.bytesTotal).coerceIn(0, 100)} %" else ""
+            "$verb ${progress.done}/${progress.total}$share"
         } else {
             "Synchronisiert …"
         }
     } ?: "Synchronisiert …"
-    SyncStatus.IDLE -> "Synchron"
+    SyncStatus.IDLE -> when {
+        state.heldNotes == 1 -> "Synchron · 1 Notiz wartet auf das neue Format"
+        state.heldNotes > 1 -> "Synchron · ${state.heldNotes} Notizen warten auf das neue Format"
+        else -> "Synchron"
+    }
     SyncStatus.OFFLINE -> "Offline – wartet auf Verbindung"
     SyncStatus.ERROR -> "Sync-Fehler"
     SyncStatus.PAUSED -> "Sync pausiert"
@@ -152,6 +195,18 @@ interface SyncHost {
 
     /** Whether the vault stores a file under exactly this name ([ch.fasrv.fanotes.vault.VaultIo.holdsName]). */
     fun holdsName(path: String): Boolean = true
+
+    /**
+     * A stream of the file, for an upload too large to hold in memory (a chunked upload reads it in pieces, more than
+     * once). Null: this host has no streams, and the file is read whole as before.
+     */
+    fun openStream(path: String): java.io.InputStream? = null
+
+    /** Whether [openStream] works on this host. */
+    val streams: Boolean get() = false
+
+    /** Random access to the file (a large `.fanote` is checked by offset), or null. */
+    fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = null
 
     /**
      * Moves a vault file into this device's trash, so it can be restored (the apps use their trash,
@@ -248,6 +303,16 @@ private data class EngineState(
     var foreignAccountId: String? = null,
     /** `.fanotes/` data files as this device last synced them, for the per-key merge (MetaMerge.kt). Older builds ignore it. */
     val metaBases: LinkedHashMap<String, MetaBase> = linkedMapOf(),
+    /** Chunked uploads in progress by path (FANOTE-CHUNKED-UPLOAD.md 3), so they resume after the process died. */
+    val uploads: LinkedHashMap<String, PendingUpload> = linkedMapOf(),
+    /**
+     * Legacy files a `.fanote` conversion removed here, with the archive that holds them now. The server copy is
+     * deleted only once the account uses `.fanote` and that archive is on the server; until then the file is neither
+     * deleted nor brought back (FANOTE-REVIEW-1 blockers 1 and 8).
+     */
+    val conversionDeletes: LinkedHashMap<String, String> = linkedMapOf(),
+    /** Versions (size, time) of files the server refused as too large, so a restart does not send them again. */
+    val tooLarge: LinkedHashMap<String, Pair<Long, Long>> = linkedMapOf(),
 )
 
 /** A metadata file's text at [revision] ([sha256] of its bytes): the version both devices had, for [mergeMetaJson]. */
@@ -393,7 +458,7 @@ class SyncEngine(
         vaultId = current.vaultId()
         val active = session
         if (active != null) {
-            engineState = parseState(current.readState(vaultId!!), active.accountId)
+            engineState = parseState(current.readState(vaultId!!), active.accountId).also(::adoptTooLarge)
             publish(state.value.copy(vaultId = vaultId, lastSyncAt = engineState?.lastSyncAt, trackedFiles = engineState?.files?.size ?: 0, conflicts = engineState?.conflicts?.toList() ?: emptyList(), foreignVault = engineState?.foreignVault))
             schedule(0)
         } else {
@@ -420,25 +485,134 @@ class SyncEngine(
 
     /** The user deleted or renamed this path. A missing file is not a delete. */
     suspend fun markDeleted(path: String) {
+        val normal = normalMark(path) ?: return
+        editState { table ->
+            table.conversionDeletes.remove(normal)
+            if (normal !in table.pendingDeletes) table.pendingDeletes += normal
+        }
+        notifyLocalChange()
+    }
+
+    /**
+     * A `.fanote` conversion removes [legacy], now held by [archive] (call it before the file goes). Its server copy
+     * is deleted only once the account uses `.fanote` and the archive is on the server; until then the missing file is
+     * neither deleted on the server nor downloaded again (which would make the conversion run in a loop).
+     */
+    suspend fun markConverted(legacy: String, archive: String) {
+        val normal = normalMark(legacy) ?: return
+        val target = normalMark(archive) ?: return
+        editState { table -> table.conversionDeletes[normal] = target }
+        notifyLocalChange()
+    }
+
+    /** [legacy] was written back (the conversion was undone): it is a file to sync again, not one to delete. */
+    suspend fun unmarkConverted(legacy: String) {
+        val normal = normalMark(legacy) ?: return
+        editState { table -> table.conversionDeletes.remove(normal) }
+    }
+
+    /**
+     * Whether this vault ever synced with an account (signed in now, the session expired, or signed out with the
+     * marker that remembers the account). Such a vault never converts to `.fanote` as a local one (blocker 8).
+     */
+    suspend fun vaultHadAccount(): Boolean = onEngine {
+        if (session != null || engineState != null) return@onEngine true
+        val current = host ?: return@onEngine false
+        val raw = current.readState(vaultId ?: current.vaultId())
+        stateAccountId(raw) != null || formerAccountOf(raw) != null
+    }
+
+    private fun normalMark(path: String): String? {
         val normal = path.trim().trim('/')
-        if (normal.isEmpty() || normal.split('/').any { it.isEmpty() || it == "." || it == ".." }) return
+        if (normal.isEmpty() || normal.split('/').any { it.isEmpty() || it == "." || it == ".." }) return null
+        return normal
+    }
+
+    /** Changes the sync state now, or the kept state of a session that expired (it applies at the next sign-in, B-16). */
+    private suspend fun editState(change: (EngineState) -> Unit) {
         onEngine {
             val table = engineState
             if (table == null) {
-                // Signed out because the session expired: the kept state takes the delete for the next sign-in (B-16).
                 val current = host ?: return@onEngine
                 val id = vaultId ?: current.vaultId()
                 val raw = current.readState(id)
                 val account = stateAccountId(raw) ?: return@onEngine
                 val kept = parseState(raw, account)
-                if (normal !in kept.pendingDeletes) kept.pendingDeletes += normal
+                change(kept)
                 current.writeState(id, encodeState(kept))
                 return@onEngine
             }
-            if (normal !in table.pendingDeletes) table.pendingDeletes += normal
+            change(table)
             persistState()
         }
-        notifyLocalChange()
+    }
+
+    /**
+     * A chunked upload was started and is not complete (it resumes from the server's offset at the next cycle). The
+     * apps then ask WorkManager for a cycle soon after they go to the background, instead of waiting for the periodic job.
+     */
+    fun hasPendingUploads(): Boolean = engineState?.uploads?.isNotEmpty() == true
+
+    private val uploadProgressCount = java.util.concurrent.atomic.AtomicLong()
+
+    /** Grows with every step a chunked upload makes (created, chunk stored, completed); the jobs compare it around a cycle. */
+    fun uploadProgress(): Long = uploadProgressCount.get()
+
+    /**
+     * Whether a background job should follow a cycle that began at [mark] (see [uploadProgress]): only while an upload
+     * is unfinished and that cycle moved it on. An upload that cannot advance (offline, a server that refuses it) is
+     * left to the periodic job instead of a chain of jobs that send nothing.
+     */
+    fun continueUploadsAfter(mark: Long): Boolean = hasPendingUploads() && uploadProgress() != mark
+
+    /** The account's `.fanote` state is asked for again at the next push (a conversion or revert just moved it on). */
+    fun recheckFanoteState() {
+        archiveState = null
+    }
+
+    /** The answer of the last `.fanote` state check made because archives waited, and when it was asked for. */
+    private class ArchiveStateCheck(val allowed: Boolean, val at: Long)
+
+    @Volatile
+    private var archiveState: ArchiveStateCheck? = null
+
+    /**
+     * Archives (and deletes of the legacy files they replaced) go to the server only while the account uses `.fanote`
+     * (`converting` or `converted`): a vault converted as a local one must not upload them to an account in `none`.
+     * The cached account info (up to an hour old) is never trusted for this: another device may have reverted the
+     * account meanwhile. While some wait, the state is asked for again; a yes is reused for at most
+     * [ARCHIVE_ALLOWED_REUSE_MS], a no (only delays uploads) for [ARCHIVE_REFUSED_REUSE_MS]. A failed check allows
+     * nothing.
+     */
+    private suspend fun archivesAllowed(waiting: Boolean, active: SyncSession): Boolean {
+        if (!waiting) return false
+        val now = options.now()
+        archiveState?.let { last ->
+            val reuse = if (last.allowed) ARCHIVE_ALLOWED_REUSE_MS else ARCHIVE_REFUSED_REUSE_MS
+            if (now >= last.at && now - last.at < reuse) return last.allowed
+        }
+        archiveState = null
+        try {
+            val info = api.account(active)
+            adoptServerFileLimit(info.maxFileBytes)
+            publish(state.value.copy(info = info))
+            val allowed = info.fanote?.usesFanote == true
+            archiveState = ArchiveStateCheck(allowed, now)
+            return allowed
+        } catch (error: SyncApiError) {
+            if (error.unauthorized || error.upgradeRequired) throw error
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+        }
+        return false
+    }
+
+    /** The archive's base is a stored revision of exactly the file on disk now (same size and time, a hash). */
+    private fun archiveUploadedAsIs(base: LocalBase?, local: SyncScanEntry?): Boolean {
+        if (base == null || local == null) return false
+        if (base.revision <= 0 || base.sha256.isEmpty()) return false
+        return local.mtimeMs != 0L && base.size == local.size && base.mtimeMs == local.mtimeMs && !refusedAsTooLarge(local)
     }
 
     /** Runs one cycle. Overlapping calls collapse into a single follow-up cycle. */
@@ -546,6 +720,7 @@ class SyncEngine(
         val active = session ?: return@onEngine null
         try {
             val info = api.account(active)
+            adoptServerFileLimit(info.maxFileBytes)
             publish(state.value.copy(info = info))
             info
         } catch (error: SyncApiError) {
@@ -672,8 +847,61 @@ class SyncEngine(
         }
     }
 
+    private var accountCheckedAt = 0L
+
+    /**
+     * Files the server (or its proxy) refused with 413, by path, with the size and mtime that were refused. They are
+     * not sent again until they change, and the user is told which ones stay on this device only.
+     */
+    private val refusedTooLarge = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    private fun refusedAsTooLarge(entry: SyncScanEntry): Boolean = refusedTooLarge[entry.path] == (entry.size to entry.mtimeMs)
+
+    /** The refusals kept in the sync state survive a restart (FANOTE-REVIEW-1): the file is not sent again. */
+    private fun adoptTooLarge(table: EngineState) {
+        refusedTooLarge.clear()
+        refusedTooLarge.putAll(table.tooLarge)
+    }
+
+    /** The server's size rules (`GET /limits`), refreshed with the account; the documented fallbacks until then. */
+    @Volatile
+    private var limits = SyncLimits()
+
+    /** Files whose single PUT a proxy refused (HTML 413): they go through the chunked upload from now on. */
+    private val needsChunks = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Sent and total ciphertext bytes of the chunked uploads running now, for the progress line. */
+    private val chunkProgress = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, Long>>()
+
+    /** The server's file limit and `.fanote` state, at most hourly; a failure here never fails the cycle. */
+    private suspend fun refreshLimits() {
+        val active = session ?: return
+        val now = options.now()
+        if (now - accountCheckedAt < ACCOUNT_REFRESH_MS && accountCheckedAt != 0L) return
+        accountCheckedAt = now
+        try {
+            val info = api.account(active)
+            adoptServerFileLimit(info.maxFileBytes)
+            publish(state.value.copy(info = info))
+        } catch (error: SyncApiError) {
+            if (error.unauthorized || error.upgradeRequired) throw error
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Keep the last known limit.
+        }
+        try {
+            limits = api.limits()
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            // Keep the last known (or the documented) limits.
+        }
+    }
+
     private suspend fun runCycleBody(reason: String, manual: Boolean) {
         try {
+            refreshLimits()
             var conflicts = pull()
             checkStop()
             val pushed = push()
@@ -685,7 +913,14 @@ class SyncEngine(
             failingSince = 0L
             engineState?.lastSyncAt = isoNow(options.now())
             persistState()
-            publish(state.value.copy(status = SyncStatus.IDLE, progress = null, pendingLocal = 0, error = null, lastSyncAt = engineState?.lastSyncAt))
+            val heldBack = refusedTooLarge.keys.toList()
+            publish(
+                state.value.copy(
+                    status = SyncStatus.IDLE, progress = null, pendingLocal = 0,
+                    error = if (heldBack.isEmpty()) null else syncFilesTooLargeMessage(heldBack),
+                    lastSyncAt = engineState?.lastSyncAt,
+                ),
+            )
             if (reason != "timer" || pushed.uploads > 0 || pushed.deletes > 0 || conflicts > 0) {
                 log("info", "Sync finished (${pushed.uploads} uploaded, ${pushed.deletes} deleted${if (conflicts > 0) ", $conflicts conflict(s)" else ""}).")
             }
@@ -744,6 +979,17 @@ class SyncEngine(
      */
     private fun handleCycleFailure(error: Exception, reason: String, manual: Boolean) {
         val api = error as? SyncApiError
+        if (api?.upgradeRequired == true) {
+            // The account converted to .fanote and this client is not allowed to sync it: say so plainly, keep the
+            // local files, and only look again at the normal pace (FANOTE_FORMAT.md 11.2).
+            failureStreak = 0
+            failingSince = 0L
+            diagnostic("sync cycle failed trigger=${safeLogToken(reason)} status=426 rejected=${api.reason?.let(::safeLogToken) ?: "none"}")
+            publish(state.value.copy(status = SyncStatus.ERROR, error = SYNC_UPGRADE_REQUIRED_MESSAGE, progress = null))
+            log("error", SYNC_UPGRADE_REQUIRED_MESSAGE)
+            schedule(AUTO_INTERVAL_MS)
+            return
+        }
         val offline = api?.offline == true
         val transient = api?.transient == true || isNetworkCause(error)
         val now = options.now()
@@ -1011,6 +1257,14 @@ class SyncEngine(
         val base = table.files[path]
         if (!rejected && base != null && base.id == entry.id && entry.revision <= base.revision) return ApplyResult("noop", path)
         if (pathBusy(path)) return ApplyResult("deferred", path)
+        table.uploads[path]?.takeIf { it.fileId == entry.id && it.plainSha256 == meta.sha256 }?.let { pending ->
+            // This device's own chunked upload, whose `complete` answer was lost: the server's revision is this file.
+            // It is adopted without reading the (large) file; the next push compares the file with it.
+            table.files[path] = LocalBase(entry.id, entry.revision, pending.plainSha256, 0L, 0L, "", pending.blank)
+            table.uploads.remove(path)
+            idIndex[entry.id] = path
+            return ApplyResult("noop", path)
+        }
         val local = localSnapshot(path, currentHost)
         // Match the server hash only. A stored identity means the local file still
         // matches the previous revision, which is when a newer remote edit must be applied.
@@ -1046,7 +1300,7 @@ class SyncEngine(
         } catch (error: SyncApiError) {
             // Sign-in, network, rate-limit, and server errors concern the whole cycle. Anything
             // else (a blob the server no longer has) concerns this file only.
-            if (error.unauthorized || error.transient) throw error
+            if (error.unauthorized || error.transient || error.upgradeRequired) throw error
             throw RemoteEntryUnusable("download", path)
         }
         when (val download = response) {
@@ -1081,9 +1335,12 @@ class SyncEngine(
                 if (metaPolicy != null && local != null && changedLocal != null && local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT) {
                     settleMetaClash(path, metaPolicy, entry, meta, download.revision, plain, plainIdentity, local.bytes, base, idIndex, table, currentHost)?.let { return it }
                 }
-                val mergedHomework = if (path == HOMEWORK_NOTE_PATH && local != null && changedLocal != null &&
+                val mergedHomework = if (ch.fasrv.fanotes.vault.isManagedNotePath(path, HOMEWORK_NOTE_PATH) && local != null && changedLocal != null &&
                     local.kind == NoteSyncKind.PRESENT && remoteKind == NoteSyncKind.PRESENT
-                ) mergeHomeworkMarkdownBytes(local.bytes, plain) else null
+                ) {
+                    if (ch.fasrv.fanotes.vault.isFanotePath(path)) ch.fasrv.fanotes.desk.mergeHomeworkFanoteBytes(local.bytes, plain, options.now())
+                    else mergeHomeworkMarkdownBytes(local.bytes, plain)
+                } else null
                 if (mergedHomework != null) {
                     // Task-by-task merge instead of a conflict copy. The base is the remote revision, so the next push uploads the merge.
                     log("info", "“$path” was merged task by task.")
@@ -1185,14 +1442,40 @@ class SyncEngine(
         val present = entries.map { it.path }.toSet()
         // Deletes the user asked for before this scan. One marked while the push runs waits for the next cycle.
         val consideredDeletes = table.pendingDeletes.toSet()
-        val changed = entries.filter { entry ->
-            if (entry.size > MAX_FILE_BYTES || pathBusy(entry.path)) return@filter false
+        // A refusal is forgotten once its file changed or is gone; the new version is tried again.
+        val byPath = entries.associateBy { it.path }
+        refusedTooLarge.keys.removeAll { path -> byPath[path]?.let(::refusedAsTooLarge) != true }
+        // Without the chunked upload an archive larger than one request is refused up front: a proxy (Cloudflare)
+        // would refuse it anyway, and its legacy delete must wait for it (desktop re-review).
+        if (!limits.chunked) {
+            val tooLargeForOneRequest = entries.filter { entry ->
+                ch.fasrv.fanotes.vault.isFanotePath(entry.path) && !refusedAsTooLarge(entry) &&
+                    entry.size + SYNC_ENCRYPTION_OVERHEAD_BYTES > limits.maxSingleRequestBytes
+            }
+            for (entry in tooLargeForOneRequest) refusedTooLarge[entry.path] = entry.size to entry.mtimeMs
+            if (tooLargeForOneRequest.isNotEmpty()) {
+                diagnostic("sync upload refused reason=single-request count=${tooLargeForOneRequest.size}")
+                log("error", syncFilesTooLargeMessage(tooLargeForOneRequest.map { it.path }))
+            }
+        }
+        val candidates = entries.filter { entry ->
+            if (entry.size > syncMaxFileBytes || pathBusy(entry.path) || refusedAsTooLarge(entry)) return@filter false
             val base = table.files[entry.path]
             base == null || base.size != entry.size || base.mtimeMs != entry.mtimeMs || entry.mtimeMs == 0L || base.sha256.isEmpty()
         }
         val missing = table.files.keys.filter { acceptsPath(it) && it !in present && !pathBusy(it) }
+        // A conversion mark of a file the server no longer has (deleted elsewhere) has nothing left to do.
+        table.conversionDeletes.keys.removeAll { it !in table.files && it !in present }
+        val converted = missing.filter { !isPendingDelete(table, it) && it in table.conversionDeletes }
+        val allowArchives = archivesAllowed(converted.isNotEmpty() || candidates.any { ch.fasrv.fanotes.vault.isFanotePath(it.path) }, active)
+        val held = candidates.filter { !allowArchives && ch.fasrv.fanotes.vault.isFanotePath(it.path) }
+        if (held.isNotEmpty() || (converted.isNotEmpty() && !allowArchives)) {
+            diagnostic("sync fanote held archives=${held.size} legacyDeletes=${converted.size}")
+        }
+        val changed = candidates - held.toSet()
+        abandonSettledUploads(table, byPath, changed.map { it.path }.toSet(), active)
         val deleted = missing.filter { isPendingDelete(table, it) }
-        val vanished = missing.filter { !isPendingDelete(table, it) }
+        val vanished = missing.filter { !isPendingDelete(table, it) && it !in table.conversionDeletes }
         for (path in vanished) {
             checkStop()
             restoreVanished(path, table, syncKeys, active, currentHost)
@@ -1208,10 +1491,13 @@ class SyncEngine(
             // Once a stop is requested the files still waiting are left alone; the ones in flight finish normally.
             if (stopRequested) return@runLimited
             try {
-                when (uploadPath(entry, table, syncKeys, active, currentHost)) {
+                val result = uploadPath(entry, table, syncKeys, active, currentHost)
+                when (result) {
                     "uploaded" -> uploads += 1
                     "conflict" -> conflicts += 1
                 }
+                // Settled another way (unchanged after all, restored, a conflict): an upload begun earlier is of no use.
+                if (result != "skipped") abandonUpload(entry.path, table, active)
             } catch (error: SyncDocumentLimitException) {
                 // Transient: the file keeps its base, so the next scan uploads it. The other uploads go on.
                 diagnostic("sync upload ${if (error.transient) "deferred" else "skipped"} reason=budget deepCopyDepth=0")
@@ -1235,6 +1521,28 @@ class SyncEngine(
                 publish(state.value.copy(progress = SyncProgress("push", done, total)))
             }
         }
+        // Notes held on this device (shown in the status): archives not sent and legacy deletes waiting for them.
+        val heldNotes = held.map { it.path }.toMutableSet()
+        if (!allowArchives) converted.mapNotNullTo(heldNotes) { table.conversionDeletes[it] }
+        if (allowArchives) {
+            for (path in converted) {
+                checkStop()
+                // The legacy copy goes from the server only once the archive holding it is there in its current
+                // version (a device that is behind then gets the archive, never just the delete). An archive upload
+                // that failed (413, 507, a refusal, offline) or an archive changed since its upload holds the delete.
+                val archive = table.conversionDeletes[path] ?: continue
+                if (!archiveUploadedAsIs(table.files[archive], byPath[archive])) {
+                    heldNotes += archive
+                    continue
+                }
+                when (deletePath(path, table, active)) {
+                    "deleted" -> deletes += 1
+                    "conflict" -> conflicts += 1
+                }
+                table.conversionDeletes.remove(path)
+            }
+        }
+        publish(state.value.copy(heldNotes = heldNotes.size))
         settlePendingDeletes(table, consideredDeletes, currentHost)
         persistState()
         return PushResult(uploads, deletes, conflicts)
@@ -1446,7 +1754,345 @@ class SyncEngine(
         return uploadPath(stat, table, syncKeys, active, currentHost, depth + 1)
     }
 
+    /**
+     * A file that is uploaded from a stream instead of from memory: large enough for the chunked upload, of a kind
+     * whose sync bytes are the file itself (not a note the sync rewrites or parses), on a host that can stream it.
+     */
+    private fun streamsUpload(entry: SyncScanEntry, currentHost: SyncHost): Boolean {
+        if (!limits.wantsChunked(entry.size + SYNC_ENCRYPTION_OVERHEAD_BYTES)) return false
+        if (isFamdSyncPath(entry.path) || isMetaJsonPath(entry.path) || storyRoleOf(entry.path) != null) return false
+        return currentHost.streams
+    }
+
+    private class HostUploadPlain(private val host: SyncHost, private val path: String, override val size: Long) : UploadPlain {
+        override fun open(): java.io.InputStream = host.openStream(path) ?: throw java.io.FileNotFoundException(path)
+    }
+
+    /**
+     * The upload of a large file read from its stream, never whole (FANOTE-CHUNKED-UPLOAD.md): the same checks as
+     * [uploadPath] (an unreadable archive stays local; an unchanged file is not sent), then the chunked upload, and
+     * the same conflict rules as a PUT. Null when a case needs the whole file (a severe shrink): [uploadPath] then
+     * reads it as before.
+     */
+    private suspend fun uploadStreamed(entry: SyncScanEntry, table: EngineState, syncKeys: SyncKeys, active: SyncSession, currentHost: SyncHost): String? {
+        val path = entry.path
+        val plain = HostUploadPlain(currentHost, path, entry.size)
+        val fanote = ch.fasrv.fanotes.vault.isFanotePath(path)
+        val base = table.files[path]
+        var identity: String? = null
+        if (fanote) {
+            val source = currentHost.openSource(path) ?: return null
+            val kind = source.use { ch.fasrv.fanotes.famd.fanoteSyncKind(it) }
+            // An unreadable or blank archive goes the way [uploadPath] judges it (never uploaded; restored when it had content).
+            if (kind == NoteSyncKind.UNREADABLE || kind == NoteSyncKind.BLANK) return null
+            identity = currentHost.openSource(path)?.use { ch.fasrv.fanotes.famd.fanoteIdentityBytes(it) }?.let { sha256Hex(it) } ?: return null
+        }
+        // One pass over the file for its hash (the plain bytes are the sync bytes here).
+        val (hash, size) = try {
+            plain.open().use { ch.fasrv.fanotes.vault.streamSha256(it) }
+        } catch (error: kotlinx.coroutines.CancellationException) {
+            throw error
+        } catch (_: Exception) {
+            return "skipped"
+        }
+        if (size != entry.size) return "skipped" // Changed while it was read: the next scan takes it.
+        val contentIdentity = identity ?: hash
+        if (base != null && (base.contentSha256 == contentIdentity || base.sha256 == hash)) {
+            table.files[path] = base.copy(size = entry.size, mtimeMs = entry.mtimeMs, contentSha256 = contentIdentity, blank = false)
+            cleared.remove(path)
+            return "unchanged"
+        }
+        val severeShrink = base != null && !base.blank && base.size >= 4096 && (size <= 1024 || size * 4 < base.size)
+        if (severeShrink) return null
+        val id = base?.id ?: fileIdFor(syncKeys, path)
+        val meta = encryptMeta(syncKeys, id, SyncFileMeta(path, entry.mtimeMs, size, hash))
+        var sentBase = base?.revision ?: 0L
+        var recreating = false
+        while (true) {
+            try {
+                phase = "upload"
+                val revision = try {
+                    sendChunked(path, id, sentBase, meta, plain, hash, blank = false, clear = false, syncKeys, active, table)
+                } catch (_: ChunkedUnavailable) {
+                    // A server without the upload routes: the file goes by PUT as before (read whole, as before).
+                    return null
+                } catch (_: PlainChanged) {
+                    diagnostic("sync upload deferred reason=changed")
+                    return "skipped"
+                }
+                cleared.remove(path)
+                table.files[path] = LocalBase(id, revision, hash, entry.size, entry.mtimeMs, contentIdentity, false)
+                if (recreating) log("info", "“$path” had been deleted on the server. The copy on this device was uploaded again.")
+                return "uploaded"
+            } catch (error: SyncApiError) {
+                if (error.status == 507) {
+                    log("error", "“$path” does not fit in the account: ${error.message}")
+                    return "skipped"
+                }
+                if (error.tooLarge) {
+                    refusedTooLarge[path] = entry.size to entry.mtimeMs
+                    diagnostic("sync upload refused status=413 bytes=${size + SYNC_ENCRYPTION_OVERHEAD_BYTES}")
+                    log("error", syncFilesTooLargeMessage(listOf(path)))
+                    return "skipped"
+                }
+                if (!error.conflict) throw error
+                val remote = error.entry?.let { if (it.id.isEmpty()) it.copy(id = id) else it }?.takeIf { it.id == id } ?: return "conflict"
+                val guard = !remote.deleted && (error.reason == "guard" || (error.reason == null && remote.revision == sentBase))
+                when {
+                    guard -> return keepBothOnFailure(path) {
+                        restoreInstead(entry, base ?: LocalBase(id, remote.revision, "", 0L, 0L), currentHost.read(path), table, syncKeys, active, currentHost, refused = true)
+                    }
+                    remote.deleted && !recreating -> {
+                        recreating = true
+                        sentBase = remote.revision
+                    }
+                    remote.deleted -> {
+                        table.files[path] = LocalBase(id, remote.revision, "", 0L, 0L)
+                        return "conflict"
+                    }
+                    else -> return applyRejected(remote, table, syncKeys, active, currentHost)
+                }
+            }
+        }
+    }
+
+    /** Raised when the server has no chunked upload (an older one): the file goes by PUT as before. */
+    private class ChunkedUnavailable : Exception()
+
+    /** Raised when the bytes read for the upload are not the ones hashed for its meta (the file changed meanwhile). */
+    private class PlainChanged : Exception()
+
+    /**
+     * Sends a file's ciphertext: one PUT, or the chunked upload for a body over `chunkedUpload.minBytes` or one a
+     * proxy refused as a single request (HTML 413). Throws [SyncApiError] exactly as a PUT would (409 with the entry,
+     * 507, a real 413), so [uploadPath] judges both the same way.
+     */
+    private suspend fun sendBody(
+        path: String,
+        id: String,
+        sentBase: Long,
+        meta: String,
+        plain: UploadPlain,
+        plainSha: String,
+        blob: () -> ByteArray,
+        blank: Boolean,
+        clear: Boolean,
+        syncKeys: SyncKeys,
+        active: SyncSession,
+        table: EngineState,
+    ): Long {
+        val pending = table.uploads[path]
+        val resumable = pending != null && pending.plainSha256 == plainSha
+        val chunked = limits.chunked && (path in needsChunks || limits.wantsChunked(plain.size + SYNC_ENCRYPTION_OVERHEAD_BYTES) || resumable)
+        // An upload of an earlier version that this small file no longer needs is given up (at most one per file).
+        if (!chunked && pending != null) dropUpload(path, table, pending, active)
+        if (chunked) {
+            try {
+                return sendChunked(path, id, sentBase, meta, plain, plainSha, blank, clear, syncKeys, active, table)
+            } catch (_: ChunkedUnavailable) {
+                // An older server: a single PUT below, as before.
+            }
+        }
+        val body = blob()
+        return try {
+            api.upload(active, id, sentBase, meta, sha256Hex(body), body, blank, clear)
+        } catch (error: SyncApiError) {
+            // Cloudflare's own HTML page: the body is too large for one request, not for the account. Send it in chunks.
+            if (!(error.tooLarge && error.notJson) || !limits.chunked) throw error
+            needsChunks += path
+            diagnostic("sync upload proxy413 bytes=${body.size} chunked=1")
+            try {
+                sendChunked(path, id, sentBase, meta, plain, plainSha, blank, clear, syncKeys, active, table)
+            } catch (_: ChunkedUnavailable) {
+                throw error
+            }
+        }
+    }
+
+    private fun publishChunkProgress(path: String, sent: Long?, total: Long) {
+        if (sent == null) chunkProgress.remove(path) else chunkProgress[path] = sent to total
+        val values = chunkProgress.values.toList()
+        val current = state.value.progress ?: return
+        publish(state.value.copy(progress = current.copy(bytesDone = values.sumOf { it.first }, bytesTotal = values.sumOf { it.second })))
+    }
+
+    /** Gives up (and aborts on the server) the unfinished upload of [path], if there is one. */
+    private suspend fun abandonUpload(path: String, table: EngineState, active: SyncSession) {
+        val pending = table.uploads[path] ?: return
+        dropUpload(path, table, pending, active)
+    }
+
+    /**
+     * Unfinished uploads that nothing will complete are given up at the start of a push, so they neither keep their
+     * size reserved on the server nor keep the background jobs coming: the file is gone, excluded, held (archives
+     * waiting for the account), refused (too large) or unchanged against its base. One that is still to be sent, or
+     * whose file is busy, stays.
+     */
+    private suspend fun abandonSettledUploads(table: EngineState, present: Map<String, SyncScanEntry>, toSend: Set<String>, active: SyncSession) {
+        for ((path, pending) in table.uploads.toList()) {
+            if (present.containsKey(path) && (path in toSend || pathBusy(path))) continue
+            diagnostic("sync upload abandoned reason=${if (present.containsKey(path)) "settled" else "gone"}")
+            dropUpload(path, table, pending, active)
+        }
+    }
+
+    private suspend fun dropUpload(path: String, table: EngineState, abort: PendingUpload?, active: SyncSession) {
+        if (abort != null) {
+            try {
+                api.abortUpload(active, abort.fileId, abort.uploadId)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // An upload nobody completes expires on the server after a day.
+            }
+        }
+        table.uploads.remove(path)
+        persistState()
+    }
+
+    /**
+     * The chunked upload (FANOTE-CHUNKED-UPLOAD.md): create (or resume the upload kept in the sync state), PATCH the
+     * missing chunks in order, then complete. The state is saved after create and before complete, so a killed
+     * process resumes where the server stands; a changed file aborts the old upload first. Returns the new revision.
+     */
+    private suspend fun sendChunked(
+        path: String,
+        id: String,
+        sentBase: Long,
+        meta: String,
+        plain: UploadPlain,
+        plainSha: String,
+        blank: Boolean,
+        clear: Boolean,
+        syncKeys: SyncKeys,
+        active: SyncSession,
+        table: EngineState,
+    ): Long {
+        var restarts = 0
+        var rounds = 0
+        try {
+            while (true) {
+                if (++rounds > 64) throw SyncApiError(0, "The upload did not finish.", abort = "timeout")
+                var pending = table.uploads[path]
+                if (pending != null && (pending.fileId != id || pending.plainSha256 != plainSha || pending.baseRevision != sentBase || pending.blank != blank || pending.clear != clear)) {
+                    // The file (or the version it builds on) changed since the upload began: give that upload up.
+                    dropUpload(path, table, pending, active)
+                    pending = null
+                }
+                var offset: Long
+                if (pending == null) {
+                    val iv = randomBytes(GCM_IV_BYTES)
+                    val sealed = StreamingGcm(syncKeys, id, iv).seal(plain)
+                    // The file changed after it was hashed for the meta: nothing of it is sent (the next scan takes it).
+                    if (sealed.plainSha256 != plainSha) throw PlainChanged()
+                    val created = try {
+                        api.createUpload(active, id, sentBase, meta, sealed.sha256, sealed.size, blank, clear)
+                    } catch (error: SyncApiError) {
+                        // No upload routes on this server (an older one): a single PUT, as before.
+                        if (error.status == 404 || error.status == 405) {
+                            limits = limits.copy(chunked = false)
+                            throw ChunkedUnavailable()
+                        }
+                        throw error
+                    }
+                    pending = PendingUpload(id, created.uploadId, sealed.size, sealed.sha256, sentBase, toBase64(iv), toBase64(sealed.tag), plainSha, blank, clear)
+                    table.uploads[path] = pending
+                    persistState()
+                    uploadProgressCount.incrementAndGet()
+                    offset = created.offset
+                } else if (pending.completing) {
+                    offset = pending.size
+                } else {
+                    offset = try {
+                        api.uploadStatus(active, id, pending.uploadId).offset
+                    } catch (error: SyncApiError) {
+                        if (error.status != 404 || restarts++ >= 2) throw error
+                        dropUpload(path, table, null, active)
+                        continue
+                    }
+                }
+                val gcm = StreamingGcm(syncKeys, id, fromBase64(pending.iv))
+                val tag = fromBase64(pending.tag)
+                val chunkBytes = limits.sendChunkBytes()
+                var hashRetries = 0
+                var gone = false
+                while (offset < pending.size) {
+                    publishChunkProgress(path, offset, pending.size)
+                    val length = minOf(chunkBytes.toLong(), pending.size - offset).toInt()
+                    val chunk = gcm.range(plain, tag, offset, length)
+                    try {
+                        val stored = api.sendChunk(active, id, pending.uploadId, offset, chunk).offset
+                        if (stored > offset) uploadProgressCount.incrementAndGet()
+                        offset = stored
+                        hashRetries = 0
+                    } catch (error: SyncApiError) {
+                        when {
+                            // Not where the server stands (a lost answer, an earlier chunk lost): go on from its offset.
+                            error.conflict && error.reason == "offset" && error.uploadOffset != null -> offset = error.uploadOffset!!
+                            // Damaged on the way: nothing was stored; the same chunk again.
+                            error.status == 400 && error.reason == "chunk-hash" && hashRetries++ < 3 -> Unit
+                            error.status == 404 && restarts++ < 2 -> {
+                                gone = true
+                                break
+                            }
+                            else -> throw error
+                        }
+                    }
+                }
+                if (gone) {
+                    dropUpload(path, table, null, active)
+                    continue
+                }
+                publishChunkProgress(path, pending.size, pending.size)
+                if (!pending.completing) {
+                    pending = pending.copy(completing = true)
+                    table.uploads[path] = pending
+                    persistState()
+                }
+                try {
+                    val revision = api.completeUpload(active, id, pending.uploadId, pending.baseRevision, meta, pending.sha256, pending.blank, pending.clear)
+                    dropUpload(path, table, null, active)
+                    uploadProgressCount.incrementAndGet()
+                    return revision
+                } catch (error: SyncApiError) {
+                    val remote = error.entry
+                    when {
+                        error.conflict && error.reason == "incomplete" -> {
+                            // Chunks are missing after all: send them, then complete again.
+                            table.uploads[path] = pending.copy(completing = false)
+                            persistState()
+                        }
+                        // The answer of an earlier complete was lost: the live note is this upload. Adopt its revision.
+                        error.conflict && remote != null && !remote.deleted && remote.sha256 == pending.sha256 -> {
+                            dropUpload(path, table, null, active)
+                            uploadProgressCount.incrementAndGet()
+                            return remote.revision
+                        }
+                        error.status == 404 && restarts++ < 2 -> dropUpload(path, table, null, active)
+                        // The stored body does not match the hash: start over with a new upload.
+                        error.status == 400 && restarts++ < 2 -> dropUpload(path, table, pending, active)
+                        error.conflict -> {
+                            // Stale or guard: judged like a PUT by the caller. This upload is of no use any more.
+                            dropUpload(path, table, pending, active)
+                            throw error
+                        }
+                        // Offline, a timeout: the upload stays `completing`; the next attempt repeats complete.
+                        else -> throw error
+                    }
+                }
+            }
+        } catch (error: SyncApiError) {
+            // Does not fit (the account's quota, the server's disk, the file size): the reserved space is given back
+            // now, not after the server's 24 h sweep, and no job keeps coming back for it.
+            if (error.status == 507 || (error.tooLarge && !error.notJson)) abandonUpload(path, table, active)
+            throw error
+        } finally {
+            publishChunkProgress(path, null, 0L)
+        }
+    }
+
     private suspend fun uploadPath(entry: SyncScanEntry, table: EngineState, syncKeys: SyncKeys, active: SyncSession, currentHost: SyncHost, depth: Int = 0): String {
+        if (streamsUpload(entry, currentHost)) uploadStreamed(entry, table, syncKeys, active, currentHost)?.let { return it }
         requireSyncDocumentBudget(entry.path, entry.size)
         val raw = try {
             currentHost.read(entry.path)
@@ -1460,11 +2106,13 @@ class SyncEngine(
         if (kind == NoteSyncKind.UNREADABLE) {
             log("warn", "“${entry.path}” could not be read, so it was not uploaded.")
             if (baseEarly != null && !baseEarly.blank) return restoreInstead(entry, baseEarly, raw, table, syncKeys, active, currentHost)
+            abandonUpload(entry.path, table, active)
             return "skipped"
         }
         val identityBytes = identitySyncBytes(entry.path, raw)
         if (identityBytes == null) {
             if (baseEarly != null && !baseEarly.blank) return restoreInstead(entry, baseEarly, raw, table, syncKeys, active, currentHost)
+            abandonUpload(entry.path, table, active)
             return "skipped"
         }
         val bytes = canonicalSyncBytes(entry.path, raw)
@@ -1501,23 +2149,36 @@ class SyncEngine(
         }
         val id = base?.id ?: fileIdFor(syncKeys, entry.path)
         val meta = encryptMeta(syncKeys, id, SyncFileMeta(entry.path, entry.mtimeMs, bytes.size.toLong(), hash))
-        val blob = encryptBytes(syncKeys, id, bytes)
+        val blob by lazy { encryptBytes(syncKeys, id, bytes) }
         val blank = kind == NoteSyncKind.BLANK
         var sentBase = base?.revision ?: 0L
         var recreating = false
         while (true) {
             try {
                 phase = "upload"
-                val revision = api.upload(active, id, sentBase, meta, sha256Hex(blob), blob, blank, (clearing && blank) || storyClear)
+                val revision = sendBody(
+                    entry.path, id, sentBase, meta, BytesUploadPlain(bytes), hash, { blob }, blank, (clearing && blank) || storyClear,
+                    syncKeys, active, table,
+                )
                 cleared.remove(entry.path)
                 rememberStoryBase(entry.path, revision, bytes)
                 keepMetaBase(table, entry.path, revision, hash, bytes)
                 table.files[entry.path] = LocalBase(id, revision, hash, entry.size, entry.mtimeMs, identity, blank)
                 if (recreating) log("info", "“${entry.path}” had been deleted on the server. The copy on this device was uploaded again.")
                 return "uploaded"
+            } catch (_: PlainChanged) {
+                return "skipped"
             } catch (error: SyncApiError) {
                 if (error.status == 507) {
                     log("error", "“${entry.path}” does not fit in the account: ${error.message}")
+                    return "skipped"
+                }
+                if (error.tooLarge) {
+                    // The server or its proxy refused the body (Cloudflare answers > 100 MB with its own HTML 413). The
+                    // local file and its base stay as they are; this version is not sent again, so no retry loop.
+                    refusedTooLarge[entry.path] = entry.size to entry.mtimeMs
+                    diagnostic("sync upload refused status=413 bytes=${bytes.size + SYNC_ENCRYPTION_OVERHEAD_BYTES}")
+                    log("error", syncFilesTooLargeMessage(listOf(entry.path)))
                     return "skipped"
                 }
                 if (!error.conflict) throw error
@@ -1872,7 +2533,7 @@ class SyncEngine(
         vaultSecretBase64 = secrets.vaultSecret
         session = SyncSession(secrets.accountId, secrets.deviceId, secrets.token, secrets.expiresAt, secrets.email)
         vaultId = vaultId ?: current.vaultId()
-        engineState = parseState(current.readState(vaultId!!), secrets.accountId)
+        engineState = parseState(current.readState(vaultId!!), secrets.accountId).also(::adoptTooLarge)
         publish(
             state.value.copy(
                 status = SyncStatus.IDLE,
@@ -1889,6 +2550,8 @@ class SyncEngine(
 
     /** [keepState]: the vault's bases, cursor and pending deletes stay for a sign-in to the same account. */
     private suspend fun forgetSession(keepState: Boolean = false) {
+        refusedTooLarge.clear()
+        needsChunks.clear()
         failureStreak = 0
         failingSince = 0L
         // An account that never took these notes over (the hold was not lifted) leaves them with their owner.
@@ -1950,6 +2613,8 @@ class SyncEngine(
         val current = host ?: return
         val table = engineState ?: return
         val id = vaultId ?: return
+        table.tooLarge.clear()
+        table.tooLarge.putAll(refusedTooLarge.entries.take(500).associate { it.key to it.value })
         current.writeState(id, encodeState(table))
         publish(state.value.copy(trackedFiles = table.files.size, conflicts = table.conflicts.toList(), lastSyncAt = table.lastSyncAt))
     }
@@ -2049,6 +2714,9 @@ private fun encodeState(state: EngineState): String {
         "excluded" to (state.excluded?.let { list -> JsonValue.Arr(list.map { jsonString(it) }.toMutableList()) } ?: ch.fasrv.fanotes.json.jsonNull()),
         *foreignFields(state),
         *metaBaseFields(state),
+        *uploadFields(state),
+        *conversionDeleteFields(state),
+        *tooLargeFields(state),
         "skipped" to JsonValue.Arr(state.skipped.map { entry ->
             jsonObject(
                 "id" to jsonString(entry.id),
@@ -2070,6 +2738,44 @@ private fun stateAccountId(raw: String?): String? {
     return runCatching { (parseJson(raw) as? JsonValue.Obj)?.string("accountId") }.getOrNull()?.takeIf { it.isNotBlank() }
 }
 
+private fun tooLargeFields(state: EngineState): Array<Pair<String, JsonValue>> {
+    if (state.tooLarge.isEmpty()) return emptyArray()
+    val out = JsonValue.Obj()
+    for ((path, version) in state.tooLarge) {
+        out.put(path, JsonValue.Arr(mutableListOf(jsonNumber(version.first.toDouble()), jsonNumber(version.second.toDouble()))))
+    }
+    return arrayOf("tooLarge" to out)
+}
+
+private fun parseTooLarge(raw: JsonValue.Obj?): LinkedHashMap<String, Pair<Long, Long>> {
+    val out = linkedMapOf<String, Pair<Long, Long>>()
+    for ((path, value) in raw?.fields.orEmpty()) {
+        val items = (value as? JsonValue.Arr)?.items ?: continue
+        val size = (items.getOrNull(0) as? JsonValue.Num)?.value?.toLong() ?: continue
+        val mtime = (items.getOrNull(1) as? JsonValue.Num)?.value?.toLong() ?: continue
+        if (path.isEmpty() || path.length > 1024) continue
+        out[path] = size to mtime
+        if (out.size >= 500) break
+    }
+    return out
+}
+
+private fun conversionDeleteFields(state: EngineState): Array<Pair<String, JsonValue>> {
+    if (state.conversionDeletes.isEmpty()) return emptyArray()
+    return arrayOf("conversionDeletes" to JsonValue.Obj(LinkedHashMap(state.conversionDeletes.mapValues { jsonString(it.value) })))
+}
+
+private fun parseConversionDeletes(raw: JsonValue.Obj?): LinkedHashMap<String, String> {
+    val out = linkedMapOf<String, String>()
+    for ((path, value) in raw?.fields.orEmpty()) {
+        val archive = (value as? JsonValue.Str)?.value ?: continue
+        if (path.isEmpty() || path.length > 1024 || archive.isEmpty() || archive.length > 1024) continue
+        out[path] = archive
+        if (out.size >= 20_000) break
+    }
+    return out
+}
+
 private fun metaBaseFields(state: EngineState): Array<Pair<String, JsonValue>> {
     // Only files still tracked: a base of a deleted or renamed file would never be used again.
     val kept = state.metaBases.filterKeys { it in state.files }
@@ -2079,6 +2785,52 @@ private fun metaBaseFields(state: EngineState): Array<Pair<String, JsonValue>> {
         out.put(path, jsonObject("revision" to jsonNumber(base.revision.toDouble()), "sha256" to jsonString(base.sha256), "text" to jsonString(base.text)))
     }
     return arrayOf("metaBases" to out)
+}
+
+private fun uploadFields(state: EngineState): Array<Pair<String, JsonValue>> {
+    if (state.uploads.isEmpty()) return emptyArray()
+    val out = JsonValue.Obj()
+    for ((path, upload) in state.uploads) {
+        out.put(
+            path,
+            jsonObject(
+                "fileId" to jsonString(upload.fileId),
+                "uploadId" to jsonString(upload.uploadId),
+                "size" to jsonNumber(upload.size.toDouble()),
+                "sha256" to jsonString(upload.sha256),
+                "baseRevision" to jsonNumber(upload.baseRevision.toDouble()),
+                "iv" to jsonString(upload.iv),
+                "tag" to jsonString(upload.tag),
+                "plainSha256" to jsonString(upload.plainSha256),
+                "blank" to ch.fasrv.fanotes.json.jsonBool(upload.blank),
+                "clear" to ch.fasrv.fanotes.json.jsonBool(upload.clear),
+                "completing" to ch.fasrv.fanotes.json.jsonBool(upload.completing),
+            ),
+        )
+    }
+    return arrayOf("uploads" to out)
+}
+
+private fun parseUploads(raw: JsonValue.Obj?): LinkedHashMap<String, PendingUpload> {
+    val out = linkedMapOf<String, PendingUpload>()
+    for ((path, value) in raw?.fields.orEmpty()) {
+        if (out.size >= 32 || !isSyncablePath(path)) continue
+        val obj = value as? JsonValue.Obj ?: continue
+        out[path] = PendingUpload(
+            obj.string("fileId") ?: continue,
+            obj.string("uploadId") ?: continue,
+            obj.double("size")?.toLong() ?: continue,
+            obj.string("sha256") ?: continue,
+            obj.double("baseRevision")?.toLong() ?: continue,
+            obj.string("iv") ?: continue,
+            obj.string("tag") ?: continue,
+            obj.string("plainSha256") ?: continue,
+            obj.bool("blank") == true,
+            obj.bool("clear") == true,
+            obj.bool("completing") == true,
+        )
+    }
+    return out
 }
 
 private fun parseMetaBases(raw: JsonValue.Obj?, tracked: Set<String>): LinkedHashMap<String, MetaBase> {
@@ -2217,6 +2969,9 @@ private fun parseState(raw: String?, accountId: String): EngineState {
             parsed.string("foreignAccountId")?.takeIf { it.isNotBlank() }?.let { parsed.string("foreignVault")?.take(200) },
             parsed.string("foreignAccountId")?.takeIf { it.isNotBlank() && parsed.string("foreignVault") != null }?.take(64),
             parseMetaBases(parsed.obj("metaBases"), files.keys),
+            parseUploads(parsed.obj("uploads")),
+            parseConversionDeletes(parsed.obj("conversionDeletes")),
+            parseTooLarge(parsed.obj("tooLarge")),
         )
     } catch (_: Exception) {
         EngineState(accountId, 0, null, linkedMapOf(), mutableListOf())

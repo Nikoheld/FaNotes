@@ -61,7 +61,7 @@ source=(
 noextract=("${_archive}")
 sha256sums=(
   'SKIP'
-  '8eeb96bfe7915338a03cded93f47ef5bb79880953747c9964538e50343f8817a'
+  '095d68760f6d2863c7162f57ad20068c1f1b030f93f239c48e0ba04cb78f8ced'
   '37a77c21f0c1e6e9f5a781ec91a405bf4667a7b3fd7a93c635999d2636fc366d'
   '231edceb1f4fba5805df054ce554285a10532b2ea33370b8f42e53e222a03d09'
 )
@@ -111,6 +111,22 @@ EOF
     <comment xml:lang="de">FaNotes-Suchindex</comment>
     <sub-class-of type="text/plain"/>
     <glob pattern="*.fnsearch"/>
+  </mime-type>
+</mime-info>
+XML
+  # `.fanote` notes (docs/FANOTE_FORMAT.md 12): double-click and "Open with" start FaNotes (MimeType in fanotes.desktop).
+  # Same content as packaging/fanotes-fanote.xml (scripts/check-fanote-open.mjs compares them).
+  install -Dm644 /dev/stdin "${pkgdir}/usr/share/mime/packages/fanotes-fanote.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.fasrv.fanote+zip">
+    <comment>FaNotes note</comment>
+    <comment xml:lang="de">FaNotes-Notiz</comment>
+    <sub-class-of type="application/zip"/>
+    <glob pattern="*.fanote"/>
+    <magic priority="60">
+      <match type="string" offset="30" value="mimetypeapplication/vnd.fasrv.fanote+zip"/>
+    </magic>
   </mime-type>
 </mime-info>
 XML

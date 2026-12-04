@@ -26,7 +26,7 @@ const userData = path.join(configHome, 'FaNotes')
 for (const d of [home, configHome, runtime, vault, userData]) fs.mkdirSync(d, { recursive: true, mode: 0o700 })
 fs.writeFileSync(path.join(userData, 'config.json'), `${JSON.stringify({
   version: 3, vaultPath: vault,
-  settings: { uiLanguage: 'de', autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true, ...JSON.parse(process.env.FANOTES_BENCH_SETTINGS || '{}') },
+  settings: { uiLanguage: 'de', experimentalFanoteFormat: false, autoCheckUpdates: false, autoDownloadUpdates: false, reduceMotion: true, ...JSON.parse(process.env.FANOTES_BENCH_SETTINGS || '{}') },
   onboarding: { version: 1, completed: true },
 }, null, 2)}\n`, { mode: 0o600 })
 

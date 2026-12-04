@@ -136,6 +136,41 @@ interface VaultIo {
 
     /** [readHead] for an entry that [list] returned: opens it by [VaultEntry.handle] when there is one. */
     fun readHead(entry: VaultEntry, maxBytes: Int): VaultHead? = readHead(entry.path, maxBytes)
+
+    /**
+     * Random access to a file for archive reads (a `.fanote` is read by its directory and entry offsets, never
+     * whole), or null when the file is missing or this vault cannot seek; callers then fall back to [read].
+     */
+    fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? = null
+
+    /** A stream of a file's bytes, or null when it is missing. The default holds the file in memory. */
+    fun openInput(path: String): java.io.InputStream? = read(path)?.inputStream()
+
+    /**
+     * Writes [size] bytes from [open] and makes sure the file then holds exactly the bytes whose SHA-256 is
+     * [sha256], throwing (and keeping the previous file where the vault can) otherwise. A directory vault checks the
+     * temp file before it replaces the target; the default reads the written file back.
+     */
+    fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
+        open().use { writeStream(path, it, size) }
+        val back = openInput(path) ?: throw java.io.IOException("$path is missing after it was written")
+        val actual = back.use { streamSha256(it) }
+        if (actual.first != sha256 || actual.second != size) throw java.io.IOException("$path did not read back intact")
+    }
+}
+
+/** SHA-256 (hex) and length of a stream, read in 64 KiB steps. */
+fun streamSha256(input: java.io.InputStream): Pair<String, Long> {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) break
+        digest.update(buffer, 0, n)
+        total += n
+    }
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) } to total
 }
 
 /**
@@ -338,6 +373,11 @@ class NoteStore(
     private val noteReadLimit: () -> Long = ::defaultNoteReadLimit,
     /** Names this device in a conflict copy (`<note> (Konflikt <device> <time>).md`), as the sync does. */
     private val deviceName: () -> String = { "Android" },
+    /**
+     * Working copies of `.fanote` notes (FANOTE_FORMAT.md 7.2). Null: `.fanote` notes are listed but cannot be
+     * opened. Whether they can be edited is the workspace's flag.
+     */
+    val fanote: FanoteWorkspace? = null,
 ) {
     /** [includeFiles] also lists images, audio and video as [NoteKind.IMAGE], [NoteKind.AUDIO] and [NoteKind.VIDEO]. */
     fun tree(includeFiles: Boolean = false): List<VaultNode> = buildTree("", includeFiles)
@@ -348,6 +388,7 @@ class NoteStore(
     /** Size of the handwriting file a note decodes (its `.famd` sidecar, or the file itself for a plain note), or -1 when there is none. */
     fun inkFileBytes(path: String): Long {
         val normalized = normalize(path)
+        if (isFanotePath(normalized)) return fanoteEntrySize(io, normalized, ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD)
         return io.size(if (extensionOf(normalized) == FAMD_EXTENSION) normalized else companionPath(normalized, FAMD_EXTENSION))
     }
 
@@ -369,8 +410,25 @@ class NoteStore(
      * [limit] is the largest handwriting file this call decodes. A list preview passes a small one, so a big note
      * comes back with [OpenNote.inkTooLarge] (and only the head of its text) instead of being parsed.
      */
+    /**
+     * A note read to look at, not to edit (previews, tags, backlinks, search): a `.fanote` that is not open is read
+     * from its entries without a working copy ([readFanoteNoteSnapshot]), so listing a vault never unpacks every note.
+     * Never save a note read this way; use [readNote] for the editor.
+     */
+    fun peekNote(path: String, limit: Long = noteReadLimit()): OpenNote {
+        val normalized = normalize(path)
+        val workspace = fanote
+        if (workspace == null || !isFanotePath(normalized) || workspace.sessionIfOpen(normalized) != null) return readNote(normalized, limit)
+        // A note the snapshot cannot read (an entry past the limit holds the main text) opens the normal way.
+        return readFanoteNoteSnapshot(io, normalized, limit) ?: readNote(normalized, limit)
+    }
+
     fun readNote(path: String, limit: Long = noteReadLimit()): OpenNote {
         val normalized = normalize(path)
+        if (isFanotePath(normalized)) return readFanoteNote(normalized, limit)
+        // A path from before the conversion (a link, a reminder, a tab kept open) opens its archive, so an edit never
+        // brings back a legacy file beside it.
+        if (fanote != null) convertedPathOf(io, normalized)?.let { return readFanoteNote(it, limit) }
         val extension = extensionOf(normalized)
         // Media and story folders are no notes: never decode them as text.
         if (fileKindOf(normalized) != null || StoryFiles.isStoryFolder(normalized)) {
@@ -484,6 +542,7 @@ class NoteStore(
         guardDisk: Boolean = false,
         payloadPatch: ((JsonValue.Obj) -> Unit)? = null,
     ): OpenNote {
+        if (isFanotePath(note.path)) return saveFanoteNote(note, document, markdown, now, textFieldBase, guardDisk, payloadPatch)
         if (note.inkTooLarge) throw IllegalStateException(INK_TOO_LARGE_MESSAGE)
         val famdPath = if (note.path.endsWith(FAMD_EXTENSION)) note.path else companionPath(note.path, FAMD_EXTENSION)
         if (note.inkPending && !io.exists(famdPath)) throw IllegalStateException(INK_PENDING_MESSAGE)
@@ -559,6 +618,49 @@ class NoteStore(
             worksheets = worksheetIdsFromMarkdown(withMarker),
             diskStamp = NoteDiskStamp(famdSha, if (markdownNote) sha256OrNull(mdBytes) else null),
         )
+    }
+
+    private fun workspaceFor(): FanoteWorkspace = fanote ?: throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
+
+    /**
+     * A `.fanote` note: its working copy is read like a legacy note, under the archive's path. A store without a
+     * workspace (an app that does not edit archives) reads it from its entries, to show it; it cannot save it.
+     */
+    private fun readFanoteNote(path: String, limit: Long): OpenNote {
+        if (fanote == null) {
+            return readFanoteNoteSnapshot(io, path, limit) ?: throw IllegalStateException("Notizen im neuen Format (.fanote) können hier nicht geöffnet werden.")
+        }
+        return workspaceFor().editing(path) { session ->
+            val opened = session.store.readNote(session.mainTreePath, limit)
+            opened.copy(path = path, kind = if (session.kind == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN)
+        }
+    }
+
+    /**
+     * Saves into the working copy; the archive is written at the next pack. An edit over a version this editor has
+     * not seen (sync replaced the archive of a clean working copy) always becomes a conflict copy beside the note.
+     */
+    private fun saveFanoteNote(
+        note: OpenNote,
+        document: InkDocument,
+        markdown: String,
+        now: String,
+        textFieldBase: List<ch.fasrv.fanotes.desk.NoteTextField>?,
+        guardDisk: Boolean,
+        payloadPatch: ((JsonValue.Obj) -> Unit)?,
+    ): OpenNote {
+        val workspace = workspaceFor()
+        // Under the note's lock: no pack can replace the working copy while this save writes into it.
+        return workspace.editing(note.path) { session ->
+            if (session.readOnly || !workspace.writable) throw IllegalStateException(FANOTE_READ_ONLY_MESSAGE)
+            val inner = note.copy(path = session.mainTreePath)
+            val saved = try {
+                session.store.save(inner, document, markdown, now, textFieldBase, guardDisk || note.diskStamp != null, payloadPatch)
+            } catch (changed: NoteChangedOnDiskException) {
+                throw NoteChangedOnDiskException(workspace.adoptTreeConflict(session, changed.conflictPath))
+            }
+            saved.copy(path = note.path)
+        }
     }
 
     /**
@@ -775,7 +877,7 @@ class NoteStore(
      * the text file itself must also block a PDF of the same name, and the other way round.
      */
     private fun noteFamilyTaken(path: String): Boolean =
-        listOf(FAMD_EXTENSION, ".md", ".markdown", ".pdf").any { extension ->
+        listOf(FAMD_EXTENSION, ".md", ".markdown", ".pdf", ch.fasrv.fanotes.fanote.FANOTE_EXTENSION).any { extension ->
             val sibling = companionPath(path, extension)
             sibling != path && io.exists(sibling)
         }
@@ -787,7 +889,7 @@ class NoteStore(
             val path = if (folder.isEmpty()) leaf else "$folder/$leaf"
             if (io.exists(path)) return true
             // A PDF and a Markdown note of one name would share one .famd (desktop `companionNameTaken`).
-            return (extension == ".md" || extension == ".pdf") && noteFamilyTaken(path)
+            return (extension == ".md" || extension == ".pdf" || extension == ch.fasrv.fanotes.fanote.FANOTE_EXTENSION) && noteFamilyTaken(path)
         }
         if (!taken(stem)) return stem
         var index = 2
@@ -827,6 +929,38 @@ class NoteStore(
     }
 
     /** Imports a PDF into a folder, numbering the stem the way the desktop book import does. */
+    /**
+     * A `.fanote` opened from another app. It is checked first (it opens, every entry passes its CRC). With [asArchive]
+     * (the `.fanote` flag is on) it is stored as it is; otherwise it becomes the legacy family of section 3, so this
+     * vault keeps one format. Returns the note's path.
+     */
+    fun importFanote(directory: String, fileName: String, bytes: ByteArray, asArchive: Boolean): String {
+        val archive = ch.fasrv.fanotes.fanote.openFanote(bytes)
+        archive.verifyAll()
+        val folder = directory.trim('/')
+        val preferred = safeNoteName(fileName.substringBeforeLast('.').ifBlank { archive.manifest.title.ifBlank { "Notiz" } })
+        // Shares stay legacy (FANOTE-REVIEW-1): never an archive inside the shared inbox, whatever the flag says.
+        val sharedInbox = folder == SHARED_INBOX_FOLDER || folder.startsWith("$SHARED_INBOX_FOLDER/")
+        if ((asArchive && !sharedInbox) || archive.readOnly) {
+            // A note of a newer format stays an archive: this app shows it read-only and never rewrites it.
+            val stem = nextFreeLeaf(folder, preferred, ch.fasrv.fanotes.fanote.FANOTE_EXTENSION)
+            val path = if (folder.isEmpty()) "$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}" else "$folder/$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}"
+            io.write(path, bytes)
+            return path
+        }
+        val kind = ch.fasrv.fanotes.fanote.FanoteKind.of(archive.manifest.kind) ?: throw IllegalArgumentException("Dieser Eintrag ist keine Notiz.")
+        val main = legacyMainPath(kind, "", "x", archive.manifest.legacyExtension)
+        val stem = nextFreeLeaf(folder, preferred, main.substring(1))
+        val scratch = java.nio.file.Files.createTempDirectory("fanote-import")
+        try {
+            java.nio.file.Files.write(scratch.resolve("in.fanote"), bytes)
+            convertBack(DirectoryVault(scratch), "in.fanote", io, folder, stem)
+        } finally {
+            scratch.toFile().deleteRecursively()
+        }
+        return legacyMainPath(kind, folder, stem, archive.manifest.legacyExtension)
+    }
+
     fun importUniquePdf(directory: String, fileName: String, bytes: ByteArray): String {
         val preferred = safeNoteName(fileName.substringBeforeLast('.').ifBlank { "Buch" })
         val stem = nextFreeLeaf(directory, preferred, ".pdf")
@@ -956,6 +1090,7 @@ class NoteStore(
     }
 
     fun rename(path: String, title: String): String {
+        fanote?.closeUnder(normalize(path))
         val parent = path.substringBeforeLast('/', "")
         val folder = io.list(parent).any { it.directory && it.path.trim('/') == path.trim('/') }
         val next = renamedVaultPath(path, title, folder)
@@ -978,6 +1113,7 @@ class NoteStore(
     }
 
     fun moveEntry(path: String, destFolder: String): String {
+        fanote?.closeUnder(normalize(path))
         val dest = destFolder.trim('/').replace('\\', '/')
         if (dest.isNotEmpty() && !isDirectory(dest)) {
             throw IllegalArgumentException("Der Zielordner wurde nicht gefunden.")
@@ -1036,6 +1172,7 @@ class NoteStore(
     }
 
     fun delete(path: String) {
+        fanote?.closeUnder(normalize(path))
         val folder = isDirectory(path)
         io.delete(path)
         for (companion in companionFiles(path)) if (io.exists(companion)) io.delete(companion)
@@ -1051,6 +1188,7 @@ class NoteStore(
         if (normalized == ".fanotes" || normalized.startsWith(".fanotes/")) {
             throw IllegalArgumentException("Dieser Eintrag kann nicht in den Papierkorb.")
         }
+        fanote?.closeUnder(normalized)
         val bundle = trashBundle(id)
         if (io.exists(bundle) || io.exists(TRASH_INDEX) && readTrashIndex(io).any { it.id == id }) {
             throw IllegalArgumentException("Der Papierkorb-Eintrag existiert schon.")
@@ -1120,6 +1258,7 @@ class NoteStore(
     /** A new note with its own ink id and its own worksheet files. */
     fun duplicateNote(path: String, now: String = isoNow()): String {
         val normalized = normalize(path)
+        if (isFanotePath(normalized)) return duplicateFanote(normalized)
         if (!io.exists(normalized) && !io.exists(companionPath(normalized, FAMD_EXTENSION))) {
             throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
         }
@@ -1203,6 +1342,20 @@ class NoteStore(
         return found.toList()
     }
 
+    /** A `.fanote` is one file: its working copy is packed first, then the archive is copied under a free name. */
+    private fun duplicateFanote(path: String): String {
+        fanote?.let { workspace -> if (workspace.writable) workspace.pack(path) }
+        val size = io.size(path)
+        if (size < 0) throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
+        val parent = path.substringBeforeLast('/', "")
+        val stem = duplicateLeaf(parent, titleOf(path), ch.fasrv.fanotes.fanote.FANOTE_EXTENSION)
+        val target = if (parent.isEmpty()) "$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}" else "$parent/$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}"
+        val sha = io.openInput(path)?.use { streamSha256(it).first } ?: throw IllegalArgumentException("Die Notiz wurde nicht gefunden.")
+        io.writeVerified(target, { io.openInput(path) ?: throw java.io.IOException("$path is gone") }, size, sha)
+        onSaved(target)
+        return target
+    }
+
     private fun withFreshInkId(markdown: String, id: String): String {
         val current = noteInkId(markdown) ?: return ch.fasrv.fanotes.famd.attachNoteInk(markdown, id)
         return markdown.replaceFirst(
@@ -1238,6 +1391,10 @@ class NoteStore(
         }
     }
 
+    /** PDF for a `.fanote` PDF note (its manifest says so, read from the file's first kilobytes), else a text note. */
+    private fun fanoteNodeKind(entry: VaultEntry): NoteKind =
+        if (fanoteKindOf(io, entry) == ch.fasrv.fanotes.fanote.FanoteKind.PDF) NoteKind.PDF else NoteKind.MARKDOWN
+
     private fun buildTree(directory: String, includeFiles: Boolean): List<VaultNode> {
         return io.list(directory)
             .filter { !it.path.substringAfterLast('/').startsWith(".") }
@@ -1252,6 +1409,7 @@ class NoteStore(
                     when (extension) {
                         ".md", ".markdown" -> VaultNode(titleOf(name), entry.path, NoteKind.MARKDOWN, entry.mtimeMs)
                         ".pdf" -> VaultNode(titleOf(name), entry.path, NoteKind.PDF, entry.mtimeMs)
+                        ch.fasrv.fanotes.fanote.FANOTE_EXTENSION -> VaultNode(titleOf(name), entry.path, fanoteNodeKind(entry), entry.mtimeMs)
                         // A `.famd` next to prose or a PDF is that note's companion, not a second note (desktop `famdSiblingPaths`).
                         FAMD_EXTENSION -> if (FAMD_SIBLING_EXTENSIONS.any { io.exists(companionPath(entry.path, it)) }) null
                             else VaultNode(titleOf(name), entry.path, NoteKind.MARKDOWN, entry.mtimeMs)
@@ -1329,7 +1487,7 @@ fun renamedVaultPath(path: String, nextName: String, folder: Boolean): String {
     val stemInput = when {
         story -> trimmed.replace(Regex("""\.story$""", RegexOption.IGNORE_CASE), "")
         folder -> trimmed
-        else -> trimmed.replace(Regex("""\.(md|markdown|pdf)$""", RegexOption.IGNORE_CASE), "")
+        else -> trimmed.replace(Regex("""\.(md|markdown|pdf|fanote)$""", RegexOption.IGNORE_CASE), "")
             .let { if (kept.isNotEmpty() && it.endsWith(kept, ignoreCase = true) && it.length > kept.length) it.dropLast(kept.length) else it }
     }
     val stem = safeNoteName(stemInput)
@@ -1353,7 +1511,7 @@ fun extensionOf(path: String): String {
     return if (dot <= 0) "" else name.substring(dot).lowercase()
 }
 
-fun titleOf(path: String): String = path.substringAfterLast('/').replace(Regex("""\.(md|markdown|famd|pdf)$""", RegexOption.IGNORE_CASE), "")
+fun titleOf(path: String): String = path.substringAfterLast('/').replace(Regex("""\.(md|markdown|famd|pdf|fanote)$""", RegexOption.IGNORE_CASE), "")
 
 private val untitledNoteTitle = Regex("""^Untitled(?: note)?(?: (\d+))?$""")
 private val conflictNoteTitle = Regex("""^(.*?) \(Konflikt (.+) (\d{4})-(\d{2})-(\d{2}) (\d{2})-(\d{2})\)$""")
@@ -1465,6 +1623,41 @@ class DirectoryVault(val root: Path) : VaultIo {
             if (Files.size(temp) != written) throw java.io.IOException("The new version of $path did not read back intact")
             replaceWithTemp(temp, target)
             return written
+        } catch (error: Throwable) {
+            runCatching { Files.deleteIfExists(temp) }
+            throw error
+        }
+    }
+
+    override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? {
+        val target = resolve(path)
+        if (!Files.isRegularFile(target)) return null
+        return ch.fasrv.fanotes.fanote.ChannelFanoteSource(FileChannel.open(target, StandardOpenOption.READ))
+    }
+
+    override fun openInput(path: String): java.io.InputStream? {
+        val target = resolve(path)
+        if (!Files.isRegularFile(target)) return null
+        return Files.newInputStream(target)
+    }
+
+    /** The local file behind a vault path (for readers that need a real file, such as the PDF renderer). */
+    fun fileOf(path: String): java.io.File = resolve(path).toFile()
+
+    override fun writeVerified(path: String, open: () -> java.io.InputStream, size: Long, sha256: String) {
+        val target = resolve(path)
+        Files.createDirectories(target.parent)
+        val temp = target.resolveSibling(".${UUID.randomUUID()}.tmp")
+        try {
+            java.io.FileOutputStream(temp.toFile()).use { stream ->
+                open().use { input -> copyBounded(input, stream, size) }
+                stream.flush()
+                stream.fd.sync()
+            }
+            afterTempWrite?.invoke(temp)
+            val actual = Files.newInputStream(temp).use { streamSha256(it) }
+            if (actual.first != sha256 || actual.second != size) throw java.io.IOException("The new version of $path did not read back intact")
+            replaceWithTemp(temp, target)
         } catch (error: Throwable) {
             runCatching { Files.deleteIfExists(temp) }
             throw error

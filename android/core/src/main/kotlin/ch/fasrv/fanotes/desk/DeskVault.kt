@@ -14,6 +14,9 @@ import java.util.UUID
 
 /** Homework note shared with the desktop client (`Hausaufgaben.md`). */
 const val HOMEWORK_NOTE_PATH = "Hausaufgaben.md"
+
+/** What [ch.fasrv.fanotes.vault.readManagedNoteText] gives for an archive it cannot read; both loaders refuse it. */
+const val UNREADABLE_MANAGED_NOTE_TEXT = "<!-- fanotes-unreadable-archive -->"
 private const val HOMEWORK_START = "<!-- fanotes-homework-v1"
 private const val MARKER_END = "-->"
 
@@ -52,6 +55,7 @@ sealed class NoteMarkdownLoad<out T> {
 }
 
 fun loadHomeworkMarkdown(markdown: String): NoteMarkdownLoad<HomeworkDocument> {
+    if (markdown == UNREADABLE_MANAGED_NOTE_TEXT) return NoteMarkdownLoad.Unreadable
     val start = markdown.indexOf(HOMEWORK_START)
     if (start < 0) return NoteMarkdownLoad.Ready(HomeworkDocument(emptyList()))
     val end = markdown.indexOf(MARKER_END, start + HOMEWORK_START.length)
@@ -200,6 +204,7 @@ fun emptyCalendar(): CalendarDocument = CalendarDocument(
 )
 
 fun loadCalendarMarkdown(markdown: String): NoteMarkdownLoad<CalendarDocument> {
+    if (markdown == UNREADABLE_MANAGED_NOTE_TEXT) return NoteMarkdownLoad.Unreadable
     val start = markdown.indexOf(CALENDAR_START)
     if (start < 0) return NoteMarkdownLoad.Ready(emptyCalendar())
     val end = markdown.indexOf(MARKER_END, start + CALENDAR_START.length)
@@ -609,7 +614,8 @@ fun parseSubjectBooks(json: String): List<SubjectBook> {
         val obj = item as? JsonValue.Obj ?: return@mapNotNull null
         val subject = obj.string("subjectPath")?.trim('/').orEmpty()
         val book = obj.string("bookPath").orEmpty()
-        if (subject.isEmpty() || !book.endsWith(".pdf", true)) return@mapNotNull null
+        // A book is a PDF, or a PDF note converted to `.fanote`.
+        if (subject.isEmpty() || !(book.endsWith(".pdf", true) || book.endsWith(".fanote", true))) return@mapNotNull null
         SubjectBook(subject, book, obj.double("lastPage")?.toInt()?.coerceAtLeast(1) ?: 1)
     }
 }

@@ -22,6 +22,14 @@ class NotesSyncWorkTest {
     }
 
     @Test
+    fun anUnfinishedUploadContinuesInAOneTimeJobWithANetwork() {
+        val spec = NotesSyncWork.continueRequest().workSpec
+        assertEquals(false, spec.isPeriodic)
+        assertEquals(NetworkType.CONNECTED, spec.constraints.requiredNetworkType)
+        assertEquals(NotesSyncWorker::class.java.name, spec.workerClassName)
+    }
+
+    @Test
     fun signingInSchedulesAndOnlyASignOutSeenHereCancels() {
         assertEquals(NotesSyncWork.Action.SCHEDULE, NotesSyncWork.action(signedIn = true, seenSignedIn = false))
         assertEquals(NotesSyncWork.Action.SCHEDULE, NotesSyncWork.action(signedIn = true, seenSignedIn = true))

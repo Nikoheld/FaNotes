@@ -1,0 +1,200 @@
+// Merging two versions of one `.fanote` archive (docs/FANOTE_FORMAT.md 8.4): an entry-wise three-way merge against
+// the version both devices last had in common. Like autoMerge.ts, everything here either keeps every edit of both
+// sides or returns null, and null means "keep both archives" (the whole-archive conflict copy). Nothing is dropped.
+//
+// Entries are compared by their CRC-32 and size from the zip directory, so a large `document.pdf` is never
+// inflated to find out that it did not change. Only the entry that wins is extracted.
+import {
+  ENTRY_MANIFEST,
+  ENTRY_MIMETYPE,
+  ENTRY_NOTE_FAMD,
+  ENTRY_NOTE_MD,
+  ENTRY_PREVIEW_PDF,
+  ENTRY_SIDE_PAGES,
+  extractZipEntry,
+  openFanote,
+  writeFanote,
+  type FanoteArchive,
+  type FanoteGenerator,
+} from '../fanote'
+import { mergeNoteStrict } from './autoMerge'
+
+/** Entries that hold famd or markdown text and so can be merged line by line and stroke by stroke. */
+const MERGEABLE = new Set([ENTRY_NOTE_MD, ENTRY_NOTE_FAMD, ENTRY_SIDE_PAGES])
+const BASE_VERSION = 1
+/** The base keeps only these entries' bytes; every entry's fingerprint is kept. Same cap as the text notes' bases. */
+const MAX_BASE_TEXT_BYTES = 6 * 1024 * 1024
+const MAX_BASE_BYTES = 8 * 1024 * 1024
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder('utf-8', { fatal: true })
+
+const toBase64 = (bytes: Uint8Array) => {
+  let binary = ''
+  for (let index = 0; index < bytes.length; index += 0x8000) binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000))
+  return btoa(binary)
+}
+const fromBase64 = (text: string) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0))
+
+/** The merge base of one archive: the manifest facts and the small text entries, never `document.pdf` or the preview. */
+export type FanoteBase = {
+  v: typeof BASE_VERSION
+  /** SHA-256 of the whole archive this base was taken from (the sync state's `sha256` of that revision). */
+  archiveSha256: string
+  kind: string
+  title: string
+  created: string
+  contentHash: string
+  /** name -> "crc32:size" of every entry except mimetype, manifest.json and preview.pdf. */
+  fingerprints: Record<string, string>
+  /** name -> base64 bytes of the mergeable text entries. */
+  texts: Record<string, string>
+}
+
+const isContentEntry = (name: string) => name !== ENTRY_MIMETYPE && name !== ENTRY_MANIFEST && name !== ENTRY_PREVIEW_PDF
+
+const fingerprintsOf = (archive: FanoteArchive) => {
+  const result = new Map<string, string>()
+  for (const entry of archive.directory.entries) {
+    if (entry.directory || !isContentEntry(entry.name)) continue
+    result.set(entry.name, `${entry.crc32}:${entry.size}`)
+  }
+  return result
+}
+
+const extract = (bytes: Uint8Array, archive: FanoteArchive, name: string) => {
+  const entry = archive.directory.byName.get(name)
+  if (!entry || entry.directory) throw new Error(`No entry ${name}`)
+  return extractZipEntry(bytes, entry)
+}
+
+/** The base to keep for `archive`; null when it does not open or the text entries are too large to keep. */
+export const buildFanoteBase = (archiveBytes: Uint8Array, archiveSha256: string): Uint8Array | null => {
+  try {
+    const archive = openFanote(archiveBytes)
+    const texts: Record<string, string> = {}
+    let total = 0
+    for (const name of MERGEABLE) {
+      const entry = archive.directory.byName.get(name)
+      if (!entry || entry.directory) continue
+      total += entry.size
+      if (total > MAX_BASE_TEXT_BYTES) return null
+      texts[name] = toBase64(extractZipEntry(archiveBytes, entry))
+    }
+    const base: FanoteBase = {
+      v: BASE_VERSION,
+      archiveSha256,
+      kind: archive.manifest.kind,
+      title: archive.manifest.title,
+      created: archive.manifest.created,
+      contentHash: archive.manifest.contentHash,
+      fingerprints: Object.fromEntries(fingerprintsOf(archive)),
+      texts,
+    }
+    const bytes = encoder.encode(JSON.stringify(base))
+    return bytes.byteLength > MAX_BASE_BYTES ? null : bytes
+  } catch {
+    return null
+  }
+}
+
+/** The base stored in `bytes`, when it was taken from the archive with this SHA-256. */
+export const parseFanoteBase = (bytes: Uint8Array, archiveSha256: string): FanoteBase | null => {
+  try {
+    const parsed = JSON.parse(decoder.decode(bytes)) as Partial<FanoteBase>
+    if (parsed.v !== BASE_VERSION || parsed.archiveSha256 !== archiveSha256) return null
+    if (typeof parsed.kind !== 'string' || typeof parsed.title !== 'string' || typeof parsed.created !== 'string' || typeof parsed.contentHash !== 'string') return null
+    if (!parsed.fingerprints || typeof parsed.fingerprints !== 'object' || !parsed.texts || typeof parsed.texts !== 'object') return null
+    return parsed as FanoteBase
+  } catch {
+    return null
+  }
+}
+
+export type FanoteMergeInput = {
+  base: FanoteBase
+  local: Uint8Array
+  remote: Uint8Array
+  generator: FanoteGenerator
+  now: Date
+}
+
+/**
+ * `merged`: the archive that keeps both sides' edits. `remote`: everything the local archive had is in the remote
+ * one already (no merge needed). Null: something cannot be merged losslessly (an entry changed differently on
+ * both sides, a deletion against an edit, another kind, an archive this build cannot edit): keep both archives.
+ */
+export const mergeFanote = async (input: FanoteMergeInput): Promise<{ kind: 'merged'; bytes: Uint8Array } | { kind: 'remote' } | null> => {
+  try {
+    const { base, local, remote } = input
+    const left = openFanote(local)
+    const right = openFanote(remote)
+    if (left.readOnly || right.readOnly || !left.kind || left.kind !== right.kind || left.kind !== base.kind) return null
+    const leftPrints = fingerprintsOf(left)
+    const rightPrints = fingerprintsOf(right)
+    const names = new Set([...Object.keys(base.fingerprints), ...leftPrints.keys(), ...rightPrints.keys()])
+    const merged = new Map<string, Uint8Array>()
+    /** Entries of the result that only this device's archive has (or changed): the merge is not just the remote archive. */
+    const fromLocal = new Set<string>()
+    for (const name of [...names].sort()) {
+      const before = base.fingerprints[name]
+      const mine = leftPrints.get(name)
+      const theirs = rightPrints.get(name)
+      if (mine === theirs) {
+        if (mine !== undefined) merged.set(name, extract(local, left, name))
+      } else if (mine === before) {
+        // Only the other device touched it (changed, added or removed it).
+        if (theirs !== undefined) merged.set(name, extract(remote, right, name))
+      } else if (theirs === before) {
+        fromLocal.add(name)
+        if (mine !== undefined) merged.set(name, extract(local, left, name))
+      } else if (MERGEABLE.has(name) && mine !== undefined && theirs !== undefined && base.texts[name] !== undefined) {
+        const result = mergeNoteStrict(fromBase64(base.texts[name]), extract(local, left, name), extract(remote, right, name))
+        if (!result) return null
+        fromLocal.add(name)
+        merged.set(name, result)
+      } else {
+        return null
+      }
+    }
+    // Every entry came from the remote archive (or is identical there): everything this device had is in it already.
+    if (fromLocal.size === 0 && [...merged.keys()].length === rightPrints.size) return { kind: 'remote' }
+    // The preview is rendering, not content: either side's, kept with its old source so it stays stale.
+    const previewFrom = left.has(ENTRY_PREVIEW_PDF) && left.manifest.preview ? { archive: left, bytes: local } : right.has(ENTRY_PREVIEW_PDF) && right.manifest.preview ? { archive: right, bytes: remote } : null
+    if (previewFrom) merged.set(ENTRY_PREVIEW_PDF, extract(previewFrom.bytes, previewFrom.archive, ENTRY_PREVIEW_PDF))
+    const title = left.manifest.title !== base.title ? left.manifest.title : right.manifest.title
+    const unknownKeys = { ...right.unknownKeys, ...left.unknownKeys }
+    const legacyExtension = typeof left.manifest.legacyExtension === 'string' ? left.manifest.legacyExtension : typeof right.manifest.legacyExtension === 'string' ? right.manifest.legacyExtension : undefined
+    const written = await writeFanote({
+      kind: left.kind,
+      title,
+      created: base.created,
+      modified: input.now.toISOString(),
+      generator: input.generator,
+      entries: merged,
+      preview: previewFrom ? { source: previewFrom.archive.manifest.preview!.source } : null,
+      ...(legacyExtension ? { legacyExtension } : {}),
+      unknownKeys,
+    })
+    // Keep the timestamp of a side whose content the merge did not change: `modified` moves only with the content.
+    for (const side of [left, right]) {
+      if (side.manifest.contentHash === written.manifest.contentHash && side.manifest.modified !== written.manifest.modified) {
+        const again = await writeFanote({
+          kind: left.kind,
+          title,
+          created: base.created,
+          modified: side.manifest.modified,
+          generator: input.generator,
+          entries: merged,
+          preview: previewFrom ? { source: previewFrom.archive.manifest.preview!.source } : null,
+          ...(legacyExtension ? { legacyExtension } : {}),
+          unknownKeys,
+        })
+        return { kind: 'merged', bytes: again.bytes }
+      }
+    }
+    return { kind: 'merged', bytes: written.bytes }
+  } catch {
+    return null
+  }
+}

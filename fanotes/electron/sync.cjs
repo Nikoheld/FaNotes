@@ -19,10 +19,15 @@ const { openWithRetry, renameWithRetry } = require('./fs-retry.cjs')
 const { isWindowsUnsafePath } = require('./entry-names.cjs')
 
 const INTERNAL_DIRECTORY = '.fanotes'
-const SKIPPED_INTERNAL = new Set(['history', 'tree-cache', 'trash'])
+// Local only: caches, and the .fanote conversion's journal and backup of the legacy files (docs/FANOTE_FORMAT.md 8.1).
+// `fanote-aliases.json` is note metadata and syncs. Keep in step with SKIPPED_INTERNAL in src/lib/sync/engine.ts.
+const SKIPPED_INTERNAL = new Set(['history', 'tree-cache', 'trash', 'legacy-backup', 'fanote-migration.json'])
 const MAX_ENTRIES = 100_000
 const MAX_DEPTH = 40
-const MAX_FILE_BYTES = 100 * 1024 * 1024
+// The engine enforces the limit the server states (GET /account usage.maxFileBytes, 100 MiB when it says nothing, at
+// most 256 MiB); the host only has to be able to carry a file of that size.
+const MAX_FILE_BYTES = 256 * 1024 * 1024
+const FANOTE_PATH = /[^/]\.fanote$/iu
 const MAX_STATE_BYTES = 64 * 1024 * 1024
 const SECRETS_PREFIX_ENCRYPTED = 'safe1:'
 const SECRETS_PREFIX_LOCAL = 'local1:'
@@ -257,8 +262,15 @@ async function atomicWriteBytes(target, bytes, mtimeMs) {
  *   runs a sync write or removal in the app's per-note write queue, so it never interleaves with the user's own save
  * @param {(root: string, relativePath: string) => Promise<void>} [deps.beforeReplace]
  *   called before sync overwrites or removes an existing file (the app keeps a version-history snapshot of notes)
+ * @param {(root: string) => Promise<void>} [deps.beforeScan]
+ *   awaited before every scan: the .fanote session layer packs dirty working copies into their archives here, so the
+ *   scan (and the upload) sees the notes as the user left them. A rejection does not stop the scan.
+ * @param {(relativePath: string) => void | Promise<void>} [deps.afterWrite]
+ *   called after sync wrote a `.fanote` (a download, a merge): the session layer reloads clean working copies
+ * @param {(relativePath: string) => void | Promise<void>} [deps.afterRemove]
+ *   called after sync removed a `.fanote` that existed
  */
-function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, platform = process.platform }) {
+function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, afterWrite = () => undefined, afterRemove = () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
     if (typeof vaultId !== 'string' || !/^[a-f0-9]{16,64}$/u.test(vaultId)) throw new Error('Ungültige Vault-ID.')
@@ -364,6 +376,9 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
     },
     async scan(expectedVaultId) {
       const root = await currentRoot(expectedVaultId)
+      // A session layer that cannot pack must not stop the sync: the working copy keeps the edits, and the archive
+      // on disk is simply as of the last pack.
+      await Promise.resolve().then(() => beforeScan(root)).catch(() => undefined)
       const out = []
       await scanDirectory(root, [root], '', 0, out, await linkedFolderMap(folderLocations(root)))
       return out
@@ -372,6 +387,15 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
     async unavailable(expectedVaultId) {
       const root = await currentRoot(expectedVaultId)
       return (await linkedFolderState(folderLocations(root))).offline
+    },
+    /** Size and modification time as `scan` reports them, or null when the file is gone (chunked uploads check it). */
+    async stat(relativePath, expectedVaultId) {
+      const root = await currentRoot(expectedVaultId)
+      const { target, exists } = await locate(root, relativePath, { allowMissing: true })
+      if (!exists) return null
+      const info = await fsp.lstat(target).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+      if (!info || !info.isFile()) return null
+      return { size: info.size, mtimeMs: Math.round(info.mtimeMs) }
     },
     async read(relativePath, expectedVaultId) {
       const root = await currentRoot(expectedVaultId)
@@ -392,33 +416,38 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
       if (bytes.byteLength > MAX_FILE_BYTES) throw new Error('Die Datei ist zu groß für den Sync.')
       const root = await currentRoot(expectedVaultId)
       const normalizedPath = normalizeRelative(relativePath).join('/')
-      return serialize(root, normalizedPath, async () => {
+      const written = await serialize(root, normalizedPath, async () => {
         const { target, relativePath: normalized, exists } = await locate(root, relativePath, { allowMissing: true, forChange: true })
         if (exists) await beforeReplace(root, normalized)
         await atomicWriteBytes(target, bytes, Number(mtimeMs))
         const info = await fsp.lstat(target)
         return { path: normalized, size: info.size, mtimeMs: Math.round(info.mtimeMs), ctimeMs: Math.round(info.ctimeMs) }
       })
+      // Outside the write queue: the hook may take its own locks (a working copy being reloaded).
+      if (FANOTE_PATH.test(written.path)) await Promise.resolve().then(() => afterWrite(written.path)).catch(() => undefined)
+      return written
     },
     async remove(relativePath, expectedVaultId) {
       const root = await currentRoot(expectedVaultId)
       const normalizedPath = normalizeRelative(relativePath).join('/')
-      return serialize(root, normalizedPath, async () => {
+      const removed = await serialize(root, normalizedPath, async () => {
         const { target, exists } = await locate(root, relativePath, { allowMissing: true, forChange: true })
-        if (!exists) return
+        if (!exists) return false
         const info = await fsp.lstat(target)
         if (!info.isFile()) throw new Error('Nur Dateien können über den Sync entfernt werden.')
         await beforeReplace(root, normalizedPath)
         if (trashItem) {
           try {
             await trashItem(target)
-            return
+            return true
           } catch {
             // No trash on this desktop: the file is kept under the user-data directory instead.
           }
         }
         await keepRemoved(root, normalizedPath, target)
+        return true
       })
+      if (removed && FANOTE_PATH.test(normalizedPath)) await Promise.resolve().then(() => afterRemove(normalizedPath)).catch(() => undefined)
     },
     async readState(vaultId) {
       try {
@@ -491,6 +520,7 @@ const SYNC_CHANNELS = Object.freeze({
   write: 'fanotes:sync-write',
   remove: 'fanotes:sync-remove',
   unavailable: 'fanotes:sync-unavailable',
+  stat: 'fanotes:sync-stat',
   readState: 'fanotes:sync-read-state',
   writeState: 'fanotes:sync-write-state',
   readSecrets: 'fanotes:sync-read-secrets',
@@ -504,6 +534,7 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId))
   handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId) => host.remove(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.unavailable, (_event, expectedVaultId) => host.unavailable(expectedVaultId))
+  handle(SYNC_CHANNELS.stat, (_event, relativePath, expectedVaultId) => host.stat(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.readState, (_event, vaultId) => host.readState(vaultId))
   handle(SYNC_CHANNELS.writeState, (_event, vaultId, json) => host.writeState(vaultId, json))
   handle(SYNC_CHANNELS.readSecrets, (_event, slot) => host.readSecrets(slot))

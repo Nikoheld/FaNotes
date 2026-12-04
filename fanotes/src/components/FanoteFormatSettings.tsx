@@ -1,0 +1,137 @@
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { FileArchive, LoaderCircle, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
+import { fanoteMigration } from '../lib/fanote/migrationClient'
+import type { AppSettings } from '../types'
+
+const formatBytes = (bytes: number) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(bytes >= 104857600 ? 0 : 1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`)
+const formatDate = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('de-CH', { year: 'numeric', month: '2-digit', day: '2-digit' }) : '')
+
+type Props = {
+  settings: AppSettings
+  onToggle: (value: boolean) => void
+}
+
+/** Settings → Experimentell: the .fanote format switch with conversion status, undo and the legacy backups. */
+export function FanoteFormatSettings({ settings, onToggle }: Props) {
+  const state = useSyncExternalStore(fanoteMigration.subscribe, fanoteMigration.getState, fanoteMigration.getState)
+  const [armed, setArmed] = useState<string | null>(null)
+  useEffect(() => { void fanoteMigration.refresh() }, [])
+  useEffect(() => {
+    if (!armed) return undefined
+    const timer = window.setTimeout(() => setArmed(null), 6000)
+    return () => window.clearTimeout(timer)
+  }, [armed])
+  const busy = state.phase === 'checking' || state.phase === 'converting' || state.phase === 'reverting'
+  // Any run not converted back yet (an older one too) keeps the undo offered.
+  // The account converted on another device (or an undo is unfinished): the undo is for the whole account (review 2, H2).
+  const converted = ((state.status?.phase === 'finished' || state.status?.phase === 'running') && state.status.total > 0) || (state.status?.runsToRevert ?? 0) > 0 || state.server?.state === 'converted' || (state.server?.state === 'reverting' && state.server.youAreLeader)
+  const confirm = (key: string, action: () => void) => {
+    if (armed === key) { setArmed(null); action() } else setArmed(key)
+  }
+
+  return (
+    <>
+      <div className="setting-row">
+        <div className="setting-copy">
+          <span>Neues Notizformat (.fanote)</span>
+          <small>Jede Notiz wird eine einzige .fanote-Datei mit Vorschau. Bestehende Notizen werden automatisch umgewandelt, nachdem die alten Dateien gesichert wurden. Andere Editoren können die .md-Dateien danach nicht mehr bearbeiten. Die Umwandlung lässt sich rückgängig machen.</small>
+        </div>
+        <div className="setting-control">
+          <button
+            type="button"
+            className={`toggle ${settings.experimentalFanoteFormat ? 'is-on' : ''}`}
+            role="switch"
+            aria-checked={settings.experimentalFanoteFormat}
+            aria-label="Neues Notizformat (.fanote)"
+            disabled={busy}
+            onClick={() => {
+              // A user event: only this switches a conversion that was undone back on (not loading the settings).
+              if (!settings.experimentalFanoteFormat) fanoteMigration.userTurnedOn()
+              onToggle(!settings.experimentalFanoteFormat)
+            }}
+          ><span /></button>
+        </div>
+      </div>
+      {(settings.experimentalFanoteFormat || converted || busy || state.phase === 'error') && (
+        <div className="fanote-format-status" role="status" aria-live="polite">
+          {busy && <LoaderCircle className="spin" size={14} />}
+          {!busy && state.phase === 'finished' && <FileArchive size={14} />}
+          {state.phase === 'error' && <TriangleAlert size={14} />}
+          <span>
+            {state.phase === 'checking' && 'Prüfe, ob die Umwandlung starten kann …'}
+            {state.phase === 'converting' && 'Notizen werden umgewandelt'}
+            {state.phase === 'reverting' && 'Umwandlung wird rückgängig gemacht'}
+            {state.phase === 'waiting-devices' && 'Die Umwandlung wartet auf andere Geräte.'}
+            {state.phase === 'finished' && 'Alle Notizen sind im neuen Format.'}
+            {state.phase === 'error' && (state.message || 'Die Umwandlung ist fehlgeschlagen.')}
+            {(state.phase === 'idle' || state.phase === 'off') && (state.message || (converted ? 'Die Notizen sind im neuen Format.' : 'Bereit. Die Umwandlung startet automatisch.'))}
+          </span>
+          {state.progress && busy && <strong>{state.progress.done} / {state.progress.total}</strong>}
+        </div>
+      )}
+      {state.phase === 'waiting-devices' && state.blocking.length > 0 && (
+        <div className="fanote-format-devices">
+          <span>Diese Geräte können das neue Format noch nicht lesen. Aktualisieren oder abmelden:</span>
+          <ul>
+            {state.blocking.map((device) => (
+              <li key={device.deviceId}>
+                <b>{device.name}</b>
+                <small>{device.platform}{device.version ? ` · ${device.version}` : ''} · <span>zuletzt aktiv</span> {formatDate(device.lastSeenAt)}</small>
+              </li>
+            ))}
+          </ul>
+          <button type="button" className="settings-inline-button" onClick={() => void fanoteMigration.retry()}>Erneut prüfen</button>
+        </div>
+      )}
+      {state.phase === 'error' && settings.experimentalFanoteFormat && (
+        <div className="fanote-format-actions"><button type="button" className="settings-inline-button" onClick={() => void fanoteMigration.retry()}>Erneut prüfen</button></div>
+      )}
+      {converted && !busy && (
+        <div className="setting-row">
+          <div className="setting-copy">
+            <span>Umwandlung rückgängig machen</span>
+            <small>Stellt die alten Dateien aus der Sicherung wieder her. Notizen, die seit der Umwandlung geändert wurden, werden aus dem neuen Format zurückgeschrieben.</small>
+          </div>
+          <div className="setting-control">
+            <button
+              type="button"
+              className={`settings-inline-button${armed === 'revert' ? ' is-armed' : ''}`}
+              onClick={() => confirm('revert', () => { void fanoteMigration.revert().then((done) => { if (done) onToggle(false) }) })}
+            ><RotateCcw size={14} />{armed === 'revert' ? 'Wirklich rückgängig machen' : 'Rückgängig machen'}</button>
+          </div>
+        </div>
+      )}
+      {state.backups.length > 0 && (
+        <div className="fanote-format-backups">
+          <span className="fanote-format-backups__title">Sicherungen der alten Dateien</span>
+          <ul>
+            {state.backups.map((backup) => (
+              <li key={backup.id}>
+                <span>
+                  <b>{formatDate(backup.createdAt)}</b>
+                  <small>
+                    {backup.notes ?? '?'} <span>Notizen</span> · {formatBytes(backup.bytes)}
+                    {backup.reverted && <> · <span>wiederhergestellt</span></>}
+                    {backup.offerDelete && <> · <span>älter als 90 Tage, kann gelöscht werden</span></>}
+                  </small>
+                </span>
+                <span className="fanote-format-backups__actions">
+                  {!backup.inProgress && !backup.reverted && (
+                    <button type="button" className="settings-inline-button" disabled={busy} onClick={() => confirm(`restore-${backup.id}`, () => { void fanoteMigration.restoreBackup(backup.id).then((done) => { if (done && (state.status?.runsToRevert ?? 1) <= 1) onToggle(false) }) })}>
+                      <RotateCcw size={13} />{armed === `restore-${backup.id}` ? 'Wirklich wiederherstellen' : 'Wiederherstellen'}
+                    </button>
+                  )}
+                  {!backup.inProgress && (
+                    <button type="button" className={`settings-inline-button${backup.offerDelete ? ' is-offered' : ''}`} disabled={busy} onClick={() => confirm(`delete-${backup.id}`, () => { void fanoteMigration.deleteBackup(backup.id) })}>
+                      <Trash2 size={13} />{armed === `delete-${backup.id}` ? 'Wirklich löschen' : 'Löschen'}
+                    </button>
+                  )}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  )
+}
