@@ -914,6 +914,23 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    never synced; never under a shared root or in `Mit mir geteilt/`. The renderer's controller tells main (per vault,
    after every run, undo and sync cycle, at most once a minute); until it did, main creates legacy files, which a
    later straggler run converts.
+9. **Linked folders** ("Ordnerpfad", `electron/folder-locations.cjs`). A vault folder can live elsewhere on disk; the
+   tree and sync read it from its locations and hide the vault folder of that name. The conversion does the same
+   (`createLocator` in `fanote-convert.cjs`): it plans by logical path, reads the legacy files in the linked folder,
+   writes the archive next to them (in the location that holds them when a folder has several), backs them up into
+   the vault's `.fanotes/legacy-backup/` (copied, not hard-linked, when on another drive) and removes only those.
+   The hidden vault folder is never read or written. A linked folder with a location that is not reachable is skipped
+   whole (conversion and undo wait for it). Links that cannot be read stop the run. "Convert back", export and the
+   working copies resolve the same way; previews, version history and the sync hooks name such an archive by its
+   vault path.
+   - **Repair of 2026.12.1-beta.5**, which converted the hidden vault folder instead. At every vault start and
+     before every conversion run, each `.fanote` in the hidden vault folder of a reachable linked folder is checked:
+     when a note of the same name (`.fanote`, `.md`, `.markdown`, `.famd`, `.pdf`, `.story`) is in the linked
+     folder, the archive is an older twin and is set aside into
+     `.fanotes/legacy-backup/<id>/linked-leftovers/<path>` (its journal item becomes `superseded`, so undo never
+     restores it over the linked note); otherwise it is the only copy and moves into the linked folder (hard link and
+     unlink, or a verified exclusive copy; never over an existing file). Nothing is deleted. Sync never saw the hidden
+     folder, so a moved archive simply uploads as a new note. One notice lists what moved and what was set aside.
 
 ### 11.4 Other devices during and after conversion
 

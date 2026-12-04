@@ -2331,6 +2331,36 @@ async function resolveVaultPathPhysical(
 // vault; editors keep their IPC and never see the archive. Reading archives is always on; conversion and new
 // archive notes need the `experimentalFanoteFormat` flag (or FANOTES_FANOTE_FORMAT=1 in tests).
 let fanoteVaultInstance = null
+/** The conversion (fanote-convert.cjs), once its IPC is registered. */
+let fanoteConverter = null
+
+/**
+ * One notice after the repair of archives 2026.12.1-beta.5 put into the vault folder hidden behind a linked folder:
+ * what moved into the linked folder, and which older twins were set aside (and where to get them back).
+ */
+function showLinkedRepairNotice(root, result) {
+  if (root !== currentVaultPath) return
+  const language = currentUiLanguage()
+  const t = (value) => localizeText(value, language)
+  const list = (items) => items.slice(0, 12).map((item) => `• ${item}`).concat(items.length > 12 ? [`• … (+${items.length - 12})`] : [])
+  const lines = []
+  if (result.moved.length) lines.push(t('In den verknüpften Ordner verschoben:'), ...list(result.moved.map((item) => item.path)), '')
+  if (result.setAside.length) {
+    lines.push(t('Ältere Doppel von Notizen im verknüpften Ordner, beiseitegelegt:'), ...list(result.setAside.map((item) => item.path)), '')
+    lines.push(t('Sie liegen im Vault unter .fanotes/legacy-backup. Zum Zurückholen eine Datei von dort in den gewünschten Ordner kopieren.'), '')
+  }
+  lines.push(t('Nichts wurde gelöscht. Die Notizen in deinen verknüpften Ordnern sind unverändert.'))
+  console.warn('FaNotes: .fanote-Dateien verknüpfter Ordner repariert:', JSON.stringify(result))
+  const options = {
+    type: 'info',
+    title: t('Verknüpfte Ordner repariert'),
+    message: t('FaNotes hat .fanote-Dateien an den Ort ihrer verknüpften Ordner gebracht.'),
+    detail: lines.join('\n'),
+    buttons: ['OK'],
+    noLink: true,
+  }
+  void dialog.showMessageBox(...[mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined, options].filter(Boolean)).catch(() => {})
+}
 function fanoteVault() {
   if (fanoteVaultInstance) return fanoteVaultInstance
   fanoteVaultInstance = new FanoteVault({
@@ -2344,13 +2374,31 @@ function fanoteVault() {
     renderPreview: (root, session, contentHash) => requestFanotePreview(root, session, contentHash),
     timings: fanoteTestTimings(),
     // A pack reads and replaces the archive in the same per-path queue as saves and sync writes of that path.
+    // An archive in a linked folder is queued under its logical path, like every other write there.
+    identityOf: (root, archivePath) => fanoteArchiveIdentity(root, archivePath),
     serializeArchiveWrite: (root, archivePath, operation) => {
-      const relative = toRelativePosix(root, archivePath)
+      const relative = fanoteArchiveIdentity(root, archivePath) ?? '..'
       if (root !== currentVaultPath || relative.startsWith('..')) return operation()
       return queueLogicalFileWrite(root, currentVaultGeneration, relative, operation)
     },
   })
   return fanoteVaultInstance
+}
+
+/**
+ * Vault path (`A/X.fanote`) of an archive on disk, also in a linked folder (folder-locations.cjs), or null when it is
+ * neither in the vault nor in a linked folder.
+ */
+function fanoteArchiveIdentity(root, archivePath) {
+  if (!root || typeof archivePath !== 'string') return null
+  const identity = folderLocations.identityPath(root, archivePath, folderLocationMap(root))
+  return identity && !identity.startsWith('..') ? identity : null
+}
+
+/** The archive file of a vault path on disk: in its linked folder when it lies in one, else in the vault. */
+async function fanoteArchiveAbsolute(root, archiveRelative, { allowMissing = false } = {}) {
+  const located = await folderLocations.resolveLocated({ vault: root, logical: archiveRelative, map: folderLocationMap(root), expected: 'file', allowMissing }).catch(() => null)
+  return located?.target ?? path.join(root, ...archiveRelative.split('/'))
 }
 
 /**
@@ -2360,7 +2408,7 @@ function fanoteVault() {
 async function fanoteLogicalChange(root, payload) {
   const mapList = async (list, removed) => Promise.all(list.map(async (relative) => {
     if (!fanoteLayout.isFanotePath(relative)) return relative
-    const absolute = path.join(root, ...relative.split('/'))
+    const absolute = await fanoteArchiveAbsolute(root, relative, { allowMissing: removed })
     const summary = removed ? fanoteStore.lastKnownSummary(absolute) : await fanoteStore.peekFanote(absolute).catch(() => null)
     if (!summary || summary.error || !summary.kind) return relative
     return fanoteLayout.logicalPathFor(relative, summary.kind, summary.legacyExtension) ?? relative
@@ -2380,8 +2428,8 @@ function noteFanoteWorkWrite(targetPath) {
   const owner = fanoteVaultInstance?.sessionForWorkPath(targetPath)
   if (!owner || !currentVaultPath) return
   const entry = path.relative(owner.session.entriesDir, targetPath).split(path.sep).join('/')
-  const archiveRelative = toRelativePosix(currentVaultPath, owner.session.archivePath)
-  if (archiveRelative.startsWith('..')) return
+  const archiveRelative = fanoteArchiveIdentity(currentVaultPath, owner.session.archivePath)
+  if (!archiveRelative) return
   const mapped = fanoteLayout.legacyPathsForArchive(archiveRelative, owner.session.manifest.kind, [entry], owner.session.manifest.legacyExtension)[0]
   if (!mapped?.legacyPath) return
   fanoteWorkWrites.add(mapped.legacyPath)
@@ -2419,7 +2467,7 @@ function fanoteFormatEnabled() {
 
 /** Logical path of a vault-relative archive path, or null (unknown kind, unreadable). */
 async function fanoteLogicalPathOf(root, archiveRelative) {
-  const summary = await fanoteStore.peekFanote(path.join(root, ...archiveRelative.split('/')))
+  const summary = await fanoteStore.peekFanote(await fanoteArchiveAbsolute(root, archiveRelative))
   if (summary.error || !summary.kind) return null
   return fanoteLayout.logicalPathFor(archiveRelative, summary.kind, summary.legacyExtension)
 }
@@ -2428,14 +2476,16 @@ async function fanoteLogicalPathOf(root, archiveRelative) {
 function fanoteArchiveWritten(event) {
   vaultSearchIndex?.markDirty()
   if (mainWindow && !mainWindow.isDestroyed() && event?.archivePath && currentVaultPath && event.root === currentVaultPath) {
-    mainWindow.webContents.send(IPC.fanoteArchiveWritten, { archivePath: toRelativePosix(currentVaultPath, event.archivePath) })
+    const archivePath = fanoteArchiveIdentity(currentVaultPath, event.archivePath)
+    if (archivePath) mainWindow.webContents.send(IPC.fanoteArchiveWritten, { archivePath })
   }
 }
 
 /** A working copy was replaced from disk (sync pulled a newer version): the renderer reloads the logical note. */
 async function fanoteArchiveReloaded(event) {
   if (!currentVaultPath || event?.root !== currentVaultPath || !mainWindow || mainWindow.isDestroyed()) return
-  const archiveRelative = toRelativePosix(currentVaultPath, event.archivePath)
+  const archiveRelative = fanoteArchiveIdentity(currentVaultPath, event.archivePath)
+  if (!archiveRelative) return
   const logical = await fanoteLogicalPathOf(currentVaultPath, archiveRelative).catch(() => null)
   if (!logical) return
   // The note and the files it stands for as a legacy note (its .famd companion): an open
@@ -2547,6 +2597,8 @@ function fanoteStemFromName(name) {
 function scheduleFanoteRecovery(root) {
   const timer = setTimeout(() => {
     if (currentVaultPath !== root) return
+    // Archives 2026.12.1-beta.5 wrote into the vault folder hidden behind a linked folder go where they belong.
+    void fanoteConverter?.repairLinkedLeftovers(root).catch((error) => console.warn('FaNotes: .fanote-Reparatur verknüpfter Ordner fehlgeschlagen:', error?.message ?? error))
     void fanoteVault().recover(root).then((results) => {
       const acted = results.filter((item) => item.action !== 'removed-clean')
       if (acted.length) console.warn('FaNotes: .fanote-Arbeitskopien wiederhergestellt:', JSON.stringify(acted.map((item) => ({ action: item.action, conflict: Boolean(item.conflictPath) }))))
@@ -2600,7 +2652,8 @@ async function requestFanotePreview(root, session, contentHash) {
     return new Uint8Array(await fsp.readFile(path.join(session.entriesDir, 'document.pdf')))
   }
   if (session.manifest.kind === 'story') return null
-  const archiveRelative = toRelativePosix(root, session.archivePath)
+  const archiveRelative = fanoteArchiveIdentity(root, session.archivePath)
+  if (!archiveRelative) return null
   const logicalPath = fanoteLayout.logicalPathFor(archiveRelative, session.manifest.kind, session.manifest.legacyExtension)
   if (!logicalPath) return null
   return askRendererForPreview({ path: logicalPath, kind: session.manifest.kind, contentHash })
@@ -2646,7 +2699,9 @@ function fanoteConversionHooks() {
         return fanotePdfEntriesUnmarked(text('side-pages.famd'), text('note.famd')) ? family.entries.get('document.pdf') ?? null : null
       }
       if (family.kind !== 'markdown' || typeof family.logicalPath !== 'string') return null
-      return askRendererForPreview({ path: family.logicalPath, kind: 'markdown', contentHash: '' })
+      // The text of the note being converted, not whatever the logical path reads now.
+      const markdown = text('note.md')
+      return askRendererForPreview({ path: family.logicalPath, kind: 'markdown', contentHash: '', ...(markdown !== null ? { markdown } : {}) })
     },
     isBusy: async (legacyPath) => {
       const at = recentNoteWrites.get(legacyPath)
@@ -2667,7 +2722,7 @@ function fanoteConversionHooks() {
 function fanoteSyncHooks() {
   const changed = async (relativePath) => {
     if (!fanoteVaultInstance || !currentVaultPath || typeof relativePath !== 'string') return
-    await fanoteVaultInstance.archiveChanged(currentVaultPath, path.join(currentVaultPath, ...relativePath.split('/')))
+    await fanoteVaultInstance.archiveChanged(currentVaultPath, await fanoteArchiveAbsolute(currentVaultPath, relativePath, { allowMissing: true }))
   }
   return {
     beforeScan: async (root) => { if (fanoteVaultInstance) await fanoteVaultInstance.packSettled(root) },
@@ -8370,7 +8425,7 @@ function registerIpcHandlers() {
   // format first pack and close every open working copy, so no session outlives its archive.
   const conversionHooks = fanoteConversionHooks()
   const { CONVERT_CHANNELS } = require('./fanote-convert.cjs')
-  registerFanoteConversionIpc({
+  fanoteConverter = registerFanoteConversionIpc({
     handle: (channel, listener) => handle(channel, async (...args) => {
       if (channel === CONVERT_CHANNELS.revert || channel === CONVERT_CHANNELS.exportLegacy) {
         await conversionHooks.releaseSessions(await assertCurrentVaultRoot())
@@ -8382,6 +8437,13 @@ function registerIpcHandlers() {
       isBusy: conversionHooks.isBusy,
       vaultRoot: () => assertCurrentVaultRoot(),
       isEnabled: () => fanoteFormatEnabled(),
+      // Notes in linked folders are converted where they live; without readable links nothing is converted.
+      folderLocations: (root) => {
+        if (folderLocations.isUnreadableStore(folderLocationStoreNow())) throw new Error('Die Ordnerzuordnungen konnten nicht gelesen werden. Die Umwandlung wartet.')
+        return folderLocationMap(root)
+      },
+      log: (message, detail) => console.warn(`FaNotes: ${message}`, detail ? JSON.stringify(detail) : ''),
+      onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
       appVersion: app.getVersion(),
       deviceName: os.hostname(),
       withNoteLock: (paths, operation) => paths.reduceRight((inner, relativePath) => () => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, relativePath, inner), operation)(),

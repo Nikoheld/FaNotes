@@ -1,6 +1,9 @@
 // The conversion in the real app (docs/FANOTE_FORMAT.md 11.3-11.5): a local vault with the flag on converts at start,
 // every note stays readable under its old path, an edit after the conversion is packed into the archive, and
 // "convert back" restores the old files (byte-identical where nothing was edited, with the edit where it was).
+// A linked folder ("Ordnerpfad") converts where it lives, never into the vault folder of that name, and archives
+// 2026.12.1-beta.5 wrote into that hidden vault folder are repaired at start (the only copy moves into the linked
+// folder, an older twin of a linked note is set aside into the backup) with one notice.
 // Electron under Xvfb, temp profile, synthetic vault. Needs `npx vite build` first.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -31,6 +34,27 @@ try {
   fs.writeFileSync(path.join(profile.vault, 'Mathe', 'Blatt.pdf'), makePdf(['[0 0 595 842]'], 'Blatt'))
   const hashes = Object.fromEntries([...Object.keys(legacy), 'Mathe/Blatt.pdf'].map((relative) => [relative, sha(path.join(profile.vault, ...relative.split('/')))]))
 
+  // The linked folder `Physik` and the beta.5 state of its hidden vault folder.
+  const external = path.join(profile.temporary, 'extern', 'Physik')
+  fs.mkdirSync(path.join(external, 'Unter'), { recursive: true })
+  fs.writeFileSync(path.join(external, 'Kraft.md'), '# Kraft\n\nF = m a\n')
+  fs.writeFileSync(path.join(external, 'Unter', 'Energie.md'), '# Energie\n\nE = mc2\n')
+  const linkedHashes = { 'Kraft.md': sha(path.join(external, 'Kraft.md')), 'Unter/Energie.md': sha(path.join(external, 'Unter', 'Energie.md')) }
+  const hiddenDir = path.join(profile.vault, 'Physik')
+  fs.mkdirSync(hiddenDir, { recursive: true })
+  fs.writeFileSync(path.join(hiddenDir, 'Versteckt.md'), '# Versteckt\n\nalte Kopie\n')
+  const mainStore = (await import('../electron/fanote-store.cjs')).default
+  const leftover = async (name, text) => {
+    const entries = new Map([['note.md', new TextEncoder().encode(text)], ['preview.pdf', mainStore.placeholderPreviewPdf()]])
+    const { bytes } = await mainStore.core.writeFanote({ kind: 'markdown', title: name, created: '2026-12-03T08:00:00.000Z', modified: '2026-12-03T08:00:00.000Z', generator: mainStore.generatorFor('2026.12.1-beta.5'), entries, preview: { source: mainStore.PLACEHOLDER_PREVIEW_SOURCE } })
+    fs.writeFileSync(path.join(hiddenDir, `${name}.fanote`), bytes)
+    return sha(path.join(hiddenDir, `${name}.fanote`))
+  }
+  const twinSha = await leftover('Kraft', '# Kraft\n\nALT\n')
+  const onlySha = await leftover('Allein', '# Allein\n\nnur hier\n')
+  fs.writeFileSync(path.join(profile.userData, 'folder-locations.json'), JSON.stringify({ version: 1, vaults: { [path.resolve(profile.vault)]: { Physik: [external] } } }))
+  profile.answerDialogs({ message: [0] })
+
   app = launch(profile)
   ;({ browser, page } = await connect(app))
   const archives = ['Mathe/Vektoren.fanote', 'Mathe/Skizze.fanote', 'Mathe/Blatt.fanote', 'Hausaufgaben.fanote', 'Deutsch/Roman.fanote']
@@ -39,6 +63,22 @@ try {
   ok('the old files are gone from the vault', !fs.existsSync(path.join(profile.vault, 'Mathe', 'Vektoren.md')) && !fs.existsSync(path.join(profile.vault, 'Deutsch', 'Roman.story')))
   ok('notes read under their old paths', (await page.evaluate(() => window.fanotes.readFile('Mathe/Vektoren.md'))).includes('Skalarprodukt'))
   ok('handwriting note reads', (await page.evaluate(() => window.fanotes.readFile('Mathe/Skizze.famd'))).includes('Parabel'))
+
+  // The linked folder converted in place; nothing new in the hidden vault folder.
+  const linkedConverted = await until(() => fs.existsSync(path.join(external, 'Kraft.fanote')) && fs.existsSync(path.join(external, 'Unter', 'Energie.fanote')), 'linked conversion', 30_000, 250).catch(() => false)
+  ok('notes in a linked folder are converted in the linked folder', linkedConverted, JSON.stringify(fs.readdirSync(external)))
+  ok('their legacy files are gone from the linked folder', !fs.existsSync(path.join(external, 'Kraft.md')) && !fs.existsSync(path.join(external, 'Unter', 'Energie.md')))
+  ok('the hidden vault folder holds no archive, and its leftover legacy copy is untouched',
+    fs.readdirSync(hiddenDir).join(',') === 'Versteckt.md', fs.readdirSync(hiddenDir).join(','))
+  ok('a linked note reads under its old path', (await page.evaluate(() => window.fanotes.readFile('Physik/Kraft.md'))).includes('F = m a'))
+  // The repair: the only copy moved into the linked folder, the older twin set aside (never deleted), one notice.
+  ok('a beta.5 archive with no twin moved into the linked folder', fs.existsSync(path.join(external, 'Allein.fanote')) && sha(path.join(external, 'Allein.fanote')) === onlySha)
+  const backupRoot = path.join(profile.vault, '.fanotes', 'legacy-backup')
+  const setAside = fs.readdirSync(backupRoot).map((id) => path.join(backupRoot, id, 'linked-leftovers', 'Physik', 'Kraft.fanote')).find((file) => fs.existsSync(file))
+  ok('an older twin of a linked note is set aside in the backup', Boolean(setAside) && sha(setAside) === twinSha)
+  ok('the linked note is the converted linked file, not the twin', (await page.evaluate(() => window.fanotes.readFile('Physik/Kraft.md'))).includes('F = m a'))
+  const notices = (() => { try { return fs.readFileSync(`${profile.dialogs}.messages`, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] } })()
+  ok('one notice tells what was moved and set aside', notices.filter((item) => /verknüpften Ordner/u.test(item.message ?? '')).length === 1 && notices.some((item) => /Allein\.fanote/u.test(item.detail ?? '') && /Kraft\.fanote/u.test(item.detail ?? '')), JSON.stringify(notices))
   ok('homework reads', (await page.evaluate(() => window.fanotes.readFile('Hausaufgaben.md'))).includes('Vokabeln'))
   ok('story reads', (await page.evaluate(() => window.fanotes.storyRead('Deutsch/Roman.story/story.json')))?.includes('Roman'))
   ok('PDF document reads', (await page.evaluate(async () => (await window.fanotes.readAssetBytes('Mathe/Blatt.pdf'))?.byteLength ?? 0)) > 100)
@@ -61,6 +101,9 @@ try {
   for (const relative of Object.keys(hashes).filter((item) => item !== 'Mathe/Vektoren.md')) {
     ok(`${relative} comes back byte-identical`, fs.existsSync(back(relative)) && sha(back(relative)) === hashes[relative])
   }
+  ok('linked notes come back in the linked folder, byte-identical', Object.entries(linkedHashes).every(([relative, hash]) => fs.existsSync(path.join(external, ...relative.split('/'))) && sha(path.join(external, ...relative.split('/'))) === hash))
+  ok('the archives in the linked folder are gone after convert back', !fs.existsSync(path.join(external, 'Kraft.fanote')) && !fs.existsSync(path.join(external, 'Unter', 'Energie.fanote')))
+  ok('nothing was converted back into the hidden vault folder', fs.readdirSync(hiddenDir).join(',') === 'Versteckt.md', fs.readdirSync(hiddenDir).join(','))
   ok('the app still reads the reverted note', (await page.evaluate(() => window.fanotes.readFile('Mathe/Vektoren.md'))).includes('Kreuzprodukt'))
   await quit(app, page)
   ok('no archive came back after quit (no working copy outlived its archive)', archives.every((relative) => !fs.existsSync(back(relative))))

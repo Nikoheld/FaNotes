@@ -23,8 +23,8 @@ const titleOf = (path: string) => (path.split('/').pop() ?? path).replace(/\.(?:
 const windowInBackground = () => typeof document !== 'undefined' && (document.hidden || !document.hasFocus())
 
 /** A text note's PDF from its Markdown alone (the same export the dialog uses with default options). */
-export const renderTextNotePreview = async (path: string): Promise<Uint8Array | null> => {
-  const markdown = await window.fanotes.readFile(path)
+export const renderTextNotePreview = async (path: string, text?: string): Promise<Uint8Array | null> => {
+  const markdown = typeof text === 'string' ? text : await window.fanotes.readFile(path)
   if (INK_OR_PICTURE.test(markdown)) return null
   const { exportTextNote, createVaultImageResolver } = await import('./noteExport')
   const { DEFAULT_NOTE_EXPORT_OPTIONS } = await import('./noteExport/types')
@@ -38,8 +38,10 @@ export const renderTextNotePreview = async (path: string): Promise<Uint8Array | 
 
 export const renderFanotePreview = async (request: FanotePreviewRequest, deps: FanotePreviewDeps): Promise<Uint8Array | null> => {
   if (request.kind === 'markdown') {
-    const headless = await renderTextNotePreview(request.path)
+    const headless = await renderTextNotePreview(request.path, request.markdown)
     if (headless) return headless
+    // A note being converted renders from its own text only: the open sheet may show another file.
+    if (typeof request.markdown === 'string') return null
   }
   if (request.kind === 'story') return null
   if (deps.activePath() !== request.path || !windowInBackground()) return null
