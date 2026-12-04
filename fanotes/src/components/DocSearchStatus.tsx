@@ -67,6 +67,7 @@ const reasonText = (reason = '') => {
     'no-letters': ['keine Schrift erkannt', 'no text recognised'],
     'worksheet-missing': ['Arbeitsblatt fehlt', 'worksheet missing'],
     'pdf-worksheet-typed-text-only': ['PDF-Arbeitsblatt: nur getippte Felder', 'PDF worksheet: typed fields only'],
+    'pdf-worksheet-no-text-layer': ['PDF-Seiten ohne Text (Scan)', 'PDF pages without text (scan)'],
   }
   const entry = known[reason]
   if (entry) return L(entry[0], entry[1])
