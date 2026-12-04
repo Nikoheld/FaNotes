@@ -388,6 +388,15 @@ function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, 
       const root = await currentRoot(expectedVaultId)
       return (await linkedFolderState(folderLocations(root))).offline
     },
+    /** Size and modification time as `scan` reports them, or null when the file is gone (chunked uploads check it). */
+    async stat(relativePath, expectedVaultId) {
+      const root = await currentRoot(expectedVaultId)
+      const { target, exists } = await locate(root, relativePath, { allowMissing: true })
+      if (!exists) return null
+      const info = await fsp.lstat(target).catch((error) => (error?.code === 'ENOENT' ? null : Promise.reject(error)))
+      if (!info || !info.isFile()) return null
+      return { size: info.size, mtimeMs: Math.round(info.mtimeMs) }
+    },
     async read(relativePath, expectedVaultId) {
       const root = await currentRoot(expectedVaultId)
       const { target } = await locate(root, relativePath)
@@ -511,6 +520,7 @@ const SYNC_CHANNELS = Object.freeze({
   write: 'fanotes:sync-write',
   remove: 'fanotes:sync-remove',
   unavailable: 'fanotes:sync-unavailable',
+  stat: 'fanotes:sync-stat',
   readState: 'fanotes:sync-read-state',
   writeState: 'fanotes:sync-write-state',
   readSecrets: 'fanotes:sync-read-secrets',
@@ -524,6 +534,7 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.write, (_event, relativePath, bytes, mtimeMs, expectedVaultId) => host.write(relativePath, coerceSyncBytes(bytes), mtimeMs, expectedVaultId))
   handle(SYNC_CHANNELS.remove, (_event, relativePath, expectedVaultId) => host.remove(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.unavailable, (_event, expectedVaultId) => host.unavailable(expectedVaultId))
+  handle(SYNC_CHANNELS.stat, (_event, relativePath, expectedVaultId) => host.stat(relativePath, expectedVaultId))
   handle(SYNC_CHANNELS.readState, (_event, vaultId) => host.readState(vaultId))
   handle(SYNC_CHANNELS.writeState, (_event, vaultId, json) => host.writeState(vaultId, json))
   handle(SYNC_CHANNELS.readSecrets, (_event, slot) => host.readSecrets(slot))

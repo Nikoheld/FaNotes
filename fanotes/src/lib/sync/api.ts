@@ -60,8 +60,15 @@ export type SyncAccountInfo = {
   devices: SyncDevice[]
 }
 
-/** Why a 409 happened: the base is not the current revision, or the server refused an empty or collapsed body. */
-export type SyncRejectReason = 'stale' | 'guard'
+/**
+ * Why a 409 (or 400) happened: the base is not the current revision, or the server refused an empty or collapsed body.
+ * Chunked uploads add `offset` (a chunk at the wrong place), `incomplete` (complete before every byte arrived) and
+ * `chunk-hash` (a chunk arrived damaged).
+ */
+export type SyncRejectReason = 'stale' | 'guard' | 'offset' | 'incomplete' | 'chunk-hash'
+
+/** A chunked upload as the server reports it. */
+export type SyncUploadStatus = { uploadId: string; fileId: string; offset: number; size: number; chunkBytes?: number; maxChunkBytes?: number; expiresAt?: string }
 
 /** The upload limits of the server (`GET /limits`, docs/FANOTE_FORMAT.md 8.6). All sizes count ciphertext bytes. */
 export type SyncUploadLimits = {
@@ -150,6 +157,10 @@ export class SyncApiError extends Error {
   get tooLarge() { return this.status === 413 }
   /** The answer did not come from the sync server itself (no JSON body), for example a proxy's error page. */
   proxied = false
+  /** Chunked uploads: the server's offset in a 409 `offset` / `incomplete` answer. */
+  offset: number | null = null
+  /** 404: the upload (or file) is unknown, expired, or belongs to another device. */
+  get notFound() { return this.status === 404 }
 }
 
 /** The web build talks to its own origin (nginx proxies /api/v1/sync); the desktop renderer talks to the public host. */
@@ -166,13 +177,15 @@ const parseError = async (response: Response): Promise<SyncApiError> => {
   let retryAfterMs: number | null = null
   let parsedBody: Record<string, unknown> | null = null
   let proxied = false
+  let offset: number | null = null
   try {
-    const body = await response.json() as { error?: unknown; entry?: SyncRemoteEntry; reason?: unknown; retryAfter?: unknown }
+    const body = await response.json() as { error?: unknown; entry?: SyncRemoteEntry; reason?: unknown; retryAfter?: unknown; offset?: unknown }
     parsedBody = body as Record<string, unknown>
     if (typeof body.error === 'string') message = body.error
     if (typeof body.retryAfter === 'number' && Number.isFinite(body.retryAfter) && body.retryAfter > 0) retryAfterMs = body.retryAfter * 1000
     if (body.entry && typeof body.entry === 'object') entry = body.entry
-    if (body.reason === 'guard' || body.reason === 'stale') reason = body.reason
+    if (body.reason === 'guard' || body.reason === 'stale' || body.reason === 'offset' || body.reason === 'incomplete' || body.reason === 'chunk-hash') reason = body.reason
+    if (typeof body.offset === 'number' && Number.isInteger(body.offset) && body.offset >= 0) offset = body.offset
   } catch {
     proxied = true
     if (response.status === 413) message = 'Zu groß für die Verbindung zum Sync-Server.'
@@ -180,6 +193,7 @@ const parseError = async (response: Response): Promise<SyncApiError> => {
   const failure = new SyncApiError(response.status, message, entry, reason, retryAfterMs)
   failure.body = parsedBody
   failure.proxied = proxied
+  failure.offset = offset
   return failure
 }
 
@@ -481,6 +495,74 @@ export class SyncApi {
       transferBytes: blob.byteLength,
     })
     return result.revision
+  }
+
+  private uploadHeaders(baseRevision: number, meta: string, sha256: string, flags?: { blank?: boolean; clear?: boolean }) {
+    const headers: Record<string, string> = {
+      'If-Match': String(baseRevision),
+      'X-FaNotes-Meta': meta,
+      'X-FaNotes-Sha256': sha256,
+      'X-FaNotes-Blank': flags?.blank ? '1' : '0',
+    }
+    if (flags?.clear) headers['X-FaNotes-Clear'] = '1'
+    return headers
+  }
+
+  /** Chunked upload, step 1: reserves `size` ciphertext bytes; base revision and flags are fixed here. */
+  async createUpload(session: SyncSession, fileId: string, baseRevision: number, meta: string, sha256: string, size: number, flags?: { blank?: boolean; clear?: boolean }): Promise<SyncUploadStatus> {
+    return this.json<SyncUploadStatus>(`/files/${fileId}/uploads`, {
+      method: 'POST',
+      session,
+      headers: { ...this.uploadHeaders(baseRevision, meta, sha256, flags), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ size }),
+    })
+  }
+
+  /** Where the server stands with an upload (resume after a restart or a lost answer). 404: start over. */
+  async uploadStatus(session: SyncSession, fileId: string, uploadId: string): Promise<SyncUploadStatus> {
+    return this.json<SyncUploadStatus>(`/files/${fileId}/uploads/${uploadId}`, { session, retry: true })
+  }
+
+  /** One chunk at `offset`. Returns the server's new offset. A re-send of stored bytes answers 200 again. */
+  async sendChunk(session: SyncSession, fileId: string, uploadId: string, offset: number, chunk: Uint8Array, chunkSha256: string): Promise<number> {
+    return this.exchange(`/files/${fileId}/uploads/${uploadId}`, {
+      method: 'PATCH',
+      session,
+      headers: {
+        'Upload-Offset': String(offset),
+        'Content-Type': 'application/offset+octet-stream',
+        'Content-Length': String(chunk.byteLength),
+        'X-FaNotes-Chunk-Sha256': chunkSha256,
+      },
+      body: chunk as BodyInit,
+      transferBytes: chunk.byteLength,
+      retry: false,
+    }, async (response) => {
+      const header = Number(response.headers.get('Upload-Offset'))
+      const body = await response.json().catch(() => null) as { offset?: unknown } | null
+      const offsetValue = typeof body?.offset === 'number' ? body.offset : header
+      if (!Number.isInteger(offsetValue) || offsetValue < 0) throw new SyncApiError(response.status, 'Der Sync-Server meldete keinen Stand des Uploads.')
+      return offsetValue
+    })
+  }
+
+  /** Chunked upload, last step. Judged like a PUT: 409 stale/guard as there; 409 incomplete carries the offset. */
+  async completeUpload(session: SyncSession, fileId: string, uploadId: string, baseRevision: number, meta: string, sha256: string, flags?: { blank?: boolean; clear?: boolean }): Promise<number> {
+    const result = await this.json<{ revision: number }>(`/files/${fileId}/uploads/${uploadId}/complete`, {
+      method: 'POST',
+      session,
+      headers: this.uploadHeaders(baseRevision, meta, sha256, flags),
+    })
+    return result.revision
+  }
+
+  /** Drops an upload. The live note is untouched; an unknown upload (404) is fine. */
+  async abortUpload(session: SyncSession, fileId: string, uploadId: string): Promise<void> {
+    try {
+      await this.json<void>(`/files/${fileId}/uploads/${uploadId}`, { method: 'DELETE', session })
+    } catch (error) {
+      if (!(error instanceof SyncApiError && error.notFound)) throw error
+    }
   }
 
   async remove(session: SyncSession, fileId: string, baseRevision: number): Promise<number> {

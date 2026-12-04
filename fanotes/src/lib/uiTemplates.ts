@@ -146,6 +146,8 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['Der Block enthält Daten, die FaNotes nicht vollständig übernehmen würde: {p1}. Bearbeite den Text direkt.', 'The block contains data FaNotes would not fully keep: {p1}. Edit the text directly.'],
   ['Der Sync-Server antwortete mit {p1}.', 'The sync server responded with {p1}.'],
   ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht).', 'Sync finished ({n1} uploaded, {n2} deleted).'],
+  ['„{p1}“ wird schon hochgeladen.', '“{p1}” is already being uploaded.'],
+  ['Der Upload von „{p1}“ kam nicht voran.', 'The upload of “{p1}” made no progress.'],
   ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht, {n3} Konflikt(e)).', 'Sync finished ({n1} uploaded, {n2} deleted, {n3} conflict(s)).'],
   ['Konflikt bei „{p1}“: die lokale Fassung liegt jetzt unter „{p2}“.', 'Conflict in “{p1}”: the local version is now saved as “{p2}”.'],
   ['Konflikt bei „{p1}“: die neuere Fassung dieses Geräts bleibt, die andere liegt unter „{p2}“.', 'Conflict in “{p1}”: the newer version on this device stays, the other one is saved as “{p2}”.'],

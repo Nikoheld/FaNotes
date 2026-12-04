@@ -12,7 +12,7 @@
 // push stream; this manager hands it the share key, the session and the "live"
 // events, and keeps the file sync out of the way of a note that is being edited live.
 import type { SyncHostApi, SyncScanEntry } from '../../types'
-import { SyncApi, SyncApiError, type SharePermission, type ShareStatus, type SyncSession, type UserShareIncoming, type UserShareOutgoing } from './api'
+import { DEFAULT_UPLOAD_LIMITS, SyncApi, SyncApiError, type SharePermission, type ShareStatus, type SyncSession, type SyncUploadLimits, type UserShareIncoming, type UserShareOutgoing } from './api'
 import {
   decryptBytes, decryptMeta, decryptShareTitle, deriveShareKeys, encryptBytes, encryptMeta, encryptShareTitle, fileIdFor, keyFingerprint, newShareKey, randomBytes, sha256Hex, toHex, unwrapRoomKey, unwrapShareKey, wrapRoomKey, wrapShareKey,
   type ShareTitle, type SyncKeys,
@@ -72,7 +72,24 @@ const LOCAL_DEBOUNCE_MS = 1_500
 const SAFETY_REFRESH_MS = 90_000
 const RECONNECT_MIN_MS = 1_000
 const RECONNECT_MAX_MS = 30_000
-const MAX_FILE_BYTES = 50 * 1024 * 1024
+/** The per-file share limit when the server does not say (older servers): 50 MiB. */
+const DEFAULT_SHARE_MAX_FILE_BYTES = 50 * 1024 * 1024
+/** Encryption adds a nonce and a tag; the server's limits count the ciphertext. */
+const ENCRYPTION_OVERHEAD_BYTES = 28
+
+/**
+ * The largest plaintext a share upload may carry: the server's share limit, and at most one request, because share
+ * uploads have no chunked form and the proxy in front of the server refuses larger bodies (FANOTE-CHUNKED-UPLOAD).
+ */
+export const shareFileLimit = (limits: SyncUploadLimits) => Math.min(limits.shareMaxFileBytes ?? DEFAULT_SHARE_MAX_FILE_BYTES, limits.maxSingleRequestBytes) - ENCRYPTION_OVERHEAD_BYTES
+
+/** The message for files a share cannot carry. They stay on this device. */
+export const shareTooLargeMessage = (names: string[], limitBytes: number) => {
+  const megabytes = Math.floor(limitBytes / 1024 / 1024)
+  return names.length === 1
+    ? `„${names[0]}“ ist zu groß zum Teilen (höchstens ${megabytes} MB pro Datei). Die Datei bleibt auf diesem Gerät.`
+    : `${names.length} Dateien sind zu groß zum Teilen (höchstens ${megabytes} MB pro Datei). Sie bleiben auf diesem Gerät.`
+}
 
 const emptyState = (): UserSharesState => ({ ready: false, live: false, shares: [], blocked: [], pending: [], error: null })
 
@@ -134,6 +151,18 @@ export class UserShareManager {
   private readonly liveWaiters = new Map<string, Set<() => void>>()
 
   constructor(private readonly engine: SyncEngine, private readonly api: SyncApi = new SyncApi()) {}
+
+  /** Files a share cannot carry, by share id: shown as the share's problem instead of a proxy's error page. */
+  private oversized = new Map<string, string>()
+  private limitsCache: { limits: SyncUploadLimits; until: number } | null = null
+
+  private async uploadLimits() {
+    const now = Date.now()
+    if (this.limitsCache && now < this.limitsCache.until) return this.limitsCache.limits
+    const limits = await this.api.uploadLimits().catch(() => null)
+    this.limitsCache = { limits: limits ?? DEFAULT_UPLOAD_LIMITS, until: now + (limits ? 60 * 60_000 : 5 * 60_000) }
+    return this.limitsCache.limits
+  }
 
   // ── External store ──────────────────────────────────────────────────────
 
@@ -521,7 +550,7 @@ export class UserShareManager {
     return entry.view.kind === 'folder' ? { dir: source, family: null } : { dir: dirname(source), family: noteFamily(source) }
   }
 
-  private listLocal(entry: Opened, scan: SyncScanEntry[]): Map<string, SyncScanEntry> {
+  private listLocal(entry: Opened, scan: SyncScanEntry[], maxBytes: number, oversized: string[]): Map<string, SyncScanEntry> {
     const root = this.rootFor(entry)
     const found = new Map<string, SyncScanEntry>()
     if (!root) return found
@@ -530,8 +559,12 @@ export class UserShareManager {
       if (prefix && !file.path.startsWith(prefix)) continue
       if (root.family && !root.family.has(file.path)) continue
       const rel = file.path.slice(prefix.length)
-      if (!relIsSafe(rel) || file.size > MAX_FILE_BYTES) continue
+      if (!relIsSafe(rel)) continue
       if (root.family && rel.includes('/')) continue
+      if (file.size > maxBytes) {
+        oversized.push(rel)
+        continue
+      }
       found.set(rel, file)
     }
     return found
@@ -556,7 +589,8 @@ export class UserShareManager {
       }
       await this.save()
       if (written.length || removed.length) this.hooks.onApplied?.({ written, removed })
-      if (entry.view.problem) this.patchView(id, { problem: null })
+      const oversized = this.oversized.get(id) ?? null
+      if (entry.view.problem !== oversized) this.patchView(id, { problem: oversized })
     } catch (error) {
       if (error instanceof SyncApiError && (error.status === 404 || error.status === 403)) {
         // Revoked or no longer allowed: the next listing settles it.
@@ -666,7 +700,9 @@ export class UserShareManager {
     const host = this.host!
     const local = this.localFor(entry.view.id)
     const scan = await host.scan()
-    const files = this.listLocal(entry, scan)
+    const maxBytes = shareFileLimit(await this.uploadLimits())
+    const oversized: string[] = []
+    const files = this.listLocal(entry, scan, maxBytes, oversized)
     let conflicted = false
     for (const [rel, file] of files) {
       const fileId = await fileIdFor(entry.keys, rel)
@@ -692,9 +728,16 @@ export class UserShareManager {
           conflicted = true
           continue
         }
+        if (error instanceof SyncApiError && error.tooLarge) {
+          // Refused as too large (by the server, or the proxy's HTML page): reported, and the other files go on.
+          oversized.push(rel)
+          continue
+        }
         throw error
       }
     }
+    if (oversized.length) this.oversized.set(entry.view.id, shareTooLargeMessage(oversized, maxBytes))
+    else this.oversized.delete(entry.view.id)
     // A file that was synced and is now gone locally becomes a delete. If the whole folder vanished (moved, or a drive
     // that is not mounted), nothing is deleted: that is not an intent to remove the shared content.
     const known = Object.entries(local.files)
