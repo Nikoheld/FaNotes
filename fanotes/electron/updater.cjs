@@ -2337,8 +2337,9 @@ function createUpdateManager({
       : null
     if (packagedIconPath) {
       try {
-        const iconInfo = await fsp.lstat(packagedIconPath)
-        if (iconInfo.isFile() && !iconInfo.isSymbolicLink() && iconInfo.size > 0 && iconInfo.size <= 4 * 1024 * 1024) {
+        // stat: in an AppImage fanotes.png is a symlink into usr/share/icons, so lstat made this copy always skip.
+        const iconInfo = await fsp.stat(packagedIconPath)
+        if (iconInfo.isFile() && iconInfo.size > 0 && iconInfo.size <= 4 * 1024 * 1024) {
           await fsp.mkdir(iconsDirectory, { recursive: true, mode: 0o700 })
           const destinationInfo = await fsp.lstat(installedIconPath).catch((error) => {
             if (error?.code === 'ENOENT') return null

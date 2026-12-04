@@ -77,6 +77,7 @@ const { publishNewFile } = require('./exclusive-publish.cjs')
 const { openWithRetry, renameWithRetry, retryWhileBusy } = require('./fs-retry.cjs')
 const { exceedsWindowsPathBudget, isWindowsShortAlias, isWindowsUnsafePath, safeEntryName, samePhysicalPath } = require('./entry-names.cjs')
 const { registerLinuxUrlHandler, shareIdFromArgv } = require('./protocol-handler.cjs')
+const { refreshLinuxLauncherIcon, refreshWindowsLauncherIcons } = require('./launcher-icons.cjs')
 const { defaultPenOnlyForPlatform } = require('./ink-defaults.cjs')
 const officeConvert = require('./office-convert.cjs')
 const officeEngines = require('./office-engines.cjs')
@@ -9161,6 +9162,23 @@ if (!app.requestSingleInstanceLock()) {
       // An AppImage has no installed .desktop file: Electron's call would point xdg at a missing entry on every start.
       if (!appImageLinux) {
         try { app.setAsDefaultProtocolClient('fanotes') } catch { /* the installed package registers the protocol on release */ }
+      }
+      // The launcher icon follows the running version (the updater writes the launcher from the previous version).
+      if (appImageLinux) {
+        setTimeout(() => {
+          void refreshLinuxLauncherIcon({ home: os.homedir(), dataHome: process.env.XDG_DATA_HOME, packagedIconPath: path.resolve(process.resourcesPath, '..', 'fanotes.png') })
+        }, 8_000).unref?.()
+      }
+      if (process.platform === 'win32') {
+        setTimeout(() => {
+          void refreshWindowsLauncherIcons({
+            exePath: process.execPath,
+            version: app.getVersion(),
+            stateFile: path.join(app.getPath('userData'), 'launcher-icon-version.json'),
+            desktopPath: app.getPath('desktop'),
+            shell,
+          })
+        }, 8_000).unref?.()
       }
       // Register a hidden URL handler for the AppImage instead.
       if (appImageLinux) {

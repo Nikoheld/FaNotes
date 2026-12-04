@@ -45,4 +45,7 @@
   WriteRegStr HKCU "Software\Classes\FaNotes.Note\shell\inhalt" "" "Inhalt anzeigen"
   WriteRegStr HKCU "Software\Classes\FaNotes.Note\shell\inhalt\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --show-contents "%1"'
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+  ; An update replaces FaNotes.exe at the same path, so Explorer keeps the old logo from its icon cache: rebuild it.
+  nsExec::Exec '"$SYSDIR\ie4uinit.exe" -show'
+  Pop $0
 !macroend
