@@ -36,6 +36,8 @@ const val FANOTE_LEGACY_BACKUP_DIR = ".fanotes/legacy-backup"
 /** Notes per journal write (11.3 step 3) and per sync batch (step 6). */
 const val MIGRATION_JOURNAL_EVERY = 20
 const val MIGRATION_SYNC_EVERY = 50
+/** Passes after the first that try notes again which were open in an editor (desktop parity: BUSY_RETRIES). */
+const val MIGRATION_BUSY_RETRIES = 3
 
 enum class MigrationItemState { PLANNED, WRITTEN, VERIFIED, REMOVED, FAILED, REVERTED }
 
@@ -125,6 +127,7 @@ interface FanoteLease {
 
 data class MigrationReport(
     val converted: Int,
+    /** Notes left for a later run because they were open in an editor the whole time. */
     val skipped: Int,
     val failed: List<Pair<String, String>>,
     val finished: Boolean,
@@ -176,6 +179,13 @@ class FanoteMigration(
     private val hooks: MigrationSyncHooks = object : MigrationSyncHooks {},
     /** Folders (vault paths) never converted, such as the roots of shares (lead decision: shares stay legacy in v1). */
     private val excludedRoots: () -> Collection<String> = { emptyList() },
+    /**
+     * Vault paths open in an editor right now. Such a note is left alone and tried again after [busyWaitMs] (up to
+     * [MIGRATION_BUSY_RETRIES] times, then the next run): converted under the editor, its next save would find its
+     * files gone and become a conflict copy.
+     */
+    private val inUse: (String) -> Boolean = { false },
+    private val busyWaitMs: Long = 10_000,
     /** Test seam: called after each item state change; throwing simulates a kill at that point. */
     internal var checkpoint: (MigrationItem) -> Unit = {},
 ) {
@@ -296,38 +306,49 @@ class FanoteMigration(
         var journal = prepare()
         if (journal.items.isEmpty()) return MigrationReport(0, 0, emptyList(), finished = true, aliases = emptyMap())
         val items = journal.items.toMutableList()
-        val failed = ArrayList<Pair<String, String>>()
         var sinceJournal = 0
         var sinceSync = 0
         var stopped = false
-        for (index in items.indices) {
-            if (!shouldContinue()) { stopped = true; break }
-            var item = items[index]
-            if (item.state == MigrationItemState.REMOVED || item.state == MigrationItemState.FAILED) continue
-            try {
-                item = convertItem(journal.id, item) { next -> items[index] = next; checkpoint(next) }
-            } catch (error: MigrationKilled) {
-                throw error
-            } catch (error: Exception) {
-                item = item.copy(state = MigrationItemState.FAILED, error = error.message?.take(300))
-                failed.add(item.main to (error.message ?: error.javaClass.simpleName))
+        var pending: List<Int> = items.indices.toList()
+        var open = emptyList<Int>()
+        var pass = 0
+        while (true) {
+            val skipped = ArrayList<Int>()
+            for (index in pending) {
+                if (!shouldContinue()) { stopped = true; break }
+                var item = items[index]
+                if (item.state == MigrationItemState.REMOVED || item.state == MigrationItemState.FAILED) continue
+                if (inUse(item.main) || item.legacy.keys.any(inUse)) { skipped.add(index); continue }
+                try {
+                    item = convertItem(journal.id, item) { next -> items[index] = next; checkpoint(next) }
+                } catch (error: MigrationKilled) {
+                    throw error
+                } catch (error: Exception) {
+                    item = item.copy(state = MigrationItemState.FAILED, error = error.message?.take(300))
+                }
+                items[index] = item
+                sinceJournal += 1
+                sinceSync += 1
+                if (sinceJournal >= MIGRATION_JOURNAL_EVERY) {
+                    journal = journal.copy(items = items.toList())
+                    writeJournal(journal)
+                    sinceJournal = 0
+                }
+                if (sinceSync >= MIGRATION_SYNC_EVERY) {
+                    sinceSync = 0
+                    journal = journal.copy(items = items.toList())
+                    writeJournal(journal)
+                    afterBatch()
+                    val doneSoFar = items.count { it.state == MigrationItemState.REMOVED || it.state == MigrationItemState.FAILED }
+                    if (lease != null && !lease.renew(doneSoFar, items.size)) { stopped = true; break }
+                }
             }
-            items[index] = item
-            sinceJournal += 1
-            sinceSync += 1
-            if (sinceJournal >= MIGRATION_JOURNAL_EVERY) {
-                journal = journal.copy(items = items.toList())
-                writeJournal(journal)
-                sinceJournal = 0
-            }
-            if (sinceSync >= MIGRATION_SYNC_EVERY) {
-                sinceSync = 0
-                journal = journal.copy(items = items.toList())
-                writeJournal(journal)
-                afterBatch()
-                val doneSoFar = items.count { it.state == MigrationItemState.REMOVED || it.state == MigrationItemState.FAILED }
-                if (lease != null && !lease.renew(doneSoFar, items.size)) { stopped = true; break }
-            }
+            open = skipped
+            if (stopped || open.isEmpty() || pass >= MIGRATION_BUSY_RETRIES) break
+            pass += 1
+            // Open notes get a few more chances (the editor may be closed meanwhile); the lease is kept on its own clock.
+            if (!pauseWhile(busyWaitMs, shouldContinue)) { stopped = true; break }
+            pending = open
         }
         val done = !stopped && items.all { it.state == MigrationItemState.REMOVED || it.state == MigrationItemState.FAILED }
         val aliases = items.filter { it.state == MigrationItemState.REMOVED && it.target != it.main.substringBeforeLast('.') + FANOTE_EXTENSION }
@@ -340,11 +361,22 @@ class FanoteMigration(
         writeJournal(journal)
         return MigrationReport(
             converted = items.count { it.state == MigrationItemState.REMOVED },
-            skipped = 0,
+            skipped = open.size,
             failed = items.filter { it.state == MigrationItemState.FAILED }.map { it.main to (it.error ?: "") },
             finished = done,
             aliases = aliases,
         )
+    }
+
+    /** Waits [ms] in short steps; false when [shouldContinue] says stop meanwhile. */
+    private fun pauseWhile(ms: Long, shouldContinue: () -> Boolean): Boolean {
+        val end = System.nanoTime() + ms * 1_000_000
+        while (true) {
+            if (!shouldContinue()) return false
+            val left = (end - System.nanoTime()) / 1_000_000
+            if (left <= 0) return true
+            Thread.sleep(minOf(left, 250L))
+        }
     }
 
     /** Moves one note through planned -> written -> verified -> removed; each step is safe to repeat. */

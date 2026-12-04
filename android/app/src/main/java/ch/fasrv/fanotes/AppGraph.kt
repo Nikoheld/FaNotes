@@ -14,6 +14,7 @@ import ch.fasrv.fanotes.vault.DirectoryVault
 import ch.fasrv.fanotes.vault.NoteStore
 import ch.fasrv.fanotes.vault.VaultIo
 import kotlinx.coroutines.CoroutineScope
+import ch.fasrv.fanotes.sync.retrySoon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -60,7 +61,8 @@ open class FaNotesApplication : Application() {
                 delay(15_000)
                 while (true) {
                     graph.runFanoteRollout()
-                    delay(60L * 60_000L)
+                    // Notes left open in an editor are tried again in a few minutes, not at the next hourly round.
+                    delay(if (graph.fanoteRolloutStatus.value.retrySoon()) 5L * 60_000L else 60L * 60_000L)
                 }
             }
             while (true) {
@@ -233,6 +235,12 @@ class AppGraph(context: Context) {
         private set
     /** Paths the sync leaves alone, per owner; owners never clear each other's (see BusyPaths). */
     val busy = ch.fasrv.fanotes.sync.BusyPaths()
+
+    /**
+     * Notes shown in an editor right now (per screen), saved or not. The `.fanote` conversion leaves them alone: a
+     * note converted under its editor would turn the next stroke's save into a conflict copy.
+     */
+    val openNotes = ch.fasrv.fanotes.sync.BusyPaths()
     /** Edits the vault refused (a note past what a note file holds), kept in app storage (see NoteRecovery). */
     val noteRecovery = ch.fasrv.fanotes.vault.NoteRecovery(File(context.filesDir, "note-recovery"))
     /** Stories open in the writing mode: sync waits for their files as the gate says (OpenStoryGate). */
@@ -371,6 +379,7 @@ class AppGraph(context: Context) {
                         lease = lease,
                         // The sync learns every file the conversion removes or writes back (FANOTE-REVIEW-1 blocker 1).
                         hooks = ch.fasrv.fanotes.sync.syncHooksFor(engine),
+                        inUse = { path -> path in openNotes || path in busy },
                     )
                 },
                 syncCycle = {

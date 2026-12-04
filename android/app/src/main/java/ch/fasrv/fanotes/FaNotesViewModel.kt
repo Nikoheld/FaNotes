@@ -222,6 +222,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         synchronized(graph.remoteListeners) { graph.remoteListeners -= remoteListener }
+        graph.openNotes.clear(openNotesOwner)
         pauseAccountStats()
         // A PDF note's page store owns a render thread and a file descriptor.
         releaseBackdrop(backdrop.value)
@@ -4147,6 +4148,21 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
     val customCss = MutableStateFlow(graph.readCustomCss())
     val splitPath = MutableStateFlow<String?>(null)
+
+    /** This screen's entry in [AppGraph.openNotes]: the notes in its editor and split view (the conversion skips them). */
+    private val openNotesOwner = "screen:" + java.util.UUID.randomUUID()
+
+    init {
+        viewModelScope.launch {
+            combine(open, splitPath) { note, split -> editorFiles(note?.path) + editorFiles(split) }
+                .distinctUntilChanged()
+                .collect { graph.openNotes.set(openNotesOwner, it) }
+        }
+    }
+
+    private fun editorFiles(path: String?): Set<String> =
+        if (path == null) emptySet() else setOf(path, companionPath(path, ".famd"), companionPath(path, ".md"))
+
     val unsaved = MutableStateFlow(false)
     val savePhase = MutableStateFlow("saved")
     val splitUnsaved = MutableStateFlow(false)

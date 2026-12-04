@@ -280,4 +280,36 @@ class FanoteTabletTest {
         assertTrue(intake.contains("application/vnd.fasrv.fanote+zip"))
         assertTrue(intake.contains(".*\\\\.fanote"))
     }
+
+    /**
+     * Beta.5 check: the conversion (on by default) runs while the editor is in use. The note shown in the editor is
+     * left alone, so the next save goes to its own file (no conflict copy); everything else converts, and the note
+     * converts once another one is opened.
+     */
+    @Test
+    fun aNoteOpenInTheEditorIsNotConvertedUnderIt() {
+        flag(true)
+        put("Bio/Zelle.md", "# Zelle\n\nalt\n".toByteArray())
+        put("Bio/Andere.md", "# Andere\n".toByteArray())
+        val model = started()
+        model.openPath("Bio/Zelle.md")
+        settle("open") { model.open.value?.path == "Bio/Zelle.md" }
+        idle()
+        kotlinx.coroutines.runBlocking { graph.runFanoteRollout() }
+        assertTrue(file("Bio/Zelle.md").exists())
+        assertFalse("no archive under the open note", file("Bio/Zelle.fanote").exists())
+        assertTrue(file("Bio/Andere.fanote").exists())
+        model.updateMarkdown("# Zelle\n\nneu vom Tablet\n")
+        model.saveInBackground()
+        settle("saved") { file("Bio/Zelle.md").readText().contains("neu vom Tablet") && model.savePhase.value == "saved" }
+        assertEquals("Bio/Zelle.md", model.open.value?.path)
+        assertEquals(listOf("Andere.fanote", "Zelle.md"), file("Bio").list()!!.sorted())
+        model.openPath("Bio/Andere.fanote")
+        settle("other note") { model.open.value?.path == "Bio/Andere.fanote" }
+        idle()
+        kotlinx.coroutines.runBlocking { graph.runFanoteRollout() }
+        assertFalse(file("Bio/Zelle.md").exists())
+        assertTrue(archiveText("Bio/Zelle.fanote").contains("neu vom Tablet"))
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
 }

@@ -125,6 +125,7 @@ import ch.fasrv.fanotes.vault.VaultIo
 import ch.fasrv.fanotes.vault.VaultNode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import ch.fasrv.fanotes.sync.retrySoon
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -254,6 +255,9 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                         lease = lease,
                         // The sync learns every file the conversion removes or writes back (FANOTE-REVIEW-1 blocker 1).
                         hooks = ch.fasrv.fanotes.sync.syncHooksFor(engine),
+                        // A note editor holds its paths in [busy] from opening to closing; the planner hold (a setting
+                        // that may stay on for good) only keeps the sync away and must not stop the conversion.
+                        inUse = { path -> busy.heldByOtherThan(PLANNER_HOLD_OWNER, path) },
                     )
                 },
                 syncCycle = {
@@ -287,7 +291,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
                 kotlinx.coroutines.delay(20_000)
                 while (true) {
                     runFanoteRollout()
-                    kotlinx.coroutines.delay(60L * 60_000L)
+                    // Notes left open in an editor are tried again in a few minutes, not at the next hourly round.
+                    kotlinx.coroutines.delay(if (fanoteRolloutStatus.value.retrySoon()) 5L * 60_000L else 60L * 60_000L)
                 }
             }
             while (true) {

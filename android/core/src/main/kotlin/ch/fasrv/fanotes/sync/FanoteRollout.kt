@@ -11,6 +11,16 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
+/** [FanoteRolloutStatus.Stopped] reason: notes stayed open in an editor; the rest is converted. */
+const val FANOTE_NOTES_OPEN = "notes-open"
+
+/** A run that left notes open in an editor is tried again soon (minutes), not at the next hourly round. */
+fun FanoteRolloutStatus?.retrySoon(): Boolean = when (this) {
+    is FanoteRolloutStatus.Stopped -> reason == FANOTE_NOTES_OPEN
+    is FanoteRolloutStatus.Ran -> report.skipped > 0
+    else -> false
+}
+
 /** What the conversion of this device's vault is doing (shown in the settings). */
 sealed class FanoteRolloutStatus {
     /** The `.fanote` flag of this device is off: nothing is converted. */
@@ -67,7 +77,13 @@ class FanoteRollout(
      */
     private val flagOnSince: () -> Long = { 0L },
 ) {
-    suspend fun step(): FanoteRolloutStatus {
+    /**
+     * One rollout step. It always runs on [Dispatchers.IO], whoever calls it: a conversion reads and writes the whole
+     * vault, and on the main thread it would freeze the app (desktop beta.5: 33 s at start-up).
+     */
+    suspend fun step(): FanoteRolloutStatus = withContext(Dispatchers.IO) { stepHere() }
+
+    private suspend fun stepHere(): FanoteRolloutStatus {
         if (!flag()) return FanoteRolloutStatus.FlagOff
         val api = api
         val active = session()
@@ -137,12 +153,20 @@ class FanoteRollout(
                 }
             }
             try {
-                withContext(Dispatchers.IO) { conversion.run { !lostFlag.get() } }
+                conversion.run { !lostFlag.get() }
             } finally {
                 beat.cancel()
             }
         }
-        if (!report.finished) return FanoteRolloutStatus.Stopped(if (lostFlag.get()) "lease-lost" else "unfinished")
+        if (!report.finished) {
+            return FanoteRolloutStatus.Stopped(
+                when {
+                    lostFlag.get() -> "lease-lost"
+                    report.skipped > 0 -> FANOTE_NOTES_OPEN
+                    else -> "unfinished"
+                },
+            )
+        }
         api.fanoteProgress(active, total, total)
         // Everything converted goes up before the account is marked converted.
         syncCycle()

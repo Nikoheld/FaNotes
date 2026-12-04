@@ -29,6 +29,9 @@ class BusyPaths {
 
     operator fun contains(path: String): Boolean = owners.values.any { path in it }
 
+    /** Whether an owner other than [owner] holds [path]. */
+    fun heldByOtherThan(owner: String, path: String): Boolean = owners.any { (holder, paths) -> holder != owner && path in paths }
+
     /** Everything any owner holds. */
     fun all(): Set<String> = owners.values.flatMapTo(mutableSetOf()) { it }
 
