@@ -1839,6 +1839,69 @@ class SyncEngineTest {
         }
     }
 
+    /**
+     * Re-review H1: the account was converting, another device reverted it to none. The cached account info (still
+     * "converting") must not let this device upload the next archive and DELETE the legacy note it replaced.
+     */
+    @Test
+    fun anAccountRevertedElsewhereStopsArchivesAndLegacyDeletes() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "converting"
+        val host = MemoryHost("a")
+        val other = MemoryHost("b")
+        var clock = 1_000_000L
+        val a = SyncEngine(SyncApi(server), SyncEngineOptions(platform = "android", deviceName = { "Tablet" }, automatic = { true }, now = { clock }))
+        a.attach(host)
+        val b = engine(SyncApi(server), other, "Kanti+")
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        suspend fun convert(name: String) {
+            val archive = ch.fasrv.fanotes.vault.newMarkdownFanote(name, "# $name\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z")
+            host.put("Bio/$name.fanote", archive, clock)
+            a.markConverted("Bio/$name.md", "Bio/$name.fanote")
+            host.remove("Bio/$name.md")
+        }
+        /** What the server holds, as another device sees it. */
+        suspend fun serverHas(path: String): Boolean {
+            b.syncNow()
+            return other.files.containsKey(path)
+        }
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            for (name in listOf("Zelle", "Atom", "Licht")) host.put("Bio/$name.md", "# $name\n".encodeToByteArray(), 1_000)
+            a.syncNow()
+            convert("Zelle")
+            a.syncNow()
+            assertTrue(serverHas("Bio/Zelle.fanote"), "the converting account takes the archive")
+            assertFalse(serverHas("Bio/Zelle.md"))
+            // Another device reverts the account; this one still holds "converting" from its last account answer.
+            server.fanoteFormat = "none"
+            clock += ARCHIVE_ALLOWED_REUSE_MS + 1
+            convert("Atom")
+            a.syncNow()
+            assertFalse(serverHas("Bio/Atom.fanote"), "no archive goes up to a reverted account")
+            assertTrue(serverHas("Bio/Atom.md"), "the legacy note is not deleted on the server")
+            // Converting again: a recheck drops the "no" at once.
+            server.fanoteFormat = "converting"
+            a.recheckFanoteState()
+            a.syncNow()
+            assertTrue(serverHas("Bio/Atom.fanote"))
+            assertFalse(serverHas("Bio/Atom.md"))
+            // Reverted again and rechecked right away: the fresh "yes" is dropped too.
+            server.fanoteFormat = "none"
+            a.recheckFanoteState()
+            convert("Licht")
+            a.syncNow()
+            assertFalse(serverHas("Bio/Licht.fanote"))
+            assertTrue(serverHas("Bio/Licht.md"))
+            assertTrue(host.files.containsKey("Bio/Licht.fanote"), "the archive stays local")
+            assertFalse(host.files.containsKey("Bio/Licht.md"), "the legacy note is not downloaded again")
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
     /** Blocker 8: a vault that synced once (now signed out) is known as such; the conversion then waits. */
     @Test
     fun aVaultThatSyncedOnceIsNeverTakenForALocalOne() = runBlocking {
