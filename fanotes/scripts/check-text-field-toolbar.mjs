@@ -184,6 +184,12 @@ try {
     const added = (await value()).slice(base.length)
     for (const part of [].concat(expected)) assert.ok(added.includes(part), `${label}: expected ${JSON.stringify(part)} in ${JSON.stringify(added)}`)
   }
+  // Opens "Mehr" for typing into the formula fields. A fresh menu moves the focus to its first entry a frame
+  // later; a fill started before that loses the focus halfway and leaves the field unchanged.
+  const openFormulaFields = async () => {
+    await bar.locator(`button[aria-label="${t('Mehr')}"]`).first().click()
+    await page.waitForFunction((selector) => document.querySelector(selector)?.contains(document.activeElement), OPEN_MENU)
+  }
   await area.focus()
   await page.keyboard.type('Start')
   const barOption = (german, expected) => apply(german, () => clickBar(t(german)), expected)
@@ -205,7 +211,7 @@ try {
   await apply('Trennlinie', () => clickMenu('Mehr', t('Trennlinie')), '---')
   await apply('Tabelle 3x3', () => clickMenu('Mehr', english ? 'Insert table with 3 rows and 3 columns' : 'Tabelle mit 3 Zeilen und 3 Spalten einfügen'), ['| --- |', 'abc'])
   await apply('Formel Bruch', async () => {
-    await bar.locator(`button[aria-label="${t('Mehr')}"]`).first().click()
+    await openFormulaFields()
     await page.locator(`${OPEN_MENU} input[aria-label="${t('Erstes Stück')}"]`).fill('3')
     await page.locator(`${OPEN_MENU} input[aria-label="${t('Zweites Stück')}"]`).fill('4')
     await page.locator(`${OPEN_MENU} button[aria-label="${t('Bruch')}"]`).click()
@@ -213,7 +219,7 @@ try {
   // x² / x₂ with empty formula fields act on the selected characters.
   for (const [german, expected] of [['Hochgestellt', '<sup>abc</sup>'], ['Tiefgestellt', '<sub>abc</sub>']]) {
     await apply(`Formel ${german} ohne Eingabe`, async () => {
-      await bar.locator(`button[aria-label="${t('Mehr')}"]`).first().click()
+      await openFormulaFields()
       await page.locator(`${OPEN_MENU} input[aria-label="${t('Erstes Stück')}"]`).fill('')
       await page.locator(`${OPEN_MENU} input[aria-label="${t('Zweites Stück')}"]`).fill('')
       await page.locator(`${OPEN_MENU} button[aria-label="${t(german)}"]`).click()
