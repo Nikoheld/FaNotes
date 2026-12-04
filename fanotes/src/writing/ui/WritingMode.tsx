@@ -47,6 +47,7 @@ import { entryNames } from '../model/bible'
 import { PageView, caretPageRect, type Highlight, type PagePointer, type PageTheme, type ViewMode, GAP as GAP_PX } from './PageView'
 import { countBlocks, countRuns, countText, htmlToParagraphs, runsToHtml, textToParagraphs } from './text'
 import './writing.css'
+import { windowIsInactive } from '../../lib/windowFocus'
 
 type Props = {
   path: string
@@ -1441,7 +1442,7 @@ const Binder = memo(function Binder({ nodes, currentScene, sceneWords, onOpen, o
               autoFocus
               defaultValue={node.title}
               data-i18n-ignore
-              onBlur={(event) => { onRename(node.id, event.target.value.trim() || node.title); setEditing(null) }}
+              onBlur={(event) => { if (windowIsInactive()) return; onRename(node.id, event.target.value.trim() || node.title); setEditing(null) }}
               onKeyDown={(event) => { if (event.key === 'Enter') (event.target as HTMLInputElement).blur(); if (event.key === 'Escape') setEditing(null) }}
             />
           ) : (

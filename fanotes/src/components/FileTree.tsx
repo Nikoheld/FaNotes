@@ -58,6 +58,7 @@ import type { VaultEntry } from '../types'
 import { bestContrastText } from '../lib/colorContrast'
 import { folderPathsIn, nextExpandedFolders } from '../lib/noteQoL'
 import { compareTreeEntries } from '../lib/treeRecency.mjs'
+import { windowIsInactive } from '../lib/windowFocus'
 
 type MaybePromise<T = void> = T | Promise<T>
 
@@ -1012,6 +1013,8 @@ export const FileTree = memo(function FileTree({
                 className="file-tree__rename-input"
                 disabled={renameBusy}
                 onBlur={(event) => {
+                  // The symbol panel (Win+.) takes the window's activation: keep the field for the text it inserts.
+                  if (windowIsInactive()) return
                   const nextTarget = event.relatedTarget
                   const staysInsideForm =
                     nextTarget instanceof Node && event.currentTarget.form?.contains(nextTarget)
