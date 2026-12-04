@@ -32,6 +32,7 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['Ein Eintrag konnte nicht übernommen werden und wird später erneut versucht ({c1}).', 'An entry could not be applied and will be retried later ({c1}).'],
   ['„{p1}“ wurde anderswo gelöscht, hier aber geändert – die lokale Fassung bleibt.', '“{p1}” was deleted elsewhere but changed here – the local version stays.'],
   ['Metadaten eines Eintrags konnten nicht entschlüsselt werden ({c1}).', 'The metadata of an entry could not be decrypted ({c1}).'],
+  ['„{p1}“ unterscheidet sich von „{p2}“ nur durch Gross-/Kleinschreibung und wird auf diesem Gerät nicht synchronisiert.', '“{p1}” differs from “{p2}” only in letter case and is not synced on this device.'],
   ['„{p1}“ hat einen Namen, den Windows nicht speichern kann, und wird auf diesem Gerät nicht synchronisiert.', '“{p1}” has a name Windows cannot store and is not synced on this device.'],
   ['„{p1}“ wurde Aufgabe für Aufgabe zusammengeführt.', '“{p1}” was merged task by task.'],
   ['„{p1}“ wurde Absatz für Absatz zusammengeführt; {n1} Absatz/Absätze waren auf beiden Geräten geändert und stehen jetzt doppelt da.', '“{p1}” was merged paragraph by paragraph; {n1} paragraph(s) were changed on both devices and now appear twice.'],

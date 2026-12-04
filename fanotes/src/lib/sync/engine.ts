@@ -2161,7 +2161,7 @@ export class SyncEngine {
       const holder = this.foldIndex.get(key)
       if (holder && holder.path !== path && holder.id !== entry.id) {
         if (!this.unsupportedNames.has(path)) {
-          this.unsupportedNames.set(path, `Auf diesem Gerät gibt es schon „${holder.path}“; Windows und macOS unterscheiden Gross- und Kleinschreibung nicht. Die Notiz bleibt auf den anderen Geräten und wird hier nicht synchronisiert.`)
+          this.unsupportedNames.set(path, 'Eine Notiz mit gleichem Namen (nur anders geschrieben) gibt es hier schon; Windows und macOS unterscheiden Gross- und Kleinschreibung nicht. Die Notiz bleibt auf den anderen Geräten und wird hier nicht synchronisiert.')
           this.log('warn', `„${path}“ unterscheidet sich von „${holder.path}“ nur durch Gross-/Kleinschreibung und wird auf diesem Gerät nicht synchronisiert.`)
           this.publishFailures()
         }
