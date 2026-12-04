@@ -21,13 +21,17 @@ export const syncPathOfEntry = (tree: readonly VaultEntry[], path: string): stri
 }
 
 /** A legacy note path (`A/X.md`, `A/X.famd`, `A/X.pdf`, a file in `A/X.story/`) next to an archive of the same stem (`A/X.fanote`, `A/X (2).fanote`). */
-export const replacedByArchive = (path: string, present: ReadonlySet<string>) => {
+export const replacedByArchive = (path: string, present: ReadonlySet<string>) => archivesReplacing(path, present).length > 0
+
+/** The local archives that may hold a legacy note: `X.fanote` and the numbered `X (…).fanote` of its stem. */
+export const archivesReplacing = (path: string, present: ReadonlySet<string>): string[] => {
   const story = /^(.*?\.story)\//iu.exec(path)
   const match = story ? null : /^(.*)\.(?:md|markdown|famd|pdf)$/iu.exec(path)
   const stem = story ? story[1].slice(0, -'.story'.length) : match?.[1]
-  if (!stem) return false
-  if (present.has(`${stem}.fanote`)) return true
+  if (!stem) return []
+  const found: string[] = []
+  if (present.has(`${stem}.fanote`)) found.push(`${stem}.fanote`)
   const prefix = `${stem} (`
-  for (const candidate of present) if (candidate.startsWith(prefix) && candidate.endsWith('.fanote') && !candidate.slice(prefix.length).includes('/')) return true
-  return false
+  for (const candidate of present) if (candidate.startsWith(prefix) && candidate.endsWith('.fanote') && !candidate.slice(prefix.length).includes('/')) found.push(candidate)
+  return found
 }

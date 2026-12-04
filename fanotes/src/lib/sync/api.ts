@@ -62,6 +62,45 @@ export type SyncAccountInfo = {
 /** Why a 409 happened: the base is not the current revision, or the server refused an empty or collapsed body. */
 export type SyncRejectReason = 'stale' | 'guard'
 
+/** The upload limits of the server (`GET /limits`, docs/FANOTE_FORMAT.md 8.6). All sizes count ciphertext bytes. */
+export type SyncUploadLimits = {
+  /** No request body may be larger (the proxy in front of the server takes ~100 MB). */
+  maxSingleRequestBytes: number
+  /** Bodies larger than this go through the chunked upload. */
+  minChunkedBytes: number
+  /** The recommended chunk size. */
+  chunkBytes: number
+  /** The largest chunk the server takes. */
+  maxChunkBytes: number
+  /** The share uploads have no chunked form: their files are limited to one request. */
+  shareMaxFileBytes: number | null
+  /** The server advertises the chunked upload (`chunkedUpload`). Without it every file has to fit one request. */
+  chunked: boolean
+}
+
+const MiB = 1024 * 1024
+/** Used when /limits cannot be read or an older server lacks the fields (FANOTE-CHUNKED-UPLOAD, Limits). */
+export const DEFAULT_UPLOAD_LIMITS: SyncUploadLimits = { maxSingleRequestBytes: 90 * MiB, minChunkedBytes: 16 * MiB, chunkBytes: 32 * MiB, maxChunkBytes: 90 * MiB, shareMaxFileBytes: null, chunked: false }
+
+const positive = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null)
+
+/** Reads the upload fields of a /limits answer; every missing or invalid field keeps its fallback. */
+export const parseUploadLimits = (body: unknown): SyncUploadLimits => {
+  const source = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>
+  const advertised = Boolean(source.chunkedUpload && typeof source.chunkedUpload === 'object')
+  const chunked = (advertised ? source.chunkedUpload : {}) as Record<string, unknown>
+  const single = positive(source.maxSingleRequestBytes) ?? DEFAULT_UPLOAD_LIMITS.maxSingleRequestBytes
+  const maxChunk = Math.min(single, positive(chunked.maxChunkBytes) ?? single)
+  return {
+    maxSingleRequestBytes: single,
+    minChunkedBytes: Math.min(single, positive(chunked.minBytes) ?? DEFAULT_UPLOAD_LIMITS.minChunkedBytes),
+    chunkBytes: Math.min(maxChunk, positive(chunked.chunkBytes) ?? DEFAULT_UPLOAD_LIMITS.chunkBytes),
+    maxChunkBytes: maxChunk,
+    shareMaxFileBytes: positive(source.shareMaxFileBytes),
+    chunked: advertised,
+  }
+}
+
 // ── .fanote migration state (docs/FANOTE_FORMAT.md 11.2; server: GET/POST /formats/fanote) ─────────────────────────
 export type FanoteMigrationState = 'none' | 'pending' | 'leader-leased' | 'converting' | 'converted' | 'reverting'
 export type FanoteBlockingDevice = { deviceId: string; name: string; platform: string; lastSeenAt: string; product: string | null; version: string | null; reason: 'no-client-header' | 'no-fanote1' }
@@ -415,6 +454,11 @@ export class SyncApi {
 
   async download(session: SyncSession, fileId: string): Promise<{ revision: number; meta: string; sha256: string; blob: Uint8Array } | { revision: number; deleted: true }> {
     return this.file(`/files/${fileId}`, session)
+  }
+
+  /** The server's upload limits (public). Fields an older server lacks keep their fallbacks. */
+  async uploadLimits(): Promise<SyncUploadLimits> {
+    return parseUploadLimits(await this.json<unknown>('/limits', { retry: true }))
   }
 
   async upload(session: SyncSession, fileId: string, baseRevision: number, meta: string, sha256: string, blob: Uint8Array, flags?: { blank?: boolean; clear?: boolean }): Promise<number> {

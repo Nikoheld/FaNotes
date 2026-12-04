@@ -225,6 +225,7 @@ export function SyncSettingsSection({ engine, syncState, settings, update, platf
               <div>
                 <p data-i18n-ignore>{syncState.vaultSync !== false ? `${translateUiText(syncStatusLabel(syncState))} · ${uiText('Zuletzt', 'Last synced')}: ${formatWhen(syncState.lastSyncAt)}` : translateUiText('Cloud-Sync ist aus – das Konto bleibt für Freigaben angemeldet.')}</p>
                 {syncState.error && <p className="sync-status-error">{syncState.error}</p>}
+                {(syncState.formatHeld ?? 0) > 0 && <p className="sync-status-format-held" data-i18n-ignore>{uiText('Notizen im neuen Format (.fanote) und das Löschen der alten Dateien, die sie ersetzen, warten, bis das Konto umgewandelt ist (Einstellungen → Experimentell) und die umgewandelte Notiz auf dem Server ist. Bis dahin bleiben sie auf diesem Gerät.', 'Notes in the new format (.fanote), and deleting the old files they replace, wait until the account is converted (Settings → Experimental) and the converted note is on the server. Until then they stay on this device.')}</p>}
                 {usage && <p data-i18n-ignore>{uiText(`${usage.files} Dateien · ${formatBytes(usage.bytes)} von ${formatBytes(usage.quotaBytes)}`, `${usage.files} ${usage.files === 1 ? 'file' : 'files'} · ${formatBytes(usage.bytes)} of ${formatBytes(usage.quotaBytes)}`)}</p>}
                 {usage && <div className="sync-usage-bar" aria-hidden><span style={{ width: `${usagePercent}%` }} /></div>}
               </div>
