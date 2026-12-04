@@ -381,6 +381,7 @@
     "check:split-view": "node scripts/check-split-view.mjs",
     "check:addons": "node scripts/check-addons.mjs",
     "check:bughunt-4": "node scripts/check-bughunt-4.mjs",
+    "check:import-subject-book": "node scripts/check-import-subject-book.mjs",
     "check:sync": "node scripts/check-sync.mjs",
     "check:sync-chunked": "node scripts/check-sync-chunked.mjs",
     "check:sync-parallel": "node scripts/check-sync-parallel.mjs",
