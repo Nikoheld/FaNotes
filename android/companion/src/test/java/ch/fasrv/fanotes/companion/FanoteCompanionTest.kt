@@ -44,6 +44,12 @@ class FanoteCompanionTest {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
+    /** The flag straight into the settings, whatever its default (the beta switches it on by default). */
+    private fun flag(on: Boolean) {
+        ApplicationProvider.getApplicationContext<Application>().getSharedPreferences("fanotes-companion", android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean(CompanionGraph.FANOTE_FORMAT_PREF, on).commit()
+    }
+
     private fun file(path: String) = File(fixture.vault, path)
 
     private fun homeworkArchive(vararg tasks: HomeworkTask) =
@@ -67,6 +73,7 @@ class FanoteCompanionTest {
         val bytes = homeworkArchive(HomeworkTask("t1", "Mathe", updatedAt = now))
         fixture.writeBytes("Hausaufgaben.fanote", bytes)
         fixture.writeBytes("Bio/Zelle.fanote", newMarkdownFanote("Zelle", "# Zelle\n\nalt\n".toByteArray(), generator, now))
+        flag(false)
         val model = fixture.model()
         val error = runCatching { model.graph.setHomeworkDone("t1", true) }.exceptionOrNull()
         assertEquals(FANOTE_READ_ONLY_MESSAGE, error?.message)
@@ -164,6 +171,7 @@ class FanoteCompanionTest {
     /** Desktop re-review 3: switching the flag on records when, so an undo after that is not converted again. */
     @Test
     fun switchingTheFlagOnRecordsWhenForTheUndoRule() {
+        flag(false)
         val model = fixture.model()
         val prefs = ApplicationProvider.getApplicationContext<Application>().getSharedPreferences("fanotes-companion", android.content.Context.MODE_PRIVATE)
         assertEquals(0L, prefs.getLong(CompanionGraph.FANOTE_FORMAT_SINCE_PREF, 0L))
