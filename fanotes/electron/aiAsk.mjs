@@ -4,6 +4,8 @@
 // server's cloud proxy contract, so all three send the same prompt and the
 // same picture limits.
 
+import { stripReasoning } from './aiCommon.mjs'
+
 export const ASK_MAX_TEXT_CHARS = 12_000
 export const ASK_MAX_QUESTION_CHARS = 1_000
 /** Base64 length of the picture. The web proxy accepts 2 MB bodies, so the picture stays well below. */
@@ -94,7 +96,7 @@ export function buildAskPrompt(request) {
 /** Removes reasoning blocks and outer code fences; throws when nothing usable is left. */
 export function cleanAskAnswer(value) {
   let output = typeof value === 'string' ? value.trim() : ''
-  output = output.replace(/^<think>[\s\S]*?<\/think>\s*/iu, '')
+  output = stripReasoning(output)
   const fenced = /^```(?:markdown|md)?\s*\n([\s\S]*?)\n```$/iu.exec(output)
   if (fenced) output = fenced[1].trim()
   if (!output) throw new Error('Der AI-Anbieter hat keine Antwort geliefert.')

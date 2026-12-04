@@ -167,7 +167,7 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     val vault = DirectoryVault(vaultDir)
     @Volatile private var secrets: String? = null
     val engine = SyncEngine(
-        SyncApi(OkHttpSyncTransport(defaultHeaders = { mapOf("Accept-Language" to "de-CH") }), origin),
+        SyncApi(OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") }), origin),
         SyncEngineOptions(platform = platform, deviceName = { name }, automatic = { false }),
     )
 

@@ -104,6 +104,7 @@ import ch.fasrv.fanotes.sync.SYNC_ORIGIN
 import ch.fasrv.fanotes.sync.SyncSession
 import android.os.Looper
 import okhttp3.MediaType.Companion.toMediaType
+import ch.fasrv.fanotes.net.httpsOnly
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -178,6 +179,7 @@ class SchulnetzClient(
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(40, TimeUnit.SECONDS)
         .writeTimeout(40, TimeUnit.SECONDS)
+        .httpsOnly()
         .build(),
 ) {
     /** Timetable HTML and XML are parsed here so a large page cannot run on the UI thread. */

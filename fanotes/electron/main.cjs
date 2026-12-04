@@ -441,6 +441,11 @@ const IPC = Object.freeze({
   aiListModels: 'fanotes:ai-list-models',
   aiTransform: 'fanotes:ai-transform',
   aiAsk: 'fanotes:ai-ask',
+  aiTest: 'fanotes:ai-test',
+  aiChat: 'fanotes:ai-chat',
+  aiCancel: 'fanotes:ai-cancel',
+  aiStream: 'fanotes:ai-stream',
+  aiCapabilities: 'fanotes:ai-capabilities',
   grokBuild: 'fanotes:grok-build',
   mcpLocal: 'fanotes:mcp-local',
   loadSecureSettings: 'fanotes:load-secure-settings',
@@ -7344,22 +7349,48 @@ function registerIpcHandlers() {
     return transformWithLmStudio(payload)
   })
 
-  handle(IPC.aiListModels, async (_event, connection) => {
-    await ensureBootstrap()
+  // Provider calls (ai-provider.cjs). A request with a `requestId` streams partial text to the renderer
+  // that asked (IPC.aiStream) and can be stopped with IPC.aiCancel.
+  const withAiRequest = async (event, payload, run) => {
     aiProviderModule ??= require('./ai-provider.cjs')
-    return aiProviderModule.listAiModels(connection)
+    const sender = event.sender
+    const hooks = aiProviderModule.createRequestHooks(payload?.requestId, (message) => { if (!sender.isDestroyed()) sender.send(IPC.aiStream, message) })
+    try { return await run(aiProviderModule, hooks) } finally { hooks.finish() }
+  }
+
+  handle(IPC.aiListModels, async (event, connection) => {
+    await ensureBootstrap()
+    return withAiRequest(event, null, (ai, hooks) => ai.listAiModels(connection, hooks))
   })
 
-  handle(IPC.aiTransform, async (_event, payload) => {
+  handle(IPC.aiTest, async (event, connection) => {
     await ensureBootstrap()
-    aiProviderModule ??= require('./ai-provider.cjs')
-    return aiProviderModule.transformWithAi(payload)
+    return withAiRequest(event, null, (ai, hooks) => ai.testAi(connection, hooks))
   })
 
-  handle(IPC.aiAsk, async (_event, payload) => {
+  handle(IPC.aiTransform, async (event, payload) => {
     await ensureBootstrap()
+    return withAiRequest(event, payload, (ai, hooks) => ai.transformWithAi(payload, hooks))
+  })
+
+  handle(IPC.aiAsk, async (event, payload) => {
+    await ensureBootstrap()
+    return withAiRequest(event, payload, (ai, hooks) => ai.askAi(payload, hooks))
+  })
+
+  handle(IPC.aiChat, async (event, payload) => {
+    await ensureBootstrap()
+    return withAiRequest(event, payload, (ai, hooks) => ai.chatAi(payload, hooks))
+  })
+
+  handle(IPC.aiCancel, async (_event, requestId) => {
     aiProviderModule ??= require('./ai-provider.cjs')
-    return aiProviderModule.askAi(payload)
+    aiProviderModule.cancelAiRequest(requestId)
+  })
+
+  handle(IPC.aiCapabilities, async (_event, provider) => {
+    aiProviderModule ??= require('./ai-provider.cjs')
+    return aiProviderModule.CAPABILITIES[provider] ?? null
   })
 
   handle(IPC.grokBuild, async (_event, request) => {
