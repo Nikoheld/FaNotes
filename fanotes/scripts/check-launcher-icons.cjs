@@ -100,7 +100,9 @@ async function linux() {
     const desktop = path.join(applications, 'fanotes.desktop')
     fs.writeFileSync(desktop, `[Desktop Entry]\nType=Application\nName=FaNotes\nIcon=${oldIcon}\nX-FaNotes-Managed=true\n`)
     const packaged = path.join(tmp, 'fanotes.png')
-    fs.writeFileSync(packaged, 'new-logo')
+    // Like inside an AppImage: fanotes.png is a symlink to the real file.
+    fs.writeFileSync(path.join(tmp, 'real.png'), 'new-logo')
+    fs.symlinkSync('real.png', packaged)
     const calls = []
     const runCommand = async (command) => { calls.push(command) }
     assert.equal(await refreshLinuxLauncherIcon({ dataHome: data, packagedIconPath: packaged, runCommand }), true)

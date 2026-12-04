@@ -41,7 +41,8 @@ async function refreshLinuxLauncherIcon({ home, dataHome, packagedIconPath, runC
     // A launcher that FaNotes did not write (a package, AppImageLauncher, the user) is not ours to touch.
     if (!desktop.includes(MANAGED_MARKER)) return false
 
-    const sourceInfo = await fs.promises.lstat(packagedIconPath).catch(() => null)
+    // stat, not lstat: inside an AppImage, fanotes.png is a symlink to usr/share/icons/hicolor/512x512/apps/fanotes.png.
+    const sourceInfo = await fs.promises.stat(packagedIconPath).catch(() => null)
     if (!sourceInfo || !sourceInfo.isFile() || sourceInfo.size <= 0 || sourceInfo.size > MAX_ICON_BYTES) return false
     const source = await fs.promises.readFile(packagedIconPath)
 
