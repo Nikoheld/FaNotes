@@ -25,5 +25,8 @@ class FolderSyncTest {
         assertFalse(isSyncablePath(".fanotes/history/abc/index.json"))
         assertTrue(isSyncablePath(".fanotes/history/abc/index.json", SyncPathOptions(includeHistory = true)))
         assertFalse(isSyncablePath(".fanotes/onboarding.json", SyncPathOptions(includeHistory = true)))
+        // Local only, as on desktop: the .fanote legacy backup and the archives set aside by the linked-folder repair.
+        assertFalse(isSyncablePath(".fanotes/legacy-backup/0123456789abcdef/Physik/Kraft.md"))
+        assertFalse(isSyncablePath(".fanotes/linked-leftovers/2026-12-04T10-00-00-000Z/Physik/Kraft.fanote"))
     }
 }

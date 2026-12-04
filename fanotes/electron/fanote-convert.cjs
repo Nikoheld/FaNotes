@@ -1151,6 +1151,7 @@ const createConverter = (config = {}) => {
       let deferred = 0
       let stopped = false
       const deferredItems = new Set()
+      const skippedNow = []
       // Bounded: a note is retried at most MAX_ATTEMPTS times, and a pass without progress ends the run.
       for (let pass = 0; pass < MAX_ATTEMPTS + 3; pass += 1) {
         const pending = journal.items.filter((item) => item.migrationId === journal.data.id && OPEN_STATES.has(item.state) && !deferredItems.has(item))
@@ -1161,9 +1162,24 @@ const createConverter = (config = {}) => {
           if (cfg.shouldStop()) { stopped = true; break }
           let outcome
           try {
-            let busy = (await locatorFor(root)).offlineUnder(item.mainPath) || !await writableFor(root, item.mainPath)
+            let busy = (await locatorFor(root)).offlineUnder(item.mainPath)
             for (const lockPath of lockPathsOf(item)) busy = busy || Boolean(await cfg.isBusy(lockPath))
             if (busy) outcome = 'deferred'
+            else if (!await writableFor(root, item.mainPath)) {
+              // The linked folder became read-only after planning: settled now (waiting would keep the run open
+              // forever). Nothing was written: the note stays in the old format. An archive already written stays
+              // beside its legacy files (failed, tried again by a later run).
+              cfg.log('fanote conversion: the linked folder of a note is read-only; it stays in the old format', { path: item.mainPath, state: item.state })
+              if (item.state === 'planned') { item.state = 'excluded'; item.error = 'read-only' } else {
+                item.attempts = (item.attempts || 0) + 1
+                item.error = 'read-only'
+                item.failedAt = item.state === 'verified' ? 'verified' : 'planned'
+                item.state = 'failed'
+              }
+              journal.touch()
+              skippedNow.push({ path: item.mainPath, reason: 'read-only' })
+              outcome = 'skipped'
+            }
             else outcome = await cfg.withNoteLock(lockPathsOf(item), () => convertLocked(root, journal, item))
           } catch (error) {
             cfg.log('fanote conversion failed for a note', { path: item.mainPath, error: String(error?.message || error) })
@@ -1194,7 +1210,7 @@ const createConverter = (config = {}) => {
         await writeBackupInfo(root, journal.data.id, { finishedAt: journal.migration.finishedAt, notes: summarize(journal).total }).catch(() => {})
       }
       await journal.flush()
-      return { ...summarize(journal), converted, deferred, stopped, empty: false, skipped: prepared.skipped, removedPaths: [...removedNow] }
+      return { ...summarize(journal), converted, deferred, stopped, empty: false, skipped: [...(prepared.skipped || []), ...skippedNow], removedPaths: [...removedNow] }
     } finally {
       running.delete(root)
     }
@@ -1620,8 +1636,9 @@ const createConverter = (config = {}) => {
    * the note's write lock:
    * - a note of that name is in the linked folder with the same content: a duplicate, set aside;
    * - a note of that name is there with other content: it moves into the linked folder as a conflict copy beside it;
-   * - no note of that name is there: it moves in as it is only when sync knows the note never was in the linked folder
-   *   (it was not deleted or renamed there); else, and in a vault without sync, it is set aside.
+   * - no note of that name is there: in a vault that never synced on this device it is the only copy and moves in; in
+   *   a vault that ever synced it is set aside (`no-twin`): the note may have been deleted in the linked folder, and a
+   *   finished delete leaves no trace in the sync state, so moving it in could bring a deleted note back everywhere.
    * "Set aside" is `.fanotes/linked-leftovers/<time>/<path>`: local, never synced, never offered as a backup to
    * restore and never deleted automatically. Nothing is overwritten and nothing is deleted. An archive that cannot be
    * moved (locked, read-only folder) stays where it is, is reported, and is tried again at the next start; a linked
@@ -1654,7 +1671,8 @@ const createConverter = (config = {}) => {
     }
     if (!leftovers.length) return result
     const journal = await loadJournal(root)
-    const known = cfg.knownSyncPaths ? await Promise.resolve().then(() => cfg.knownSyncPaths(root)).catch(() => null) : null
+    // Null: the vault never synced on this device. An error counts as synced (the safe side: set aside, not moved in).
+    const known = cfg.knownSyncPaths ? await Promise.resolve().then(() => cfg.knownSyncPaths(root)).catch(() => new Set()) : null
     const stamp = new Date(cfg.now()).toISOString().replace(/[:.]/gu, '-')
     const noteExtensions = [layout.FANOTE_EXTENSION, '.md', '.markdown', '.famd', '.pdf', '.story']
     const settle = (relative, mark) => {
@@ -1735,10 +1753,9 @@ const createConverter = (config = {}) => {
         throw errorOf('no-free-name', `No free name for ${relative}`)
       }
       // No note of that name: the only copy, unless the note was deleted or renamed in the linked folder.
-      const logicalPaths = [relative, ...layout.legacyPathsForArchive(relative, archive.kind, [...all.keys()], archive.manifest.legacyExtension)
-        .filter(({ legacyPath, sharedAsset }) => legacyPath && !sharedAsset && !legacyPath.startsWith(`${INTERNAL}/`)).map(({ legacyPath }) => legacyPath)]
-      if (!known) return setAside(relative, absolute, 'no-sync-history')
-      if (logicalPaths.some((logical) => known.has(logical))) return setAside(relative, absolute, 'deleted-there')
+      // A vault that ever synced: a finished delete leaves no trace in the sync state, so the note may have been
+      // deleted in the linked folder; moving it in would bring it back on every device. Set aside, never moved in.
+      if (known) return setAside(relative, absolute, 'no-twin')
       if (await moveIn(relative, absolute, path.dirname(targets[0]), name) !== 'moved') return setAside(relative, absolute, 'appeared')
       result.moved.push({ path: relative, to: relative })
       cfg.log('fanote repair: archive moved into its linked folder', { path: relative })

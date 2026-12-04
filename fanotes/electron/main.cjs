@@ -2361,7 +2361,7 @@ function showLinkedRepairNotice(root, result) {
   if (moved.length) lines.push(t('In den verknüpften Ordner verschoben:'), ...list(moved.map((item) => item.path)), '')
   if (conflicts.length) lines.push(t('Anderer Inhalt als die Notiz im verknüpften Ordner, als Konfliktkopie daneben gelegt:'), ...list(conflicts.map((item) => item.to)), '')
   if (setAside.length) {
-    lines.push(t('Beiseitegelegt (gleicher Inhalt wie im verknüpften Ordner, oder dort vielleicht gelöscht):'), ...list(setAside.map((item) => item.path)), '')
+    lines.push(t('Beiseitegelegt (gleicher Inhalt wie im verknüpften Ordner, oder dort nicht mehr vorhanden, also vielleicht gelöscht):'), ...list(setAside.map((item) => item.path)), '')
     lines.push(t('Sie liegen im Vault unter .fanotes/linked-leftovers. Zum Zurückholen eine Datei von dort in den gewünschten Ordner kopieren.'), '')
   }
   if (failed.length) lines.push(t('Konnten nicht verschoben werden und bleiben, wo sie sind (neuer Versuch beim nächsten Start):'), ...list(failed.map((item) => item.path)), '')

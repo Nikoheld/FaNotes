@@ -930,9 +930,9 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
        with the same content (archive entries without the preview, or the legacy files byte for byte): it is a
        duplicate and is set aside;
      - a note of that name is there with other content: the archive moves in beside it under a conflict name;
-     - no note of that name is there: it moves in as it is only when this device's sync state shows the note was never
-       in the linked folder (so it was not deleted or renamed there); otherwise, and in a vault without sync, it is set
-       aside.
+     - no note of that name is there: in a vault that never synced on this device (no sync state) it is the only copy
+       and moves in; in a vault that ever synced it is set aside (`no-twin`), because a finished delete leaves no trace
+       in the sync state and moving it in could bring a note deleted in the linked folder back on every device.
 
      "Set aside" is `.fanotes/linked-leftovers/<time>/<path>`: never synced, never listed as a backup to restore,
      never deleted automatically. A set-aside or conflict copy settles its beta.5 journal item (`superseded`, only
@@ -942,6 +942,8 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
      next start; a failure never stops the conversion or undo. Nothing is deleted. One notice lists what moved, what
      became a conflict copy, what was set aside and what could not be moved.
    - A linked folder that cannot be written (read-only share) is left in the old format before anything is backed up.
+     A note whose folder turns read-only during a run is settled as skipped (`excluded`, or `failed` when its archive
+     was already written), so the run still finishes.
      A name in two locations of one linked folder is logged; the first location is used, as in the tree.
    - Sync keeps a linked folder whose every location is offline as an empty folder: the hidden vault folder never
      stands in for it, so its stale copies are never uploaded.

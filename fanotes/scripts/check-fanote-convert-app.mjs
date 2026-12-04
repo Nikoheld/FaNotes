@@ -3,8 +3,7 @@
 // "convert back" restores the old files (byte-identical where nothing was edited, with the edit where it was).
 // A linked folder ("Ordnerpfad") converts where it lives, never into the vault folder of that name, and archives
 // 2026.12.1-beta.5 wrote into that hidden vault folder are repaired at start (another version of a linked note becomes
-// a conflict copy beside it; in a vault without sync one FaNotes cannot place is set aside, never into a backup that
-// Settings offers to restore) with one notice.
+// a conflict copy beside it; in a vault that never synced the only copy moves in) with one notice.
 // Electron under Xvfb, temp profile, synthetic vault. Needs `npx vite build` first.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -72,17 +71,15 @@ try {
   ok('the hidden vault folder holds no archive, and its leftover legacy copy is untouched',
     fs.readdirSync(hiddenDir).join(',') === 'Versteckt.md', fs.readdirSync(hiddenDir).join(','))
   ok('a linked note reads under its old path', (await page.evaluate(() => window.fanotes.readFile('Physik/Kraft.md'))).includes('F = m a'))
-  // The repair: another version beside the linked note, the one FaNotes cannot place set aside (never deleted), one notice.
+  // The repair: another version beside the linked note, the only copy moved in (the vault never synced), one notice.
   const conflictCopy = fs.readdirSync(external).find((name) => /^Kraft \(Konflikt .+\)\.fanote$/u.test(name))
   ok('a beta.5 archive with other content than the linked note becomes a conflict copy beside it', Boolean(conflictCopy) && sha(path.join(external, conflictCopy)) === twinSha, fs.readdirSync(external).join(','))
-  const leftoversRoot = path.join(profile.vault, '.fanotes', 'linked-leftovers')
-  const setAside = (fs.existsSync(leftoversRoot) ? fs.readdirSync(leftoversRoot) : []).map((stamp) => path.join(leftoversRoot, stamp, 'Physik', 'Allein.fanote')).find((file) => fs.existsSync(file))
-  ok('one FaNotes cannot place (a vault without sync history) is set aside, not moved in', Boolean(setAside) && sha(setAside) === onlySha && !fs.existsSync(path.join(external, 'Allein.fanote')))
+  ok('a beta.5 archive with no twin moves into the linked folder in a vault that never synced', fs.existsSync(path.join(external, 'Allein.fanote')) && sha(path.join(external, 'Allein.fanote')) === onlySha)
   const backupRoot = path.join(profile.vault, '.fanotes', 'legacy-backup')
   ok('nothing of the repair is a backup Settings could restore', fs.readdirSync(backupRoot).every((id) => !fs.existsSync(path.join(backupRoot, id, 'linked-leftovers'))))
   ok('the linked note is the converted linked file, not the twin', (await page.evaluate(() => window.fanotes.readFile('Physik/Kraft.md'))).includes('F = m a'))
   const notices = (() => { try { return fs.readFileSync(`${profile.dialogs}.messages`, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) } catch { return [] } })()
-  ok('one notice tells what became a conflict copy and what was set aside', notices.filter((item) => /verknüpften Ordner/u.test(item.message ?? '')).length === 1 && notices.some((item) => /Allein\.fanote/u.test(item.detail ?? '') && /Kraft \(Konflikt/u.test(item.detail ?? '') && /linked-leftovers/u.test(item.detail ?? '')), JSON.stringify(notices))
+  ok('one notice tells what moved in and what became a conflict copy', notices.filter((item) => /verknüpften Ordner/u.test(item.message ?? '')).length === 1 && notices.some((item) => /Allein\.fanote/u.test(item.detail ?? '') && /Kraft \(Konflikt/u.test(item.detail ?? '')), JSON.stringify(notices))
   ok('homework reads', (await page.evaluate(() => window.fanotes.readFile('Hausaufgaben.md'))).includes('Vokabeln'))
   ok('story reads', (await page.evaluate(() => window.fanotes.storyRead('Deutsch/Roman.story/story.json')))?.includes('Roman'))
   ok('PDF document reads', (await page.evaluate(async () => (await window.fanotes.readAssetBytes('Mathe/Blatt.pdf'))?.byteLength ?? 0)) > 100)

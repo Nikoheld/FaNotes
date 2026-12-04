@@ -281,19 +281,20 @@ async function atomicWriteBytes(target, bytes, mtimeMs) {
  *   called after sync removed a `.fanote` that existed
  */
 /**
- * The vault paths this device's sync state knows (tracked files and pending deletes), or null when the vault has no
- * sync state. The .fanote repair asks it whether a note was ever in a linked folder (and so may have been deleted there).
+ * The vault paths this device's sync state knows (tracked files and pending deletes), or null when this vault never
+ * synced on this device (no sync state). A state that cannot be read counts as synced (an empty set). The .fanote
+ * repair moves a leftover into a linked folder only in a vault that never synced (a finished delete leaves no trace).
  */
 async function knownSyncPaths(userDataDirectory, vaultRoot) {
   const vaultId = crypto.createHash('sha256').update(path.resolve(vaultRoot)).digest('hex').slice(0, 32)
   let parsed
   try {
     parsed = JSON.parse(await fsp.readFile(path.join(userDataDirectory, 'sync', `state-${vaultId}.json`), 'utf8'))
-  } catch {
-    return null
+  } catch (error) {
+    return error?.code === 'ENOENT' ? null : new Set()
   }
-  if (!parsed || typeof parsed.files !== 'object' || !parsed.files) return null
-  return new Set([...Object.keys(parsed.files), ...(Array.isArray(parsed.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
+  const files = parsed && typeof parsed.files === 'object' && parsed.files ? Object.keys(parsed.files) : []
+  return new Set([...files, ...(Array.isArray(parsed?.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
 }
 
 function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, afterWrite = () => undefined, afterRemove = () => undefined, platform = process.platform }) {

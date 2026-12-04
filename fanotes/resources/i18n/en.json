@@ -871,7 +871,7 @@
   "Beim Beenden installieren": "Install automatically",
   "Beim Wiederherstellen wird der jetzige Stand zuerst als Version gesichert.": "When restoring, the current state is first saved as a version.",
   "beim Ziehen einer Tastatur-Textauswahl über den oberen oder unteren Rand scrollt die gemeinsame Papierseite jetzt stufenlos in beide Richtungen weiter und erweitert die Auswahl währenddessen": "when a keyboard-text selection is dragged past the top or bottom edge, the shared paper page now scrolls smoothly in either direction and keeps extending the selection",
-  "Beiseitegelegt (gleicher Inhalt wie im verknüpften Ordner, oder dort vielleicht gelöscht):": "Set aside (same content as in the linked folder, or perhaps deleted there):",
+  "Beiseitegelegt (gleicher Inhalt wie im verknüpften Ordner, oder dort nicht mehr vorhanden, also vielleicht gelöscht):": "Set aside (same content as in the linked folder, or no longer there, so perhaps deleted):",
   "Beispiel": "Example",
   "Beispiel für „": "Example for “",
   "Beispiel gelöscht.": "Example deleted.",

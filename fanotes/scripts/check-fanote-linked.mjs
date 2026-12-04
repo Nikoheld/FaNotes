@@ -164,8 +164,8 @@ try {
     const fixed = convert.createConverter({
       folderLocations: () => v.map,
       deviceName: 'Test',
-      // Sync knows the vault and never saw `Physik/Versteckt.*` in the linked folder: it was not deleted there.
-      knownSyncPaths: () => new Set(['Physik/Kraft.md', 'Physik/Kraft.famd']),
+      // The vault never synced on this device: an archive with no note of its name is the only copy.
+      knownSyncPaths: () => null,
       withNoteLock: async (paths, operation) => { locked.push(...paths); return operation() },
       onLinkedRepair: (root, result) => notices.push(result),
     })
@@ -214,32 +214,64 @@ try {
     assert.ok(!has(v.vault, 'Physik/Kraft.md') && !has(v.vault, 'Physik/Versteckt.md'), 'nothing is restored into the hidden folder')
   })
 
-  await check('the repair sets aside what it cannot place: same content, no sync history, deleted there', async () => {
+  await check('the repair sets aside what it cannot place: same content, and (N1) no twin in a vault that ever synced', async () => {
     const v = makeVault('aside')
     // Same content as the linked Kraft.md (a beta.5 copy of the same note).
     await leftover(path.join(v.vault, 'Physik', 'Kraft.fanote'), 'Kraft', '# Kraft\n\nF = m a\n')
     const same = sha(path.join(v.vault, 'Physik', 'Kraft.fanote'))
     // No note of that name in the linked folder.
     await leftover(path.join(v.vault, 'Physik', 'Weg.fanote'), 'Weg', '# Weg\n\nim verknüpften Ordner gelöscht?\n')
+    const gone = sha(path.join(v.vault, 'Physik', 'Weg.fanote'))
     const linkedBefore = linkedHashes(v)
-    // A vault without sync: FaNotes cannot tell whether `Weg` was deleted in the linked folder.
-    const local = convert.createConverter({ folderLocations: () => v.map })
-    const first = await local.repairLinkedLeftovers(v.vault)
-    assert.deepEqual(first.setAside.map((item) => [item.path, item.reason]), [['Physik/Kraft.fanote', 'same'], ['Physik/Weg.fanote', 'no-sync-history']])
+    // N1: the vault synced, and the user deleted `Weg` in the linked folder: the finished delete left no trace in
+    // the sync state (an empty set). It must not come back.
+    const synced = convert.createConverter({ folderLocations: () => v.map, knownSyncPaths: () => new Set(['Physik/Kraft.md']) })
+    const first = await synced.repairLinkedLeftovers(v.vault)
+    assert.deepEqual(first.setAside.map((item) => [item.path, item.reason]), [['Physik/Kraft.fanote', 'same'], ['Physik/Weg.fanote', 'no-twin']])
     assert.deepEqual(first.moved, [])
-    assert.deepEqual(linkedHashes(v), linkedBefore, 'nothing comes into the linked folder')
+    assert.deepEqual(linkedHashes(v), linkedBefore, 'nothing comes into the linked folder: a deleted note stays deleted')
     const aside = leftoversOf(v)
     assert.equal(aside.length, 2)
     assert.ok(aside.every((file) => /^\d{4}-\d\d-\d\dT[\d-]+Z\/Physik\/(?:Kraft|Weg)\.fanote$/u.test(file)), aside.join(','))
     assert.equal(sha(path.join(v.vault, '.fanotes', 'linked-leftovers', ...aside.find((file) => file.endsWith('Kraft.fanote')).split('/'))), same)
+    assert.equal(sha(path.join(v.vault, '.fanotes', 'linked-leftovers', ...aside.find((file) => file.endsWith('Weg.fanote')).split('/'))), gone, 'kept, never deleted')
     assert.ok(!fs.existsSync(path.join(v.vault, '.fanotes', 'legacy-backup')), 'H1: no backup folder that Settings could restore')
-    assert.deepEqual(await local.listBackups(v.vault), [])
-    // With sync: a note sync saw in the linked folder that is gone there now was deleted or renamed: set aside too.
-    await leftover(path.join(v.vault, 'Physik', 'Unter', 'Alt.fanote'), 'Alt', '# Alt\n\nvor dem Umbenennen\n')
-    const synced = convert.createConverter({ folderLocations: () => v.map, knownSyncPaths: () => new Set(['Physik/Unter/Alt.md']) })
-    const second = await synced.repairLinkedLeftovers(v.vault)
-    assert.deepEqual(second.setAside.map((item) => [item.path, item.reason]), [['Physik/Unter/Alt.fanote', 'deleted-there']])
+    assert.deepEqual(await synced.listBackups(v.vault), [])
+    // A sync state that cannot be read counts as synced.
+    await leftover(path.join(v.vault, 'Physik', 'Unter', 'Alt.fanote'), 'Alt', '# Alt\n')
+    const userData = path.join(temporary, 'aside-userdata')
+    put(userData, `sync/state-${createHash('sha256').update(path.resolve(v.vault)).digest('hex').slice(0, 32)}.json`, '{kaputt')
+    assert.equal((await knownSyncPaths(userData, v.vault)).size, 0)
+    assert.equal(await knownSyncPaths(path.join(temporary, 'aside-none'), v.vault), null, 'no state: never synced')
+    const broken = convert.createConverter({ folderLocations: () => v.map, knownSyncPaths: (root) => knownSyncPaths(userData, root) })
+    assert.deepEqual((await broken.repairLinkedLeftovers(v.vault)).setAside.map((item) => [item.path, item.reason]), [['Physik/Unter/Alt.fanote', 'no-twin']])
     assert.ok(!has(v.physik, 'Unter/Alt.fanote'))
+    // A vault that never synced on this device: the only copy moves in.
+    await leftover(path.join(v.vault, 'Physik', 'Neu.fanote'), 'Neu', '# Neu\n')
+    const local = convert.createConverter({ folderLocations: () => v.map })
+    assert.deepEqual((await local.repairLinkedLeftovers(v.vault)).moved.map((item) => item.path), ['Physik/Neu.fanote'])
+    assert.ok(has(v.physik, 'Neu.fanote'))
+  })
+
+  await check('low: a linked folder that turns read-only during a run is settled as skipped; the run finishes', async () => {
+    if (process.getuid?.() === 0) { console.log('  (skipped: root ignores folder permissions)'); return }
+    const v = makeVault('readonly-later')
+    const linkedBefore = linkedHashes(v)
+    const fixed = convert.createConverter({ folderLocations: () => v.map, now: (() => { let t = Date.parse('2026-12-04T10:00:00Z'); return () => (t += 5_000) })() })
+    const first = await fixed.runBatch(v.vault, { limit: 1 })
+    assert.equal(first.finished, false)
+    const lock = (directory, mode) => { fs.chmodSync(directory, mode); for (const entry of fs.readdirSync(directory, { withFileTypes: true })) if (entry.isDirectory()) lock(path.join(directory, entry.name), mode) }
+    lock(v.physik, 0o555)
+    try {
+      const run = await fixed.runBatch(v.vault, { limit: 200 })
+      assert.equal(run.finished, true, `the run finishes instead of waiting forever: ${JSON.stringify(run)}`)
+      assert.ok(run.skipped.some((item) => item.path === 'Physik/Kraft.md' && item.reason === 'read-only'), JSON.stringify(run.skipped))
+      assert.equal(sha(path.join(v.physik, 'Kraft.md')), linkedBefore['P:Kraft.md'], 'the note stays in the old format')
+      const journal = JSON.parse(fs.readFileSync(path.join(v.vault, '.fanotes', 'fanote-migration.json'), 'utf8'))
+      assert.equal(journal.items.find((item) => item.mainPath === 'Physik/Kraft.md').state, 'excluded')
+    } finally {
+      lock(v.physik, 0o755)
+    }
   })
 
   await check('H3/medium: an archive that cannot be moved never blocks conversion or undo, and leaves no copies', async () => {
@@ -382,6 +414,8 @@ try {
     const vault = path.join(base, 'FaNotes')
     put(vault, 'Physik/Alt.md', '# Alt\n\nveraltete Kopie im Vault-Ordner\n')
     put(vault, 'Notiz.md', '# Notiz\n')
+    // N2: archives the repair set aside stay on this device (Android skips them too).
+    put(vault, '.fanotes/linked-leftovers/2026-12-04T10-00-00-000Z/Physik/Alt.fanote', 'x')
     const userData = path.join(base, 'userdata')
     fs.mkdirSync(userData, { recursive: true })
     const host = createSyncHost({ vaultRoot: async () => vault, userDataDirectory: userData, safeStorage: { isEncryptionAvailable: () => false }, folderLocations: () => ({ Physik: [path.join(base, 'USB-Stick', 'Physik')] }) })
@@ -480,8 +514,15 @@ try {
       await B.engine.login('fanote-linked@example.com', 'korrektes pferd batterie')
       B.settings.vaultSync = true
       B.engine.vaultSyncChanged()
+      put(physik, 'Allein.md', '# Allein\n\nnoch im verknüpften Ordner\n')
       await syncOk(A, 'A uploads')
       await syncOk(B, 'B pulls')
+      assert.deepEqual(files(B.root), ['Allgemein/Notiz.md', 'Physik/Allein.md', 'Physik/Kraft.md', 'Physik/Unter/Energie.md'])
+      // N1: the user deletes `Allein` in the linked folder; the delete finishes on both devices (no trace is left).
+      fs.rmSync(path.join(physik, 'Allein.md'))
+      A.engine.markDeleted('Physik/Allein.md')
+      await syncOk(A, 'A uploads the delete')
+      await syncOk(B, 'B pulls the delete')
       assert.deepEqual(files(B.root), ['Allgemein/Notiz.md', 'Physik/Kraft.md', 'Physik/Unter/Energie.md'])
       const twin = await leftover(path.join(rootA, 'Physik', 'Kraft.fanote'), 'Kraft', '# Kraft\n\nALT\n')
       const only = await leftover(path.join(rootA, 'Physik', 'Allein.fanote'), 'Allein', '# Allein\n\nnur hier\n')
@@ -493,8 +534,10 @@ try {
       await A.controller.start()
       assert.equal(A.controller.getState().phase, 'finished', A.controller.getState().message)
       const conflictName = files(physik).find((file) => file.startsWith('Kraft (Konflikt Laptop '))
-      assert.deepEqual(files(physik), ['Allein.fanote', conflictName, 'Kraft.fanote', 'Unter/Energie.fanote'], 'A: converted in the linked folder, the only copy moved in, the other version beside the linked note')
-      assert.equal(sha(path.join(physik, 'Allein.fanote')), only)
+      assert.deepEqual(files(physik), [conflictName, 'Kraft.fanote', 'Unter/Energie.fanote'], 'A: converted in the linked folder, the other version beside the linked note, the deleted note not brought back')
+      const asideAllein = files(path.join(rootA, '.fanotes', 'linked-leftovers')).find((file) => file.endsWith('Physik/Allein.fanote'))
+      assert.ok(asideAllein && sha(path.join(rootA, '.fanotes', 'linked-leftovers', ...asideAllein.split('/'))) === only, 'A: it is set aside, never deleted')
+      assert.equal(A.notices[0].setAside.find((item) => item.path === 'Physik/Allein.fanote')?.reason, 'no-twin')
       assert.equal(sha(path.join(physik, conflictName)), twin)
       assert.deepEqual(files(rootA), ['Allgemein/Notiz.fanote'], 'A: nothing in the hidden vault folder')
       assert.equal(A.notices.length, 1)
@@ -502,11 +545,9 @@ try {
       await syncOk(B, 'B pulls the conversion')
       await syncOk(A, 'A again')
       await syncOk(B, 'B again')
-      assert.deepEqual(files(B.root), ['Allgemein/Notiz.fanote', 'Physik/Allein.fanote', `Physik/${conflictName}`, 'Physik/Kraft.fanote', 'Physik/Unter/Energie.fanote'], 'B: archives for the linked notes, the moved note and the conflict copy; no legacy duplicate')
+      assert.deepEqual(files(B.root), ['Allgemein/Notiz.fanote', `Physik/${conflictName}`, 'Physik/Kraft.fanote', 'Physik/Unter/Energie.fanote'], 'B: archives for the linked notes and the conflict copy; no legacy duplicate; the deleted note stays deleted')
       assert.equal(await archiveText(path.join(B.root, 'Physik', 'Kraft.fanote')), '# Kraft\n\nF = m a\n', 'B: the linked note under its name, never the twin')
-      assert.equal(sha(path.join(B.root, 'Physik', 'Allein.fanote')), only, 'B: the moved note arrives as it was')
-      assert.deepEqual(files(physik), ['Allein.fanote', conflictName, 'Kraft.fanote', 'Unter/Energie.fanote'], 'A: sync deleted nothing in the linked folder')
-      assert.equal(files(path.join(rootA, '.fanotes'), { internal: true }).filter((file) => file.startsWith('linked-leftovers/')).length, 0)
+      assert.deepEqual(files(physik), [conflictName, 'Kraft.fanote', 'Unter/Energie.fanote'], 'A: sync deleted nothing in the linked folder')
 
       // H1: a backup folder that is no run is never "restored": the account stays converted.
       put(rootA, '.fanotes/legacy-backup/0123456789abcdef/.backup-info.json', '{"id":"0123456789abcdef","kind":"undo-archives"}')

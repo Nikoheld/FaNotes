@@ -7,7 +7,7 @@ import java.time.format.DateTimeFormatter
 const val RECOGNITION_MODEL_SYNC_PATH = ".fanotes/recognition-model.json"
 private const val INTERNAL_DIRECTORY = ".fanotes"
 // The `.fanote` migration journal and the legacy backup stay on the device (FANOTE_FORMAT.md 8.1).
-private val SKIPPED_INTERNAL = setOf("history", "onboarding.json", "tree-cache", "trash", "fanote-migration.json", "legacy-backup")
+private val SKIPPED_INTERNAL = setOf("history", "onboarding.json", "tree-cache", "trash", "fanote-migration.json", "legacy-backup", "linked-leftovers")
 private val SKIPPED_NAMES = setOf(".DS_Store", "Thumbs.db", "desktop.ini")
 
 data class SyncPathOptions(
