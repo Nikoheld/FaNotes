@@ -1,5 +1,98 @@
 # Änderungsverlauf
 
+## 2026.12.1-beta.5
+
+- no-periodic-stalls (.fanote): a note drawn on while converting may stay legacy
+- fanote: no window stall while a vault converts; archive-vault e2e variants
+- Fix renderer TypeError on keydown events without a key (#1713)
+- android .fanote tests: no 30 s busy wait in the open-note tests
+- android .fanote conversion: never on the calling thread; leave notes open in an editor alone
+- Backups: browse and restore backups and versions in one dialog (#1707)
+- Windows emoji/symbol panel (Win+.): keep fields open when the window loses activation (#1711)
+- Pin the .fanote flag off in legacy-format e2e fixtures
+- Tablet pen bar: rare tools into Mehr (#1710)
+- Turn the .fanote format on by default for beta.5
+- check-text-field-toolbar: wait for the menu focus before filling the formula fields
+- Kanti+ tests: set the .fanote flag explicitly
+- Add fill and midpoint tools, marker replaces art studio, brighter colours, slower laser (#1701)
+- Shared text field style: dictionary box and every unstyled field match the UI; stats names ellipsize (#1708)
+- Clearer ruler and Geodreieck: readable print, accent edges, angle chip (#1706)
+- android tablet tests: set the .fanote flag explicitly
+- Formula x² and x₂ act on the selection when the fields are empty
+- .fanote conversion: an app start never reconverts an undone account; limit test for both upload cases
+- android cross-client test: convert the account before archives travel
+- Sync engine: export CHUNKED_UPLOAD_CLIENT (checks compute the expected file limit from it)
+- Updater: the install lock uses the manager's liveness check
+- Chunked upload: this client chunks (CHUNKED_UPLOAD_CLIENT = true)
+- Sync: a server's chunkedUpload raises the file limit only for a client that chunks
+- check-sync-all-notes: no chunked upload advertised for the whole run
+- Sync checks: advertise chunked uploads only where a case asks (main's server offers them now)
+- Remove the PDF picture button; customizable note toolbars with per-folder profiles (#1698)
+- Android: AI actions on the selection with reviewable diff, undo and custom actions (#1700)
+- android tablet: fanote taken in stays legacy until the account is converted; no reconversion after an undo (desktop re-review)
+- fanotes-site: chunked uploads for files above the proxy's request limit (#1689)
+- Kanti+ fanote: no reconversion after an undo, held notes shown (desktop re-review)
+- FANOTE_FORMAT: new-note policy, account-wide undo, revertedAt (review 2)
+- FANOTE_FORMAT: one-request limit and deletes that wait for their archive (review 2)
+- .fanote conversion: review 2 (B-new limit, new notes, account-wide undo)
+- android fanote: archivesForNewNotes (desktop re-review 2)
+- AI actions: act on the selection, reviewable streamed results, undo, custom actions (desktop) (#1691)
+- android fanote: desktop re-review patterns (core)
+- Sync: legacy deletes wait for their archive on the server; files must fit one request without chunked upload
+- Updater: the install lock uses the manager's liveness check
+- android tablet: task and calendar writes close and write the archive in one locked step (re-review M2)
+- Make ViewModelStartupTest deterministic (#1705)
+- Insert PDF pages into an existing note (desktop) (#1699)
+- android sync: re-review fixes H2 and M1 (chunked uploads)
+- AI providers: one interface, streaming, retry, precise errors, LM Studio LAN support (desktop + Android) (#1688)
+- android fanote: re-review fixes H1 and M2 (core)
+- Sync parity: leave the read-only GET /limits probe out of the compared requests
+- Trim the desktop editor toolbar to the everyday tools (#1703)
+- Shared-note presence per note, AI answers with document context, touch tap fix, arrow keys (#1695)
+- Lasso: one Word-like selection with eight grips, mirroring and drag to move (#1697)
+- fanote working copies: re-review fixes (N1, M1, M2, M5, L1, L2)
+- Web archives: guard saveDrawing (N2), keep deleted/conflict holds and offer a text copy (M3), drop restored legacy shadows (M4)
+- Chunked uploads: English for the new sync messages
+- .fanote conversion: English for the new controller messages
+- Sync log: English for the held .fanote changes
+- Figures: add a dot grid to connect points and place them as ink (#1696)
+- android sync: chunked (resumable) uploads, story kind, 413 refusals kept
+- Chunked (resumable) sync uploads: resume from the stored state, checks in CI, doc 8.6
+- Better shape recognition: rough shapes on max, tight axis snap, no snap on ruler (#1690)
+- Kanti+ fanote: review 1 fixes in the app
+- .fanote conversion: review 1 blockers 1/3/6/8 and the highs
+- FANOTE_FORMAT: review 1 decisions (shares stay legacy, header from every capable build, client gate, conversion safety)
+- android tablet fanote: review 1 fixes in the app
+- android fanote: fixes of data-loss review 1 (core)
+- .fanote sync: archive paths for delete/rename/move, header from every capable build, format gate, share guard
+- fanote mount: no synchronous pictures/ listing on every resolve
+- Inhalt anzeigen: extract into a private mkdtemp folder, not a fixed /tmp name
+- Web app: read .fanote notes (read-only), send formats=fanote1
+- fanote working copies: never wipe, truncate or orphan a working copy
+- WIP chunked sync uploads (paused for the review fixes)
+- Fix misleading updater 403 message (GitHub rate limit vs network filter) (#1687)
+- Site catalogue: restore three translations that the stability check rejects
+- FANOTE_FORMAT: the deployed server API, the Android proposals and the proxy limit
+- fanote sync: a 413 (also a proxy's HTML page) holds the file back instead of retrying
+- android sync: a 413 (also Cloudflare's HTML one) means "file too large", kept local, no retry loop
+- tablet: skip .fanote shares until the tablet PR handles them (keeps the app compiling)
+- i18n: sort the .fanote entries into canonical order
+- fanote desktop: pack inside the per-path write queue the sync uses
+- Kanti+: read and edit .fanote notes and tasks; conversion behind the flag
+- tablet: open, edit and save .fanote notes; conversion behind the flag
+- android core: .fanote phase 2 (working copies, streaming archives, conversion, sync)
+- fanote desktop: sync hooks for archives, busy check by logical path
+- fanote desktop: hooks for the conversion and the file association
+- docs(fanote): desktop working copies, mount, preview policy, readers, feature flag
+- fanote desktop: AI/MCP vault reads .fanote notes and never writes them
+- fanote desktop: vault mount, preview, quit/suspend packing, search, app check
+- Add English strings for the fanote session and store errors (i18n catalog check)
+- fanote desktop: conversion to .fanote, backup, journal, convert back
+- fanote desktop: sync engine (.fanote as one note, capability header, server limit, 426)
+- fanote desktop: file association, double-click opens, Inhalt anzeigen
+- fanote desktop: feature flag setting and the archive field of tree entries
+- fanote desktop: format core for the main process, working copies, doc decisions
+
 ## 2026.12.1-beta.4
 
 - Unify toolbar design across desktop, tablet and Kanti+ (#1672)
