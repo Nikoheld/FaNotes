@@ -2725,7 +2725,7 @@ function fanoteConversionHooks() {
     },
     releaseSessions: async (root) => {
       if (!fanoteVaultInstance) return
-      await fanoteVaultInstance.release(root, root)
+      await fanoteVaultInstance.releaseAll(root)
     },
   }
 }

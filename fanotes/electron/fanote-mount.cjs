@@ -317,6 +317,21 @@ class FanoteVault {
     }
   }
 
+  /**
+   * Packs and forgets EVERY session of the vault, including notes in linked folders outside the vault root (which
+   * `release(root, root)` cannot match). Throws while a session remains, so a caller never converts stale archives.
+   */
+  async releaseAll(root) {
+    const sessions = this.byRoot.get(this.rootKey(root))
+    if (!sessions) return
+    this.worksheetOwners.delete(this.rootKey(root))
+    for (const session of sessions.list()) {
+      await sessions.flush(session.archivePath, 'structure')
+      await sessions.forget(session.archivePath)
+    }
+    if (sessions.list().length) throw new Error('Offene Notizen konnten nicht gespeichert werden. Bitte versuche es erneut.')
+  }
+
   /** Before a share or export of one note: the archive holds every edit. */
   async flush(root, archivePath, reason = 'flush') {
     const sessions = this.byRoot.get(this.rootKey(root))

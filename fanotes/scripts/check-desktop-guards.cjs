@@ -65,6 +65,19 @@ async function assertExclusivePublish() {
     const created = path.join(directory, 'Neu.pdf')
     await publishNewFile(second, created, unsupported)
     assert.equal(await fsp.readFile(created, 'utf8'), 'replacement')
+    // Without hard links the finished temporary file itself appears at the final name (never a partial write there),
+    // and ENOSYS, EACCES and EMLINK count as "no hard links" like in the converter.
+    for (const code of ['ENOSYS', 'EACCES', 'EMLINK']) {
+      const failing = async () => { throw Object.assign(new Error(code), { code }) }
+      const temporary = path.join(directory, `${code}.tmp`)
+      const published = path.join(directory, `${code}.fanote`)
+      await fsp.writeFile(temporary, `bytes-${code}`)
+      const inode = (await fsp.stat(temporary)).ino
+      await publishNewFile(temporary, published, failing)
+      assert.equal(await fsp.readFile(published, 'utf8'), `bytes-${code}`)
+      assert.equal((await fsp.stat(published)).ino, inode, `${code}: published by rename, not by a direct write`)
+      assert.equal(await fsp.stat(temporary).then(() => true, () => false), false)
+    }
   } finally {
     await fsp.rm(directory, { recursive: true, force: true })
   }

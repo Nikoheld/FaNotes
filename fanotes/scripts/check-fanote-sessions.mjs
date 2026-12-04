@@ -829,6 +829,43 @@ await test('M2: release() before a rename finds the note under another spelling 
   mount.stop()
 })
 
+await test('M3: releasing every session of a vault also packs notes in linked folders outside the vault root', async () => {
+  const { vault, work } = await fresh()
+  const linked = path.join(path.dirname(vault), 'linked-folder')
+  await fsp.mkdir(linked, { recursive: true })
+  const file = path.join(linked, 'Draussen.fanote')
+  await makeArchive(file, { entries: { 'note.md': utf8('# Draussen\n') } })
+  const mount = new FanoteVault({ userDataDir: work, appVersion: 'test', timings: { tickMs: 1_000_000 } })
+  const mapped = await mount.resolve('Draussen.md', async () => ({ root: vault, target: file, relativePath: 'Draussen.fanote' }))
+  await mount.guardWrite(mapped.target, () => fsp.writeFile(mapped.target, '# Draussen\n\nneueste Aenderung\n'))
+  await mount.releaseAll(vault)
+  assert.equal(mount.sessions(vault).list().length, 0, 'no session outlives the release')
+  assert.equal(await (await readArchive(file)).readText('note.md'), '# Draussen\n\nneueste Aenderung\n')
+  mount.stop()
+})
+
+await test('M4: one hung pack does not stop the tick from packing the other notes', async () => {
+  const { vault, work } = await fresh()
+  const hung = path.join(vault, 'Haengt.fanote')
+  const other = path.join(vault, 'Andere.fanote')
+  await makeArchive(hung, { entries: { 'note.md': utf8('# A\n') } })
+  await makeArchive(other, { entries: { 'note.md': utf8('# B\n') } })
+  const sessions = manager(work, { timings: { tickMs: 1_000_000, idleMs: 0, sessionTickMs: 100 } })
+  const first = await sessions.open(hung)
+  const second = await sessions.open(other)
+  for (const [session, body] of [[first, 'a'], [second, 'b']]) {
+    await fsp.writeFile(sessions.entryPath(session, 'note.md'), `# ${body}\n\nedit\n`)
+    await sessions.markEdited(session.archivePath)
+    session.lastEditAt = Date.now() - 60_000
+  }
+  first.lastAccessAt = Date.now() + 1000 // ticked first
+  const realPack = sessions.pack.bind(sessions)
+  sessions.pack = (archivePath, options) => (archivePath === hung ? new Promise(() => {}) : realPack(archivePath, options))
+  await Promise.race([sessions.tick(), new Promise((resolve) => setTimeout(resolve, 3_000))])
+  assert.equal(await (await readArchive(other)).readText('note.md'), '# b\n\nedit\n', 'the other note was packed')
+  sessions.stop()
+})
+
 await test('L1: moving the working copies of a moved vault is crash-safe (a failure at either step loses nothing)', async () => {
   for (const failing of ['record', 'folder']) {
     const { vault, work } = await fresh()

@@ -43,6 +43,8 @@ const DEFAULT_TIMINGS = Object.freeze({
   maxCleanSessions: 16,
   previewIdleMs: 5 * 60_000,
   previewRetryMs: 5 * 60_000,
+  // A session whose idle work takes longer (a stalled network share) no longer holds up the other notes.
+  sessionTickMs: 30_000,
 })
 
 const TRASH_DIR = '.trash'
@@ -234,6 +236,7 @@ class FanoteSessions {
     this.caseInsensitive = typeof options.caseInsensitive === 'boolean' ? options.caseInsensitive : PLATFORM_CASE_INSENSITIVE
     this.sessions = new Map()
     this.locks = new Map()
+    this.tickStuck = new Set()
     this.staging = new Set()
     this.timer = null
     this.stopped = false
@@ -990,43 +993,59 @@ class FanoteSessions {
     })
   }
 
+  /** The idle work of one session within a tick (reload, pack, preview, close). */
+  async tickSession(session, state) {
+    const { now } = state
+    // The vault watcher can miss an archive written by sync or another program (its event folded into a tree
+    // the window had just fetched, a network drive without events). One lstat per open copy finds it anyway:
+    // a clean copy reloads instead of serving the old content, a dirty one merges at its pack.
+    if (await this.archiveMoved(session)) {
+      const { action } = await this.archiveChanged(session.archivePath)
+      if (action === 'closed' || action === 'reloaded') return
+    }
+    await this.refreshDirty(session)
+    if (session.dirty || session.needsRewrite) {
+      const idle = session.large ? this.timings.idleLargeMs : this.timings.idleMs
+      const max = session.large ? this.timings.maxDirtyLargeMs : this.timings.maxDirtyMs
+      if (now - session.lastEditAt >= idle || now - session.firstDirtyAt >= max || session.needsRewrite) {
+        await this.pack(session.archivePath, { reason: 'idle' })
+      }
+      return
+    }
+    state.clean += 1
+    const stale = session.manifest.previewSource !== session.manifest.contentHash
+    if (stale && this.renderPreview && now - session.lastEditAt >= this.timings.previewIdleMs
+      && now - session.lastPreviewAttemptAt >= this.timings.previewRetryMs) {
+      session.lastPreviewAttemptAt = now
+      await this.refreshPreview(session.archivePath)
+    }
+    if (now - session.lastAccessAt >= this.timings.closeCleanAfterMs || state.clean > this.timings.maxCleanSessions) {
+      await this.close(session.archivePath)
+    }
+  }
+
   async tick() {
     if (this.ticking) return
     this.ticking = true
     try {
       const now = this.now()
       let clean = 0
+      const state = { now, clean }
       for (const session of this.list().sort((a, b) => b.lastAccessAt - a.lastAccessAt)) {
-        try {
-          // The vault watcher can miss an archive written by sync or another program (its event folded into a tree
-          // the window had just fetched, a network drive without events). One lstat per open copy finds it anyway:
-          // a clean copy reloads instead of serving the old content, a dirty one merges at its pack.
-          if (await this.archiveMoved(session)) {
-            const { action } = await this.archiveChanged(session.archivePath)
-            if (action === 'closed' || action === 'reloaded') continue
-          }
-          await this.refreshDirty(session)
-          if (session.dirty || session.needsRewrite) {
-            const idle = session.large ? this.timings.idleLargeMs : this.timings.idleMs
-            const max = session.large ? this.timings.maxDirtyLargeMs : this.timings.maxDirtyMs
-            if (now - session.lastEditAt >= idle || now - session.firstDirtyAt >= max || session.needsRewrite) {
-              await this.pack(session.archivePath, { reason: 'idle' })
-            }
-            continue
-          }
-          clean += 1
-          const stale = session.manifest.previewSource !== session.manifest.contentHash
-          if (stale && this.renderPreview && now - session.lastEditAt >= this.timings.previewIdleMs
-            && now - session.lastPreviewAttemptAt >= this.timings.previewRetryMs) {
-            session.lastPreviewAttemptAt = now
-            await this.refreshPreview(session.archivePath)
-          }
-          if (now - session.lastAccessAt >= this.timings.closeCleanAfterMs || clean > this.timings.maxCleanSessions) {
-            await this.close(session.archivePath)
-          }
-        } catch (error) {
+        // Still stuck in an earlier tick: skip it, the others go on.
+        if (this.tickStuck.has(session)) continue
+        const work = this.tickSession(session, state).catch((error) => {
           this.log('fanote: session tick failed', { archivePath: session.archivePath, error: String(error?.message || error) })
-        }
+        })
+        this.tickStuck.add(session)
+        void work.finally(() => this.tickStuck.delete(session))
+        let timer
+        const timedOut = await Promise.race([
+          work.then(() => false),
+          new Promise((resolve) => { timer = setTimeout(() => resolve(true), this.timings.sessionTickMs) }),
+        ])
+        clearTimeout(timer)
+        if (timedOut) this.log('fanote: a session tick takes long; continuing with the other notes', { archivePath: session.archivePath })
       }
     } finally {
       this.ticking = false
