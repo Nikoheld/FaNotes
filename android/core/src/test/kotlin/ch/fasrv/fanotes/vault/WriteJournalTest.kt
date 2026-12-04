@@ -77,6 +77,31 @@ class WriteJournalTest {
     }
 
     @Test
+    fun aNewerWriteStartedDuringRecoveryIsNeverOverwrittenWithOlderBytes() {
+        val provider = Provider()
+        val journal = WriteJournal(dir)
+        val first = "erste Fassung\n".encodeToByteArray()
+        val second = "zweite, neuere Fassung\n".encodeToByteArray()
+        provider.documents["A.md"] = ByteArray(0) to 5L
+        journal.begin("A.md", first, provider.previous("A.md"))
+        // Between listing the record and writing, the editor finishes the first save and starts the next (truncated, not yet written).
+        journal.recover(
+            current = { provider.documents[it]?.first },
+            stat = { provider.previous(it) },
+            write = { path, bytes -> provider.truncateAndWrite(path, bytes) },
+            exclusive = { _, block ->
+                provider.documents["A.md"] = first to 6L
+                journal.finish("A.md")
+                journal.begin("A.md", second, provider.previous("A.md"))
+                provider.documents["A.md"] = ByteArray(0) to 7L
+                block()
+            },
+        )
+        assertEquals(0, provider.documents["A.md"]!!.first.size, "the stale record must not write")
+        assertTrue(journal.isPending("A.md"), "the newer write's record stays")
+    }
+
+    @Test
     fun aWriteThatNeverStartedIsCompletedToo() {
         // The provider kept the previous version (a pipe that was closed before it replaced the file).
         val provider = Provider()

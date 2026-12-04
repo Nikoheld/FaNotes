@@ -88,26 +88,39 @@ class WriteJournal internal constructor(private val dir: File) {
      * and modification time, [write] writes and verifies it (throws when it cannot). A record that cannot be
      * completed now stays for the next call.
      */
-    fun recover(current: (String) -> ByteArray?, stat: (String) -> Previous?, write: (String, ByteArray) -> Unit) {
+    fun recover(
+        current: (String) -> ByteArray?,
+        stat: (String) -> Previous?,
+        write: (String, ByteArray) -> Unit,
+        exclusive: (String, () -> Unit) -> Unit = { _, block -> block() },
+    ) {
         val entries = synchronized(this) { records().mapNotNull { file -> runCatching { readRecord(file) }.getOrNull() } }
         for (entry in entries) {
             try {
-                val now = current(entry.path)
-                when {
-                    now != null && now.contentEquals(entry.bytes) -> Unit
-                    now == null || isPrefix(now, entry.bytes) || (entry.previous != null && stat(entry.path) == entry.previous) ->
-                        write(entry.path, entry.bytes)
-                    // Changed outside the app since the write was cut off: never written over automatically.
-                    else -> continue
-                }
-                synchronized(this) {
-                    // A newer write of the same path may have started meanwhile; its record stays.
-                    val file = recordFile(entry.path)
-                    if (file.isFile && runCatching { readRecord(file).bytes.contentEquals(entry.bytes) }.getOrDefault(false)) finish(entry.path)
-                }
+                // [exclusive] is the caller's per-document write lock: while it is held no writer of this path is between
+                // begin and finish, so a record that is still the same one here is a cut-off write, never a live one.
+                exclusive(entry.path) { recoverEntry(entry, current, stat, write) }
             } catch (_: Exception) {
                 // The provider is not reachable now; the record stays and the next scan tries again.
             }
+        }
+    }
+
+    private fun recoverEntry(entry: Entry, current: (String) -> ByteArray?, stat: (String) -> Previous?, write: (String, ByteArray) -> Unit) {
+        // The write finished, or a newer one began, since the records were listed: old bytes are never written back over it.
+        val file = synchronized(this) { recordFile(entry.path).takeIf { it.isFile } } ?: return
+        if (!runCatching { readRecord(file).bytes.contentEquals(entry.bytes) }.getOrDefault(false)) return
+        val now = current(entry.path)
+        when {
+            now != null && now.contentEquals(entry.bytes) -> Unit
+            now == null || isPrefix(now, entry.bytes) || (entry.previous != null && stat(entry.path) == entry.previous) ->
+                write(entry.path, entry.bytes)
+            // Changed outside the app since the write was cut off: never written over automatically.
+            else -> return
+        }
+        synchronized(this) {
+            val again = recordFile(entry.path)
+            if (again.isFile && runCatching { readRecord(again).bytes.contentEquals(entry.bytes) }.getOrDefault(false)) finish(entry.path)
         }
     }
 

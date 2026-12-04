@@ -194,6 +194,8 @@ class SafVault(private val context: Context, private val tree: Uri) : VaultIo {
                 val file = locate(path, create = true) ?: error("Could not create $path")
                 writeVerified(file.uri, bytes, path)
             },
+            // The same lock write() holds: a live save of the path is never overtaken by an older cut-off record.
+            exclusive = { path, block -> synchronized(writeLocks.computeIfAbsent(path) { Any() }) { block() } },
         )
     }
 
