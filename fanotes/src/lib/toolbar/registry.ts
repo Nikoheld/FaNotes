@@ -113,7 +113,8 @@ export const TOOLBAR_SURFACES: readonly ToolbarSurfaceDef[] = [
     hint: 'Handschrift- und Zeichennotizen',
     items: [
       bar('write', 'Schreiben'),
-      bar('draw', 'Zeichnen'),
+      bar('draw', 'Marker'),
+      bar('fill', 'Füllen'),
       bar('eraser', 'Radierer'),
       bar('lasso', 'Lasso'),
       bar('figures', 'Figuren'),
@@ -122,6 +123,7 @@ export const TOOLBAR_SURFACES: readonly ToolbarSurfaceDef[] = [
       more('setSquare', 'Geodreieck'),
       more('compass', 'Zirkel'),
       more('graph', 'Funktionsgraph einfügen'),
+      more('midpoint', 'Mittelpunkt'),
       more('laser', 'Laserpointer'),
       more('mathSolver', 'Mathe-Löser'),
       more('mathChecker', 'Mathe-Korrigierer'),

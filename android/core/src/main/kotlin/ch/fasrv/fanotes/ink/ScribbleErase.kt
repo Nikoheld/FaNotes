@@ -114,7 +114,7 @@ fun detectScribbleErase(
 }
 
 /** Brushes whose strokes are shading or colour, never writing: they neither trigger nor suffer a scribble erase. */
-private val SCRIBBLE_EXEMPT_BRUSHES = setOf("highlighter", "marker", "watercolor", "spray", "paintbrush")
+private val SCRIBBLE_EXEMPT_BRUSHES = setOf("highlighter", "marker", "watercolor", "spray", "paintbrush", FILL_BRUSH)
 
 /** Handwriting a scribble may delete: not art, a stamp, a figure, or a highlighter stroke. */
 fun isScribbleErasable(stroke: InkStroke): Boolean =

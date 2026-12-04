@@ -223,6 +223,12 @@ fun lassoHits(strokes: List<InkStroke>, polygon: List<StrokePoint>): Set<Int> {
     if (polygon.size < 3) return emptySet()
     return strokes.mapIndexedNotNull { index, stroke ->
         if (stroke.points.isEmpty()) return@mapIndexedNotNull null
+        if (stroke.isFill()) {
+            // A fill is picked up by the centre of its box, not by its many outline points.
+            val box = stroke.bounds()
+            if (box[0].isNaN()) return@mapIndexedNotNull null
+            return@mapIndexedNotNull if (pointInPolygon((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0, polygon)) index else null
+        }
         val inside = stroke.points.count { pointInPolygon(it.x, it.y, polygon) }
         if (inside.toDouble() / stroke.points.size >= 0.5) index else null
     }.toSet()

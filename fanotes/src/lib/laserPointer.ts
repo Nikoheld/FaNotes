@@ -4,9 +4,9 @@
 
 export type LaserSample = { x: number; y: number; t: number }
 
-export const LASER_TRAIL_MS = 380
+export const LASER_TRAIL_MS = 1200
 const LASER_MIN_STEP = 2
-const LASER_MAX_SAMPLES = 48
+const LASER_MAX_SAMPLES = 180
 
 export const trimLaserSamples = (
   samples: readonly LaserSample[],

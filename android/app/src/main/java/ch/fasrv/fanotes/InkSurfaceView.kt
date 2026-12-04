@@ -1292,6 +1292,232 @@ class InkSurfaceView @JvmOverloads constructor(
         invalidate()
     }
 
+    /**
+     * Fill tool (docs/INK_FILL_MARKER_SPEC.md): while on, a tap on the page fills the closed area under it with the
+     * current pen or marker instead of drawing.
+     */
+    var fillMode = false
+        set(value) {
+            field = value
+            if (value) midpointMode = false
+        }
+
+    /** Midpoint tool: two taps mark the middle between them with a small cross. */
+    var midpointMode = false
+        set(value) {
+            field = value
+            if (value) fillMode = false
+            if (!value && midpointA != null) {
+                midpointA = null
+                invalidate()
+            }
+        }
+    /** First point of the midpoint pair in page px, or null. */
+    private var midpointA: DoubleArray? = null
+    private var fillBusy = false
+    private val fillExecutor: java.util.concurrent.ExecutorService by lazy {
+        java.util.concurrent.Executors.newSingleThreadExecutor { job ->
+            Thread({
+                android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
+                job.run()
+            }, "fanotes-ink-fill").apply { isDaemon = true }
+        }
+    }
+
+    /** The cell raster of ink the fill floods: non-fill strokes of the window painted into an alpha bitmap, alpha > 64 is wall. */
+    private fun fillBarrier(
+        strokes: List<InkStroke>,
+        window: ch.fasrv.fanotes.ink.FillWindow,
+        sheetWidth: Double,
+        sheetHeight: Double,
+        smoothing: Double,
+    ): ByteArray? {
+        val bitmap = try {
+            Bitmap.createBitmap(window.cols, window.rows, Bitmap.Config.ALPHA_8)
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
+        try {
+            val canvas = Canvas(bitmap)
+            val raster = (1.0 / window.cell).toFloat()
+            canvas.translate((-window.originX * raster).toFloat(), (-window.originY * raster).toFloat())
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                strokeCap = Paint.Cap.ROUND
+            }
+            val right = window.originX + window.cols * window.cell
+            val bottom = window.originY + window.rows * window.cell
+            for (stroke in strokes) {
+                if (stroke.pointCount == 0 || stroke.brush == ch.fasrv.fanotes.ink.FILL_BRUSH) continue
+                val box = stroke.bounds()
+                if (!box[0].isNaN()) {
+                    val pad = stroke.baseWidth * 3.0 + 4.0
+                    if (box[2] * sheetWidth < window.originX - pad || box[0] * sheetWidth > right + pad ||
+                        box[3] * sheetHeight < window.originY - pad || box[1] * sheetHeight > bottom + pad
+                    ) continue
+                }
+                paintCommittedStroke(canvas, paint, stroke, raster, sheetWidth, sheetHeight, smoothing, Color.BLACK)
+            }
+            val rowBytes = bitmap.rowBytes
+            val buffer = java.nio.ByteBuffer.allocate(bitmap.byteCount)
+            bitmap.copyPixelsToBuffer(buffer)
+            val alpha = buffer.array()
+            val barrier = ByteArray(window.cols * window.rows)
+            for (y in 0 until window.rows) {
+                var from = y * rowBytes
+                var to = y * window.cols
+                for (x in 0 until window.cols) {
+                    if ((alpha[from].toInt() and 0xFF) > 64) barrier[to] = 1
+                    from += 1
+                    to += 1
+                }
+            }
+            return barrier
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /** A tap in fill mode: raster the visible ink off the main thread, flood from the tap, insert the fill under the ink. */
+    private fun fillTap(screenX: Float, screenY: Float) {
+        val current = session ?: return
+        if (fillBusy) return
+        val scale = pixelsPerPageUnit().coerceAtLeast(0.0001f)
+        val sheetWidth = sessionWidth()
+        val sheetHeight = sessionHeight()
+        val (ux, uy) = unrotate(screenX, screenY)
+        val tapX = (ux - pageLeft) / scale.toDouble()
+        val tapY = (uy - pageTop) / scale.toDouble()
+        var minX = Double.POSITIVE_INFINITY
+        var minY = Double.POSITIVE_INFINITY
+        var maxX = Double.NEGATIVE_INFINITY
+        var maxY = Double.NEGATIVE_INFINITY
+        for ((cx, cy) in listOf(0f to 0f, width.toFloat() to 0f, 0f to height.toFloat(), width.toFloat() to height.toFloat())) {
+            val (px, py) = unrotate(cx, cy)
+            val x = (px - pageLeft) / scale.toDouble()
+            val y = (py - pageTop) / scale.toDouble()
+            minX = min(minX, x); maxX = max(maxX, x)
+            minY = min(minY, y); maxY = max(maxY, y)
+        }
+        // One cell is one dp at the current zoom, so the fill sees what the eye sees.
+        val density = resources.displayMetrics.density.toDouble()
+        val window = ch.fasrv.fanotes.ink.fillWindow(minX, minY, maxX, maxY, sheetWidth, sheetHeight, density / scale.toDouble())
+        if (window == null) {
+            onInkNotice(InkNotice("info", ch.fasrv.fanotes.ink.FILL_TAP_NOTICE_TEXT))
+            return
+        }
+        val strokes = current.document.strokes
+        val smoothing = strokeSmoothing.toDouble()
+        val drawing = style.purpose == "art"
+        // Pen: solid and opaque. Marker (drawing mode): the chosen colour, ink effect and opacity.
+        val fillStyle = if (drawing) {
+            style.copy(opacity = style.opacity ?: 1.0, purpose = "art")
+        } else {
+            style.copy(colorEffect = "solid", opacity = 1.0, purpose = "art")
+        }
+        fillBusy = true
+        fillExecutor.execute {
+            val result: ch.fasrv.fanotes.ink.FillResult? = try {
+                val barrier = fillBarrier(strokes, window, sheetWidth, sheetHeight, smoothing)
+                barrier?.let {
+                    ch.fasrv.fanotes.ink.InkFill.findEnclosedFill(
+                        it, window.cols, window.rows, window.cellX(tapX), window.cellY(tapY),
+                        ch.fasrv.fanotes.ink.FillOptions(gapRadius = 3.0, tuckRadius = 1.5),
+                    )
+                }
+            } catch (_: Throwable) {
+                null
+            }
+            post {
+                fillBusy = false
+                // Any edit in the meantime moved the page on; the tap no longer means what it did.
+                if (session !== current || current.document.strokes !== strokes) return@post
+                when (result) {
+                    is ch.fasrv.fanotes.ink.FillResult.Filled -> {
+                        val points = result.points.map {
+                            StrokePoint(window.pageX(it.x) / sheetWidth, window.pageY(it.y) / sheetHeight, 0.0, 0.5, 0.0, 0.0, "pen")
+                        }
+                        val fill = current.commitFill(points, fillStyle, nowIso())
+                        if (fill != null) {
+                            invalidateTiles(fill)
+                            onChanged()
+                            invalidate()
+                        }
+                    }
+                    is ch.fasrv.fanotes.ink.FillResult.Open -> onInkNotice(InkNotice("info", ch.fasrv.fanotes.ink.FILL_OPEN_NOTICE_TEXT))
+                    is ch.fasrv.fanotes.ink.FillResult.OnInk, is ch.fasrv.fanotes.ink.FillResult.Outside ->
+                        onInkNotice(InkNotice("info", ch.fasrv.fanotes.ink.FILL_TAP_NOTICE_TEXT))
+                    null -> onInkNotice(InkNotice("info", ch.fasrv.fanotes.ink.FILL_TAP_NOTICE_TEXT))
+                }
+            }
+        }
+    }
+
+    /** A tap in midpoint mode: the first tap sets A, the second marks the middle of A and B with a small cross. */
+    private fun midpointTap(screenX: Float, screenY: Float) {
+        val current = session ?: return
+        val scale = pixelsPerPageUnit().coerceAtLeast(0.0001f).toDouble()
+        val density = resources.displayMetrics.density.toDouble()
+        val sheetWidth = sessionWidth()
+        val sheetHeight = sessionHeight()
+        val (ux, uy) = unrotate(screenX, screenY)
+        val tapX = (ux - pageLeft) / scale
+        val tapY = (uy - pageTop) / scale
+        val snapped = ch.fasrv.fanotes.ink.midpointSnap(
+            current.document.strokes, sheetWidth, sheetHeight, tapX, tapY, ch.fasrv.fanotes.ink.MIDPOINT_SNAP_DP * density / scale,
+        ) ?: doubleArrayOf(tapX, tapY)
+        val a = midpointA
+        if (a == null) {
+            midpointA = snapped
+            invalidate()
+            return
+        }
+        if (hypot(snapped[0] - a[0], snapped[1] - a[1]) < 1.0 / scale) return
+        midpointA = null
+        val centre = ch.fasrv.fanotes.ink.midpointOf(a[0], a[1], snapped[0], snapped[1])
+        val arm = ch.fasrv.fanotes.ink.MIDPOINT_ARM_DP * density / scale
+        val width = max(1.5, style.baseWidth * 0.75)
+        val marks = ch.fasrv.fanotes.ink.midpointMarkArms(centre[0], centre[1], arm).map { segment ->
+            InkStroke(
+                listOf(
+                    StrokePoint(segment[0] / sheetWidth, segment[1] / sheetHeight, 0.0, 0.5, 0.0, 0.0, "pen"),
+                    StrokePoint(segment[2] / sheetWidth, segment[3] / sheetHeight, 0.0, 0.5, 0.0, 0.0, "pen"),
+                ),
+                width, false, style.color, purpose = "art", brush = "fineliner", opacity = 1.0, colorEffect = "solid",
+            )
+        }
+        if (current.placeStrokes(marks, nowIso())) {
+            marks.forEach { invalidateTiles(it) }
+            onChanged()
+        }
+        invalidate()
+    }
+
+    /** Midpoint tool overlay: A, a dashed line to the pointer and a dot at the live middle. */
+    private fun drawMidpointOverlay(canvas: Canvas, scale: Float) {
+        val a = midpointA ?: return
+        val density = resources.displayMetrics.density
+        val ax = pageLeft + (a[0] * scale).toFloat()
+        val ay = pageTop + (a[1] * scale).toFloat()
+        hoverPaint.color = accentColor
+        hoverPaint.style = Paint.Style.FILL
+        canvas.drawCircle(ax, ay, 4f * density, hoverPaint)
+        hoverPaint.style = Paint.Style.STROKE
+        if (hoverX.isNaN() || hoverY.isNaN()) return
+        val (bx, by) = unrotate(hoverX, hoverY)
+        hoverPaint.style = Paint.Style.STROKE
+        val keptWidth = hoverPaint.strokeWidth
+        hoverPaint.strokeWidth = 1f * density
+        val dash = hoverPaint.pathEffect
+        hoverPaint.pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
+        canvas.drawLine(ax, ay, bx, by, hoverPaint)
+        hoverPaint.pathEffect = dash
+        hoverPaint.style = Paint.Style.FILL
+        canvas.drawCircle((ax + bx) / 2f, (ay + by) / 2f, 3f * density, hoverPaint)
+        hoverPaint.style = Paint.Style.STROKE
+        hoverPaint.strokeWidth = keptWidth
+    }
+
     /** Armed math figure / function graph: the next pen tap stamps it (Figuren, Funktionsgraph). */
     var placingFigure: ch.fasrv.fanotes.ink.FigureStampSpec? = null
     var placingGraph: ch.fasrv.fanotes.ink.GraphStampSpec? = null
@@ -1322,6 +1548,16 @@ class InkSurfaceView @JvmOverloads constructor(
                     onStroke(stamp)
                     onChanged()
                 }
+                onPenActive(false)
+                inkPointer = MotionEvent.INVALID_POINTER_ID
+            }
+            !eraser && inkTool == InkTool.PEN && fillMode -> {
+                fillTap(event.getX(index), event.getY(index))
+                onPenActive(false)
+                inkPointer = MotionEvent.INVALID_POINTER_ID
+            }
+            !eraser && inkTool == InkTool.PEN && midpointMode -> {
+                midpointTap(event.getX(index), event.getY(index))
                 onPenActive(false)
                 inkPointer = MotionEvent.INVALID_POINTER_ID
             }
@@ -1927,6 +2163,7 @@ class InkSurfaceView @JvmOverloads constructor(
                 canvas.drawCircle(ring.x, ring.y, 8f * resources.displayMetrics.density, hoverPaint)
             }
         }
+        if (midpointMode) drawMidpointOverlay(canvas, scale)
         sectionsOf(current.document).forEach { section ->
             val top = pageTop + (section.top * current.document.sourceHeight * scale).toFloat()
             val bottom = pageTop + (section.bodyTop * current.document.sourceHeight * scale).toFloat()
