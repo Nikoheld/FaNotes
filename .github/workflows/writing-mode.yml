@@ -109,6 +109,8 @@ jobs:
       # `.fanotes/` metadata: shared merge vectors (also read by the Kotlin MetaMergeTest) and the two-device check.
       - run: node scripts/meta-merge-vectors.mjs --check
       - run: node scripts/check-sync-meta.mjs
+      # Toolbar profiles: resolution, diff storage, folder rename/move, and the merge of .fanotes/toolbar.json.
+      - run: node scripts/check-toolbar-profiles.mjs
       - run: node scripts/check-night-sync-ui-2.mjs
       # Fast seed set of the sync safety fuzz (run SYNC_FUZZ_SEEDS=500 locally for the long one).
       - run: node scripts/check-sync-fuzz.mjs

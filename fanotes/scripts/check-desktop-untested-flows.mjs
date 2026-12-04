@@ -122,8 +122,9 @@ section('pdf', async () => {
       const penPoints = strokesOf(companion)[0]?.points ?? []
       ok('the stroke is stored where it was drawn (page-relative, about y 0.4 of the first page)', penPoints.length > 3 && penPoints.every((point) => point.y > 0.1 && point.y < 0.45), JSON.stringify(penPoints[0]))
 
-      await page.locator('.lw-draw-toolbar button', { hasText: 'Zeichnen' }).first().click()
-      await page.locator('button[aria-label="Textmarker"], button[title^="Textmarker"]').first().click()
+      await page.locator('.lw-draw-toolbar button', { hasText: 'Marker' }).first().click()
+      await page.locator('.lw-art-studio-button').first().click()
+      await page.locator('.lw-art-brushes button[title^="Textmarker"]').first().click()
       await sleep(300)
       await drag(page, await pagePoint(page, 1, 0.2, 0.55), await pagePoint(page, 1, 0.7, 0.55))
       ok('a highlighter stroke is saved as its own stroke', await waitFor(() => strokesOf(companion).length === 2, 'highlighter stroke'), strokesOf(companion).length)

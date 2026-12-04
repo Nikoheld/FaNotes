@@ -12,9 +12,12 @@ const val SCRIBBLE_ERASE_NOTICE_TEXT =
     "Durchkritzeln erkannt: Handschrift gelöscht. Mit Strg+Z kannst du sie sofort zurückholen."
 const val FORM_DETECT_NOTICE_TEXT = "Form erkannt — halte still, um sie zu glätten."
 const val FORM_TAKEN_NOTICE_TEXT = "Form übernommen."
+/** Fill tool results (see `docs/INK_FILL_MARKER_SPEC.md`). */
+const val FILL_OPEN_NOTICE_TEXT = "Diese Fläche ist nicht geschlossen."
+const val FILL_TAP_NOTICE_TEXT = "Tippe in eine geschlossene Fläche."
 const val INK_TRANSIENT_NOTICE_MS = 4_000L
 
-private val TRANSIENT_NOTICE_TEXT = setOf(SCRIBBLE_ERASE_NOTICE_TEXT, FORM_DETECT_NOTICE_TEXT)
+private val TRANSIENT_NOTICE_TEXT = setOf(SCRIBBLE_ERASE_NOTICE_TEXT, FORM_DETECT_NOTICE_TEXT, FILL_OPEN_NOTICE_TEXT, FILL_TAP_NOTICE_TEXT)
 
 data class InkNoticeState(val notice: InkNotice?, val clearAt: Long?)
 

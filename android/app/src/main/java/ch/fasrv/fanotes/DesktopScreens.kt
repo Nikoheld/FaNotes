@@ -8286,7 +8286,7 @@ private fun SettingsPage(
                         }
                         SettingRow("Stiftfarbe") {
                             Row(horizontalArrangement = Arrangement.spacedBy(ch.fasrv.fanotes.desk.SWATCH_GAP_DP.dp)) {
-                                listOf("#202333", "#2457d6", "#d23b4a", "#1f8a4c", "#e2a21b", "#7a4dd6").forEach { color ->
+                                listOf("#000000", "#1a56f0", "#e81123", "#10a33a", "#ffb900", "#8a2be2").forEach { color ->
                                     val on = pen.color.equals(color, ignoreCase = true)
                                     Box(
                                         Modifier

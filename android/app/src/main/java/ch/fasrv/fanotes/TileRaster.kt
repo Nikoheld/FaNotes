@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.os.Process
+import ch.fasrv.fanotes.ink.FILL_BRUSH
 import ch.fasrv.fanotes.ink.InkStroke
 import java.util.concurrent.Executors
 
@@ -32,6 +33,7 @@ fun paintCommittedStroke(
         return
     }
     when (stroke.brush) {
+        FILL_BRUSH -> drawFillStroke(canvas, paint, stroke, sheetWidth, sheetHeight, scale, color)
         "spray" -> drawSpray(canvas, paint, stroke, scale, sheetWidth, sheetHeight)
         "marker" -> drawMarkerStroke(canvas, paint, stroke, scale, sheetWidth, sheetHeight, smoothing, color)
         "calligraphy" -> drawCalligraphyStroke(canvas, paint, stroke, scale, sheetWidth, sheetHeight, color)

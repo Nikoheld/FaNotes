@@ -18,6 +18,7 @@ export type InkPieceStroke = {
   points: InkPiecePoint[]
   baseWidth: number
   purpose?: 'handwriting' | 'art'
+  brush?: string
   symbolId?: string
 }
 

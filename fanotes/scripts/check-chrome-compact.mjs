@@ -37,7 +37,7 @@ assert.equal(css.includes('.note-breadcrumbs'), false)
 assert.match(css, /\.note-tab \{[^}]*flex:\s*1 1 160px/)
 assert.match(css, /\.note-tab \{[^}]*max-width:\s*320px/)
 assert.match(chrome, /!isPdfActive && !drawingOpen && \([\s\S]*<PaperStylePicker/)
-assert.equal((board.match(/onClick=\{toggleLasso\}/g) || []).length, 2)
+assert.equal((board.match(/onClick(?:=\{|: )toggleLasso\b/g) || []).length, 2)
 assert.equal(chrome.includes('Kästchengrösse'), false)
 assert.equal(chrome.includes('<footer'), false)
 

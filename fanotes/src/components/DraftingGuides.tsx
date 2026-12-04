@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react'
 import { HAND_GESTURE_CLAIM, penContactHot } from '../../../src/lib/handGestures'
 import {
+  MM_PER_INCH,
   PEN_EDGE_ZONE_MM,
   angleStepRadians,
   angleToPoint,
@@ -129,6 +130,14 @@ type RulerBodyProps = {
   onGrab: BodyPointerHandler
 }
 
+const tickClassFor = (level: number) => `lw-drafting-tick ${level === 2 ? 'is-major' : level === 1 ? 'is-mid' : ''}`
+
+/** Scale numbers stay readable when zoomed out, but never wider than the gap between two of them. */
+const scaleFontSize = (pxPerMm: number, unit: DraftingUnit, base: number) => {
+  const labelGapPx = pxPerMm * (unit === 'in' ? MM_PER_INCH : 10)
+  return Math.max(base * pxPerMm, Math.min(9, labelGapPx * 0.5))
+}
+
 /** Static print of the ruler: only re-rendered when its size, unit or reading direction changes. */
 const RulerBody = memo(function RulerBody({ lengthMm, widthMm, pxPerMm, unit, flipLabels, onGrab }: RulerBodyProps) {
   const mm = (value: number) => value * pxPerMm
@@ -138,45 +147,43 @@ const RulerBody = memo(function RulerBody({ lengthMm, widthMm, pxPerMm, unit, fl
   const top = -height / 2
   const bottom = height / 2
   const maxTick = Math.max(mm(1.2), height / 2 - mm(1))
-  const tickLength = [mm(2), mm(3.4), mm(5)].map((value) => Math.min(value, maxTick))
-  const fontSize = mm(2.7)
+  const tickLength = [mm(1.9), mm(3.1), mm(4.8)].map((value) => Math.min(value, maxTick))
+  const fontSize = scaleFontSize(pxPerMm, unit, 3.1)
   const minLevel = visibleTickLevel(pxPerMm, unit)
   const ticks = scaleTicks(lengthMm, unit).filter((tick) => tick.level >= minLevel)
   const topLabelY = top + tickLength[2] + fontSize * 1.02
   const bottomLabelY = bottom - tickLength[2] - fontSize * 0.28
   const bothLabels = bottomLabelY - topLabelY >= fontSize
+  const band = Math.min(mm(1.1), height / 6)
+  // The first and last number sit inside the body instead of half across its rounded ends.
+  const labelX = (x: number) => Math.min(left + length - fontSize * 0.45, Math.max(left + fontSize * 0.45, x))
   return (
     <g>
-      <rect className="lw-drafting-body" x={left} y={top} width={length} height={height} rx={mm(1)} onPointerDown={onGrab} />
-      <line className="lw-drafting-edge" x1={left} y1={top} x2={left + length} y2={top} />
-      <line className="lw-drafting-edge" x1={left} y1={bottom} x2={left + length} y2={bottom} />
+      <rect className="lw-drafting-body" x={left} y={top} width={length} height={height} rx={mm(1.2)} onPointerDown={onGrab} />
+      {/* Tinted strips mark the two edges the pen follows. */}
+      <rect className="lw-drafting-band" x={left} y={top} width={length} height={band} />
+      <rect className="lw-drafting-band" x={left} y={bottom - band} width={length} height={band} />
       {ticks.map((tick) => {
         const x = left + mm(tick.mm)
-        const tickClass = `lw-drafting-tick ${tick.level === 2 ? 'is-major' : ''}`
+        const tickClass = tickClassFor(tick.level)
+        const lx = labelX(x)
         return (
           <g key={tick.mm}>
             <line className={tickClass} x1={x} y1={top} x2={x} y2={top + tickLength[tick.level]} />
             <line className={tickClass} x1={x} y1={bottom} x2={x} y2={bottom - tickLength[tick.level]} />
             {tick.label && (
               <>
-                <text className="lw-drafting-label" x={x} y={topLabelY} style={{ fontSize }} transform={flipTransform(x, topLabelY, flipLabels)}>{tick.label}</text>
+                <text className={`lw-drafting-label ${tick.mm === 0 ? 'is-zero' : ''}`} x={lx} y={topLabelY} style={{ fontSize }} transform={flipTransform(lx, topLabelY, flipLabels)}>{tick.label}</text>
                 {bothLabels && (
-                  <text className="lw-drafting-label" x={x} y={bottomLabelY} style={{ fontSize }} transform={flipTransform(x, bottomLabelY, flipLabels)}>{tick.label}</text>
+                  <text className={`lw-drafting-label ${tick.mm === 0 ? 'is-zero' : ''}`} x={lx} y={bottomLabelY} style={{ fontSize }} transform={flipTransform(lx, bottomLabelY, flipLabels)}>{tick.label}</text>
                 )}
               </>
             )}
           </g>
         )
       })}
-      <text
-        className="lw-drafting-unit"
-        x={left + length - mm(3)}
-        y={fontSize * 0.36}
-        style={{ fontSize: fontSize * 0.9 }}
-        transform={flipTransform(left + length - mm(3), fontSize * 0.36, flipLabels)}
-      >
-        {unit === 'in' ? 'inch' : 'cm'}
-      </text>
+      <line className="lw-drafting-edge" x1={left + mm(0.6)} y1={top} x2={left + length - mm(0.6)} y2={top} />
+      <line className="lw-drafting-edge" x1={left + mm(0.6)} y1={bottom} x2={left + length - mm(0.6)} y2={bottom} />
     </g>
   )
 })
@@ -202,16 +209,17 @@ const SetSquareBody = memo(function SetSquareBody({ sizeMm, pxPerMm, unit, flipp
   const halfMm = sizeMm / 2
   const half = mm(halfMm)
   const apexY = sign * half
-  const fontSize = mm(2.6)
+  const fontSize = scaleFontSize(pxPerMm, unit, 2.9)
   const minLevel = visibleTickLevel(pxPerMm, unit)
   const baseTicks = scaleTicks(halfMm, unit).filter((tick) => tick.level >= minLevel)
-  const tickLength = [mm(1.6), mm(2.8), mm(4.2)]
+  const tickLength = [mm(1.7), mm(2.9), mm(4.4)]
   const protractorOuterMm = sizeMm * 0.305
   const protractorInnerMm = sizeMm * 0.26
   const outer = mm(protractorOuterMm)
   const inner = mm(protractorInnerMm)
-  const outerLabel = mm(protractorOuterMm + 3.3)
-  const innerLabel = mm(protractorInnerMm - 3.4)
+  const degreeFont = Math.max(mm(2.7), Math.min(8.5, outer * Math.PI / 18 * 0.42))
+  const outerLabel = outer + Math.max(mm(3.2), degreeFont * 1.05)
+  const innerLabel = inner - Math.max(mm(3.2), degreeFont * 1.05)
   const protractorPoint = (degrees: number, radius: number) => {
     const angle = degrees * Math.PI / 180
     return { x: Math.cos(angle) * radius, y: sign * Math.sin(angle) * radius }
@@ -228,9 +236,20 @@ const SetSquareBody = memo(function SetSquareBody({ sizeMm, pxPerMm, unit, flipp
   const pxPerDegree = outer * Math.PI / 180
   const degreeStep = pxPerDegree >= 2.2 ? 1 : pxPerDegree * 5 >= 2.2 ? 5 : 10
   const degreeTicks = Array.from({ length: Math.floor(180 / degreeStep) + 1 }, (_, index) => index * degreeStep)
+  // Numbers near the corners would sit on the slanted edges.
+  const baseLabelLimitMm = halfMm - Math.max(4.5, (fontSize / Math.max(pxPerMm, 1e-6)) * 1.4)
+  const band = mm(1.1)
+  const legBand = (side: number) => {
+    // Strip along a leg, inside the body: from the base corner to the apex.
+    const inset = band * Math.SQRT2
+    return `M ${side * half} 0 L 0 ${apexY} L 0 ${apexY - sign * inset} L ${side * (half - inset)} 0 Z`
+  }
   return (
-    <g>
-      <path className="lw-drafting-body" d={`M ${-half} 0 L ${half} 0 L 0 ${apexY} Z`} onPointerDown={onGrab} />
+    <g className="lw-drafting-print">
+      <path className="lw-drafting-body" d={`M ${-half} 0 L ${half} 0 L 0 ${apexY} Z`} strokeLinejoin="round" onPointerDown={onGrab} />
+      <rect className="lw-drafting-band" x={-half + band} y={sign > 0 ? 0 : -band} width={2 * half - 2 * band} height={band} />
+      <path className="lw-drafting-band is-leg" d={legBand(1)} />
+      <path className="lw-drafting-band is-leg" d={legBand(-1)} />
       {parallelRows.map((h) => {
         const halfWidth = mm(halfMm - h) - mm(1.5)
         const y = sign * mm(h)
@@ -239,65 +258,60 @@ const SetSquareBody = memo(function SetSquareBody({ sizeMm, pxPerMm, unit, flipp
           <g key={`p${h}`}>
             <line className={`lw-drafting-parallel ${labelled ? 'is-major' : ''}`} x1={-halfWidth} y1={y} x2={halfWidth} y2={y} />
             {labelled && h >= 10 && (
-              <text className="lw-drafting-label is-faint" x={mm(1.6)} y={y - sign * mm(0.6) + fontSize * 0.35} style={{ fontSize: fontSize * 0.8, textAnchor: 'start' }}>
+              <text className="lw-drafting-label is-faint" x={mm(1.4)} y={y - sign * mm(0.7) + fontSize * 0.3} style={{ fontSize: fontSize * 0.82, textAnchor: 'start' }}>
                 {h / 10}
               </text>
             )}
           </g>
         )
       })}
-      <line className="lw-drafting-midline" x1="0" y1="0" x2="0" y2={apexY} />
+      <line className="lw-drafting-midline" x1="0" y1={sign * tickLength[2]} x2="0" y2={apexY} />
       <path className="lw-drafting-protractor" d={arcPath(outer)} />
-      <path className="lw-drafting-protractor" d={arcPath(inner)} />
+      <path className="lw-drafting-protractor is-inner" d={arcPath(inner)} />
       {degreeTicks.map((degrees) => {
         const level = degrees % 10 === 0 ? 2 : degrees % 5 === 0 ? 1 : 0
         const from = protractorPoint(degrees, inner)
         const to = protractorPoint(degrees, level === 2 ? outer : level === 1 ? inner + (outer - inner) * 0.62 : inner + (outer - inner) * 0.38)
-        return <line key={`d${degrees}`} className={`lw-drafting-tick ${level === 2 ? 'is-major' : ''}`} x1={from.x} y1={from.y} x2={to.x} y2={to.y} />
+        return <line key={`d${degrees}`} className={`${tickClassFor(level)} ${degrees % 90 === 0 ? 'is-right' : ''}`} x1={from.x} y1={from.y} x2={to.x} y2={to.y} />
       })}
       {degreeTicks.filter((degrees) => degrees % 10 === 0).map((degrees) => {
         const outerPos = protractorPoint(degrees, outerLabel)
         const innerPos = protractorPoint(degrees, innerLabel)
         const tangent = -sign * (90 - degrees)
+        const key = degrees % 90 === 0 ? 'is-key' : degrees % 30 === 0 ? 'is-third' : ''
         return (
           <g key={`l${degrees}`}>
-            <text className="lw-drafting-label" x={outerPos.x} y={outerPos.y + fontSize * 0.35} style={{ fontSize }} transform={`rotate(${tangent} ${outerPos.x} ${outerPos.y})`}>
+            {/* 0 and 180 would hang across the base edge; the scale starts at the arc's end. */}
+            {degrees > 0 && degrees < 180 && <text className={`lw-drafting-label is-degree ${key}`} x={outerPos.x} y={outerPos.y + degreeFont * 0.35} style={{ fontSize: degreeFont }} transform={`rotate(${tangent} ${outerPos.x} ${outerPos.y})`}>
               {degrees}
-            </text>
-            <text className="lw-drafting-label is-inner" x={innerPos.x} y={innerPos.y + fontSize * 0.35} style={{ fontSize: fontSize * 0.86 }} transform={`rotate(${tangent} ${innerPos.x} ${innerPos.y})`}>
-              {180 - degrees}
-            </text>
+            </text>}
+            {degrees > 0 && degrees < 180 && (
+              <text className="lw-drafting-label is-inner" x={innerPos.x} y={innerPos.y + degreeFont * 0.3} style={{ fontSize: degreeFont * 0.8 }} transform={`rotate(${tangent} ${innerPos.x} ${innerPos.y})`}>
+                {180 - degrees}
+              </text>
+            )}
           </g>
         )
       })}
-      <line className="lw-drafting-edge" x1={-half} y1="0" x2={half} y2="0" />
-      <line className="lw-drafting-edge" x1={-half} y1="0" x2="0" y2={apexY} />
-      <line className="lw-drafting-edge" x1={half} y1="0" x2="0" y2={apexY} />
       {baseTicks.map((tick) => {
-        const tickClass = `lw-drafting-tick ${tick.level === 2 ? 'is-major' : ''}`
+        const tickClass = tickClassFor(tick.level)
         const x = mm(tick.mm)
-        const labelY = sign * (tickLength[2] + fontSize * 1.05) + fontSize * 0.35
+        const labelY = sign * (tickLength[2] + fontSize * 1.02) + fontSize * 0.35
         const sides = tick.mm === 0 ? [1] : [1, -1]
         return sides.map((side) => (
           <g key={`b${side}${tick.mm}`}>
-            <line className={tickClass} x1={side * x} y1="0" x2={side * x} y2={sign * tickLength[tick.level]} />
-            {tick.label && (
-              <text className="lw-drafting-label" x={side * x} y={labelY} style={{ fontSize }} transform={flipTransform(side * x, labelY, flipLabels)}>
+            {/* Near the corners the body is lower than a tick: keep the tick inside the 45° legs. */}
+            <line className={`${tickClass} ${tick.mm === 0 ? 'is-zero' : ''}`} x1={side * x} y1="0" x2={side * x} y2={sign * Math.min(tick.mm === 0 ? tickLength[2] * 1.25 : tickLength[tick.level], Math.max(0, half - x - mm(0.6)))} />
+            {tick.label && tick.mm <= baseLabelLimitMm && (
+              <text className={`lw-drafting-label ${tick.mm === 0 ? 'is-zero' : ''}`} x={side * x} y={labelY} style={{ fontSize }} transform={flipTransform(side * x, labelY, flipLabels)}>
                 {tick.label}
               </text>
             )}
           </g>
         ))
       })}
-      <text
-        className="lw-drafting-unit"
-        x={half - mm(10)}
-        y={sign * mm(4.5) + fontSize * 0.35}
-        style={{ fontSize: fontSize * 0.9 }}
-        transform={flipTransform(half - mm(10), sign * mm(4.5) + fontSize * 0.35, flipLabels)}
-      >
-        {unit === 'in' ? 'inch' : 'cm'}
-      </text>
+      <path className="lw-drafting-edge" d={`M ${-half} 0 L ${half} 0`} />
+      <path className="lw-drafting-edge is-leg" d={`M ${-half} 0 L 0 ${apexY} L ${half} 0`} />
     </g>
   )
 })
@@ -457,6 +471,28 @@ const ThroughIcon = () => (
     <circle className="lw-drafting-action-dot" cx="4.6" cy="-4.6" r="2" />
   </>
 )
+
+/** Lucide rotate-cw inside a round grip (r 9). */
+const RotateGlyph = () => (
+  <g className="lw-drafting-rotate-icon" transform="translate(-5.3 -5.3) scale(0.44)">
+    <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
+    <path d="M21 3v5h-5" />
+  </g>
+)
+
+/** Neutral pill on a tool: its heading first and in bold, the size after it. */
+const ToolChip = ({ x = 0, y, scale, flip, angle, detail }: { x?: number; y: number; scale: number; flip: boolean; angle: string; detail: string }) => {
+  const width = angle.length * 7.4 + detail.length * 6.3 + 30
+  return (
+    <g className="lw-drafting-chip" transform={`translate(${x} ${y}) scale(${scale})${flip ? ' rotate(180)' : ''}`}>
+      <rect className="lw-drafting-chip-bg" x={-width / 2} y="-11" width={width} height="22" rx="11" />
+      <text className="lw-drafting-chip-text" x="0" y="4.2">
+        <tspan className="is-angle">{angle}</tspan>
+        <tspan className="is-detail" dx="7">{detail}</tspan>
+      </text>
+    </g>
+  )
+}
 
 const PinGlyph = ({ x, y }: { x: number; y: number }) => (
   <g className="lw-drafting-pin" transform={`translate(${x} ${y})`}>
@@ -870,7 +906,6 @@ export function DraftingGuides({
   // Fixed-width pill (monospaced digits): no layout jump while the reading changes.
   const chipWidth = Math.max(60, chipText.length * 7 + 22)
   const chipHitWidth = Math.max(26, Math.min(chipWidth, ((compassGeometry?.radiusPx ?? 0) / unit1) - 2 * COMPASS_HIT_PX * 0.8))
-  const captionSize = (chromeScale: number) => Math.max(7 * chromeScale, mm(2.5))
   // Keep the width grip inside the body, clear of the pen's edge zone, so a
   // stroke along the drawing edge still reaches the ink layer.
   const rulerWidthClearanceMm = penEdgeZoneForWidth(rulerWidthMm) + rulerChrome.handle / Math.max(pxPerMm, 1e-6) + 0.4
@@ -878,6 +913,12 @@ export function DraftingGuides({
   const rulerHalfPx = rulerLengthPx / 2
   const rulerEndInset = Math.min(rulerChrome.handle + 3, Math.max(rulerChrome.handle, rulerHalfPx * 0.35))
   const squareSign = setSquare ? setSquareApexSign(setSquare) : -1
+  const rulerChipX = Math.min(rulerHalfPx * 0.42, Math.max(0, rulerHalfPx - rulerEndInset - 110 * rulerChrome.scale))
+  // Chip between the protractor numbers and the rotate grip at the apex, on the centre line.
+  const squareChipY = squareSign * Math.max(
+    squarePx * 0.305 + mm(4) + 13 * squareChrome.scale,
+    Math.min(squarePx * 0.4, squarePx / 2 - squareChrome.handle * 2 - 20 * squareChrome.scale),
+  )
   const chromeVars = (scale: number): CSSProperties => ({ '--lw-draft-chrome': String(scale) } as CSSProperties)
   const markChrome = draftingChrome(pxPerMm, 200)
   const pickKindActive = pickKind
@@ -967,6 +1008,7 @@ export function DraftingGuides({
                   <circle className="lw-drafting-rotate" r="9">
                     <title>Drehen (Alt: ohne Winkelraster)</title>
                   </circle>
+                  <RotateGlyph />
                 </g>
               )}
               {parallelTools && rulerButtonsFit && (
@@ -1021,15 +1063,15 @@ export function DraftingGuides({
             </g>
           )}
           {parallelTools && ruler.parallel ? offsetChip('ruler', ruler, 0, rulerChrome.scale) : (
-            <text
-              className="lw-drafting-caption"
-              x="0"
-              y={captionSize(rulerChrome.scale) * 0.36}
-              style={{ fontSize: captionSize(rulerChrome.scale) }}
-              transform={flipTransform(0, captionSize(rulerChrome.scale) * 0.36, upsideDown(ruler.rotation))}
-            >
-              {`Lineal · ${formatLength(rulerLengthMm, settings.unit)} × ${formatLength(rulerWidthMm, settings.unit)} · ${formatDegrees(ruler.rotation)}`}
-            </text>
+            <ToolChip
+              // Beside the width grip, which sits on the centre line.
+              x={rulerChipX}
+              y={0}
+              scale={rulerChrome.scale}
+              flip={upsideDown(ruler.rotation)}
+              angle={formatDegrees(ruler.rotation)}
+              detail={`${formatLength(rulerLengthMm, settings.unit)} × ${formatLength(rulerWidthMm, settings.unit)}`}
+            />
           )}
         </g>
       )}
@@ -1059,6 +1101,7 @@ export function DraftingGuides({
                   <circle className="lw-drafting-rotate" r="9">
                     <title>Drehen (Alt: ohne Winkelraster)</title>
                   </circle>
+                  <RotateGlyph />
                 </g>
               )}
               {parallelTools && squareButtonsFit && (
@@ -1106,16 +1149,14 @@ export function DraftingGuides({
               <PinGlyph x={0} y={0} />
             </g>
           )}
-          {parallelTools && setSquare.parallel ? offsetChip('setSquare', setSquare, squareSign * squarePx * 0.31, squareChrome.scale) : (
-            <text
-              className="lw-drafting-caption"
-              x="0"
-              y={squareSign * squarePx * 0.31 + captionSize(squareChrome.scale) * 0.36}
-              style={{ fontSize: captionSize(squareChrome.scale) }}
-              transform={flipTransform(0, squareSign * squarePx * 0.31 + captionSize(squareChrome.scale) * 0.36, upsideDown(setSquare.rotation))}
-            >
-              {`Geodreieck · ${formatLength(squareSizeMm, settings.unit)} · ${formatDegrees(setSquare.rotation)}`}
-            </text>
+          {parallelTools && setSquare.parallel ? offsetChip('setSquare', setSquare, squareChipY, squareChrome.scale) : (
+            <ToolChip
+              y={squareChipY}
+              scale={squareChrome.scale}
+              flip={upsideDown(setSquare.rotation)}
+              angle={formatDegrees(setSquare.rotation)}
+              detail={formatLength(squareSizeMm, settings.unit)}
+            />
           )}
         </g>
       )}

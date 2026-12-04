@@ -125,7 +125,7 @@ function Bars({ values, labels, fmtValue, ariaLabel }: { values: number[]; label
 
 const FileList = ({ rows, fmt, value }: { rows: StatsFileRow[]; fmt: Fmt; value: (row: StatsFileRow) => string }) => (
   rows.length
-    ? <ol className="stat-files">{rows.map((row) => <li key={row.path}><span title={row.subject} data-i18n-ignore>{row.name.replace(/\.(?:md|markdown)$/iu, '')}</span><small data-i18n-ignore>{value(row)}</small></li>)}</ol>
+    ? <ol className="stat-files">{rows.map((row) => <li key={row.path}><span title={[row.name.replace(/\.(?:md|markdown)$/iu, ''), row.subject].filter(Boolean).join(' · ')} data-i18n-ignore>{row.name.replace(/\.(?:md|markdown)$/iu, '')}</span><small data-i18n-ignore>{value(row)}</small></li>)}</ol>
     : <Empty>Noch nichts vorhanden.</Empty>
 )
 

@@ -328,7 +328,7 @@ try {
       await setViewport(page, size)
       await mode(page, false)
       await page.waitForSelector('.pdf-toolbar-slot .pdf-note-toolbar', { timeout: 10_000 }).catch(() => undefined)
-      await checkPopover(page, `${tag} pdf search ${size.label}`, '.pdf-note-tools > button', '.fanotes-find')
+      await checkPopover(page, `${tag} pdf search ${size.label}`, '.pdf-note-tools > button[aria-label="Im PDF suchen"], .pdf-note-tools > button[aria-label="Search in PDF"]', '.fanotes-find')
       await page.waitForTimeout(100)
       await mode(page, true)
       await checkBar(page, `${tag} pdf ink ${size.label}`)
@@ -357,7 +357,7 @@ try {
       await page.locator('.editor-toolbar.is-vertical .lw-draw-toolgroup > button').nth(1).click({ timeout: 4000 }).catch((error) => fail(`${tag} ink drawing ${size.label}`, `drawing tool not clickable: ${String(error).split('\n').filter((line) => /intercepts|waiting for/u.test(line)).slice(-2).join(' ')}`))
       await page.waitForTimeout(400)
       await checkBar(page, `${tag} ink drawing mode ${size.label}`)
-      await checkPopover(page, `${tag} ink art studio ${size.label}`, '.lw-art-studio-trigger', INK_PANELS, { optional: true })
+      await checkPopover(page, `${tag} ink art studio ${size.label}`, '.lw-art-studio-button', INK_PANELS, { optional: true })
       await page.locator('.editor-toolbar.is-vertical .lw-draw-toolgroup > button').nth(0).click({ timeout: 4000 }).catch(() => undefined)
       await page.waitForTimeout(300)
     }
