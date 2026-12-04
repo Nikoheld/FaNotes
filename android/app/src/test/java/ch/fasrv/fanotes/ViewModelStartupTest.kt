@@ -136,7 +136,7 @@ class ViewModelStartupTest {
         if (expectOpen != null) settle("open $expectOpen") { model.open.value?.path == expectOpen }
         // The start goes on after the note is shown (tag index, sync engine); a test that gates the vault starts after it,
         // or the rest of the start lands in the middle of the test.
-        settle("start finished") { model.startupFinished }
+        settle("start finished") { model.startupFinished && model.openJob?.isCompleted != false }
         return model
     }
 
@@ -376,14 +376,33 @@ class ViewModelStartupTest {
         write("Mathe/Algebra.md", "# Algebra\n")
         val model = started(expectOpen = "Mathe/Algebra.md")
         val uri = android.net.Uri.parse("content://fanotes.test/doc/1")
-        shadowOf(app.contentResolver).registerInputStream(uri, java.io.ByteArrayInputStream(ByteArray(1000) { it.toByte() }))
+        // The stream blocks until the test lets it go, so "the read is not finished yet" is a fact, not a race.
+        val reading = CountDownLatch(1)
+        val letGo = CountDownLatch(1)
+        var readThread: Thread? = null
+        val payload = java.io.ByteArrayInputStream(ByteArray(1000) { it.toByte() })
+        fun gateRead() {
+            if (readThread == null) {
+                readThread = Thread.currentThread()
+                reading.countDown()
+                letGo.await(10, TimeUnit.SECONDS)
+            }
+        }
+        shadowOf(app.contentResolver).registerInputStream(uri, object : java.io.InputStream() {
+            override fun read(): Int = payload.read().also { gateRead() }
+            override fun read(b: ByteArray, off: Int, len: Int): Int = payload.read(b, off, len).also { gateRead() }
+        })
         var got: ByteArray? = null
         var onMain = false
         model.readUriInBackground(uri) { bytes ->
             got = bytes
             onMain = Looper.myLooper() == Looper.getMainLooper()
         }
-        assertEquals("the read must not happen on the calling thread", null, got)
+        assertTrue("the read never started", reading.await(5, TimeUnit.SECONDS))
+        assertTrue("the read must not happen on the calling thread", readThread !== Thread.currentThread())
+        idle()
+        assertEquals("the bytes must not arrive before the read is let go", null, got)
+        letGo.countDown()
         settle("background read") { got != null }
         assertEquals(1000, got!!.size)
         assertTrue(onMain)
