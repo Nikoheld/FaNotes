@@ -389,7 +389,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     loadTree()
                 }
             }
-            if (!restoreWorkspace()) openRestoredNote()
+            // A note the user opened meanwhile stays in front: the remembered tabs only come back beside it.
+            if (!restoreWorkspace(yieldToUser = true)) openRestoredNote(yieldToUser = true)
             refreshTagIndex()
             graph.engine.start()
         }.invokeOnCompletion { startupFinished = true }
@@ -637,10 +638,25 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var openGeneration = 0
 
     /**
+     * The user opened a note (a tap, a search hit, a link, a new note) since this screen was made. The start restores
+     * the remembered tabs only after the tree is read; by then the user's choice wins and is never replaced.
+     */
+    private var userOpenedNote = false
+
+    /**
      * [force] reloads even when the note is already open. [replacesChangedFile] is set only by reloads that follow an
      * external change of the file (sync, conflict resolution, a move): they must not save the editor state first.
      */
-    fun openPath(path: String, force: Boolean = false, fromHistory: NoteTrail? = null, headingAnchor: String? = null, replacesChangedFile: Boolean = false) {
+    fun openPath(
+        path: String,
+        force: Boolean = false,
+        fromHistory: NoteTrail? = null,
+        headingAnchor: String? = null,
+        replacesChangedFile: Boolean = false,
+        restoring: Boolean = false,
+    ) {
+        // A reload of the shown note is no choice of the user; the start's own restore is none either.
+        if (!restoring && !replacesChangedFile) userOpenedNote = true
         if (ch.fasrv.fanotes.vault.StoryFiles.isStoryFolder(path)) {
             openStory(path)
             return
@@ -663,7 +679,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 if (generation != openGeneration) return@launch
                 if (ch.fasrv.fanotes.vault.isFanotePath(note.path) && !ch.fasrv.fanotes.vault.isFanotePath(path)) {
                     // The note was converted to `.fanote`: open it under its new name.
-                    openPath(note.path, force, fromHistory, headingAnchor, replacesChangedFile)
+                    openPath(note.path, force, fromHistory, headingAnchor, replacesChangedFile, restoring)
                     return@launch
                 }
                 // Ink or text that arrived while the note was read belongs to the note still shown (A-9, A-10).
@@ -5026,11 +5042,22 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         persistWorkspace()
     }
 
-    private fun restoreWorkspace(): Boolean {
+    /**
+     * Brings back the remembered tabs and opens the active one. With [yieldToUser] (the start) and a note the user
+     * opened meanwhile, the remembered tabs are only added beside the user's: nothing is opened, nothing takes focus.
+     */
+    private fun restoreWorkspace(yieldToUser: Boolean = false): Boolean {
         val memory = graph.readWorkspace(graph.vaultId)?.let(::parseWorkspaceMemory) ?: return false
         val exists = flatNotes().map { it.path }.toSet()
         val pruned = pruneWorkspaceMemory(memory, exists::contains)
         if (pruned.tabs.isEmpty()) return false
+        if (yieldToUser && userOpenedNote) {
+            val mine = openTabs.value
+            pinnedTabs.value = pinnedTabs.value + pruned.pinned
+            openTabs.value = sortPinnedFirst((pruned.tabs + mine.filter { it !in pruned.tabs }).map { DeskTab(it, it in pinnedTabs.value) }).map { it.path }
+            persistWorkspace()
+            return true
+        }
         pinnedTabs.value = pruned.pinned.toSet()
         openTabs.value = sortPinnedFirst(pruned.tabs.map { DeskTab(it, it in pinnedTabs.value) }).map { it.path }
         closedTabs.value = emptyList()
@@ -5038,7 +5065,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         // Seed the history with the other tabs so "Zurück" is usable right after a restart.
         noteTrail.value = ch.fasrv.fanotes.desk.restoredNoteTrail(openTabs.value, active)
         if (pruned.split != null) splitPath.value = pruned.split
-        openPath(active, force = true)
+        openPath(active, force = true, restoring = true)
         pruned.split?.let { loadSplit(it) }
         return true
     }
@@ -5057,10 +5084,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun openRestoredNote() {
+    private fun openRestoredNote(yieldToUser: Boolean = false) {
+        if (yieldToUser && userOpenedNote) return
         val paths = collectNotePaths(tree.value)
         val chosen = chooseRestoredNote(deskSettings.value["last-open"], paths, paths.firstOrNull())
-        if (chosen != null) openPath(chosen, force = true)
+        if (chosen != null) openPath(chosen, force = true, restoring = true)
     }
 
     private fun rememberLastOpen(path: String) {
