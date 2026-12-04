@@ -61,6 +61,7 @@ import { bestContrastText } from '../lib/colorContrast'
 import { folderPathsIn, nextExpandedFolders } from '../lib/noteQoL'
 import { compareTreeEntries } from '../lib/treeRecency.mjs'
 import { windowIsInactive } from '../lib/windowFocus'
+import { keyOf } from '../lib/shortcutGuards'
 
 type MaybePromise<T = void> = T | Promise<T>
 
@@ -828,7 +829,7 @@ export const FileTree = memo(function FileTree({
       setContextMenu({ entry, x: rect.left + 28, y: rect.bottom })
       return
     }
-    if (event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (keyOf(event).length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey) {
       // Type-ahead like a file manager: "ma" jumps to the next row starting with "ma".
       const now = Date.now()
       const state = typeAheadRef.current

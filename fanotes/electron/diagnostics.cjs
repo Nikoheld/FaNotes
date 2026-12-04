@@ -38,6 +38,8 @@ const COUNTER_NAME = /^[a-z0-9][a-z0-9._-]{0,39}$/u
 const ERROR_CLASSES = ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError', 'EvalError', 'URIError', 'AggregateError', 'DOMException', 'AbortError', 'NetworkError', 'QuotaExceededError', 'NotFoundError', 'SecurityError', 'NotAllowedError', 'InvalidStateError', 'DataError', 'OperationError']
 const ERROR_CODE = /^[A-Z][A-Z0-9_]{1,39}$/u
 const ERROR_HASH = /^[0-9a-f]{12}$/u
+// The app version a crash or error happened in (a queued entry may be sent after an update).
+const APP_VERSION = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,39}$/u
 const ERROR_KEY = /^[A-Za-z]{2,24}\|[A-Z0-9_]{0,40}\|[0-9a-f]{12}$/u
 const BUNDLE_FILE = /^[A-Za-z0-9_]{1,40}-[A-Za-z0-9_-]{6,12}\.m?js$/u
 const APP_FILE = /^[A-Za-z0-9_.-]{1,60}\.(?:c|m)?js$/u
@@ -238,6 +240,12 @@ const bucketOf = (value, edges) => {
 const NOTE_EDGES = [0, 1, 10, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000]
 const MB_EDGES = [0, 1, 10, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 50000]
 
+/** Keeps a valid appVersion on a queued entry and drops anything else (old queues have none). */
+const withEntryVersion = (entry) => {
+  if (typeof entry.appVersion !== 'string' || !APP_VERSION.test(entry.appVersion)) delete entry.appVersion
+  return entry
+}
+
 /**
  * The exact JSON that leaves the device. Each block exists only when its category is on and has data;
  * with nothing to say there is no payload at all.
@@ -251,7 +259,7 @@ const buildBatch = ({ queue, policy, installId, app, now, includeRoutine = true,
     sentAt: Math.round(now / 60_000) * 60_000,
     app: { version: String(app?.version ?? '').slice(0, 40), platform: String(app?.platform ?? '').slice(0, 24), arch: String(app?.arch ?? '').slice(0, 16), language: String(app?.language ?? '').slice(0, 8) },
   }
-  if (policy.crashes && Object.keys(queue.crashes).length) payload.crashes = Object.values(queue.crashes).map((entry) => ({ ...entry }))
+  if (policy.crashes && Object.keys(queue.crashes).length) payload.crashes = Object.values(queue.crashes).map((entry) => withEntryVersion({ ...entry }))
   if (includeRoutine) {
     if (policy.usage || policy.errors) {
       const usage = { counters: {}, errors: {}, vault: { notes: 0, sizeMb: 0 } }
@@ -262,7 +270,7 @@ const buildBatch = ({ queue, policy, installId, app, now, includeRoutine = true,
       if (policy.errors) usage.errors = { ...queue.errors }
       if (Object.keys(usage.counters).length || Object.keys(usage.errors).length || (policy.usage && queue.vault)) payload.usage = usage
     }
-    if (policy.errors && queue.logs.length) payload.logs = queue.logs.slice(-MAX_LOGS)
+    if (policy.errors && queue.logs.length) payload.logs = queue.logs.slice(-MAX_LOGS).map((entry) => withEntryVersion({ ...entry }))
     if (policy.perf) {
       const perf = buildPerf(queue, memory)
       if (perf.startup || perf.penLatency || perf.stalls) payload.perf = perf
@@ -456,10 +464,17 @@ const createDiagnosticsService = (options) => {
     schedule()
   }
 
-  const addCrash = (entry) => {
+  /** The running app version, stamped on every entry when it happens: it may be sent after an update. */
+  const entryVersion = () => {
+    const version = String(options.appInfo?.()?.version ?? '').slice(0, 40)
+    return APP_VERSION.test(version) ? { appVersion: version } : {}
+  }
+
+  const addCrash = (rawEntry) => {
     if (!policy.crashes) return
+    const entry = { ...rawEntry, ...entryVersion() }
     const data = loadQueue()
-    const key = `${entry.type}|${entry.process}|${entry.class}|${entry.code}|${entry.reason}|${entry.hash}`
+    const key = `${entry.appVersion ?? ''}|${entry.type}|${entry.process}|${entry.class}|${entry.code}|${entry.reason}|${entry.hash}`
     const known = data.crashes[key]
     if (known) { known.count = Math.min(1_000_000, known.count + 1); known.lastAt = Math.round(now() / 60_000) * 60_000 }
     else if (Object.keys(data.crashes).length < MAX_CRASH_KEYS) data.crashes[key] = { ...entry, count: 1, lastAt: Math.round(now() / 60_000) * 60_000 }
@@ -513,7 +528,7 @@ const createDiagnosticsService = (options) => {
           const key = `${event.class}|${code}|${event.hash}`
           if (ERROR_KEY.test(key) && (data.errors[key] || Object.keys(data.errors).length < MAX_ERROR_KEYS)) data.errors[key] = Math.min(1_000_000, (data.errors[key] ?? 0) + 1)
           const msg = cleanMessage(event.msg)
-          data.logs = [...data.logs, { at: Math.round(now() / 1000) * 1000, class: event.class, code, ...(msg ? { msg } : {}), frames: cleanFrames(event.frames, BUNDLE_FILE, RENDERER_MAX_FRAMES), hash: event.hash }].slice(-MAX_LOGS)
+          data.logs = [...data.logs, { at: Math.round(now() / 1000) * 1000, ...entryVersion(), class: event.class, code, ...(msg ? { msg } : {}), frames: cleanFrames(event.frames, BUNDLE_FILE, RENDERER_MAX_FRAMES), hash: event.hash }].slice(-MAX_LOGS)
           break
         }
         case 'feature': {

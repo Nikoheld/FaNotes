@@ -4,6 +4,7 @@ import { Camera, ClipboardPaste, FileImage, Lock, LockOpen, Redo2, Trash2, Undo2
 import { clipboardImageFile } from '../lib/clipboardImage'
 import { noteLinkPageAtPoint } from '../lib/noteLink'
 import { readUsedSheetZoom } from '../lib/paperView'
+import { keyOf } from '../lib/shortcutGuards'
 import {
   ANNOTATION_IMAGE_BUDGET_CHARS,
   ANNOTATION_IMAGE_TARGET_CHARS,
@@ -607,9 +608,9 @@ export function StudyAnnotationLayer({ path, pdf, open, onClose }: StudyAnnotati
       const target = event.target as HTMLElement | null
       if (target?.closest('input, textarea, [contenteditable="true"]')) return
       const mod = event.ctrlKey || event.metaKey
-      if (mod && !event.altKey && event.key.toLowerCase() === 'z') {
+      if (mod && !event.altKey && keyOf(event).toLowerCase() === 'z') {
         if (event.shiftKey ? redo() : undo()) { event.preventDefault(); event.stopPropagation() }
-      } else if (mod && event.key.toLowerCase() === 'y') {
+      } else if (mod && keyOf(event).toLowerCase() === 'y') {
         if (redo()) { event.preventDefault(); event.stopPropagation() }
       } else if ((event.key === 'Delete' || event.key === 'Backspace') && selectedId) {
         event.preventDefault()

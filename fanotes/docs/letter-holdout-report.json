@@ -19,8 +19,8 @@
   },
   "lineCer": {
     "reader": "offline geometric recognizer; TrOCR line decoding is unchanged and not re-scored here",
-    "before": 0.494,
-    "after": 0.494,
+    "before": 0.41,
+    "after": 0.41,
     "iamBefore": 0.962,
     "iamAfter": 0.962
   },
@@ -37,18 +37,18 @@
     {
       "name": "oc",
       "truth": "oc",
-      "before": ".7",
-      "after": ".7",
+      "before": ".Z",
+      "after": ".Z",
       "beforeCer": 1,
       "afterCer": 1
     },
     {
       "name": "li",
       "truth": "li",
-      "before": "a-",
-      "after": "a-",
-      "beforeCer": 1,
-      "afterCer": 1
+      "before": "ai",
+      "after": "ai",
+      "beforeCer": 0.5,
+      "afterCer": 0.5
     },
     {
       "name": "ab",
@@ -81,7 +81,7 @@
       "undecidable"
     ],
     "confidence": [
-      26
+      25
     ],
     "cutConfidence": [
       0
@@ -110,14 +110,14 @@
     {
       "name": "oc",
       "truth": "oc",
-      "recognized": ".7",
+      "recognized": ".Z",
       "cer": 1
     },
     {
       "name": "li",
       "truth": "li",
-      "recognized": "a-",
-      "cer": 1
+      "recognized": "ai",
+      "cer": 0.5
     }
   ],
   "misleadingMisses": []

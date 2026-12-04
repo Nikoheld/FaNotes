@@ -135,6 +135,7 @@ import { languageTag } from '../lib/languageDetect'
 import { findStudyBlocks, hashText, STUDY_KIND_LABELS, type StudyBlockRef, type StudyKind } from '../lib/study/blocks'
 import { hydrateVaultImages } from '../lib/study/imageTools'
 import { readStudyBlock, renderStudyBlockHtml } from '../lib/study/registry'
+import { keyOf } from '../lib/shortcutGuards'
 
 const LazyMarkdownPreview = lazy(() => import('./MarkdownPreview').then((module) => ({
   default: module.MarkdownPreview,
@@ -1166,7 +1167,7 @@ let plainPasteRequestedAt = 0
 /** Pasting a table from Word, a spreadsheet or a web page writes a Markdown pipe table; other rich HTML becomes Markdown text. */
 const tablePaste = EditorView.domEventHandlers({
   keydown(event) {
-    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'v') plainPasteRequestedAt = Date.now()
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && keyOf(event).toLowerCase() === 'v') plainPasteRequestedAt = Date.now()
     return false
   },
   paste(event, view) {

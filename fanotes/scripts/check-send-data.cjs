@@ -322,6 +322,29 @@ const main = async () => {
   fs.rmSync(s.dir, { recursive: true, force: true })
 }
 
+// ---- 7b. Queued crashes and errors keep the app version they happened in (a send after an update must not relabel them) ----
+const { validateDiagnosticsPayload } = await import('../../fanotes-site/diagnostics-api.mjs')
+{
+  let version = '2026.12.1-beta.3'
+  const s = makeService({ ...ON }, { appInfo: () => ({ version, platform: 'linux', arch: 'x64', language: 'de' }) })
+  s.service.recordRenderer({ k: 'crash', type: 'renderer-error', class: 'TypeError', code: '', hash: HASH, frames: [] })
+  s.service.recordRenderer({ k: 'error', class: 'TypeError', code: '', hash: 'abcdef012345', frames: [] })
+  version = '2026.12.1-beta.4'
+  s.service.recordRenderer({ k: 'crash', type: 'renderer-error', class: 'TypeError', code: '', hash: HASH, frames: [] })
+  const batch = s.service.preview()
+  assert.equal(batch.app.version, '2026.12.1-beta.4', 'the batch header is the version at send time')
+  assert.deepEqual(batch.crashes.map((c) => [c.appVersion, c.count]).sort(), [['2026.12.1-beta.3', 1], ['2026.12.1-beta.4', 1]], 'the same crash in two versions stays two entries')
+  assert.equal(batch.logs[0].appVersion, '2026.12.1-beta.3')
+  const accepted = validateDiagnosticsPayload(JSON.parse(JSON.stringify(batch)))
+  assert.equal(accepted.ok, true)
+  assert.deepEqual(accepted.record.crashes.map((c) => c.appVersion).sort(), ['2026.12.1-beta.3', '2026.12.1-beta.4'], 'the server keeps the entry version')
+  assert.equal(accepted.record.logs[0].appVersion, '2026.12.1-beta.3')
+  const forged = JSON.parse(JSON.stringify(batch))
+  forged.crashes[0].appVersion = '/home/anna/x'
+  assert.equal(validateDiagnosticsPayload(forged).record.crashes[0].appVersion, undefined, 'a malformed version is dropped')
+  fs.rmSync(s.dir, { recursive: true, force: true })
+}
+
 // ---- 8. Install id: random, resettable, not an account -----------------------------------------------------------
 {
   const s = makeService({ ...ON })

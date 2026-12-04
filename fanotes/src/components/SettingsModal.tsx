@@ -89,6 +89,7 @@ import {
   serializeShareDirectory,
 } from '../lib/sync/share'
 import { createFetchProfilePort, resolveProfileOrigin } from '../lib/sync/profile'
+import { keyOf } from '../lib/shortcutGuards'
 
 const UPDATE_CHANNEL_COPY = {
   stable: {
@@ -599,7 +600,7 @@ export function SettingsModal({
   searchQueryRef.current = searchQuery
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && keyOf(event).toLowerCase() === 'f') {
         event.preventDefault()
         event.stopPropagation()
         searchInputRef.current?.focus()
