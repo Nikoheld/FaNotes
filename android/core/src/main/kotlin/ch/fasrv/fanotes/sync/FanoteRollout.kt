@@ -163,3 +163,15 @@ fun syncHooksFor(engine: SyncEngine): ch.fasrv.fanotes.vault.MigrationSyncHooks 
     override fun archiveRemoved(archive: String) = runBlocking { engine.markDeleted(archive) }
     override fun legacyRestored(legacy: String) = runBlocking { engine.unmarkConverted(legacy) }
 }
+
+/**
+ * Whether a note this device creates (or takes in from another app) may be stored as a `.fanote` archive, with the flag
+ * on: only once the account is `converted`, or for a local vault that never synced. Otherwise it is created legacy and
+ * the conversion takes it when the account converts, so an account in `none`, `pending` or `converting` (or one being
+ * reverted) never gets an archive it cannot use. Shares stay legacy anyway (see `NoteStore.importFanote`).
+ */
+suspend fun archivesForNewNotes(engine: SyncEngine): Boolean {
+    val state = engine.state.value
+    if (state.account != null) return state.info?.fanote?.state == "converted"
+    return !engine.vaultHadAccount()
+}

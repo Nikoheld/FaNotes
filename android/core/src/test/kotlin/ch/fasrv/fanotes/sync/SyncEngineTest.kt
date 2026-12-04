@@ -1952,6 +1952,29 @@ class SyncEngineTest {
         }
     }
 
+    /** Desktop re-review 2: new notes become archives only for a converted account or a vault that never synced. */
+    @Test
+    fun newNotesAreArchivesOnlyForAConvertedAccountOrALocalVault() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("a")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            assertTrue(archivesForNewNotes(engine), "a local vault")
+            server.fanoteFormat = "converting"
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            assertFalse(archivesForNewNotes(engine), "converting: new notes stay legacy until the account is converted")
+            server.fanoteFormat = "converted"
+            engine.recheckFanoteState()
+            host.put("Bio/Neu.fanote", ch.fasrv.fanotes.vault.newMarkdownFanote("Neu", "# Neu\n".toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-01T00:00:00.000Z"), 1_000)
+            engine.syncNow()
+            assertTrue(archivesForNewNotes(engine))
+            engine.logout()
+            assertFalse(archivesForNewNotes(engine), "signed out, the vault is still the account's")
+        } finally {
+            engine.close()
+        }
+    }
+
     /** Blocker 8: a vault that synced once (now signed out) is known as such; the conversion then waits. */
     @Test
     fun aVaultThatSyncedOnceIsNeverTakenForALocalOne() = runBlocking {
