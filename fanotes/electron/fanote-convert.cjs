@@ -1150,12 +1150,80 @@ const createConverter = (config = {}) => {
    * safely (a legacy name taken by other content, a missing backup) is reported and the archive stays.
    * `removedPaths`: archives this call removed or moved into the backup (the renderer marks them deleted for sync).
    */
-  const revertVault = async (root, migrationId = null) => {
+  /**
+   * One archive the journal does not cover (another device's run, a new archive note, one a sync brought in), back
+   * into its legacy family in place: the files are written next to it (a taken name gets ` (2)` for the whole family,
+   * nothing is overwritten), read back and compared, then the archive moves into the backup `backupId`.
+   */
+  const revertArchiveInPlace = async (root, relative, backupId) => {
+    const { archive } = await store.readFanoteFile(abs(root, relative))
+    if (!archive.kind) throw errorOf('unknown-kind', 'Dieses Notizformat kennt diese Version nicht.')
+    const all = await archive.readAll()
+    const dir = path.posix.dirname(relative) === '.' ? '' : `${path.posix.dirname(relative)}/`
+    const baseStem = path.posix.basename(relative).slice(0, -layout.FANOTE_EXTENSION.length)
+    const planFor = (stem) => layout.legacyPathsForArchive(`${dir}${stem}${layout.FANOTE_EXTENSION}`, archive.kind, archive.names, archive.manifest.legacyExtension)
+      .map(({ entry, legacyPath, sharedAsset }) => ({ entry, sharedAsset, relative: legacyPath || `${INTERNAL}/fanote-extras/${dir}${stem}/${entry}` }))
+    const usable = async (planned) => {
+      for (const { entry, relative: file, sharedAsset } of planned) {
+        if (sharedAsset || !await exists(abs(root, file))) continue
+        if (await hashFileStreaming(abs(root, file)) !== sha256(all.get(entry))) return false
+      }
+      return true
+    }
+    let planned = planFor(baseStem)
+    for (let number = 2; !await usable(planned); number += 1) {
+      if (number > 1000) throw errorOf('exists', `Für ${relative} gibt es keinen freien Namen.`)
+      planned = planFor(`${baseStem} (${number})`)
+    }
+    const main = planned.find((item) => !item.sharedAsset && !item.relative.startsWith(`${INTERNAL}/`))?.relative ?? relative
+    return cfg.withNoteLock([main], async () => {
+      const written = []
+      for (const { entry, relative: file } of planned) {
+        const destination = abs(root, file)
+        if (await exists(destination)) continue
+        await writeExclusive(destination, all.get(entry))
+        if (sha256(await fsp.readFile(destination)) !== sha256(all.get(entry))) throw errorOf('verify-failed', `${file} wurde nicht korrekt geschrieben.`)
+        written.push(file)
+      }
+      await moveAside(root, backupId, relative)
+      return { main, written }
+    })
+  }
+
+  /** The whole-vault undo's last step: every archive still in the vault goes back (`result` collects the outcome). */
+  const revertRemainingArchives = async (root, result, skip) => {
+    const { archives } = await scanVault(root)
+    const todo = [...archives].filter((relative) => !skip.has(relative)).sort()
+    if (todo.length) {
+      const backupId = newMigrationId()
+      await writeBackupInfo(root, backupId, { createdAt: new Date(cfg.now()).toISOString(), device: cfg.deviceName, notes: todo.length, kind: 'undo-archives' }).catch(() => {})
+      for (const relative of todo) {
+        if (cfg.shouldStop()) { result.stopped = true; break }
+        try {
+          await revertArchiveInPlace(root, relative, backupId)
+          result.rewritten += 1
+          result.removedPaths.push(relative)
+        } catch (error) {
+          result.failed.push({ path: relative, error: String(error?.message || error) })
+        }
+      }
+      result.total += todo.length
+    }
+    result.remainingArchives = [...(await scanVault(root)).archives].sort()
+  }
+
+  const revertVault = async (root, migrationId = null, { allArchives = false } = {}) => {
     if (running.has(root)) throw errorOf('busy', 'Die Umwandlung läuft bereits.')
     running.add(root)
     try {
       const journal = await loadJournal(root)
-      if (!journal) throw errorOf('no-journal', 'Es gibt keine Umwandlung, die rückgängig gemacht werden kann.')
+      if (!journal && (migrationId || !allArchives)) throw errorOf('no-journal', 'Es gibt keine Umwandlung, die rückgängig gemacht werden kann.')
+      if (!journal) {
+        // No run on this device: the archives came from other devices (or are new archive notes).
+        const result = { migrationId: null, migrations: [], restored: 0, rewritten: 0, gone: [], failed: [], total: 0, removedPaths: [] }
+        await revertRemainingArchives(root, result, new Set())
+        return result
+      }
       const runs = migrationId ? [migrationId] : Object.keys(journal.data.migrations).filter((id) => !journal.data.migrations[id].revertedAt)
       const runSet = new Set(runs)
       const settled = new Set(['reverted', 'superseded', 'excluded'])
@@ -1248,13 +1316,24 @@ const createConverter = (config = {}) => {
         }
       }
       await journal.flush()
+      // The whole account (`allArchives`, not one backup): what the journal does not cover goes back too (review 2,
+      // H2), since an archive left in a synced vault waits unsynced once the account is back in the old format. A
+      // local vault keeps archives it had before (they work there). Archives of this device's runs that could not be
+      // converted back are left as they are and reported.
+      if (allArchives && !migrationId && !result.stopped) {
+        const failedNotes = new Set(result.failed.map((entry) => entry.path))
+        await revertRemainingArchives(root, result, new Set(journal.items.filter((item) => failedNotes.has(item.mainPath)).map((item) => item.target)))
+      }
       return result
     } finally {
       running.delete(root)
     }
   }
 
-  return { runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare, preflight, removedByConversion }
+  /** The .fanote archives in the vault now (the undo waits for none before the server's `done`). */
+  const listArchives = async (root) => ({ paths: [...(await scanVault(root)).archives].sort() })
+
+  return { listArchives, runBatch, convertVault, convertStragglers, status, exportLegacy, revertVault, listBackups, deleteBackup, prepare, preflight, removedByConversion }
 }
 
 // ── IPC ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1269,7 +1348,24 @@ const CONVERT_CHANNELS = Object.freeze({
   exportLegacy: 'fanotes:fanote-convert-export',
   preflight: 'fanotes:fanote-convert-preflight',
   removed: 'fanotes:fanote-convert-removed',
+  archives: 'fanotes:fanote-convert-archives',
+  policy: 'fanotes:fanote-new-note-policy',
 })
+
+/**
+ * Whether a new note may be created as an archive (review 2, H1), per vault: the renderer's controller sets it (the
+ * flag on, and a vault that never synced or an account that is `converted`). Until it did, and under a shared root or
+ * "Mit mir geteilt/", new notes are legacy files: an archive there would wait unsynced or go out through a share.
+ */
+const newNotePolicies = new Map()
+const newNoteAsArchive = (vaultRoot, parentRelative) => {
+  const policy = newNotePolicies.get(path.resolve(String(vaultRoot)))
+  if (!policy?.archives) return false
+  const parent = String(parentRelative || '').replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')
+  const under = (rootPath) => parent === rootPath || parent.startsWith(`${rootPath}/`)
+  if (under(SHARED_INBOX)) return false
+  return !policy.excluded.some((rootPath) => rootPath && under(rootPath))
+}
 
 /** Run options from the renderer: shared roots to leave alone, the server's per-file limit, a user-started run. */
 const runOptions = (options) => ({
@@ -1315,7 +1411,13 @@ function registerFanoteConversionIpc({ handle, host }) {
     return converter.preflight(await root(), runOptions(options))
   }))
   handle(CONVERT_CHANNELS.removed, (_event, paths) => wrapIpc(async () => ({ paths: await converter.removedByConversion(await root(), Array.isArray(paths) ? paths.slice(0, 10_000) : []) })))
-  handle(CONVERT_CHANNELS.revert, (_event, migrationId) => wrapIpc(async () => converter.revertVault(await root(), typeof migrationId === 'string' && migrationId ? migrationId : null)))
+  handle(CONVERT_CHANNELS.revert, (_event, migrationId, options) => wrapIpc(async () => converter.revertVault(await root(), typeof migrationId === 'string' && migrationId ? migrationId : null, { allArchives: options?.allArchives === true })))
+  handle(CONVERT_CHANNELS.archives, () => wrapIpc(async () => converter.listArchives(await root())))
+  handle(CONVERT_CHANNELS.policy, (_event, policy) => wrapIpc(async () => {
+    const excluded = Array.isArray(policy?.excluded) ? policy.excluded.filter((value) => typeof value === 'string' && value.length <= 1024).map((value) => value.replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')).slice(0, 10_000) : []
+    newNotePolicies.set(path.resolve(await root()), { archives: policy?.archives === true, excluded })
+    return { ok: true }
+  }))
   handle(CONVERT_CHANNELS.backups, () => wrapIpc(async () => converter.listBackups(await root())))
   handle(CONVERT_CHANNELS.deleteBackup, (_event, id) => wrapIpc(async () => converter.deleteBackup(await root(), id)))
   handle(CONVERT_CHANNELS.exportLegacy, (_event, archivePath) => wrapIpc(async () => {
@@ -1337,5 +1439,6 @@ module.exports = {
   BATCH_SIZE,
   JOURNAL_PATH,
   createConverter,
+  newNoteAsArchive,
   scanVault,
 }

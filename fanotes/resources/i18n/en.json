@@ -2269,6 +2269,7 @@
   "Die Umwandlung ist fehlgeschlagen.": "The conversion failed.",
   "Die Umwandlung wartet auf andere Geräte.": "The conversion is waiting for other devices.",
   "Die Umwandlung wurde angehalten.": "The conversion was paused.",
+  "Die Umwandlung wurde rückgängig gemacht. Sie startet erst wieder, wenn du das neue Format einschaltest oder „Erneut prüfen“ wählst.": "The conversion was undone. It starts again only when you turn on the new format or choose “Check again”.",
   "Die ungespeicherten Änderungen konnten nicht als Konfliktkopie gesichert werden.": "The unsaved changes could not be saved as a conflict copy.",
   "die unsichtbare Transkription für die Suche verwendet dieselbe zeilenbasierte Engine, sodass noch nicht konvertierte handschriftliche Seiten deutlich zuverlässiger auffindbar sind": "the invisible search transcript uses the same line-based engine, making handwritten pages that have not yet been converted substantially easier to find",
   "Die unveränderte Willkommensnotiz konnte nicht aktualisiert werden:": "The unchanged welcome note could not be updated:",

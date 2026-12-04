@@ -164,7 +164,7 @@ const {
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
 const { createSyncHost, registerSyncIpc } = require('./sync.cjs')
-const { registerFanoteConversionIpc } = require('./fanote-convert.cjs')
+const { newNoteAsArchive, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
 
 protocol.registerSchemesAsPrivileged([{
   scheme: 'fanotes-model',
@@ -5689,8 +5689,9 @@ function registerIpcHandlers() {
     else if (!MARKDOWN_EXTENSIONS.has(requestedExtension)) throw new Error('Neue Notizen müssen Markdown-Dateien sein.')
 
     const noteRoots = folderLocations.contentRoots(folderLocationMap(root), root, normalizedParent)
-    if (fanoteFormatEnabled()) {
-      // New notes are .fanote archives once the format is on (docs/FANOTE_FORMAT.md 11.1).
+    if (fanoteFormatEnabled() && newNoteAsArchive(root, normalizedParent)) {
+      // New notes are .fanote archives once the format is on and the vault may hold them (docs/FANOTE_FORMAT.md 11.1;
+      // review 2: a local vault or a converted account, never in a share), else legacy files that convert later.
       return createFanoteTextNote(root, parentTarget, noteRoots.mapped ? noteRoots.roots : parentTarget, normalizedParent, desiredName)
     }
     let candidate = await availableName(noteRoots.mapped ? noteRoots.roots : parentTarget, desiredName)

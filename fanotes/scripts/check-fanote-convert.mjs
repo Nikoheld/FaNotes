@@ -646,6 +646,43 @@ await test('undo after a rename or a delete does not bring the old note back nex
   assert.equal(await exists(root, `.fanotes/legacy-backup/${backup.id}/Kalender.md`), true)
 })
 
+await test('account-level undo (allArchives): every archive goes back, also renamed, new and pre-existing ones; nothing is overwritten (review 2, H2)', async () => {
+  const { root } = await fresh()
+  const converter = converterFor()
+  await converter.convertVault(root)
+  await fsp.rename(path.join(root, 'Kalender.fanote'), path.join(root, 'Termine.fanote'))
+  const nativ = await core.writeFanote({
+    kind: 'markdown', title: 'Nativ', created: '2026-01-01T00:00:00.000Z', modified: '2026-01-01T00:00:00.000Z',
+    generator: { app: 'FaNotes', version: 'x', platform: 'linux' }, entries: new Map([['note.md', utf8('# Nativ\n')]]),
+  })
+  await write(root, 'Ordner/Nativ.fanote', nativ.bytes, 0)
+  // The journal alone leaves the archives no run of this device wrote.
+  const result = await converter.revertVault(root, null, { allArchives: true })
+  assert.deepEqual(result.failed, [])
+  assert.deepEqual(result.remainingArchives, [])
+  assert.deepEqual((await walkFiles(root, '', BOOKKEEPING)).filter((file) => file.endsWith('.fanote')), [], 'no archive is left')
+  assert.equal(await exists(root, 'Kalender.md'), false, 'the renamed note is not duplicated under its old name')
+  assert.equal(await fsp.readFile(path.join(root, 'Termine.md'), 'utf8').then((text) => text.length > 0), true, 'the renamed note comes back under its new name')
+  assert.equal(await fsp.readFile(path.join(root, 'Ordner/Nativ.md'), 'utf8'), '# Nativ\n')
+  // Alt.md (restored) holds other text than the archive that was there before: the archive gets a free name.
+  assert.equal(await fsp.readFile(path.join(root, 'Alt.md'), 'utf8'), '# Alt (legacy)\n')
+  assert.equal(await fsp.readFile(path.join(root, 'Alt (2).md'), 'utf8'), '# Alt (archive)\n')
+  for (const file of ['Termine.fanote', 'Ordner/Nativ.fanote', 'Alt.fanote']) assert.ok(result.removedPaths.includes(file), file)
+  // The archives themselves are kept in a backup.
+  const backups = await converter.listBackups(root)
+  let kept = 0
+  for (const backup of backups) kept += (await walkFiles(path.join(root, '.fanotes/legacy-backup', backup.id))).filter((file) => file.endsWith('.fanote')).length
+  assert.ok(kept >= 3, `archives in the backup: ${kept}`)
+  // A device that never converted (its archives came by sync): the account-level undo works without a journal.
+  const other = await fsp.mkdtemp(path.join(exportRoot, 'fanote-undo-other-'))
+  await write(other, 'Von A.fanote', nativ.bytes, 0)
+  await assert.rejects(() => converterFor().revertVault(other), /keine Umwandlung/u, 'a local undo needs a journal')
+  const remote = await converterFor().revertVault(other, null, { allArchives: true })
+  assert.deepEqual(remote.remainingArchives, [])
+  assert.equal(await fsp.readFile(path.join(other, 'Von A.md'), 'utf8'), '# Nativ\n')
+  await fsp.rm(other, { recursive: true, force: true })
+})
+
 // Resume after SIGKILL ------------------------------------------------------------------------------------------------
 const reference = await fresh()
 await converterFor().convertVault(reference.root)

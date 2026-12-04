@@ -23,7 +23,8 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
   }, [armed])
   const busy = state.phase === 'checking' || state.phase === 'converting' || state.phase === 'reverting'
   // Any run not converted back yet (an older one too) keeps the undo offered.
-  const converted = ((state.status?.phase === 'finished' || state.status?.phase === 'running') && state.status.total > 0) || (state.status?.runsToRevert ?? 0) > 0
+  // The account converted on another device (or an undo is unfinished): the undo is for the whole account (review 2, H2).
+  const converted = ((state.status?.phase === 'finished' || state.status?.phase === 'running') && state.status.total > 0) || (state.status?.runsToRevert ?? 0) > 0 || state.server?.state === 'converted' || (state.server?.state === 'reverting' && state.server.youAreLeader)
   const confirm = (key: string, action: () => void) => {
     if (armed === key) { setArmed(null); action() } else setArmed(key)
   }

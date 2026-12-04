@@ -1469,8 +1469,15 @@ export class SyncEngine {
 
   private formatHeldVanished = new Set<string>()
 
-  /** The largest plain file the server takes (GET /account), the limit for one .fanote archive. */
-  uploadLimitBytes() { return this.maxFileBytes() }
+  /**
+   * The largest plain file this device can upload, the limit for one .fanote archive: the server's per-file limit
+   * (GET /account), and one request (GET /limits `maxSingleRequestBytes`, ~90 MiB) unless the server advertises the
+   * chunked upload (review 2: an archive above it would meet the proxy's 413 while its legacy files passed).
+   */
+  async uploadLimitBytes() {
+    if (this.session && (!this.snapshot.info || Date.now() - this.accountFetchedAt > 60_000)) await this.refreshAccount().catch(() => undefined)
+    return this.maxFileBytes(this.session ? await this.uploadLimits() : null)
+  }
 
   private currentSecrets(): Secrets | null {
     if (!this.session || !this.vaultSecretBase64) return null

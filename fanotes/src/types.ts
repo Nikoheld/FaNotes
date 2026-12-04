@@ -1104,8 +1104,10 @@ export type FanoteBatchResult = {
 }
 /** Shared roots to leave alone, the sync server's per-file limit, and whether the user started the run. */
 export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; explicit?: boolean }
-export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; failed: Array<{ path: string; error: string }>; total: number; removedPaths?: string[]; stopped?: boolean }
+export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; failed: Array<{ path: string; error: string }>; total: number; removedPaths?: string[]; stopped?: boolean; /** Whole-vault undo: archives still in the vault afterwards (the server's `done` waits for none). */ remainingArchives?: string[] }
 export type FanoteConvertError = { error: { code: string; message: string; needed?: number; free?: number } }
+/** `archives`: new notes may be .fanote (a local vault, or the account is converted); never under `excluded` roots or "Mit mir geteilt/". */
+export type FanoteNewNotePolicy = { archives: boolean; excluded: string[] }
 export type FanoteConvertHostApi = {
   status: () => Promise<FanoteConvertStatus | FanoteConvertError>
   /** `limit: 0` only plans (journal, backup folder) and reports the total. */
@@ -1115,7 +1117,12 @@ export type FanoteConvertHostApi = {
   preflight?: (options?: FanoteRunOptions) => Promise<{ total: number; bytes: number; needed: number; free: number | null; tooLarge: Array<{ path: string; bytes: number }> } | FanoteConvertError>
   /** Of `paths`, the legacy files a conversion removed (still absent). */
   removed?: (paths: string[]) => Promise<{ paths: string[] } | FanoteConvertError>
-  revert: (migrationId?: string | null) => Promise<FanoteRevertResult | FanoteConvertError>
+  /** `allArchives`: the account-level undo also converts back archives no run of this device wrote (review 2, H2). */
+  revert: (migrationId?: string | null, options?: { allArchives?: boolean }) => Promise<FanoteRevertResult | FanoteConvertError>
+  /** The .fanote archives in the vault now. */
+  archives?: () => Promise<{ paths: string[] } | FanoteConvertError>
+  /** Whether new notes may be archives (review 2, H1): main creates legacy notes unless told otherwise. */
+  setNewNotePolicy?: (policy: FanoteNewNotePolicy) => Promise<{ ok: true } | FanoteConvertError>
   backups: () => Promise<FanoteBackupInfo[] | FanoteConvertError>
   deleteBackup: (id: string) => Promise<{ deleted: string } | FanoteConvertError>
   exportLegacy: (archivePath: string) => Promise<{ canceled: true } | { directory: string; written: string[]; skipped: string[] } | FanoteConvertError>

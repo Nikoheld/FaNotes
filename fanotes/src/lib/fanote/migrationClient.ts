@@ -9,7 +9,7 @@
 // Every batch runs while no sync cycle does, and the legacy files it removed are marked deleted before the next cycle
 // (otherwise sync takes them for vanished and downloads them again). Shared notes stay legacy (excluded).
 // Everything is idempotent: a stopped or crashed run is continued by the next start (main resumes from its journal).
-import type { FanoteBackupInfo, FanoteBatchResult, FanoteConvertError, FanoteConvertHostApi, FanoteConvertStatus, FanoteRunOptions } from '../../types'
+import type { FanoteBackupInfo, FanoteBatchResult, FanoteConvertError, FanoteConvertHostApi, FanoteConvertStatus, FanoteNewNotePolicy, FanoteRevertResult, FanoteRunOptions } from '../../types'
 import { SyncApiError, type FanoteBlockingDevice, type FanoteFormatView, type FanoteStep } from '../sync/api'
 import type { SyncEngine } from '../sync/engine'
 
@@ -55,6 +55,9 @@ const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolv
 
 export const SYNC_HISTORY_MESSAGE = 'Diese Notizen wurden mit einem Konto synchronisiert. Melde dich an und schalte den Sync ein, um sie umzuwandeln.'
 const SHARES_UNKNOWN_MESSAGE = 'Die Freigaben konnten nicht geladen werden. Die Umwandlung wartet, damit geteilte Notizen im alten Format bleiben.'
+export const REVERTED_MESSAGE = 'Die Umwandlung wurde rückgängig gemacht. Sie startet erst wieder, wenn du das neue Format einschaltest oder „Erneut prüfen“ wählst.'
+/** How often the new-note policy asks the server for the account's state (it also follows every run and undo). */
+const POLICY_MAX_AGE_MS = 60_000
 
 export class FanoteMigrationController {
   private state: FanoteMigrationUiState = { phase: 'off', local: true, progress: null, blocking: [], message: null, status: null, server: null, backups: [] }
@@ -120,6 +123,35 @@ export class FanoteMigrationController {
     } catch (error) {
       this.set({ message: error instanceof Error ? error.message : String(error) })
     }
+    await this.updateNotePolicy(true)
+  }
+
+  private policyAt = 0
+
+  /**
+   * Tells main whether new notes may be archives (review 2, H1): only with the flag on, and only in a vault that
+   * never synced or once the account is `converted`; never in a shared root or "Mit mir geteilt/" (main checks that
+   * too). Before, a new archive in a synced vault waited unsynced (the gate) or went out through a share.
+   */
+  async updateNotePolicy(force = false) {
+    const host = this.host
+    if (!host?.setNewNotePolicy) return
+    if (!force && Date.now() - this.policyAt < POLICY_MAX_AGE_MS) return
+    this.policyAt = Date.now()
+    let policy: FanoteNewNotePolicy = { archives: false, excluded: [] }
+    try {
+      if (this.enabled || this.state.status?.enabled) {
+        const mode = await this.mode()
+        if (mode === 'local') policy = { archives: true, excluded: [] }
+        else if (mode === 'synced' && this.engine) {
+          const view = await this.engine.fanoteFormatState()
+          this.set({ server: view })
+          const shared = view.state === 'converted' && this.options.sharedRoots ? await this.options.sharedRoots() : []
+          if (view.state === 'converted' && shared !== null) policy = { archives: true, excluded: shared }
+        }
+      }
+    } catch { /* unknown: legacy notes */ }
+    try { unwrap(await host.setNewNotePolicy(policy)) } catch { /* main keeps creating legacy notes */ }
   }
 
   private isSynced() {
@@ -139,12 +171,16 @@ export class FanoteMigrationController {
     return this.engine.fanoteFormatStep(step, body)
   }
 
-  /** One full sync cycle; refuses to go on while anything is pending or held (11.3 precondition 1). */
-  private async fullSync() {
+  /**
+   * One full sync cycle; refuses to go on while anything is pending or held (11.3 precondition 1). Once the gate is
+   * closed (`format`), archives and their legacy deletes must be through too: one that waits (a refused archive) would
+   * otherwise let `done` pass with notes that never reached the other devices.
+   */
+  private async fullSync({ format = false } = {}) {
     if (!this.engine) return
     await this.engine.syncNow('manual')
     const snapshot = this.engine.getState()
-    if (snapshot.status !== 'idle' || snapshot.pendingLocal > 0 || snapshot.heldRemote > 0 || snapshot.failed.length > 0) {
+    if (snapshot.status !== 'idle' || snapshot.pendingLocal > 0 || snapshot.heldRemote > 0 || snapshot.failed.length > 0 || (format && (snapshot.formatHeld ?? 0) > 0)) {
       throw new Error('Die Synchronisierung ist noch nicht abgeschlossen. Die Umwandlung wartet.')
     }
   }
@@ -180,7 +216,7 @@ export class FanoteMigrationController {
     return {
       exclude,
       // A note bigger than the server's per-file limit stays legacy: as an archive it could never sync.
-      ...(synced && this.engine ? { maxArchiveBytes: this.engine.uploadLimitBytes() } : {}),
+      ...(synced && this.engine ? { maxArchiveBytes: await this.engine.uploadLimitBytes() } : {}),
       explicit: this.explicit,
     }
   }
@@ -269,6 +305,8 @@ export class FanoteMigrationController {
       throw new StopSilently('idle', `Das Gerät „${view.leader?.name ?? 'unbekannt'}“ wandelt die Notizen gerade um.`, true)
     }
     if ((view.state === 'none' || view.state === 'pending') && !view.enabled) throw new StopSilently('idle', 'Der Server hat das neue Notizformat noch nicht freigegeben.')
+    // Converted back (on this or another device): only the user starts it again, never a device with the flag on.
+    if ((view.state === 'none' || view.state === 'pending') && view.revertedAt && !this.explicit) throw new StopSilently('idle', REVERTED_MESSAGE)
     if ((view.state === 'none' || view.state === 'pending') && !view.ready) {
       this.set({ phase: 'waiting-devices', blocking: view.blocking })
       return
@@ -294,16 +332,16 @@ export class FanoteMigrationController {
     try {
       this.set({ server: view, phase: 'converting', blocking: [] })
       // The gate is closed now: old clients get 426, so nothing new arrives from them. One more cycle, then plan.
-      await this.fullSync()
+      await this.fullSync({ format: true })
       const plan = await this.batch(host, { ...options, limit: 0 })
       view = await this.step('progress', { done: plan.done, total: plan.total })
       beat = setInterval(() => { void this.step('heartbeat').catch(() => {}) }, Math.max(30_000, Math.floor(view.leaseMs / 3)))
       await this.runBatches(host, options, async (result) => {
         view = await this.step('progress', { done: result.done, total: result.total })
         this.set({ server: view })
-        await this.fullSync()
+        await this.fullSync({ format: true })
       })
-      await this.fullSync()
+      await this.fullSync({ format: true })
       view = await this.step('done')
       this.set({ server: view, phase: 'finished', progress: null })
     } catch (error) {
@@ -343,15 +381,28 @@ export class FanoteMigrationController {
     this.clearRecheck()
     try {
       this.set({ phase: 'reverting', message: null, progress: null })
+      const accountWide = !migrationId && this.isSynced()
       const revertFiles = async () => {
         const run = async () => {
-          const result = unwrap(await host.revert(migrationId))
+          const result = unwrap(await host.revert(migrationId, accountWide ? { allArchives: true } : undefined))
           this.markRemoved(result.removedPaths)
           return result
         }
-        const result = this.engine ? await this.engine.whileQuiet(run) : await run()
-        if (result.failed.length) throw new Error(`${result.failed.length} Notizen konnten nicht zurückgewandelt werden.`)
+        const result: FanoteRevertResult = this.engine ? await this.engine.whileQuiet(run) : await run()
+        if (result.failed.length) throw new Error(result.failed.length === 1 ? `„${result.failed[0].path}“ konnte nicht zurückgewandelt werden.` : `${result.failed.length} Notizen konnten nicht zurückgewandelt werden.`)
         return result
+      }
+      // The whole account (review 2, H2): every archive in the vault goes back, also those of other devices' runs and
+      // new archive notes, and those a sync cycle brings in meanwhile. `done` (old clients sync again) only once none
+      // is left: an archive left behind would wait unsynced on every device.
+      const revertAll = async () => {
+        for (let round = 0; ; round += 1) {
+          await revertFiles()
+          await this.fullSync()
+          const left = host.archives ? unwrap(await host.archives()).paths : []
+          if (!left.length) return
+          if (round >= 2) throw new Error(left.length === 1 ? `„${left[0]}“ ist noch im neuen Format. Das Rückgängigmachen wird erst abgeschlossen, wenn keine Notiz mehr im neuen Format ist.` : `${left.length} Notizen sind noch im neuen Format. Das Rückgängigmachen wird erst abgeschlossen, wenn keine Notiz mehr im neuen Format ist.`)
+        }
       }
       if (this.isSynced() && this.engine) {
         const view = await this.engine.fanoteFormatState()
@@ -362,8 +413,10 @@ export class FanoteMigrationController {
           await this.step(view.state === 'reverting' ? 'claim' : 'revert')
           const beat = setInterval(() => { void this.step('heartbeat').catch(() => {}) }, 120_000)
           try {
-            await revertFiles()
-            await this.fullSync()
+            if (migrationId) {
+              await revertFiles()
+              await this.fullSync()
+            } else await revertAll()
           } finally { clearInterval(beat) }
           await this.step('done')
         } else await revertFiles()

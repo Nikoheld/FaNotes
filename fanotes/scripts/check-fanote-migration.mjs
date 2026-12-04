@@ -54,7 +54,9 @@ await new Promise((resolve) => httpServer.listen(PORT, '127.0.0.1', resolve))
 const vite = await createServer({ root: appRoot, appType: 'custom', logLevel: 'error', optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true } })
 const { SyncApi } = await vite.ssrLoadModule('/src/lib/sync/api.ts')
 const { SyncEngine } = await vite.ssrLoadModule('/src/lib/sync/engine.ts')
-const { FanoteMigrationController, SYNC_HISTORY_MESSAGE } = await vite.ssrLoadModule('/src/lib/fanote/migrationClient.ts')
+const { FanoteMigrationController, SYNC_HISTORY_MESSAGE, REVERTED_MESSAGE } = await vite.ssrLoadModule('/src/lib/fanote/migrationClient.ts')
+const core = await vite.ssrLoadModule('/src/lib/fanote/index.ts')
+const MiB = 1024 * 1024
 
 const PASSWORD = 'korrektes pferd batterie'
 const T0 = Date.parse('2026-03-01T10:00:00.000Z')
@@ -124,7 +126,9 @@ const createDevice = (name, { sharedRoots = async () => [], vaultName = name } =
     stragglers: (options) => call(C.stragglers, options),
     preflight: (options) => call(C.preflight, options),
     removed: (paths) => call(C.removed, paths),
-    revert: (id) => call(C.revert, id),
+    revert: (id, options) => call(C.revert, id, options),
+    archives: () => call(C.archives),
+    setNewNotePolicy: (policy) => call(C.policy, policy),
     backups: () => call(C.backups),
     deleteBackup: (id) => call(C.deleteBackup, id),
     exportLegacy: async () => ({ canceled: true }),
@@ -142,6 +146,8 @@ const syncOk = async (device, label) => {
   return state
 }
 const serverState = async (device) => (await device.engine.fanoteFormatState()).state
+/** Folders a check made read-only; writable again before the temp dir is removed. */
+const lockedDirs = []
 
 try {
   // ── Two devices, one account, a legacy vault ──
@@ -164,6 +170,14 @@ try {
   await syncOk(B, 'B pulls it')
   assert.ok(has(B.root, 'Bio/Zelle.md') && has(B.root, 'Mathe.md'))
   const before = notes(A.root)
+
+  // ── Review 2, B-new: an archive may not be bigger than one request while the server offers no chunked upload ──
+  assert.equal(await A.engine.uploadLimitBytes(), 90 * MiB - 28, 'min(server limit, one request ~90 MiB) less the encryption overhead')
+
+  // ── Review 2, H1: with the flag on, new notes stay legacy files until the account is converted ──
+  await A.controller.updateNotePolicy(true)
+  assert.equal(convert.newNoteAsArchive(A.root, ''), false, 'account not converted: a new note is a legacy file')
+  assert.equal(convert.newNoteAsArchive(path.join(temporary, 'nirgends'), ''), false, 'a vault the controller never told: legacy')
 
   // ── Free space or planning fails before the claim: nothing is claimed, the gate stays open ──
   A.faults.freeBytes = 10
@@ -190,6 +204,14 @@ try {
   assert.deepEqual(notes(A.root), ['Bio/Zelle.fanote', 'Fach/Skript.fanote', 'Geteilt/Projekt.md', 'Mathe.fanote'], 'converted, the shared folder stays legacy')
   await syncOk(B, 'B pulls the conversion')
   assert.deepEqual(notes(B.root), notes(A.root), 'B has the archives, and the legacy notes are deleted there too')
+  // Converted: new notes are archives, except in a shared root and in "Mit mir geteilt/" (review 2, H1).
+  assert.equal(convert.newNoteAsArchive(A.root, ''), true)
+  assert.equal(convert.newNoteAsArchive(A.root, 'Bio'), true)
+  assert.equal(convert.newNoteAsArchive(A.root, 'Geteilt'), false, 'a shared folder stays legacy')
+  assert.equal(convert.newNoteAsArchive(A.root, 'Geteilt/Unterordner'), false)
+  assert.equal(convert.newNoteAsArchive(A.root, 'Mit mir geteilt/Ben'), false)
+  await B.controller.updateNotePolicy(true)
+  assert.equal(convert.newNoteAsArchive(B.root, ''), true, 'B: the account is converted')
 
   // ── Blocker 1: no legacy note comes back, on A or B, over several cycles and starts ──
   for (let round = 0; round < 2; round += 1) {
@@ -249,24 +271,61 @@ try {
     await L.controller.start()
     assert.equal(L.controller.getState().phase, 'finished', L.controller.getState().message)
     assert.deepEqual(notes(L.root), ['Für mich.fanote'])
+    assert.equal(convert.newNoteAsArchive(L.root, ''), true, 'a vault without an account: new notes are archives')
     L.engine.dispose()
   }
 
-  // ── Undo with an account: the flag stays on for the steps, every run converts back, on both devices ──
+  // ── Archives this device's journal does not know: B converts its own note (a straggler run), and a new archive note ──
+  put(B.root, 'Tablet.md', '# Tablet\n\nvon B\n')
+  await syncOk(B, 'B uploads its note')
+  await B.controller.retry()
+  assert.equal(has(B.root, 'Tablet.fanote'), true, 'B converted its own note')
+  const nativ = await core.writeFanote({ kind: 'markdown', title: 'Nativ', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: { app: 'FaNotes', version: '2026.12.1', platform: 'linux' }, entries: { 'note.md': new TextEncoder().encode('# Nativ\n\nals Archiv angelegt\n') } })
+  put(B.root, 'Nativ.fanote', nativ.bytes)
+  await syncOk(B, 'B uploads them')
+  await syncOk(A, 'A pulls them')
+  assert.equal(has(A.root, 'Tablet.fanote') && has(A.root, 'Nativ.fanote'), true)
+  // An archive that cannot be converted back on A (its folder is read-only there): the undo stops before `done`.
+  const sperre = await core.writeFanote({ kind: 'markdown', title: 'Sperre', created: '2026-12-01T08:00:00.000Z', modified: '2026-12-01T08:00:00.000Z', generator: { app: 'FaNotes', version: '2026.12.1', platform: 'linux' }, entries: { 'note.md': new TextEncoder().encode('# Sperre\n') } })
+  put(A.root, 'Fest/Sperre.fanote', sperre.bytes)
+  await syncOk(A, 'A uploads it')
+  await syncOk(B, 'B pulls it')
+  const lockable = process.getuid?.() !== 0
+  if (lockable) { fs.chmodSync(path.join(A.root, 'Fest'), 0o555); lockedDirs.push(path.join(A.root, 'Fest')) }
+  const legacyAfterUndo = ['Bio/Zelle.famd', 'Bio/Zelle.md', 'Fach/Skript.pdf', 'Fest/Sperre.md', 'Geteilt/Projekt.md', 'Lokal.md', 'Mathe.md', 'Nativ.md', 'Neu.md', 'Tablet.md']
+
+  // ── Undo with an account: the flag stays on for the steps, every archive converts back, on both devices (review 2, H2) ──
+  if (lockable) {
+    assert.equal(await A.controller.revert(), false, 'not finished while an archive is left')
+    assert.match(A.controller.getState().message, /Fest\/Sperre\.fanote/u)
+    assert.equal(await serverState(A), 'reverting', 'no `done` while an archive remains (old clients stay gated)')
+    fs.chmodSync(path.join(A.root, 'Fest'), 0o755)
+  }
   const reverted = await A.controller.revert()
   assert.equal(reverted, true, A.controller.getState().message)
   assert.equal(await serverState(A), 'none')
-  assert.deepEqual(notes(A.root), ['Bio/Zelle.famd', 'Bio/Zelle.md', 'Fach/Skript.pdf', 'Geteilt/Projekt.md', 'Lokal.md', 'Mathe.md', 'Neu.md'])
+  assert.deepEqual(notes(A.root), legacyAfterUndo, "also B's run and the new archive note are back in the legacy form")
   await syncOk(A, 'A after the undo')
   await syncOk(B, 'B pulls the undo')
   assert.deepEqual(notes(B.root), notes(A.root), 'B is back to the legacy notes, without archives')
+  assert.equal(fs.readFileSync(path.join(B.root, 'Nativ.md'), 'utf8'), '# Nativ\n\nals Archiv angelegt\n')
   await syncOk(A, 'A again')
-  assert.deepEqual(notes(A.root), ['Bio/Zelle.famd', 'Bio/Zelle.md', 'Fach/Skript.pdf', 'Geteilt/Projekt.md', 'Lokal.md', 'Mathe.md', 'Neu.md'], 'no archive comes back')
+  assert.deepEqual(notes(A.root), legacyAfterUndo, 'no archive comes back')
+  // B has the flag on: it does not convert again by itself after the undo (review 2, H2), and new notes are legacy.
+  await B.controller.maybeStart()
+  assert.equal(B.controller.getState().message, REVERTED_MESSAGE)
+  assert.equal(await serverState(B), 'none')
+  assert.ok(!notes(B.root).some((file) => file.endsWith('.fanote')), 'nothing converted on B')
+  await A.controller.updateNotePolicy(true)
+  await B.controller.updateNotePolicy(true)
+  assert.equal(convert.newNoteAsArchive(A.root, ''), false)
+  assert.equal(convert.newNoteAsArchive(B.root, ''), false)
 
   A.engine.dispose()
   B.engine.dispose()
   console.log('check-fanote-migration: ok')
 } finally {
+  for (const dir of lockedDirs) try { fs.chmodSync(dir, 0o755) } catch { /* gone */ }
   await vite.close()
   httpServer.close()
   fs.rmSync(temporary, { recursive: true, force: true })
