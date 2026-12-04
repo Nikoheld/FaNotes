@@ -16,6 +16,7 @@ import ch.fasrv.fanotes.fanote.FanotePreviewInput
 import ch.fasrv.fanotes.fanote.FanoteWriteInput
 import ch.fasrv.fanotes.fanote.openFanote
 import ch.fasrv.fanotes.fanote.writeFanote
+import ch.fasrv.fanotes.sync.retrySoon
 import ch.fasrv.fanotes.vault.FANOTE_READ_ONLY_MESSAGE
 import ch.fasrv.fanotes.vault.newMarkdownFanote
 import ch.fasrv.fanotes.vault.readManagedNote
@@ -189,5 +190,35 @@ class FanoteCompanionTest {
     fun kantiPlusKeepsItsPackaging() {
         val manifest = File("src/main/AndroidManifest.xml").readText()
         assertFalse("no .fanote intent filter in Kanti+", manifest.contains("fanote"))
+    }
+
+    /**
+     * Beta.5 check: the conversion (on by default) leaves a note open in the editor alone, so writing in it never
+     * turns into a conflict copy; the rest converts, the planner hold does not stop it, and the note converts once
+     * the editor is closed.
+     */
+    @Test
+    fun aNoteOpenInTheEditorIsNotConvertedUnderIt() {
+        flag(true)
+        fixture.write("Bio/Zelle.md", "# Zelle\n\nalt\n")
+        fixture.write("Bio/Andere.md", "# Andere\n")
+        fixture.write("Kalender.md", "# Kalender\n")
+        val model = fixture.model()
+        model.graph.setPlannerHold(true)
+        model.graph.fanoteBusyWaitMs = 0
+        val editor = fixture.open(model, "Bio/Zelle.md")
+        kotlinx.coroutines.runBlocking { model.graph.runFanoteRollout() }
+        assertTrue(file("Bio/Zelle.md").exists())
+        assertFalse("no archive under the open note", file("Bio/Zelle.fanote").exists())
+        assertTrue(file("Bio/Andere.fanote").exists())
+        assertTrue("the planner hold does not stop the conversion", file("Kalender.fanote").exists())
+        assertTrue(model.graph.fanoteRolloutStatus.value.retrySoon())
+        editor.editText("# Zelle\n\nneu\n")
+        assertTrue(kotlinx.coroutines.runBlocking { editor.close() })
+        assertTrue(file("Bio/Zelle.md").readText().contains("neu"))
+        assertEquals(listOf("Andere.fanote", "Zelle.md"), file("Bio").list()!!.sorted())
+        kotlinx.coroutines.runBlocking { model.graph.runFanoteRollout() }
+        assertFalse(file("Bio/Zelle.md").exists())
+        assertTrue(openFanote(file("Bio/Zelle.fanote").readBytes()).readText(ENTRY_NOTE_MD).contains("neu"))
     }
 }

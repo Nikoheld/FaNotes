@@ -5,6 +5,8 @@ import ch.fasrv.fanotes.vault.FANOTE_MIGRATION_JOURNAL
 import ch.fasrv.fanotes.vault.FanoteLease
 import ch.fasrv.fanotes.vault.FanoteMigration
 import ch.fasrv.fanotes.vault.FanoteTestVault
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import java.nio.file.Path
@@ -203,5 +205,77 @@ class FanoteRolloutTest {
         val rollout = FanoteRollout(null, { null }, { lease -> FanoteMigration(DirectoryVault(root), Files.createTempDirectory("w").toFile(), FanoteTestVault.generator, lease = lease) }, {}, { true })
         val ran = assertIs<FanoteRolloutStatus.Ran>(rollout.step())
         assertEquals(2, ran.report.converted)
+    }
+
+    /**
+     * Beta.5 check (desktop froze 33 s converting at start-up): whoever calls the rollout, even from the main thread,
+     * the conversion runs elsewhere and that thread keeps running (a ticker on it moves while notes convert), for a
+     * local vault, notes written offline, and the leader.
+     */
+    @Test
+    fun theConversionNeverRunsOnTheCallingThread() {
+        val main = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "main") }
+        val dispatcher = main.asCoroutineDispatcher()
+        val mainThread = main.submit<Thread> { Thread.currentThread() }.get()
+        try {
+            for (case in listOf("local", "converted", "none")) {
+                val root = manyNotes(40)
+                val server = FakeServer(root).apply { state = case }
+                val threads = java.util.concurrent.ConcurrentHashMap.newKeySet<Thread>()
+                val ticks = java.util.concurrent.atomic.AtomicInteger()
+                val ticksAtNotes = java.util.concurrent.CopyOnWriteArrayList<Int>()
+                val rollout = FanoteRollout(
+                    api = if (case == "local") null else SyncApi(server.transport, clientHeader = { syncClientHeader("tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) }),
+                    session = { if (case == "local") null else session },
+                    migration = { lease ->
+                        FanoteMigration(DirectoryVault(root), Files.createTempDirectory("work").toFile(), FanoteTestVault.generator, lease = lease).apply {
+                            checkpoint = {
+                                threads += Thread.currentThread()
+                                ticksAtNotes += ticks.get()
+                                Thread.sleep(2)
+                            }
+                        }
+                    },
+                    syncCycle = {},
+                    flag = { true },
+                )
+                val status = runBlocking(dispatcher) {
+                    val ticker = launch { while (true) { ticks.incrementAndGet(); kotlinx.coroutines.delay(1) } }
+                    try { rollout.step() } finally { ticker.cancel() }
+                }
+                assertIs<FanoteRolloutStatus.Ran>(status, case)
+                assertTrue(threads.isNotEmpty(), case)
+                assertFalse(mainThread in threads, "$case: converted on the calling thread")
+                assertTrue(ticksAtNotes.last() > ticksAtNotes.first(), "$case: the calling thread stood still while notes converted")
+            }
+        } finally {
+            main.shutdownNow()
+        }
+    }
+
+    /** A note open in an editor stays as it is; the leader reports that and the account is not marked converted yet. */
+    @Test
+    fun aNoteOpenInAnEditorHoldsTheLeaderUntilItIsClosed() = runBlocking {
+        val root = manyNotes(3)
+        val server = FakeServer(root)
+        val open = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply { add("Notiz 1.md") }
+        val rollout = FanoteRollout(
+            api = SyncApi(server.transport, clientHeader = { syncClientHeader("tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) }),
+            session = { session },
+            migration = { lease -> FanoteMigration(DirectoryVault(root), Files.createTempDirectory("work").toFile(), FanoteTestVault.generator, lease = lease, inUse = { it in open }, busyWaitMs = 0) },
+            syncCycle = {},
+            flag = { true },
+        )
+        val first = rollout.step()
+        assertEquals(FanoteRolloutStatus.Stopped(FANOTE_NOTES_OPEN), first)
+        assertTrue(first.retrySoon())
+        assertEquals("converting", server.state)
+        assertTrue(Files.exists(root.resolve("Notiz 1.md")))
+        open.clear()
+        val second = assertIs<FanoteRolloutStatus.Ran>(rollout.step())
+        assertEquals("converted", second.state)
+        assertFalse(second.retrySoon())
+        assertFalse(Files.exists(root.resolve("Notiz 1.md")))
+        assertTrue(Files.exists(root.resolve("Notiz 1.fanote")))
     }
 }

@@ -243,4 +243,59 @@ class FanoteMigrationTest {
         assertTrue(ch.fasrv.fanotes.sync.isSyncablePath(FANOTE_ALIASES_PATH))
         assertTrue(ch.fasrv.fanotes.sync.isSyncablePath("Bio/Zelle.fanote"))
     }
+
+    /**
+     * Beta.5 check: a note open in an editor is not converted under it (its next save would find the files gone and
+     * become a conflict copy). The rest of the vault converts; the open note is left as it is and converts once closed.
+     */
+    @Test
+    fun aNoteOpenInAnEditorIsLeftAloneAndConvertedOnceClosed() {
+        val root = FanoteTestVault.build()
+        val before = FanoteTestVault.snapshot(root)
+        val open = java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply { addAll(listOf("Bio/Zelle.md", "Bio/Zelle.famd")) }
+        fun run() = FanoteMigration(DirectoryVault(root), Files.createTempDirectory("fanote-work").toFile(), FanoteTestVault.generator, inUse = { it in open }, busyWaitMs = 0).run()
+        val first = run()
+        assertFalse(first.finished)
+        assertEquals(1, first.skipped)
+        assertContentEquals(before.getValue("Bio/Zelle.md"), Files.readAllBytes(root.resolve("Bio/Zelle.md")))
+        assertContentEquals(before.getValue("Bio/Zelle.famd"), Files.readAllBytes(root.resolve("Bio/Zelle.famd")))
+        assertFalse(Files.exists(root.resolve("Bio/Zelle.fanote")), "no archive beside an open note")
+        assertTrue(Files.exists(root.resolve("Skript.fanote")), "the rest converts")
+        open.clear()
+        val second = run()
+        assertTrue(second.finished, second.failed.toString())
+        assertEquals(0, second.skipped)
+        assertContentEquals(before.getValue("Bio/Zelle.md"), openFanote(Files.readAllBytes(root.resolve("Bio/Zelle.fanote"))).read(ENTRY_NOTE_MD))
+    }
+
+    /** A note closed while the conversion waits for it is converted in the same run. */
+    @Test
+    fun aNoteClosedWhileTheConversionWaitsIsConvertedInTheSameRun() {
+        val root = FanoteTestVault.build()
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val report = FanoteMigration(
+            DirectoryVault(root), Files.createTempDirectory("fanote-work").toFile(), FanoteTestVault.generator,
+            inUse = { it.startsWith("Bio/Zelle.") && asked.getAndIncrement() == 0 }, busyWaitMs = 1,
+        ).run()
+        assertTrue(report.finished, report.failed.toString())
+        assertEquals(0, report.skipped)
+        assertTrue(Files.exists(root.resolve("Bio/Zelle.fanote")))
+    }
+
+    /** Bounded memory: PDFs and pictures go into the archives as streams; the conversion never reads them whole. */
+    @Test
+    fun bigEntriesAreStreamedNeverReadWhole() {
+        val root = FanoteTestVault.build()
+        val disk = DirectoryVault(root)
+        val io = object : VaultIo by disk {
+            override fun read(path: String): ByteArray? {
+                check(!path.endsWith(".pdf", true) && !path.endsWith(".png", true)) { "$path was read whole" }
+                return disk.read(path)
+            }
+        }
+        val report = FanoteMigration(io, Files.createTempDirectory("fanote-work").toFile(), FanoteTestVault.generator).run()
+        assertTrue(report.finished)
+        assertEquals(emptyList(), report.failed)
+        assertContentEquals(FanoteTestVault.pdfBytes, openFanote(Files.readAllBytes(root.resolve("Skript.fanote"))).read(ENTRY_DOCUMENT_PDF))
+    }
 }
