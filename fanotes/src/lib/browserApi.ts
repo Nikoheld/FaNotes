@@ -1788,6 +1788,19 @@ export function createBrowserApi(): FaNotesApi {
       if (!record) return []
       return parseNoteBackups(parseFamd(record.content).payload?.noteBackups)
     },
+    readNoteBackupSummary: async (rawPath) => {
+      await ready
+      const path = normalizePath(rawPath)
+      const record = files.get(companionNotePath(path, '.famd'))
+      if (!record || !record.content.includes('noteBackups')) return null
+      const entries = parseNoteBackups(parseFamd(record.content).payload?.noteBackups).map((snapshot: NoteBackupSnapshot) => ({
+        id: snapshot.id,
+        createdAt: snapshot.createdAt,
+        ...(snapshot.label ? { label: snapshot.label } : {}),
+        chars: snapshot.content.length,
+      }))
+      return entries.length ? { notePath: path, entries } : null
+    },
     writeNoteBackups: async (rawPath, rawBackups) => {
       await ready
       const path = normalizePath(rawPath)

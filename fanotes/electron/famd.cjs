@@ -100,6 +100,8 @@ function parseNoteLinks(value) {
 
 const NOTE_BACKUP_ID = /^[a-zA-Z0-9._-]{1,96}$/u
 const NOTE_BACKUP_LIMIT = 40
+const NOTE_BACKUP_RESTORE_LIMIT = 20
+const NOTE_BACKUP_BEFORE_RESTORE_LABEL = 'Vor Wiederherstellung'
 const NOTE_BACKUP_MAX_CHARS = 2 * 1024 * 1024
 
 function sanitizeNoteBackup(value) {
@@ -130,7 +132,13 @@ function parseNoteBackups(value) {
     seen.add(snapshot.id)
     snapshots.push(snapshot)
   }
-  return snapshots.slice(-NOTE_BACKUP_LIMIT)
+  // Manual backups keep their own cap; the copies made before a restore are capped separately (see src/lib/noteBackup.ts).
+  const isRestore = (snapshot) => snapshot.label === NOTE_BACKUP_BEFORE_RESTORE_LABEL
+  const drop = new Set([
+    ...snapshots.filter(isRestore).slice(0, -NOTE_BACKUP_RESTORE_LIMIT).map((snapshot) => snapshot.id),
+    ...snapshots.filter((snapshot) => !isRestore(snapshot)).slice(0, -NOTE_BACKUP_LIMIT).map((snapshot) => snapshot.id),
+  ])
+  return drop.size ? snapshots.filter((snapshot) => !drop.has(snapshot.id)) : snapshots
 }
 
 const TEXT_FIELD_ID = /^[a-zA-Z0-9._-]{1,96}$/u

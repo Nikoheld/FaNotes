@@ -1,4 +1,6 @@
 export const NOTE_BACKUP_LIMIT = 40
+/** Copies made automatically before a restore are capped on their own, so they never push manual backups out. */
+export const NOTE_BACKUP_RESTORE_LIMIT = 20
 export const NOTE_BACKUP_MAX_CHARS = 2 * 1024 * 1024
 const BACKUP_ID = /^[a-zA-Z0-9._-]{1,96}$/u
 const MAX_PATH = 500
@@ -10,6 +12,19 @@ export type NoteBackupSnapshot = {
   content: string
   /** Optional short caption, e.g. the automatic copy taken before a restore. */
   label?: string
+}
+
+/** One backup without its text, for lists that scan the whole vault. */
+export type NoteBackupSummaryEntry = {
+  id: string
+  createdAt: string
+  label?: string
+  chars: number
+}
+
+export type NoteBackupSummary = {
+  notePath: string
+  entries: NoteBackupSummaryEntry[]
 }
 
 export const NOTE_BACKUP_TOO_LARGE_MESSAGE = 'Die Notiz ist zu groß für ein Backup (mehr als 2 Millionen Zeichen). Es wurde kein Backup gespeichert.'
@@ -69,6 +84,16 @@ export const sanitizeNoteBackup = (value: unknown): NoteBackupSnapshot | null =>
   }
 }
 
+/** Oldest first. Manual backups keep NOTE_BACKUP_LIMIT; "Vor Wiederherstellung" copies have a separate cap. */
+export const capNoteBackups = (snapshots: NoteBackupSnapshot[]): NoteBackupSnapshot[] => {
+  const isRestore = (snapshot: NoteBackupSnapshot) => snapshot.label === NOTE_BACKUP_BEFORE_RESTORE_LABEL
+  const drop = new Set<string>([
+    ...snapshots.filter(isRestore).slice(0, -NOTE_BACKUP_RESTORE_LIMIT).map((snapshot) => snapshot.id),
+    ...snapshots.filter((snapshot) => !isRestore(snapshot)).slice(0, -NOTE_BACKUP_LIMIT).map((snapshot) => snapshot.id),
+  ])
+  return drop.size ? snapshots.filter((snapshot) => !drop.has(snapshot.id)) : snapshots
+}
+
 export const parseNoteBackups = (value: unknown): NoteBackupSnapshot[] => {
   if (!Array.isArray(value)) return []
   const seen = new Set<string>()
@@ -79,7 +104,7 @@ export const parseNoteBackups = (value: unknown): NoteBackupSnapshot[] => {
     seen.add(snapshot.id)
     snapshots.push(snapshot)
   }
-  return snapshots.slice(-NOTE_BACKUP_LIMIT)
+  return capNoteBackups(snapshots)
 }
 
 export const serializeNoteBackups = (list: NoteBackupSnapshot[] | null | undefined) => (
@@ -116,7 +141,15 @@ export const createNoteBackup = (
   })
   if (!snapshot) throw new Error('Das Backup konnte nicht erstellt werden.')
   const others = parseNoteBackups(list).filter((item) => item.id !== snapshot.id)
-  return { list: [...others, snapshot].slice(-NOTE_BACKUP_LIMIT), snapshot }
+  return { list: capNoteBackups([...others, snapshot]), snapshot }
+}
+
+/** The list without one backup. Unknown ids leave it unchanged. */
+export const deleteNoteBackup = (list: unknown, id: unknown, notePath?: string): NoteBackupSnapshot[] => {
+  const snapshots = parseNoteBackups(list)
+  if (typeof id !== 'string' || !BACKUP_ID.test(id)) return snapshots
+  const path = sanitizePath(notePath)
+  return snapshots.filter((snapshot) => !(snapshot.id === id && (!path || snapshot.notePath === path)))
 }
 
 export const restoreNoteBackup = (list: unknown, id: unknown, notePath?: string) => {

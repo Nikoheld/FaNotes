@@ -1,4 +1,4 @@
-import type { NoteBackupSnapshot } from './lib/noteBackup'
+import type { NoteBackupSnapshot, NoteBackupSummary } from './lib/noteBackup'
 import type { SendDataLinuxRuntime } from './lib/sendData'
 import type { NoteLinkRecord } from './lib/noteLink'
 import type { NoteTextField } from './lib/noteTextField'
@@ -930,6 +930,8 @@ export type FaNotesApi = {
   readNoteLinks?: (relativePath: string) => Promise<NoteLinkRecord[]>
   writeNoteLinks?: (relativePath: string, links: NoteLinkRecord[]) => Promise<NoteLinkRecord[]>
   readNoteBackups?: (relativePath: string) => Promise<NoteBackupSnapshot[]>
+  /** Backups of one note without their text (id, time, label, length). Null when the note has none. */
+  readNoteBackupSummary?: (relativePath: string) => Promise<NoteBackupSummary | null>
   writeNoteBackups?: (relativePath: string, backups: NoteBackupSnapshot[]) => Promise<NoteBackupSnapshot[]>
   writeNoteTextFields?: (relativePath: string, fields: NoteTextField[]) => Promise<NoteTextField[]>
   /**
@@ -988,6 +990,8 @@ export type FaNotesApi = {
   /** Desktop only: journal of pictures removed with an undo toast (add / remove an id, sweep leftovers at start). */
   worksheetJournal?: (request: { op: 'add' | 'remove'; id: string; notePath: string } | { op: 'sweep' }) => Promise<{ count: number; deleted?: string[] }>
   listNoteHistory?: (relativePath: string) => Promise<NoteHistorySnapshot[]>
+  /** Desktop only: keeps the note's current state (text and handwriting) as a history entry before a restore replaces it. */
+  keepNoteHistoryPoint?: (relativePath: string) => Promise<boolean>
   readNoteHistory?: (relativePath: string, snapshotId: string) => Promise<{ id: string; createdAt: string; content: string; companion?: string }>
   exportNotePdf?: () => Promise<{ filePath: string } | null>
   /** Desktop only: prints a self-contained note HTML page to PDF bytes from a hidden window. */

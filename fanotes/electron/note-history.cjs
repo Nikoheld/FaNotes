@@ -119,7 +119,8 @@ const recordNoteHistorySnapshot = async (vaultRoot, relativePath, content, optio
       changed = true
     }
   }
-  const tier = changed ? nextSnapshotTier(kept, nowMs) : null
+  // `force` (a restore is about to replace this state) skips the 12-hour pacing; a weekly entry never expires.
+  const tier = changed ? (options.force ? 'week' : nextSnapshotTier(kept, nowMs)) : null
   const canStoreCompanion = ext !== '.famd' && companion && companionBytes > 0 && companionBytes <= MAX_SNAPSHOT_BYTES
   if (!changed || !tier || (bytes <= 0 && !canStoreCompanion)) {
     index.path = index.path || relativePath
