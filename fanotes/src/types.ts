@@ -1072,6 +1072,8 @@ export type FaNotesApi = {
   installUpdateOnQuit?: (requested?: boolean) => Promise<UpdateState>
   onUpdateState: (callback: (state: UpdateState) => void) => () => void
   revealInFolder: (relativePath: string) => Promise<void>
+  /** Desktop only: extracts a read-only copy of a .fanote note and opens the folder ("Inhalt anzeigen"). */
+  showFanoteContents?: (relativePath: string) => Promise<void>
   openExternal: (url: string) => Promise<void>
   onBeforeClose: (callback: () => void) => () => void
   confirmClose: () => void

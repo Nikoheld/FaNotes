@@ -20,6 +20,9 @@
     RMDir /r "$DOCUMENTS\FaNotes Search"
     RMDir /r "$PROFILE\FaNotes Search"
     RMDir /r "$APPDATA\FaNotes\os-search"
+    ; .fanote notes: the extension and ProgID (written by electron-builder's fileAssociations) and the "Inhalt anzeigen" verb.
+    DeleteRegKey HKCU "Software\Classes\.fanote"
+    DeleteRegKey HKCU "Software\Classes\FaNotes.Note"
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   ${endIf}
 !macroend
@@ -37,5 +40,9 @@
   WriteRegStr HKCU "Software\Classes\FaNotes.SearchIndex" "" "FaNotes search index"
   WriteRegStr HKCU "Software\Classes\FaNotes.SearchIndex\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
   WriteRegStr HKCU "Software\Classes\FaNotes.SearchIndex\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --open-sidecar "%1"'
+  ; "Inhalt anzeigen" in the context menu of a .fanote note: extracts a read-only copy and opens the folder
+  ; (electron/fanote-open.cjs). The open verb and the extension itself come from package.json build.fileAssociations.
+  WriteRegStr HKCU "Software\Classes\FaNotes.Note\shell\inhalt" "" "Inhalt anzeigen"
+  WriteRegStr HKCU "Software\Classes\FaNotes.Note\shell\inhalt\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --show-contents "%1"'
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend

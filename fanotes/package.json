@@ -52,6 +52,7 @@
     "check:point-canvas": "node scripts/check-point-canvas.mjs",
     "check:fanote": "node scripts/check-fanote.mjs",
     "check:fanote-web": "node scripts/check-fanote-web.mjs",
+    "check:fanote-open": "node scripts/check-fanote-open.mjs",
     "check:fanote-sessions": "node --expose-gc scripts/check-fanote-sessions.mjs --big",
     "check:fanote-desktop-app": "node scripts/check-fanote-desktop-app.mjs",
     "check:fanote-readers": "node scripts/check-fanote-readers.mjs",
@@ -532,6 +533,16 @@
       "resources/i18n/**/*",
       "resources/onenote/**/*",
       "package.json"
+    ],
+    "fileAssociations": [
+      {
+        "ext": "fanote",
+        "name": "FaNotes.Note",
+        "description": "FaNotes-Notiz",
+        "mimeType": "application/vnd.fasrv.fanote+zip",
+        "icon": "build/fanote.ico",
+        "role": "Editor"
+      }
     ],
     "linux": {
       "target": [
