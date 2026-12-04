@@ -145,12 +145,12 @@ class ReminderScheduler(private val context: Context, private val graph: AppGrap
         // planned instead of cancelling all of them (B-14).
         val planVault = prefs.getString("plan-vault", null)
         if (planVault == graph.vaultId && scheduledIds().isNotEmpty() && runCatching { vault.list("").isEmpty() }.getOrDefault(true)) return
-        val calendar = when (val loaded = vault.read(CALENDAR_NOTE_PATH)?.decodeToString()?.let(::loadCalendarMarkdown)) {
+        val calendar = when (val loaded = ch.fasrv.fanotes.vault.readManagedNoteText(vault, CALENDAR_NOTE_PATH)?.let(::loadCalendarMarkdown)) {
             null -> emptyCalendar()
             is NoteMarkdownLoad.Ready -> loaded.document
             NoteMarkdownLoad.Unreadable -> return
         }
-        val homework = when (val loaded = vault.read(HOMEWORK_NOTE_PATH)?.decodeToString()?.let(::loadHomeworkMarkdown)) {
+        val homework = when (val loaded = ch.fasrv.fanotes.vault.readManagedNoteText(vault, HOMEWORK_NOTE_PATH)?.let(::loadHomeworkMarkdown)) {
             null -> ch.fasrv.fanotes.desk.HomeworkDocument(emptyList())
             is NoteMarkdownLoad.Ready -> loaded.document
             NoteMarkdownLoad.Unreadable -> return

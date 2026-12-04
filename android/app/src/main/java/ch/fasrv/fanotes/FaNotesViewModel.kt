@@ -407,8 +407,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             val famd = if (path.endsWith(".famd")) path else companionPath(path, ".famd")
             return path in paths || famd in paths
         }
-        if (homeworkCopy.epoch > 0 && ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH in written) loadHomework()
-        if (calendarCopy.epoch > 0 && ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH in written) loadCalendar()
+        if (homeworkCopy.epoch > 0 && written.any { ch.fasrv.fanotes.vault.isManagedNotePath(it, ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH) }) loadHomework()
+        if (calendarCopy.epoch > 0 && written.any { ch.fasrv.fanotes.vault.isManagedNotePath(it, ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH) }) loadCalendar()
         splitPath.value?.let { split ->
             if (!splitUnsaved.value && splitNote != null) {
                 when {
@@ -614,7 +614,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             for (node in list) {
                 if (node.kind == NoteKind.FOLDER) walk(node.children)
                 else {
-                    val tags = runCatching { parseNoteTags(graph.store.readNote(node.path).markdown) }.getOrDefault(emptyList())
+                    val tags = runCatching { parseNoteTags(graph.store.peekNote(node.path).markdown) }.getOrDefault(emptyList())
                     if (tags.isNotEmpty()) index[node.path] = tags
                 }
             }
@@ -660,6 +660,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 val revision = editRevision
                 val note = withContext(Dispatchers.IO) { graph.store.readNote(path) }
                 if (generation != openGeneration) return@launch
+                if (ch.fasrv.fanotes.vault.isFanotePath(note.path) && !ch.fasrv.fanotes.vault.isFanotePath(path)) {
+                    // The note was converted to `.fanote`: open it under its new name.
+                    openPath(note.path, force, fromHistory, headingAnchor, replacesChangedFile)
+                    return@launch
+                }
                 // Ink or text that arrived while the note was read belongs to the note still shown (A-9, A-10).
                 if (dirty && open.value?.path == leaving && (!saves || editRevision != revision)) {
                     if (!saves) {
@@ -942,7 +947,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun readPdfTextSnapshot(path: String, maxPages: Int): ch.fasrv.fanotes.study.PdfTextSnapshot? {
-        val bytes = graph.vault.read(path) ?: return null
+        val bytes = notePdfBytes(path) ?: return null
         val synced = syncedPdfText(path, bytes)
         var api = PdfTextLayer.api()
         var lines: List<List<String>>? = null
@@ -1352,7 +1357,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private data class ThumbBatch(val pageCount: Int, val bitmaps: List<Bitmap>)
 
     private fun renderPdfThumbs(path: String): ThumbBatch {
-        val bytes = graph.vault.read(path) ?: return ThumbBatch(0, emptyList())
+        val bytes = notePdfBytes(path) ?: return ThumbBatch(0, emptyList())
         val file = java.io.File.createTempFile("fanotes-pdf-thumb", ".pdf")
         val built = ArrayList<Bitmap>()
         return try {
@@ -1926,13 +1931,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        if (!dirty) return
+        if (!dirty) {
+            graph.scope.launch { graph.packFanotes() }
+            return
+        }
         graph.scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
             try {
                 saveNow()
             } catch (_: Exception) {
                 // The autosave retry loop reports a failing disk; the next edit saves again.
             }
+            // A `.fanote` note's edit is in its working copy now: write the archive before the app may be killed.
+            withContext(Dispatchers.IO + kotlinx.coroutines.NonCancellable) { graph.packFanotes() }
         }
     }
 
@@ -3265,7 +3275,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun renderBookPage(record: SubjectBook): BookPaneState? {
-        val bytes = graph.vault.read(record.bookPath) ?: return null
+        val bytes = notePdfBytes(record.bookPath) ?: return null
         val file = java.io.File.createTempFile("fanotes-book", ".pdf")
         return try {
             file.writeBytes(bytes)
@@ -3753,7 +3763,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         var shown = false
         try {
             withContext(Dispatchers.Default) {
-                val bytes = graph.vault.read(note.path) ?: return@withContext
+                val bytes = notePdfBytes(note.path) ?: return@withContext
                 val file = File.createTempFile("fanotes-pdf", ".pdf")
                 var kept = false
                 try {
@@ -4370,7 +4380,17 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The PDF for the on-page text layer; called off the main thread. */
-    fun pdfBytesForText(path: String): ByteArray? = runCatching { graph.vault.read(path) }.getOrNull()
+    fun pdfBytesForText(path: String): ByteArray? = runCatching { notePdfBytes(path) }.getOrNull()
+
+    /**
+     * The PDF of a PDF note: the file itself, or `document.pdf` of a `.fanote`, streamed out of the archive by its
+     * offset (the archive is not unpacked for it).
+     */
+    private fun notePdfBytes(path: String): ByteArray? {
+        if (!ch.fasrv.fanotes.vault.isFanotePath(path)) return graph.vault.read(path)
+        val out = java.io.ByteArrayOutputStream()
+        return if (ch.fasrv.fanotes.vault.copyFanotePdf(graph.vault, path, out)) out.toByteArray() else null
+    }
 
     fun pdfTextPassword(): String = pdfPassword
 
@@ -4390,7 +4410,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         pdfOutlineFor = null
         pdfOutlineJob = viewModelScope.launch {
             val items = withContext(Dispatchers.Default) {
-                graph.vault.read(note.path)?.let { ch.fasrv.fanotes.desk.readPdfOutline(it) }.orEmpty()
+                notePdfBytes(note.path)?.let { ch.fasrv.fanotes.desk.readPdfOutline(it) }.orEmpty()
             }
             if (open.value?.path == note.path) {
                 pdfOutline.value = items
@@ -4433,8 +4453,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             ch.fasrv.fanotes.vault.IncomingKind.IMAGE -> importSharedImage(folder, name, bytes, file.mime.orEmpty(), paper)
                             ch.fasrv.fanotes.vault.IncomingKind.MARKDOWN ->
                                 graph.store.importMarkdownNote(folder, name, ch.fasrv.fanotes.vault.incomingMarkdownText(bytes), paper = paper)
-                            // `.fanote` archives are taken in by the tablet's `.fanote` support (its own PR); until then skipped.
-                            ch.fasrv.fanotes.vault.IncomingKind.UNSUPPORTED, ch.fasrv.fanotes.vault.IncomingKind.FANOTE -> null
+                            ch.fasrv.fanotes.vault.IncomingKind.FANOTE -> graph.store.importFanote(folder, name, bytes, asArchive = graph.fanoteEnabled() && graph.newNotesAsArchives())
+                            ch.fasrv.fanotes.vault.IncomingKind.UNSUPPORTED -> null
                         }
                     }
                 } catch (_: Exception) {
@@ -4602,7 +4622,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun renderPdfCrop(note: OpenNote, pageNumber: Int, crop: ch.fasrv.fanotes.study.SRect): StudyImagePayload? {
-        val bytes = graph.vault.read(note.path) ?: return null
+        val bytes = notePdfBytes(note.path) ?: return null
         val file = File.createTempFile("fanotes-pdf-crop", ".pdf")
         try {
             file.writeBytes(bytes)
@@ -5171,7 +5191,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun openHomeworkNote() {
         viewModelScope.launch {
             val existing = withContext(Dispatchers.IO) {
-                graph.vault.read(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)?.decodeToString()
+                managedText(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)
             }
             if (!ch.fasrv.fanotes.desk.managedNoteAllowsReplace(existing, ::loadHomeworkMarkdown)) {
                 message.value = HOMEWORK_UNREADABLE
@@ -5180,14 +5200,13 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val text = serializeHomeworkMarkdown(homework.value)
-            withContext(Dispatchers.IO) {
-                val path = ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH
-                if (!graph.vault.exists(path)) graph.store.createMarkdown("", "Hausaufgaben")
-                val note = graph.store.readNote(path)
-                graph.store.save(note, note.document, text)
+            try {
+                persistSpecialNow(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH, "Hausaufgaben", text)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                message.value = ch.fasrv.fanotes.desk.userVisibleFailure(error, SAVE_FAILED_NOTICE)
             }
-            graph.engine.notifyLocalChange()
-            refreshTree()
             openPath(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)
             showDestination("notes")
         }
@@ -5196,7 +5215,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun loadHomework() {
         viewModelScope.launch {
             val text = withContext(Dispatchers.IO) {
-                graph.vault.read(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)?.decodeToString()
+                managedText(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)
             }
             if (text != null && loadHomeworkMarkdown(text) is NoteMarkdownLoad.Unreadable) {
                 message.value = HOMEWORK_UNREADABLE
@@ -5255,7 +5274,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun loadCalendar() {
         viewModelScope.launch {
             val raw = withContext(Dispatchers.IO) {
-                graph.vault.read(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)?.decodeToString()
+                managedText(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
             }
             if (raw != null && loadCalendarMarkdown(raw) is NoteMarkdownLoad.Unreadable) {
                 message.value = CALENDAR_UNREADABLE
@@ -5272,7 +5291,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     fun importCalendarIcs(text: String) {
         viewModelScope.launch {
             val raw = withContext(Dispatchers.IO) {
-                graph.vault.read(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)?.decodeToString()
+                managedText(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
             }
             if (raw != null && loadCalendarMarkdown(raw) is NoteMarkdownLoad.Unreadable) {
                 message.value = CALENDAR_UNREADABLE
@@ -5305,16 +5324,16 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The calendar on disk, with the tasks applied, and the text it was read from. */
     private suspend fun calendarWithHomework(): Triple<ch.fasrv.fanotes.desk.CalendarDocument, ch.fasrv.fanotes.desk.CalendarDocument, String?> {
-        val raw = graph.vault.read(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)?.decodeToString()
+        val raw = managedText(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
         val current = parseCalendarMarkdown(raw.orEmpty())
-        val tasks = parseHomeworkMarkdown(graph.vault.read(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH)?.decodeToString().orEmpty())
+        val tasks = parseHomeworkMarkdown(managedText(ch.fasrv.fanotes.desk.HOMEWORK_NOTE_PATH).orEmpty())
         return Triple(current, applyHomeworkToCalendar(current, tasks), raw)
     }
 
     private fun publishHomeworkCalendar(tasks: HomeworkDocument) {
         viewModelScope.launch {
             val raw = withContext(Dispatchers.IO) {
-                graph.vault.read(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)?.decodeToString()
+                managedText(ch.fasrv.fanotes.desk.CALENDAR_NOTE_PATH)
             }
             if (raw != null && loadCalendarMarkdown(raw) is NoteMarkdownLoad.Unreadable) {
                 message.value = CALENDAR_UNREADABLE
@@ -5684,7 +5703,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
             var sideExists = false
             try {
                 withContext(Dispatchers.Default) {
-                    val bytes = graph.vault.read(path) ?: return@withContext
+                    val bytes = notePdfBytes(path) ?: return@withContext
                     val file = File.createTempFile("fanotes-pdf-split", ".pdf")
                     var kept = false
                     try {
@@ -6289,7 +6308,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val notes = withContext(Dispatchers.IO) {
                 flatNotes().map { node ->
-                    node.path to runCatching { graph.store.readNote(node.path).markdown }.getOrDefault("")
+                    node.path to runCatching { graph.store.peekNote(node.path).markdown }.getOrDefault("")
                 }
             }
             if (open.value?.path != path) return@launch
@@ -6353,6 +6372,20 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun effectiveDesk(): Map<String, String> = ch.fasrv.fanotes.desk.deskWithCustomCss(deskSettings.value, customCss.value)
+
+    /** What the `.fanote` conversion of this vault did last. */
+    val fanoteRolloutStatus get() = graph.fanoteRolloutStatus
+
+    /** The `.fanote` flag; switched on, the conversion runs when it is due (see [AppGraph.runFanoteRollout]). */
+    fun setFanoteFormat(on: Boolean) {
+        // When it was switched on: an account undone (reverted) after that is not converted again by this device.
+        if (on && !graph.fanoteEnabled()) updateDesk("fanote-format-since", System.currentTimeMillis().toString())
+        updateDesk("fanote-format", if (on) "on" else "off")
+        graph.scope.launch {
+            graph.runFanoteRollout()
+            withContext(Dispatchers.Main) { refreshTree() }
+        }
+    }
 
     fun updateDesk(key: String, value: String) {
         val next = deskSettings.value + (key to value)
@@ -6664,7 +6697,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         val copy = if (homeworkFile) homeworkCopy else calendarCopy
         viewModelScope.launch {
             managedNoteMutex.withLock {
-                val disk = withContext(Dispatchers.IO) { graph.vault.read(path)?.decodeToString() }
+                val disk = withContext(Dispatchers.IO) { managedText(path) }
                 // Saves queue on the lock: one that ran before left the file as this copy's base, unless the copy was
                 // replaced from disk meanwhile.
                 val plan = if (epoch == copy.epoch && disk != null && disk == copy.base) {
@@ -6684,7 +6717,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                     is ch.fasrv.fanotes.desk.ManagedNoteWrite.Write -> {
                         val written = try {
                             persistSpecialNow(path, title, plan.text)
-                            withContext(Dispatchers.IO) { graph.vault.read(path)?.decodeToString() }
+                            withContext(Dispatchers.IO) { managedText(path) }
                         } catch (error: kotlinx.coroutines.CancellationException) {
                             throw error
                         } catch (error: Exception) {
@@ -6707,8 +6740,19 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { persistSpecialNow(path, title, text) }
     }
 
+    /** The text of a task or calendar note, from its `.fanote` once the vault is converted (see [readManagedNoteText]). */
+    private fun managedText(legacyPath: String): String? = ch.fasrv.fanotes.vault.readManagedNoteText(graph.vault, legacyPath)
+
     private suspend fun persistSpecialNow(path: String, title: String, text: String) {
         withContext(Dispatchers.IO) {
+            val twin = ch.fasrv.fanotes.vault.fanoteTwinOf(path)
+            if (graph.vault.exists(twin)) {
+                // A converted note: its working copy (if open in the editor) is packed and `note.md` changes in one
+                // locked step, so no editor save lands in between.
+                ch.fasrv.fanotes.vault.writeManagedNoteClosing(graph.fanoteWorkspace, graph.vault, path, text, graph.fanoteGenerator(), isoNow(), graph.fanoteWritable())
+                graph.noteSaved(twin)
+                return@withContext
+            }
             if (!graph.vault.exists(path)) graph.store.createMarkdown("", title)
             val note = graph.store.readNote(path)
             graph.store.save(note, note.document, text)
