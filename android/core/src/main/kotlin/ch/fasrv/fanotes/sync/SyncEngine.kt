@@ -544,6 +544,18 @@ class SyncEngine(
      */
     fun hasPendingUploads(): Boolean = engineState?.uploads?.isNotEmpty() == true
 
+    private val uploadProgressCount = java.util.concurrent.atomic.AtomicLong()
+
+    /** Grows with every step a chunked upload makes (created, chunk stored, completed); the jobs compare it around a cycle. */
+    fun uploadProgress(): Long = uploadProgressCount.get()
+
+    /**
+     * Whether a background job should follow a cycle that began at [mark] (see [uploadProgress]): only while an upload
+     * is unfinished and that cycle moved it on. An upload that cannot advance (offline, a server that refuses it) is
+     * left to the periodic job instead of a chain of jobs that send nothing.
+     */
+    fun continueUploadsAfter(mark: Long): Boolean = hasPendingUploads() && uploadProgress() != mark
+
     /** The account's `.fanote` state is asked for again at the next push (a conversion or revert just moved it on). */
     fun recheckFanoteState() {
         archiveState = null
@@ -1432,6 +1444,7 @@ class SyncEngine(
             diagnostic("sync fanote held archives=${held.size} legacyDeletes=${converted.size}")
         }
         val changed = candidates - held.toSet()
+        abandonSettledUploads(table, byPath, changed.map { it.path }.toSet(), active)
         val deleted = missing.filter { isPendingDelete(table, it) }
         val vanished = missing.filter { !isPendingDelete(table, it) && it !in table.conversionDeletes }
         for (path in vanished) {
@@ -1449,10 +1462,13 @@ class SyncEngine(
             // Once a stop is requested the files still waiting are left alone; the ones in flight finish normally.
             if (stopRequested) return@runLimited
             try {
-                when (uploadPath(entry, table, syncKeys, active, currentHost)) {
+                val result = uploadPath(entry, table, syncKeys, active, currentHost)
+                when (result) {
                     "uploaded" -> uploads += 1
                     "conflict" -> conflicts += 1
                 }
+                // Settled another way (unchanged after all, restored, a conflict): an upload begun earlier is of no use.
+                if (result != "skipped") abandonUpload(entry.path, table, active)
             } catch (error: SyncDocumentLimitException) {
                 // Transient: the file keeps its base, so the next scan uploads it. The other uploads go on.
                 diagnostic("sync upload ${if (error.transient) "deferred" else "skipped"} reason=budget deepCopyDepth=0")
@@ -1764,6 +1780,9 @@ class SyncEngine(
                 } catch (_: ChunkedUnavailable) {
                     // A server without the upload routes: the file goes by PUT as before (read whole, as before).
                     return null
+                } catch (_: PlainChanged) {
+                    diagnostic("sync upload deferred reason=changed")
+                    return "skipped"
                 }
                 cleared.remove(path)
                 table.files[path] = LocalBase(id, revision, hash, entry.size, entry.mtimeMs, contentIdentity, false)
@@ -1803,6 +1822,9 @@ class SyncEngine(
 
     /** Raised when the server has no chunked upload (an older one): the file goes by PUT as before. */
     private class ChunkedUnavailable : Exception()
+
+    /** Raised when the bytes read for the upload are not the ones hashed for its meta (the file changed meanwhile). */
+    private class PlainChanged : Exception()
 
     /**
      * Sends a file's ciphertext: one PUT, or the chunked upload for a body over `chunkedUpload.minBytes` or one a
@@ -1858,6 +1880,26 @@ class SyncEngine(
         publish(state.value.copy(progress = current.copy(bytesDone = values.sumOf { it.first }, bytesTotal = values.sumOf { it.second })))
     }
 
+    /** Gives up (and aborts on the server) the unfinished upload of [path], if there is one. */
+    private suspend fun abandonUpload(path: String, table: EngineState, active: SyncSession) {
+        val pending = table.uploads[path] ?: return
+        dropUpload(path, table, pending, active)
+    }
+
+    /**
+     * Unfinished uploads that nothing will complete are given up at the start of a push, so they neither keep their
+     * size reserved on the server nor keep the background jobs coming: the file is gone, excluded, held (archives
+     * waiting for the account), refused (too large) or unchanged against its base. One that is still to be sent, or
+     * whose file is busy, stays.
+     */
+    private suspend fun abandonSettledUploads(table: EngineState, present: Map<String, SyncScanEntry>, toSend: Set<String>, active: SyncSession) {
+        for ((path, pending) in table.uploads.toList()) {
+            if (present.containsKey(path) && (path in toSend || pathBusy(path))) continue
+            diagnostic("sync upload abandoned reason=${if (present.containsKey(path)) "settled" else "gone"}")
+            dropUpload(path, table, pending, active)
+        }
+    }
+
     private suspend fun dropUpload(path: String, table: EngineState, abort: PendingUpload?, active: SyncSession) {
         if (abort != null) {
             try {
@@ -1905,6 +1947,8 @@ class SyncEngine(
                 if (pending == null) {
                     val iv = randomBytes(GCM_IV_BYTES)
                     val sealed = StreamingGcm(syncKeys, id, iv).seal(plain)
+                    // The file changed after it was hashed for the meta: nothing of it is sent (the next scan takes it).
+                    if (sealed.plainSha256 != plainSha) throw PlainChanged()
                     val created = try {
                         api.createUpload(active, id, sentBase, meta, sealed.sha256, sealed.size, blank, clear)
                     } catch (error: SyncApiError) {
@@ -1918,6 +1962,7 @@ class SyncEngine(
                     pending = PendingUpload(id, created.uploadId, sealed.size, sealed.sha256, sentBase, toBase64(iv), toBase64(sealed.tag), plainSha, blank, clear)
                     table.uploads[path] = pending
                     persistState()
+                    uploadProgressCount.incrementAndGet()
                     offset = created.offset
                 } else if (pending.completing) {
                     offset = pending.size
@@ -1940,7 +1985,9 @@ class SyncEngine(
                     val length = minOf(chunkBytes.toLong(), pending.size - offset).toInt()
                     val chunk = gcm.range(plain, tag, offset, length)
                     try {
-                        offset = api.sendChunk(active, id, pending.uploadId, offset, chunk).offset
+                        val stored = api.sendChunk(active, id, pending.uploadId, offset, chunk).offset
+                        if (stored > offset) uploadProgressCount.incrementAndGet()
+                        offset = stored
                         hashRetries = 0
                     } catch (error: SyncApiError) {
                         when {
@@ -1969,6 +2016,7 @@ class SyncEngine(
                 try {
                     val revision = api.completeUpload(active, id, pending.uploadId, pending.baseRevision, meta, pending.sha256, pending.blank, pending.clear)
                     dropUpload(path, table, null, active)
+                    uploadProgressCount.incrementAndGet()
                     return revision
                 } catch (error: SyncApiError) {
                     val remote = error.entry
@@ -1981,6 +2029,7 @@ class SyncEngine(
                         // The answer of an earlier complete was lost: the live note is this upload. Adopt its revision.
                         error.conflict && remote != null && !remote.deleted && remote.sha256 == pending.sha256 -> {
                             dropUpload(path, table, null, active)
+                            uploadProgressCount.incrementAndGet()
                             return remote.revision
                         }
                         error.status == 404 && restarts++ < 2 -> dropUpload(path, table, null, active)
@@ -1996,6 +2045,11 @@ class SyncEngine(
                     }
                 }
             }
+        } catch (error: SyncApiError) {
+            // Does not fit (the account's quota, the server's disk, the file size): the reserved space is given back
+            // now, not after the server's 24 h sweep, and no job keeps coming back for it.
+            if (error.status == 507 || (error.tooLarge && !error.notJson)) abandonUpload(path, table, active)
+            throw error
         } finally {
             publishChunkProgress(path, null, 0L)
         }
@@ -2016,11 +2070,13 @@ class SyncEngine(
         if (kind == NoteSyncKind.UNREADABLE) {
             log("warn", "“${entry.path}” could not be read, so it was not uploaded.")
             if (baseEarly != null && !baseEarly.blank) return restoreInstead(entry, baseEarly, raw, table, syncKeys, active, currentHost)
+            abandonUpload(entry.path, table, active)
             return "skipped"
         }
         val identityBytes = identitySyncBytes(entry.path, raw)
         if (identityBytes == null) {
             if (baseEarly != null && !baseEarly.blank) return restoreInstead(entry, baseEarly, raw, table, syncKeys, active, currentHost)
+            abandonUpload(entry.path, table, active)
             return "skipped"
         }
         val bytes = canonicalSyncBytes(entry.path, raw)
@@ -2074,6 +2130,8 @@ class SyncEngine(
                 table.files[entry.path] = LocalBase(id, revision, hash, entry.size, entry.mtimeMs, identity, blank)
                 if (recreating) log("info", "“${entry.path}” had been deleted on the server. The copy on this device was uploaded again.")
                 return "uploaded"
+            } catch (_: PlainChanged) {
+                return "skipped"
             } catch (error: SyncApiError) {
                 if (error.status == 507) {
                     log("error", "“${entry.path}” does not fit in the account: ${error.message}")

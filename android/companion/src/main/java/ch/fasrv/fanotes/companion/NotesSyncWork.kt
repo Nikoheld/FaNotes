@@ -72,11 +72,13 @@ class NotesSyncWorker(context: Context, parameters: WorkerParameters) : Coroutin
                 NotesSyncWork.cancel(applicationContext)
                 return Result.success()
             }
+            val progress = engine.uploadProgress()
             engine.syncNow("background")
             // The engine arms a one-minute timer after a cycle; without a visible app it is stopped again.
             if (!graph.inForeground) {
                 engine.pauseAutomaticSync()
-                if (engine.hasPendingUploads()) NotesSyncWork.continueSoon(applicationContext)
+                // Another job only when this one moved an unfinished upload on (never a chain of jobs that send nothing).
+                if (engine.continueUploadsAfter(progress)) NotesSyncWork.continueSoon(applicationContext)
             }
             Result.success()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {

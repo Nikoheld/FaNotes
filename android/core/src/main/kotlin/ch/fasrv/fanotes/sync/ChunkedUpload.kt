@@ -64,8 +64,11 @@ class BytesUploadPlain(private val bytes: ByteArray) : UploadPlain {
     override fun open(): InputStream = bytes.inputStream()
 }
 
-/** What the first pass over the plain bytes gives: the whole ciphertext's size and SHA-256, and the GCM tag. */
-data class SealedUpload(val size: Long, val sha256: String, val tag: ByteArray)
+/**
+ * What the first pass over the plain bytes gives: the whole ciphertext's size and SHA-256, the GCM tag, and the
+ * SHA-256 of the plain bytes this pass read (the caller checks them against the hash its meta names).
+ */
+data class SealedUpload(val size: Long, val sha256: String, val tag: ByteArray, val plainSha256: String)
 
 /**
  * AES-GCM over a stream, byte for byte what `Cipher("AES/GCM/NoPadding")` gives for the same key, IV and AAD (the
@@ -101,13 +104,14 @@ class StreamingGcm(private val keys: SyncKeys, private val fileId: String, priva
         return cipher
     }
 
-    /** First pass: the ciphertext's SHA-256 and size and the tag, from the plain bytes, in 64 KiB steps. */
+    /** First pass: the ciphertext's SHA-256 and size, the tag and the plain bytes' SHA-256, in 64 KiB steps. */
     fun seal(plain: UploadPlain): SealedUpload {
         val ghash = Ghash(ecb(ByteArray(16)))
         ghash.update(aad)
         ghash.pad()
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(iv)
+        val plainDigest = MessageDigest.getInstance("SHA-256")
         val cipher = ctr(0)
         val buffer = ByteArray(64 * 1024)
         var total = 0L
@@ -116,6 +120,7 @@ class StreamingGcm(private val keys: SyncKeys, private val fileId: String, priva
                 val read = input.read(buffer)
                 if (read < 0) break
                 if (read == 0) continue
+                plainDigest.update(buffer, 0, read)
                 val out = cipher.update(buffer, 0, read) ?: ByteArray(0)
                 ghash.update(out)
                 digest.update(out)
@@ -130,7 +135,7 @@ class StreamingGcm(private val keys: SyncKeys, private val fileId: String, priva
         val mask = ecb(j0)
         val tag = ghash.result().also { for (i in it.indices) it[i] = (it[i].toInt() xor mask[i].toInt()).toByte() }
         digest.update(tag)
-        return SealedUpload(GCM_IV_BYTES + total + 16, toHex(digest.digest()), tag)
+        return SealedUpload(GCM_IV_BYTES + total + 16, toHex(digest.digest()), tag, toHex(plainDigest.digest()))
     }
 
     /** Bytes `[offset, offset + length)` of the whole ciphertext `iv || ct || tag`, from the plain bytes. */

@@ -2291,6 +2291,128 @@ class SyncEngineTest {
         assertContentEquals(changed, hostB.read("Bio/Skript.pdf"))
     }
 
+    private fun MemorySyncServer.uploadAborts() = callCount { it.method == "DELETE" && it.fileId?.contains("/uploads/") == true }
+
+    /** Re-review H2: an upload cut off midway, then the file is deleted. The upload is aborted, not kept for a day. */
+    @Test
+    fun anUnfinishedUploadOfADeletedFileIsAbortedAndForgotten() = chunkedPair {
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 20), 1_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 3) throw java.io.IOException("connection lost") }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertTrue(a.hasPendingUploads())
+        assertEquals(1, server.openUploads())
+        hostA.remove("Bio/Skript.pdf")
+        a.syncNow()
+        assertFalse(a.hasPendingUploads(), "nothing is left for the background jobs")
+        assertEquals(1, server.uploadAborts())
+        assertEquals(0, server.openUploads(), "the reserved space is given back")
+    }
+
+    /** Re-review H2: the file went back to the version the server has: the half-sent upload of the other one goes. */
+    @Test
+    fun anUnfinishedUploadOfAFileRevertedToItsSyncedVersionIsAborted() = chunkedPair {
+        val first = bigPdf(5_000, 21)
+        hostA.put("Bio/Skript.pdf", first, 1_000)
+        a.syncNow()
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 22), 2_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 3) throw java.io.IOException("connection lost") }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertTrue(a.hasPendingUploads())
+        hostA.put("Bio/Skript.pdf", first, 3_000)
+        a.syncNow()
+        assertFalse(a.hasPendingUploads())
+        assertEquals(1, server.uploadAborts())
+        assertEquals(0, server.openUploads())
+        b.syncNow()
+        assertContentEquals(first, hostB.read("Bio/Skript.pdf"))
+    }
+
+    /** Re-review H2: a file that grew past the per-file limit (never sent now) drops its unfinished upload too. */
+    @Test
+    fun anUnfinishedUploadOfAFileNowTooLargeIsAborted() = chunkedPair {
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 23), 1_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 3) throw java.io.IOException("connection lost") }
+        a.syncNow()
+        server.beforeRequestWith = null
+        assertTrue(a.hasPendingUploads())
+        // The file grew past the per-file limit: the scan no longer offers it for upload.
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 24), 2_000)
+        hostA.reportedSizes["Bio/Skript.pdf"] = 4L * 1024 * 1024 * 1024
+        a.syncNow()
+        assertFalse(a.hasPendingUploads())
+        assertEquals(1, server.uploadAborts())
+        assertEquals(0, server.openUploads())
+    }
+
+    /** Re-review H2: a 507 at complete (the quota filled meanwhile) gives the upload up instead of keeping it. */
+    @Test
+    fun aFullAccountAtCompleteGivesTheUploadUp() = chunkedPair {
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 25), 1_000)
+        server.answerWith = { request ->
+            if (request.method == "POST" && request.url.endsWith("/complete")) {
+                SyncHttpResponse(507, mapOf("content-type" to "application/json"), """{"error":"quota"}""".toByteArray())
+            } else {
+                null
+            }
+        }
+        a.syncNow()
+        server.answerWith = { null }
+        assertFalse(a.hasPendingUploads(), "no job keeps coming back for it")
+        assertEquals(1, server.uploadAborts())
+        assertEquals(0, server.openUploads())
+        assertTrue(hostA.files.containsKey("Bio/Skript.pdf"), "the local file stays")
+    }
+
+    /** Re-review H2: the background jobs chain only while a cycle moves an unfinished upload on. */
+    @Test
+    fun theJobsChainOnlyWhileTheUploadMovesOn() = chunkedPair {
+        hostA.put("Bio/Skript.pdf", bigPdf(5_000, 26), 1_000)
+        var sent = 0
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" && ++sent == 3) throw java.io.IOException("connection lost") }
+        var mark = a.uploadProgress()
+        a.syncNow()
+        assertTrue(a.continueUploadsAfter(mark), "two chunks went up: the next job follows")
+        // Every chunk now fails (a server that refuses them): the upload stays, but no further job is chained.
+        server.beforeRequestWith = { request -> if (request.method == "PATCH" || request.method == "GET" && request.url.contains("/uploads/")) throw java.io.IOException("connection lost") }
+        mark = a.uploadProgress()
+        a.syncNow()
+        assertTrue(a.hasPendingUploads())
+        assertFalse(a.continueUploadsAfter(mark), "a job that sent nothing chains no other")
+        server.beforeRequestWith = null
+        mark = a.uploadProgress()
+        a.syncNow()
+        assertFalse(a.hasPendingUploads())
+        assertFalse(a.continueUploadsAfter(mark), "finished")
+    }
+
+    /** Re-review M1: the file changes between the hash for the meta and the pass that seals it: nothing is sent. */
+    @Test
+    fun aFileChangedBetweenItsHashAndItsSealIsNotSent() = chunkedPair {
+        val first = bigPdf(5_000, 27)
+        val second = bigPdf(5_000, 28)
+        hostA.put("Bio/Skript.pdf", first, 1_000)
+        var opens = 0
+        hostA.beforeOpenStream = { path ->
+            // The second open is the seal: the file is swapped (same size and time) just before it.
+            if (path == "Bio/Skript.pdf" && ++opens == 2) hostA.put("Bio/Skript.pdf", second, 1_000)
+        }
+        a.syncNow()
+        hostA.beforeOpenStream = null
+        assertEquals(0, server.creates(), "no upload whose meta names other bytes")
+        assertEquals(0, server.patches())
+        // The next cycle sends what is on disk, with matching meta.
+        a.syncNow()
+        assertEquals(SyncStatus.IDLE, a.state.value.status, a.state.value.error.orEmpty())
+        b.syncNow()
+        assertContentEquals(second, hostB.read("Bio/Skript.pdf"))
+        assertEquals(SyncStatus.IDLE, b.state.value.status, b.state.value.error.orEmpty())
+    }
+
     /** A server whose limits name no `chunkedUpload` (deployed before the upload routes) gets a single PUT, as before. */
     @Test
     fun aServerWithoutChunkedUploadsGetsAPutAsBefore() = chunkedPair(limits = """{"maxFileBytes":1000000,"maxSingleRequestBytes":1000000}""") {
@@ -2422,7 +2544,12 @@ private class MemoryHost(private val id: String) : SyncHost {
     /** Serves files as streams, like the apps' hosts: a large file then goes up without being read whole. */
     @Volatile var streaming = false
     override val streams: Boolean get() = streaming
-    override fun openStream(path: String): java.io.InputStream? = synchronized(files) { files[path]?.first }?.inputStream()
+    /** Runs before each stream is opened (a test changes the file between two reads of one upload). */
+    @Volatile var beforeOpenStream: ((String) -> Unit)? = null
+    override fun openStream(path: String): java.io.InputStream? {
+        beforeOpenStream?.invoke(path)
+        return synchronized(files) { files[path]?.first }?.inputStream()
+    }
     override fun openSource(path: String): ch.fasrv.fanotes.fanote.FanoteSource? =
         synchronized(files) { files[path]?.first }?.let { ch.fasrv.fanotes.fanote.ByteArrayFanoteSource(it) }
 
@@ -2506,6 +2633,7 @@ private class MemorySyncServer : SyncTransport {
                 return json(failStatus, """{"error":"synthetic"}""")
             }
         }
+        answerWith(request)?.let { return it }
         if ((request.body?.size ?: 0) > proxyLimit) {
             // Cloudflare in front of fanotes.fasrv.ch: its own HTML page, before the server sees anything.
             return SyncHttpResponse(
@@ -2527,6 +2655,9 @@ private class MemorySyncServer : SyncTransport {
 
     /** Request bodies above this many bytes get Cloudflare's HTML 413. */
     @Volatile var proxyLimit: Int = Int.MAX_VALUE
+
+    /** A canned answer instead of the server's (null: the server handles the request). Not recorded as a call. */
+    @Volatile var answerWith: (SyncHttpRequest) -> SyncHttpResponse? = { null }
 
     /** The request was handled, but its answer never arrives (a dropped connection). */
     @Volatile var loseAnswer: (SyncHttpRequest) -> Boolean = { false }

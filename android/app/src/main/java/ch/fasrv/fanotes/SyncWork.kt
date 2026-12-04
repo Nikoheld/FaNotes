@@ -68,12 +68,14 @@ class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWork
                 SyncWork.cancel(applicationContext)
                 return Result.success()
             }
+            val progress = engine.uploadProgress()
             engine.syncNow("background")
             // The engine arms a one-minute timer after a cycle. Without a visible app that would keep a cached
             // process busy until the system kills it, so the job stops it again; the next job (or the app) restarts it.
             if (!app.appVisible) {
                 engine.pauseAutomaticSync()
-                if (engine.hasPendingUploads()) SyncWork.continueSoon(applicationContext)
+                // Another job only when this one moved an unfinished upload on (never a chain of jobs that send nothing).
+                if (engine.continueUploadsAfter(progress)) SyncWork.continueSoon(applicationContext)
             }
             Result.success()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
