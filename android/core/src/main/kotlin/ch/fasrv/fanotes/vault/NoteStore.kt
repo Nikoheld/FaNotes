@@ -939,7 +939,9 @@ class NoteStore(
         archive.verifyAll()
         val folder = directory.trim('/')
         val preferred = safeNoteName(fileName.substringBeforeLast('.').ifBlank { archive.manifest.title.ifBlank { "Notiz" } })
-        if (asArchive || archive.readOnly) {
+        // Shares stay legacy (FANOTE-REVIEW-1): never an archive inside the shared inbox, whatever the flag says.
+        val sharedInbox = folder == SHARED_INBOX_FOLDER || folder.startsWith("$SHARED_INBOX_FOLDER/")
+        if ((asArchive && !sharedInbox) || archive.readOnly) {
             // A note of a newer format stays an archive: this app shows it read-only and never rewrites it.
             val stem = nextFreeLeaf(folder, preferred, ch.fasrv.fanotes.fanote.FANOTE_EXTENSION)
             val path = if (folder.isEmpty()) "$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}" else "$folder/$stem${ch.fasrv.fanotes.fanote.FANOTE_EXTENSION}"
