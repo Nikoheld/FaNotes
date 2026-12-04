@@ -47,8 +47,8 @@ try {
     assert.ok(view.includes(needle), `PdfNoteView lost: ${needle}`)
   }
   // Shift guards: Ctrl+F/H must not swallow Ctrl+Shift+F (vault search) or Ctrl+Shift+H (mark).
-  assert.ok(view.includes("!event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f'"), 'PDF Ctrl+F lost its shift guard')
-  assert.ok(view.includes("!event.shiftKey && !event.altKey && event.key.toLowerCase() === 'h'"), 'PDF Ctrl+H lost its shift guard')
+  assert.ok(view.includes("!event.shiftKey && !event.altKey && keyOf(event).toLowerCase() === 'f'"), 'PDF Ctrl+F lost its shift guard')
+  assert.ok(view.includes("!event.shiftKey && !event.altKey && keyOf(event).toLowerCase() === 'h'"), 'PDF Ctrl+H lost its shift guard')
   const layer = readFileSync(join(root, 'src/components/NoteTextFieldLayer.tsx'), 'utf8')
   assert.ok(layer.includes("event.key === 'Tab'") && layer.includes('adjacentNoteTextField'))
   console.log('check-qol-night-pdf: ok')
