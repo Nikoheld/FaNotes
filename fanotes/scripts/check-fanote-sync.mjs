@@ -107,7 +107,7 @@ const createMemoryHost = (id) => {
 // ── The server side of the format, around the real server ──
 /** One wrapper per device: the request log, the 426 gate, the account patch and a hook before the next upload. */
 const createWire = () => {
-  const wire = { log: [], reject426: false, accountMaxFileBytes: undefined, beforeUpload: null, proxyMaxBody: null, json413Above: null, maxSingleRequestBytes: undefined }
+  const wire = { log: [], reject426: false, accountMaxFileBytes: undefined, beforeUpload: null, proxyMaxBody: null, json413Above: null, maxSingleRequestBytes: undefined, chunkedUpload: undefined }
   wire.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === 'string' ? input : input.url)
     const method = init.method ?? 'GET'
@@ -132,10 +132,13 @@ const createWire = () => {
     }
     if (!headers.has('accept-language')) headers.set('Accept-Language', 'de-CH,de;q=0.9')
     const response = await nodeFetch(input, { ...init, headers })
-    if (method === 'GET' && tail === '/limits' && response.ok && wire.maxSingleRequestBytes !== undefined) {
-      // A server that says how big one request may be (a direct host, or a proxy it knows about).
+    if (method === 'GET' && tail === '/limits' && response.ok) {
+      // A server that says how big one request may be (a direct host, or a proxy it knows about). Chunked uploads
+      // are advertised only where a case asks for them (the server module may offer them).
       const body = await response.json()
-      body.maxSingleRequestBytes = wire.maxSingleRequestBytes
+      if (wire.maxSingleRequestBytes !== undefined) body.maxSingleRequestBytes = wire.maxSingleRequestBytes
+      if (wire.chunkedUpload) body.chunkedUpload = wire.chunkedUpload
+      else delete body.chunkedUpload
       return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     if (method === 'GET' && tail === '/account' && response.ok && 'accountMaxFileBytes' in wire && wire.accountMaxFileBytes !== undefined) {
