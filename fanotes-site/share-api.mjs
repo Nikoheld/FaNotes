@@ -404,6 +404,9 @@ export const boundEditNotes = (notes) => {
 
 const PRESENT_MS = 30_000
 
+/** The note a person has open (its share path); '' when the client did not say (older clients, folder sessions). */
+const presencePath = (value) => (typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/gu, '').slice(0, 1024) : '')
+
 const freshPresent = (present, now = Date.now()) => {
   if (!Array.isArray(present)) return []
   const people = []
@@ -414,7 +417,8 @@ const freshPresent = (present, now = Date.now()) => {
     const seenAt = finiteNumber(entry.seenAt)
     if (!name || !clientId || seenAt === null || now - seenAt >= PRESENT_MS) continue
     if (people.some((person) => person.clientId === clientId)) continue
-    people.push({ name, clientId, seenAt })
+    const path = presencePath(entry.path)
+    people.push({ name, clientId, seenAt, ...(path ? { path } : {}) })
     if (people.length >= 80) break
   }
   return people
@@ -489,8 +493,9 @@ const sessionBody = (record) => {
   const present = freshPresent(record.present)
   // People editing live are in the note too; older clients list them from here.
   const now = Date.now()
-  for (const name of typeof record.id === 'string' ? shareLive.presentNames(record.id) : []) {
-    if (!present.some((person) => person.name === name)) present.push({ name, clientId: `live-${present.length}`, seenAt: now })
+  for (const person of typeof record.id === 'string' ? shareLive.presentPeople(record.id) : []) {
+    if (present.some((entry) => entry.name === person.name && (entry.path ?? '') === person.path)) continue
+    present.push({ name: person.name, clientId: `live-${present.length}`, seenAt: now, ...(person.path ? { path: person.path } : {}) })
   }
   return {
     revision: Number.isInteger(record.revision) ? record.revision : 1,
@@ -949,7 +954,8 @@ export const handleShareRequest = async (request, response, url) => {
         const record = requireEditable(await readRecord(id))
         if (!mayActAs(record, name, presentedToken(request))) fail(403, 'Diese Freigabe kann nicht bearbeitet werden.')
         const people = freshPresent(record.present).filter((person) => person.clientId !== clientId)
-        if (body.present !== false) people.push({ name, clientId, seenAt: Date.now() })
+        const path = presencePath(body.path)
+        if (body.present !== false) people.push({ name, clientId, seenAt: Date.now(), ...(path ? { path } : {}) })
         record.present = people
         await writeRecord(id, record)
         return people
@@ -1013,7 +1019,8 @@ export const handleShareRequest = async (request, response, url) => {
           record.updatedAt = sanitized.updatedAt
         }
         const people = freshPresent(record.present).filter((person) => person.clientId !== clientId)
-        people.push({ name, clientId, seenAt: Date.now() })
+        const path = presencePath(body.path)
+        people.push({ name, clientId, seenAt: Date.now(), ...(path ? { path } : {}) })
         record.present = people
         await writeRecord(id, record)
         // Also after an ink-only edit (liveText): the live documents must know the record's new revision, or the

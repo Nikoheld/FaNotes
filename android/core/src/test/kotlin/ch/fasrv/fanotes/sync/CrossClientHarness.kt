@@ -179,7 +179,7 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     @Volatile private var secrets: String? = null
     val engine = SyncEngine(
         SyncApi(
-            OkHttpSyncTransport(defaultHeaders = { mapOf("Accept-Language" to "de-CH") }),
+            OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") }),
             origin,
             clientHeader = { syncClientHeader(if (platform == "android-phone") "kantiplus" else "tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) },
         ),

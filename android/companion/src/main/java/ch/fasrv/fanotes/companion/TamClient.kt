@@ -19,6 +19,7 @@ import ch.fasrv.fanotes.schulnetz.tamTimetableForm
 import ch.fasrv.fanotes.schulnetz.tamWeekMonday
 import ch.fasrv.fanotes.schulnetz.weekMondayKey
 import okhttp3.FormBody
+import ch.fasrv.fanotes.net.httpsOnly
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.time.Instant
@@ -172,6 +173,7 @@ class OkHttpTamTransport(private val slot: String) : TamTransport {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
+        .httpsOnly()
         .build()
 
     override fun exchange(request: TamRequest): TamResponse {

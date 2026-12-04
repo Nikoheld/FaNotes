@@ -136,13 +136,19 @@ export const exportImageWorksheetPage = async (
   }
 }
 
-/** The pages of a PDF worksheet as pictures (150 dpi), with the marks of each page painted in. */
+/**
+ * Resolution of a PDF worksheet's pages in an export: a few pages are sharp enough to print at 220 dpi, a long PDF steps
+ * down so all its pictures fit in memory.
+ */
+export const worksheetExportDpi = (pageCount: number) => (pageCount <= 24 ? 220 : pageCount <= 120 ? 170 : 130)
+
+/** The pages of a PDF worksheet as pictures (`worksheetExportDpi`), with the marks of each page painted in. */
 export const exportPdfWorksheetPages = async (
   document: WorksheetDocument,
   pdfBytes: Uint8Array,
   displayWidths: readonly number[],
 ): Promise<WorksheetExportPage[]> => {
-  const rendered = await renderPdfPagesToPng(pdfBytes, 150)
+  const rendered = await renderPdfPagesToPng(pdfBytes, worksheetExportDpi)
   const pages: WorksheetExportPage[] = []
   for (let index = 0; index < rendered.length; index += 1) {
     const page = rendered[index]
