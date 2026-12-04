@@ -24,6 +24,9 @@ on:
       - 'fanotes/scripts/check-pdf-pictures*.mjs'
       - 'fanotes/scripts/check-pdf-insert*.mjs'
       - 'fanotes/scripts/check-tth-flow.mjs'
+      - 'fanotes/scripts/check-ai-actions-flow.mjs'
+      - 'fanotes/src/lib/aiActions/**'
+      - 'fanotes/src/components/AiActions.tsx'
       - 'fanotes/scripts/check-select-lasso.mjs'
       - 'fanotes/scripts/check-lasso-electron.mjs'
       - 'fanotes/scripts/check-office-to-pdf.mjs'
@@ -134,6 +137,8 @@ jobs:
         run: npm run check:large-pdf-desktop || { echo "::warning::large pdf check failed once; retrying"; npm run check:large-pdf-desktop; }
       - name: Text in deine Handschrift (dialog, empty state, insert, undo)
         run: npm run check:tth-flow || { echo "::warning::tth flow check failed once; retrying"; npm run check:tth-flow; }
+      - name: AI actions (floating menu, streamed diff, per-change accept/reject, one undo step, flashcards)
+        run: npm run check:ai-actions-flow || { echo "::warning::ai actions flow failed once; retrying"; npm run check:ai-actions-flow; }
       - name: Word and PowerPoint files (convert to PDF note, reuse, changed original, zip bombs)
         run: npm run check:office-to-pdf-desktop || { echo "::warning::office to pdf check failed once; retrying"; npm run check:office-to-pdf-desktop; }
       - name: Shell quality of life (window state, UI zoom, shortcut overview, toast de-duplication)

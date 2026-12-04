@@ -98,8 +98,10 @@ import type { InsertPdfChoice } from './components/InsertPdfDialog'
 import { ENCRYPTED_INSERT_MESSAGE, formatPageRange, isAllPages, isPdfFileLike, placeWorksheetMarker, sha256Hex } from './lib/pdfInsertCore'
 import { activeAiConnection, hasConnectedAiProvider } from './lib/aiProviderConnection'
 import { setAiAskAvailable } from './lib/aiAskInk'
+import { AiActions, type AiActionsRequest } from './components/AiActions'
 import { aiAskNoteText } from './lib/aiAskContext'
-import { AiSelectionAsk } from './components/AiSelectionAsk'
+import { AI_ACTIONS } from './lib/aiActions/actions'
+import { aiRunSupported } from './lib/aiActions/run'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { watchDevicePixelRatio } from './lib/devicePixelRatio'
 import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
@@ -1010,6 +1012,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const [foldSlot, setFoldSlot] = useState<HTMLElement | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [lmStudioOpen, setLmStudioOpen] = useState(false)
+  const [aiActionsRequest, setAiActionsRequest] = useState<AiActionsRequest>(null)
+  const aiActionsAvailable = useMemo(() => aiRunSupported(), [])
   // "Mit AI beantworten" on selections: only when a provider and model are connected.
   const aiAskConnected = activeAiConnection(settings) !== null
   /** "Answer with AI" context: the whole open note (text and text boxes) or the PDF's text. */
@@ -1696,14 +1700,6 @@ export default function App({ startupBootstrap }: AppProps) {
   const splitTab = splitPath ? tabs.find((tab) => tab.path === splitPath) ?? null : null
   // The outline and backlinks follow the pane that has focus.
   const inspectorTab = focusedPane === 'split' && splitTab ? splitTab : activeTab
-  const vaultNoteReferences = useMemo(() => lmStudioOpen ? [...filePaths(tree)]
-    .filter((path) => path !== activePath)
-    .map((path) => ({ title: stripExtension(fileName(path)), relativePath: path })) : [], [activePath, lmStudioOpen, tree])
-  const lmStudioNote = useMemo(() => lmStudioOpen && activeTab ? {
-    title: activeTab.title,
-    relativePath: activeTab.path,
-    markdown: visibleNoteContent(pendingWrites.current.get(activeTab.path) ?? activeTab.content),
-  } : null, [activeTab, lmStudioOpen])
   // A layout effect: handwriting read before the switch (prepareDocumentOpen)
   // mounts in the same commit as the note's text, not one paint later.
   useLayoutEffect(() => {
@@ -6089,24 +6085,25 @@ export default function App({ startupBootstrap }: AppProps) {
       .catch((error) => toast(error instanceof Error ? error.message : 'Geschützte AI-Einstellungen konnten nicht geladen werden.', 'error'))
   }, [loadSecureSettings, toast])
 
-  const applyLmStudioResult = useCallback((markdown: string, relativePath: string) => {
-    if (!activeTab || activeTab.path !== relativePath) {
-      toast('Die bearbeitete Notiz ist nicht mehr aktiv. Das KI-Ergebnis wurde nicht übernommen.', 'error')
-      return
+  /** Opens the AI actions where the text is: the selection menu (or the action named by `actionId`). */
+  const openAiActions = useCallback((actionId?: string) => {
+    setPaletteOpen(false)
+    setAiActionsRequest((current) => ({ token: (current?.token ?? 0) + 1, ...(actionId ? { actionId } : {}) }))
+  }, [])
+
+  /** Changes the open note without the editor (handwriting selections). Returns an undo for the toast. */
+  const transformActiveNote = useCallback((change: (doc: string) => string) => {
+    if (!activeTab || activeEntryMutating) return null
+    const path = activeTab.path
+    const before = pendingWrites.current.get(path) ?? activeTab.content
+    const next = change(before)
+    if (next === before) return null
+    updateContentFor(path, next)
+    return () => {
+      const live = pendingWrites.current.get(path) ?? before
+      if (live === next) updateContentFor(path, before)
     }
-    if (activeEntryMutating) {
-      toast('Diese Notiz ist während der Dateiaktion schreibgeschützt.', 'error')
-      return
-    }
-    const currentContent = pendingWrites.current.get(activeTab.path) ?? activeTab.content
-    let nextContent = stripNoteMetadata(markdown.endsWith('\n') ? markdown : `${markdown}\n`)
-    const inkId = noteInkId(currentContent)
-    if (inkId) nextContent = attachNoteInk(nextContent, inkId)
-    noteWorksheetIds(currentContent).forEach((id) => { nextContent = attachWorksheet(nextContent, id) })
-    updateContent(nextContent)
-    setFocusToken((value) => value + 1)
-    toast('AI-Ergebnis übernommen und zum Speichern vorgemerkt.', 'success')
-  }, [activeEntryMutating, activeTab, toast, updateContent])
+  }, [activeEntryMutating, activeTab, updateContentFor])
 
   const selectVault = useCallback(async () => {
     if (vaultSwitchInProgressRef.current) return
@@ -7823,7 +7820,9 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'worksheet', label: 'Bild oder PDF als Arbeitsblatt', detail: 'In die aktuelle oder eine neue Notiz importieren und ausfüllen', shortcut: 'Ctrl ⇧ I', group: 'Werkzeuge', keywords: 'pdf bild import arbeitsblatt ausfüllen', icon: <FileUp size={15} />, run: openWorksheetImport },
     ...(isWeb ? [] : [{ id: 'insert-pdf', label: 'PDF in Notiz einfügen', detail: 'Seiten oder einen Seitenbereich eines PDFs in die offene Notiz einfügen', group: 'Werkzeuge', keywords: 'pdf einfügen seiten anhängen notiz ausdruck arbeitsblatt', icon: <FileUp size={15} />, run: () => void startInsertPdf() }]),
     { id: 'onenote-import', label: 'Microsoft OneNote importieren', detail: 'Seiten und Zielordner wählen, Handschrift als .famd-Ink übernehmen', group: 'Dateien', keywords: 'one onetoc2 onepkg onedrive migration', icon: <NotebookTabs size={15} />, run: () => { void importOneNote().catch((error) => toast(error instanceof Error ? error.message : 'OneNote-Import fehlgeschlagen.', 'error')) } },
-    { id: 'ai-assistant', label: 'AI-Assistent', detail: 'LM Studio, Ollama, OpenAI, Gemini, Anthropic, Grok oder OpenCode nutzen', shortcut: 'Ctrl ⇧ A', group: 'Werkzeuge', keywords: 'ki ai lm studio ollama openai gemini anthropic grok opencode rechtschreibung fakten', icon: <Bot size={15} />, run: openLmStudio },
+    { id: 'ai-assistant', label: 'AI-Aktionen', detail: 'Auswahl oder Notiz umschreiben, erklären, Lernkarten erstellen', shortcut: 'Ctrl ⇧ A', group: 'Werkzeuge', keywords: 'ki ai aktionen umschreiben erklären zusammenfassen übersetzen rechtschreibung lernkarten quiz', icon: <Bot size={15} />, run: () => openAiActions() },
+    { id: 'ai-provider', label: 'AI-Anbieter und Modell', detail: 'LM Studio, Ollama, OpenAI, Gemini, Anthropic, Grok oder OpenCode verbinden', group: 'Werkzeuge', keywords: 'ki ai anbieter modell lm studio ollama openai gemini anthropic grok opencode', icon: <Bot size={15} />, run: openLmStudio },
+    ...AI_ACTIONS.map((action) => ({ id: `ai-action-${action.id}`, label: `AI: ${uiText(action.title[0], action.title[1])}`, detail: uiText(action.hint[0], action.hint[1]), group: 'Werkzeuge', keywords: `ki ai ${action.title[1]} ${action.hint[1]}`, icon: <Bot size={15} />, run: () => openAiActions(action.id) })),
     { id: 'glyphenwerk', label: 'GlyphenWerk öffnen', detail: 'Handschrift trainieren, live testen, korrigieren und verwalten', shortcut: 'Ctrl ⇧ G', group: 'Werkzeuge', keywords: 'training erkennung symbole test datensatz', icon: <Database size={15} />, run: openGlyphenWerk },
     { id: 'overview', label: 'Vault-Übersicht', detail: 'Ordner und offene Notizen überblicken', group: 'Navigation', icon: <Network size={15} />, run: openOverview },
     { id: 'study', label: 'Lernzeit', detail: 'Zeit, Tippen und Handschrift je Fach, nur lokal', group: 'Ansicht', keywords: 'statistik lernen heatmap', icon: <BarChart3 size={15} />, run: () => { setStudyOpen(true); setOverviewOpen(false); setHomeworkOpen(false); setCalendarOpen(false); setGlyphenWerkOpen(false) } },
@@ -7894,7 +7893,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is
@@ -8384,7 +8383,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (mod && letterKey === 'p') { event.preventDefault(); setPaletteMode('commands'); setPaletteOpen(true) }
       if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); setSearchOpen(true) }
       if (mod && event.shiftKey && !event.altKey && event.code === 'Digit8' && !isModalOpen()) { event.preventDefault(); toggleFormattingMarks() }
-      if (mod && event.shiftKey && letterKey === 'a') { event.preventDefault(); openLmStudio() }
+      if (mod && event.shiftKey && letterKey === 'a') { event.preventDefault(); openAiActions() }
       if (mod && event.shiftKey && letterKey === 'g') { event.preventDefault(); openGlyphenWerk() }
       if (mod && event.shiftKey && !event.altKey && letterKey === 'b') { event.preventDefault(); openWorkRequestsOrBugReport() }
       if (mod && event.shiftKey && letterKey === 'i') { event.preventDefault(); openWorksheetImport() }
@@ -8458,7 +8457,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openLmStudio, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -9107,7 +9106,7 @@ export default function App({ startupBootstrap }: AppProps) {
                   linkPlace: { icon: Link2, title: 'Verlinkung setzen', short: 'Verlinkung', hint: 'Einen Bereich mit einer anderen Notiz verbinden', pressed: noteLinkPlacing, disabled: !activeTab, onClick: startNoteLinkPlacement },
                   textField: { icon: Type, title: 'Textfeld einfügen', short: 'Textfeld', hint: 'Ein Textfeld auf die Seite setzen', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
                   importSheet: isPdfActive ? null : { icon: FileUp, title: 'Bild oder PDF als Arbeitsblatt importieren', aria: 'Arbeitsblatt importieren', short: 'Blatt', hint: 'Bild oder PDF als Arbeitsblatt', onClick: openWorksheetImport },
-                  ai: hasConnectedAiProvider(settings) ? { icon: Bot, title: 'Mit einem AI-Anbieter bearbeiten', aria: 'AI-Assistent öffnen', short: 'AI', className: 'ai', hint: 'Mit einem AI-Anbieter bearbeiten', pressed: lmStudioOpen, onClick: openLmStudio } : null,
+                  ai: hasConnectedAiProvider(settings) ? { icon: Bot, title: 'AI-Aktionen für Auswahl oder Notiz (Strg+Umschalt+A)', aria: 'AI-Aktionen öffnen', short: 'AI', className: 'ai', hint: 'AI-Aktionen', pressed: lmStudioOpen, onClick: () => openAiActions() } : null,
                   fullscreen: window.fanotes?.setFullscreen ? { icon: toolbarFullscreen ? Minimize : Maximize, title: toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument', aria: toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild', hint: 'Nur Werkzeugleiste und Dokument', pressed: toolbarFullscreen, onClick: () => setToolbarFullscreenMode(!toolbarFullscreen) } : null,
                   focusMode: { icon: Maximize2, title: focusMode ? 'Fokusmodus verlassen' : 'Fokusmodus', hint: 'Seitenleisten ausblenden', kbd: '⌃⇧E', checked: focusMode, onClick: toggleFocusMode },
                   outline: { icon: inspectorVisible ? PanelRightClose : PanelRightOpen, title: inspectorVisible ? 'Gliederung ausblenden' : 'Gliederung anzeigen', hint: 'Überschriften und Dokumentinfo', checked: inspectorVisible, switchOn: inspectorVisible, onClick: () => setInspectorVisible((value) => !value) },
@@ -9685,14 +9684,18 @@ export default function App({ startupBootstrap }: AppProps) {
       />
       {workRequestsOpen && <Suspense fallback={null}><SafeBoundary name="Fehler & Wünsche"><WorkRequestsPanel client={workRequestsClient} version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setWorkRequestsOpen(false)} onSent={() => toast('Anfrage wurde gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {bugReportOpen && <Suspense fallback={null}><SafeBoundary name="Fehlerbericht"><BugReportModal version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setBugReportOpen(false)} onSent={() => toast('Fehlerbericht wurde an fanotes.fasrv.ch gesendet.', 'success')} /></SafeBoundary></Suspense>}
-      {aiAskConnected && <AiSelectionAsk settings={settings} title={activeTab?.title ?? ''} getEditorSelectionText={() => editorRef.current?.getSelection()?.text ?? null} getDocumentContext={aiAskDocumentContext} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} />}
-      {lmStudioOpen && <Suspense fallback={null}><AiPanel settings={settings} note={lmStudioNote} vaultNotes={vaultNoteReferences} pdfPath={isPdfActive && activeTab ? activeTab.path : null} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onApply={applyLmStudioResult} onApplyMarks={(found) => {
-        if (!activeTab || !isPdfActive) return
-        if (activeEntryMutating) { toast('Diese Notiz ist während der Dateiaktion schreibgeschützt.', 'error'); return }
-        const current = pendingWrites.current.get(activeTab.path) ?? activeTab.content
-        updateContentFor(activeTab.path, highlightPdfImportantMarks(current, found))
-        toast('Wichtige Stellen wurden mit dem Textmarker markiert.', 'success')
-      }} onClose={() => setLmStudioOpen(false)} /></Suspense>}
+      {aiActionsAvailable && <AiActions settings={settings} connected={aiAskConnected} title={activeTab?.title ?? ''} notePath={activeTab?.path ?? null} isPdf={isPdfActive} pdfPath={isPdfActive && activeTab ? activeTab.path : null} readOnly={activeEntryMutating}
+        request={aiActionsRequest} getDocumentContext={aiAskDocumentContext} getEditor={() => commandEditor()} transformNote={transformActiveNote}
+        getVaultNotes={() => [...filePaths(tree)].filter((path) => path !== activePath && /\.md$/iu.test(path)).map((path) => ({ title: stripExtension(fileName(path)), relativePath: path }))}
+        onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onOpenProvider={openLmStudio}
+        onApplyPdfMarks={(found) => {
+          if (!activeTab || !isPdfActive) return
+          if (activeEntryMutating) { toast('Diese Notiz ist während der Dateiaktion schreibgeschützt.', 'error'); return }
+          const current = pendingWrites.current.get(activeTab.path) ?? activeTab.content
+          updateContentFor(activeTab.path, highlightPdfImportantMarks(current, found))
+          toast('Wichtige Stellen wurden mit dem Textmarker markiert.', 'success')
+        }} toast={toast} />}
+      {lmStudioOpen && <Suspense fallback={null}><AiPanel settings={settings} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onClose={() => setLmStudioOpen(false)} /></Suspense>}
       {insertPdf && <Suspense fallback={null}>
         <InsertPdfDialog
           name={insertPdf.name}

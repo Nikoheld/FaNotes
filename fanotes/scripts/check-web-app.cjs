@@ -319,7 +319,7 @@ void (async () => {
     }))()`)
     if (spelling.words !== 'Tset|exampel' || spelling.detected !== 'mixed') throw new Error(`Die Web-Rechtschreibprüfung ist unvollständig: ${JSON.stringify(spelling)}`)
 
-    const aiButtonBefore = await cdp.evaluate(`Boolean(document.querySelector('button[aria-label="AI-Assistent öffnen"]'))`)
+    const aiButtonBefore = await cdp.evaluate(`Boolean(document.querySelector('button[aria-label="AI-Aktionen öffnen"]'))`)
     if (aiButtonBefore) throw new Error('Die AI-Schaltfläche ist ohne verbundenen Anbieter sichtbar.')
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 10, key: 'A', code: 'KeyA', windowsVirtualKeyCode: 65 })
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 10, key: 'A', code: 'KeyA', windowsVirtualKeyCode: 65 })
@@ -332,7 +332,7 @@ void (async () => {
     await waitFor(cdp, `document.querySelector('.ai-secret-field input')?.value === 'web-secret-test'`, 'Die flüchtige AI-Schlüsseleingabe')
     await cdp.evaluate(`document.querySelector('.ai-panel button[aria-label="AI-Menü schließen"]').click()`)
     await waitFor(cdp, `!document.querySelector('.ai-panel')`, 'Das Schliessen des Web-AI-Bereichs')
-    const aiButtonAfterSessionKey = await cdp.evaluate(`Boolean(document.querySelector('button[aria-label="AI-Assistent öffnen"]'))`)
+    const aiButtonAfterSessionKey = await cdp.evaluate(`Boolean(document.querySelector('button[aria-label="AI-Aktionen öffnen"]'))`)
     if (aiButtonAfterSessionKey) throw new Error('Ein nicht gespeicherter Cloud-Schlüssel hat die AI-Schaltfläche eingeblendet.')
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 10, key: 'A', code: 'KeyA', windowsVirtualKeyCode: 65 })
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 10, key: 'A', code: 'KeyA', windowsVirtualKeyCode: 65 })
