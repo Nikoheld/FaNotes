@@ -63,6 +63,65 @@ export type SyncAccountInfo = {
 /** Why a 409 happened: the base is not the current revision, or the server refused an empty or collapsed body. */
 export type SyncRejectReason = 'stale' | 'guard'
 
+/** The upload limits of the server (`GET /limits`, docs/FANOTE_FORMAT.md 8.6). All sizes count ciphertext bytes. */
+export type SyncUploadLimits = {
+  /** No request body may be larger (the proxy in front of the server takes ~100 MB). */
+  maxSingleRequestBytes: number
+  /** Bodies larger than this go through the chunked upload. */
+  minChunkedBytes: number
+  /** The recommended chunk size. */
+  chunkBytes: number
+  /** The largest chunk the server takes. */
+  maxChunkBytes: number
+  /** The share uploads have no chunked form: their files are limited to one request. */
+  shareMaxFileBytes: number | null
+  /** The server advertises the chunked upload (`chunkedUpload`). Without it every file has to fit one request. */
+  chunked: boolean
+}
+
+const MiB = 1024 * 1024
+/** Used when /limits cannot be read or an older server lacks the fields (FANOTE-CHUNKED-UPLOAD, Limits). */
+export const DEFAULT_UPLOAD_LIMITS: SyncUploadLimits = { maxSingleRequestBytes: 90 * MiB, minChunkedBytes: 16 * MiB, chunkBytes: 32 * MiB, maxChunkBytes: 90 * MiB, shareMaxFileBytes: null, chunked: false }
+
+const positive = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null)
+
+/** Reads the upload fields of a /limits answer; every missing or invalid field keeps its fallback. */
+export const parseUploadLimits = (body: unknown): SyncUploadLimits => {
+  const source = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>
+  const advertised = Boolean(source.chunkedUpload && typeof source.chunkedUpload === 'object')
+  const chunked = (advertised ? source.chunkedUpload : {}) as Record<string, unknown>
+  const single = positive(source.maxSingleRequestBytes) ?? DEFAULT_UPLOAD_LIMITS.maxSingleRequestBytes
+  const maxChunk = Math.min(single, positive(chunked.maxChunkBytes) ?? single)
+  return {
+    maxSingleRequestBytes: single,
+    minChunkedBytes: Math.min(single, positive(chunked.minBytes) ?? DEFAULT_UPLOAD_LIMITS.minChunkedBytes),
+    chunkBytes: Math.min(maxChunk, positive(chunked.chunkBytes) ?? DEFAULT_UPLOAD_LIMITS.chunkBytes),
+    maxChunkBytes: maxChunk,
+    shareMaxFileBytes: positive(source.shareMaxFileBytes),
+    chunked: advertised,
+  }
+}
+
+// ── .fanote migration state (docs/FANOTE_FORMAT.md 11.2; server: GET/POST /formats/fanote) ─────────────────────────
+export type FanoteMigrationState = 'none' | 'pending' | 'leader-leased' | 'converting' | 'converted' | 'reverting'
+export type FanoteBlockingDevice = { deviceId: string; name: string; platform: string; lastSeenAt: string; product: string | null; version: string | null; reason: 'no-client-header' | 'no-fanote1' }
+export type FanoteFormatView = {
+  state: FanoteMigrationState
+  migrationId: string | null
+  epoch: number
+  enabled: boolean
+  gate: boolean
+  leader: { deviceId: string; name: string; platform: string } | null
+  leaseUntil: string | null
+  leaseActive: boolean
+  youAreLeader: boolean
+  leaseMs: number
+  progress: { done: number; total: number; updatedAt: string } | null
+  ready: boolean
+  blocking: FanoteBlockingDevice[]
+}
+export type FanoteStep = 'request' | 'claim' | 'heartbeat' | 'progress' | 'release' | 'done' | 'abort' | 'revert'
+
 export class SyncApiError extends Error {
   constructor(public status: number, message: string, public entry: SyncRemoteEntry | null = null, public reason: SyncRejectReason | null = null, public retryAfterMs: number | null = null, public abort: 'aborted' | 'timeout' | null = null) {
     super(message)
@@ -79,6 +138,18 @@ export class SyncApiError extends Error {
   get guarded() { return this.status === 409 && this.reason === 'guard' }
   /** The server's request budget for this account is used up for now (a large first sync). Not a failure: wait and go on. */
   get throttled() { return this.status === 429 }
+  /** The parsed JSON body of the refusal (the .fanote migration steps read `reason`, `blocking` and `fanote` from it). */
+  body: Record<string, unknown> | null = null
+  /** 426 Upgrade Required (`X-FaNotes-Rejected: format`): the account uses the `.fanote` format and this client did not say it can read it. Nothing was read or written. */
+  get formatRejected() { return this.status === 426 }
+  /**
+   * 413: the body is too large. The sync server answers with JSON and its own sentence; a proxy in front of it
+   * (Cloudflare takes at most ~100 MB per request) answers with its own HTML page, and then `proxied` is true.
+   * Sending the same file again cannot succeed either way.
+   */
+  get tooLarge() { return this.status === 413 }
+  /** The answer did not come from the sync server itself (no JSON body), for example a proxy's error page. */
+  proxied = false
 }
 
 /** The web build talks to its own origin (nginx proxies /api/v1/sync); the desktop renderer talks to the public host. */
@@ -93,14 +164,23 @@ const parseError = async (response: Response): Promise<SyncApiError> => {
   let entry: SyncRemoteEntry | null = null
   let reason: SyncRejectReason | null = response.headers.get('X-FaNotes-Rejected') === 'guard' ? 'guard' : null
   let retryAfterMs: number | null = null
+  let parsedBody: Record<string, unknown> | null = null
+  let proxied = false
   try {
     const body = await response.json() as { error?: unknown; entry?: SyncRemoteEntry; reason?: unknown; retryAfter?: unknown }
+    parsedBody = body as Record<string, unknown>
     if (typeof body.error === 'string') message = body.error
     if (typeof body.retryAfter === 'number' && Number.isFinite(body.retryAfter) && body.retryAfter > 0) retryAfterMs = body.retryAfter * 1000
     if (body.entry && typeof body.entry === 'object') entry = body.entry
     if (body.reason === 'guard' || body.reason === 'stale') reason = body.reason
-  } catch { /* not JSON */ }
-  return new SyncApiError(response.status, message, entry, reason, retryAfterMs)
+  } catch {
+    proxied = true
+    if (response.status === 413) message = 'Zu groß für die Verbindung zum Sync-Server.'
+  }
+  const failure = new SyncApiError(response.status, message, entry, reason, retryAfterMs)
+  failure.body = parsedBody
+  failure.proxied = proxied
+  return failure
 }
 
 export class SyncApi {
@@ -378,6 +458,11 @@ export class SyncApi {
     return this.file(`/files/${fileId}`, session)
   }
 
+  /** The server's upload limits (public). Fields an older server lacks keep their fallbacks. */
+  async uploadLimits(): Promise<SyncUploadLimits> {
+    return parseUploadLimits(await this.json<unknown>('/limits', { retry: true }))
+  }
+
   async upload(session: SyncSession, fileId: string, baseRevision: number, meta: string, sha256: string, blob: Uint8Array, flags?: { blank?: boolean; clear?: boolean }): Promise<number> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/octet-stream',
@@ -405,5 +490,17 @@ export class SyncApi {
       headers: { 'If-Match': String(baseRevision), 'X-FaNotes-Delete': '1' },
     })
     return result.revision
+  }
+
+  // ── .fanote migration steps (self-contained block) ──────────────────────────────────────────────────────────
+  // A refusal is a SyncApiError with status 409; `error.body` has `reason`, `fanote` (the state view) and, for
+  // `not-ready`, `blocking`. Every step needs `formats=fanote1` in the client header of the request.
+
+  fanoteFormatState(session: SyncSession) {
+    return this.json<FanoteFormatView>('/formats/fanote', { session, retry: true })
+  }
+
+  fanoteFormatStep(session: SyncSession, step: FanoteStep, body: { done?: number; total?: number } = {}) {
+    return this.json<FanoteFormatView>(`/formats/fanote/${step}`, this.post(`/formats/fanote/${step}`, body, session))
   }
 }

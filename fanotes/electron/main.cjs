@@ -8268,6 +8268,9 @@ function registerIpcHandlers() {
   handle(IPC.openExternal, async (_event, url) => openExternalSafely(url))
   registerAddonIpc(handle, createAddonStore(path.join(app.getPath('userData'), 'addons')))
   registerSyncIpc(handle, createSyncHost({
+    // .fanote archives: settled working copies are packed before a scan; an archive the sync wrote or removed
+    // reloads (or waits to merge in) its open working copy at once.
+    ...fanoteSyncHooks(),
     vaultRoot: () => assertCurrentVaultRoot(),
     userDataDirectory: app.getPath('userData'),
     safeStorage,

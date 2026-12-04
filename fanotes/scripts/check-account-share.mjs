@@ -279,6 +279,26 @@ try {
   await ben.engine.syncNow('manual')
   assert.equal((await ben.engine.refreshAccount()).usage.files, 0)
 
+  // ── .fanote (review 1, blocker 3): shares stay legacy. A recipient whose copy became an archive (X.md and X.famd
+  // replaced by X.fanote) must not delete the owner's note through the share. ──
+  {
+    const dir = 'Mit mir geteilt/Anna_F/Mathe'
+    const kept = { md: ben.host.files.get(`${dir}/Mathe.md`), famd: ben.host.files.get(`${dir}/Mathe.famd`) }
+    ben.host.put(`${dir}/Mathe.fanote`, new Uint8Array([0x50, 0x4b, 5, 6, 0, 0, 0, 0]))
+    ben.host.files.delete(`${dir}/Mathe.md`)
+    ben.host.files.delete(`${dir}/Mathe.famd`)
+    ben.engine.notifyLocalChange()
+    await sleep(2300)
+    await ben.shares.syncShare(shareId)
+    assert.equal(anna.host.text('Schule/Mathe.md'), 'Offline bearbeitet.', "the owner's note is not deleted through the share")
+    assert.equal(anna.host.text('Schule/Mathe.famd'), '{"ink":"striche"}', 'nor its ink companion')
+    ben.host.files.set(`${dir}/Mathe.md`, kept.md)
+    ben.host.files.set(`${dir}/Mathe.famd`, kept.famd)
+    ben.host.files.delete(`${dir}/Mathe.fanote`)
+    ben.engine.notifyLocalChange()
+    await ben.shares.syncShare(shareId)
+  }
+
   // ── Revoking is instant ────────────────────────────────────────────
   await anna.shares.remove(shareId)
   await until(() => ben.host.text('Mit mir geteilt/Anna_F/Mathe/Mathe.md') === null, 'revoked share disappears from the recipient')
