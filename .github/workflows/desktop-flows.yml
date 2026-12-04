@@ -125,6 +125,8 @@ jobs:
         run: npm run check:pdf-pictures-unit
       - name: Pictures on PDF notes (paste, X11 clipboard, drop, picture tool, move, resize, undo, restart, legacy, export)
         run: npm run check:pdf-pictures || { echo "::warning::pdf pictures check failed once; retrying"; npm run check:pdf-pictures; }
+      - name: Customizable toolbars with per-folder profiles (dialog, folder menu, subfolders, rename, hidden shortcuts)
+        run: npm run check:toolbar-profiles-flow || { echo "::warning::toolbar profiles flow failed once; retrying"; npm run check:toolbar-profiles-flow; }
       - name: Insert PDF into a note (page ranges, marker line, cut and append pages; unit)
         run: npm run check:pdf-insert
       - name: Insert PDF into a note (drop, paste, menu, range, pictures, undo, rename, export, handwriting note, PDF note append and restore)

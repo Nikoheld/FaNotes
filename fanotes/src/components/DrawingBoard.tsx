@@ -23,7 +23,10 @@ import {
   ListChecks,
   ListCollapse,
   ListTree,
+  Brush,
+  Diameter,
   Paintbrush,
+  PaintBucket,
   Palette,
   PenLine,
   Ruler,
@@ -54,6 +57,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { useToolbarSurface } from '../lib/toolbar/layout'
 import { ToolbarMenu } from './ToolbarMenu'
 import type { LiveNote } from '../lib/collab/liveNotes'
 import type { LiveInk } from '../lib/collab/liveInk'
@@ -65,7 +69,11 @@ import type {
 import type { Stroke, StrokePoint } from '../../../src/types'
 import type { AppSettings, DrawingAsset, PackedInk, PaperStyle } from '../types'
 import { PAPER_STYLES, drawPaperBackground } from '../lib/paperStyles'
-import { artStudioOpenForBrush, inkColorForBrush, usesPenStrip } from '../lib/inkOptionSurface'
+import { MARKER_BRUSH, brushHasKeepColor, inkColorForBrush } from '../lib/inkOptionSurface'
+import { findEnclosedFill } from '../lib/inkFill'
+import { fillCellsToSheet, fillRasterWindow, insertFillStroke, sheetToFillCell } from '../lib/inkFillInsert'
+import { midpointMarkSegments, midpointMarkWidth, midpointOf, snapMidpointTap } from '../lib/inkMidpoint'
+import { ART_COLOR_CHOICES, PEN_COLOR_CHOICES, QUICK_ART_COLOR_CHOICES, migratePenColor, migrateRecentColors } from '../lib/inkPalette'
 import { mountPenPointer } from '../lib/penPointer'
 import { clampPaperSquareMm } from '../lib/paperSquare'
 import { beautifyInk, beautifyPaperStep, blendStrokePoints, isBeautifyCandidate, normalizeBeautifyStrength } from '../lib/inkBeautify'
@@ -209,7 +217,7 @@ import {
   mapClientToPaperPoint,
   resolveInkPointerDown,
 } from '../lib/inkSampleMap'
-import { bitmapPatchesTouch, clearMarkerCoverageRect, createMarkerCoverage, decideCommittedEraseHole, drawInkStroke as paintInkStroke, eraseInkKeepingNoteText, inkBudgetSliceClearsBitmap, inkStrokeIsTranslucent, inkStrokeNeedsMarkerCoverage, inkStrokePaintMargin, shiftMarkerCoverage, strokeBitmapPatch, unionBitmapPatch, type BitmapPatch, type InkPaintOptions, type MarkerCoverage } from '../lib/inkStrokePaint'
+import { bitmapPatchesTouch, clearMarkerCoverageRect, createMarkerCoverage, decideCommittedEraseHole, drawInkStroke as paintInkStroke, eraseInkKeepingNoteText, FILL_BRUSH, inkBudgetSliceClearsBitmap, inkStrokeIsTranslucent, inkStrokeNeedsMarkerCoverage, inkStrokePaintMargin, shiftMarkerCoverage, strokeBitmapPatch, unionBitmapPatch, type BitmapPatch, type InkPaintOptions, type MarkerCoverage } from '../lib/inkStrokePaint'
 import { paperNoteTextOf } from '../lib/noteTextStay'
 import { liveTranslucentCanGrow, paintGrowingTranslucentStroke, type LiveTranslucentSession } from '../lib/liveTranslucentInk'
 import { PointCanvasPanel } from './PointCanvasPanel'
@@ -813,7 +821,8 @@ type SelectionRect = {
 type InkStroke = Stroke & {
   color: string
   purpose?: 'handwriting' | 'art'
-  brush?: ArtBrush
+  /** `fill` is a flood-fill outline (see lib/inkFill); every other id is a drawing brush. */
+  brush?: ArtBrush | typeof FILL_BRUSH
   colorEffect?: InkEffect
   opacity?: number
   textureSeed?: number
@@ -1126,22 +1135,19 @@ const paperLabel: Record<PaperStyle, string> = Object.fromEntries(
   PAPER_STYLES.map((item) => [item.id, item.label]),
 ) as Record<PaperStyle, string>
 
-const colorChoices = ['#191c24', '#3d52d5', '#7654d6', '#d74769', '#df7627', '#138d75']
+const colorChoices: string[] = [...PEN_COLOR_CHOICES]
 /** Keys 1-3 pick a thin, medium or thick pen. */
 const PEN_WIDTH_PRESETS: Record<string, number> = { 1: 2, 2: 4, 3: 8 }
 const RECENT_COLORS_KEY = 'fanotes.ink.recentColors'
 function readRecentColors(): string[] {
   try {
     const parsed = JSON.parse(globalThis.localStorage?.getItem(RECENT_COLORS_KEY) ?? '[]')
-    return Array.isArray(parsed) ? parsed.filter((color): color is string => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)).slice(0, 5) : []
+    return Array.isArray(parsed) ? migrateRecentColors(parsed.filter((color): color is string => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color))).filter((color) => !colorChoices.includes(color)).slice(0, 5) : []
   } catch { return [] }
 }
 /** Drawing colours for the Wacom quick menu ring (Textmarker yellow first). */
-const QUICK_ART_COLORS = ['#f2b735', '#77ad3a', '#21a8c7', '#e5489a', '#f06c32', '#6548dc', '#d83b52', '#17191f']
-const artColorChoices = [
-  '#17191f', '#ffffff', '#6c727f', '#d83b52', '#f06c32', '#f2b735', '#77ad3a',
-  '#1ca982', '#21a8c7', '#3478df', '#6548dc', '#a444cf', '#e5489a', '#8b5a3c',
-]
+const QUICK_ART_COLORS: string[] = [...QUICK_ART_COLOR_CHOICES]
+const artColorChoices: string[] = [...ART_COLOR_CHOICES]
 
 const ART_BRUSHES: ReadonlyArray<{
   id: ArtBrush
@@ -1249,6 +1255,8 @@ const SPECIAL_INKS: ReadonlyArray<{ id: Exclude<InkEffect, 'solid'>; label: stri
 
 const ART_PREFERENCES_KEY = 'fanotes.art-tools.v1'
 const artBrushIds = new Set<ArtBrush>(ART_BRUSHES.map(({ id }) => id))
+/** Brush ids a saved stroke may carry: the drawing brushes and the fill outline. */
+const savedInkBrushIds = new Set<string>([...artBrushIds, FILL_BRUSH])
 const inkEffectIds = new Set<InkEffect>(['solid', ...SPECIAL_INKS.map(({ id }) => id)])
 const beautifyTestFlag = () => (window as unknown as { __beautifyTest?: boolean }).__beautifyTest === true
 const isHandwritingStroke = (stroke: InkStroke) => stroke.purpose !== 'art'
@@ -1593,7 +1601,7 @@ const shiftCanvasBitmap = (canvas: HTMLCanvasElement, dx: number, dy: number) =>
 const safeInkStrokes = (value: unknown, fallbackColor: string, options: { clampToSheet?: boolean } = {}): InkStroke[] => (
   readSavedInkStrokes(value, fallbackColor, options, {
     symbolIds: artSymbolIds as ReadonlySet<string>,
-    brushIds: artBrushIds as ReadonlySet<string>,
+    brushIds: savedInkBrushIds,
     effectIds: inkEffectIds as ReadonlySet<string>,
   }) as InkStroke[]
 )
@@ -2032,6 +2040,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [tool])
   const [inkMode, setInkMode] = useState<InkMode>(initialToolMemory.inkMode)
   const [artPanelOpen, setArtPanelOpen] = useState(false)
+  /** Tap modes on top of the pen: fill an enclosed area, or mark the middle of two points. */
+  const [tapTool, setTapTool] = useState<'fill' | 'midpoint' | null>(null)
+  const tapToolRef = useRef<'fill' | 'midpoint' | null>(null)
+  const [midpointA, setMidpointA] = useState<{ x: number; y: number } | null>(null)
+  const midpointARef = useRef<{ x: number; y: number } | null>(null)
+  const [midpointHover, setMidpointHover] = useState<{ x: number; y: number } | null>(null)
+  /** Centres of the marks this session made; later taps snap to them. */
+  const midpointCentresRef = useRef<Array<{ x: number; y: number }>>([])
+  const tapActionRef = useRef<(point: StrokePoint, pointerId: number) => boolean>(() => false)
+  const midpointHoverRef = useRef<(event: PointerEvent) => void>(() => undefined)
   const [penQuickMenu, setPenQuickMenu] = useState<{ x: number; y: number; pointerId: number } | null>(null)
   const [artStudioTab, setArtStudioTab] = useState<ArtStudioTab>('brushes')
   const [artBrush, setArtBrush] = useState<ArtBrush>(initialArtPreferences.brush)
@@ -2129,6 +2147,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [mathCorrectorEnabled, setMathCorrectorEnabled] = useState(false)
   const [mathCorrectionSession, setMathCorrectionSession] = useState<MathCorrectionSession | null>(null)
   const [selectionMode, setSelectionMode] = useState(false)
+  // A tap mode only lives on the plain pen: any other tool, the lasso, a stamp or a panel ends it.
+  useEffect(() => {
+    if (tapTool && (tool !== 'pen' || selectionMode || artSymbolId || figureLibraryOpen || graphPanelOpen)) setTapTool(null)
+  }, [artSymbolId, figureLibraryOpen, graphPanelOpen, selectionMode, tapTool, tool])
+  useEffect(() => {
+    if (tapTool === 'midpoint') return
+    midpointARef.current = null
+    setMidpointA(null)
+    setMidpointHover(null)
+  }, [tapTool])
   /** Collapsible sections, kept sorted by header top. The ref is what callbacks read; the state renders the bands. */
   const sectionsRef = useRef<InkSection<InkStroke>[]>([])
   const [sections, setSections] = useState<InkSection<InkStroke>[]>([])
@@ -6883,6 +6911,20 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       }
       return
     }
+    if (firstPoint && tapToolRef.current && tool === 'pen' && !pointerEraser && tapActionRef.current(firstPoint, event.pointerId)) {
+      // A tap action never opens a stroke: the pointer session ends here.
+      gestureChangedRef.current = false
+      activePointerRef.current = null
+      inkSessionRef.current = null
+      pointerBoundsRef.current = null
+      releasePointerCaptureSafe(event.currentTarget, event.pointerId)
+      if (lastCapturedPointerIdRef.current === event.pointerId) lastCapturedPointerIdRef.current = null
+      activePointerTargetRef.current = null
+      if (event.pointerType === 'pen' || event.pointerType === 'touch') {
+        queueMicrotask(() => releaseStuckInputFocus(boardRef.current))
+      }
+      return
+    }
     if (firstPoint && graphPanelOpenRef.current && tool === 'pen' && !pointerEraser && !figureLibraryOpen) {
       const stamp = graphPlaceRef.current
       if (stamp) {
@@ -7100,6 +7142,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       handlePointerDown(event)
       return
     }
+    if (midpointARef.current) midpointHoverRef.current(event.nativeEvent)
     if (activePointerRef.current !== event.pointerId) return
     const now = performance.now()
     const heldEraser = buttonEraserGestureRef.current && penEraserHeldFor(penEraserHoldRef.current, event.pointerId)
@@ -9411,6 +9454,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setConversionOpen(false)
     setArtPanelOpen(false)
     setGraphPanelOpen(false)
+    setTapTool(null)
     selectionLoopRef.current = null
     setSelectionLoop([])
     setTool('select')
@@ -10226,20 +10270,27 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionRect(null)
     setInkMode('writing')
     setTool('pen')
+    setTapTool(null)
     setArtSymbolId(null)
     setArtPanelOpen(false)
     setGraphPanelOpen(false)
     setNotice(null)
   }
 
-  const activateDrawing = () => {
+  /** Marker tool: `brush` picks the brush to start with; omitted keeps the current one (E, quick menu). */
+  const activateDrawing = (brush?: ArtBrush) => {
+    setTapTool(null)
+    if (brush && artBrush !== brush) {
+      const target = ART_BRUSHES.find((item) => item.id === brush)
+      if (target) chooseArtBrush(target)
+    }
     restoreUnmovedSelection()
     setSelectionMode(false)
     setSelectionRect(null)
     setInkMode('drawing')
     setTool('pen')
     setArtSymbolId(null)
-    setArtPanelOpen(!usesPenStrip(artBrush))
+    setArtPanelOpen(false)
     setFigureLibraryOpen(false)
     setGraphPanelOpen(false)
     setMathSolverEnabled(false)
@@ -10258,6 +10309,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionMode(false)
     setSelectionRect(null)
     setTool('eraser')
+    setTapTool(null)
     setArtPanelOpen(false)
     setGraphPanelOpen(false)
     setNotice(null)
@@ -10275,6 +10327,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setSelectionMode(false)
     setSelectionRect(null)
     setTool('laser')
+    setTapTool(null)
     setArtSymbolId(null)
     setArtPanelOpen(false)
     setFigureLibraryOpen(false)
@@ -10282,11 +10335,195 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     setNotice(null)
   }
 
+  /** The sheet's box as the page sees it: DOM element, on-screen size in CSS px, layout width. */
+  const readSheetBox = () => {
+    const canvas = canvasRef.current
+    const element = (inline
+      ? ((canvas?.closest('.unified-paper') as HTMLElement | null) ?? surfaceRef.current ?? (canvas?.closest('.lw-canvas-surface') as HTMLElement | null))
+      : null) ?? canvas
+    if (!element) return null
+    const rect = element.getBoundingClientRect()
+    const rotated = Math.abs(viewRotationRef.current) % 360 > 0.01
+    // A rotated sheet has a larger bounding box; its own size at the current zoom is the honest measure.
+    const width = rotated ? element.offsetWidth * viewZoomRef.current : rect.width
+    const height = rotated ? element.offsetHeight * viewZoomRef.current : rect.height
+    if (!(width > 0) || !(height > 0)) return null
+    return { element, rect, width, height, rotated }
+  }
+
+  /** Fill: the area around the tap that ink fully encloses becomes one fill stroke under all ink. */
+  const runFill = (point: StrokePoint, pointerId: number) => {
+    const box = readSheetBox()
+    if (!box) return false
+    const sheet = box.rotated
+      ? { left: 0, top: 0, width: box.width, height: box.height }
+      : { left: box.rect.left, top: box.rect.top, width: box.rect.width, height: box.rect.height }
+    const view = box.rotated ? sheet : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight }
+    const win = fillRasterWindow(sheet, view)
+    if (!win) return false
+    const raster = document.createElement('canvas')
+    raster.width = win.cols
+    raster.height = win.rows
+    const context = raster.getContext('2d', { willReadFrequently: true })
+    if (!context) return false
+    const cellsWide = box.width / win.cell
+    const cellsHigh = box.height / win.cell
+    context.translate(-win.originX / win.cell, -win.originY / win.cell)
+    const margin = 40
+    for (const stroke of strokesRef.current) {
+      if (stroke.brush === FILL_BRUSH || !stroke.points.length) continue
+      let x0 = Infinity
+      let y0 = Infinity
+      let x1 = -Infinity
+      let y1 = -Infinity
+      for (const sample of stroke.points) {
+        if (sample.x < x0) x0 = sample.x
+        if (sample.x > x1) x1 = sample.x
+        if (sample.y < y0) y0 = sample.y
+        if (sample.y > y1) y1 = sample.y
+      }
+      if (
+        x1 * box.width + margin < win.originX || x0 * box.width - margin > win.originX + win.cols * win.cell
+        || y1 * box.height + margin < win.originY || y0 * box.height - margin > win.originY + win.rows * win.cell
+      ) continue
+      drawInkStroke(context, stroke, cellsWide, cellsHigh, settings.smoothing, 1, sourceWidth, box.element.offsetWidth || sourceWidth, stroke.points.length)
+    }
+    const pixels = context.getImageData(0, 0, win.cols, win.rows).data
+    const barrier = new Uint8Array(win.cols * win.rows)
+    for (let index = 0; index < barrier.length; index += 1) barrier[index] = pixels[index * 4 + 3] > 64 ? 1 : 0
+    const seed = sheetToFillCell(win, box.width, box.height, point.x, point.y)
+    const result = findEnclosedFill(barrier, win.cols, win.rows, seed.x, seed.y, { gapRadius: 3, tuckRadius: 1.5 })
+    if (result.kind === 'open') {
+      setNotice({ kind: 'info', text: 'Diese Fläche ist nicht geschlossen.' })
+      return true
+    }
+    if (result.kind !== 'filled') {
+      setNotice({ kind: 'info', text: 'Tippe in eine geschlossene Fläche.' })
+      return true
+    }
+    const outline = fillCellsToSheet(win, box.width, box.height, result.points)
+    const drawing = inkMode === 'drawing'
+    const fillStroke: InkStroke = {
+      points: outline.map((sample) => ({ x: sample.x, y: sample.y, t: 0, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })),
+      baseWidth: 1,
+      pressureEnabled: false,
+      color: drawing ? inkColorForBrush(artBrush, penColor, artColor) : penColor,
+      purpose: 'art',
+      brush: FILL_BRUSH,
+      colorEffect: drawing ? artEffect : 'solid',
+      opacity: drawing ? artOpacity : 1,
+      textureSeed: Math.max(1, Math.round((performance.now() * 1_000 + pointerId * 7_919) % 2_147_483_647)),
+    }
+    const snapshot = snapshotStrokes(strokesRef.current)
+    clearRecognitionScope()
+    closeMathSolverSelection()
+    closeMathCorrectionSession()
+    strokesRef.current = insertFillStroke(strokesRef.current, fillStroke)
+    undoRef.current.push(snapshot)
+    if (undoRef.current.length > 80) undoRef.current.shift()
+    redoRef.current = []
+    setNotice(null)
+    setTokens([])
+    setCorrection('')
+    setAutomaticResult(null)
+    bumpInkRevision({ redrawCommitted: true, updateTranscript: false })
+    setDirty(true)
+    updateHistoryState()
+    scheduleRedraw()
+    return true
+  }
+
+  /** Midpoint: first tap sets A, second tap B, then a small x marks the middle (one undo step). */
+  const runMidpoint = (tap: StrokePoint, pointerId: number) => {
+    const box = readSheetBox()
+    if (!box) return false
+    const target = snapMidpointTap(tap, strokesRef.current, midpointCentresRef.current, box.width, box.height)
+    const first = midpointARef.current
+    if (!first) {
+      midpointARef.current = { x: target.x, y: target.y }
+      setMidpointA(midpointARef.current)
+      setMidpointHover({ x: target.x, y: target.y })
+      return true
+    }
+    const centre = midpointOf(first, target)
+    const seedBase = performance.now() * 1_000 + pointerId * 7_919
+    const marks: InkStroke[] = midpointMarkSegments(centre, box.width, box.height).map((segment, index) => ({
+      points: segment.map((sample) => ({ x: sample.x, y: sample.y, t: 0, pressure: 0.5, tiltX: 0, tiltY: 0, pointerType: 'pen' })),
+      baseWidth: midpointMarkWidth(penWidth),
+      pressureEnabled: false,
+      color: penColor,
+      purpose: 'art',
+      brush: 'fineliner',
+      colorEffect: 'solid',
+      opacity: 1,
+      textureSeed: Math.max(1, Math.round((seedBase + index * 31) % 2_147_483_647)),
+    }))
+    const snapshot = snapshotStrokes(strokesRef.current)
+    clearRecognitionScope()
+    closeMathSolverSelection()
+    closeMathCorrectionSession()
+    for (const mark of marks) {
+      strokesRef.current.push(mark)
+      commitStrokeToCanvas(mark)
+    }
+    undoRef.current.push(snapshot)
+    if (undoRef.current.length > 80) undoRef.current.shift()
+    redoRef.current = []
+    midpointCentresRef.current = [...midpointCentresRef.current.slice(-31), centre]
+    midpointARef.current = null
+    setMidpointA(null)
+    setMidpointHover(null)
+    setTokens([])
+    setCorrection('')
+    setAutomaticResult(null)
+    bumpInkRevision({ redrawCommitted: false, appendOnly: true, updateTranscript: false })
+    setDirty(true)
+    updateHistoryState()
+    scheduleRedraw()
+    return true
+  }
+
+  tapToolRef.current = tapTool
+  tapActionRef.current = (point, pointerId) => {
+    if (tapToolRef.current === 'fill') return runFill(point, pointerId)
+    if (tapToolRef.current === 'midpoint') return runMidpoint(point, pointerId)
+    return false
+  }
+  midpointHoverRef.current = (event) => {
+    const first = midpointARef.current
+    if (!first || tapToolRef.current !== 'midpoint') return
+    const hover = pointFromEvent(event, true)
+    const box = readSheetBox()
+    if (!hover || !box) return
+    const target = snapMidpointTap(hover, strokesRef.current, midpointCentresRef.current, box.width, box.height)
+    setMidpointHover((current) => (current && current.x === target.x && current.y === target.y ? current : { x: target.x, y: target.y }))
+  }
+
+  /** Füllen: a tap mode on top of the current pen or marker. From eraser, select or laser it returns to the last ink mode. */
+  const activateFill = () => {
+    if (tapTool === 'fill') { setTapTool(null); return }
+    restoreUnmovedSelection()
+    setSelectionMode(false)
+    setSelectionRect(null)
+    setTool('pen')
+    setArtSymbolId(null)
+    setArtPanelOpen(false)
+    setFigureLibraryOpen(false)
+    setGraphPanelOpen(false)
+    setNotice(null)
+    setTapTool('fill')
+  }
+
+  const toggleMidpoint = () => {
+    if (tapTool === 'midpoint') { setTapTool(null); return }
+    activateFill()
+    setTapTool('midpoint')
+  }
+
   const chooseArtBrush = (brush: typeof ART_BRUSHES[number]) => {
     setArtSymbolId(null)
     setArtBrush(brush.id)
     setArtWidth(brush.defaultWidth)
-    if (usesPenStrip(brush.id)) setArtPanelOpen(false)
   }
 
   const chooseArtSymbol = (symbol: ArtSymbolDefinition) => {
@@ -10440,6 +10677,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       setSectionPlacing(null)
       return
     }
+    if (event.key === 'Escape' && tapTool && activePointerRef.current === null) {
+      event.preventDefault()
+      setTapTool(null)
+      return
+    }
     if (event.key === 'Escape' && mergePicking) {
       event.preventDefault()
       setMergePicking(false)
@@ -10519,9 +10761,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         return
       }
       if (toolKey === 'v') { event.preventDefault(); beginInkEdit(); return }
+      if (toolKey === 'f' && tool !== 'laser') { event.preventDefault(); activateFill(); return }
       if (toolKey === 'h') {
         const marker = ART_BRUSHES.find((brush) => brush.id === 'marker')
-        if (marker) { event.preventDefault(); activateDrawing(); chooseArtBrush(marker); return }
+        if (marker) { event.preventDefault(); activateDrawing(MARKER_BRUSH); return }
       }
       const widthPreset = tool === 'pen' && inkMode === 'writing' ? PEN_WIDTH_PRESETS[toolKey] : undefined
       if (widthPreset) {
@@ -10726,6 +10969,45 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
     closePenQuickMenu()
   }
+
+  /**
+   * The customizable pen tools (lib/toolbar/registry.ts, surface `ink`). The user's toolbar profile decides which of
+   * them sit on the bar and which in the "…" menu; an item that is not shown (wrong mode) is left out of both.
+   * Keyboard shortcuts are bound elsewhere in this component, so a hidden tool keeps its key.
+   */
+  const inkLayout = useToolbarSurface('ink')
+  type InkTool = { icon: typeof Triangle; label: string; title: string; active: boolean; disabled?: boolean; toggle?: boolean; onClick: () => void }
+  const inkTools: Record<string, InkTool | null> = {
+    write: { icon: PenLine, label: 'Schreiben', title: 'Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)', active: tool === 'pen' && inkMode === 'writing' && !tapTool, onClick: activateWriting },
+    draw: { icon: Brush, label: 'Marker', title: 'Marker: mit dem Marker zeichnen. Weitere Pinsel im Zeichenstudio', active: tool === 'pen' && inkMode === 'drawing' && !tapTool, onClick: () => activateDrawing(MARKER_BRUSH) },
+    fill: { icon: PaintBucket, label: 'Füllen', title: 'Füllen: in eine geschlossene Fläche tippen, um sie mit dem aktuellen Stift oder Marker zu füllen (F)', active: tapTool === 'fill', onClick: activateFill },
+    eraser: { icon: Eraser, label: 'Radierer', title: 'Radierer: löscht den Buchstaben, den er wirklich berührt (E)', active: tool === 'eraser', onClick: activateEraser },
+    lasso: { icon: Lasso, label: 'Lasso', title: LASSO_TITLE, active: tool === 'select', onClick: toggleLasso },
+    figures: { icon: Shapes, label: 'Figuren', title: 'Figurenbibliothek: Figur wählen und auf die Seite tippen', active: figureLibraryOpen, onClick: toggleFigureLibrary },
+    ruler: { icon: Ruler, label: 'Lineal', title: 'Lineal einblenden: verschieben, drehen, Länge und Breite ändern, Zentimeter oder Zoll ablesen und an beiden Kanten nachzeichnen', active: Boolean(rulerPose), onClick: () => toggleDraftingTool('ruler') },
+    textToHandwriting: inkMode === 'writing' && tool === 'pen' ? { icon: Type, label: 'Text → Handschrift', title: 'Getippten Text mit deinen trainierten Buchstaben als Handschrift einfügen', active: textToHandwritingOpen, onClick: openTextToHandwriting } : null,
+    setSquare: { icon: Triangle, label: 'Geodreieck', title: 'Geodreieck einblenden: Winkel messen, an drei Kanten zeichnen, Parallelen und Senkrechte am Lineal anlegen', active: Boolean(setSquarePose), onClick: () => toggleDraftingTool('setSquare') },
+    compass: { icon: Compass, label: 'Zirkel', title: 'Zirkel: Nadel setzen, gelb Radius messen/übertragen, grün Bogen zeichnen, Kreis-Taste für einen ganzen Kreis', active: Boolean(compassPose), onClick: () => toggleDraftingTool('compass') },
+    graph: { icon: ChartSpline, label: 'Funktionsgraph einfügen', title: 'Funktionsgraph einfügen: Formel wählen und auf die Seite tippen', active: graphPanelOpen, onClick: toggleGraphPanel },
+    midpoint: { icon: Diameter, label: 'Mittelpunkt', title: 'Mittelpunkt: zwei Punkte antippen, die Mitte wird markiert', active: tapTool === 'midpoint', onClick: toggleMidpoint },
+    laser: { icon: Crosshair, label: 'Laserpointer', title: 'Laserpointer: zeigt einen Punkt, ohne zu schreiben', active: tool === 'laser', onClick: activateLaser },
+    mathSolver: inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText ? { icon: Calculator, label: 'Mathe-Löser', title: 'Mathematik-Löser ein- oder ausschalten; danach einen Ausdruck doppeltippen', active: mathSolverEnabled, onClick: toggleMathSolver } : null,
+    mathChecker: inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText ? { icon: ListChecks, label: 'Mathe-Korrigierer', title: 'Rechenweg auswählen und den ersten falschen Schritt markieren', active: mathCorrectorEnabled, onClick: toggleMathCorrector } : null,
+    convertArea: inline && settings.experimentalHandwritingToText && inkMode === 'writing' ? { icon: ScanSearch, label: 'Bereich konvertieren', title: 'Einen frei gewählten Bereich von Handschrift in Text oder Mathematik konvertieren', active: selectionMode && selectionPurpose === 'conversion', disabled: !handwritingCount || isRecognizing, onClick: beginSelectionRecognition } : null,
+    convertPage: inline && settings.experimentalHandwritingToText && inkMode === 'writing' ? { icon: isRecognizing ? LoaderCircle : Sparkles, label: 'Seite konvertieren', title: 'Die gesamte Handschrift-Seite konvertieren', active: false, disabled: !handwritingCount || isRecognizing, onClick: recognizePage } : null,
+    penOnly: {
+      icon: Hand,
+      label: 'Nur Stift (Finger verschiebt das Blatt)',
+      title: settings.penOnly
+        ? 'Nur Stift: Der Stift schreibt, ein Finger verschiebt das Blatt. Klicken zum Ausschalten.'
+        : 'Nur Stift: nur der Grafikstift schreibt. Ein Finger verschiebt dann das Blatt (empfohlen unter Windows).',
+      active: Boolean(settings.penOnly),
+      toggle: true,
+      onClick: () => onSettingsChange?.({ penOnly: !settings.penOnly }),
+    },
+  }
+  const barInkTools = inkLayout.bar.flatMap((id) => (inkTools[id] ? [[id, inkTools[id]!] as const] : []))
+  const moreInkTools = inkLayout.more.flatMap((id) => (inkTools[id] ? [[id, inkTools[id]!] as const] : []))
 
   /** One row of the "…" overflow menu: rare tools that no longer fit the docked bar. */
   const inkMoreRow = (Icon: typeof Triangle, label: string, title: string, active: boolean, onClick: () => void, disabled = false, opts: { kbd?: string; toggle?: boolean } = {}) => (
@@ -11167,50 +11449,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         aria-label="Zeichenwerkzeuge"
         data-fanotes-drawing-chrome={inline ? 'toolbar' : undefined}
       >
-        <div className="lw-draw-toolgroup lw-segmented lw-main-tools">
-          <button type="button" className={tool === 'pen' && inkMode === 'writing' ? 'is-active' : ''} aria-pressed={tool === 'pen' && inkMode === 'writing'} title="Handschrift schreiben oder vorhandene Wörter mehrfach durchkritzeln (P)" aria-label="Schreiben" onClick={activateWriting}>
-            <PenLine size={16} /> <span className="lw-tool-label">Schreiben</span>
-          </button>
-          <button type="button" className={tool === 'pen' && inkMode === 'drawing' ? 'is-active' : ''} aria-pressed={tool === 'pen' && inkMode === 'drawing'} title="Zeichenstudio mit Pinseln und Spezialfarben öffnen" aria-label="Zeichnen" onClick={activateDrawing}>
-            <Paintbrush size={16} /> <span className="lw-tool-label">Zeichnen</span>
-          </button>
-          <button type="button" className={tool === 'eraser' ? 'is-active' : ''} aria-pressed={tool === 'eraser'} title="Radierer: löscht den Buchstaben, den er wirklich berührt (E)" aria-label="Radierer" onClick={activateEraser}>
-            <Eraser size={16} /> <span className="lw-tool-label">Radierer</span>
-          </button>
-          <button type="button" className={tool === 'select' ? 'is-active' : ''} aria-pressed={tool === 'select'} title={LASSO_TITLE} aria-label="Lasso" onClick={toggleLasso}>
-            <Lasso size={16} /> <span className="lw-tool-label">Lasso</span>
-          </button>
-          <button
-            type="button"
-            className={figureLibraryOpen ? 'is-active' : ''}
-            aria-pressed={figureLibraryOpen}
-            aria-label="Figuren"
-            title="Figurenbibliothek: Figur wählen und auf die Seite tippen"
-            onClick={toggleFigureLibrary}
-          >
-            <Shapes size={16} /> <span className="lw-tool-label">Figuren</span>
-          </button>
-          <button
-            type="button"
-            className={rulerPose ? 'is-active' : ''}
-            aria-pressed={Boolean(rulerPose)}
-            aria-label="Lineal"
-            title="Lineal einblenden: verschieben, drehen, Länge und Breite ändern, Zentimeter oder Zoll ablesen und an beiden Kanten nachzeichnen"
-            onClick={() => toggleDraftingTool('ruler')}
-          >
-            <Ruler size={16} /> <span className="lw-tool-label">Lineal</span>
-          </button>
-          {inkMode === 'writing' && tool === 'pen' && <button
-            type="button"
-            className={textToHandwritingOpen ? 'is-active' : ''}
-            aria-pressed={textToHandwritingOpen}
-            aria-label="Text → Handschrift"
-            title="Getippten Text mit deinen trainierten Buchstaben als Handschrift einfügen"
-            onClick={openTextToHandwriting}
-          >
-            <Type size={16} /> <span className="lw-tool-label">Text → Handschrift</span>
-          </button>}
-        </div>
+        {barInkTools.length > 0 && <div className="lw-draw-toolgroup lw-segmented lw-main-tools">
+          {barInkTools.map(([id, entry]) => {
+            const Icon = entry.icon
+            return (
+              <button key={id} type="button" className={entry.active ? 'is-active' : ''} aria-pressed={entry.active} title={entry.title} aria-label={entry.label} disabled={entry.disabled} onClick={entry.onClick}>
+                <Icon size={16} /> <span className="lw-tool-label">{entry.label}</span>
+              </button>
+            )
+          })}
+        </div>}
 
         {(tool === 'pen' || tool === 'eraser') && <i className="ftb-sep" aria-hidden="true" />}
         {tool === 'pen' && inkMode === 'writing' ? (
@@ -11284,23 +11532,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             },
           )}
           </div>
-        ) : tool === 'pen' && usesPenStrip(artBrush) ? (
+        ) : tool === 'pen' ? (
           <div className="lw-pen-strip" data-ink-surface="pen-strip" data-ink-brush={artBrush} aria-label={activeArtBrush.label}>
-            <div className="lw-pen-strip-brushes" role="group" aria-label="Pinsel">
-              {ART_BRUSHES.map((brush) => (
-                <button
-                  type="button"
-                  key={brush.id}
-                  className={artBrush === brush.id ? 'is-active' : ''}
-                  aria-pressed={artBrush === brush.id}
-                  aria-label={brush.label}
-                  title={`${brush.label}: ${brush.description}`}
-                  onClick={() => chooseArtBrush(brush)}
-                >
-                  <span className={`lw-art-brush-preview is-${brush.id}`}><i /></span>
-                </button>
-              ))}
-            </div>
             <div className="lw-colors" aria-label="Zeichenfarbe">
               {stripPalette.map((color) => (
                 <button
@@ -11318,39 +11551,27 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
                 <span style={{ background: stripColor }} />
               </label>
             </div>
-            <div className="lw-pen-strip-inks" role="group" aria-label="Spezialfarben">
-              {SPECIAL_INKS.map((ink) => (
-                <button
-                  type="button"
-                  key={ink.id}
-                  className={artEffect === ink.id ? 'is-active' : ''}
-                  aria-pressed={artEffect === ink.id}
-                  aria-label={`${ink.label} Spezialtinte`}
-                  title={`${ink.label} Spezialtinte`}
-                  style={{ '--art-ink': ink.css } as React.CSSProperties}
-                  onClick={() => chooseSpecialInk(ink.id)}
-                />
-              ))}
-            </div>
-            <label className="lw-draw-range">
-              <span>{activeArtSymbol ? 'Größe' : 'Breite'}</span>
-              <input
-                type="range"
-                aria-label={activeArtSymbol ? 'Piktogrammgröße' : 'Breite'}
-                min={activeArtSymbol ? 20 : 0.75}
-                max={activeArtSymbol ? 180 : 42}
-                step={activeArtSymbol ? 2 : 0.25}
-                value={activeArtSymbol ? artSymbolSize : artWidth}
-                onChange={(event) => activeArtSymbol ? setArtSymbolSize(Number(event.target.value)) : setArtWidth(Number(event.target.value))}
-              />
-              <output>{activeArtSymbol ? artSymbolSize : artWidth.toFixed(artWidth % 1 ? 1 : 0)} px</output>
-            </label>
-            <label className="lw-draw-range">
-              <span>Deckkraft</span>
-              <input aria-label="Deckkraft" type="range" min="12" max="100" step="1" value={Math.round(artOpacity * 100)} onChange={(event) => setArtOpacity(Number(event.target.value) / 100)} />
-              <output>{Math.round(artOpacity * 100)}%</output>
-            </label>
-            <button
+            {sizeChip(
+              activeArtSymbol ? 'Größe' : 'Breite',
+              activeArtSymbol ? 'Piktogrammgröße' : 'Pinselbreite und Deckkraft',
+              activeArtSymbol ? artSymbolSize : artWidth,
+              activeArtSymbol ? 20 : 0.75, activeArtSymbol ? 180 : 42, activeArtSymbol ? 2 : 0.25,
+              (value) => activeArtSymbol ? setArtSymbolSize(value) : setArtWidth(value),
+              activeArtSymbol ? String(artSymbolSize) : artWidth.toFixed(artWidth % 1 ? 1 : 0),
+              Math.max(3, Math.min(12, activeArtSymbol ? artSymbolSize / 15 : artWidth / 3)),
+              {
+                palette: (
+                  <div className="lw-size-palette" role="group" aria-label="Deckkraft">
+                    <span className="ftb-label">Deckkraft</span>
+                    <label className="lw-size-slider">
+                      <input aria-label="Deckkraft" type="range" min="12" max="100" step="1" value={Math.round(artOpacity * 100)} onChange={(event) => setArtOpacity(Number(event.target.value) / 100)} />
+                      <output>{Math.round(artOpacity * 100)}%</output>
+                    </label>
+                  </div>
+                ),
+              },
+            )}
+            {brushHasKeepColor(artBrush) && <button
               type="button"
               className={`lw-draw-icon${markerKeepColor ? ' is-active' : ''}`}
               aria-pressed={markerKeepColor}
@@ -11359,45 +11580,26 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               onClick={() => setMarkerKeepColor((on) => !on)}
             >
               <Blend size={16} />
+            </button>}
+            <button
+              type="button"
+              className={`lw-draw-icon lw-art-studio-button${artPanelOpen ? ' is-active' : ''}`}
+              aria-pressed={artPanelOpen}
+              aria-expanded={artPanelOpen}
+              aria-label="Zeichenstudio"
+              title="Zeichenstudio: Pinsel, Spezialfarben und Piktogramme"
+              onClick={() => setArtPanelOpen((open) => {
+                if (!open) {
+                  setFigureLibraryOpen(false)
+                  setGraphPanelOpen(false)
+                }
+                return !open
+              })}
+            >
+              <Palette size={16} />
             </button>
-            <div className="lw-pen-strip-symbols" role="group" aria-label="Piktogramme">
-              {ART_SYMBOLS.map((symbol) => (
-                <button
-                  type="button"
-                  key={symbol.id}
-                  className={artSymbolId === symbol.id ? 'is-active' : ''}
-                  aria-label={`${symbol.label} einfügen`}
-                  aria-pressed={artSymbolId === symbol.id}
-                  title={`${symbol.label} auf der Seite platzieren`}
-                  onClick={() => chooseArtSymbol(symbol)}
-                >
-                  <ArtSymbolPreview symbol={symbol} size={14} />
-                </button>
-              ))}
-            </div>
           </div>
-        ) : tool === 'pen' ? <>
-          <button type="button" className="lw-art-studio-trigger" aria-expanded={artPanelOpen} onClick={() => setArtPanelOpen((open) => {
-            if (!open) {
-              setFigureLibraryOpen(false)
-              setGraphPanelOpen(false)
-            }
-            return !open
-          })}>
-            {activeArtSymbol ? <Shapes size={16} /> : <Palette size={16} />}
-            <span><strong>{activeArtSymbol?.label ?? activeArtBrush.label}</strong><small>{activeArtSymbol ? 'Auf Seite platzieren' : artEffect === 'solid' ? 'Vollfarbe' : SPECIAL_INKS.find(({ id }) => id === artEffect)?.label}</small></span>
-            <i className={activeArtSymbol ? 'is-symbol' : ''} style={{ '--art-ink': artEffect === 'solid' ? artColor : SPECIAL_INKS.find(({ id }) => id === artEffect)?.css, color: artColor } as React.CSSProperties}>{activeArtSymbol && <ArtSymbolPreview symbol={activeArtSymbol} size={18} />}</i>
-          </button>
-          {sizeChip(
-            activeArtSymbol ? 'Größe' : 'Breite',
-            activeArtSymbol ? 'Piktogrammgröße' : 'Pinselbreite',
-            activeArtSymbol ? artSymbolSize : artWidth,
-            activeArtSymbol ? 20 : .75, activeArtSymbol ? 180 : 42, activeArtSymbol ? 2 : .25,
-            (value) => activeArtSymbol ? setArtSymbolSize(value) : setArtWidth(value),
-            activeArtSymbol ? String(artSymbolSize) : artWidth.toFixed(artWidth % 1 ? 1 : 0),
-            Math.max(3, Math.min(12, (activeArtSymbol ? artSymbolSize / 15 : artWidth / 3))),
-          )}
-        </> : tool === 'eraser' ? <>
+        ) : tool === 'eraser' ? <>
           <div className="lw-eraser-modes" role="radiogroup" aria-label="Radierermodus">
             <button type="button" role="radio" aria-checked={eraserMode === 'stroke'} className={eraserMode === 'stroke' ? 'is-active' : ''} title="Ein Strich verschwindet komplett, sobald der Radierer ihn berührt" onClick={() => setEraserMode('stroke')}>
               <Spline size={15} /> <span>Linienradierer</span>
@@ -11412,16 +11614,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         <i className="ftb-sep" aria-hidden="true" />
         <ToolbarMenu className="lw-ink-more" label="Mehr Werkzeuge" icon={<MoreHorizontal aria-hidden="true" size={16} strokeWidth={2} />} isolate>
           <span className="ftb-label">Werkzeuge</span>
-          {inkMoreRow(Triangle, 'Geodreieck', 'Geodreieck einblenden: Winkel messen, an drei Kanten zeichnen, Parallelen und Senkrechte am Lineal anlegen', Boolean(setSquarePose), () => toggleDraftingTool('setSquare'))}
-          {inkMoreRow(Compass, 'Zirkel', 'Zirkel: Nadel setzen, gelb Radius messen/übertragen, grün Bogen zeichnen, Kreis-Taste für einen ganzen Kreis', Boolean(compassPose), () => toggleDraftingTool('compass'))}
+          {moreInkTools.map(([id, entry]) => <Fragment key={id}>{inkMoreRow(entry.icon, entry.label, entry.title, entry.active, entry.onClick, entry.disabled, entry.toggle ? { toggle: true } : {})}</Fragment>)}
           {(rulerPose || setSquarePose || compassPose) && inkMoreRow(SlidersHorizontal, 'Optionen der Zeichenhilfen', 'Optionen der Zeichenhilfen: Einheit, Winkelraster, Magnet, Länge, Größe, Radius und Bögen', draftingSettings.panelOpen, () => updateDraftingSettings({ panelOpen: !draftingSettings.panelOpen }))}
-          {inkMoreRow(ChartSpline, 'Funktionsgraph einfügen', 'Funktionsgraph einfügen: Formel wählen und auf die Seite tippen', graphPanelOpen, toggleGraphPanel)}
-          {inkMoreRow(Crosshair, 'Laserpointer', 'Laserpointer: zeigt einen Punkt, ohne zu schreiben', tool === 'laser', activateLaser)}
-          {inkMode === 'writing' && tool === 'pen' && inkMoreRow(Type, 'Text → Handschrift', 'Getippten Text mit deinen trainierten Buchstaben als Handschrift einfügen', textToHandwritingOpen, openTextToHandwriting)}
-          {inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText && inkMoreRow(Calculator, 'Mathe-Löser', 'Mathematik-Löser ein- oder ausschalten; danach einen Ausdruck doppeltippen', mathSolverEnabled, toggleMathSolver)}
-          {inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText && inkMoreRow(ListChecks, 'Mathe-Korrigierer', 'Rechenweg auswählen und den ersten falschen Schritt markieren', mathCorrectorEnabled, toggleMathCorrector)}
-          <hr className="ftb-rule" />
-          <span className="ftb-label">Seite</span>
           {inline && <>
             {sectionsEnabled && inkMode === 'writing' && inkMoreRow(ListCollapse, 'Abschnitt', 'Abschnitt mit Titelzeile einfügen · der Pfeil am Rand klappt den Inhalt ein', sectionPlacing === 'section', () => beginBandPlacement('section'))}
             {sectionsEnabled && inkMode === 'writing' && inkMoreRow(ListTree, 'Unterabschnitt', 'Unterabschnitt in den Abschnitt einfügen · die Breite am rechten Rand ziehen, der Text bleibt stehen', sectionPlacing === 'subsection', () => beginBandPlacement('subsection'))}
@@ -11433,24 +11627,15 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               {Object.entries(paperLabel).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
           </label>
-          {inline && settings.experimentalHandwritingToText && inkMode === 'writing' && <>
-            <hr className="ftb-rule" />
-            {inkMoreRow(ScanSearch, 'Bereich konvertieren', 'Einen frei gewählten Bereich von Handschrift in Text oder Mathematik konvertieren', selectionMode && selectionPurpose === 'conversion', beginSelectionRecognition, !handwritingCount || isRecognizing)}
-            {inkMoreRow(isRecognizing ? LoaderCircle : Sparkles, 'Seite konvertieren', 'Die gesamte Handschrift-Seite konvertieren', false, recognizePage, !handwritingCount || isRecognizing)}
-          </>}
           <hr className="ftb-rule" />
-          {inkMoreRow(
-            Hand,
-            'Nur Stift (Finger verschiebt das Blatt)',
-            settings.penOnly
-              ? 'Nur Stift: Der Stift schreibt, ein Finger verschiebt das Blatt. Klicken zum Ausschalten.'
-              : 'Nur Stift: nur der Grafikstift schreibt. Ein Finger verschiebt dann das Blatt (empfohlen unter Windows).',
-            settings.penOnly,
-            () => onSettingsChange?.({ penOnly: !settings.penOnly }),
-            false,
-            { toggle: true },
-          )}
           {inline && inkMode === 'writing' && knownTrainingSampleCount === 0 && inkMoreRow(isImporting ? LoaderCircle : Sparkles, 'GlyphenWerk öffnen', 'GlyphenWerk öffnen', false, requestTraining, isImporting || isResettingTraining)}
+          {inkLayout.customize && <>
+            <hr className="ftb-rule" />
+            <button type="button" role="menuitem" className="ftb-row" data-menu-close aria-label="Werkzeugleiste anpassen …" onClick={inkLayout.customize}>
+              <SlidersHorizontal aria-hidden="true" size={15} strokeWidth={2} />
+              <span>Werkzeugleiste anpassen …</span>
+            </button>
+          </>}
         </ToolbarMenu>
         <div className="lw-draw-toolgroup lw-view-controls" aria-label="Blattansicht">
           <button type="button" className="lw-draw-subtle lw-view-reset" aria-label="Ansicht zurücksetzen" title="Zoom und Drehung zurücksetzen (Strg+0 · Esc)" onClick={resetView} disabled={viewZoom === 1 && viewRotation === 0 && viewPan.x === 0 && viewPan.y === 0}>
@@ -11731,7 +11916,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         </aside>,
       )}
 
-      {inkMode === 'drawing' && tool === 'pen' && artStudioOpenForBrush(artBrush, artPanelOpen) && (!inline || inputActive) && (inline ? (node: ReactNode) => createPortal(node, document.body) : (node: ReactNode) => node)(
+      {inkMode === 'drawing' && tool === 'pen' && artPanelOpen && (!inline || inputActive) && (inline ? (node: ReactNode) => createPortal(node, document.body) : (node: ReactNode) => node)(
       <aside className={`lw-art-studio ${inline ? 'is-viewport-chrome' : ''}`} aria-label="Zeichenstudio">
         <header>
           <span><Palette size={17} /></span>
@@ -11892,6 +12077,13 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             {selectionLoop.length > 1 && selectionPurpose === 'edit' && <svg className="lw-selection-loop" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
               <polygon points={selectionLoop.map((point) => `${point.x},${point.y}`).join(' ')} />
             </svg>}
+            {tapTool === 'midpoint' && midpointA && <>
+              {midpointHover && <svg className="lw-midpoint-line" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+                <line x1={midpointA.x} y1={midpointA.y} x2={midpointHover.x} y2={midpointHover.y} />
+              </svg>}
+              <i className="lw-midpoint-dot" aria-hidden="true" style={{ left: `${midpointA.x * 100}%`, top: `${midpointA.y * 100}%` }} />
+              {midpointHover && <i className="lw-midpoint-dot is-middle" aria-hidden="true" style={{ left: `${(midpointA.x + midpointHover.x) * 50}%`, top: `${(midpointA.y + midpointHover.y) * 50}%` }} />}
+            </>}
             {selectionRect && <div
               className={`lw-selection-rect ${selectionMode ? 'is-selecting' : 'is-selected'} ${selectionPurpose === 'edit' && !selectionMode ? 'is-editable' : ''}`}
               style={{
@@ -12364,33 +12556,50 @@ const drawingBoardStyles = `
 .lw-draw-toolbar{min-height:58px;flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--draw-border);overflow-x:auto;background:color-mix(in srgb,var(--background) 74%,transparent)}.lw-draw-toolgroup{gap:4px}.lw-segmented{padding:3px;border:1px solid var(--draw-border);border-radius:11px;background:color-mix(in srgb,var(--background-secondary) 82%,transparent)}.lw-segmented button,.lw-mode-switch button{display:flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:8px;background:transparent;color:var(--text-muted,#9999a7);cursor:pointer}.lw-segmented button{height:30px;padding:0 10px}.lw-segmented button.is-active,.lw-mode-switch button.is-active{color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 22%,var(--background-secondary));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--draw-accent) 36%,transparent)}
 .lw-colors{display:flex;align-items:center;gap:3px;padding:0 2px}.lw-colors>button,.lw-color-custom{position:relative;width:18px;height:18px;flex:none;border-radius:50%;border:2px solid transparent;background:var(--ink-color);cursor:pointer}.lw-colors>button.is-active{border-color:var(--text,#fff);box-shadow:0 0 0 2px color-mix(in srgb,var(--ink-color) 50%,transparent)}.lw-color-custom{display:block;overflow:hidden;border:0;background:conic-gradient(from 0deg in hsl longer hue,#ff2d2d 0deg,#ff2d2d 360deg);box-shadow:inset 0 0 0 1px rgba(15,18,28,.28)}.lw-color-custom input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.lw-color-custom span{position:absolute;inset:4px;border-radius:50%}
 .lw-draw-range{display:grid;grid-template-columns:auto minmax(64px,105px) 42px;align-items:center;gap:7px;color:var(--text-muted,#9999a7);white-space:nowrap}.lw-draw-range input{accent-color:var(--draw-accent);width:100%}.lw-draw-range output{text-align:right;font-size: 12px;font-variant-numeric:tabular-nums}.lw-paper-select{position:relative;display:flex;align-items:center}.lw-paper-select select{height:34px;appearance:none;padding:0 30px 0 10px;border:1px solid var(--draw-border);border-radius:9px;color:var(--text,#fff);background:var(--background-secondary);outline:none}.lw-paper-select svg{position:absolute;right:9px;pointer-events:none;color:var(--text-muted,#999)}.lw-view-controls{gap:2px;padding:2px;border:1px solid var(--draw-border);border-radius:10px;background:color-mix(in srgb,var(--background-secondary) 82%,transparent)}.lw-view-reset{min-width:64px;height:30px;padding:0 8px;font-size: 12px;font-variant-numeric:tabular-nums}.lw-history{margin-left:auto}.lw-selection-actions{position:absolute;left:0;top:calc(100% + 8px);display:flex;gap:2px;padding:3px;border:1px solid var(--draw-border);border-radius:10px;background:var(--panel-strong,var(--background-secondary));box-shadow:var(--shadow,0 4px 14px rgba(0,0,0,.25));pointer-events:auto;z-index:3}.lw-selection-actions button{display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:7px;background:transparent;color:var(--text,#fff);cursor:pointer}.lw-selection-actions button:hover{background:color-mix(in srgb,var(--draw-accent) 18%,transparent)}.lw-selection-actions .lw-danger{color:#d74769}.lw-selection-swatch{width:16px;height:16px;border-radius:50%;border:1px solid var(--border-strong,#888)}.lw-drawing-board:focus{outline:none}.lw-drawing-board:focus-visible{box-shadow:inset 0 0 0 2px color-mix(in srgb,var(--draw-accent) 55%,transparent)}
-.lw-pen-strip{display:flex;align-items:center;gap:6px;min-width:0;height:28px;max-height:28px}.lw-pen-strip-brushes,.lw-pen-strip-symbols,.lw-pen-strip-inks{display:flex;align-items:center;gap:2px;min-width:0;overflow:auto hidden;scrollbar-width:none}.lw-pen-strip-symbols{max-width:168px}.lw-pen-strip-brushes button,.lw-pen-strip-symbols button,.lw-pen-strip-inks button{width:22px;height:22px;flex:none;display:grid;place-items:center;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--text-muted,#999);cursor:pointer}.lw-pen-strip-brushes button.is-active,.lw-pen-strip-symbols button.is-active,.lw-pen-strip-inks button.is-active{border-color:color-mix(in srgb,var(--draw-accent) 48%,var(--draw-border));color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 14%,transparent)}.lw-pen-strip-inks button{border-radius:50%;background:var(--art-ink)}.lw-pen-strip-brushes .lw-art-brush-preview{width:14px;height:8px}.lw-pen-strip-brushes .lw-art-brush-preview i{width:12px}.lw-art-studio-trigger{height:28px;display:grid;grid-template-columns:16px minmax(52px,auto) 16px;align-items:center;gap:6px;padding:0 7px;border:1px solid color-mix(in srgb,var(--draw-accent) 32%,var(--draw-border));border-radius:8px;color:var(--text,#fff);background:linear-gradient(130deg,color-mix(in srgb,var(--draw-accent) 12%,var(--background-secondary)),var(--background-secondary));cursor:pointer}.lw-art-studio-trigger>svg{color:var(--accent-readable,var(--draw-accent))}.lw-art-studio-trigger>span{display:flex;min-width:0;flex-direction:column;text-align:left}.lw-art-studio-trigger strong{font-size: 12px}.lw-art-studio-trigger small{max-width:92px;overflow:hidden;color:var(--text-muted,#999);font-size: 12px;text-overflow:ellipsis;white-space:nowrap}.lw-art-studio-trigger>i{width:16px;height:16px;border:2px solid color-mix(in srgb,var(--text,#fff) 25%,transparent);border-radius:5px;background:var(--art-ink);box-shadow:inset 0 1px rgba(255,255,255,.25)}
+.lw-pen-strip{display:flex;align-items:center;gap:6px;min-width:0;height:28px;max-height:28px}.lw-pen-strip-brushes,.lw-pen-strip-symbols,.lw-pen-strip-inks{display:flex;align-items:center;gap:2px;min-width:0;overflow:auto hidden;scrollbar-width:none}.lw-pen-strip-symbols{max-width:168px}.lw-pen-strip-brushes button,.lw-pen-strip-symbols button,.lw-pen-strip-inks button{width:22px;height:22px;flex:none;display:grid;place-items:center;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--text-muted,#999);cursor:pointer}.lw-pen-strip-brushes button.is-active,.lw-pen-strip-symbols button.is-active,.lw-pen-strip-inks button.is-active{border-color:color-mix(in srgb,var(--draw-accent) 48%,var(--draw-border));color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 14%,transparent)}.lw-pen-strip-inks button{border-radius:50%;background:var(--art-ink)}.lw-pen-strip-brushes .lw-art-brush-preview{width:14px;height:8px}.lw-pen-strip-brushes .lw-art-brush-preview i{width:12px}
 .lw-art-studio{position:relative;z-index:13;flex:0 0 auto;margin:10px 14px 0;padding:11px;border:1px solid color-mix(in srgb,var(--draw-accent) 36%,var(--draw-border));border-radius:12px;background:linear-gradient(145deg,color-mix(in srgb,var(--background-secondary) 96%,var(--draw-accent) 4%),color-mix(in srgb,var(--background) 94%,transparent));box-shadow:0 22px 65px rgba(0,0,0,.24),inset 0 1px rgba(255,255,255,.035);animation:lw-art-studio-in .24s cubic-bezier(.2,.8,.2,1)}.lw-art-studio>header{display:flex;align-items:center;gap:8px;margin-bottom:9px}.lw-art-studio>header>span{width:29px;height:29px;display:grid;place-items:center;border-radius:9px;color:var(--on-accent,#111);background:var(--draw-accent)}.lw-art-studio>header>div{display:flex;min-width:0;flex:1;flex-direction:column}.lw-art-studio>header strong{font-size: 12px}.lw-art-studio>header small{color:var(--text-muted,#999);font-size: 12px}.lw-art-studio-body{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(160px,.64fr);gap:10px}.lw-art-studio-body>section{min-width:0;padding:9px;border:1px solid var(--draw-border);border-radius:12px;background:color-mix(in srgb,var(--background) 43%,transparent)}.lw-art-section-head{height:23px;display:flex;align-items:flex-start;justify-content:space-between;gap:8px}.lw-art-section-head strong{font-size: 12px}.lw-art-section-head span{overflow:hidden;color:var(--text-muted,#999);font-size: 12px;text-overflow:ellipsis;white-space:nowrap}.lw-art-brushes{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px}.lw-art-brushes>button{min-width:0;height:49px;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:3px;padding:3px;border:1px solid transparent;border-radius:8px;color:var(--text-muted,#999);background:transparent;cursor:pointer}.lw-art-brushes>button:hover{background:color-mix(in srgb,var(--text,#fff) 6%,transparent)}.lw-art-brushes>button.is-active{border-color:color-mix(in srgb,var(--draw-accent) 48%,var(--draw-border));color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 12%,transparent)}.lw-art-brushes small{max-width:100%;overflow:hidden;font-size: 12px;text-overflow:ellipsis;white-space:nowrap}.lw-art-brush-preview{position:relative;width:42px;height:16px;display:grid;place-items:center;overflow:hidden}.lw-art-brush-preview i{display:block;width:37px;height:3px;border-radius:99px;background:currentColor;transform:rotate(-5deg)}.lw-art-brush-preview.is-fineliner i{height:2px}.lw-art-brush-preview.is-pencil i{height:2px;opacity:.65;background:repeating-linear-gradient(90deg,currentColor 0 3px,transparent 3px 4px)}.lw-art-brush-preview.is-marker i{height:6px;border-radius:2px;opacity:.88}.lw-art-brush-preview.is-paintbrush i{height:7px;border-radius:90% 15% 80% 20%;transform:rotate(-5deg) scaleX(1.02)}.lw-art-brush-preview.is-calligraphy i{height:7px;border-radius:1px;transform:rotate(-5deg) skewX(-28deg)}.lw-art-brush-preview.is-highlighter i{height:9px;border-radius:2px;opacity:.35}.lw-art-brush-preview.is-watercolor i{height:10px;opacity:.28;filter:blur(.45px);box-shadow:0 -2px currentColor,0 2px currentColor}.lw-art-brush-preview.is-spray i{height:13px;opacity:.75;background:radial-gradient(circle,currentColor 0 1px,transparent 1.3px) 0 0/5px 5px;transform:rotate(-5deg)}
 .lw-art-solid-colors{display:flex;flex-wrap:wrap;gap:5px}.lw-art-solid-colors>button,.lw-art-custom-color{position:relative;width:20px;height:20px;flex:0 0 auto;border:2px solid color-mix(in srgb,var(--text,#fff) 8%,transparent);border-radius:7px;background:var(--art-ink);cursor:pointer}.lw-art-solid-colors>button.is-active{border-color:var(--text,#fff);box-shadow:0 0 0 2px color-mix(in srgb,var(--art-ink) 40%,transparent)}.lw-art-custom-color{display:block;overflow:hidden;border:0;background:conic-gradient(from 0deg in hsl longer hue,#ff2d2d 0deg,#ff2d2d 360deg);box-shadow:inset 0 0 0 1px rgba(15,18,28,.28)}.lw-art-custom-color input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.lw-art-custom-color span{position:absolute;inset:4px;border-radius:3px}.lw-art-special-inks{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin-top:7px}.lw-art-special-inks>button{height:34px;display:flex;min-width:0;align-items:stretch;justify-content:center;flex-direction:column;gap:2px;padding:3px 4px;border:1px solid var(--draw-border);border-radius:7px;color:var(--text-muted,#999);background:transparent;cursor:pointer}.lw-art-special-inks>button:hover{background:color-mix(in srgb,var(--text,#fff) 5%,transparent)}.lw-art-special-inks>button.is-active{border-color:color-mix(in srgb,var(--draw-accent) 60%,var(--draw-border));color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 9%,transparent)}.lw-art-special-inks i{width:100%;height:12px;flex:0 0 auto;border-radius:4px;background:var(--art-ink);box-shadow:inset 0 1px rgba(255,255,255,.25)}.lw-art-special-inks span{overflow:hidden;font-size: 12px;line-height:1;text-align:center;text-overflow:ellipsis;white-space:nowrap}.lw-art-control-section{display:flex;flex-direction:column;gap:7px}.lw-art-control-section>label{display:grid;grid-template-columns:minmax(65px,1fr) minmax(60px,1fr) 30px;align-items:center;gap:5px}.lw-art-control-section label>span{display:flex;min-width:0;flex-direction:column}.lw-art-control-section label strong{font-size: 12px}.lw-art-control-section label small{overflow:hidden;color:var(--text-muted,#999);font-size: 12px;text-overflow:ellipsis;white-space:nowrap}.lw-art-control-section input{width:100%;accent-color:var(--draw-accent)}.lw-art-control-section output{color:var(--text-muted,#999);font-size: 12px;text-align:right;font-variant-numeric:tabular-nums}.lw-art-current-stroke{min-height:35px;display:flex;align-items:center;gap:7px;margin-top:auto;padding:4px 6px;border-radius:8px;background:color-mix(in srgb,var(--text,#fff) 4%,transparent)}.lw-art-current-stroke>span{height:var(--art-width);max-height:20px;min-height:2px;flex:1;border-radius:99px;background:var(--art-ink);opacity:var(--art-opacity)}.lw-art-current-stroke small{color:var(--text-muted,#999);font-size: 12px;white-space:nowrap}.lw-art-footer-note{display:inline-flex;align-items:center;gap:6px;padding:0 7px;color:var(--text-muted,#999);font-size: 12px}.lw-tablet-canvas.tool-art{cursor:crosshair}@keyframes lw-art-studio-in{from{opacity:0;transform:translateY(-7px) scale(.99)}}
 .lw-draw-icon,.lw-draw-subtle,.lw-primary-action,.lw-convert-action,.lw-model-card button{border:0;cursor:pointer;transition:transform .16s ease,background .16s ease,opacity .16s ease}.lw-draw-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:transparent}.lw-draw-icon.is-active{color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 22%,transparent)}.lw-draw-icon:hover:not(:disabled){background:color-mix(in srgb,var(--text,#fff) 8%,transparent)}.lw-draw-icon.lw-danger:hover:not(:disabled){color:var(--danger,#d94b63);background:color-mix(in srgb,var(--danger,#d94b63) 10%,transparent)}.lw-drawing-board button:disabled{opacity:.5;cursor:not-allowed}.lw-draw-subtle{display:flex;align-items:center;justify-content:center;gap:7px;height:32px;padding:0 10px;border-radius:8px;background:color-mix(in srgb,var(--text,#fff) 6%,transparent)}.lw-draw-subtle:hover:not(:disabled){background:color-mix(in srgb,var(--text,#fff) 10%,transparent)}.lw-draw-subtle.is-active{color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 22%,var(--background-secondary));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--draw-accent) 38%,transparent)}
 .lw-draw-workspace{position:relative;display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-height:0;padding:18px;gap:14px}.lw-draw-workspace.has-conversion{grid-template-columns:minmax(0,1fr) minmax(300px,370px)}.lw-canvas-shell{position:relative;display:flex;min-width:0;min-height:0;flex-direction:column;padding:10px 10px 7px;border:1px solid var(--draw-border);border-radius:12px;background:color-mix(in srgb,var(--background-secondary) 84%,transparent);box-shadow:0 20px 55px rgba(0,0,0,.16)}.lw-canvas-glow{position:absolute;inset:-1px;border-radius:inherit;pointer-events:none;background:radial-gradient(circle at 15% 0,color-mix(in srgb,var(--draw-accent) 10%,transparent),transparent 36%)}.lw-canvas-surface{position:relative;z-index:1;flex:0 0 auto;min-width:220px;min-height:300px;aspect-ratio:210/297;margin:auto;overflow:hidden;border-radius:8px;background:#fbfcff;box-shadow:0 8px 32px rgba(0,0,0,.2),inset 0 0 0 1px rgba(30,42,65,.08);will-change:transform;touch-action:none}.lw-tablet-canvas{position:absolute;inset:0;display:block;width:100%;height:100%;outline:none;touch-action:none;user-select:none;-webkit-user-select:none;image-rendering:auto}
-.lw-drafting-layer{position:absolute;inset:0;z-index:6;width:100%;height:100%;overflow:visible;pointer-events:none;touch-action:none;--lw-draft-chrome:1}
-.lw-drafting-body{fill:#e8edf4;stroke:#2a3348;stroke-width:calc(1.2px * var(--lw-draft-chrome));cursor:grab;pointer-events:auto}
-.lw-drafting-layer.is-translucent .lw-drafting-body{fill:rgba(226,233,244,.62)}
+.lw-drafting-layer{position:absolute;inset:0;z-index:6;width:100%;height:100%;overflow:visible;pointer-events:none;touch-action:none;--lw-draft-chrome:1;
+--d-accent:var(--accent,#2a6f97);--d-on-accent:#fff;--d-body:#f6f8fb;--d-body-glass:rgba(244,247,251,.8);--d-rim:rgba(24,32,46,.3);--d-band:color-mix(in srgb,var(--d-accent) 13%,transparent);
+--d-ink:#141b28;--d-ink-soft:#4f5a6d;--d-ink-faint:rgba(20,27,40,.26);--d-surface:#fff;--d-shadow:rgba(16,24,40,.2)}
+/* Black paper (OLED): the tools turn into smoked glass with light print. */
+.theme-oled .lw-drafting-layer{--d-accent:color-mix(in srgb,var(--accent,#2a6f97) 62%,#fff);--d-on-accent:#0b0f16;--d-body:#1c222c;--d-body-glass:rgba(30,36,47,.82);--d-rim:rgba(255,255,255,.22);--d-band:color-mix(in srgb,var(--d-accent) 20%,transparent);
+--d-ink:#eef2f8;--d-ink-soft:#aab4c5;--d-ink-faint:rgba(238,242,248,.24);--d-surface:#262d39;--d-shadow:rgba(0,0,0,.6)}
+.lw-drafting-body{fill:var(--d-body);stroke:var(--d-rim);stroke-width:calc(1px * var(--lw-draft-chrome));cursor:grab;pointer-events:auto;filter:drop-shadow(0 1px 1.5px var(--d-shadow)) drop-shadow(0 4px 10px color-mix(in srgb,var(--d-shadow) 45%,transparent))}
+.lw-drafting-layer.is-translucent .lw-drafting-body{fill:var(--d-body-glass)}
 .lw-drafting-tool.is-pinned .lw-drafting-body{cursor:default}
+.lw-drafting-band{fill:var(--d-band);pointer-events:none}
 .lw-drafting-window{fill:#f7f9fc;stroke:#5b6578;stroke-width:.8;pointer-events:none}
-.lw-drafting-edge{stroke:#1e6fd6;stroke-width:calc(2.2px * var(--lw-draft-chrome));stroke-linecap:round;pointer-events:none}
-.lw-drafting-tick{stroke:#2a3348;stroke-width:calc(.8px * var(--lw-draft-chrome));pointer-events:none}
-.lw-drafting-tick.is-major{stroke:#151a24;stroke-width:calc(1.2px * var(--lw-draft-chrome))}
-.lw-drafting-label{fill:#1d2433;font:600 12px/1 var(--ui-font,system-ui);text-anchor:middle;pointer-events:none}
-.lw-drafting-label.is-inner{fill:#3f4a60}
-.lw-drafting-label.is-faint{fill:#6a7488}
-.lw-drafting-unit{fill:#4a5670;font:600 12px/1 var(--ui-font,system-ui);text-anchor:end;pointer-events:none}
-.lw-drafting-protractor{fill:none;stroke:#2a3348;stroke-width:calc(1px * var(--lw-draft-chrome));pointer-events:none}
-.lw-drafting-midline{stroke:#2a3348;stroke-width:calc(1px * var(--lw-draft-chrome));stroke-dasharray:4 3;pointer-events:none}
-.lw-drafting-parallel{stroke:rgba(42,51,72,.35);stroke-width:calc(.7px * var(--lw-draft-chrome));pointer-events:none}
-.lw-drafting-parallel.is-major{stroke:rgba(42,51,72,.6);stroke-width:calc(.9px * var(--lw-draft-chrome))}
-.lw-drafting-caption{fill:#31405c;font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;pointer-events:none}
-.lw-drafting-rotate{fill:#3a6ee8;stroke:#fff;stroke-width:1.5;cursor:alias;pointer-events:auto}
+.lw-drafting-edge{fill:none;stroke:var(--d-accent);stroke-width:calc(2px * var(--lw-draft-chrome));stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
+.lw-drafting-tick{stroke:var(--d-ink-soft);stroke-width:calc(.7px * var(--lw-draft-chrome));pointer-events:none}
+.lw-drafting-tick.is-mid{stroke:var(--d-ink);stroke-width:calc(.9px * var(--lw-draft-chrome))}
+.lw-drafting-tick.is-major{stroke:var(--d-ink);stroke-width:calc(1.25px * var(--lw-draft-chrome))}
+.lw-drafting-tick.is-right,.lw-drafting-tick.is-zero{stroke:var(--d-accent);stroke-width:calc(1.6px * var(--lw-draft-chrome))}
+.lw-drafting-label{fill:var(--d-ink);font:650 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}
+/* On the Geodreieck the numbers cross arcs and parallels: a halo in the body colour keeps them clean. */
+.lw-drafting-print .lw-drafting-label{stroke:var(--d-body);stroke-width:calc(2.6px * var(--lw-draft-chrome));stroke-linejoin:round;paint-order:stroke}
+.lw-drafting-label.is-zero,.lw-drafting-label.is-key{fill:var(--d-accent);font-weight:750}
+.lw-drafting-label.is-inner{fill:var(--d-ink-soft);font-weight:550}
+.lw-drafting-label.is-faint{fill:var(--d-ink-soft);font-weight:550}
+.lw-drafting-unit{fill:var(--d-ink-soft);font:600 12px/1 var(--ui-font,system-ui);text-anchor:end;pointer-events:none}
+.lw-drafting-protractor{fill:none;stroke:var(--d-ink);stroke-width:calc(.9px * var(--lw-draft-chrome));pointer-events:none}
+.lw-drafting-protractor.is-inner{stroke:var(--d-ink-soft)}
+.lw-drafting-midline{stroke:var(--d-ink-soft);stroke-width:calc(.9px * var(--lw-draft-chrome));stroke-dasharray:4 3;pointer-events:none}
+.lw-drafting-parallel{stroke:var(--d-ink-faint);stroke-width:calc(.7px * var(--lw-draft-chrome));pointer-events:none}
+.lw-drafting-parallel.is-major{stroke:color-mix(in srgb,var(--d-ink-soft) 70%,transparent);stroke-width:calc(.8px * var(--lw-draft-chrome))}
+.lw-drafting-chip{pointer-events:none}
+.lw-drafting-chip-bg{fill:var(--d-surface);stroke:var(--d-rim);stroke-width:1;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-drafting-chip-text{font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums}
+.lw-drafting-chip-text .is-angle{fill:var(--d-accent);font-weight:750}
+.lw-drafting-chip-text .is-detail{fill:var(--d-ink-soft);font-weight:600}
+.lw-drafting-rotate{fill:var(--d-accent);stroke:var(--d-surface);stroke-width:1.5;cursor:alias;pointer-events:auto;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-drafting-rotate-icon{fill:none;stroke:var(--d-on-accent);stroke-width:4.4;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 .lw-drafting-length{cursor:ew-resize;pointer-events:auto}
 .lw-drafting-width{cursor:ns-resize;pointer-events:auto}
-.lw-drafting-length-bg{fill:#e0b23c;stroke:#fff;stroke-width:1.5}
-.lw-drafting-length-icon{fill:none;stroke:#1a1f2a;stroke-width:1.5;stroke-linecap:round;pointer-events:none}
+.lw-drafting-length-bg{fill:var(--d-surface);stroke:var(--d-accent);stroke-width:1.5;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-drafting-length-icon{fill:none;stroke:var(--d-accent);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}
 .lw-drafting-pin{pointer-events:none}
 .lw-drafting-pin-bg{fill:#c45b2d;stroke:#fff;stroke-width:1.2}
 .lw-drafting-pin-icon{fill:#fff}
@@ -12431,17 +12640,21 @@ const drawingBoardStyles = `
 .lw-drafting-action-bg{fill:#3a6ee8;stroke:#fff;stroke-width:1.2}
 .lw-drafting-action.is-locked .lw-drafting-action-bg{fill:#c45b2d}
 .lw-drafting-action.is-circle .lw-drafting-action-bg{fill:#1e6fd6}
-.lw-drafting-action.is-flip .lw-drafting-action-bg{fill:#5b6578}
 .lw-drafting-action-icon{fill:#fff;pointer-events:none}
 .lw-drafting-action-icon-stroke{fill:none;stroke:#fff;stroke-width:1.4;stroke-linejoin:round;pointer-events:none}
 .lw-drafting-action-icon-ring{fill:none;stroke:#fff;stroke-width:1.6;pointer-events:none}
-.lw-drafting-action.is-parallel .lw-drafting-action-bg,.lw-drafting-action.is-through .lw-drafting-action-bg{fill:#5b6578}
-.lw-drafting-action.is-on .lw-drafting-action-bg{fill:#1ea86a}
+:is(.is-ruler,.is-setsquare) .lw-drafting-action-bg{fill:var(--d-surface);stroke:var(--d-rim);stroke-width:1;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+:is(.is-ruler,.is-setsquare) .lw-drafting-action-icon-stroke{stroke:var(--d-ink)}
+:is(.is-ruler,.is-setsquare) .lw-drafting-action-dot{fill:var(--d-ink)}
+:is(.is-ruler,.is-setsquare) .lw-drafting-action.is-on .lw-drafting-action-bg{fill:var(--d-accent);stroke:var(--d-surface)}
+:is(.is-ruler,.is-setsquare) .lw-drafting-action.is-on :is(.lw-drafting-action-icon-stroke){stroke:var(--d-on-accent)}
+:is(.is-ruler,.is-setsquare) .lw-drafting-action.is-on .lw-drafting-action-dot{fill:var(--d-on-accent)}
+.lw-drafting-action.is-on .lw-drafting-action-bg{fill:var(--d-accent)}
 .lw-drafting-action-dot{fill:#fff;stroke:none;pointer-events:none}
-.lw-drafting-refline{stroke:#1ea86a;stroke-width:1.2;stroke-dasharray:7 5;opacity:.8;pointer-events:none}
+.lw-drafting-refline{stroke:var(--d-accent);stroke-width:1.2;stroke-dasharray:7 5;opacity:.8;pointer-events:none}
 .lw-drafting-offset{cursor:pointer;pointer-events:auto}
-.lw-drafting-offset-bg{fill:rgba(21,48,90,.92);stroke:rgba(255,255,255,.7);stroke-width:1}
-.lw-drafting-offset-text{fill:#fff;font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}
+.lw-drafting-offset-bg{fill:var(--d-accent);stroke:var(--d-surface);stroke-width:1.5;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-drafting-offset-text{fill:var(--d-on-accent);font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums;pointer-events:none}
 .lw-drafting-mark{pointer-events:none}
 .lw-drafting-mark-ring{fill:rgba(255,255,255,.55);stroke:#c45b2d;stroke-width:2}
 .lw-drafting-mark-cross{fill:none;stroke:#c45b2d;stroke-width:1.4;stroke-linecap:round}
@@ -12451,8 +12664,8 @@ const drawingBoardStyles = `
 .lw-drafting-pick-hint{position:absolute;z-index:14;top:18px;left:50%;display:flex;align-items:center;gap:7px;padding:7px 11px;transform:translateX(-50%);border:1px solid rgba(var(--accent-rgb),.4);border-radius:9px;color:var(--text,#1d2433);background:var(--panel,rgba(255,255,255,.95));box-shadow:var(--shadow,0 8px 24px rgba(0,0,0,.18));font:700 12px/1.2 var(--ui-font,system-ui);pointer-events:none;white-space:nowrap}
 .lw-drafting-pick-hint.is-warn{border-color:#c45b2d}
 .lw-drafting-readout{pointer-events:none}
-.lw-drafting-readout-bg{fill:rgba(21,48,90,.92);stroke:rgba(255,255,255,.7);stroke-width:1}
-.lw-drafting-readout-text{fill:#fff;font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums}
+.lw-drafting-readout-bg{fill:var(--d-accent);stroke:var(--d-surface);stroke-width:1.5;filter:drop-shadow(0 1px 1.5px var(--d-shadow))}
+.lw-drafting-readout-text{fill:var(--d-on-accent);font:700 12px/1 var(--ui-font,system-ui);text-anchor:middle;font-variant-numeric:tabular-nums}
 .lw-figure-library{position:relative;z-index:13;flex:0 0 auto;display:flex;flex-direction:column;gap:8px;margin:10px 14px 0;padding:10px;width:min(360px,calc(100% - 28px));max-height:calc(100vh - 170px);overflow:auto;border:1px solid color-mix(in srgb,var(--draw-accent) 36%,var(--draw-border));border-radius:12px;background:linear-gradient(145deg,color-mix(in srgb,var(--background-secondary) 96%,var(--draw-accent) 4%),color-mix(in srgb,var(--background) 94%,transparent));box-shadow:0 22px 65px rgba(0,0,0,.24);color:var(--text,#fff);font-size:12px}
 .lw-figure-library.is-viewport-chrome{--draw-accent:var(--accent,#2a6f97);--draw-border:var(--border-strong,color-mix(in srgb,var(--text,#e9e9ef) 20%,transparent));position:fixed;z-index:79;top:78px;left:14px;right:auto;width:min(360px,calc(100vw - 28px));margin:0;background:color-mix(in srgb,var(--background-secondary) 95%,transparent);backdrop-filter:blur(18px);pointer-events:auto}
 .lw-figure-library-head{display:flex;align-items:center;gap:8px}
@@ -12579,7 +12792,7 @@ const drawingBoardStyles = `
 @media(max-width:900px){.lw-art-studio-body{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.lw-art-control-section{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr minmax(140px,.7fr)}}
 @media(max-width:640px){.lw-draw-header{padding:0 10px}.lw-draw-header-actions .lw-draw-subtle{font-size:0}.lw-draw-toolbar{min-height:54px;padding:7px 9px}.lw-segmented button{font-size:0;padding:0 9px}.lw-draw-range{grid-template-columns:70px 38px}.lw-colors>button:nth-of-type(n+5){display:none}.lw-drawing-board:not(.is-inline) .lw-draw-footer{align-items:stretch;flex-direction:column}.lw-drawing-board:not(.is-inline) .lw-draw-footer>div:first-child{display:none}.lw-footer-actions{display:grid;grid-template-columns:1fr 1fr}.lw-footer-actions button{width:100%}.lw-footer-actions>button:first-child{grid-column:1/-1}}
 @media(max-width:640px){.lw-art-studio-body{grid-template-columns:1fr}.lw-art-control-section{grid-column:auto;display:flex}.lw-art-brushes{grid-template-columns:repeat(4,minmax(0,1fr))}.lw-art-special-inks{grid-template-columns:repeat(2,minmax(0,1fr))}.lw-art-quick-width{display:none}.lw-drawing-board.is-inline .lw-art-studio{width:min(900px,calc(100vw - 16px));margin-top:0}}
-.lw-tablet-canvas.tool-stamp,.lw-canvas-surface.tool-stamp{cursor:copy}.lw-art-studio-trigger>i.is-symbol{display:grid;place-items:center;color:var(--art-ink);background:color-mix(in srgb,var(--art-ink) 10%,var(--background))}.lw-art-studio-trigger>i.is-symbol svg{filter:drop-shadow(0 1px 2px rgba(0,0,0,.18))}.lw-art-symbol-section{grid-column:1/-1}.lw-art-symbol-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:7px}.lw-art-symbol-heading>.lw-art-section-head{height:auto;min-width:160px;flex:1}.lw-art-symbol-categories{display:flex;align-items:center;gap:3px;padding:3px;border-radius:9px;background:color-mix(in srgb,var(--text,#fff) 4%,transparent)}.lw-art-symbol-categories button{height:24px;padding:0 8px;border:1px solid transparent;border-radius:6px;color:var(--text-muted,#999);background:transparent;font:700 12px/1 var(--ui-font,system-ui);cursor:pointer}.lw-art-symbol-categories button:hover{color:var(--text,#fff)}.lw-art-symbol-categories button.is-active{border-color:color-mix(in srgb,var(--draw-accent) 35%,transparent);color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 15%,transparent)}.lw-art-symbols{display:grid;grid-template-columns:repeat(auto-fit,minmax(58px,1fr));gap:4px}.lw-art-symbols>button{height:48px;display:flex;min-width:0;align-items:center;justify-content:center;flex-direction:column;gap:2px;padding:3px;border:1px solid transparent;border-radius:8px;color:var(--text-muted,#999);background:transparent;cursor:pointer}.lw-art-symbols>button:hover{color:var(--text,#fff);background:color-mix(in srgb,var(--text,#fff) 6%,transparent);transform:translateY(-1px)}.lw-art-symbols>button.is-active{border-color:color-mix(in srgb,var(--draw-accent) 52%,var(--draw-border));color:var(--accent-readable,var(--draw-accent));background:color-mix(in srgb,var(--draw-accent) 13%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--draw-accent) 10%,transparent)}.lw-art-symbols small{max-width:100%;overflow:hidden;font-size: 12px;text-overflow:ellipsis;white-space:nowrap}.lw-art-current-stroke>span.is-symbol{height:30px;max-height:none;display:grid;flex:1;place-items:center;border-radius:6px;color:var(--art-ink);background:transparent}
+.lw-tablet-canvas.tool-stamp,.lw-canvas-surface.tool-stamp{cursor:copy}.lw-art-symbol-section{grid-column:1/-1}.lw-art-symbol-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:7px}.lw-art-symbol-heading>.lw-art-section-head{height:auto;min-width:160px;flex:1}.lw-art-symbol-categories{display:flex;align-items:center;gap:3px;padding:3px;border-radius:9px;background:color-mix(in srgb,var(--text,#fff) 4%,transparent)}.lw-art-symbol-categories button{height:24px;padding:0 8px;border:1px solid transparent;border-radius:6px;color:var(--text-muted,#999);background:transparent;font:700 12px/1 var(--ui-font,system-ui);cursor:pointer}.lw-art-symbol-categories button:hover{color:var(--text,#fff)}.lw-art-symbol-categories button.is-active{border-color:color-mix(in srgb,var(--draw-accent) 35%,transparent);color:var(--text,#fff);background:color-mix(in srgb,var(--draw-accent) 15%,transparent)}.lw-art-symbols{display:grid;grid-template-columns:repeat(auto-fit,minmax(58px,1fr));gap:4px}.lw-art-symbols>button{height:48px;display:flex;min-width:0;align-items:center;justify-content:center;flex-direction:column;gap:2px;padding:3px;border:1px solid transparent;border-radius:8px;color:var(--text-muted,#999);background:transparent;cursor:pointer}.lw-art-symbols>button:hover{color:var(--text,#fff);background:color-mix(in srgb,var(--text,#fff) 6%,transparent);transform:translateY(-1px)}.lw-art-symbols>button.is-active{border-color:color-mix(in srgb,var(--draw-accent) 52%,var(--draw-border));color:var(--accent-readable,var(--draw-accent));background:color-mix(in srgb,var(--draw-accent) 13%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--draw-accent) 10%,transparent)}.lw-art-symbols small{max-width:100%;overflow:hidden;font-size: 12px;text-overflow:ellipsis;white-space:nowrap}.lw-art-current-stroke>span.is-symbol{height:30px;max-height:none;display:grid;flex:1;place-items:center;border-radius:6px;color:var(--art-ink);background:transparent}
 @media(max-width:640px){.lw-art-symbol-heading{align-items:stretch;flex-direction:column;gap:5px}.lw-art-symbol-categories{overflow-x:auto}.lw-art-symbol-categories button{flex:1}.lw-art-symbols{grid-template-columns:repeat(4,minmax(0,1fr))}}
 .lw-art-studio-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:0 0 9px;padding:4px;border:1px solid var(--draw-border);border-radius:12px;background:color-mix(in srgb,var(--background) 54%,transparent)}.lw-art-studio-tabs>button{min-width:0;height:42px;display:flex;align-items:center;gap:8px;padding:0 10px;border:1px solid transparent;border-radius:9px;color:var(--text-muted,#999);background:transparent;cursor:pointer;text-align:left}.lw-art-studio-tabs>button:hover{color:var(--text,#fff);background:color-mix(in srgb,var(--text,#fff) 5%,transparent)}.lw-art-studio-tabs>button.is-active{border-color:color-mix(in srgb,var(--draw-accent) 42%,var(--draw-border));color:var(--text,#fff);background:linear-gradient(135deg,color-mix(in srgb,var(--draw-accent) 17%,transparent),color-mix(in srgb,var(--background-secondary) 78%,transparent));box-shadow:0 5px 16px color-mix(in srgb,var(--draw-accent) 8%,transparent),inset 0 1px rgba(255,255,255,.04)}.lw-art-studio-tabs>button>svg{flex:0 0 auto;color:var(--accent-readable,var(--draw-accent))}.lw-art-studio-tabs>button>span{display:flex;min-width:0;flex-direction:column}.lw-art-studio-tabs strong{font-size: 12px}.lw-art-studio-tabs small{overflow:hidden;color:var(--text-muted,#999);font-size: 12px;text-overflow:ellipsis;white-space:nowrap}.lw-art-studio-body{grid-template-columns:minmax(0,1fr) minmax(190px,220px);align-items:stretch}.lw-art-studio-body>.lw-art-brush-section,.lw-art-studio-body>.lw-art-color-section,.lw-art-studio-body>.lw-art-symbol-section{grid-column:1;grid-row:1}.lw-art-studio-body>.lw-art-control-section{grid-column:2;grid-row:1}.lw-art-studio-body>.lw-art-symbol-section{grid-column:1}.lw-art-symbols{grid-template-columns:repeat(auto-fit,minmax(56px,1fr))}.lw-art-studio-body>section[role="tabpanel"]{animation:lw-art-tab-in .16s ease-out}@keyframes lw-art-tab-in{from{opacity:0;transform:translateY(3px)}}
 .lw-art-studio-body>.lw-art-control-section{display:flex;flex-direction:column}
@@ -12587,6 +12800,7 @@ const drawingBoardStyles = `
 @media(prefers-reduced-motion:reduce){.lw-drawing-board *{scroll-behavior:auto!important;transition:none!important;animation-duration:.001ms!important}}
 .lw-selection-loop{position:absolute;inset:0;z-index:4;width:100%;height:100%;overflow:visible;pointer-events:none}
 .lw-selection-loop polygon{fill:rgba(42,111,151,.12);stroke:#2a6f97;stroke-width:1.5px;vector-effect:non-scaling-stroke;stroke-dasharray:5 4}
+.lw-midpoint-line{position:absolute;inset:0;z-index:4;width:100%;height:100%;overflow:visible;pointer-events:none}.lw-midpoint-line line{stroke:var(--draw-accent);stroke-width:1px;vector-effect:non-scaling-stroke;stroke-dasharray:4 3}.lw-midpoint-dot{position:absolute;z-index:5;width:9px;height:9px;margin:-4.5px 0 0 -4.5px;border:2px solid var(--draw-accent);border-radius:50%;background:var(--background);pointer-events:none}.lw-midpoint-dot.is-middle{width:7px;height:7px;margin:-3.5px 0 0 -3.5px;border:0;background:var(--draw-accent)}
 .lw-margin-transcript{position:absolute;top:12px;right:12px;z-index:7;width:min(220px,40%);max-height:46%;overflow:auto;padding:8px 10px;border:1px solid var(--border);border-radius:12px;background:color-mix(in srgb,var(--panel) 92%,transparent);font-size:12px}
 .lw-margin-transcript ol{margin:6px 0 0;padding-left:16px}
 .lw-margin-transcript button{border:0;background:transparent;color:inherit;cursor:pointer;padding:0}

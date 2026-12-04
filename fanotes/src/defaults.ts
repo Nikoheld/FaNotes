@@ -1,6 +1,11 @@
 import type { AppSettings } from './types'
 import { defaultPenOnlyForPlatform } from './lib/inkPointerPolicy'
 import { DEFAULT_TABLET_BUTTON_ACTIONS } from './lib/tabletButtons'
+import { DEFAULT_PEN_COLOR, migratePenColor } from './lib/inkPalette'
+
+/** Saved settings keep their shape; only an old default pen colour moves to its saturated replacement. */
+export const migrateSavedSettings = <T extends { penColor?: string } | null | undefined>(saved: T): T =>
+  saved && typeof saved.penColor === 'string' ? { ...saved, penColor: migratePenColor(saved.penColor) } : saved
 
 /** Factory defaults for a desktop/web platform. Pass `window.fanotes.platform`. */
 export const defaultSettingsForPlatform = (platform: string | undefined): AppSettings => ({
@@ -59,7 +64,7 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   dateFormat: 'YYYY-MM-DD',
   paperStyle: 'dots',
   paperSquareMm: 0,
-  penColor: '#202333',
+  penColor: DEFAULT_PEN_COLOR,
   penWidth: 3.5,
   pressureEnabled: true,
   penOnly: defaultPenOnlyForPlatform(platform),

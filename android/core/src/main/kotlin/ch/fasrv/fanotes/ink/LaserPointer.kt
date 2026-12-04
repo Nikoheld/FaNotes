@@ -6,8 +6,8 @@ import kotlin.math.hypot
  * Screen-space laser pointer trail, ported from `fanotes/src/lib/laserPointer.ts`.
  * Samples are view pixels and milliseconds. Nothing here is ink and nothing is stored in the note.
  */
-const val LASER_TRAIL_MS = 380L
-const val LASER_MAX_SAMPLES = 48
+const val LASER_TRAIL_MS = 1200L
+const val LASER_MAX_SAMPLES = 180
 /** Head moves shorter than this (px) only refresh its time, like the desktop's 2 CSS px. */
 const val LASER_MIN_STEP_PX = 2f
 

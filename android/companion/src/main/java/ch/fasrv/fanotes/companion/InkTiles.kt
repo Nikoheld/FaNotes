@@ -39,6 +39,21 @@ class InkStrokePainter {
         if (count == 0) return
         paint.color = color(stroke.color)
         paint.alpha = (inkStrokeAlpha(stroke) * 255).toInt().coerceIn(0, 255)
+        if (stroke.brush == ch.fasrv.fanotes.ink.FILL_BRUSH) {
+            // A fill: one closed even-odd path, no outline (holes are rings of the stored outline).
+            if (count < 3) return
+            path.rewind()
+            path.fillType = android.graphics.Path.FillType.EVEN_ODD
+            path.moveTo((stroke.x(0) * sourceWidth).toFloat(), (stroke.y(0) * sourceHeight).toFloat())
+            for (i in 1 until count) path.lineTo((stroke.x(i) * sourceWidth).toFloat(), (stroke.y(i) * sourceHeight).toFloat())
+            path.close()
+            paint.style = Paint.Style.FILL
+            canvas.drawPath(path, paint)
+            paint.style = Paint.Style.STROKE
+            path.rewind()
+            path.fillType = android.graphics.Path.FillType.WINDING
+            return
+        }
         if (isHighlighterStroke(stroke) && count > 1) {
             // One translucent path of constant width with flat ends, so its own overlaps never darken (desktop paint).
             path.rewind()

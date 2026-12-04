@@ -548,7 +548,7 @@ private fun findVaultNode(nodes: List<VaultNode>, path: String): VaultNode? {
     return null
 }
 
-private val PenColors = listOf("#202333", "#2457D6", "#D23B4A", "#1F8A4C", "#E2A21B", "#7A4DD6")
+private val PenColors = listOf("#000000", "#1A56F0", "#E81123", "#10A33A", "#FFB900", "#8A2BE2")
 private val Papers = ch.fasrv.fanotes.desk.PAPER_STYLES.map { it.id to it.label }
 private val Brushes = listOf(
     "fineliner" to "Fineliner",
@@ -1542,6 +1542,7 @@ fun FaNotesScreen(
         }
     }
     if (aiOpen) AiScreen(model)
+    AiActionsSheet(model)
     if (settingsOpen) SettingsScreen(model, { requestSync() }, onOpenVault, { model.usePrivateVault() })
     if (bugReportOpen) BugReportDialog(model)
     ShareDialogHost(model)
@@ -3635,6 +3636,10 @@ private fun EditorMoreMenu(
         }
         MoreAction("GlyphenWerk öffnen") { model.performDesktopCommand("glyphenwerk") }
     }
+    // Rarely needed, so it lives here and not in the pen bar.
+    if (noteKind != NoteKind.PDF) MoreGroup("Werkzeuge") {
+        MoreAction("Mittelpunkt") { model.runPageTool("midpoint") }
+    }
     if (DESKTOP_ONLY_TOOLS) MoreGroup("Importieren") {
         MoreAction("Microsoft OneNote importieren") { model.performDesktopCommand("onenote-import") }
         MoreAction("Add-on-Store") { model.performDesktopCommand("addon-store") }
@@ -3837,6 +3842,8 @@ private fun PageSurface(
             page.ink.onEdgeHistory = { model.navigateHistory(it) }
             page.onUnfoldHeading = { model.unfoldHeading(it) }
             page.onToggleHeading = { model.toggleHeadingAtVisibleLine(it) }
+            page.onAiSelection = { whole, from, to -> model.aiActions.open(whole, from, to) }
+            model.aiEditor = AiEditorBridge(page::editorState, page::applyAiText, page::undoEditor)
             page.onEditorFold = { command, offset -> model.foldEditorCommand(command, offset) }
             page.onSearchCommand = { command, selected, offset ->
                 when (command) {
@@ -3847,6 +3854,7 @@ private fun PageSurface(
                 }
             }
             page.onDeskShortcut = onDeskShortcut
+            model.pageToolAction = { action -> page.handleToolbarAction(action) }
             page.onToolbarAction = { action ->
                 if (!page.handleToolbarAction(action)) {
                     when (action) {

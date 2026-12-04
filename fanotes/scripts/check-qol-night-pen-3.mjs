@@ -46,7 +46,7 @@ try {
     assert.ok(body.includes('selectedStrokeIndexesRef.current = []') && body.includes('setSelectionRect(null)'), `${name} must clear the lasso selection`)
   }
   for (const fn of ['activateDrawing', 'activateEraser', 'activateLaser']) {
-    const start = board.indexOf(`const ${fn} = () => {`)
+    const start = board.indexOf(`const ${fn} = (`)
     assert.ok(board.slice(start, start + 500).includes('setSelectionRect(null)'), `${fn} closes the lasso selection`)
   }
   const eraser = board.slice(board.indexOf('const activateEraser = () => {'), board.indexOf('const activateEraser = () => {') + 500)

@@ -119,8 +119,8 @@ val QUICK_MENU_TOOLS = listOf(
     QuickMenuTool("laser", "Laserpointer", "crosshair"),
 )
 
-/** Drawing colours of the desktop quick menu ring (Textmarker yellow first). */
-val QUICK_ART_COLORS = listOf("#f2b735", "#77ad3a", "#21a8c7", "#e5489a", "#f06c32", "#6548dc", "#d83b52", "#17191f")
+/** Drawing colours of the desktop quick menu ring (Textmarker yellow first, OneNote-like intense). */
+val QUICK_ART_COLORS = listOf("#ffd000", "#10a33a", "#00a8e8", "#e3008c", "#ff8c00", "#5b2fd6", "#e81123", "#000000")
 
 /** Most swatches the outer ring holds before they crowd. */
 const val QUICK_MENU_MAX_COLORS = 10

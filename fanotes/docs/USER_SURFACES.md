@@ -232,7 +232,7 @@ Command-palette action ids walked from `src/App.tsx`: `new-note`, `import-pdf-no
 | Palette ids (zoom reset) | `src/App.tsx` | `id: 'ui-zoom-reset'` |
 | Place Verlinkung palette | `src/App.tsx` | `id: 'note-link'` |
 | Subject book palette | `src/App.tsx` | `id: 'subject-book'` |
-| Editor more menu | `src/App.tsx` | `editor-menu-label">Datei` |
+| Editor more menu | `src/App.tsx` | `file: 'Datei'` |
 
 ## Sync
 

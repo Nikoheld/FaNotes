@@ -182,7 +182,7 @@ They now settle by path (`src/lib/sync/metaMerge.ts`, Kotlin twin `android/core/
 
 | Files | Policy on a clash |
 |---|---|
-| `folder-colors.json`, `file-colors.json`, `subject-books.json`, `recognition-model.json`, `onenote/imports.json`, `stats/*.json`, `schulnetz/**` user data (desk, colours, hidden lessons, planned absences, grade book, hypothetical) and every other `.fanotes/**/*.json` not listed below | **merge**: per key three-way with the common version; without one, a union (a value only one side has is kept) |
+| `folder-colors.json`, `file-colors.json`, `subject-books.json`, `recognition-model.json`, `toolbar.json` (toolbar profiles and folder assignments, only differences from the defaults; src/lib/toolbar/profiles.ts), `onenote/imports.json`, `stats/*.json`, `schulnetz/**` user data (desk, colours, hidden lessons, planned absences, grade book, hypothetical) and every other `.fanotes/**/*.json` not listed below | **merge**: per key three-way with the common version; without one, a union (a value only one side has is kept) |
 | `assets/*.json` (ink mirrors of a note), `worksheets/*.json` | **three-way**: merged only with the common version; without it the conflict copy as before |
 | `page-text/*.json`, `pdf-ocr/*.json`, `schulnetz/(connections/<slot>/)?{snapshot,lease,link}.json`, `assets/*.png` | **whole**: derived or polled; the newer file wins whole, no copy |
 | `history/`, `trash/`, `tree-cache/`, `onboarding.json` (not synced), conflict copies, other files | unchanged |

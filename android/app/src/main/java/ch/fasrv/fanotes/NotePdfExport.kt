@@ -400,6 +400,10 @@ private fun drawStroke(canvas: Canvas, stroke: InkStroke, sourceWidth: Double, s
         drawArtSymbol(canvas, paint, stroke, scale, sourceWidth, sourceHeight)
         return
     }
+    if (stroke.brush == ch.fasrv.fanotes.ink.FILL_BRUSH) {
+        drawFillStroke(canvas, paint, stroke, sourceWidth, sourceHeight, scale, parsePdfColor(stroke.color))
+        return
+    }
     if (stroke.brush == "spray") {
         drawSpray(canvas, paint, stroke, scale, sourceWidth, sourceHeight)
         return
