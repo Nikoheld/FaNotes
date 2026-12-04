@@ -534,6 +534,20 @@
       "canonicalLocal": "{\"profiles\":{\"p1\":{\"name\":\"A\",\"surfaces\":{\"format\":{\"hidden\":[\"future-item\",\"bold\"]}}},\"pa\":{\"name\":\"Mathe\"}},\"version\":1}"
     },
     {
+      "name": "toolbar: one device turns the automatic subject profiles off, the other edits a built-in subject profile (override) and keeps a future field",
+      "base": "{\n  \"version\": 1\n}\n",
+      "local": "{\n  \"version\": 1,\n  \"autoSubjects\": false\n}\n",
+      "remote": "{\n  \"version\": 1,\n  \"futureFlag\": {\n    \"a\": 1\n  },\n  \"profiles\": {\n    \"builtin:math\": {\n      \"name\": \"Mathematik\",\n      \"updatedAt\": \"2026-12-03T10:00:00.000Z\",\n      \"surfaces\": {\n        \"ink\": {\n          \"more\": [\n            \"ruler\"\n          ]\n        }\n      }\n    }\n  },\n  \"folders\": {\n    \"Mathe\": {\n      \"profile\": \"builtin:math\",\n      \"updatedAt\": \"2026-12-03T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "tie": {
+        "localMtimeMs": 2000,
+        "remoteMtimeMs": 1000,
+        "localDevice": "a",
+        "remoteDevice": "b"
+      },
+      "expected": "{\n  \"version\": 1,\n  \"autoSubjects\": false,\n  \"futureFlag\": {\n    \"a\": 1\n  },\n  \"profiles\": {\n    \"builtin:math\": {\n      \"name\": \"Mathematik\",\n      \"updatedAt\": \"2026-12-03T10:00:00.000Z\",\n      \"surfaces\": {\n        \"ink\": {\n          \"more\": [\n            \"ruler\"\n          ]\n        }\n      }\n    }\n  },\n  \"folders\": {\n    \"Mathe\": {\n      \"profile\": \"builtin:math\",\n      \"updatedAt\": \"2026-12-03T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "canonicalLocal": "{\"autoSubjects\":false,\"version\":1}"
+    },
+    {
       "name": "toolbar: no base (first sync of the second desktop): union of profiles and folders",
       "base": null,
       "local": "{\n  \"version\": 1,\n  \"default\": {\n    \"surfaces\": {\n      \"pdf\": {\n        \"hidden\": [\n          \"rotate\"\n        ]\n      }\n    }\n  },\n  \"folders\": {\n    \"Mathe\": {\n      \"profile\": \"p1\"\n    }\n  }\n}\n",

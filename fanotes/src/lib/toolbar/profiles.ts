@@ -7,6 +7,7 @@
 // the lists, and are ignored when a layout is resolved.
 //
 //   { "version": 1,
+//     "autoSubjects": false,   (only when the user turned the automatic subject profiles off)
 //     "default":  { "updatedAt": "…", "surfaces": { "format": { "order": [...], "hidden": [...], "more": [...], "bar": [...] } } },
 //     "profiles": { "<id>": { "name": "Mathe", "updatedAt": "…", "surfaces": { … } } },
 //     "folders":  { "Mathe/Algebra": { "profile": "<id>", "updatedAt": "…" } } }
@@ -14,16 +15,24 @@
 // A surface diff: `order` is the user's full order of the surface (items missing from it sit after their default
 // predecessor), `hidden` ids are removed from the toolbar, `more` ids sit in the overflow menu although their default
 // is the bar, `bar` ids sit on the bar although their default is the menu.
+//
+// Built-in subject profiles (lib/toolbar/subjects.ts) live in code under ids `builtin:<key>`. A top-level folder named
+// like a subject ("Mathe") uses its built-in profile unless a folder on its way up has an assignment (explicit beats
+// automatic beats default). Editing a built-in stores an override as `profiles["builtin:<key>"]`.
+import { BUILTIN_PROFILE_PREFIX, builtinProfile, builtinProfileInfo, isBuiltinProfileId, subjectProfileIdForFolder } from './subjects'
 import { TOOLBAR_SURFACES, toolbarItemAllowed, toolbarSurface, type ToolbarItemDef, type ToolbarPlace, type ToolbarPlacement, type ToolbarSurfaceId } from './registry'
 
 export type SurfaceDiff = { order?: string[]; hidden?: string[]; more?: string[]; bar?: string[] }
-export type ToolbarProfile = { name?: string; updatedAt?: string; surfaces?: Partial<Record<string, SurfaceDiff>> }
+export type ToolbarProfile = { name?: string; updatedAt?: string; surfaces?: Partial<Record<string, SurfaceDiff>>; [unknown: string]: unknown }
 export type FolderAssignment = { profile: string; updatedAt?: string }
 export type ToolbarDoc = {
   version: 1
+  /** `false` turns the automatic subject profiles off; absent means on. */
+  autoSubjects?: boolean
   default?: ToolbarProfile
   profiles?: Record<string, ToolbarProfile>
   folders?: Record<string, FolderAssignment>
+  [unknown: string]: unknown
 }
 
 /** The id that names the default profile (also usable as a folder assignment that breaks out of an inherited one). */
@@ -52,6 +61,8 @@ const cleanDiff = (value: unknown): SurfaceDiff | undefined => {
 const cleanProfile = (value: unknown): ToolbarProfile | undefined => {
   if (!isRecord(value)) return undefined
   const profile: ToolbarProfile = {}
+  // Fields a newer version added stay as they are.
+  for (const [key, extra] of Object.entries(value)) if (key !== 'name' && key !== 'updatedAt' && key !== 'surfaces') profile[key] = extra
   if (typeof value.name === 'string') profile.name = value.name.slice(0, 80)
   if (typeof value.updatedAt === 'string') profile.updatedAt = value.updatedAt
   if (isRecord(value.surfaces)) {
@@ -70,6 +81,8 @@ const cleanProfile = (value: unknown): ToolbarProfile | undefined => {
 export const normalizeToolbarDoc = (raw: unknown): ToolbarDoc => {
   const doc: ToolbarDoc = { version: 1 }
   if (!isRecord(raw)) return doc
+  for (const [key, extra] of Object.entries(raw)) if (!['version', 'autoSubjects', 'default', 'profiles', 'folders'].includes(key)) doc[key] = extra
+  if (raw.autoSubjects === false) doc.autoSubjects = false
   const standard = cleanProfile(raw.default)
   if (standard) doc.default = standard
   if (isRecord(raw.profiles)) {
@@ -99,31 +112,54 @@ const parentOf = (path: string) => {
 export const normalizeVaultPath = (path: string) => path.replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')
 
 export type ActiveProfile = {
-  /** `default` or the id of a profile. */
+  /** `default` or the id of a profile (`builtin:<key>` for a built-in subject profile). */
   id: string
   name: string | null
-  /** The folder whose assignment applies; null when the default applies. */
+  /** The folder whose assignment applies (for `auto`: the top-level subject folder); null when the default applies. */
   folder: string | null
   profile: ToolbarProfile | undefined
+  /** Why it applies: the user assigned it (`explicit`, maybe on an ancestor), a subject name matched (`auto`), or neither. */
+  source: 'explicit' | 'auto' | 'default'
 }
 
+/** A profile by id: the user's own or the user's override of a built-in, else the built-in itself. */
+export const resolveProfile = (doc: ToolbarDoc, id: string): ToolbarProfile | undefined => (
+  id === DEFAULT_PROFILE_ID ? doc.default : doc.profiles?.[id] ?? (isBuiltinProfileId(id) ? builtinProfile(id) : undefined)
+)
+
+/** Display name of a profile id (German; the UI translates the built-in names through the catalog). */
+export const profileDisplayName = (doc: ToolbarDoc, id: string): string => (
+  id === DEFAULT_PROFILE_ID ? 'Standard' : builtinProfileInfo(id)?.name ?? doc.profiles?.[id]?.name ?? 'Standard'
+)
+
+export const autoSubjectsEnabled = (doc: ToolbarDoc) => doc.autoSubjects !== false
+
 /**
- * The profile of a note (or folder) path: the assignment of the nearest ancestor folder wins. The note's own folder
- * counts (a folder given as `path` too). An assignment that points to a deleted profile is skipped.
+ * The profile of a note (or folder) path. Precedence: the assignment of the nearest ancestor folder (the note's own
+ * folder counts; a folder given as `path` too) beats the built-in profile of the top-level subject folder (when the
+ * name matches and the automatic profiles are on), which beats the default. An assignment that points to a deleted
+ * profile is skipped. `auto: false` skips the subject step (the web build has no stored profiles).
  */
-export const profileForPath = (doc: ToolbarDoc, path: string | null | undefined, { includeSelf = false } = {}): ActiveProfile => {
+export const profileForPath = (doc: ToolbarDoc, path: string | null | undefined, { includeSelf = false, auto = true } = {}): ActiveProfile => {
   const folders = doc.folders ?? {}
-  let folder = path ? (includeSelf ? normalizeVaultPath(path) : parentOf(normalizeVaultPath(path))) : ''
+  const start = path ? (includeSelf ? normalizeVaultPath(path) : parentOf(normalizeVaultPath(path))) : ''
+  let folder = start
   while (folder) {
     const assignment = folders[folder]
     if (assignment) {
-      if (assignment.profile === DEFAULT_PROFILE_ID) return { id: DEFAULT_PROFILE_ID, name: null, folder, profile: doc.default }
-      const profile = doc.profiles?.[assignment.profile]
-      if (profile) return { id: assignment.profile, name: profile.name ?? '', folder, profile }
+      if (assignment.profile === DEFAULT_PROFILE_ID) return { id: DEFAULT_PROFILE_ID, name: null, folder, profile: doc.default, source: 'explicit' }
+      const profile = resolveProfile(doc, assignment.profile)
+      if (profile) return { id: assignment.profile, name: profile.name ?? '', folder, profile, source: 'explicit' }
     }
     folder = parentOf(folder)
   }
-  return { id: DEFAULT_PROFILE_ID, name: null, folder: null, profile: doc.default }
+  if (auto && start && autoSubjectsEnabled(doc)) {
+    const top = start.split('/')[0]
+    const id = subjectProfileIdForFolder(top)
+    const profile = id ? resolveProfile(doc, id) : undefined
+    if (id && profile) return { id, name: builtinProfileInfo(id)?.name ?? profile.name ?? '', folder: top, profile, source: 'auto' }
+  }
+  return { id: DEFAULT_PROFILE_ID, name: null, folder: null, profile: doc.default, source: 'default' }
 }
 
 export type ResolvedSurface = {
@@ -253,7 +289,7 @@ export const nudgeLayoutItem = (state: LayoutState, id: string, direction: -1 | 
 
 const nowIso = (now?: Date) => (now ?? new Date()).toISOString()
 
-const profileOf = (doc: ToolbarDoc, id: string): ToolbarProfile | undefined => (id === DEFAULT_PROFILE_ID ? doc.default : doc.profiles?.[id])
+const profileOf = resolveProfile
 
 const withProfile = (doc: ToolbarDoc, id: string, profile: ToolbarProfile): ToolbarDoc => (
   id === DEFAULT_PROFILE_ID ? { ...doc, default: profile } : { ...doc, profiles: { ...doc.profiles, [id]: profile } }
@@ -271,6 +307,17 @@ export const setProfileSurface = (doc: ToolbarDoc, profileId: string, surface: T
 
 /** Back to the registry defaults: one surface, or all of them. */
 export const resetProfile = (doc: ToolbarDoc, profileId: string, surface?: ToolbarSurfaceId, now?: Date): ToolbarDoc => {
+  if (isBuiltinProfileId(profileId)) {
+    // A built-in goes back to what ships: the override loses the surface (or goes away).
+    const override = doc.profiles?.[profileId]
+    const shipped = builtinProfile(profileId)
+    if (!override || !shipped) return doc
+    if (!surface) return deleteProfile(doc, profileId)
+    const surfaces = { ...override.surfaces }
+    if (shipped.surfaces?.[surface]) surfaces[surface] = JSON.parse(JSON.stringify(shipped.surfaces[surface]))
+    else delete surfaces[surface]
+    return withProfile(doc, profileId, { ...override, surfaces, updatedAt: nowIso(now) })
+  }
   const profile = profileOf(doc, profileId) ?? {}
   const surfaces = surface ? { ...profile.surfaces } : {}
   if (surface) delete surfaces[surface]
@@ -303,6 +350,11 @@ export const deleteProfile = (doc: ToolbarDoc, id: string): ToolbarDoc => {
   if (!doc.profiles?.[id]) return doc
   const profiles = { ...doc.profiles }
   delete profiles[id]
+  // Dropping the override of a built-in restores it; its folders keep using it.
+  if (isBuiltinProfileId(id)) {
+    const { profiles: _dropped, ...rest } = doc
+    return Object.keys(profiles).length ? { ...doc, profiles } : (rest as ToolbarDoc)
+  }
   const folders = Object.fromEntries(Object.entries(doc.folders ?? {}).filter(([, assignment]) => assignment.profile !== id))
   return { ...doc, profiles, folders }
 }
@@ -357,7 +409,17 @@ export const foldersOfProfile = (doc: ToolbarDoc, id: string): string[] => (
   Object.entries(doc.folders ?? {}).filter(([, assignment]) => assignment.profile === id).map(([folder]) => folder).sort()
 )
 
-export const toolbarDocIsEmpty = (doc: ToolbarDoc) => !doc.default?.surfaces && !Object.keys(doc.profiles ?? {}).length && !Object.keys(doc.folders ?? {}).length
+/** Turns the automatic subject profiles on or off (on is the default and stores nothing). */
+export const setAutoSubjects = (doc: ToolbarDoc, on: boolean): ToolbarDoc => {
+  if (autoSubjectsEnabled(doc) === on) return doc
+  const next = { ...doc }
+  if (on) delete next.autoSubjects
+  else next.autoSubjects = false
+  return next
+}
+
+export const toolbarDocIsEmpty = (doc: ToolbarDoc) => doc.autoSubjects !== false && !doc.default?.surfaces && !Object.keys(doc.profiles ?? {}).length && !Object.keys(doc.folders ?? {}).length
 
 export const SURFACE_IDS: ToolbarSurfaceId[] = TOOLBAR_SURFACES.map((surface) => surface.id)
 export type { ToolbarPlace }
+export { BUILTIN_PROFILE_PREFIX, isBuiltinProfileId }
