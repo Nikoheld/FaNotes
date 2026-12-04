@@ -21,7 +21,7 @@ import ch.fasrv.fanotes.sync.FanoteRolloutStatus
  */
 @Composable
 internal fun FanoteFormatCard(model: FaNotesViewModel, settings: Map<String, String>, modifier: Modifier = Modifier) {
-    val on = settings["fanote-format"] == "on"
+    val on = settings["fanote-format"] != "off"
     val status by model.fanoteRolloutStatus.collectAsState()
     SettingCard("Notizformat", Icons.Filled.Description, modifier) {
         SettingRow(

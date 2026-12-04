@@ -180,8 +180,8 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     fun fanoteGenerator() = ch.fasrv.fanotes.fanote.FanoteGenerator("Kanti+", BuildConfig.VERSION_NAME, "android")
 
-    /** The `.fanote` flag (Einstellungen → Notizen), default off: archives are read-only and nothing is converted. */
-    fun fanoteEnabled(): Boolean = prefs.getBoolean(FANOTE_FORMAT_PREF, false)
+    /** The `.fanote` flag (Einstellungen → Notizen), default on since beta.5; the toggle turns it off: archives are read-only and nothing is converted. */
+    fun fanoteEnabled(): Boolean = prefs.getBoolean(FANOTE_FORMAT_PREF, true)
 
     fun setFanoteEnabled(on: Boolean) {
         val edit = prefs.edit().putBoolean(FANOTE_FORMAT_PREF, on)

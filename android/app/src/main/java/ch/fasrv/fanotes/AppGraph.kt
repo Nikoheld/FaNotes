@@ -316,10 +316,10 @@ class AppGraph(context: Context) {
     }
 
     /**
-     * The `.fanote` feature flag (Einstellungen → Konto & Sync). Off: `.fanote` notes open read-only and nothing is
+     * The `.fanote` feature flag (Einstellungen → Konto & Sync), on by default since beta.5; only an explicit "off" disables it. Off: `.fanote` notes open read-only and nothing is
      * converted or written as an archive. Reading is always on.
      */
-    fun fanoteEnabled(): Boolean = readDesk()["fanote-format"] == "on"
+    fun fanoteEnabled(): Boolean = readDesk()["fanote-format"] != "off"
 
     /**
      * `.fanote` notes can be edited: the flag is on, or the sync account already uses `.fanote` (another device
