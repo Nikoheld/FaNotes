@@ -3,6 +3,7 @@ let preference = 'system'
 try { preference = localStorage.getItem('fanotes.uiLanguage') || 'system' } catch {}
 const SHIPPED = ['de', 'en', 'fr', 'it']
 const systemLanguage = (() => {
+  if (languages.some((language) => /^de(?:[-_]|$)/iu.test(language || ''))) return 'de'
   for (const language of languages) {
     const match = /^(de|en|fr|it)(?:[-_]|$)/iu.exec(language || '')
     if (match) return match[1].toLowerCase()

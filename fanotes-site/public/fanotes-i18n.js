@@ -5,6 +5,7 @@
   const languages = navigator.languages?.length ? navigator.languages : [navigator.language]
   // First browser language that the site ships (de, fr, it; en is the fallback and the English catalog).
   const language = (() => {
+    if (languages.some((value) => /^de(?:-|_|$)/iu.test(value || ''))) return 'de'
     for (const value of languages) {
       const match = /^(de|en|fr|it)(?:-|_|$)/iu.exec(value || '')
       if (match) return match[1].toLowerCase()

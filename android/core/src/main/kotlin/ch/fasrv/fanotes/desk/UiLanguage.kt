@@ -10,6 +10,7 @@ import ch.fasrv.fanotes.json.parseJson
  * exact German source.
  */
 
+private val GERMAN_TAG = Regex("^de(?:[-_]|$)", RegexOption.IGNORE_CASE)
 private val SHIPPED_TAG = Regex("^(de|en|fr|it)(?:[-_]|$)", RegexOption.IGNORE_CASE)
 
 /** The languages the UI is translated into (German is the source). */
@@ -18,6 +19,8 @@ val UI_LANGUAGES = listOf("de", "en", "fr", "it")
 fun resolveUiLanguage(preference: String?, deviceLanguages: List<String>): String {
     val chosen = preference?.trim()?.lowercase()
     if (chosen != null && chosen in UI_LANGUAGES) return chosen
+    // German anywhere in the list wins (as it always did); otherwise the first shipped language, else English.
+    if (deviceLanguages.any { GERMAN_TAG.containsMatchIn(it.trim()) }) return "de"
     for (tag in deviceLanguages) {
         val match = SHIPPED_TAG.find(tag.trim()) ?: continue
         return match.groupValues[1].lowercase()

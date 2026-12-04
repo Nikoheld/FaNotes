@@ -373,7 +373,7 @@ assert.equal(reminders.formatMoreReminders(0, 'en'), '')
 assert.equal(reminders.formatMoreReminders(1, 'de'), 'Noch 1 Termin.')
 assert.equal(reminders.formatMoreReminders(2, 'en'), '2 more events.')
 const calendarView = readFileSync(join(root, 'src/components/CalendarView.tsx'), 'utf8')
-assert.match(calendarView, /formatReminder\(reminders\[0\], getUiLanguage\(\)\)/)
+assert.match(calendarView, /formatReminder\(reminders\[0\], getUiSourceLanguage\(\)\)/)
 assert.match(calendarView, /\{copy\.close\}/)
 assert.doesNotMatch(calendarView, /beginnt/)
 

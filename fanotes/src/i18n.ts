@@ -68,7 +68,8 @@ function readStoredPreference(): UiLanguagePreference {
 
 function systemLanguage(): UiLanguage {
   const languages = navigator.languages?.length ? navigator.languages : [navigator.language]
-  // The first language of the OS list that FaNotes ships wins; anything else falls back to English.
+  // German anywhere in the list wins (as it always did); otherwise the first shipped language of the list, else English.
+  if (languages.some((language) => /^de(?:[-_]|$)/iu.test(language || ''))) return 'de'
   for (const language of languages) {
     const match = LANGUAGE_PATTERN.exec(language || '')
     if (match) return match[1].toLowerCase() as UiLanguage
