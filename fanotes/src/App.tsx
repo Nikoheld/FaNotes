@@ -95,6 +95,7 @@ import type { InsertPdfChoice } from './components/InsertPdfDialog'
 import { ENCRYPTED_INSERT_MESSAGE, formatPageRange, isAllPages, isPdfFileLike, placeWorksheetMarker, sha256Hex } from './lib/pdfInsertCore'
 import { activeAiConnection, hasConnectedAiProvider } from './lib/aiProviderConnection'
 import { setAiAskAvailable } from './lib/aiAskInk'
+import { aiAskNoteText } from './lib/aiAskContext'
 import { AiSelectionAsk } from './components/AiSelectionAsk'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { watchDevicePixelRatio } from './lib/devicePixelRatio'
@@ -989,6 +990,17 @@ export default function App({ startupBootstrap }: AppProps) {
   const [lmStudioOpen, setLmStudioOpen] = useState(false)
   // "Mit AI beantworten" on selections: only when a provider and model are connected.
   const aiAskConnected = activeAiConnection(settings) !== null
+  /** "Answer with AI" context: the whole open note (text and text boxes) or the PDF's text. */
+  const aiAskDocumentContext = useCallback(async (source: 'pdf' | 'note' | 'ink'): Promise<string> => {
+    const tab = tabsRef.current.find((candidate) => candidate.path === activePathRef.current)
+    if (!tab) return ''
+    if (source === 'pdf' && (tab.kind === 'pdf' || isPdfNotePath(tab.path))) {
+      const { readPdfPageTexts } = await import('./lib/pdfPageText')
+      const { pages, truncated } = await readPdfPageTexts(tab.path)
+      return pages.map((page) => `[Seite ${page.page}]\n${page.text}`).join('\n\n') + (truncated ? '\n[…]' : '')
+    }
+    return aiAskNoteText(tab.content, noteTextFieldsRef.current.map((field) => field.text))
+  }, [])
   useEffect(() => { setAiAskAvailable(aiAskConnected) }, [aiAskConnected])
   const [glyphenWerkOpen, setGlyphenWerkOpen] = useState(false)
   /** The `.story` project open in the writing mode (full screen). */
@@ -2848,6 +2860,18 @@ export default function App({ startupBootstrap }: AppProps) {
     await restoreWorkspace(data.vaultPath, initialTree)
   }, [openNote, restoreWorkspace])
 
+  /**
+   * The people of a share session, but only while the note in front of you (main pane or split) belongs to it, and
+   * only those in that note: a shared note open in a background tab, or another note of the same shared folder,
+   * shows nobody.
+   */
+  const sharePeopleIn = useCallback((session: ShareEditClient): SharePeople | null => {
+    const inFront = [activePathRef.current, splitPathRef.current].find((path) => path && session.owns(path))
+    if (!inFront) return null
+    const sharePath = session.sharePathFor(inFront)
+    return { editors: session.peopleWhoCanEdit(), present: session.peopleEditing(sharePath || undefined), self: session.name }
+  }, [])
+
   /** The same gate pushEditableShare checks first: a live share that owns this note. */
   const editableShareOwns = useCallback((path: string) => {
     const liveEdit = shareEditRef.current
@@ -2868,7 +2892,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const sent = patch.content
     void liveEdit.editNote(sharePath, patch).then(() => {
       if (shareEditRef.current !== liveEdit) return
-      setSharePeople({ editors: liveEdit.peopleWhoCanEdit(), present: liveEdit.peopleEditing(), self: liveEdit.name })
+      setSharePeople(sharePeopleIn(liveEdit))
       if (sent === undefined) return
       const tab = tabsRef.current.find((candidate) => candidate.path === path)
       if (!tab || tab.content !== sent) return
@@ -5624,11 +5648,19 @@ export default function App({ startupBootstrap }: AppProps) {
       if (cancelled) { void client.leave().catch(() => undefined); return }
       shareEditRef.current = client
       shareInkSessionRef.current = `${binding.shareId}\n${binding.vaultPath}`
-      setSharePeople({ editors: client.peopleWhoCanEdit(), present: client.peopleEditing(), self: client.name })
+      setSharePeople(sharePeopleIn(client))
       setShareSessionToken((current) => current + 1)
     })().catch(() => undefined)
     return () => { cancelled = true }
   }, [activePath, liveEnabled, publicShareState])
+
+  // Switching tabs or panes: the presence follows the note in front of you right away, not at the next poll.
+  useEffect(() => {
+    const session = shareEditRef.current
+    if (!session) return
+    const next = sharePeopleIn(session)
+    setSharePeople((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next))
+  }, [activePath, splitPath, sharePeopleIn])
 
   // No open note belongs to the share session any more: stop polling and drop the presence header.
   useEffect(() => {
@@ -5658,11 +5690,11 @@ export default function App({ startupBootstrap }: AppProps) {
       await session.pull().catch(() => undefined)
       if (stopped || shareEditRef.current !== session) return
       // Same people as a second ago: no new state, or the whole app renders once a second for nothing.
-      const nextPeople = { editors: session.peopleWhoCanEdit(), present: session.peopleEditing(), self: session.name }
-      setSharePeople((current) => (current
+      const nextPeople = sharePeopleIn(session)
+      setSharePeople((current) => (current === nextPeople || (current && nextPeople
         && current.editors.join('\n') === nextPeople.editors.join('\n')
         && current.present.join('\n') === nextPeople.present.join('\n')
-        && current.self === nextPeople.self ? current : nextPeople))
+        && current.self === nextPeople.self) ? current : nextPeople))
       const owned = tabsRef.current.filter((candidate) => session.owns(candidate.path))
       const tab = owned.find((candidate) => candidate.path === activePathRef.current)
         ?? owned.find((candidate) => candidate.path === splitPathRef.current)
@@ -8740,6 +8772,20 @@ export default function App({ startupBootstrap }: AppProps) {
               className="tabs-scroll"
               role="group"
               aria-label="Offene Notizen"
+              onKeyDown={(event) => {
+                // Left / Right (and Home / End) move between the open notes' tabs; Enter opens the focused one.
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+                const current = (event.target as HTMLElement).closest('.note-tab-main')
+                if (!current) return
+                const all = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.note-tab-main'))
+                const at = all.indexOf(current as HTMLButtonElement)
+                if (at < 0 || !all.length) return
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : (at + (event.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length
+                event.preventDefault()
+                all[next].focus()
+                all[next].scrollIntoView({ block: 'nearest', inline: 'nearest' })
+              }}
               onDragOver={(event) => {
                 if (!event.dataTransfer.types.includes(NOTE_TAB_DRAG_TYPE)) return
                 event.preventDefault()
@@ -8988,7 +9034,8 @@ export default function App({ startupBootstrap }: AppProps) {
                   )}
                 </div>
               )}
-              {activeTab && (
+              {/* The link style only matters while placing or editing a link, so it shows then and not all the time. */}
+              {activeTab && (noteLinkPlacing || selectedNoteLinkId) && (
                 <div className="note-link-styles" role="group" aria-label="Verlinkungsstil">
                   {NOTE_LINK_STYLES.map((style) => (
                     <button
@@ -9603,7 +9650,7 @@ export default function App({ startupBootstrap }: AppProps) {
       />
       {workRequestsOpen && <Suspense fallback={null}><SafeBoundary name="Fehler & Wünsche"><WorkRequestsPanel client={workRequestsClient} version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setWorkRequestsOpen(false)} onSent={() => toast('Anfrage wurde gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {bugReportOpen && <Suspense fallback={null}><SafeBoundary name="Fehlerbericht"><BugReportModal version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setBugReportOpen(false)} onSent={() => toast('Fehlerbericht wurde an fanotes.fasrv.ch gesendet.', 'success')} /></SafeBoundary></Suspense>}
-      {aiAskConnected && <AiSelectionAsk settings={settings} title={activeTab?.title ?? ''} getEditorSelectionText={() => editorRef.current?.getSelection()?.text ?? null} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} />}
+      {aiAskConnected && <AiSelectionAsk settings={settings} title={activeTab?.title ?? ''} getEditorSelectionText={() => editorRef.current?.getSelection()?.text ?? null} getDocumentContext={aiAskDocumentContext} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} />}
       {lmStudioOpen && <Suspense fallback={null}><AiPanel settings={settings} note={lmStudioNote} vaultNotes={vaultNoteReferences} pdfPath={isPdfActive && activeTab ? activeTab.path : null} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onApply={applyLmStudioResult} onApplyMarks={(found) => {
         if (!activeTab || !isPdfActive) return
         if (activeEntryMutating) { toast('Diese Notiz ist während der Dateiaktion schreibgeschützt.', 'error'); return }

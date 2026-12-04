@@ -8,9 +8,9 @@
 .insert-pdf-body label.insert-pdf-choice[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 .insert-pdf-choice small { display: block; margin-top: 2px; color: var(--text-muted); font-size: 11px; line-height: 1.4; }
 .insert-pdf-range { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 6px 9px; border: 1px solid var(--border-strong); border-radius: 8px; color: var(--text); background: var(--panel); font: inherit; }
-.insert-pdf-range[aria-invalid="true"] { border-color: #c0392b; }
+.insert-pdf-range[aria-invalid="true"] { border-color: var(--danger, var(--accent)); }
 .insert-pdf-note { min-height: 1.4em; color: var(--text-muted); font-size: 12px; }
-.insert-pdf-note.is-error { color: #c0392b; }
+.insert-pdf-note.is-error { color: var(--danger, var(--accent)); }
 .insert-pdf-progress { height: 4px; overflow: hidden; border-radius: 2px; background: var(--border); }
 .insert-pdf-progress > span { display: block; height: 100%; background: var(--accent); transition: width .15s linear; }
 .insert-pdf-dialog > footer .insert-pdf-actions { display: flex; gap: 8px; }

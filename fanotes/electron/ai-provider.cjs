@@ -3,7 +3,7 @@
 const { Buffer } = require('node:buffer')
 const { completeGrokBuild, listGrokBuildModels } = require('./grok-build.cjs')
 const { isLocalAiHostname } = require('./localAiHost.mjs')
-const { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, askUserContent, buildAskPrompt, cleanAskAnswer, validateAskRequest } = require('./aiAsk.mjs')
+const { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, askContextBudget, askUserContent, buildAskPrompt, cleanAskAnswer, validateAskRequest } = require('./aiAsk.mjs')
 
 const PROVIDERS = new Set(['lmstudio', 'ollama', 'openai', 'gemini', 'anthropic', 'grok', 'opencode'])
 const LOCAL_PROVIDERS = new Set(['lmstudio', 'ollama', 'opencode'])
@@ -311,7 +311,7 @@ const outputText = (response) => typeof response?.output_text === 'string'
 async function askAi(rawPayload) {
   if (!isObject(rawPayload)) throw new Error('Die AI-Frage ist ungültig.')
   const connection = validateConnection(rawPayload.connection, { requireModel: true })
-  const request = validateAskRequest(rawPayload)
+  const request = validateAskRequest(rawPayload, { contextChars: askContextBudget(connection.provider) })
   const prompt = buildAskPrompt(request)
   const { image } = request
   const system = ASK_SYSTEM_PROMPT
