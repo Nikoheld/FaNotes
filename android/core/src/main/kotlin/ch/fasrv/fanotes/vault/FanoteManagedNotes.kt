@@ -150,6 +150,27 @@ fun writeManagedNoteText(io: VaultIo, legacyPath: String, text: String, generato
 }
 
 /**
+ * [writeManagedNoteText] for the task and calendar screens with the working copy of the archive twin packed and
+ * closed in the same locked step: no save into that copy, no pack and no merge can come between the close and the
+ * read-modify-write of the archive (an edit there would otherwise end as a conflict copy or be overwritten).
+ */
+fun writeManagedNoteClosing(
+    workspace: FanoteWorkspace,
+    io: VaultIo,
+    legacyPath: String,
+    text: String,
+    generator: FanoteGenerator,
+    now: String,
+    writable: Boolean,
+): String {
+    val twin = fanoteTwinOf(legacyPath)
+    return workspace.locked(twin) {
+        if (io.exists(twin)) workspace.close(twin)
+        writeManagedNoteText(io, legacyPath, text, generator, now, writable)
+    }
+}
+
+/**
  * Where a path from before the conversion lives now (a link, a reminder, a remembered open note): null when [path]
  * exists or nothing took its place, else the archive named in `.fanotes/fanote-aliases.json` or the `.fanote` of the
  * same stem.

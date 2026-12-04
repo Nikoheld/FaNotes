@@ -33,6 +33,13 @@ import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 const val AUTO_INTERVAL_MS = 60_000L
+
+/** How long a "the account uses .fanote" answer is reused before archives or legacy deletes go up again. */
+const val ARCHIVE_ALLOWED_REUSE_MS = 15_000L
+
+/** How long a "the account does not use .fanote" answer is reused while archives wait (a recheck drops it). */
+const val ARCHIVE_REFUSED_REUSE_MS = 5 * 60_000L
+
 const val LOCAL_DEBOUNCE_MS = 2_500L
 /** Coming back to the app syncs at once when the last cycle is at least this old; a quick app switch does not. */
 const val RESUME_SYNC_AFTER_MS = 20_000L
@@ -537,31 +544,40 @@ class SyncEngine(
      */
     fun hasPendingUploads(): Boolean = engineState?.uploads?.isNotEmpty() == true
 
-    /** The account's `.fanote` state is asked for again at the next push (a conversion just moved it on). */
+    /** The account's `.fanote` state is asked for again at the next push (a conversion or revert just moved it on). */
     fun recheckFanoteState() {
-        archiveStateCheckedAt = 0L
+        archiveState = null
     }
 
-    /** When the account's `.fanote` state was last asked for because archives wait for it. */
+    /** The answer of the last `.fanote` state check made because archives waited, and when it was asked for. */
+    private class ArchiveStateCheck(val allowed: Boolean, val at: Long)
+
     @Volatile
-    private var archiveStateCheckedAt = 0L
+    private var archiveState: ArchiveStateCheck? = null
 
     /**
      * Archives (and deletes of the legacy files they replaced) go to the server only while the account uses `.fanote`
      * (`converting` or `converted`): a vault converted as a local one must not upload them to an account in `none`.
-     * While some wait, the state is asked for at most every 5 minutes.
+     * The cached account info (up to an hour old) is never trusted for this: another device may have reverted the
+     * account meanwhile. While some wait, the state is asked for again; a yes is reused for at most
+     * [ARCHIVE_ALLOWED_REUSE_MS], a no (only delays uploads) for [ARCHIVE_REFUSED_REUSE_MS]. A failed check allows
+     * nothing.
      */
     private suspend fun archivesAllowed(waiting: Boolean, active: SyncSession): Boolean {
-        if (state.value.info?.fanote?.usesFanote == true) return true
         if (!waiting) return false
         val now = options.now()
-        if (archiveStateCheckedAt != 0L && now - archiveStateCheckedAt < 5 * 60_000L) return false
-        archiveStateCheckedAt = now
+        archiveState?.let { last ->
+            val reuse = if (last.allowed) ARCHIVE_ALLOWED_REUSE_MS else ARCHIVE_REFUSED_REUSE_MS
+            if (now >= last.at && now - last.at < reuse) return last.allowed
+        }
+        archiveState = null
         try {
             val info = api.account(active)
             adoptServerFileLimit(info.maxFileBytes)
             publish(state.value.copy(info = info))
-            return info.fanote?.usesFanote == true
+            val allowed = info.fanote?.usesFanote == true
+            archiveState = ArchiveStateCheck(allowed, now)
+            return allowed
         } catch (error: SyncApiError) {
             if (error.unauthorized || error.upgradeRequired) throw error
         } catch (error: kotlinx.coroutines.CancellationException) {
