@@ -1915,6 +1915,18 @@ export function PdfNoteView({
               ) : null}
             </ToolbarMenu>
           ) : null}
+          {/* Rarely used: kept one click away so the bar holds only the everyday tools. */}
+          <ToolbarMenu className="ftb-more pdf-note-more" label="Weitere PDF-Aktionen" icon={<MoreHorizontal aria-hidden="true" size={16} strokeWidth={2} />}>
+            <span className="ftb-label">Ansicht</span>
+            <button type="button" role="menuitemcheckbox" className={sidebar === 'outline' ? 'ftb-row is-active' : 'ftb-row'} aria-checked={sidebar === 'outline'} data-menu-close aria-label="PDF-Gliederung" disabled={!outline.length} onClick={() => setSidebar((value) => value === 'outline' ? 'none' : 'outline')}><ListTree aria-hidden="true" size={15} /><span>Gliederung</span></button>
+            <button type="button" role="menuitem" className="ftb-row" data-menu-close aria-label="Seite drehen" onClick={() => { void rotatePages() }}><RotateCw aria-hidden="true" size={15} /><span>Seiten drehen</span></button>
+            {canOrganize || onCopyPageLink ? <>
+              <hr className="ftb-rule" />
+              <span className="ftb-label">Seiten</span>
+              {canOrganize ? <button type="button" role="menuitem" className="ftb-row" data-menu-close aria-label="Seiten verwalten" disabled={!pdf} onClick={() => setOrganizerOpen(true)}><LayoutGrid aria-hidden="true" size={15} /><span>Seiten verwalten</span></button> : null}
+              {onCopyPageLink ? <button type="button" role="menuitem" className="ftb-row" data-menu-close aria-label="Link zu dieser Seite kopieren" disabled={!pdf} onClick={() => onCopyPageLink(currentPageRef.current)}><ClipboardCopy aria-hidden="true" size={15} /><span>Link zu dieser Seite kopieren</span></button> : null}
+            </> : null}
+          </ToolbarMenu>
         </span>
       </header>
 
