@@ -4441,7 +4441,7 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
                             ch.fasrv.fanotes.vault.IncomingKind.IMAGE -> importSharedImage(folder, name, bytes, file.mime.orEmpty(), paper)
                             ch.fasrv.fanotes.vault.IncomingKind.MARKDOWN ->
                                 graph.store.importMarkdownNote(folder, name, ch.fasrv.fanotes.vault.incomingMarkdownText(bytes), paper = paper)
-                            ch.fasrv.fanotes.vault.IncomingKind.FANOTE -> graph.store.importFanote(folder, name, bytes, asArchive = graph.fanoteEnabled())
+                            ch.fasrv.fanotes.vault.IncomingKind.FANOTE -> graph.store.importFanote(folder, name, bytes, asArchive = graph.fanoteEnabled() && graph.newNotesAsArchives())
                             ch.fasrv.fanotes.vault.IncomingKind.UNSUPPORTED -> null
                         }
                     }
@@ -6361,6 +6361,8 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The `.fanote` flag; switched on, the conversion runs when it is due (see [AppGraph.runFanoteRollout]). */
     fun setFanoteFormat(on: Boolean) {
+        // When it was switched on: an account undone (reverted) after that is not converted again by this device.
+        if (on && !graph.fanoteEnabled()) updateDesk("fanote-format-since", System.currentTimeMillis().toString())
         updateDesk("fanote-format", if (on) "on" else "off")
         graph.scope.launch {
             graph.runFanoteRollout()

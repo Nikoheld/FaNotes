@@ -241,6 +241,36 @@ class FanoteTabletTest {
         assertFalse(graph.defaultRoot.walk().any { it.name.startsWith("Kaputt") })
     }
 
+    /**
+     * Desktop re-review 2: with the flag on, a `.fanote` taken in while the account is not converted (here: it
+     * converts) comes in legacy; the conversion takes it with the account.
+     */
+    @Test
+    fun aFanoteTakenInBeforeTheAccountIsConvertedComesInLegacy() {
+        val bytes = newMarkdownFanote("Geteilt", "# Geteilt\n\nvom Laptop\n".toByteArray(), generator, "2026-12-01T08:00:00.000Z")
+        flag(true)
+        graph.newNotesAsArchives = { false }
+        val model = started()
+        model.importIncoming(listOf(FaNotesViewModel.IncomingFile("Geteilt.fanote", "application/octet-stream", bytes)))
+        settle("taken in") { graph.defaultRoot.walk().any { it.name.startsWith("Geteilt") } }
+        assertTrue(graph.defaultRoot.walk().any { it.name == "Geteilt.md" })
+        assertFalse(graph.defaultRoot.walk().any { it.name == "Geteilt.fanote" })
+    }
+
+    /** Desktop re-review 3: switching the flag on records when, so an undo after that is not converted again. */
+    @Test
+    fun switchingTheFlagOnRecordsWhenForTheUndoRule() {
+        val model = started()
+        assertEquals(0L, graph.fanoteOnSince())
+        val before = System.currentTimeMillis()
+        model.setFanoteFormat(true)
+        val since = graph.fanoteOnSince()
+        assertTrue(since >= before)
+        model.setFanoteFormat(true)
+        assertEquals(since, graph.fanoteOnSince())
+        idle()
+    }
+
     @Test
     fun theManifestOpensFanoteFiles() {
         val manifest = java.io.File("src/main/AndroidManifest.xml").readText()

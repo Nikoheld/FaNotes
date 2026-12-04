@@ -331,6 +331,15 @@ class AppGraph(context: Context) {
     /** Whether the sync account uses `.fanote` (another device converted it). A test replaces it. */
     internal var accountUsesFanote: () -> Boolean = { runCatching { engine.state.value.info?.fanote?.usesFanote == true }.getOrDefault(false) }
 
+    /**
+     * Whether a note taken in now may stay a `.fanote` archive (flag on as well): the account is converted, or the vault
+     * is local and never synced ([ch.fasrv.fanotes.sync.archivesForNewNotes]). A test replaces it.
+     */
+    internal var newNotesAsArchives: suspend () -> Boolean = { ch.fasrv.fanotes.sync.archivesForNewNotes(engine) }
+
+    /** When the `.fanote` flag was last switched on (ms; 0 when unknown): an undo after that is not converted again. */
+    fun fanoteOnSince(): Long = readDesk()["fanote-format-since"]?.toLongOrNull() ?: 0L
+
     /** What the conversion of this vault did last (Einstellungen → Konto & Sync). */
     val fanoteRolloutStatus = kotlinx.coroutines.flow.MutableStateFlow<ch.fasrv.fanotes.sync.FanoteRolloutStatus?>(null)
     private val fanoteRolloutLock = kotlinx.coroutines.sync.Mutex()
@@ -371,6 +380,8 @@ class AppGraph(context: Context) {
                 flag = { fanoteEnabled() },
                 // A vault that ever synced waits for its account; it never converts as a local one (blocker 8).
                 hadAccount = { engine.vaultHadAccount() },
+                // An undo on another device is respected: no reconversion until the flag is switched on again.
+                flagOnSince = { fanoteOnSince() },
             )
             val status = try {
                 rollout.step()
