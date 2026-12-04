@@ -34,16 +34,27 @@ data class ShapeSnap(val kind: String, val confidence: Double, val points: List<
 
 fun clampShapeSnapSensitivity(value: Int) = value.coerceIn(0, 100)
 
+/** Two straight pieces through the slider's ends and its middle (50). */
+private fun curve(low: Double, mid: Double, high: Double, t: Double) =
+    if (t <= 0.5) lerp(low, mid, t * 2) else lerp(mid, high, (t - 0.5) * 2)
+
+/**
+ * Tilt below which a straightened line becomes exactly horizontal or vertical. It stays small at every
+ * sensitivity: on max even an 18° line used to go flat. Same as the desktop board.
+ */
+const val AXIS_SNAP_MAX_DEG = 4.0
+
+/** 0 = only very clean figures, 50 = the earlier behaviour, 100 = roughly drawn figures snap too. */
 fun shapeSnapProfile(sensitivity: Int = SHAPE_SNAP_SENSITIVITY_DEFAULT): ShapeSnapProfile {
     val t = clampShapeSnapSensitivity(sensitivity) / 100.0
     return ShapeSnapProfile(
-        minConfidence = lerp(0.88, 0.56, t),
+        minConfidence = curve(0.88, 0.72, 0.4, t),
         dwellMs = round(lerp(1100.0, 300.0, t)).toInt(),
         hintMs = round(lerp(400.0, 120.0, t)).toInt(),
-        axisSnapRad = lerp(6.0, 18.0, t) * PI / 180.0,
-        loosen = lerp(0.76, 1.24, t),
+        axisSnapRad = curve(2.0, 3.0, AXIS_SNAP_MAX_DEG, t) * PI / 180.0,
+        loosen = curve(0.76, 1.0, 1.75, t),
         minPoints = round(lerp(12.0, 8.0, t)).toInt(),
-        ambiguity = lerp(0.08, 0.02, t),
+        ambiguity = curve(0.08, 0.05, 0.02, t),
     )
 }
 
@@ -217,9 +228,9 @@ fun snapStrokeToShape(
         }
         val meanDev = sumDev / pts.size
         val straight = chord / max(1.0, length)
-        val minStraight = 0.9 - (loose - 1) * 0.08
+        val minStraight = 0.9 - (loose - 1) * 0.11
         if (straight >= minStraight && maxDev <= max(6 * loose, chord * 0.055 * loose) && meanDev <= max(3.5 * loose, chord * 0.03 * loose)) {
-            lineScore = clamp01((straight - (minStraight - 0.02)) / 0.12) * clamp01(1 - meanDev / max(4 * loose, chord * 0.045 * loose))
+            lineScore = clamp01((straight - (minStraight - 0.02)) / (0.12 * min(1.0, loose))) * clamp01(1 - meanDev / max(4 * loose, chord * 0.045 * loose))
         }
     }
 
@@ -239,7 +250,7 @@ fun snapStrokeToShape(
         val turns = turnsAround(even, ellipse.cx, ellipse.cy)
         val overlapping = !closed || turns > 1.02
         if ((closed || turns >= 1) && (!overlapping || ellipse.residual <= OVERLAP_MAX_RESIDUAL) &&
-            coverage >= 0.68 / loose && radiusMean >= 18 / loose && length >= radiusMean * PI * (1.05 / loose) && length <= radiusMean * PI * 3.6 * loose
+            coverage >= max(0.6, 0.68 / loose) && radiusMean >= 18 / loose && length >= radiusMean * PI * max(0.85, 1.05 / loose) && length <= radiusMean * PI * 3.6 * loose
         ) {
             if (circular && ellipse.residual <= 0.18 * loose) {
                 circleScore = clamp01(1 - ellipse.residual / (0.18 * loose)) * clamp01(0.55 + coverage * 0.45)
@@ -249,7 +260,9 @@ fun snapStrokeToShape(
         }
     }
 
-    val epsilon = max(5.0, diagonal * 0.055)
+    // A rough hand wobbles more: above 50 small bends are not corners.
+    val rough = max(1.0, loose)
+    val epsilon = max(5.0, diagonal * 0.055 * rough)
     var corners = rdp(pts, epsilon).toMutableList()
     if (closed && corners.size >= 3) {
         val first = corners.first()
@@ -259,9 +272,9 @@ fun snapStrokeToShape(
     val unique = ArrayList<Phys>()
     for (corner in corners) {
         val previous = unique.lastOrNull()
-        if (previous == null || hypot(corner.x - previous.x, corner.y - previous.y) > max(10.0, diagonal * 0.06)) unique += corner
+        if (previous == null || hypot(corner.x - previous.x, corner.y - previous.y) > max(10.0, diagonal * 0.06 * rough)) unique += corner
     }
-    if (unique.size >= 3 && hypot(unique.first().x - unique.last().x, unique.first().y - unique.last().y) <= max(10.0, diagonal * 0.06)) {
+    if (unique.size >= 3 && hypot(unique.first().x - unique.last().x, unique.first().y - unique.last().y) <= max(10.0, diagonal * 0.06 * rough)) {
         unique.removeAt(unique.lastIndex)
     }
 
@@ -277,7 +290,7 @@ fun snapStrokeToShape(
         val minSide = sides.min()
         val sharp = angles.all { it > 28 && it < 142 }
         if (minSide >= 22 / loose && sharp && residual <= max(5 * loose, diagonal * 0.055 * loose)) {
-            triangleScore = clamp01(1 - residual / max(6.0, diagonal * 0.07))
+            triangleScore = clamp01(1 - residual / (max(6.0, diagonal * 0.07) * rough))
             triangleVertices = unique.toList()
             val similar = sides.max() / max(1.0, sides.min())
             if (similar < 1.22 && angles.all { abs(it - 60) < 18 }) triangleScore = min(1.0, triangleScore + 0.06)
@@ -288,14 +301,16 @@ fun snapStrokeToShape(
         val angles = interiorAngles(unique)
         val residual = meanResidualToPolygon(pts, unique, true)
         val minSide = sides.min()
-        val right = angles.all { abs(it - 90) <= 18 }
-        val oppositeSimilar = abs(sides[0] - sides[2]) / max(1.0, (sides[0] + sides[2]) / 2) <= 0.22 &&
-            abs(sides[1] - sides[3]) / max(1.0, (sides[1] + sides[3]) / 2) <= 0.22
+        val angleSlack = 18 * rough
+        val sideSlack = 0.22 * rough
+        val right = angles.all { abs(it - 90) <= angleSlack }
+        val oppositeSimilar = abs(sides[0] - sides[2]) / max(1.0, (sides[0] + sides[2]) / 2) <= sideSlack &&
+            abs(sides[1] - sides[3]) / max(1.0, (sides[1] + sides[3]) / 2) <= sideSlack
         if (minSide >= 20 / loose && right && oppositeSimilar && residual <= max(5.5 * loose, diagonal * 0.055 * loose)) {
             val sideRatio = max(sides[0], sides[1]) / max(1.0, min(sides[0], sides[1]))
-            val score = clamp01(1 - residual / max(6.0, diagonal * 0.07)) * clamp01(1 - angles.maxOf { abs(it - 90) } / 22)
+            val score = clamp01(1 - residual / (max(6.0, diagonal * 0.07) * rough)) * clamp01(1 - angles.maxOf { abs(it - 90) } / (22 * rough))
             quadVertices = unique.toList()
-            if (sideRatio <= 1.2) squareScore = min(1.0, score + 0.04) else rectangleScore = score
+            if (sideRatio <= 1.12 + 0.08 * rough) squareScore = min(1.0, score + 0.04) else rectangleScore = score
         }
     }
     if (!closed && unique.size >= 5) lineScore = 0.0
@@ -617,7 +632,7 @@ private fun regularizeRectangle(vertices: List<Phys>, forceSquare: Boolean): Lis
     val center = centroidOf(vertices)
     var rotation = atan2(vertices[1].y - vertices[0].y, vertices[1].x - vertices[0].x)
     val snapped = round(rotation / (PI / 2)) * (PI / 2)
-    if (abs(rotation - snapped) < 10 * PI / 180) rotation = snapped
+    if (abs(rotation - snapped) < AXIS_SNAP_MAX_DEG * 1.5 * PI / 180) rotation = snapped
     val cosine = cos(-rotation)
     val sine = sin(-rotation)
     var maxX = 0.0
