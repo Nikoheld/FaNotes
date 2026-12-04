@@ -1,0 +1,52 @@
+name: Web app end-to-end
+
+# The browser build (fanotes.fasrv.ch/notes/) in a real Chromium: setup,
+# persistence, worksheet image import, AI provider panel, backup UI, PWA cache
+# and offline restart (check-web-app.cjs), plus the read-only .fanote view and
+# the service worker routing. Never builds a release or deploys.
+on:
+  pull_request:
+    paths:
+      - 'fanotes/src/**'
+      - 'fanotes/scripts/check-web-app.cjs'
+      - 'fanotes/scripts/check-fanote-web.mjs'
+      - 'fanotes/scripts/check-pwa-sw.mjs'
+      - 'fanotes/scripts/build-web-pwa.mjs'
+      - 'fanotes/public/**'
+      - 'fanotes/vite.config.*'
+      - 'fanotes/package.json'
+      - '.github/workflows/web-app.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web-app:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: fanotes
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: fanotes/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: Root packages the renderer imports (hershey)
+        working-directory: .
+        run: npm ci --no-audit --no-fund
+      - run: npm run build:web
+      # The check serves dist as the production service would: files must be world-readable.
+      - run: chmod -R a+rX dist
+      - run: node scripts/check-pwa-sw.mjs
+      - run: node scripts/check-fanote-web.mjs
+      - name: Web app in Chromium
+        env:
+          FANOTES_CHROMIUM: google-chrome
+        run: |
+          export FANOTES_CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          node scripts/check-web-app.cjs
