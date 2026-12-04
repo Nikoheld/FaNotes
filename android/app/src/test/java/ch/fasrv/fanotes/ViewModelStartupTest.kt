@@ -76,6 +76,22 @@ class UnreachableVault : VaultIo {
     override fun mkdir(path: String) = gone()
 }
 
+/** Holds every dispatched block until [release]: a start that reads the vault waits right there, for as long as a test needs. */
+class HeldDispatcher : kotlinx.coroutines.CoroutineDispatcher() {
+    private val held = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+    @Volatile private var released = false
+    val waiting: Int get() = held.size
+
+    override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+        if (released) Dispatchers.IO.dispatch(context, block) else held.add(block)
+    }
+
+    fun release() {
+        released = true
+        while (true) Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext, held.poll() ?: break)
+    }
+}
+
 /** The view model against a real (temporary) vault: startup, saving, the split pane and the task screen. */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = TestFaNotesApplication::class)
@@ -158,6 +174,47 @@ class ViewModelStartupTest {
             Thread.sleep(10)
         }
         idle()
+    }
+
+    /**
+     * The user's first tap wins over the start. The start reads the tree (held here) and only then restores the tabs
+     * of the last session; the note the user tapped meanwhile is still being read (held too). Before, the restore
+     * opened the remembered tab and the user's note was dropped. Now the user's note opens, and the remembered tab
+     * only comes back beside it.
+     */
+    @Test
+    fun aNoteTheUserOpensDuringTheStartIsNotReplacedByTheRestoredTab() {
+        write("Alt.md", "# Alt\n")
+        write("Neu.md", "# Neu\n")
+        graph.writeWorkspace(graph.vaultId, ch.fasrv.fanotes.desk.workspaceMemoryJson(ch.fasrv.fanotes.desk.WorkspaceMemory(tabs = listOf("Alt.md"), pinned = emptyList(), active = "Alt.md", split = null)))
+        val held = HeldDispatcher()
+        FaNotesViewModel.vaultIo = held
+        val gated = gate()
+        gated.holdRead = "Neu.md"
+        val model = FaNotesViewModel(app)
+        settle("start waits for the tree") { held.waiting > 0 }
+        model.openPath("Neu.md")
+        awaitHeld(gated)
+        held.release()
+        // The start has read the tree and restored the remembered tabs while the user's note is still being read.
+        settle("tabs restored") { "Alt.md" in model.openTabs.value }
+        gated.release.countDown()
+        settle("start finished") { model.startupFinished && model.openJob?.isCompleted == true }
+        assertEquals("Neu.md", model.open.value?.path)
+        assertEquals(listOf("Alt.md", "Neu.md"), model.openTabs.value)
+        val remembered = ch.fasrv.fanotes.desk.parseWorkspaceMemory(graph.readWorkspace(graph.vaultId)!!)
+        assertEquals("Neu.md", remembered?.active)
+        assertTrue(crashes.toString(), crashes.isEmpty())
+    }
+
+    /** Without a tap the start still brings the last session back (the yielding above changes nothing else). */
+    @Test
+    fun withoutATapTheStartOpensTheRestoredTab() {
+        write("Alt.md", "# Alt\n")
+        write("Neu.md", "# Neu\n")
+        graph.writeWorkspace(graph.vaultId, ch.fasrv.fanotes.desk.workspaceMemoryJson(ch.fasrv.fanotes.desk.WorkspaceMemory(tabs = listOf("Alt.md"), pinned = emptyList(), active = "Alt.md", split = null)))
+        val model = started(expectOpen = "Alt.md")
+        assertEquals(listOf("Alt.md"), model.openTabs.value)
     }
 
     @Test
