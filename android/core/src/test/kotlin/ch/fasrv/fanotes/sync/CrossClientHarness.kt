@@ -96,6 +96,9 @@ class DesktopDriver private constructor(private val process: Process, val origin
             val builder = ProcessBuilder("node", "scripts/cross-client-sync-driver.mjs")
                 .directory(File(root, "fanotes"))
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
+            // The server switch for `.fanote` conversions (FANOTE-SERVER-API.md 3): a test converts its account the way
+            // a device does (claim, progress, done). Without a claim nothing changes for the other tests.
+            builder.environment()["FANOTES_FANOTE_MIGRATION"] = "1"
             val process = builder.start()
             val lines = LinkedBlockingQueue<String>()
             Thread({
@@ -177,14 +180,12 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     private val stateDir: Path = Files.createDirectories(root.resolve("sync-state"))
     val vault = DirectoryVault(vaultDir)
     @Volatile private var secrets: String? = null
-    val engine = SyncEngine(
-        SyncApi(
-            OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") }),
-            origin,
-            clientHeader = { syncClientHeader(if (platform == "android-phone") "kantiplus" else "tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) },
-        ),
-        SyncEngineOptions(platform = platform, deviceName = { name }, automatic = { false }),
+    val api = SyncApi(
+        OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "de-CH") }),
+        origin,
+        clientHeader = { syncClientHeader(if (platform == "android-phone") "kantiplus" else "tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) },
     )
+    val engine = SyncEngine(api, SyncEngineOptions(platform = platform, deviceName = { name }, automatic = { false }))
 
     init {
         engine.attach(object : SyncHost {
@@ -213,6 +214,22 @@ class AndroidDevice(origin: String, val name: String, platform: String, root: Pa
     fun login(who: String, password: String) = runBlocking { engine.login(who, password); settle() }
     fun register(email: String, password: String) = runBlocking { engine.register(email, password); settle() }
     fun logout() = runBlocking { engine.logout() }
+
+    /**
+     * This device converts the account to `.fanote` as its leader would (FanoteRollout): claim, progress, done. The
+     * vault itself is left alone; the test only needs the account `converted`, so every client sends archives.
+     */
+    fun convertAccount(): FanoteFormatState = runBlocking {
+        val session = engine.currentSession() ?: error("android $name is not signed in")
+        val claimed = api.fanoteStep(session, "claim")
+        check(claimed is FanoteStepResult.Ok && claimed.state.youAreLeader) { "claim refused: $claimed" }
+        check(api.fanoteProgress(session, 0, 1) is FanoteStepResult.Ok) { "progress refused" }
+        check(api.fanoteProgress(session, 1, 1) is FanoteStepResult.Ok) { "progress refused" }
+        val done = api.fanoteStep(session, "done")
+        check(done is FanoteStepResult.Ok) { "done refused: $done" }
+        engine.recheckFanoteState()
+        done.state
+    }
 
     /** Lets the cycle a sign-in schedules on its own finish, so it never interleaves with the test's next step. */
     private suspend fun settle() {
