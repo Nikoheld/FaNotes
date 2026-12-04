@@ -223,6 +223,17 @@ class SyncApiError(
     var fanoteState: FanoteFormatState? = null
         internal set
 
+    /** The server's offset in a chunked-upload answer (409 `offset`/`incomplete`, FANOTE-CHUNKED-UPLOAD.md 2/4). */
+    var uploadOffset: Long? = null
+        internal set
+
+    /**
+     * The answer was not JSON: a proxy in front of the server (Cloudflare's HTML 413 for a body over 100 MB), not the
+     * sync server itself. A 413 like that means "too large for one request", not "too large to sync".
+     */
+    var notJson: Boolean = false
+        internal set
+
     /** A failure that a later attempt can fix: no connection, timeout, rate limit, or a server or edge 5xx. */
     val transient get() = status == 0 || status == 408 || status == 425 || status == 429 || status in 500..599
 }
@@ -435,6 +446,80 @@ class SyncApi(
         return json?.double("revision")?.toLong() ?: baseRevision
     }
 
+    /** `GET /limits` (public): the size rules, or the documented fallbacks when the server is older or unreachable. */
+    suspend fun limits(): SyncLimits {
+        val response = try {
+            raw("GET", "/limits", null)
+        } catch (error: SyncApiError) {
+            // An older server without the route keeps every upload a single PUT; anything else (offline) the fallback.
+            return if (error.status == 404) SyncLimits(chunked = false) else SyncLimits()
+        }
+        val json = runCatching { parseJson(response.body.toString(StandardCharsets.UTF_8)) as? JsonValue.Obj }.getOrNull() ?: return SyncLimits()
+        return parseSyncLimits(json)
+    }
+
+    private fun uploadHeaders(baseRevision: Long, meta: String, sha256: String, blank: Boolean, clear: Boolean) = mutableMapOf(
+        "If-Match" to baseRevision.toString(),
+        "X-FaNotes-Meta" to meta,
+        "X-FaNotes-Sha256" to sha256,
+        "X-FaNotes-Blank" to if (blank) "1" else "0",
+    ).also { if (clear) it["X-FaNotes-Clear"] = "1" }
+
+    private fun uploadStatus(response: SyncHttpResponse, fallbackId: String): UploadStatus {
+        val json = parseJson(response.body.toString(StandardCharsets.UTF_8)) as JsonValue.Obj
+        val headerOffset = header(response.headers, "upload-offset")?.trim()?.toLongOrNull()
+        return UploadStatus(
+            json.string("uploadId") ?: fallbackId,
+            json.double("offset")?.toLong() ?: headerOffset ?: error("offset"),
+            json.double("size")?.toLong() ?: error("size"),
+        )
+    }
+
+    /** `POST /files/<f>/uploads`: a chunked upload of [size] ciphertext bytes, with the meaning of a PUT's headers. */
+    suspend fun createUpload(session: SyncSession, fileId: String, baseRevision: Long, meta: String, sha256: String, size: Long, blank: Boolean, clear: Boolean): UploadStatus {
+        val headers = uploadHeaders(baseRevision, meta, sha256, blank, clear)
+        headers["Content-Type"] = "application/json"
+        val response = raw("POST", "/files/$fileId/uploads", session, """{"size":$size}""".toByteArray(StandardCharsets.UTF_8), headers)
+        return uploadStatus(response, "")
+    }
+
+    /** `PATCH /files/<f>/uploads/<u>`: one chunk at [offset], with its SHA-256. Returns the server's new offset. */
+    suspend fun sendChunk(session: SyncSession, fileId: String, uploadId: String, offset: Long, chunk: ByteArray): UploadStatus {
+        val response = raw(
+            "PATCH",
+            "/files/$fileId/uploads/$uploadId",
+            session,
+            chunk,
+            mapOf(
+                "Upload-Offset" to offset.toString(),
+                "Content-Type" to "application/offset+octet-stream",
+                "Content-Length" to chunk.size.toString(),
+                "X-FaNotes-Chunk-Sha256" to sha256Hex(chunk),
+            ),
+        )
+        return uploadStatus(response, uploadId)
+    }
+
+    /** `GET /files/<f>/uploads/<u>`: where a resumed upload stands; 404 when it is gone. */
+    suspend fun uploadStatus(session: SyncSession, fileId: String, uploadId: String): UploadStatus =
+        uploadStatus(raw("GET", "/files/$fileId/uploads/$uploadId", session), uploadId)
+
+    /** `POST /files/<f>/uploads/<u>/complete`: commits the upload; judged like a PUT. Returns the new revision. */
+    suspend fun completeUpload(session: SyncSession, fileId: String, uploadId: String, baseRevision: Long, meta: String, sha256: String, blank: Boolean, clear: Boolean): Long {
+        val response = raw("POST", "/files/$fileId/uploads/$uploadId/complete", session, ByteArray(0), uploadHeaders(baseRevision, meta, sha256, blank, clear))
+        val json = parseJson(response.body.toString(StandardCharsets.UTF_8)) as JsonValue.Obj
+        return json.double("revision")?.toLong() ?: error("revision")
+    }
+
+    /** `DELETE /files/<f>/uploads/<u>`: gives an upload up; the live note is untouched. A 404 is fine. */
+    suspend fun abortUpload(session: SyncSession, fileId: String, uploadId: String) {
+        try {
+            raw("DELETE", "/files/$fileId/uploads/$uploadId", session)
+        } catch (error: SyncApiError) {
+            if (error.status != 404) throw error
+        }
+    }
+
     private suspend fun post(path: String, body: String, session: SyncSession? = null, retry: Boolean = false): JsonValue {
         val response = raw("POST", path, session, body.toByteArray(StandardCharsets.UTF_8), mapOf("Content-Type" to "application/json"), retry)
         if (response.body.isEmpty()) return JsonValue.Obj()
@@ -517,12 +602,16 @@ private fun parseError(response: SyncHttpResponse): SyncApiError {
     var message = "The sync server responded with ${response.status}."
     var entry: SyncRemoteEntry? = null
     var reason = header(response.headers, "x-fanotes-rejected")?.trim()?.lowercase()?.ifEmpty { null }
+    var offset: Long? = null
+    var json = false
     try {
         val body = parseJson(response.body.toString(StandardCharsets.UTF_8)) as? JsonValue.Obj
         if (body != null) {
+            json = true
             body.string("error")?.let { message = it }
             entry = body.obj("entry")?.toEntry()
             body.string("reason")?.trim()?.lowercase()?.ifEmpty { null }?.let { reason = it }
+            offset = body.double("offset")?.toLong()?.takeIf { it >= 0 }
         }
     } catch (_: Exception) {
         // Not JSON.
@@ -531,6 +620,8 @@ private fun parseError(response: SyncHttpResponse): SyncApiError {
     if (response.status == 426) message = SYNC_UPGRADE_REQUIRED_MESSAGE
     if (response.status == 413) message = SYNC_FILE_TOO_LARGE_MESSAGE
     return SyncApiError(response.status, message, entry, reason, retryAfter).also { error ->
+        error.uploadOffset = offset
+        error.notJson = !json
         if (response.status == 409) {
             runCatching {
                 val body = parseJson(response.body.toString(StandardCharsets.UTF_8)) as? JsonValue.Obj

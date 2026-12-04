@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequest
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -31,6 +34,23 @@ object SyncWork {
 
     fun cancel(context: Context) {
         WorkManager.getInstance(context).cancelUniqueWork(PERIODIC)
+        WorkManager.getInstance(context).cancelUniqueWork(CONTINUE)
+    }
+
+    /** One job soon (with a network) for a chunked upload that is not finished yet. */
+    const val CONTINUE = "fanotes-sync-continue"
+
+    fun continueRequest(): OneTimeWorkRequest = OneTimeWorkRequestBuilder<SyncWorker>()
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        .build()
+
+    /**
+     * A large upload goes on in the background: the app left the screen (or a job ended) with a chunked upload not
+     * finished, so a job follows at once instead of in up to 15 minutes. Each job sends what it can within Android's
+     * limits; the upload resumes from the server's offset in the next one.
+     */
+    fun continueSoon(context: Context) {
+        WorkManager.getInstance(context).enqueueUniqueWork(CONTINUE, ExistingWorkPolicy.APPEND_OR_REPLACE, continueRequest())
     }
 }
 
@@ -48,10 +68,15 @@ class SyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWork
                 SyncWork.cancel(applicationContext)
                 return Result.success()
             }
+            val progress = engine.uploadProgress()
             engine.syncNow("background")
             // The engine arms a one-minute timer after a cycle. Without a visible app that would keep a cached
             // process busy until the system kills it, so the job stops it again; the next job (or the app) restarts it.
-            if (!app.appVisible) engine.pauseAutomaticSync()
+            if (!app.appVisible) {
+                engine.pauseAutomaticSync()
+                // Another job only when this one moved an unfinished upload on (never a chain of jobs that send nothing).
+                if (engine.continueUploadsAfter(progress)) SyncWork.continueSoon(applicationContext)
+            }
             Result.success()
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

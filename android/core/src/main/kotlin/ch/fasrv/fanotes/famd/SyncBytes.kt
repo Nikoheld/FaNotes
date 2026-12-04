@@ -218,6 +218,31 @@ fun fanoteSyncKind(bytes: ByteArray): NoteSyncKind {
     } catch (_: Exception) {
         return NoteSyncKind.UNREADABLE
     }
+    return fanoteSyncKind(archive)
+}
+
+/**
+ * [fanoteSyncKind] of an archive read by offset from its file (a large `.fanote` is never held in memory for the
+ * sync): every entry is streamed through its CRC.
+ */
+fun fanoteSyncKind(source: ch.fasrv.fanotes.fanote.FanoteSource): NoteSyncKind {
+    val archive = try {
+        ch.fasrv.fanotes.fanote.openFanote(source)
+    } catch (_: Exception) {
+        return NoteSyncKind.UNREADABLE
+    }
+    return fanoteSyncKind(archive)
+}
+
+/** [fanoteIdentityBytes] of an archive read by offset. */
+fun fanoteIdentityBytes(source: ch.fasrv.fanotes.fanote.FanoteSource): ByteArray? = try {
+    val archive = ch.fasrv.fanotes.fanote.openFanote(source)
+    ("fanote:" + archive.actualContentHash()).toByteArray(Charsets.UTF_8)
+} catch (_: Exception) {
+    null
+}
+
+private fun fanoteSyncKind(archive: ch.fasrv.fanotes.fanote.FanoteArchive): NoteSyncKind {
     try {
         archive.verifyAll()
     } catch (_: Exception) {
@@ -226,6 +251,8 @@ fun fanoteSyncKind(bytes: ByteArray): NoteSyncKind {
     val kind = archive.kind ?: return NoteSyncKind.PRESENT
     if (archive.readOnly) return NoteSyncKind.PRESENT
     if (archive.has(ch.fasrv.fanotes.fanote.ENTRY_DOCUMENT_PDF)) return NoteSyncKind.PRESENT
+    // A story is present when its main entry is (it was checked to be there when the archive opened).
+    if (kind == ch.fasrv.fanotes.fanote.FanoteKind.STORY) return NoteSyncKind.PRESENT
     val parts = listOf(ch.fasrv.fanotes.fanote.ENTRY_NOTE_MD, ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD).filter { archive.has(it) }
     var present = false
     for (name in parts) {

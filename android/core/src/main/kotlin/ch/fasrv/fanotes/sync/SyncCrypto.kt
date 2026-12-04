@@ -26,7 +26,7 @@ import javax.crypto.spec.SecretKeySpec
 const val KDF_ITERATIONS = 600_000
 const val KDF_ALGORITHM = "pbkdf2-sha256"
 private val HKDF_SALT = "fanotes-sync-v1".toByteArray(StandardCharsets.UTF_8)
-private const val GCM_IV_BYTES = 12
+internal const val GCM_IV_BYTES = 12
 private const val GCM_TAG_BITS = 128
 
 data class SyncKdf(val algorithm: String, val iterations: Int, val salt: String)
