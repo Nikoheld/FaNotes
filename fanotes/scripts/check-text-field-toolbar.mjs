@@ -210,6 +210,15 @@ try {
     await page.locator(`${OPEN_MENU} input[aria-label="${t('Zweites Stück')}"]`).fill('4')
     await page.locator(`${OPEN_MENU} button[aria-label="${t('Bruch')}"]`).click()
   }, '$\\frac{3}{4}$')
+  // x² / x₂ with empty formula fields act on the selected characters.
+  for (const [german, expected] of [['Hochgestellt', '<sup>abc</sup>'], ['Tiefgestellt', '<sub>abc</sub>']]) {
+    await apply(`Formel ${german} ohne Eingabe`, async () => {
+      await bar.locator(`button[aria-label="${t('Mehr')}"]`).first().click()
+      await page.locator(`${OPEN_MENU} input[aria-label="${t('Erstes Stück')}"]`).fill('')
+      await page.locator(`${OPEN_MENU} input[aria-label="${t('Zweites Stück')}"]`).fill('')
+      await page.locator(`${OPEN_MENU} button[aria-label="${t(german)}"]`).click()
+    }, expected)
+  }
   await apply('Strg+B', () => page.keyboard.press('Control+b'), '**abc**')
   await apply('Strg+I', () => page.keyboard.press('Control+i'), '*abc*')
   await apply('Strg+K', () => page.keyboard.press('Control+k'), '[abc](https://)')

@@ -239,6 +239,11 @@ export const FormattingToolbar = memo(function FormattingToolbar({
   const [firstPiece, setFirstPiece] = useState('')
   const [secondPiece, setSecondPiece] = useState('')
   const insertLatex = (button: SimpleLatexButton) => {
+    // x² / x₂ with nothing typed into the formula fields: raise or lower the selected characters (or what is typed next).
+    if ((button === 'superscript' || button === 'subscript') && !firstPiece.trim() && !secondPiece.trim()) {
+      onFormat(button)
+      return
+    }
     const operands = operandsForButton(button, firstPiece, secondPiece)
     try {
       simpleLatexSnippet(button, operands)
