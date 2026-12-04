@@ -59,7 +59,7 @@ export function useToolbarProfiles(notePath: string | null, treeKey: string, fol
       .finally(() => { writing.current -= 1; if (writing.current === 0) void reload() })
   }, [reload])
 
-  const active: ActiveProfile = useMemo(() => profileForPath(doc, notePath), [doc, notePath])
+  const active: ActiveProfile = useMemo(() => profileForPath(doc, notePath, { auto: available }), [doc, notePath, available])
   const layout = useCallback((surface: ToolbarSurfaceId) => resolveSurface(surface, active.profile?.surfaces?.[surface]), [active])
   const resolvers = useMemo(() => {
     const cache = new Map<ToolbarSurfaceId, ReturnType<typeof resolveSurface>>()

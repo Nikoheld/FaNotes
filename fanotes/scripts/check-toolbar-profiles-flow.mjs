@@ -7,6 +7,10 @@
 //     a note elsewhere keeps the default; `.fanotes/toolbar.json` holds only the differences;
 //   - a hidden item keeps its keyboard shortcut (Ctrl+B with "Fett" hidden);
 //   - renaming the folder in the app moves the assignment (the note in the renamed folder still has the profile);
+//   - built-in subject profiles: the top-level folders "Mathe" and "Deutsch" get their subject's toolbar by themselves
+//     (the bars differ from each other and from the default), the dialogs say "Automatisch: Mathematik", the toggle
+//     "Fachprofile automatisch anwenden" turns it off and on, a user edit of a built-in is an override in toolbar.json
+//     and "Original wiederherstellen" removes it; nothing is stored until the user changes something;
 //   - the dialog works from the keyboard (tabs, Alt+Arrow, the position buttons).
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE). FANOTES_SKIP_BROWSER=1 skips.
 import { spawnSync } from 'node:child_process'
@@ -30,7 +34,7 @@ try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch {
 
 const { ok, failed } = createReporter()
 const profile = createProfile('toolbar-profiles-')
-for (const [name, text] of [['Mathe/Algebra/Gleichung.md', '# Gleichung\n'], ['Mathe/Zahl.md', '# Zahl\n'], ['Sprachen/Vokabel.md', '# Vokabel\n'], ['Frei.md', '# Frei\n']]) {
+for (const [name, text] of [['Mathe/Algebra/Gleichung.md', '# Gleichung\n'], ['Mathe/Zahl.md', '# Zahl\n'], ['Allerlei/Vokabel.md', '# Vokabel\n'], ['Deutsch/Aufsatz.md', '# Aufsatz\n'], ['Frei.md', '# Frei\n']]) {
   fs.mkdirSync(path.dirname(path.join(profile.vault, name)), { recursive: true })
   fs.writeFileSync(path.join(profile.vault, name), text)
 }
@@ -77,7 +81,57 @@ try {
   ok('default toolbar shows bold, italic and strike', (await present('Fett')) && (await present('Kursiv')) && (await present('Durchgestrichen')))
   ok('the PDF toolbar has no picture button (source: PdfNoteView, App toolbar)', !(await page.locator('button[aria-label="Bild einfügen"]').count()))
 
+  // 0. Built-in subject profiles apply to the top-level folders Mathe and Deutsch without any assignment.
+  await openNote('Zahl', ['Mathe'])
+  const mathBar = { sup: await present('Text hochgestellt'), sub: await present('Text tiefgestellt'), strike: await present('Durchgestrichen'), todo: await present('Aufgabenliste'), quote: await present('Zitat') }
+  ok('Mathe note: the Mathematik toolbar (x², x₂ on the bar, strike and tasks in the menu)', mathBar.sup && mathBar.sub && !mathBar.strike && !mathBar.todo, JSON.stringify(mathBar))
+  await openNote('Aufsatz', ['Deutsch'])
+  const deBar = { sup: await present('Text hochgestellt'), strike: await present('Durchgestrichen'), quote: await present('Zitat'), highlight: await present('Hervorheben') }
+  ok('Deutsch note: the Sprachen toolbar (strike, quote, highlight; no x²)', !deBar.sup && deBar.strike && deBar.quote && deBar.highlight, JSON.stringify(deBar))
+  await openNote('Frei', [])
+  ok('vault root note: still the default (tasks on the bar, no x²)', (await present('Aufgabenliste')) && !(await present('Text hochgestellt')) && (await present('Durchgestrichen')))
+  ok('nothing is stored until the user changes something', !readToolbar() || (!readToolbar().profiles && !readToolbar().folders && !readToolbar().autoSubjects), JSON.stringify(readToolbar()))
+  await openNote('Zahl', ['Mathe'])
+  await openDialog()
+  ok('the dialog says why: "Automatisch: Mathematik"', /Automatisch: Mathematik/u.test(await page.locator('.tbd-note').innerText()), await page.locator('.tbd-note').innerText())
+  ok('the built-in subject profiles are listed', (await page.locator('.toolbar-dialog select optgroup option').allInnerTexts()).join().includes('Mathematik,Physik,Chemie,Biologie,Sprachen'))
+  const toggle = page.locator('.toolbar-dialog .tbd-auto input')
+  ok('"Fachprofile automatisch anwenden" is on by default', await toggle.isChecked())
+  await toggle.uncheck()
+  await sleep(400)
+  await closeDialog()
+  ok('toggle off: the Mathe note has the default toolbar again', (await present('Durchgestrichen')) && (await present('Aufgabenliste')) && !(await present('Text hochgestellt')))
+  await until(() => readToolbar()?.autoSubjects === false, 'the toggle is saved', 8000).catch(() => {})
+  ok('toggle off is one flag in toolbar.json', readToolbar()?.autoSubjects === false && !readToolbar()?.profiles, JSON.stringify(readToolbar()))
+  await openDialog()
+  await page.locator('.toolbar-dialog .tbd-auto input').check()
+  await sleep(400)
+  // Edit the built-in: hide "Hervorheben" in the Mathematik profile (an override).
+  await page.locator('.toolbar-dialog select').selectOption('builtin:math')
+  await sleep(200)
+  await dialogRow('Hervorheben').locator('[data-ctl="hide"]').click()
+  await closeDialog()
+  ok('toggle on again and the Mathematik override applies (highlight hidden, x² still there)', (await present('Text hochgestellt')) && !(await present('Hervorheben')))
+  await until(() => readToolbar()?.profiles?.['builtin:math'], 'the override is saved', 8000).catch(() => {})
+  ok('toolbar.json stores the override under the built-in id, no toggle flag', readToolbar()?.profiles?.['builtin:math']?.surfaces?.format?.hidden?.includes('highlight') && readToolbar()?.autoSubjects === undefined, JSON.stringify(readToolbar()))
+  await openNote('Aufsatz', ['Deutsch'])
+  ok('the other subject keeps its profile (highlight on the bar)', await present('Hervorheben'))
+  await openNote('Zahl', ['Mathe'])
+  await openDialog()
+  await page.locator('.toolbar-dialog button', { hasText: 'Original wiederherstellen' }).click()
+  await closeDialog()
+  ok('restore original: the shipped Mathematik toolbar is back', (await present('Hervorheben')) && (await present('Text hochgestellt')))
+  ok('restore original: the override is gone from toolbar.json', !readToolbar()?.profiles?.['builtin:math'], JSON.stringify(readToolbar()))
+  // The folder menu says which profile applies and why.
+  await page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Mathe' }).first().click({ button: 'right' })
+  await page.getByRole('menuitem', { name: /Werkzeugleiste für diesen Ordner/u }).click()
+  await page.waitForSelector('.toolbar-folder-dialog', { timeout: 8000 })
+  ok('folder menu: "Gilt jetzt: Automatisch: Mathematik"', /Gilt jetzt: Automatisch: Mathematik/u.test(await page.locator('.toolbar-folder-dialog .tbd-note').innerText()), await page.locator('.toolbar-folder-dialog .tbd-note').innerText())
+  await page.locator('.toolbar-folder-dialog button.primary-button', { hasText: 'Fertig' }).click()
+  await page.waitForSelector('.toolbar-folder-dialog', { state: 'detached', timeout: 8000 })
+
   // 1. Default profile: hide "Durchgestrichen".
+  await openNote('Frei', [])
   await openDialog()
   ok('the dialog names the active profile', /Standard/u.test(await page.locator('.tbd-note').innerText()))
   await dialogRow('Durchgestrichen').locator('[data-ctl="hide"]').click()
@@ -108,7 +162,7 @@ try {
   await page.locator('.file-tree__row[data-kind="folder"]', { hasText: 'Mathe' }).first().click({ button: 'right' })
   await page.getByRole('menuitem', { name: /Werkzeugleiste für diesen Ordner/u }).click()
   await page.waitForSelector('.toolbar-folder-dialog', { timeout: 8000 })
-  await page.locator('.tbd-choices label', { hasText: 'Mathe' }).first().click()
+  await page.locator('.tbd-choices label:has(strong:text-is("Mathe"))').first().click()
   await sleep(300)
   await page.locator('.toolbar-folder-dialog button.primary-button', { hasText: 'Fertig' }).click()
   await page.waitForSelector('.toolbar-folder-dialog', { state: 'detached', timeout: 8000 })
@@ -119,7 +173,7 @@ try {
   // 4. A note in a SUBFOLDER uses the profile, others keep the default.
   await openNote('Gleichung', ['Mathe', 'Algebra'])
   ok('subfolder note: italic and bold are hidden by the folder profile', !(await present('Kursiv')) && !(await present('Fett')) && !(await present('Durchgestrichen')) && (await present('Unterstrichen')))
-  await openNote('Vokabel', ['Sprachen'])
+  await openNote('Vokabel', ['Allerlei'])
   ok('other folder: the default profile (italic and bold back, strike hidden)', (await present('Kursiv')) && (await present('Fett')) && !(await present('Durchgestrichen')))
   await openNote('Frei', [])
   ok('vault root note: the default profile', (await present('Kursiv')) && !(await present('Durchgestrichen')))

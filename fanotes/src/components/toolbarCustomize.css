@@ -45,3 +45,7 @@
 .tbd-create { align-self: flex-start; }
 @media (max-width: 520px) { .tbd-where { margin-left: 0; } .tbd-icon { display: none; } }
 @media (prefers-reduced-motion: reduce) { .tbd-group { transition: none; } }
+
+.toolbar-dialog .tbd-auto { display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; align-items: start; margin: 8px 0 2px; font-size: 13px; }
+.toolbar-dialog .tbd-auto input { margin-top: 3px; }
+.toolbar-dialog .tbd-auto small { grid-column: 2; color: var(--text-muted); }
