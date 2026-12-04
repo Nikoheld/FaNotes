@@ -9,6 +9,7 @@ on:
     paths:
       - 'fanotes/src/lib/fanote/**'
       - 'fanotes/electron/fanote-*.cjs'
+      - 'fanotes/electron/folder-locations.cjs'
       - 'fanotes/electron/main.cjs'
       - 'fanotes/electron/sync.cjs'
       - 'fanotes/src/lib/sync/**'
@@ -57,6 +58,8 @@ jobs:
         run: node scripts/check-fanote-sync.mjs
       - name: Conversion of a synced vault (two devices, server migration steps, undo)
         run: node scripts/check-fanote-migration.mjs
+      - name: Linked folders (convert in place, beta.5 repair, two devices)
+        run: node scripts/check-fanote-linked.mjs
       - name: File association and Inhalt anzeigen
         run: node scripts/check-fanote-open.mjs
       - name: Readers (ranged entry reads, AI/MCP vault)

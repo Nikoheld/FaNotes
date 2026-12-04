@@ -116,7 +116,7 @@ export function FanoteFormatSettings({ settings, onToggle }: Props) {
                   </small>
                 </span>
                 <span className="fanote-format-backups__actions">
-                  {!backup.inProgress && !backup.reverted && (
+                  {!backup.inProgress && !backup.reverted && backup.revertible !== false && (
                     <button type="button" className="settings-inline-button" disabled={busy} onClick={() => confirm(`restore-${backup.id}`, () => { void fanoteMigration.restoreBackup(backup.id).then((done) => { if (done && (state.status?.runsToRevert ?? 1) <= 1) onToggle(false) }) })}>
                       <RotateCcw size={13} />{armed === `restore-${backup.id}` ? 'Wirklich wiederherstellen' : 'Wiederherstellen'}
                     </button>

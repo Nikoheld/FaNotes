@@ -914,6 +914,43 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    never synced; never under a shared root or in `Mit mir geteilt/`. The renderer's controller tells main (per vault,
    after every run, undo and sync cycle, at most once a minute); until it did, main creates legacy files, which a
    later straggler run converts.
+9. **Linked folders** ("Ordnerpfad", `electron/folder-locations.cjs`). A vault folder can live elsewhere on disk; the
+   tree and sync read it from its locations and hide the vault folder of that name. The conversion does the same
+   (`createLocator` in `fanote-convert.cjs`): it plans by logical path, reads the legacy files in the linked folder,
+   writes the archive next to them (in the location that holds them when a folder has several), backs them up into
+   the vault's `.fanotes/legacy-backup/` (copied, not hard-linked, when on another drive) and removes only those.
+   The hidden vault folder is never read or written. A linked folder with a location that is not reachable is skipped
+   whole (conversion and undo wait for it). Links that cannot be read stop the run. "Convert back", export and the
+   working copies resolve the same way; previews, version history and the sync hooks name such an archive by its
+   vault path.
+   - **Repair of 2026.12.1-beta.5**, which converted the hidden vault folder instead. At every vault start and
+     before every conversion run or undo, each `.fanote` in the hidden vault folder of a reachable linked folder is
+     handled under the note's write lock:
+     - a note of the same name (`.fanote`, `.md`, `.markdown`, `.famd`, `.pdf`, `.story`) is in the linked folder
+       with the same content (archive entries without the preview, or the legacy files byte for byte): it is a
+       duplicate and is set aside;
+     - a note of that name is there with other content: the archive moves in beside it under a conflict name;
+     - no note of that name is there: in a vault that never synced on this device (no sync state) it is the only copy
+       and moves in; in a vault that ever synced it is set aside (`no-twin`), because a finished delete leaves no trace
+       in the sync state and moving it in could bring a note deleted in the linked folder back on every device.
+
+     "Set aside" is `.fanotes/linked-leftovers/<time>/<path>`: never synced, never listed as a backup to restore,
+     never deleted automatically. A set-aside or conflict copy settles its beta.5 journal item (`superseded`, only
+     items planned without the links), so undo never restores it over the linked note. Moves are a hard link plus
+     unlink (undone when the unlink fails) or a temporary copy, fsync, hash check and exclusive link to the final
+     name; never over an existing file. An archive that cannot be moved stays, is reported, and is tried again at the
+     next start; a failure never stops the conversion or undo. Nothing is deleted. One notice lists what moved, what
+     became a conflict copy, what was set aside and what could not be moved.
+   - A linked folder that cannot be written (read-only share) is left in the old format before anything is backed up.
+     A note whose folder turns read-only during a run is settled as skipped (`excluded`, or `failed` when its archive
+     was already written), so the run still finishes.
+     A name in two locations of one linked folder is logged; the first location is used, as in the tree.
+   - Sync keeps a linked folder whose every location is offline as an empty folder: the hidden vault folder never
+     stands in for it, so its stale copies are never uploaded.
+   - Backups: a backup that already exists under a name is reused only when its hash matches; otherwise the file is
+     backed up under a new name recorded on the journal item. Notes found while a run is open get their own backup
+     folder inside the run. "Restore" is offered and accepted only for a run of this device; with an account, an
+     undo that converted nothing back while archives remain never sends `done`.
 
 ### 11.4 Other devices during and after conversion
 

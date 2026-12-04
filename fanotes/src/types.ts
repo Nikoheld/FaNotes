@@ -10,7 +10,8 @@ export type OfficeImportResult = { pdfPath: string; created: boolean; changed: b
 export type OfficeSourceStatus = { sourcePath: string; engine: OfficeImportResult['engine']; fallback: boolean; missing: boolean; changed: boolean }
 
 /** Main process -> renderer: render preview.pdf of a .fanote note for exactly this content (docs/FANOTE_FORMAT.md 6). */
-export type FanotePreviewRequest = { requestId: number; path: string; kind: 'markdown' | 'famd' | 'pdf' | 'story'; contentHash: string }
+/** `markdown`: the text of a note being converted (its preview is rendered from it, not from what `path` reads now). */
+export type FanotePreviewRequest = { requestId: number; path: string; kind: 'markdown' | 'famd' | 'pdf' | 'story'; contentHash: string; markdown?: string }
 
 export type VaultEntry = {
   name: string
@@ -1178,6 +1179,8 @@ export type FanoteBackupInfo = {
   offerDelete: boolean
   reverted: boolean
   inProgress: boolean
+  /** A run of this device that can be restored from this backup (false for an undo's or another folder). */
+  revertible?: boolean
 }
 export type FanoteConvertStatus = {
   enabled: boolean

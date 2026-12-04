@@ -58,6 +58,7 @@
     "check:fanote-readers": "node scripts/check-fanote-readers.mjs",
     "check:fanote-convert-app": "node scripts/check-fanote-convert-app.mjs",
     "check:fanote-migration": "node scripts/check-fanote-migration.mjs",
+    "check:fanote-linked": "node scripts/check-fanote-linked.mjs",
     "build:fanote-core": "node scripts/build-fanote-core.mjs",
     "check:a11y": "node scripts/check-a11y.mjs",
     "check:dialog-shell": "node scripts/check-dialog-shell-desktop.mjs",

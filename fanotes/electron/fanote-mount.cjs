@@ -470,8 +470,9 @@ class FanoteVault {
    * manifest and every entry except document.pdf and preview.pdf; the PDF is only kept when it changed. Local only.
    */
   async snapshotPrevious(root, archivePath, bytes, manifest) {
-    const relative = path.relative(root, archivePath).split(path.sep).join('/')
-    if (!relative || relative.startsWith('..')) return
+    // An archive in a linked folder is kept under its vault path (`identityOf`), like a note inside the vault.
+    const relative = (this.options.identityOf ? this.options.identityOf(root, archivePath) : null) ?? path.relative(root, archivePath).split(path.sep).join('/')
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return
     const archive = core.openFanote(bytes)
     const directory = path.join(root, '.fanotes', 'history', crypto.createHash('sha1').update(relative).digest('hex'))
     await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
