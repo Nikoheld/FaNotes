@@ -1277,7 +1277,8 @@ function createUpdateManager({
   const helperStartedPath = path.join(updaterRoot, HELPER_STARTED_FILE)
   const installAttemptPath = path.join(updaterRoot, INSTALL_ATTEMPT_FILE)
   const releaseCachePath = path.join(updaterRoot, RELEASE_CACHE_FILE)
-  const locks = providedLocks ?? createUpdateLocks(updaterRoot)
+  // The same liveness check as the rest of the manager (tests inject one; on Windows a made-up pid can match a live process).
+  const locks = providedLocks ?? createUpdateLocks(updaterRoot, { alive: isAlive })
   const publicKeyPath = path.join(__dirname, 'update-public-key.pem')
   const publicKeyPem = publicKeyPemOverride ?? fs.readFileSync(publicKeyPath, 'utf8')
   let manifest = null
