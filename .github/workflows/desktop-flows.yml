@@ -46,6 +46,7 @@ on:
       - 'fanotes/scripts/check-theme-consistency.mjs'
       - 'fanotes/scripts/theme-consistency-baseline.json'
       - 'fanotes/scripts/check-bughunt-4.mjs'
+      - 'fanotes/scripts/check-import-subject-book.mjs'
       - 'fanotes/scripts/check-hyprland-theme.mjs'
       - 'fanotes/scripts/check-theme-contrast.cjs'
       - 'fanotes/scripts/theme-screenshots.mjs'
@@ -177,6 +178,8 @@ jobs:
         run: npm run check:hyprland-theme || { echo "::warning::hyprland theme check failed once; retrying"; npm run check:hyprland-theme; }
       - name: Bug hunt 4 regressions (sync vault binding, per-vault lists, PDF rotation, add-on lockdown in a real worker)
         run: FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4 || { echo "::warning::bughunt 4 check failed once; retrying"; FANOTES_CHECK_REQUIRE_ELECTRON=1 npm run check:bughunt-4; }
+      - name: Subject book import names the book after the picked file
+        run: npm run check:import-subject-book
       - name: Find and replace in a note (floating bar stays in view, shortcuts, one undo step)
         run: npm run check:find-bar || { echo "::warning::find bar check failed once; retrying"; npm run check:find-bar; }
       - name: Hyperlinks (notes, text boxes and PDF pages open web addresses, notes, headings and PDF pages)

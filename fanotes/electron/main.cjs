@@ -7091,7 +7091,7 @@ function registerIpcHandlers() {
     if (!source.length) throw new Error('Die ausgewählte PDF-Datei ist leer.')
     validateWorksheetBytes(source, '.pdf')
     const { root, target: parentTarget } = await resolveVaultPath(subjectPath, { expected: 'directory', asContent: true })
-    const title = safeEntryName(splitName(fileNameHint).stem, localizeText('Buch', currentUiLanguage()), { hidden: 'strip' })
+    const title = safeEntryName(splitName(path.basename(selectedPath)).stem, localizeText('Buch', currentUiLanguage()), { hidden: 'strip' })
     const desiredName = `${title}.pdf`
     const occupied = await siblingNames(parentTarget)
     let candidate = desiredName
