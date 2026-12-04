@@ -3577,73 +3577,273 @@ class InkSurfaceView @JvmOverloads constructor(
         compassPose?.let { drawCompass(canvas, it, px) }
     }
 
+    /** Print colours of the ruler and Geodreieck: dark ink on frosted plastic, drawing edges in the accent. */
+    private val guideInk = Color.parseColor("#141B28")
+    private val guideInkSoft = Color.parseColor("#4F5A6D")
+    private val guideRim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(77, 24, 32, 46)
+    }
+    private val guideChipText = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.LEFT
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val guidePath = Path()
+    private val guideDash by lazy {
+        val density = resources.displayMetrics.density
+        android.graphics.DashPathEffect(floatArrayOf(4f * density, 3f * density), 0f)
+    }
+    private val guideBold: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    private val guideRegular: Typeface = Typeface.DEFAULT
+
+    private fun guideBody(canvas: Canvas, path: Path) {
+        val density = resources.displayMetrics.density
+        guideFill.color = Color.parseColor("#F6F8FB")
+        guideFill.alpha = 228
+        guideFill.setShadowLayer(5f * density, 0f, 1.5f * density, Color.argb(56, 16, 24, 40))
+        canvas.drawPath(path, guideFill)
+        guideFill.clearShadowLayer()
+        guideRim.strokeWidth = density
+        canvas.drawPath(path, guideRim)
+    }
+
+    private fun guideTickPaint(level: Int, px: Float): Paint = guideTick.apply {
+        color = if (level == 0) guideInkSoft else guideInk
+        strokeWidth = max(1f, px * if (level == 2) 0.3f else if (level == 1) 0.22f else 0.16f)
+    }
+
+    /** Number on the print: bold dark ink, or the accent for 0 and the right angle. */
+    private fun guideText(canvas: Canvas, text: String, x: Float, y: Float, size: Float, strong: Boolean = false, soft: Boolean = false, flip: Boolean = false) {
+        guideLabel.textSize = size
+        guideLabel.color = when {
+            strong -> accentColor
+            soft -> guideInkSoft
+            else -> guideInk
+        }
+        guideLabel.typeface = if (soft) guideRegular else guideBold
+        val baseline = y + size * 0.35f
+        if (flip) {
+            canvas.save()
+            canvas.rotate(180f, x, y)
+            canvas.drawText(text, x, baseline, guideLabel)
+            canvas.restore()
+        } else {
+            canvas.drawText(text, x, baseline, guideLabel)
+        }
+    }
+
+    /** Pill with the tool's angle (accent, bold) and its size, always upright. */
+    private fun guideChip(canvas: Canvas, x: Float, y: Float, angle: String, detail: String, flip: Boolean) {
+        val density = resources.displayMetrics.density
+        guideChipText.textSize = 12f * density
+        guideChipText.typeface = guideBold
+        val gap = 6f * density
+        val angleWidth = guideChipText.measureText(angle)
+        guideChipText.typeface = guideRegular
+        val detailWidth = guideChipText.measureText(detail)
+        val width = angleWidth + gap + detailWidth + 20f * density
+        val height = 24f * density
+        canvas.save()
+        if (flip) canvas.rotate(180f, x, y)
+        cardFill.setShadowLayer(3f * density, 0f, density, Color.argb(50, 16, 24, 40))
+        canvas.drawRoundRect(x - width / 2, y - height / 2, x + width / 2, y + height / 2, height / 2, height / 2, cardFill)
+        cardFill.clearShadowLayer()
+        canvas.drawRoundRect(x - width / 2, y - height / 2, x + width / 2, y + height / 2, height / 2, height / 2, guideRim)
+        val baseline = y + guideChipText.textSize * 0.36f
+        var left = x - width / 2 + 10f * density
+        guideChipText.typeface = guideBold
+        guideChipText.color = accentColor
+        canvas.drawText(angle, left, baseline, guideChipText)
+        left += angleWidth + gap
+        guideChipText.typeface = guideRegular
+        guideChipText.color = guideInkSoft
+        canvas.drawText(detail, left, baseline, guideChipText)
+        canvas.restore()
+    }
+
+    private fun foldedDegrees(rotation: Double): String {
+        val degrees = ((Math.toDegrees(rotation) % 360.0) + 360.0) % 360.0
+        val folded = if (degrees > 180.0) 360.0 - degrees else degrees
+        return "${Math.round(folded)}°"
+    }
+
+    private fun guideUpsideDown(rotation: Double): Boolean {
+        val turn = ((rotation % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI)
+        return turn > Math.PI / 2 && turn < Math.PI * 1.5
+    }
+
     private fun drawRuler(canvas: Canvas, pose: DraftingPose, px: Float) {
-        val half = (rulerLength(pose) / 2.0 * px).toFloat()
+        val density = resources.displayMetrics.density
+        val lengthMm = rulerLength(pose)
+        val half = (lengthMm / 2.0 * px).toFloat()
         val across = (rulerWidth(pose) / 2.0 * px).toFloat()
-        val corner = 5f * resources.displayMetrics.density
+        val corner = max(3f * density, 1.2f * px)
+        val flip = guideUpsideDown(pose.rotation)
         withPose(canvas, pose) {
-            guideFill.color = Color.parseColor("#D7E4F2")
-            guideFill.alpha = 176
-            guideEdge.color = Color.parseColor("#1B4F82")
-            guideEdge.strokeWidth = max(1.5f, px * 0.35f)
-            guideTick.color = Color.parseColor("#1B4F82")
-            guideTick.strokeWidth = max(1f, px * 0.18f)
-            guideLabel.textSize = 9f * resources.displayMetrics.density
-            canvas.drawRoundRect(-half, -across, half, across, corner, corner, guideFill)
-            canvas.drawRoundRect(-half, -across, half, across, corner, corner, guideEdge)
-            for (tick in scaleTicks(rulerLength(pose))) {
-                val x = ((-rulerLength(pose) / 2.0 + tick.mm) * px).toFloat()
-                val mark = when (tick.level) {
-                    2 -> 4.2f
-                    1 -> 2.6f
-                    else -> 1.5f
-                } * px
-                canvas.drawLine(x, -across, x, -across + mark, guideTick)
-                canvas.drawLine(x, across, x, across - mark, guideTick)
-                val label = tick.label
-                if (label != null) {
-                    canvas.drawText(label, x, -across + mark + guideLabel.textSize * 0.85f, guideLabel)
-                }
+            guidePath.reset()
+            guidePath.addRoundRect(-half, -across, half, across, corner, corner, Path.Direction.CW)
+            guideBody(canvas, guidePath)
+            // Tinted strips mark the two edges the pen follows.
+            val band = min(1.1f * px, across / 3f)
+            guideFill.color = accentColor
+            guideFill.alpha = 34
+            canvas.drawRect(-half, -across, half, -across + band, guideFill)
+            canvas.drawRect(-half, across - band, half, across, guideFill)
+            val maxTick = max(1.2f * px, across - px)
+            val lengths = floatArrayOf(1.9f * px, 3.1f * px, 4.8f * px).map { min(it, maxTick) }
+            val size = max(3.1f * px, min(9f * density, 10f * px * 0.5f))
+            val topLabel = -across + lengths[2] + size * 0.75f
+            val bottomLabel = across - lengths[2] - size * 0.75f
+            val bothLabels = bottomLabel - topLabel >= size
+            val minLevel = if (px >= 3.1f) 0 else if (px * 5f >= 3.1f) 1 else 2
+            for (tick in scaleTicks(lengthMm)) {
+                if (tick.level < minLevel) continue
+                val x = ((-lengthMm / 2.0 + tick.mm) * px).toFloat()
+                val paint = guideTickPaint(tick.level, px)
+                canvas.drawLine(x, -across, x, -across + lengths[tick.level], paint)
+                canvas.drawLine(x, across, x, across - lengths[tick.level], paint)
+                val label = tick.label ?: continue
+                // The first and last number sit inside the body instead of across its rounded ends.
+                val lx = min(half - size * 0.45f, max(-half + size * 0.45f, x))
+                guideText(canvas, label, lx, topLabel, size, strong = tick.mm == 0.0, flip = flip)
+                if (bothLabels) guideText(canvas, label, lx, bottomLabel, size, strong = tick.mm == 0.0, flip = flip)
+            }
+            guideEdge.color = accentColor
+            guideEdge.strokeWidth = max(2f * density, px * 0.45f)
+            guideEdge.strokeCap = Paint.Cap.ROUND
+            canvas.drawLine(-half + px * 0.6f, -across, half - px * 0.6f, -across, guideEdge)
+            canvas.drawLine(-half + px * 0.6f, across, half - px * 0.6f, across, guideEdge)
+            if (bothLabels) {
+                guideChip(canvas, min(half * 0.42f, max(0f, half - 14f * px - 70f * density)), 0f, foldedDegrees(pose.rotation), "${formatGuideLength(lengthMm)} × ${formatGuideLength(rulerWidth(pose))}", flip)
             }
         }
     }
 
+    private fun formatGuideLength(mm: Double): String {
+        val cm = Math.round(mm) / 10.0
+        return if (cm % 1.0 == 0.0) "${cm.toInt()} cm" else "${cm.toString().replace('.', ',')} cm"
+    }
+
     private fun drawSetSquare(canvas: Canvas, pose: DraftingPose, px: Float) {
-        val half = (setSquareSize(pose) / 2.0 * px).toFloat()
+        val density = resources.displayMetrics.density
+        val sizeMm = setSquareSize(pose)
+        val halfMm = sizeMm / 2.0
+        val half = (halfMm * px).toFloat()
         val sign = setSquareApexSign(pose).toFloat()
+        val apexY = sign * half
+        val flip = guideUpsideDown(pose.rotation)
         withPose(canvas, pose) {
-            val path = Path()
-            path.moveTo(-half, 0f)
-            path.lineTo(half, 0f)
-            path.lineTo(0f, sign * half)
-            path.close()
-            guideFill.color = Color.parseColor("#D7E4F2")
-            guideFill.alpha = 150
-            guideEdge.color = Color.parseColor("#1B4F82")
-            guideEdge.strokeWidth = max(1.6f, px * 0.4f)
-            guideTick.strokeWidth = max(1f, px * 0.18f)
-            canvas.drawPath(path, guideFill)
-            canvas.drawPath(path, guideEdge)
-            canvas.drawLine(0f, 0f, 0f, sign * half * 0.92f, guideTick)
-            val radius = half * 0.62f
-            for (deg in 0..180 step 10) {
+            guidePath.reset()
+            guidePath.moveTo(-half, 0f)
+            guidePath.lineTo(half, 0f)
+            guidePath.lineTo(0f, apexY)
+            guidePath.close()
+            guideBody(canvas, guidePath)
+            // Accent strips inside the three drawing edges.
+            val band = 1.1f * px
+            val inset = band * 1.4142135f
+            guideFill.color = accentColor
+            guideFill.alpha = 34
+            canvas.drawRect(-half + band, if (sign > 0) 0f else -band, half - band, if (sign > 0) band else 0f, guideFill)
+            for (side in intArrayOf(1, -1)) {
+                guidePath.reset()
+                guidePath.moveTo(side * half, 0f)
+                guidePath.lineTo(0f, apexY)
+                guidePath.lineTo(0f, apexY - sign * inset)
+                guidePath.lineTo(side * (half - inset), 0f)
+                guidePath.close()
+                canvas.drawPath(guidePath, guideFill)
+            }
+            // Centre line.
+            guideTickPaint(0, px)
+            val dash = guideTick.pathEffect
+            guideTick.pathEffect = guideDash
+            canvas.drawLine(0f, sign * 4.4f * px, 0f, apexY, guideTick)
+            guideTick.pathEffect = dash
+            // Protractor: outer scale 0° at the right, inner scale 0° at the left.
+            val outer = (sizeMm * 0.305 * px).toFloat()
+            val inner = (sizeMm * 0.26 * px).toFloat()
+            guideEdge.color = guideInk
+            guideEdge.strokeWidth = max(1f, px * 0.22f)
+            val arc = RectF(-outer, -outer, outer, outer)
+            canvas.drawArc(arc, 0f, sign * 180f, false, guideEdge)
+            guideEdge.color = guideInkSoft
+            arc.set(-inner, -inner, inner, inner)
+            canvas.drawArc(arc, 0f, sign * 180f, false, guideEdge)
+            val pxPerDegree = outer * Math.PI.toFloat() / 180f
+            val degreeStep = if (pxPerDegree >= 2.2f) 1 else if (pxPerDegree * 5f >= 2.2f) 5 else 10
+            for (deg in 0..180 step degreeStep) {
+                val level = if (deg % 10 == 0) 2 else if (deg % 5 == 0) 1 else 0
                 val rad = Math.toRadians(deg.toDouble())
                 val cosine = cos(rad).toFloat()
-                val sine = sin(rad).toFloat()
-                val inner = radius - (if (deg % 90 == 0) 3.4f else if (deg % 30 == 0) 2.4f else 1.4f) * px
-                canvas.drawLine(cosine * inner, sign * sine * inner, cosine * radius, sign * sine * radius, guideTick)
-            }
-            guideLabel.textSize = 9f * resources.displayMetrics.density
-            val halfMm = setSquareSize(pose) / 2.0
-            var mark = -kotlin.math.floor(halfMm / 10.0) * 10.0
-            while (mark <= halfMm + 0.1) {
-                val x = (mark * px).toFloat()
-                canvas.drawLine(x, 0f, x, -sign * 3.2f * px, guideTick)
-                if (abs(mark) > 0.1 && abs(mark) < halfMm - 4) {
-                    canvas.drawText((mark / 10.0).toInt().toString(), x, -sign * 3.2f * px - 2f, guideLabel)
+                val sine = sign * sin(rad).toFloat()
+                val reach = when (level) {
+                    2 -> outer
+                    1 -> inner + (outer - inner) * 0.62f
+                    else -> inner + (outer - inner) * 0.38f
                 }
-                mark += 10.0
+                val paint = guideTickPaint(level, px)
+                if (deg % 90 == 0) {
+                    paint.color = accentColor
+                    paint.strokeWidth = max(1.6f, px * 0.36f)
+                }
+                canvas.drawLine(cosine * inner, sine * inner, cosine * reach, sine * reach, paint)
             }
+            val degreeSize = max(2.7f * px, min(8.5f * density, pxPerDegree * 10f * 0.42f))
+            val outerLabel = outer + max(3.2f * px, degreeSize * 1.05f)
+            val innerLabel = inner - max(3.2f * px, degreeSize * 1.05f)
+            // 0 and 180 would hang across the base edge; the scale starts at the arc's end.
+            for (deg in 10..170 step 10) {
+                val rad = Math.toRadians(deg.toDouble())
+                val tangent = -sign * (90f - deg)
+                val ox = cos(rad).toFloat() * outerLabel
+                val oy = sign * sin(rad).toFloat() * outerLabel
+                canvas.save()
+                canvas.rotate(tangent, ox, oy)
+                guideText(canvas, deg.toString(), ox, oy, degreeSize, strong = deg == 90)
+                canvas.restore()
+                val ix = cos(rad).toFloat() * innerLabel
+                val iy = sign * sin(rad).toFloat() * innerLabel
+                canvas.save()
+                canvas.rotate(tangent, ix, iy)
+                guideText(canvas, (180 - deg).toString(), ix, iy, degreeSize * 0.8f, soft = true)
+                canvas.restore()
+            }
+            // Base scale from the centre mark, printed inside the triangle.
+            val size = max(2.9f * px, min(9f * density, 10f * px * 0.5f))
+            val lengths = floatArrayOf(1.7f * px, 2.9f * px, 4.4f * px)
+            val labelY = sign * (lengths[2] + size * 0.9f)
+            val labelLimit = halfMm - max(4.5, size / px * 1.4)
+            val minLevel = if (px >= 3.1f) 0 else if (px * 5f >= 3.1f) 1 else 2
+            for (tick in scaleTicks(halfMm)) {
+                if (tick.level < minLevel) continue
+                val zero = tick.mm == 0.0
+                for (side in if (zero) intArrayOf(1) else intArrayOf(1, -1)) {
+                    val x = (side * tick.mm * px).toFloat()
+                    val paint = guideTickPaint(tick.level, px)
+                    if (zero) {
+                        paint.color = accentColor
+                        paint.strokeWidth = max(1.6f, px * 0.36f)
+                    }
+                    // Near the corners the body is lower than a tick: keep the tick inside the 45° legs.
+                    val reach = min(if (zero) lengths[2] * 1.25f else lengths[tick.level], max(0f, half - abs(x) - 0.6f * px))
+                    canvas.drawLine(x, 0f, x, sign * reach, paint)
+                    val label = tick.label ?: continue
+                    if (tick.mm <= labelLimit) guideText(canvas, label, x, labelY, size, strong = zero, flip = flip)
+                }
+            }
+            guideEdge.color = accentColor
+            guideEdge.strokeWidth = max(2f * density, px * 0.45f)
+            guideEdge.strokeCap = Paint.Cap.ROUND
+            guideEdge.strokeJoin = Paint.Join.ROUND
+            guidePath.reset()
+            guidePath.moveTo(-half, 0f)
+            guidePath.lineTo(half, 0f)
+            guidePath.lineTo(0f, apexY)
+            guidePath.close()
+            canvas.drawPath(guidePath, guideEdge)
+            val chipY = sign * max(outerLabel + degreeSize + 16f * density, min(half * 0.8f, half - 40f * density))
+            guideChip(canvas, 0f, chipY, foldedDegrees(pose.rotation), formatGuideLength(sizeMm), flip)
         }
     }
 
