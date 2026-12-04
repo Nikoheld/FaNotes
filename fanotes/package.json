@@ -197,7 +197,7 @@
     "check:fullscreen-layout": "node scripts/check-fullscreen-layout.mjs",
     "check:heading-folds": "node scripts/check-heading-folds.mjs",
     "check:sidebar-fold-button": "node scripts/check-sidebar-fold-button.mjs",
-    "check:ai": "node scripts/check-ai-providers.cjs && node scripts/check-ai-ask.cjs && node scripts/check-ai-streaming.mjs && node scripts/check-ai-actions.mjs",
+    "check:ai": "node scripts/check-ai-providers.cjs && node scripts/check-ai-ask.cjs && node scripts/check-ai-streaming.mjs && node scripts/check-ai-actions.mjs && node scripts/check-ai-prompts.mjs",
     "check:welcome": "node scripts/check-welcome-note.cjs",
     "check:onboarding": "node scripts/check-first-run-onboarding.cjs",
     "check:vault-path-persist": "node scripts/check-vault-path-persist.mjs",

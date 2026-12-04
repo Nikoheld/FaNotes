@@ -129,6 +129,11 @@ export const dropUnknownWikilinks = (text: string, known: ReadonlySet<string>): 
 
 export type ParsedCard = { front: string; back: string }
 
+/** JSON.parse that also accepts what models do with LaTeX: single backslashes inside strings (\\frac, \\mid). */
+const parseJsonLoose = (text: string): unknown => {
+  try { return JSON.parse(text) } catch { return JSON.parse(text.replace(/\\(?![\\"/])/gu, '\\\\')) }
+}
+
 const clean = (value: string) => value.replace(/\s+/gu, ' ').trim()
 
 /**
@@ -148,7 +153,7 @@ export const parseCards = (raw: string): ParsedCard[] => {
   const end = Math.max(body.lastIndexOf('}'), body.lastIndexOf(']'))
   if (start >= 0 && end > start) {
     try {
-      const parsed = JSON.parse(body.slice(start, end + 1)) as unknown
+      const parsed = parseJsonLoose(body.slice(start, end + 1))
       const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' && Array.isArray((parsed as { cards?: unknown }).cards) ? (parsed as { cards: unknown[] }).cards : []
       for (const entry of list) {
         if (entry && typeof entry === 'object') {
@@ -183,7 +188,7 @@ export const parseQuiz = (raw: string): ParsedQuizQuestion[] => {
   const end = Math.max(body.lastIndexOf('}'), body.lastIndexOf(']'))
   if (start < 0 || end <= start) return []
   let parsed: unknown
-  try { parsed = JSON.parse(body.slice(start, end + 1)) } catch { return [] }
+  try { parsed = parseJsonLoose(body.slice(start, end + 1)) } catch { return [] }
   const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' && Array.isArray((parsed as { questions?: unknown }).questions) ? (parsed as { questions: unknown[] }).questions : []
   const out: ParsedQuizQuestion[] = []
   for (const entry of list) {
@@ -221,7 +226,7 @@ export const parseMarks = (raw: string, source: string): Array<{ from: number; t
   const end = Math.max(body.lastIndexOf('}'), body.lastIndexOf(']'))
   if (start < 0 || end <= start) return []
   let parsed: unknown
-  try { parsed = JSON.parse(body.slice(start, end + 1)) } catch { return [] }
+  try { parsed = parseJsonLoose(body.slice(start, end + 1)) } catch { return [] }
   const list = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' && Array.isArray((parsed as { marks?: unknown }).marks) ? (parsed as { marks: unknown[] }).marks : []
   const found: Array<{ from: number; to: number; quote: string }> = []
   for (const entry of list) {
