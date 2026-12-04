@@ -71,6 +71,16 @@ const MAX_BLOB_BYTES = (() => {
   const configured = Number(process.env.FANOTES_SYNC_MAX_FILE_BYTES)
   return Number.isInteger(configured) && configured >= 1024 ? configured : DEFAULT_MAX_BLOB_BYTES
 })()
+const byteEnv = (name, fallback, minimum) => {
+  const configured = Number(process.env[name])
+  return Number.isInteger(configured) && configured >= minimum ? configured : fallback
+}
+// The public host sits behind Cloudflare, which refuses request bodies over 100 MB with its own HTML 413. No single
+// request may carry more than this; larger files go through the chunked upload (/files/:id/uploads). Clients read
+// all three values from GET /limits (see FANOTE-CHUNKED-UPLOAD.md in the agents' study folder and openapi/sync-v1.json).
+const MAX_REQUEST_BYTES = byteEnv('FANOTES_SYNC_MAX_REQUEST_BYTES', 90 * 1024 * 1024, 64 * 1024)
+const CHUNK_BYTES = Math.min(MAX_REQUEST_BYTES, byteEnv('FANOTES_SYNC_CHUNK_BYTES', 32 * 1024 * 1024, 64 * 1024))
+const CHUNKED_MIN_BYTES = Math.min(MAX_REQUEST_BYTES, byteEnv('FANOTES_SYNC_CHUNKED_MIN_BYTES', 16 * 1024 * 1024, 1024))
 // Storage per account (4 GiB; existing accounts already use more than 2 GiB). A new account starts smaller for its first days, so registering accounts in a row cannot
 // fill the disk; the store and its backups share the disk with the host. An account whose data is already above its
 // quota (it was lowered) keeps reading, replacing and deleting it: only growth is refused (see requireRoom).
@@ -1185,6 +1195,15 @@ const handleLimits = async (request, response) => {
     quotaBytes: QUOTA_BYTES,
     newAccountQuotaBytes: Math.min(QUOTA_BYTES, NEW_ACCOUNT_QUOTA_BYTES),
     shareMaxFileBytes: userShareLimits.maxFileBytes,
+    maxSingleRequestBytes: MAX_REQUEST_BYTES,
+    chunkedUpload: {
+      minBytes: CHUNKED_MIN_BYTES,
+      chunkBytes: CHUNK_BYTES,
+      maxChunkBytes: MAX_REQUEST_BYTES,
+      maxBytes: MAX_BLOB_BYTES,
+      idleExpiryMs: PARTIAL_MAX_IDLE_MS,
+      maxSessions: MAX_PARTIALS,
+    },
   })
 }
 
@@ -2496,15 +2515,76 @@ const listPartialMetas = async (accountId) => {
   return metas
 }
 
-// An abandoned resumable upload would otherwise hold a slot and its quota for ever. Last activity is the newest of the creation time and the body file's mtime (every patch rewrites it).
+// An abandoned resumable upload would otherwise hold a slot and its quota for ever. Last activity is the newest of the creation time, the last chunk (activeAt) and the body file's mtime (every patch rewrites it).
 const PARTIAL_MAX_IDLE_MS = 24 * 60 * 60 * 1000
+const partialLastActive = async (accountId, uploadId, meta) => {
+  const created = Date.parse(meta.createdAt)
+  const active = Date.parse(meta.activeAt ?? '')
+  const body = await fs.stat(safeJoin(partialDirectory(accountId, uploadId), 'body.bin')).catch(() => null)
+  return Math.max(Number.isFinite(created) ? created : 0, Number.isFinite(active) ? active : 0, body?.mtimeMs ?? 0)
+}
 const sweepStalePartials = async (accountId, now = Date.now()) => {
   for (const meta of await listPartialMetas(accountId)) {
-    const created = Date.parse(meta.createdAt)
-    const body = await fs.stat(safeJoin(partialDirectory(accountId, meta.uploadId), 'body.bin')).catch(() => null)
-    const lastActive = Math.max(Number.isFinite(created) ? created : 0, body?.mtimeMs ?? 0)
-    if (now - lastActive > PARTIAL_MAX_IDLE_MS) await removePartial(accountId, meta.uploadId).catch(() => {})
+    if (now - await partialLastActive(accountId, meta.uploadId, meta) > PARTIAL_MAX_IDLE_MS) await removePartial(accountId, meta.uploadId).catch(() => {})
   }
+}
+
+/** Expired uploads of every account, so an account that never uploads again does not keep them (hourly). */
+export const sweepAllStalePartials = async (now = Date.now()) => {
+  let names
+  try {
+    names = await fs.readdir(safeJoin(syncRoot(), 'accounts'))
+  } catch {
+    return
+  }
+  for (const accountId of names) {
+    if (!ACCOUNT_ID_PATTERN.test(accountId)) continue
+    const partials = await fs.stat(safeJoin(accountDirectory(accountId), 'partials')).catch(() => null)
+    if (!partials?.isDirectory()) continue
+    await withAccountLock(accountId, () => sweepStalePartials(accountId, now)).catch((error) => {
+      console.warn('Sync upload sweep failed:', error?.code ?? 'unknown')
+    })
+  }
+}
+let partialSweeper = null
+const startPartialSweeper = () => {
+  if (partialSweeper) return
+  partialSweeper = setInterval(() => { sweepAllStalePartials().catch(() => {}) }, 60 * 60 * 1000)
+  partialSweeper.unref?.()
+}
+
+/**
+ * The upload `uploadId` of this file, usable only by the device whose session created it. null when it is unknown,
+ * another device's, or idle past its expiry (then it is deleted here).
+ */
+const openPartial = async (auth, fileId, uploadId, now = Date.now()) => {
+  const meta = await readPartial(auth.account.id, uploadId)
+  if (!meta || meta.fileId !== fileId) return null
+  if (meta.deviceId && meta.deviceId !== auth.deviceId) return null
+  if (now - await partialLastActive(auth.account.id, uploadId, meta) > PARTIAL_MAX_IDLE_MS) {
+    await removePartial(auth.account.id, uploadId).catch(() => {})
+    return null
+  }
+  return meta
+}
+
+/** SHA-256 of `size` bytes of `path` from `start`, read in slices (a chunk is never held whole). */
+const regionSha256 = async (path, start, size) => {
+  const handle = await fs.open(path, 'r')
+  const hash = createHash('sha256')
+  const buffer = Buffer.alloc(64 * 1024)
+  try {
+    let done = 0
+    while (done < size) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - done), start + done)
+      if (!bytesRead) return null
+      hash.update(buffer.subarray(0, bytesRead))
+      done += bytesRead
+    }
+  } finally {
+    await handle.close()
+  }
+  return hash.digest('hex')
 }
 
 const partialDecision = async (accountId, table, meta) => {
@@ -2611,12 +2691,20 @@ const copyOnto = async (destination, source, start) => {
   }
 }
 
-const publicUpload = (uploadId, meta) => ({
-  uploadId,
-  fileId: meta.fileId,
-  offset: Number(meta.received) || 0,
-  size: Number(meta.size) || 0,
-})
+const publicUpload = (uploadId, meta) => {
+  const created = Date.parse(meta.createdAt)
+  const active = Date.parse(meta.activeAt ?? '')
+  const last = Math.max(Number.isFinite(created) ? created : 0, Number.isFinite(active) ? active : 0)
+  return {
+    uploadId,
+    fileId: meta.fileId,
+    offset: Number(meta.received) || 0,
+    size: Number(meta.size) || 0,
+    chunkBytes: CHUNK_BYTES,
+    maxChunkBytes: MAX_REQUEST_BYTES,
+    ...(last ? { expiresAt: new Date(last + PARTIAL_MAX_IDLE_MS).toISOString() } : {}),
+  }
+}
 
 const handleIntegrity = async (request, response, auth) => {
   const report = await inspectSyncAccount(syncRoot(), auth.account.id)
@@ -2675,16 +2763,16 @@ const handleCreateUpload = async (request, response, auth, fileId) => {
 }
 
 const handleUploadStatus = async (request, response, auth, fileId, uploadId) => {
-  const meta = await readPartial(auth.account.id, uploadId)
-  if (!meta || meta.fileId !== fileId) fail(404, 'Dieser Upload ist nicht bekannt.')
+  const meta = await withAccountLock(auth.account.id, () => openPartial(auth, fileId, uploadId))
+  if (!meta) fail(404, 'Dieser Upload ist nicht bekannt.')
   sendJson(request, response, 200, publicUpload(uploadId, meta))
 }
 
 // Drops only the partial. The live note and the revision archive stay.
 const handleUploadAbort = async (request, response, auth, fileId, uploadId) => {
   await withAccountLock(auth.account.id, async () => {
-    const meta = await readPartial(auth.account.id, uploadId)
-    if (!meta || meta.fileId !== fileId) fail(404, 'Dieser Upload ist nicht bekannt.')
+    const meta = await openPartial(auth, fileId, uploadId)
+    if (!meta) fail(404, 'Dieser Upload ist nicht bekannt.')
     await removePartial(auth.account.id, uploadId)
     sendEmpty(request, response, 204)
   })
@@ -2694,18 +2782,30 @@ const handleUploadPatch = async (request, response, auth, fileId, uploadId) => {
   const offsetHeader = request.headers['upload-offset']
   const offset = Number(offsetHeader)
   if (!Number.isInteger(offset) || offset < 0) fail(400, 'Der Upload setzt an der falschen Stelle fort.')
-  const patch = await spoolUpload(safeJoin(accountDirectory(auth.account.id), 'incoming'), request, MAX_BLOB_BYTES)
+  const chunkSha = request.headers['x-fanotes-chunk-sha256']
+  if (chunkSha !== undefined && (typeof chunkSha !== 'string' || !FILE_ID_PATTERN.test(chunkSha))) fail(400, 'Die Prüfsumme des Teilstücks ist ungültig.', { reason: 'chunk-hash' })
+  // One chunk is one request: it must pass the proxy in front of the server (MAX_REQUEST_BYTES).
+  const patch = await spoolUpload(safeJoin(accountDirectory(auth.account.id), 'incoming'), request, MAX_REQUEST_BYTES)
   try {
+    if (chunkSha !== undefined && patch.sha256 !== chunkSha) fail(400, 'Das Teilstück kam beschädigt an. Bitte erneut senden.', { reason: 'chunk-hash' })
     await withAccountLock(auth.account.id, async () => {
-      const meta = await readPartial(auth.account.id, uploadId)
-      if (!meta || meta.fileId !== fileId) fail(404, 'Dieser Upload ist nicht bekannt.')
+      const meta = await openPartial(auth, fileId, uploadId)
+      if (!meta) fail(404, 'Dieser Upload ist nicht bekannt.')
+      const bodyPath = safeJoin(partialDirectory(auth.account.id, uploadId), 'body.bin')
       if (offset !== meta.received) {
+        // A chunk sent again because its answer was lost: the same bytes are already stored there.
+        const resent = patch.size > 0 && offset < meta.received && offset + patch.size <= meta.received
+          && await regionSha256(bodyPath, offset, patch.size).catch(() => null) === patch.sha256
+        if (resent) {
+          sendJson(request, response, 200, publicUpload(uploadId, meta), { 'Upload-Offset': String(meta.received) })
+          return
+        }
         fail(409, 'Der Upload setzt an der falschen Stelle fort.', { offset: meta.received, size: meta.size, reason: 'offset' })
       }
       if (meta.received + patch.size > meta.size) fail(400, 'Die Datei ist zu groß für den Sync.')
-      const bodyPath = safeJoin(partialDirectory(auth.account.id, uploadId), 'body.bin')
       await copyOnto(bodyPath, patch.path, meta.received)
       meta.received += patch.size
+      meta.activeAt = nowIso()
       await writePartial(auth.account.id, uploadId, meta)
       sendJson(request, response, 200, publicUpload(uploadId, meta), { 'Upload-Offset': String(meta.received) })
     })
@@ -2766,8 +2866,11 @@ const handleUploadComplete = async (request, response, auth, fileId, uploadId) =
   const requestBlank = headerFlag(request.headers['x-fanotes-blank'])
   const requestClear = request.headers['x-fanotes-clear'] === '1'
   await withAccountLock(auth.account.id, async () => {
-    const meta = await readPartial(auth.account.id, uploadId)
-    if (!meta || meta.fileId !== fileId) {
+    const stored = await readPartial(auth.account.id, uploadId)
+    // Another device's upload is not this session's to commit.
+    if (stored && stored.fileId === fileId && stored.deviceId && stored.deviceId !== auth.deviceId) fail(404, 'Dieser Upload ist nicht bekannt.')
+    const meta = stored ? await openPartial(auth, fileId, uploadId) : null
+    if (!meta) {
       await finishRenamedUpload(request, response, auth, fileId, uploadId, requestBase, requestMeta, declaredSha, requestBlank, requestClear)
       return
     }
@@ -2997,6 +3100,7 @@ export const handleSyncRequest = async (request, response, url) => {
   }
   // 'close' can run before writeHead, while statusCode is still the default 200.
   response.on('finish', logRequest)
+  startPartialSweeper()
   try {
     if (method === 'OPTIONS') {
       sendEmpty(request, response, 204)
