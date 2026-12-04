@@ -66,6 +66,9 @@ export type SyncAccountInfo = {
  */
 export type SyncRejectReason = 'stale' | 'guard' | 'offset' | 'incomplete' | 'chunk-hash'
 
+/** A chunked upload as the server reports it. */
+export type SyncUploadStatus = { uploadId: string; fileId: string; offset: number; size: number; chunkBytes?: number; maxChunkBytes?: number; expiresAt?: string }
+
 /** The upload limits of the server (`GET /limits`, docs/FANOTE_FORMAT.md 8.6). All sizes count ciphertext bytes. */
 export type SyncUploadLimits = {
   /** No request body may be larger (the proxy in front of the server takes ~100 MB). */
@@ -78,21 +81,21 @@ export type SyncUploadLimits = {
   maxChunkBytes: number
   /** The share uploads have no chunked form: their files are limited to one request. */
   shareMaxFileBytes: number | null
+  /** The server advertises the chunked upload (`chunkedUpload`). Without it every file has to fit one request. */
+  chunked: boolean
 }
 
 const MiB = 1024 * 1024
 /** Used when /limits cannot be read or an older server lacks the fields (FANOTE-CHUNKED-UPLOAD, Limits). */
-export const DEFAULT_UPLOAD_LIMITS: SyncUploadLimits = { maxSingleRequestBytes: 90 * MiB, minChunkedBytes: 16 * MiB, chunkBytes: 32 * MiB, maxChunkBytes: 90 * MiB, shareMaxFileBytes: null }
-
-/** A chunked upload as the server reports it. */
-export type SyncUploadStatus = { uploadId: string; fileId: string; offset: number; size: number; chunkBytes?: number; maxChunkBytes?: number; expiresAt?: string }
+export const DEFAULT_UPLOAD_LIMITS: SyncUploadLimits = { maxSingleRequestBytes: 90 * MiB, minChunkedBytes: 16 * MiB, chunkBytes: 32 * MiB, maxChunkBytes: 90 * MiB, shareMaxFileBytes: null, chunked: false }
 
 const positive = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : null)
 
 /** Reads the upload fields of a /limits answer; every missing or invalid field keeps its fallback. */
 export const parseUploadLimits = (body: unknown): SyncUploadLimits => {
   const source = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>
-  const chunked = (source.chunkedUpload && typeof source.chunkedUpload === 'object' ? source.chunkedUpload : {}) as Record<string, unknown>
+  const advertised = Boolean(source.chunkedUpload && typeof source.chunkedUpload === 'object')
+  const chunked = (advertised ? source.chunkedUpload : {}) as Record<string, unknown>
   const single = positive(source.maxSingleRequestBytes) ?? DEFAULT_UPLOAD_LIMITS.maxSingleRequestBytes
   const maxChunk = Math.min(single, positive(chunked.maxChunkBytes) ?? single)
   return {
@@ -101,6 +104,7 @@ export const parseUploadLimits = (body: unknown): SyncUploadLimits => {
     chunkBytes: Math.min(maxChunk, positive(chunked.chunkBytes) ?? DEFAULT_UPLOAD_LIMITS.chunkBytes),
     maxChunkBytes: maxChunk,
     shareMaxFileBytes: positive(source.shareMaxFileBytes),
+    chunked: advertised,
   }
 }
 
@@ -466,6 +470,11 @@ export class SyncApi {
     return this.file(`/files/${fileId}`, session)
   }
 
+  /** The server's upload limits (public). Fields an older server lacks keep their fallbacks. */
+  async uploadLimits(): Promise<SyncUploadLimits> {
+    return parseUploadLimits(await this.json<unknown>('/limits', { retry: true }))
+  }
+
   async upload(session: SyncSession, fileId: string, baseRevision: number, meta: string, sha256: string, blob: Uint8Array, flags?: { blank?: boolean; clear?: boolean }): Promise<number> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/octet-stream',
@@ -484,11 +493,6 @@ export class SyncApi {
       transferBytes: blob.byteLength,
     })
     return result.revision
-  }
-
-  /** The server's upload limits (public). Fields an older server lacks keep their fallbacks. */
-  async uploadLimits(): Promise<SyncUploadLimits> {
-    return parseUploadLimits(await this.json<unknown>('/limits', { retry: true }))
   }
 
   private uploadHeaders(baseRevision: number, meta: string, sha256: string, flags?: { blank?: boolean; clear?: boolean }) {

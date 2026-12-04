@@ -594,14 +594,18 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
 6. **Size.** `MAX_FILE_BYTES` comes from the server (`usage.maxFileBytes` of `GET /account`, or the public
    `GET /limits`, 256 MiB since the server deploy, decision 0.5). It counts **ciphertext**: plaintext + 28 bytes must
    fit. Without the field the old 100 MiB applies. A larger file is listed as not synced and never sent.
+   - **One request** (review 2): a file must fit one request, `min(server limit, maxSingleRequestBytes)` (90 MiB when
+     `/limits` does not say), unless the server advertises the chunked upload (`chunkedUpload` in `GET /limits`); then
+     the server limit applies and large files go up in chunks (below). The conversion uses the same limit for
+     `maxArchiveBytes` (11.3), so no archive is written that could never be uploaded.
    - **The public limit is lower; chunking is the answer.** `fanotes.fasrv.ch` is behind Cloudflare, which refuses
      any request body over ~100 MB with its own HTML `413` before nginx is reached. The desktop therefore sends large
      files as a chunked, resumable upload (server: `fanotes-site` PR #1689; not behind the format flag, it is for every
      file):
      - **Limits** from `GET /limits`: `maxSingleRequestBytes` and `chunkedUpload { minBytes, chunkBytes,
-       maxChunkBytes }`. Without them (an older server): 16 MiB / 32 MiB / 90 MiB. No request body is ever larger than
-       `maxSingleRequestBytes`.
-     - **Above `minBytes`** (or after a non-JSON `413` on a plain PUT, the proxy's page): `POST /files/:id/uploads
+       maxChunkBytes }`. Chunked uploads are used only when the server advertises `chunkedUpload`; fields it lacks fall
+       back to 16 MiB / 32 MiB / 90 MiB. No request body is ever larger than `maxSingleRequestBytes`.
+     - **Above `minBytes`** (or after a non-JSON `413` on a plain PUT, the proxy's page), when advertised: `POST /files/:id/uploads
        {size}` with the PUT's headers (`If-Match` base, `X-FaNotes-Sha256`, meta, blank/clear flags), then the chunks
        one after another as `PATCH …/uploads/:uploadId` with `Upload-Offset` and `X-FaNotes-Chunk-Sha256`, then
        `POST …/complete`. Below `minBytes` a plain PUT as before. At most one upload per file at a time.
@@ -638,6 +642,11 @@ Phase 2/3 changes. The protocol and the server are unchanged, apart from 11.2.
    client never receives a file it cannot read or loses a note it can. A legacy note that vanished next to its
    archive without a delete mark is neither downloaded again (a duplicate) nor deleted; the conversion marks the
    ones its journal removed (11.3).
+   - **Deletes wait for their archive** (review 2): even with the gate closed, the delete of a legacy note that a
+     local archive replaced goes out only once every archive of that stem is tracked with the bytes on disk (it was
+     uploaded and not refused). An archive refused by a proxy `413`, a `507` or any failure keeps the legacy files on
+     the other devices; the deletes follow in the cycle in which the archive arrives. They count in `formatHeld`.
+   - The sync status shows `formatHeld` ("N Notizen im neuen Format warten"), and Settings explains why.
 
 ---
 

@@ -45,7 +45,7 @@ import { canonicalMetaBytes, mergeMetaJson, metaLocalWins, metaSyncPolicy, type 
 import { conflictFingerprint, groupConflicts, keptVersionPath, numberedVariant, parseConflictCopyPath, type ConflictGroup, type ConflictKeep } from './conflicts'
 import { DEFAULT_UPLOAD_LIMITS, SyncApi, SyncApiError, type FanoteFormatView, type FanoteStep, type SyncAccountInfo, type SyncCredential, type SyncRemoteEntry, type SyncSession, type SyncUploadLimits } from './api'
 import { SHARED_INBOX_FOLDER } from './sharedInbox'
-import { replacedByArchive } from './archivePaths'
+import { archivesReplacing, replacedByArchive } from './archivePaths'
 import {
   createUserKeyPair, decryptBytes, decryptMeta, deriveFromPassword, newDeviceKey, openUserPrivateKey, usernameProblem, deriveSyncKeys, encryptBytes, encryptMeta, fileIdFor, fromBase64, importVaultSecret,
   isValidKdf, newKdf, newVaultSecret, passwordProblems, sha256Hex, toBase64, toHex, unwrapVaultSecret, wrapVaultSecret, type SyncKeys,
@@ -866,7 +866,6 @@ export class SyncEngine {
     return ['.md', '.markdown', '.famd', '.pdf', '.story'].some((extension) => busy(`${stem}${extension}`))
   }
 
-  /** The per-file limit for plain bytes: what the server said (GET /account) less the encryption overhead, else 100 MiB. */
   /** The server's upload limits (`GET /limits`); the documented fallbacks when it cannot be read. */
   private async uploadLimits(): Promise<SyncUploadLimits> {
     const now = Date.now()
@@ -909,7 +908,8 @@ export class SyncEngine {
 
   /**
    * Sends one encrypted file: a plain PUT, or the chunked upload for bodies above `minBytes` (and whenever a proxy
-   * refuses the PUT as too large). Resolves to the new revision; refusals are thrown as the same `SyncApiError`s a
+   * refuses the PUT as too large) when the server advertises it (`limits.chunked`); without it a proxy's 413 means
+   * "too large" like the server's. Resolves to the new revision; refusals are thrown as the same `SyncApiError`s a
    * PUT gives (409 stale / guard with the entry), so the callers settle both the same way.
    */
   private async sendBlob(path: string, fileId: string, baseRevision: number, meta: string, blobSha256: string, blob: Uint8Array, flags: { blank?: boolean; clear?: boolean }, plainSha256: string, watch?: { size: number; mtimeMs: number }): Promise<number> {
@@ -918,12 +918,14 @@ export class SyncEngine {
     // An open upload of other bytes (the file changed, or the base moved): drop it before anything else is sent.
     if (pending && !(pending.fileId === fileId && pending.sha256 === blobSha256 && pending.size === blob.byteLength && pending.baseRevision === baseRevision)) await this.dropPendingUpload(path)
     const limits = await this.uploadLimits()
-    if (blob.byteLength > limits.minChunkedBytes || this.state?.uploads?.[path]) return this.uploadChunked(path, fileId, baseRevision, meta, blobSha256, blob, flags, plainSha256, watch)
+    // The server no longer offers chunked uploads (an older one is back): an open upload cannot be finished.
+    if (!limits.chunked && this.state?.uploads?.[path]) await this.dropPendingUpload(path, false)
+    if (limits.chunked && (blob.byteLength > limits.minChunkedBytes || this.state?.uploads?.[path])) return this.uploadChunked(path, fileId, baseRevision, meta, blobSha256, blob, flags, plainSha256, watch)
     try {
       return await this.api.upload(this.session, fileId, baseRevision, meta, blobSha256, blob, flags)
     } catch (error) {
       // A proxy in front of the server refused the body (HTML 413): too large for one request, not for the sync.
-      if (error instanceof SyncApiError && error.tooLarge && error.proxied) {
+      if (limits.chunked && error instanceof SyncApiError && error.tooLarge && error.proxied) {
         this.log('info', `„${path}“ ist zu groß für eine einzelne Anfrage und wird in Teilen hochgeladen.`)
         return this.uploadChunked(path, fileId, baseRevision, meta, blobSha256, blob, flags, plainSha256, watch)
       }
@@ -1091,10 +1093,16 @@ export class SyncEngine {
     return this.tooLarge
   }
 
-  private maxFileBytes() {
+  /**
+   * The per-file limit for plain bytes: what the server said (GET /account) less the encryption overhead, else
+   * 100 MiB. A file has to fit one request unless the server takes chunked uploads (`limits.chunked`, 8.6): the proxy
+   * in front of it refuses bodies over ~100 MB, so trusting the 256 MiB alone sends files that can never arrive.
+   */
+  private maxFileBytes(limits: SyncUploadLimits | null = this.uploadLimitsCache?.limits ?? null) {
     const told = this.snapshot.info?.usage?.maxFileBytes
-    if (typeof told !== 'number' || !Number.isFinite(told) || told <= ENCRYPTION_OVERHEAD_BYTES) return DEFAULT_MAX_FILE_BYTES
-    return Math.min(MAX_FILE_BYTES_CEILING, told) - ENCRYPTION_OVERHEAD_BYTES
+    const server = typeof told !== 'number' || !Number.isFinite(told) || told <= ENCRYPTION_OVERHEAD_BYTES ? DEFAULT_MAX_FILE_BYTES + ENCRYPTION_OVERHEAD_BYTES : Math.min(MAX_FILE_BYTES_CEILING, told)
+    const request = (limits ?? DEFAULT_UPLOAD_LIMITS).chunked ? server : Math.min(server, (limits ?? DEFAULT_UPLOAD_LIMITS).maxSingleRequestBytes)
+    return request - ENCRYPTION_OVERHEAD_BYTES
   }
 
   /** Until this time (epoch ms) a 426 holds every request back; only a manual sync or the scheduled retry asks again. */
@@ -2492,7 +2500,9 @@ export class SyncEngine {
     // The server's limit comes with the account details. They are only fetched when a file is bigger than the old
     // 100 MiB (so nothing changes for vaults without such files), and then at most once a minute.
     if (entries.some((entry) => entry.size > DEFAULT_MAX_FILE_BYTES) && (!this.snapshot.info || Date.now() - this.accountFetchedAt > 60_000)) await this.refreshAccount().catch(() => undefined)
-    const maxFileBytes = this.maxFileBytes()
+    // Files that may not fit one request: the server's upload limits decide (at most once an hour).
+    const limits = entries.some((entry) => entry.size > DEFAULT_UPLOAD_LIMITS.minChunkedBytes) ? await this.uploadLimits() : null
+    const maxFileBytes = this.maxFileBytes(limits)
     const refusedSize = this.refusedUploadSize()
     for (const entry of entries) {
       if (entry.size > maxFileBytes) {
@@ -2627,6 +2637,22 @@ export class SyncEngine {
         if (cycleWide(error)) throw error
         this.log('error', `„${oldPath}“ konnte nicht auf dem Server gelöscht werden: ${error instanceof Error ? error.message : 'unbekannt'}`)
       }
+    }
+    // A legacy note that a local archive replaced is deleted on the server only once that archive is there with the
+    // bytes this device holds now (review 1, B-new): an archive the server or a proxy refused (413, 507, any failure),
+    // or one still being written, would otherwise leave the other devices with neither form of the note.
+    const scannedEntries = new Map(entries.map((entry) => [entry.path, entry]))
+    const unconfirmedArchive = (path: string) => archivesReplacing(path, present).some((archive) => {
+      const base = this.state?.files[archive]
+      const now = scannedEntries.get(archive)
+      return !base || !now || this.failures.has(archive) || base.size !== now.size || base.mtimeMs !== now.mtimeMs
+    })
+    const waiting = deleted.filter((path) => this.shadowedByArchive(path, present) && unconfirmedArchive(path))
+    if (waiting.length) {
+      for (const path of waiting) consideredDeletes.delete(path)
+      deleted = deleted.filter((path) => !waiting.includes(path))
+      this.setState({ formatHeld: formatHeld.size + waiting.length })
+      this.log('info', waiting.length === 1 ? `„${waiting[0]}“ wird erst gelöscht, wenn die umgewandelte Notiz auf dem Server ist.` : `${waiting.length} alte Notizen werden erst gelöscht, wenn die umgewandelten Notizen auf dem Server sind.`)
     }
     for (const path of deleted) {
       try {

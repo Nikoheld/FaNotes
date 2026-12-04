@@ -14,11 +14,13 @@ export const failedLabel = (count: number) => (count === 1 ? '1 Datei nicht hoch
 
 /** A large file going up in chunks: how much of it is on the server, as ` · 42 %`. */
 const uploadShare = (bytes?: { done: number; total: number }) => (bytes && bytes.total > 0 ? ` · ${Math.min(100, Math.floor((bytes.done / bytes.total) * 100))} %` : '')
+/** Notes in the new format (and deletes of the legacy files they replace) that wait for the account or the server. */
+export const formatHeldLabel = (count: number) => (count === 1 ? '1 Notiz im neuen Format wartet' : `${count} Notizen im neuen Format warten`)
 
 /** Short status text shared by the status bar and the settings section. */
 export const syncStatusLabel = (state: SyncPublicState) => {
   if (state.account && state.vaultSync === false && state.status === 'idle') return 'Cloud-Sync aus'
-  const held = state.heldRemote > 0 ? ` · ${heldLabel(state.heldRemote)}` : ''
+  const held = `${state.heldRemote > 0 ? ` · ${heldLabel(state.heldRemote)}` : ''}${(state.formatHeld ?? 0) > 0 ? ` · ${formatHeldLabel(state.formatHeld ?? 0)}` : ''}`
   switch (state.status) {
     case 'syncing': return state.progress && state.progress.total ? `${state.progress.phase === 'pull' ? 'Holt' : state.progress.phase === 'push' ? 'Lädt hoch' : 'Prüft'} ${state.progress.done}/${state.progress.total}${uploadShare(state.progress.bytes)}` : 'Synchronisiert …'
     case 'idle': return state.failed.length ? `${failedLabel(state.failed.length)}${held}` : `Synchron${held}`

@@ -290,7 +290,9 @@ try {
     assert.equal(DEFAULT_UPLOAD_LIMITS.chunkBytes, 32 * MiB)
     assert.equal(DEFAULT_UPLOAD_LIMITS.maxSingleRequestBytes, 90 * MiB)
     const parsed = parseUploadLimits({ maxSingleRequestBytes: 94371840, shareMaxFileBytes: 268435456, chunkedUpload: { minBytes: 16777216, chunkBytes: 33554432, maxChunkBytes: 94371840 } })
-    assert.deepEqual(parsed, { maxSingleRequestBytes: 94371840, minChunkedBytes: 16777216, chunkBytes: 33554432, maxChunkBytes: 94371840, shareMaxFileBytes: 268435456 })
+    assert.deepEqual(parsed, { maxSingleRequestBytes: 94371840, minChunkedBytes: 16777216, chunkBytes: 33554432, maxChunkBytes: 94371840, shareMaxFileBytes: 268435456, chunked: true })
+    assert.equal(DEFAULT_UPLOAD_LIMITS.chunked, false, 'an older server: no chunked upload')
+    assert.equal(parseUploadLimits({ maxSingleRequestBytes: 94371840 }).chunked, false, 'chunked only when advertised')
     // Nothing above one request, whatever the fields say.
     assert.equal(parseUploadLimits({ maxSingleRequestBytes: 10, chunkedUpload: { minBytes: 99, chunkBytes: 99, maxChunkBytes: 99 } }).chunkBytes, 10)
   })

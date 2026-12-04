@@ -23,6 +23,8 @@ const RULES: ReadonlyArray<TemplateRule> = [
   ['„{p1}“: der unterbrochene Upload geht bei {n1} % weiter.', '“{p1}”: the interrupted upload continues at {n1} %.'],
   ['1 Änderung im neuen Notizformat wartet, bis das Konto umgewandelt ist.', '1 change in the new note format is waiting until the account is converted.'],
   ['{n1} Änderungen im neuen Notizformat warten, bis das Konto umgewandelt ist.', '{n1} changes in the new note format are waiting until the account is converted.'],
+  ['„{p1}“ wird erst gelöscht, wenn die umgewandelte Notiz auf dem Server ist.', '“{p1}” is deleted only once the converted note is on the server.'],
+  ['{n1} alte Notizen werden erst gelöscht, wenn die umgewandelten Notizen auf dem Server sind.', '{n1} old notes are deleted only once the converted notes are on the server.'],
   ['Sync abgeschlossen ({n1} hochgeladen, {n2} gelöscht, {n3} Konflikt(e)).', 'Sync finished ({n1} uploaded, {n2} deleted, {n3} conflict(s)).'],
   ['Synchronisierung angehalten.', 'Sync stopped.'],
   ['Sync fehlgeschlagen.', 'Sync failed.'],

@@ -105,6 +105,8 @@ jobs:
       - run: node scripts/check-sync-stress.mjs
       # Chunked (resumable) uploads above the proxy's body limit, against the fake upload routes or the server's own.
       - run: node scripts/check-sync-chunked.mjs
+      # Every note reaches the server or is listed with its reason (also the per-file and per-request limits).
+      - run: node scripts/check-sync-all-notes.mjs
       - run: node scripts/check-sync-conflicts.mjs
       - run: node scripts/check-sync-excluded-sidecars.mjs
       - run: node scripts/check-sync-data-safety.mjs
