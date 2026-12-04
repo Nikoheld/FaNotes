@@ -442,12 +442,16 @@ class CrossClientSyncTest {
         val laptop = desktop("Laptop")
         val username = desktopAccount(laptop)
         assumeTrue(laptop.setFanote(true), "the desktop driver has no .fanote ops yet (desktop .fanote sync PR)")
+        // The server records the laptop as capable (`formats=fanote1`), so the account is ready to convert.
+        laptop.sync()
+        val tablet = tablet()
+        tablet.login(username, password)
+        // Archives travel once the account is converted (every client holds them before): the tablet leads.
+        assertEquals("converted", tablet.convertAccount().state)
         laptop.fanote("Bio/Zelle.fanote", "# Zelle\n\nvom Laptop\n", "Zelle")
         laptop.sync()
         val fromLaptop = assertNotNull(laptop.bytes("Bio/Zelle.fanote"))
 
-        val tablet = tablet()
-        tablet.login(username, password)
         tablet.sync()
         assertContentEquals(fromLaptop, tablet.vault.read("Bio/Zelle.fanote"))
         val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
