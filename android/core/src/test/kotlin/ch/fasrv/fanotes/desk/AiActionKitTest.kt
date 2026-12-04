@@ -34,6 +34,13 @@ class AiActionKitTest {
         assertTrue(prepared.prompt.contains("<before>prior</before>"))
     }
 
+    @Test fun shorterAndLongerGetAWordTarget() {
+        val forty = (0 until 40).joinToString(" ") { "wort$it" }
+        assertTrue(aiActPrepare(input("shorter", forty)).prompt.contains("Write at most 20 words."))
+        assertTrue(aiActPrepare(input("longer", forty)).prompt.contains("Write between 56 and 72 words."))
+        assertTrue(!aiActPrepare(input("shorter", "kurz")).prompt.contains("Write at most"))
+    }
+
     @Test fun editInterpretationBuildsDiffAndChecksStructure() {
         val inp = input("fix", "Ich habe ein Fehler gemacht. Ende.")
         val prepared = aiActPrepare(inp)
