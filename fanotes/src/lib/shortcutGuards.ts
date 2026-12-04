@@ -13,7 +13,8 @@ export function isPlainTextField(target: EventTarget | null): boolean {
  * event.key is not a-z, so the physical key (event.code "KeyN") decides.
  */
 export function shortcutLetter(event: Pick<KeyboardEvent, 'key' | 'code'>): string {
-  const key = event.key.toLowerCase()
+  // Synthetic keydown events (browser autofill, some IMEs and input tools) arrive without a key; never throw on them.
+  const key = (typeof event.key === 'string' ? event.key : '').toLowerCase()
   if (/^[a-z]$/.test(key)) return key
   const match = /^Key([A-Z])$/.exec(event.code ?? '')
   return match && key.length === 1 ? match[1].toLowerCase() : key
