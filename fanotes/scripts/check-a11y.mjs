@@ -258,7 +258,7 @@ const runCombo = async (language, theme, onboarding = false) => {
       await sleep(900)
     }
     // Dialogs opened from the command palette: audited, then the keyboard contract (focus in, Tab trap, Escape).
-    for (const [name, query] of [['history', 'Versionsverlauf'], ['bugreport', 'Fehler melden'], ['worksheet', 'Arbeitsblatt'], ['ai', 'AI-Assistent'], ['addons', 'Add-on-Store'], ['onenote', 'OneNote'], ['flashcards', 'Karteikarten']]) {
+    for (const [name, query] of [['history', 'Versionsverlauf'], ['bugreport', 'Fehler melden'], ['worksheet', 'Arbeitsblatt'], ['ai', 'AI-Aktionen'], ['addons', 'Add-on-Store'], ['onenote', 'OneNote'], ['flashcards', 'Karteikarten']]) {
       if (only && !only.includes(name)) continue
       await keyboardDialog(name, '', () => viaPalette(query), { auditOpen: true })
     }

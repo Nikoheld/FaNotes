@@ -34,7 +34,7 @@ class OkHttpSyncTransportTest {
 
     private fun origin() = server.url("/").toString().trimEnd('/')
 
-    private fun api(timeoutMs: Long = SYNC_REQUEST_TIMEOUT_MS) = SyncApi(OkHttpSyncTransport(), origin(), timeoutMs)
+    private fun api(timeoutMs: Long = SYNC_REQUEST_TIMEOUT_MS) = SyncApi(OkHttpSyncTransport(plainHttpTestClient()), origin(), timeoutMs)
 
     @Test
     fun accountDeletionSendsTheAuthKeyInTheDeleteBody() = runBlocking {
@@ -66,7 +66,7 @@ class OkHttpSyncTransportTest {
     fun defaultHeadersNeverReplaceTheRequestsOwn() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
         server.enqueue(MockResponse().setResponseCode(200).setBody("{}"))
-        val transport = OkHttpSyncTransport(defaultHeaders = { mapOf("Accept-Language" to "en") })
+        val transport = OkHttpSyncTransport(plainHttpTestClient(), defaultHeaders = { mapOf("Accept-Language" to "en") })
         transport.execute(SyncHttpRequest("GET", "${origin()}/a", emptyMap(), null))
         transport.execute(SyncHttpRequest("GET", "${origin()}/b", mapOf("accept-language" to "de"), null))
         assertEquals("en", server.takeRequest(5, TimeUnit.SECONDS)!!.getHeader("Accept-Language"))
@@ -77,7 +77,7 @@ class OkHttpSyncTransportTest {
     fun aBodyThatBreaksOffHalfWayFailsTheRequestInsteadOfHangingIt() = runBlocking {
         val body = "x".repeat(256 * 1024)
         repeat(2) { server.enqueue(MockResponse().setResponseCode(200).setBody(body).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)) }
-        val transport = OkHttpSyncTransport()
+        val transport = OkHttpSyncTransport(plainHttpTestClient())
         withTimeout(10_000) {
             assertFailsWith<java.io.IOException> { transport.execute(SyncHttpRequest("GET", "${origin()}/files/x", emptyMap(), null)) }
         }

@@ -302,7 +302,9 @@ private fun missingPageId(uri: URI?, html: String): Boolean {
 
 private fun absoluteSchoolUrl(baseUrl: String, href: String): String {
     val trimmed = href.trim()
-    if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) return trimmed
+    if (trimmed.startsWith("https://")) return trimmed
+    // A school page never gets to downgrade a link to plain http.
+    if (trimmed.startsWith("http://")) return "https://" + trimmed.removePrefix("http://")
     val base = runCatching { URI(baseUrl) }.getOrNull()
     val origin = if (base?.host.isNullOrBlank()) baseUrl.trimEnd('/') else "https://${base.host}"
     val prefix = (base?.path ?: "").trimEnd('/')
