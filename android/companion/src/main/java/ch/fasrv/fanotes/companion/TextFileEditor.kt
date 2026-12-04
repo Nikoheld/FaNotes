@@ -47,7 +47,7 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
     private var meta: TextFileContent? = null
     private var revision = 0L
     private var savedRevision = 0L
-    private var debounce: Job? = null
+    private val debounce = DebouncedSave(scope) { save() }
     private val mutex = Mutex()
     /** This editor's own entry in the busy paths: other owners never clear it. */
     private val busyOwner = "text:" + java.util.UUID.randomUUID()
@@ -80,13 +80,15 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
         if (readOnly || value == text) return
         text = value
         revision++; dirty = true; error = null
-        debounce?.cancel()
-        debounce = scope.launch { delay(750); save() }
+        debounce.schedule()
     }
 
-    fun flush() { debounce?.cancel(); scope.launch { save() } }
+    fun flush() { debounce.cancel(); scope.launch { save() } }
 
-    suspend fun save(): Boolean = mutex.withLock {
+    /** Never cancelled half way (see [DebouncedSave]). */
+    suspend fun save(): Boolean = withContext(NonCancellable) { saveLocked() }
+
+    private suspend fun saveLocked(): Boolean = mutex.withLock {
         val original = meta ?: return@withLock true
         if (readOnly || savedRevision == revision) return@withLock true
         val target = revision
@@ -105,7 +107,7 @@ class TextFileController(private val graph: CompanionGraph, private val scope: C
 
     /** Saves what is left and lets sync touch the file again. */
     fun close() {
-        debounce?.cancel()
+        debounce.cancel()
         scope.launch {
             do { if (!save()) break } while (dirty)
             graph.busy.clear(busyOwner)

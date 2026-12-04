@@ -73,7 +73,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private var sheetOriginY = 0.0
     private var revision = 0L
     private var savedRevision = 0L
-    private var debounce: Job? = null
+    private val debounce = DebouncedSave(scope) { save() }
     private val mutex = Mutex()
     private var protected = setOf(path, companionPath(path, ".famd"), companionPath(path, ".md"))
     /** This editor's own entry in the busy paths: other owners (the planner hold, another editor) never clear it. */
@@ -235,18 +235,20 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
     private fun changed() {
         if (readOnly) return
         revision++; dirty = true; error = null
-        debounce?.cancel()
-        debounce = scope.launch { delay(750); save() }
+        debounce.schedule()
     }
     /** Saves now; a `.fanote`'s working copy is then packed into its archive (the app may be left or killed next). */
     fun flush() {
-        debounce?.cancel()
+        debounce.cancel()
         scope.launch {
             save()
             if (ch.fasrv.fanotes.vault.isFanotePath(path)) graph.scope.launch { graph.packFanotes() }
         }
     }
-    suspend fun save(): Boolean = mutex.withLock {
+    /** Never cancelled half way: the write on IO would finish anyway, and its new disk stamp must be kept (see [DebouncedSave]). */
+    suspend fun save(): Boolean = withContext(NonCancellable) { saveLocked() }
+
+    private suspend fun saveLocked(): Boolean = mutex.withLock {
         val opened = note ?: return@withLock !loading
         if (savedRevision == revision) return@withLock true
         // Never write a sidecar for a note whose handwriting has not arrived (see OpenNote.inkPending).
@@ -343,7 +345,7 @@ class NoteEditorController(private val graph: CompanionGraph, private val scope:
         ch.fasrv.fanotes.sync.noteIsBlank(text, document, fields)
 
     suspend fun close(): Boolean {
-        debounce?.cancel()
+        debounce.cancel()
         if (loading) return false
         selectTextField(null)
         // A refused edit is kept in app storage even when it changed less than 30 seconds ago.
