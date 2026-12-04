@@ -29,7 +29,6 @@ import {
   Files,
   FileText,
   FileUp,
-  ImagePlus,
   History,
   FolderOpen,
   FolderTree,
@@ -44,6 +43,7 @@ import {
   LoaderCircle,
   LayoutGrid,
   Maximize,
+  SlidersHorizontal,
   Maximize2,
   Minimize,
   MoreHorizontal,
@@ -73,7 +73,7 @@ import {
   ListX,
 } from 'lucide-react'
 import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import type { PaletteAction } from './components/CommandPalette'
 import type { DrawingBoardHandle, DrawingSavePayload, InkActivity } from './components/DrawingBoard'
 import { ConfirmDialog } from './components/ConfirmDialog'
@@ -84,6 +84,9 @@ import { ExternalChangeBanner } from './components/ExternalChangeBanner'
 import { FolderPathDialog } from './components/FolderPathDialog'
 import { FANOTES_DRAG_TYPE, FileTree } from './components/FileTree'
 import { EditorExportControls } from './components/EditorExportControls'
+import { ToolbarActionButton, ToolbarActionRow, type ToolbarAction } from './components/ToolbarAction'
+import { ToolbarLayoutProvider, type ToolbarLayoutValue } from './lib/toolbar/layout'
+import { toolbarProfilesAvailable, useToolbarProfiles } from './lib/toolbar/store'
 import { FormattingToolbar } from './components/FormattingToolbar'
 import { NoteLinkLayer } from './components/NoteLinkLayer'
 import { NoteTextFieldLayer, NoteTextFieldToolbar } from './components/NoteTextFieldLayer'
@@ -381,6 +384,8 @@ const loadDrawingBoardModule = () => import('./components/DrawingBoard').then((m
   return module
 })
 const DrawingBoard = lazy(() => loadDrawingBoardModule().then((module) => ({ default: module.DrawingBoard })))
+const ToolbarCustomizeDialog = lazy(() => import('./components/ToolbarCustomizeDialog').then((module) => ({ default: module.ToolbarCustomizeDialog })))
+const ToolbarFolderDialog = lazy(() => import('./components/ToolbarCustomizeDialog').then((module) => ({ default: module.ToolbarFolderDialog })))
 const NoteExportDialog = lazy(() => import('./components/NoteExportDialog').then((module) => ({ default: module.NoteExportDialog })))
 const FirstRunOnboarding = lazy(() => import('./components/FirstRunOnboarding').then((module) => ({ default: module.FirstRunOnboarding })))
 const GlyphenWerkWorkspace = lazy(() => import('./components/GlyphenWerkWorkspace').then((module) => ({ default: module.GlyphenWerkWorkspace })))
@@ -917,6 +922,23 @@ const SETTINGS_DEEP_LINKS: Array<{ label: string; detail: string; section: Setti
   { label: 'RAM- und Leistungslimits', detail: 'Erweitert', section: 'advanced', target: 'settings-resources', keywords: 'ram speicher cpu threads performance ocr', desktopOnly: true },
   { label: 'Eigenes CSS', detail: 'Erweitert', section: 'advanced', target: 'settings-css', keywords: 'custom style design code variablen' },
 ]
+
+/** Sections of the "Weitere Notizaktionen" menu (the toolbar registry gives every item its section). */
+const MAIN_SECTION: Record<string, string> = {
+  focusMode: 'view', outline: 'view', insertDate: 'write', insertDateTime: 'write', insertPdf: 'write', toggleTask: 'write',
+  duplicate: 'file', wikiLink: 'file', export: 'file', history: 'file', split: 'file', reveal: 'file',
+  linkPlace: 'tools', textField: 'tools', importSheet: 'tools', ai: 'tools', fullscreen: 'tools',
+}
+const MAIN_SECTION_LABEL: Record<string, string> = { view: 'Ansicht', write: 'Schreiben', file: 'Datei', tools: 'Werkzeuge' }
+
+const collectFolderPaths = (entries: VaultEntry[], out: string[] = []): string[] => {
+  for (const entry of entries) {
+    if (entry.kind !== 'folder') continue
+    out.push(entry.relativePath)
+    if (entry.children) collectFolderPaths(entry.children, out)
+  }
+  return out
+}
 
 export default function App({ startupBootstrap }: AppProps) {
   const isWeb = window.fanotes?.platform === 'web'
@@ -1517,6 +1539,17 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [tagMenuOpen])
   const activeTab = useMemo(() => tabs.find((tab) => tab.path === activePath) ?? null, [activePath, tabs])
+  // Toolbar profiles (.fanotes/toolbar.json): the note in view picks its folder's profile.
+  const [toolbarDialog, setToolbarDialog] = useState<{ kind: 'customize' } | { kind: 'folder'; folder: string } | null>(null)
+  const toolbarFolderList = useMemo(() => collectFolderPaths(tree), [tree])
+  const folderPathSet = useMemo(() => new Set(toolbarFolderList), [toolbarFolderList])
+  const toolbarProfiles = useToolbarProfiles(activePath ?? null, toolbarFolderList.join('\n'), (folder) => folderPathSet.size === 0 || folderPathSet.has(folder))
+  const openToolbarCustomize = useCallback(() => setToolbarDialog({ kind: 'customize' }), [])
+  const toolbarLayoutValue = useMemo<ToolbarLayoutValue>(() => ({
+    resolve: toolbarProfiles.resolve,
+    customize: toolbarProfiles.available ? openToolbarCustomize : undefined,
+  }), [openToolbarCustomize, toolbarProfiles.available, toolbarProfiles.resolve])
+  const mainLayout = toolbarProfiles.resolve('main')
   // The overlay renders only the session loaded for the active note; the
   // switch effect below replaces a previous note's session one commit later.
   const noteDrawingSession = overlaySessionForNote(drawingSession, activeTab?.path ?? null)
@@ -8578,6 +8611,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const sideToolbar = editorToolbarVisible && settings.toolbarPosition === 'side'
 
   return (
+    <ToolbarLayoutProvider value={toolbarLayoutValue}>
     <div className={`app-shell theme-${theme}${theme === 'hyprland' && desktopTheme && !desktopTheme.dark ? ' theme-hyprland-light' : ''} background-${settings.workspaceBackground} ${focusMode ? 'focus-mode' : ''} ${toolbarFullscreen ? 'toolbar-fullscreen' : ''} ${settings.compactMode ? 'compact' : ''} ${settings.reduceMotion ? 'no-motion' : ''} ${settings.glassEffects ? 'with-glass' : 'no-glass'}`} style={cssVars}>
       {snowLayerActive(theme) ? <SnowLayer reduceMotion={settings.reduceMotion} /> : null}
       {sanitizeCustomCss(settings.customCss) && <style>{sanitizeCustomCss(settings.customCss)}</style>}
@@ -8692,6 +8726,7 @@ export default function App({ startupBootstrap }: AppProps) {
             )}
             <div className="file-tree-wrap">
               <FileTree
+                onToolbarForFolder={toolbarProfiles.available ? (folder) => setToolbarDialog({ kind: 'folder', folder }) : undefined}
                 entries={visibleTree}
                 activePath={activePath}
                 splitPath={splitPath}
@@ -8922,7 +8957,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 if (selectedTextField) return <>{pdfSlot}<NoteTextFieldToolbar key="field-bar" field={selectedTextField} hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} onStyle={changeTextFieldStyle} onText={changeTextFieldText} onRemove={removePlacedTextField} onLatexError={(message) => toast(message, 'error')} /></>
                 if (slot === 'ink') return <>{pdfSlot}<div id={INK_TOOLBAR_SLOT_ID} className="ink-toolbar-slot" /></>
                 if (slot === 'pdf') return <>{pdfSlot}</>
-                return <>{pdfSlot}<FormattingToolbar hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} disabled={!activeTab || overviewOpen || homeworkOpen || calendarOpen || glyphenWerkOpen || activeEntryMutating || activeHeld} onFormat={formatMarkdown} onInsertLatex={insertSimpleLatex} onLatexError={(message) => toast(message, 'error')} trackActive showMarks={Boolean(settings.showFormattingMarks)} onToggleMarks={toggleFormattingMarks} /></>
+                return <>{pdfSlot}<FormattingToolbar customizable hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} disabled={!activeTab || overviewOpen || homeworkOpen || calendarOpen || glyphenWerkOpen || activeEntryMutating || activeHeld} onFormat={formatMarkdown} onInsertLatex={insertSimpleLatex} onLatexError={(message) => toast(message, 'error')} trackActive showMarks={Boolean(settings.showFormattingMarks)} onToggleMarks={toggleFormattingMarks} /></>
               })()}
             </div>
             <div className="toolbar-group toolbar-end">
@@ -8933,14 +8968,27 @@ export default function App({ startupBootstrap }: AppProps) {
                   <button type="button" title="Nächste Tagesnotiz" aria-label="Nächste Tagesnotiz" onClick={() => void openAdjacentDaily(1)}><ArrowRight size={13} /></button>
                 </div>
               )}
-              {activeTab && !isPdfActive && !drawingOpen && (
+              {selectedNoteLinkId && (
+                <button
+                  type="button"
+                  className="toolbar-button note-link-remove"
+                  title="Verlinkung entfernen"
+                  aria-label="Verlinkung entfernen"
+                  onClick={() => void removeSelectedNoteLink()}
+                >
+                  <Trash2 size={14} /><span>Entfernen</span>
+                </button>
+              )}
+              {(() => {
+                const customNodes: Record<string, ReactNode> = {
+                  paper: activeTab && !isPdfActive && !drawingOpen && (
                 <PaperStylePicker
                   value={activePaper}
                   disabled={activeEntryMutating || activeHeld}
                   onChange={(style) => { if (activeTab) void applyNotePaper(activeTab.path, style) }}
                 />
-              )}
-              {activeTab && !isSystemNote(activeTagSource) && (
+              ),
+                  tags: activeTab && !isSystemNote(activeTagSource) && (
                 <div className="note-tags-menu" ref={tagMenuRef}>
                   <button type="button" className={`toolbar-button ${tagMenuOpen ? 'active' : ''}`} aria-expanded={tagMenuOpen} title="Schlagwörter" onClick={() => setTagMenuOpen((open) => !open)}><Tag aria-hidden="true" size={14} /><span className="sr-only">Schlagwörter</span>{activeTags.length > 0 && <span>{activeTags.length}</span>}</button>
                   {tagMenuOpen && (
@@ -8956,8 +9004,8 @@ export default function App({ startupBootstrap }: AppProps) {
                     </div>
                   )}
                 </div>
-              )}
-              {bookPolicy.controlVisible && (
+              ),
+                  book: bookPolicy.controlVisible && (
                 <div className="subject-book-control">
                   <button
                     type="button"
@@ -8986,8 +9034,8 @@ export default function App({ startupBootstrap }: AppProps) {
                     </div>
                   )}
                 </div>
-              )}
-              {backupPolicy.visible && (
+              ),
+                  backup: backupPolicy.visible && (
                 <div className="note-backup-control">
                   <button
                     type="button"
@@ -9032,9 +9080,9 @@ export default function App({ startupBootstrap }: AppProps) {
                     </div>
                   )}
                 </div>
-              )}
-              {/* The link style only matters while placing or editing a link, so it shows then and not all the time. */}
-              {activeTab && (noteLinkPlacing || selectedNoteLinkId) && (
+              ),
+                  // The link style only matters while placing or editing a link, so it shows then and not all the time.
+                  linkStyles: activeTab && (noteLinkPlacing || selectedNoteLinkId) && (
                 <div className="note-link-styles" role="group" aria-label="Verlinkungsstil">
                   {NOTE_LINK_STYLES.map((style) => (
                     <button
@@ -9051,73 +9099,60 @@ export default function App({ startupBootstrap }: AppProps) {
                     </button>
                   ))}
                 </div>
-              )}
-              {selectedNoteLinkId && (
-                <button
-                  type="button"
-                  className="toolbar-button note-link-remove"
-                  title="Verlinkung entfernen"
-                  aria-label="Verlinkung entfernen"
-                  onClick={() => void removeSelectedNoteLink()}
-                >
-                  <Trash2 size={14} /><span>Entfernen</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className={`toolbar-button ${noteLinkPlacing ? 'active' : ''}`}
-                title="Verlinkung setzen"
-                aria-label="Verlinkung setzen"
-                aria-pressed={noteLinkPlacing}
-                disabled={!activeTab}
-                onClick={startNoteLinkPlacement}
-              >
-                <Link2 size={14} /><span>Verlinkung</span>
-              </button>
-              <button
-                type="button"
-                className={`toolbar-button ${textFieldPlacing ? 'active' : ''}`}
-                title="Textfeld einfügen"
-                aria-label="Textfeld einfügen"
-                aria-pressed={textFieldPlacing}
-                disabled={!activeTab}
-                onClick={startTextFieldPlacement}
-              >
-                <Type size={14} /><span>Textfeld</span>
-              </button>
-              {isPdfActive
-                ? <button type="button" className="toolbar-button" title="Bild auf die PDF-Seite legen (oder Strg+V)" aria-label="Bild einfügen" onClick={() => pictureInputRef.current?.click()}><ImagePlus size={14} /><span>Bild</span></button>
-                : <button type="button" className="toolbar-button" title="Bild oder PDF als Arbeitsblatt importieren" aria-label="Arbeitsblatt importieren" onClick={openWorksheetImport}><FileUp size={14} /><span>Blatt</span></button>}
-              {hasConnectedAiProvider(settings) && (
-                <button type="button" className={`toolbar-button ai ${lmStudioOpen ? 'active' : ''}`} title="AI-Aktionen für Auswahl oder Notiz (Strg+Umschalt+A)" aria-label="AI-Aktionen öffnen" onClick={() => openAiActions()}><Bot size={14} /><span>AI</span></button>
-              )}
-              {window.fanotes?.setFullscreen && (
-                <button type="button" className={`toolbar-button ${toolbarFullscreen ? 'active' : ''}`} title={toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument'} aria-label={toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild'} aria-pressed={toolbarFullscreen} onClick={() => setToolbarFullscreenMode(!toolbarFullscreen)}>
-                  {toolbarFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
-                </button>
-              )}
-              <div className="editor-more">
-                <button type="button" className={`toolbar-button menu-trigger ${editorMenuOpen ? 'active' : ''}`} title="Weitere Notizaktionen" aria-label="Weitere Notizaktionen" aria-haspopup="menu" aria-expanded={editorMenuOpen} onClick={(event) => { event.stopPropagation(); setEditorMenuOpen((open) => !open) }}><MoreHorizontal size={16} /></button>
-                {editorMenuOpen && <div ref={editorMenuRef} className="editor-more-menu" role="menu" aria-label="Weitere Notizaktionen" onKeyDown={onEditorMenuKeyDown} onPointerDown={(event) => event.stopPropagation()}>
-                  <span className="editor-menu-label">Ansicht</span>
-                  <button type="button" role="menuitemcheckbox" aria-checked={focusMode} onClick={() => { setEditorMenuOpen(false); toggleFocusMode() }}><span><Maximize2 size={15} /></span><span><strong>{focusMode ? 'Fokusmodus verlassen' : 'Fokusmodus'}</strong><small>Seitenleisten ausblenden</small></span><kbd>⌃⇧E</kbd></button>
-                  <button type="button" role="menuitemcheckbox" aria-checked={inspectorVisible} onClick={() => { setEditorMenuOpen(false); setInspectorVisible((value) => !value) }}><span>{inspectorVisible ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}</span><span><strong>{inspectorVisible ? 'Gliederung ausblenden' : 'Gliederung anzeigen'}</strong><small>Überschriften und Dokumentinfo</small></span><i className={inspectorVisible ? 'is-on' : ''} /></button>
-                  <span className="editor-menu-separator" role="separator" />
-                  <span className="editor-menu-label">Schreiben</span>
-                  <button type="button" role="menuitem" disabled={!activeTab || isPdfActive} onClick={() => { setEditorMenuOpen(false); insertStamp(false) }}><span><CalendarDays size={15} /></span><span><strong>Datum einfügen</strong><small>Setzt das Datumsformat an der Schreibmarke ein</small></span><kbd>⌃⇧D</kbd></button>
-                  <button type="button" role="menuitem" disabled={!activeTab || isPdfActive} onClick={() => { setEditorMenuOpen(false); insertStamp(true) }}><span><Clock size={15} /></span><span><strong>Datum und Uhrzeit einfügen</strong><small>Datum plus Stunde und Minute</small></span></button>
-                  {!isWeb && <button type="button" role="menuitem" disabled={!activeTab} onClick={() => { setEditorMenuOpen(false); void startInsertPdf() }}><span><FileUp size={15} /></span><span><strong>PDF einfügen</strong><small>{isPdfActive ? 'Seiten eines PDFs hinter die letzte Seite anhängen' : 'Seiten eines PDFs an der Schreibmarke einfügen'}</small></span></button>}
-                  <button type="button" role="menuitem" disabled={!activeTab || isPdfActive} onClick={() => { setEditorMenuOpen(false); toggleTask() }}><span><ListChecks size={15} /></span><span><strong>Aufgabe umschalten</strong><small>Erledigt oder offen</small></span><kbd>⌃↵</kbd></button>
-                  <span className="editor-menu-separator" role="separator" />
-                  <span className="editor-menu-label">Datei</span>
-                  <button type="button" role="menuitem" disabled={!activePath || isPdfActive} onClick={() => { setEditorMenuOpen(false); if (activePath) void duplicateNote(activePath) }}><span><Files size={15} /></span><span><strong>Notiz duplizieren</strong><small>Text, Handschrift, Verlinkungen und Textfelder als neue Notiz</small></span><kbd>⌥⇧D</kbd></button>
-                  <button type="button" role="menuitem" disabled={!activePath} onClick={() => { setEditorMenuOpen(false); if (activePath) copyWikiLink(activePath) }}><span><Link2 size={15} /></span><span><strong>Wiki-Link kopieren</strong><small>[[Titel]] in die Zwischenablage</small></span></button>
-                  <EditorExportControls disabled={!activeTab} onExport={() => { setEditorMenuOpen(false); openExportDialog() }} />
-                  <button type="button" role="menuitem" disabled={!activePath} onClick={() => { setEditorMenuOpen(false); void openHistory() }}><span><History size={15} /></span><span><strong>Versionsverlauf</strong><small>Frühere Stände wiederherstellen</small></span></button>
-                  <button type="button" role="menuitem" onClick={() => { setEditorMenuOpen(false); toggleSplit() }}><span><Columns2 size={15} /></span><span><strong>{splitPath ? 'Teilung schließen' : 'Geteilte Ansicht'}</strong><small>Zwei Notizen nebeneinander oder untereinander</small></span></button>
-                  <button type="button" role="menuitem" disabled={!activePath} onClick={() => { setEditorMenuOpen(false); if (activePath) void window.fanotes.revealInFolder(activePath) }}><span>{isWeb ? <Download size={15} /> : <FolderOpen size={15} />}</span><span><strong>{isWeb ? (isPdfActive ? 'PDF herunterladen' : 'Markdown herunterladen') : 'Im Dateimanager zeigen'}</strong><small>{isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der Notiz öffnen'}</small></span></button>
-                </div>}
-              </div>
+              ),
+                }
+                const closeMenu = () => setEditorMenuOpen(false)
+                const actions: Record<string, ToolbarAction | null> = {
+                  linkPlace: { icon: Link2, title: 'Verlinkung setzen', short: 'Verlinkung', hint: 'Einen Bereich mit einer anderen Notiz verbinden', pressed: noteLinkPlacing, disabled: !activeTab, onClick: startNoteLinkPlacement },
+                  textField: { icon: Type, title: 'Textfeld einfügen', short: 'Textfeld', hint: 'Ein Textfeld auf die Seite setzen', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
+                  importSheet: isPdfActive ? null : { icon: FileUp, title: 'Bild oder PDF als Arbeitsblatt importieren', aria: 'Arbeitsblatt importieren', short: 'Blatt', hint: 'Bild oder PDF als Arbeitsblatt', onClick: openWorksheetImport },
+                  ai: hasConnectedAiProvider(settings) ? { icon: Bot, title: 'AI-Aktionen für Auswahl oder Notiz (Strg+Umschalt+A)', aria: 'AI-Aktionen öffnen', short: 'AI', className: 'ai', hint: 'AI-Aktionen', pressed: lmStudioOpen, onClick: () => openAiActions() } : null,
+                  fullscreen: window.fanotes?.setFullscreen ? { icon: toolbarFullscreen ? Minimize : Maximize, title: toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument', aria: toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild', hint: 'Nur Werkzeugleiste und Dokument', pressed: toolbarFullscreen, onClick: () => setToolbarFullscreenMode(!toolbarFullscreen) } : null,
+                  focusMode: { icon: Maximize2, title: focusMode ? 'Fokusmodus verlassen' : 'Fokusmodus', hint: 'Seitenleisten ausblenden', kbd: '⌃⇧E', checked: focusMode, onClick: toggleFocusMode },
+                  outline: { icon: inspectorVisible ? PanelRightClose : PanelRightOpen, title: inspectorVisible ? 'Gliederung ausblenden' : 'Gliederung anzeigen', hint: 'Überschriften und Dokumentinfo', checked: inspectorVisible, switchOn: inspectorVisible, onClick: () => setInspectorVisible((value) => !value) },
+                  insertDate: { icon: CalendarDays, title: 'Datum einfügen', hint: 'Setzt das Datumsformat an der Schreibmarke ein', kbd: '⌃⇧D', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(false) },
+                  insertDateTime: { icon: Clock, title: 'Datum und Uhrzeit einfügen', hint: 'Datum plus Stunde und Minute', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(true) },
+                  insertPdf: isWeb ? null : { icon: FileUp, title: 'PDF einfügen', hint: isPdfActive ? 'Seiten eines PDFs hinter die letzte Seite anhängen' : 'Seiten eines PDFs an der Schreibmarke einfügen', disabled: !activeTab, onClick: () => { void startInsertPdf() } },
+                  toggleTask: { icon: ListChecks, title: 'Aufgabe umschalten', hint: 'Erledigt oder offen', kbd: '⌃↵', disabled: !activeTab || isPdfActive, onClick: toggleTask },
+                  duplicate: { icon: Files, title: 'Notiz duplizieren', hint: 'Text, Handschrift, Verlinkungen und Textfelder als neue Notiz', kbd: '⌥⇧D', disabled: !activePath || isPdfActive, onClick: () => { if (activePath) void duplicateNote(activePath) } },
+                  wikiLink: { icon: Link2, title: 'Wiki-Link kopieren', hint: '[[Titel]] in die Zwischenablage', disabled: !activePath, onClick: () => { if (activePath) copyWikiLink(activePath) } },
+                  export: { icon: Download, title: 'Exportieren', menuRow: <EditorExportControls disabled={!activeTab} onExport={() => { setEditorMenuOpen(false); openExportDialog() }} />, onClick: openExportDialog },
+                  history: { icon: History, title: 'Versionsverlauf', hint: 'Frühere Stände wiederherstellen', disabled: !activePath, onClick: () => { void openHistory() } },
+                  split: { icon: Columns2, title: splitPath ? 'Teilung schließen' : 'Geteilte Ansicht', hint: 'Zwei Notizen nebeneinander oder untereinander', onClick: toggleSplit },
+                  reveal: { icon: isWeb ? Download : FolderOpen, title: isWeb ? (isPdfActive ? 'PDF herunterladen' : 'Markdown herunterladen') : 'Im Dateimanager zeigen', hint: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der Notiz öffnen', disabled: !activePath, onClick: () => { if (activePath) void window.fanotes.revealInFolder(activePath) } },
+                }
+                const menuGroups: Array<{ section: string; ids: string[] }> = []
+                for (const id of mainLayout.more) {
+                  if (!actions[id]) continue
+                  const section = MAIN_SECTION[id] ?? 'tools'
+                  const last = menuGroups[menuGroups.length - 1]
+                  if (last && last.section === section) last.ids.push(id)
+                  else menuGroups.push({ section, ids: [id] })
+                }
+                return <>
+                  {mainLayout.bar.map((id) => {
+                    if (customNodes[id]) return <Fragment key={id}>{customNodes[id]}</Fragment>
+                    const action = actions[id]
+                    return action && !action.menuRow ? <ToolbarActionButton key={id} action={action} /> : null
+                  })}
+                  <div className="editor-more">
+                    <button type="button" className={`toolbar-button menu-trigger ${editorMenuOpen ? 'active' : ''}`} title="Weitere Notizaktionen" aria-label="Weitere Notizaktionen" aria-haspopup="menu" aria-expanded={editorMenuOpen} onClick={(event) => { event.stopPropagation(); setEditorMenuOpen((open) => !open) }}><MoreHorizontal size={16} /></button>
+                    {editorMenuOpen && <div ref={editorMenuRef} className="editor-more-menu" role="menu" aria-label="Weitere Notizaktionen" onKeyDown={onEditorMenuKeyDown} onPointerDown={(event) => event.stopPropagation()}>
+                      {menuGroups.map((group, index) => (
+                        <Fragment key={`${group.section}-${index}`}>
+                          {index > 0 ? <span className="editor-menu-separator" role="separator" /> : null}
+                          <span className="editor-menu-label">{MAIN_SECTION_LABEL[group.section] ?? 'Werkzeuge'}</span>
+                          {group.ids.map((id) => <ToolbarActionRow key={id} action={actions[id]!} onDone={closeMenu} />)}
+                        </Fragment>
+                      ))}
+                      {toolbarProfilesAvailable() && <>
+                        {menuGroups.length > 0 ? <span className="editor-menu-separator" role="separator" /> : null}
+                        <button type="button" role="menuitem" onClick={() => { setEditorMenuOpen(false); setToolbarDialog({ kind: 'customize' }) }}><span><SlidersHorizontal size={15} /></span><span><strong>Werkzeugleiste anpassen …</strong><small>Symbole ein- und ausblenden, ordnen, Profile pro Ordner</small></span></button>
+                      </>}
+                    </div>}
+                  </div>
+                </>
+              })()}
             </div>
           </div>}
           <div className={`editor-stage ${bookPolicy.paneVisible && bookPolicy.placement && bookPolicy.placement !== 'popout' ? `has-subject-book is-${bookPolicy.placement}` : ''}`}>
@@ -9574,7 +9609,7 @@ export default function App({ startupBootstrap }: AppProps) {
         </Suspense>
       )}
       {oneNoteDialogOpen && <Suspense fallback={null}><SafeBoundary name="OneNote-Import" fallbackTitle="Der OneNote-Import ist abgestürzt"><OneNoteImportDialog folders={oneNoteFolders} onClose={() => setOneNoteDialogOpen(false)} onImported={finishOneNoteImport} /></SafeBoundary></Suspense>}
-      {settingsOpen && <Suspense fallback={null}><SafeBoundary name="Einstellungen" fallbackTitle="Die Einstellungen sind abgestürzt"><SettingsModal syncEngine={syncApi ? syncEngine : undefined} syncState={syncState} initialSection={settingsSection} initialTarget={settingsTarget} platform={window.fanotes.platform} settings={settings} vaultPath={bootstrap.vaultPath} updateState={updateState} onChange={applySettings} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsTarget(undefined) }} onSelectVault={() => void selectVault()} onOpenGlyphenWerk={() => { setSettingsOpen(false); openGlyphenWerk() }} onOpenAddonStore={() => { setSettingsOpen(false); openAddonStore() }} addonSummary={{ installed: addonState.installed.length, running: addonState.installed.filter((record) => addonState.statuses[record.id]?.state === 'running').length }} onImportTraining={importTrainingFromSettings} onImportOneNote={importOneNote} onCheckUpdate={checkForUpdates} onDownloadUpdate={downloadUpdate} onInstallUpdate={installUpdate} onInstallUpdateOnQuit={installUpdateOnQuit} onResetSettings={resetSettings} onResetAppData={resetAppData} onOpenWhatsNew={whatsNew.openManually} onOpenBugReport={() => { setSettingsOpen(false); setBugReportOpen(true) }} onConvertNotes={convertAllNotesToCurrentStandard} onConvertFamd={convertAllFamdNotes} remoteSupportSession={remoteSupportSession} onRemoteSupportStart={startRemoteSupport} onRemoteSupportStop={stopRemoteSupport} /></SafeBoundary></Suspense>}
+      {settingsOpen && <Suspense fallback={null}><SafeBoundary name="Einstellungen" fallbackTitle="Die Einstellungen sind abgestürzt"><SettingsModal syncEngine={syncApi ? syncEngine : undefined} syncState={syncState} initialSection={settingsSection} initialTarget={settingsTarget} platform={window.fanotes.platform} settings={settings} vaultPath={bootstrap.vaultPath} updateState={updateState} onChange={applySettings} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsTarget(undefined) }} onSelectVault={() => void selectVault()} onOpenGlyphenWerk={() => { setSettingsOpen(false); openGlyphenWerk() }} onOpenAddonStore={() => { setSettingsOpen(false); openAddonStore() }} onCustomizeToolbar={toolbarProfiles.available ? () => { setSettingsOpen(false); setToolbarDialog({ kind: 'customize' }) } : undefined} addonSummary={{ installed: addonState.installed.length, running: addonState.installed.filter((record) => addonState.statuses[record.id]?.state === 'running').length }} onImportTraining={importTrainingFromSettings} onImportOneNote={importOneNote} onCheckUpdate={checkForUpdates} onDownloadUpdate={downloadUpdate} onInstallUpdate={installUpdate} onInstallUpdateOnQuit={installUpdateOnQuit} onResetSettings={resetSettings} onResetAppData={resetAppData} onOpenWhatsNew={whatsNew.openManually} onOpenBugReport={() => { setSettingsOpen(false); setBugReportOpen(true) }} onConvertNotes={convertAllNotesToCurrentStandard} onConvertFamd={convertAllFamdNotes} remoteSupportSession={remoteSupportSession} onRemoteSupportStart={startRemoteSupport} onRemoteSupportStop={stopRemoteSupport} /></SafeBoundary></Suspense>}
       {addonStoreOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Store" fallbackTitle="Der Add-on-Store ist abgestürzt"><AddonStoreModal open onClose={() => setAddonStoreOpen(false)} runtime={addonRuntime} runtimeState={addonState} source={addonSource} fetchText={addonFetchText} onOpenExternal={(url) => { void window.fanotes.openExternal(url).catch(() => toast('Der Link konnte nicht geöffnet werden.', 'error')) }} toast={toast} sourceText={settings.addonSource} onChangeSource={(value) => { addonIndexCache.reset(); applySettings({ ...settingsRef.current, addonSource: value }) }} autoUpdate={settings.addonsAutoUpdate} onChangeAutoUpdate={(value) => applySettings({ ...settingsRef.current, addonsAutoUpdate: value })} /></SafeBoundary></Suspense>}
       {addonPrompt && <Suspense fallback={null}><SafeBoundary name="Add-on-Eingabe" fallbackTitle="Der Add-on-Dialog ist abgestürzt"><AddonPromptDialog request={addonPrompt} /></SafeBoundary></Suspense>}
       {shareJoin && (
@@ -9700,6 +9735,30 @@ export default function App({ startupBootstrap }: AppProps) {
       )}
       {!isWeb && isPdfActive && activeTab && window.fanotes.readOfficeSource && <OfficeSourceNotice path={activeTab.path} onReconvert={(source) => void reconvertOffice(source)} />}
       <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.map((item) => <div className={`toast ${item.kind}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}<button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button></div>)}</div>
+      {toolbarDialog?.kind === 'customize' && (
+        <Suspense fallback={null}>
+          <ToolbarCustomizeDialog
+            doc={toolbarProfiles.doc}
+            active={toolbarProfiles.active}
+            activePath={activePath ?? null}
+            onChange={toolbarProfiles.update}
+            onClose={() => setToolbarDialog(null)}
+          />
+        </Suspense>
+      )}
+      {toolbarDialog?.kind === 'folder' && (
+        <Suspense fallback={null}>
+          <ToolbarFolderDialog
+            folder={toolbarDialog.folder}
+            doc={toolbarProfiles.doc}
+            active={toolbarProfiles.active}
+            onChange={toolbarProfiles.update}
+            onClose={() => setToolbarDialog(null)}
+            onCustomize={() => setToolbarDialog({ kind: 'customize' })}
+          />
+        </Suspense>
+      )}
     </div>
+    </ToolbarLayoutProvider>
   )
 }

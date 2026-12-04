@@ -201,7 +201,8 @@ try {
   // Regression (2026.12.1-beta.4): the toolbar's Lasso button opened a second, older lasso overlay that drew a
   // dashed box with no grips and could not be dragged. The Lasso button and L must open the one selection tool.
   assert.doesNotMatch(board, /lw-lasso-layer|setLassoOn|commitLasso|lassoIndexes/)
-  assert.match(board, /aria-pressed=\{tool === 'select'\} title=\{LASSO_TITLE\} aria-label="Lasso" onClick=\{toggleLasso\}/)
+  // The bar button is drawn from the tool table (the toolbar registry, surface `ink`).
+  assert.match(board, /lasso: \{ icon: Lasso, label: 'Lasso', title: LASSO_TITLE, active: tool === 'select', onClick: toggleLasso \}/)
   const toggle = board.slice(board.indexOf('const toggleLasso = () => {'), board.indexOf('const toggleLasso = () => {') + 300)
   assert.match(toggle, /beginInkEdit\(\)/)
   assert.match(board, /toolKey === 'l'\) \{ event\.preventDefault\(\); toggleLasso\(\); return \}/)
