@@ -6639,9 +6639,9 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.IO) {
             val twin = ch.fasrv.fanotes.vault.fanoteTwinOf(path)
             if (graph.vault.exists(twin)) {
-                // A converted note: its working copy (if open in the editor) is packed first, then `note.md` changes.
-                graph.fanoteWorkspace.close(twin)
-                ch.fasrv.fanotes.vault.writeManagedNoteText(graph.vault, path, text, graph.fanoteGenerator(), isoNow(), graph.fanoteWritable())
+                // A converted note: its working copy (if open in the editor) is packed and `note.md` changes in one
+                // locked step, so no editor save lands in between.
+                ch.fasrv.fanotes.vault.writeManagedNoteClosing(graph.fanoteWorkspace, graph.vault, path, text, graph.fanoteGenerator(), isoNow(), graph.fanoteWritable())
                 graph.noteSaved(twin)
                 return@withContext
             }
