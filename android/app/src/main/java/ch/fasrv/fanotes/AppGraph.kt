@@ -32,6 +32,9 @@ open class FaNotesApplication : Application() {
      */
     val englishCatalog = java.util.concurrent.FutureTask { ch.fasrv.fanotes.desk.loadEnglishCatalogResource() }
 
+    /** The app's own `.fanote` conversion rounds (15 s after start, then hourly). Tests run the conversion themselves. */
+    protected open val convertsAtStart: Boolean get() = true
+
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (::graph.isInitialized) graph.trimMemory(level)
@@ -57,7 +60,7 @@ open class FaNotesApplication : Application() {
             // open notes are packed when idle (10 s) or at least every 2 minutes (7.3).
             graph.recoverFanotes()
             // The conversion, when due, after the first screen and the first sync are up.
-            launch {
+            if (convertsAtStart) launch {
                 delay(15_000)
                 while (true) {
                     graph.runFanoteRollout()

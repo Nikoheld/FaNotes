@@ -23,6 +23,9 @@ import org.robolectric.annotation.Config
 
 /** WorkManager has no startup initializer under Robolectric; the app's own start needs it. */
 class TestFaNotesApplication : FaNotesApplication() {
+    // A test runs the `.fanote` conversion itself: a round of the app's own clock would race with it.
+    override val convertsAtStart: Boolean get() = false
+
     override fun onCreate() {
         // One WorkManager per test JVM: Robolectric makes a new application per test, WorkManager stays.
         runCatching { androidx.work.WorkManager.initialize(this, androidx.work.Configuration.Builder().setExecutor { it.run() }.build()) }
