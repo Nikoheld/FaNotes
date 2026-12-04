@@ -28,6 +28,7 @@ class FanoteRolloutTest {
         var leaderIsMe = false
         var otherLeaderLive = false
         var refuseProgressAfter = Int.MAX_VALUE
+        var revertedAt: String? = null
         val progress = ArrayList<Pair<Int, Int>>()
         val archivesAtFirstProgress = ArrayList<Int>()
         val headers = ArrayList<String?>()
@@ -39,7 +40,7 @@ class FanoteRolloutTest {
                 else -> "null"
             }
             val blocking = if (ready) "[]" else """[{"deviceId":"old","name":"Altes Tablet","platform":"android","lastSeenAt":"2026-12-01T00:00:00.000Z","product":"tablet","version":"2.40.0","reason":"no-fanote1"}]"""
-            return """{"state":"$state","enabled":$enabled,"ready":$ready,"gate":${state != "none" && state != "pending"},"leader":$leader,"leaseActive":${leaderIsMe || otherLeaderLive},"youAreLeader":$leaderIsMe,"leaseMs":900000,"epoch":1,"blocking":$blocking}"""
+            return """{"state":"$state","enabled":$enabled,"ready":$ready,"gate":${state != "none" && state != "pending"},"leader":$leader,"leaseActive":${leaderIsMe || otherLeaderLive},"youAreLeader":$leaderIsMe,"leaseMs":900000,"epoch":1,"blocking":$blocking${revertedAt?.let { ",\"revertedAt\":\"$it\"" }.orEmpty()}}"""
         }
 
         fun refuse(reason: String) = SyncHttpResponse(409, emptyMap(), """{"error":"nein","reason":"$reason","fanote":${view()},"blocking":[]}""".encodeToByteArray())
@@ -88,12 +89,13 @@ class FanoteRolloutTest {
 
     private val session = SyncSession("acc", "me", "token", "", "ada@example.com")
 
-    private fun rollout(server: FakeServer, root: Path, flag: Boolean = true, cycles: MutableList<String> = ArrayList()) = FanoteRollout(
+    private fun rollout(server: FakeServer, root: Path, flag: Boolean = true, cycles: MutableList<String> = ArrayList(), flagOnSince: Long = 0L) = FanoteRollout(
         api = SyncApi(server.transport, clientHeader = { syncClientHeader("tablet", "2026.12.3", "android", listOf(FANOTE_CAPABILITY)) }),
         session = { session },
         migration = { lease: FanoteLease? -> FanoteMigration(DirectoryVault(root), Files.createTempDirectory("work").toFile(), FanoteTestVault.generator, lease = lease) },
         syncCycle = { cycles += "sync" },
         flag = { flag },
+        flagOnSince = { flagOnSince },
     )
 
     private fun manyNotes(count: Int): Path {
@@ -157,6 +159,23 @@ class FanoteRolloutTest {
         assertEquals("converted", server.state)
         assertEquals(130, server.countArchives())
         assertEquals(0, Files.list(root).filter { it.toString().endsWith(".md") }.count())
+    }
+
+    /** Desktop re-review 3: an account reverted (undo) is not converted again right away, only after the flag is switched on anew. */
+    @Test
+    fun anUndoneAccountIsNotConvertedAgainUntilTheFlagIsSwitchedOnAnew() = runBlocking {
+        val root = manyNotes(2)
+        val server = FakeServer(root)
+        server.revertedAt = "2026-12-03T10:00:00.000Z"
+        val reverted = java.time.Instant.parse("2026-12-03T10:00:00.000Z").toEpochMilli()
+        assertEquals(FanoteRolloutStatus.Waiting("reverted"), rollout(server, root, flagOnSince = reverted - 60_000).step())
+        assertEquals(FanoteRolloutStatus.Waiting("reverted"), rollout(server, root).step(), "flag time unknown: wait")
+        assertEquals("none", server.state)
+        assertEquals(0, server.countArchives())
+        assertTrue(server.progress.isEmpty())
+        // Switched on again after the undo: the user wants it.
+        val ran = assertIs<FanoteRolloutStatus.Ran>(rollout(server, root, flagOnSince = reverted + 60_000).step())
+        assertEquals(2, ran.report.converted)
     }
 
     @Test

@@ -38,6 +38,7 @@ sealed class FanoteRolloutStatus {
  *
  * - no sync account (a local vault): the vault converts at once (owner decision 8);
  * - `none`/`pending`, ready: this device claims the lease and leads; not ready: the blocking devices are reported;
+ *   after an undo (`revertedAt`) only once the flag was switched on again since then, never right away;
  * - `leader-leased`/`converting` led by this device, or with an expired lease: it (re)claims and continues from the
  *   journal (handover, 11.3.6);
  * - `converted`: notes that are still legacy here (written offline) are converted (stragglers, 11.4);
@@ -59,6 +60,12 @@ class FanoteRollout(
      * would later go up to an account that does not use `.fanote` (FANOTE-REVIEW-1 blocker 8).
      */
     private val hadAccount: suspend () -> Boolean = { false },
+    /**
+     * When this device's flag was last switched on (ms since the epoch; 0 when unknown). An account that was reverted
+     * after that is not converted again by this device: the undo was meant, and a new conversion needs the flag to be
+     * switched on again.
+     */
+    private val flagOnSince: () -> Long = { 0L },
 ) {
     suspend fun step(): FanoteRolloutStatus {
         if (!flag()) return FanoteRolloutStatus.FlagOff
@@ -72,6 +79,7 @@ class FanoteRollout(
         return when (state.state) {
             "none", "pending" -> when {
                 !state.enabled -> FanoteRolloutStatus.Waiting(state.state)
+                revertedSinceFlag(state) -> FanoteRolloutStatus.Waiting("reverted")
                 !state.ready -> FanoteRolloutStatus.Blocked(state.blocking)
                 else -> claimAndLead(api, active)
             }
@@ -87,6 +95,12 @@ class FanoteRollout(
             }
             else -> FanoteRolloutStatus.Waiting(state.state)
         }
+    }
+
+    private fun revertedSinceFlag(state: FanoteFormatState): Boolean {
+        val reverted = state.revertedAt ?: return false
+        val at = runCatching { java.time.Instant.parse(reverted).toEpochMilli() }.getOrNull() ?: return true
+        return at >= flagOnSince()
     }
 
     private suspend fun claimAndLead(api: SyncApi, active: SyncSession): FanoteRolloutStatus {
@@ -148,4 +162,16 @@ fun syncHooksFor(engine: SyncEngine): ch.fasrv.fanotes.vault.MigrationSyncHooks 
     override fun legacyRemoved(legacy: String, archive: String) = runBlocking { engine.markConverted(legacy, archive) }
     override fun archiveRemoved(archive: String) = runBlocking { engine.markDeleted(archive) }
     override fun legacyRestored(legacy: String) = runBlocking { engine.unmarkConverted(legacy) }
+}
+
+/**
+ * Whether a note this device creates (or takes in from another app) may be stored as a `.fanote` archive, with the flag
+ * on: only once the account is `converted`, or for a local vault that never synced. Otherwise it is created legacy and
+ * the conversion takes it when the account converts, so an account in `none`, `pending` or `converting` (or one being
+ * reverted) never gets an archive it cannot use. Shares stay legacy anyway (see `NoteStore.importFanote`).
+ */
+suspend fun archivesForNewNotes(engine: SyncEngine): Boolean {
+    val state = engine.state.value
+    if (state.account != null) return state.info?.fanote?.state == "converted"
+    return !engine.vaultHadAccount()
 }

@@ -1880,6 +1880,8 @@ class SyncEngineTest {
             convert("Atom")
             a.syncNow()
             assertFalse(serverHas("Bio/Atom.fanote"), "no archive goes up to a reverted account")
+            assertEquals(1, a.state.value.heldNotes, "the held note shows in the status")
+            assertTrue(syncStatusLabel(a.state.value).contains("1 Notiz wartet"), syncStatusLabel(a.state.value))
             assertTrue(serverHas("Bio/Atom.md"), "the legacy note is not deleted on the server")
             // Converting again: a recheck drops the "no" at once.
             server.fanoteFormat = "converting"
@@ -1899,6 +1901,77 @@ class SyncEngineTest {
         } finally {
             a.close()
             b.close()
+        }
+    }
+
+    /**
+     * Desktop re-review 1: the legacy delete waits until the archive is on the server in its current version. An older
+     * upload of the archive is not enough when the new one failed (507 here; a 413 or a refusal alike).
+     */
+    @Test
+    fun aLegacyDeleteWaitsForTheArchivesCurrentVersion() = runBlocking {
+        val server = MemorySyncServer()
+        server.fanoteFormat = "converted"
+        val hostA = MemoryHost("a")
+        val hostB = MemoryHost("b")
+        val a = engine(SyncApi(server), hostA, "Tablet")
+        val b = engine(SyncApi(server), hostB, "Kanti+")
+        val generator = ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android")
+        try {
+            a.registerAndSettle("ada@example.com", "correct horse")
+            b.loginAndSettle("ada@example.com", "correct horse")
+            hostA.put("Bio/Zelle.md", "# Zelle\n\nalt\n".encodeToByteArray(), 1_000)
+            hostA.put("Bio/Zelle.fanote", ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z"), 1_000)
+            a.syncNow()
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.fanote"), "an older version of the archive is on the server")
+            // The conversion rewrites the archive with the legacy note's text; its upload is refused (account full).
+            val current = ch.fasrv.fanotes.vault.newMarkdownFanote("Zelle", "# Zelle\n\nalt\n".toByteArray(), generator, "2026-12-01T00:00:00.000Z")
+            hostA.put("Bio/Zelle.fanote", current, 3_000)
+            a.markConverted("Bio/Zelle.md", "Bio/Zelle.fanote")
+            hostA.remove("Bio/Zelle.md")
+            server.answerWith = { request ->
+                if (request.method == "PUT") SyncHttpResponse(507, mapOf("content-type" to "application/json"), """{"error":"quota"}""".toByteArray()) else null
+            }
+            a.syncNow()
+            assertEquals(0, server.callCount { it.method == "DELETE" }, "the old archive upload does not let the legacy delete go")
+            assertEquals(1, a.state.value.heldNotes)
+            b.syncNow()
+            assertTrue(hostB.files.containsKey("Bio/Zelle.md"), "the legacy note with its text stays on the server")
+            // The account has room again: the archive goes up, then the legacy delete.
+            server.answerWith = { null }
+            a.syncNow()
+            assertEquals(1, server.callCount { it.method == "DELETE" })
+            assertEquals(0, a.state.value.heldNotes)
+            b.syncNow()
+            assertContentEquals(current, hostB.read("Bio/Zelle.fanote"))
+            assertFalse(hostB.files.containsKey("Bio/Zelle.md"))
+        } finally {
+            a.close()
+            b.close()
+        }
+    }
+
+    /** Desktop re-review 2: new notes become archives only for a converted account or a vault that never synced. */
+    @Test
+    fun newNotesAreArchivesOnlyForAConvertedAccountOrALocalVault() = runBlocking {
+        val server = MemorySyncServer()
+        val host = MemoryHost("a")
+        val engine = engine(SyncApi(server), host, "Tablet")
+        try {
+            assertTrue(archivesForNewNotes(engine), "a local vault")
+            server.fanoteFormat = "converting"
+            engine.registerAndSettle("ada@example.com", "correct horse")
+            assertFalse(archivesForNewNotes(engine), "converting: new notes stay legacy until the account is converted")
+            server.fanoteFormat = "converted"
+            engine.recheckFanoteState()
+            host.put("Bio/Neu.fanote", ch.fasrv.fanotes.vault.newMarkdownFanote("Neu", "# Neu\n".toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-01T00:00:00.000Z"), 1_000)
+            engine.syncNow()
+            assertTrue(archivesForNewNotes(engine))
+            engine.logout()
+            assertFalse(archivesForNewNotes(engine), "signed out, the vault is still the account's")
+        } finally {
+            engine.close()
         }
     }
 
@@ -2413,6 +2486,34 @@ class SyncEngineTest {
         assertEquals(SyncStatus.IDLE, b.state.value.status, b.state.value.error.orEmpty())
     }
 
+    /**
+     * Desktop re-review 1: a server without the chunked upload takes one request at most (`maxSingleRequestBytes`). A
+     * larger archive is refused before any request, and the legacy note it replaced stays on the server.
+     */
+    @Test
+    fun anArchiveTooLargeForOneRequestIsRefusedUpFrontAndKeepsItsLegacyNote() = chunkedPair(limits = """{"maxFileBytes":1000000,"maxSingleRequestBytes":3000}""") {
+        server.fanoteFormat = "converted"
+        val big = mutableListOf<Int>()
+        server.beforeRequestWith = { request -> if ((request.body?.size ?: 0) > 3000) big += request.body!!.size }
+        val random = java.util.Random(7)
+        val text = "# Gross\n\n" + (1..20_000).map { ('a' + random.nextInt(26)) }.joinToString("") + "\n"
+        hostA.put("Bio/Gross.md", text.encodeToByteArray(), 1_000)
+        a.syncNow()
+        val archive = ch.fasrv.fanotes.vault.newMarkdownFanote("Gross", text.toByteArray(), ch.fasrv.fanotes.fanote.FanoteGenerator("FaNotes", "2026.12.3", "android"), "2026-12-01T00:00:00.000Z")
+        assertTrue(archive.size > 3000, "archive ${archive.size} bytes")
+        hostA.put("Bio/Gross.fanote", archive, 2_000)
+        a.markConverted("Bio/Gross.md", "Bio/Gross.fanote")
+        hostA.remove("Bio/Gross.md")
+        big.clear()
+        a.syncNow()
+        assertEquals(emptyList(), big, "no request above the single-request limit")
+        assertEquals(0, server.callCount { it.method == "DELETE" }, "the legacy note stays")
+        assertTrue(a.state.value.log.any { "Gross.fanote" in it.text }, a.state.value.log.toString())
+        b.syncNow()
+        assertTrue(hostB.files.containsKey("Bio/Gross.md"))
+        assertFalse(hostB.files.containsKey("Bio/Gross.fanote"))
+    }
+
     /** A server whose limits name no `chunkedUpload` (deployed before the upload routes) gets a single PUT, as before. */
     @Test
     fun aServerWithoutChunkedUploadsGetsAPutAsBefore() = chunkedPair(limits = """{"maxFileBytes":1000000,"maxSingleRequestBytes":1000000}""") {
@@ -2620,6 +2721,9 @@ private class MemorySyncServer : SyncTransport {
     /** Every request fails like a lost connection. */
     @Volatile var failTransport = false
 
+    /** A canned answer instead of the server's (null: the server handles the request). Not recorded as a call. */
+    @Volatile var answerWith: (SyncHttpRequest) -> SyncHttpResponse? = { null }
+
     /** The account's `.fanote` state in `GET /account` (`formats.fanote.state`); null: `/account` answers 404. */
     @Volatile var fanoteFormat: String? = null
 
@@ -2655,9 +2759,6 @@ private class MemorySyncServer : SyncTransport {
 
     /** Request bodies above this many bytes get Cloudflare's HTML 413. */
     @Volatile var proxyLimit: Int = Int.MAX_VALUE
-
-    /** A canned answer instead of the server's (null: the server handles the request). Not recorded as a call. */
-    @Volatile var answerWith: (SyncHttpRequest) -> SyncHttpResponse? = { null }
 
     /** The request was handled, but its answer never arrives (a dropped connection). */
     @Volatile var loseAnswer: (SyncHttpRequest) -> Boolean = { false }
