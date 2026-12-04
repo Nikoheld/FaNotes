@@ -24,7 +24,7 @@ test('registry: ids are unique per surface and every item can live somewhere', (
   for (const surface of registry.TOOLBAR_SURFACES) {
     const ids = surface.items.map((item) => item.id)
     assert.equal(new Set(ids).size, ids.length, `${surface.id} has duplicate ids`)
-    for (const item of surface.items) assert.ok(registry.toolbarItemAllowed(item).includes(item.placement), `${surface.id}.${item.id} default not allowed`)
+    for (const item of surface.items) assert.ok(item.placement === 'hidden' || registry.toolbarItemAllowed(item).includes(item.placement), `${surface.id}.${item.id} default not allowed`)
   }
   assert.deepEqual(registry.TOOLBAR_SURFACES.map((surface) => surface.id).sort(), ['format', 'ink', 'main', 'pdf'])
 })
@@ -114,7 +114,12 @@ test('new items of a later version appear at their default place, hidden ones st
   assert.equal(resolved.order.length, registry.toolbarSurface('format').items.length)
   // A new item has never been hidden: it shows up where it belongs even when the user hid its neighbours.
   const withNeighboursHidden = profiles.resolveSurface('pdf', { hidden: ['search', 'thumbs'], order: ['search', 'thumbs'] })
-  assert.ok(withNeighboursHidden.bar.includes('rotate') && withNeighboursHidden.bar.includes('markSelection'))
+  assert.ok(withNeighboursHidden.bar.includes('sidePages') && withNeighboursHidden.bar.includes('markSelection'))
+  // Items that are hidden by default stay hidden, and showing one is stored as a difference.
+  assert.deepEqual(profiles.defaultSurface('pdf').hidden, ['fitWidth', 'fitPage'])
+  const shown = profiles.moveLayoutItem('pdf', profiles.stateOf(profiles.defaultSurface('pdf')), 'fitWidth', 'bar', null, true)
+  assert.deepEqual(profiles.diffFromLayout('pdf', shown), { bar: ['fitWidth'] })
+  assert.ok(profiles.resolveSurface('pdf', { bar: ['fitWidth'] }).bar.includes('fitWidth'))
 })
 
 test('unknown ids and surfaces are kept and ignored', () => {

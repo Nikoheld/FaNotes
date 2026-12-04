@@ -277,70 +277,141 @@ export const moveInkSelection = <T extends EditableStroke>(
   ))
 }
 
-export type InkSelectCorner = 'nw' | 'ne' | 'sw' | 'se'
+/** The eight grips of a selection box: four corners and the middle of each side. */
+export type InkSelectHandle = 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w'
 
-export const INK_SELECT_CORNERS: readonly InkSelectCorner[] = ['nw', 'ne', 'sw', 'se']
+export const INK_SELECT_HANDLES: readonly InkSelectHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w']
 
-/** A side is never dragged below this length (page units), so the box cannot collapse or flip. */
-const MIN_STRETCH_SIDE = 0.012
+export const isInkSelectHandle = (value: unknown): value is InkSelectHandle => (
+  typeof value === 'string' && (INK_SELECT_HANDLES as readonly string[]).includes(value)
+)
+
+/**
+ * One resize of the selection box. `anchorX`/`anchorY` stay put (the opposite side or corner);
+ * every selected point moves to `anchor + (point - anchor) * scale`. A negative scale is a mirror on that axis.
+ */
+export type InkSelectResize = {
+  /** The box as it is drawn: always a positive width and height. */
+  rect: InkSelectRect
+  anchorX: number
+  anchorY: number
+  scaleX: number
+  scaleY: number
+}
+
+/** A side never shrinks below this (page units): the box passes through zero instead of collapsing onto a line. */
+const MIN_RESIZE_SIDE = 0.004
+
+/** Page height in page-width units of an A4 sheet (900 x 1273 source px); weighs the diagonal of a proportional drag. */
+const DEFAULT_PAGE_ASPECT = 1273 / 900
+
+/** The largest factor along one axis before the box leaves the page (`low`..`high`) in that direction. */
+const axisLimit = (anchor: number, size: number, sign: number, low: number, high: number, sameSide: boolean) => {
+  const room = sign >= 0 ? high - anchor : anchor - low
+  const limit = Math.max(MIN_RESIZE_SIDE, room) / size
+  // The padded box may already reach past the edge: keeping its size is always allowed.
+  return sameSide ? Math.max(1, limit) : limit
+}
 
 /** Both factors this close together count as a drag along the diagonal and keep the proportions. */
 const PROPORTION_SNAP = 0.06
 
+const signOf = (value: number) => (value < 0 ? -1 : 1)
+
 /**
- * The box after `corner` was dragged by (dx, dy). The opposite corner stays put.
- * Width and height follow the pointer on their own, unless `keepProportions` is set
- * or both grow almost equally. A side only grows up to the page edge.
+ * The box after `handle` was dragged by (dx, dy), Word style.
+ * Corner grips change both sides, side grips one. Dragging a grip past the opposite side mirrors
+ * the selection on that axis and it grows again from there (a negative scale).
+ * A corner drag close to the diagonal snaps to the original proportions; `keepProportions` (Shift)
+ * always keeps them, and then the box mirrors on both axes once the pointer passes the anchor.
+ * The box stays on the page (x 0..1, y 0..8).
  */
-export const stretchInkRect = (
+export const resizeInkRect = (
   origin: InkSelectRect,
-  corner: InkSelectCorner,
+  handle: InkSelectHandle,
   dx: number,
   dy: number,
-  keepProportions = false,
-): InkSelectRect => {
-  if (origin.width <= 0 || origin.height <= 0) return origin
-  const west = corner === 'nw' || corner === 'sw'
-  const north = corner === 'nw' || corner === 'ne'
-  const anchorX = west ? origin.x + origin.width : origin.x
-  const anchorY = north ? origin.y + origin.height : origin.y
-  const minX = Math.min(1, MIN_STRETCH_SIDE / origin.width)
-  const minY = Math.min(1, MIN_STRETCH_SIDE / origin.height)
-  // The padded box may already reach past the edge: keeping its size is always allowed.
-  const maxX = Math.max(1, (west ? anchorX : 1 - anchorX) / origin.width)
-  const maxY = Math.max(1, (north ? anchorY : 8 - anchorY) / origin.height)
-  let scaleX = clampRange((origin.width + (west ? -dx : dx)) / origin.width, minX, maxX)
-  let scaleY = clampRange((origin.height + (north ? -dy : dy)) / origin.height, minY, maxY)
-  if (keepProportions || Math.abs(scaleX - scaleY) <= PROPORTION_SNAP * Math.max(scaleX, scaleY)) {
-    const scale = clampRange((scaleX + scaleY) / 2, Math.max(minX, minY), Math.min(maxX, maxY))
-    scaleX = scale
-    scaleY = scale
+  options: { keepProportions?: boolean; pageAspect?: number } = {},
+): InkSelectResize => {
+  const width = Math.max(origin.width, MIN_RESIZE_SIDE)
+  const height = Math.max(origin.height, MIN_RESIZE_SIDE)
+  const west = handle === 'nw' || handle === 'w' || handle === 'sw'
+  const east = handle === 'ne' || handle === 'e' || handle === 'se'
+  const north = handle === 'nw' || handle === 'n' || handle === 'ne'
+  const south = handle === 'sw' || handle === 's' || handle === 'se'
+  const anchorX = west ? origin.x + width : origin.x
+  const anchorY = north ? origin.y + height : origin.y
+  const rawX = west ? (width - dx) / width : east ? (width + dx) / width : 1
+  const rawY = north ? (height - dy) / height : south ? (height + dy) / height : 1
+  // How far the moving side may go before it leaves the page, for a factor with this sign.
+  const limitX = (sign: number) => axisLimit(anchorX, width, (west ? -1 : 1) * sign, 0, 1, sign > 0)
+  const limitY = (sign: number) => axisLimit(anchorY, height, (north ? -1 : 1) * sign, 0, 8, sign > 0)
+  const minX = MIN_RESIZE_SIDE / width
+  const minY = MIN_RESIZE_SIDE / height
+  let scaleX = 1
+  let scaleY = 1
+  const corner = (west || east) && (north || south)
+  if (corner && options.keepProportions) {
+    // The pointer projected onto the box diagonal (in page pixels): one signed factor for both axes.
+    const aspect = options.pageAspect ?? DEFAULT_PAGE_ASPECT
+    const wx = width * width
+    const wy = height * height * aspect * aspect
+    const shared = (rawX * wx + rawY * wy) / (wx + wy)
+    const sign = signOf(shared)
+    const size = Math.max(minX, minY, Math.min(Math.abs(shared), limitX(sign), limitY(sign)))
+    scaleX = sign * size
+    scaleY = sign * size
+  } else {
+    if (west || east) scaleX = signOf(rawX) * Math.max(minX, Math.min(Math.abs(rawX), limitX(signOf(rawX))))
+    if (north || south) scaleY = signOf(rawY) * Math.max(minY, Math.min(Math.abs(rawY), limitY(signOf(rawY))))
+    if (corner && Math.abs(Math.abs(scaleX) - Math.abs(scaleY)) <= PROPORTION_SNAP * Math.max(Math.abs(scaleX), Math.abs(scaleY))) {
+      const size = Math.max(minX, minY, Math.min(
+        (Math.abs(scaleX) + Math.abs(scaleY)) / 2,
+        limitX(signOf(scaleX)),
+        limitY(signOf(scaleY)),
+      ))
+      scaleX = signOf(scaleX) * size
+      scaleY = signOf(scaleY) * size
+    }
   }
-  const width = origin.width * scaleX
-  const height = origin.height * scaleY
+  const farX = anchorX + (west ? -width : width) * scaleX
+  const farY = anchorY + (north ? -height : height) * scaleY
   return {
-    x: west ? anchorX - width : anchorX,
-    y: north ? anchorY - height : anchorY,
-    width,
-    height,
+    rect: {
+      x: west || east ? Math.min(anchorX, farX) : origin.x,
+      y: north || south ? Math.min(anchorY, farY) : origin.y,
+      width: west || east ? Math.abs(farX - anchorX) : origin.width,
+      height: north || south ? Math.abs(farY - anchorY) : origin.height,
+    },
+    anchorX,
+    anchorY,
+    scaleX,
+    scaleY,
   }
 }
 
+/** The resize cursor of a grip, swapped while the box is mirrored on exactly one axis. */
+export const inkSelectHandleCursor = (handle: InkSelectHandle, scaleX = 1, scaleY = 1) => {
+  if (handle === 'n' || handle === 's') return 'ns-resize'
+  if (handle === 'e' || handle === 'w') return 'ew-resize'
+  const falling = handle === 'nw' || handle === 'se'
+  return falling === ((scaleX < 0) === (scaleY < 0)) ? 'nwse-resize' : 'nesw-resize'
+}
+
 /**
- * Maps the selected strokes of `base` (the ink as the drag found it) from one box onto another.
+ * Applies a resize to the selected strokes of `base` (the ink as the drag found it).
  * Starting from `base` every time means dragging back restores the ink exactly.
+ * Only point positions change: pen width, pressure, timing and colour stay as they were.
  * Unselected strokes stay the same objects.
  */
-export const stretchInkSelection = <T extends EditableStroke>(
+export const resizeInkSelection = <T extends EditableStroke>(
   strokes: readonly T[],
   base: readonly T[],
   indexes: readonly number[],
-  from: InkSelectRect,
-  to: InkSelectRect,
+  resize: Pick<InkSelectResize, 'anchorX' | 'anchorY' | 'scaleX' | 'scaleY'>,
 ): T[] => {
   const selected = new Set(indexes)
-  const scaleX = from.width > 0 ? to.width / from.width : 1
-  const scaleY = from.height > 0 ? to.height / from.height : 1
+  const { anchorX, anchorY, scaleX, scaleY } = resize
   return strokes.map((stroke, index) => {
     const source = base[index]
     if (!selected.has(index) || !source) return stroke
@@ -348,8 +419,8 @@ export const stretchInkSelection = <T extends EditableStroke>(
       ...source,
       points: source.points.map((point) => movedPoint(
         point,
-        to.x + (point.x - from.x) * scaleX,
-        to.y + (point.y - from.y) * scaleY,
+        anchorX + (point.x - anchorX) * scaleX,
+        anchorY + (point.y - anchorY) * scaleY,
       )),
     }
   })

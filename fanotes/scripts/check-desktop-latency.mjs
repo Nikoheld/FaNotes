@@ -177,7 +177,7 @@ await act('calendar: add calendar', async () => {
 await act('close calendar', ribbon('Kalender öffnen'))
 await act('open note for pen tools', openTreeItem('Notiz 005'))
 await act('pen mode (Ctrl+D)', async () => { await page.keyboard.press('Control+d') }, 2500)
-for (const title of ['Handschrift schreiben', 'Handschrift einrahmen', 'Lineal einblenden', 'Geodreieck einblenden', 'Radierer']) {
+for (const title of ['Handschrift schreiben', 'Lasso (L)', 'Lineal einblenden', 'Geodreieck einblenden', 'Radierer']) {
   await act(`pen tool: ${title}`, async () => { await page.locator(`[title^="${title}"]`).first().click({ timeout: 5000 }) })
 }
 await act('pen mode off (Ctrl+D)', async () => { await page.keyboard.press('Control+d') }, 1500)

@@ -3,7 +3,7 @@
 // HOW TO REGISTER A NEW ITEM (e.g. "Insert PDF", a new AI menu entry):
 //   1. Add one entry to the `items` list of the right surface below. `id` is stable and never reused or renamed:
 //      profiles store ids. `label` is the German UI string (add its English text to resources/i18n/en.json).
-//      `placement` is where the item sits by default ('bar' or 'more'); `allowed` says where users may put it
+//      `placement` is where the item sits by default ('bar', 'more' or 'hidden'); `allowed` says where users may put it
 //      (omit it for both; use ['bar'] for a widget that has no menu form, ['more'] for a form-like menu section).
 //      Put it where it belongs in the list: that is its default position. Users who never touched that
 //      toolbar get it there at once; users with a custom layout get it at the same spot relative to its
@@ -26,7 +26,8 @@ export type ToolbarItemDef = {
   id: string
   /** German label (translated through en.json). */
   label: string
-  placement: ToolbarPlace
+  /** Where the item sits for a user who changed nothing. `hidden`: not drawn until the user shows it. */
+  placement: ToolbarPlacement
   /** Where the user may put it; both when omitted. */
   allowed?: readonly ToolbarPlace[]
   /** Menu section (the "more" menu groups neighbours of one section under one heading). */
@@ -45,6 +46,7 @@ export type ToolbarSurfaceDef = {
 }
 
 const bar = (id: string, label: string, extra: Partial<ToolbarItemDef> = {}): ToolbarItemDef => ({ id, label, placement: 'bar', ...extra })
+const hidden = (id: string, label: string, extra: Partial<ToolbarItemDef> = {}): ToolbarItemDef => ({ id, label, placement: 'hidden', ...extra })
 const more = (id: string, label: string, extra: Partial<ToolbarItemDef> = {}): ToolbarItemDef => ({ id, label, placement: 'more', ...extra })
 
 export const TOOLBAR_SURFACES: readonly ToolbarSurfaceDef[] = [
@@ -113,7 +115,6 @@ export const TOOLBAR_SURFACES: readonly ToolbarSurfaceDef[] = [
       bar('draw', 'Zeichnen'),
       bar('eraser', 'Radierer'),
       bar('lasso', 'Lasso'),
-      bar('select', 'Verschieben'),
       bar('figures', 'Figuren'),
       bar('ruler', 'Lineal'),
       bar('textToHandwriting', 'Text → Handschrift'),
@@ -133,16 +134,17 @@ export const TOOLBAR_SURFACES: readonly ToolbarSurfaceDef[] = [
     label: 'PDF-Notizen',
     hint: 'Die Leiste über der PDF-Seite',
     items: [
-      bar('markSelection', 'Auswahl markieren'),
-      bar('fitWidth', 'An Breite anpassen'),
-      bar('fitPage', 'Ganze Seite'),
       bar('search', 'Im PDF suchen'),
       bar('thumbs', 'Miniaturen'),
-      bar('outline', 'PDF-Gliederung'),
-      bar('rotate', 'Seite drehen'),
-      bar('copyLink', 'Link zu dieser Seite kopieren'),
-      bar('organize', 'Seiten verwalten'),
+      bar('markSelection', 'Auswahl markieren'),
       bar('sidePages', 'Leere Seiten daneben'),
+      more('outline', 'PDF-Gliederung'),
+      more('rotate', 'Seite drehen'),
+      more('organize', 'Seiten verwalten'),
+      more('copyLink', 'Link zu dieser Seite kopieren'),
+      // Zoom to width or page: in the zoom menu and on Ctrl+0 by default; not on the bar.
+      hidden('fitWidth', 'An Breite anpassen'),
+      hidden('fitPage', 'Ganze Seite'),
     ],
   },
 ]

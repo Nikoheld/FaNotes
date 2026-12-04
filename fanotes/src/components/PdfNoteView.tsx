@@ -13,7 +13,6 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useToolbarSurface } from '../lib/toolbar/layout'
-import { ToolbarMenu } from './ToolbarMenu'
 import {
   ChevronDown,
   ChevronUp,
@@ -26,6 +25,7 @@ import {
   Maximize2,
   MoveHorizontal,
   MoreHorizontal,
+  SlidersHorizontal,
   RotateCcw,
   PanelLeft,
   RotateCw,
@@ -77,6 +77,7 @@ import { subscribePdfReveal } from '../lib/docSearch/reveal'
 import { runLocalPdfOcr } from '../lib/pdfOcrRun'
 import { resolvePdfDestinationPage, type PdfLinkDocument, type PdfLinkTarget } from '../lib/pdfLinks'
 import { PdfLinkContext, PdfPageLinks } from './PdfPageLinks'
+import { ToolbarMenu } from './ToolbarMenu'
 import {
   SHEET_ZOOM_REPAINT_DEBOUNCE_MS,
   VIEW_ZOOM_MIN,
@@ -160,6 +161,15 @@ type OutlineItem = {
 }
 
 const RESIZE_DEBOUNCE_MS = 180
+/** The element that scrolls the PDF pages (the pages box itself or its nearest scrolling ancestor). */
+const pdfScroller = (pages: HTMLElement | null): HTMLElement | null => {
+  for (let node: HTMLElement | null = pages; node; node = node.parentElement) {
+    const style = getComputedStyle(node)
+    if (/(auto|scroll)/u.test(style.overflowY) && node.scrollHeight > node.clientHeight + 1) return node
+  }
+  return null
+}
+
 /** Scroll re-plan cadence; the plan itself is a no-op while the painted window still covers the viewport. */
 const SCROLL_PAINT_THROTTLE_MS = 140
 const HIDE_DEBOUNCE_MS = 360
@@ -168,6 +178,7 @@ const HIDE_DEBOUNCE_MS = 360
  * so the sheet appears once, painted, instead of as grey then white frames that
  * fill in. Longest hold before the frames show anyway (huge or broken page).
  */
+
 export const PDF_OPEN_REVEAL_CAP_MS = 320
 /** Class on the sheet (or the bare view) while that first bitmap is pending. */
 export const PDF_OPENING_CLASS = 'is-pdf-opening'
@@ -1477,12 +1488,25 @@ export function PdfNoteView({
     if (spacePage) {
       event.preventDefault()
       scrollToPage(currentPage + (event.shiftKey ? -1 : 1))
-    } else if (event.key === 'PageDown' || event.key === 'ArrowDown') {
+    } else if (event.key === 'PageDown') {
       event.preventDefault()
       scrollToPage(currentPage + 1)
-    } else if (event.key === 'PageUp' || event.key === 'ArrowUp') {
+    } else if (event.key === 'PageUp') {
       event.preventDefault()
       scrollToPage(currentPage - 1)
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      // Up / Down read through a page line by line (a whole page per key skipped the middle of tall pages).
+      const scroller = pdfScroller(pagesRef.current)
+      if (!scroller) return
+      event.preventDefault()
+      const step = Math.max(40, Math.round(scroller.clientHeight * 0.08))
+      scroller.scrollBy({ top: event.key === 'ArrowDown' ? step : -step, behavior: event.repeat ? 'auto' : 'smooth' })
+    } else if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      // Left / Right turn the page, unless the zoomed page is wider than the view: then they pan sideways.
+      const scroller = pdfScroller(pagesRef.current)
+      if (scroller && scroller.scrollWidth > scroller.clientWidth + 2) return
+      event.preventDefault()
+      scrollToPage(currentPage + (event.key === 'ArrowRight' ? 1 : -1))
     } else if (event.key === 'Home') {
       event.preventDefault()
       scrollToPage(1)
@@ -1796,6 +1820,7 @@ export function PdfNoteView({
 
   // The customizable bar items (lib/toolbar/registry.ts, surface `pdf`): the user's toolbar profile picks bar, menu or hidden.
   // Shortcuts (Strg+F, Strg+Umschalt+H, …) are handled by the view itself, so a hidden item keeps its key.
+  const canOrganize = Boolean(onPagesOrganized && window.fanotes.createPdfNoteFromBytes)
   const pdfLayout = useToolbarSurface('pdf')
   type PdfTool = { icon: typeof Search; label: string; title: string; active?: boolean; pressed?: boolean; disabled?: boolean; onClick: () => void }
   const pdfTools: Record<string, PdfTool | null> = {
@@ -1804,10 +1829,10 @@ export function PdfNoteView({
     fitPage: { icon: Maximize2, label: 'Ganze Seite', title: 'Ganze Seite', active: shownMode === 'fit-page', disabled: !pdf, onClick: fitPage },
     search: { icon: Search, label: 'Im PDF suchen', title: 'Im PDF suchen (Strg+F)', active: find.open, pressed: find.open, onClick: () => { if (find.open) find.close(); else find.openBar() } },
     thumbs: { icon: PanelLeft, label: 'Miniaturen', title: 'Miniaturen', active: sidebar === 'thumbs', onClick: () => setSidebar((value) => value === 'thumbs' ? 'none' : 'thumbs') },
-    outline: { icon: ListTree, label: 'PDF-Gliederung', title: 'Gliederung', active: sidebar === 'outline', disabled: !outline.length, onClick: () => setSidebar((value) => value === 'outline' ? 'none' : 'outline') },
+    outline: { icon: ListTree, label: 'PDF-Gliederung', title: 'Gliederung', active: sidebar === 'outline', pressed: sidebar === 'outline', disabled: !outline.length, onClick: () => setSidebar((value) => value === 'outline' ? 'none' : 'outline') },
     rotate: { icon: RotateCw, label: 'Seite drehen', title: 'Drehen', onClick: () => { void rotatePages() } },
     copyLink: onCopyPageLink ? { icon: ClipboardCopy, label: 'Link zu dieser Seite kopieren', title: 'Link zu dieser Seite kopieren', disabled: !pdf, onClick: () => onCopyPageLink(currentPageRef.current) } : null,
-    organize: onPagesOrganized && window.fanotes.createPdfNoteFromBytes ? { icon: LayoutGrid, label: 'Seiten verwalten', title: 'Seiten verwalten (löschen, anordnen)', disabled: !pdf, onClick: () => setOrganizerOpen(true) } : null,
+    organize: canOrganize ? { icon: LayoutGrid, label: 'Seiten verwalten', title: 'Seiten verwalten (löschen, anordnen)', disabled: !pdf, onClick: () => setOrganizerOpen(true) } : null,
     sidePages: onToggleSidePages ? { icon: SquareSplitHorizontal, label: 'Leere Seiten daneben', title: 'Leere Seiten daneben', active: sidePages, pressed: sidePages, disabled: !pdf, onClick: onToggleSidePages } : null,
   }
   const pdfBarIds = pdfLayout.bar.filter((id) => pdfTools[id])
@@ -1864,19 +1889,30 @@ export function PdfNoteView({
             const Icon = tool.icon
             return <button key={id} type="button" className={tool.active ? 'is-active' : ''} aria-pressed={tool.pressed} title={tool.title} aria-label={tool.label} disabled={tool.disabled} onClick={tool.onClick}><Icon size={16} /></button>
           })}
-          {pdfMoreIds.length > 0 ? (
-            <ToolbarMenu className="pdf-tools-more" label="Mehr Werkzeuge" icon={<MoreHorizontal aria-hidden="true" size={16} strokeWidth={2} />}>
+          {/* Rarely used tools sit in this menu by default (the user's toolbar profile can move any of them to the bar). */}
+          {pdfMoreIds.length > 0 || pdfLayout.customize ? (
+            <ToolbarMenu className="ftb-more pdf-note-more" label="Weitere PDF-Aktionen" icon={<MoreHorizontal aria-hidden="true" size={16} strokeWidth={2} />}>
               {pdfMoreIds.map((id) => {
                 const tool = pdfTools[id]
                 if (!tool) return null
                 const Icon = tool.icon
+                const checkbox = tool.pressed !== undefined
                 return (
-                  <button key={id} type="button" role="menuitem" className={`ftb-row${tool.active ? ' is-active' : ''}`} data-menu-close aria-label={tool.label} title={tool.title} disabled={tool.disabled} onClick={tool.onClick}>
+                  <button key={id} type="button" role={checkbox ? 'menuitemcheckbox' : 'menuitem'} aria-checked={checkbox ? tool.pressed : undefined} className={`ftb-row${tool.active ? ' is-active' : ''}`} data-menu-close aria-label={tool.label} title={tool.title} disabled={tool.disabled} onClick={tool.onClick}>
                     <Icon aria-hidden="true" size={15} strokeWidth={2} />
                     <span>{tool.label}</span>
                   </button>
                 )
               })}
+              {pdfLayout.customize ? (
+                <>
+                  {pdfMoreIds.length > 0 ? <hr className="ftb-rule" /> : null}
+                  <button type="button" role="menuitem" className="ftb-row" data-menu-close aria-label="Werkzeugleiste anpassen …" onClick={pdfLayout.customize}>
+                    <SlidersHorizontal aria-hidden="true" size={15} strokeWidth={2} />
+                    <span>Werkzeugleiste anpassen …</span>
+                  </button>
+                </>
+              ) : null}
             </ToolbarMenu>
           ) : null}
         </span>

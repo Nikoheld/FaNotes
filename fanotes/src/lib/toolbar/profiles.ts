@@ -192,9 +192,10 @@ export const diffFromLayout = (surface: ToolbarSurfaceId, state: { order: readon
   const diff: SurfaceDiff = {}
   const unknown = (list?: string[]) => (list ?? []).filter((id) => !known.has(id))
   if (state.order.join('\n') !== defaults.order.join('\n')) diff.order = [...state.order, ...unknown(previous?.order)]
-  const hidden = items.filter((item) => state.placement[item.id] === 'hidden').map((item) => item.id)
-  const more = items.filter((item) => state.placement[item.id] === 'more' && item.placement === 'bar').map((item) => item.id)
-  const bar = items.filter((item) => state.placement[item.id] === 'bar' && item.placement === 'more').map((item) => item.id)
+  // Each list holds the items whose place differs from their default.
+  const hidden = items.filter((item) => state.placement[item.id] === 'hidden' && item.placement !== 'hidden').map((item) => item.id)
+  const more = items.filter((item) => state.placement[item.id] === 'more' && item.placement !== 'more').map((item) => item.id)
+  const bar = items.filter((item) => state.placement[item.id] === 'bar' && item.placement !== 'bar').map((item) => item.id)
   // Retired items are no longer in `items`: a hidden retired id stays hidden.
   const retired = toolbarSurface(surface).items.filter((item) => item.retired).map((item) => item.id)
   const keep = (list: string[] | undefined) => (list ?? []).filter((id) => !known.has(id) || retired.includes(id))
