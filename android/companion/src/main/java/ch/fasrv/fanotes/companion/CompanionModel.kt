@@ -451,7 +451,10 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         if (graph.plannerHold() && notesAccount) offerUpload = true
         viewModelScope.launch { runCatching { graph.awaitBoot() }; accountChecked = true }
         viewModelScope.launch { graph.vaultChanges.collectLatest { kotlinx.coroutines.delay(200); reload() } }
-        reload()
+        // Dispatched, never inside the constructor: a vault read that is done before this thread suspends would let the
+        // first load go on right here and reach properties declared further down while they are still null (the load
+        // then failed with a null MutableState and the start tab was never applied). Tablet parity (A-1).
+        viewModelScope.launch(Dispatchers.Main) { reload() }
     }
 
     fun reload() {
@@ -459,7 +462,7 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
         reloadJob?.cancel()
         reloadJob = viewModelScope.launch {
             try {
-                val data = withContext(Dispatchers.IO) {
+                val data = withContext(loadIo) {
                     val nextTree = graph.store.tree(includeFiles = true)
                     val folder = if (ch.fasrv.fanotes.vault.folderExists(nextTree, noteFolder)) noteFolder else ""
                     Reloaded(nextTree, folder, ch.fasrv.fanotes.vault.folderChildren(nextTree, folder).filter { it.path !in CompanionGraph.MANAGED_NOTE_PATHS },
@@ -1783,6 +1786,10 @@ class CompanionModel(val graph: CompanionGraph) : ViewModel() {
     }
 
     companion object {
+        /** Where the vault is read for [reload]; tests use an immediate dispatcher to make every read that fast. */
+        @androidx.annotation.VisibleForTesting
+        internal var loadIo: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+
         fun factory(graph: CompanionGraph) = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T = CompanionModel(graph) as T
