@@ -67,14 +67,14 @@ export function PersonalDictionarySection() {
         </div>
       </div>
       <form className="personal-dictionary__add" onSubmit={(event) => { event.preventDefault(); add() }}>
-        <input type="text" value={draft} placeholder="Wort hinzufügen (mehrere mit Komma)" aria-label="Wort hinzufügen" onChange={(event) => setDraft(event.target.value)} />
+        <input type="text" className="text-field" value={draft} placeholder="Wort hinzufügen (mehrere mit Komma)" aria-label="Wort hinzufügen" onChange={(event) => setDraft(event.target.value)} />
         <button type="submit" className="secondary-button" disabled={!draft.trim()}>Hinzufügen</button>
         <button type="button" className="icon-button" title="Importieren (JSON oder Textdatei)" aria-label="Wörterbuch importieren" onClick={() => fileRef.current?.click()}><Upload size={15} /></button>
         <button type="button" className="icon-button" title="Exportieren" aria-label="Wörterbuch exportieren" disabled={!words.length} onClick={exportWords}><Download size={15} /></button>
         <input ref={fileRef} type="file" accept=".json,.txt,application/json,text/plain" hidden onChange={(event) => { importFile(event.target.files?.[0]); event.target.value = '' }} />
       </form>
       {status && <small role="status" className="personal-dictionary__status">{status}</small>}
-      {words.length > 12 && <input type="search" className="personal-dictionary__filter" value={filter} placeholder="Wörterbuch durchsuchen" aria-label="Wörterbuch durchsuchen" onChange={(event) => setFilter(event.target.value)} />}
+      {words.length > 12 && <input type="search" className="text-field personal-dictionary__filter" value={filter} placeholder="Wörterbuch durchsuchen" aria-label="Wörterbuch durchsuchen" onChange={(event) => setFilter(event.target.value)} />}
       {words.length === 0
         ? <small className="personal-dictionary__status">Noch keine eigenen Wörter.</small>
         : <ul className="personal-dictionary__list" aria-label="Eigene Wörter">

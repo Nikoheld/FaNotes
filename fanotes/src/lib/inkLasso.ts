@@ -5,6 +5,7 @@ export type LassoPoint = { x: number; y: number }
 export type LassoStroke = {
   points: LassoPoint[]
   color?: string
+  brush?: string
 }
 
 export type LassoAction = 'delete' | 'move' | 'copy' | 'recolor'
@@ -23,7 +24,14 @@ export const pointInPolygon = (point: LassoPoint, polygon: readonly LassoPoint[]
   return inside
 }
 
+/** A fill is picked by the centre of its box, not by its outline: its edge runs under other ink. */
+const fillCentreInside = (stroke: LassoStroke, polygon: readonly LassoPoint[]) => {
+  const box = loopBounds(stroke.points)
+  return pointInPolygon({ x: (box.minX + box.maxX) / 2, y: (box.minY + box.maxY) / 2 }, polygon)
+}
+
 export const strokeMostlyInside = (stroke: LassoStroke, polygon: readonly LassoPoint[]) => {
+  if (stroke.brush === 'fill') return stroke.points.length > 0 && fillCentreInside(stroke, polygon)
   if (!stroke.points.length || polygon.length < 3) return false
   let inside = 0
   for (const point of stroke.points) if (pointInPolygon(point, polygon)) inside += 1
@@ -81,6 +89,7 @@ const loopBounds = (points: readonly LassoPoint[]) => {
  * including a crossing that has no vertex inside. A majority is not required.
  */
 export const strokeMeetsLoop = (stroke: LassoStroke, polygon: readonly LassoPoint[]) => {
+  if (stroke.brush === 'fill') return stroke.points.length > 0 && polygon.length >= 3 && fillCentreInside(stroke, polygon)
   if (polygon.length < 3 || !stroke.points.length) return false
   const loop = loopBounds(polygon)
   const ink = loopBounds(stroke.points)

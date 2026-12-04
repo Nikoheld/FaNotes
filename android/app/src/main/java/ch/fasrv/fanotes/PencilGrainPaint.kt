@@ -235,3 +235,32 @@ internal fun drawStyled(
     paint.strokeCap = previousCap
     paint.strokeJoin = previousJoin
 }
+
+/**
+ * A fill stroke (`brush == "fill"`): the joined outline as one closed path, painted even-odd with the stroke's
+ * colour, effect and opacity. No outline, no texture; rings and bridges of the stored outline make the holes.
+ */
+internal fun drawFillStroke(
+    canvas: Canvas,
+    paint: Paint,
+    stroke: InkStroke,
+    sourceWidth: Double,
+    sourceHeight: Double,
+    scale: Float,
+    color: Int,
+) {
+    val count = stroke.pointCount
+    if (scale <= 0f || count < 3) return
+    val path = Path()
+    path.fillType = Path.FillType.EVEN_ODD
+    path.moveTo((stroke.x(0) * sourceWidth * scale).toFloat(), (stroke.y(0) * sourceHeight * scale).toFloat())
+    for (index in 1 until count) {
+        path.lineTo((stroke.x(index) * sourceWidth * scale).toFloat(), (stroke.y(index) * sourceHeight * scale).toFloat())
+    }
+    path.close()
+    paint.color = color
+    val alpha = ((stroke.opacity ?: 1.0) * 255.0).toInt().coerceIn(0, 255)
+    drawStyled(canvas, paint, stroke.colorEffect, (sourceWidth * scale).toFloat(), (sourceHeight * scale).toFloat(), 1f, alpha, Paint.Style.FILL, Paint.Cap.BUTT) {
+        canvas.drawPath(path, paint)
+    }
+}

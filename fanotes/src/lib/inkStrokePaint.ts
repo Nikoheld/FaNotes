@@ -181,6 +181,10 @@ const commitMarkerGuard = (guard: MarkerGuard) => {
   }
 }
 
+/** Brush id of a flood-fill stroke: one closed outline painted with the even-odd rule. */
+export const FILL_BRUSH = 'fill'
+export const isFillStroke = (stroke: { brush?: string }) => stroke.brush === FILL_BRUSH
+
 const markerBrush = (brush: string) => brush === 'marker' || brush === 'highlighter'
 
 /**
@@ -533,6 +537,8 @@ export const inkStrokeIsTranslucent = (
   if (stroke.purpose !== 'art') return false
   if (stroke.symbolPaths?.length) return false
   const brush = inkBrushOf(stroke)
+  // A fill is one even-odd path painted once at its opacity: no stacked passes, no coverage mask.
+  if (brush === FILL_BRUSH) return false
   if (brush === 'spray') return false
   const opacity = inkOpacityOf(stroke)
   if (opacity < .999) return true
@@ -559,7 +565,7 @@ export const inkBrushPlan = (
   return {
     brush,
     opacity: inkOpacityOf(stroke),
-    passes: brush === 'calligraphy' ? OPAQUE_PASS : brushPasses(brush),
+    passes: brush === 'calligraphy' || brush === FILL_BRUSH ? OPAQUE_PASS : brushPasses(brush),
     markerLike: markerBrush(brush),
   }
 }
@@ -698,6 +704,22 @@ export const drawInkStroke = (
   if (!(width > 0) || !(height > 0)) return
   const layout = layoutWidth > 1 ? layoutWidth : width
   const scale = inkStrokePaintScale(width, layout > 1 ? layout : sourceWidth)
+  if (inkBrushOf(stroke) === FILL_BRUSH) {
+    // Fills are never appended segment by segment; a partial range has nothing new to paint.
+    if (startSegment > 1 || stroke.points.length < 3) return
+    context.save()
+    context.fillStyle = strokePaint(context, stroke, width, height)
+    context.globalAlpha = inkOpacityOf(stroke)
+    context.beginPath()
+    stroke.points.forEach((point, index) => {
+      if (index === 0) context.moveTo(point.x * width, point.y * height)
+      else context.lineTo(point.x * width, point.y * height)
+    })
+    context.closePath()
+    context.fill('evenodd')
+    context.restore()
+    return
+  }
   // The stored stroke keeps the lift hook (recognition). A paint of the
   // current end leaves that hook out, once: the shortened view does not trim again.
   if (trimLiftHook && endSegment >= stroke.points.length && stroke.points.length > 1 && !stroke.symbolPaths?.length) {

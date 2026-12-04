@@ -46,7 +46,7 @@ const safeguards = [
   ["purpose: raw.purpose === 'art' ? 'art' as const : 'handwriting' as const", 'sichere Dokumentmigration'],
   ["const brush = typeof raw.brush === 'string' && catalogs.brushIds.has(raw.brush) ? raw.brush : undefined", 'Pinsel-Validierung beim Laden'],
   ["const colorEffect = typeof raw.colorEffect === 'string' && catalogs.effectIds.has(raw.colorEffect) ? raw.colorEffect : 'solid'", 'Farb-Validierung beim Laden'],
-  ['brushIds: artBrushIds as ReadonlySet<string>', 'Pinselkatalog geht an den Lade-Parser'],
+  ['brushIds: savedInkBrushIds', 'Pinselkatalog geht an den Lade-Parser'],
   ['effectIds: inkEffectIds as ReadonlySet<string>', 'Farbkatalog geht an den Lade-Parser'],
   ["textureSeed: Math.round(clamp(Math.abs(Number(raw.textureSeed)", 'stabile Textur beim erneuten Öffnen'],
   ['symbolId?: ArtSymbolId', 'rückwärtskompatibles Piktogrammformat'],
