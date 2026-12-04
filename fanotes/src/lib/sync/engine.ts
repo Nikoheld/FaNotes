@@ -234,7 +234,7 @@ const INTERNAL_DIRECTORY = '.fanotes'
 const FANOTE_GATE_STATES: ReadonlySet<string> = new Set(['leader-leased', 'converting', 'converted', 'reverting'])
 const SIDECAR_PATH = /^\.fanotes\/(?:pdf-ocr|page-text)\/[^/]+\.json$/u
 /** Local only: caches, and the `.fanote` conversion's journal and backup of the legacy files (docs/FANOTE_FORMAT.md 8.1). `fanote-aliases.json` is synced. */
-const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash', 'legacy-backup', 'fanote-migration.json'])
+const SKIPPED_INTERNAL = new Set(['history', 'onboarding.json', 'tree-cache', 'trash', 'legacy-backup', 'linked-leftovers', 'fanote-migration.json'])
 const SKIPPED_NAMES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini'])
 
 export type SyncPathOptions = {

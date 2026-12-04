@@ -924,13 +924,31 @@ conversion forward (off: headers are recorded, `abort`/`revert`/`done`/`release`
    working copies resolve the same way; previews, version history and the sync hooks name such an archive by its
    vault path.
    - **Repair of 2026.12.1-beta.5**, which converted the hidden vault folder instead. At every vault start and
-     before every conversion run, each `.fanote` in the hidden vault folder of a reachable linked folder is checked:
-     when a note of the same name (`.fanote`, `.md`, `.markdown`, `.famd`, `.pdf`, `.story`) is in the linked
-     folder, the archive is an older twin and is set aside into
-     `.fanotes/legacy-backup/<id>/linked-leftovers/<path>` (its journal item becomes `superseded`, so undo never
-     restores it over the linked note); otherwise it is the only copy and moves into the linked folder (hard link and
-     unlink, or a verified exclusive copy; never over an existing file). Nothing is deleted. Sync never saw the hidden
-     folder, so a moved archive simply uploads as a new note. One notice lists what moved and what was set aside.
+     before every conversion run or undo, each `.fanote` in the hidden vault folder of a reachable linked folder is
+     handled under the note's write lock:
+     - a note of the same name (`.fanote`, `.md`, `.markdown`, `.famd`, `.pdf`, `.story`) is in the linked folder
+       with the same content (archive entries without the preview, or the legacy files byte for byte): it is a
+       duplicate and is set aside;
+     - a note of that name is there with other content: the archive moves in beside it under a conflict name;
+     - no note of that name is there: it moves in as it is only when this device's sync state shows the note was never
+       in the linked folder (so it was not deleted or renamed there); otherwise, and in a vault without sync, it is set
+       aside.
+
+     "Set aside" is `.fanotes/linked-leftovers/<time>/<path>`: never synced, never listed as a backup to restore,
+     never deleted automatically. A set-aside or conflict copy settles its beta.5 journal item (`superseded`, only
+     items planned without the links), so undo never restores it over the linked note. Moves are a hard link plus
+     unlink (undone when the unlink fails) or a temporary copy, fsync, hash check and exclusive link to the final
+     name; never over an existing file. An archive that cannot be moved stays, is reported, and is tried again at the
+     next start; a failure never stops the conversion or undo. Nothing is deleted. One notice lists what moved, what
+     became a conflict copy, what was set aside and what could not be moved.
+   - A linked folder that cannot be written (read-only share) is left in the old format before anything is backed up.
+     A name in two locations of one linked folder is logged; the first location is used, as in the tree.
+   - Sync keeps a linked folder whose every location is offline as an empty folder: the hidden vault folder never
+     stands in for it, so its stale copies are never uploaded.
+   - Backups: a backup that already exists under a name is reused only when its hash matches; otherwise the file is
+     backed up under a new name recorded on the journal item. Notes found while a run is open get their own backup
+     folder inside the run. "Restore" is offered and accepted only for a run of this device; with an account, an
+     undo that converted nothing back while archives remain never sends `done`.
 
 ### 11.4 Other devices during and after conversion
 

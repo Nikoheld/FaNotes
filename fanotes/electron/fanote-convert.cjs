@@ -27,6 +27,8 @@ const JOURNAL_PATH = `${INTERNAL}/fanote-migration.json`
 const ALIASES_PATH = `${INTERNAL}/fanote-aliases.json`
 const BACKUP_ROOT = `${INTERNAL}/legacy-backup`
 const BACKUP_INFO = '.backup-info.json'
+/** Archives the beta.5 repair set aside (local, never synced, never restored or deleted automatically). */
+const LEFTOVERS_ROOT = `${INTERNAL}/linked-leftovers`
 const BATCH_SIZE = 50
 const PREVIEW_BUDGET_MS = 30_000
 const BACKUP_OFFER_DELETE_DAYS = 90
@@ -182,6 +184,8 @@ const scanVault = async (root, locator = null) => {
   const files = new Map()
   const stories = new Map()
   const archives = new Set()
+  /** Notes found in two locations of one linked folder: the first location wins, as in the tree. */
+  const duplicates = []
   const collectStory = async (absolute) => {
     const list = []
     const walk = async (absDir, relDir, prefix) => {
@@ -216,7 +220,7 @@ const scanVault = async (root, locator = null) => {
         if (entry.isDirectory()) {
           if (/\.story$/iu.test(entry.name) && entry.name.length > '.story'.length) {
             // The first location that has it, as in the tree.
-            if (stories.has(relative) || files.has(relative)) continue
+            if (stories.has(relative) || files.has(relative)) { duplicates.push(relative); continue }
             const story = await collectStory(absolute)
             await story.walk(absolute, relative, '')
             stories.set(relative, story.list)
@@ -225,7 +229,7 @@ const scanVault = async (root, locator = null) => {
             subdirs.get(entry.name).push(absolute)
           }
         } else if (entry.isFile()) {
-          if (files.has(relative) || archives.has(relative)) continue
+          if (files.has(relative) || archives.has(relative)) { duplicates.push(relative); continue }
           if (layout.isFanotePath(relative)) { archives.add(relative); continue }
           const lower = entry.name.toLowerCase()
           if (!/\.(?:md|markdown|famd|pdf)$/u.test(lower)) continue
@@ -237,7 +241,7 @@ const scanVault = async (root, locator = null) => {
     for (const [name, list] of subdirs) await walkDir(relDir ? `${relDir}/${name}` : name, list)
   }
   await walkDir('', [root])
-  return { files, stories, archives }
+  return { files, stories, archives, duplicates }
 }
 
 const listDirFiles = async (root, relDir) => {
@@ -431,34 +435,83 @@ const buildItem = async (root, note, indexes, migrationId, loc) => {
   }
 }
 
+const LINK_FALLBACK = new Set(['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS', 'EACCES'])
+/** A temporary name the conversion's stale-temp sweep (STALE_TEMP) and sync both ignore. */
+const temporaryBeside = (target) => path.join(path.dirname(target), `.fanotes-${process.pid}.${crypto.randomBytes(10).toString('hex')}.tmp`)
+
 /**
- * Moves a file to `destination` without ever replacing one there: a hard link and unlink on one drive, else an
- * exclusive copy that is read back and compared before the source goes. Returns 'moved' or 'exists'.
+ * Moves a file to `destination` without ever replacing one there, and never leaves two copies or a half one:
+ * - one drive: a hard link, then the source is unlinked; when the source cannot go (locked, read-only folder) the new
+ *   link is removed again and the error thrown (code `source-locked`), so a later try starts from the same state;
+ * - else (or `forceCopy`): a copy under a temporary name beside the destination, flushed and compared with the source,
+ *   linked to the final name (EEXIST-safe), then the source is unlinked (the destination is removed again if it cannot).
+ * Returns 'moved' or 'exists'. `copy` is for tests.
  */
-const moveExclusive = async (source, destination) => {
+const moveExclusive = async (source, destination, { forceCopy = false, copy = (from, to) => fsp.copyFile(from, to, fs.constants.COPYFILE_EXCL) } = {}) => {
   await fsp.mkdir(path.dirname(destination), { recursive: true })
-  try {
-    await fsp.link(source, destination)
-    await fsp.unlink(source)
+  if (await exists(destination)) return 'exists'
+  const unlinkSourceOrUndo = async () => {
+    try {
+      await fsp.unlink(source)
+    } catch (error) {
+      await fsp.unlink(destination).catch(() => {})
+      throw errorOf('source-locked', `${source}: ${error?.code || error?.message || error}`, { cause: error })
+    }
     return 'moved'
-  } catch (error) {
-    if (error?.code === 'EEXIST') return 'exists'
-    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS', 'EACCES'].includes(error?.code)) throw error
+  }
+  if (!forceCopy) {
+    let linked = false
+    try {
+      await fsp.link(source, destination)
+      linked = true
+    } catch (error) {
+      if (error?.code === 'EEXIST') return 'exists'
+      if (!LINK_FALLBACK.has(error?.code)) throw error
+    }
+    if (linked) return unlinkSourceOrUndo()
   }
   const info = await fsp.stat(source)
+  const temporary = temporaryBeside(destination)
   try {
-    await fsp.copyFile(source, destination, fs.constants.COPYFILE_EXCL)
-  } catch (error) {
-    if (error?.code === 'EEXIST') return 'exists'
-    throw error
+    await copy(source, temporary)
+    const handle = await fsp.open(temporary, 'r+')
+    try { await handle.sync() } finally { await handle.close() }
+    if (await hashFileStreaming(temporary) !== await hashFileStreaming(source)) throw errorOf('verify-failed', `${destination} was not copied correctly`)
+    await fsp.utimes(temporary, info.atime, info.mtime).catch(() => {})
+    try {
+      await fsp.link(temporary, destination)
+    } catch (error) {
+      if (error?.code === 'EEXIST') return 'exists'
+      if (!LINK_FALLBACK.has(error?.code)) throw error
+      // No hard links on that drive (FAT, some network shares): the name was free a moment ago.
+      if (await exists(destination)) return 'exists'
+      await fsp.rename(temporary, destination)
+    }
+  } finally {
+    await fsp.rm(temporary, { force: true }).catch(() => {})
   }
-  if (await hashFileStreaming(destination) !== await hashFileStreaming(source)) {
-    await fsp.rm(destination, { force: true })
-    throw errorOf('verify-failed', `${destination} was not copied correctly`)
+  return unlinkSourceOrUndo()
+}
+
+/** Removes `directory` and the folders below it when they hold no file. */
+const pruneEmptyDirs = async (directory) => {
+  let entries
+  try { entries = await fsp.readdir(directory, { withFileTypes: true }) } catch { return }
+  for (const entry of entries) if (entry.isDirectory()) await pruneEmptyDirs(path.join(directory, entry.name))
+  await fsp.rmdir(directory).catch(() => {})
+}
+
+/** True when a file can be created in `directory` (a probe file, created and removed; Windows ignores folder modes). */
+const writableDir = async (directory) => {
+  const probe = temporaryBeside(path.join(directory, 'x'))
+  try {
+    const handle = await fsp.open(probe, 'wx', 0o600)
+    await handle.close()
+    await fsp.rm(probe, { force: true })
+    return true
+  } catch {
+    return false
   }
-  await fsp.utimes(destination, info.atime, info.mtime).catch(() => {})
-  await fsp.unlink(source)
-  return 'moved'
 }
 
 // ── Converter ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -490,6 +543,7 @@ const createConverter = (config = {}) => {
     }),
     log: config.log || (() => {}),
     onLinkedRepair: config.onLinkedRepair || null,
+    knownSyncPaths: config.knownSyncPaths || null,
     previewBudgetMs: config.previewBudgetMs ?? PREVIEW_BUDGET_MS,
     batchSize: config.batchSize || BATCH_SIZE,
     journalEvery: config.journalEvery || 20,
@@ -503,6 +557,18 @@ const createConverter = (config = {}) => {
     const locator = await createLocator(root, await cfg.folderLocations(root))
     locators.set(root, { at: cfg.now(), locator })
     return locator
+  }
+  /** Whether the folder of a note in a linked folder can be written (cached with the locator); always true elsewhere. */
+  const writable = new Map()
+  const writableFor = async (root, relative) => {
+    const loc = await locatorFor(root)
+    if (!loc.isLinked(relative)) return true
+    const directory = path.dirname(await loc.physical(relative))
+    const cached = writable.get(directory)
+    if (cached && cfg.now() - cached.at < 2_000) return cached.ok
+    const ok = await writableDir(directory)
+    writable.set(directory, { at: cfg.now(), ok })
+    return ok
   }
   /** The file on disk of a logical vault path (`near`: a sibling that decides the location of a new file). */
   const at = async (root, relative, near = null) => (await locatorFor(root)).physical(relative, near)
@@ -562,17 +628,41 @@ const createConverter = (config = {}) => {
 
   const backupDirOf = (root, id) => abs(root, `${BACKUP_ROOT}/${id}`)
 
-  /** Hard link where the file system allows it, else a verified copy. Never overwrites an existing backup file. */
-  const backupFile = async (root, id, relative, expectedSha) => {
-    const source = await at(root, relative)
-    const destination = path.join(backupDirOf(root, id), ...relative.split('/'))
-    if (await exists(destination)) return 'present'
+  /**
+   * The backup file of one legacy file of an item: `legacy-backup/<run>/[<backupSub>/]<path>`, or the name recorded in
+   * `item.backupNames` when that path was taken by other content (the same path backed up twice in one run: a note
+   * recreated during the run, or the hidden twin beta.5 backed up under the path of a linked note).
+   */
+  const backupPathOf = (root, item, relative) => {
+    const base = item.backupSub ? path.join(backupDirOf(root, item.migrationId), item.backupSub) : backupDirOf(root, item.migrationId)
+    const name = item.backupNames?.[relative] ?? relative
+    return path.join(base, ...name.split('/'))
+  }
+
+  /**
+   * Hard link where the file system allows it, else a verified copy. Never overwrites an existing backup file, and
+   * never takes one with other content for this file's backup: the file then gets its own name, recorded in
+   * `item.backupNames` (the caller writes the journal before any legacy file goes). Returns 'present', 'link', 'copy',
+   * or 'renamed-link' / 'renamed-copy' when it got its own name.
+   */
+  const backupFile = async (root, item, relative, expectedSha) => {
+    const source = await at(root, relative, item.mainPath)
+    let renamed = false
+    let destination = backupPathOf(root, item, relative)
+    for (let number = 2; await exists(destination); number += 1) {
+      if (!expectedSha || await hashFileStreaming(destination) === expectedSha) return 'present'
+      if (number > 1000) throw errorOf('backup-name', `No free backup name for ${relative}`)
+      item.backupNames = { ...(item.backupNames || {}), [relative]: `.alt-${number}/${relative}` }
+      destination = backupPathOf(root, item, relative)
+      renamed = true
+    }
+    const kind = (how) => (renamed ? `renamed-${how}` : how)
     await fsp.mkdir(path.dirname(destination), { recursive: true })
     try {
       await fsp.link(source, destination)
-      return 'link'
+      return kind('link')
     } catch (error) {
-      if (error?.code === 'EEXIST') return 'present'
+      if (error?.code === 'EEXIST') return backupFile(root, item, relative, expectedSha)
       if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'EMLINK', 'ENOSYS', 'EACCES'].includes(error?.code)) throw error
     }
     const temporary = `${destination}.${process.pid}.tmp`
@@ -581,12 +671,17 @@ const createConverter = (config = {}) => {
       if (expectedSha && await hashFileStreaming(temporary) !== expectedSha) throw errorOf('backup-mismatch', `Backup of ${relative} does not match`)
       const info = await fsp.stat(source)
       await fsp.utimes(temporary, info.atime, info.mtime).catch(() => {})
-      await fsp.rename(temporary, destination)
+      await fsp.link(temporary, destination)
     } catch (error) {
+      if (error?.code === 'EEXIST') return backupFile(root, item, relative, expectedSha)
+      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS', 'EMLINK', 'EACCES'].includes(error?.code)) throw error
+      // No hard links on the vault's drive: the name was free a moment ago.
+      if (await exists(destination)) return backupFile(root, item, relative, expectedSha)
+      await fsp.rename(temporary, destination)
+    } finally {
       await fsp.rm(temporary, { force: true }).catch(() => {})
-      throw error
     }
-    return 'copy'
+    return kind('copy')
   }
 
   const writeBackupInfo = async (root, id, patch) => {
@@ -606,15 +701,23 @@ const createConverter = (config = {}) => {
   const planItems = async (root, journal, migrationId, naming, claimed, options = {}) => {
     const loc = await locatorFor(root)
     const scan = await scanVault(root, loc)
+    if (scan.duplicates.length) cfg.log('fanote conversion: a name exists in two locations of a linked folder; the first location is used', { paths: scan.duplicates.slice(0, 50) })
     const exclude = normalizePrefixes(options.exclude)
     const { notes: found } = await findFamilies(root, scan, claimed, loc)
-    const notes = found.filter((note) => !underPrefix(note.main.path, exclude) && !(note.famd && underPrefix(note.famd.path, exclude)))
+    const skipped = []
+    const notes = []
+    for (const note of found) {
+      if (underPrefix(note.main.path, exclude) || (note.famd && underPrefix(note.famd.path, exclude))) continue
+      // A linked folder FaNotes cannot write to (a read-only share or drive) is left as it is, before any backup.
+      if (!await writableFor(root, note.main.path)) { skipped.push({ path: note.main.path, reason: 'read-only' }); continue }
+      notes.push(note)
+    }
+    if (skipped.length) cfg.log('fanote conversion: notes in a read-only linked folder stay in the old format', { paths: skipped.map((item) => item.path).slice(0, 50) })
     const worksheets = indexById(await listDirFiles(root, `${INTERNAL}/worksheets`))
     const assets = indexById(await listDirFiles(root, `${INTERNAL}/assets`))
     // Names that exist on disk are decided when the note is written (equal content is re-adopted), not here.
     const taken = new Set()
     for (const item of journal ? journal.items : []) if (item.state !== 'reverted') taken.add(fold(item.target))
-    const skipped = []
     const items = []
     for (const note of notes) {
       let item
@@ -625,6 +728,8 @@ const createConverter = (config = {}) => {
         continue
       }
       item.naming = naming
+      // Planned through the folder links (2026.12.1-beta.6 on): beta.5 items lack it (the repair tells them apart).
+      if (config.folderLocations) item.located = true
       const bytes = Object.keys(item.legacy).reduce((sum, relative) => sum + (item.sizes?.[relative] ?? 0), 0)
       if (options.maxArchiveBytes && bytes > options.maxArchiveBytes) {
         skipped.push({ path: note.main.path, reason: 'too-large', bytes })
@@ -772,7 +877,7 @@ const createConverter = (config = {}) => {
   }
 
   /** Reads every legacy file of the item (from the vault, else from the backup) and checks the journal's hash. */
-  const loadBytes = async (root, item, backupId) => {
+  const loadBytes = async (root, item) => {
     const bytes = new Map()
     for (const relative of Object.keys(item.legacy)) {
       let data = null
@@ -780,7 +885,7 @@ const createConverter = (config = {}) => {
       if (data) {
         if (sha256(data) !== item.legacy[relative]) return { changed: relative }
       } else {
-        try { data = await fsp.readFile(path.join(backupDirOf(root, backupId), ...relative.split('/'))) } catch { return { missing: relative } }
+        try { data = await fsp.readFile(backupPathOf(root, item, relative)) } catch { return { missing: relative } }
         if (sha256(data) !== item.legacy[relative]) return { missing: relative }
       }
       bytes.set(relative, data)
@@ -841,14 +946,16 @@ const createConverter = (config = {}) => {
     // 1. bytes of the legacy files (or of the backup for files an interrupted run already removed)
     let bytes = null
     if (item.state === 'planned') {
-      const loaded = await loadBytes(root, item, backupId)
+      const loaded = await loadBytes(root, item)
       if (loaded.changed) return 'replan'
       if (loaded.missing) { item.error = `legacy file missing: ${loaded.missing}`; return 'failed' }
       bytes = loaded.bytes
       // 2. backup before anything is touched
+      let renamedBackup = false
       for (const relative of removable) {
-        if (await exists(await at(root, relative))) await backupFile(root, backupId, relative, item.legacy[relative])
+        if (await exists(await at(root, relative, item.mainPath))) renamedBackup = String(await backupFile(root, item, relative, item.legacy[relative])).startsWith('renamed') || renamedBackup
       }
+      if (renamedBackup) await journal.flush()
       // 3. write the archive. One this note wrote in an earlier try that does not hold its legacy bytes (a failed
       // verify) goes into the backup, so the name is used again instead of a numbered duplicate.
       const written = await at(root, item.target, item.mainPath)
@@ -915,15 +1022,21 @@ const createConverter = (config = {}) => {
     // 5. remove the legacy files (the backup holds them). Every file is checked before the first one goes: a note
     // edited meanwhile is planned again whole, never left half removed.
     const toRemove = []
+    let renamedBackup = false
     for (const relative of removable) {
       if (referencedElsewhere(journal, item, relative)) continue
       const target = await at(root, relative, item.mainPath)
       if (!await exists(target)) continue
-      const backup = path.join(backupDirOf(root, backupId), ...relative.split('/'))
-      if (!await exists(backup)) await backupFile(root, backupId, relative, item.legacy[relative])
+      // The backup must hold these very bytes before the file goes (a backup of other content under the same path
+      // makes the file get its own backup name).
+      const backup = backupPathOf(root, item, relative)
+      if (!await exists(backup) || await hashFileStreaming(backup) !== item.legacy[relative]) {
+        renamedBackup = String(await backupFile(root, item, relative, item.legacy[relative])).startsWith('renamed') || renamedBackup
+      }
       if (await hashFileStreaming(target) !== item.legacy[relative]) return 'replan'
       toRemove.push(relative)
     }
+    if (renamedBackup) await journal.flush()
     for (const relative of toRemove) {
       await fsp.unlink(await at(root, relative, item.mainPath))
       removedNow.add(relative)
@@ -952,6 +1065,10 @@ const createConverter = (config = {}) => {
     const claimed = new Set()
     for (const item of journal.items) if (item.migrationId === journal.data.id && !FINAL_STATES.has(item.state)) for (const relative of Object.keys(item.legacy)) claimed.add(relative)
     const { items: fresh } = await planItems(root, journal, journal.data.id, 'numbered', claimed, options)
+    // Notes found during a run (new, edited, or visible since a fix, like linked folders after beta.5) are backed up in
+    // their own folder of the run, so no file of theirs meets a backup the run already made under the same path.
+    const backupSub = `found-${crypto.randomBytes(6).toString('hex')}`
+    for (const item of fresh) item.backupSub = backupSub
     const useNaming = (item) => (kept.has(item.mainPath) || journal.migration.mode === 'straggler' ? 'konflikt' : 'numbered')
     for (const item of fresh) {
       item.naming = useNaming(item)
@@ -1025,7 +1142,7 @@ const createConverter = (config = {}) => {
     removedNow = new Set()
     locators.delete(root)
     try {
-      await repairLocked(root)
+      await repairQuietly(root)
       const prepared = await prepare(root, { stragglers, exclude, maxArchiveBytes, explicit })
       if (prepared.empty || !prepared.journal) return { ...summarize(prepared.journal), converted: 0, deferred: 0, stopped: false, empty: true, skipped: prepared.skipped, removedPaths: [] }
       const { journal } = prepared
@@ -1044,7 +1161,7 @@ const createConverter = (config = {}) => {
           if (cfg.shouldStop()) { stopped = true; break }
           let outcome
           try {
-            let busy = (await locatorFor(root)).offlineUnder(item.mainPath)
+            let busy = (await locatorFor(root)).offlineUnder(item.mainPath) || !await writableFor(root, item.mainPath)
             for (const lockPath of lockPathsOf(item)) busy = busy || Boolean(await cfg.isBusy(lockPath))
             if (busy) outcome = 'deferred'
             else outcome = await cfg.withNoteLock(lockPathsOf(item), () => convertLocked(root, journal, item))
@@ -1245,6 +1362,8 @@ const createConverter = (config = {}) => {
         offerDelete: ageDays >= BACKUP_OFFER_DELETE_DAYS,
         reverted: Boolean(migration?.revertedAt),
         inProgress: Boolean(migration && !migration.finishedAt && !migration.revertedAt),
+        // Only a run of this device can be restored from its backup.
+        revertible: Boolean(migration && !migration.revertedAt),
       })
     }
     return result.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
@@ -1362,7 +1481,7 @@ const createConverter = (config = {}) => {
     running.add(root)
     locators.delete(root)
     try {
-      await repairLocked(root)
+      await repairQuietly(root)
       const journal = await loadJournal(root)
       if (!journal && (migrationId || !allArchives)) throw errorOf('no-journal', 'Es gibt keine Umwandlung, die rückgängig gemacht werden kann.')
       if (!journal) {
@@ -1371,6 +1490,9 @@ const createConverter = (config = {}) => {
         await revertRemainingArchives(root, result, new Set())
         return result
       }
+      // A backup folder that is not a run (an undo's archives, a leftover folder) is never "restored": an undo of
+      // nothing would still let a synced account step back to the old format while every device keeps archives.
+      if (migrationId && !journal.data.migrations[migrationId]) throw errorOf('no-run', 'Diese Sicherung gehört zu keiner Umwandlung und kann nicht wiederhergestellt werden.')
       const runs = migrationId ? [migrationId] : Object.keys(journal.data.migrations).filter((id) => !journal.data.migrations[id].revertedAt)
       const runSet = new Set(runs)
       const settled = new Set(['reverted', 'superseded', 'excluded'])
@@ -1388,7 +1510,7 @@ const createConverter = (config = {}) => {
           if ((await locatorFor(root)).offlineUnder(item.mainPath)) return { error: 'Der verknüpfte Ordner dieser Notiz ist gerade nicht erreichbar.' }
           const target = await at(root, item.target, item.mainPath)
           const state = await archiveMatchesJournal(target, item)
-          const backup = (relative) => path.join(backupDirOf(root, id), ...relative.split('/'))
+          const backup = (relative) => backupPathOf(root, item, relative)
           if (!state.present && item.state === 'removed') {
             // Renamed, moved or deleted after the conversion: bringing the old files back would duplicate the
             // renamed note or undo the delete. The backup keeps them.
@@ -1483,18 +1605,32 @@ const createConverter = (config = {}) => {
 
   // Repair of 2026.12.1-beta.5 ---------------------------------------------------------------------------------------
 
+  /** Entries of an archive without the preview (which beta.5 may have rendered from another file). */
+  const contentEntries = async (file) => {
+    const { archive } = await store.readFanoteFile(file)
+    const all = await archive.readAll()
+    all.delete(layout.ENTRY.preview)
+    return { archive, all }
+  }
+  const sameBytes = (a, b) => Buffer.compare(Buffer.from(a.buffer, a.byteOffset, a.byteLength), Buffer.from(b.buffer, b.byteOffset, b.byteLength)) === 0
+
   /**
-   * Version 2026.12.1-beta.5 converted the vault folder hidden behind a linked folder (leftover copies from before the
-   * folder was linked) and wrote archives there, where neither the app nor sync sees them. Each such archive:
-   * - a note of the same name is in the linked folder (legacy or archive): the archive is an older twin of it. It is
-   *   set aside into `.fanotes/legacy-backup/<id>/linked-leftovers/<path>` (never deleted, the linked note untouched);
-   * - else it is the only copy of that note: it moves into the linked folder (never over an existing file).
-   * The journal item that wrote a set-aside archive is settled, so "convert back" does not try to restore it over
-   * the linked note. A linked folder that is offline is left for a later start. Returns `{ moved, setAside }` with
-   * logical paths (`setAside` items also carry the backup path).
+   * Version 2026.12.1-beta.5 converted the vault folder hidden behind a linked folder (copies left there from before
+   * the folder was linked) and wrote archives there, where neither the app nor sync sees them. Each such archive, under
+   * the note's write lock:
+   * - a note of that name is in the linked folder with the same content: a duplicate, set aside;
+   * - a note of that name is there with other content: it moves into the linked folder as a conflict copy beside it;
+   * - no note of that name is there: it moves in as it is only when sync knows the note never was in the linked folder
+   *   (it was not deleted or renamed there); else, and in a vault without sync, it is set aside.
+   * "Set aside" is `.fanotes/linked-leftovers/<time>/<path>`: local, never synced, never offered as a backup to
+   * restore and never deleted automatically. Nothing is overwritten and nothing is deleted. An archive that cannot be
+   * moved (locked, read-only folder) stays where it is, is reported, and is tried again at the next start; a linked
+   * folder that is offline waits. The beta.5 journal item of an archive set aside or turned into a conflict copy is
+   * settled, so "convert back" does not restore it over the linked note.
+   * Returns `{ moved, conflicts, setAside, failed, waiting }` (logical paths, with where each went).
    */
   const repairLocked = async (root) => {
-    const result = { moved: [], setAside: [], backupId: null }
+    const result = { moved: [], conflicts: [], setAside: [], failed: [], waiting: [] }
     const loc = await locatorFor(root)
     const keys = Object.keys(loc.linked).sort()
     const hiddenRoots = keys.filter((key) => !keys.some((other) => other !== key && key.startsWith(`${other}/`)))
@@ -1518,58 +1654,122 @@ const createConverter = (config = {}) => {
     }
     if (!leftovers.length) return result
     const journal = await loadJournal(root)
+    const known = cfg.knownSyncPaths ? await Promise.resolve().then(() => cfg.knownSyncPaths(root)).catch(() => null) : null
+    const stamp = new Date(cfg.now()).toISOString().replace(/[:.]/gu, '-')
     const noteExtensions = [layout.FANOTE_EXTENSION, '.md', '.markdown', '.famd', '.pdf', '.story']
-    for (const { relative, absolute } of leftovers.sort((a, b) => (a.relative < b.relative ? -1 : 1))) {
-      if (loc.offlineUnder(relative)) continue
-      const targets = loc.candidates(relative)
-      const name = path.posix.basename(relative)
-      const stem = fold(name.slice(0, -layout.FANOTE_EXTENSION.length))
-      const twins = new Set(noteExtensions.map((extension) => `${stem}${extension}`))
-      let sameName = false
-      for (const target of targets) {
-        const names = await fsp.readdir(path.dirname(target)).catch(() => [])
-        if (names.some((other) => twins.has(fold(other)))) { sameName = true; break }
-      }
-      let movedTo = null
-      if (!sameName) {
-        try {
-          if (await moveExclusive(absolute, targets[0]) === 'moved') movedTo = targets[0]
-        } catch (error) {
-          cfg.log('fanote repair: an archive could not be moved into its linked folder', { path: relative, error: String(error?.message || error) })
-        }
-      }
-      if (movedTo) {
-        result.moved.push({ path: relative, to: movedTo })
-        cfg.log('fanote repair: archive moved into its linked folder', { path: relative })
-        continue
-      }
-      if (!result.backupId) {
-        result.backupId = newMigrationId()
-        await writeBackupInfo(root, result.backupId, { createdAt: new Date(cfg.now()).toISOString(), device: cfg.deviceName, kind: 'linked-leftovers' })
-      }
-      const backupRelative = `${BACKUP_ROOT}/${result.backupId}/linked-leftovers/${relative}`
-      let destination = abs(root, backupRelative)
-      for (let number = 2; await exists(destination); number += 1) destination = `${abs(root, backupRelative)}.${number}`
-      if (await moveExclusive(absolute, destination) !== 'moved') continue
-      const stored = path.relative(root, destination).split(path.sep).join('/')
-      result.setAside.push({ path: relative, backup: stored })
-      cfg.log('fanote repair: older twin of a linked note set aside', { path: relative, backup: stored })
+    const settle = (relative, mark) => {
       for (const item of journal ? journal.items : []) {
-        if (fold(item.target) !== fold(relative) || ['reverted', 'superseded', 'excluded'].includes(item.state)) continue
+        // Only items beta.5 planned from the hidden folder: no `located` mark, every note file in a linked folder.
+        if (item.located || fold(item.target) !== fold(relative) || ['reverted', 'superseded', 'excluded'].includes(item.state)) continue
+        if (!Object.keys(item.legacy).every((file) => loc.isLinked(file) || file.startsWith(`${INTERNAL}/`))) continue
         item.state = 'superseded'
-        item.linkedLeftover = stored
+        Object.assign(item, mark)
         journal.touch()
       }
     }
-    if (result.backupId) await writeBackupInfo(root, result.backupId, { notes: result.setAside.length }).catch(() => {})
+    const setAside = async (relative, absolute, reason) => {
+      const wanted = abs(root, `${LEFTOVERS_ROOT}/${stamp}/${relative}`)
+      for (let number = 1; number < 1000; number += 1) {
+        const destination = number === 1 ? wanted : `${wanted}.${number}`
+        if (await moveExclusive(absolute, destination) !== 'moved') continue
+        const stored = path.relative(root, destination).split(path.sep).join('/')
+        result.setAside.push({ path: relative, to: stored, reason })
+        settle(relative, { linkedLeftover: stored })
+        cfg.log('fanote repair: archive from the hidden vault folder set aside', { path: relative, to: stored, reason })
+        return
+      }
+      throw errorOf('no-free-name', `No free name for ${relative}`)
+    }
+    const moveIn = async (relative, absolute, directory, name) => {
+      if (!await writableDir(directory)) throw errorOf('read-only', 'Der verknüpfte Ordner ist schreibgeschützt.')
+      return moveExclusive(absolute, path.join(directory, name))
+    }
+    const repairOne = async ({ relative, absolute }) => {
+      const targets = loc.candidates(relative)
+      const name = path.posix.basename(relative)
+      const stem = name.slice(0, -layout.FANOTE_EXTENSION.length)
+      const twinNames = new Set(noteExtensions.map((extension) => fold(`${stem}${extension}`)))
+      const twins = []
+      for (const target of targets) {
+        const directory = path.dirname(target)
+        for (const other of await fsp.readdir(directory).catch(() => [])) if (twinNames.has(fold(other))) twins.push({ directory, name: other })
+      }
+      let leftover
+      try { leftover = await contentEntries(absolute) } catch { return setAside(relative, absolute, 'unreadable') }
+      const { archive, all } = leftover
+      if (twins.length) {
+        // The same content as the linked note: a duplicate.
+        let same = false
+        for (const twin of twins.filter((item) => layout.isFanotePath(item.name))) {
+          const other = await contentEntries(path.join(twin.directory, twin.name)).catch(() => null)
+          if (other && other.all.size === all.size && [...all].every(([entry, bytes]) => other.all.has(entry) && sameBytes(other.all.get(entry), bytes))) same = true
+        }
+        if (!same) {
+          const mapped = layout.legacyPathsForArchive(name, archive.kind, [...all.keys()], archive.manifest.legacyExtension)
+            .filter(({ legacyPath, sharedAsset }) => legacyPath && !sharedAsset && !legacyPath.startsWith(`${INTERNAL}/`))
+          for (const directory of new Set(twins.map((twin) => twin.directory))) {
+            let all2 = mapped.length > 0
+            for (const { entry, legacyPath } of mapped) {
+              const file = await fsp.readFile(path.join(directory, ...legacyPath.split('/'))).catch(() => null)
+              if (!file || !sameBytes(new Uint8Array(file), all.get(entry))) { all2 = false; break }
+            }
+            if (all2) same = true
+          }
+        }
+        if (same) return setAside(relative, absolute, 'same')
+        // Other content: a conflict copy beside the linked note, never over anything.
+        const directory = twins[0].directory
+        for (let number = 1; number < 1000; number += 1) {
+          const conflict = conflictName(relative, new Date(cfg.now()))
+          const candidate = number === 1 ? conflict : conflict.replace(/\.fanote$/u, ` (${number}).fanote`)
+          const candidateName = path.posix.basename(candidate)
+          let taken = false
+          for (const target of targets) if (await exists(path.join(path.dirname(target), candidateName))) taken = true
+          if (taken) continue
+          if (await moveIn(relative, absolute, directory, candidateName) !== 'moved') continue
+          result.conflicts.push({ path: relative, to: candidate })
+          settle(relative, { linkedConflict: candidate })
+          cfg.log('fanote repair: archive from the hidden vault folder moved in as a conflict copy', { path: relative, to: candidate })
+          return
+        }
+        throw errorOf('no-free-name', `No free name for ${relative}`)
+      }
+      // No note of that name: the only copy, unless the note was deleted or renamed in the linked folder.
+      const logicalPaths = [relative, ...layout.legacyPathsForArchive(relative, archive.kind, [...all.keys()], archive.manifest.legacyExtension)
+        .filter(({ legacyPath, sharedAsset }) => legacyPath && !sharedAsset && !legacyPath.startsWith(`${INTERNAL}/`)).map(({ legacyPath }) => legacyPath)]
+      if (!known) return setAside(relative, absolute, 'no-sync-history')
+      if (logicalPaths.some((logical) => known.has(logical))) return setAside(relative, absolute, 'deleted-there')
+      if (await moveIn(relative, absolute, path.dirname(targets[0]), name) !== 'moved') return setAside(relative, absolute, 'appeared')
+      result.moved.push({ path: relative, to: relative })
+      cfg.log('fanote repair: archive moved into its linked folder', { path: relative })
+    }
+    for (const leftover of leftovers.sort((a, b) => (a.relative < b.relative ? -1 : 1))) {
+      if (loc.offlineUnder(leftover.relative)) { result.waiting.push(leftover.relative); continue }
+      try {
+        await cfg.withNoteLock([leftover.relative], () => repairOne(leftover))
+      } catch (error) {
+        result.failed.push({ path: leftover.relative, error: String(error?.message || error) })
+        cfg.log('fanote repair: archive left where it is, tried again at the next start', { path: leftover.relative, error: String(error?.message || error) })
+      }
+    }
+    // A set-aside that failed leaves no empty folders behind (the next start tries again from the same state).
+    await pruneEmptyDirs(abs(root, `${LEFTOVERS_ROOT}/${stamp}`))
     if (journal?.dirty) await journal.flush()
-    if (result.moved.length || result.setAside.length) await Promise.resolve().then(() => cfg.onLinkedRepair?.(root, result)).catch(() => {})
+    if (result.moved.length || result.conflicts.length || result.setAside.length || result.failed.length) {
+      await Promise.resolve().then(() => cfg.onLinkedRepair?.(root, result)).catch(() => {})
+    }
     return result
   }
 
+  /** The repair inside a run: a failure is logged and never stops the conversion or the undo. */
+  const repairQuietly = (root) => repairLocked(root).catch((error) => {
+    cfg.log('fanote repair failed', { error: String(error?.message || error) })
+    return null
+  })
+
   /** The repair on its own (at vault start, before any conversion). Does nothing while a run holds the vault. */
   const repairLinkedLeftovers = async (root) => {
-    if (running.has(root)) return { moved: [], setAside: [], backupId: null, busy: true }
+    if (running.has(root)) return { moved: [], conflicts: [], setAside: [], failed: [], waiting: [], busy: true }
     running.add(root)
     locators.delete(root)
     try {
@@ -1686,8 +1886,10 @@ module.exports = {
   BACKUP_ROOT,
   BATCH_SIZE,
   JOURNAL_PATH,
+  LEFTOVERS_ROOT,
   createConverter,
   createLocator,
+  moveExclusive,
   newNoteAsArchive,
   scanVault,
 }

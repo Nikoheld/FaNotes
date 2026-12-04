@@ -381,6 +381,12 @@ export class FanoteMigrationController {
     this.clearRecheck()
     try {
       this.set({ phase: 'reverting', message: null, progress: null })
+      // Only a run of this device can be restored from its backup. Anything else (a folder that is no run) would undo
+      // nothing, and with an account the steps below would still move it back to the old format.
+      if (migrationId && host.backups) {
+        const backup = unwrap(await host.backups()).find((item) => item.id === migrationId)
+        if (!backup || backup.revertible === false) throw new Error('Diese Sicherung gehört zu keiner Umwandlung und kann nicht wiederhergestellt werden.')
+      }
       const accountWide = !migrationId && this.isSynced()
       const revertFiles = async () => {
         const run = async () => {
@@ -414,8 +420,12 @@ export class FanoteMigrationController {
           const beat = setInterval(() => { void this.step('heartbeat').catch(() => {}) }, 120_000)
           try {
             if (migrationId) {
-              await revertFiles()
+              const result = await revertFiles()
               await this.fullSync()
+              // Nothing was converted back while archives remain: `done` would put the account in the old format with
+              // every device still holding archives. The account stays in `reverting` until a full undo.
+              const left = host.archives ? unwrap(await host.archives()).paths : []
+              if (result.restored + result.rewritten === 0 && left.length) throw new Error(left.length === 1 ? `„${left[0]}“ ist noch im neuen Format. Das Rückgängigmachen wird erst abgeschlossen, wenn keine Notiz mehr im neuen Format ist.` : `${left.length} Notizen sind noch im neuen Format. Das Rückgängigmachen wird erst abgeschlossen, wenn keine Notiz mehr im neuen Format ist.`)
             } else await revertAll()
           } finally { clearInterval(beat) }
           await this.step('done')

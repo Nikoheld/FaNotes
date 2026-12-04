@@ -163,7 +163,7 @@ const {
 } = require('./famdOpenPool.cjs')
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
-const { createSyncHost, registerSyncIpc } = require('./sync.cjs')
+const { createSyncHost, knownSyncPaths, registerSyncIpc } = require('./sync.cjs')
 const { newNoteAsArchive, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
 
 protocol.registerSchemesAsPrivileged([{
@@ -2336,21 +2336,36 @@ let fanoteConverter = null
 
 /**
  * One notice after the repair of archives 2026.12.1-beta.5 put into the vault folder hidden behind a linked folder:
- * what moved into the linked folder, and which older twins were set aside (and where to get them back).
+ * what moved into the linked folder, what became a conflict copy, what was set aside (and where to get it back), and
+ * what could not be moved. Each archive is reported once per app start (the repair runs before every conversion run).
  */
+const linkedRepairReported = new Set()
 function showLinkedRepairNotice(root, result) {
   if (root !== currentVaultPath) return
+  const fresh = (kind, items) => items.filter((item) => {
+    const key = `${root}\0${kind}\0${item.path}`
+    if (linkedRepairReported.has(key)) return false
+    linkedRepairReported.add(key)
+    return true
+  })
+  const moved = fresh('moved', result.moved ?? [])
+  const conflicts = fresh('conflict', result.conflicts ?? [])
+  const setAside = fresh('aside', result.setAside ?? [])
+  const failed = fresh('failed', result.failed ?? [])
+  console.warn('FaNotes: .fanote-Dateien verknüpfter Ordner repariert:', JSON.stringify(result))
+  if (!moved.length && !conflicts.length && !setAside.length && !failed.length) return
   const language = currentUiLanguage()
   const t = (value) => localizeText(value, language)
   const list = (items) => items.slice(0, 12).map((item) => `• ${item}`).concat(items.length > 12 ? [`• … (+${items.length - 12})`] : [])
   const lines = []
-  if (result.moved.length) lines.push(t('In den verknüpften Ordner verschoben:'), ...list(result.moved.map((item) => item.path)), '')
-  if (result.setAside.length) {
-    lines.push(t('Ältere Doppel von Notizen im verknüpften Ordner, beiseitegelegt:'), ...list(result.setAside.map((item) => item.path)), '')
-    lines.push(t('Sie liegen im Vault unter .fanotes/legacy-backup. Zum Zurückholen eine Datei von dort in den gewünschten Ordner kopieren.'), '')
+  if (moved.length) lines.push(t('In den verknüpften Ordner verschoben:'), ...list(moved.map((item) => item.path)), '')
+  if (conflicts.length) lines.push(t('Anderer Inhalt als die Notiz im verknüpften Ordner, als Konfliktkopie daneben gelegt:'), ...list(conflicts.map((item) => item.to)), '')
+  if (setAside.length) {
+    lines.push(t('Beiseitegelegt (gleicher Inhalt wie im verknüpften Ordner, oder dort vielleicht gelöscht):'), ...list(setAside.map((item) => item.path)), '')
+    lines.push(t('Sie liegen im Vault unter .fanotes/linked-leftovers. Zum Zurückholen eine Datei von dort in den gewünschten Ordner kopieren.'), '')
   }
+  if (failed.length) lines.push(t('Konnten nicht verschoben werden und bleiben, wo sie sind (neuer Versuch beim nächsten Start):'), ...list(failed.map((item) => item.path)), '')
   lines.push(t('Nichts wurde gelöscht. Die Notizen in deinen verknüpften Ordnern sind unverändert.'))
-  console.warn('FaNotes: .fanote-Dateien verknüpfter Ordner repariert:', JSON.stringify(result))
   const options = {
     type: 'info',
     title: t('Verknüpfte Ordner repariert'),
@@ -8444,6 +8459,8 @@ function registerIpcHandlers() {
       },
       log: (message, detail) => console.warn(`FaNotes: ${message}`, detail ? JSON.stringify(detail) : ''),
       onLinkedRepair: (root, result) => showLinkedRepairNotice(root, result),
+      // Whether a note was ever in a linked folder as sync saw it (the repair never brings back a deleted note).
+      knownSyncPaths: (root) => knownSyncPaths(app.getPath('userData'), root),
       appVersion: app.getVersion(),
       deviceName: os.hostname(),
       withNoteLock: (paths, operation) => paths.reduceRight((inner, relativePath) => () => queueLogicalFileWrite(currentVaultPath, currentVaultGeneration, relativePath, inner), operation)(),

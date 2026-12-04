@@ -22,7 +22,7 @@ import { createServer } from 'vite'
 
 const require = createRequire(import.meta.url)
 const appRoot = fileURLToPath(new URL('..', import.meta.url))
-const { createSyncHost } = require('../electron/sync.cjs')
+const { createSyncHost, knownSyncPaths } = require('../electron/sync.cjs')
 const convert = require('../electron/fanote-convert.cjs')
 const store = require('../electron/fanote-store.cjs')
 
@@ -143,65 +143,254 @@ try {
   })
 
   // ── 2. The repair of the beta.5 state ──
-  await check('the beta.5 state is repaired: the only copy moves in, an older twin is set aside, nothing is lost', async () => {
+  /** The beta.5 state of a vault: the conversion without the links converts the hidden vault folders. */
+  const beta5State = async (v, options = {}) => {
+    const beta5 = convert.createConverter({ deviceName: 'beta5' })
+    const broken = options.limit ? await beta5.runBatch(v.vault, { limit: options.limit }) : await beta5.convertVault(v.vault)
+    assert.equal(broken.failed, 0)
+    return broken
+  }
+  const leftoversOf = (v) => files(path.join(v.vault, '.fanotes', 'linked-leftovers'))
+
+  await check('the beta.5 state is repaired: the only copy moves in, another version becomes a conflict copy, nothing is lost', async () => {
     const v = makeVault('repair')
     const linkedBefore = linkedHashes(v)
-    // What beta.5 did: the conversion without the links converts the hidden vault folders.
-    const beta5 = convert.createConverter({ deviceName: 'beta5' })
-    const broken = await beta5.convertVault(v.vault)
-    assert.equal(broken.failed, 0)
+    await beta5State(v)
     assert.deepEqual(files(v.vault), ['Allgemein/Notiz.fanote', 'Bio/Zelle.fanote', 'Physik/Kraft.fanote', 'Physik/Versteckt.fanote'], 'the beta.5 bug: archives in the hidden vault folders')
     assert.deepEqual(linkedHashes(v), linkedBefore, 'beta.5 left the linked files alone')
     const hidden = { kraft: sha(path.join(v.vault, 'Physik', 'Kraft.fanote')), versteckt: sha(path.join(v.vault, 'Physik', 'Versteckt.fanote')), zelle: sha(path.join(v.vault, 'Bio', 'Zelle.fanote')) }
     const notices = []
-    const fixed = convert.createConverter({ folderLocations: () => v.map, deviceName: 'Test', onLinkedRepair: (root, result) => notices.push(result) })
+    const locked = []
+    const fixed = convert.createConverter({
+      folderLocations: () => v.map,
+      deviceName: 'Test',
+      // Sync knows the vault and never saw `Physik/Versteckt.*` in the linked folder: it was not deleted there.
+      knownSyncPaths: () => new Set(['Physik/Kraft.md', 'Physik/Kraft.famd']),
+      withNoteLock: async (paths, operation) => { locked.push(...paths); return operation() },
+      onLinkedRepair: (root, result) => notices.push(result),
+    })
     const repaired = await fixed.repairLinkedLeftovers(v.vault)
     assert.deepEqual(repaired.moved.map((item) => item.path), ['Physik/Versteckt.fanote'])
-    assert.deepEqual(repaired.setAside.map((item) => item.path), ['Physik/Kraft.fanote'])
+    assert.deepEqual(repaired.conflicts.map((item) => item.path), ['Physik/Kraft.fanote'], 'other content than the linked Kraft.md')
+    assert.deepEqual(repaired.setAside, [])
+    assert.deepEqual(repaired.waiting, ['Bio/Zelle.fanote'], 'an offline linked folder waits (its drive may hold a newer note)')
+    assert.ok(locked.includes('Physik/Versteckt.fanote') && locked.includes('Physik/Kraft.fanote'), 'each archive is repaired under its write lock')
     assert.equal(notices.length, 1, 'one notice')
     assert.equal(sha(path.join(v.physik, 'Versteckt.fanote')), hidden.versteckt, 'the only copy is in the linked folder, unchanged')
-    const setAside = path.join(v.vault, ...repaired.setAside[0].backup.split('/'))
-    assert.match(repaired.setAside[0].backup, /^\.fanotes\/legacy-backup\/[0-9a-f]+\/linked-leftovers\/Physik\/Kraft\.fanote$/u)
-    assert.equal(sha(setAside), hidden.kraft, 'the twin is kept in the backup')
-    assert.deepEqual(linkedHashes(v), { ...linkedBefore, 'P:Versteckt.fanote': hidden.versteckt }, 'the linked files are untouched')
-    assert.equal(sha(path.join(v.vault, 'Bio', 'Zelle.fanote')), hidden.zelle, 'an offline linked folder waits (its drive may hold a newer note)')
+    const conflict = repaired.conflicts[0].to
+    assert.match(conflict, /^Physik\/Kraft \(Konflikt Test \d{4}-\d\d-\d\d \d\d-\d\d\)\.fanote$/u)
+    assert.equal(sha(path.join(v.physik, path.posix.basename(conflict))), hidden.kraft, 'the other version sits beside the linked note')
+    assert.deepEqual(linkedHashes(v), { ...linkedBefore, 'P:Versteckt.fanote': hidden.versteckt, [`P:${path.posix.basename(conflict)}`]: hidden.kraft }, 'the linked files are untouched')
+    assert.equal(sha(path.join(v.vault, 'Bio', 'Zelle.fanote')), hidden.zelle)
     assert.ok(!has(v.vault, 'Physik/Kraft.fanote') && !has(v.vault, 'Physik/Versteckt.fanote'))
+    // H1: nothing of the repair is a backup Settings would offer to "restore".
+    assert.ok((await fixed.listBackups(v.vault)).every((backup) => !files(path.join(v.vault, '.fanotes', 'legacy-backup', backup.id)).some((file) => file.includes('linked-leftovers'))))
     const journal = JSON.parse(fs.readFileSync(path.join(v.vault, '.fanotes', 'fanote-migration.json'), 'utf8'))
     const kraftItem = journal.items.find((item) => item.target === 'Physik/Kraft.fanote')
-    assert.equal(kraftItem.state, 'superseded', 'convert back will not restore the twin over the linked note')
-    assert.equal(kraftItem.linkedLeftover, repaired.setAside[0].backup)
+    assert.equal(kraftItem.state, 'superseded', 'convert back will not restore the beta.5 twin over the linked note')
+    assert.equal(kraftItem.linkedConflict, conflict)
+    assert.equal(journal.items.find((item) => item.target === 'Physik/Versteckt.fanote').state, 'removed', 'a moved archive keeps its item (undo restores it in the linked folder)')
     // Again: nothing to do.
     const second = await fixed.repairLinkedLeftovers(v.vault)
-    assert.equal(second.moved.length + second.setAside.length, 0)
+    assert.equal(second.moved.length + second.conflicts.length + second.setAside.length + second.failed.length, 0)
     // Now the linked notes convert in place (the repair also runs before every batch).
     const run = await fixed.convertVault(v.vault)
     assert.equal(run.failed, 0, JSON.stringify(run))
-    assert.deepEqual(files(v.physik), ['Kraft.fanote', 'Roman.fanote', 'Skript.fanote', 'Unter/Energie.fanote', 'Versteckt.fanote'])
+    assert.deepEqual(files(v.physik).filter((file) => !file.includes('Konflikt')), ['Kraft.fanote', 'Roman.fanote', 'Skript.fanote', 'Unter/Energie.fanote', 'Versteckt.fanote'])
     assert.equal(await archiveText(path.join(v.physik, 'Kraft.fanote')), '# Kraft\n\nF = m a\n')
-    // Convert back everything: linked notes come back in place, the moved one as its legacy file in the linked folder,
-    // and the set-aside twin stays in the backup.
+    // Medium: an archive in the hidden folder later never settles an item this version planned through the links.
+    await leftover(path.join(v.vault, 'Physik', 'Kraft.fanote'), 'Kraft', '# Kraft\n\nnoch eine Kopie\n')
+    await fixed.repairLinkedLeftovers(v.vault)
+    const after = JSON.parse(fs.readFileSync(path.join(v.vault, '.fanotes', 'fanote-migration.json'), 'utf8'))
+    assert.equal(after.items.find((item) => item.located && item.target === 'Physik/Kraft.fanote').state, 'removed', 'the linked note keeps its item')
+    // Convert back everything: linked notes come back in place, the moved one as its legacy file in the linked folder.
     const reverted = await fixed.revertVault(v.vault, null)
     // Only the note of the offline folder waits (its archive stays where beta.5 put it until the drive is back).
     assert.deepEqual(reverted.failed.map((item) => item.path), ['Bio/Zelle.md'], JSON.stringify(reverted.failed))
     assert.equal(sha(path.join(v.vault, 'Bio', 'Zelle.fanote')), hidden.zelle)
-    assert.deepEqual(linkedHashes(v), { ...linkedBefore, 'P:Versteckt.md': sha(path.join(v.physik, 'Versteckt.md')) })
+    assert.equal(sha(path.join(v.physik, 'Kraft.md')), linkedBefore['P:Kraft.md'])
+    assert.equal(sha(path.join(v.physik, 'Unter', 'Energie.md')), linkedBefore['P:Unter/Energie.md'])
     assert.equal(text(v.physik, 'Versteckt.md'), '# Versteckt\n\nalte Kopie im Vault-Ordner\n', 'the moved note comes back in the linked folder')
-    assert.equal(sha(setAside), hidden.kraft)
     assert.ok(!has(v.vault, 'Physik/Kraft.md') && !has(v.vault, 'Physik/Versteckt.md'), 'nothing is restored into the hidden folder')
   })
 
-  await check('the repair never overwrites: a file that appears at the target keeps the archive in the backup', async () => {
-    const v = makeVault('race')
-    const archive = path.join(v.vault, 'Physik', 'Neu.fanote')
-    const hash = await leftover(archive, 'Neu', '# Neu\n\nim Vault-Ordner\n')
-    // The linked folder has `Neu.md` (another note of that name): the archive is a twin and is set aside.
-    put(v.physik, 'Neu.md', '# Neu\n\nim verknüpften Ordner\n')
-    const fixed = convert.createConverter({ folderLocations: () => v.map })
-    const repaired = await fixed.repairLinkedLeftovers(v.vault)
-    assert.deepEqual(repaired.setAside.map((item) => item.path), ['Physik/Neu.fanote'])
-    assert.equal(text(v.physik, 'Neu.md'), '# Neu\n\nim verknüpften Ordner\n')
-    assert.ok(!has(v.physik, 'Neu.fanote'))
-    assert.equal(sha(path.join(v.vault, ...repaired.setAside[0].backup.split('/'))), hash)
+  await check('the repair sets aside what it cannot place: same content, no sync history, deleted there', async () => {
+    const v = makeVault('aside')
+    // Same content as the linked Kraft.md (a beta.5 copy of the same note).
+    await leftover(path.join(v.vault, 'Physik', 'Kraft.fanote'), 'Kraft', '# Kraft\n\nF = m a\n')
+    const same = sha(path.join(v.vault, 'Physik', 'Kraft.fanote'))
+    // No note of that name in the linked folder.
+    await leftover(path.join(v.vault, 'Physik', 'Weg.fanote'), 'Weg', '# Weg\n\nim verknüpften Ordner gelöscht?\n')
+    const linkedBefore = linkedHashes(v)
+    // A vault without sync: FaNotes cannot tell whether `Weg` was deleted in the linked folder.
+    const local = convert.createConverter({ folderLocations: () => v.map })
+    const first = await local.repairLinkedLeftovers(v.vault)
+    assert.deepEqual(first.setAside.map((item) => [item.path, item.reason]), [['Physik/Kraft.fanote', 'same'], ['Physik/Weg.fanote', 'no-sync-history']])
+    assert.deepEqual(first.moved, [])
+    assert.deepEqual(linkedHashes(v), linkedBefore, 'nothing comes into the linked folder')
+    const aside = leftoversOf(v)
+    assert.equal(aside.length, 2)
+    assert.ok(aside.every((file) => /^\d{4}-\d\d-\d\dT[\d-]+Z\/Physik\/(?:Kraft|Weg)\.fanote$/u.test(file)), aside.join(','))
+    assert.equal(sha(path.join(v.vault, '.fanotes', 'linked-leftovers', ...aside.find((file) => file.endsWith('Kraft.fanote')).split('/'))), same)
+    assert.ok(!fs.existsSync(path.join(v.vault, '.fanotes', 'legacy-backup')), 'H1: no backup folder that Settings could restore')
+    assert.deepEqual(await local.listBackups(v.vault), [])
+    // With sync: a note sync saw in the linked folder that is gone there now was deleted or renamed: set aside too.
+    await leftover(path.join(v.vault, 'Physik', 'Unter', 'Alt.fanote'), 'Alt', '# Alt\n\nvor dem Umbenennen\n')
+    const synced = convert.createConverter({ folderLocations: () => v.map, knownSyncPaths: () => new Set(['Physik/Unter/Alt.md']) })
+    const second = await synced.repairLinkedLeftovers(v.vault)
+    assert.deepEqual(second.setAside.map((item) => [item.path, item.reason]), [['Physik/Unter/Alt.fanote', 'deleted-there']])
+    assert.ok(!has(v.physik, 'Unter/Alt.fanote'))
+  })
+
+  await check('H3/medium: an archive that cannot be moved never blocks conversion or undo, and leaves no copies', async () => {
+    if (process.getuid?.() === 0) { console.log('  (skipped: root ignores folder permissions)'); return }
+    const v = makeVault('locked')
+    await beta5State(v)
+    const hiddenDir = path.join(v.vault, 'Physik')
+    const before = { kraft: sha(path.join(hiddenDir, 'Kraft.fanote')), versteckt: sha(path.join(hiddenDir, 'Versteckt.fanote')) }
+    fs.chmodSync(hiddenDir, 0o555)
+    try {
+      const notices = []
+      const fixed = convert.createConverter({ folderLocations: () => v.map, knownSyncPaths: () => new Set(), onLinkedRepair: (root, result) => notices.push(result) })
+      const run = await fixed.convertVault(v.vault)
+      assert.equal(run.failed, 0, 'the conversion runs')
+      assert.ok(has(v.physik, 'Kraft.fanote') && has(v.physik, 'Unter/Energie.fanote'), 'the linked notes are converted')
+      assert.deepEqual(notices[0].failed.map((item) => item.path).sort(), ['Physik/Kraft.fanote', 'Physik/Versteckt.fanote'], 'and the stuck archives are reported')
+      for (let round = 0; round < 3; round += 1) await fixed.repairLinkedLeftovers(v.vault)
+      assert.deepEqual(files(hiddenDir), ['Kraft.fanote', 'Versteckt.fanote'], 'they stay where they are')
+      assert.equal(sha(path.join(hiddenDir, 'Kraft.fanote')), before.kraft)
+      assert.equal(sha(path.join(hiddenDir, 'Versteckt.fanote')), before.versteckt)
+      assert.ok(!files(v.physik).some((file) => /Versteckt|Konflikt/u.test(file)), 'no copy piles up in the linked folder')
+      assert.deepEqual(leftoversOf(v), [], 'nor in the leftovers')
+      assert.ok(!fs.existsSync(path.join(v.vault, '.fanotes', 'linked-leftovers')) || fs.readdirSync(path.join(v.vault, '.fanotes', 'linked-leftovers')).length === 0, 'no empty folders pile up')
+      const reverted = await fixed.revertVault(v.vault, null)
+      assert.ok(reverted && Array.isArray(reverted.failed), 'the undo runs')
+      assert.ok(has(v.physik, 'Kraft.md'), 'and converts the linked notes back')
+    } finally {
+      fs.chmodSync(hiddenDir, 0o755)
+    }
+  })
+
+  await check('medium: a read-only linked folder is skipped before any backup and reported', async () => {
+    if (process.getuid?.() === 0) { console.log('  (skipped: root ignores folder permissions)'); return }
+    const v = makeVault('readonly')
+    const linkedBefore = linkedHashes(v)
+    const lock = (directory, mode) => { fs.chmodSync(directory, mode); for (const entry of fs.readdirSync(directory, { withFileTypes: true })) if (entry.isDirectory()) lock(path.join(directory, entry.name), mode) }
+    lock(v.physik, 0o555)
+    try {
+      const fixed = convert.createConverter({ folderLocations: () => v.map })
+      const run = await fixed.runBatch(v.vault, { limit: 200 })
+      assert.ok(run.skipped.some((item) => item.path === 'Physik/Kraft.md' && item.reason === 'read-only'), JSON.stringify(run.skipped))
+      assert.equal(run.failed, 0)
+      const physikOnly = (hashes) => Object.fromEntries(Object.entries(hashes).filter(([key]) => key.startsWith('P:')))
+      assert.deepEqual(physikOnly(linkedHashes(v)), physikOnly(linkedBefore), 'the linked files are untouched')
+      const backups = path.join(v.vault, '.fanotes', 'legacy-backup')
+      assert.ok(!files(backups).some((file) => file.includes('Physik/')), 'nothing of it was backed up')
+      assert.ok(has(v.chemieB, 'Salz.fanote'), 'other folders convert')
+    } finally {
+      lock(v.physik, 0o755)
+    }
+  })
+
+  await check('H2: a note found during an open beta.5 run gets its own backup; undo restores the linked text', async () => {
+    const v = makeVault('h2')
+    const linkedKraft = sha(path.join(v.physik, 'Kraft.md'))
+    // beta.5 was stopped after three notes: the hidden Kraft.md was backed up under `Physik/Kraft.md` and converted.
+    const broken = await beta5State(v, { limit: 3 })
+    assert.equal(broken.finished, false, 'the beta.5 run is still open')
+    assert.ok(has(v.vault, 'Physik/Kraft.fanote'))
+    const fixed = convert.createConverter({ folderLocations: () => v.map, knownSyncPaths: () => new Set() })
+    const run = await fixed.convertVault(v.vault)
+    assert.ok(has(v.physik, 'Kraft.fanote') && !has(v.physik, 'Kraft.md'), 'the linked note is converted in the open run')
+    const journal = JSON.parse(fs.readFileSync(path.join(v.vault, '.fanotes', 'fanote-migration.json'), 'utf8'))
+    const item = journal.items.find((entry) => entry.mainPath === 'Physik/Kraft.md' && entry.legacy['Physik/Kraft.md'] === linkedKraft && entry.state === 'removed')
+    assert.ok(item, JSON.stringify(journal.items.map((entry) => [entry.mainPath, entry.state, entry.located])))
+    assert.equal(item.migrationId, run.migrationId)
+    const backup = path.join(v.vault, '.fanotes', 'legacy-backup', item.migrationId, ...(item.backupSub ? [item.backupSub] : []), ...(item.backupNames?.['Physik/Kraft.md'] ?? 'Physik/Kraft.md').split('/'))
+    assert.equal(sha(backup), linkedKraft, 'its backup holds the linked text, not the hidden twin')
+    const reverted = await fixed.revertVault(v.vault, null)
+    assert.ok(!reverted.failed.some((entry) => entry.path === 'Physik/Kraft.md'), JSON.stringify(reverted.failed))
+    assert.equal(sha(path.join(v.physik, 'Kraft.md')), linkedKraft, 'convert back restores the linked text')
+  })
+
+  await check('H2: a legacy note recreated during an open run is never removed with an old backup', async () => {
+    const vault = path.join(temporary, 'h2-plain', 'FaNotes')
+    put(vault, 'A/Erste.md', '# Erste\n\nalt\n')
+    put(vault, 'B/Zweite.md', '# Zweite\n\n2\n')
+    const converter = convert.createConverter({})
+    const first = await converter.runBatch(vault, { limit: 1 })
+    assert.equal(first.finished, false)
+    assert.ok(has(vault, 'A/Erste.fanote') && !has(vault, 'A/Erste.md'))
+    // The user makes a new note of that name before the run goes on.
+    put(vault, 'A/Erste.md', '# Erste\n\nneu geschrieben\n')
+    const fresh = sha(path.join(vault, 'A', 'Erste.md'))
+    await converter.convertVault(vault)
+    const journal = JSON.parse(fs.readFileSync(path.join(vault, '.fanotes', 'fanote-migration.json'), 'utf8'))
+    const item = journal.items.find((entry) => entry.mainPath === 'A/Erste.md' && entry.legacy['A/Erste.md'] === fresh)
+    assert.ok(item && item.state === 'removed', JSON.stringify(journal.items.map((entry) => [entry.mainPath, entry.state])))
+    const backup = path.join(vault, '.fanotes', 'legacy-backup', item.migrationId, ...(item.backupSub ? [item.backupSub] : []), ...(item.backupNames?.['A/Erste.md'] ?? 'A/Erste.md').split('/'))
+    assert.equal(sha(backup), fresh, 'the new text is in the backup')
+    assert.equal(await archiveText(path.join(vault, ...item.target.split('/'))), '# Erste\n\nneu geschrieben\n')
+  })
+
+  await check('H1: a backup folder that is no run cannot be restored', async () => {
+    const vault = path.join(temporary, 'h1', 'FaNotes')
+    put(vault, 'Notiz.md', '# Notiz\n')
+    const converter = convert.createConverter({})
+    await converter.convertVault(vault)
+    put(vault, '.fanotes/legacy-backup/0123456789abcdef/.backup-info.json', '{"id":"0123456789abcdef","kind":"undo-archives"}')
+    put(vault, '.fanotes/legacy-backup/0123456789abcdef/Fremd.fanote', 'x')
+    const listed = await converter.listBackups(vault)
+    assert.equal(listed.find((backup) => backup.id === '0123456789abcdef')?.revertible, false)
+    assert.ok(listed.some((backup) => backup.revertible === true))
+    await assert.rejects(() => converter.revertVault(vault, '0123456789abcdef'), (error) => error.code === 'no-run')
+    assert.ok(has(vault, 'Notiz.fanote'), 'nothing changed')
+  })
+
+  await check('medium: moves never overwrite and never leave half a file', async () => {
+    const dir = path.join(temporary, 'move')
+    put(dir, 'a/Quelle.fanote', 'Inhalt')
+    put(dir, 'b/Ziel.fanote', 'schon da')
+    assert.equal(await convert.moveExclusive(path.join(dir, 'a', 'Quelle.fanote'), path.join(dir, 'b', 'Ziel.fanote')), 'exists')
+    assert.equal(text(dir, 'b/Ziel.fanote'), 'schon da')
+    // A copy that breaks halfway (a full drive, a pulled stick): no file under the final name, the source stays.
+    const broken = async (from, to) => { fs.writeFileSync(to, 'Inh'); throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }) }
+    await assert.rejects(() => convert.moveExclusive(path.join(dir, 'a', 'Quelle.fanote'), path.join(dir, 'c', 'Neu.fanote'), { forceCopy: true, copy: broken }))
+    assert.ok(!has(dir, 'c/Neu.fanote'), 'no half file under the final name')
+    assert.deepEqual(files(path.join(dir, 'c'), { internal: true }), [], 'no temporary file left')
+    assert.equal(text(dir, 'a/Quelle.fanote'), 'Inhalt')
+    assert.equal(await convert.moveExclusive(path.join(dir, 'a', 'Quelle.fanote'), path.join(dir, 'c', 'Neu.fanote'), { forceCopy: true }), 'moved')
+    assert.equal(text(dir, 'c/Neu.fanote'), 'Inhalt')
+    assert.ok(!has(dir, 'a/Quelle.fanote'))
+  })
+
+  await check('medium: a name in two locations of one linked folder is logged', async () => {
+    const v = makeVault('twice')
+    put(v.chemieA, 'Salz.md', '# Salz\n\nanderswo\n')
+    const logs = []
+    const fixed = convert.createConverter({ folderLocations: () => v.map, log: (message, data) => logs.push([message, data]) })
+    await fixed.convertVault(v.vault)
+    assert.ok(logs.some(([message, data]) => /two locations/u.test(message) && data.paths.includes('Chemie/Salz.md')), JSON.stringify(logs))
+    assert.equal(await archiveText(path.join(v.chemieA, 'Salz.fanote')), '# Salz\n\nanderswo\n', 'the first location is the note')
+    // The note of the second location is never lost (it may convert later under a numbered name).
+    const second = files(v.chemieB)
+    assert.ok(second.includes('Salz.md') || second.some((file) => /^Salz \(\d+\)\.fanote$/u.test(file)), second.join(','))
+  })
+
+  await check('sync: a linked folder whose every location is offline is not read from the hidden vault folder', async () => {
+    const base = path.join(temporary, 'offline-sync')
+    const vault = path.join(base, 'FaNotes')
+    put(vault, 'Physik/Alt.md', '# Alt\n\nveraltete Kopie im Vault-Ordner\n')
+    put(vault, 'Notiz.md', '# Notiz\n')
+    const userData = path.join(base, 'userdata')
+    fs.mkdirSync(userData, { recursive: true })
+    const host = createSyncHost({ vaultRoot: async () => vault, userDataDirectory: userData, safeStorage: { isEncryptionAvailable: () => false }, folderLocations: () => ({ Physik: [path.join(base, 'USB-Stick', 'Physik')] }) })
+    const scanned = (await host.scan()).map((entry) => entry.path)
+    assert.deepEqual(scanned, ['Notiz.md'], 'the stale copy is not uploaded')
+    assert.equal(await host.stat('Physik/Alt.md'), null)
+    await assert.rejects(() => host.read('Physik/Alt.md'))
+    await assert.rejects(() => host.write('Physik/Alt.md', new TextEncoder().encode('x'), Date.now()), (error) => error.code === 'EUNAVAILABLE')
+    assert.deepEqual(await host.unavailable(), ['Physik'])
   })
 
   // ── 3. Two devices ──
@@ -251,7 +440,7 @@ try {
         const notices = []
         convert.registerFanoteConversionIpc({
           handle: (channel, handler) => handlers.set(channel, handler),
-          host: { vaultRoot: async () => root, isEnabled: () => true, chooseDirectory: async () => null, appVersion: 'test', deviceName: name, folderLocations: () => map, onLinkedRepair: (_root, result) => notices.push(result) },
+          host: { vaultRoot: async () => root, isEnabled: () => true, chooseDirectory: async () => null, appVersion: 'test', deviceName: name, folderLocations: () => map, onLinkedRepair: (_root, result) => notices.push(result), knownSyncPaths: (vault) => knownSyncPaths(userData, vault) },
         })
         const C = convert.CONVERT_CHANNELS
         const call = (channel, ...args) => handlers.get(channel)(null, ...args)
@@ -303,21 +492,29 @@ try {
       // A converts (claim, batches with the repair first, done), then both devices sync.
       await A.controller.start()
       assert.equal(A.controller.getState().phase, 'finished', A.controller.getState().message)
-      assert.deepEqual(files(physik), ['Allein.fanote', 'Kraft.fanote', 'Unter/Energie.fanote'], 'A: converted in the linked folder, the only copy moved in')
+      const conflictName = files(physik).find((file) => file.startsWith('Kraft (Konflikt Laptop '))
+      assert.deepEqual(files(physik), ['Allein.fanote', conflictName, 'Kraft.fanote', 'Unter/Energie.fanote'], 'A: converted in the linked folder, the only copy moved in, the other version beside the linked note')
       assert.equal(sha(path.join(physik, 'Allein.fanote')), only)
+      assert.equal(sha(path.join(physik, conflictName)), twin)
       assert.deepEqual(files(rootA), ['Allgemein/Notiz.fanote'], 'A: nothing in the hidden vault folder')
-      const backups = path.join(rootA, '.fanotes', 'legacy-backup')
-      const setAside = files(backups).find((relative) => relative.endsWith('linked-leftovers/Physik/Kraft.fanote'))
-      assert.ok(setAside && sha(path.join(backups, ...setAside.split('/'))) === twin, 'A: the twin is in the backup')
       assert.equal(A.notices.length, 1)
       await syncOk(A, 'A uploads the conversion')
       await syncOk(B, 'B pulls the conversion')
       await syncOk(A, 'A again')
       await syncOk(B, 'B again')
-      assert.deepEqual(files(B.root), ['Allgemein/Notiz.fanote', 'Physik/Allein.fanote', 'Physik/Kraft.fanote', 'Physik/Unter/Energie.fanote'], 'B: archives for the linked notes and the moved note, no legacy duplicate, no conflict copy')
-      assert.equal(await archiveText(path.join(B.root, 'Physik', 'Kraft.fanote')), '# Kraft\n\nF = m a\n', 'B: the linked note, never the twin')
+      assert.deepEqual(files(B.root), ['Allgemein/Notiz.fanote', 'Physik/Allein.fanote', `Physik/${conflictName}`, 'Physik/Kraft.fanote', 'Physik/Unter/Energie.fanote'], 'B: archives for the linked notes, the moved note and the conflict copy; no legacy duplicate')
+      assert.equal(await archiveText(path.join(B.root, 'Physik', 'Kraft.fanote')), '# Kraft\n\nF = m a\n', 'B: the linked note under its name, never the twin')
       assert.equal(sha(path.join(B.root, 'Physik', 'Allein.fanote')), only, 'B: the moved note arrives as it was')
-      assert.deepEqual(files(physik), ['Allein.fanote', 'Kraft.fanote', 'Unter/Energie.fanote'], 'A: sync deleted nothing in the linked folder')
+      assert.deepEqual(files(physik), ['Allein.fanote', conflictName, 'Kraft.fanote', 'Unter/Energie.fanote'], 'A: sync deleted nothing in the linked folder')
+      assert.equal(files(path.join(rootA, '.fanotes'), { internal: true }).filter((file) => file.startsWith('linked-leftovers/')).length, 0)
+
+      // H1: a backup folder that is no run is never "restored": the account stays converted.
+      put(rootA, '.fanotes/legacy-backup/0123456789abcdef/.backup-info.json', '{"id":"0123456789abcdef","kind":"undo-archives"}')
+      put(rootA, '.fanotes/legacy-backup/0123456789abcdef/Physik/Alt.fanote', 'x')
+      await A.controller.refresh()
+      assert.equal(await A.controller.restoreBackup('0123456789abcdef'), false)
+      assert.match(A.controller.getState().message ?? '', /keiner Umwandlung/u)
+      assert.equal((await A.engine.fanoteFormatState()).state, 'converted', 'the server was never asked to revert')
 
       // An edit on B reaches A in the linked folder, not in the vault folder.
       const edited = await store.core.writeFanote({ kind: 'markdown', title: 'Kraft', created: '2026-12-03T08:00:00.000Z', modified: '2026-12-04T09:00:00.000Z', generator: store.generatorFor('test'), entries: new Map([['note.md', new TextEncoder().encode('# Kraft\n\nF = m a, auf B ergänzt\n')], ['preview.pdf', store.placeholderPreviewPdf()]]), preview: { source: store.PLACEHOLDER_PREVIEW_SOURCE } })

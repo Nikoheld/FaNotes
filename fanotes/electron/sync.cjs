@@ -21,7 +21,7 @@ const { isWindowsUnsafePath } = require('./entry-names.cjs')
 const INTERNAL_DIRECTORY = '.fanotes'
 // Local only: caches, and the .fanote conversion's journal and backup of the legacy files (docs/FANOTE_FORMAT.md 8.1).
 // `fanote-aliases.json` is note metadata and syncs. Keep in step with SKIPPED_INTERNAL in src/lib/sync/engine.ts.
-const SKIPPED_INTERNAL = new Set(['history', 'tree-cache', 'trash', 'legacy-backup', 'fanote-migration.json'])
+const SKIPPED_INTERNAL = new Set(['history', 'tree-cache', 'trash', 'legacy-backup', 'linked-leftovers', 'fanote-migration.json'])
 const MAX_ENTRIES = 100_000
 const MAX_DEPTH = 40
 // The engine enforces the limit the server states (GET /account usage.maxFileBytes, 100 MiB when it says nothing, at
@@ -100,8 +100,10 @@ const incomplete = () => {
  */
 async function scanDirectory(root, directories, logical, depth, out, linkedFolders) {
   if (depth > MAX_DEPTH || out.length >= MAX_ENTRIES) throw incomplete()
+  // A linked folder is read from its locations only, never from the vault folder of that name (it is hidden by the
+  // link). With no location reachable the list is empty: nothing under it is scanned, so nothing there looks new.
   const merged = linkedFolders[logical]
-  const sources = merged && merged.length ? merged : directories
+  const sources = merged ?? directories
   const children = new Map()
   for (const directory of sources) {
     let entries
@@ -169,7 +171,8 @@ async function linkedFolderState(raw) {
         unreachable += 1
       }
     }
-    if (good.length) map[folder] = good
+    // Kept with an empty list when every location is offline: the hidden vault folder must not stand in for it.
+    map[folder] = good
     if (unreachable) offline.push(folder)
   }
   return { map, offline }
@@ -202,6 +205,13 @@ async function resolveLinked(linkedFolders, raw, { allowMissing = false } = {}) 
   if (!best) return null
   const remainder = segments.slice(best.length)
   const bases = linkedFolders[best.join('/')]
+  if (!bases.length) {
+    // Every location offline: the file is not there now (writes are refused before this by `forChange`).
+    if (allowMissing) return { target: null, relativePath: segments.join('/'), exists: false }
+    const error = new Error('ENOENT: the linked folder is not reachable')
+    error.code = 'ENOENT'
+    throw error
+  }
   for (const [index, base] of bases.entries()) {
     let cursor = base
     let ok = true
@@ -270,6 +280,22 @@ async function atomicWriteBytes(target, bytes, mtimeMs) {
  * @param {(relativePath: string) => void | Promise<void>} [deps.afterRemove]
  *   called after sync removed a `.fanote` that existed
  */
+/**
+ * The vault paths this device's sync state knows (tracked files and pending deletes), or null when the vault has no
+ * sync state. The .fanote repair asks it whether a note was ever in a linked folder (and so may have been deleted there).
+ */
+async function knownSyncPaths(userDataDirectory, vaultRoot) {
+  const vaultId = crypto.createHash('sha256').update(path.resolve(vaultRoot)).digest('hex').slice(0, 32)
+  let parsed
+  try {
+    parsed = JSON.parse(await fsp.readFile(path.join(userDataDirectory, 'sync', `state-${vaultId}.json`), 'utf8'))
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed.files !== 'object' || !parsed.files) return null
+  return new Set([...Object.keys(parsed.files), ...(Array.isArray(parsed.pendingDeletes) ? parsed.pendingDeletes.filter((item) => typeof item === 'string') : [])])
+}
+
 function createSyncHost({ vaultRoot, userDataDirectory, safeStorage, trashItem, folderLocations = () => ({}), serialize = (_root, _relativePath, operation) => operation(), beforeReplace = async () => undefined, beforeScan = async () => undefined, afterWrite = () => undefined, afterRemove = () => undefined, platform = process.platform }) {
   const stateDirectory = path.join(userDataDirectory, 'sync')
   const statePath = (vaultId) => {
@@ -541,4 +567,4 @@ function registerSyncIpc(handle, host) {
   handle(SYNC_CHANNELS.writeSecrets, (_event, json, slot) => host.writeSecrets(json, slot))
 }
 
-module.exports = { coerceSyncBytes, createSyncHost, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative }
+module.exports = { coerceSyncBytes, createSyncHost, knownSyncPaths, registerSyncIpc, SYNC_CHANNELS, resolveInside, normalizeRelative }

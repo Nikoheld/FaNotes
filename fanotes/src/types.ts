@@ -1179,6 +1179,8 @@ export type FanoteBackupInfo = {
   offerDelete: boolean
   reverted: boolean
   inProgress: boolean
+  /** A run of this device that can be restored from this backup (false for an undo's or another folder). */
+  revertible?: boolean
 }
 export type FanoteConvertStatus = {
   enabled: boolean
