@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { marginLinesFromTranscript } from '../lib/marginTranscript'
+import { windowIsInactive } from '../lib/windowFocus'
 
 export function MarginTranscript({
   transcript,
@@ -36,7 +37,7 @@ export function MarginTranscript({
                       }
                       if (event.key === 'Escape') setEditing(null)
                     }}
-                    onBlur={() => setEditing(null)}
+                    onBlur={() => { if (!windowIsInactive()) setEditing(null) }}
                   />
                 )
               }

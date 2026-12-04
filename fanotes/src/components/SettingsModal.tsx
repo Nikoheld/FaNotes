@@ -4,6 +4,7 @@ import { SETTINGS_PAGE_KEYS, changedSettingCount, changedSettingKeys, describeDe
 import { defaultSettingsForPlatform } from '../defaults'
 import {
   Accessibility,
+  Archive,
   BarChart3,
   Bug,
   Brush,
@@ -119,6 +120,8 @@ export type SettingsModalProps = {
   onClose: () => void
   onSelectVault: () => void
   onOpenGlyphenWerk?: () => void
+  /** Closes the settings and opens the backup browser. */
+  onOpenBackups?: () => void
   onOpenAddonStore?: () => void
   /** Opens the toolbar customize dialog (desktop). */
   onCustomizeToolbar?: () => void
@@ -233,6 +236,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Vault & Speicherort', detail: 'Dateien & Vault', section: 'files', target: 'settings-vault', keywords: 'ordner wechseln pfad notizen markdown nas browser' },
   { label: 'Systemsuche (Windows-Suche, GNOME, KRunner, rofi)', detail: 'Dateien & Vault', section: 'files', target: 'settings-os-search', keywords: 'os search windows suche spotlight krunner gnome rofi walker ml4w hyprland tracker baloo recoll ocr' },
   { label: 'Microsoft OneNote importieren', detail: 'Dateien & Vault', section: 'files', target: 'settings-onenote', keywords: 'one onetoc2 onepkg onedrive zip notizbuch migration' },
+  { label: 'Backups & Versionen', detail: 'Dateien & Vault', section: 'files', target: 'settings-backups', keywords: 'backup sicherung wiederherstellen version verlauf zurücksetzen alt früher snapshot' },
   { label: 'Server-Backup', detail: 'Dateien & Vault', section: 'files', target: 'settings-backup', keywords: 'sicherung cloud wiederherstellen recovery kopie' },
   { label: 'Automatisches Speichern', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'autosave verzögerung dateiverhalten' },
   { label: 'Standardordner & Tagesnotizen', detail: 'Dateien & Vault', section: 'files', target: 'settings-files', keywords: 'daily notes datum format folder datumsformat' },
@@ -471,6 +475,7 @@ export function SettingsModal({
   onClose,
   onSelectVault,
   onOpenGlyphenWerk,
+  onOpenBackups,
   onOpenAddonStore,
   onCustomizeToolbar,
   addonSummary,
@@ -1393,6 +1398,13 @@ export function SettingsModal({
                     </div>}
                   </div>
                 )}
+                <div id="settings-backups" className="setting-card">
+                  <div className="setting-card-title"><Archive size={16} /><span>{'Backups & Versionen'}</span></div>
+                  <p className="setting-card-lede">Gesicherte Stände deiner Notizen ansehen, vergleichen und wiederherstellen. Vor jeder Wiederherstellung wird der aktuelle Stand gesichert.</p>
+                  <div className="setting-card-actions">
+                    <button type="button" className="primary-button" disabled={!onOpenBackups} onClick={onOpenBackups}>Backups öffnen</button>
+                  </div>
+                </div>
                 {isWeb && <div id="settings-backup" className="setting-card server-backup-card">
                   <div className="setting-card-title"><Cloud size={16} /><span>Optionales Server-Backup</span><small className={`backup-state-badge is-${backupState.status}`}>{backupState.status === 'syncing' ? 'Sichert …' : backupState.enabled ? backupState.automatic ? 'Automatisch' : 'Verbunden' : 'Aus'}</small></div>
                   {!backupState.enabled ? <div className="server-backup-body">

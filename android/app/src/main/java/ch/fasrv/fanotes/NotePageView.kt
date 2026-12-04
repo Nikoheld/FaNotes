@@ -2497,6 +2497,12 @@ class NotePageView(context: Context) : FrameLayout(context) {
         ink.placingGraph = null
     }
 
+    private fun togglePenOnly() {
+        ink.penOnly = !ink.penOnly
+        onPenOnlyToggle()
+        refreshTools()
+    }
+
     /** Fill and midpoint are modes on top of the pen; every other tool ends them. */
     private fun endPlacementModes() {
         if (ink.fillMode) ink.fillMode = false
@@ -2857,7 +2863,8 @@ class NotePageView(context: Context) : FrameLayout(context) {
         toolButton("eraser", "eraser", "Radierer", tool == InkTool.ERASER, "Radierer: löscht den Buchstaben, den er wirklich berührt") { activatePenTool(InkTool.ERASER) }
         toolButton("select", "move", "Verschieben", tool == InkTool.SELECT, "Handschrift einrahmen und dann verschieben") { activatePenTool(InkTool.SELECT) }
         toolButton("lasso", "lasso", "Lasso", tool == InkTool.LASSO, "Lasso: Handschrift frei umfahren und auswählen") { activatePenTool(InkTool.LASSO) }
-        toolButton("laser", "crosshair", "Laser", tool == InkTool.LASER, "Laserpointer: zeigt einen Punkt, ohne zu schreiben") { activatePenTool(InkTool.LASER) }
+        // Laser, Zirkel, Figuren, Graph and Nur Stift live in "Mehr" (Werkzeuge); while one is on it shows here so it can be turned off.
+        if (tool == InkTool.LASER) toolButton("laser", "crosshair", "Laser", true, "Laserpointer: zeigt einen Punkt, ohne zu schreiben") { activatePenTool(InkTool.LASER) }
         tools.addView(penKit.divider())
         // The marker draws in pen colours, every other brush in the drawing palette.
         val palette = if (!drawing || style.brush == "marker") PenColors else QUICK_DRAW_COLORS
@@ -2899,15 +2906,11 @@ class NotePageView(context: Context) : FrameLayout(context) {
         tools.addView(penKit.divider())
         toolButton("ruler", "ruler", "Lineal", ink.guideOn(DraftingKind.RULER), "Lineal einblenden: verschieben, drehen und an beiden Kanten nachzeichnen") { toggleGuide(DraftingKind.RULER) }
         toolButton("setsquare", "triangle", "Geodreieck", ink.guideOn(DraftingKind.SET_SQUARE), "Geodreieck einblenden: Winkel messen und an drei Kanten zeichnen") { toggleGuide(DraftingKind.SET_SQUARE) }
-        toolButton("compass", "compass", "Zirkel", ink.guideOn(DraftingKind.COMPASS), "Zirkel: Nadel setzen, Radius messen, Bogen zeichnen") { toggleGuide(DraftingKind.COMPASS) }
-        toolButton("figures", "box", "Figuren", ink.placingFigure != null, "Figurenbibliothek: Figur wählen und auf die Seite tippen") { toggleFigures("plane") }
-        toolButton("graph", "chart-spline", "Graph", ink.placingGraph != null, "Funktionsgraph einfügen: Formel wählen und auf die Seite tippen") { toggleFigures("graph") }
+        if (ink.guideOn(DraftingKind.COMPASS)) toolButton("compass", "compass", "Zirkel", true, "Zirkel: Nadel setzen, Radius messen, Bogen zeichnen") { toggleGuide(DraftingKind.COMPASS) }
+        if (ink.placingFigure != null || penCard.cardId == "figures" && penCards.figureTab != "graph") toolButton("figures", "box", "Figuren", ink.placingFigure != null, "Figurenbibliothek: Figur wählen und auf die Seite tippen") { toggleFigures("plane") }
+        if (ink.placingGraph != null || penCard.cardId == "figures" && penCards.figureTab == "graph") toolButton("graph", "chart-spline", "Graph", ink.placingGraph != null, "Funktionsgraph einfügen: Formel wählen und auf die Seite tippen") { toggleFigures("graph") }
         tools.addView(penKit.divider())
-        toolButton("penonly", "hand", "Nur Stift", ink.penOnly, if (ink.penOnly) "Nur Stift ist an: Finger und Handfläche zeichnen nicht. Antippen zum Ausschalten" else "Nur Stift einschalten: Finger und Handfläche zeichnen nicht") {
-            ink.penOnly = !ink.penOnly
-            onPenOnlyToggle()
-            refreshTools()
-        }
+        if (ink.penOnly) toolButton("penonly", "hand", "Nur Stift", true, "Nur Stift ist an: Finger und Handfläche zeichnen nicht. Antippen zum Ausschalten") { togglePenOnly() }
         toolButton("study", "graduation-cap", "Lernen", false, "Lernwerkzeuge") { setStudyOpen(true) }
         if (tool == InkTool.LASSO && ink.session?.selection?.isNotEmpty() == true) {
             // Recognition of the selection (work package 4); the panel opens over the page.
@@ -3377,6 +3380,10 @@ class NotePageView(context: Context) : FrameLayout(context) {
             "pen-quick-menu" -> openQuickMenu(width / 2f, height / 2f)
             "zeichenstudio" -> { activateMarker(); openCard("studio") }
             "midpoint" -> toggleMidpointMode()
+            "compass" -> toggleGuide(DraftingKind.COMPASS)
+            "figures" -> toggleFigures("plane")
+            "graph" -> toggleFigures("graph")
+            "pen-only" -> togglePenOnly()
             "notes" -> onToggleRail()
             else -> return false
         }

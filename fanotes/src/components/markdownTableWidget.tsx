@@ -37,6 +37,7 @@ import {
 import { renderInlineMarkdown, tabularText, type InlineRenderContext } from '../lib/markdownTableDom'
 
 import { docFlags } from '../lib/cmDocFlags'
+import { windowIsInactive } from '../lib/windowFocus'
 
 const blockCache = new WeakMap<object, TableBlock[]>()
 
@@ -420,6 +421,8 @@ class TableController {
   }
 
   private onFocusOut(event: FocusEvent) {
+    // The window lost its activation (symbol panel, other program): the cell keeps the caret.
+    if (windowIsInactive()) return
     const hit = this.cellOf(event.target)
     if (!hit) return
     this.commit(false)

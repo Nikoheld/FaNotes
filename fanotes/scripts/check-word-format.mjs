@@ -564,6 +564,11 @@ try {
         await page.evaluate(() => window.__setSelection(11, 13))
         await clickMoreRow(page, 'Text tiefgestellt')
         assert.equal(await page.evaluate(() => window.__text()), 'E = mc<sub>23</sub> und H<sub>2</sub>O')
+        // The formula button x² with empty fields raises the selection instead of asking for base and exponent.
+        await clickMoreRow(page, 'Hochgestellt')
+        assert.equal(await page.evaluate(() => window.__text()), 'E = mc<sup>23</sup> und H<sub>2</sub>O')
+        await clickMoreRow(page, 'Tiefgestellt')
+        assert.equal(await page.evaluate(() => window.__text()), 'E = mc<sub>23</sub> und H<sub>2</sub>O')
         // Arrows step over the hidden tags: from the end of "mc" one press lands behind "2".
         await page.evaluate(() => window.__setSelection(6))
         await page.keyboard.press('ArrowRight')
