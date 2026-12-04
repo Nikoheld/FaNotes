@@ -195,7 +195,7 @@ try {
   assert.match(app, /id: 'study'/)
   assert.match(app, /readPdfMarks/)
   assert.match(board, /Nächster Schritt/)
-  assert.match(board, /commitLasso/)
+  assert.match(board, /resizeInkSelection/)
   assert.match(board, /MarginTranscript/)
   assert.match(editor, /foldHeading/)
   assert.equal(pkg.build.mac, undefined)

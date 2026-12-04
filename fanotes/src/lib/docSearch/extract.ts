@@ -22,6 +22,8 @@ export const OCR_ENGINE_ID = 'fanotes-trocr-v1'
 const NOTE_CHUNK_CHARS = 6000
 const MAX_NOTE_CHARS = 2_000_000
 const MAX_WORKSHEETS = 40
+/** Pages of one worksheet PDF whose text layer is indexed. */
+const MAX_WORKSHEET_PDF_TEXT_PAGES = 200
 const BATCH_PAGES = 4
 const WORKSHEET_MARKER = /<!--\s*fanotes-worksheet:([a-zA-Z0-9_-]{1,96})\s*-->/gu
 /** Notes Kanti+ also keeps out of search: they can hold imported school data. */
@@ -165,6 +167,27 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
     pause: () => context.pause(),
   })
 
+  /** The text layer of a worksheet's PDF, page by page, with a turn for typing between pages. */
+  const worksheetPdfText = async (relativePath: string, context: ExtractContext) => {
+    const opened = await openPdfDocument(await loadVaultPdfBytes(relativePath))
+    try {
+      const parts: string[] = []
+      const count = Math.min(opened.pdf.numPages, MAX_WORKSHEET_PDF_TEXT_PAGES)
+      for (let number = 1; number <= count; number += 1) {
+        await context.pause()
+        const page = await opened.pdf.getPage(number)
+        try {
+          parts.push(pdfItemsText((await page.getTextContent()).items))
+        } finally {
+          page.cleanup?.()
+        }
+      }
+      return parts.filter(Boolean).join('\n\n')
+    } finally {
+      await opened.task.destroy().catch(() => undefined)
+    }
+  }
+
   const extractWorksheets = async (source: DocSource, raw: string, context: ExtractContext, first: number) => {
     const ids = [...new Set([...raw.matchAll(WORKSHEET_MARKER)].map((match) => match[1]!))].slice(0, MAX_WORKSHEETS)
     let ocrBudget = context.ocrBudget
@@ -182,6 +205,7 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
       const units: IndexUnit[] = []
       const typed = (worksheet.textBoxes ?? []).map((box) => (typeof box?.text === 'string' ? box.text : '')).filter(Boolean).join('\n')
       let ocrText = ''
+      let pdfText = ''
       let confidence: number | undefined
       if (worksheet.kind === 'image') {
         if (ocrBudget <= 0) return { status: 'partial', resumePage: n } as ExtractOutcome
@@ -198,9 +222,16 @@ export const createBrowserExtractor = (deps: Deps): DocExtractor => {
           context.issue({ kind: 'worksheet', page: n, status: 'failed', reason: `ocr: ${errorText(error)}`.slice(0, 120) })
         }
       } else if (worksheet.kind === 'pdf') {
-        context.issue({ kind: 'worksheet', page: n, status: 'skipped', reason: 'pdf-worksheet-typed-text-only' })
+        // Pages inserted with "PDF einfügen" (and older PDF worksheets): their text layer is searchable. A scanned PDF has
+        // none; the note's own PDF-note OCR does not cover worksheets.
+        try {
+          pdfText = await worksheetPdfText(worksheet.sourceRelativePath, context)
+          if (!pdfText) context.issue({ kind: 'worksheet', page: n, status: 'skipped', reason: 'pdf-worksheet-no-text-layer' })
+        } catch (error) {
+          context.issue({ kind: 'worksheet', page: n, status: 'failed', reason: `pdf: ${errorText(error)}`.slice(0, 120) })
+        }
       }
-      const text = [worksheet.title, typed, ocrText].filter(Boolean).join('\n')
+      const text = [worksheet.title, typed, pdfText, ocrText].filter(Boolean).join('\n')
       if (text.trim()) {
         units.push(...pageUnits({
           id: unitId(source.path, 'worksheet', n), path: source.path, kind: 'worksheet', page: n, worksheetId: worksheet.id,

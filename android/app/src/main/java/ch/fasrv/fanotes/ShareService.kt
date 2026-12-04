@@ -44,6 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.MediaType.Companion.toMediaType
+import ch.fasrv.fanotes.net.httpsOnly
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -58,6 +59,7 @@ class OkHttpShareTransport(
         .writeTimeout(60, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
+        .httpsOnly()
         .build(),
 ) : ShareTransport {
     override fun exchange(request: ShareHttpRequest): ShareHttpResponse {
@@ -71,6 +73,8 @@ class OkHttpShareTransport(
             client.newCall(builder.build()).execute().use { response ->
                 return ShareHttpResponse(response.code, response.body?.string().orEmpty())
             }
+        } catch (error: ch.fasrv.fanotes.net.CleartextRefusedException) {
+            throw ShareException(ch.fasrv.fanotes.net.HTTPS_REQUIRED_MESSAGE)
         } catch (error: IOException) {
             throw ShareException("Der Freigabe-Server ist nicht erreichbar.")
         }

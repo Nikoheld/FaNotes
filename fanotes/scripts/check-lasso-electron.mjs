@@ -1,0 +1,230 @@
+// Real Electron: the toolbar's Lasso gives a Word-like selection box.
+//   The Lasso button circles ink and shows a box with eight round grips (regression: 2026.12.1-beta.4 opened an older
+//   lasso with a dashed box, no grips and no dragging). A side grip dragged past the opposite side mirrors the ink,
+//   dragging inside the box moves it, arrow keys nudge, each transform is one undo step, and the note on disk keeps
+//   every stroke with its colour and pressure.
+// Needs `vite build`, xvfb-run and playwright-core (PLAYWRIGHT_CORE). Synthetic vault and temp profile only.
+import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import fs from 'node:fs'
+import path from 'node:path'
+import { connect, createProfile, createReporter, dismissNotices, electronBinary, launch, root, sleep, stop } from './lib/desktop-flow.mjs'
+
+const require = createRequire(import.meta.url)
+const xvfb = spawnSync('sh', ['-c', 'command -v xvfb-run'], { encoding: 'utf8' }).stdout.trim()
+const skipReason = process.env.FANOTES_SKIP_BROWSER === '1' ? 'FANOTES_SKIP_BROWSER=1'
+  : !xvfb ? 'no xvfb-run'
+    : !fs.existsSync(path.join(root, 'dist', 'index.html')) ? 'no dist/ (run vite build)'
+      : !fs.existsSync(electronBinary) ? 'no electron' : ''
+if (skipReason) { console.log(`lasso electron: skipped (${skipReason})`); process.exit(0) }
+try { await import(process.env.PLAYWRIGHT_CORE || 'playwright-core') } catch { console.log('lasso electron: skipped (no playwright-core)'); process.exit(0) }
+const { serializeFamd, emptyFamdPayload, parseFamd } = require('../electron/famd.cjs')
+const reporter = createReporter()
+const check = (name, pass, detail = '') => reporter.ok(name, pass, detail)
+
+const at = '2026-11-01T00:00:00.000Z'
+const line = (color, from, to, pressure = 0.5) => ({
+  color,
+  baseWidth: 8,
+  pressureEnabled: false,
+  brush: 'fineliner',
+  purpose: 'handwriting',
+  points: Array.from({ length: 24 }, (_, k) => ({
+    x: from[0] + (to[0] - from[0]) * k / 23,
+    y: from[1] + (to[1] - from[1]) * k / 23,
+    t: k * 8,
+    pressure,
+  })),
+})
+// A magenta "L" on the left (mirroring puts its upright on the right) and a cyan bar that must never move.
+const strokes = [
+  line('#ff00ff', [0.12, 0.34], [0.12, 0.46], 0.3),
+  line('#ff00ff', [0.12, 0.46], [0.34, 0.46], 0.7),
+  line('#00ffff', [0.62, 0.4], [0.8, 0.4]),
+]
+const profile = createProfile('lasso-electron-')
+const notePath = path.join(profile.vault, 'Spiegel.famd')
+fs.writeFileSync(notePath, serializeFamd('# Spiegel\n\n', {
+  ...emptyFamdPayload(at),
+  ink: { schemaVersion: 1, title: 'Spiegel', paperStyle: 'grid', sourceWidth: 900, sourceHeight: 1273, createdAt: at, updatedAt: at, strokes },
+  paperStyle: 'grid',
+  textFields: [],
+}))
+const app = launch(profile)
+let browser = null
+try {
+  const connected = await connect(app)
+  browser = connected.browser
+  const { page } = connected
+  await dismissNotices(page)
+  const cdp = await page.context().newCDPSession(page)
+  const drag = async (points, pointerType = 'pen', { hold } = {}) => {
+    const base = { button: 'left', pointerType, force: 0.5 }
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: points[0].x, y: points[0].y, pointerType })
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: points[0].x, y: points[0].y, buttons: 1, clickCount: 1, ...base })
+    for (const point of points.slice(1)) { await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y, buttons: 1, ...base }); await sleep(16) }
+    if (hold) await hold()
+    await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: points.at(-1).x, y: points.at(-1).y, buttons: 0, clickCount: 1, ...base })
+    await sleep(350)
+  }
+  const steps = (from, to, count = 14) => Array.from({ length: count + 1 }, (_, k) => ({ x: from.x + (to.x - from.x) * k / count, y: from.y + (to.y - from.y) * k / count }))
+  const press = async (key) => { await page.keyboard.press(key); await sleep(250) }
+
+  await page.locator('.file-tree__row', { hasText: 'Spiegel' }).first().click()
+  await page.waitForFunction(() => document.querySelector('.paper-view .unified-paper canvas'), null, { timeout: 60_000 })
+  await sleep(2500)
+  if (!await page.evaluate(() => Boolean(document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active')))) {
+    await page.keyboard.press('Control+d')
+    await page.waitForFunction(() => document.querySelector('.unified-paper canvas.lw-tablet-canvas-live.is-input-active'), null, { timeout: 15_000 })
+    await sleep(700)
+  }
+  // Magenta and cyan ink on the committed canvas: box, and how much magenta sits in the left and right fifth of its box.
+  const ink = () => page.evaluate(() => {
+    const canvas = document.querySelector('.paper-view .lw-tablet-canvas-committed')
+    const { width, height } = canvas
+    const data = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, width, height).data
+    const box = () => ({ x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity, n: 0 })
+    const magenta = box()
+    const cyan = box()
+    const columns = new Uint32Array(width)
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const i = (y * width + x) * 4
+        if (data[i + 3] < 200) continue
+        const target = data[i] > 200 && data[i + 1] < 90 && data[i + 2] > 200 ? magenta : data[i] < 90 && data[i + 1] > 200 && data[i + 2] > 200 ? cyan : null
+        if (!target) continue
+        target.n += 1
+        target.x0 = Math.min(target.x0, x); target.x1 = Math.max(target.x1, x)
+        target.y0 = Math.min(target.y0, y); target.y1 = Math.max(target.y1, y)
+        if (target === magenta) columns[x] += 1
+      }
+    }
+    const fifth = Math.max(1, Math.round((magenta.x1 - magenta.x0) / 5))
+    let left = 0
+    let right = 0
+    for (let x = magenta.x0; x < magenta.x0 + fifth; x += 1) left += columns[x]
+    for (let x = magenta.x1 - fifth + 1; x <= magenta.x1; x += 1) right += columns[x]
+    return { magenta: { ...magenta, left, right }, cyan, scale: canvas.getBoundingClientRect().width / width }
+  })
+  const box = () => page.evaluate(() => {
+    const element = document.querySelector('.lw-selection-rect.is-editable')
+    if (!element) return null
+    const r = element.getBoundingClientRect()
+    return { x: r.left, y: r.top, w: r.width, h: r.height }
+  })
+  const center = (selector) => page.evaluate((target) => {
+    const r = document.querySelector(target)?.getBoundingClientRect()
+    return r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null
+  }, selector)
+
+  const start = await ink()
+  check('fixture drawn', start.magenta.n > 100 && start.cyan.n > 50 && start.magenta.left > start.magenta.right * 2, JSON.stringify(start))
+
+  await page.locator('.lw-draw-toolbar button[aria-label="Lasso"]').first().click()
+  await sleep(300)
+  check('the toolbar Lasso is pressed', await page.evaluate(() => document.querySelector('.lw-draw-toolbar button[aria-label="Lasso"]')?.getAttribute('aria-pressed') === 'true'))
+  const canvasRect = await page.evaluate(() => { const r = document.querySelector('.paper-view .lw-tablet-canvas-committed').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height } })
+  const on = (nx, ny) => ({ x: canvasRect.x + nx * canvasRect.w, y: canvasRect.y + ny * canvasRect.h })
+  await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
+  await sleep(300)
+  const shots = process.env.LASSO_SHOTS || profile.temporary
+  await page.screenshot({ path: path.join(shots, 'lasso-box.png') })
+
+  // Regression: the old overlay drew its own dashed box and had no grips.
+  const grips = await page.evaluate(() => [...document.querySelectorAll('.lw-selection-rect.is-editable .lw-selection-scale')]
+    .filter((grip) => getComputedStyle(grip).display !== 'none').map((grip) => grip.dataset.handle))
+  check('no second lasso overlay', await page.evaluate(() => !document.querySelector('.lw-lasso-layer, .lw-lasso-selection')))
+  check('the lasso box has eight round grips', JSON.stringify([...grips].sort()) === JSON.stringify(['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'w']), JSON.stringify(grips))
+  const selected = await box()
+  check('the box frames the magenta ink only', Boolean(selected) && selected.x < start.magenta.x0 * start.scale + canvasRect.x && selected.x + selected.w < start.cyan.x0 * start.scale + canvasRect.x, JSON.stringify(selected))
+  check('the box shows the move cursor', await page.evaluate(() => getComputedStyle(document.querySelector('.lw-selection-rect.is-editable')).cursor) === 'move')
+  const gripRects = await page.evaluate(() => [...document.querySelectorAll('.lw-selection-rect.is-editable .lw-selection-scale')].map((grip) => grip.getBoundingClientRect().toJSON()))
+  const actions = await page.evaluate(() => document.querySelector('.lw-selection-rect.is-editable .lw-selection-actions')?.getBoundingClientRect().toJSON())
+  const overlaps = gripRects.filter((grip) => actions && grip.left < actions.right && actions.left < grip.right && grip.top < actions.bottom && actions.top < grip.bottom)
+  check('the action bar does not cover a grip', Boolean(actions) && overlaps.length === 0, JSON.stringify({ actions, overlaps }))
+
+  // Mirror: the right side grip, dragged far past the left side.
+  const east = await center('.lw-selection-scale.is-e')
+  let flippedCursor = ''
+  await drag(steps(east, { x: east.x - selected.w * 2, y: east.y + 30 }, 24), 'pen', {
+    hold: async () => { flippedCursor = await page.evaluate(() => document.querySelector('.lw-selection-rect.is-editable')?.style.cursor ?? '') },
+  })
+  const mirrored = await ink()
+  await page.screenshot({ path: path.join(shots, 'lasso-mirrored.png') })
+  check('the side grip resizes during the drag with its own cursor', flippedCursor === 'ew-resize', flippedCursor)
+  check('past the opposite side the ink is mirrored', mirrored.magenta.right > mirrored.magenta.left * 2, JSON.stringify(mirrored.magenta))
+  check('mirrored ink grows to the left of the old box', mirrored.magenta.x1 <= start.magenta.x0 + 6 && mirrored.magenta.x0 < start.magenta.x0 - 20, JSON.stringify({ start: start.magenta, mirrored: mirrored.magenta }))
+  check('a side grip keeps the height', Math.abs((mirrored.magenta.y1 - mirrored.magenta.y0) - (start.magenta.y1 - start.magenta.y0)) <= 2, JSON.stringify(mirrored.magenta))
+  check('other ink stays put', JSON.stringify(mirrored.cyan) === JSON.stringify(start.cyan))
+  const afterMirror = await box()
+  check('the box follows the mirrored ink', Boolean(afterMirror) && afterMirror.x < selected.x - 20, JSON.stringify(afterMirror))
+
+  // Move: drag inside the box (mouse).
+  const moveFrom = { x: afterMirror.x + afterMirror.w / 2, y: afterMirror.y + afterMirror.h / 2 }
+  await drag(steps(moveFrom, { x: moveFrom.x + 120, y: moveFrom.y + 60 }), 'mouse')
+  const moved = await ink()
+  const dx = (moved.magenta.x0 - mirrored.magenta.x0) * moved.scale
+  const dy = (moved.magenta.y0 - mirrored.magenta.y0) * moved.scale
+  check('dragging inside the box moves the ink', Math.abs(dx - 120) < 12 && Math.abs(dy - 60) < 12, JSON.stringify({ dx, dy }))
+
+  // Arrow keys nudge the selection.
+  await press('Shift+ArrowLeft')
+  const nudged = await ink()
+  check('an arrow key nudges the selection', nudged.magenta.x0 < moved.magenta.x0, JSON.stringify({ moved: moved.magenta.x0, nudged: nudged.magenta.x0 }))
+
+  // The note on disk: the same strokes, colours, widths and pressure; the magenta ink is mirrored.
+  const saved = async () => {
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const payload = parseFamd(fs.readFileSync(notePath, 'utf8')).payload
+      const list = payload?.ink?.strokes ?? []
+      const upright = list.find((stroke) => stroke.color === '#ff00ff' && Math.abs(stroke.points[0].x - stroke.points.at(-1).x) < 0.01)
+      const foot = list.find((stroke) => stroke.color === '#ff00ff' && stroke !== upright)
+      if (upright && foot && upright.points[0].x > Math.max(...foot.points.map((point) => point.x)) - 0.005) return list
+      await sleep(500)
+    }
+    return parseFamd(fs.readFileSync(notePath, 'utf8')).payload?.ink?.strokes ?? []
+  }
+  const onDisk = await saved()
+  if (process.env.LASSO_DEBUG) console.log('disk', JSON.stringify(onDisk.map((stroke) => [stroke.color, stroke.points[0].x.toFixed(3), stroke.points.at(-1).x.toFixed(3), stroke.points[0].y.toFixed(3)])), 'focus', await page.evaluate(() => document.activeElement?.className))
+  const magentaOnDisk = onDisk.filter((stroke) => stroke.color === '#ff00ff')
+  check('the saved note keeps every stroke', onDisk.length === 3 && magentaOnDisk.length === 2 && onDisk.some((stroke) => stroke.color === '#00ffff'), `${onDisk.length}`)
+  check('colour, width and pressure survive the transform', magentaOnDisk.every((stroke) => stroke.baseWidth === 8 && stroke.points.length === 24)
+    && magentaOnDisk.some((stroke) => stroke.points.every((point) => point.pressure === 0.3))
+    && magentaOnDisk.some((stroke) => stroke.points.every((point) => point.pressure === 0.7)))
+  const upright = magentaOnDisk.find((stroke) => Math.abs(stroke.points[0].x - stroke.points.at(-1).x) < 0.01)
+  const foot = magentaOnDisk.find((stroke) => stroke !== upright)
+  check('the saved upright is on the right of the foot (mirrored)', Boolean(upright && foot) && upright.points[0].x > Math.max(...foot.points.map((point) => point.x)) - 0.005)
+
+  // One undo step per transform: nudge, move, mirror.
+  await press('Control+z')
+  const undoNudge = await ink()
+  check('undo reverts the nudge', undoNudge.magenta.x0 === moved.magenta.x0 && undoNudge.magenta.y0 === moved.magenta.y0, JSON.stringify({ undoNudge: undoNudge.magenta, moved: moved.magenta }))
+  await press('Control+z')
+  const undoMove = await ink()
+  check('undo reverts the move', undoMove.magenta.x0 === mirrored.magenta.x0 && undoMove.magenta.y0 === mirrored.magenta.y0, JSON.stringify(undoMove.magenta))
+  await press('Control+z')
+  const undoMirror = await ink()
+  check('undo reverts the mirror', JSON.stringify(undoMirror.magenta) === JSON.stringify(start.magenta), JSON.stringify({ undoMirror: undoMirror.magenta, start: start.magenta }))
+
+  // A corner past the opposite corner mirrors both axes; Escape-free: lasso again first.
+  await drag([on(0.07, 0.31), on(0.42, 0.31), on(0.42, 0.5), on(0.07, 0.5), on(0.07, 0.31)])
+  await sleep(300)
+  const before = await box()
+  const se = await center('.lw-selection-scale.is-se')
+  let cornerCursor = ''
+  await drag(steps(se, { x: se.x - before.w * 1.6, y: se.y + 40 }, 24), 'pen', {
+    hold: async () => { cornerCursor = await page.evaluate(() => document.querySelector('.lw-selection-rect.is-editable')?.style.cursor ?? '') },
+  })
+  check('a corner mirrored on one axis swaps its resize cursor', cornerCursor === 'nesw-resize', cornerCursor)
+  const cornerFlip = await ink()
+  check('the corner grip mirrors left-right', cornerFlip.magenta.right > cornerFlip.magenta.left * 2, JSON.stringify(cornerFlip.magenta))
+  await press('Control+z')
+  check('undo reverts the corner mirror', JSON.stringify((await ink()).magenta) === JSON.stringify(start.magenta))
+} catch (error) {
+  check('flow completed', false, error instanceof Error ? error.message : String(error))
+} finally {
+  await stop(app, browser)
+  profile.dispose()
+}
+console.log(`lasso electron: ${reporter.count() - reporter.failed()}/${reporter.count()} passed`)
+process.exit(reporter.failed() ? 1 : 0)

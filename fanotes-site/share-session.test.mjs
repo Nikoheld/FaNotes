@@ -24,3 +24,13 @@ test('an older, missing or newer revision gets the whole session', () => {
     assert.equal(body.notes.length, 1)
   }
 })
+
+test('present people keep the note they are in, so clients list only the people in their note', () => {
+  const now = Date.now()
+  const body = sessionBodyFor({ ...record, present: [
+    { name: 'Anna', clientId: 'c1', seenAt: now, path: 'a.md' },
+    { name: 'Ben', clientId: 'c2', seenAt: now, path: 'b.md\u0000' },
+    { name: 'Old', clientId: 'c3', seenAt: now },
+  ] }, 7)
+  assert.deepEqual(body.present.map((person) => [person.name, person.path ?? '']), [['Anna', 'a.md'], ['Ben', 'b.md'], ['Old', '']])
+})
