@@ -24,10 +24,18 @@ globalThis.window = Object.assign(Object.create(null), {
   location: { origin: 'http://127.0.0.1' },
 })
 const nodeFetch = globalThis.fetch
-globalThis.fetch = (input, init = {}) => {
+globalThis.fetch = async (input, init = {}) => {
   const headers = new Headers(init.headers)
   if (!headers.has('accept-language')) headers.set('Accept-Language', 'de-CH,de;q=0.9')
-  return nodeFetch(input, { ...init, headers })
+  const response = await nodeFetch(input, { ...init, headers })
+  // This server offers no chunked upload (an older one, or none advertised): /limits without `chunkedUpload`, so
+  // every file has to fit one request (docs/FANOTE_FORMAT.md 8.6).
+  if ((init.method ?? 'GET') === 'GET' && /\/limits$/u.test(String(input)) && response.ok) {
+    const body = await response.json()
+    delete body.chunkedUpload
+    return new Response(JSON.stringify(body), { status: response.status, headers: { 'content-type': 'application/json' } })
+  }
+  return response
 }
 
 const scratch = mkdtempSync(join(tmpdir(), 'fanotes-sync-notes-'))
@@ -207,14 +215,7 @@ try {
   const unreadable = process.getuid?.() === 0 ? null : 'Aab Gesperrt.md'
   if (unreadable) { put(unreadable, 'gesperrt'); chmodSync(join(vaultDir, unreadable), 0o000) }
   const realFetch = globalThis.fetch
-  globalThis.fetch = async (input, init = {}) => {
-    // This server offers no chunked upload (an older one): /limits without `chunkedUpload`.
-    if ((init.method ?? 'GET') === 'GET' && /\/limits$/u.test(String(input))) {
-      const response = await realFetch(input, init)
-      const body = await response.json()
-      delete body.chunkedUpload
-      return new Response(JSON.stringify(body), { status: response.status, headers: { 'content-type': 'application/json' } })
-    }
+  globalThis.fetch = (input, init = {}) => {
     if (init.method === 'PUT' && Number(new Headers(init.headers).get('content-length')) === 7777 + 28) return Promise.resolve(new Response(JSON.stringify({ error: 'Der Server lehnt diese Datei ab.' }), { status: 400, headers: { 'content-type': 'application/json' } }))
     return realFetch(input, init)
   }
