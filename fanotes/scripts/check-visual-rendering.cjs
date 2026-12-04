@@ -378,7 +378,7 @@ void (async () => {
     await cdp.evaluate(`document.querySelector('.settings-modal button[aria-label="Schließen"]').click()`)
     await waitFor(cdp, `!document.querySelector('.settings-modal')`, 'Das Schliessen des Einstellungsfensters')
 
-    const aiButtonBefore = await cdp.evaluate(`Boolean(document.querySelector('button[aria-label="AI-Assistent öffnen"]'))`)
+    const aiButtonBefore = await cdp.evaluate(`Boolean(document.querySelector('button[aria-label="AI-Aktionen öffnen"]'))`)
     if (aiButtonBefore) throw new Error('Die AI-Schaltfläche ist ohne verbundenen Anbieter sichtbar.')
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 10, key: 'A', code: 'KeyA', windowsVirtualKeyCode: 65 })
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 10, key: 'A', code: 'KeyA', windowsVirtualKeyCode: 65 })
