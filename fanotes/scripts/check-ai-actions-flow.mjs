@@ -65,6 +65,8 @@ const baseUrl = `http://127.0.0.1:${server.address().port}`
 const NOTE = '# Bio\n\nDie Zele ist klein. Das ist ein Tippfehler.\n\nZweiter Absatz bleibt gleich.\n\n<!-- fanotes-ink:abc123 -->\n'
 const profile = createProfile('ai-actions-flow-', { aiProvider: 'lmstudio', lmStudioBaseUrl: baseUrl, lmStudioModel: 'fake-model' })
 fs.writeFileSync(path.join(profile.vault, 'Bio.md'), NOTE)
+const LONG = `# Lang\n\n${Array.from({ length: 150 }, (_v, index) => `Absatz ${index + 1} der langen Notiz.`).join('\n\n')}\n`
+fs.writeFileSync(path.join(profile.vault, 'Lang.md'), LONG)
 const app = launch(profile)
 let browser = null
 try {
@@ -133,6 +135,50 @@ try {
   await until(async () => (await editorText()).includes('Lernfragen'), 'the card is added')
   text = await editorText()
   ok('the picked flashcard was added under "Lernfragen"', text.includes('Was ist die Zelle?') && !text.includes('Was macht der Kern?'), text)
+
+  // Scrolled far down a long note: the menu and the card must open inside the window.
+  const inWindow = (selector) => page.locator(selector).evaluate((element) => {
+    const rect = element.getBoundingClientRect()
+    return { ok: rect.top >= 0 && rect.left >= 0 && rect.bottom <= window.innerHeight && rect.right <= window.innerWidth, top: Math.round(rect.top), bottom: Math.round(rect.bottom), height: window.innerHeight }
+  })
+  await page.locator('.file-tree__row', { hasText: 'Lang' }).first().click()
+  await page.locator('.cm-line', { hasText: 'der langen Notiz' }).first().waitFor({ timeout: 30_000 })
+  await sleep(800)
+  // The paper around the editor is what scrolls, not the editor itself.
+  const scrollNote = async (to) => {
+    await page.locator('.cm-content').first().evaluate((content, end) => {
+      for (let node = content.parentElement; node; node = node.parentElement) {
+        if (node.scrollHeight > node.clientHeight + 50 && /auto|scroll/u.test(getComputedStyle(node).overflowY)) { node.scrollTop = end ? node.scrollHeight : 0; return }
+      }
+    }, to === 'end')
+    await sleep(700)
+  }
+  const scrollDown = () => scrollNote('end')
+  await scrollDown()
+  await page.locator('button[aria-label="AI-Aktionen öffnen"]').first().click()
+  await page.waitForSelector('.ai-actions-menu', { timeout: 10_000 })
+  await sleep(300)
+  let box = await inWindow('.ai-actions-menu')
+  await page.screenshot({ path: path.join(shots, '6-scrolled-menu.png') })
+  ok('the toolbar button opens the menu inside the window when the note is scrolled down', box.ok, JSON.stringify(box))
+  await page.keyboard.press('Escape')
+
+  // A selection that is scrolled out of view, then the shortcut.
+  await scrollNote('start')
+  await selectLine('Absatz 1 der')
+  await scrollDown()
+  await page.keyboard.press('Control+Shift+A')
+  await page.waitForSelector('.ai-actions-menu', { timeout: 10_000 })
+  await sleep(300)
+  box = await inWindow('.ai-actions-menu')
+  ok('the menu stays inside the window when the selection is scrolled out of view', box.ok, JSON.stringify(box))
+  await page.keyboard.type('Rechtschreibung')
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('.ai-actions-card', { timeout: 20_000 })
+  await sleep(800)
+  box = await inWindow('.ai-actions-card')
+  ok('the result card stays inside the window too', box.ok, JSON.stringify(box))
+  await page.keyboard.press('Escape')
 
   const saved = await disk()
   ok('the handwriting marker survived every action', saved.includes('<!-- fanotes-ink:abc123 -->'))
