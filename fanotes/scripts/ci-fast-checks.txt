@@ -173,6 +173,8 @@ check-search-excerpt.mjs
 check-remote-support-session.mjs
 check-remote-support-ui.mjs
 check-ink-note-switch.mjs
+check-ink-fill-tools.mjs
+check-ink-fill.mjs
 check-pdf-camera.mjs
 check-famd.cjs
 check-famd-v2.cjs

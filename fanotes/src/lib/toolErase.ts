@@ -1,4 +1,5 @@
 import { strokePointBounds } from './strokeBounds'
+import { pointInFill } from './inkFill'
 import {
   cutPageStroke,
   distanceToSegment,
@@ -92,7 +93,7 @@ const boundsOverlap = (
  * (radius plus half the stroke width) along its path, at the page's scale.
  * Nothing else is removed or widened.
  */
-export const applyToolErase = <T extends ToolEraseStroke>(
+const applyInkAreaErase = <T extends ToolEraseStroke>(
   strokes: T[],
   samples: readonly ToolErasePoint[],
   radius: number,
@@ -163,7 +164,7 @@ export const readEraserMode = (value: unknown): EraserMode => (value === 'stroke
  * whole. Strokes the path misses keep their identity, so incremental paint
  * paths stay valid.
  */
-export const applyStrokeErase = <T extends ToolEraseStroke>(
+const applyInkStrokeErase = <T extends ToolEraseStroke>(
   strokes: T[],
   samples: readonly ToolErasePoint[],
   radius: number,
@@ -218,3 +219,91 @@ export const applyStrokeErase = <T extends ToolEraseStroke>(
   }
   return changed ? next : strokes
 }
+
+const isFill = (stroke: { brush?: string }) => stroke.brush === 'fill'
+
+/**
+ * Fills the eraser removes whole: a fill goes when an eraser sample lies inside
+ * it and that sample touches no other (non-fill) stroke. Erasing next to a
+ * fill's outline therefore only takes the outline's ink.
+ */
+const touchedFills = <T extends ToolEraseStroke>(
+  strokes: readonly T[],
+  samples: readonly ToolErasePoint[],
+  radius: number,
+  sourceWidth: number,
+  sourceHeight: number,
+): Set<T> => {
+  const gone = new Set<T>()
+  const fills = strokes.filter((stroke) => isFill(stroke) && stroke.points.length >= 3)
+  if (!fills.length) return gone
+  const path = eraserPath(samples, sourceWidth, sourceHeight)
+  if (!path.length) return gone
+  const step = Math.max(1, radius * 0.5)
+  const probes: Array<{ x: number; y: number }> = [path[0]]
+  for (let index = 1; index < path.length; index += 1) {
+    const from = path[index - 1]
+    const to = path[index]
+    const count = Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / step)
+    for (let at = 1; at <= count; at += 1) {
+      probes.push({ x: from.x + (to.x - from.x) * at / count, y: from.y + (to.y - from.y) * at / count })
+    }
+  }
+  const ink = strokes.filter((stroke) => !isFill(stroke) && stroke.points.length > 0)
+  const inkBounds = ink.map((stroke) => strokePointBounds(stroke.points))
+  const touchesInk = (probe: { x: number; y: number }) => ink.some((stroke, index) => {
+    const bounds = inkBounds[index]
+    const pad = radius + visibleHalfWidth(stroke) + 1
+    if (
+      probe.x < bounds.minX * sourceWidth - pad || probe.x > bounds.maxX * sourceWidth + pad
+      || probe.y < bounds.minY * sourceHeight - pad || probe.y > bounds.maxY * sourceHeight + pad
+    ) return false
+    return strokeTouchesEraser(stroke, probe.x, probe.y, radius, sourceWidth, sourceHeight)
+  })
+  for (const fill of fills) {
+    const bounds = strokePointBounds(fill.points)
+    const inside = probes.find((probe) => (
+      probe.x >= bounds.minX * sourceWidth && probe.x <= bounds.maxX * sourceWidth
+      && probe.y >= bounds.minY * sourceHeight && probe.y <= bounds.maxY * sourceHeight
+      && pointInFill(fill.points, probe.x / sourceWidth, probe.y / sourceHeight)
+      && !touchesInk(probe)
+    ))
+    if (inside) gone.add(fill)
+  }
+  return gone
+}
+
+const eraseWithFills = <T extends ToolEraseStroke>(
+  base: (strokes: T[], samples: readonly ToolErasePoint[], radius: number, sourceWidth: number, sourceHeight: number) => T[],
+  strokes: T[],
+  samples: readonly ToolErasePoint[],
+  radius: number,
+  sourceWidth: number,
+  sourceHeight: number,
+): T[] => {
+  if (!strokes.some(isFill)) return base(strokes, samples, radius, sourceWidth, sourceHeight)
+  // Fills never take part in cutting: the tool only sees ink, then whole fills are dropped on top.
+  const ink = strokes.filter((stroke) => !isFill(stroke))
+  const fills = strokes.filter(isFill)
+  const nextInk = base(ink, samples, radius, sourceWidth, sourceHeight)
+  const gone = touchedFills(strokes, samples, radius, sourceWidth, sourceHeight)
+  if (nextInk === ink && gone.size === 0) return strokes
+  return [...fills.filter((fill) => !gone.has(fill)), ...nextInk]
+}
+
+/** Area eraser. A fill is never cut into pieces; it is removed whole under the rule of `touchedFills`. */
+export const applyToolErase = <T extends ToolEraseStroke>(
+  strokes: T[],
+  samples: readonly ToolErasePoint[],
+  radius: number,
+  sourceWidth: number,
+  sourceHeight: number,
+): T[] => eraseWithFills(applyInkAreaErase, strokes, samples, radius, sourceWidth, sourceHeight)
+
+export const applyStrokeErase = <T extends ToolEraseStroke>(
+  strokes: T[],
+  samples: readonly ToolErasePoint[],
+  radius: number,
+  sourceWidth: number,
+  sourceHeight: number,
+): T[] => eraseWithFills(applyInkStrokeErase, strokes, samples, radius, sourceWidth, sourceHeight)

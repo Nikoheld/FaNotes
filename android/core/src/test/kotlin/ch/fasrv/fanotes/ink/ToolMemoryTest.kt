@@ -43,12 +43,12 @@ class ToolMemoryTest {
     fun encodingRoundTrips() {
         val memory = InkToolMemory(
             inkMode = INK_MODE_DRAWING,
-            writing = StrokeStyle(color = "#2457d6", baseWidth = 3.5, pressureEnabled = true, brush = "pencil"),
+            writing = StrokeStyle(color = "#123abc", baseWidth = 3.5, pressureEnabled = true, brush = "pencil"),
             drawing = DEFAULT_DRAWING_STYLE.copy(brush = "spray", baseWidth = 26.0, opacity = 0.7, colorEffect = "neon"),
             recentColors = listOf("#112233", "#445566"),
         )
         val text = encodeToolMemory(memory)
-        assertEquals("v1|drawing|w=#2457d6,3.5,1,pencil,,solid|d=#3478df,26,0,spray,0.7,neon|r=#112233;#445566", text)
+        assertEquals("v1|drawing|w=#123abc,3.5,1,pencil,,solid|d=#3478df,26,0,spray,0.7,neon|r=#112233;#445566", text)
         assertEquals(memory, decodeToolMemory(text))
     }
 

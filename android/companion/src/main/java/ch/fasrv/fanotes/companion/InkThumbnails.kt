@@ -90,6 +90,19 @@ private fun drawInkStroke(canvas: Canvas, document: InkDocument, stroke: InkStro
     paint.style = Paint.Style.STROKE
     paint.color = inkColor(stroke.color)
     paint.alpha = (inkStrokeAlpha(stroke) * 255).toInt().coerceIn(0, 255)
+    if (stroke.brush == ch.fasrv.fanotes.ink.FILL_BRUSH) {
+        // A fill: one closed even-odd path, painted without an outline.
+        if (count < 3) return
+        val fill = android.graphics.Path()
+        fill.fillType = android.graphics.Path.FillType.EVEN_ODD
+        fill.moveTo(((stroke.x(0) * document.sourceWidth - offsetX) * scaleX).toFloat(), ((stroke.y(0) * document.sourceHeight - offsetY) * scaleY).toFloat())
+        for (i in 1 until count) fill.lineTo(((stroke.x(i) * document.sourceWidth - offsetX) * scaleX).toFloat(), ((stroke.y(i) * document.sourceHeight - offsetY) * scaleY).toFloat())
+        fill.close()
+        paint.style = Paint.Style.FILL
+        canvas.drawPath(fill, paint)
+        paint.style = Paint.Style.STROKE
+        return
+    }
     if (isHighlighterStroke(stroke) && count > 1 && maxSegments == 0) {
         // Translucent and flat-ended, one path so its own overlaps never darken (as the tiles draw it).
         val path = android.graphics.Path()

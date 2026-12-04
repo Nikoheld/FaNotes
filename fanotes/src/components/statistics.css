@@ -42,7 +42,7 @@
 @media (prefers-reduced-motion: reduce) { .stat-skeleton i { animation: none; } }
 .stat-empty { margin: 0; color: var(--text-muted); font-size: 13px; line-height: 1.5; }
 .stat-two { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 18px; align-items: start; }
-.stat-three > div { display: grid; gap: 8px; align-content: start; }
+.stat-three > div { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; min-width: 0; }
 .stat-three { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px; }
 @media (max-width: 760px) { .stat-two { grid-template-columns: 1fr; } }
 
@@ -91,7 +91,9 @@ i.stat-cell { display: inline-block; width: 11px; height: 11px; border-radius: 3
 .stat-meter-key .open i { background: var(--warning); } .stat-meter-key .late i { background: var(--danger); }
 .stat-meter.stacked .done { background: var(--success); } .stat-meter.stacked .open { background: var(--warning); } .stat-meter.stacked .late { background: var(--danger); }
 .stat-subjects li:has(.stacked) { grid-template-columns: minmax(70px, 1fr) minmax(60px, 1.6fr) auto; }
-.stat-files li { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
+/* minmax(0, 1fr): a long note name must shrink and ellipsize instead of widening the grid track into the next column. */
+.stat-files { grid-template-columns: minmax(0, 1fr); }
+.stat-files li { min-width: 0; display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
 .stat-files li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stat-files small { flex: none; }
 

@@ -4166,6 +4166,18 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     private var aiPreviewPath: String? = null
     val aiBusy = MutableStateFlow(false)
     val aiOpen = MutableStateFlow(false)
+    /** Set by the note editor while it is on screen; the AI actions read and change the text through it. */
+    var aiEditor: AiEditorBridge? = null
+    val aiActions = AiActionsController(
+        scope = viewModelScope,
+        settings = { deskSettings.value },
+        runJob = { job, key, user -> runAiJob(job, key, user) },
+        notes = { flatNotes().map { it.name to it.path } },
+        title = { open.value?.title.orEmpty() },
+        saveCustoms = { updateDesk("ai-custom-actions", it) },
+        loadCustoms = { deskSettings.value["ai-custom-actions"] },
+        bridge = { aiEditor },
+    )
     val settingsOpen = MutableStateFlow(false)
     val aiStatus = MutableStateFlow("")
     val aiModels = MutableStateFlow<List<ch.fasrv.fanotes.desk.AiListedModel>>(emptyList())
@@ -4639,6 +4651,11 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The AI dialog covers the current screen and leaves that screen in place. */
     fun openAi() {
+        if (aiEditor != null && aiActions.hasProvider && open.value != null && destination.value == ch.fasrv.fanotes.desk.destinationUnderOverlay(destination.value)) {
+            paletteOpen.value = false
+            aiActions.openWhole()
+            if (aiActions.ui.value != null) return
+        }
         destination.value = ch.fasrv.fanotes.desk.destinationUnderOverlay(destination.value)
         paletteOpen.value = false
         aiOpen.value = true
@@ -6474,6 +6491,29 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
         aiStatus.value = "Die Notiz wurde übernommen."
     }
 
+    /** One blocking provider call for the AI actions (the same transport as the whole-note flow). */
+    fun runAiJob(job: ch.fasrv.fanotes.desk.AiJob, apiKey: String, username: String): String {
+        if (job.provider == "opencode") {
+            val headers = ch.fasrv.fanotes.desk.authHeaders("opencode", apiKey, username)
+            val session = executeAi(ch.fasrv.fanotes.desk.AiCall("${job.origin}/session", headers, ch.fasrv.fanotes.desk.openCodeSessionBody("AI")))
+            val id = (ch.fasrv.fanotes.json.parseJson(session) as? ch.fasrv.fanotes.json.JsonValue.Obj)?.string("id")
+                ?: throw IllegalArgumentException("OpenCode konnte keine kurzlebige Sitzung erstellen.")
+            val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+            return try {
+                val message = executeAi(ch.fasrv.fanotes.desk.AiCall("${job.origin}/session/$encoded/message", headers,
+                    ch.fasrv.fanotes.desk.openCodeMessageBody(job.model, job.prompt, job.system)))
+                ch.fasrv.fanotes.desk.aiReplyText("opencode", message)
+            } finally {
+                runCatching {
+                    val delete = okhttp3.Request.Builder().url("${job.origin}/session/$encoded").delete()
+                    headers.forEach { (name, value) -> delete.header(name, value) }
+                    aiHttp().newCall(delete.build()).execute().close()
+                }
+            }
+        }
+        return ch.fasrv.fanotes.desk.aiReplyText(job.provider, executeAi(ch.fasrv.fanotes.desk.aiTransformCall(job, apiKey, username)))
+    }
+
     private fun executeAiGet(request: ch.fasrv.fanotes.desk.AiGet, provider: String): String {
         val builder = okhttp3.Request.Builder().url(request.url).get()
         request.headers.forEach { (name, value) -> builder.header(name, value) }
@@ -6683,6 +6723,15 @@ class FaNotesViewModel(app: Application) : AndroidViewModel(app) {
     val addonStoreOpen = MutableStateFlow(false)
     val installedAddons = MutableStateFlow<List<ch.fasrv.fanotes.desk.InstalledAddon>>(emptyList())
     val pendingExport = MutableStateFlow<ch.fasrv.fanotes.desk.DeskExport?>(null)
+
+    /** Set by the open page: runs a pen-bar action there (the overflow's "Mittelpunkt"). Not state, only a hook. */
+    var pageToolAction: ((String) -> Unit)? = null
+
+    /** Closes the overflow and runs the pen-bar action [id] on the open page. */
+    fun runPageTool(id: String) {
+        openEditorMenu(null)
+        pageToolAction?.invoke(id)
+    }
 
     /** Opens or closes an editor panel. The task timer is not tied to a panel: it runs until it is stopped. */
     fun openEditorMenu(id: String?) {
