@@ -9,7 +9,7 @@ plugins {
     id("com.google.gms.google-services") apply false
 }
 
-val fanotesVersion = providers.gradleProperty("fanotes.version").orElse("2026.12.1-beta.5")
+val fanotesVersion = providers.gradleProperty("fanotes.version").orElse("2026.12.1-beta.6")
 
 android {
     namespace = "ch.fasrv.fanotes.companion"
@@ -20,7 +20,7 @@ android {
         minSdk = 29
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 37
-        versionCode = 51100055
+        versionCode = 51100056
         versionName = fanotesVersion.get()
     }
 

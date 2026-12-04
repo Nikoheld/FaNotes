@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val fanotesVersion = providers.gradleProperty("fanotes.version").orElse("2026.12.1-beta.5")
+val fanotesVersion = providers.gradleProperty("fanotes.version").orElse("2026.12.1-beta.6")
 // Release builds pass the code that fanotes/scripts/android-version-code.mjs derives from fanotes.version
 // (formula in android/README.md, "Version codes"). Without it the build uses the committed versionCode below,
 // which set-version.mjs writes from the same formula for the default version above.
@@ -19,7 +19,7 @@ android {
         applicationId = "ch.fasrv.fanotes"
         minSdk = 29
         targetSdk = 36
-        versionCode = 51100055
+        versionCode = 51100056
         fanotesVersionCode.orNull?.let { versionCode = it }
         versionName = fanotesVersion.get()
         check(versionCode!! >= minimumVersionCode) { "versionCode $versionCode is below $minimumVersionCode, the first published FaNotes code." }

@@ -1,5 +1,11 @@
 # Änderungsverlauf
 
+## 2026.12.1-beta.6
+
+- Convert .fanote notes in linked folders where they live; repair beta.5 (#1715)
+- Built-in subject toolbar profiles, applied automatically to subject folders (#1716)
+- Fix the web end-to-end check and run it in CI (#1714)
+
 ## 2026.12.1-beta.5
 
 - no-periodic-stalls (.fanote): a note drawn on while converting may stay legacy
