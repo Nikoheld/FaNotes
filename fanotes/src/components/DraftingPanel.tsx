@@ -40,6 +40,7 @@ import {
   type DraftingSettings,
   type DraftingUnit,
 } from '../lib/draftingTools'
+import { windowIsInactive } from '../lib/windowFocus'
 
 type DraftingPanelProps = {
   settings: DraftingSettings
@@ -109,6 +110,7 @@ function NumberField({ label, value, suffix, min, max, step, title, onCommit }: 
   // While typing, only values already inside the range are applied ("1" on the
   // way to "16" must not shrink the ruler). Enter and blur clamp whatever is there.
   const settle = () => {
+    if (windowIsInactive()) return
     const parsed = parse(draft)
     if (parsed === null) {
       setDraft(value)
