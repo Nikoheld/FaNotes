@@ -29,7 +29,6 @@ import {
   Files,
   FileText,
   FileUp,
-  ImagePlus,
   History,
   FolderOpen,
   FolderTree,
@@ -44,6 +43,7 @@ import {
   LoaderCircle,
   LayoutGrid,
   Maximize,
+  SlidersHorizontal,
   Maximize2,
   Minimize,
   MoreHorizontal,
@@ -73,7 +73,7 @@ import {
   ListX,
 } from 'lucide-react'
 import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react'
+import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import type { PaletteAction } from './components/CommandPalette'
 import type { DrawingBoardHandle, DrawingSavePayload, InkActivity } from './components/DrawingBoard'
 import { ConfirmDialog } from './components/ConfirmDialog'
@@ -84,6 +84,9 @@ import { ExternalChangeBanner } from './components/ExternalChangeBanner'
 import { FolderPathDialog } from './components/FolderPathDialog'
 import { FANOTES_DRAG_TYPE, FileTree } from './components/FileTree'
 import { EditorExportControls } from './components/EditorExportControls'
+import { ToolbarActionButton, ToolbarActionRow, type ToolbarAction } from './components/ToolbarAction'
+import { ToolbarLayoutProvider, type ToolbarLayoutValue } from './lib/toolbar/layout'
+import { toolbarProfilesAvailable, useToolbarProfiles } from './lib/toolbar/store'
 import { FormattingToolbar } from './components/FormattingToolbar'
 import { NoteLinkLayer } from './components/NoteLinkLayer'
 import { NoteTextFieldLayer, NoteTextFieldToolbar } from './components/NoteTextFieldLayer'
@@ -91,13 +94,18 @@ import { StudyAnnotationLayer } from './components/StudyAnnotationLayer'
 import type { GlyphenWerkView } from './components/GlyphenWerkWorkspace'
 import type { MarkdownEditorHandle, MarkdownFormatAction } from './components/MarkdownEditor'
 import type { WorksheetLayerHandle } from './components/WorksheetLayer'
+import type { InsertPdfChoice } from './components/InsertPdfDialog'
+import { ENCRYPTED_INSERT_MESSAGE, formatPageRange, isAllPages, isPdfFileLike, placeWorksheetMarker, sha256Hex } from './lib/pdfInsertCore'
 import { activeAiConnection, hasConnectedAiProvider } from './lib/aiProviderConnection'
 import { setAiAskAvailable } from './lib/aiAskInk'
-import { AiSelectionAsk } from './components/AiSelectionAsk'
+import { AiActions, type AiActionsRequest } from './components/AiActions'
+import { aiAskNoteText } from './lib/aiAskContext'
+import { AI_ACTIONS } from './lib/aiActions/actions'
+import { aiRunSupported } from './lib/aiActions/run'
 import { isModalOpen, isTextEntryTarget } from './lib/keyboardContext'
 import { watchDevicePixelRatio } from './lib/devicePixelRatio'
 import { isPlainTextField, shortcutLetter } from './lib/shortcutGuards'
-import { clipboardImageFile } from './lib/clipboardImage'
+import { clipboardImageFile, clipboardPdfFile } from './lib/clipboardImage'
 import { retitleGeneratedHeading } from './lib/autoHeading'
 import { describeStartupFailure, errorLocation, friendlyFileError, friendlyVaultError, sanitizeToastMessage } from './lib/fileErrors'
 import { isImageDocumentPath, officeKindOfPath } from './lib/officeFiles'
@@ -376,6 +384,8 @@ const loadDrawingBoardModule = () => import('./components/DrawingBoard').then((m
   return module
 })
 const DrawingBoard = lazy(() => loadDrawingBoardModule().then((module) => ({ default: module.DrawingBoard })))
+const ToolbarCustomizeDialog = lazy(() => import('./components/ToolbarCustomizeDialog').then((module) => ({ default: module.ToolbarCustomizeDialog })))
+const ToolbarFolderDialog = lazy(() => import('./components/ToolbarCustomizeDialog').then((module) => ({ default: module.ToolbarFolderDialog })))
 const NoteExportDialog = lazy(() => import('./components/NoteExportDialog').then((module) => ({ default: module.NoteExportDialog })))
 const FirstRunOnboarding = lazy(() => import('./components/FirstRunOnboarding').then((module) => ({ default: module.FirstRunOnboarding })))
 const GlyphenWerkWorkspace = lazy(() => import('./components/GlyphenWerkWorkspace').then((module) => ({ default: module.GlyphenWerkWorkspace })))
@@ -416,6 +426,7 @@ const SubjectBookPane = lazy(() => import('./components/SubjectBookPane').then((
 const VaultOverview = lazy(() => import('./components/VaultOverview').then((module) => ({ default: module.VaultOverview })))
 const HomeworkBoard = lazy(() => import('./components/HomeworkBoard').then((module) => ({ default: module.HomeworkBoard })))
 const CalendarView = lazy(() => import('./components/CalendarView').then((module) => ({ default: module.CalendarView })))
+const InsertPdfDialog = lazy(() => import('./components/InsertPdfDialog').then((module) => ({ default: module.InsertPdfDialog })))
 const WorksheetLayer = lazy(() => import('./components/WorksheetLayer').then((module) => ({ default: module.WorksheetLayer })))
 import { usePdfSidePages } from './components/usePdfSidePages'
 const loadPdfNoteViewModule = () => import('./components/PdfNoteView')
@@ -444,6 +455,17 @@ type AppProps = { startupBootstrap?: Promise<BootstrapData> }
 
 type SaveState = 'saved' | 'saving' | 'error'
 /** How long a toast with an undo button stays; the removed file is deleted after the same time. */
+/** A PDF waiting for the "PDF einfügen" dialog: where it goes and what the dialog may offer. */
+type InsertPdfRequest = {
+  name: string
+  bytes: Uint8Array
+  pageCount: number
+  notePath: string
+  target: 'note' | 'pdf-note'
+  /** Screen point of a drop; the pages go to the text position under it. */
+  at: { x: number; y: number } | null
+}
+
 const UNDO_TOAST_MS = 9000
 const LIGHT_THEMES: string[] = ['light', 'sepia', 'snow']
 /** Shortcuts that are handled outside the command list (tabs, zoom, dialogs), so the overview is complete. */
@@ -901,6 +923,23 @@ const SETTINGS_DEEP_LINKS: Array<{ label: string; detail: string; section: Setti
   { label: 'Eigenes CSS', detail: 'Erweitert', section: 'advanced', target: 'settings-css', keywords: 'custom style design code variablen' },
 ]
 
+/** Sections of the "Weitere Notizaktionen" menu (the toolbar registry gives every item its section). */
+const MAIN_SECTION: Record<string, string> = {
+  focusMode: 'view', outline: 'view', insertDate: 'write', insertDateTime: 'write', insertPdf: 'write', toggleTask: 'write',
+  duplicate: 'file', wikiLink: 'file', export: 'file', history: 'file', split: 'file', reveal: 'file',
+  linkPlace: 'tools', textField: 'tools', importSheet: 'tools', ai: 'tools', fullscreen: 'tools',
+}
+const MAIN_SECTION_LABEL: Record<string, string> = { view: 'Ansicht', write: 'Schreiben', file: 'Datei', tools: 'Werkzeuge' }
+
+const collectFolderPaths = (entries: VaultEntry[], out: string[] = []): string[] => {
+  for (const entry of entries) {
+    if (entry.kind !== 'folder') continue
+    out.push(entry.relativePath)
+    if (entry.children) collectFolderPaths(entry.children, out)
+  }
+  return out
+}
+
 export default function App({ startupBootstrap }: AppProps) {
   const isWeb = window.fanotes?.platform === 'web'
   /** The real desktop shell (not the web build or the browser preview): sidebar quick access and multi-select live here. */
@@ -913,13 +952,15 @@ export default function App({ startupBootstrap }: AppProps) {
   /** The note the last render showed; `updateContent` writes to that one, not to `activePathRef`. */
   const renderedActivePathRef = useRef<string | null>(null)
   const dropImageRef = useRef<((file: File) => Promise<void>) | null>(null)
+  const pdfInsertPointRef = useRef<{ x: number; y: number } | null>(null)
+  const startInsertPdfRef = useRef<((source?: { name: string; bytes: Uint8Array }, at?: { x: number; y: number }) => Promise<void>) | null>(null)
   /** PDF notes: the spot of the last click on a page (fractions of it); a paste without a point goes there. */
   const pdfPastePointRef = useRef<{ page: number; side: boolean; u: number; v: number } | null>(null)
   /** When the PDF page menu asked for a paste (a paste without a picture then says so). */
   const pictureMenuPasteRef = useRef(0)
   const pictureInputRef = useRef<HTMLInputElement>(null)
   const pdfActiveRef = useRef(false)
-  const [pdfPictureMenu, setPdfPictureMenu] = useState<{ x: number; y: number; canCopy: boolean } | null>(null)
+  const [pdfPictureMenu, setPdfPictureMenu] = useState<{ x: number; y: number; canCopy: boolean; kind: 'pdf' | 'note' } | null>(null)
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [tabs, setTabs] = useState<NoteTab[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
@@ -949,6 +990,10 @@ export default function App({ startupBootstrap }: AppProps) {
   const [worksheetSession, setWorksheetSession] = useState<WorksheetSession>({ key: 0, documents: [] })
   const [worksheetImportOpen, setWorksheetImportOpen] = useState(false)
   const [worksheetImportBusy, setWorksheetImportBusy] = useState(false)
+  const [insertPdf, setInsertPdf] = useState<InsertPdfRequest | null>(null)
+  const [insertPdfBusy, setInsertPdfBusy] = useState(false)
+  const [insertPdfProgress, setInsertPdfProgress] = useState<number | null>(null)
+  const [insertPdfError, setInsertPdfError] = useState<string | null>(null)
   const [oneNoteDialogOpen, setOneNoteDialogOpen] = useState(false)
   const [mutatingEntryPaths, setMutatingEntryPaths] = useState<string[]>([])
   const [overviewOpen, setOverviewOpen] = useState(false)
@@ -967,8 +1012,21 @@ export default function App({ startupBootstrap }: AppProps) {
   const [foldSlot, setFoldSlot] = useState<HTMLElement | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
   const [lmStudioOpen, setLmStudioOpen] = useState(false)
+  const [aiActionsRequest, setAiActionsRequest] = useState<AiActionsRequest>(null)
+  const aiActionsAvailable = useMemo(() => aiRunSupported(), [])
   // "Mit AI beantworten" on selections: only when a provider and model are connected.
   const aiAskConnected = activeAiConnection(settings) !== null
+  /** "Answer with AI" context: the whole open note (text and text boxes) or the PDF's text. */
+  const aiAskDocumentContext = useCallback(async (source: 'pdf' | 'note' | 'ink'): Promise<string> => {
+    const tab = tabsRef.current.find((candidate) => candidate.path === activePathRef.current)
+    if (!tab) return ''
+    if (source === 'pdf' && (tab.kind === 'pdf' || isPdfNotePath(tab.path))) {
+      const { readPdfPageTexts } = await import('./lib/pdfPageText')
+      const { pages, truncated } = await readPdfPageTexts(tab.path)
+      return pages.map((page) => `[Seite ${page.page}]\n${page.text}`).join('\n\n') + (truncated ? '\n[…]' : '')
+    }
+    return aiAskNoteText(tab.content, noteTextFieldsRef.current.map((field) => field.text))
+  }, [])
   useEffect(() => { setAiAskAvailable(aiAskConnected) }, [aiAskConnected])
   const [glyphenWerkOpen, setGlyphenWerkOpen] = useState(false)
   /** The `.story` project open in the writing mode (full screen). */
@@ -1481,6 +1539,17 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }, [tagMenuOpen])
   const activeTab = useMemo(() => tabs.find((tab) => tab.path === activePath) ?? null, [activePath, tabs])
+  // Toolbar profiles (.fanotes/toolbar.json): the note in view picks its folder's profile.
+  const [toolbarDialog, setToolbarDialog] = useState<{ kind: 'customize' } | { kind: 'folder'; folder: string } | null>(null)
+  const toolbarFolderList = useMemo(() => collectFolderPaths(tree), [tree])
+  const folderPathSet = useMemo(() => new Set(toolbarFolderList), [toolbarFolderList])
+  const toolbarProfiles = useToolbarProfiles(activePath ?? null, toolbarFolderList.join('\n'), (folder) => folderPathSet.size === 0 || folderPathSet.has(folder))
+  const openToolbarCustomize = useCallback(() => setToolbarDialog({ kind: 'customize' }), [])
+  const toolbarLayoutValue = useMemo<ToolbarLayoutValue>(() => ({
+    resolve: toolbarProfiles.resolve,
+    customize: toolbarProfiles.available ? openToolbarCustomize : undefined,
+  }), [openToolbarCustomize, toolbarProfiles.available, toolbarProfiles.resolve])
+  const mainLayout = toolbarProfiles.resolve('main')
   // The overlay renders only the session loaded for the active note; the
   // switch effect below replaces a previous note's session one commit later.
   const noteDrawingSession = overlaySessionForNote(drawingSession, activeTab?.path ?? null)
@@ -1631,14 +1700,6 @@ export default function App({ startupBootstrap }: AppProps) {
   const splitTab = splitPath ? tabs.find((tab) => tab.path === splitPath) ?? null : null
   // The outline and backlinks follow the pane that has focus.
   const inspectorTab = focusedPane === 'split' && splitTab ? splitTab : activeTab
-  const vaultNoteReferences = useMemo(() => lmStudioOpen ? [...filePaths(tree)]
-    .filter((path) => path !== activePath)
-    .map((path) => ({ title: stripExtension(fileName(path)), relativePath: path })) : [], [activePath, lmStudioOpen, tree])
-  const lmStudioNote = useMemo(() => lmStudioOpen && activeTab ? {
-    title: activeTab.title,
-    relativePath: activeTab.path,
-    markdown: visibleNoteContent(pendingWrites.current.get(activeTab.path) ?? activeTab.content),
-  } : null, [activeTab, lmStudioOpen])
   // A layout effect: handwriting read before the switch (prepareDocumentOpen)
   // mounts in the same commit as the note's text, not one paint later.
   useLayoutEffect(() => {
@@ -2828,6 +2889,18 @@ export default function App({ startupBootstrap }: AppProps) {
     await restoreWorkspace(data.vaultPath, initialTree)
   }, [openNote, restoreWorkspace])
 
+  /**
+   * The people of a share session, but only while the note in front of you (main pane or split) belongs to it, and
+   * only those in that note: a shared note open in a background tab, or another note of the same shared folder,
+   * shows nobody.
+   */
+  const sharePeopleIn = useCallback((session: ShareEditClient): SharePeople | null => {
+    const inFront = [activePathRef.current, splitPathRef.current].find((path) => path && session.owns(path))
+    if (!inFront) return null
+    const sharePath = session.sharePathFor(inFront)
+    return { editors: session.peopleWhoCanEdit(), present: session.peopleEditing(sharePath || undefined), self: session.name }
+  }, [])
+
   /** The same gate pushEditableShare checks first: a live share that owns this note. */
   const editableShareOwns = useCallback((path: string) => {
     const liveEdit = shareEditRef.current
@@ -2848,7 +2921,7 @@ export default function App({ startupBootstrap }: AppProps) {
     const sent = patch.content
     void liveEdit.editNote(sharePath, patch).then(() => {
       if (shareEditRef.current !== liveEdit) return
-      setSharePeople({ editors: liveEdit.peopleWhoCanEdit(), present: liveEdit.peopleEditing(), self: liveEdit.name })
+      setSharePeople(sharePeopleIn(liveEdit))
       if (sent === undefined) return
       const tab = tabsRef.current.find((candidate) => candidate.path === path)
       if (!tab || tab.content !== sent) return
@@ -4391,6 +4464,19 @@ export default function App({ startupBootstrap }: AppProps) {
     pdfPastePointRef.current = null
     setPdfPictureMenu(null)
     const paper = unifiedPaperRef.current
+    if (!isPdfActive && paper && !isWeb && window.fanotes.pickPdfToInsert) {
+      // A text or handwriting note: the right-click offers "PDF einfügen" at the clicked spot (a misspelled word's own menu
+      // and the fields of the note keep theirs).
+      const onNoteMenu = (event: MouseEvent) => {
+        if (event.defaultPrevented || drawingOpenRef.current || !(event.target instanceof Element)) return
+        if (event.target.closest('.sheet-image, .note-text-field, .note-link, textarea, input, select, .worksheet-textbox, .editor-more-menu')) return
+        event.preventDefault()
+        pdfInsertPointRef.current = { x: event.clientX, y: event.clientY }
+        setPdfPictureMenu({ x: event.clientX, y: event.clientY, canCopy: Boolean(window.getSelection()?.toString().trim()), kind: 'note' })
+      }
+      paper.addEventListener('contextmenu', onNoteMenu)
+      return () => paper.removeEventListener('contextmenu', onNoteMenu)
+    }
     if (!isPdfActive || !paper) return
     const onMenu = (event: MouseEvent) => {
       if (drawingOpenRef.current || !(event.target instanceof Element)) return
@@ -4398,7 +4484,7 @@ export default function App({ startupBootstrap }: AppProps) {
       const onPage = pdfPageRects(paper).some((item) => event.clientX >= item.left && event.clientX <= item.left + item.width && event.clientY >= item.top && event.clientY <= item.top + item.height)
       if (!onPage) return
       event.preventDefault()
-      setPdfPictureMenu({ x: event.clientX, y: event.clientY, canCopy: Boolean(window.getSelection()?.toString().trim()) })
+      setPdfPictureMenu({ x: event.clientX, y: event.clientY, canCopy: Boolean(window.getSelection()?.toString().trim()), kind: 'pdf' })
     }
     paper.addEventListener('contextmenu', onMenu)
     const remember = (event: PointerEvent) => {
@@ -4412,7 +4498,7 @@ export default function App({ startupBootstrap }: AppProps) {
       paper.removeEventListener('pointerdown', remember, true)
       paper.removeEventListener('contextmenu', onMenu)
     }
-  }, [activeTab?.path, isPdfActive])
+  }, [activeTab?.path, isPdfActive, isWeb])
   useLayoutEffect(() => {
     unifiedPaperRef.current?.classList.toggle('has-worksheet', sheetHasWorksheet)
   })
@@ -5591,11 +5677,19 @@ export default function App({ startupBootstrap }: AppProps) {
       if (cancelled) { void client.leave().catch(() => undefined); return }
       shareEditRef.current = client
       shareInkSessionRef.current = `${binding.shareId}\n${binding.vaultPath}`
-      setSharePeople({ editors: client.peopleWhoCanEdit(), present: client.peopleEditing(), self: client.name })
+      setSharePeople(sharePeopleIn(client))
       setShareSessionToken((current) => current + 1)
     })().catch(() => undefined)
     return () => { cancelled = true }
   }, [activePath, liveEnabled, publicShareState])
+
+  // Switching tabs or panes: the presence follows the note in front of you right away, not at the next poll.
+  useEffect(() => {
+    const session = shareEditRef.current
+    if (!session) return
+    const next = sharePeopleIn(session)
+    setSharePeople((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next))
+  }, [activePath, splitPath, sharePeopleIn])
 
   // No open note belongs to the share session any more: stop polling and drop the presence header.
   useEffect(() => {
@@ -5625,11 +5719,11 @@ export default function App({ startupBootstrap }: AppProps) {
       await session.pull().catch(() => undefined)
       if (stopped || shareEditRef.current !== session) return
       // Same people as a second ago: no new state, or the whole app renders once a second for nothing.
-      const nextPeople = { editors: session.peopleWhoCanEdit(), present: session.peopleEditing(), self: session.name }
-      setSharePeople((current) => (current
+      const nextPeople = sharePeopleIn(session)
+      setSharePeople((current) => (current === nextPeople || (current && nextPeople
         && current.editors.join('\n') === nextPeople.editors.join('\n')
         && current.present.join('\n') === nextPeople.present.join('\n')
-        && current.self === nextPeople.self ? current : nextPeople))
+        && current.self === nextPeople.self) ? current : nextPeople))
       const owned = tabsRef.current.filter((candidate) => session.owns(candidate.path))
       const tab = owned.find((candidate) => candidate.path === activePathRef.current)
         ?? owned.find((candidate) => candidate.path === splitPathRef.current)
@@ -5991,24 +6085,25 @@ export default function App({ startupBootstrap }: AppProps) {
       .catch((error) => toast(error instanceof Error ? error.message : 'Geschützte AI-Einstellungen konnten nicht geladen werden.', 'error'))
   }, [loadSecureSettings, toast])
 
-  const applyLmStudioResult = useCallback((markdown: string, relativePath: string) => {
-    if (!activeTab || activeTab.path !== relativePath) {
-      toast('Die bearbeitete Notiz ist nicht mehr aktiv. Das KI-Ergebnis wurde nicht übernommen.', 'error')
-      return
+  /** Opens the AI actions where the text is: the selection menu (or the action named by `actionId`). */
+  const openAiActions = useCallback((actionId?: string) => {
+    setPaletteOpen(false)
+    setAiActionsRequest((current) => ({ token: (current?.token ?? 0) + 1, ...(actionId ? { actionId } : {}) }))
+  }, [])
+
+  /** Changes the open note without the editor (handwriting selections). Returns an undo for the toast. */
+  const transformActiveNote = useCallback((change: (doc: string) => string) => {
+    if (!activeTab || activeEntryMutating) return null
+    const path = activeTab.path
+    const before = pendingWrites.current.get(path) ?? activeTab.content
+    const next = change(before)
+    if (next === before) return null
+    updateContentFor(path, next)
+    return () => {
+      const live = pendingWrites.current.get(path) ?? before
+      if (live === next) updateContentFor(path, before)
     }
-    if (activeEntryMutating) {
-      toast('Diese Notiz ist während der Dateiaktion schreibgeschützt.', 'error')
-      return
-    }
-    const currentContent = pendingWrites.current.get(activeTab.path) ?? activeTab.content
-    let nextContent = stripNoteMetadata(markdown.endsWith('\n') ? markdown : `${markdown}\n`)
-    const inkId = noteInkId(currentContent)
-    if (inkId) nextContent = attachNoteInk(nextContent, inkId)
-    noteWorksheetIds(currentContent).forEach((id) => { nextContent = attachWorksheet(nextContent, id) })
-    updateContent(nextContent)
-    setFocusToken((value) => value + 1)
-    toast('AI-Ergebnis übernommen und zum Speichern vorgemerkt.', 'success')
-  }, [activeEntryMutating, activeTab, toast, updateContent])
+  }, [activeEntryMutating, activeTab, updateContentFor])
 
   const selectVault = useCallback(async () => {
     if (vaultSwitchInProgressRef.current) return
@@ -7354,7 +7449,7 @@ export default function App({ startupBootstrap }: AppProps) {
    * A picture goes at once and comes back with one click: only the note's marker and the layer disappear, the files
    * are deleted when the undo toast is gone.
    */
-  const removeSheetImageWithUndo = useCallback(async (document: WorksheetDocument) => {
+  const removeSheetImageWithUndo = useCallback(async (document: WorksheetDocument, removedMessage = 'Bild entfernt') => {
     const notePath = activePathRef.current
     if (!notePath) return
     const id = document.id
@@ -7374,7 +7469,7 @@ export default function App({ startupBootstrap }: AppProps) {
         .then(() => window.fanotes.worksheetJournal?.({ op: 'remove', id, notePath: '' }))
         .catch(() => undefined)
     }, UNDO_TOAST_MS + 1500))
-    toast('Bild entfernt', 'info', {
+    toast(removedMessage, 'info', {
       label: 'Rückgängig',
       run: () => {
         const timer = pendingWorksheetDeletes.current.get(id)
@@ -7411,6 +7506,17 @@ export default function App({ startupBootstrap }: AppProps) {
       await removeSheetImageWithUndo(document)
       return
     }
+    if (document?.kind === 'pdf') {
+      // Inserted PDF pages: asked first (a stray pen tap must not take a whole PDF away), then undoable: the files stay until
+      // the undo toast is gone.
+      const written = document.textBoxes.length + (document.highlights?.length ?? 0)
+      const question = written > 0
+        ? `„${label}“ aus dieser Notiz entfernen? Darauf stehen ${written} Textfelder und Markierungen. Danach kannst du es rückgängig machen.`
+        : `„${label}“ aus dieser Notiz entfernen? Danach kannst du es rückgängig machen.`
+      if (!await requestConfirm(question, { title: 'PDF-Seiten entfernen' })) return
+      await removeSheetImageWithUndo(document, 'PDF-Seiten entfernt')
+      return
+    }
     if (!await requestConfirm(`„${label}“ wirklich aus dieser Notiz entfernen? Die PDF-/Bilddatei wird aus dem Vault gelöscht.`, { title: 'Arbeitsblatt entfernen' })) {
       return
     }
@@ -7433,6 +7539,226 @@ export default function App({ startupBootstrap }: AppProps) {
       toast(error instanceof Error ? error.message : 'Das Arbeitsblatt konnte nicht entfernt werden.', 'error')
     }
   }, [removeSheetImageWithUndo, requestConfirm, toast, updateContent, worksheetSession.documents])
+
+  // ---- "PDF einfügen": the pages of another PDF go into the open note (lib/pdfInsertCore.ts) ----
+
+  /** Puts marker lines for the worksheets at the caret (or the drop point) of the open note, one after the other. */
+  const placeWorksheetMarkers = useCallback((notePath: string, ids: string[], at: { x: number; y: number } | null) => {
+    const editor = activePathRef.current === notePath ? editorRef.current : null
+    if (!editor) return false
+    editor.flushChanges()
+    let text = editor.getText() ?? noteContentFlushed(notePath)
+    const selection = editor.getSelection()
+    let offset = (at ? editor.offsetAtPoint(at.x, at.y) : null) ?? selection?.to ?? text.length
+    for (const id of ids) {
+      const placed = placeWorksheetMarker(text, id, offset)
+      if (placed.insertText && !editor.insertAtOffset(placed.insertText, placed.insertAt)) {
+        // A read-only editor (pen mode): the note text changes through the tab instead.
+        text = placed.content
+        updateContent(text)
+      }
+      text = placed.content
+      offset = placed.insertAt + placed.insertText.length
+    }
+    return true
+  }, [noteContentFlushed, updateContent])
+
+  /** Takes freshly inserted worksheets out of the note again and deletes their files (the "Rückgängig" of the toast). */
+  const undoInsertedWorksheets = useCallback(async (notePath: string, ids: string[]) => {
+    try {
+      for (const id of ids) await worksheetLayerRefs.current.get(id)?.flush().catch(() => undefined)
+      if (activePathRef.current === notePath) {
+        const current = noteContentFlushed(notePath)
+        const next = ids.reduce((text, id) => detachWorksheet(text, id), current)
+        if (next !== current) updateContent(next)
+        for (const id of ids) { worksheetDirtyIdsRef.current.delete(id); worksheetLayerRefs.current.delete(id) }
+        setWorksheetSession((session) => ({ key: session.key + 1, documents: session.documents.filter((item) => !ids.includes(item.id)) }))
+      } else {
+        const current = await window.fanotes.readFile(notePath)
+        await window.fanotes.writeFile(notePath, ids.reduce((text, id) => detachWorksheet(text, id), current))
+      }
+      for (const id of ids) await window.fanotes.deleteWorksheet(id).catch(() => undefined)
+    } catch {
+      toast('Das Einfügen ließ sich nicht zurücknehmen.', 'error')
+    }
+  }, [noteContentFlushed, toast, updateContent])
+
+  /** Opens the dialog for a PDF (a picked file, a dropped or pasted one) and the open note. */
+  const startInsertPdf = useCallback(async (source?: { name: string; bytes: Uint8Array }, at?: { x: number; y: number }) => {
+    if (isWeb || !window.fanotes.pickPdfToInsert) {
+      toast('PDF einfügen gibt es in der Linux- und Windows-App.', 'info')
+      return
+    }
+    const tab = tabsRef.current.find((item) => item.path === activePathRef.current)
+    if (!tab) {
+      toast('Öffne zuerst eine Notiz, dann PDF einfügen.', 'info')
+      return
+    }
+    if (tabHoldsRef.current[tab.path] || mutatingEntryPathsRef.current.has(tab.path)) {
+      toast('Diese Notiz ist gerade gesperrt. Versuche es gleich noch einmal.', 'info')
+      return
+    }
+    try {
+      const picked = source ?? await window.fanotes.pickPdfToInsert()
+      if (!picked) return
+      if (activePathRef.current !== tab.path) return
+      const bytes = picked.bytes instanceof Uint8Array ? picked.bytes : new Uint8Array(picked.bytes as ArrayBufferLike)
+      if (!bytes.length) throw new Error('Das PDF ist leer.')
+      const { countPdfPages } = await import('./lib/pdfInsertRender')
+      let pageCount = 0
+      try {
+        pageCount = await countPdfPages(bytes)
+      } catch (error) {
+        const name = (error as { name?: string } | null)?.name
+        throw new Error(name === 'PasswordException' ? ENCRYPTED_INSERT_MESSAGE : 'Diese Datei ist kein lesbares PDF.')
+      }
+      if (pageCount < 1) throw new Error('Das PDF hat keine Seiten.')
+      setInsertPdfError(null)
+      setInsertPdfProgress(null)
+      setInsertPdf({ name: picked.name, bytes, pageCount, notePath: tab.path, target: tab.kind === 'pdf' || isPdfNotePath(tab.path) ? 'pdf-note' : 'note', at: at ?? null })
+    } catch (error) {
+      toast(error instanceof Error ? error.message : 'Das PDF konnte nicht geöffnet werden.', 'error')
+    }
+  }, [isWeb, toast])
+  startInsertPdfRef.current = startInsertPdf
+
+  const closeInsertPdf = useCallback(() => {
+    setInsertPdf(null)
+    setInsertPdfError(null)
+    setInsertPdfProgress(null)
+  }, [])
+
+  /** The pages as one PDF worksheet of the note: its own PDF, drawn by the worksheet layer, written on with pen and text boxes. */
+  const insertPdfAsPages = useCallback(async (request: InsertPdfRequest, pages: number[]) => {
+    const stem = request.name.replace(/\.pdf$/iu, '') || 'PDF'
+    const partial = !isAllPages(pages, request.pageCount)
+    let bytes = request.bytes
+    if (partial) {
+      const { extractPagesOffThread } = await import('./lib/pdfInsertJob')
+      bytes = await extractPagesOffThread(request.bytes, pages)
+    }
+    setInsertPdfProgress(0.6)
+    const document = await window.fanotes.importWorksheetFromData!({
+      name: `${partial ? `${stem} (S. ${formatPageRange(pages)})` : stem}.pdf`,
+      mimeType: 'application/pdf',
+      bytes,
+    })
+    if (activePathRef.current !== request.notePath || !placeWorksheetMarkers(request.notePath, [document.id], request.at)) {
+      await window.fanotes.deleteWorksheet(document.id).catch(() => undefined)
+      throw new Error('Die Notiz wurde gewechselt. Es wurde nichts eingefügt.')
+    }
+    setWorksheetSession((current) => current.documents.some((item) => item.id === document.id)
+      ? current
+      : { key: current.key + 1, documents: [...current.documents, document] })
+    return [document.id]
+  }, [placeWorksheetMarkers])
+
+  /** Every page as a picture block of the note (a raster at 1800 px wide); for people who want plain pictures. */
+  const insertPdfAsImages = useCallback(async (request: InsertPdfRequest, pages: number[]) => {
+    const { renderPdfPagesToPng } = await import('./lib/pdfInsertRender')
+    const stem = request.name.replace(/\.pdf$/iu, '') || 'PDF'
+    const created: WorksheetDocument[] = []
+    try {
+      const png = await renderPdfPagesToPng(request.bytes, pages, (done, total) => { setInsertPdfProgress((done / total) * 0.8) })
+      for (let index = 0; index < png.length; index += 1) {
+        created.push(await window.fanotes.importWorksheetFromData!({ name: `${stem} S. ${pages[index]}.png`, mimeType: 'image/png', bytes: png[index] }))
+        setInsertPdfProgress(0.8 + ((index + 1) / png.length) * 0.2)
+      }
+      if (activePathRef.current !== request.notePath || !placeWorksheetMarkers(request.notePath, created.map((item) => item.id), request.at)) {
+        throw new Error('Die Notiz wurde gewechselt. Es wurde nichts eingefügt.')
+      }
+    } catch (error) {
+      for (const document of created) await window.fanotes.deleteWorksheet(document.id).catch(() => undefined)
+      throw error
+    }
+    setWorksheetSession((current) => ({ key: current.key + 1, documents: [...current.documents, ...created.filter((item) => !current.documents.some((known) => known.id === item.id))] }))
+    return created.map((item) => item.id)
+  }, [placeWorksheetMarkers])
+
+  /**
+   * A PDF note: the pages go behind its last page. The note's PDF is read, extended in a worker and written back only
+   * when it is still the file that was read; the old bytes are kept so the toast can take the step back. Pages 1..n keep
+   * their numbers, so ink, text boxes and marks stay where they are.
+   */
+  const appendToPdfNote = useCallback(async (request: InsertPdfRequest, pages: number[]) => {
+    const api = window.fanotes
+    if (!api.readAssetBytes || !api.appendPdfNoteBytes || !api.restorePdfNoteBytes) throw new Error('Das Anhängen von PDF-Seiten gibt es in dieser Version nicht.')
+    const path = request.notePath
+    if (!await flushDocumentLayers()) throw new Error('Die Notiz ließ sich nicht speichern. Es wurde nichts verändert.')
+    const raw = await api.readAssetBytes(path)
+    const current = raw instanceof Uint8Array ? raw : new Uint8Array(raw as ArrayBufferLike)
+    const expectedSha256 = await sha256Hex(current)
+    setInsertPdfProgress(0.3)
+    const { appendPagesOffThread } = await import('./lib/pdfInsertJob')
+    const { bytes, oldCount } = await appendPagesOffThread(current, request.bytes, pages)
+    setInsertPdfProgress(0.7)
+    const saved = await api.appendPdfNoteBytes({ relativePath: path, expectedSha256, bytes })
+    const reopen = async (page: number) => {
+      const prepare = await import('./lib/pdfPrepare')
+      const { requestPdfReveal } = await import('./lib/docSearch/reveal')
+      await closeTab(path)
+      // The closed view hands its document back to the prepared slot while it unmounts: let that happen, then drop it, so
+      // the reopened note reads the file as it is now.
+      await new Promise<void>((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve())))
+      prepare.discardPreparedPdfDocument()
+      if (tabsRef.current.some((tab) => tab.path === path) && activePathRef.current === path) {
+        // The tab would not close (a failed save keeps it): the view keeps what it has.
+        toast('Öffne die Notiz neu, um die angehängten Seiten zu sehen.', 'info')
+        return
+      }
+      await openNote(path)
+      requestPdfReveal(path, page, '')
+    }
+    await reopen(oldCount + 1)
+    toast(pages.length === 1 ? '1 Seite am Ende angehängt.' : `${pages.length} Seiten am Ende angehängt.`, 'success', {
+      label: 'Rückgängig',
+      run: () => {
+        void (async () => {
+          try {
+            if (!await flushDocumentLayers()) throw new Error('Die Notiz ließ sich nicht speichern.')
+            await api.restorePdfNoteBytes!({ relativePath: path, backupId: saved.backupId, expectedSha256: saved.sha256 })
+            await reopen(Math.max(1, oldCount))
+          } catch (error) {
+            toast(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Das Anhängen ließ sich nicht zurücknehmen.', 'error')
+          }
+        })()
+      },
+    })
+    return []
+  }, [closeTab, flushDocumentLayers, openNote, toast])
+
+  const confirmInsertPdf = useCallback(async (choice: InsertPdfChoice) => {
+    const request = insertPdf
+    if (!request || insertPdfBusy) return
+    if (activePathRef.current !== request.notePath) {
+      closeInsertPdf()
+      toast('Die Notiz wurde gewechselt. Es wurde nichts eingefügt.', 'info')
+      return
+    }
+    setInsertPdfBusy(true)
+    setInsertPdfError(null)
+    setInsertPdfProgress(0.05)
+    try {
+      const ids = request.target === 'pdf-note'
+        ? await appendToPdfNote(request, choice.pages)
+        : choice.mode === 'images'
+          ? await insertPdfAsImages(request, choice.pages)
+          : await insertPdfAsPages(request, choice.pages)
+      closeInsertPdf()
+      if (request.target === 'note') {
+        const noteKey = request.notePath
+        toast(choice.pages.length === 1 ? '1 Seite eingefügt.' : `${choice.pages.length} Seiten eingefügt.`, 'success', {
+          label: 'Rückgängig',
+          run: () => { void undoInsertedWorksheets(noteKey, ids) },
+        })
+      }
+    } catch (error) {
+      setInsertPdfError(error instanceof Error ? error.message.replace(/^Error invoking remote method '[^']*': (?:Error: )?/u, '') : 'Das PDF konnte nicht eingefügt werden.')
+      setInsertPdfProgress(null)
+    } finally {
+      setInsertPdfBusy(false)
+    }
+  }, [appendToPdfNote, closeInsertPdf, insertPdf, insertPdfAsImages, insertPdfAsPages, insertPdfBusy, toast, undoInsertedWorksheets])
 
   /** Opens the OneNote page picker; the dialog asks for the file, converts it and imports the chosen pages. */
   const importOneNote = useCallback(async (): Promise<null> => {
@@ -7492,8 +7818,11 @@ export default function App({ startupBootstrap }: AppProps) {
       toggleBookView()
     } },
     { id: 'worksheet', label: 'Bild oder PDF als Arbeitsblatt', detail: 'In die aktuelle oder eine neue Notiz importieren und ausfüllen', shortcut: 'Ctrl ⇧ I', group: 'Werkzeuge', keywords: 'pdf bild import arbeitsblatt ausfüllen', icon: <FileUp size={15} />, run: openWorksheetImport },
+    ...(isWeb ? [] : [{ id: 'insert-pdf', label: 'PDF in Notiz einfügen', detail: 'Seiten oder einen Seitenbereich eines PDFs in die offene Notiz einfügen', group: 'Werkzeuge', keywords: 'pdf einfügen seiten anhängen notiz ausdruck arbeitsblatt', icon: <FileUp size={15} />, run: () => void startInsertPdf() }]),
     { id: 'onenote-import', label: 'Microsoft OneNote importieren', detail: 'Seiten und Zielordner wählen, Handschrift als .famd-Ink übernehmen', group: 'Dateien', keywords: 'one onetoc2 onepkg onedrive migration', icon: <NotebookTabs size={15} />, run: () => { void importOneNote().catch((error) => toast(error instanceof Error ? error.message : 'OneNote-Import fehlgeschlagen.', 'error')) } },
-    { id: 'ai-assistant', label: 'AI-Assistent', detail: 'LM Studio, Ollama, OpenAI, Gemini, Anthropic, Grok oder OpenCode nutzen', shortcut: 'Ctrl ⇧ A', group: 'Werkzeuge', keywords: 'ki ai lm studio ollama openai gemini anthropic grok opencode rechtschreibung fakten', icon: <Bot size={15} />, run: openLmStudio },
+    { id: 'ai-assistant', label: 'AI-Aktionen', detail: 'Auswahl oder Notiz umschreiben, erklären, Lernkarten erstellen', shortcut: 'Ctrl ⇧ A', group: 'Werkzeuge', keywords: 'ki ai aktionen umschreiben erklären zusammenfassen übersetzen rechtschreibung lernkarten quiz', icon: <Bot size={15} />, run: () => openAiActions() },
+    { id: 'ai-provider', label: 'AI-Anbieter und Modell', detail: 'LM Studio, Ollama, OpenAI, Gemini, Anthropic, Grok oder OpenCode verbinden', group: 'Werkzeuge', keywords: 'ki ai anbieter modell lm studio ollama openai gemini anthropic grok opencode', icon: <Bot size={15} />, run: openLmStudio },
+    ...AI_ACTIONS.map((action) => ({ id: `ai-action-${action.id}`, label: `AI: ${uiText(action.title[0], action.title[1])}`, detail: uiText(action.hint[0], action.hint[1]), group: 'Werkzeuge', keywords: `ki ai ${action.title[1]} ${action.hint[1]}`, icon: <Bot size={15} />, run: () => openAiActions(action.id) })),
     { id: 'glyphenwerk', label: 'GlyphenWerk öffnen', detail: 'Handschrift trainieren, live testen, korrigieren und verwalten', shortcut: 'Ctrl ⇧ G', group: 'Werkzeuge', keywords: 'training erkennung symbole test datensatz', icon: <Database size={15} />, run: openGlyphenWerk },
     { id: 'overview', label: 'Vault-Übersicht', detail: 'Ordner und offene Notizen überblicken', group: 'Navigation', icon: <Network size={15} />, run: openOverview },
     { id: 'study', label: 'Lernzeit', detail: 'Zeit, Tippen und Handschrift je Fach, nur lokal', group: 'Ansicht', keywords: 'statistik lernen heatmap', icon: <BarChart3 size={15} />, run: () => { setStudyOpen(true); setOverviewOpen(false); setHomeworkOpen(false); setCalendarOpen(false); setGlyphenWerkOpen(false) } },
@@ -7564,7 +7893,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is
@@ -8054,7 +8383,7 @@ export default function App({ startupBootstrap }: AppProps) {
       if (mod && letterKey === 'p') { event.preventDefault(); setPaletteMode('commands'); setPaletteOpen(true) }
       if (mod && event.shiftKey && letterKey === 'f') { event.preventDefault(); setSearchOpen(true) }
       if (mod && event.shiftKey && !event.altKey && event.code === 'Digit8' && !isModalOpen()) { event.preventDefault(); toggleFormattingMarks() }
-      if (mod && event.shiftKey && letterKey === 'a') { event.preventDefault(); openLmStudio() }
+      if (mod && event.shiftKey && letterKey === 'a') { event.preventDefault(); openAiActions() }
       if (mod && event.shiftKey && letterKey === 'g') { event.preventDefault(); openGlyphenWerk() }
       if (mod && event.shiftKey && !event.altKey && letterKey === 'b') { event.preventDefault(); openWorkRequestsOrBugReport() }
       if (mod && event.shiftKey && letterKey === 'i') { event.preventDefault(); openWorksheetImport() }
@@ -8128,7 +8457,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openLmStudio, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -8139,8 +8468,21 @@ export default function App({ startupBootstrap }: AppProps) {
       void importImageBytes(file, at).catch((error) => toast(error instanceof Error ? error.message : failure, 'error'))
     }
     // A dialog or a plain text field gets its own paste; the picture import only serves the note itself.
+    const takePdf = (data: DataTransfer | null, event: Event, at?: { x: number; y: number }) => {
+      if (isWeb || !activePathRef.current) return false
+      const pdf = clipboardPdfFile(data)
+      if (!pdf) return false
+      event.preventDefault()
+      event.stopPropagation()
+      void pdf.arrayBuffer()
+        .then((buffer) => startInsertPdfRef.current?.({ name: pdf.name || 'PDF.pdf', bytes: new Uint8Array(buffer) }, at))
+        .catch(() => toast('Das PDF konnte nicht gelesen werden.', 'error'))
+      return true
+    }
     const onPaste = (event: ClipboardEvent) => {
       if (isModalOpen() || isPlainTextField(event.target)) return
+      // A copied PDF file: its pages go into the open note.
+      if (takePdf(event.clipboardData, event)) return
       const asked = Date.now() - pictureMenuPasteRef.current < 3000
       pictureMenuPasteRef.current = 0
       // A PDF page takes only pictures: say so instead of doing nothing.
@@ -8169,6 +8511,7 @@ export default function App({ startupBootstrap }: AppProps) {
         return
       }
       if (isModalOpen()) return
+      if (takePdf(event.dataTransfer, event, { x: event.clientX, y: event.clientY })) return
       if (event.dataTransfer?.files?.length && !clipboardImageFile(event.dataTransfer)) {
         // Not a picture: the drop must not navigate the window, and the tree is the place that imports files.
         event.preventDefault()
@@ -8184,7 +8527,7 @@ export default function App({ startupBootstrap }: AppProps) {
         if (inTree(event)) { event.preventDefault(); return }
         // Only pictures can land in the note: show the no-drop cursor for everything else.
         const items = [...(event.dataTransfer?.items ?? [])].filter((item) => item.kind === 'file')
-        if (items.length > 0 && !items.some((item) => item.type.startsWith('image/'))) {
+        if (items.length > 0 && !items.some((item) => item.type.startsWith('image/') || (item.type === 'application/pdf' && !isWeb && activePathRef.current))) {
           if (event.dataTransfer) event.dataTransfer.dropEffect = 'none'
           event.preventDefault()
           return
@@ -8201,7 +8544,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('drop', onDrop, true)
       window.removeEventListener('dragover', onDragOver)
     }
-  }, [importImageBytes, toast])
+  }, [importImageBytes, isWeb, toast])
 
   const theme = effectiveTheme(settings, systemDark, desktopTheme)
   const desktopVars = theme === 'hyprland' ? desktopTheme?.vars ?? null : null
@@ -8268,6 +8611,7 @@ export default function App({ startupBootstrap }: AppProps) {
   const sideToolbar = editorToolbarVisible && settings.toolbarPosition === 'side'
 
   return (
+    <ToolbarLayoutProvider value={toolbarLayoutValue}>
     <div className={`app-shell theme-${theme}${theme === 'hyprland' && desktopTheme && !desktopTheme.dark ? ' theme-hyprland-light' : ''} background-${settings.workspaceBackground} ${focusMode ? 'focus-mode' : ''} ${toolbarFullscreen ? 'toolbar-fullscreen' : ''} ${settings.compactMode ? 'compact' : ''} ${settings.reduceMotion ? 'no-motion' : ''} ${settings.glassEffects ? 'with-glass' : 'no-glass'}`} style={cssVars}>
       {snowLayerActive(theme) ? <SnowLayer reduceMotion={settings.reduceMotion} /> : null}
       {sanitizeCustomCss(settings.customCss) && <style>{sanitizeCustomCss(settings.customCss)}</style>}
@@ -8382,6 +8726,7 @@ export default function App({ startupBootstrap }: AppProps) {
             )}
             <div className="file-tree-wrap">
               <FileTree
+                onToolbarForFolder={toolbarProfiles.available ? (folder) => setToolbarDialog({ kind: 'folder', folder }) : undefined}
                 entries={visibleTree}
                 activePath={activePath}
                 splitPath={splitPath}
@@ -8461,6 +8806,20 @@ export default function App({ startupBootstrap }: AppProps) {
               className="tabs-scroll"
               role="group"
               aria-label="Offene Notizen"
+              onKeyDown={(event) => {
+                // Left / Right (and Home / End) move between the open notes' tabs; Enter opens the focused one.
+                if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+                const current = (event.target as HTMLElement).closest('.note-tab-main')
+                if (!current) return
+                const all = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.note-tab-main'))
+                const at = all.indexOf(current as HTMLButtonElement)
+                if (at < 0 || !all.length) return
+                const next = event.key === 'Home' ? 0 : event.key === 'End' ? all.length - 1 : (at + (event.key === 'ArrowRight' ? 1 : -1) + all.length) % all.length
+                event.preventDefault()
+                all[next].focus()
+                all[next].scrollIntoView({ block: 'nearest', inline: 'nearest' })
+              }}
               onDragOver={(event) => {
                 if (!event.dataTransfer.types.includes(NOTE_TAB_DRAG_TYPE)) return
                 event.preventDefault()
@@ -8525,12 +8884,13 @@ export default function App({ startupBootstrap }: AppProps) {
               canCopy={pdfPictureMenu.canCopy}
               onClose={closePdfPictureMenu}
               onCopy={() => { void (window.fanotes.editCommand?.('copy') ?? Promise.resolve(document.execCommand('copy'))) }}
-              onPaste={() => {
+              onPaste={pdfPictureMenu.kind === 'pdf' ? () => {
                 pictureMenuPasteRef.current = Date.now()
                 if (window.fanotes.editCommand) void window.fanotes.editCommand('paste').catch(() => toast('Mit Strg+V einfügen.', 'info'))
                 else toast('Mit Strg+V einfügen.', 'info')
-              }}
-              onPickFile={() => pictureInputRef.current?.click()}
+              } : undefined}
+              onPickFile={pdfPictureMenu.kind === 'pdf' ? () => pictureInputRef.current?.click() : undefined}
+              onInsertPdf={isWeb ? undefined : () => { void startInsertPdf(undefined, pdfPictureMenu.kind === 'note' ? pdfInsertPointRef.current ?? undefined : undefined) }}
             />
           )}
           {tabMenu && (() => {
@@ -8597,7 +8957,7 @@ export default function App({ startupBootstrap }: AppProps) {
                 if (selectedTextField) return <>{pdfSlot}<NoteTextFieldToolbar key="field-bar" field={selectedTextField} hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} onStyle={changeTextFieldStyle} onText={changeTextFieldText} onRemove={removePlacedTextField} onLatexError={(message) => toast(message, 'error')} /></>
                 if (slot === 'ink') return <>{pdfSlot}<div id={INK_TOOLBAR_SLOT_ID} className="ink-toolbar-slot" /></>
                 if (slot === 'pdf') return <>{pdfSlot}</>
-                return <>{pdfSlot}<FormattingToolbar hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} disabled={!activeTab || overviewOpen || homeworkOpen || calendarOpen || glyphenWerkOpen || activeEntryMutating || activeHeld} onFormat={formatMarkdown} onInsertLatex={insertSimpleLatex} onLatexError={(message) => toast(message, 'error')} trackActive showMarks={Boolean(settings.showFormattingMarks)} onToggleMarks={toggleFormattingMarks} /></>
+                return <>{pdfSlot}<FormattingToolbar customizable hideTypeable={Boolean(settings.hideMarkdownKeyButtons)} disabled={!activeTab || overviewOpen || homeworkOpen || calendarOpen || glyphenWerkOpen || activeEntryMutating || activeHeld} onFormat={formatMarkdown} onInsertLatex={insertSimpleLatex} onLatexError={(message) => toast(message, 'error')} trackActive showMarks={Boolean(settings.showFormattingMarks)} onToggleMarks={toggleFormattingMarks} /></>
               })()}
             </div>
             <div className="toolbar-group toolbar-end">
@@ -8608,14 +8968,27 @@ export default function App({ startupBootstrap }: AppProps) {
                   <button type="button" title="Nächste Tagesnotiz" aria-label="Nächste Tagesnotiz" onClick={() => void openAdjacentDaily(1)}><ArrowRight size={13} /></button>
                 </div>
               )}
-              {activeTab && !isPdfActive && !drawingOpen && (
+              {selectedNoteLinkId && (
+                <button
+                  type="button"
+                  className="toolbar-button note-link-remove"
+                  title="Verlinkung entfernen"
+                  aria-label="Verlinkung entfernen"
+                  onClick={() => void removeSelectedNoteLink()}
+                >
+                  <Trash2 size={14} /><span>Entfernen</span>
+                </button>
+              )}
+              {(() => {
+                const customNodes: Record<string, ReactNode> = {
+                  paper: activeTab && !isPdfActive && !drawingOpen && (
                 <PaperStylePicker
                   value={activePaper}
                   disabled={activeEntryMutating || activeHeld}
                   onChange={(style) => { if (activeTab) void applyNotePaper(activeTab.path, style) }}
                 />
-              )}
-              {activeTab && !isSystemNote(activeTagSource) && (
+              ),
+                  tags: activeTab && !isSystemNote(activeTagSource) && (
                 <div className="note-tags-menu" ref={tagMenuRef}>
                   <button type="button" className={`toolbar-button ${tagMenuOpen ? 'active' : ''}`} aria-expanded={tagMenuOpen} title="Schlagwörter" onClick={() => setTagMenuOpen((open) => !open)}><Tag aria-hidden="true" size={14} /><span className="sr-only">Schlagwörter</span>{activeTags.length > 0 && <span>{activeTags.length}</span>}</button>
                   {tagMenuOpen && (
@@ -8631,8 +9004,8 @@ export default function App({ startupBootstrap }: AppProps) {
                     </div>
                   )}
                 </div>
-              )}
-              {bookPolicy.controlVisible && (
+              ),
+                  book: bookPolicy.controlVisible && (
                 <div className="subject-book-control">
                   <button
                     type="button"
@@ -8661,8 +9034,8 @@ export default function App({ startupBootstrap }: AppProps) {
                     </div>
                   )}
                 </div>
-              )}
-              {backupPolicy.visible && (
+              ),
+                  backup: backupPolicy.visible && (
                 <div className="note-backup-control">
                   <button
                     type="button"
@@ -8707,8 +9080,9 @@ export default function App({ startupBootstrap }: AppProps) {
                     </div>
                   )}
                 </div>
-              )}
-              {activeTab && (
+              ),
+                  // The link style only matters while placing or editing a link, so it shows then and not all the time.
+                  linkStyles: activeTab && (noteLinkPlacing || selectedNoteLinkId) && (
                 <div className="note-link-styles" role="group" aria-label="Verlinkungsstil">
                   {NOTE_LINK_STYLES.map((style) => (
                     <button
@@ -8725,72 +9099,60 @@ export default function App({ startupBootstrap }: AppProps) {
                     </button>
                   ))}
                 </div>
-              )}
-              {selectedNoteLinkId && (
-                <button
-                  type="button"
-                  className="toolbar-button note-link-remove"
-                  title="Verlinkung entfernen"
-                  aria-label="Verlinkung entfernen"
-                  onClick={() => void removeSelectedNoteLink()}
-                >
-                  <Trash2 size={14} /><span>Entfernen</span>
-                </button>
-              )}
-              <button
-                type="button"
-                className={`toolbar-button ${noteLinkPlacing ? 'active' : ''}`}
-                title="Verlinkung setzen"
-                aria-label="Verlinkung setzen"
-                aria-pressed={noteLinkPlacing}
-                disabled={!activeTab}
-                onClick={startNoteLinkPlacement}
-              >
-                <Link2 size={14} /><span>Verlinkung</span>
-              </button>
-              <button
-                type="button"
-                className={`toolbar-button ${textFieldPlacing ? 'active' : ''}`}
-                title="Textfeld einfügen"
-                aria-label="Textfeld einfügen"
-                aria-pressed={textFieldPlacing}
-                disabled={!activeTab}
-                onClick={startTextFieldPlacement}
-              >
-                <Type size={14} /><span>Textfeld</span>
-              </button>
-              {isPdfActive
-                ? <button type="button" className="toolbar-button" title="Bild auf die PDF-Seite legen (oder Strg+V)" aria-label="Bild einfügen" onClick={() => pictureInputRef.current?.click()}><ImagePlus size={14} /><span>Bild</span></button>
-                : <button type="button" className="toolbar-button" title="Bild oder PDF als Arbeitsblatt importieren" aria-label="Arbeitsblatt importieren" onClick={openWorksheetImport}><FileUp size={14} /><span>Blatt</span></button>}
-              {hasConnectedAiProvider(settings) && (
-                <button type="button" className={`toolbar-button ai ${lmStudioOpen ? 'active' : ''}`} title="Mit einem AI-Anbieter bearbeiten" aria-label="AI-Assistent öffnen" onClick={openLmStudio}><Bot size={14} /><span>AI</span></button>
-              )}
-              {window.fanotes?.setFullscreen && (
-                <button type="button" className={`toolbar-button ${toolbarFullscreen ? 'active' : ''}`} title={toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument'} aria-label={toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild'} aria-pressed={toolbarFullscreen} onClick={() => setToolbarFullscreenMode(!toolbarFullscreen)}>
-                  {toolbarFullscreen ? <Minimize size={14} /> : <Maximize size={14} />}
-                </button>
-              )}
-              <div className="editor-more">
-                <button type="button" className={`toolbar-button menu-trigger ${editorMenuOpen ? 'active' : ''}`} title="Weitere Notizaktionen" aria-label="Weitere Notizaktionen" aria-haspopup="menu" aria-expanded={editorMenuOpen} onClick={(event) => { event.stopPropagation(); setEditorMenuOpen((open) => !open) }}><MoreHorizontal size={16} /></button>
-                {editorMenuOpen && <div ref={editorMenuRef} className="editor-more-menu" role="menu" aria-label="Weitere Notizaktionen" onKeyDown={onEditorMenuKeyDown} onPointerDown={(event) => event.stopPropagation()}>
-                  <span className="editor-menu-label">Ansicht</span>
-                  <button type="button" role="menuitemcheckbox" aria-checked={focusMode} onClick={() => { setEditorMenuOpen(false); toggleFocusMode() }}><span><Maximize2 size={15} /></span><span><strong>{focusMode ? 'Fokusmodus verlassen' : 'Fokusmodus'}</strong><small>Seitenleisten ausblenden</small></span><kbd>⌃⇧E</kbd></button>
-                  <button type="button" role="menuitemcheckbox" aria-checked={inspectorVisible} onClick={() => { setEditorMenuOpen(false); setInspectorVisible((value) => !value) }}><span>{inspectorVisible ? <PanelRightClose size={15} /> : <PanelRightOpen size={15} />}</span><span><strong>{inspectorVisible ? 'Gliederung ausblenden' : 'Gliederung anzeigen'}</strong><small>Überschriften und Dokumentinfo</small></span><i className={inspectorVisible ? 'is-on' : ''} /></button>
-                  <span className="editor-menu-separator" role="separator" />
-                  <span className="editor-menu-label">Schreiben</span>
-                  <button type="button" role="menuitem" disabled={!activeTab || isPdfActive} onClick={() => { setEditorMenuOpen(false); insertStamp(false) }}><span><CalendarDays size={15} /></span><span><strong>Datum einfügen</strong><small>Setzt das Datumsformat an der Schreibmarke ein</small></span><kbd>⌃⇧D</kbd></button>
-                  <button type="button" role="menuitem" disabled={!activeTab || isPdfActive} onClick={() => { setEditorMenuOpen(false); insertStamp(true) }}><span><Clock size={15} /></span><span><strong>Datum und Uhrzeit einfügen</strong><small>Datum plus Stunde und Minute</small></span></button>
-                  <button type="button" role="menuitem" disabled={!activeTab || isPdfActive} onClick={() => { setEditorMenuOpen(false); toggleTask() }}><span><ListChecks size={15} /></span><span><strong>Aufgabe umschalten</strong><small>Erledigt oder offen</small></span><kbd>⌃↵</kbd></button>
-                  <span className="editor-menu-separator" role="separator" />
-                  <span className="editor-menu-label">Datei</span>
-                  <button type="button" role="menuitem" disabled={!activePath || isPdfActive} onClick={() => { setEditorMenuOpen(false); if (activePath) void duplicateNote(activePath) }}><span><Files size={15} /></span><span><strong>Notiz duplizieren</strong><small>Text, Handschrift, Verlinkungen und Textfelder als neue Notiz</small></span><kbd>⌥⇧D</kbd></button>
-                  <button type="button" role="menuitem" disabled={!activePath} onClick={() => { setEditorMenuOpen(false); if (activePath) copyWikiLink(activePath) }}><span><Link2 size={15} /></span><span><strong>Wiki-Link kopieren</strong><small>[[Titel]] in die Zwischenablage</small></span></button>
-                  <EditorExportControls disabled={!activeTab} onExport={() => { setEditorMenuOpen(false); openExportDialog() }} />
-                  <button type="button" role="menuitem" disabled={!activePath} onClick={() => { setEditorMenuOpen(false); void openHistory() }}><span><History size={15} /></span><span><strong>Versionsverlauf</strong><small>Frühere Stände wiederherstellen</small></span></button>
-                  <button type="button" role="menuitem" onClick={() => { setEditorMenuOpen(false); toggleSplit() }}><span><Columns2 size={15} /></span><span><strong>{splitPath ? 'Teilung schließen' : 'Geteilte Ansicht'}</strong><small>Zwei Notizen nebeneinander oder untereinander</small></span></button>
-                  <button type="button" role="menuitem" disabled={!activePath} onClick={() => { setEditorMenuOpen(false); if (activePath) void window.fanotes.revealInFolder(activePath) }}><span>{isWeb ? <Download size={15} /> : <FolderOpen size={15} />}</span><span><strong>{isWeb ? (isPdfActive ? 'PDF herunterladen' : 'Markdown herunterladen') : 'Im Dateimanager zeigen'}</strong><small>{isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der Notiz öffnen'}</small></span></button>
-                </div>}
-              </div>
+              ),
+                }
+                const closeMenu = () => setEditorMenuOpen(false)
+                const actions: Record<string, ToolbarAction | null> = {
+                  linkPlace: { icon: Link2, title: 'Verlinkung setzen', short: 'Verlinkung', hint: 'Einen Bereich mit einer anderen Notiz verbinden', pressed: noteLinkPlacing, disabled: !activeTab, onClick: startNoteLinkPlacement },
+                  textField: { icon: Type, title: 'Textfeld einfügen', short: 'Textfeld', hint: 'Ein Textfeld auf die Seite setzen', pressed: textFieldPlacing, disabled: !activeTab, onClick: startTextFieldPlacement },
+                  importSheet: isPdfActive ? null : { icon: FileUp, title: 'Bild oder PDF als Arbeitsblatt importieren', aria: 'Arbeitsblatt importieren', short: 'Blatt', hint: 'Bild oder PDF als Arbeitsblatt', onClick: openWorksheetImport },
+                  ai: hasConnectedAiProvider(settings) ? { icon: Bot, title: 'AI-Aktionen für Auswahl oder Notiz (Strg+Umschalt+A)', aria: 'AI-Aktionen öffnen', short: 'AI', className: 'ai', hint: 'AI-Aktionen', pressed: lmStudioOpen, onClick: () => openAiActions() } : null,
+                  fullscreen: window.fanotes?.setFullscreen ? { icon: toolbarFullscreen ? Minimize : Maximize, title: toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument', aria: toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild', hint: 'Nur Werkzeugleiste und Dokument', pressed: toolbarFullscreen, onClick: () => setToolbarFullscreenMode(!toolbarFullscreen) } : null,
+                  focusMode: { icon: Maximize2, title: focusMode ? 'Fokusmodus verlassen' : 'Fokusmodus', hint: 'Seitenleisten ausblenden', kbd: '⌃⇧E', checked: focusMode, onClick: toggleFocusMode },
+                  outline: { icon: inspectorVisible ? PanelRightClose : PanelRightOpen, title: inspectorVisible ? 'Gliederung ausblenden' : 'Gliederung anzeigen', hint: 'Überschriften und Dokumentinfo', checked: inspectorVisible, switchOn: inspectorVisible, onClick: () => setInspectorVisible((value) => !value) },
+                  insertDate: { icon: CalendarDays, title: 'Datum einfügen', hint: 'Setzt das Datumsformat an der Schreibmarke ein', kbd: '⌃⇧D', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(false) },
+                  insertDateTime: { icon: Clock, title: 'Datum und Uhrzeit einfügen', hint: 'Datum plus Stunde und Minute', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(true) },
+                  insertPdf: isWeb ? null : { icon: FileUp, title: 'PDF einfügen', hint: isPdfActive ? 'Seiten eines PDFs hinter die letzte Seite anhängen' : 'Seiten eines PDFs an der Schreibmarke einfügen', disabled: !activeTab, onClick: () => { void startInsertPdf() } },
+                  toggleTask: { icon: ListChecks, title: 'Aufgabe umschalten', hint: 'Erledigt oder offen', kbd: '⌃↵', disabled: !activeTab || isPdfActive, onClick: toggleTask },
+                  duplicate: { icon: Files, title: 'Notiz duplizieren', hint: 'Text, Handschrift, Verlinkungen und Textfelder als neue Notiz', kbd: '⌥⇧D', disabled: !activePath || isPdfActive, onClick: () => { if (activePath) void duplicateNote(activePath) } },
+                  wikiLink: { icon: Link2, title: 'Wiki-Link kopieren', hint: '[[Titel]] in die Zwischenablage', disabled: !activePath, onClick: () => { if (activePath) copyWikiLink(activePath) } },
+                  export: { icon: Download, title: 'Exportieren', menuRow: <EditorExportControls disabled={!activeTab} onExport={() => { setEditorMenuOpen(false); openExportDialog() }} />, onClick: openExportDialog },
+                  history: { icon: History, title: 'Versionsverlauf', hint: 'Frühere Stände wiederherstellen', disabled: !activePath, onClick: () => { void openHistory() } },
+                  split: { icon: Columns2, title: splitPath ? 'Teilung schließen' : 'Geteilte Ansicht', hint: 'Zwei Notizen nebeneinander oder untereinander', onClick: toggleSplit },
+                  reveal: { icon: isWeb ? Download : FolderOpen, title: isWeb ? (isPdfActive ? 'PDF herunterladen' : 'Markdown herunterladen') : 'Im Dateimanager zeigen', hint: isWeb ? 'Aktuelle Notiz exportieren' : 'Speicherort der Notiz öffnen', disabled: !activePath, onClick: () => { if (activePath) void window.fanotes.revealInFolder(activePath) } },
+                }
+                const menuGroups: Array<{ section: string; ids: string[] }> = []
+                for (const id of mainLayout.more) {
+                  if (!actions[id]) continue
+                  const section = MAIN_SECTION[id] ?? 'tools'
+                  const last = menuGroups[menuGroups.length - 1]
+                  if (last && last.section === section) last.ids.push(id)
+                  else menuGroups.push({ section, ids: [id] })
+                }
+                return <>
+                  {mainLayout.bar.map((id) => {
+                    if (customNodes[id]) return <Fragment key={id}>{customNodes[id]}</Fragment>
+                    const action = actions[id]
+                    return action && !action.menuRow ? <ToolbarActionButton key={id} action={action} /> : null
+                  })}
+                  <div className="editor-more">
+                    <button type="button" className={`toolbar-button menu-trigger ${editorMenuOpen ? 'active' : ''}`} title="Weitere Notizaktionen" aria-label="Weitere Notizaktionen" aria-haspopup="menu" aria-expanded={editorMenuOpen} onClick={(event) => { event.stopPropagation(); setEditorMenuOpen((open) => !open) }}><MoreHorizontal size={16} /></button>
+                    {editorMenuOpen && <div ref={editorMenuRef} className="editor-more-menu" role="menu" aria-label="Weitere Notizaktionen" onKeyDown={onEditorMenuKeyDown} onPointerDown={(event) => event.stopPropagation()}>
+                      {menuGroups.map((group, index) => (
+                        <Fragment key={`${group.section}-${index}`}>
+                          {index > 0 ? <span className="editor-menu-separator" role="separator" /> : null}
+                          <span className="editor-menu-label">{MAIN_SECTION_LABEL[group.section] ?? 'Werkzeuge'}</span>
+                          {group.ids.map((id) => <ToolbarActionRow key={id} action={actions[id]!} onDone={closeMenu} />)}
+                        </Fragment>
+                      ))}
+                      {toolbarProfilesAvailable() && <>
+                        {menuGroups.length > 0 ? <span className="editor-menu-separator" role="separator" /> : null}
+                        <button type="button" role="menuitem" onClick={() => { setEditorMenuOpen(false); setToolbarDialog({ kind: 'customize' }) }}><span><SlidersHorizontal size={15} /></span><span><strong>Werkzeugleiste anpassen …</strong><small>Symbole ein- und ausblenden, ordnen, Profile pro Ordner</small></span></button>
+                      </>}
+                    </div>}
+                  </div>
+                </>
+              })()}
             </div>
           </div>}
           <div className={`editor-stage ${bookPolicy.paneVisible && bookPolicy.placement && bookPolicy.placement !== 'popout' ? `has-subject-book is-${bookPolicy.placement}` : ''}`}>
@@ -9247,7 +9609,7 @@ export default function App({ startupBootstrap }: AppProps) {
         </Suspense>
       )}
       {oneNoteDialogOpen && <Suspense fallback={null}><SafeBoundary name="OneNote-Import" fallbackTitle="Der OneNote-Import ist abgestürzt"><OneNoteImportDialog folders={oneNoteFolders} onClose={() => setOneNoteDialogOpen(false)} onImported={finishOneNoteImport} /></SafeBoundary></Suspense>}
-      {settingsOpen && <Suspense fallback={null}><SafeBoundary name="Einstellungen" fallbackTitle="Die Einstellungen sind abgestürzt"><SettingsModal syncEngine={syncApi ? syncEngine : undefined} syncState={syncState} initialSection={settingsSection} initialTarget={settingsTarget} platform={window.fanotes.platform} settings={settings} vaultPath={bootstrap.vaultPath} updateState={updateState} onChange={applySettings} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsTarget(undefined) }} onSelectVault={() => void selectVault()} onOpenGlyphenWerk={() => { setSettingsOpen(false); openGlyphenWerk() }} onOpenAddonStore={() => { setSettingsOpen(false); openAddonStore() }} addonSummary={{ installed: addonState.installed.length, running: addonState.installed.filter((record) => addonState.statuses[record.id]?.state === 'running').length }} onImportTraining={importTrainingFromSettings} onImportOneNote={importOneNote} onCheckUpdate={checkForUpdates} onDownloadUpdate={downloadUpdate} onInstallUpdate={installUpdate} onInstallUpdateOnQuit={installUpdateOnQuit} onResetSettings={resetSettings} onResetAppData={resetAppData} onOpenWhatsNew={whatsNew.openManually} onOpenBugReport={() => { setSettingsOpen(false); setBugReportOpen(true) }} onConvertNotes={convertAllNotesToCurrentStandard} onConvertFamd={convertAllFamdNotes} remoteSupportSession={remoteSupportSession} onRemoteSupportStart={startRemoteSupport} onRemoteSupportStop={stopRemoteSupport} /></SafeBoundary></Suspense>}
+      {settingsOpen && <Suspense fallback={null}><SafeBoundary name="Einstellungen" fallbackTitle="Die Einstellungen sind abgestürzt"><SettingsModal syncEngine={syncApi ? syncEngine : undefined} syncState={syncState} initialSection={settingsSection} initialTarget={settingsTarget} platform={window.fanotes.platform} settings={settings} vaultPath={bootstrap.vaultPath} updateState={updateState} onChange={applySettings} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsTarget(undefined) }} onSelectVault={() => void selectVault()} onOpenGlyphenWerk={() => { setSettingsOpen(false); openGlyphenWerk() }} onOpenAddonStore={() => { setSettingsOpen(false); openAddonStore() }} onCustomizeToolbar={toolbarProfiles.available ? () => { setSettingsOpen(false); setToolbarDialog({ kind: 'customize' }) } : undefined} addonSummary={{ installed: addonState.installed.length, running: addonState.installed.filter((record) => addonState.statuses[record.id]?.state === 'running').length }} onImportTraining={importTrainingFromSettings} onImportOneNote={importOneNote} onCheckUpdate={checkForUpdates} onDownloadUpdate={downloadUpdate} onInstallUpdate={installUpdate} onInstallUpdateOnQuit={installUpdateOnQuit} onResetSettings={resetSettings} onResetAppData={resetAppData} onOpenWhatsNew={whatsNew.openManually} onOpenBugReport={() => { setSettingsOpen(false); setBugReportOpen(true) }} onConvertNotes={convertAllNotesToCurrentStandard} onConvertFamd={convertAllFamdNotes} remoteSupportSession={remoteSupportSession} onRemoteSupportStart={startRemoteSupport} onRemoteSupportStop={stopRemoteSupport} /></SafeBoundary></Suspense>}
       {addonStoreOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Store" fallbackTitle="Der Add-on-Store ist abgestürzt"><AddonStoreModal open onClose={() => setAddonStoreOpen(false)} runtime={addonRuntime} runtimeState={addonState} source={addonSource} fetchText={addonFetchText} onOpenExternal={(url) => { void window.fanotes.openExternal(url).catch(() => toast('Der Link konnte nicht geöffnet werden.', 'error')) }} toast={toast} sourceText={settings.addonSource} onChangeSource={(value) => { addonIndexCache.reset(); applySettings({ ...settingsRef.current, addonSource: value }) }} autoUpdate={settings.addonsAutoUpdate} onChangeAutoUpdate={(value) => applySettings({ ...settingsRef.current, addonsAutoUpdate: value })} /></SafeBoundary></Suspense>}
       {addonPrompt && <Suspense fallback={null}><SafeBoundary name="Add-on-Eingabe" fallbackTitle="Der Add-on-Dialog ist abgestürzt"><AddonPromptDialog request={addonPrompt} /></SafeBoundary></Suspense>}
       {shareJoin && (
@@ -9322,14 +9684,30 @@ export default function App({ startupBootstrap }: AppProps) {
       />
       {workRequestsOpen && <Suspense fallback={null}><SafeBoundary name="Fehler & Wünsche"><WorkRequestsPanel client={workRequestsClient} version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setWorkRequestsOpen(false)} onSent={() => toast('Anfrage wurde gesendet.', 'success')} /></SafeBoundary></Suspense>}
       {bugReportOpen && <Suspense fallback={null}><SafeBoundary name="Fehlerbericht"><BugReportModal version={updateState.currentVersion} platform={window.fanotes.platform} onClose={() => setBugReportOpen(false)} onSent={() => toast('Fehlerbericht wurde an fanotes.fasrv.ch gesendet.', 'success')} /></SafeBoundary></Suspense>}
-      {aiAskConnected && <AiSelectionAsk settings={settings} title={activeTab?.title ?? ''} getEditorSelectionText={() => editorRef.current?.getSelection()?.text ?? null} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} />}
-      {lmStudioOpen && <Suspense fallback={null}><AiPanel settings={settings} note={lmStudioNote} vaultNotes={vaultNoteReferences} pdfPath={isPdfActive && activeTab ? activeTab.path : null} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onApply={applyLmStudioResult} onApplyMarks={(found) => {
-        if (!activeTab || !isPdfActive) return
-        if (activeEntryMutating) { toast('Diese Notiz ist während der Dateiaktion schreibgeschützt.', 'error'); return }
-        const current = pendingWrites.current.get(activeTab.path) ?? activeTab.content
-        updateContentFor(activeTab.path, highlightPdfImportantMarks(current, found))
-        toast('Wichtige Stellen wurden mit dem Textmarker markiert.', 'success')
-      }} onClose={() => setLmStudioOpen(false)} /></Suspense>}
+      {aiActionsAvailable && <AiActions settings={settings} connected={aiAskConnected} title={activeTab?.title ?? ''} notePath={activeTab?.path ?? null} isPdf={isPdfActive} pdfPath={isPdfActive && activeTab ? activeTab.path : null} readOnly={activeEntryMutating}
+        request={aiActionsRequest} getDocumentContext={aiAskDocumentContext} getEditor={() => commandEditor()} transformNote={transformActiveNote}
+        getVaultNotes={() => [...filePaths(tree)].filter((path) => path !== activePath && /\.md$/iu.test(path)).map((path) => ({ title: stripExtension(fileName(path)), relativePath: path }))}
+        onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onOpenProvider={openLmStudio}
+        onApplyPdfMarks={(found) => {
+          if (!activeTab || !isPdfActive) return
+          if (activeEntryMutating) { toast('Diese Notiz ist während der Dateiaktion schreibgeschützt.', 'error'); return }
+          const current = pendingWrites.current.get(activeTab.path) ?? activeTab.content
+          updateContentFor(activeTab.path, highlightPdfImportantMarks(current, found))
+          toast('Wichtige Stellen wurden mit dem Textmarker markiert.', 'success')
+        }} toast={toast} />}
+      {lmStudioOpen && <Suspense fallback={null}><AiPanel settings={settings} onSettingsChange={(changes) => applySettings({ ...settingsRef.current, ...changes })} onClose={() => setLmStudioOpen(false)} /></Suspense>}
+      {insertPdf && <Suspense fallback={null}>
+        <InsertPdfDialog
+          name={insertPdf.name}
+          pageCount={insertPdf.pageCount}
+          target={insertPdf.target}
+          busy={insertPdfBusy}
+          progress={insertPdfProgress}
+          error={insertPdfError}
+          onConfirm={(choice) => void confirmInsertPdf(choice)}
+          onCancel={closeInsertPdf}
+        />
+      </Suspense>}
       {worksheetImportOpen && <div className="modal-backdrop worksheet-import-backdrop" role="presentation" onPointerDown={(event) => { if (event.target === event.currentTarget) setWorksheetImportOpen(false) }}>
         <section ref={worksheetDialogRef} className="worksheet-import-dialog" role="dialog" aria-modal="true" aria-labelledby="worksheet-import-title">
           <header><div><span><FileUp size={19} /></span><div><small>Bild oder PDF</small><h2 id="worksheet-import-title">Arbeitsblatt importieren</h2></div></div><button type="button" aria-label="Schließen" onClick={() => setWorksheetImportOpen(false)}><X size={17} /></button></header>
@@ -9357,6 +9735,30 @@ export default function App({ startupBootstrap }: AppProps) {
       )}
       {!isWeb && isPdfActive && activeTab && window.fanotes.readOfficeSource && <OfficeSourceNotice path={activeTab.path} onReconvert={(source) => void reconvertOffice(source)} />}
       <div className="toast-stack" aria-live="polite" aria-relevant="additions">{toasts.map((item) => <div className={`toast ${item.kind}`} role={item.kind === 'error' ? 'alert' : 'status'} key={item.id}>{item.kind === 'success' ? <CheckCircle2 size={16} /> : item.kind === 'error' ? <CircleAlert size={16} /> : <Info size={16} />}<span>{item.message}</span>{item.action && <button type="button" className="toast-action" onClick={() => { const run = item.action?.run; dismissToast(item.id); run?.() }}>{item.action.label}</button>}<button type="button" aria-label="Meldung schließen" onClick={() => dismissToast(item.id)}><X size={13} /></button></div>)}</div>
+      {toolbarDialog?.kind === 'customize' && (
+        <Suspense fallback={null}>
+          <ToolbarCustomizeDialog
+            doc={toolbarProfiles.doc}
+            active={toolbarProfiles.active}
+            activePath={activePath ?? null}
+            onChange={toolbarProfiles.update}
+            onClose={() => setToolbarDialog(null)}
+          />
+        </Suspense>
+      )}
+      {toolbarDialog?.kind === 'folder' && (
+        <Suspense fallback={null}>
+          <ToolbarFolderDialog
+            folder={toolbarDialog.folder}
+            doc={toolbarProfiles.doc}
+            active={toolbarProfiles.active}
+            onChange={toolbarProfiles.update}
+            onClose={() => setToolbarDialog(null)}
+            onCustomize={() => setToolbarDialog({ kind: 'customize' })}
+          />
+        </Suspense>
+      )}
     </div>
+    </ToolbarLayoutProvider>
   )
 }

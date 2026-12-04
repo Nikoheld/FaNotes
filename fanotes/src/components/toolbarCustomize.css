@@ -1,0 +1,47 @@
+/* "Werkzeugleiste anpassen": quiet rows on the panel, the accent only marks where an item sits and where a drag lands. */
+.toolbar-dialog.dialog-frame--lg { width: min(680px, 100%); max-width: 680px; }
+.toolbar-dialog .dialog-frame__body { gap: 10px; }
+.tbd-tabs { display: flex; gap: 2px; padding: 0 2px 8px; margin: 0 -2px; overflow-x: auto; border-bottom: 1px solid var(--border); }
+.tbd-tabs button { flex: none; padding: 6px 11px; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--text-muted); font: inherit; font-size: 12.5px; cursor: pointer; white-space: nowrap; }
+.tbd-tabs button:hover { color: var(--text); background: var(--panel-hover, color-mix(in srgb, var(--accent) 8%, transparent)); }
+.tbd-tabs button.is-active { color: var(--text); background: color-mix(in srgb, var(--accent) 16%, transparent); border-color: color-mix(in srgb, var(--accent) 34%, transparent); }
+.tbd-tabs button:focus-visible, .tbd-row button:focus-visible, .tbd-choices input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tbd-profile { display: grid; gap: 6px; }
+.tbd-profile-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tbd-profile-row label { color: var(--text-muted); font-size: 12.5px; }
+.tbd-profile-row select, .tbd-new input { min-width: 0; padding: 6px 9px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; }
+.tbd-profile-row select { flex: 1 1 140px; max-width: 260px; }
+.tbd-new { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px; border: 1px dashed var(--border-strong); border-radius: 10px; }
+.tbd-new label { color: var(--text-muted); font-size: 12.5px; }
+.tbd-new input { flex: 1 1 160px; }
+.tbd-note, .tbd-hint { margin: 0; color: var(--text-muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.tbd-body { display: grid; gap: 12px; }
+.tbd-group { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: 12px; background: color-mix(in srgb, var(--panel) 70%, transparent); transition: border-color .12s, background .12s; }
+.tbd-group.is-target { border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.tbd-group h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 2px; padding: 0 4px; color: var(--text-soft, var(--text)); font-size: 12.5px; font-weight: 650; }
+.tbd-group h3 small { margin-left: auto; color: var(--text-muted); font-weight: 500; }
+.tbd-group ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 1px; }
+.tbd-empty { margin: 0; padding: 8px 6px; border-radius: 8px; color: var(--text-muted); font-size: 12px; }
+.tbd-empty.is-drop { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.tbd-row { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 2px 4px 2px 2px; border-radius: 8px; border-top: 2px solid transparent; }
+.tbd-row:hover { background: var(--panel-hover, color-mix(in srgb, var(--accent) 8%, transparent)); }
+.tbd-row.is-dragging { opacity: .45; }
+.tbd-row.is-drop { border-top-color: var(--accent); }
+.tbd-grip { display: grid; place-items: center; width: 18px; color: var(--text-muted); cursor: grab; }
+.tbd-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--text); }
+.tbd-ctls { display: flex; align-items: center; gap: 2px; }
+.tbd-icon, .tbd-where button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--text-muted); cursor: pointer; }
+.tbd-icon:hover:not(:disabled), .tbd-where button:hover:not(:disabled) { color: var(--text); background: var(--panel-hover, color-mix(in srgb, var(--accent) 10%, transparent)); }
+.tbd-icon:disabled, .tbd-where button:disabled { opacity: .3; cursor: default; }
+.tbd-where { display: flex; margin-left: 6px; padding: 2px; gap: 1px; border: 1px solid var(--border); border-radius: 9px; }
+.tbd-where button[aria-checked="true"] { color: var(--accent-readable, var(--text)); background: color-mix(in srgb, var(--accent) 20%, transparent); border-color: color-mix(in srgb, var(--accent) 36%, transparent); }
+.tbd-choices { display: grid; gap: 2px; }
+.tbd-choices label { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border: 1px solid transparent; border-radius: 10px; cursor: pointer; }
+.tbd-choices label:hover { background: var(--panel-hover, color-mix(in srgb, var(--accent) 8%, transparent)); }
+.tbd-choices label.is-selected { border-color: color-mix(in srgb, var(--accent) 38%, transparent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.tbd-choices span { display: grid; gap: 1px; min-width: 0; }
+.tbd-choices strong { font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.tbd-choices small { color: var(--text-muted); font-size: 12px; }
+.tbd-create { align-self: flex-start; }
+@media (max-width: 520px) { .tbd-where { margin-left: 0; } .tbd-icon { display: none; } }
+@media (prefers-reduced-motion: reduce) { .tbd-group { transition: none; } }

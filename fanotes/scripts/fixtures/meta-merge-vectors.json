@@ -476,6 +476,76 @@
       },
       "expected": "{\n  \"list\": [\n    \"c\"\n  ]\n}\n",
       "canonicalLocal": "{\"list\":[\"a\",\"a\",\"b\"]}"
+    },
+    {
+      "name": "toolbar: each device hides another item, one shows an item again",
+      "base": "{\n  \"version\": 1,\n  \"default\": {\n    \"updatedAt\": \"2026-12-01T10:00:00.000Z\",\n    \"surfaces\": {\n      \"format\": {\n        \"hidden\": [\n          \"strike\",\n          \"quote\"\n        ],\n        \"order\": [\n          \"heading\",\n          \"bold\"\n        ]\n      }\n    }\n  }\n}\n",
+      "local": "{\n  \"version\": 1,\n  \"default\": {\n    \"updatedAt\": \"2026-12-02T10:00:00.000Z\",\n    \"surfaces\": {\n      \"format\": {\n        \"hidden\": [\n          \"strike\",\n          \"underline\"\n        ],\n        \"order\": [\n          \"heading\",\n          \"bold\"\n        ]\n      }\n    }\n  }\n}\n",
+      "remote": "{\n  \"version\": 1,\n  \"default\": {\n    \"updatedAt\": \"2026-12-03T10:00:00.000Z\",\n    \"surfaces\": {\n      \"format\": {\n        \"hidden\": [\n          \"quote\",\n          \"link\"\n        ],\n        \"order\": [\n          \"heading\",\n          \"bold\"\n        ]\n      }\n    }\n  }\n}\n",
+      "tie": {
+        "localMtimeMs": 2000,
+        "remoteMtimeMs": 1000,
+        "localDevice": "a",
+        "remoteDevice": "b"
+      },
+      "expected": "{\n  \"version\": 1,\n  \"default\": {\n    \"updatedAt\": \"2026-12-03T10:00:00.000Z\",\n    \"surfaces\": {\n      \"format\": {\n        \"hidden\": [\n          \"underline\",\n          \"link\"\n        ],\n        \"order\": [\n          \"heading\",\n          \"bold\"\n        ]\n      }\n    }\n  }\n}\n",
+      "canonicalLocal": "{\"default\":{\"surfaces\":{\"format\":{\"hidden\":[\"strike\",\"underline\"],\"order\":[\"heading\",\"bold\"]}},\"updatedAt\":\"2026-12-02T10:00:00.000Z\"},\"version\":1}"
+    },
+    {
+      "name": "toolbar: folders assigned on both devices, one folder renamed, one assignment removed",
+      "base": "{\n  \"version\": 1,\n  \"folders\": {\n    \"Mathe\": {\n      \"profile\": \"p1\",\n      \"updatedAt\": \"2026-12-01T10:00:00.000Z\"\n    },\n    \"Alt\": {\n      \"profile\": \"p1\",\n      \"updatedAt\": \"2026-12-01T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "local": "{\n  \"version\": 1,\n  \"folders\": {\n    \"Mathe\": {\n      \"profile\": \"p1\",\n      \"updatedAt\": \"2026-12-01T10:00:00.000Z\"\n    },\n    \"Sprachen\": {\n      \"profile\": \"p2\",\n      \"updatedAt\": \"2026-12-02T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "remote": "{\n  \"version\": 1,\n  \"folders\": {\n    \"Algebra\": {\n      \"profile\": \"p1\",\n      \"updatedAt\": \"2026-12-01T10:00:00.000Z\"\n    },\n    \"Alt\": {\n      \"profile\": \"p1\",\n      \"updatedAt\": \"2026-12-01T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "tie": {
+        "localMtimeMs": 1000,
+        "remoteMtimeMs": 2000,
+        "localDevice": "a",
+        "remoteDevice": "b"
+      },
+      "expected": "{\n  \"version\": 1,\n  \"folders\": {\n    \"Sprachen\": {\n      \"profile\": \"p2\",\n      \"updatedAt\": \"2026-12-02T10:00:00.000Z\"\n    },\n    \"Algebra\": {\n      \"profile\": \"p1\",\n      \"updatedAt\": \"2026-12-01T10:00:00.000Z\"\n    }\n  }\n}\n",
+      "canonicalLocal": "{\"folders\":{\"Mathe\":{\"profile\":\"p1\",\"updatedAt\":\"2026-12-01T10:00:00.000Z\"},\"Sprachen\":{\"profile\":\"p2\",\"updatedAt\":\"2026-12-02T10:00:00.000Z\"}},\"version\":1}"
+    },
+    {
+      "name": "toolbar: a profile renamed on one device, its layout edited on the other",
+      "base": "{\n  \"version\": 1,\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"Mathe\",\n      \"updatedAt\": \"2026-12-01T10:00:00.000Z\",\n      \"surfaces\": {\n        \"ink\": {\n          \"more\": [\n            \"write\"\n          ]\n        }\n      }\n    }\n  }\n}\n",
+      "local": "{\n  \"version\": 1,\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"Mathematik\",\n      \"updatedAt\": \"2026-12-02T10:00:00.000Z\",\n      \"surfaces\": {\n        \"ink\": {\n          \"more\": [\n            \"write\"\n          ]\n        }\n      }\n    }\n  }\n}\n",
+      "remote": "{\n  \"version\": 1,\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"Mathe\",\n      \"updatedAt\": \"2026-12-03T10:00:00.000Z\",\n      \"surfaces\": {\n        \"ink\": {\n          \"more\": [\n            \"write\",\n            \"ruler\"\n          ]\n        }\n      }\n    }\n  }\n}\n",
+      "tie": {
+        "localMtimeMs": 1000,
+        "remoteMtimeMs": 2000,
+        "localDevice": "a",
+        "remoteDevice": "b"
+      },
+      "expected": "{\n  \"version\": 1,\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"Mathematik\",\n      \"updatedAt\": \"2026-12-03T10:00:00.000Z\",\n      \"surfaces\": {\n        \"ink\": {\n          \"more\": [\n            \"write\",\n            \"ruler\"\n          ]\n        }\n      }\n    }\n  }\n}\n",
+      "canonicalLocal": "{\"profiles\":{\"p1\":{\"name\":\"Mathematik\",\"surfaces\":{\"ink\":{\"more\":[\"write\"]}},\"updatedAt\":\"2026-12-02T10:00:00.000Z\"}},\"version\":1}"
+    },
+    {
+      "name": "toolbar: two new profiles, ids and surfaces of a newer version are kept",
+      "base": "{\n  \"version\": 1,\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"A\",\n      \"surfaces\": {\n        \"format\": {\n          \"hidden\": [\n            \"future-item\"\n          ]\n        }\n      }\n    }\n  }\n}\n",
+      "local": "{\n  \"version\": 1,\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"A\",\n      \"surfaces\": {\n        \"format\": {\n          \"hidden\": [\n            \"future-item\",\n            \"bold\"\n          ]\n        }\n      }\n    },\n    \"pa\": {\n      \"name\": \"Mathe\"\n    }\n  }\n}\n",
+      "remote": "{\n  \"version\": 1,\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"A\",\n      \"surfaces\": {\n        \"format\": {\n          \"hidden\": [\n            \"future-item\"\n          ]\n        },\n        \"future\": {\n          \"order\": [\n            \"x\",\n            \"y\"\n          ]\n        }\n      }\n    },\n    \"pb\": {\n      \"name\": \"Sprachen\"\n    }\n  }\n}\n",
+      "tie": {
+        "localMtimeMs": 2000,
+        "remoteMtimeMs": 1000,
+        "localDevice": "a",
+        "remoteDevice": "b"
+      },
+      "expected": "{\n  \"version\": 1,\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"A\",\n      \"surfaces\": {\n        \"format\": {\n          \"hidden\": [\n            \"future-item\",\n            \"bold\"\n          ]\n        },\n        \"future\": {\n          \"order\": [\n            \"x\",\n            \"y\"\n          ]\n        }\n      }\n    },\n    \"pa\": {\n      \"name\": \"Mathe\"\n    },\n    \"pb\": {\n      \"name\": \"Sprachen\"\n    }\n  }\n}\n",
+      "canonicalLocal": "{\"profiles\":{\"p1\":{\"name\":\"A\",\"surfaces\":{\"format\":{\"hidden\":[\"future-item\",\"bold\"]}}},\"pa\":{\"name\":\"Mathe\"}},\"version\":1}"
+    },
+    {
+      "name": "toolbar: no base (first sync of the second desktop): union of profiles and folders",
+      "base": null,
+      "local": "{\n  \"version\": 1,\n  \"default\": {\n    \"surfaces\": {\n      \"pdf\": {\n        \"hidden\": [\n          \"rotate\"\n        ]\n      }\n    }\n  },\n  \"folders\": {\n    \"Mathe\": {\n      \"profile\": \"p1\"\n    }\n  }\n}\n",
+      "remote": "{\n  \"version\": 1,\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"Mathe\"\n    }\n  },\n  \"folders\": {\n    \"Physik\": {\n      \"profile\": \"p1\"\n    }\n  }\n}\n",
+      "tie": {
+        "localMtimeMs": 2000,
+        "remoteMtimeMs": 1000,
+        "localDevice": "a",
+        "remoteDevice": "b"
+      },
+      "expected": "{\n  \"version\": 1,\n  \"default\": {\n    \"surfaces\": {\n      \"pdf\": {\n        \"hidden\": [\n          \"rotate\"\n        ]\n      }\n    }\n  },\n  \"folders\": {\n    \"Mathe\": {\n      \"profile\": \"p1\"\n    },\n    \"Physik\": {\n      \"profile\": \"p1\"\n    }\n  },\n  \"profiles\": {\n    \"p1\": {\n      \"name\": \"Mathe\"\n    }\n  }\n}\n",
+      "canonicalLocal": "{\"default\":{\"surfaces\":{\"pdf\":{\"hidden\":[\"rotate\"]}}},\"folders\":{\"Mathe\":{\"profile\":\"p1\"}},\"version\":1}"
     }
   ],
   "policies": [
@@ -489,6 +559,10 @@
     },
     {
       "path": ".fanotes/subject-books.json",
+      "policy": "merge"
+    },
+    {
+      "path": ".fanotes/toolbar.json",
       "policy": "merge"
     },
     {

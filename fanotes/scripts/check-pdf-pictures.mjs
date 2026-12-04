@@ -1,4 +1,4 @@
-// Pictures on PDF notes: pasted (Ctrl+V, the X11 clipboard, a copied file), dropped or picked with the picture tool,
+// Pictures on PDF notes: pasted (Ctrl+V, the X11 clipboard, a copied file), dropped or picked from the right-click menu (no toolbar button),
 // they show on the PDF page the user is looking at, stay anchored to that page, can be moved, resized (aspect kept),
 // undone and deleted, survive a restart and a reload, and are in the exported PDF at their spot.
 //
@@ -430,9 +430,10 @@ try {
       ok('delete: undo brings it back at its spot', Boolean(back && near(back.cu, dropped.cu, 0.01) && near(back.cv, dropped.cv, 0.01)), JSON.stringify(back))
     }
 
-    // The picture tool in the toolbar: an SVG (with a script and an outside reference) becomes a plain PNG picture
-    // on the page in view.
-    ok('picture tool: the PDF note has a "Bild einfügen" button', await page.locator('button[aria-label="Bild einfügen"]').first().isVisible().catch(() => false))
+    // Owner 2026-12-03: pasting (Ctrl+V) and dropping is enough, the PDF toolbar has no picture button any more.
+    // The file input behind the page's right-click menu ("Bild aus Datei") still imports a picture: an SVG (with a
+    // script and an outside reference) becomes a plain PNG picture on the page in view.
+    ok('no picture button in the PDF toolbar', (await page.locator('button[aria-label="Bild einfügen"]').count()) === 0)
     const svgFile = path.join(profile.temporary, 'Skizze.svg')
     fs.writeFileSync(svgFile, '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="200" height="100"><script>window.__svgRan = true</script>'
       + '<image xlink:href="http://127.0.0.1:9/x.png" width="10" height="10"/><rect width="200" height="100" fill="#e33"/><circle cx="100" cy="50" r="30" fill="#fff"/></svg>')
