@@ -31,6 +31,8 @@ export type RunInput = {
   /** Words that end up in the note (quiz answer label). */
   labels?: { answer: string; quiz: string }
   vaultNotes?: ReadonlyArray<{ title: string; relativePath: string }>
+  /** The whole note or PDF text, for answers about a selection; long documents are cut around it. */
+  context?: string
 }
 
 export type PreparedRun = { system: string; prompt: string; temperature: number; maxTokens: number; spans: string[]; kind: AiActionKind; error?: string }
@@ -97,6 +99,9 @@ export const prepareRun = (input: RunInput): PreparedRun => {
     const after = plain(input.after ?? '').slice(0, CONTEXT_CHARS)
     if (before.trim()) lines.push(`<before>${before}</before>`)
     if (after.trim()) lines.push(`<after>${after}</after>`)
+  }
+  if (input.context?.trim() && (kind === 'answer') && input.scope === 'selection') {
+    lines.push(`DOCUMENT CONTEXT (the whole document the material comes from; use it to answer, do not repeat it):\n<document>\n${input.context.replace(/<!--[\s\S]*?-->/gu, '').slice(0, MAX_READ_CHARS)}\n</document>`)
   }
   if (masked.text.trim()) lines.push(`<text>\n${masked.text}\n</text>`)
   if (input.previous && input.instruction) {

@@ -5,7 +5,7 @@ const { isLocalAiHostname } = require('./localAiHost.mjs')
 const { estimateTokens, clampOutputTokens, fitTextToTokens, inputBudgetTokens, stripReasoning, tidyLmStudioAddress } = require('./aiCommon.mjs')
 const providers = require('./aiProviders.mjs')
 const { AiError } = require('./aiErrors.mjs')
-const { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, buildAskPrompt, cleanAskAnswer, validateAskRequest } = require('./aiAsk.mjs')
+const { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, buildAskPrompt, askContextBudget, cleanAskAnswer, validateAskRequest } = require('./aiAsk.mjs')
 
 const PROVIDERS = new Set(['lmstudio', 'ollama', 'openai', 'gemini', 'anthropic', 'grok', 'opencode'])
 const LOCAL_PROVIDERS = new Set(['lmstudio', 'ollama', 'opencode'])
@@ -206,7 +206,7 @@ async function transformWithAi(rawPayload, hooks) {
 async function askAi(rawPayload, hooks) {
   if (!isObject(rawPayload)) throw new Error('Die AI-Frage ist ungültig.')
   const connection = validateConnection(rawPayload.connection, { requireModel: true })
-  const request = validateAskRequest(rawPayload)
+  const request = validateAskRequest(rawPayload, { contextChars: askContextBudget(connection.provider) })
   const fitted = await fitMessagesToContext(connection, [{ role: 'user', content: buildAskPrompt(request), ...(request.image ? { images: [request.image.dataUrl] } : {}) }], ASK_MAX_OUTPUT_TOKENS + 256, hooks)
   const messages = [{ role: 'system', content: ASK_SYSTEM_PROMPT }, ...fitted.messages]
   const maxTokens = fitted.contextTokens ? clampOutputTokens(ASK_MAX_OUTPUT_TOKENS, fitted.contextTokens, messages.reduce((sum, message) => sum + estimateTokens(message.content), 0)) : ASK_MAX_OUTPUT_TOKENS

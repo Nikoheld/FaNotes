@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
+import ch.fasrv.fanotes.net.httpsOnly
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -21,6 +22,7 @@ class OkHttpWorkRequestsTransport(
     private val streaming: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .httpsOnly()
         .build(),
 ) : WorkRequestsTransport {
     override suspend fun execute(request: SyncHttpRequest): SyncHttpResponse = calls.execute(request)
