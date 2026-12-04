@@ -127,10 +127,10 @@ const server = http.createServer(async (request, response) => {
     read('electron/main.cjs'), read('electron/preload.cjs'), read('src/lib/browserApi.ts'), read('src/App.tsx'), read('src/components/DrawingBoard.tsx'),
     fs.readFile(path.resolve(root, '..', 'fanotes-site/ai-proxy.mjs'), 'utf8'),
   ])
-  assert.match(main, /handle\(IPC\.aiAsk,[\s\S]*?askAi\(payload\)/u)
+  assert.match(main, /handle\(IPC\.aiAsk,[\s\S]*?askAi\(payload, hooks\)/u)
   assert.match(preload, /aiAsk: \(payload\) => invoke\(CHANNELS\.aiAsk, payload\)/u)
   assert.match(browserApi, /aiAsk: askBrowserAi/u)
-  assert.match(app, /\{aiAskConnected && <AiSelectionAsk /u)
+  assert.match(app, /<AiActions settings=\{settings\} connected=\{aiAskConnected\}/u)
   assert.match(app, /const aiAskConnected = activeAiConnection\(settings\) !== null/u)
   assert.equal((board.match(/\{aiAskOn && <button/gu) ?? []).length, 1, 'Die Lasso-Auswahl bietet die AI-Frage an.')
   assert.match(proxy, /const image = askImage\(body\.image\)/u)

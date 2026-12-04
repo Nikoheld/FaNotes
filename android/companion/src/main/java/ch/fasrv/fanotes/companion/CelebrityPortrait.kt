@@ -2,6 +2,7 @@ package ch.fasrv.fanotes.companion
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import ch.fasrv.fanotes.net.httpsOnly
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -10,6 +11,7 @@ private val portraitClient: OkHttpClient = OkHttpClient.Builder()
     .callTimeout(4, TimeUnit.SECONDS)
     .followRedirects(false)
     .followSslRedirects(false)
+    .httpsOnly()
     .build()
 
 private const val PORTRAIT_CAP = 2_000_000

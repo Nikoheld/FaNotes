@@ -1,7 +1,7 @@
 import { APP_VERSION } from './appVersion'
 import { DEFAULT_SETTINGS } from '../defaults'
 import { getUiLanguage } from '../i18n'
-import type { AppSettings, DrawingLibraryDocument, FaNotesApi, UpdateState, VaultEntry, WorksheetDocument } from '../types'
+import type { AiStreamEvent, AppSettings, DrawingLibraryDocument, FaNotesApi, UpdateState, VaultEntry, WorksheetDocument } from '../types'
 import { loadBrowserSpellingResources, loadBrowserSpellingWordCandidates } from './spellingResources'
 import { loadBrowserHandwritingRecognitionResources } from './handwritingRecognitionResources'
 import { createBrowserAddonsApi } from './addons/browserAddonsApi'
@@ -191,6 +191,23 @@ const uniquePath = (preferred: string, exists: (path: string) => boolean) => {
   let number = 2
   while (exists(`${stem} ${number}${extension}`)) number += 1
   return `${stem} ${number}${extension}`
+}
+
+const previewAiCancelled = new Set<string>()
+const previewAiListeners = new Set<(event: AiStreamEvent) => void>()
+/** A canned answer for the browser demo: fixes a few typos, shortens, or answers with a fixed sentence. */
+const previewAiAnswer = (prompt: string): string => {
+  const material = /<text>\n([\s\S]*?)\n<\/text>/u.exec(prompt)?.[1] ?? ''
+  const task = /TASK: ([^\n]*)/u.exec(prompt)?.[1] ?? ''
+  if (/flashcards/u.test(task)) return '{"cards":[{"q":"Was ist die Kernaussage?","a":"Die Kernaussage steht im Text."},{"q":"Was ist ein zweiter Punkt?","a":"Ein zweiter Punkt aus dem Text."}]}'
+  if (/multiple-choice/u.test(task)) return '{"questions":[{"question":"Was stimmt?","options":["A","B","C","D"],"answer":1,"explanation":"Weil B stimmt."}]}'
+  if (/Pick the most important/u.test(task)) return `{"marks":[{"quote":"${(material.split(/(?<=[.!?])\s/u)[0] ?? '').replace(/"/gu, '')}"}]}`
+  if (/Fix spelling/u.test(task)) return material.replace(/\bZele\b/gu, 'Zelle').replace(/\bteh\b/gu, 'the').replace(/ein Tippfehler/gu, 'einen Tippfehler')
+  if (/Rewrite for clarity/u.test(task)) return material.replace(/Collect/gu, 'Gather')
+  if (/clearly shorter/u.test(task)) return material.split(/(?<=[.!?])\s/u)[0] ?? material
+  if (/Summarize/u.test(task)) return '- Kernpunkt eins\n- Kernpunkt zwei'
+  if (/Explain|Answer the user/u.test(task)) return 'Kurz erklärt: **Die Zelle** ist die kleinste Einheit des Lebens.'
+  return material
 }
 
 export function createBrowserPreviewApi(): FaNotesApi {
@@ -633,6 +650,19 @@ export function createBrowserPreviewApi(): FaNotesApi {
       model: connection.model,
       answer: `${question ? `**${question}**\n\n` : ''}Vorschau-Antwort zu ${imageDataUrl ? 'der ausgewählten Handschrift' : `„${(text ?? '').slice(0, 60)}“`}: Die Kernaussage kurz erklärt.`,
     }),
+    aiCapabilities: async () => ({ streaming: true, vision: true, local: true, reportsLoadState: true }),
+    aiCancel: async (requestId) => { previewAiCancelled.add(requestId) },
+    onAiStream: (callback) => { previewAiListeners.add(callback); return () => { previewAiListeners.delete(callback) } },
+    aiChat: async ({ connection, messages, requestId }) => {
+      const prompt = String(messages.find((message) => message.role === 'user')?.content ?? '')
+      const reply = `<result>${previewAiAnswer(prompt)}</result>`
+      for (let at = 0; at < reply.length; at += 24) {
+        await new Promise((resolve) => window.setTimeout(resolve, 12))
+        if (requestId && previewAiCancelled.has(requestId)) throw new Error('Abgebrochen')
+        if (requestId) previewAiListeners.forEach((listener) => listener({ requestId, kind: 'text', text: reply.slice(0, at + 24) }))
+      }
+      return { text: reply, provider: connection.provider, model: connection.model, stats: { inputTokens: 100, outputTokens: 40 }, truncated: false }
+    },
     grokBuild: async () => { throw new Error('Grok Build verbindest du in der Desktop-App.') },
     saveSettings: async (next: AppSettings) => { settings = next; return settings },
     resetAppData: async () => { settings = { ...DEFAULT_SETTINGS }; return { restarting: false } },

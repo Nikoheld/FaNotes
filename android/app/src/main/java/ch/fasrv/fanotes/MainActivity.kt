@@ -1542,6 +1542,7 @@ fun FaNotesScreen(
         }
     }
     if (aiOpen) AiScreen(model)
+    AiActionsSheet(model)
     if (settingsOpen) SettingsScreen(model, { requestSync() }, onOpenVault, { model.usePrivateVault() })
     if (bugReportOpen) BugReportDialog(model)
     ShareDialogHost(model)
@@ -3841,6 +3842,8 @@ private fun PageSurface(
             page.ink.onEdgeHistory = { model.navigateHistory(it) }
             page.onUnfoldHeading = { model.unfoldHeading(it) }
             page.onToggleHeading = { model.toggleHeadingAtVisibleLine(it) }
+            page.onAiSelection = { whole, from, to -> model.aiActions.open(whole, from, to) }
+            model.aiEditor = AiEditorBridge(page::editorState, page::applyAiText, page::undoEditor)
             page.onEditorFold = { command, offset -> model.foldEditorCommand(command, offset) }
             page.onSearchCommand = { command, selected, offset ->
                 when (command) {

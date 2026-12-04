@@ -67,9 +67,12 @@ try {
   const pdfView = read('src/components/PdfNoteView.tsx')
   const pdfMore = pdfView.indexOf('label="Weitere PDF-Aktionen"')
   assert.ok(pdfMore > 0, 'the PDF bar has a "…" menu')
-  for (const label of ['Link zu dieser Seite kopieren', 'Seite drehen', 'Seiten verwalten', 'PDF-Gliederung']) {
-    assert.ok(pdfView.indexOf(`aria-label="${label}"`, pdfMore) > pdfMore && !pdfView.slice(pdfView.indexOf("className=\"pdf-note-tools\""), pdfMore).includes(`aria-label="${label}"`), `${label} is in the "…" menu`)
+  // The defaults live in the toolbar registry (lib/toolbar/registry.ts); the bar draws the "bar" ones, the menu the "more" ones.
+  const registry = read('src/lib/toolbar/registry.ts')
+  for (const [id, place] of [['copyLink', 'more'], ['rotate', 'more'], ['organize', 'more'], ['outline', 'more'], ['fitWidth', 'hidden'], ['fitPage', 'hidden'], ['search', 'bar'], ['markSelection', 'bar']]) {
+    assert.match(registry, new RegExp(`${place}\\('${id}'`), `${id} is ${place} by default`)
   }
+  assert.match(pdfView, /pdfMoreIds\.map/, 'the PDF "…" menu lists the "more" items')
   assert.match(app, /\(noteLinkPlacing \|\| selectedNoteLinkId\) && \(\s*<div className="note-link-styles"/, 'link style shows only while placing or editing a link')
 
   // 6. Fullscreen wiring.

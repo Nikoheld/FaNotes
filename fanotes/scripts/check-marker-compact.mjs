@@ -29,8 +29,8 @@ try {
   assert.match(board, /stripUsesPenColor \? colorChoices : artColorChoices/)
 
   // The Marker button replaces "Zeichnen": it starts on the marker brush and never opens the studio card.
-  assert.match(board, /aria-label="Marker" onClick=\{\(\) => activateDrawing\(MARKER_BRUSH\)\}/)
-  assert.equal(board.includes('aria-label="Zeichnen"'), false)
+  assert.match(board, /draw: \{ icon: Brush, label: 'Marker'.*onClick: \(\) => activateDrawing\(MARKER_BRUSH\) \}/)
+  assert.equal(board.includes("label: 'Zeichnen'"), false)
   assert.equal(board.includes('lw-art-studio-trigger'), false)
   assert.match(board, /setArtPanelOpen\(false\)\n    setFigureLibraryOpen\(false\)\n    setGraphPanelOpen\(false\)\n    setMathSolverEnabled\(false\)/)
   assert.match(board, /inkMode === 'drawing' && tool === 'pen' && artPanelOpen && \(!inline/)
@@ -57,8 +57,8 @@ try {
   assert.equal((board.match(/id="lw-art-tab-/g) || []).length, 3)
 
   // Fill and midpoint sit next to / behind the marker.
-  assert.match(board, /aria-label="Füllen" onClick=\{activateFill\}/)
-  assert.match(board, /inkMoreRow\(Diameter, 'Mittelpunkt'/)
+  assert.match(board, /fill: \{ icon: PaintBucket, label: 'Füllen'.*onClick: activateFill \}/)
+  assert.match(board, /midpoint: \{ icon: Diameter, label: 'Mittelpunkt'.*onClick: toggleMidpoint \}/)
 
   console.log('marker-compact ok')
 } finally {

@@ -5958,6 +5958,50 @@ private fun AiField(
     }
 }
 
+/** One compact row per provider: status dot, name and the saved model or "Lokal" / "Cloud". */
+@Composable
+private fun AiProviderList(selected: String, connection: String, savedModel: (String) -> String, onChoose: (String) -> Unit) {
+    val rule = MaterialTheme.colorScheme.onSurface.copy(alpha = ch.fasrv.fanotes.desk.SEARCH_RULE_ALPHA)
+    val shape = RoundedCornerShape(ch.fasrv.fanotes.desk.roundedDp(10).dp)
+    Column(Modifier.fillMaxWidth().clip(shape).border(1.dp, rule, shape)) {
+        ch.fasrv.fanotes.desk.AI_PROVIDERS.forEachIndexed { index, entry ->
+            val chosen = entry.id == selected
+            val saved = savedModel(entry.id)
+            val dot = when {
+                chosen && connection == "ready" -> Color(0xFF2E9D62)
+                chosen && connection == "idle" -> Color(0xFFD9A22B)
+                chosen && connection == "error" -> Color(0xFFD0443E)
+                chosen && connection == "testing" -> MaterialTheme.colorScheme.primary
+                saved.isNotBlank() -> Color(0xFF2E9D62).copy(alpha = 0.45f)
+                else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)
+            }
+            val detail = when {
+                chosen && connection == "testing" -> ui("Prüfe …")
+                chosen && connection == "error" -> ui("Verbindung fehlgeschlagen")
+                chosen && connection == "idle" -> ui("Kein Modell geladen")
+                saved.isNotBlank() -> saved
+                entry.local -> ui("Lokal")
+                else -> "Cloud"
+            }
+            if (index > 0) Box(Modifier.fillMaxWidth().height(1.dp).background(rule))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = if (chosen) 0.10f else 0f))
+                    .clickable { onChoose(entry.id) }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(dot))
+                Text(entry.title, fontSize = 14.sp, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1)
+                Text(detail, fontSize = 12.sp, color = LocalStatusInk.current.muted, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
+            }
+        }
+    }
+}
+
 @Composable
 fun AiScreen(model: FaNotesViewModel) {
     val settings by model.deskSettings.collectAsStateWithLifecycle()
@@ -5966,6 +6010,7 @@ fun AiScreen(model: FaNotesViewModel) {
     val preview by model.aiPreview.collectAsStateWithLifecycle()
     val previewPictures by model.previewImages.collectAsStateWithLifecycle()
     val models by model.aiModels.collectAsStateWithLifecycle()
+    val connectionState by model.aiConnection.collectAsStateWithLifecycle()
     val provider = settings["ai-provider"].orEmpty().ifBlank { "lmstudio" }
     val definition = ch.fasrv.fanotes.desk.AI_PROVIDERS.firstOrNull { it.id == provider } ?: ch.fasrv.fanotes.desk.AI_PROVIDERS.first()
     var actions by remember { mutableStateOf(model.aiPreset ?: setOf("spelling")) }
@@ -5985,6 +6030,11 @@ fun AiScreen(model: FaNotesViewModel) {
     val calmMotion = ch.fasrv.fanotes.desk.reduceMotion(settings["reduce-motion"])
     val accent = Color(ch.fasrv.fanotes.desk.noteTabAccentArgb(MaterialTheme.colorScheme.background.luminance() < 0.5f))
     val canRun = !busy && note != null && setting("model").isNotBlank() && actions.isNotEmpty()
+    // Test the chosen provider when the dialog opens and when another one is chosen, as far as it is set up.
+    LaunchedEffect(provider) {
+        val setUp = if (definition.local) setting("url").isNotBlank() || setting("model").isNotBlank() else setting("key").isNotBlank()
+        if (setUp) model.loadAiModels(provider, setting("url"), setting("key"), setting("user"))
+    }
     val dismiss = { if (!busy) model.closeAi() }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         val scrim = remember { MutableInteractionSource() }
@@ -6048,18 +6098,14 @@ fun AiScreen(model: FaNotesViewModel) {
             val configPane: @Composable () -> Unit = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     AiStep(1, ch.fasrv.fanotes.desk.AI_STEP_PROVIDERS, ch.fasrv.fanotes.desk.AI_STEP_PROVIDERS_DETAIL) {
-                        AiChoiceGrid(ch.fasrv.fanotes.desk.AI_PROVIDERS.size, minColumns = 3, forcedColumns = ch.fasrv.fanotes.desk.aiProviderColumns(panelWidth)) { index ->
-                            val entry = ch.fasrv.fanotes.desk.AI_PROVIDERS[index]
-                            AiChoiceCard(
-                                entry.title,
-                                entry.description,
-                                ch.fasrv.fanotes.desk.aiProviderKind(entry.local),
-                                entry.id == provider,
-                                minDp = ch.fasrv.fanotes.desk.AI_PROVIDER_MIN_DP,
-                            ) {
-                                model.aiModels.value = emptyList()
-                                model.updateDesk("ai-provider", entry.id)
-                            }
+                        AiProviderList(
+                            selected = provider,
+                            connection = connectionState,
+                            savedModel = { id -> settings["ai-$id-model"].orEmpty() },
+                        ) { id ->
+                            model.aiModels.value = emptyList()
+                            model.aiConnection.value = "unknown"
+                            model.updateDesk("ai-provider", id)
                         }
                         Text(
                             "${definition.title} verbinden",
@@ -6078,6 +6124,15 @@ fun AiScreen(model: FaNotesViewModel) {
                                 { model.updateDesk("ai-$provider-url", it) },
                                 hint = ch.fasrv.fanotes.desk.defaultAiBaseUrl(provider),
                             )
+                            if (provider == "lmstudio") {
+                                Text(
+                                    ui("Auf dem Tablet erreichst du LM Studio nur über die Adresse deines PCs, zum Beispiel http://192.168.1.20:1234. In LM Studio unter Developer den Server starten und „Im lokalen Netzwerk bereitstellen“ einschalten. Ein API-Token ist nur nötig, wenn LM Studio die Authentifizierung verlangt."),
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = LocalStatusInk.current.muted,
+                                    modifier = Modifier.padding(top = 6.dp),
+                                )
+                            }
                         }
                         if (provider == "opencode") {
                             AiField("Benutzername", setting("user").ifBlank { "opencode" }, { model.updateDesk("ai-$provider-user", it) })
@@ -6546,7 +6601,9 @@ fun AiScreen(model: FaNotesViewModel) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     ) {
-                        if (preview != null) {
+                        if (busy) {
+                            AiPanelButton("Abbrechen", primary = false) { model.cancelAi() }
+                        } else if (preview != null) {
                             AiPanelButton(ch.fasrv.fanotes.desk.AI_RESET, primary = false) { model.aiPreview.value = null }
                             AiPanelButton(ch.fasrv.fanotes.desk.AI_APPLY, primary = true) { model.applyAiPreview() }
                         } else {
