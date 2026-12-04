@@ -124,8 +124,10 @@ class ReminderScheduler(private val context: Context, private val graph: AppGrap
         val language = ch.fasrv.fanotes.desk.resolveUiLanguage(graph.readDesk()["ui-language"], listOf(java.util.Locale.getDefault().toLanguageTag()))
         val catalog = if (language == "en") {
             runCatching { (context.applicationContext as FaNotesApplication).englishCatalog.get() }.getOrNull().orEmpty()
-        } else {
+        } else if (language == "de") {
             emptyMap()
+        } else {
+            ch.fasrv.fanotes.desk.loadCatalogResource(language)
         }
         return ch.fasrv.fanotes.desk.translateChrome(source, language, catalog)
     }

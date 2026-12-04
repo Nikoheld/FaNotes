@@ -7176,7 +7176,7 @@ internal fun SettingCard(
         ) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(ch.fasrv.fanotes.desk.SETTING_TITLE_ICON_DP.dp), tint = accent)
             Text(
-                ch.fasrv.fanotes.desk.ChromeText.ui(title).uppercase(if (ch.fasrv.fanotes.desk.ChromeText.language == "en") java.util.Locale.ENGLISH else java.util.Locale.GERMAN),
+                ch.fasrv.fanotes.desk.ChromeText.ui(title).uppercase(ch.fasrv.fanotes.desk.ChromeText.locale),
                 fontSize = 12.sp,
                 fontWeight = FontWeight(ch.fasrv.fanotes.desk.SETTING_TITLE_WEIGHT),
                 letterSpacing = ch.fasrv.fanotes.desk.SETTING_TITLE_TRACKING.em,
@@ -8089,10 +8089,10 @@ private fun SettingsPage(
                         SettingRow("Farbschema", "Kann automatisch dem System folgen.") {
                             ThemeChoiceGrid(settings) { model.updateDesk("theme", it) }
                         }
-                        SettingRow("Sprache", "System, Deutsch oder English.") {
+                        SettingRow("Sprache", "System, Deutsch, English, Français oder Italiano.") {
                             val stored = settings["ui-language"].orEmpty()
-                            val current = if (stored == "de" || stored == "en") stored else "system"
-                            SettingSegments(listOf("system" to "System", "de" to "Deutsch", "en" to "English"), current) { model.updateDesk("ui-language", it) }
+                            val current = if (stored in ch.fasrv.fanotes.desk.UI_LANGUAGES) stored else "system"
+                            SettingSegments(listOf("system" to "System", "de" to "Deutsch", "en" to "English", "fr" to "Français", "it" to "Italiano"), current) { model.updateDesk("ui-language", it) }
                         }
                         SettingRow("Arbeitsflächen-Design", "Dekoriert den Hintergrund dezent, ohne vom Inhalt abzulenken.") {
                             SettingSegments(ch.fasrv.fanotes.desk.WORKSPACE_BACKGROUNDS, background) { model.updateDesk("background", it) }
@@ -9634,7 +9634,7 @@ fun CommandPalette(
                 Column(Modifier.fillMaxWidth()) {
                     if (group != previousGroup) {
                         Text(
-                            ch.fasrv.fanotes.desk.ChromeText.ui(group).uppercase(if (ch.fasrv.fanotes.desk.ChromeText.language == "en") java.util.Locale.ENGLISH else java.util.Locale.GERMAN),
+                            ch.fasrv.fanotes.desk.ChromeText.ui(group).uppercase(ch.fasrv.fanotes.desk.ChromeText.locale),
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
                             letterSpacing = ch.fasrv.fanotes.desk.PALETTE_GROUP_TRACKING.em,

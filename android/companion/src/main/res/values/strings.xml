@@ -300,7 +300,9 @@
     <string name="label_optional">Label (optional)</string>
     <string name="language">Language</string>
     <string name="language_english">English</string>
+    <string name="language_french">Français</string>
     <string name="language_german">Deutsch</string>
+    <string name="language_italian">Italiano</string>
     <string name="last_check">Last check</string>
     <string name="last_push">Last push</string>
     <string name="last_school_check">Last school check</string>

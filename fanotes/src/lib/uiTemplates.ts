@@ -1,5 +1,7 @@
 import { applyTemplateRules, compileTemplateRules, type TemplateRule } from './templateText'
 
+export type CompiledUiTemplates = ReturnType<typeof compileTemplateRules>
+
 /**
  * Composed German sentences of the desktop UI (toasts, titles, labels with a name or a count in them) and their
  * English versions. Whole sentences that never change belong in resources/i18n/en.json instead.
@@ -278,3 +280,44 @@ const COMPILED = compileTemplateRules(RULES)
 export const translateTemplatedText = (source: string, translateInner: (value: string) => string): string | null => applyTemplateRules(COMPILED, source, translateInner)
 /** The rule table itself, for the catalog check that instantiates every rule. */
 export const UI_TEMPLATE_RULES = RULES
+
+/**
+ * Count phrases that the English rule chain in i18n.ts builds in code ("3 von 5 ausgewählt", "2 Notizen") and
+ * that French and Italian get as plain template rules: [German, French, Italian]. The long sentences of RULES
+ * come from resources/i18n/templates.<language>.json.
+ */
+const COUNT_RULES: ReadonlyArray<readonly [german: string, fr: string, it: string]> = [
+  ['{n1} von {n2} ausgewählt', '{n1} sur {n2} sélectionné(s)', '{n1} di {n2} selezionati'],
+  ['1 Treffer', '1 résultat', '1 risultato'],
+  ['{n1} Treffer', '{n1} résultats', '{n1} risultati'],
+  ['1 Notiz', '1 note', '1 nota'],
+  ['{n1} Notizen', '{n1} notes', '{n1} note'],
+  ['1 Zeichen', '1 caractère', '1 carattere'],
+  ['{n1} Zeichen', '{n1} caractères', '{n1} caratteri'],
+  ['1 Wort', '1 mot', '1 parola'],
+  ['{n1} Wörter', '{n1} mots', '{n1} parole'],
+  ['1 Eintrag', '1 entrée', '1 voce'],
+  ['{n1} Einträge', '{n1} entrées', '{n1} voci'],
+  ['1 Ordner', '1 dossier', '1 cartella'],
+  ['{n1} Ordner', '{n1} dossiers', '{n1} cartelle'],
+  ['1 Unterordner', '1 sous-dossier', '1 sottocartella'],
+  ['{n1} Unterordner', '{n1} sous-dossiers', '{n1} sottocartelle'],
+  ['1 Fach', '1 branche', '1 materia'],
+  ['{n1} Fächer', '{n1} branches', '{n1} materie'],
+  ['1 Strich', '1 trait', '1 tratto'],
+  ['{n1} Striche', '{n1} traits', '{n1} tratti'],
+  ['{n1} Werkzeuge', '{n1} outils', '{n1} strumenti'],
+  ['{n1} Dateien', '{n1} fichiers', '{n1} file'],
+  ['1 neue Datei', '1 nouveau fichier', '1 nuovo file'],
+  ['{n1} neue Dateien', '{n1} nouveaux fichiers', '{n1} nuovi file'],
+  ['Neue Notiz in {p1}', 'Nouvelle note dans {p1}', 'Nuova nota in {p1}'],
+  ['Neuer Unterordner in {p1}', 'Nouveau sous-dossier dans {p1}', 'Nuova sottocartella in {p1}'],
+  ['Aktionen für {p1}', 'Actions pour {p1}', 'Azioni per {p1}'],
+  ['{c1} schließen', 'Fermer {c1}', 'Chiudi {c1}'],
+]
+
+/** Template rules for French or Italian: the translated RULES (templates.<language>.json, keyed by German) plus the count phrases. */
+export const compileForeignTemplates = (language: 'fr' | 'it', translations: Readonly<Record<string, string>>): CompiledUiTemplates => compileTemplateRules([
+  ...RULES.flatMap(([german]) => (translations[german] ? [[german, translations[german]] as const] : [])),
+  ...COUNT_RULES.map(([german, fr, it]) => [german, language === 'fr' ? fr : it] as const),
+])

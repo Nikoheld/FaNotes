@@ -237,6 +237,7 @@
     "check:i18n": "node scripts/check-i18n.cjs",
     "check:i18n-translate": "node scripts/check-i18n-translate.mjs",
     "check:i18n-catalog": "node scripts/check-i18n-catalog.mjs",
+    "check:i18n-locales": "node scripts/check-i18n-locales.mjs",
     "check:i18n-mixed": "node scripts/check-i18n-mixed.mjs",
     "check:i18n-user-content": "node scripts/check-i18n-user-content.mjs",
     "i18n:sort": "node scripts/sort-i18n.cjs",
@@ -535,6 +536,8 @@
       "src/lib/schoolScript.mjs",
       "src/lib/schoolScriptPaths.json",
       "electron/i18n-en.json",
+      "electron/i18n-fr.json",
+      "electron/i18n-it.json",
       "resources/i18n/**/*",
       "resources/onenote/**/*",
       "package.json"

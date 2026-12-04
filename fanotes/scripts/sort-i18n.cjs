@@ -11,10 +11,10 @@
 const fs = require('node:fs')
 const path = require('node:path')
 
-const targets = [
-  path.resolve(__dirname, '../resources/i18n/en.json'),
-  path.resolve(__dirname, '../../fanotes-site/public/i18n/en.json'),
-].filter((file) => fs.existsSync(file))
+const targets = ['en', 'fr', 'it'].flatMap((language) => [
+  path.resolve(__dirname, `../resources/i18n/${language}.json`),
+  path.resolve(__dirname, `../../fanotes-site/public/i18n/${language}.json`),
+]).filter((file) => fs.existsSync(file))
 
 const check = process.argv.includes('--check')
 const KEY_LINE = /^\s*("(?:[^"\\]|\\.)*")\s*:/

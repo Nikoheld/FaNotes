@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createServer } from 'vite'
@@ -316,6 +317,31 @@ const runOnce = async () => {
   assert.equal(localizeText('Vorlagen: Cornell öffnen', 'en'), 'Templates: open Cornell')
   assert.equal(i18n.translateUiText('Allgemein: Willkommen öffnen'), 'General: open Willkommen')
   assert.equal(localizeText('Allgemein: Willkommen öffnen', 'en'), 'General: open Willkommen')
+
+  // French and Italian: renderer and main process read the same German -> target catalogs; the OS locale picks them.
+  const { resolveLanguage } = require('../electron/i18n.cjs')
+  assert.equal(resolveLanguage('system', 'fr_CH.UTF-8'), 'fr')
+  assert.equal(resolveLanguage('system', 'it-CH'), 'it')
+  assert.equal(resolveLanguage('system', 'es-ES'), 'en')
+  assert.equal(resolveLanguage('fr', 'de-CH'), 'fr')
+  for (const language of ['fr', 'it']) {
+    const catalog = JSON.parse(readFileSync(new URL(`../resources/i18n/${language}.json`, import.meta.url), 'utf8'))
+    await i18n.setUiLanguage(language)
+    assert.equal(i18n.getUiLanguage(), language)
+    for (const source of ['Neue Notiz', 'Einstellungen öffnen', 'Notiz herunterladen', 'Handschrift zu Text']) {
+      assert.ok(catalog[source], `${language}.json lacks ${source}`)
+      assert.equal(i18n.translateUiText(source), catalog[source])
+      assert.equal(localizeText(source, language), catalog[source])
+    }
+    assert.equal(i18n.translateUiText('  Neue Notiz '), `  ${catalog['Neue Notiz']} `)
+    assert.equal(i18n.uiText('Neue Notiz', 'New note'), catalog['Neue Notiz'])
+    // Composed sentences go through the template rules and the count phrases.
+    assert.notEqual(i18n.translateUiText('3 von 5 Seiten'), '3 von 5 Seiten')
+    assert.match(i18n.translateUiText('3 von 5 Seiten'), /^3 \S+ 5 \S+$/u)
+    assert.notEqual(i18n.translateUiText('2 Notizen'), '2 Notizen')
+    assert.notEqual(i18n.translateUiText('12 von 12 ausgewählt'), '12 von 12 ausgewählt')
+  }
+  await i18n.setUiLanguage('en')
 
   return { chrome: CHROME.length, samples: english.length }
 }

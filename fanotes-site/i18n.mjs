@@ -1,27 +1,38 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-const catalog = JSON.parse(readFileSync(fileURLToPath(new URL('./public/i18n/en.json', import.meta.url)), 'utf8'))
-const replacements = Object.entries(catalog)
-  .filter(([source, translated]) => source !== translated && source.length >= 4)
-  .sort(([left], [right]) => right.length - left.length)
+// German is the source language; en, fr and it ship a German -> target catalog (public/i18n/<language>.json).
+const catalogs = {}
+for (const language of ['en', 'fr', 'it']) {
+  let catalog = {}
+  try { catalog = JSON.parse(readFileSync(fileURLToPath(new URL(`./public/i18n/${language}.json`, import.meta.url)), 'utf8')) } catch { /* optional catalog */ }
+  catalogs[language] = {
+    catalog,
+    replacements: Object.entries(catalog)
+      .filter(([source, translated]) => source !== translated && source.length >= 4)
+      .sort(([left], [right]) => right.length - left.length),
+  }
+}
+const translated = (language) => catalogs[language] ?? null
 
 export const languageForRequest = (request) => {
   const header = String(request.headers['accept-language'] || '')
   const first = header.split(',', 1)[0].trim()
-  return /^de(?:-|$)/iu.test(first) ? 'de' : 'en'
+  const match = /^(de|fr|it)(?:-|$)/iu.exec(first)
+  return match ? match[1].toLowerCase() : 'en'
 }
 
 export const localizeText = (value, language) => {
-  if (language !== 'en' || typeof value !== 'string' || !value.trim()) return value
+  const target = translated(language)
+  if (!target || typeof value !== 'string' || !value.trim()) return value
   const source = value.trim()
-  if (catalog[source] !== undefined) return catalog[source]
-  let translated = source
-  for (const [german, english] of replacements) {
-    if (!translated.includes(german)) continue
-    translated = replaceWholeWords(translated, german, english)
+  if (target.catalog[source] !== undefined) return target.catalog[source]
+  let result = source
+  for (const [german, localized] of target.replacements) {
+    if (!result.includes(german)) continue
+    result = replaceWholeWords(result, german, localized)
   }
-  return translated
+  return result
 }
 
 // A catalog entry is replaced only where it is not part of a longer word: "bereit" must not turn "bereits" into
@@ -50,9 +61,10 @@ const replaceWholeWords = (text, german, english) => {
 }
 
 export const localizeExactText = (value, language) => {
-  if (language !== 'en' || typeof value !== 'string' || !value.trim()) return value
+  const target = translated(language)
+  if (!target || typeof value !== 'string' || !value.trim()) return value
   const source = value.trim()
-  return catalog[source] ?? source
+  return target.catalog[source] ?? source
 }
 
 const SCHULNETZ_EXACT = new Map([
@@ -183,7 +195,7 @@ export const localizeSchulnetzPayload = (value, language) => {
 }
 
 export const localizeResponse = (value, language, key = '') => {
-  if (language !== 'en') return value
+  if (!translated(language)) return value
   if (typeof value === 'string') {
     if (['releaseNotes', 'changes'].includes(key)) return localizeExactText(value, language)
     return ['error', 'message', 'detail'].includes(key) ? localizeText(value, language) : value

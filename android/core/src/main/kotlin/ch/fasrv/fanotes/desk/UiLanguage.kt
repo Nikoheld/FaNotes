@@ -4,19 +4,28 @@ import ch.fasrv.fanotes.json.JsonValue
 import ch.fasrv.fanotes.json.parseJson
 
 /**
- * Desktop UI language. System follows the device: German only when a language
- * tag matches `de` or `de-*`, otherwise English. The English strings are the
- * desktop catalog, looked up by the exact German source.
+ * Desktop UI language. System follows the device: the first device language that
+ * matches `de`, `fr` or `it` (or `en`) wins, anything else is English. The other
+ * languages are the desktop catalogs (en.json, fr.json, it.json), looked up by the
+ * exact German source.
  */
 
-private val GERMAN_TAG = Regex("^de(?:-|$)", RegexOption.IGNORE_CASE)
+private val GERMAN_TAG = Regex("^de(?:[-_]|$)", RegexOption.IGNORE_CASE)
+private val SHIPPED_TAG = Regex("^(de|en|fr|it)(?:[-_]|$)", RegexOption.IGNORE_CASE)
+
+/** The languages the UI is translated into (German is the source). */
+val UI_LANGUAGES = listOf("de", "en", "fr", "it")
 
 fun resolveUiLanguage(preference: String?, deviceLanguages: List<String>): String {
-    return when (preference?.trim()?.lowercase()) {
-        "de" -> "de"
-        "en" -> "en"
-        else -> if (deviceLanguages.any { GERMAN_TAG.containsMatchIn(it.trim()) }) "de" else "en"
+    val chosen = preference?.trim()?.lowercase()
+    if (chosen != null && chosen in UI_LANGUAGES) return chosen
+    // German anywhere in the list wins (as it always did); otherwise the first shipped language, else English.
+    if (deviceLanguages.any { GERMAN_TAG.containsMatchIn(it.trim()) }) return "de"
+    for (tag in deviceLanguages) {
+        val match = SHIPPED_TAG.find(tag.trim()) ?: continue
+        return match.groupValues[1].lowercase()
     }
+    return "en"
 }
 
 /** Swiss spelling: UI text never shows "ß". */
@@ -48,8 +57,19 @@ private fun swissLookup(catalog: Map<String, String>, source: String): String? {
  * German source, or by its "ss" form for a key the desktop spells with "ß".
  */
 fun translateChrome(source: String, language: String, catalog: Map<String, String>): String {
-    if (language != "en") return swissSpelling(source)
+    if (language == "de") return swissSpelling(source)
+    // fr / it: the catalog only (the pattern rules build English sentences).
+    if (language != "en") return catalog[source] ?: swissLookup(catalog, source) ?: translateCatalogSentences(source, catalog) ?: swissSpelling(source)
     return catalog[source] ?: swissLookup(catalog, source) ?: translateFallback(source, catalog) ?: swissSpelling(source)
+}
+
+/** A message that joins several catalog sentences. */
+private fun translateCatalogSentences(source: String, catalog: Map<String, String>): String? {
+    val parts = swissSpelling(source).split(SENTENCE_BREAK)
+    if (parts.size < 2) return null
+    val out = ArrayList<String>(parts.size)
+    for (part in parts) out += catalog[part] ?: swissLookup(catalog, part) ?: return null
+    return out.joinToString(" ")
 }
 
 private val SENTENCE_BREAK = Regex("(?<=[^+][.!?]) ")
@@ -89,14 +109,29 @@ fun loadEnglishCatalog(json: String): Map<String, String> {
     return catalog
 }
 
-fun loadEnglishCatalogResource(loader: ClassLoader? = ChromeText::class.java.classLoader): Map<String, String> {
-    val stream = loader?.getResourceAsStream("en.json") ?: return emptyMap()
+fun loadEnglishCatalogResource(loader: ClassLoader? = ChromeText::class.java.classLoader): Map<String, String> =
+    loadCatalogResource("en", loader)
+
+/** The German -> [language] catalog (en.json, fr.json, it.json); empty for German or an unknown language. */
+fun loadCatalogResource(language: String, loader: ClassLoader? = ChromeText::class.java.classLoader): Map<String, String> {
+    if (language == "de" || language !in UI_LANGUAGES) return emptyMap()
+    val stream = loader?.getResourceAsStream("$language.json") ?: return emptyMap()
     return stream.bufferedReader(Charsets.UTF_8).use { loadEnglishCatalog(it.readText()) }
 }
 
 object ChromeText {
     @Volatile var language: String = "de"
     @Volatile var catalog: Map<String, String> = emptyMap()
+    /** The language [catalog] was loaded for; a language switch needs a new catalog. */
+    @Volatile var catalogLanguage: String = "en"
 
     fun ui(source: String): String = translateChrome(source, language, catalog)
+
+    /** Locale for case mapping and formatting of the active UI language. */
+    val locale: java.util.Locale get() = when (language) {
+        "en" -> java.util.Locale.ENGLISH
+        "fr" -> java.util.Locale.forLanguageTag("fr-CH")
+        "it" -> java.util.Locale.forLanguageTag("it-CH")
+        else -> java.util.Locale.GERMAN
+    }
 }

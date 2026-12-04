@@ -1,4 +1,4 @@
-import { getUiLanguage } from '../../i18n'
+import { getUiLanguage, getUiLocale } from '../../i18n'
 import type { ParagraphStyle } from '../model/types'
 
 /** German or English for the writing mode's own interface (follows the app language). */
@@ -8,7 +8,7 @@ export const styleName = (style: ParagraphStyle) => (getUiLanguage() === 'en' ? 
 const formatters = new Map<string, Intl.NumberFormat>()
 /** Cached formatter: toLocaleString builds a new one per call, which is slow in long lists. */
 export const formatNumber = (value: number) => {
-  const locale = getUiLanguage() === 'en' ? 'en-US' : 'de-CH'
+  const locale = getUiLocale()
   let formatter = formatters.get(locale)
   if (!formatter) {
     formatter = new Intl.NumberFormat(locale)

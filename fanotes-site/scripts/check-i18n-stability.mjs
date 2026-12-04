@@ -17,20 +17,26 @@ const germanHint = /[ÄÖÜäöüß]|\b(?:der|die|das|den|dem|des|ein|eine|einen
 
 // The browser runtime translates exact matches first and then known German
 // fragments. An English result must never be translated a second time.
-const checkCatalog = (name, catalog) => {
+const checkCatalog = (name, catalog, { codeSpans = false } = {}) => {
   const replacements = Object.entries(catalog)
     .filter(([source, translated]) => source !== translated && source.length >= 4)
     .sort(([left], [right]) => right.length - left.length)
-  const expression = new RegExp(replacements.map(([source]) => source.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|'), 'gu')
+  // Same whole-word rule as public/fanotes-i18n.js.
+  const expression = new RegExp(`(?<![\\p{L}\\p{N}])(?:${replacements.map(([source]) => source.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})(?![\\p{L}\\p{N}])`, 'gu')
   const translate = (value) => {
     if (!value?.trim()) return value
+    // Like the runtime, keep the outer whitespace of the node.
+    const leading = value.match(/^\s*/u)[0]
+    const trailing = value.match(/\s*$/u)[0]
     const source = value.trim()
-    if (catalog[source] !== undefined) return catalog[source]
-    if (!germanHint.test(source)) return source
-    return source.replace(expression, (german) => catalog[german] ?? german)
+    if (catalog[source] !== undefined) return `${leading}${catalog[source]}${trailing}`
+    if (!germanHint.test(source)) return value
+    return `${leading}${source.replace(expression, (german) => catalog[german] ?? german)}${trailing}`
   }
   const unstable = []
   for (const [source, translated] of replacements) {
+    // Release notes quote German code words in backticks (`Datei`); the DOM cache stops those from being translated twice.
+    if (codeSpans && translated.includes('`')) continue
     const chain = [translated]
     const seen = new Set(chain)
     let current = translated
@@ -57,6 +63,15 @@ const checkCatalog = (name, catalog) => {
 const sharedCount = checkCatalog('en.json', sharedCatalog)
 const siteCount = checkCatalog('site.en.json', siteCatalog)
 const shareCount = checkCatalog('share.en.json', shareCatalog)
+// French and Italian catalogues follow the same rules (the runtime picks <language>.json next to the English one).
+for (const language of ['fr', 'it']) {
+  for (const [english, name] of [['en.json', `${language}.json`], ['site.en.json', `site.${language}.json`], ['share.en.json', `share.${language}.json`]]) {
+    const source = JSON.parse(fs.readFileSync(path.join(root, 'public/i18n', english), 'utf8'))
+    const translated = JSON.parse(fs.readFileSync(path.join(root, 'public/i18n', name), 'utf8'))
+    assert.deepEqual(Object.keys(translated).sort(), Object.keys(source).sort(), `${name} must have the same keys as ${english}.`)
+    checkCatalog(name, translated, { codeSpans: true })
+  }
+}
 assert.match(sharePage, /data-catalog="\/i18n\/share\.en\.json/u, 'The share page must load its own small catalogue.')
 // The note itself is never translated: only the page chrome is.
 const shareScript = fs.readFileSync(path.join(root, 'public/share/share.js'), 'utf8')
