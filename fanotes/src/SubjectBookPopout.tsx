@@ -1,6 +1,6 @@
 import { LoaderCircle } from 'lucide-react'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { defaultSettingsForPlatform } from './defaults'
+import { defaultSettingsForPlatform, migrateSavedSettings } from './defaults'
 import { appCssVars, effectiveTheme, useSystemDark } from './lib/appTheme'
 import { useDesktopTheme } from './lib/desktopTheme'
 import { parseSubjectBooks, patchSubjectBookPage, subjectBookMountRecord, subjectBookPopoutPath, type SubjectBookRecord } from './lib/subjectBook'
@@ -36,7 +36,7 @@ export default function SubjectBookPopout({ startupBootstrap }: { startupBootstr
   useEffect(() => {
     let alive = true
     void (startupBootstrap ?? window.fanotes.bootstrap()).then((data) => {
-      if (alive) setSettings({ ...defaultSettingsForPlatform(window.fanotes.platform), ...data.settings })
+      if (alive) setSettings({ ...defaultSettingsForPlatform(window.fanotes.platform), ...migrateSavedSettings(data.settings) })
     }).catch(() => undefined)
     return () => { alive = false }
   }, [startupBootstrap])

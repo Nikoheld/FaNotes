@@ -85,7 +85,7 @@ const makeLayer = (width: number, height: number): InkLayer => {
 export const liveTranslucentCanGrow = (stroke: InkPaintStroke) => {
   if (stroke.symbolPaths?.length) return false
   const brush = stroke.purpose === 'art' ? stroke.brush ?? 'fineliner' : 'fineliner'
-  if (brush === 'spray' || brush === 'calligraphy') return false
+  if (brush === 'spray' || brush === 'calligraphy' || brush === 'fill') return false
   return Boolean(translucentPassAlphas(stroke)?.length)
 }
 

@@ -26,6 +26,8 @@ const BRUSH_PASSES: Record<string, Pass[]> = {
   marker: [{ w: 1, a: 0.9 }],
   calligraphy: [{ w: 1, a: 1 }],
   spray: [{ w: 1, a: 1 }],
+  // Flood fill: painted as one even-odd outline, never as stacked passes.
+  fill: [{ w: 1, a: 1 }],
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
@@ -245,6 +247,18 @@ type Scratch = (w: number, h: number) => HTMLCanvasElement
 const drawStroke = (ctx: Ctx, s: Stroke, W: number, H: number, scale: number, scratchFactory: Scratch) => {
   const P_: P[] = s.points.map((p) => ({ px: p.x * W, py: p.y * H, pressure: p.pressure }))
   if (s.stamp) { drawStamp(ctx, s, P_, scale); return }
+  if (s.art && s.brush === 'fill') {
+    if (P_.length < 3) return
+    ctx.save()
+    ctx.fillStyle = makePaint(ctx, s, W, H)
+    ctx.globalAlpha = s.opacity
+    ctx.beginPath()
+    P_.forEach((p, i) => { if (i === 0) ctx.moveTo(p.px, p.py); else ctx.lineTo(p.px, p.py) })
+    ctx.closePath()
+    ctx.fill('evenodd')
+    ctx.restore()
+    return
+  }
   const passes = BRUSH_PASSES[s.brush]
   const translucent = s.art && s.brush !== 'spray' && (s.opacity < 0.999 || passes.some((p) => p.a * s.opacity < 0.999))
   ctx.save()

@@ -253,7 +253,7 @@
 .wm-bible aside li button.is-on { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .wm-bible aside li small { margin-left: auto; color: var(--text-muted); font-size: 11px; }
 .wm-bible-search { display: flex; align-items: center; gap: 6px; padding: 0 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-elevated); color: var(--text-muted); }
-.wm-bible-search input { flex: 1; min-width: 0; height: 28px; border: 0; color: var(--text); background: transparent; font: inherit; font-size: 13px; outline: none; }
+.wm-bible-search input { flex: 1; min-width: 0; height: 28px; padding: 0; border: 0; color: var(--text); background: transparent; font: inherit; font-size: 13px; outline: none; }
 .wm-sheet { display: grid; gap: 10px; align-content: start; padding: 16px 18px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); }
 .wm-sheet-name { padding: 2px 4px; border: 1px solid transparent; border-radius: 6px; color: var(--text); background: transparent; font: 700 22px/1.25 var(--ui-font); }
 .wm-sheet-name:focus { border-color: var(--accent); outline: none; }
