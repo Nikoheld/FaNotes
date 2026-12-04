@@ -51,6 +51,7 @@
     "check:famd-v2": "node scripts/check-famd-v2.cjs",
     "check:point-canvas": "node scripts/check-point-canvas.mjs",
     "check:fanote": "node scripts/check-fanote.mjs",
+    "check:fanote-web": "node scripts/check-fanote-web.mjs",
     "check:fanote-sessions": "node --expose-gc scripts/check-fanote-sessions.mjs --big",
     "check:fanote-desktop-app": "node scripts/check-fanote-desktop-app.mjs",
     "check:fanote-readers": "node scripts/check-fanote-readers.mjs",

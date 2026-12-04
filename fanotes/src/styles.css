@@ -1139,6 +1139,8 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .external-banner__form input { width: min(260px, 60vw); min-height: 31px; padding: 0 9px; border: 1px solid var(--border-strong); border-radius: 8px; color: var(--text); background: var(--bg); font: inherit; }
 .external-banner__form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .external-banner button:disabled { opacity: .55; cursor: default; }
+.external-banner.is-archive { border-bottom-color: var(--border); border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--bg)); }
+.external-banner.is-archive > svg { color: var(--accent); }
 @media (pointer: coarse) { .external-banner .primary-button, .external-banner .secondary-button, .external-banner__form input { min-height: 40px; } }
 .tabs-menu { width: 30px; flex: none; display: grid; place-items: center; border: 0; border-left: 1px solid var(--border); background: transparent; color: var(--text-muted); cursor: pointer; }
 .tabs-menu:hover { background: var(--panel-hover); color: var(--text); }
