@@ -707,6 +707,8 @@ try {
     const proxied = createDevice('Limit256Proxy')
     await proxied.engine.start()
     await proxied.engine.login('fanote-sync@example.com', PASSWORD)
+    // The server advertises chunked uploads, but this build sends every file in one request: the same limit applies.
+    proxied.wire.chunkedUpload = { minBytes: 16 * MiB, chunkBytes: 32 * MiB, maxChunkBytes: 90 * MiB }
     proxied.host.put('Gross.fanote', bigNote.bytes)
     await syncOk(proxied, 'a 150 MiB archive, 256 MiB limit, one request ~90 MiB')
     assert.equal(proxied.wire.count((request) => request.method === 'PUT'), 0, 'nothing was sent')

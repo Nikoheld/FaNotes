@@ -180,6 +180,11 @@ const MAX_SKIPPED = 1000
 const DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024
 /** The largest limit honoured, whatever the server says (the host reads at most this much). */
 const MAX_FILE_BYTES_CEILING = 256 * 1024 * 1024
+/**
+ * Whether this build sends large files as chunked uploads (FANOTE-CHUNKED-UPLOAD, 8.6). A server that advertises
+ * `chunkedUpload` raises the per-file limit above one request only for a client that can use it.
+ */
+const CHUNKED_UPLOAD_CLIENT = false
 /** Encryption adds a nonce and a tag to every file; `maxFileBytes` of the server counts the ciphertext. */
 const ENCRYPTION_OVERHEAD_BYTES = 28
 /** After a 426 the engine waits this long before it asks again, instead of hammering a server that will refuse every file request. */
@@ -1101,7 +1106,7 @@ export class SyncEngine {
   private maxFileBytes(limits: SyncUploadLimits | null = this.uploadLimitsCache?.limits ?? null) {
     const told = this.snapshot.info?.usage?.maxFileBytes
     const server = typeof told !== 'number' || !Number.isFinite(told) || told <= ENCRYPTION_OVERHEAD_BYTES ? DEFAULT_MAX_FILE_BYTES + ENCRYPTION_OVERHEAD_BYTES : Math.min(MAX_FILE_BYTES_CEILING, told)
-    const request = (limits ?? DEFAULT_UPLOAD_LIMITS).chunked ? server : Math.min(server, (limits ?? DEFAULT_UPLOAD_LIMITS).maxSingleRequestBytes)
+    const request = CHUNKED_UPLOAD_CLIENT && (limits ?? DEFAULT_UPLOAD_LIMITS).chunked ? server : Math.min(server, (limits ?? DEFAULT_UPLOAD_LIMITS).maxSingleRequestBytes)
     return request - ENCRYPTION_OVERHEAD_BYTES
   }
 
