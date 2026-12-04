@@ -399,7 +399,7 @@ void (async () => {
     await cdp.evaluate(`[...document.querySelectorAll('.ai-provider-list button')].find((button) => button.textContent.includes('OpenCode'))?.click()`)
     await waitFor(cdp, `Boolean([...document.querySelectorAll('.ai-privacy-note strong')].find((node) => node.textContent.includes('Sicherer Vorschau-Modus')))`, 'Die OpenCode-Sicherheitsanzeige')
     await capture(cdp, 'ai-providers')
-    await cdp.evaluate(`document.querySelector('.ai-panel button[aria-label="AI-Menü schließen"]').click()`)
+    await cdp.evaluate(`document.querySelector('.ai-panel header button[aria-label="Schließen"]').click()`)
     await waitFor(cdp, `!document.querySelector('.ai-panel')`, 'Das Schliessen des AI-Bereichs')
 
     await cdp.evaluate(`document.querySelector('.toolbar-button.menu-trigger')?.click()`)

@@ -203,7 +203,7 @@ void (async () => {
   if (!externalUrl) await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const targetUrl = externalUrl || `http://127.0.0.1:${server.address().port}/notes/`
   const debugPort = 20_000 + Math.floor(Math.random() * 20_000)
-  const chromium = spawn('/usr/bin/chromium', [
+  const chromium = spawn(process.env.FANOTES_CHROMIUM || '/usr/bin/chromium', [
     '--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage',
     '--lang=de-CH', '--accept-lang=de-CH,de',
     `--user-data-dir=${profile}`, `--remote-debugging-port=${debugPort}`, targetUrl,
@@ -215,7 +215,7 @@ void (async () => {
     const errors = []
     cdp.onEvent((message) => {
       if (message.method === 'Runtime.exceptionThrown') errors.push(message.params?.exceptionDetails?.exception?.description || message.params?.exceptionDetails?.text)
-      if (message.method === 'Log.entryAdded' && message.params?.entry?.level === 'error') errors.push(message.params.entry.text)
+      if (message.method === 'Log.entryAdded' && message.params?.entry?.level === 'error') errors.push(message.params.entry.text + ' ' + (message.params.entry.url || ''))
     })
     await Promise.all([cdp.send('Runtime.enable'), cdp.send('Log.enable'), cdp.send('Page.enable'), cdp.send('Network.enable'), cdp.send('DOM.enable'), cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false })])
     await waitFor(cdp, `Boolean(document.querySelector('.first-run')) && document.querySelectorAll('.first-run-profiles > button').length === 4 && document.querySelectorAll('.first-run-subjects > button').length === ${require('../electron/onboarding.cjs').STARTER_SUBJECTS.length} && Boolean(document.querySelector('.first-run-continue'))`, 'Die Einrichtung')
@@ -290,10 +290,12 @@ void (async () => {
     })()`)
     if (core.platform !== 'web' || !core.content.includes('x^2') || core.hits < 1 || core.transcript !== 'Integral Persistenz') throw new Error(`Web-API-Prüfung fehlgeschlagen: ${JSON.stringify(core)}`)
 
+    // The app keeps other persistent file inputs (image layers on PDF notes), so target the transient worksheet picker by its PDF accept list.
+    const worksheetInputSelector = 'input[type=file][accept*=".pdf"]'
     await cdp.send('Runtime.evaluate', { expression: `window.__worksheetPromise = window.fanotes.importWorksheet().then((value) => window.__worksheet = value)`, awaitPromise: false })
-    await waitFor(cdp, `Boolean(document.querySelector('input[type=file]'))`, 'Die Arbeitsblatt-Dateiauswahl')
+    await waitFor(cdp, `Boolean(document.querySelector(${JSON.stringify(worksheetInputSelector)}))`, 'Die Arbeitsblatt-Dateiauswahl')
     const documentNode = await cdp.send('DOM.getDocument')
-    const inputNode = await cdp.send('DOM.querySelector', { nodeId: documentNode.root.nodeId, selector: 'input[type=file]' })
+    const inputNode = await cdp.send('DOM.querySelector', { nodeId: documentNode.root.nodeId, selector: worksheetInputSelector })
     await cdp.send('DOM.setFileInputFiles', { nodeId: inputNode.nodeId, files: [worksheetPath] })
     await waitFor(cdp, `Boolean(window.__worksheet?.kind === 'image')`, 'Der echte Bildimport')
     const worksheet = await cdp.evaluate(`(async () => ({ source: await window.fanotes.readAssetDataUrl(window.__worksheet.sourceRelativePath), stored: (await window.fanotes.readWorksheet(window.__worksheet.id)).id === window.__worksheet.id }))()`)
@@ -330,7 +332,7 @@ void (async () => {
     await waitFor(cdp, `Boolean([...document.querySelectorAll('.ai-privacy-note strong')].find((node) => node.textContent.includes('Nicht im Browser gespeichert')))`, 'Den flüchtigen Web-Schlüsselschutz')
     await cdp.evaluate(`(() => { const input = document.querySelector('.ai-secret-field input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'web-secret-test'); input.dispatchEvent(new Event('input', { bubbles: true })); })()`)
     await waitFor(cdp, `document.querySelector('.ai-secret-field input')?.value === 'web-secret-test'`, 'Die flüchtige AI-Schlüsseleingabe')
-    await cdp.evaluate(`document.querySelector('.ai-panel button[aria-label="AI-Menü schließen"]').click()`)
+    await cdp.evaluate(`document.querySelector('.ai-panel header button[aria-label="Schließen"]').click()`)
     await waitFor(cdp, `!document.querySelector('.ai-panel')`, 'Das Schliessen des Web-AI-Bereichs')
     const aiButtonAfterSessionKey = await cdp.evaluate(`Boolean(document.querySelector('button[aria-label="AI-Aktionen öffnen"]'))`)
     if (aiButtonAfterSessionKey) throw new Error('Ein nicht gespeicherter Cloud-Schlüssel hat die AI-Schaltfläche eingeblendet.')
@@ -339,7 +341,7 @@ void (async () => {
     await waitFor(cdp, `Boolean(document.querySelector('.ai-panel'))`, 'Das erneute Öffnen des Web-AI-Bereichs')
     const forgottenCloudKey = await cdp.evaluate(`document.querySelector('.ai-secret-field input')?.value === ''`)
     if (!forgottenCloudKey) throw new Error('Der Cloud-Schlüssel blieb unerwartet im Browser gespeichert.')
-    await cdp.evaluate(`document.querySelector('.ai-panel button[aria-label="AI-Menü schließen"]').click()`)
+    await cdp.evaluate(`document.querySelector('.ai-panel header button[aria-label="Schließen"]').click()`)
 
     await cdp.evaluate(`document.querySelector('button[aria-label="Einstellungen öffnen"]').click()`)
     await waitFor(cdp, `Boolean(document.querySelector('.settings-modal'))`, 'Die Web-Einstellungen')
@@ -377,7 +379,8 @@ void (async () => {
 
     const screenshot = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true })
     fs.writeFileSync(screenshotPath, Buffer.from(screenshot.data, 'base64'))
-    const relevantErrors = errors.filter((message) => message && !message.includes('ERR_INTERNET_DISCONNECTED'))
+    // The AI provider list probes the optional local LM Studio/Ollama servers, which are not running here.
+    const relevantErrors = errors.filter((message) => message && !message.includes('ERR_INTERNET_DISCONNECTED') && !/ERR_CONNECTION_REFUSED http:\/\/(127\.0\.0\.1|localhost):(1234|11434)\//u.test(message))
     if (relevantErrors.length) throw new Error(`Browserfehler: ${relevantErrors.join(' | ')}`)
     console.log(`Web-Prüfung erfolgreich: Einrichtung mit Profil und Ordnern, dauerhafte Welcome.md-Reparatur, zweisprachige Rechtschreibung, sieben AI-Anbieter mit flüchtigen Cloud-Schlüsseln, Markdown, Suche, Zeichnungen, Bildimport, IndexedDB-Persistenz, optionales Server-Backup, PWA-Cache und Offline-Neustart. Screenshots: ${onboardingScreenshotPath}, ${welcomeRepairScreenshotPath}, ${backupScreenshotPath}, ${screenshotPath}`)
   } finally {
