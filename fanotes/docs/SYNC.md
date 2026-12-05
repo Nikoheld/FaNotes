@@ -92,7 +92,7 @@ and `X-FaNotes-Account: <accountId>`.
 | `PUT /files/:id` | Upload with `If-Match: <baseRevision>`; 409 with the current entry on a mismatch. |
 | `DELETE /files/:id` | Tombstone with the same precondition. |
 
-Limits: 100 MB per file, 4 GB and 50 000 files per account, 20 devices, sessions expire after
+Limits: 256 MiB per file (files above 16 MiB upload in chunks), 15 GB (1 GB for the first 7 days of a new account) and 50 000 files per account, 20 devices, sessions expire after
 90 days without use. Rate limits per address and per account guard `prelogin`, `register`,
 `login`, `password` and `delete`. All of them can be tuned through
 `FANOTES_SYNC_MAX_FILE_BYTES`, `FANOTES_SYNC_QUOTA_BYTES` and `FANOTES_SYNC_MAX_FILES`.

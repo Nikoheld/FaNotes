@@ -29,9 +29,9 @@ Android may read the same files later, so the format is platform-neutral.
 | `highlights[].icon` | A lucide icon name from the allowed list `WHATS_NEW_ICONS` in `src/lib/whatsNew.ts` (kebab-case). To add one, add the name there and its import in `src/components/WhatsNewCard.tsx`. |
 | `highlights[].title` | German, 1-40 characters. |
 | `highlights[].text` | German, one line, 1-110 characters. |
-| `pages` | Optional. Add a spotlight page **only** for a feature that needs extra highlighting (max 3). Without `pages` the card is a single page. |
+| `pages` | Optional. Add a spotlight page for a feature that needs extra highlighting (max 8; a big release gets one page per headline feature). Without `pages` the card is a single page. |
 | `pages[].icon`, `headline`, `text` | Icon, headline (1-50) and 2-3 sentences (max 420). |
-| `pages[].illustration` | Optional built-in drawing: `collab`, `documents`, `layout`, `theme`. Drawn inline by the app, no network. |
+| `pages[].illustration` | Optional built-in drawing: `collab`, `documents`, `layout`, `theme`, `fanote`, `ai`, `toolbar`, `pdf`, `storage`, `languages`. Drawn inline by the app, no network. |
 | `platforms` | Optional on every highlight and page: a list of `desktop`, `android`, `web`. Missing means every platform. The desktop app hides items that do not list `desktop`. |
 | `draft` | Optional `true` marks an item that is still in progress. The card shows a small "Entwurf" tag on it, so drafts are visible in review. |
 

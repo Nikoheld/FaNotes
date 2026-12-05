@@ -81,10 +81,10 @@ const byteEnv = (name, fallback, minimum) => {
 const MAX_REQUEST_BYTES = byteEnv('FANOTES_SYNC_MAX_REQUEST_BYTES', 90 * 1024 * 1024, 64 * 1024)
 const CHUNK_BYTES = Math.min(MAX_REQUEST_BYTES, byteEnv('FANOTES_SYNC_CHUNK_BYTES', 32 * 1024 * 1024, 64 * 1024))
 const CHUNKED_MIN_BYTES = Math.min(MAX_REQUEST_BYTES, byteEnv('FANOTES_SYNC_CHUNKED_MIN_BYTES', 16 * 1024 * 1024, 1024))
-// Storage per account (4 GiB; existing accounts already use more than 2 GiB). A new account starts smaller for its first days, so registering accounts in a row cannot
+// Storage per account (15 GiB since 2026.12.1; it was 4 GiB before). A new account starts smaller for its first days, so registering accounts in a row cannot
 // fill the disk; the store and its backups share the disk with the host. An account whose data is already above its
 // quota (it was lowered) keeps reading, replacing and deleting it: only growth is refused (see requireRoom).
-const QUOTA_BYTES = Number(process.env.FANOTES_SYNC_QUOTA_BYTES || 4 * 1024 * 1024 * 1024)
+const QUOTA_BYTES = Number(process.env.FANOTES_SYNC_QUOTA_BYTES || 15 * 1024 * 1024 * 1024)
 const NEW_ACCOUNT_QUOTA_BYTES = Number(process.env.FANOTES_SYNC_NEW_ACCOUNT_QUOTA_BYTES || 1024 * 1024 * 1024)
 const NEW_ACCOUNT_MS = Number(process.env.FANOTES_SYNC_NEW_ACCOUNT_DAYS || 7) * 24 * 60 * 60 * 1000
 // A large note replaced by a few hundred bytes, or by under a quarter of its

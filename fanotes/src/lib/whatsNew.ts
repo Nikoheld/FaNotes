@@ -11,7 +11,7 @@ export const WHATS_NEW_ICONS = [
 export type WhatsNewIcon = (typeof WHATS_NEW_ICONS)[number]
 
 /** Small built-in illustrations a spotlight page may show (drawn inline by the app, no network, no image files). */
-export const WHATS_NEW_ILLUSTRATIONS = ['collab', 'documents', 'layout', 'theme'] as const
+export const WHATS_NEW_ILLUSTRATIONS = ['collab', 'documents', 'layout', 'theme', 'fanote', 'ai', 'toolbar', 'pdf', 'storage', 'languages'] as const
 export type WhatsNewIllustration = (typeof WHATS_NEW_ILLUSTRATIONS)[number]
 
 export const WHATS_NEW_PLATFORMS = ['desktop', 'android', 'web'] as const
@@ -133,7 +133,7 @@ export function validateCard(card: unknown, fileVersion: string, options: { rele
     return platforms === undefined || (Array.isArray(platforms) && platforms.includes('desktop'))
   })) errors.push('highlights: at least one highlight must apply to desktop (no "platforms", or one that lists "desktop")')
   if (c.pages !== undefined) {
-    if (!Array.isArray(c.pages) || c.pages.length > 3) errors.push('pages: at most 3 spotlight pages (only for features that need extra highlighting)')
+    if (!Array.isArray(c.pages) || c.pages.length > 8) errors.push('pages: at most 8 spotlight pages (one per headline feature of a big release)')
     else c.pages.forEach((raw, i) => {
       const where = `pages[${i}]`
       if (!raw || typeof raw !== 'object') { errors.push(`${where}: not an object`); return }
