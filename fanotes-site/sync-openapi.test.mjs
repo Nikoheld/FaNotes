@@ -85,3 +85,9 @@ test('the OpenAPI document lists every sync route and matches the committed file
     }
   }
 })
+
+test('the default account quota is 15 GiB and new accounts keep the 1 GiB ramp', () => {
+  assert.match(source, /FANOTES_SYNC_QUOTA_BYTES \|\| 15 \* 1024 \* 1024 \* 1024\)/u)
+  assert.match(source, /FANOTES_SYNC_NEW_ACCOUNT_QUOTA_BYTES \|\| 1024 \* 1024 \* 1024\)/u)
+  assert.equal(15 * 1024 * 1024 * 1024, 16106127360)
+})

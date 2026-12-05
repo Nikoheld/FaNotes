@@ -205,7 +205,7 @@ test('GET /limits needs no sign-in and says 256 MiB per file', async () => {
   assert.equal(limits.json.maxFileBytes, 256 * 1024 * 1024)
   assert.equal(limits.json.encryptionOverheadBytes, 28)
   assert.equal(limits.json.shareMaxFileBytes, 256 * 1024 * 1024)
-  assert.equal(limits.json.quotaBytes, 4 * 1024 * 1024 * 1024)
+  assert.equal(limits.json.quotaBytes, 15 * 1024 * 1024 * 1024)
   assert.equal(syncLimits.maxBlobBytes, 256 * 1024 * 1024)
   const owner = await signUp()
   const account = await call('GET', '/account', { session: owner.session })

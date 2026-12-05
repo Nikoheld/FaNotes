@@ -49,6 +49,37 @@ function Illustration({ name }: { name: WhatsNewIllustration }) {
         <circle cx="130" cy="66" r="32" className="wn-ill-accent" />
         <circle cx="158" cy="66" r="22" className="wn-ill-line" />
       </>}
+      {name === 'fanote' && <>
+        <rect x="60" y="30" width="120" height="72" rx="8" className="wn-ill-line" />
+        <g className="wn-ill-pack"><rect x="76" y="44" width="40" height="7" rx="3.5" className="wn-ill-accent" /><rect x="76" y="58" width="64" height="7" rx="3.5" className="wn-ill-accent" /><rect x="76" y="72" width="50" height="7" rx="3.5" className="wn-ill-accent" /></g>
+        <rect x="150" y="44" width="18" height="46" rx="4" className="wn-ill-accent" />
+      </>}
+      {name === 'ai' && <>
+        <rect x="38" y="34" width="90" height="7" rx="3.5" className="wn-ill-line" />
+        <rect x="38" y="52" width="140" height="7" rx="3.5" className="wn-ill-accent wn-ill-pulse" />
+        <rect x="38" y="70" width="110" height="7" rx="3.5" className="wn-ill-accent wn-ill-pulse wn-ill-pulse--b" />
+        <rect x="38" y="88" width="70" height="7" rx="3.5" className="wn-ill-line" />
+      </>}
+      {name === 'toolbar' && <>
+        <rect x="42" y="30" width="156" height="26" rx="13" className="wn-ill-line" />
+        <circle cx="64" cy="43" r="7" className="wn-ill-accent wn-ill-pulse" /><circle cx="92" cy="43" r="7" className="wn-ill-accent" /><circle cx="120" cy="43" r="7" className="wn-ill-accent wn-ill-pulse wn-ill-pulse--b" /><circle cx="176" cy="43" r="7" className="wn-ill-accent" />
+        <rect x="42" y="72" width="70" height="34" rx="8" className="wn-ill-line" /><rect x="128" y="72" width="70" height="34" rx="8" className="wn-ill-accent" />
+      </>}
+      {name === 'pdf' && <>
+        <rect x="56" y="26" width="60" height="80" rx="6" className="wn-ill-line" />
+        <rect x="124" y="38" width="60" height="68" rx="6" className="wn-ill-accent wn-ill-pulse" />
+        <path d="M70 48h32M70 60h24M138 58h32M138 70h22" className="wn-ill-stroke" />
+      </>}
+      {name === 'storage' && <>
+        <rect x="40" y="52" width="160" height="22" rx="11" className="wn-ill-line" />
+        <rect x="40" y="52" width="104" height="22" rx="11" className="wn-ill-accent wn-ill-fill" />
+        <rect x="40" y="88" width="28" height="10" rx="5" className="wn-ill-accent wn-ill-pulse" /><rect x="74" y="88" width="28" height="10" rx="5" className="wn-ill-accent wn-ill-pulse wn-ill-pulse--b" /><rect x="108" y="88" width="28" height="10" rx="5" className="wn-ill-accent" />
+      </>}
+      {name === 'languages' && <>
+        <rect x="42" y="34" width="68" height="40" rx="12" className="wn-ill-accent" />
+        <rect x="130" y="58" width="68" height="40" rx="12" className="wn-ill-line wn-ill-pulse" />
+        <path d="M58 50h36M58 60h22M146 74h36M146 84h22" className="wn-ill-stroke" />
+      </>}
     </svg>
   )
 }

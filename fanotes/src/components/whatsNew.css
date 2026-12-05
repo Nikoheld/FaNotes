@@ -38,6 +38,10 @@
 .wn-ill-cursor--b rect { fill: var(--text-muted); }
 .wn-ill-cursor--a { animation: wn-cursor-a 3.2s ease-in-out infinite alternate; }
 .wn-ill-cursor--b { animation: wn-cursor-b 3.8s ease-in-out infinite alternate; }
+.wn-ill-pulse { animation: wn-pulse 2.4s ease-in-out infinite alternate; }
+.wn-ill-pulse--b { animation-delay: -1.2s; }
+.wn-ill-fill { transform-box: fill-box; transform-origin: left center; animation: wn-fill 2.6s ease-in-out infinite alternate; }
+.wn-ill-pack { animation: wn-pulse 2.8s ease-in-out infinite alternate; }
 .wn-spot__copy { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; animation: wn-rise .5s var(--ease-out, ease-out) .22s both; }
 .wn-spot__text { margin: 0; max-width: 52ch; font-size: 14.5px; line-height: 1.6; color: var(--text-soft, var(--text-muted)); }
 .wn-older { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
@@ -64,6 +68,8 @@
 @keyframes wn-glow { 0% { opacity: 0; transform: scale(.6); } 40% { opacity: 1; } 100% { opacity: .55; transform: scale(1); } }
 @keyframes wn-slide-next { from { opacity: 0; transform: translateX(34px); } to { opacity: 1; transform: none; } }
 @keyframes wn-slide-prev { from { opacity: 0; transform: translateX(-34px); } to { opacity: 1; transform: none; } }
+@keyframes wn-pulse { from { opacity: .45; } to { opacity: 1; } }
+@keyframes wn-fill { from { transform: scaleX(.55); } to { transform: scaleX(1); } }
 @keyframes wn-cursor-a { to { transform: translate(-46px, 18px); } }
 @keyframes wn-cursor-b { to { transform: translate(40px, -30px); } }
 /* Reduced motion (OS setting or the app's own): no movement, only a short fade. */
@@ -71,4 +77,4 @@
 .wn-reduced .wn-card { animation: none; }
 .wn-reduced .wn-title { background: none; -webkit-text-fill-color: currentColor; }
 .wn-reduced .wn-hero::before { animation: none; opacity: .4; }
-.wn-reduced .wn-ill-cursor, .wn-reduced .wn-dot span { animation: none; transition: none; }
+.wn-reduced .wn-ill-pulse, .wn-reduced .wn-ill-fill, .wn-reduced .wn-ill-pack, .wn-reduced .wn-ill-cursor, .wn-reduced .wn-dot span { animation: none; transition: none; }
