@@ -68,6 +68,14 @@ test('validator rejects a bad platform and an unknown illustration', () => {
   assert.ok(validateCard({ ...good, highlights: [{ ...good.highlights[0], platforms: ['ios'] }] }, '2026.11.6').length)
   assert.ok(validateCard({ ...good, pages: [{ icon: 'users', headline: 'H', text: 'T', illustration: 'x' }] }, '2026.11.6').length)
 })
+test('validator allows at most 3 pages in total, counting the overview page', () => {
+  const page = { icon: 'users', headline: 'H', text: 'T' }
+  assert.deepEqual(validateCard({ ...good, pages: [page, page] }, '2026.11.6'), [])
+  assert.ok(validateCard({ ...good, pages: [page, page, page] }, '2026.11.6').length)
+  assert.deepEqual(validateCard({ ...good, overview: false, pages: [page, page, page] }, '2026.11.6'), [])
+  assert.ok(validateCard({ ...good, overview: false, pages: [page, page, page, page] }, '2026.11.6').length)
+  assert.ok(validateCard({ ...good, overview: false }, '2026.11.6').length)
+})
 test('release mode rejects drafts', () => assert.ok(validateCard({ ...good, highlights: [{ ...good.highlights[0], draft: true }] }, '2026.11.6', { release: true }).length))
 
 // ---- the real files ----------------------------------------------------------------------------------------------
