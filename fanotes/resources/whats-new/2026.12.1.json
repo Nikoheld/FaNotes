@@ -1,57 +1,31 @@
 {
   "version": "2026.12.1",
   "title": "Neu in FaNotes 2026.12.1",
-  "intro": "Ein neues Notizformat, AI-Aktionen mit Vorschau, eigene Werkzeugleisten, mehr Speicher und zwei neue Sprachen.",
+  "intro": "Ein neues Notizformat, eigene Werkzeugleisten, mehr Speicher und zwei neue Sprachen.",
+  "overview": false,
   "highlights": [
     { "icon": "file-text", "title": "Neues Notizformat .fanote", "text": "Eine Datei pro Notiz, mit Backup und Rückgängig." },
-    { "icon": "wand-2", "title": "AI-Aktionen mit Vorschau", "text": "Änderungen prüfen, übernehmen oder rückgängig machen." },
-    { "icon": "settings", "title": "Werkzeugleiste nach Wunsch", "text": "Pro Ordner anpassbar, mit Fächerprofilen." },
-    { "icon": "file-up", "title": "PDF einfügen und neues Lasso", "text": "Dazu die Werkzeuge Füllen und Mittelpunkt.", "platforms": ["desktop"] },
-    { "icon": "cloud", "title": "Grössere Dateien, 15 GB Speicher", "text": "Dateien bis 256 MB synchronisieren in Stücken." },
-    { "icon": "languages", "title": "Français et italiano", "text": "FaNotes gibt es jetzt auch auf Französisch und Italienisch." }
+    { "icon": "settings", "title": "Werkzeugleiste, PDF und Lasso", "text": "Pro Ordner anpassbar, PDF einfügen, neues Lasso." },
+    { "icon": "cloud", "title": "Mehr Speicher, neue Sprachen", "text": "15 GB pro Konto, dazu Français und Italiano." }
   ],
   "pages": [
     {
       "icon": "file-text",
       "headline": "Neues Notizformat .fanote",
-      "text": "Jede Notiz ist jetzt eine einzige Datei: Text, Schrift, PDF, Bilder und Vorschau liegen zusammen. FaNotes wandelt deine Notizen automatisch um, nachdem es ein Backup gemacht hat. In den Einstellungen kannst du die Umwandlung rückgängig machen.",
+      "text": "Jede Notiz ist jetzt eine einzige Datei. FaNotes wandelt deine Notizen automatisch um, nachdem es ein Backup gemacht hat. In den Einstellungen kannst du die Umwandlung rückgängig machen.",
       "illustration": "fanote"
     },
     {
-      "icon": "wand-2",
-      "headline": "AI mit Vorschau und Rückgängig",
-      "text": "LM Studio und weitere Anbieter laufen jetzt besser. Neue AI-Aktionen wirken auf deine Auswahl: Du siehst zuerst einen Vergleich mit den Änderungen und übernimmst sie oder machst sie rückgängig. Auf dem Desktop und auf Android.",
-      "illustration": "ai"
-    },
-    {
       "icon": "settings",
-      "headline": "Werkzeugleiste nach Wunsch",
-      "text": "Stell die Werkzeugleiste so ein, wie du schreibst, und das für jeden Ordner anders. Fertige Profile für Fächer wie Mathe oder Sprachen werden automatisch angewendet.",
+      "headline": "Werkzeugleiste nach Wunsch, PDF einfügen und neues Lasso",
+      "text": "Stell die Werkzeugleiste für jeden Ordner anders ein, passende Fächerprofile werden automatisch angewendet. Füge ein PDF in eine bestehende Notiz ein. Das neue Lasso hat acht Griffe, dazu kommen die Werkzeuge Füllen und Mittelpunkt.",
       "illustration": "toolbar"
     },
     {
-      "icon": "file-up",
-      "headline": "PDF einfügen und neues Lasso",
-      "text": "Füge ein PDF in eine bestehende Notiz ein. Das neue Lasso hat acht Griffe zum Anpassen, und die Werkzeuge Füllen und Mittelpunkt machen Skizzen schneller.",
-      "illustration": "pdf",
-      "platforms": ["desktop"]
-    },
-    {
       "icon": "cloud",
-      "headline": "Grössere Dateien, mehr Speicher",
-      "text": "Dateien bis 256 MB werden in Stücken synchronisiert. Jedes Konto hat jetzt 15 GB Speicher. Neue Konten starten in der ersten Woche mit 1 GB.",
+      "headline": "Mehr Speicher, neue Sprachen und vieles mehr",
+      "text": "Jedes Konto hat jetzt 15 GB Speicher (neue Konten starten in der ersten Woche mit 1 GB), und Dateien bis 256 MB lassen sich synchronisieren. FaNotes gibt es jetzt auch auf Français und Italiano. Und vieles mehr: Formatierung wie in Word, ein Dialog für Backups, ein neues Logo und viele Korrekturen.",
       "illustration": "storage"
-    },
-    {
-      "icon": "languages",
-      "headline": "Français et italiano",
-      "text": "FaNotes spricht jetzt auch Französisch und Italienisch. Die Sprache wählst du in den Einstellungen.",
-      "illustration": "languages"
-    },
-    {
-      "icon": "bug",
-      "headline": "Und vieles mehr",
-      "text": "Formatierung wie in Word, ein Dialog für Backups und Versionen, bessere Formenerkennung, ein neues Logo und viele Korrekturen bei Sync, Updates, PDF und Tablet."
     }
   ]
 }
