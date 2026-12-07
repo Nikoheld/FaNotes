@@ -1,19 +1,22 @@
 import {
+  BookOpen,
   CalendarDays,
   ChevronLeft,
   ChevronRight,
   Copy,
   Download,
+  GraduationCap,
   LoaderCircle,
   MapPin,
   Plus,
+  RefreshCw,
   Search,
   Trash2,
   Undo2,
   Upload,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react'
 import { bindHandGestures } from '../../../src/lib/handGestures'
 import { getUiLanguage, getUiSourceLanguage } from '../i18n'
 import { dueReminders, formatMoreReminders, formatReminder } from '../lib/calendarReminders'
@@ -64,6 +67,8 @@ import {
   type CalendarViewId,
   type RecurrenceFreq,
 } from '../lib/calendarModel'
+import { isSchoolEvent, SCHOOL_CALENDAR_ID, SCHOOL_COLOR, SCHOOL_EXAM_COLOR, schoolCalendarEvents, schoolInfo } from '../lib/schulnetz/calendar'
+import { schoolStore } from '../lib/schulnetz/schoolStore'
 import { windowIsInactive } from '../lib/windowFocus'
 import { keyOf } from '../lib/shortcutGuards'
 
@@ -72,6 +77,10 @@ export type CalendarViewProps = {
   onClose: () => void
   onOpenNote?: (path: string) => void | Promise<unknown>
   onOpenDaily?: (date: Date) => void | Promise<unknown>
+  /** A Kanti+ lesson was clicked: open (or create) the note of that day in the subject's folder. `when` is `YYYY-MM-DDTHH:mm`. */
+  onOpenLesson?: (subject: string, when: string) => void | Promise<unknown>
+  /** Shows this day in the day view (a Kanti+ notification asked for it). */
+  focusDay?: { day: string, seq: number } | null
 }
 
 const HOUR_PX = 48
@@ -87,6 +96,19 @@ const COPY = {
     search: 'Termine suchen',
     newEvent: 'Neuer Termin',
     calendars: 'Kalender',
+    school: 'Stundenplan (Kanti+)',
+    refreshSchool: 'Stundenplan jetzt aktualisieren',
+    lesson: 'Unterricht',
+    exam: 'Prüfung',
+    schoolEvent: 'Schultermin',
+    cancelled: 'Entfällt',
+    substituted: 'Vertretung',
+    moved: 'Verschoben',
+    added: 'Zusätzlich',
+    changed: 'Geändert',
+    openLessonNote: 'Notiz zur Stunde',
+    teacher: 'Lehrperson',
+    room: 'Zimmer',
     newCalendar: 'Neuer Kalender',
     addCalendar: 'Kalender hinzufügen',
     hide: 'Ausblenden',
@@ -144,6 +166,19 @@ const COPY = {
     search: 'Search events',
     newEvent: 'New event',
     calendars: 'Calendars',
+    school: 'Timetable (Kanti+)',
+    refreshSchool: 'Update timetable now',
+    lesson: 'Lesson',
+    exam: 'Exam',
+    schoolEvent: 'School event',
+    cancelled: 'Cancelled',
+    substituted: 'Substitute',
+    moved: 'Moved',
+    added: 'Extra',
+    changed: 'Changed',
+    openLessonNote: 'Note for this lesson',
+    teacher: 'Teacher',
+    room: 'Room',
     newCalendar: 'New calendar',
     addCalendar: 'Add calendar',
     hide: 'Hide',
@@ -217,7 +252,7 @@ const minutesFromPointer = (column: HTMLElement, clientY: number) => {
 
 const atMinutes = (day: Date, minutes: number) => addMinutes(startOfDay(day), minutes)
 
-export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily }: CalendarViewProps) {
+export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily, onOpenLesson, focusDay = null }: CalendarViewProps) {
   const copy = text()
   const [document, setDocument] = useState<CalendarDocument>(emptyCalendarDocument)
   const [loading, setLoading] = useState(true)
@@ -239,6 +274,9 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
   const [editor, setEditor] = useState<EditorState | null>(null)
   const [calendarName, setCalendarName] = useState('')
   const [now, setNow] = useState(() => new Date())
+  const school = useSyncExternalStore(schoolStore.subscribe, schoolStore.getState, schoolStore.getState)
+  const [schoolVisible, setSchoolVisible] = useState(() => { try { return localStorage.getItem('fanotes.calendar.school') !== 'off' } catch { return true } })
+  const [schoolCard, setSchoolCard] = useState<CalendarOccurrence | null>(null)
   const persistQueue = useRef(Promise.resolve())
   const persistGeneration = useRef(0)
   const committedDocument = useRef<CalendarDocument>(emptyCalendarDocument())
@@ -410,6 +448,13 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
     node.scrollTo({ top: initialScrollTop(days, new Date(), HOUR_PX), behavior: smooth ? 'smooth' : 'auto' })
   }, [])
   useEffect(() => { scrollToNow() }, [view, loading, scrollToNow])
+  useEffect(() => {
+    if (!focusDay) return
+    const target = parseDateKey(focusDay.day)
+    if (!target) return
+    setCursor(startOfDay(target))
+    setView('day')
+  }, [focusDay])
   const goToday = useCallback(() => {
     setCursor(startOfDay(new Date()))
     window.requestAnimationFrame(() => scrollToNow(true))
@@ -424,9 +469,14 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
   }, [persist])
 
   const range = useMemo(() => viewRange(view, cursor), [cursor, view])
+  // The Kanti+ schedule is a read-only layer next to the own calendars; it is never part of `document` and never saved.
+  const schoolEvents = useMemo(() => (school.linked ? schoolCalendarEvents(school.snapshot) : []), [school.linked, school.snapshot])
+  const viewDocument = useMemo<CalendarDocument>(() => (schoolEvents.length || school.linked
+    ? { ...document, calendars: [...document.calendars, { id: SCHOOL_CALENDAR_ID, name: copy.school, color: SCHOOL_COLOR, visible: schoolVisible }], events: [...document.events, ...schoolEvents] }
+    : document), [copy.school, document, school.linked, schoolEvents, schoolVisible])
   const occurrences = useMemo(() => (
-    searchOccurrences(expandOccurrences(document, range.start, addDays(range.end, view === 'agenda' ? 14 : 0)), query, document.calendars)
-  ), [document, query, range.end, range.start, view])
+    searchOccurrences(expandOccurrences(viewDocument, range.start, addDays(range.end, view === 'agenda' ? 14 : 0)), query, viewDocument.calendars)
+  ), [query, range.end, range.start, view, viewDocument])
   const openComposer = useCallback((start: Date, end: Date, allDay = false) => {
     if (!canWriteCalendar.current) {
       setError(copy.unreadable)
@@ -439,6 +489,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
   }, [copy.unreadable, copy.untitled, document.calendars])
 
   const openOccurrence = (occurrence: CalendarOccurrence) => {
+    if (isSchoolEvent(occurrence.event)) { setSchoolCard(occurrence); return }
     const event = occurrence.event.allDay
       ? { ...occurrence.event, start: dateKey(occurrence.start), end: dateKey(addDays(startOfDay(occurrence.end), -1)) }
       : { ...occurrence.event, start: wallKey(occurrence.start), end: wallKey(occurrence.end) }
@@ -607,6 +658,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
 
   const onEventPointerDown = (occurrence: CalendarOccurrence, day: Date, event: React.PointerEvent<HTMLButtonElement>) => {
     event.stopPropagation()
+    if (isSchoolEvent(occurrence.event)) return
     dragRef.current = {
       kind: 'move',
       pointerId: event.pointerId,
@@ -741,6 +793,14 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
               )}
             </label>
           ))}
+          {school.linked && (
+            <label className="cal-row cal-row-school">
+              <input type="checkbox" checked={schoolVisible} aria-label={schoolVisible ? copy.hide : copy.show} onChange={() => { const next = !schoolVisible; setSchoolVisible(next); try { localStorage.setItem('fanotes.calendar.school', next ? 'on' : 'off') } catch { /* private mode */ } }} />
+              <i style={{ background: SCHOOL_COLOR }} />
+              <span>{copy.school}</span>
+              <button type="button" className="cal-icon" aria-label={copy.refreshSchool} title={copy.refreshSchool} onClick={(event) => { event.preventDefault(); window.dispatchEvent(new Event('fanotes:school-refresh')) }}><RefreshCw size={12} /></button>
+            </label>
+          )}
           <form onSubmit={(event) => { event.preventDefault(); if (!calendarName.trim()) return; void persist(createCalendar(pendingDocument.current, calendarName)); setCalendarName('') }}>
             <input value={calendarName} onChange={(event) => setCalendarName(event.target.value)} placeholder={copy.newCalendar} aria-label={copy.newCalendar} />
             <button type="submit" className="cal-icon" aria-label={copy.addCalendar}><Plus size={14} /></button>
@@ -798,9 +858,9 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
         {loading ? (
           <div className="cal-loading"><LoaderCircle className="spin" size={18} /></div>
         ) : view === 'month' ? (
-          <MonthGrid copy={copy} cursor={cursor} days={range.days} now={now} occurrences={occurrences} calendars={document.calendars} onOpen={openOccurrence} onSelectDay={(day) => { setCursor(day); setView('day') }} onCreate={(day) => openComposer(day, addDays(day, 1), true)} />
+          <MonthGrid copy={copy} cursor={cursor} days={range.days} now={now} occurrences={occurrences} calendars={viewDocument.calendars} onOpen={openOccurrence} onSelectDay={(day) => { setCursor(day); setView('day') }} onCreate={(day) => openComposer(day, addDays(day, 1), true)} />
         ) : view === 'agenda' ? (
-          <Agenda copy={copy} days={range.days} occurrences={occurrences} calendars={document.calendars} onOpen={openOccurrence} onDaily={onOpenDaily} />
+          <Agenda copy={copy} days={range.days} occurrences={occurrences} calendars={viewDocument.calendars} onOpen={openOccurrence} onDaily={onOpenDaily} />
         ) : (
           <div className="cal-grid">
             <div className="cal-dayheads" style={{ gridTemplateColumns: `56px repeat(${range.days.length}, minmax(0, 1fr))` }}>
@@ -817,9 +877,9 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
               {range.days.map((day) => (
                 <div key={dateKey(day)}>
                   {occurrences.filter((item) => item.event.allDay && occurrenceOnDay(item, day)).map((item) => {
-                    const calendar = calendarById(document, item.event.calendarId)
+                    const calendar = calendarById(viewDocument, item.event.calendarId)
                     return (
-                      <button key={item.key} type="button" className="cal-chip" style={chipStyle(calendar?.color)} onClick={() => openOccurrence(item)}>{item.event.title}</button>
+                      <button key={item.key} type="button" className={`cal-chip${schoolClasses(item.event)}`} style={chipStyle(eventColor(item.event, calendar?.color))} onClick={() => openOccurrence(item)}>{item.event.title}</button>
                     )
                   })}
                   <button type="button" className="cal-allday-add" aria-label={copy.newEvent} onClick={() => openComposer(day, addDays(day, 1), true)}><Plus size={12} /></button>
@@ -850,20 +910,22 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
                         <div className="cal-draft" style={blockStyle(draftSpan.start, draftSpan.end)} />
                       )}
                       {slices.map((slice) => {
-                        const calendar = calendarById(document, slice.event.calendarId)
+                        const calendar = calendarById(viewDocument, slice.event.calendarId)
                         return (
                           <button
                             key={slice.key}
                             type="button"
-                            className="cal-event"
+                            className={`cal-event${schoolClasses(slice.event)}`}
                             title={`${slice.event.title}\n${timeLabel(slice.start)} – ${timeLabel(slice.end)}${slice.event.location ? `\n${slice.event.location}` : ''}`}
-                            style={{ ...blockStyle(slice.start, slice.end), background: tint(calendar?.color ?? '#7f6df2'), borderColor: calendar?.color, left: `calc(${(slice.column / slice.columns) * 100}% + 2px)`, width: `calc(${100 / slice.columns}% - 4px)` }}
+                            style={{ ...blockStyle(slice.start, slice.end), background: tint(eventColor(slice.event, calendar?.color) ?? '#7f6df2'), borderColor: eventColor(slice.event, calendar?.color), left: `calc(${(slice.column / slice.columns) * 100}% + 2px)`, width: `calc(${100 / slice.columns}% - 4px)` }}
                             onPointerDown={(event) => onEventPointerDown(slice, day, event)}
                             onClick={() => { if (suppressClick.current) { suppressClick.current = false; return } openOccurrence(slice) }}
                           >
                             <b>{slice.event.title}</b>
-                            <small>{timeLabel(slice.start)} – {timeLabel(slice.end)}</small>
-                            <span className="cal-resize" onPointerDown={(event) => onResizePointerDown(slice, day, event)} />
+                            {isSchoolEvent(slice.event)
+                              ? <small className="cal-school-line">{slice.event.location}<SchoolBadge copy={copy} event={slice.event} /></small>
+                              : <small>{timeLabel(slice.start)} – {timeLabel(slice.end)}</small>}
+                            {!isSchoolEvent(slice.event) && <span className="cal-resize" onPointerDown={(event) => onResizePointerDown(slice, day, event)} />}
                           </button>
                         )
                       })}
@@ -877,6 +939,7 @@ export function CalendarView({ reloadToken = 0, onClose, onOpenNote, onOpenDaily
         {!loading && occurrences.length === 0 && view !== 'month' && <p className="cal-empty">{copy.empty} {view !== 'agenda' && copy.emptyHint} <button type="button" className="cal-empty-action" onClick={() => { const start = snapMinutes(new Date()); openComposer(start, addMinutes(start, 60)) }}>{copy.newEvent}</button></p>}
         <p className="cal-status">{saving ? copy.saving : copy.saved}{undoCount > 0 && <button type="button" className="cal-undo" title={copy.undoHint} onClick={undo}><Undo2 size={12} />{copy.undo}</button>}</p>
       </div>
+      {schoolCard && <SchoolCard copy={copy} occurrence={schoolCard} onClose={() => setSchoolCard(null)} onOpenLesson={onOpenLesson} />}
       {editor && (
         <Editor
           copy={copy}
@@ -931,6 +994,16 @@ const tint = (hex: string) => {
   return `rgba(${r}, ${g}, ${b}, .22)`
 }
 
+/** Extra classes for a Kanti+ event: `is-school`, its kind and its state (cancelled, substituted, ...). */
+const schoolClasses = (event: CalendarEvent) => {
+  const info = schoolInfo(event)
+  return info ? ` is-school is-${info.kind}${info.state ? ` is-${info.state}` : ''}` : ''
+}
+const eventColor = (event: CalendarEvent, calendarColor?: string) => (schoolInfo(event)?.kind === 'exam' ? SCHOOL_EXAM_COLOR : calendarColor)
+const stateLabel = (copy: Copy, state: string) => (
+  state === 'cancelled' ? copy.cancelled : state === 'substituted' ? copy.substituted : state === 'moved' ? copy.moved : state === 'added' ? copy.added : state === 'changed' ? copy.changed : ''
+)
+
 function MonthGrid({
   copy, cursor, days, now, occurrences, calendars, onOpen, onSelectDay, onCreate,
 }: {
@@ -955,7 +1028,7 @@ function MonthGrid({
               <button type="button" onClick={() => onSelectDay(startOfDay(day))}>{day.getDate()}</button>
               {items.slice(0, 3).map((item) => {
                 const calendar = calendarById({ version: 1, calendars, events: [] }, item.event.calendarId)
-                return <button key={item.key} type="button" className="cal-chip" style={chipStyle(calendar?.color)} onClick={() => onOpen(item)}>{item.event.allDay ? item.event.title : `${timeLabel(item.start)} ${item.event.title}`}</button>
+                return <button key={item.key} type="button" className={`cal-chip${schoolClasses(item.event)}`} style={chipStyle(eventColor(item.event, calendar?.color))} onClick={() => onOpen(item)}>{item.event.allDay ? item.event.title : `${timeLabel(item.start)} ${item.event.title}`}</button>
               })}
               {items.length > 3 && <button type="button" className="cal-more" onClick={() => onSelectDay(startOfDay(day))}>+{items.length - 3} {copy.more}</button>}
             </div>
@@ -991,10 +1064,11 @@ function Agenda({
           {group.items.map((item) => {
             const calendar = calendarById({ version: 1, calendars, events: [] }, item.event.calendarId)
             return (
-              <button key={item.key} type="button" className="cal-agenda-item" onClick={() => onOpen(item)}>
-                <i style={{ background: calendar?.color }} />
+              <button key={item.key} type="button" className={`cal-agenda-item${schoolClasses(item.event)}`} onClick={() => onOpen(item)}>
+                <i style={{ background: eventColor(item.event, calendar?.color) }} />
                 <span>{item.event.allDay ? copy.allDay : `${timeLabel(item.start)} – ${timeLabel(item.end)}`}</span>
                 <strong>{item.event.title}</strong>
+                {isSchoolEvent(item.event) && <SchoolBadge copy={copy} event={item.event} />}
                 {item.event.location && <em><MapPin size={12} />{item.event.location}</em>}
               </button>
             )
@@ -1102,6 +1176,44 @@ function Editor({
           <button type="submit" className="cal-primary">{copy.save}</button>
         </div>
       </form>
+    </div>
+  )
+}
+
+/** The small label of a Kanti+ event: exam, or its state (cancelled, substitute, moved). Nothing for a plain lesson. */
+function SchoolBadge({ copy, event }: { copy: Copy, event: CalendarEvent }) {
+  const info = schoolInfo(event)
+  if (!info) return null
+  const label = info.state ? stateLabel(copy, info.state) : info.kind === 'exam' ? copy.exam : ''
+  return label ? <span className="cal-badge">{label}</span> : null
+}
+
+/** What a Kanti+ lesson, exam or school event shows when clicked. Read-only; lessons link to the subject's note. */
+function SchoolCard({ copy, occurrence, onClose, onOpenLesson }: { copy: Copy, occurrence: CalendarOccurrence, onClose: () => void, onOpenLesson?: (subject: string, when: string) => void | Promise<unknown> }) {
+  const info = schoolInfo(occurrence.event)
+  if (!info) return null
+  const label = info.state ? stateLabel(copy, info.state) : ''
+  const kind = info.kind === 'exam' ? copy.exam : info.kind === 'lesson' ? copy.lesson : copy.schoolEvent
+  const color = info.kind === 'exam' ? SCHOOL_EXAM_COLOR : SCHOOL_COLOR
+  return (
+    <div className="cal-editor-backdrop" onPointerDown={onClose}>
+      <div className="cal-editor cal-school-card" role="dialog" aria-modal="true" aria-label={info.subject} onPointerDown={(event) => event.stopPropagation()} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose() } }}>
+        <header>
+          <i style={{ background: color }} />
+          <strong>{info.subject}</strong>
+          <span className="cal-badge">{kind}</span>
+          {label && <span className="cal-badge is-state">{label}</span>}
+          <button type="button" className="cal-icon" aria-label={copy.close} onClick={onClose}><X size={16} /></button>
+        </header>
+        <p>{dayLabel(occurrence.start, 'long')} · {timeLabel(occurrence.start)} – {timeLabel(occurrence.end)}</p>
+        {info.room && <p><MapPin size={13} /> {copy.room}: {info.room}</p>}
+        {(info.teachers.length > 0 || info.substitute) && (
+          <p><GraduationCap size={13} /> {copy.teacher}: {info.substitute ? `${info.substitute} (${copy.substituted})` : info.teachers.join(', ')}</p>
+        )}
+        {info.kind !== 'event' && onOpenLesson && (
+          <button type="button" className="cal-primary" autoFocus onClick={() => { onClose(); void onOpenLesson(info.subject, wallKey(occurrence.start)) }}><BookOpen size={14} />{copy.openLessonNote}</button>
+        )}
+      </div>
     </div>
   )
 }

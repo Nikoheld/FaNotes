@@ -138,6 +138,9 @@ const CHANNELS = Object.freeze({
   revealInFolder: 'fanotes:reveal-in-folder',
   showFanoteContents: 'fanotes:fanote-show-contents',
   openExternal: 'fanotes:open-external',
+  schoolFetch: 'fanotes:school-fetch',
+  schoolNotify: 'fanotes:school-notify',
+  schoolOpen: 'fanotes:school-open',
   addonsFetch: 'fanotes:addons-fetch',
   addonsList: 'fanotes:addons-list',
   addonsSave: 'fanotes:addons-save',
@@ -353,6 +356,14 @@ const api = Object.freeze({
   revealInFolder: (relativePath) => invoke(CHANNELS.revealInFolder, relativePath),
   showFanoteContents: (relativePath) => invoke(CHANNELS.showFanoteContents, relativePath),
   openExternal: (url) => invoke(CHANNELS.openExternal, url),
+  schoolFetch: (route, headers) => invoke(CHANNELS.schoolFetch, route, headers),
+  schoolNotify: (payload) => invoke(CHANNELS.schoolNotify, payload),
+  onSchoolOpen: (callback) => {
+    if (typeof callback !== 'function') return () => {}
+    const listener = (_event, target) => callback(target)
+    ipcRenderer.on(CHANNELS.schoolOpen, listener)
+    return () => ipcRenderer.removeListener(CHANNELS.schoolOpen, listener)
+  },
   onShareOpen: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, id) => callback(id)

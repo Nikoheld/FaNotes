@@ -47,6 +47,11 @@ const SETTINGS_SCHEMA = Object.freeze({
   osSearchEnabled: { type: 'boolean' },
   syncHandwritingModel: { type: 'boolean' },
   syncNoteHistory: { type: 'boolean' },
+  schoolNotify: { type: 'boolean' },
+  schoolNotifyGrades: { type: 'boolean' },
+  schoolNotifyTimetable: { type: 'boolean' },
+  schoolNotifyExams: { type: 'boolean' },
+  schoolNotifyShowGrade: { type: 'boolean' },
   syncAttachments: { type: 'boolean' },
   shareMode: { type: 'enum', values: ['copy', 'live', 'edit'] },
   // JSON of the last share directory (src/lib/sync/share.ts serializeShareDirectory).

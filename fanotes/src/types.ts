@@ -158,6 +158,13 @@ export type AppSettings = {
   syncHandwritingModel: boolean
   /** Also synchronise the local note-history folder. */
   syncNoteHistory: boolean
+  /** Kanti+ notifications (only used while the FaNotes account is linked with Kanti+): master switch and one per kind. */
+  schoolNotify: boolean
+  schoolNotifyGrades: boolean
+  schoolNotifyTimetable: boolean
+  schoolNotifyExams: boolean
+  /** Put the grade value into the notification text. Off: "Neue Note in Mathe". */
+  schoolNotifyShowGrade: boolean
   /** Also upload attachments (images and other files). Off: notes only (md, famd, PDFs, side pages). */
   syncAttachments: boolean
   /** Public share links. `copy` freezes the upload; `live` follows later edits; `edit` is a shared document. */
@@ -1080,6 +1087,11 @@ export type FaNotesApi = {
   /** Desktop only: extracts a read-only copy of a .fanote note and opens the folder ("Inhalt anzeigen"). */
   showFanoteContents?: (relativePath: string) => Promise<void>
   openExternal: (url: string) => Promise<void>
+  /** Desktop only: Kanti+ routes of the FaNotes account (`/status`, `/snapshot`), fetched by the main process; null when unavailable. */
+  schoolFetch?: (route: '/status' | '/snapshot', headers: Record<string, string>) => Promise<unknown | null>
+  /** Desktop only: shows a native notification; a click comes back through onSchoolOpen. */
+  schoolNotify?: (payload: { title: string, body: string, target: string, tag?: string }) => Promise<boolean>
+  onSchoolOpen?: (callback: (target: string) => void) => () => void
   onBeforeClose: (callback: () => void) => () => void
   confirmClose: () => void
   cancelClose: () => void

@@ -193,6 +193,7 @@ const SETTINGS_SEARCH_ITEMS: SettingsSearchItem[] = [
   { label: 'Konto & Benutzername', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-account', keywords: 'sync konto anmelden abmelden registrieren account login benutzername username name profil e-mail geräte nur auf diesem gerät' },
   { label: 'Synchronisierung', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-status', keywords: 'sync synchronisieren jetzt cloud status automatisch anhänge ordner ausgeschlossen verlauf handschrift' },
   { label: 'Öffentliche Aktivitätsübersicht', detail: 'Konto & Sync', section: 'sync', target: 'settings-profile', keywords: 'profil benutzername user übersicht aktivität notizen zeit beigetreten tage öffentlich' },
+  { label: 'Kanti+ Benachrichtigungen', detail: 'Konto & Sync', section: 'sync', target: 'settings-school', keywords: 'kanti schulnetz noten stundenplan prüfung ausfall vertretung benachrichtigung' },
   { label: 'Geräte', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-devices', keywords: 'sync geräte angemeldete devices laptop tablet abmelden gerätename name dieses geräts' },
   { label: 'Freigaben an Benutzer', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-shares', keywords: 'sync teilen freigabe benutzer blockiert profil' },
   { label: 'Passwort ändern', detail: 'Konto & Sync', section: 'sync', target: 'settings-sync-password', keywords: 'sync passwort ändern password schlüssel konto' },

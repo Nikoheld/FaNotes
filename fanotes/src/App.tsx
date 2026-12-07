@@ -355,6 +355,8 @@ import { syncPrefixesFromSetting, toggleSyncPrefix, RECOGNITION_MODEL_SYNC_PATH 
 import { parseRecognitionBundle, serializeRecognitionBundle, emptyRecognitionBundle } from './lib/sync/recognitionModelBundle'
 import { polishRecognizedText } from './lib/recognitionPolish'
 import { sanitizeAddonStrokes, inkDocumentWithStrokes } from './lib/addonInk'
+import { lessonNotePath } from './lib/schulnetz/calendar'
+import { useSchoolSync } from './lib/schulnetz/useSchoolSync'
 import { sanitizeCalendarDocument, serializeCalendarMarkdown, emptyCalendarDocument, isMissingNoteError, loadCalendarMarkdown, CALENDAR_NOTE_PATH } from './lib/calendarModel'
 import { templatesToSeed, localizeTemplate, startNoteAfterOnboarding, templatesFolderName, NOTE_TEMPLATES, type NoteProfileId } from './lib/noteTemplates'
 import { backlinksFor } from './lib/backlinks'
@@ -1011,6 +1013,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const [homeworkReloadToken, setHomeworkReloadToken] = useState(0)
   const [calendarReloadToken, setCalendarReloadToken] = useState(0)
   const [calendarOpen, setCalendarOpen] = useState(false)
+  /** A Kanti+ notification asked the calendar to show this day (`YYYY-MM-DD`); `seq` makes the same day count again. */
+  const [calendarFocus, setCalendarFocus] = useState<{ day: string, seq: number } | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [editorMenuOpen, setEditorMenuOpen] = useState(false)
@@ -5021,6 +5025,30 @@ export default function App({ startupBootstrap }: AppProps) {
     return run
   }, [createDailyNoteNow])
 
+  /** A calendar lesson: opens the note of that day in the subject's folder, creating folder and note when missing. */
+  const openLessonNote = useCallback(async (subject: string, when: string) => {
+    const session = vaultSessionGenerationRef.current
+    try {
+      const folders = treeRef.current.filter((entry) => entry.kind === 'folder').map((entry) => entry.name)
+      const target = lessonNotePath(subject, when, folders)
+      const title = target.path.slice(target.folder.length + 1).replace(/\.md$/u, '')
+      const known = [...filePaths(treeRef.current)].find((candidate) => candidate.startsWith(`${target.folder}/${title}.`))
+      if (known) { await openNote(known); return }
+      if (!target.existingFolder) {
+        await window.fanotes.createFolder('', target.folder)
+        vaultStructureRevisionRef.current += 1
+      }
+      const result = await window.fanotes.createNote(target.folder, title)
+      if (session !== vaultSessionGenerationRef.current) return
+      vaultStructureRevisionRef.current += 1
+      await refreshTree()
+      if (session !== vaultSessionGenerationRef.current) return
+      await openNote(result.relativePath)
+    } catch (error) {
+      if (session === vaultSessionGenerationRef.current) toast(error instanceof Error ? error.message : 'Die Notiz zur Stunde konnte nicht geöffnet werden.', 'error')
+    }
+  }, [openNote, refreshTree, toast])
+
   /** Ctrl+Shift+N: appends a to-do line to the root note "Inbox" (created when missing); an open Inbox tab takes it live. */
   const captureToInbox = useCallback(async (text: string): Promise<boolean> => {
     const session = vaultSessionGenerationRef.current
@@ -6889,6 +6917,15 @@ export default function App({ startupBootstrap }: AppProps) {
     setHomeworkOpen(false)
     setCalendarOpen(true)
   }, [closeDrawing])
+
+  /** A click on a Kanti+ notification: grades open Kanti+ in the browser, timetable and exams open the calendar on that day. */
+  const openSchoolTarget = useCallback((target: string) => {
+    if (target === 'grades') { void window.fanotes.openExternal('https://schulnetz.fasrv.ch/').catch(() => undefined); return }
+    const day = /^calendar:(\d{4}-\d{2}-\d{2})$/u.exec(target)?.[1]
+    if (day) setCalendarFocus((current) => ({ day, seq: (current?.seq ?? 0) + 1 }))
+    openCalendar()
+  }, [openCalendar])
+  useSchoolSync({ settingsRef, accountId: syncState.account?.accountId ?? null, onOpen: openSchoolTarget })
 
   const openGlyphenWerk = useCallback(() => {
     if (!closeDrawing()) return
@@ -9374,6 +9411,8 @@ export default function App({ startupBootstrap }: AppProps) {
                   onClose={() => setCalendarOpen(false)}
                   onOpenNote={(path) => openNote(path)}
                   onOpenDaily={(date) => createDailyNote(date)}
+                  onOpenLesson={(subject, when) => openLessonNote(subject, when)}
+                  focusDay={calendarFocus}
                 />
               </SafeBoundary>
             ) : homeworkOpen ? (
