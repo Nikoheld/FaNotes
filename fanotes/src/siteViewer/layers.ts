@@ -42,6 +42,43 @@ const box = (className: string, left: number, top: number, width?: number) => {
   return element
 }
 
+const BLOCK_START = /^\s*(?:[-*+]|\d{1,9}[.)])\s/u
+
+/**
+ * The text of a box as pieces plus the number of empty lines before each piece (the app shows every empty line a
+ * box owner typed: one blank line between two blocks is the ordinary gap, each further one an empty line; blank
+ * lines before the first and after the last block count in full). Code blocks and list continuations stay whole.
+ */
+export const splitTextFieldLines = (text: string): { gaps: number; text: string }[] => {
+  const lines = text.split('\n')
+  const pieces: { gaps: number; text: string }[] = []
+  let current: string[] = []
+  let gaps = 0
+  let fence: string | null = null
+  let blank = 0
+  let seen = false
+  const flush = () => { if (current.length) pieces.push({ gaps, text: current.join('\n') }); current = [] }
+  for (const line of lines) {
+    const marker = /^\s*(```+|~~~+)/u.exec(line)?.[1]
+    if (!fence && !line.trim()) { blank += 1; continue }
+    if (blank) {
+      const inList = BLOCK_START.test(line) && BLOCK_START.test(current[current.length - 1] ?? '') || /^\s+\S/u.test(line)
+      if (!seen) { gaps = blank; blank = 0 } else if (blank > 1 && !inList) {
+        flush()
+        gaps = blank - 1
+        blank = 0
+      } else { current.push(...Array<string>(blank).fill('')); blank = 0 }
+    }
+    seen = true
+    if (marker) fence = !fence ? marker : (marker[0] === fence[0] ? null : fence)
+    current.push(line)
+  }
+  flush()
+  // Trailing empty lines (the caret line after the last Enter) show in full.
+  if (blank && pieces.length) pieces.push({ gaps: blank, text: '' })
+  return pieces
+}
+
 /** Typed text boxes of one page. `side` boxes belong to the blank page beside the PDF page. */
 export const buildTextFields = (
   fields: readonly NoteTextField[],
@@ -58,7 +95,15 @@ export const buildTextFields = (
     element.style.fontSize = `${size}px`
     element.style.color = color(field.color, '#20222b')
     if (field.bold) element.style.fontWeight = '700'
-    element.append(render(field.text))
+    for (const piece of splitTextFieldLines(field.text)) {
+      for (let n = 0; n < piece.gaps; n += 1) {
+        const gap = document.createElement('div')
+        gap.className = 'vw-gap'
+        gap.setAttribute('aria-hidden', 'true')
+        element.append(gap)
+      }
+      if (piece.text) element.append(render(piece.text))
+    }
     out.push(element)
   }
   return out

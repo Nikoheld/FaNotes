@@ -522,6 +522,7 @@ body.has-note .stage,
 
 .vw-field p { margin: 0 0 0.3em; }
 .vw-field > :last-child { margin-bottom: 0; }
+.vw-field .vw-gap { height: 1.3em; margin: 0; }
 .vw-field ul, .vw-field ol { margin: 0 0 0.3em; padding-left: 1.4em; }
 .vw-field a { color: inherit; text-decoration: underline; }
 .vw-field h1, .vw-field h2, .vw-field h3 { margin: 0 0 0.2em; font-size: 1.15em; }

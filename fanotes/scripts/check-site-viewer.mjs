@@ -151,6 +151,13 @@ try {
     assert.ok(await page.evaluate(() => [...document.querySelectorAll('.vw-text .katex *')].some((element) => element.style.length > 0)), 'math keeps its sizes (styles set through the CSSOM)')
     assert.ok(!html.includes('tracker.invalid'), 'remote image blocked by default')
     assert.ok(await page.locator('.vw-field').count() >= 2, 'text fields')
+    // Empty lines of a text box show like in the app: 2 blank lines = 1 empty line more, 1 trailing line = 1.
+    const gaps = await page.evaluate(() => [...document.querySelectorAll('.vw-field')].map((field) => ({ text: field.textContent, gaps: [...field.querySelectorAll('.vw-gap')].map((gap) => gap.getBoundingClientRect().height) })))
+    const gapped = gaps.find((field) => field.text.includes('After two blank lines'))
+    assert.ok(gapped, 'the text box with empty lines is shown')
+    assert.equal(gapped.gaps.length, 2, 'empty lines of a text box are kept')
+    assert.ok(gapped.gaps.every((height) => height > 8), 'an empty line has a visible height')
+    assert.equal(gaps.filter((field) => field.gaps.length).length, 1, 'boxes without empty lines get none')
     assert.ok(await page.locator('.vw-callout, .vw-stamp, .vw-legend').count() >= 2, 'annotations')
     assert.equal(await page.locator('[data-app] .vw-page').count() >= 1, true)
     assert.ok(await page.evaluate(() => [...document.querySelectorAll('.vw-text img')].some((img) => img.complete && img.naturalWidth > 0)), 'archive picture shown')
