@@ -68,6 +68,7 @@
     "check:dialog-shell": "node scripts/check-dialog-shell-desktop.mjs",
     "check:settings-nav": "node scripts/check-settings-nav-desktop.mjs",
     "check:qol-night-settings": "node scripts/check-qol-night-settings.mjs",
+    "check:editor-ink-marker": "node scripts/check-editor-ink-marker.mjs",
     "check:editor-find": "node --experimental-strip-types scripts/check-editor-find.mjs",
     "check:qol-night-pdf-desktop": "node scripts/check-qol-night-pdf-desktop.mjs",
     "check:qol-night-pdf": "node scripts/check-qol-night-pdf.mjs",
