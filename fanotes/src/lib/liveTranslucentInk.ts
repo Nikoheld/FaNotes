@@ -5,6 +5,8 @@ import {
   drawInkStroke,
   inkStrokePaintMargin,
   markerKnockoutFraction,
+  markerTintBytes,
+  markerTintFor,
   translucentPassAlphas,
   type InkPaintOptions,
   type InkPaintPoint,
@@ -144,7 +146,10 @@ const punchKeepColor = (
   options: InkPaintOptions | undefined,
   passAlpha: number,
 ) => {
-  if (stroke.keepColor !== true || !options?.coverage) return
+  if (!options?.coverage) return
+  const tint = markerTintFor(options.coverage, stroke)
+  const tintBytes = tint > 0 ? markerTintBytes(options.coverage) : null
+  if (stroke.keepColor !== true && !tintBytes) return
   const readable = context as CanvasRenderingContext2D & {
     getImageData?: (x: number, y: number, w: number, h: number) => ImageData
     putImageData?: (image: ImageData, x: number, y: number) => void
@@ -160,7 +165,9 @@ const punchKeepColor = (
       const mx = dirty.x + col + ox
       const my = dirty.y + row + oy
       if (mx < 0 || my < 0 || mx >= width || my >= height) continue
-      const fraction = markerKnockoutFraction(mask[my * width + mx], passAlpha)
+      const at = my * width + mx
+      if (stroke.keepColor !== true && tintBytes?.[at] !== tint) continue
+      const fraction = markerKnockoutFraction(mask[at], passAlpha)
       if (fraction <= 0) continue
       const index = (row * dirty.w + col) * 4 + 3
       if (image.data[index] === 0) continue

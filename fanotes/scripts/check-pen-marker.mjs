@@ -89,35 +89,61 @@ try {
       const profiles = await page.evaluate(async () => {
         const paint = await import('/src/lib/inkStrokePaint.ts')
         const result = {}
-        for (const keep of [false, true]) {
-          const canvas = document.createElement('canvas')
-          canvas.width = 400
-          canvas.height = 400
-          const context = canvas.getContext('2d', { willReadFrequently: true })
-          const coverage = paint.createMarkerCoverage(400, 400)
-          // Three strokes: the third overlaps the second by about two pixels.
-          for (const y of [0.5, 0.5 + 3.3 / 400, 0.5 + 10 / 400]) {
-            paint.drawInkStroke(context, { points: [{ x: 0.1, y }, { x: 0.9, y }], baseWidth: 9, pressureEnabled: false, color: '#202333', purpose: 'art', brush: 'marker', colorEffect: 'solid', opacity: 1, keepColor: keep || undefined }, 400, 400, 0.68, 1, 400, 400, 2, { coverage, stamp: true })
-          }
-          const data = context.getImageData(200, 190, 1, 40).data
+        const column = (context, x, y0, count) => {
+          const data = context.getImageData(x, y0, 1, count).data
           const rows = []
           for (let i = 0; i < data.length; i += 4) rows.push([data[i], data[i + 1], data[i + 2], data[i + 3]])
-          result[keep ? 'keep' : 'plain'] = rows
+          return rows
         }
+        for (const brush of ['marker', 'highlighter']) {
+          for (const keep of [false, true]) {
+            const canvas = document.createElement('canvas')
+            canvas.width = 400
+            canvas.height = 400
+            const context = canvas.getContext('2d', { willReadFrequently: true })
+            const coverage = paint.createMarkerCoverage(400, 400)
+            // Three strokes: the second overlaps the first, the third overlaps the second by about two pixels.
+            for (const y of [0.5, 0.5 + 3.3 / 400, 0.5 + 10 / 400]) {
+              paint.drawInkStroke(context, { points: [{ x: 0.1, y }, { x: 0.9, y }], baseWidth: 9, pressureEnabled: false, color: '#202333', purpose: 'art', brush, colorEffect: 'solid', opacity: 1, keepColor: keep || undefined }, 400, 400, 0.68, 1, 400, 400, 2, { coverage, stamp: true })
+            }
+            result[`${brush}-${keep ? 'keep' : 'plain'}`] = column(context, 200, 190, 40)
+          }
+        }
+        // Different colours still multiply where they cross.
+        const canvas = document.createElement('canvas')
+        canvas.width = 400
+        canvas.height = 400
+        const context = canvas.getContext('2d', { willReadFrequently: true })
+        const coverage = paint.createMarkerCoverage(400, 400)
+        for (const [color, y] of [['#f5d33d', 0.5], ['#3dd5f5', 0.5 + 5 / 400]]) {
+          paint.drawInkStroke(context, { points: [{ x: 0.1, y }, { x: 0.9, y }], baseWidth: 12, pressureEnabled: false, color, purpose: 'art', brush: 'highlighter', colorEffect: 'solid', opacity: 1 }, 400, 400, 0.68, 1, 400, 400, 2, { coverage, stamp: true })
+        }
+        result.mixed = column(context, 200, 190, 30)
         return result
       })
       for (const [mode, rows] of Object.entries(profiles)) {
-        await test(`marker overlap has no seam (${mode})`, () => {
+        if (mode === 'mixed') continue
+        await test(`${mode.split('-')[0]} overlap has no seam (${mode.split('-')[1]})`, () => {
           const inked = rows.map((row, index) => (row[3] > 0 ? index : -1)).filter((index) => index >= 0)
-          // Rows between the outer rims of the three strokes are one run of solid colour.
+          // Rows between the outer rims of the three strokes are one run of one colour and one alpha.
           const inner = rows.slice(inked[0] + 1, inked.at(-1))
           assert.ok(inner.length >= 14, `inner ${inner.length}`)
+          const middle = inner[Math.floor(inner.length / 2)]
+          const floor = mode.startsWith('marker') ? 250 : 0
           for (const row of inner) {
-            assert.ok(row[3] >= 250, `alpha dip ${row[3]} in ${JSON.stringify(inner.map((entry) => entry[3]))}`)
-            assert.ok(Math.abs(row[0] - 32) <= 2 && Math.abs(row[1] - 35) <= 2 && Math.abs(row[2] - 51) <= 2, `colour drift ${row}`)
+            assert.ok(row[3] >= floor, `alpha dip ${row[3]} in ${JSON.stringify(inner.map((entry) => entry[3]))}`)
+            assert.ok(Math.abs(row[3] - middle[3]) <= 3, `alpha bump ${row[3]} against ${middle[3]} in ${JSON.stringify(inner.map((entry) => entry[3]))}`)
+            if (floor > 0) assert.ok(Math.abs(row[0] - 32) <= 2 && Math.abs(row[1] - 35) <= 2 && Math.abs(row[2] - 51) <= 2, `colour drift ${row}`)
           }
         })
       }
+      await test('different-colour Textmarker strokes still darken where they cross', () => {
+        const rows = profiles.mixed
+        const lum = (row) => row[0] + row[1] + row[2]
+        const inked = rows.map((row, index) => (row[3] > 0 ? index : -1)).filter((index) => index >= 0)
+        const lums = rows.slice(inked[0] + 2, inked.at(-1) - 1).map(lum)
+        assert.ok(Math.min(...lums) < Math.max(lums[0], lums.at(-1)) - 30, `no darker crossing: ${lums}`)
+      })
     } finally {
       await browser.close()
     }

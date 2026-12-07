@@ -93,7 +93,12 @@ export const createMarkerCoverage = (width: number, height: number): MarkerCover
 export const shiftMarkerCoverage = (coverage: MarkerCoverage, dy: number) => {
   const shift = Math.trunc(dy)
   if (!shift) return
-  const { width, height, mask } = coverage
+  shiftRows(coverage.mask, coverage.width, coverage.height, shift)
+  const store = tintStores.get(coverage.mask)
+  if (store) shiftRows(store.tint, coverage.width, coverage.height, shift)
+}
+
+const shiftRows = (mask: Uint8Array, width: number, height: number, shift: number) => {
   if (shift > 0) {
     const rows = height - shift
     if (rows <= 0) {
@@ -115,6 +120,41 @@ export const shiftMarkerCoverage = (coverage: MarkerCoverage, dy: number) => {
   }
 }
 
+/**
+ * Colour of the Textmarker ink on each covered pixel (an index into `colors`, 0 = none or not a
+ * plain colour). Same-colour Textmarker strokes merge into one surface; different colours
+ * still multiply. Kept beside the mask, read only where the mask says a pixel is covered.
+ */
+type TintStore = { tint: Uint8Array; colors: string[] }
+const tintStores = new WeakMap<Uint8Array, TintStore>()
+
+const tintIndexFor = (coverage: MarkerCoverage, color: string, create: boolean) => {
+  let store = tintStores.get(coverage.mask)
+  if (!store) {
+    if (!create) return 0
+    store = { tint: new Uint8Array(coverage.mask.length), colors: [] }
+    tintStores.set(coverage.mask, store)
+  }
+  const key = color.toLowerCase()
+  const found = store.colors.indexOf(key)
+  if (found >= 0) return found + 1
+  if (!create || store.colors.length >= 255) return 0
+  store.colors.push(key)
+  return store.colors.length
+}
+
+/** Tint index of a stroke for the coverage; 0 when it has no plain colour to merge by. */
+const strokeTint = (coverage: MarkerCoverage, stroke: Pick<InkPaintStroke, 'brush' | 'purpose' | 'color' | 'colorEffect'>, create: boolean) => {
+  if (inkBrushOf(stroke) !== 'highlighter') return 0
+  if (stroke.colorEffect && stroke.colorEffect !== 'solid') return 0
+  if (typeof stroke.color !== 'string') return 0
+  return tintIndexFor(coverage, stroke.color, create)
+}
+
+/** Mask-aligned tint bytes for a coverage, or null when no Textmarker was ever stamped. */
+export const markerTintBytes = (coverage: MarkerCoverage) => tintStores.get(coverage.mask)?.tint ?? null
+export const markerTintFor = (coverage: MarkerCoverage, stroke: Pick<InkPaintStroke, 'brush' | 'purpose' | 'color' | 'colorEffect'>) => strokeTint(coverage, stroke, false)
+
 type MarkerGuard = {
   mask: Uint8Array
   width: number
@@ -122,6 +162,9 @@ type MarkerGuard = {
   originX: number
   originY: number
   keep: boolean
+  /** Tint index of this Textmarker stroke (0: none). Covered pixels of the same tint are cut out too. */
+  tint: number
+  tintBytes: Uint8Array | null
   stamp: boolean
   touched: boolean
   x0: number
@@ -135,6 +178,7 @@ const beginMarkerGuard = (
   origin: { x: number; y: number } | undefined,
   keep: boolean,
   stamp: boolean,
+  tint: number,
 ): MarkerGuard => ({
   mask: coverage.mask,
   width: coverage.width,
@@ -142,6 +186,8 @@ const beginMarkerGuard = (
   originX: Math.round(origin?.x ?? 0),
   originY: Math.round(origin?.y ?? 0),
   keep,
+  tint,
+  tintBytes: tintStores.get(coverage.mask)?.tint ?? null,
   stamp,
   touched: false,
   x0: coverage.width,
@@ -186,6 +232,7 @@ const claimMarkerPixel = (guard: MarkerGuard, x: number, y: number) => {
   const index = my * guard.width + mx
   if (guard.mask[index] !== 0 && guard.mask[index] < 3) return
   guard.mask[index] = 2
+  if (guard.tintBytes) guard.tintBytes[index] = guard.tint
   guard.touched = true
   if (mx < guard.x0) guard.x0 = mx
   if (my < guard.y0) guard.y0 = my
@@ -677,7 +724,10 @@ const knockOutCoveredMarker = (
     for (let x = 0; x < w; x += 1) {
       const mx = box.x + x + originX
       if (mx < 0 || mx >= width) continue
-      const fraction = markerKnockoutFraction(mask[my * width + mx], passAlpha)
+      const at = my * width + mx
+      // Keep-colour cuts every covered pixel; a Textmarker also cuts where its own colour already lies.
+      if (!guard.keep && !(guard.tint > 0 && guard.tintBytes && guard.tintBytes[at] === guard.tint)) continue
+      const fraction = markerKnockoutFraction(mask[at], passAlpha)
       if (fraction <= 0) continue
       image.data[(y * w + x) * 4 + 3] = Math.round(fraction * 255)
       covered += 1
@@ -699,13 +749,15 @@ const stampScratchCoverage = (
   scratch: InkPaintContext,
   box: { x: number; y: number; w: number; h: number },
   guard: MarkerGuard,
+  before?: ImageData | null,
 ) => {
   if (!guard.stamp) return
   const scratchCtx = scratch as CanvasRenderingContext2D
   if (typeof scratchCtx.getImageData !== 'function') return
   const w = Math.max(1, Math.ceil(box.w))
   const h = Math.max(1, Math.ceil(box.h))
-  const image = scratchCtx.getImageData(0, 0, w, h)
+  // The stroke's own coverage, read before the cut-out: a pixel the cut-out thinned is still covered.
+  const image = before ?? scratchCtx.getImageData(0, 0, w, h)
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
       const alpha = image.data[(y * w + x) * 4 + 3]
@@ -720,6 +772,8 @@ const stampScratchCoverage = (
         const current = guard.mask[index]
         if (current === 0) guard.mask[index] = Math.max(3, alpha)
         else if (current >= 3) guard.mask[index] = Math.max(current, alpha)
+        else continue
+        if (guard.tintBytes) guard.tintBytes[index] = guard.tint
         continue
       }
       claimMarkerPixel(guard, box.x + x, box.y + y)
@@ -806,7 +860,7 @@ export const drawInkStroke = (
   const paint = strokePaint(context, stroke, width, height)
   const markerLike = markerBrush(brush)
   const guard = options?.coverage && markerLike
-    ? beginMarkerGuard(options.coverage, options.coverageOrigin, stroke.keepColor === true, options.stamp === true)
+    ? beginMarkerGuard(options.coverage, options.coverageOrigin, stroke.keepColor === true, options.stamp === true, strokeTint(options.coverage, stroke, options.stamp === true))
     : null
   const guardHost = context as InkPaintContext & { setMarkerGuard?: (value: MarkerGuard | null) => void }
   if (guard) guardHost.setMarkerGuard?.(guard)
@@ -1151,7 +1205,7 @@ export const drawInkStroke = (
   passes.forEach((pass, passIndex) => {
     if (options?.flatPass != null && passIndex !== options.flatPass) return
     const alpha = options?.flatPass != null ? 1 : opacity * pass.alpha
-    const scratch = options?.flatPass == null && compositeBox && (alpha < .999 || guard?.keep === true)
+    const scratch = options?.flatPass == null && compositeBox && (alpha < .999 || guard?.keep === true || (guard?.tint ?? 0) > 0)
       ? acquireScratch(compositeBox.w, compositeBox.h)
       : null
     if (scratch && compositeBox) {
@@ -1183,13 +1237,16 @@ export const drawInkStroke = (
         paintPassSegments(scratch, pass, passIndex, 1)
       }
       scratch.restore()
-      if (guard?.keep) knockOutCoveredMarker(scratch, box, guard, alpha)
+      const stampImage = guard?.stamp && guard.tint > 0 && !guardHost.setMarkerGuard
+        ? (scratch as CanvasRenderingContext2D).getImageData?.(0, 0, Math.max(1, Math.ceil(box.w)), Math.max(1, Math.ceil(box.h))) ?? null
+        : null
+      if (guard && (guard.keep || guard.tint > 0)) knockOutCoveredMarker(scratch, box, guard, alpha)
       const restoreTransform = context.getTransform()
       context.setTransform(1, 0, 0, 1, 0, 0)
       context.globalAlpha = alpha
       context.drawImage(source, 0, 0, box.w, box.h, box.x, box.y, box.w, box.h)
       context.setTransform(restoreTransform)
-      if (guard && !guardHost.setMarkerGuard) stampScratchCoverage(scratch, box, guard)
+      if (guard && !guardHost.setMarkerGuard) stampScratchCoverage(scratch, box, guard, stampImage)
       return
     }
     if (brush === 'calligraphy') {
