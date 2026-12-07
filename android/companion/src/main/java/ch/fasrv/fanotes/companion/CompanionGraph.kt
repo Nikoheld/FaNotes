@@ -177,7 +177,15 @@ class CompanionGraph(private val context: Context, val client: SchulnetzClient =
 
     /** The vault as the editors see it: the real files, plus the side pages and pictures of open `.fanote` notes. */
     val vault: VaultIo = ch.fasrv.fanotes.vault.FanoteOverlayIo(baseVault) { fanoteWorkspace }
-    val store = NoteStore(vault, deviceName = ::deviceName, fanote = fanoteWorkspace)
+    val store = NoteStore(
+        vault,
+        deviceName = ::deviceName,
+        fanote = fanoteWorkspace,
+        // A note created now is an archive when the flag is on and the account is converted (or the vault is local).
+        newArchiveGenerator = {
+            if (fanoteEnabled() && runCatching { kotlinx.coroutines.runBlocking { ch.fasrv.fanotes.sync.archivesForNewNotes(engine) } }.getOrDefault(false)) fanoteGenerator() else null
+        },
+    )
 
     fun fanoteGenerator() = ch.fasrv.fanotes.fanote.FanoteGenerator("Kanti+", BuildConfig.VERSION_NAME, "android")
 

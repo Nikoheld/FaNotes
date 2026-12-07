@@ -378,6 +378,12 @@ class NoteStore(
      * opened. Whether they can be edited is the workspace's flag.
      */
     val fanote: FanoteWorkspace? = null,
+    /**
+     * Non-null (the generator to name in the manifest) when a note created or taken in now must be a `.fanote` archive:
+     * the flag is on and the account is converted (or the vault is local). Null: the note is created as a legacy file.
+     * A legacy file created while the account uses `.fanote` is a leftover every device converts again.
+     */
+    private val newArchiveGenerator: () -> ch.fasrv.fanotes.fanote.FanoteGenerator? = { null },
 ) {
     /** [includeFiles] also lists images, audio and video as [NoteKind.IMAGE], [NoteKind.AUDIO] and [NoteKind.VIDEO]. */
     fun tree(includeFiles: Boolean = false): List<VaultNode> = buildTree("", includeFiles)
@@ -830,14 +836,24 @@ class NoteStore(
         payload.put("textFieldTombstones", written.fields["textFieldTombstones"])
     }
 
+    /** A new note of this text as `<stem>.fanote` when the vault uses the new format (and the folder is no share); else null. */
+    private fun createMarkdownArchive(folder: String, path: String, name: String, body: String, now: String): String? {
+        val sharedInbox = folder == SHARED_INBOX_FOLDER || folder.startsWith("$SHARED_INBOX_FOLDER/")
+        if (sharedInbox) return null
+        val generator = newArchiveGenerator() ?: return null
+        io.write(fanoteTwinOf(path), newMarkdownFanote(name, body.toByteArray(Charsets.UTF_8), generator, now))
+        return path
+    }
+
     fun createMarkdown(directory: String, title: String, now: String = isoNow(), paper: String = "dots"): String {
         val name = safeNoteName(title)
         val folder = directory.trim('/')
         val path = if (folder.isEmpty()) "$name.md" else "$folder/$name.md"
-        if (io.exists(path) || io.exists(companionPath(path, FAMD_EXTENSION))) {
+        if (io.exists(path) || io.exists(companionPath(path, FAMD_EXTENSION)) || io.exists(fanoteTwinOf(path))) {
             throw IllegalStateException("A note named $name already exists")
         }
         val body = "# $name\n"
+        createMarkdownArchive(folder, path, name, body, now)?.let { return it }
         val document = newInkDocument(name, paper, now)
         val note = OpenNote(path, NoteKind.MARKDOWN, name, body, document, emptyFamdPayload(now), emptyList(), UUID.randomUUID().toString())
         save(note, document, body, now)
@@ -853,6 +869,7 @@ class NoteStore(
         val stem = nextFreeLeaf(folder, safeNoteName(fileName.substringBeforeLast('.').ifBlank { "Geteilte Notiz" }), ".md")
         val path = if (folder.isEmpty()) "$stem.md" else "$folder/$stem.md"
         val body = stripFamdPayload(text).let { if (it.isBlank()) "# $stem\n" else it }
+        createMarkdownArchive(folder, path, stem, body, now)?.let { return it }
         val document = newInkDocument(stem, paper, now)
         val note = OpenNote(path, NoteKind.MARKDOWN, stem, body, document, emptyFamdPayload(now), emptyList(), UUID.randomUUID().toString())
         save(note, document, body, now)

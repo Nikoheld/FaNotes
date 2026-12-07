@@ -171,7 +171,7 @@ export type SyncEngineOptions = {
   /** The app version for the capability header and the generator of merged archives. */
   appVersion?: () => string
   /** Files the engine wrote or removed on behalf of another device – the app refreshes its tree and open tabs. */
-  onApplied?: (change: { written: string[]; removed: string[] }) => void
+  onApplied?: (change: { written: string[]; removed: string[]; /** Names of the other devices that wrote the files (when known). */ from?: string[] }) => void
   onConflict?: (conflict: SyncConflict) => void
   onSignedOut?: (reason: string) => void
   now?: () => number
@@ -1730,6 +1730,8 @@ export class SyncEngine {
   /** Legacy notes the last cycle held back because they vanished next to their archive (no delete mark). */
   heldLegacyPaths(): string[] { return [...this.formatHeldVanished] }
 
+  /** Legacy notes edited here that another device deleted (converted): kept back from the upload while their archive is here. */
+  private readonly keptOverTombstone = new Set<string>()
   private formatHeldVanished = new Set<string>()
 
   /**
@@ -2004,6 +2006,7 @@ export class SyncEngine {
     let conflicts = 0
     const written: string[] = []
     const removed: string[] = []
+    const writers = new Set<string>()
     const pending: SyncRemoteEntry[] = []
     let since = this.state.cursor
     for (let page = 0; page < 200; page += 1) {
@@ -2042,7 +2045,10 @@ export class SyncEngine {
         })
         if (result === 'conflict') conflicts += 1
         if (result === 'written' || result === 'removed' || result === 'conflict') this.accountStale = true
-        if ((result === 'written' || result === 'conflict') && path) written.push(path)
+        if ((result === 'written' || result === 'conflict') && path) {
+          written.push(path)
+          if (entry.deviceId && entry.deviceId !== this.session?.deviceId) writers.add(entry.deviceId)
+        }
         if (result === 'removed' && path) removed.push(path)
         // A change to a note that is open with unsaved edits, or to a file that cannot be read here, is put
         // off: it waits on the skip list and is tried again on every pull, while the cursor moves on. Holding
@@ -2075,7 +2081,11 @@ export class SyncEngine {
       } catch (error) {
         if (completed) throw error
       } finally {
-        if (written.length || removed.length) this.options?.onApplied?.({ written, removed })
+        if (written.length || removed.length) {
+          const devices = this.snapshot.info?.devices ?? []
+          const from = [...writers].map((id) => devices.find((device) => device.id === id)?.name).filter((name): name is string => Boolean(name))
+          this.options?.onApplied?.({ written, removed, ...(from.length ? { from } : {}) })
+        }
       }
     }
     return conflicts
@@ -2144,6 +2154,9 @@ export class SyncEngine {
       const { contentSha256: _identity, ...kept } = base
       this.state.files[knownPath] = { ...kept, revision: entry.revision, sha256: '' }
       this.log('info', `„${knownPath}“ wurde anderswo gelöscht, hier aber geändert – die lokale Fassung bleibt.`)
+      // A legacy note another device converted: its edit is merged into the archive by the conversion here, not put
+      // back on the server under its old name (see the push).
+      if (!isFanoteSyncPath(knownPath)) this.keptOverTombstone.add(knownPath)
       return { result: 'noop', path: knownPath }
     }
 
@@ -2667,6 +2680,17 @@ export class SyncEngine {
       if (this.snapshot.formatHeld !== formatHeld.size) this.log('info', formatHeld.size === 1 ? '1 Änderung im neuen Notizformat wartet, bis das Konto umgewandelt ist.' : `${formatHeld.size} Änderungen im neuen Notizformat warten, bis das Konto umgewandelt ist.`)
     }
     this.setState({ formatHeld: formatHeld.size })
+    // A legacy note edited here after another device converted it (its tombstone arrived, its archive is here): the
+    // edit stays on this device until the conversion merged it into the archive. Uploaded as it is, the old name would
+    // come back on the server and on every device (the owner's "old file types reappear").
+    if (this.keptOverTombstone.size) {
+      for (const kept of [...this.keptOverTombstone]) {
+        if (!present.has(kept)) { this.keptOverTombstone.delete(kept); continue }
+        if (!replacedByArchive(kept, present)) { this.keptOverTombstone.delete(kept); continue }
+        const index = changed.findIndex((entry) => entry.path === kept)
+        if (index >= 0) changed.splice(index, 1)
+      }
+    }
     // A rename made outside the app (file manager, shell) looks like a vanished file plus a new one. When the new
     // file holds exactly the vanished file's bytes, it is the same note under a new name: the old path is deleted
     // on the server after the new one is uploaded, instead of being downloaded again beside it.

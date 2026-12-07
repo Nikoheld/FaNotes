@@ -969,6 +969,9 @@ const createConverter = (config = {}) => {
         await journal.flush()
         if (item.alias) await setAlias(root, item.mainPath, item.target)
       }
+      // An archive that already holds exactly these bytes: this legacy file is a leftover (a copy that came back), not
+      // a note that was converted now.
+      if (resolved.existing && !item.wroteTarget) item.adopted = true
       if (!resolved.existing) {
         const entries = new Map()
         for (const [entry, relative] of Object.entries(item.entries)) entries.set(entry, new Uint8Array(bytes.get(relative).buffer, bytes.get(relative).byteOffset, bytes.get(relative).byteLength))
@@ -1148,6 +1151,8 @@ const createConverter = (config = {}) => {
       const { journal } = prepared
       const every = Math.max(cfg.journalEvery, Math.ceil(journal.items.length / 250))
       let converted = 0
+      /** Of `converted`: legacy files whose archive existed already with the same bytes (only removed, nothing new). */
+      let duplicates = 0
       let deferred = 0
       let stopped = false
       const deferredItems = new Set()
@@ -1189,7 +1194,7 @@ const createConverter = (config = {}) => {
           }
           if (outcome === 'deferred') { deferredItems.add(item); deferred += 1 } else if (outcome === 'replan') replans.push(item)
           else if (outcome === 'retry') retried += 1
-          else if (outcome === 'removed') converted += 1
+          else if (outcome === 'removed') { converted += 1; if (item.adopted) duplicates += 1 }
           await journal.maybeFlush(every)
           await sleepTick()
         }
@@ -1210,7 +1215,7 @@ const createConverter = (config = {}) => {
         await writeBackupInfo(root, journal.data.id, { finishedAt: journal.migration.finishedAt, notes: summarize(journal).total }).catch(() => {})
       }
       await journal.flush()
-      return { ...summarize(journal), converted, deferred, stopped, empty: false, skipped: [...(prepared.skipped || []), ...skippedNow], removedPaths: [...removedNow] }
+      return { ...summarize(journal), converted, duplicates, deferred, stopped, empty: false, skipped: [...(prepared.skipped || []), ...skippedNow], removedPaths: [...removedNow] }
     } finally {
       running.delete(root)
     }
@@ -1220,16 +1225,18 @@ const createConverter = (config = {}) => {
   const convertVault = async (root, options = {}) => {
     let last
     let total = 0
+    let duplicates = 0
     const removed = new Set()
     for (let round = 0; round < 100_000; round += 1) {
       last = await runBatch(root, { ...options, limit: cfg.batchSize })
       total += last.converted
+      duplicates += last.duplicates || 0
       for (const relative of last.removedPaths || []) removed.add(relative)
       if (last.empty || last.finished || last.stopped) break
       if (!last.converted) break
       await cfg.onBatch({ done: last.done, total: last.total, removedPaths: last.removedPaths })
     }
-    return { ...last, converted: total, removedPaths: [...removed] }
+    return { ...last, converted: total, duplicates, removedPaths: [...removed] }
   }
 
   /** Legacy notes that appear after the conversion (11.4). Does nothing while a conversion is still in progress. */
@@ -1825,6 +1832,27 @@ const CONVERT_CHANNELS = Object.freeze({
 const newNotePolicies = new Map()
 const newNoteAsArchive = (vaultRoot, parentRelative) => {
   const policy = newNotePolicies.get(path.resolve(String(vaultRoot)))
+  return policyAllows(policy, parentRelative)
+}
+
+/**
+ * The same, but a renderer that has not told the policy yet (the first seconds of a session) or could not find out
+ * (offline, signed out) does not make new notes legacy files: the vault's own journal knows that a conversion finished
+ * here and was not undone. Every legacy file created there is a leftover the next straggler pass has to convert.
+ */
+const newNoteAsArchiveFor = async (vaultRoot, parentRelative) => {
+  const key = path.resolve(String(vaultRoot))
+  let policy = newNotePolicies.get(key)
+  if (!policy) {
+    const data = await readJson(abs(key, JOURNAL_PATH)).catch(() => null)
+    const run = data && data.v === 1 && data.migrations ? data.migrations[data.id] : null
+    const revertOpen = data && data.migrations ? Object.values(data.migrations).some((item) => item?.revertStartedAt && !item.revertedAt) : false
+    if (run?.finishedAt && !run.revertedAt && !revertOpen) policy = { archives: true, excluded: [] }
+  }
+  return policyAllows(policy, parentRelative)
+}
+
+const policyAllows = (policy, parentRelative) => {
   if (!policy?.archives) return false
   const parent = String(parentRelative || '').replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')
   const under = (rootPath) => parent === rootPath || parent.startsWith(`${rootPath}/`)
@@ -1879,6 +1907,8 @@ function registerFanoteConversionIpc({ handle, host }) {
   handle(CONVERT_CHANNELS.revert, (_event, migrationId, options) => wrapIpc(async () => converter.revertVault(await root(), typeof migrationId === 'string' && migrationId ? migrationId : null, { allArchives: options?.allArchives === true })))
   handle(CONVERT_CHANNELS.archives, () => wrapIpc(async () => converter.listArchives(await root())))
   handle(CONVERT_CHANNELS.policy, (_event, policy) => wrapIpc(async () => {
+    // "unknown": the renderer could not ask the server (offline, signed out). The last known policy stays.
+    if (policy?.unknown === true) return { ok: true, kept: true }
     const excluded = Array.isArray(policy?.excluded) ? policy.excluded.filter((value) => typeof value === 'string' && value.length <= 1024).map((value) => value.replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '')).slice(0, 10_000) : []
     newNotePolicies.set(path.resolve(await root()), { archives: policy?.archives === true, excluded })
     return { ok: true }
@@ -1908,5 +1938,6 @@ module.exports = {
   createLocator,
   moveExclusive,
   newNoteAsArchive,
+  newNoteAsArchiveFor,
   scanVault,
 }

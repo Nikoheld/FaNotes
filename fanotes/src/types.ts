@@ -1250,12 +1250,12 @@ export type FanoteRunOptions = { exclude?: string[]; maxArchiveBytes?: number; e
 export type FanoteRevertResult = { migrationId: string; restored: number; rewritten: number; gone?: string[]; failed: Array<{ path: string; error: string }>; total: number; removedPaths?: string[]; stopped?: boolean; /** Whole-vault undo: archives still in the vault afterwards (the server's `done` waits for none). */ remainingArchives?: string[] }
 export type FanoteConvertError = { error: { code: string; message: string; needed?: number; free?: number } }
 /** `archives`: new notes may be .fanote (a local vault, or the account is converted); never under `excluded` roots or "Mit mir geteilt/". */
-export type FanoteNewNotePolicy = { archives: boolean; excluded: string[] }
+export type FanoteNewNotePolicy = { archives: boolean; excluded: string[]; /** The server could not be asked: main keeps the policy it has. */ unknown?: boolean }
 export type FanoteConvertHostApi = {
   status: () => Promise<FanoteConvertStatus | FanoteConvertError>
   /** `limit: 0` only plans (journal, backup folder) and reports the total. */
   batch: (options?: { limit?: number; stragglers?: boolean } & FanoteRunOptions) => Promise<FanoteBatchResult | FanoteConvertError>
-  stragglers: (options?: FanoteRunOptions) => Promise<{ converted: number; skipped?: string; removedPaths?: string[] } | FanoteConvertError>
+  stragglers: (options?: FanoteRunOptions) => Promise<{ converted: number; /** Of `converted`, legacy copies of notes whose archive existed already. */ duplicates?: number; skipped?: string; removedPaths?: string[] } | FanoteConvertError>
   /** Before the claim: what would be converted and whether there is room (throws no-space as an error result). */
   preflight?: (options?: FanoteRunOptions) => Promise<{ total: number; bytes: number; needed: number; free: number | null; tooLarge: Array<{ path: string; bytes: number }> } | FanoteConvertError>
   /** Of `paths`, the legacy files a conversion removed (still absent). */
