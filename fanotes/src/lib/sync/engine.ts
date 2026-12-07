@@ -194,7 +194,7 @@ const MAX_SKIPPED = 1000
 /** The per-file limit when the server has not told another one (`usage.maxFileBytes` of GET /account). */
 const DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024
 /** The largest limit honoured, whatever the server says (the host reads at most this much). */
-const MAX_FILE_BYTES_CEILING = 256 * 1024 * 1024
+const MAX_FILE_BYTES_CEILING = 1024 * 1024 * 1024
 /**
  * Whether this build sends large files as chunked uploads (FANOTE-CHUNKED-UPLOAD, 8.6). A server that advertises
  * `chunkedUpload` raises the per-file limit above one request only for a client that can use it.
@@ -1127,7 +1127,7 @@ export class SyncEngine {
   /**
    * The per-file limit for plain bytes: what the server said (GET /account) less the encryption overhead, else
    * 100 MiB. A file has to fit one request unless the server takes chunked uploads (`limits.chunked`, 8.6): the proxy
-   * in front of it refuses bodies over ~100 MB, so trusting the 256 MiB alone sends files that can never arrive.
+   * in front of it refuses bodies over ~100 MB, so trusting the server's limit alone sends files that can never arrive.
    */
   private maxFileBytes(limits: SyncUploadLimits | null = this.uploadLimitsCache?.limits ?? null) {
     const told = this.snapshot.info?.usage?.maxFileBytes

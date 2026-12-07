@@ -64,9 +64,12 @@ export const syncAccountGone = async (accountId) => {
 const PUBLIC_ORIGIN = process.env.FANOTES_PUBLIC_ORIGIN || 'https://fanotes.fasrv.ch'
 const API_PREFIX = '/api/v1/sync'
 const MAX_JSON_BYTES = 64 * 1024
-// Ciphertext bytes of one synced file (a note's plaintext plus 28 bytes of AES-GCM). 256 MiB lets a `.fanote` of a
-// large PDF (the PDF plus its preview) sync. Clients read it from GET /limits or GET /account (usage.maxFileBytes).
-const DEFAULT_MAX_BLOB_BYTES = 256 * 1024 * 1024
+// Ciphertext bytes of one synced file (a note's plaintext plus 28 bytes of AES-GCM). 1 GiB (256 MiB before 2026.12.1)
+// lets a `.fanote` of a very large PDF (the PDF plus its preview) sync. The server itself streams every byte to disk
+// (chunk spools, partial body, streamed hashes), so its limit could go higher; 1 GiB is what the clients can carry:
+// a file is one AES-GCM message, so desktop holds it (plain, encrypted, decrypted copy) in memory, and Node's
+// readFile stops at 2 GiB. Clients read it from GET /limits or GET /account (usage.maxFileBytes).
+const DEFAULT_MAX_BLOB_BYTES = 1024 * 1024 * 1024
 const MAX_BLOB_BYTES = (() => {
   const configured = Number(process.env.FANOTES_SYNC_MAX_FILE_BYTES)
   return Number.isInteger(configured) && configured >= 1024 ? configured : DEFAULT_MAX_BLOB_BYTES
