@@ -386,4 +386,78 @@ async function newArrivalStore() {
   assert.deepEqual(externalArrivals({ ...base, ownRecently: true }), [])
   console.log('new-arrival store checks passed')
 }
-main().then(newArrivalStore).then(reconcileChecks).then(intervalPolicy).then(realWatch).catch((error) => { console.error(error); process.exit(1) })
+
+// A save names one folder: the watcher re-reads that folder only; everything it cannot place walks the whole vault.
+async function targetedScan() {
+  const files = new Map([['A/x.md', 'f:1:1'], ['A/y.md', 'f:1:2'], ['B/z.md', 'f:1:3'], ['A/Sub', 'd'], ['A', 'd'], ['B', 'd']])
+  const entriesOf = (folder) => [...files].filter(([key]) => key.startsWith(folder ? `${folder}/` : '') && !key.includes('/', folder ? folder.length + 1 : 0))
+    .map(([key, value]) => (value === 'd' ? { name: key, relativePath: key, kind: 'folder', children: [] } : { name: key, relativePath: key, kind: 'file', modifiedAt: value.split(':')[1], size: Number(value.split(':')[2]) }))
+  let walks = 0
+  let listings = []
+  const walkTree = () => {
+    walks += 1
+    const build = (folder) => entriesOf(folder).map((entry) => (entry.kind === 'folder' ? { ...entry, children: build(entry.relativePath) } : entry))
+    return build('')
+  }
+  let handler = null
+  const changes = []
+  const watcher = createVaultWatcher({
+    getRoots: () => ['/vault', '/linked'],
+    scan: async () => walkTree(),
+    scanFolders: async (folders) => { listings.push(folders); return new Map(folders.map((folder) => [folder, entriesOf(folder)])) },
+    onChange: (diff) => changes.push(diff),
+    watch: (root, _options, callback) => { if (root === '/vault') handler = callback; return { close() {}, on() {} } },
+    debounceMs: 1, setIntervalFn: () => ({ unref() {} }), clearIntervalFn() {},
+  })
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 15))
+  await watcher.rescan()
+  assert.equal(walks, 1, 'the first pass walks the vault')
+  // A note in A was saved: one folder is listed, the walk does not run again.
+  files.set('A/x.md', 'f:2:1')
+  handler('change', 'A/x.md')
+  await settle()
+  assert.equal(walks, 1, 'a save does not walk the vault')
+  assert.deepEqual(listings, [['A']])
+  assert.deepEqual(changes.at(-1), { added: [], removed: [], changed: ['A/x.md'] })
+  // Several saves in the same folder name it once.
+  files.set('A/x.md', 'f:3:1')
+  handler('change', 'A/x.md'); handler('change', 'A/x.md'); handler('rename', 'A/new.md')
+  files.set('A/new.md', 'f:3:9')
+  await settle()
+  assert.equal(walks, 1)
+  assert.deepEqual(changes.at(-1), { added: ['A/new.md'], removed: [], changed: ['A/x.md'] })
+  // A new folder is a structure change: the full walk.
+  files.set('A/Neu', 'd')
+  handler('rename', 'A/Neu')
+  await settle()
+  assert.equal(walks, 2, 'a new folder walks the vault')
+  assert.deepEqual(changes.at(-1).added, ['A/Neu'])
+  // An event without a name, and an event from a linked location, cannot be placed.
+  files.set('B/z.md', 'f:9:3')
+  handler('change', null)
+  await settle()
+  assert.equal(walks, 3, 'an event without a name walks the vault')
+  assert.deepEqual(changes.at(-1).changed, ['B/z.md'])
+  // The periodic / focus rescan always walks.
+  await watcher.rescan()
+  assert.equal(walks, 4)
+  // Settled: events work and nothing is queued; not while a change waits for its pass.
+  assert.equal(watcher.isSettled(), true, 'nothing queued')
+  handler('change', 'B/z.md'); files.set('B/z.md', 'f:10:3')
+  assert.equal(watcher.isSettled(), false, 'a change waits for its pass')
+  await settle()
+  assert.equal(watcher.isSettled(), true)
+  // A folder that cannot be listed falls back to the walk.
+  files.set('B/z.md', 'f:10:3')
+  const failing = createVaultWatcher({ getRoots: () => ['/vault'], scan: async () => walkTree(), scanFolders: async () => null, onChange: (diff) => changes.push(diff), watch: (_root, _options, callback) => { handler = callback; return { close() {}, on() {} } }, debounceMs: 1, setIntervalFn: () => ({ unref() {} }), clearIntervalFn() {} })
+  await failing.rescan()
+  const before = walks
+  files.set('B/z.md', 'f:11:3')
+  handler('change', 'B/z.md')
+  await settle()
+  assert.equal(walks, before + 1, 'an unlistable folder falls back to the walk')
+  assert.deepEqual(changes.at(-1).changed, ['B/z.md'])
+  watcher.stop(); failing.stop()
+  console.log('targeted vault scan checks passed')
+}
+main().then(targetedScan).then(newArrivalStore).then(reconcileChecks).then(intervalPolicy).then(realWatch).catch((error) => { console.error(error); process.exit(1) })

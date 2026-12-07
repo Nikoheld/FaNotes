@@ -32,6 +32,25 @@ function flattenTree(entries, out = new Map()) {
   return out
 }
 
+/** Signatures of the direct children of one folder (`entries` is a shallow listing): files `f:...`, folders `d`. */
+function flattenChildren(entries, out = new Map()) {
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry || typeof entry.relativePath !== 'string') continue
+    out.set(entry.relativePath, entry.kind === 'folder' ? 'd' : `f:${entry.modifiedAt || ''}:${entry.size ?? ''}`)
+  }
+  return out
+}
+
+/** The signature keys that are direct children of `directory` ('' is the vault root). */
+function childKeys(signature, directory) {
+  const prefix = directory ? `${directory}/` : ''
+  const keys = []
+  for (const key of signature.keys()) {
+    if (key.startsWith(prefix) && !key.includes('/', prefix.length)) keys.push(key)
+  }
+  return keys
+}
+
 /** Compare two signature maps. */
 function diffSignatures(previous, next) {
   const added = []
@@ -51,11 +70,17 @@ function isEmptyDiff(diff) {
 
 /**
  * createVaultWatcher({ getRoots, scan, onChange, watch, setIntervalFn, ... })
- * scan() resolves the current tree; getRoots() the absolute directories to hint-watch.
+ * scan() resolves the current tree; getRoots() the absolute directories to hint-watch (the vault first).
+ * scanFolders(directories) (optional) lists only those vault folders, shallow, as Map(folder -> entries), or resolves
+ * null when it cannot. A save of a note only names that note's folder, so the watcher re-reads that one folder instead
+ * of walking the whole vault (thousands of lstat calls on the main thread after every autosave); the periodic rescan,
+ * the window-focus rescan and every change it cannot place (a new or removed folder, a linked location, an event
+ * without a name) still walk everything.
  */
 function createVaultWatcher(options) {
   const {
-    getRoots, scan, onChange, watch,
+    getRoots, scan, scanFolders = null, onChange, watch,
+    maxTargetedFolders = 12,
     debounceMs = 1200, intervalMs = 20000, healthyIntervalMs = 120000,
     setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout,
     setIntervalFn = setInterval, clearIntervalFn = clearInterval,
@@ -73,6 +98,9 @@ function createVaultWatcher(options) {
   let armedMs = 0
   // Bumped whenever the caller reports the tree it handed out; a scan that started before is stale.
   let epoch = 0
+  // Folders the watcher events named since the last pass; `fullNeeded` once an event cannot be placed.
+  const hintFolders = new Set()
+  let fullNeeded = false
 
   // 20 s only while fs.watch is missing or failing; healthy watchers are only a hint, so back off.
   const wantedInterval = () => (healthy ? Math.max(healthyIntervalMs, intervalMs) : intervalMs)
@@ -102,10 +130,16 @@ function createVaultWatcher(options) {
     closeWatchers()
     watchedKey = key
     let failed = false
-    for (const root of roots) {
+    roots.forEach((root, index) => {
       try {
         const watcher = watch(root, { recursive: true, persistent: false }, (_event, name) => {
           if (name && isIgnoredWatchPath(String(name))) return
+          if (index !== 0 || !name) fullNeeded = true
+          else {
+            const parts = String(name).split(/[\\/]+/).filter(Boolean)
+            parts.pop()
+            hintFolders.add(parts.join('/'))
+          }
           schedule()
         })
         watcher.on?.('error', () => {
@@ -115,21 +149,53 @@ function createVaultWatcher(options) {
         })
         watchers.push(watcher)
       } catch { failed = true /* unsupported or missing: rely on the rescan */ }
-    }
+    })
     healthy = !failed && watchers.length > 0
   }
 
-  async function rescan() {
+  /** The folders a targeted pass may re-read, or null when the pass must walk the whole vault. */
+  const takeTargets = (viaTimer) => {
+    const folders = [...hintFolders]
+    const needFull = fullNeeded || !viaTimer
+    hintFolders.clear()
+    fullNeeded = false
+    if (needFull || !scanFolders || signature === null || !folders.length || folders.length > maxTargetedFolders) return null
+    return folders
+  }
+
+  /** The next signature when only the given folders changed, or null when the change needs the full walk. */
+  async function scanTargeted(folders) {
+    const listed = await scanFolders(folders)
+    if (!listed) return null
+    const next = new Map(signature)
+    for (const folder of folders) {
+      const entries = listed.get(folder)
+      if (!entries) return null
+      const children = flattenChildren(entries)
+      const before = childKeys(next, folder)
+      // A folder that appeared or vanished changes the structure below it: that needs the full walk.
+      const oldFolders = before.filter((key) => next.get(key) === 'd').sort().join('\n')
+      const newFolders = [...children].filter(([, value]) => value === 'd').map(([key]) => key).sort().join('\n')
+      if (oldFolders !== newFolders) return null
+      for (const key of before) next.delete(key)
+      for (const [key, value] of children) next.set(key, value)
+    }
+    return next
+  }
+
+  async function rescan(viaTimer = false) {
     if (stopped) return null
-    if (running) { again = true; return null }
+    if (running) { again = true; if (!viaTimer) fullNeeded = true; return null }
     running = true
     try {
       syncWatchers()
       armInterval()
       const startedAt = epoch
-      const next = flattenTree(await scan())
+      const targets = takeTargets(viaTimer)
+      let next = targets ? await scanTargeted(targets).catch(() => null) : null
+      if (!next) next = flattenTree(await scan())
       // The renderer was given a newer tree while this walk ran: compare against that one on the next pass.
-      if (epoch !== startedAt) { again = true; return null }
+      if (epoch !== startedAt) { again = true; fullNeeded = true; return null }
       if (signature === null) { signature = next; return null }
       const diff = diffSignatures(signature, next)
       signature = next
@@ -137,6 +203,7 @@ function createVaultWatcher(options) {
       onChange(diff)
       return diff
     } catch {
+      fullNeeded = true
       return null
     } finally {
       running = false
@@ -147,7 +214,7 @@ function createVaultWatcher(options) {
   function schedule() {
     if (stopped) return
     if (timer) clearTimeoutFn(timer)
-    timer = setTimeoutFn(() => { timer = null; void rescan() }, debounceMs)
+    timer = setTimeoutFn(() => { timer = null; void rescan(true) }, debounceMs)
     timer?.unref?.()
   }
 
@@ -180,8 +247,12 @@ function createVaultWatcher(options) {
       if (stopped) return
       signature = flattenTree(entries)
       epoch += 1
-      schedule()
+      // With working fs.watch events, a change after this tree schedules its own pass; without them the periodic
+      // rescan is the only cue, so look soon.
+      if (!healthy) schedule()
     },
+    /** True while the watcher knows of no change it has not looked at yet (events work, nothing queued or running). */
+    isSettled: () => !stopped && healthy && active && !running && timer === null && !again && !fullNeeded && hintFolders.size === 0 && signature !== null,
     /** Window focus or another cue: look soon. */
     nudge: schedule,
     rescan,
@@ -196,4 +267,4 @@ function createVaultWatcher(options) {
   }
 }
 
-module.exports = { isIgnoredWatchPath, flattenTree, diffSignatures, isEmptyDiff, createVaultWatcher }
+module.exports = { isIgnoredWatchPath, flattenTree, flattenChildren, diffSignatures, isEmptyDiff, createVaultWatcher }

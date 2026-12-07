@@ -165,6 +165,9 @@ const {
 const { parseSubjectBooks } = require('./subject-book.cjs')
 const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
 const { createSyncHost, knownSyncPaths, registerSyncIpc } = require('./sync.cjs')
+const { createCoalescedWriter } = require('./coalesced-write.cjs')
+const { installProfileSwitch } = require('./cpu-profile.cjs')
+const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
 const { createSchoolBridge } = require('./school-notify.cjs')
 const { newNoteAsArchiveFor, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
 
@@ -886,7 +889,6 @@ const fileWriteQueues = new Map()
 const logicalFileWriteQueues = new Map()
 const fileMutationBarriers = new Map()
 const folderColorMutationQueues = new Map()
-const treeCacheWriteQueues = new Map()
 let nextFileMutationBarrierId = 1
 let activeTreeIo = 0
 const treeIoWaiters = []
@@ -2181,7 +2183,26 @@ function ensureVaultWatch(root) {
     const generation = treeScanCache.begin()
     const entries = applyFileColors(await readTreeDirectory(root, root, 0, await readFolderColors(root)), await readFileColorsForTree(root))
     treeScanCache.finish(generation, root, entries)
+    treeScanCache.setLive(generation, root, entries)
     return entries
+  }
+  // A save names one folder: list just that folder (same entries as the full walk gives for it).
+  const scanFolders = async (folders) => {
+    if (currentVaultPath !== root) throw new Error('vault changed')
+    const colors = await readFolderColors(root)
+    const fileColors = await readFileColorsForTree(root)
+    const listed = new Map()
+    for (const folder of folders) {
+      const absolute = folder ? path.join(root, ...folder.split('/')) : root
+      // Plain folders inside the vault only, as in the full walk (no link anywhere on the way).
+      const real = await fsp.realpath(absolute).catch(() => null)
+      if (real !== absolute) return null
+      if (folderLocations.exactPaths(folderLocationMap(root), folder)) return null
+      listed.set(folder, applyFileColors(await readTreeDirectory(root, absolute, folder ? folder.split('/').length : 0, colors, folder, root, true), fileColors))
+    }
+    // The live tree follows what the watcher just read (see tree-scan.cjs).
+    treeScanCache.patchLive(root, listed)
+    return listed
   }
   const getRoots = () => {
     const roots = [root]
@@ -2194,6 +2215,7 @@ function ensureVaultWatch(root) {
   vaultWatcher = vaultWatch.createVaultWatcher({
     getRoots,
     scan: scanRoot,
+    scanFolders,
     watch: fs.watch,
     onChange: (diff) => {
       vaultSearchIndex?.markDirty()
@@ -2673,7 +2695,9 @@ function askRendererForPreview(request) {
  */
 const recentNoteWrites = new Map()
 const NOTE_BUSY_MS = 15_000
+let lastNoteWriteAt = 0
 function rememberNoteWrite(relativePath) {
+  lastNoteWriteAt = Date.now()
   recentNoteWrites.set(relativePath, Date.now())
   if (recentNoteWrites.size > 2000) {
     for (const [key, at] of recentNoteWrites) if (Date.now() - at > NOTE_BUSY_MS) recentNoteWrites.delete(key)
@@ -2718,6 +2742,49 @@ function fanoteSyncHooks() {
     afterWrite: changed,
     afterRemove: changed,
   }
+}
+
+/**
+ * Housekeeping of `sync/` in the user-data folder (sync-state-gc.cjs): merge-base slots nobody tracks any more and the
+ * state of vaults that are gone pile up (384 files, 182 MB seen). Runs once a day in a worker thread, so the parsing of
+ * multi-MB states never blocks this process, and never while sync could be writing a slot it needs (slots must be a day
+ * old, see the module).
+ */
+const SYNC_GC_DELAY_MS = 90_000
+const SYNC_GC_INTERVAL_MS = 24 * 60 * 60 * 1000
+const SYNC_STALE_VAULT_MS = 180 * 24 * 60 * 60 * 1000
+let syncGcRunning = false
+function runSyncStateCompaction() {
+  if (syncGcRunning) return
+  syncGcRunning = true
+  const known = [currentVaultPath, lastKnownVaultPath].filter((item) => typeof item === 'string' && item)
+  const configuredVaultIds = known.length
+    ? known.map((item) => crypto.createHash('sha256').update(path.resolve(item)).digest('hex').slice(0, 32))
+    : null
+  try {
+    const worker = spawnCompaction({ directory: path.join(app.getPath('userData'), 'sync'), configuredVaultIds, limits: { staleVaultMs: SYNC_STALE_VAULT_MS } })
+    const done = () => { syncGcRunning = false }
+    worker.once('message', (message) => {
+      if (message?.ok && (message.report.removedSlots || message.report.removedVaultStates || message.report.removedTemp)) console.info('FaNotes: Sync-Zustand aufgeräumt:', JSON.stringify(message.report))
+      else if (!message?.ok) console.warn('FaNotes: Sync-Zustand konnte nicht aufgeräumt werden:', message?.message)
+    })
+    worker.once('error', (error) => { console.warn('FaNotes: Sync-Zustand konnte nicht aufgeräumt werden:', error?.message ?? error); done() })
+    worker.once('exit', done)
+  } catch (error) {
+    syncGcRunning = false
+    console.warn('FaNotes: Sync-Zustand konnte nicht aufgeräumt werden:', error?.message ?? error)
+  }
+}
+// Never while a note is being edited: starting the worker (a new thread and a new JS context) is a stall of its own.
+const userIsEditing = () => Date.now() - lastNoteWriteAt < 60_000 || Boolean(fanoteVaultInstance?.isEditing(60_000))
+function scheduleSyncStateCompaction(delay = SYNC_GC_DELAY_MS) {
+  const timer = setTimeout(() => {
+    if (userIsEditing()) { scheduleSyncStateCompaction(60_000); return }
+    runSyncStateCompaction()
+    const repeat = setTimeout(() => scheduleSyncStateCompaction(0), SYNC_GC_INTERVAL_MS)
+    repeat.unref?.()
+  }, delay)
+  timer.unref?.()
 }
 
 /** Packs the open working copy of an archive, if any (file association: before "Inhalt anzeigen" extracts it). */
@@ -3645,7 +3712,8 @@ function compareEntries(left, right) {
 }
 
 // containRoot: the real directory subfolders must stay inside (the vault, or the linked location the walk is in).
-async function readTreeDirectory(root, directory, depth = 0, folderColors = new Map(), logicalDir = '', containRoot = root) {
+// shallow: folders are listed without their children (the watcher re-reads one folder after a save).
+async function readTreeDirectory(root, directory, depth = 0, folderColors = new Map(), logicalDir = '', containRoot = root, shallow = false) {
   if (depth > MAX_TREE_DEPTH) return []
   const locationMap = folderLocationMap(root)
   const mapped = folderLocations.exactPaths(locationMap, logicalDir)
@@ -3690,6 +3758,14 @@ async function readTreeDirectory(root, directory, depth = 0, folderColors = new 
         // A writing-mode project is one document in the tree.
         seen.add(directoryEntry.name)
         result.push({ name: directoryEntry.name, relativePath: logicalChild, kind: 'file', extension: 'story', modifiedAt: info.mtime.toISOString() })
+        continue
+      }
+      if (info.isDirectory() && shallow) {
+        const entry = entryFromStat(root, absolutePath, info, [], folderColors.get(logicalChild))
+        entry.name = directoryEntry.name
+        entry.relativePath = logicalChild
+        seen.add(directoryEntry.name)
+        result.push(entry)
         continue
       }
       if (info.isDirectory()) {
@@ -3907,25 +3983,24 @@ async function readTreeCache(root) {
   }
 }
 
+// The tree cache only seeds the first paint of the next start (a stale or missing one costs one walk), so it is written
+// when the tree really changed and at most once a minute, whatever number of refreshes the autosaves and syncs cause.
+const treeCacheWriter = createCoalescedWriter({
+  minIntervalMs: 60_000,
+  write: async (cachePath, text) => {
+    if (Buffer.byteLength(text, 'utf8') > MAX_TREE_CACHE_BYTES) return
+    await fsp.mkdir(path.dirname(cachePath), { recursive: true, mode: 0o700 })
+    await atomicWrite(cachePath, text, { encoding: 'utf8', mode: 0o600 })
+  },
+  onError: (error) => console.warn('FaNotes-Dateibaum-Cache konnte nicht gespeichert werden:', error?.message ?? error),
+})
+
 function writeTreeCache(root, entries) {
   const cachePath = treeCachePath(root)
-  const previous = treeCacheWriteQueues.get(cachePath) ?? Promise.resolve()
-  const next = previous.catch(() => {}).then(async () => {
-    const snapshot = `${JSON.stringify({
-      version: 1,
-      vaultIdentity: treeCacheIdentity(root),
-      updatedAt: new Date().toISOString(),
-      entries,
-    })}\n`
-    if (Buffer.byteLength(snapshot, 'utf8') > MAX_TREE_CACHE_BYTES) return
-    await fsp.mkdir(path.dirname(cachePath), { recursive: true, mode: 0o700 })
-    await atomicWrite(cachePath, snapshot, { encoding: 'utf8', mode: 0o600 })
+  treeCacheWriter.request(cachePath, () => {
+    const body = JSON.stringify(entries)
+    return { body, text: `{"version":1,"vaultIdentity":${JSON.stringify(treeCacheIdentity(root))},"updatedAt":${JSON.stringify(new Date().toISOString())},"entries":${body}}\n` }
   })
-  treeCacheWriteQueues.set(cachePath, next)
-  next.finally(() => {
-    if (treeCacheWriteQueues.get(cachePath) === next) treeCacheWriteQueues.delete(cachePath)
-  }).catch((error) => console.warn('FaNotes-Dateibaum-Cache konnte nicht gespeichert werden:', error?.message ?? error))
-  return next
 }
 
 async function collectMarkdownFiles(root, directory, output, depth = 0, logicalDir = '', containRoot = root) {
@@ -5696,8 +5771,16 @@ function registerIpcHandlers() {
     // Only the refresh that answers a watcher event may reuse its walk (once, and only while fresh).
     const reusable = treeScanCache.take(root, { fromWatcher: options?.fromWatcher === true })
     if (reusable) return reusable
+    // The watcher knows of no change and no own change happened since the last full walk: that walk, kept current by
+    // the watcher's folder passes, is the tree (the document search asks for it after every save).
+    if (vaultWatcher && vaultWatcherRoot === root && vaultWatcher.isSettled()) {
+      const live = treeScanCache.liveTree(root)
+      if (live) return live
+    }
+    const generation = treeScanCache.begin()
     const folderColors = await readFolderColors(root)
     const entries = applyFileColors(await readTreeDirectory(root, root, 0, folderColors), await readFileColorsForTree(root))
+    treeScanCache.setLive(generation, root, entries)
     // The verified local cache makes subsequent starts independent of a full
     // NAS/disk traversal. Refreshing it must never delay the live tree result.
     setImmediate(() => { void writeTreeCache(root, entries) })
@@ -8397,7 +8480,7 @@ function registerIpcHandlers() {
         ...fileWriteQueues.values(),
         ...logicalFileWriteQueues.values(),
         ...folderColorMutationQueues.values(),
-        ...treeCacheWriteQueues.values(),
+        treeCacheWriter.drop(),
       ]
       await Promise.allSettled(pendingVaultWrites)
       await configMutationQueue.catch(() => {})
@@ -8513,6 +8596,11 @@ function registerIpcHandlers() {
     serialize: (root, relativePath, operation) => queueLogicalFileWrite(root, currentVaultGeneration, relativePath, operation),
     beforeReplace: async (root, relativePath) => {
       if (root !== currentVaultPath) return
+      if (/\.fanote$/iu.test(relativePath)) {
+        // The archive a pull replaces or removes: kept as a thin snapshot unless it is already the newest one.
+        if (fanoteVaultInstance) await fanoteVaultInstance.snapshotBeforeReplace(root, await fanoteArchiveAbsolute(root, relativePath, { allowMissing: true })).catch(() => undefined)
+        return
+      }
       if (!['.md', '.markdown', '.famd'].includes(path.extname(relativePath).toLocaleLowerCase('en-US'))) return
       await snapshotNoteHistory(relativePath)
     },
@@ -9244,6 +9332,9 @@ if (!app.requestSingleInstanceLock()) {
     await coordinateWithBackgroundUpdater()
     void refreshLinuxMonitorScale()
     void trashUndo.purgeOld(trashUndoDir())
+    scheduleSyncStateCompaction()
+    // A CPU profile on request (FANOTES_INSPECT=1, --fanotes-profile, SIGUSR2): see cpu-profile.cjs.
+    installProfileSwitch({ app, getWindow: () => mainWindow, log: (message, detail) => console.warn(`FaNotes: ${message}`, detail ? JSON.stringify(detail) : '') })
     // The default menu is hidden, but its accelerators still fire (zoom bypasses the persisted UI zoom; reload and
     // dev-tools lose unsaved typing). See shell-accelerators.cjs.
     try {

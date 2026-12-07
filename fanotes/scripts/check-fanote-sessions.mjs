@@ -369,6 +369,68 @@ await test('the previous archive goes to the history hook before it is replaced'
   sessions.stop()
 })
 
+await test('paced history: idle packs may skip a restore point, closing, quitting and a pull keep one', async () => {
+  const { vault, work } = await fresh()
+  const kept = []
+  let lastAt = 0
+  // Same contract as FanoteVault.snapshotPrevious: at most one per pace unless forced; a skipped one reports { paced: true }.
+  const hook = async (archivePath, bytes, manifest, options = {}) => {
+    if (!options.force && Date.now() - lastAt < 600_000 && lastAt) return { paced: true }
+    lastAt = Date.now()
+    kept.push({ sha: sha(bytes), forced: options.force === true })
+  }
+  const edit = async (sessions, file, text, reason) => {
+    const session = sessions.get(file)
+    await fsp.writeFile(sessions.entryPath(session, 'note.md'), text)
+    await sessions.markEdited(file)
+    return sessions.pack(file, { reason })
+  }
+  // Close: three idle packs cut one snapshot; closing keeps the version the last idle pack wrote.
+  const closeFile = path.join(vault, 'Close.fanote')
+  await makeArchive(closeFile, { entries: { 'note.md': utf8('v0') } })
+  let sessions = manager(work, { snapshotPrevious: hook })
+  await sessions.open(closeFile)
+  for (const text of ['v1', 'v2', 'v3']) await edit(sessions, closeFile, text, 'idle')
+  assert.equal(kept.length, 1, 'the pace cut one snapshot for three idle packs')
+  const onDisk = sha(await fsp.readFile(closeFile))
+  const closed = await sessions.close(closeFile)
+  assert.equal(closed.closed, true)
+  assert.equal(kept.length, 2, 'closing the note kept its newest version')
+  assert.equal(kept[1].sha, onDisk)
+  assert.equal(kept[1].forced, true)
+  // Quit: the same through packAll.
+  const quitFile = path.join(vault, 'Quit.fanote')
+  await makeArchive(quitFile, { entries: { 'note.md': utf8('q0') } })
+  lastAt = 0
+  kept.length = 0
+  await sessions.open(quitFile)
+  for (const text of ['q1', 'q2']) await edit(sessions, quitFile, text, 'idle')
+  assert.equal(kept.length, 1)
+  await sessions.packAll({ reason: 'quit' })
+  assert.equal(kept.length, 2, 'quitting kept the newest version')
+  assert.equal(kept[1].sha, sha(await fsp.readFile(quitFile)))
+  // Edits that are still dirty at quit are packed with a forced snapshot of the version they replace.
+  const dirtyFile = path.join(vault, 'Dirty.fanote')
+  await makeArchive(dirtyFile, { entries: { 'note.md': utf8('d0') } })
+  lastAt = Date.now()
+  kept.length = 0
+  await sessions.open(dirtyFile)
+  const dirtySession = sessions.get(dirtyFile)
+  await fsp.writeFile(sessions.entryPath(dirtySession, 'note.md'), 'd1')
+  await sessions.markEdited(dirtyFile)
+  await sessions.packAll({ reason: 'quit' })
+  assert.equal(kept.length, 1)
+  assert.equal(kept[0].forced, true)
+  // Unchanged notes cost nothing: closing a note that never changed keeps no snapshot.
+  const calm = path.join(vault, 'Calm.fanote')
+  await makeArchive(calm, { entries: { 'note.md': utf8('c') } })
+  kept.length = 0
+  await sessions.open(calm)
+  await sessions.close(calm)
+  assert.equal(kept.length, 0)
+  sessions.stop()
+})
+
 await test('idle timer: a dirty session packs after the idle pause; close packs and removes the working copy', async () => {
   const { vault, work } = await fresh()
   const file = path.join(vault, 'Idle.fanote')

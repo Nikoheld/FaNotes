@@ -15,8 +15,13 @@ const store = require('./fanote-store.cjs')
 const { FanoteSessions, canonicalPath, probeCaseInsensitive, renameWithRetry, sessionIdFor, writeJsonAtomic } = require('./fanote-sessions.cjs')
 
 const { core } = store
+const zipPool = require('./fanote-zip-pool.cjs')
 
 const HISTORY_KEEP = 30
+// A thin snapshot is cut at most this often per archive. Every pack of a note being typed into replaces the archive
+// (idle pack, sync pack), which used to cut a snapshot each time: one every few seconds, all 30 kept ones from the last
+// minutes of one editing run, and a zip of the whole archive on the main thread for each.
+const HISTORY_MIN_INTERVAL_MS = 10 * 60 * 1000
 
 /** The work folder name of a vault: its path, case-folded on a case-insensitive file system. */
 const vaultKey = (root, caseInsensitive = false) => crypto.createHash('sha1').update(canonicalPath(root, caseInsensitive)).digest('hex').slice(0, 16)
@@ -86,6 +91,8 @@ class FanoteVault {
     // Worksheets (pictures/<id>.json) seen in archive notes: vault key -> id -> archive path. A worksheet stays
     // reachable after its note's clean working copy was closed for being idle.
     this.worksheetOwners = new Map()
+    // History folder -> time of its newest thin snapshot (see HISTORY_MIN_INTERVAL_MS).
+    this.lastSnapshotAt = new Map()
   }
 
   /** Whether the vault's file system ignores case (probed once per vault; `options.caseInsensitive` overrides). */
@@ -128,7 +135,7 @@ class FanoteVault {
       onReloaded: (info) => this.options.onReloaded?.({ root: rootPath, ...info }),
       onConflict: (info) => this.options.onConflict?.({ root: rootPath, ...info }),
       renderPreview: this.options.renderPreview ? (session, contentHash) => this.options.renderPreview(rootPath, session, contentHash) : null,
-      snapshotPrevious: (archivePath, bytes, manifest) => this.snapshotPrevious(rootPath, archivePath, bytes, manifest),
+      snapshotPrevious: (archivePath, bytes, manifest, options) => this.snapshotPrevious(rootPath, archivePath, bytes, manifest, options),
       prepareEntries: (session) => this.absorbWorksheets(rootPath, session),
     })
     this.byRoot.set(key, sessions)
@@ -450,6 +457,13 @@ class FanoteVault {
     if (absorbed) this.rememberWorksheets(root, session, { scan: true })
   }
 
+  /** A sync pull is about to replace or remove this archive: its current version is kept in the history first (when new). */
+  async snapshotBeforeReplace(root, archivePath) {
+    const bytes = await fsp.readFile(archivePath)
+    const archive = core.openFanote(new Uint8Array(bytes))
+    await this.snapshotPrevious(root, archivePath, new Uint8Array(bytes), archive.manifest, { force: true })
+  }
+
   /** An archive changed on disk (sync, another program): reload or merge its working copy. */
   async archiveChanged(root, archivePath) {
     const sessions = this.byRoot.get(this.rootKey(root))
@@ -460,6 +474,16 @@ class FanoteVault {
 
   stop() {
     for (const sessions of this.byRoot.values()) sessions.stop()
+  }
+
+  /** True while any open working copy was edited within `withinMs` (background housekeeping waits for a quiet moment). */
+  isEditing(withinMs = 30_000) {
+    for (const sessions of this.byRoot.values()) {
+      for (const session of sessions.list()) {
+        if (session.dirty || sessions.now() - (session.lastEditAt ?? 0) < withinMs) return true
+      }
+    }
+    return false
   }
 
   hasSessions() {
@@ -484,12 +508,14 @@ class FanoteVault {
    * Previous version of an archive (7.4): a thin snapshot in `.fanotes/history/<sha1(archive path)>/`. It holds the
    * manifest and every entry except document.pdf and preview.pdf; the PDF is only kept when it changed. Local only.
    */
-  async snapshotPrevious(root, archivePath, bytes, manifest) {
+  async snapshotPrevious(root, archivePath, bytes, manifest, { force = false } = {}) {
     // An archive in a linked folder is kept under its vault path (`identityOf`), like a note inside the vault.
     const relative = (this.options.identityOf ? this.options.identityOf(root, archivePath) : null) ?? path.relative(root, archivePath).split(path.sep).join('/')
     if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return
-    const archive = core.openFanote(bytes)
     const directory = path.join(root, '.fanotes', 'history', crypto.createHash('sha1').update(relative).digest('hex'))
+    // The pace is checked before anything is read or zipped: most packs of a note being edited cut no snapshot.
+    const lastAt = this.lastSnapshotAt.get(directory)
+    if (!force && lastAt !== undefined && Date.now() - lastAt < HISTORY_MIN_INTERVAL_MS) return { paced: true }
     await fsp.mkdir(directory, { recursive: true, mode: 0o700 })
     const indexPath = path.join(directory, 'fanote-index.json')
     let index = { v: 1, path: relative, snapshots: [] }
@@ -497,6 +523,12 @@ class FanoteVault {
       const parsed = JSON.parse(await fsp.readFile(indexPath, 'utf8'))
       if (parsed?.v === 1 && Array.isArray(parsed.snapshots)) index = parsed
     } catch { /* first snapshot */ }
+    const newest = index.snapshots.at(-1)
+    const newestAt = newest ? Date.parse(newest.at) : NaN
+    if (Number.isFinite(newestAt)) this.lastSnapshotAt.set(directory, newestAt)
+    if (!force && Number.isFinite(newestAt) && Date.now() - newestAt < HISTORY_MIN_INTERVAL_MS) return { paced: true }
+    if (newest && newest.contentHash === manifest.contentHash && newest.documentSha256 === (manifest.entries['document.pdf']?.sha256 ?? null)) return
+    const archive = core.openFanote(bytes)
     const documentSha = manifest.entries['document.pdf']?.sha256 ?? null
     const previousDocument = index.snapshots.find((item) => item.documentIncluded && item.documentSha256 === documentSha)
     const zipEntries = [{ name: 'manifest.json', data: new TextEncoder().encode(core.canonicalJson(manifest)), method: core.METHOD_DEFLATED }]
@@ -511,7 +543,8 @@ class FanoteVault {
     }
     zipEntries.sort((a, b) => (a.name === 'manifest.json' ? -1 : b.name === 'manifest.json' ? 1 : core.compareEntryNames(a.name, b.name)))
     const id = `${new Date().toISOString().replace(/[:.]/gu, '-')}-${crypto.randomBytes(3).toString('hex')}`
-    await fsp.writeFile(path.join(directory, `${id}.fanote-snapshot`), core.writeZip(zipEntries), { mode: 0o600 })
+    await fsp.writeFile(path.join(directory, `${id}.fanote-snapshot`), await zipPool.writeZip(core, zipEntries), { mode: 0o600 })
+    this.lastSnapshotAt.set(directory, Date.now())
     index.snapshots.push({ id, at: new Date().toISOString(), contentHash: manifest.contentHash, documentSha256: documentSha, documentIncluded })
     while (index.snapshots.length > HISTORY_KEEP) {
       const dropped = index.snapshots.shift()
