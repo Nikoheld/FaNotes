@@ -186,12 +186,12 @@ export const PDF_OPEN_REVEAL_CAP_MS = 320
 export const PDF_OPENING_CLASS = 'is-pdf-opening'
 /** A prepared document dropped this soon after adoption goes back to the hand-off slot. */
 const PDF_RETURN_WINDOW_MS = 250
-const VIEWPORT_ROOT_MARGIN = '160px 0px'
+const VIEWPORT_ROOT_MARGIN = '400px 0px'
 /**
  * A page paints once it stayed near the viewport this long. A fast scroll
  * through a long PDF used to render every page it flew past.
  */
-const SHOW_DELAY_MS = 90
+const SHOW_DELAY_MS = 50
 const NO_QUOTES: PdfQuoteRef[] = []
 const MIN_SCALE = 0.5
 const MAX_SCALE = 2.5
@@ -527,8 +527,11 @@ const PdfPage = memo(function PdfPage({
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        const next = Boolean(entries[0]?.isIntersecting)
-        const visibility = entries[0]?.intersectionRatio ?? 0
+        // A busy frame (a fling) delivers several entries at once: the newest one is the page's state now.
+        // Reading the first left pages that flew past mounted, each holding its bitmaps.
+        const latest = entries[entries.length - 1]
+        const next = Boolean(latest?.isIntersecting)
+        const visibility = latest?.intersectionRatio ?? 0
         if (next) {
           if (hideTimerRef.current !== null) {
             window.clearTimeout(hideTimerRef.current)
@@ -550,7 +553,7 @@ const PdfPage = memo(function PdfPage({
           setMounted(false)
         }, HIDE_DEBOUNCE_MS)
       },
-      { root: host.closest('.unified-note-view') as Element | null, rootMargin: VIEWPORT_ROOT_MARGIN, threshold: [0.01, 0.35, 0.6] },
+      { root: host.closest('.unified-note-view') as Element | null, rootMargin: VIEWPORT_ROOT_MARGIN, threshold: [0, 0.01, 0.35, 0.6] },
     )
     observer.observe(host)
     return () => {

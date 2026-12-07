@@ -27,6 +27,12 @@ export const PDF_FULL_PAGE_PIXEL_BUDGET = 8_000_000
  * hundreds of megabytes of pixels and made zooming and scrolling stall.
  */
 export const PDF_FULL_DETAIL_PIXEL_BUDGET = 16_000_000
+/**
+ * A zoomed page whose full bitmap would be above this is painted as the visible window only. A zoomed A4 page
+ * at a 2x screen is ~15 MP while the viewport shows a fraction of it: the window is ~4x fewer pixels to paint,
+ * upload and keep.
+ */
+export const PDF_WINDOW_DETAIL_FROM_PIXELS = 6_000_000
 /** Match sheet zoom through 1600% so 500% is not a 3× bitmap stretched by CSS. */
 export const MAX_PDF_VIEW_QUALITY_ZOOM = 16
 
@@ -501,7 +507,7 @@ export const planPdfPagePaint = (input: PdfPaintPlanInput, current: PdfPaintStat
   const padded = windowInput ? visiblePageCssWindow(windowInput) : null
   const zoomScale = pdfPaintDeviceScale(dpr, viewZoom)
   const box = paintBoxForPage(cssWidth, cssHeight, {
-    confineToVisible: cssWidth * zoomScale * cssHeight * zoomScale > PDF_FULL_DETAIL_PIXEL_BUDGET,
+    confineToVisible: cssWidth * zoomScale * cssHeight * zoomScale > PDF_WINDOW_DETAIL_FROM_PIXELS,
     dpr,
     viewZoom,
     visibleLeft: padded?.left,
