@@ -338,6 +338,9 @@ import {
   tabletButtonActionFromPointer,
   tabletButtonIdentityFromPointer,
 } from '../lib/tabletButtons'
+import { isCommandAction, registerPenCommands } from '../lib/penActions'
+import { activeProfileId, effectiveTabletButtons } from '../lib/penBindings'
+import { getDetectedModelId, subscribeDetectedTablet } from '../lib/penBindingsRuntime'
 import { nextPenEraserHold, penEraserHeldFor, type PenEraserHold } from '../lib/penEraserHold'
 import {
   keepHiddenSectionInkOnPage,
@@ -1038,6 +1041,7 @@ export type DrawingBoardProps = {
     | 'pressureEnabled'
     | 'penOnly'
     | 'tabletButtons'
+    | 'penBindings'
     | 'smoothing'
     | 'beautifyHandwriting'
     | 'beautifyStrength'
@@ -2059,6 +2063,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const fingerPanFlingRef = useRef(0)
   const lastFingerPanAtRef = useRef(0)
   const undoNowRef = useRef<() => void>(() => {})
+  // The pen's buttons for the tablet in use: the shared bindings with that tablet's profile on top.
+  const detectedTabletModel = useSyncExternalStore(subscribeDetectedTablet, getDetectedModelId, () => null)
+  const effectiveButtons = useMemo(
+    () => effectiveTabletButtons(settings.tabletButtons, settings.penBindings, activeProfileId(settings.penBindings, detectedTabletModel)),
+    [detectedTabletModel, settings.penBindings, settings.tabletButtons],
+  )
+  const effectiveButtonsRef = useRef(effectiveButtons)
+  effectiveButtonsRef.current = effectiveButtons
+  const stickyPanRef = useRef(false)
+  const penCommandsRef = useRef<Record<string, () => void>>({})
   const redoNowRef = useRef<() => void>(() => {})
   const shapeDwellTimerRef = useRef<number | null>(null)
   const shapeLastMoveAtRef = useRef(0)
@@ -6933,6 +6947,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // synthesizes must not, or the coast would die in the same gesture.
     if (!(event.pointerType === 'mouse' && performance.now() - lastFingerPanAtRef.current < 500)) cancelFingerPanFling()
     const now = performance.now()
+    // "Pan mode" bound to a pen button: the next contacts move the sheet instead of inking.
+    if (stickyPanRef.current && event.button === 0 && (event.pointerType === 'pen' || event.pointerType === 'mouse')) {
+      event.preventDefault()
+      beginTabletPan(event.pointerId, event.clientX, event.clientY, event.pointerType, now)
+      return
+    }
     if (quickMenuChordOnDown(tabletPanRef.current, event.nativeEvent, now)) {
       // The tip arrived as its own pointer while a mouse-labelled pan button is held.
       event.preventDefault()
@@ -6949,10 +6969,11 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     // A still-held eraser button wins even when the sample dropped its bit.
     const buttonAction = event.pointerType === 'pen' && penEraserHeldFor(penEraserHoldRef.current, event.pointerId)
       ? 'eraser'
-      : tabletButtonActionFromPointer(settings.tabletButtons, event.nativeEvent, asStylus)
+      : tabletButtonActionFromPointer(effectiveButtonsRef.current, event.nativeEvent, asStylus)
     if (!buttonIdentity && event.button !== 0 && event.pointerType !== 'pen') return
     if (buttonIdentity && buttonAction === 'os') return
-    if (buttonIdentity && (buttonAction === 'none' || buttonAction === 'undo' || buttonAction === 'redo' || buttonAction === 'pan')) {
+    // Command actions (tool.*, construction.*, ...) run from the bindings runtime on the press itself; here they only must not ink.
+    if (buttonIdentity && (buttonAction === 'none' || buttonAction === 'undo' || buttonAction === 'redo' || buttonAction === 'pan' || isCommandAction(buttonAction))) {
       event.preventDefault()
       if (buttonAction === 'undo') undoNowRef.current()
       if (buttonAction === 'redo') redoNowRef.current()
@@ -8279,8 +8300,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   // Track the eraser-mapped pen button on every pen sample, before the board
   // handlers read it (window capture runs first). Releasing the button, a
   // cancel, or the pen leaving the sheet ends a held-button erase.
-  const tabletButtonsRef = useRef(settings.tabletButtons)
-  tabletButtonsRef.current = settings.tabletButtons
+  const tabletButtonsRef = effectiveButtonsRef
   useEffect(() => {
     const overOwnSheet = (target: EventTarget | null) => (
       target instanceof Element
@@ -8303,6 +8323,22 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     return () => {
       for (const type of types) window.removeEventListener(type, onPenSample, true)
       penEraserHoldRef.current = null
+    }
+  }, [])
+
+  // Register the board's commands. With several boards open (split view) the one the pen or mouse touched last answers.
+  useEffect(() => {
+    const ids = Object.keys(penCommandsRef.current)
+    const make = () => Object.fromEntries(ids.map((id) => [id, () => penCommandsRef.current[id]?.()]))
+    let unregister = registerPenCommands(make())
+    const claim = () => { unregister(); unregister = registerPenCommands(make()) }
+    const root = boardRef.current
+    root?.addEventListener('pointerdown', claim, true)
+    root?.addEventListener('focusin', claim)
+    return () => {
+      root?.removeEventListener('pointerdown', claim, true)
+      root?.removeEventListener('focusin', claim)
+      unregister()
     }
   }, [])
 
@@ -11501,6 +11537,51 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }
   const barInkTools = inkLayout.bar.flatMap((id) => (inkTools[id] ? [[id, inkTools[id]!] as const] : []))
   const moreInkTools = inkLayout.more.flatMap((id) => (inkTools[id] ? [[id, inkTools[id]!] as const] : []))
+  // Commands a pen button, tablet key, ring or dial can run (lib/penActions.ts). Rebuilt every render so each call sees
+  // the current tool state; the registered wrappers below stay the same.
+  penCommandsRef.current = {
+    'tool.pen': activateWriting,
+    'tool.marker': () => activateDrawing(MARKER_BRUSH),
+    'tool.eraser': () => { if (tool === 'eraser') { if (eraserReturnRef.current === 'drawing') activateDrawing(); else activateWriting() } else activateEraser() },
+    'tool.lasso': toggleLasso,
+    'tool.ruler': () => toggleDraftingTool('ruler'),
+    'tool.setSquare': () => toggleDraftingTool('setSquare'),
+    'tool.compass': () => toggleDraftingTool('compass'),
+    'tool.fill': activateFill,
+    'tool.midpoint': toggleMidpoint,
+    'tool.laser': activateLaser,
+    'tool.figures': toggleFigureLibrary,
+    'tool.graph': toggleGraphPanel,
+    'construction.toggle': () => updateDraftingSettings({ constructionMode: !draftingSettings.constructionMode }),
+    'construction.showHide': () => updateDraftingSettings({ showConstruction: !draftingSettings.showConstruction }),
+    'edit.undo': () => undoNowRef.current(),
+    'edit.redo': () => redoNowRef.current(),
+    'view.zoomIn': () => zoomBy(zoomStepFromSpeed(readSharedZoomSpeed())),
+    'view.zoomOut': () => zoomBy(-zoomStepFromSpeed(readSharedZoomSpeed())),
+    'view.fit': resetView,
+    'view.panMode': () => { stickyPanRef.current = !stickyPanRef.current; setNotice({ kind: 'info', text: stickyPanRef.current ? 'Schwenkmodus an: der Stift verschiebt das Blatt.' : 'Schwenkmodus aus.' }) },
+    'view.rotateCw': () => rotateBy(VIEW_ROTATE_STEP),
+    'view.rotateCcw': () => rotateBy(-VIEW_ROTATE_STEP),
+    'color.next': () => choosePenColor(cycleInkColor(colorChoices, penColor, 1)),
+    'color.prev': () => choosePenColor(cycleInkColor(colorChoices, penColor, -1)),
+    ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((slot) => [`color.slot${slot}`, () => { const color = colorChoices[slot - 1]; if (color) choosePenColor(color) }])),
+    'width.cycle': () => {
+      const presets = Object.values(PEN_WIDTH_PRESETS)
+      const next = presets.find((width) => width > penWidth + 1e-6) ?? presets[0]
+      setPenWidth(next)
+      onSettingsChange?.({ penWidth: next })
+    },
+    'width.thicker': () => { const next = stepPenWidth(penWidth, 1); setPenWidth(next); onSettingsChange?.({ penWidth: next }) },
+    'width.thinner': () => { const next = stepPenWidth(penWidth, -1); setPenWidth(next); onSettingsChange?.({ penWidth: next }) },
+    'page.next': () => scrollSheetByPage(1),
+    'page.prev': () => scrollSheetByPage(-1),
+  }
+  const scrollSheetByPage = (direction: 1 | -1) => {
+    let node: HTMLElement | null = boardRef.current
+    while (node && !(node.scrollHeight > node.clientHeight + 4 && /(auto|scroll)/.test(getComputedStyle(node).overflowY))) node = node.parentElement
+    const scroller = node ?? document.scrollingElement
+    scroller?.scrollBy({ top: direction * Math.max(200, (scroller as HTMLElement).clientHeight * 0.9), behavior: 'smooth' })
+  }
 
   /** One row of the "…" overflow menu: rare tools that no longer fit the docked bar. */
   const inkMoreRow = (Icon: typeof Triangle, label: string, title: string, active: boolean, onClick: () => void, disabled = false, opts: { kbd?: string; toggle?: boolean } = {}) => (
@@ -12565,7 +12646,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             ref={surfaceRef}
             className={`lw-canvas-surface ${paintToolClass}`}
             onContextMenu={inline ? (event) => {
-              const action = tabletButtonActionFromPointer(settings.tabletButtons, event.nativeEvent, true)
+              const action = tabletButtonActionFromPointer(effectiveButtonsRef.current, event.nativeEvent, true)
               if (action !== 'os') event.preventDefault()
             } : undefined}
           >
@@ -12583,7 +12664,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               onPointerCancel={inline ? undefined : finishPointer}
               onLostPointerCapture={inline ? undefined : finishPointer}
               onContextMenu={(event) => {
-                const action = tabletButtonActionFromPointer(settings.tabletButtons, event.nativeEvent, true)
+                const action = tabletButtonActionFromPointer(effectiveButtonsRef.current, event.nativeEvent, true)
                 if (action !== 'os') event.preventDefault()
               }}
             />

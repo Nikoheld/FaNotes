@@ -208,6 +208,8 @@ export type AppSettings = {
   penOnly: boolean
   /** Wacom pen and pad button → FaNotes action. */
   tabletButtons: import('./lib/tabletButtons').TabletButtonMap
+  /** Per-tablet overrides of the pen buttons plus learned ExpressKeys, rings and dials. */
+  penBindings: import('./lib/penBindings').PenBindings
   smoothing: number
   /** Desktop: gently smooth and align finished handwriting. Off by default. */
   beautifyHandwriting: boolean
@@ -1116,6 +1118,8 @@ export type FaNotesApi = {
   editCommand?: (command: 'cut' | 'copy' | 'paste') => Promise<void>
   /** Desktop only: step the whole interface zoom (remembered across restarts). Resolves to the new factor. */
   uiZoom?: (action: 'in' | 'out' | 'reset') => Promise<number>
+  /** Desktop only: names of the connected drawing tablets and pens (Linux input devices, Windows PnP). */
+  tabletDetect?: () => Promise<{ names: string[] }>
   onSheetZoom?: (callback: (direction: 'in' | 'out') => void) => () => void
   captureWindow?: () => Promise<string>
   /** Desktop only: a lossless PNG of one rectangle of the window (CSS px), for the tab snapshots. */

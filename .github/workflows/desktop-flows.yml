@@ -32,6 +32,11 @@ on:
       - 'fanotes/scripts/check-ink-tools-electron.mjs'
       - 'fanotes/scripts/check-construction-layers.mjs'
       - 'fanotes/scripts/check-construction-layers-electron.mjs'
+      - 'fanotes/scripts/check-pen-buttons-electron.mjs'
+      - 'fanotes/src/lib/pen*.ts'
+      - 'fanotes/src/lib/tablet*.ts'
+      - 'fanotes/src/components/PenBindingsDialog.tsx'
+      - 'fanotes/src/components/TabletStage.tsx'
       - 'fanotes/scripts/check-pen-marker-electron.mjs'
       - 'fanotes/scripts/check-drafting-tools.mjs'
       - 'fanotes/scripts/check-ui-cleanup-electron.mjs'
@@ -128,6 +133,8 @@ jobs:
         run: npm run check:drafting && (npm run check:ink-tools-electron || { echo "::warning::ink tools check failed once; retrying"; npm run check:ink-tools-electron; })
       - name: Construction layers (format, migration, .fanote round trip; three layers, hide, lock, export, restart)
         run: npm run check:construction-layers && (npm run check:construction-layers-electron || { echo "::warning::construction layers check failed once; retrying"; npm run check:construction-layers-electron; })
+      - name: Pen and tablet button bindings and the 3D configurator (barrel commands, learn mode, WebGL, long tasks)
+        run: npm run check:pen-bindings && (npm run check:pen-buttons-electron || { echo "::warning::pen buttons check failed once; retrying"; npm run check:pen-buttons-electron; })
       - name: Marker seams, width memory and hairline pen widths
         run: npm run check:pen-marker && (npm run check:pen-marker-electron || { echo "::warning::pen marker check failed once; retrying"; npm run check:pen-marker-electron; })
       - name: UI cleanup (double-tap menu, reset scope, heading marks, calm indicators)

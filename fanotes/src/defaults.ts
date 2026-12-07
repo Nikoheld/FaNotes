@@ -75,6 +75,7 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   pressureEnabled: true,
   penOnly: defaultPenOnlyForPlatform(platform),
   tabletButtons: { ...DEFAULT_TABLET_BUTTON_ACTIONS },
+  penBindings: { device: 'auto', profiles: {} },
   smoothing: 0.68,
   beautifyHandwriting: false,
   beautifyStrength: 'subtle',

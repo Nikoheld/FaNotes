@@ -1,7 +1,10 @@
 /** Wacom pen and pad buttons the Pointer Event path can actually see. */
 
-export const TABLET_BUTTON_ACTIONS = ['ink', 'eraser', 'undo', 'redo', 'pan', 'none', 'os'] as const
-export type TabletButtonAction = (typeof TABLET_BUTTON_ACTIONS)[number]
+import { isLegacyPenAction, isPenActionId, LEGACY_PEN_ACTIONS, penActionLabel } from './penActions'
+
+export const TABLET_BUTTON_ACTIONS = LEGACY_PEN_ACTIONS
+/** A legacy hold action, a catalogue command id (lib/penActions.ts) or `palette:<id>`. */
+export type TabletButtonAction = string
 
 export const TABLET_BUTTON_CONTROLS = [
   { id: 'pen-tip', group: 'pen', label: 'Spitze', hint: 'Kontakt · Button 0' },
@@ -10,13 +13,16 @@ export const TABLET_BUTTON_CONTROLS = [
   { id: 'pen-eraser', group: 'pen', label: 'Radierer-Ende', hint: 'Button 5' },
   { id: 'tablet-1', group: 'tablet', label: 'Tablett-Taste 1', hint: 'Zurück · Button 3' },
   { id: 'tablet-2', group: 'tablet', label: 'Tablett-Taste 2', hint: 'Vor · Button 4' },
+  // Gestures of the barrel button: no pointer identity of their own (see penBindingsRuntime.ts).
+  { id: 'pen-barrel-hold', group: 'pen', label: 'Seitliche Taste gehalten', hint: 'Taste länger gedrückt halten' },
+  { id: 'pen-barrel-double', group: 'pen', label: 'Seitliche Taste doppelt', hint: 'Zweimal schnell drücken; die Einzelaktion läuft beim ersten Druck mit' },
 ] as const
 
 export type TabletButtonId = (typeof TABLET_BUTTON_CONTROLS)[number]['id']
 export type TabletButtonGroup = 'pen' | 'tablet'
 export type TabletButtonMap = Record<TabletButtonId, TabletButtonAction>
 
-export const TABLET_BUTTON_ACTION_LABELS: Record<TabletButtonAction, string> = {
+export const TABLET_BUTTON_ACTION_LABELS: Record<string, string> = {
   ink: 'Schreiben',
   eraser: 'Radierer',
   undo: 'Rückgängig',
@@ -26,6 +32,8 @@ export const TABLET_BUTTON_ACTION_LABELS: Record<TabletButtonAction, string> = {
   os: 'System / Rechtsklick',
 }
 
+export const tabletButtonActionLabel = (action: string) => TABLET_BUTTON_ACTION_LABELS[action] ?? penActionLabel(action)
+
 export const DEFAULT_TABLET_BUTTON_ACTIONS: TabletButtonMap = {
   'pen-tip': 'ink',
   'pen-barrel': 'eraser',
@@ -33,14 +41,13 @@ export const DEFAULT_TABLET_BUTTON_ACTIONS: TabletButtonMap = {
   'pen-eraser': 'eraser',
   'tablet-1': 'undo',
   'tablet-2': 'redo',
+  'pen-barrel-hold': 'none',
+  'pen-barrel-double': 'none',
 }
 
-const ACTION_SET = new Set<string>(TABLET_BUTTON_ACTIONS)
 const CONTROL_IDS = new Set<string>(TABLET_BUTTON_CONTROLS.map((control) => control.id))
 
-export const isTabletButtonAction = (value: unknown): value is TabletButtonAction => (
-  typeof value === 'string' && ACTION_SET.has(value)
-)
+export const isTabletButtonAction = (value: unknown): value is TabletButtonAction => isPenActionId(value)
 
 export const isTabletButtonId = (value: unknown): value is TabletButtonId => (
   typeof value === 'string' && CONTROL_IDS.has(value)
@@ -54,6 +61,8 @@ export const sanitizeTabletButtonMap = (value: unknown): TabletButtonMap => {
     const action = raw[control.id]
     if (isTabletButtonAction(action)) next[control.id] = action
   }
+  // The tip always writes: a command here would leave the pen unable to ink.
+  if (!isLegacyPenAction(next['pen-tip'])) next['pen-tip'] = 'ink'
   return next
 }
 
