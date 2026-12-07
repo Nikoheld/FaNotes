@@ -199,17 +199,17 @@ test('the device record follows the header and is written only when it changes',
 
 // ── Limits ──────────────────────────────────────────────────────────────────
 
-test('GET /limits needs no sign-in and says 256 MiB per file', async () => {
+test('GET /limits needs no sign-in and says 1 GiB per file', async () => {
   const limits = await call('GET', '/limits')
   assert.equal(limits.status, 200)
-  assert.equal(limits.json.maxFileBytes, 256 * 1024 * 1024)
+  assert.equal(limits.json.maxFileBytes, 1024 * 1024 * 1024)
   assert.equal(limits.json.encryptionOverheadBytes, 28)
   assert.equal(limits.json.shareMaxFileBytes, 256 * 1024 * 1024)
   assert.equal(limits.json.quotaBytes, 15 * 1024 * 1024 * 1024)
-  assert.equal(syncLimits.maxBlobBytes, 256 * 1024 * 1024)
+  assert.equal(syncLimits.maxBlobBytes, 1024 * 1024 * 1024)
   const owner = await signUp()
   const account = await call('GET', '/account', { session: owner.session })
-  assert.equal(account.json.usage.maxFileBytes, 256 * 1024 * 1024)
+  assert.equal(account.json.usage.maxFileBytes, 1024 * 1024 * 1024)
 })
 
 test('FANOTES_SYNC_MAX_FILE_BYTES still overrides the limit', () => {
@@ -220,7 +220,7 @@ test('FANOTES_SYNC_MAX_FILE_BYTES still overrides the limit', () => {
   assert.equal(output, String(100 * 1024 * 1024))
 })
 
-test('a 256 MiB upload streams to disk; one byte more is refused before the body', async () => {
+test('a 256 MiB upload streams to disk; one byte over the 1 GiB limit is refused before the body', async () => {
   const owner = await signUp()
   const size = 256 * 1024 * 1024
   const chunk = randomBytes(1024 * 1024)
@@ -249,17 +249,18 @@ test('a 256 MiB upload streams to disk; one byte more is refused before the body
   const head = await call('HEAD', `/files/${id}`, { session: owner.session, client: CAPABLE })
   assert.equal(Number(head.headers['content-length']), size)
 
+  const limit = 1024 * 1024 * 1024
   const tooBig = await call('PUT', `/files/${fileId()}`, {
     session: owner.session,
     client: CAPABLE,
-    headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(size + 1), 'If-Match': '0', 'X-FaNotes-Meta': b64(32), 'X-FaNotes-Sha256': digest },
+    headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(limit + 1), 'If-Match': '0', 'X-FaNotes-Meta': b64(32), 'X-FaNotes-Sha256': digest },
     onRequest: (req) => { req.on('error', () => {}); req.flushHeaders() },
   })
   assert.equal(tooBig.status, 413)
   const resumable = await call('POST', `/files/${fileId()}/uploads`, {
     session: owner.session,
     client: CAPABLE,
-    body: { size: size + 1 },
+    body: { size: limit + 1 },
     headers: { 'X-FaNotes-Meta': b64(32), 'X-FaNotes-Sha256': digest, 'If-Match': '0' },
   })
   assert.equal(resumable.status, 413)
