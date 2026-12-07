@@ -18,6 +18,7 @@ import {
   Minus,
   MoreHorizontal,
   Pilcrow,
+  Plus,
   SlidersHorizontal,
   Quote,
   Sigma,
@@ -28,8 +29,9 @@ import {
   Underline,
   Highlighter,
 } from 'lucide-react'
-import { Fragment, memo, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { editorFormatStore } from '../lib/wordEditing'
+import { createPortal } from 'react-dom'
 import { uiText } from '../i18n'
 import { operandsForButton, simpleLatexSnippet, type SimpleLatexButton, type SimpleLatexOperands } from '../lib/simpleLatex'
 import type { MarkdownFormatAction } from './MarkdownEditor'
@@ -67,8 +69,8 @@ const noSubscribe = () => () => undefined
 const LATEX_BUTTONS: Array<{ id: SimpleLatexButton; label: string; glyph: string }> = [
   { id: 'fraction', label: 'Bruch', glyph: 'a/b' },
   { id: 'sqrt', label: 'Quadratwurzel', glyph: '√' },
-  { id: 'superscript', label: 'Hochgestellt', glyph: 'x²' },
-  { id: 'subscript', label: 'Tiefgestellt', glyph: 'x₂' },
+  { id: 'superscript', label: 'Potenz aᵇ', glyph: 'aᵇ' },
+  { id: 'subscript', label: 'Index aᵢ', glyph: 'aᵢ' },
   { id: 'plus', label: 'Plus', glyph: '+' },
   { id: 'minus', label: 'Minus', glyph: '−' },
   { id: 'equals', label: 'Gleich', glyph: '=' },
@@ -133,49 +135,124 @@ const RARE: Array<ActionEntry & { typeable: boolean }> = [
 /** Actions that are on or off at the caret (shown pressed). */
 const TOGGLES = new Set<MarkdownFormatAction>(['bold', 'italic', 'underline', 'strike', 'subscript', 'superscript', 'highlight', 'inlineCode', 'link', 'bulletList', 'numberedList', 'checklist', 'quote'])
 
-const GRID_ROWS = 8
-const GRID_COLUMNS = 10
+const GRID_MAX = 8
+const TABLE_MIN = 1
+const TABLE_MAX = 20
 
-/** Word-style picker: hover or arrow over the grid, click to insert a table of that size. */
-function TableGridPicker({ disabled, onPick }: { disabled: boolean; onPick: (rows: number, columns: number) => void }) {
+/** Parses a size field: a whole number from 1 to 20, or null. */
+export const parseTableSize = (value: string): number | null => {
+  const text = value.trim()
+  if (!/^\d{1,3}$/u.test(text)) return null
+  const number = Number(text)
+  return number >= TABLE_MIN && number <= TABLE_MAX ? number : null
+}
+
+/**
+ * One compact menu row: "Tabelle", columns × rows and an insert button (Enter inserts too). The Word-style size grid is
+ * only a small flyout beside the menu while the row is hovered or focused, so it never makes the menu taller.
+ */
+function TableRow({ disabled, onPick }: { disabled: boolean; onPick: (rows: number, columns: number) => void }) {
+  const [columns, setColumns] = useState('3')
+  const [rows, setRows] = useState('3')
+  const [touched, setTouched] = useState(false)
+  const [over, setOver] = useState(false)
   const [hover, setHover] = useState({ rows: 0, columns: 0 })
+  const [flyout, setFlyout] = useState<{ left: number; top: number } | null>(null)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const parsedColumns = parseTableSize(columns)
+  const parsedRows = parseTableSize(rows)
+  const invalid = touched && (parsedColumns === null || parsedRows === null)
+  const insert = () => {
+    setTouched(true)
+    if (parsedColumns === null || parsedRows === null) return
+    onPick(parsedRows, parsedColumns)
+  }
+  const leaveTimer = useRef<number | undefined>(undefined)
+  useEffect(() => () => window.clearTimeout(leaveTimer.current), [])
+  const show = () => {
+    window.clearTimeout(leaveTimer.current)
+    const rect = rowRef.current?.closest('.ftb-popover')?.getBoundingClientRect() ?? rowRef.current?.getBoundingClientRect()
+    const row = rowRef.current?.getBoundingClientRect()
+    if (!rect || !row) return
+    const width = 8 + GRID_MAX * 16
+    const left = rect.right + 6 + width <= window.innerWidth ? rect.right + 6 : Math.max(4, rect.left - 6 - width)
+    setFlyout({ left, top: Math.max(4, Math.min(row.top, window.innerHeight - width - 40)) })
+    setOver(true)
+  }
+  // A short delay lets the pointer cross the gap between the row and the flyout.
+  const hide = () => {
+    window.clearTimeout(leaveTimer.current)
+    leaveTimer.current = window.setTimeout(() => { setOver(false); setHover({ rows: 0, columns: 0 }) }, 160)
+  }
+  // The grid grows one step beyond the hovered cell, up to 8 × 8.
+  const gridColumns = Math.min(GRID_MAX, Math.max(4, hover.columns + 1))
+  const gridRows = Math.min(GRID_MAX, Math.max(4, hover.rows + 1))
   const cells = []
-  for (let row = 1; row <= GRID_ROWS; row += 1) {
-    for (let column = 1; column <= GRID_COLUMNS; column += 1) {
-      const lit = row <= hover.rows && column <= hover.columns
+  for (let row = 1; row <= gridRows; row += 1) {
+    for (let column = 1; column <= gridColumns; column += 1) {
       cells.push(
         <button
           key={`${row}x${column}`}
           type="button"
-                    data-menu-close
-          className={lit ? 'ftb-grid-cell is-lit' : 'ftb-grid-cell'}
+          data-menu-close
+          className={row <= hover.rows && column <= hover.columns ? 'ftb-grid-cell is-lit' : 'ftb-grid-cell'}
           aria-label={tableGridLabel(row, column)}
           disabled={disabled}
-          tabIndex={row === 1 && column === 1 ? 0 : -1}
+          tabIndex={-1}
           onPointerEnter={() => setHover({ rows: row, columns: column })}
-          onFocus={() => setHover({ rows: row, columns: column })}
           onClick={() => onPick(row, column)}
-          onKeyDown={(event) => {
-            const delta = event.key === 'ArrowRight' ? [0, 1] : event.key === 'ArrowLeft' ? [0, -1] : event.key === 'ArrowDown' ? [1, 0] : event.key === 'ArrowUp' ? [-1, 0] : null
-            if (!delta) return
-            event.preventDefault()
-            const nextRow = Math.max(1, Math.min(GRID_ROWS, row + delta[0]))
-            const nextColumn = Math.max(1, Math.min(GRID_COLUMNS, column + delta[1]))
-            const grid = event.currentTarget.parentElement
-            grid?.querySelectorAll<HTMLButtonElement>('.ftb-grid-cell').forEach((cell) => { cell.tabIndex = -1 })
-            const target = grid?.children[(nextRow - 1) * GRID_COLUMNS + nextColumn - 1] as HTMLButtonElement | undefined
-            if (target) { target.tabIndex = 0; target.focus() }
-          }}
         />,
       )
     }
   }
+  const sizeInput = (label: string, value: string, set: (next: string) => void, parsed: number | null) => (
+    <input
+      aria-label={label}
+      aria-invalid={touched && parsed === null ? true : undefined}
+      className="ftb-table-size"
+      disabled={disabled}
+      inputMode="numeric"
+      max={TABLE_MAX}
+      min={TABLE_MIN}
+      type="number"
+      value={value}
+      onChange={(event) => { set(event.target.value); setTouched(true) }}
+      onFocus={(event) => event.currentTarget.select()}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter') return
+        event.preventDefault()
+        event.stopPropagation()
+        // Through the button, so the click closes the menu like every other action.
+        setTouched(true)
+        rowRef.current?.querySelector<HTMLButtonElement>('.ftb-table-insert')?.click()
+      }}
+    />
+  )
   return (
-    <div className="ftb-section ftb-table-picker" role="group" aria-label="Tabelle einfügen">
-      <span className="ftb-heading"><Table2 aria-hidden="true" size={13} /> {hover.rows ? `Tabelle ${hover.rows} × ${hover.columns}` : 'Tabelle einfügen'}</span>
-      <div className="ftb-grid" role="group" aria-label="Zeilen und Spalten" style={{ gridTemplateColumns: `repeat(${GRID_COLUMNS}, 1fr)` }} onPointerLeave={() => setHover({ rows: 0, columns: 0 })}>
-        {cells}
-      </div>
+    <div
+      ref={rowRef}
+      className={invalid ? 'ftb-table-row is-invalid' : 'ftb-table-row'}
+      role="group"
+      aria-label="Tabelle"
+      onPointerEnter={show}
+      onPointerLeave={hide}
+      onFocus={show}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) hide() }}
+    >
+      <Table2 aria-hidden="true" size={15} strokeWidth={2} />
+      <span className="ftb-table-label">Tabelle</span>
+      {sizeInput('Spalten', columns, setColumns, parsedColumns)}
+      <span aria-hidden="true">×</span>
+      {sizeInput('Zeilen', rows, setRows, parsedRows)}
+      <button type="button" className="ftb-table-insert" aria-label="Tabelle einfügen" title={invalid ? 'Zahl von 1 bis 20' : 'Tabelle einfügen'} disabled={disabled || invalid} data-menu-close={invalid ? undefined : ''} onClick={insert}>
+        <Plus aria-hidden="true" size={14} strokeWidth={2.4} />
+      </button>
+      {over && flyout ? createPortal(
+        <div className="ftb-grid" role="group" aria-label="Zeilen und Spalten" style={{ left: flyout.left, top: flyout.top, gridTemplateColumns: `repeat(${gridColumns}, 14px)` }}>
+          {cells}
+        </div>,
+        document.body,
+      ) : null}
     </div>
   )
 }
@@ -239,11 +316,6 @@ export const FormattingToolbar = memo(function FormattingToolbar({
   const [firstPiece, setFirstPiece] = useState('')
   const [secondPiece, setSecondPiece] = useState('')
   const insertLatex = (button: SimpleLatexButton) => {
-    // x² / x₂ with nothing typed into the formula fields: raise or lower the selected characters (or what is typed next).
-    if ((button === 'superscript' || button === 'subscript') && !firstPiece.trim() && !secondPiece.trim()) {
-      onFormat(button)
-      return
-    }
     const operands = operandsForButton(button, firstPiece, secondPiece)
     try {
       simpleLatexSnippet(button, operands)
@@ -317,7 +389,7 @@ export const FormattingToolbar = memo(function FormattingToolbar({
   const menuItem = (id: string): ReactNode => {
     if (id === 'heading') return HEADINGS.map((entry) => row(entry))
     if (id === 'marks') return marksRow
-    if (id === 'table') return <TableGridPicker key="table" disabled={disabled} onPick={(rows, columns) => onFormat(`table:${rows}x${columns}`)} />
+    if (id === 'table') return <TableRow key="table" disabled={disabled} onPick={(rows, columns) => onFormat(`table:${rows}x${columns}`)} />
     if (id === 'latex') return latexSection
     const entry = ENTRIES.get(id)
     return entry ? row(entry) : null

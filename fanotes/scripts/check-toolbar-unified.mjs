@@ -48,6 +48,15 @@ try {
   const more = renderToStaticMarkup(createElement(FormattingToolbar, { defaultMoreOpen: true, onFormat: () => undefined, onInsertLatex: () => undefined }))
   for (const label of ['Tabelle einfügen', 'Mathematikblock', 'Codeblock', 'Trennlinie', 'Einklappbarer Bereich', 'Einfaches LaTeX']) assert.ok(more.includes(`aria-label="${label}"`), label)
 
+  // Exactly one superscript and one subscript control; the formula section only has the labelled LaTeX power and index.
+  const count = (html, label) => html.split(`aria-label="${label}"`).length - 1
+  for (const label of ['Text hochgestellt', 'Text tiefgestellt']) assert.equal(count(more, label), 1, `one ${label} control`)
+  for (const label of ['Hochgestellt', 'Tiefgestellt']) assert.equal(count(more, label), 0, `no formula ${label} button`)
+  for (const label of ['Potenz aᵇ', 'Index aᵢ']) assert.equal(count(more, label), 1, label)
+  // The table entry is one compact row (label, columns, rows, insert) and renders no grid until hover.
+  assert.ok(more.includes('ftb-table-row') && count(more, 'Spalten') === 1 && count(more, 'Zeilen') === 1, 'table row with two size fields')
+  assert.ok(!more.includes('ftb-grid'), 'no size grid before hover')
+
   // 4. The setting hides the typeable buttons only.
   const hidden = renderToStaticMarkup(createElement(FormattingToolbar, { hideTypeable: true, defaultMoreOpen: true, onFormat: () => undefined, onInsertLatex: () => undefined }))
   for (const label of ['Fett', 'Kursiv', 'Aufzählung', 'Zitat', 'Link', 'Code', 'Codeblock', 'Überschrift']) assert.ok(!hidden.includes(`aria-label="${label}"`), `${label} stays hidden`)

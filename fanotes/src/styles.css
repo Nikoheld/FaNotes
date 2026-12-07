@@ -2655,12 +2655,20 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
   .cm-table-add-row { height: 36px; }
   .cm-table-toolbar-host { position: sticky; left: 0; }
 }
-.ftb-table-picker { padding: 4px 6px 6px; }
-.ftb-grid { display: grid; gap: 3px; padding: 4px 0 0; }
-.ftb-grid-cell { width: auto; min-width: 0; aspect-ratio: 1; height: auto; padding: 0; border: 1px solid var(--border-strong); border-radius: 3px; background: transparent; cursor: pointer; }
+.ftb-table-row { display: flex; align-items: center; gap: 6px; padding: 2px 9px; min-height: 30px; color: var(--text); font: 12.5px/1.25 var(--font-ui, inherit); }
+.ftb-table-row > svg { flex: none; color: var(--text-muted); }
+.ftb-table-label { margin-right: auto; }
+.ftb-popover .ftb-table-row input.ftb-table-size { width: 44px; min-width: 0; height: 24px; padding: 0 4px; text-align: center; -moz-appearance: textfield; appearance: textfield; }
+.ftb-table-size::-webkit-inner-spin-button, .ftb-table-size::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.ftb-table-row.is-invalid input.ftb-table-size[aria-invalid="true"] { border-color: var(--danger); outline: 1px solid var(--danger); }
+.ftb-popover .ftb-table-insert { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); background: var(--panel); cursor: pointer; }
+.ftb-popover .ftb-table-insert:hover:not(:disabled) { background: var(--panel-hover); }
+.ftb-popover .ftb-table-insert:disabled { opacity: .48; cursor: default; }
+/* The size picker is a small flyout beside the menu, only while the table row is hovered or focused. */
+.ftb-grid { position: fixed; z-index: 410; display: grid; gap: 2px; padding: 4px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--panel-strong); box-shadow: var(--shadow); }
+.ftb-grid-cell { width: 14px; height: 14px; min-width: 0; padding: 0; border: 1px solid var(--border-strong); border-radius: 2px; background: transparent; cursor: pointer; }
 .ftb-grid-cell.is-lit { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 28%, transparent); }
-.ftb-grid-cell:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-@media (pointer: coarse) { .ftb-grid-cell { min-width: 26px; } }
+@media (pointer: coarse) { .ftb-table-row input.ftb-table-size { height: 32px; } .ftb-grid-cell { width: 20px; height: 20px; } }
 .markdown-editor.paper-mode .cm-live-details-host { padding-block: .18em; }
 .markdown-editor.paper-mode .cm-live-details-hidden { height: 0; min-height: 0; overflow: hidden; line-height: 0; }
 .markdown-editor.paper-mode .cm-live-details-shell { display: block; margin: .7em 0; }
@@ -5892,7 +5900,6 @@ body[class*="app-theme-"] {
 .ftb-switch.is-on { background: var(--accent); }
 .ftb-switch.is-on::after { transform: translateX(12px); }
 .ftb-insert { display: grid; gap: 1px; }
-.ftb-insert .ftb-table-picker { margin-top: 0; padding-top: 0; border-top: 0; }
 .ftb-popover .ftb-row[aria-checked="true"].is-active { color: var(--text); background: transparent; }
 
 /* Overflow menu rows (ink bar) */

@@ -209,19 +209,29 @@ try {
   await apply('Einklappbarer Bereich', () => clickMenu('Mehr', t('Einklappbarer Bereich')), ['<details>', 'abc'])
   await apply('Codeblock', () => clickMenu('Mehr', t('Codeblock')), '```\nabc\n```')
   await apply('Trennlinie', () => clickMenu('Mehr', t('Trennlinie')), '---')
-  await apply('Tabelle 3x3', () => clickMenu('Mehr', english ? 'Insert table with 3 rows and 3 columns' : 'Tabelle mit 3 Zeilen und 3 Spalten einfügen'), ['| --- |', 'abc'])
+  await apply('Tabelle 3x4', async () => {
+    await openFormulaFields()
+    assert.equal(await page.locator(`${OPEN_MENU} .ftb-grid`).count(), 0, 'the size grid is hidden until hover')
+    await page.locator(`${OPEN_MENU} input[aria-label="${t('Spalten')}"]`).fill('3')
+    await page.locator(`${OPEN_MENU} input[aria-label="${t('Zeilen')}"]`).fill('4')
+    await page.keyboard.press('Enter')
+  }, ['| --- | --- | --- |', 'abc'])
   await apply('Formel Bruch', async () => {
     await openFormulaFields()
     await page.locator(`${OPEN_MENU} input[aria-label="${t('Erstes Stück')}"]`).fill('3')
     await page.locator(`${OPEN_MENU} input[aria-label="${t('Zweites Stück')}"]`).fill('4')
     await page.locator(`${OPEN_MENU} button[aria-label="${t('Bruch')}"]`).click()
   }, '$\\frac{3}{4}$')
-  // x² / x₂ with empty formula fields act on the selected characters.
-  for (const [german, expected] of [['Hochgestellt', '<sup>abc</sup>'], ['Tiefgestellt', '<sub>abc</sub>']]) {
-    await apply(`Formel ${german} ohne Eingabe`, async () => {
+  // The one x² / x₂ control (menu row of the registry) raises or lowers the selected characters.
+  for (const [german, expected] of [['Text hochgestellt', '<sup>abc</sup>'], ['Text tiefgestellt', '<sub>abc</sub>']]) {
+    await apply(german, () => clickMenu('Mehr', t(german)), expected)
+  }
+  // The formula section builds LaTeX powers and indices under its own labels.
+  for (const [german, expected] of [['Potenz aᵇ', '${2}^{3}$'], ['Index aᵢ', '${2}_{3}$']]) {
+    await apply(`Formel ${german}`, async () => {
       await openFormulaFields()
-      await page.locator(`${OPEN_MENU} input[aria-label="${t('Erstes Stück')}"]`).fill('')
-      await page.locator(`${OPEN_MENU} input[aria-label="${t('Zweites Stück')}"]`).fill('')
+      await page.locator(`${OPEN_MENU} input[aria-label="${t('Erstes Stück')}"]`).fill('2')
+      await page.locator(`${OPEN_MENU} input[aria-label="${t('Zweites Stück')}"]`).fill('3')
       await page.locator(`${OPEN_MENU} button[aria-label="${t(german)}"]`).click()
     }, expected)
   }

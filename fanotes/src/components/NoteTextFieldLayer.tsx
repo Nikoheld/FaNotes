@@ -474,7 +474,7 @@ export function NoteTextFieldLayer({
       const target = event.target
       // The size/colour popover of the toolbar is portalled to <body> (ToolbarMenu), so it is not inside
       // .note-text-field-toolbar in the DOM; a press on its slider or swatches must not deselect the box.
-      if (target instanceof Element && target.closest('.note-text-field, .note-text-field-toolbar, .ftb-popover')) return
+      if (target instanceof Element && target.closest('.note-text-field, .note-text-field-toolbar, .ftb-popover, .ftb-grid')) return
       // A press that a tool swallows (pen, touch) never moves focus, so the box would keep typing unseen.
       const active = document.activeElement
       if (active instanceof HTMLElement && active.closest('.note-text-field')) active.blur()
@@ -676,7 +676,7 @@ export function NoteTextFieldLayer({
             onBlur={(event) => {
               const next = event.relatedTarget
               // Focus moving into the toolbar or its menus (formula fields, size slider) keeps the box selected.
-              if (next instanceof Element && next.closest('.note-text-field-toolbar, .ftb-popover')) return
+              if (next instanceof Element && next.closest('.note-text-field-toolbar, .ftb-popover, .ftb-grid')) return
               if (next instanceof Node && !event.currentTarget.contains(next) && !composingRef.current) setSelectedId((current) => current === field.id ? null : current)
             }}
           >
