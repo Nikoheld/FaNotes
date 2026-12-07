@@ -61,11 +61,11 @@ assert.match(mainSource, /registerLinuxUrlHandler\(\{ appImagePath: process\.env
 // fanotes://open note links (main process): they survive a renderer reload, are bound to the vault they were
 // checked against, wait for the profile migration, and a link that cannot open says why.
 assert.match(mainSource, /on\('did-start-loading', \(\) => \{\s*noteOpenListening = false\s*shareOpenListening = false\s*\}\)/u)
-assert.match(mainSource, /return notePath && vault && vault === currentVaultPath \? notePath : ''/u)
-assert.match(mainSource, /handle\(IPC\.noteOpenPending[\s\S]{0,200}return takePendingNoteOpenPath\(\)/u)
+assert.match(mainSource, /return paths\.length && vault && vault === currentVaultPath \? paths : \[\]/u)
+assert.match(mainSource, /handle\(IPC\.noteOpenPending[\s\S]{0,200}return takePendingNoteOpenPaths\(\)/u)
 const queueBody = mainSource.slice(mainSource.indexOf('async function queueNoteLinkFromArgv'), mainSource.indexOf('const shareOpenIdFromArgv'))
 assert.ok(queueBody.indexOf('await startupPreparationPromise') > 0 && queueBody.indexOf('await startupPreparationPromise') < queueBody.indexOf('await readConfig()'), 'link waits for startup preparation before reading the config')
-assert.match(queueBody, /pendingNoteOpenVault = vault/u)
+assert.match(queueBody, /queueNoteOpen\(resolved\.path, vault\)/u)
 for (const text of ['Notiz nicht gefunden.', 'Es ist kein Vault geöffnet.', 'Diese Notiz liegt in einem anderen Vault.']) assert.ok(queueBody.includes(text), text)
 const english = JSON.parse(fs.readFileSync(path.join(root, 'resources', 'i18n', 'en.json'), 'utf8'))
 for (const text of ['Notiz nicht gefunden.', 'Es ist kein Vault geöffnet.', 'Die Notiz wurde verschoben, umbenannt oder gelöscht. Suche sie über den Titel.']) assert.ok(english[text], `en.json: ${text}`)
