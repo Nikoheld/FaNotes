@@ -73,7 +73,8 @@ import {
   ListX,
 } from 'lucide-react'
 import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
-import { Fragment, lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
+import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
+import { useCallback } from './lib/useContextFreeCallback'
 import type { PaletteAction } from './components/CommandPalette'
 import type { DrawingBoardHandle, DrawingSavePayload, InkActivity } from './components/DrawingBoard'
 import { ConfirmDialog } from './components/ConfirmDialog'
@@ -458,6 +459,7 @@ const MOVED_PATH_ALIAS_MS = 30_000
 /** Width of the split divider track; mirrors `--split-divider` in styles.css. */
 const SPLIT_DIVIDER_PX = 7
 const PAGE_STATS_PERSIST_TICKS = 90
+const NO_PALETTE_ACTIONS: PaletteAction[] = []
 /** Leaving a note after a shorter stay does not rewrite its file just for the dwell. */
 const PAGE_STATS_MIN_DWELL_DELTA_MS = 3_000
 type AppProps = { startupBootstrap?: Promise<BootstrapData> }
@@ -8006,7 +8008,11 @@ export default function App({ startupBootstrap }: AppProps) {
     }
   }), [addonState.commands, addonState.installed])
 
-  const paletteActions = useMemo<PaletteAction[]>(() => [
+  // The command list (about 90 entries, each with its own closure and icon element) is only built while the palette
+  // is open. Built in every render it was retained once per render: the memoised callbacks of this component keep
+  // the scope of the render that made them alive, and those scopes chain together, so the heap grew with every
+  // keystroke and tab change (about 3.7 MB per minute of use) until the app was restarted.
+  const buildPaletteActions = useCallback((): PaletteAction[] => [
     { id: 'new-note', label: 'Neue Notiz', detail: 'Markdown-Datei im Standardordner', shortcut: 'Ctrl N', group: 'Dateien', icon: <FilePlus2 size={15} />, run: () => void createNote() },
     { id: 'import-pdf-note', label: 'PDF importieren', detail: 'PDF wird selbst zur Notiz — mit Handschrift und Viewer', group: 'Dateien', keywords: 'pdf import notiz viewer', icon: <FileText size={15} />, run: () => void importPdfNote() },
     { id: 'new-folder', label: 'Neuer Ordner', detail: 'Fach auf oberster Ebene anlegen', group: 'Dateien', icon: <FolderPlus size={15} />, run: () => void createFolder() },
@@ -8104,6 +8110,7 @@ export default function App({ startupBootstrap }: AppProps) {
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
   ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  const paletteActions = useMemo<PaletteAction[]>(() => (paletteOpen ? buildPaletteActions() : NO_PALETTE_ACTIONS), [paletteOpen, buildPaletteActions])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is
@@ -8112,8 +8119,8 @@ export default function App({ startupBootstrap }: AppProps) {
   const addonsApi = window.fanotes?.addons ?? null
   const addonFetchText = useMemo(() => (addonsApi ? createAddonFetchText(addonsApi) : null), [addonsApi])
   const addonSource = useMemo(() => parseAddonSource(settings.addonSource), [settings.addonSource])
-  const paletteActionsRef = useRef(paletteActions)
-  paletteActionsRef.current = paletteActions
+  const buildPaletteActionsRef = useRef(buildPaletteActions)
+  buildPaletteActionsRef.current = buildPaletteActions
   const addonNoteChangeTimers = useRef(new Map<string, number>())
   const addonDeps: AppAddonDeps = {
     appVersion: APP_VERSION,
@@ -8264,7 +8271,7 @@ export default function App({ startupBootstrap }: AppProps) {
       })
     }),
     openExternal: (url) => window.fanotes.openExternal(url),
-    paletteActions: () => paletteActionsRef.current,
+    paletteActions: () => buildPaletteActionsRef.current(),
   }
   const addonDepsRef = useRef(addonDeps)
   addonDepsRef.current = addonDeps

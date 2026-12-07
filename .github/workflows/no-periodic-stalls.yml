@@ -1,12 +1,16 @@
 name: No periodic stalls
 
 # Freeze guard: the desktop app (Electron under Xvfb, temp profile, synthetic vault) must not stall the
-# main thread while idle or in use, and its heap and CSS rule count must stay flat while notes are opened
-# and closed. Runs on pull requests that touch the renderer shell or the check; never builds a release.
+# main thread while idle or in use, and its heap (also over hundreds of renders), listener count, live intervals and CSS rule count must stay flat while notes are opened
+# and closed; a sync cycle must not stall either thread. Runs on pull requests that touch the renderer shell or the check; never builds a release.
 on:
   pull_request:
     paths:
       - 'fanotes/src/App.tsx'
+      - 'fanotes/src/lib/useContextFreeCallback.ts'
+      - 'fanotes/src/lib/sync/engine.ts'
+      - 'fanotes/electron/sync.cjs'
+      - 'fanotes/scripts/check-sync-stalls.mjs'
       - 'fanotes/src/components/MarkdownEditor.tsx'
       - 'fanotes/src/styles.css'
       - 'fanotes/electron/main.cjs'
@@ -58,6 +62,9 @@ jobs:
       # while a real regression still fails twice.
       - name: Share poll cost
         run: npm run check:share-poll-cost
+      - name: A sync cycle does not stall either thread (download, poll, remote apply, upload)
+        timeout-minutes: 10
+        run: npm run check:sync-stalls || { echo "::warning::sync stall check failed once; retrying"; npm run check:sync-stalls; }
       - name: No periodic stalls
         timeout-minutes: 14
         run: npm run check:no-periodic-stalls || { echo "::warning::stall check failed once; retrying"; npm run check:no-periodic-stalls; }

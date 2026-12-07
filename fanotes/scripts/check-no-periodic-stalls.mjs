@@ -5,6 +5,9 @@
 //   - a use loop (open, type, scroll, draw, close): no task over USE_MAX_MS;
 //   - the JS heap after a GC does not keep growing while the same notes are opened and closed again and again
 //     (a retained drawing document of the heavy ink note is ~5 MB per open, so a leak is obvious);
+//   - render churn: every open, edit and close re-renders the app; the heap after a GC must not grow with the number of renders
+//     (the memoised callbacks of App used to keep the scope of every render alive: ~3 MB per minute of use);
+//   - listener, node and live-interval counts after the use loop stay near the counts after warm-up;
 //   - the document's CSS rule count stays flat (every editor used to mount a new theme that CodeMirror never unmounts).
 //   node scripts/check-no-periodic-stalls.mjs      (skips without xvfb, dist/, playwright)
 //   FANOTES_STALLS_REPORT=1                        print every long task and the heap table
@@ -45,6 +48,10 @@ const IDLE_MAX_MS = Number(process.env.FANOTES_STALLS_IDLE_MAX_MS || 250)
 const USE_MAX_MS = Number(process.env.FANOTES_STALLS_USE_MAX_MS || 900)
 const MAX_HEAP_GROWTH_MB = Number(process.env.FANOTES_STALLS_MAX_HEAP_GROWTH_MB || 14)
 const MAX_RULE_GROWTH = Number(process.env.FANOTES_STALLS_MAX_RULE_GROWTH || 40)
+const CHURN_CYCLES = Number(process.env.FANOTES_STALLS_CHURN_CYCLES || 250)
+const MAX_CHURN_HEAP_MB = Number(process.env.FANOTES_STALLS_MAX_CHURN_HEAP_MB || 8)
+const MAX_LISTENER_GROWTH = Number(process.env.FANOTES_STALLS_MAX_LISTENER_GROWTH || 3000)
+const MAX_INTERVAL_GROWTH = Number(process.env.FANOTES_STALLS_MAX_INTERVAL_GROWTH || 4)
 
 const temporary = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), 'fanotes-stalls-'))
 const home = path.join(temporary, 'home')
@@ -96,10 +103,17 @@ await page.waitForSelector('[role=treeitem]', { timeout: 90_000 }).catch(() => f
 await page.evaluate(() => {
   window.__stalls = []
   window.__phase = 'startup'
+  // Live intervals (created minus cleared since now): an effect that re-registers a timer without cleanup shows up here.
+  window.__intervals = { set: 0, cleared: 0 }
+  const realSet = window.setInterval.bind(window)
+  const realClear = window.clearInterval.bind(window)
+  window.setInterval = (...args) => { window.__intervals.set += 1; return realSet(...args) }
+  window.clearInterval = (...args) => { window.__intervals.cleared += 1; return realClear(...args) }
   new PerformanceObserver((list) => { for (const entry of list.getEntries()) window.__stalls.push({ phase: window.__phase, at: Math.round(entry.startTime), ms: Math.round(entry.duration) }) }).observe({ type: 'longtask' })
 })
 const cdp = await page.context().newCDPSession(page)
 await cdp.send('HeapProfiler.enable')
+await cdp.send('Memory.getDOMCounters').catch(() => {})
 const heapMb = async () => {
   await cdp.send('HeapProfiler.collectGarbage')
   return Math.round((await cdp.send('Runtime.getHeapUsage')).usedSize / 1048576)
@@ -109,6 +123,8 @@ const cssRules = () => page.evaluate(() => {
   for (const sheet of document.styleSheets) { try { count += sheet.cssRules.length } catch { /* cross-origin sheet */ } }
   return count
 })
+const domCounters = async () => { const counters = await cdp.send('Memory.getDOMCounters'); return { listeners: counters.jsEventListeners, nodes: counters.nodes } }
+const liveIntervals = () => page.evaluate(() => window.__intervals.set - window.__intervals.cleared)
 const phase = (name) => page.evaluate((value) => { window.__phase = value }, name)
 const tree = (text) => page.locator('[role=treeitem]', { hasText: text }).first()
 const closeTab = () => page.locator('.note-tab-main[aria-current="true"] + .tab-close').first().click({ timeout: 3000 }).catch(() => {})
@@ -195,7 +211,8 @@ await phase('use')
 const heap = []
 const rules = []
 let cycle = 0
-const sample = async () => { heap.push(await heapMb()); rules.push(await cssRules()) }
+const counts = []
+const sample = async () => { heap.push(await heapMb()); rules.push(await cssRules()); await closeTab(); await sleep(800); counts.push({ ...(await domCounters()), intervals: await liveIntervals() }) }
 const started = Date.now()
 const warmCycles = 6
 while (Date.now() - started < USE_S * 1000 || cycle < warmCycles + 6) {
@@ -206,6 +223,17 @@ while (Date.now() - started < USE_S * 1000 || cycle < warmCycles + 6) {
 }
 await sleep(1500)
 await sample()
+// Render churn: hundreds of renders in a row, then a GC. A render that stays reachable is ~2-4 KB plus what it captured.
+await phase('churn')
+const churnBefore = await heapMb()
+for (let index = 0; index < CHURN_CYCLES; index += 1) {
+  try { await tree(notes[(index * 11) % notes.length]).click({ timeout: 3000 }) } catch { /* the row scrolled away */ }
+  await sleep(120)
+  await page.keyboard.type('ab', { delay: 5 })
+  await closeTab()
+}
+await sleep(1500)
+const churnAfter = await heapMb()
 await phase('done')
 // The anonymous stall statistics: a deliberate 700 ms task shows up as counts and durations only.
 // (a timer task: code run by the debugger's evaluate is not a page task and is never reported)
@@ -236,6 +264,8 @@ console.log(JSON.stringify({
   useOver250: use.filter((entry) => entry.ms > 250).length,
   useWorstMs: worst(use),
   heapMb: heap,
+  churnHeapMb: [churnBefore, churnAfter],
+  counts,
   cssRules: rules,
   perTenMinutes: { stallsOver250: Math.round((stalls.filter((entry) => entry.ms > 250).length / minutes) * 10) },
 }))
@@ -250,5 +280,9 @@ assert.ok(worst(idle) <= IDLE_MAX_MS, `a main-thread task of ${worst(idle)} ms w
 assert.ok(worst(use) <= USE_MAX_MS, `a main-thread task of ${worst(use)} ms while using the app (limit ${USE_MAX_MS} ms)`)
 assert.ok(cycle > warmCycles + 3, `only ${cycle} use cycles ran`)
 assert.ok(heap.at(-1) - heap[0] <= MAX_HEAP_GROWTH_MB, `JS heap kept growing while the same notes were opened and closed: ${heap.join(' -> ')} MB (limit +${MAX_HEAP_GROWTH_MB} MB)`)
+assert.ok(churnAfter - churnBefore <= MAX_CHURN_HEAP_MB, `JS heap grew with the number of renders: ${churnBefore} -> ${churnAfter} MB after ${CHURN_CYCLES} open/type/close cycles (limit +${MAX_CHURN_HEAP_MB} MB)`)
+assert.ok(counts.at(-1).listeners - counts[0].listeners <= MAX_LISTENER_GROWTH, `event listeners kept growing: ${JSON.stringify(counts)} (limit +${MAX_LISTENER_GROWTH})`)
+assert.ok(counts.at(-1).nodes - counts[0].nodes <= MAX_LISTENER_GROWTH, `DOM nodes kept growing: ${JSON.stringify(counts)}`)
+assert.ok(counts.at(-1).intervals - counts[0].intervals <= MAX_INTERVAL_GROWTH, `live intervals kept growing: ${JSON.stringify(counts)} (limit +${MAX_INTERVAL_GROWTH})`)
 assert.ok(rules.at(-1) - rules[0] <= MAX_RULE_GROWTH, `CSS rule count kept growing: ${rules.join(' -> ')} (limit +${MAX_RULE_GROWTH})`)
 console.log('no periodic stalls: ok')
