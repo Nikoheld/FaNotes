@@ -26,6 +26,7 @@ const path = require('node:path')
 const store = require('./fanote-store.cjs')
 const { DEFAULT_DELAYS_MS, retryWhileBusy } = require('./fs-retry.cjs')
 const { ENTRY } = require('./fanote-layout.cjs')
+const { famdLogicalText } = require('./famd.cjs')
 
 const { core } = store
 
@@ -55,6 +56,20 @@ const DROPPED_RECORD = 'session.dropped.json'
 // Our own temp files (`.fanotes-<pid>.<hex>.tmp`, as atomicWrite in main.cjs and fanote-store.cjs name them).
 const OWN_TEMP_FILE = /^\.fanotes-\d+\.[0-9a-f]+\.tmp$/u
 const ownTempName = () => `.fanotes-${process.pid}.${crypto.randomBytes(10).toString('hex')}.tmp`
+
+/** Entries holding famd text: page statistics and timestamps inside them are no edit (see `famdLogicalText`). */
+const LOGICAL_ENTRIES = new Set([ENTRY.noteFamd, ENTRY.sidePages])
+const textOf = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
+/** True when two versions of an entry are the same note: equal bytes, or famd text that differs only in statistics and timestamps. */
+const sameLogically = (name, a, b) => {
+  if (a.length === b.length && Buffer.compare(Buffer.from(a.buffer, a.byteOffset, a.byteLength), Buffer.from(b.buffer, b.byteOffset, b.byteLength)) === 0) return true
+  if (!LOGICAL_ENTRIES.has(name)) return false
+  try {
+    return famdLogicalText(textOf(a)) === famdLogicalText(textOf(b))
+  } catch {
+    return false
+  }
+}
 
 const sha256 = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex')
 const toUint8 = (buffer) => new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
@@ -659,9 +674,21 @@ class FanoteSessions {
       remoteTaken = merged.remoteTaken
     }
 
-    const records = {}
-    for (const [name, data] of entries) if (name !== ENTRY.preview) records[name] = { sha256: sha256(data), size: data.length }
-    const contentHash = await core.fanoteContentHash(records)
+    const hashRecords = (list) => {
+      const result = {}
+      for (const [name, data] of list) if (name !== ENTRY.preview) result[name] = { sha256: sha256(data), size: data.length }
+      return result
+    }
+    let records = hashRecords(entries)
+    let contentHash = await core.fanoteContentHash(records)
+    if (onDisk && onDisk.archive.manifest?.contentHash !== contentHash && !force) {
+      const sameNote = await this.adoptDiskForStatsOnly(entries, onDisk).catch(() => null)
+      if (sameNote) {
+        entries = sameNote
+        records = hashRecords(entries)
+        contentHash = await core.fanoteContentHash(records)
+      }
+    }
     const diskManifest = onDisk?.archive.manifest ?? null
     const previousSource = diskManifest?.preview?.source ?? session.manifest.previewSource
     const contentChanged = !diskManifest || diskManifest.contentHash !== contentHash
@@ -802,11 +829,55 @@ class FanoteSessions {
         remoteTaken.set(name, r ? remote.get(name) : null)
       } else if (r === base) {
         if (l) merged.set(name, local.get(name))
+      } else if (l && r && LOGICAL_ENTRIES.has(name)) {
+        // Both sides differ byte by byte. Statistics and timestamps are no edit: the same note on both sides takes the
+        // archive's version, a note this side did not really change takes the archive's, one the archive did not
+        // really change keeps this side's. Only two real edits are a conflict.
+        const baseBytes = await this.readBaseEntry(session, name)
+        if (sameLogically(name, local.get(name), remote.get(name)) || (baseBytes && sameLogically(name, local.get(name), baseBytes))) {
+          merged.set(name, remote.get(name))
+          remoteTaken.set(name, remote.get(name))
+        } else if (baseBytes && sameLogically(name, remote.get(name), baseBytes)) {
+          merged.set(name, local.get(name))
+        } else {
+          return { conflict: true }
+        }
       } else {
         return { conflict: true }
       }
     }
     return { conflict: false, entries: merged, remoteTaken }
+  }
+
+  /** The bytes of a small entry as last opened or packed (the merge base), or null. */
+  async readBaseEntry(session, name) {
+    const data = await fsp.readFile(entryTarget(session.baseDir, name)).catch(() => null)
+    if (!data || sha256(data) !== session.baseEntries[name]) return null
+    return toUint8(data)
+  }
+
+  /**
+   * The working copy against the archive on disk: the entries that differ byte by byte, when every one of them is
+   * the same note apart from statistics and timestamps, are replaced by the archive's bytes, so the pack finds
+   * nothing to write. Opening and closing a note changes its statistics every time; that never rewrites the archive.
+   */
+  async adoptDiskForStatsOnly(entries, onDisk) {
+    const directory = new Map(onDisk.archive.directory.entries.filter((entry) => !entry.directory && entry.name !== 'mimetype' && entry.name !== 'manifest.json').map((entry) => [entry.name, entry]))
+    const result = new Map(entries)
+    let adopted = false
+    for (const [name, data] of entries) {
+      if (name === ENTRY.preview) continue
+      const known = directory.get(name)
+      if (!known) return null
+      if (known.size === data.length && known.crc32 === core.crc32(data)) continue
+      if (!LOGICAL_ENTRIES.has(name)) return null
+      const disk = await onDisk.archive.read(name)
+      if (!sameLogically(name, data, disk)) return null
+      result.set(name, disk)
+      adopted = true
+    }
+    for (const name of directory.keys()) if (name !== ENTRY.preview && !entries.has(name)) return null
+    return adopted ? result : null
   }
 
   async writeConflictCopy(session, entries) {

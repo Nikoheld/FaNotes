@@ -17,6 +17,7 @@ import {
   type FanoteArchive,
   type FanoteGenerator,
 } from '../fanote'
+import { logicalFamdBytes } from '../famd'
 import { mergeNoteStrict } from './autoMerge'
 
 /** Entries that hold famd or markdown text and so can be merged line by line and stroke by stroke. */
@@ -60,6 +61,12 @@ const fingerprintsOf = (archive: FanoteArchive) => {
     result.set(entry.name, `${entry.crc32}:${entry.size}`)
   }
   return result
+}
+
+/** The note text of a famd entry without statistics and timestamps, for comparing two versions; null when unreadable. */
+const logicalOf = (bytes: Uint8Array) => {
+  const logical = logicalFamdBytes(bytes)
+  return logical ? decoder.decode(logical) : null
 }
 
 const extract = (bytes: Uint8Array, archive: FanoteArchive, name: string) => {
@@ -149,7 +156,24 @@ export const mergeFanote = async (input: FanoteMergeInput): Promise<{ kind: 'mer
         fromLocal.add(name)
         if (mine !== undefined) merged.set(name, extract(local, left, name))
       } else if (MERGEABLE.has(name) && mine !== undefined && theirs !== undefined && base.texts[name] !== undefined) {
-        const result = mergeNoteStrict(fromBase64(base.texts[name]), extract(local, left, name), extract(remote, right, name))
+        const baseBytes = fromBase64(base.texts[name])
+        const mineBytes = extract(local, left, name)
+        const theirBytes = extract(remote, right, name)
+        // Page statistics and timestamps change on every open and close: they are no edit. The same note on both
+        // sides, or a side that did not really change it, takes the other side's bytes without a merge.
+        const mineLogical = logicalOf(mineBytes)
+        const theirLogical = logicalOf(theirBytes)
+        const baseLogical = logicalOf(baseBytes)
+        if (mineLogical !== null && (mineLogical === theirLogical || mineLogical === baseLogical)) {
+          merged.set(name, theirBytes)
+          continue
+        }
+        if (theirLogical !== null && theirLogical === baseLogical) {
+          fromLocal.add(name)
+          merged.set(name, mineBytes)
+          continue
+        }
+        const result = mergeNoteStrict(baseBytes, mineBytes, theirBytes)
         if (!result) return null
         fromLocal.add(name)
         merged.set(name, result)

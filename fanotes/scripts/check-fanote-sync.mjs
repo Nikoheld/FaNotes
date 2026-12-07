@@ -789,6 +789,82 @@ try {
     server.engine.dispose()
   }
 
+  // ── Open, close, sync, idle: statistics are no edit (owner report 2026-12-07: ~40 conflict copies a day) ──
+  {
+    const pageStats = await vite.ssrLoadModule('/src/lib/pageStats.ts')
+    const inkOf = (ids) => ({ schemaVersion: 1, title: 'Skizze', paperStyle: 'dots', sourceWidth: 800, sourceHeight: 1000, sourceOriginX: 0, sourceOriginY: 0, strokes: ids.map((id, index) => ({ id, tool: 'pen', color: '#111111', width: 2, points: [{ x: 10 + index * 40, y: 10, p: 0.5, t: 0 }, { x: 50 + index * 40, y: 60, p: 0.5, t: 10 }, { x: 90 + index * 40, y: 20, p: 0.6, t: 20 }] })) })
+    let visit = 0
+    const statCopies = (device) => conflictCopies(device).filter((name) => name.startsWith('Statistik/'))
+    /** What the app writes after one open and close of a handwriting note: same strokes and prose, new statistics and timestamps. */
+    const visited = async (current, device, { ids = null, markdown = null } = {}) => {
+      const read = current ? famd.parseFamd(await readEntry(current, 'note.famd')) : null
+      visit += 1
+      const at = Date.parse('2026-12-07T08:00:00.000Z') + visit * 60_000
+      const stats = read?.payload?.pageStats ?? pageStats.emptyPageStats(at)
+      const nextStats = { ...stats, openCount: stats.openCount + 1, saveCount: stats.saveCount + 1, lastOpenedAt: new Date(at).toISOString(), lastSavedAt: new Date(at + 5000).toISOString(), dwellMs: stats.dwellMs + 4000 + visit, focusMs: stats.focusMs + 3000 + visit, modifiedAt: new Date(at + 5000).toISOString() }
+      const ink = ids ? inkOf(ids) : read.payload.ink
+      const text = famd.serializeFamd(markdown ?? read?.markdown ?? '# Skizze\n\nErste Zeile\n', { ...famd.emptyFamdPayload(new Date(at + 5000).toISOString()), ink, pageStats: nextStats }, 'v2')
+      const made = await makeNote({ kind: 'famd', md: '', famdText: text, title: 'Skizze', modified: new Date(at).toISOString(), preview: { bytes: pdfBytes('vorschau') } })
+      device.host.put('Statistik/Skizze.fanote', made.bytes)
+      return made.bytes
+    }
+    const D1 = createDevice('Laptop-Statistik')
+    const D2 = createDevice('PC-Statistik')
+    for (const device of [D1, D2]) {
+      await device.engine.start()
+      await device.engine.login('fanote-sync@example.com', PASSWORD)
+    }
+    await visited(null, D1, { ids: ['s1', 's2'] })
+    await syncOk(D1, 'D1 uploads the note')
+    await syncOk(D2, 'D2 pulls the note')
+    assert.ok(D2.host.bytes('Statistik/Skizze.fanote'), 'the note arrived')
+    D1.wire.log.length = 0
+    D2.wire.log.length = 0
+    const rounds = 12
+    for (let round = 0; round < rounds; round += 1) {
+      // Both devices open and close the note between two syncs, in either order, and sit idle for a cycle.
+      await visited(D1.host.bytes('Statistik/Skizze.fanote'), D1)
+      await visited(D2.host.bytes('Statistik/Skizze.fanote'), D2)
+      await syncOk(round % 2 ? D1 : D2, `round ${round}: first sync`)
+      await syncOk(round % 2 ? D2 : D1, `round ${round}: second sync`)
+      await syncOk(D1, `round ${round}: idle`)
+      await syncOk(D2, `round ${round}: idle`)
+    }
+    assert.equal(statCopies(D1).length + statCopies(D2).length, 0, `no conflict copy after ${rounds} rounds of open, close and sync on two devices`)
+    assert.equal(D1.wire.count((request) => request.method === 'PUT' && request.path.startsWith('/files/')) + D2.wire.count((request) => request.method === 'PUT' && request.path.startsWith('/files/')), 0, 'statistics and timestamps alone are never uploaded')
+    assert.deepEqual(D1.engine.getState().conflicts, [], 'the engine counts no conflict')
+
+    // Real edits that touch different strokes on both devices: both are kept, no copy.
+    await visited(D1.host.bytes('Statistik/Skizze.fanote'), D1, { ids: ['s1', 's2', 'von-d1'] })
+    await visited(D2.host.bytes('Statistik/Skizze.fanote'), D2, { ids: ['s1', 's2', 'von-d2'] })
+    await syncOk(D1, 'D1 uploads its stroke')
+    await syncOk(D2, 'D2 meets the other stroke')
+    await syncOk(D1, 'D1 gets the merge')
+    await syncOk(D2, 'settled')
+    assert.equal(statCopies(D1).length + statCopies(D2).length, 0, 'strokes on both devices merge without a copy')
+    for (const device of [D1, D2]) {
+      const ink = famd.parseFamd(await readEntry(device.host.bytes('Statistik/Skizze.fanote'), 'note.famd')).payload.ink
+      const ids = (typeof ink === 'string' ? JSON.parse(ink) : ink).strokes.map((stroke) => stroke.id).sort()
+      assert.deepEqual(ids, ['s1', 's2', 'von-d1', 'von-d2'], `${device.name}: no stroke lost`)
+    }
+
+    // A real concurrent edit of the same line still keeps both versions: exactly one copy.
+    const text1 = (await makeNote({ md: '# Streit\n\nDie Zeile.\n', title: 'Streit', preview: { bytes: pdfBytes('streit') } })).bytes
+    D1.host.put('Statistik/Streit.fanote', text1)
+    await syncOk(D1, 'D1 uploads the note to fight about')
+    await syncOk(D2, 'D2 pulls it')
+    D1.host.put('Statistik/Streit.fanote', (await makeNote({ md: '# Streit\n\nDie Zeile von D1.\n', title: 'Streit', modified: '2026-12-07T10:00:00.000Z', preview: { bytes: pdfBytes('streit') } })).bytes)
+    D2.host.put('Statistik/Streit.fanote', (await makeNote({ md: '# Streit\n\nDie Zeile von D2.\n', title: 'Streit', modified: '2026-12-07T10:01:00.000Z', preview: { bytes: pdfBytes('streit') } })).bytes)
+    await syncOk(D1, 'D1 uploads')
+    await syncOk(D2, 'D2 meets the other edit')
+    await syncOk(D1, 'D1 settles')
+    await syncOk(D2, 'D2 settles')
+    const copies = [...new Set([...statCopies(D1), ...statCopies(D2)])].filter((name) => name.includes('Streit'))
+    assert.equal(copies.length, 1, `a real concurrent edit makes exactly one conflict copy (${copies.join(', ')})`)
+    D1.engine.dispose()
+    D2.engine.dispose()
+  }
+
   A.engine.dispose()
   B.engine.dispose()
   console.log('check-fanote-sync: ok')

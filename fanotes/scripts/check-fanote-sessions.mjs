@@ -270,6 +270,73 @@ await test('both sides changed the same entry: both versions are kept (conflict 
   sessions.stop()
 })
 
+const famdModule = require('../electron/famd.cjs')
+const famdWith = (markdown, stats, ink = { strokes: [{ id: 'a' }], sourceWidth: 100, sourceHeight: 100 }) => famdModule.serializeFamd(markdown, { updatedAt: `2026-12-07T08:${String(stats.opens % 60).padStart(2, '0')}:00.000Z`, ink, pageStats: { version: 1, createdAt: '2026-12-01T08:00:00.000Z', modifiedAt: '2026-12-07T08:00:00.000Z', firstOpenedAt: '2026-12-01T08:00:00.000Z', lastOpenedAt: '2026-12-07T08:00:00.000Z', lastClosedAt: null, lastSavedAt: null, openCount: stats.opens, saveCount: 0, dwellMs: stats.opens * 1000, focusMs: 0, longestSessionMs: 0, lastSessionMs: 0, activeDays: [], opensByHour: Array.from({ length: 24 }, () => 0) } }, 'v2')
+
+await test('opening and closing a note (statistics only) never rewrites the archive and never conflicts', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Statistik.fanote')
+  await makeArchive(file, { kind: 'famd', entries: { 'note.famd': utf8(famdWith('# Skizze\n', { opens: 1 })) } })
+  const conflicts = []
+  const sessions = manager(work, { onConflict: (info) => conflicts.push(info) })
+  // The first pack adds the placeholder preview a hand-made archive lacks; from then on a visit writes nothing.
+  await sessions.open(file)
+  await sessions.pack(file, { force: true })
+  const before = await store.readFanoteFile(file)
+  for (let round = 2; round < 8; round += 1) {
+    const session = await sessions.open(file)
+    await fsp.writeFile(sessions.entryPath(session, 'note.famd'), famdWith('# Skizze\n', { opens: round }))
+    await sessions.markEdited(file)
+    const result = await sessions.pack(file)
+    assert.equal(result.written, false, `round ${round}: nothing to write`)
+  }
+  assert.equal((await store.readFanoteFile(file)).sha256, before.sha256, 'the archive is byte-identical')
+  assert.equal(conflicts.length, 0)
+  sessions.stop()
+})
+
+await test('statistics here, a real edit from sync there: the edit wins without a conflict copy', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Stat-Edit.fanote')
+  await makeArchive(file, { kind: 'famd', entries: { 'note.famd': utf8(famdWith('# Skizze\n', { opens: 1 })) } })
+  const conflicts = []
+  const sessions = manager(work, { onConflict: (info) => conflicts.push(info) })
+  const session = await sessions.open(file)
+  await fsp.writeFile(sessions.entryPath(session, 'note.famd'), famdWith('# Skizze\n', { opens: 2 }))
+  await sessions.markEdited(file)
+  await makeArchive(file, { kind: 'famd', entries: { 'note.famd': utf8(famdWith('# Skizze\n\nneu von Gerät B\n', { opens: 5 })) } })
+  const result = await sessions.pack(file)
+  assert.equal(result.conflictPath, undefined, 'no conflict copy')
+  assert.match(text(await (await readArchive(file)).read('note.famd')), /neu von Gerät B/u)
+  assert.equal(conflicts.length, 0)
+  sessions.stop()
+})
+
+await test('the same note with other statistics on both sides: no conflict copy; a real edit on both sides still keeps both', async () => {
+  const { vault, work } = await fresh()
+  const file = path.join(vault, 'Stat-Stat.fanote')
+  await makeArchive(file, { kind: 'famd', entries: { 'note.famd': utf8(famdWith('# Skizze\n', { opens: 1 })) } })
+  const conflicts = []
+  const sessions = manager(work, { onConflict: (info) => conflicts.push(info) })
+  const session = await sessions.open(file)
+  await fsp.writeFile(sessions.entryPath(session, 'note.famd'), famdWith('# Skizze\n', { opens: 2 }))
+  await sessions.markEdited(file)
+  await makeArchive(file, { kind: 'famd', entries: { 'note.famd': utf8(famdWith('# Skizze\n', { opens: 9 })) } })
+  const result = await sessions.pack(file)
+  assert.equal(result.conflictPath, undefined)
+  assert.equal(conflicts.length, 0)
+  // Now a real edit here and a different real edit there.
+  await fsp.writeFile(sessions.entryPath(session, 'note.famd'), famdWith('# Skizze\n\nlokal\n', { opens: 3 }))
+  await sessions.markEdited(file)
+  await makeArchive(file, { kind: 'famd', entries: { 'note.famd': utf8(famdWith('# Skizze\n\nremote\n', { opens: 10 })) } })
+  const clash = await sessions.pack(file)
+  assert.ok(clash.conflictPath, 'a real concurrent edit keeps both versions')
+  assert.equal(conflicts.length, 1)
+  assert.match(text(await (await readArchive(clash.conflictPath)).read('note.famd')), /lokal/u)
+  assert.match(text(await (await readArchive(file)).read('note.famd')), /remote/u)
+  sessions.stop()
+})
+
 await test('an archive deleted on disk: a dirty session writes it back, a clean one closes', async () => {
   const { vault, work } = await fresh()
   const file = path.join(vault, 'Weg.fanote')

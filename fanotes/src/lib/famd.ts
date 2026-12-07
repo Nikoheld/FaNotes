@@ -1,4 +1,4 @@
-import { openFanote, extractZipEntry, ENTRY_DOCUMENT_PDF, ENTRY_MANIFEST, ENTRY_MIMETYPE, ENTRY_NOTE_FAMD, ENTRY_NOTE_MD, ENTRY_PREVIEW_PDF, ENTRY_SIDE_PAGES, ENTRY_STORY_JSON } from './fanote'
+import { crc32, openFanote, extractZipEntry, ENTRY_DOCUMENT_PDF, ENTRY_MANIFEST, ENTRY_MIMETYPE, ENTRY_NOTE_FAMD, ENTRY_NOTE_MD, ENTRY_PREVIEW_PDF, ENTRY_SIDE_PAGES, ENTRY_STORY_JSON } from './fanote'
 import { parseNoteBackups, serializeNoteBackups, type NoteBackupSnapshot } from './noteBackup'
 import { parseNoteLinks, serializeNoteLinks, type NoteLinkRecord } from './noteLink'
 import { parseNoteTextFields, parseNoteTextFieldTombstones, type NoteTextField, type NoteTextFieldTombstone } from './noteTextField'
@@ -292,12 +292,28 @@ const fanoteSyncKind = (bytes: Uint8Array): NoteSyncKind => {
  * equal bytes whatever the preview, title or timestamps say; a manifest that claims a hash it does not match is
  * not believed. Null when the archive does not open.
  */
+/** The bytes of a famd entry without page statistics and timestamps; null when it does not read as a note. */
+export const logicalFamdBytes = (bytes: Uint8Array): Uint8Array | null => {
+  try {
+    return identitySyncBytes('note.famd', bytes)
+  } catch {
+    return null
+  }
+}
+
 const fanoteIdentityBytes = (bytes: Uint8Array): Uint8Array | null => {
   try {
     const archive = openFanote(bytes)
     const lines = archive.directory.entries
       .filter((entry) => !entry.directory && entry.name !== ENTRY_MIMETYPE && entry.name !== ENTRY_MANIFEST && entry.name !== ENTRY_PREVIEW_PDF)
-      .map((entry) => `${entry.name}\0${entry.crc32}\0${entry.size}\n`)
+      .map((entry) => {
+        // A note's own text: page statistics (every open and close changes them) and timestamps are no content.
+        if (entry.name === ENTRY_NOTE_FAMD || entry.name === ENTRY_SIDE_PAGES) {
+          const logical = logicalFamdBytes(extractZipEntry(bytes, entry))
+          if (logical) return `${entry.name}\0${crc32(logical)}\0${logical.length}\n`
+        }
+        return `${entry.name}\0${entry.crc32}\0${entry.size}\n`
+      })
       .sort()
     return syncTextEncoder.encode(`fanote-content\n${lines.join('')}`)
   } catch {

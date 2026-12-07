@@ -16,7 +16,7 @@ import type { SyncHostApi, SyncScanEntry } from '../../types'
 import { HOMEWORK_NOTE_PATH, mergeHomeworkMarkdownBytes } from '../homeworkStore'
 import { canonicalSyncBytes, identitySyncBytes, isFamdSyncPath, isFanoteSyncPath, noteSyncKind, withLocalPageStats, type NoteSyncKind } from '../famd'
 import { buildFanoteBase, mergeFanote, parseFanoteBase } from './fanoteMerge'
-import { openFanote } from '../fanote'
+import { ENTRY_PREVIEW_PDF, openFanote } from '../fanote'
 
 const syncText = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 const strictDecoder = new TextDecoder('utf-8', { fatal: true })
@@ -29,6 +29,21 @@ const fanoteHoldsPdf = (bytes: Uint8Array) => {
   } catch {
     return false
   }
+}
+/** CRC-32 of the archive's `preview.pdf`, null when it has none or does not open. */
+const fanotePreviewCrc = (bytes: Uint8Array): number | null => {
+  try {
+    const entry = openFanote(bytes).directory.byName.get(ENTRY_PREVIEW_PDF)
+    return entry && !entry.directory ? entry.crc32 : null
+  } catch {
+    return null
+  }
+}
+/** What the state keeps about an archive besides its hashes: a PDF note, and which preview it carries. */
+const fanoteFacts = (path: string, bytes: Uint8Array): { pdf?: true; previewCrc?: number } => {
+  if (!isFanoteSyncPath(path)) return {}
+  const crc = fanotePreviewCrc(bytes)
+  return { ...(fanoteHoldsPdf(bytes) ? { pdf: true as const } : {}), ...(crc !== null ? { previewCrc: crc } : {}) }
 }
 const sameBytes = (left: Uint8Array, right: Uint8Array) => left.byteLength === right.byteLength && left.every((value, index) => value === right[index])
 /** Sign-in, network, rate-limit and server errors concern every entry, so they end the cycle instead of skipping one file. */
@@ -94,7 +109,7 @@ export type SyncPublicState = {
   formatHeld?: number
 }
 
-type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
+type LocalBase = { id: string; revision: number; sha256: string; size: number; mtimeMs: number; contentSha256?: string; blank?: boolean; /** CRC-32 of the `preview.pdf` of a `.fanote` at the last sync: a changed preview alone is uploaded, a changed statistic is not. */ previewCrc?: number; /** A `.fanote` that held its original `document.pdf` at the last sync: dropping it is a severe shrink. */ pdf?: true }
 /** A remote entry that is tried again on every pull. `held`: it was put off because the note is open or unreadable here (not because its folder stays on another device). */
 type SkippedEntry = SyncRemoteEntry & { held?: true }
 type PersistedState = { version: 1; accountId: string; cursor: number; lastSyncAt: string | null; files: Record<string, LocalBase>; /** Status-change time of each tracked file at its last check: an external edit that restores the mtime still moves it. */ ctimes?: Record<string, number>; conflicts: SyncConflict[]; pendingDeletes: string[]; skipped: SkippedEntry[]; /** External renames found by a push whose old name is not deleted on the server yet (a stop or crash between the upload of the new name and that delete). Older versions ignore the field. */ pendingRenames?: Array<{ from: string; to: string; /** The new name was uploaded since the rename was found: the old name is provably the same note, whatever was edited after. */ sent?: true }>; /** The folders kept on this device at the last pull, so a folder that syncs again is pulled in full. Older versions ignore the field. */ excluded?: string[]; /** See `SyncPublicState.foreignVault`. Older versions ignore the field. */ foreignVault?: string; /** The account `foreignVault` names. */ foreignAccountId?: string; /** Chunked uploads that may still be open on the server, by path, so a restart resumes them (FANOTE-CHUNKED-UPLOAD 3). Older versions ignore the field. */ uploads?: Record<string, PendingUpload>; /** Written on sign-out in place of the state: which account this vault synced with last. Older versions read it as an empty state. */ signedOutFrom?: { accountId: string; label: string } }
@@ -2195,7 +2210,7 @@ export class SyncEngine {
         mtimeMs: stat?.mtimeMs ?? local.stat.mtimeMs,
         contentSha256: local.identity,
         ...(local.kind === 'blank' ? { blank: true } : {}),
-        ...(isFanoteSyncPath(path) && fanoteHoldsPdf(local.bytes) ? { pdf: true as const } : {}),
+        ...fanoteFacts(path, local.bytes),
       }
       if (local.sha256 === meta.sha256) this.keepBase(path, entry.id, entry.revision, meta.sha256, { plain: canonicalSyncBytes(path, local.bytes) })
       idIndex.set(entry.id, path)
@@ -2234,8 +2249,10 @@ export class SyncEngine {
         mtimeMs: stat?.mtimeMs ?? 0,
         contentSha256: local.identity || plainIdentity,
         ...(local.kind === 'blank' ? { blank: true } : {}),
+        ...fanoteFacts(path, local.bytes),
       }
-      this.keepBase(path, entry.id, download.revision, plainCanonicalSha, plainCanonical === plain ? { blob: download.blob } : { plain: plainCanonical })
+      // A `.fanote` base is built from the whole archive: a base kept from the ciphertext alone is dropped, and the next clash of this note loses its merge.
+      this.keepBase(path, entry.id, download.revision, plainCanonicalSha, plainCanonical === plain ? { blob: download.blob, ...(isFanoteSyncPath(path) ? { archive: plain } : {}) } : { plain: plainCanonical })
       idIndex.set(entry.id, path)
       return { result: 'noop', path }
     }
@@ -2401,7 +2418,7 @@ export class SyncEngine {
       mtimeMs: stat.mtimeMs,
       ...(storedIdentity ? { contentSha256: await sha256Hex(storedIdentity) } : {}),
       ...(storedKind === 'blank' ? { blank: true } : {}),
-      ...(isFanoteSyncPath(path) && fanoteHoldsPdf(body) ? { pdf: true as const } : {}),
+      ...fanoteFacts(path, body),
     }
     idIndex.set(entry.id, path)
     return { result, path }
@@ -2874,7 +2891,11 @@ export class SyncEngine {
     const identity = await sha256Hex(identityBytes)
     const base = this.state.files[entry.path]
     // An archive that differs only in its preview still goes up (doc 6.3): the refreshed preview must reach the other devices, and it loses silently when a revision arrived meanwhile.
-    if (base && ((!isFanoteSyncPath(entry.path) && base.contentSha256 === identity) || base.sha256 === sha256 || base.sha256 === rawSha256)) {
+    // A `.fanote` that only changed in its statistics or timestamps (every open and close writes them) is the same note
+    // on every device: nothing to send. Another preview alone still goes up (doc 6.3).
+    const previewCrc = isFanoteSyncPath(entry.path) ? fanotePreviewCrc(raw) : null
+    const fanoteSameNote = Boolean(base) && isFanoteSyncPath(entry.path) && base!.contentSha256 === identity && (previewCrc === null || base!.previewCrc === previewCrc)
+    if (base && ((!isFanoteSyncPath(entry.path) && base.contentSha256 === identity) || fanoteSameNote || base.sha256 === sha256 || base.sha256 === rawSha256)) {
       // Touched but the same note (a statistics write, a new timestamp, or the
       // editor saved the same text): nothing to send.
       this.state.files[entry.path] = {
@@ -2883,6 +2904,7 @@ export class SyncEngine {
         contentSha256: identity,
         size: entry.size,
         mtimeMs: entry.mtimeMs,
+        ...(previewCrc !== null ? { previewCrc } : {}),
         ...(kind === 'blank' ? { blank: true } : { blank: undefined }),
       }
       this.cleared.delete(entry.path)
@@ -2938,7 +2960,7 @@ export class SyncEngine {
           mtimeMs: entry.mtimeMs,
           contentSha256: identity,
           ...(kind === 'blank' ? { blank: true } : {}),
-          ...(isFanoteSyncPath(entry.path) && fanoteHoldsPdf(raw) ? { pdf: true as const } : {}),
+          ...fanoteFacts(entry.path, raw),
         }
         return 'uploaded'
       } catch (error) {
