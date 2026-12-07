@@ -9639,6 +9639,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     const proxy = dragProxyRef.current
     if (drag?.mode === 'proxy' && proxy) {
       if (inkProxyFrameRef.current) { cancelAnimationFrame(inkProxyFrameRef.current); inkProxyFrameRef.current = 0 }
+      proxy.freeze()
       inkDragRef.current = null
       box.style.cursor = ''
       const indexes = selectedStrokeIndexesRef.current
