@@ -304,7 +304,7 @@ const WATERCOLOR: [Pass; 3] = [
 ];
 const MARKER: [Pass; 1] = [Pass {
     width_factor: 1.0,
-    alpha: 0.9,
+    alpha: 1.0,
     jitter: None,
 }];
 
