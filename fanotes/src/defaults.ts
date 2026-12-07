@@ -117,6 +117,8 @@ export const defaultSettingsForPlatform = (platform: string | undefined): AppSet
   lmStudioModel: '',
   lmStudioApiToken: '',
   aiProvider: 'lmstudio',
+  aiProviderOrder: '',
+  aiCliProviders: '',
   ollamaBaseUrl: 'http://127.0.0.1:11434',
   ollamaModel: '',
   ollamaApiToken: '',

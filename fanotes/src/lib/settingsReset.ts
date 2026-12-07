@@ -48,6 +48,10 @@ export const FULL_RESET_PRESERVED_KEYS: ReadonlyArray<keyof AppSettings> = [
   'enhancedMathLicenseAccepted', 'qwenVisionLicenseAccepted', 'experimentalSendData',
   'diagnosticsEnabled', 'diagnosticsCrashes', 'diagnosticsLogs', 'diagnosticsPerf', 'diagnosticsUsage', 'diagnosticsSettingsVersion', 'diagnosticsNoticeSeen',
   'channelAutoStableDoneAt', 'whatsNewSeenVersion', 'experimentalHandwritingToTextSeenVersion',
+  // The AI provider setup (providers, models, order, keys) is not a preference: losing it means typing the keys again.
+  'aiProvider', 'aiProviderOrder', 'aiCliProviders', 'lmStudioBaseUrl', 'lmStudioModel', 'lmStudioApiToken', 'ollamaBaseUrl', 'ollamaModel', 'ollamaApiToken',
+  'openAiModel', 'openAiApiKey', 'geminiModel', 'geminiApiKey', 'anthropicModel', 'anthropicApiKey', 'grokModel', 'grokApiKey', 'grokUsage',
+  'grokBuildAccessToken', 'grokBuildRefreshToken', 'grokBuildExpiresAt', 'openCodeBaseUrl', 'openCodeModel', 'openCodeUsername', 'openCodePassword',
 ]
 
 /** The settings after a full reset: defaults everywhere except the preserved privacy / sync-scope keys. */

@@ -7,6 +7,7 @@
 
 export const AI_PROVIDER_LABELS = Object.freeze({
   lmstudio: 'LM Studio', ollama: 'Ollama', openai: 'OpenAI', gemini: 'Gemini', anthropic: 'Anthropic', grok: 'Grok', opencode: 'OpenCode',
+  claudecli: 'Claude (Abo)', codexcli: 'ChatGPT (Abo)', geminicli: 'Gemini (Abo)',
 })
 export const LOCAL_AI_PROVIDERS = Object.freeze(['lmstudio', 'ollama', 'opencode'])
 
@@ -54,6 +55,9 @@ export const AI_ERROR_TEXTS = Object.freeze({
     default: { de: 'Gib eine vollständige Server-Adresse wie http://127.0.0.1:1234 ein.', en: 'Enter a full server address such as http://127.0.0.1:1234.' },
     lmstudio: { de: 'Gib eine vollständige LM-Studio-Adresse wie http://127.0.0.1:1234 ein.', en: 'Enter a full LM Studio address such as http://127.0.0.1:1234.' },
   },
+  cliMissing: { default: { de: 'Das Programm dieses Anbieters ist nicht installiert. Installiere es und melde dich dort an.', en: 'The provider’s command line tool is not installed. Install it and sign in there.' } },
+  cliLoggedOut: { default: { de: 'Du bist bei diesem Anbieter nicht angemeldet. Klicke bei den AI-Anbietern auf „Anmelden“.', en: 'You are not signed in with this provider. Click “Sign in” in the AI providers.' } },
+  cliFailed: { default: { de: 'Das Programm dieses Anbieters hat die Anfrage nicht beantwortet. Prüfe, ob es sich im Terminal starten lässt.', en: 'The provider’s command line tool did not answer the request. Check that it starts in a terminal.' } },
   http: { default: { de: 'Der Anbieter hat die Anfrage abgelehnt.', en: 'The provider rejected the request.' } },
 })
 

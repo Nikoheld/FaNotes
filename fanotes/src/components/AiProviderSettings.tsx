@@ -1,10 +1,10 @@
-import { Bot, Cloud, Cpu, KeyRound, LoaderCircle, RefreshCw, Server, ShieldCheck, Sparkles, Terminal, Zap } from 'lucide-react'
+import { ArrowDown, ArrowUp, Bot, Cloud, Cpu, ExternalLink, KeyRound, LoaderCircle, LogIn, RefreshCw, Server, ShieldCheck, Sparkles, Star, Terminal, Trash2, Zap } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import type { AiConnection, AiModel, AiProviderId, AppSettings } from '../types'
+import type { AiCliState, AiConnection, AiModel, AiProviderId, AppSettings } from '../types'
 import { getUiLanguage, uiText } from '../i18n'
-import { aiConnectionFromSettings } from '../lib/aiProviderConnection'
+import { aiConnectionFromSettings, enabledCliProviders, isCliProvider, isProviderConfigured, moveProvider, orderedProviders, removeProviderChanges } from '../lib/aiProviderConnection'
 
-export type ProviderDefinition = { id: AiProviderId; title: string; short: string; description: string; kind: 'local' | 'cloud'; icon: ReactNode }
+export type ProviderDefinition = { id: AiProviderId; title: string; short: string; description: string; kind: 'local' | 'cloud' | 'cli'; icon: ReactNode }
 
 export const PROVIDERS: ProviderDefinition[] = [
   { id: 'lmstudio', title: 'LM Studio', short: 'LM', description: 'Lokale OpenAI-kompatible Modelle', kind: 'local', icon: <Server size={15} /> },
@@ -14,11 +14,15 @@ export const PROVIDERS: ProviderDefinition[] = [
   { id: 'anthropic', title: 'Anthropic', short: 'AN', description: 'Claude Messages API', kind: 'cloud', icon: <Bot size={15} /> },
   { id: 'grok', title: 'Grok', short: 'GR', description: 'API-Schlüssel oder Grok-Build-Abo', kind: 'cloud', icon: <Zap size={15} /> },
   { id: 'opencode', title: 'OpenCode', short: 'OC', description: 'Konfigurierte OpenCode-Provider', kind: 'local', icon: <Terminal size={15} /> },
+  { id: 'claudecli', title: 'Claude (Abo)', short: 'CC', description: 'Abo über offizielle CLI: Claude Code', kind: 'cli', icon: <Bot size={15} /> },
+  { id: 'codexcli', title: 'ChatGPT (Abo)', short: 'CX', description: 'Abo über offizielle CLI: OpenAI Codex', kind: 'cli', icon: <Cloud size={15} /> },
+  { id: 'geminicli', title: 'Gemini (Abo)', short: 'GC', description: 'Abo über offizielle CLI: Gemini CLI', kind: 'cli', icon: <Sparkles size={15} /> },
 ]
 
 const connectionFromSettings = aiConnectionFromSettings
 
 const settingsForConnection = (connection: AiConnection, includeSecret: boolean): Partial<AppSettings> => {
+  if (isCliProvider(connection.provider)) return {}
   if (connection.provider === 'lmstudio') return { lmStudioBaseUrl: connection.baseUrl, lmStudioModel: connection.model, ...(includeSecret ? { lmStudioApiToken: connection.apiKey } : {}) }
   if (connection.provider === 'ollama') return { ollamaBaseUrl: connection.baseUrl, ollamaModel: connection.model, ...(includeSecret ? { ollamaApiToken: connection.apiKey } : {}) }
   if (connection.provider === 'openai') return { openAiModel: connection.model, ...(includeSecret ? { openAiApiKey: connection.apiKey } : {}) }
@@ -73,8 +77,10 @@ export function useAiProvider({ settings, onSettingsChange, running, onError, on
     setBuildConnected(settings.grokUsage === 'build' && settings.grokBuildRefreshToken.trim() !== '')
   }, [settings.grokBuildAccessToken, settings.grokBuildExpiresAt, settings.grokBuildRefreshToken, settings.grokUsage])
   const persist = useCallback((next: AiConnection, includeSecret = true) => {
-    onSettingsChange({ aiProvider: next.provider, ...settingsForConnection(next, includeSecret && !(isWeb && !['lmstudio', 'ollama', 'opencode'].includes(next.provider))) })
-  }, [isWeb, onSettingsChange])
+    // Editing a provider never takes the default away from the one that already is the default.
+    const keepDefault = settings.aiProvider !== next.provider && isProviderConfigured(settings.aiProvider, settings)
+    onSettingsChange({ ...(keepDefault ? {} : { aiProvider: next.provider }), ...settingsForConnection(next, includeSecret && !(isWeb && !['lmstudio', 'ollama', 'opencode'].includes(next.provider))) })
+  }, [isWeb, onSettingsChange, settings])
 
   const updateConnection = (changes: Partial<AiConnection>, persistNow = false, includeSecret = true) => {
     const next = { ...connection, ...changes }
@@ -180,7 +186,8 @@ export function useAiProvider({ settings, onSettingsChange, running, onError, on
     setModels([])
     onReset()
     onError('')
-    onSettingsChange({ aiProvider: nextProvider })
+    // Browsing providers only changes the view; the default is set in the list below or by connecting a first provider.
+    if (!orderedProviders(settings).length) onSettingsChange({ aiProvider: nextProvider })
   }
 
   /**
@@ -232,6 +239,7 @@ export function useAiProvider({ settings, onSettingsChange, running, onError, on
 
   // Test the chosen provider when the dialog opens and whenever another one is chosen, as far as it is set up.
   useEffect(() => {
+    if (isCliProvider(provider)) { setStatus({ state: 'unknown', message: '', notice: '' }); void refreshCli(provider); return undefined }
     const current = connectionRef.current
     const setUp = definition.kind === 'local' ? Boolean(current.model || current.baseUrl) : (current.grokUsage === 'build' ? buildConnected : Boolean(current.apiKey)) && !isWeb
     if (setUp) void loadModels(true)
@@ -239,12 +247,60 @@ export function useAiProvider({ settings, onSettingsChange, running, onError, on
     return () => { testAttemptRef.current += 1 }
   }, [provider])
 
+  // ---- subscription CLIs (Claude Code, Codex, Gemini CLI): the CLI keeps the login, FaNotes only the choice ----
+  const [cliState, setCliState] = useState<AiCliState | null>(null)
+  const [cliBusy, setCliBusy] = useState(false)
+  const [cliWaiting, setCliWaiting] = useState(false)
+  const cliTarget = useRef(provider)
+  cliTarget.current = provider
+  async function refreshCli(target: AiProviderId) {
+    if (!window.fanotes.aiCli) return
+    setCliBusy(true)
+    try {
+      const state = await window.fanotes.aiCli({ action: 'status', provider: target }) as AiCliState
+      if (cliTarget.current !== target) return
+      setCliState(state)
+      if (state.loggedIn) setCliWaiting(false)
+    } catch { if (cliTarget.current === target) setCliState(null) } finally { setCliBusy(false) }
+  }
+  const loginCli = async () => {
+    if (!window.fanotes.aiCli) return
+    onError('')
+    try {
+      const result = await window.fanotes.aiCli({ action: 'login', provider }) as { started: boolean; reason?: string }
+      if (!result.started) onError(result.reason === 'noTerminal' ? 'Es wurde kein Terminal gefunden. Melde dich im Terminal mit dem Befehl des Anbieters an.' : 'Die Anmeldung konnte nicht gestartet werden.')
+      else setCliWaiting(true)
+    } catch { onError('Die Anmeldung konnte nicht gestartet werden.') }
+  }
+  // After "Anmelden" the state is checked again until it shows the login (or the dialog changes).
+  useEffect(() => {
+    if (!cliWaiting) return undefined
+    const timer = window.setInterval(() => void refreshCli(cliTarget.current), 3000)
+    const stop = window.setTimeout(() => setCliWaiting(false), 5 * 60_000)
+    return () => { window.clearInterval(timer); window.clearTimeout(stop) }
+  }, [cliWaiting, provider]) // eslint-disable-line react-hooks/exhaustive-deps
+  const setCliEnabled = (enabled: boolean) => {
+    const current = enabledCliProviders(settings)
+    const next = enabled ? [...new Set([...current, provider])] : current.filter((id) => id !== provider)
+    const order = orderedProviders(settings).filter((id) => id !== provider)
+    onSettingsChange({ aiCliProviders: next.join(','), aiProviderOrder: (enabled ? [...order, provider] : order).join(','), ...(enabled && !order.length ? { aiProvider: provider } : {}) })
+  }
+  /** Removes a provider's setup (model, key, login choice) and lets the next one in the order take over. */
+  const removeProvider = (id: AiProviderId) => {
+    onSettingsChange(removeProviderChanges(settings, id))
+    setConnections((current) => ({ ...current, [id]: { ...current[id], model: '', apiKey: '', ...(id === 'grok' ? { grokUsage: 'api' as const } : {}) } }))
+    if (id === 'grok') setBuildConnected(false)
+    if (id === provider) { setModels([]); setStatus({ state: 'unknown', message: '', notice: '' }) }
+    onReset()
+  }
+
   const selectedModel = useMemo(() => models.find((candidate) => candidate.key === connection.model) ?? null, [connection.model, models])
 
   return {
     provider, definition, connection, connections, models, modelsLoading, status, isWeb, cloudInWeb,
     buildConnected, buildLogin, buildWaiting, selectedModel,
     persist, updateConnection, accessForRequest, chooseGrokUsage, startBuildLogin, signOutBuild, chooseProvider, loadModels,
+    settings, onSettingsChange, cliState, cliBusy, cliWaiting, refreshCli, loginCli, setCliEnabled, removeProvider,
   }
 }
 
@@ -254,16 +310,19 @@ export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
     provider, definition, connection, connections, models, modelsLoading, status, isWeb, cloudInWeb,
     buildConnected, buildLogin, buildWaiting, selectedModel,
     persist, updateConnection, chooseGrokUsage, startBuildLogin, signOutBuild, chooseProvider, loadModels,
+    settings, onSettingsChange, cliState, cliBusy, cliWaiting, refreshCli, loginCli, setCliEnabled, removeProvider,
   } = ctl
+  const isCli = isCliProvider(provider)
   return (
             <section className="lm-step ai-provider-step">
               <div className="lm-step-heading"><b>1</b><span><strong>Anbieter wählen</strong><small>Lokal oder Cloud · jederzeit wechselbar</small></span></div>
               <div className="ai-provider-list" role="listbox" aria-label="AI-Anbieter">
-                {PROVIDERS.map((entry) => {
+                {PROVIDERS.filter((entry) => !(isWeb && entry.kind === 'cli')).map((entry) => {
                   const own = connections[entry.id]
                   const chosen = provider === entry.id
-                  const dot = chosen ? status.state : own.model ? 'saved' : 'unknown'
-                  const detail = chosen && status.state === 'testing' ? uiText('Prüfe …', 'Checking …') : chosen && status.state === 'error' ? uiText('Fehler', 'Error') : chosen && status.state === 'idle' ? uiText('Kein Modell geladen', 'No model loaded') : own.model ? own.model : entry.kind === 'local' ? uiText('Lokal', 'Local') : 'Cloud'
+                  const configured = isProviderConfigured(entry.id, settings)
+                  const dot = chosen && !isCli ? status.state : configured ? 'saved' : 'unknown'
+                  const detail = chosen && status.state === 'testing' ? uiText('Prüfe …', 'Checking …') : chosen && status.state === 'error' ? uiText('Fehler', 'Error') : chosen && status.state === 'idle' ? uiText('Kein Modell geladen', 'No model loaded') : entry.kind === 'cli' ? (configured ? uiText('Aktiv', 'On') : uiText('Abo', 'Subscription')) : own.model ? own.model : entry.kind === 'local' ? uiText('Lokal', 'Local') : 'Cloud'
                   return (
                     <button key={entry.id} type="button" role="option" aria-selected={chosen} className={chosen ? 'is-selected' : ''} onClick={() => chooseProvider(entry.id)} title={entry.description}>
                         <i className={`ai-dot is-${dot}`} aria-hidden="true" />
@@ -274,6 +333,24 @@ export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
                 })}
               </div>
               <div className="ai-connection-head"><span>{definition.icon}</span><div><strong>{getUiLanguage() === 'en' ? `Connect ${definition.title}` : `${definition.title} verbinden`}</strong><small>{definition.kind === 'local' ? 'Deine Notiz bleibt im lokalen Netzwerk.' : 'Die Notiz wird zur Verarbeitung an den gewählten Anbieter übertragen.'}</small></div></div>
+              {isCli && (
+                <>
+                  <p className="ai-hint">{uiText('FaNotes nutzt dafür das offizielle Programm des Anbieters. Dort meldest du dich mit deinem eigenen Abo an. FaNotes liest und speichert keine Zugangsdaten, nur deine Auswahl.', 'FaNotes uses the provider’s official command line tool. You sign in there with your own subscription. FaNotes neither reads nor stores any login data, only your choice.')}</p>
+                  <p className={`ai-status is-${!cliState ? 'unknown' : !cliState.installed ? 'error' : cliState.loggedIn ? 'ready' : 'idle'}`} role="status">
+                    <i className={`ai-dot is-${!cliState ? 'unknown' : !cliState.installed ? 'error' : cliState.loggedIn ? 'ready' : 'idle'}`} aria-hidden="true" />
+                    <span>{!cliState ? uiText('Prüfe …', 'Checking …') : !cliState.installed ? uiText('Nicht installiert', 'Not installed') : cliState.loggedIn ? uiText('Installiert · angemeldet', 'Installed · signed in') : cliState.loggedIn === false ? uiText('Installiert · nicht angemeldet', 'Installed · not signed in') : uiText('Installiert · Anmeldung unbekannt', 'Installed · sign-in unknown')}</span>
+                  </p>
+                  {cliState && !cliState.installed && <p className="ai-hint">{uiText('Installation', 'Install')}: <code>{cliState.install}</code></p>}
+                  <div className="ai-build-actions">
+                    {cliState?.installed && !cliState.loggedIn && <button type="button" className="secondary-button" onClick={() => void loginCli()}><LogIn size={14} /> {cliWaiting ? uiText('Warte auf die Anmeldung …', 'Waiting for sign-in …') : uiText('Anmelden', 'Sign in')}</button>}
+                    {cliState && !cliState.installed && cliState.docs && <button type="button" className="secondary-button" onClick={() => void window.fanotes.openExternal(cliState.docs)}><ExternalLink size={14} /> {uiText('Anleitung', 'Guide')}</button>}
+                    <button type="button" className="secondary-button" onClick={() => void refreshCli(provider)} disabled={cliBusy}>{cliBusy ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />} {uiText('Erneut prüfen', 'Check again')}</button>
+                    {cliState?.installed && <button type="button" className={enabledCliProviders(settings).includes(provider) ? 'secondary-button is-on' : 'secondary-button'} onClick={() => setCliEnabled(!enabledCliProviders(settings).includes(provider))}>{enabledCliProviders(settings).includes(provider) ? uiText('Wird verwendet', 'In use') : uiText('Verwenden', 'Use')}</button>}
+                  </div>
+                </>
+              )}
+              {!isCli && (
+                <>
               {provider === 'grok' && (
                 <>
                   <div className="segmented ai-usage-toggle" role="group" aria-label="Grok-Nutzung">
@@ -319,6 +396,38 @@ export function AiProviderSettings({ ctl }: { ctl: AiProviderControl }) {
               {selectedModel && <div className="lm-model-card"><span className={selectedModel.loaded ? 'is-loaded' : ''} /><div><strong>{selectedModel.displayName}</strong><small>{modelMeta(selectedModel) || selectedModel.key}</small></div><b>{definition.kind === 'local' ? selectedModel.loaded ? 'bereit' : 'lädt bei Nutzung' : provider === 'grok' && connection.grokUsage === 'build' ? 'Abo' : 'API'}</b></div>}
               {cloudInWeb && <div className="ai-privacy-note"><ShieldCheck size={14} /><span><strong>Nicht im Browser gespeichert</strong><small>Der Schlüssel wird vom FaNotes-Server weder protokolliert noch gesichert und verlässt diesen AI-Dialog nach dem Schließen.</small></span></div>}
               {provider === 'opencode' && <div className="ai-privacy-note"><ShieldCheck size={14} /><span><strong>Sicherer Vorschau-Modus</strong><small>Shell-, Datei-, Web- und Agentenwerkzeuge sind deaktiviert; die temporäre OpenCode-Sitzung wird danach gelöscht.</small></span></div>}
+                </>
+              )}
+              <ProviderOrder settings={settings} onSettingsChange={onSettingsChange} onRemove={removeProvider} onPick={chooseProvider} />
             </section>
+  )
+}
+
+/** Connected providers in use order: the first is the default, the others are tried in turn when it fails. */
+function ProviderOrder({ settings, onSettingsChange, onRemove, onPick }: {
+  settings: AppSettings
+  onSettingsChange: (changes: Partial<AppSettings>) => void
+  onRemove: (id: AiProviderId) => void
+  onPick: (id: AiProviderId) => void
+}) {
+  const order = orderedProviders(settings)
+  const [confirming, setConfirming] = useState<AiProviderId | null>(null)
+  if (!order.length) return null
+  const title = (id: AiProviderId) => PROVIDERS.find((entry) => entry.id === id)?.title ?? id
+  return (
+    <div className="ai-order" role="group" aria-label={uiText('Reihenfolge der Anbieter', 'Provider order')}>
+      <p className="ai-order-head"><strong>{uiText('Reihenfolge', 'Order')}</strong><small>{uiText('Fällt einer aus (Netz, Anmeldung, Limit, Serverfehler), antwortet der nächste.', 'If one fails (network, sign-in, limit, server error), the next one answers.')}</small></p>
+      {order.map((id, index) => (
+        <div className="ai-order-row" key={id} data-provider={id}>
+          <button type="button" className="ai-order-name" onClick={() => onPick(id)}><b>{index + 1}</b><span>{title(id)}</span><small>{index === 0 ? uiText('Standard', 'Default') : uiText('Ersatz', 'Fallback')}</small></button>
+          <button type="button" className={index === 0 ? 'icon-button is-on' : 'icon-button'} disabled={index === 0} onClick={() => onSettingsChange(moveProvider(settings, id, 0))} title={uiText('Als Standard festlegen', 'Make default')} aria-label={uiText('Als Standard festlegen', 'Make default')}><Star size={13} /></button>
+          <button type="button" className="icon-button" disabled={index === 0} onClick={() => onSettingsChange(moveProvider(settings, id, index - 1))} title={uiText('Nach oben', 'Move up')} aria-label={uiText('Nach oben', 'Move up')}><ArrowUp size={13} /></button>
+          <button type="button" className="icon-button" disabled={index === order.length - 1} onClick={() => onSettingsChange(moveProvider(settings, id, index + 1))} title={uiText('Nach unten', 'Move down')} aria-label={uiText('Nach unten', 'Move down')}><ArrowDown size={13} /></button>
+          {confirming === id
+            ? <button type="button" className="icon-button is-danger" onClick={() => { setConfirming(null); onRemove(id) }} onBlur={() => setConfirming(null)} autoFocus aria-label={uiText('Wirklich entfernen', 'Really remove')} title={uiText('Wirklich entfernen', 'Really remove')}><Trash2 size={13} /></button>
+            : <button type="button" className="icon-button" onClick={() => setConfirming(id)} title={uiText('Anbieter entfernen', 'Remove provider')} aria-label={uiText('Anbieter entfernen', 'Remove provider')}><Trash2 size={13} /></button>}
+        </div>
+      ))}
+    </div>
   )
 }

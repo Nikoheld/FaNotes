@@ -10,6 +10,8 @@ import { customToDef, loadCustomActions, removeCustomAction, saveCustomActions, 
 import { applyHunks, changesFor, diffText, hunksOf, type DiffSegment, type TextChange } from '../lib/aiActions/diff'
 import { endInsertionPoint, insertionBlock, interpretResult, prepareRun, spacedInsertion, type Interpreted, type PreparedRun, type RunInput } from '../lib/aiActions/flow'
 import { extractResult } from '../lib/aiActions/parse'
+import { AI_PROVIDER_LABELS, fallbackAiConnections } from '../lib/aiProviderConnection'
+import { useFloatingWindow } from '../lib/floatingWindow'
 import { readableError, resolveConnection, startAiRun, type AiRunHandle, type AiRunStatus } from '../lib/aiActions/run'
 import { AI_ASK_INK_EVENT, type AiAskInkDetail } from '../lib/aiAskInk'
 import { buildPdfImportantPrompt, parsePdfImportantMarks, PDF_IMPORTANT_SYSTEM, type PdfImportantMark, type PdfPageText } from '../lib/pdfImportantMarks'
@@ -51,6 +53,8 @@ type Session = {
   picked: Set<number>
   error?: string
   truncated?: boolean
+  /** Set when a fallback provider answered (the provider shown quietly in the card). */
+  answeredBy?: { provider: string; fallbackFrom: string }
 }
 
 type Menu = { anchor: Anchor; target: Target; mode: 'pill' | 'list' }
@@ -304,7 +308,7 @@ export function AiActions({
       rawRef.current = ''
       const connection = await resolveConnection(settingsRef.current, props.onSettingsChange)
       if (id !== idRef.current) return
-      const handle = startAiRun({ connection, system: prepared.system, prompt: prepared.prompt, imageDataUrl: target.imageDataUrl, maxTokens: prepared.maxTokens, temperature: prepared.temperature }, (streamed) => {
+      const handle = startAiRun({ connection, fallbacks: fallbackAiConnections(settingsRef.current, connection), system: prepared.system, prompt: prepared.prompt, imageDataUrl: target.imageDataUrl, maxTokens: prepared.maxTokens, temperature: prepared.temperature }, (streamed) => {
         rawRef.current = streamed
         if (!frameRef.current) frameRef.current = window.setTimeout(() => { frameRef.current = 0; if (id === idRef.current) patch(id, { raw: rawRef.current, phase: 'generating' }) }, 90)
       }, (phase) => { if (id === idRef.current) patch(id, { phase }) })
@@ -315,7 +319,7 @@ export function AiActions({
       let interpreted: Interpreted
       if (pdfMarking && pdfPages) {
         const marks = parsePdfImportantMarks(result.text, pdfPages)
-        patch(id, { status: 'done', raw: result.text, pdfMarks: marks, picked: new Set(marks.map((_m, index) => index)), result: marks.length ? { kind: 'marks', marks: [] } : { kind: 'error', reason: 'format' }, truncated: result.truncated })
+        patch(id, { status: 'done', raw: result.text, pdfMarks: marks, picked: new Set(marks.map((_m, index) => index)), result: marks.length ? { kind: 'marks', marks: [] } : { kind: 'error', reason: 'format' }, truncated: result.truncated, answeredBy: result.fallbackFrom ? { provider: result.provider, fallbackFrom: result.fallbackFrom } : undefined })
         return
       }
       interpreted = interpretResult(input, prepared, result.text)
@@ -325,8 +329,9 @@ export function AiActions({
           : interpreted.kind === 'cards' ? interpreted.cards.map((_c, index) => index)
             : interpreted.kind === 'marks' ? interpreted.marks.map((_m, index) => index) : [],
       )
+      const answeredBy = result.fallbackFrom ? { provider: result.provider, fallbackFrom: result.fallbackFrom } : undefined
       if (interpreted.kind === 'error') { patch(id, { status: 'error', raw: result.text, error: errorText(interpreted.reason) }); return }
-      patch(id, { status: 'done', raw: result.text, result: interpreted, picked, truncated: result.truncated })
+      patch(id, { status: 'done', raw: result.text, result: interpreted, picked, truncated: result.truncated, answeredBy })
       if (interpreted.kind === 'insert' && readAutoInsert() && target.editable) window.setTimeout(() => applyRef.current?.(id), 0)
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return
@@ -603,6 +608,7 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
   useLayoutEffect(() => { const next = ref.current?.offsetHeight; if (next && Math.abs(next - height) > 2) setHeight(next) })
   const width = Math.min(320, window.innerWidth - 20)
   const position = place(menu.anchor, width, height)
+  const floating = useFloatingWindow(ref, position)
   const grouped = GROUP_ORDER.map((group) => ({ group, items: shown.filter((def) => def.group === group) })).filter((entry) => entry.items.length)
   const flat = grouped.flatMap((entry) => entry.items)
   const scopeText = target.source === 'ink' ? uiText('Handschrift-Auswahl', 'Handwriting selection') : target.scope === 'selection' ? uiText('Auswahl', 'Selection') : uiText('Ganze Notiz', 'Whole note')
@@ -616,7 +622,7 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
 
   if (editing) {
     return (
-      <div ref={ref} className="ai-actions-menu ai-actions-form" role="dialog" aria-label={uiText('Eigene Aktion', 'Custom action')} style={{ left: position.left, top: position.top, width }}>
+      <div ref={ref} className="ai-actions-menu ai-actions-form" role="dialog" aria-label={uiText('Eigene Aktion', 'Custom action')} style={{ ...floating.style, width }}>
         <label><span>{uiText('Name', 'Name')}</span><input autoFocus value={editing.title} maxLength={60} placeholder={uiText('z. B. Prüfungsfrage', 'e.g. Exam question')} onChange={(event) => onChangeEditing({ ...editing, title: event.target.value })} /></label>
         <label><span>{uiText('Anweisung', 'Instruction')}</span><textarea rows={4} value={editing.prompt} maxLength={4000} placeholder={uiText('Was soll die AI mit dem Text machen?', 'What should the AI do with the text?')} onChange={(event) => onChangeEditing({ ...editing, prompt: event.target.value })} /></label>
         <label><span>{uiText('Ergebnis', 'Result')}</span>
@@ -637,8 +643,8 @@ function ActionMenu({ menu, defs, customIds, editing, connected, onPick, onEditC
   }
 
   return (
-    <div ref={ref} className="ai-actions-menu" role="menu" aria-label={uiText('AI-Aktionen', 'AI actions')} style={{ left: position.left, top: position.top, width }} onKeyDown={onKeyDown}>
-      <div className="ai-actions-menu-head">
+    <div ref={ref} className="ai-actions-menu" role="menu" aria-label={uiText('AI-Aktionen', 'AI actions')} style={{ ...floating.style, width }} onKeyDown={onKeyDown}>
+      <div className="ai-actions-menu-head" {...floating.dragHandlers}>
         <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder={connected ? uiText('Aktion suchen …', 'Search actions …') : uiText('AI nicht verbunden', 'AI not connected')} aria-label={uiText('Aktion suchen', 'Search actions')} disabled={!connected} />
         <small>{scopeText}</small>
       </div>
@@ -688,6 +694,7 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
   onRetry: (refine?: string) => void
 }) {
   const { def, target, status, result } = session
+  const floating = useFloatingWindow(cardRef, position, 'fanotes.aiCardPosition')
   const [draft, setDraft] = useState('')
   const [copied, setCopied] = useState(false)
   const kind = effectiveKind(def, { source: target.source, editable: target.editable, hasText: true })
@@ -712,10 +719,10 @@ function ResultCard({ session, position, width, cardRef, autoInsert, onAutoInser
   const noChange = result?.kind === 'edit' && hunks.length === 0
 
   return (
-    <section ref={cardRef} className={`ai-actions-card ${status === 'running' ? 'is-running' : ''}`} role="dialog" aria-label={label(def.title)} style={{ left: position.left, top: position.top, width }} onKeyDown={onKeyDown}>
-      <header>
+    <section ref={cardRef} className={`ai-actions-card ${status === 'running' ? 'is-running' : ''}`} role="dialog" aria-label={label(def.title)} style={{ ...floating.style, width }} onKeyDown={onKeyDown}>
+      <header {...floating.dragHandlers} title={uiText('Zum Verschieben ziehen', 'Drag to move')}>
         <span className="ai-actions-icon">{ICONS[def.icon]}</span>
-        <div><strong>{label(def.title)}{optionText ? ` · ${optionText}` : ''}</strong><small>{where}</small></div>
+        <div><strong>{label(def.title)}{optionText ? ` · ${optionText}` : ''}</strong><small>{where}{session.answeredBy ? ` · ${uiText('über', 'via')} ${AI_PROVIDER_LABELS[session.answeredBy.provider as keyof typeof AI_PROVIDER_LABELS] ?? session.answeredBy.provider}` : ''}</small></div>
         <button type="button" className="ai-actions-x" onClick={onClose} aria-label={uiText('Schließen', 'Close')} title={uiText('Schließen (Esc)', 'Close (Esc)')}><X size={15} /></button>
       </header>
 

@@ -4,10 +4,13 @@ const { Buffer } = require('node:buffer')
 const { isLocalAiHostname } = require('./localAiHost.mjs')
 const { estimateTokens, clampOutputTokens, fitTextToTokens, inputBudgetTokens, stripReasoning, tidyLmStudioAddress } = require('./aiCommon.mjs')
 const providers = require('./aiProviders.mjs')
+const aiCli = require('./aiCli.cjs')
 const { AiError } = require('./aiErrors.mjs')
 const { ASK_MAX_OUTPUT_TOKENS, ASK_SYSTEM_PROMPT, buildAskPrompt, askContextBudget, cleanAskAnswer, validateAskRequest } = require('./aiAsk.mjs')
 
-const PROVIDERS = new Set(['lmstudio', 'ollama', 'openai', 'gemini', 'anthropic', 'grok', 'opencode'])
+const CLI_PROVIDER_IDS = Object.keys(aiCli.CLI_PROVIDERS)
+const PROVIDERS = new Set(['lmstudio', 'ollama', 'openai', 'gemini', 'anthropic', 'grok', 'opencode', ...CLI_PROVIDER_IDS])
+const CAPABILITIES = Object.freeze({ ...providers.CAPABILITIES, ...Object.fromEntries(CLI_PROVIDER_IDS.map((id) => [id, { streaming: false, vision: false, local: false, reportsLoadState: false }])) })
 const LOCAL_PROVIDERS = new Set(['lmstudio', 'ollama', 'opencode'])
 const ACTIONS = new Set(['instruction', 'spelling', 'links', 'facts', 'style', 'structure', 'expand', 'summary', 'study', 'markImportant'])
 const PDF_IMPORTANT_SYSTEM = 'Du markierst wichtige Stellen in einem PDF. Gib nur JSON mit wortgetreuen Zitaten zurück. Schreibe den Text nicht um, fasse ihn nicht zusammen und erfinde keine Stellen.'
@@ -44,6 +47,11 @@ function normalizeLocalUrl(rawUrl, provider) {
 function validateConnection(candidate, { requireModel = false } = {}) {
   if (!isObject(candidate) || !PROVIDERS.has(candidate.provider)) throw new Error('Wähle einen unterstützten AI-Anbieter.')
   const provider = candidate.provider
+  // Subscription CLIs hold their own login: nothing to validate here but the optional model id.
+  if (aiCli.isCliProvider(provider)) {
+    const model = typeof candidate.model === 'string' && aiCli.MODEL_PATTERN.test(candidate.model.trim()) ? candidate.model.trim() : 'default'
+    return { provider, baseUrl: '', apiKey: '', username: '', grokUsage: 'api', model }
+  }
   const baseUrl = LOCAL_PROVIDERS.has(provider) ? normalizeLocalUrl(candidate.baseUrl, provider) : ''
   const grokUsage = provider === 'grok' && candidate.grokUsage === 'build' ? 'build' : 'api'
   const apiKey = cleanSecret(candidate.apiKey, provider === 'opencode' ? 'OpenCode-Passwort' : grokUsage === 'build' ? 'Grok-Build-Zugang' : 'API-Schlüssel', grokUsage === 'build' ? 8192 : 4096)
@@ -134,9 +142,54 @@ function cancelAiRequest(requestId) {
 
 const asHooks = (hooks) => hooks ?? {}
 
+const chat = (connection, request, hooks) => (aiCli.isCliProvider(connection.provider) ? aiCli.chatWithCli(connection, request, asHooks(hooks)) : providers.chat(connection, request, asHooks(hooks)))
+const contextTokensFor = (connection, options) => (aiCli.isCliProvider(connection.provider) ? Promise.resolve(null) : providers.contextTokensFor(connection, options))
+
+/** Failures another provider can fix: network, login or key, rate limit, 5xx. Never user cancel or content problems. */
+const FALLBACK_CODES = new Set(['unreachable', 'unauthorized', 'noCredit', 'rateLimit', 'serverError', 'timeout', 'stalled', 'cliMissing', 'cliLoggedOut', 'cliFailed'])
+const shouldFallBack = (error, hooks) => error instanceof AiError && FALLBACK_CODES.has(error.code) && !asHooks(hooks).signal?.aborted
+
+/** The fallback connections of a payload: valid ones only, no duplicates of the main provider, at most five. */
+function fallbackConnections(rawPayload, primary) {
+  const seen = new Set([primary.provider])
+  const result = []
+  for (const candidate of Array.isArray(rawPayload?.fallbacks) ? rawPayload.fallbacks.slice(0, 8) : []) {
+    let connection
+    try { connection = validateConnection(candidate, { requireModel: true }) } catch { continue }
+    if (seen.has(connection.provider)) continue
+    seen.add(connection.provider)
+    result.push(connection)
+    if (result.length >= 5) break
+  }
+  return result
+}
+
+/**
+ * Runs `run(connection)` with the main provider, then with each fallback while the failure is one a different
+ * provider can fix. The result says which provider answered (`fallbackFrom` is set when it was not the main one).
+ */
+async function runWithFallback(primary, rawPayload, hooks, run) {
+  const chain = [primary, ...fallbackConnections(rawPayload, primary)]
+  let firstError = null
+  for (const [index, connection] of chain.entries()) {
+    try {
+      const result = await run(connection)
+      return index === 0 ? result : { ...result, fallbackFrom: primary.provider }
+    } catch (error) {
+      if (!shouldFallBack(error, hooks) || index === chain.length - 1) throw index === 0 || !firstError ? error : firstError
+      firstError ??= error
+      asHooks(hooks).onStatus?.('retrying')
+    }
+  }
+  throw firstError
+}
+
 /** Errors the user sees are AiErrors with static text; anything else is passed on unchanged. */
+const cliModels = (provider) => [{ key: 'default', displayName: `${aiCli.CLI_PROVIDERS[provider].label} · Abo`, publisher: aiCli.CLI_PROVIDERS[provider].label, quantization: null, params: null, loaded: true, maxContextLength: null, provider }]
+
 async function listAiModels(rawConnection, hooks) {
   const connection = validateConnection(rawConnection)
+  if (aiCli.isCliProvider(connection.provider)) return cliModels(connection.provider)
   return providers.listModels(connection, { signal: asHooks(hooks).signal })
 }
 
@@ -144,6 +197,13 @@ async function testAi(rawConnection, hooks) {
   let connection
   try { connection = validateConnection(rawConnection) } catch (error) {
     return { ok: false, state: 'error', code: 'badUrl', message: error.message, modelCount: 0, loadedCount: 0, models: [] }
+  }
+  if (aiCli.isCliProvider(connection.provider)) {
+    const status = await aiCli.cliStatus(connection.provider)
+    const code = !status.installed ? 'cliMissing' : status.loggedIn === false ? 'cliLoggedOut' : ''
+    if (code) return { ok: false, state: 'error', code, message: new AiError(code, connection.provider).message, modelCount: 0, loadedCount: 0, models: [] }
+    const models = cliModels(connection.provider)
+    return { ok: true, state: 'ready', message: '', modelCount: 1, loadedCount: 1, models }
   }
   return providers.testConnection(connection, { signal: asHooks(hooks).signal })
 }
@@ -157,13 +217,15 @@ async function chatAi(rawPayload, hooks) {
   if (!messages.length) throw new Error('Die AI-Anfrage ist ungültig.')
   const maxTokens = Number.isFinite(rawPayload.maxTokens) ? Math.min(32_000, Math.max(16, Math.floor(rawPayload.maxTokens))) : 1024
   const temperature = Number.isFinite(rawPayload.temperature) ? Math.min(2, Math.max(0, rawPayload.temperature)) : 0.2
-  const result = await providers.chat(connection, { messages, maxTokens, temperature }, asHooks(hooks))
-  return { text: result.text, provider: connection.provider, model: connection.model, stats: result.stats, truncated: result.truncated }
+  return runWithFallback(connection, rawPayload, hooks, async (active) => {
+    const result = await chat(active, { messages, maxTokens, temperature }, hooks)
+    return { text: result.text, provider: active.provider, model: active.model, stats: result.stats, truncated: result.truncated }
+  })
 }
 
 /** Shortens the text of the last user turn so prompt and answer fit the model's context (local models and any model that reports it). */
 async function fitMessagesToContext(connection, messages, maxTokens, hooks) {
-  const contextTokens = await providers.contextTokensFor(connection, { signal: asHooks(hooks).signal }).catch(() => null)
+  const contextTokens = await contextTokensFor(connection, { signal: asHooks(hooks).signal }).catch(() => null)
   const budget = inputBudgetTokens(contextTokens, maxTokens)
   if (budget === null) return { messages, contextTokens, truncated: false }
   const other = messages.slice(0, -1).reduce((sum, message) => sum + estimateTokens(message.content), 0)
@@ -174,13 +236,16 @@ async function fitMessagesToContext(connection, messages, maxTokens, hooks) {
 
 async function transformWithAi(rawPayload, hooks) {
   const request = validateTransformPayload(rawPayload)
-  const { connection } = request
+  return runWithFallback(request.connection, rawPayload, hooks, (connection) => transformOnce(request, connection, hooks))
+}
+
+async function transformOnce(request, connection, hooks) {
   const marking = isPdfImportantAction(request.actions)
   let prompt = marking ? request.markdown : buildPrompt(request)
   const systemPrompt = marking ? PDF_IMPORTANT_SYSTEM : SYSTEM_PROMPT
   let maxTokens = marking ? 4_000 : Math.min(16_000, Math.max(2_048, Math.ceil(request.markdown.length / 2)))
   const temperature = marking || request.actions.includes('facts') ? 0.05 : 0.15
-  const contextTokens = await providers.contextTokensFor(connection, { signal: asHooks(hooks).signal }).catch(() => null)
+  const contextTokens = await contextTokensFor(connection, { signal: asHooks(hooks).signal }).catch(() => null)
   if (contextTokens !== null) {
     const promptTokens = estimateTokens(systemPrompt) + estimateTokens(prompt)
     if (marking) {
@@ -192,11 +257,11 @@ async function transformWithAi(rawPayload, hooks) {
     }
     maxTokens = clampOutputTokens(maxTokens, contextTokens, estimateTokens(systemPrompt) + estimateTokens(prompt))
   }
-  const result = await providers.chat(connection, { messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }], maxTokens, temperature }, asHooks(hooks))
+  const result = await chat(connection, { messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: prompt }], maxTokens, temperature }, hooks)
   // A document cut off at the token limit would replace the note with a fragment.
   if (result.truncated) throw new AiError('truncated', connection.provider)
   const stats = Object.fromEntries(Object.entries(result.stats).filter(([, value]) => Number.isFinite(value) && value >= 0))
-  return { markdown: unwrapMarkdown(result.text), model: connection.model, provider: connection.provider, stats }
+  return { markdown: unwrapMarkdown(result.text), model: connection.model, provider: connection.provider, stats, ...(connection.provider !== request.connection.provider ? { fallbackFrom: request.connection.provider } : {}) }
 }
 
 /**
@@ -205,16 +270,18 @@ async function transformWithAi(rawPayload, hooks) {
  */
 async function askAi(rawPayload, hooks) {
   if (!isObject(rawPayload)) throw new Error('Die AI-Frage ist ungültig.')
-  const connection = validateConnection(rawPayload.connection, { requireModel: true })
+  const primary = validateConnection(rawPayload.connection, { requireModel: true })
+  return runWithFallback(primary, rawPayload, hooks, async (connection) => {
   const request = validateAskRequest(rawPayload, { contextChars: askContextBudget(connection.provider) })
   const fitted = await fitMessagesToContext(connection, [{ role: 'user', content: buildAskPrompt(request), ...(request.image ? { images: [request.image.dataUrl] } : {}) }], ASK_MAX_OUTPUT_TOKENS + 256, hooks)
   const messages = [{ role: 'system', content: ASK_SYSTEM_PROMPT }, ...fitted.messages]
   const maxTokens = fitted.contextTokens ? clampOutputTokens(ASK_MAX_OUTPUT_TOKENS, fitted.contextTokens, messages.reduce((sum, message) => sum + estimateTokens(message.content), 0)) : ASK_MAX_OUTPUT_TOKENS
-  const result = await providers.chat(connection, { messages, maxTokens, temperature: 0.2 }, asHooks(hooks))
-  return { answer: cleanAskAnswer(result.text), model: connection.model, provider: connection.provider }
+  const result = await chat(connection, { messages, maxTokens, temperature: 0.2 }, hooks)
+  return { answer: cleanAskAnswer(result.text), model: connection.model, provider: connection.provider, ...(connection.provider !== primary.provider ? { fallbackFrom: primary.provider } : {}) }
+  })
 }
 
 module.exports = {
-  PDF_IMPORTANT_SYSTEM, askAi, chatAi, testAi, cancelAiRequest, createRequestHooks, PROVIDERS, LOCAL_PROVIDERS, CAPABILITIES: providers.CAPABILITIES,
-  buildPrompt, isPdfImportantAction, listAiModels, normalizeLocalUrl, transformWithAi, validateConnection,
+  PDF_IMPORTANT_SYSTEM, askAi, chatAi, testAi, cancelAiRequest, createRequestHooks, PROVIDERS, LOCAL_PROVIDERS, CAPABILITIES,
+  buildPrompt, isPdfImportantAction, listAiModels, runWithFallback, shouldFallBack, FALLBACK_CODES, normalizeLocalUrl, transformWithAi, validateConnection,
 }

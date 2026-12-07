@@ -15,8 +15,10 @@ export type AiRunRequest = {
   imageDataUrl?: string
   maxTokens: number
   temperature: number
+  /** Other connected providers: the main process tries them when the first one fails for network, login, rate-limit or 5xx reasons. */
+  fallbacks?: AiConnection[]
 }
-export type AiRunResult = { text: string; model: string; provider: string; truncated: boolean; stats: { inputTokens?: number; outputTokens?: number } }
+export type AiRunResult = { text: string; model: string; provider: string; fallbackFrom?: string; truncated: boolean; stats: { inputTokens?: number; outputTokens?: number } }
 export type AiRunHandle = { cancel: () => void; done: Promise<AiRunResult> }
 /** `loading`: the model is being loaded; `retrying`: waiting after a rate limit; `generating`: text is arriving. */
 export type AiRunStatus = 'loading' | 'retrying' | 'generating'
@@ -46,10 +48,11 @@ export const startAiRun = (request: AiRunRequest, onText: (text: string) => void
     messages: [{ role: 'system', content: request.system }, { role: 'user', content: request.prompt, ...(request.imageDataUrl ? { images: [request.imageDataUrl] } : {}) }],
     maxTokens: request.maxTokens,
     temperature: request.temperature,
+    ...(request.fallbacks?.length ? { fallbacks: request.fallbacks } : {}),
     requestId,
   }).then((result) => {
     if (cancelled) throw aborted()
-    return { text: result.text, model: result.model, provider: result.provider, truncated: result.truncated, stats: result.stats }
+    return { text: result.text, model: result.model, provider: result.provider, ...(result.fallbackFrom ? { fallbackFrom: result.fallbackFrom } : {}), truncated: result.truncated, stats: result.stats }
   }, (error: unknown) => {
     if (cancelled) throw aborted()
     throw new Error(readableError(error))
