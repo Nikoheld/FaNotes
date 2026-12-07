@@ -527,7 +527,8 @@ const DEFAULT_SETTINGS = Object.freeze({
   glassEffects: false,
   reduceMotion: false,
   viewZoomSpeed: 5,
-  viewZoomMax: 325,
+  viewZoomMax: 800,
+  viewZoomMaxMigrated: true,
   addonSource: 'Nikoheld/FaNotes-Addons#main',
   addonsAutoUpdate: true,
   syncAutomatic: true,
@@ -1762,7 +1763,12 @@ function readConfig() {
           const settingsCandidate = Number(parsed.version) >= 2
             ? decodedSettings
             : { ...decodedSettings, recognitionMode: 'auto', lastRecognitionMode: previousMode }
-          const sanitized = sanitizeSettings(settingsCandidate)
+          let sanitized = sanitizeSettings(settingsCandidate)
+          // The zoom limit default went from 325 % to 800 %: a profile still on the old default moves once.
+          // Anyone who picked another limit keeps it; the flag makes sure the move happens only once.
+          if (decodedSettings?.viewZoomMaxMigrated !== true) {
+            sanitized = { ...sanitized, viewZoomMax: sanitized.viewZoomMax === 325 ? 800 : sanitized.viewZoomMax, viewZoomMaxMigrated: true }
+          }
           currentSettings = migrateBetaToStable(
             diagnostics.migrateDiagnosticsSettings(applyExperimentalHandwritingGate(sanitized)),
             app.getVersion(),
@@ -1788,7 +1794,8 @@ function readConfig() {
           }
           // Migrations are written back only now: persistConfig() snapshots the vault path, the onboarding state and
           // the exclusion lists synchronously, so an earlier call wrote `"vaultPath": null` for the whole session (QA D-1).
-          const migrated = currentSettings.experimentalHandwritingToTextSeenVersion !== sanitized.experimentalHandwritingToTextSeenVersion
+          const migrated = decodedSettings?.viewZoomMaxMigrated !== true
+            || currentSettings.experimentalHandwritingToTextSeenVersion !== sanitized.experimentalHandwritingToTextSeenVersion
             || currentSettings.diagnosticsSettingsVersion !== sanitized.diagnosticsSettingsVersion
             || currentSettings.channelAutoStableDoneAt !== sanitized.channelAutoStableDoneAt
           if (secretSettings().takeNeedsRewrite() || migrated) {

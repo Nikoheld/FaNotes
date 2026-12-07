@@ -284,7 +284,7 @@ const runOnce = () => {
   assert.match(pdfDoc, /paintBoxForPage\(cssWidth, cssHeight, \{/)
   assert.match(inkHit, /paperHeight < 1_600 && zoom <= 1\.4/)
   assert.match(paperGrow, /INK_MAX_VIEW_QUALITY_ZOOM = 6/)
-  assert.match(pdfDoc, /MAX_PDF_VIEW_QUALITY_ZOOM = 6/)
+  assert.match(pdfDoc, /MAX_PDF_VIEW_QUALITY_ZOOM = 16/)
   assert.doesNotMatch(paperGrow, /INK_MAX_VIEW_QUALITY_ZOOM = 3/)
   assert.doesNotMatch(pdfDoc, /MAX_PDF_VIEW_QUALITY_ZOOM = 3/)
   assert.match(paperGrow, /Math\.max\(baseBoost, zoomBoost\)/)

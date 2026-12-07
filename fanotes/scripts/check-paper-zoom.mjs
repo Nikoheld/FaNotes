@@ -210,7 +210,7 @@ const math = () => {
   assert.ok(around.zoom > 1)
 
   assert.equal(clampViewZoomMaxPercent(49), 50)
-  assert.equal(clampViewZoomMaxPercent(601), 600)
+  assert.equal(clampViewZoomMaxPercent(1601), 1600)
   assert.equal(clampViewZoomMaxPercent(327.4), 327)
   writeSharedZoomMaxPercent(50)
   assert.equal(clampViewZoom(3.25), 0.5)

@@ -46,6 +46,7 @@ on:
       - 'fanotes/electron/os-search*.cjs'
       - 'fanotes/scripts/check-pdf-find.mjs'
       - 'fanotes/scripts/check-large-pdf-perf.mjs'
+      - 'fanotes/scripts/check-pdf-render-perf.mjs'
       - 'fanotes/scripts/check-settings-nav-desktop.mjs'
       - 'fanotes/scripts/check-night-visual-desktop.mjs'
       - 'fanotes/scripts/check-theme-consistency.mjs'
@@ -157,6 +158,10 @@ jobs:
         run: npm run check:worksheet-followups || { echo "::warning::worksheet follow-ups check failed once; retrying"; npm run check:worksheet-followups; }
       - name: Large PDF notes (opens above 96 MB, readable message above 512 MB)
         run: npm run check:large-pdf-desktop || { echo "::warning::large pdf check failed once; retrying"; npm run check:large-pdf-desktop; }
+      - name: PDF render speed and sharpness (first page, long tasks while scrolling and zooming, sharp at 800 %) and zoom limit migration
+        run: |
+          npm run check:pdf-render-perf || { echo "::warning::pdf render perf failed once; retrying"; npm run check:pdf-render-perf; }
+          npm run check:zoom-max-migration
       - name: Text in deine Handschrift (dialog, empty state, insert, undo)
         run: npm run check:tth-flow || { echo "::warning::tth flow check failed once; retrying"; npm run check:tth-flow; }
       - name: AI actions (floating menu, streamed diff, per-change accept/reject, one undo step, flashcards)

@@ -987,7 +987,7 @@ export default function App({ startupBootstrap }: AppProps) {
   // move the other. The main pane stays on the shared store the ink board uses.
   const splitPaperViewStore = useMemo<PaperViewStore>(() => createPaperViewStore(), [])
   useEffect(() => {
-    writeSharedZoomMaxPercent(settings.viewZoomMax ?? 325)
+    writeSharedZoomMaxPercent(settings.viewZoomMax ?? 800)
     for (const store of [sharedPaperViewStore, splitPaperViewStore]) {
       const view = store.read()
       const zoom = clampViewZoom(view.zoom)
@@ -5624,7 +5624,7 @@ export default function App({ startupBootstrap }: AppProps) {
     settingsRevisionRef.current = revision
     settingsRef.current = next
     writeSharedZoomSpeed(next.viewZoomSpeed)
-    writeSharedZoomMaxPercent(next.viewZoomMax ?? 325)
+    writeSharedZoomMaxPercent(next.viewZoomMax ?? 800)
     setSettings(next)
     if (previous.experimentalRemoteSupport && !next.experimentalRemoteSupport) stopRemoteSupport()
     if (settingsTimer.current) window.clearTimeout(settingsTimer.current)

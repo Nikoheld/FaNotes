@@ -116,6 +116,8 @@
     "check:ink-grow-electron": "node scripts/check-ink-grow-electron.mjs",
     "check:ink-double-raster": "node scripts/check-ink-double-raster.mjs",
     "check:worksheet-followups": "node scripts/check-worksheet-followups.mjs",
+    "check:pdf-render-perf": "node scripts/check-pdf-render-perf.mjs",
+    "check:zoom-max-migration": "node scripts/check-zoom-max-migration.mjs",
     "check:large-pdf-desktop": "node scripts/check-large-pdf-desktop.mjs",
     "check:large-pdf-perf": "node scripts/check-large-pdf-perf.mjs",
     "check:tth-flow": "node scripts/check-tth-flow.mjs",
