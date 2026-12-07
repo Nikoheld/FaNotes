@@ -138,11 +138,12 @@ try {
       onFormat: () => undefined,
       onInsertLatex: () => undefined,
     }))
-    for (const label of ['Bruch', 'Quadratwurzel', 'Hochgestellt', 'Tiefgestellt', 'Plus', 'Minus', 'Gleich', 'Pi', 'Alpha', 'Mathematikblock']) {
+    for (const label of ['Bruch', 'Quadratwurzel', 'Potenz aᵇ', 'Index aᵢ', 'Plus', 'Minus', 'Gleich', 'Pi', 'Alpha', 'Mathematikblock']) {
       assert.ok(toolbar.includes(`aria-label="${label}"`), label)
     }
     assert.ok(toolbar.includes('Einfaches LaTeX'))
     assert.ok(toolbar.includes('simple-latex-tools'))
+    assert.ok(!toolbar.includes('aria-label="Hochgestellt"') && !toolbar.includes('aria-label="Tiefgestellt"'), 'no second x²/x₂ in the formula section')
 
     const exportsHtml = renderToStaticMarkup(createElement(exportModule.EditorExportControls, {
       onExport: () => undefined,

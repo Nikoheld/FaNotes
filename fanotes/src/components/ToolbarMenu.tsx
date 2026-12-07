@@ -63,6 +63,8 @@ export function ToolbarMenu({ label, icon, children, disabled = false, defaultOp
     const close = (event: PointerEvent) => {
       const target = event.target as Node
       if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return
+      // The table size flyout is portaled out of the panel.
+      if (target instanceof Element && target.closest('.ftb-grid')) return
       setOpen(false)
     }
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false) }
