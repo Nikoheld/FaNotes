@@ -2660,7 +2660,7 @@ html.is-text-field-gesture, html.is-text-field-gesture * { -webkit-user-select: 
 .ftb-table-label { margin-right: auto; }
 .ftb-popover .ftb-table-row input.ftb-table-size { width: 44px; min-width: 0; height: 24px; padding: 0 4px; text-align: center; -moz-appearance: textfield; appearance: textfield; }
 .ftb-table-size::-webkit-inner-spin-button, .ftb-table-size::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-.ftb-table-row.is-invalid input.ftb-table-size[aria-invalid="true"] { border-color: #d64545; outline: 1px solid #d64545; }
+.ftb-table-row.is-invalid input.ftb-table-size[aria-invalid="true"] { border-color: var(--danger); outline: 1px solid var(--danger); }
 .ftb-popover .ftb-table-insert { display: grid; place-items: center; flex: none; width: 24px; height: 24px; padding: 0; border: 1px solid var(--border-strong); border-radius: 6px; color: var(--text); background: var(--panel); cursor: pointer; }
 .ftb-popover .ftb-table-insert:hover:not(:disabled) { background: var(--panel-hover); }
 .ftb-popover .ftb-table-insert:disabled { opacity: .48; cursor: default; }
