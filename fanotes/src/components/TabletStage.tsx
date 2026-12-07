@@ -359,11 +359,12 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
   const flatView = useMemo(() => {
     if (!flat) return null
     const { w, h } = model.body
-    const penX = w / 2 + 34
-    const contentW = penX + 12 + w / 2
-    const contentH = Math.max(h, pen.length * 0.75)
+    // The pen lies under the tablet, so the callout columns on both sides never cover it.
+    const penLen = pen.length * 1.1
+    const penY = h / 2 + 34
+    const contentW = Math.max(w, penLen)
     const extra = contentW * 0.5
-    return { box: { x: -w / 2 - extra, y: -contentH / 2 - contentH * 0.12, w: contentW + extra * 2, h: contentH * 1.24 }, penX }
+    return { box: { x: -contentW / 2 - extra, y: -h / 2 - 20, w: contentW + extra * 2, h: h + 90 }, penY, penLen }
   }, [flat, model, pen])
 
   useEffect(() => {
@@ -382,9 +383,9 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
         anchors[ring.down] = { x: ox + (ring.x - (ring.kind === 'ring' ? 0 : ring.r * 0.55)) * scale, y: oy + (ring.y + (ring.kind === 'ring' ? ring.r * 0.78 : 0)) * scale }
         if (ring.button) anchors[ring.button] = { x: ox + ring.x * scale, y: oy + ring.y * scale }
       }
-      const penTop = -pen.length * 0.375
-      pen.buttons.forEach((button) => { anchors[button.control] = { x: ox + (flatView.penX + 4) * scale, y: oy + (penTop + button.at * pen.length * 0.75) * scale } })
-      if (pen.eraserEnd) anchors['pen-eraser'] = { x: ox + flatView.penX * scale, y: oy + (penTop + pen.length * 0.75 - 5) * scale }
+      const penLeft = -flatView.penLen / 2
+      pen.buttons.forEach((button) => { anchors[button.control] = { x: ox + (penLeft + button.at * flatView.penLen) * scale, y: oy + flatView.penY * scale } })
+      if (pen.eraserEnd) anchors['pen-eraser'] = { x: ox + (penLeft + flatView.penLen - 7) * scale, y: oy + flatView.penY * scale }
       flatAnchorsRef.current = anchors
       layoutChips()
     }
@@ -396,8 +397,7 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
 
   const flatParts = flatView && (() => {
     const { w, h } = model.body
-    const penLen = pen.length * 0.75
-    const penTop = -penLen / 2
+    const penLen = flatView.penLen
     return (
       <svg className="pen-flat" viewBox={`${flatView.box.x} ${flatView.box.y} ${flatView.box.w} ${flatView.box.h}`} preserveAspectRatio="xMidYMid meet" role="img" aria-label={`${model.brand} ${model.name}`}>
         <rect x={-w / 2} y={-h / 2} width={w} height={h} rx={model.body.radius + 4} className="pen-flat-body" style={{ fill: model.color }} />
@@ -425,12 +425,12 @@ export function TabletStage({ model, pen, labels, selected, hovered, onSelect, o
             {ring.button && <circle className={`pen-flat-key ${selected === ring.button ? 'is-selected' : ''}`} data-control={ring.button} cx={ring.x} cy={ring.y} r={ring.r * 0.38} onClick={() => onSelect(ring.button!)} />}
           </g>
         ))}
-        <g transform={`translate(${flatView.penX} ${penTop})`}>
-          <rect x={-6.5} y={0} width={13} height={penLen} rx={6.5} className="pen-flat-pen" style={{ fill: pen.color }} />
+        <g transform={`translate(${-penLen / 2} ${flatView.penY})`}>
+          <rect x={0} y={-6.5} width={penLen} height={13} rx={6.5} className="pen-flat-pen" style={{ fill: pen.color }} />
           {pen.buttons.map((button) => (
-            <rect key={button.control} data-control={button.control} className={`pen-flat-key ${selected === button.control ? 'is-selected' : ''} ${hovered === button.control ? 'is-hover' : ''}`} x={-3.2} y={button.at * penLen - 7} width={6.4} height={14} rx={3} onClick={() => onSelect(button.control)} onPointerEnter={() => onHover(button.control)} onPointerLeave={() => onHover(null)} />
+            <rect key={button.control} data-control={button.control} className={`pen-flat-key ${selected === button.control ? 'is-selected' : ''} ${hovered === button.control ? 'is-hover' : ''}`} x={button.at * penLen - 7} y={-3.2} width={14} height={6.4} rx={3} onClick={() => onSelect(button.control)} onPointerEnter={() => onHover(button.control)} onPointerLeave={() => onHover(null)} />
           ))}
-          {pen.eraserEnd && <rect data-control="pen-eraser" className={`pen-flat-key ${selected === 'pen-eraser' ? 'is-selected' : ''} ${hovered === 'pen-eraser' ? 'is-hover' : ''}`} x={-6.5} y={penLen - 16} width={13} height={16} rx={5} onClick={() => onSelect('pen-eraser')} onPointerEnter={() => onHover('pen-eraser')} onPointerLeave={() => onHover(null)} />}
+          {pen.eraserEnd && <rect data-control="pen-eraser" className={`pen-flat-key ${selected === 'pen-eraser' ? 'is-selected' : ''} ${hovered === 'pen-eraser' ? 'is-hover' : ''}`} x={penLen - 16} y={-6.5} width={16} height={13} rx={5} onClick={() => onSelect('pen-eraser')} onPointerEnter={() => onHover('pen-eraser')} onPointerLeave={() => onHover(null)} />}
         </g>
       </svg>
     )
