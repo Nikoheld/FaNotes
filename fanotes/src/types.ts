@@ -138,6 +138,8 @@ export type AppSettings = {
   viewZoomSpeed: number
   /** Oberes Zoom-Limit in Prozent (50–600). Standard 325. */
   viewZoomMax: number
+  /** True once a profile on the old 325 % default has moved to the 800 % default. */
+  viewZoomMaxMigrated?: boolean
   addonSource: string
   addonsAutoUpdate: boolean
   /** Sync runs on its own once a device is signed in; off keeps the account but only syncs on demand. */

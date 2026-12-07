@@ -27,8 +27,8 @@ export const PDF_FULL_PAGE_PIXEL_BUDGET = 8_000_000
  * hundreds of megabytes of pixels and made zooming and scrolling stall.
  */
 export const PDF_FULL_DETAIL_PIXEL_BUDGET = 16_000_000
-/** Match sheet zoom through 600% so 500% is not a 3× bitmap stretched by CSS. */
-export const MAX_PDF_VIEW_QUALITY_ZOOM = 6
+/** Match sheet zoom through 1600% so 500% is not a 3× bitmap stretched by CSS. */
+export const MAX_PDF_VIEW_QUALITY_ZOOM = 16
 
 export type PdfPaintOptions = {
   dpr?: number

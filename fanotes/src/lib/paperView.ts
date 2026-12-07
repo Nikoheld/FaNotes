@@ -8,10 +8,12 @@ import {
 } from './noteTextStay'
 
 export const VIEW_ZOOM_MIN = 0.45
-export const VIEW_ZOOM_MAX = 3.25
+export const VIEW_ZOOM_MAX = 8
 export const VIEW_ZOOM_MAX_PERCENT_MIN = 50
-export const VIEW_ZOOM_MAX_PERCENT_MAX = 600
-export const VIEW_ZOOM_MAX_PERCENT_DEFAULT = 325
+export const VIEW_ZOOM_MAX_PERCENT_MAX = 1600
+export const VIEW_ZOOM_MAX_PERCENT_DEFAULT = 800
+/** The default before 2026.12: profiles still on it move to the new default once. */
+export const VIEW_ZOOM_MAX_PERCENT_LEGACY_DEFAULT = 325
 export const VIEW_ZOOM_STEP = 0.12
 export const VIEW_ZOOM_SPEED_MIN = 1
 export const VIEW_ZOOM_SPEED_MAX = 10
