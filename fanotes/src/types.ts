@@ -1118,6 +1118,8 @@ export type FaNotesApi = {
   uiZoom?: (action: 'in' | 'out' | 'reset') => Promise<number>
   onSheetZoom?: (callback: (direction: 'in' | 'out') => void) => () => void
   captureWindow?: () => Promise<string>
+  /** Desktop only: a lossless PNG of one rectangle of the window (CSS px), for the tab snapshots. */
+  captureRect?: (rect: { x: number; y: number; width: number; height: number }) => Promise<{ png: Uint8Array; width: number; height: number } | null>
   /** Desktop (Linux) only: the "Desktop (Hyprland)" palette. `onChange` fires when the source files change. */
   desktopTheme?: {
     get: () => Promise<DesktopThemeState>

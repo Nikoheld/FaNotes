@@ -492,6 +492,7 @@ const IPC = Object.freeze({
   requestClose: 'fanotes:request-close',
   editCommand: 'fanotes:edit-command',
   captureWindow: 'fanotes:capture-window',
+  captureRect: 'fanotes:capture-rect',
   desktopThemeGet: 'fanotes:desktop-theme-get',
   desktopThemeChanged: 'fanotes:desktop-theme-changed',
   setFullscreen: 'fanotes:window-fullscreen',
@@ -8507,6 +8508,16 @@ function registerIpcHandlers() {
     return state ?? { available: false, source: null, dark: true, vars: null, windowBackground: null, preview: null }
   })
   handle(IPC.captureWindow, async (event) => encodeWindowCapture(await event.sender.capturePage()))
+  // A lossless picture of one rectangle of the window (CSS px): the note view the tab snapshots keep (renderer lib/tabSnapshot).
+  handle(IPC.captureRect, async (event, rect) => {
+    const box = rect && typeof rect === 'object' ? rect : {}
+    const [x, y, width, height] = [box.x, box.y, box.width, box.height].map((value) => Math.round(Number(value)))
+    if (![x, y, width, height].every(Number.isFinite) || x < 0 || y < 0 || width < 16 || height < 16 || width > 8192 || height > 8192) return null
+    const image = await event.sender.capturePage({ x, y, width, height })
+    const size = image.getSize()
+    if (!size.width || !size.height) return null
+    return { png: image.toPNG(), width: size.width, height: size.height }
+  })
   handle(IPC.fanotePreviewResult, async (_event, requestId, bytes) => {
     const waiter = fanotePreviewWaiters.get(requestId)
     if (!waiter) return false

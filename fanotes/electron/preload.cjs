@@ -190,6 +190,7 @@ const CHANNELS = Object.freeze({
   uiZoom: 'fanotes:ui-zoom',
   sheetZoom: 'fanotes:sheet-zoom',
   captureWindow: 'fanotes:capture-window',
+  captureRect: 'fanotes:capture-rect',
   desktopThemeGet: 'fanotes:desktop-theme-get',
   desktopThemeChanged: 'fanotes:desktop-theme-changed',
   setFullscreen: 'fanotes:window-fullscreen',
@@ -432,6 +433,7 @@ const api = Object.freeze({
     return () => ipcRenderer.removeListener(CHANNELS.sheetZoom, listener)
   },
   captureWindow: () => invoke(CHANNELS.captureWindow),
+  captureRect: (rect) => invoke(CHANNELS.captureRect, rect),
   desktopTheme: process.platform === 'linux' ? {
     get: () => invoke(CHANNELS.desktopThemeGet),
     onChange: (callback) => {
