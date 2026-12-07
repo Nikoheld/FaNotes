@@ -30,6 +30,14 @@ class ToolMemoryTest {
     }
 
     @Test
+    fun hairlinePenWidthIsKept() {
+        val style = sanitizeModeStyle(StrokeStyle(color = "#202333", baseWidth = 0.3), INK_MODE_WRITING)
+        assertEquals(0.3, style.baseWidth)
+        assertEquals(WRITING_WIDTH_MIN, sanitizeModeStyle(StrokeStyle(color = "#202333", baseWidth = 0.01), INK_MODE_WRITING).baseWidth)
+        assertEquals(0.3, sanitizeModeStyle(StrokeStyle(color = "#202333", baseWidth = 0.3, purpose = "art"), INK_MODE_DRAWING).baseWidth)
+    }
+
+    @Test
     fun writingPenIsSolidHandwriting() {
         val style = sanitizeModeStyle(StrokeStyle(color = "#ABC", baseWidth = 40.0, colorEffect = "gold", opacity = 0.4, purpose = "art"), INK_MODE_WRITING)
         assertEquals("#aabbcc", style.color)

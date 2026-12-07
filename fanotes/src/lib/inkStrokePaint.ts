@@ -5,7 +5,7 @@ import { commitInkPointerSequence, type InkPointerLike } from './inkSampleMap'
 import { markdownInkPageBox } from './noteCanvas'
 import { decideNoteTextGesture } from './noteTextStay'
 
-/** A 3.5px pen must occupy at least this many backing-store pixels. */
+/** A 3.5px pen must occupy at least this many backing-store pixels. A pen thinner than that keeps its own width. */
 export const INK_MIN_BITMAP_PX = 1
 
 export type InkPaintPoint = {
@@ -93,7 +93,12 @@ export const createMarkerCoverage = (width: number, height: number): MarkerCover
 export const shiftMarkerCoverage = (coverage: MarkerCoverage, dy: number) => {
   const shift = Math.trunc(dy)
   if (!shift) return
-  const { width, height, mask } = coverage
+  shiftRows(coverage.mask, coverage.width, coverage.height, shift)
+  const store = tintStores.get(coverage.mask)
+  if (store) shiftRows(store.tint, coverage.width, coverage.height, shift)
+}
+
+const shiftRows = (mask: Uint8Array, width: number, height: number, shift: number) => {
   if (shift > 0) {
     const rows = height - shift
     if (rows <= 0) {
@@ -115,6 +120,41 @@ export const shiftMarkerCoverage = (coverage: MarkerCoverage, dy: number) => {
   }
 }
 
+/**
+ * Colour of the Textmarker ink on each covered pixel (an index into `colors`, 0 = none or not a
+ * plain colour). Same-colour Textmarker strokes merge into one surface; different colours
+ * still multiply. Kept beside the mask, read only where the mask says a pixel is covered.
+ */
+type TintStore = { tint: Uint8Array; colors: string[] }
+const tintStores = new WeakMap<Uint8Array, TintStore>()
+
+const tintIndexFor = (coverage: MarkerCoverage, color: string, create: boolean) => {
+  let store = tintStores.get(coverage.mask)
+  if (!store) {
+    if (!create) return 0
+    store = { tint: new Uint8Array(coverage.mask.length), colors: [] }
+    tintStores.set(coverage.mask, store)
+  }
+  const key = color.toLowerCase()
+  const found = store.colors.indexOf(key)
+  if (found >= 0) return found + 1
+  if (!create || store.colors.length >= 255) return 0
+  store.colors.push(key)
+  return store.colors.length
+}
+
+/** Tint index of a stroke for the coverage; 0 when it has no plain colour to merge by. */
+const strokeTint = (coverage: MarkerCoverage, stroke: Pick<InkPaintStroke, 'brush' | 'purpose' | 'color' | 'colorEffect'>, create: boolean) => {
+  if (inkBrushOf(stroke) !== 'highlighter') return 0
+  if (stroke.colorEffect && stroke.colorEffect !== 'solid') return 0
+  if (typeof stroke.color !== 'string') return 0
+  return tintIndexFor(coverage, stroke.color, create)
+}
+
+/** Mask-aligned tint bytes for a coverage, or null when no Textmarker was ever stamped. */
+export const markerTintBytes = (coverage: MarkerCoverage) => tintStores.get(coverage.mask)?.tint ?? null
+export const markerTintFor = (coverage: MarkerCoverage, stroke: Pick<InkPaintStroke, 'brush' | 'purpose' | 'color' | 'colorEffect'>) => strokeTint(coverage, stroke, false)
+
 type MarkerGuard = {
   mask: Uint8Array
   width: number
@@ -122,6 +162,9 @@ type MarkerGuard = {
   originX: number
   originY: number
   keep: boolean
+  /** Tint index of this Textmarker stroke (0: none). Covered pixels of the same tint are cut out too. */
+  tint: number
+  tintBytes: Uint8Array | null
   stamp: boolean
   touched: boolean
   x0: number
@@ -135,6 +178,7 @@ const beginMarkerGuard = (
   origin: { x: number; y: number } | undefined,
   keep: boolean,
   stamp: boolean,
+  tint: number,
 ): MarkerGuard => ({
   mask: coverage.mask,
   width: coverage.width,
@@ -142,6 +186,8 @@ const beginMarkerGuard = (
   originX: Math.round(origin?.x ?? 0),
   originY: Math.round(origin?.y ?? 0),
   keep,
+  tint,
+  tintBytes: tintStores.get(coverage.mask)?.tint ?? null,
   stamp,
   touched: false,
   x0: coverage.width,
@@ -150,12 +196,32 @@ const beginMarkerGuard = (
   y1: -1,
 })
 
+/**
+ * Mask byte: 0 empty, 1 solid ink, 2 painted by the stroke in progress, 3..255 a partly
+ * covered rim pixel (its alpha). The rim keeps a following keep-colour stroke from leaving
+ * a light seam: that stroke is cut out in proportion instead of all or nothing.
+ */
+export const markerCoverageFraction = (byte: number) => (byte === 1 ? 1 : byte >= 3 ? byte / 255 : 0)
+
+/**
+ * Share of a keep-colour stroke to cut out where earlier ink covers `byte`. Solid ink cuts
+ * all of it. A rim pixel cuts just enough that the two layers add up to the stroke's own
+ * alpha: an opaque pass (marker) needs none, a see-through one (Textmarker) a part.
+ */
+export const markerKnockoutFraction = (byte: number, passAlpha: number) => {
+  const covered = markerCoverageFraction(byte)
+  if (covered >= 1) return 1
+  if (covered <= 0) return 0
+  const under = passAlpha * covered
+  return Math.min(1, Math.max(0, 1 - (1 - covered) / Math.max(1e-6, 1 - under)))
+}
+
 const markerPixelBlocked = (guard: MarkerGuard, x: number, y: number) => {
   if (!guard.keep) return false
   const mx = Math.round(x) + guard.originX
   const my = Math.round(y) + guard.originY
   if (mx < 0 || my < 0 || mx >= guard.width || my >= guard.height) return false
-  return guard.mask[my * guard.width + mx] === 1
+  return markerCoverageFraction(guard.mask[my * guard.width + mx]) >= MARKER_CLAIM_ALPHA / 255
 }
 
 const claimMarkerPixel = (guard: MarkerGuard, x: number, y: number) => {
@@ -164,8 +230,9 @@ const claimMarkerPixel = (guard: MarkerGuard, x: number, y: number) => {
   const my = Math.round(y) + guard.originY
   if (mx < 0 || my < 0 || mx >= guard.width || my >= guard.height) return
   const index = my * guard.width + mx
-  if (guard.mask[index] !== 0) return
+  if (guard.mask[index] !== 0 && guard.mask[index] < 3) return
   guard.mask[index] = 2
+  if (guard.tintBytes) guard.tintBytes[index] = guard.tint
   guard.touched = true
   if (mx < guard.x0) guard.x0 = mx
   if (my < guard.y0) guard.y0 = my
@@ -196,7 +263,7 @@ const markerBrush = (brush: string) => brush === 'marker' || brush === 'highligh
  * neither allocated, cleared nor shifted on scroll.
  */
 export const inkStrokeNeedsMarkerCoverage = (
-  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths'>,
+  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths' | 'keepColor'>,
 ) => markerBrush(inkBrushOf(stroke)) || inkStrokeIsTranslucent(stroke)
 
 type InkPaintContext = CanvasRenderingContext2D
@@ -270,7 +337,10 @@ export const inkStrokeBitmapWidth = (
   stroke: { baseWidth: number; pressureEnabled?: boolean },
   pressure: number,
   scale: number,
-) => Math.max(INK_MIN_BITMAP_PX, pressureWidth(stroke, pressure) * scale)
+) => {
+  const nib = pressureWidth(stroke, pressure)
+  return Math.max(Math.min(INK_MIN_BITMAP_PX, nib), nib * scale)
+}
 
 /**
  * How far (bitmap px) any paint of this stroke can reach from its points:
@@ -517,6 +587,14 @@ const brushPasses = (brush: string): readonly InkPaintPass[] => {
   }
 }
 
+/**
+ * The passes this renderer paints. `brushPasses` is the table shared with the Rust raster
+ * (checked against it by the width vectors); the Marker is painted fully opaque here: two
+ * same-colour marker strokes that overlap must read as one even surface, and a pass alpha
+ * below 1 doubles up where they meet and shows as a line.
+ */
+const paintPasses = (brush: string): readonly InkPaintPass[] => (brush === 'marker' ? OPAQUE_PASS : brushPasses(brush))
+
 const inkBrushOf = (stroke: Pick<InkPaintStroke, 'purpose' | 'brush'>) => (
   stroke.purpose === 'art' ? stroke.brush ?? 'fineliner' : 'fineliner'
 )
@@ -535,7 +613,7 @@ const inkOpacityOf = (stroke: Pick<InkPaintStroke, 'purpose' | 'opacity'>) => (
  * per pixel instead of stroking the whole mark again.
  */
 export const inkStrokeIsTranslucent = (
-  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths'>,
+  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths' | 'keepColor'>,
 ) => {
   if (stroke.purpose !== 'art') return false
   if (stroke.symbolPaths?.length) return false
@@ -545,16 +623,18 @@ export const inkStrokeIsTranslucent = (
   if (brush === 'spray') return false
   const opacity = inkOpacityOf(stroke)
   if (opacity < .999) return true
-  return brushPasses(brush).some((pass) => pass.alpha < .999)
+  // An opaque marker that keeps the colour beneath is cut out of the coverage on a scratch layer.
+  if (brush === 'marker' && stroke.keepColor === true) return true
+  return paintPasses(brush).some((pass) => pass.alpha < .999)
 }
 
 /** Per-pass alpha of a see-through stroke. Null when the stroke is opaque. */
 export const translucentPassAlphas = (
-  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths'>,
+  stroke: Pick<InkPaintStroke, 'purpose' | 'brush' | 'opacity' | 'symbolPaths' | 'keepColor'>,
 ): readonly number[] | null => {
   if (!inkStrokeIsTranslucent(stroke)) return null
   const opacity = inkOpacityOf(stroke)
-  return brushPasses(inkBrushOf(stroke)).map((pass) => opacity * pass.alpha)
+  return paintPasses(inkBrushOf(stroke)).map((pass) => opacity * pass.alpha)
 }
 
 /**
@@ -568,7 +648,7 @@ export const inkBrushPlan = (
   return {
     brush,
     opacity: inkOpacityOf(stroke),
-    passes: brush === 'calligraphy' || brush === FILL_BRUSH ? OPAQUE_PASS : brushPasses(brush),
+    passes: brush === 'calligraphy' || brush === FILL_BRUSH ? OPAQUE_PASS : paintPasses(brush),
     markerLike: markerBrush(brush),
   }
 }
@@ -620,6 +700,7 @@ const knockOutCoveredMarker = (
   scratch: InkPaintContext,
   box: { x: number; y: number; w: number; h: number },
   guard: MarkerGuard,
+  passAlpha: number,
 ) => {
   const scratchCtx = scratch as CanvasRenderingContext2D
   if (typeof scratchCtx.getImageData !== 'function' || typeof scratchCtx.drawImage !== 'function') return
@@ -649,8 +730,12 @@ const knockOutCoveredMarker = (
     for (let x = 0; x < w; x += 1) {
       const mx = box.x + x + originX
       if (mx < 0 || mx >= width) continue
-      if (mask[my * width + mx] !== 1) continue
-      image.data[(y * w + x) * 4 + 3] = 255
+      const at = my * width + mx
+      // Keep-colour cuts every covered pixel; a Textmarker also cuts where its own colour already lies.
+      if (!guard.keep && !(guard.tint > 0 && guard.tintBytes && guard.tintBytes[at] === guard.tint)) continue
+      const fraction = markerKnockoutFraction(mask[at], passAlpha)
+      if (fraction <= 0) continue
+      image.data[(y * w + x) * 4 + 3] = Math.round(fraction * 255)
       covered += 1
     }
   }
@@ -664,20 +749,39 @@ const knockOutCoveredMarker = (
   scratchCtx.restore()
 }
 
+const MARKER_CLAIM_ALPHA = 245
+
 const stampScratchCoverage = (
   scratch: InkPaintContext,
   box: { x: number; y: number; w: number; h: number },
   guard: MarkerGuard,
+  before?: ImageData | null,
 ) => {
   if (!guard.stamp) return
   const scratchCtx = scratch as CanvasRenderingContext2D
   if (typeof scratchCtx.getImageData !== 'function') return
   const w = Math.max(1, Math.ceil(box.w))
   const h = Math.max(1, Math.ceil(box.h))
-  const image = scratchCtx.getImageData(0, 0, w, h)
+  // The stroke's own coverage, read before the cut-out: a pixel the cut-out thinned is still covered.
+  const image = before ?? scratchCtx.getImageData(0, 0, w, h)
   for (let y = 0; y < h; y += 1) {
     for (let x = 0; x < w; x += 1) {
-      if (image.data[(y * w + x) * 4 + 3] < 8) continue
+      const alpha = image.data[(y * w + x) * 4 + 3]
+      if (alpha < 8) continue
+      // Solid pixels claim. A faint antialiased rim records its alpha instead, so the next
+      // keep-colour stroke is cut out by that share and no light seam stays along the edge.
+      if (alpha < MARKER_CLAIM_ALPHA) {
+        const mx = box.x + x + guard.originX
+        const my = box.y + y + guard.originY
+        if (mx < 0 || my < 0 || mx >= guard.width || my >= guard.height) continue
+        const index = my * guard.width + mx
+        const current = guard.mask[index]
+        if (current === 0) guard.mask[index] = Math.max(3, alpha)
+        else if (current >= 3) guard.mask[index] = Math.max(current, alpha)
+        else continue
+        if (guard.tintBytes) guard.tintBytes[index] = guard.tint
+        continue
+      }
       claimMarkerPixel(guard, box.x + x, box.y + y)
     }
   }
@@ -762,7 +866,7 @@ export const drawInkStroke = (
   const paint = strokePaint(context, stroke, width, height)
   const markerLike = markerBrush(brush)
   const guard = options?.coverage && markerLike
-    ? beginMarkerGuard(options.coverage, options.coverageOrigin, stroke.keepColor === true, options.stamp === true)
+    ? beginMarkerGuard(options.coverage, options.coverageOrigin, stroke.keepColor === true, options.stamp === true, strokeTint(options.coverage, stroke, options.stamp === true))
     : null
   const guardHost = context as InkPaintContext & { setMarkerGuard?: (value: MarkerGuard | null) => void }
   if (guard) guardHost.setMarkerGuard?.(guard)
@@ -1067,7 +1171,7 @@ export const drawInkStroke = (
     noteInkSegments(to - from)
   }
 
-  const passes = brush === 'calligraphy' ? OPAQUE_PASS : brushPasses(brush)
+  const passes = brush === 'calligraphy' ? OPAQUE_PASS : paintPasses(brush)
   const constantWidth = !stroke.pressureEnabled
   const translucent = inkStrokeIsTranslucent(stroke)
   let compositeBox: { x: number; y: number; w: number; h: number; ex: number; ey: number } | null = null
@@ -1107,7 +1211,7 @@ export const drawInkStroke = (
   passes.forEach((pass, passIndex) => {
     if (options?.flatPass != null && passIndex !== options.flatPass) return
     const alpha = options?.flatPass != null ? 1 : opacity * pass.alpha
-    const scratch = options?.flatPass == null && compositeBox && alpha < .999
+    const scratch = options?.flatPass == null && compositeBox && (alpha < .999 || guard?.keep === true || (guard?.tint ?? 0) > 0)
       ? acquireScratch(compositeBox.w, compositeBox.h)
       : null
     if (scratch && compositeBox) {
@@ -1139,13 +1243,16 @@ export const drawInkStroke = (
         paintPassSegments(scratch, pass, passIndex, 1)
       }
       scratch.restore()
-      if (guard?.keep) knockOutCoveredMarker(scratch, box, guard)
+      const stampImage = guard?.stamp && guard.tint > 0 && !guardHost.setMarkerGuard
+        ? (scratch as CanvasRenderingContext2D).getImageData?.(0, 0, Math.max(1, Math.ceil(box.w)), Math.max(1, Math.ceil(box.h))) ?? null
+        : null
+      if (guard && (guard.keep || guard.tint > 0)) knockOutCoveredMarker(scratch, box, guard, alpha)
       const restoreTransform = context.getTransform()
       context.setTransform(1, 0, 0, 1, 0, 0)
       context.globalAlpha = alpha
       context.drawImage(source, 0, 0, box.w, box.h, box.x, box.y, box.w, box.h)
       context.setTransform(restoreTransform)
-      if (guard && !guardHost.setMarkerGuard) stampScratchCoverage(scratch, box, guard)
+      if (guard && !guardHost.setMarkerGuard) stampScratchCoverage(scratch, box, guard, stampImage)
       return
     }
     if (brush === 'calligraphy') {

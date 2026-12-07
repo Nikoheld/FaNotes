@@ -10,6 +10,9 @@ import {
 
 const clamp = (value: number, min = 0, max = 1) => Math.max(min, Math.min(max, value))
 
+/** Thinnest saved stroke width. A pen goes down to 0.1. */
+const MIN_STROKE_WIDTH = 0.1
+
 export type SavedInkCatalogs = {
   symbolIds: ReadonlySet<string>
   brushIds: ReadonlySet<string>
@@ -74,7 +77,7 @@ export const readSavedInkStrokes = (
     const figureId = isMathFigureId(raw.figureId) ? raw.figureId : undefined
     const figureParams = figureId ? clampFigureParams(figureId, raw.figureParams) : undefined
     const graph = readFunctionGraphStamp(raw)
-    const baseWidth = clamp(Number(raw.baseWidth) || 4, 0.5, figureId || graph ? 320 : symbolId ? 180 : 48)
+    const baseWidth = clamp(Number(raw.baseWidth) || 4, MIN_STROKE_WIDTH, figureId || graph ? 320 : symbolId ? 180 : 48)
     const figurePaths = figureId ? mathFigurePaths(figureId, figureParams) : undefined
     const brush = typeof raw.brush === 'string' && catalogs.brushIds.has(raw.brush) ? raw.brush : undefined
     const colorEffect = typeof raw.colorEffect === 'string' && catalogs.effectIds.has(raw.colorEffect) ? raw.colorEffect : 'solid'

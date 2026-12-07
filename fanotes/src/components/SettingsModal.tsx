@@ -1129,7 +1129,7 @@ export function SettingsModal({
                     </div>
                   </SettingRow>
                   <SettingRow title="Stiftfarbe" keys={['penColor']} description="Farbe für neue Striche."><input className="color-input" type="color" value={settings.penColor} onChange={(event) => update('penColor', event.target.value)} /></SettingRow>
-                  <SettingRow title="Stiftbreite" keys={['penWidth']} description="Strichstärke für neue Striche."><Range value={settings.penWidth} min={1} max={18} step={0.5} suffix=" px" onChange={(value) => update('penWidth', value)} /></SettingRow>
+                  <SettingRow title="Stiftbreite" keys={['penWidth']} description="Strichstärke für neue Striche."><Range value={settings.penWidth} min={0.1} max={18} step={0.1} suffix=" px" onChange={(value) => update('penWidth', value)} /></SettingRow>
                   <SettingRow title="Druckempfindlichkeit" keys={['pressureEnabled']} description="Nutzt den Druckwert deines Stifts."><Toggle label="Druckempfindlichkeit" checked={settings.pressureEnabled} onChange={(value) => update('pressureEnabled', value)} /></SettingRow>
                   <SettingRow title="Nur Stift" keys={['penOnly']} description="Im Handschriftmodus schreiben nur echte Stifte; ein Finger verschiebt das Blatt. Unter Windows standardmäßig an." more="Finger, Handfläche und Maus zeichnen nicht (pointerType pen). Zoom und Tasten bleiben nutzbar."><Toggle label="Nur Stift" checked={settings.penOnly} onChange={(value) => update('penOnly', value)} /></SettingRow>
                   <div id="settings-tablet-buttons" className="tablet-button-map">

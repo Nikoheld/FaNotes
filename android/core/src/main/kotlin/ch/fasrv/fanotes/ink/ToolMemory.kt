@@ -22,9 +22,9 @@ val DEFAULT_DRAWING_STYLE = StrokeStyle(
 )
 
 /** Desktop pen palette sliders: writing 1–18 px, drawing 0.75–42 px. */
-const val WRITING_WIDTH_MIN = 1.0
+const val WRITING_WIDTH_MIN = 0.1
 const val WRITING_WIDTH_MAX = 18.0
-const val DRAWING_WIDTH_MIN = 0.75
+const val DRAWING_WIDTH_MIN = 0.1
 const val DRAWING_WIDTH_MAX = 42.0
 const val DRAWING_OPACITY_MIN = 0.12
 

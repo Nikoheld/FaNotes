@@ -170,10 +170,17 @@ fun interiorSegmentPull(smoothing: Double, legPx: Double, nibPx: Double): Double
     return min(wanted, (nibPx * 0.35) / legPx)
 }
 
+/**
+ * Backing-store width of a pen nib. A nib is never thinner than one bitmap pixel so it cannot
+ * vanish when zoomed out, except a pen that is itself thinner than one pixel (0.1 to 1): that
+ * keeps its own width. Matches `inkStrokeBitmapWidth` in `inkStrokePaint.ts`.
+ */
+fun bitmapNibWidth(nibWidth: Double, scale: Double): Double = max(min(1.0, nibWidth), nibWidth * scale)
+
 /** Full pen width in page pixels, the nib the centerline is allowed to leave. */
 private fun pageNib(baseWidth: Double, pressure: Double, pressureEnabled: Boolean, scale: Double): Double {
     if (scale <= 0.0) return 0.0
-    return max(1.0, pressureWidth(baseWidth, pressure, pressureEnabled) * scale) / scale
+    return bitmapNibWidth(pressureWidth(baseWidth, pressure, pressureEnabled), scale) / scale
 }
 
 /** Per-segment grain shift in page pixels. Seed matches `passOffset` in `inkStrokePaint.ts`. */
@@ -237,7 +244,7 @@ fun pencilGrainSegmentRange(
         val pointY = points.yAt(index) * pageHeight
         val pointPressure = points.pressureAt(index)
         val pressure = ((points.pressureAt(index - 1)) + pointPressure) / 2.0
-        val width = max(1.0, pressureWidth(baseWidth, pressure, pressureEnabled) * scale) * widthFactor / scale
+        val width = bitmapNibWidth(pressureWidth(baseWidth, pressure, pressureEnabled), scale) * widthFactor / scale
         val startX = chainX + offsetX
         val startY = chainY + offsetY
         var endX = pointX
@@ -333,7 +340,7 @@ fun constantWidthStroke(
 /** Filled-dot radius in page pixels for a one-sample stroke. */
 fun strokeDotRadius(baseWidth: Double, pressure: Double, pressureEnabled: Boolean, scale: Double): Double {
     if (scale <= 0.0) return 0.0
-    return max(1.0, pressureWidth(baseWidth, pressure, pressureEnabled) * scale) / 2.0 / scale
+    return bitmapNibWidth(pressureWidth(baseWidth, pressure, pressureEnabled), scale) / 2.0 / scale
 }
 
 private fun segmentBitmapWidth(
@@ -345,5 +352,5 @@ private fun segmentBitmapWidth(
     scale: Double,
 ): Double {
     val pressure = (previousPressure + pointPressure) / 2.0
-    return max(1.0, pressureWidth(baseWidth, pressure, pressureEnabled) * scale) * widthFactor
+    return bitmapNibWidth(pressureWidth(baseWidth, pressure, pressureEnabled), scale) * widthFactor
 }

@@ -158,7 +158,7 @@ const logInkRecognitionDiagnostics = (result: InkRecognitionResult) => {
   })
   console.groupEnd()
 }
-import { cycleInkColor, stepPenWidth } from '../lib/penShortcuts'
+import { cycleInkColor, PEN_WIDTH_FINE_STEP, PEN_WIDTH_MAX, PEN_WIDTH_MIN, stepPenWidth } from '../lib/penShortcuts'
 import { uiText } from '../i18n'
 import { aiAskAvailable, askAiAboutInk, renderInkSelectionImage, subscribeAiAskAvailable } from '../lib/aiAskInk'
 import { SHEET_ORIGIN_GROW_EVENT } from '../lib/sheetImage'
@@ -1282,19 +1282,27 @@ const strokeCenterY = (stroke: InkStroke) => {
 const loadArtPreferences = () => {
   const fallback = { brush: 'fineliner' as ArtBrush, color: '#3478df', effect: 'solid' as InkEffect, width: 3, opacity: 1, symbolSize: 72, symbolRotation: 0, keepColor: false }
   try {
-    const raw = JSON.parse(globalThis.localStorage?.getItem(ART_PREFERENCES_KEY) ?? '{}') as Partial<typeof fallback>
+    const raw = JSON.parse(globalThis.localStorage?.getItem(ART_PREFERENCES_KEY) ?? '{}') as Partial<typeof fallback> & { widths?: unknown }
+    // Each brush keeps its own width: Marker 9 stays 9 after a round on Textmarker 22.
+    const widths: Partial<Record<ArtBrush, number>> = {}
+    if (raw.widths && typeof raw.widths === 'object') {
+      for (const [id, value] of Object.entries(raw.widths as Record<string, unknown>)) {
+        if (artBrushIds.has(id as ArtBrush) && Number.isFinite(Number(value)) && Number(value) > 0) widths[id as ArtBrush] = clamp(Number(value), PEN_WIDTH_MIN, 42)
+      }
+    }
     return {
+      widths,
       brush: raw.brush && artBrushIds.has(raw.brush) ? raw.brush : fallback.brush,
       color: typeof raw.color === 'string' && /^#[\da-f]{6}$/iu.test(raw.color) ? raw.color : fallback.color,
       effect: raw.effect && inkEffectIds.has(raw.effect) ? raw.effect : fallback.effect,
-      width: clamp(Number(raw.width) || fallback.width, .75, 42),
+      width: clamp(Number(raw.width) || fallback.width, PEN_WIDTH_MIN, 42),
       opacity: clamp(Number(raw.opacity) || fallback.opacity, .12, 1),
       symbolSize: clamp(Number(raw.symbolSize) || fallback.symbolSize, 20, 180),
       symbolRotation: clamp(Number(raw.symbolRotation) || fallback.symbolRotation, -180, 180),
       keepColor: raw.keepColor === true,
     }
   } catch {
-    return fallback
+    return { ...fallback, widths: {} as Partial<Record<ArtBrush, number>> }
   }
 }
 
@@ -2068,6 +2076,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   const [artColor, setArtColor] = useState(initialArtPreferences.color)
   const [artEffect, setArtEffect] = useState<InkEffect>(initialArtPreferences.effect)
   const [artWidth, setArtWidth] = useState(initialArtPreferences.width)
+  const artBrushWidthsRef = useRef<Partial<Record<ArtBrush, number>>>({ ...initialArtPreferences.widths, [initialArtPreferences.brush]: initialArtPreferences.width })
   const [artOpacity, setArtOpacity] = useState(initialArtPreferences.opacity)
   const [markerKeepColor, setMarkerKeepColor] = useState(initialArtPreferences.keepColor)
   const [artSymbolCategory, setArtSymbolCategory] = useState<ArtSymbolCategory>('all')
@@ -2447,6 +2456,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
         color: artColor,
         effect: artEffect,
         width: artWidth,
+        widths: { ...artBrushWidthsRef.current, [artBrush]: artWidth },
         opacity: artOpacity,
         symbolSize: artSymbolSize,
         symbolRotation: artSymbolRotation,
@@ -10739,8 +10749,9 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
 
   const chooseArtBrush = (brush: typeof ART_BRUSHES[number]) => {
     setArtSymbolId(null)
+    artBrushWidthsRef.current = { ...artBrushWidthsRef.current, [artBrush]: artWidth }
     setArtBrush(brush.id)
-    setArtWidth(brush.defaultWidth)
+    setArtWidth(artBrushWidthsRef.current[brush.id] ?? brush.defaultWidth)
   }
 
   const chooseArtSymbol = (symbol: ArtSymbolDefinition) => {
@@ -11698,12 +11709,12 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           {sizeChip(
             'Strichbreite',
             'Stiftbreite (Tasten 1, 2, 3 für dünn, mittel, dick; , und . feiner und breiter; C und X wechseln die Farbe)',
-            penWidth, 1, 18, 0.5,
+            penWidth, PEN_WIDTH_MIN, PEN_WIDTH_MAX, PEN_WIDTH_FINE_STEP,
             (value) => { setPenWidth(value); onSettingsChange?.({ penWidth: value }) },
             penWidth.toFixed(penWidth % 1 ? 1 : 0),
             Math.max(3, Math.min(12, penWidth)),
             {
-              presets: [1, 2, 3.5, 5, 8],
+              presets: [0.3, 1, 2, 3.5, 5, 8],
               palette: (
                 <div className="lw-size-palette" role="group" aria-label="Stiftfarbe">
                   <span className="ftb-label">Farbe</span>
@@ -11774,7 +11785,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
               activeArtSymbol ? 'Größe' : 'Breite',
               activeArtSymbol ? 'Piktogrammgröße' : 'Pinselbreite und Deckkraft',
               activeArtSymbol ? artSymbolSize : artWidth,
-              activeArtSymbol ? 20 : 0.75, activeArtSymbol ? 180 : 42, activeArtSymbol ? 2 : 0.25,
+              activeArtSymbol ? 20 : PEN_WIDTH_MIN, activeArtSymbol ? 180 : 42, activeArtSymbol ? 2 : PEN_WIDTH_FINE_STEP,
               (value) => activeArtSymbol ? setArtSymbolSize(value) : setArtWidth(value),
               activeArtSymbol ? String(artSymbolSize) : artWidth.toFixed(artWidth % 1 ? 1 : 0),
               Math.max(3, Math.min(12, activeArtSymbol ? artSymbolSize / 15 : artWidth / 3)),
@@ -12204,7 +12215,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             {activeArtSymbol ? <>
               <label><span><strong>Größe</strong><small>20–180 px</small></span><input aria-label="Piktogrammgröße" type="range" min="20" max="180" step="2" value={artSymbolSize} onChange={(event) => setArtSymbolSize(Number(event.target.value))} /><output>{artSymbolSize}</output></label>
               <label><span><strong>Drehung</strong><small>frei ausrichten</small></span><input aria-label="Piktogrammdrehung" type="range" min="-180" max="180" step="5" value={artSymbolRotation} onChange={(event) => setArtSymbolRotation(Number(event.target.value))} /><output>{artSymbolRotation}°</output></label>
-            </> : <label><span><strong>Breite</strong><small>0,75–42 px</small></span><input type="range" min="0.75" max="42" step="0.25" value={artWidth} onChange={(event) => setArtWidth(Number(event.target.value))} /><output>{artWidth.toFixed(artWidth % 1 ? 1 : 0)}</output></label>}
+            </> : <label><span><strong>Breite</strong><small>0,1–42 px</small></span><input type="range" min="0.1" max="42" step="0.1" value={artWidth} onChange={(event) => setArtWidth(Number(event.target.value))} /><output>{artWidth.toFixed(artWidth % 1 ? 1 : 0)}</output></label>}
             <label><span><strong>Deckkraft</strong><small>für sanfte Überlagerungen</small></span><input type="range" min="12" max="100" step="1" value={Math.round(artOpacity * 100)} onChange={(event) => setArtOpacity(Number(event.target.value) / 100)} /><output>{Math.round(artOpacity * 100)}%</output></label>
             <div className="lw-art-current-stroke"><span className={activeArtSymbol ? 'is-symbol' : ''} style={{ '--art-ink': artEffect === 'solid' ? artColor : SPECIAL_INKS.find(({ id }) => id === artEffect)?.css, '--art-opacity': artOpacity, '--art-width': `${Math.min(20, Math.max(2, artWidth))}px`, color: artColor } as React.CSSProperties}>{activeArtSymbol && <ArtSymbolPreview symbol={activeArtSymbol} size={29} />}</span><small>{activeArtSymbol ? activeArtSymbol.label : 'Aktueller Strich'}</small></div>
           </section>

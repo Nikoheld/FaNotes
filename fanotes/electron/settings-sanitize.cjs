@@ -72,7 +72,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   paperStyle: { type: 'enum', values: ['blank', 'dots', 'squares', 'grid', 'lines', 'millimeter'] },
   paperSquareMm: { type: 'number', min: 0, max: 20 },
   penColor: { type: 'color' },
-  penWidth: { type: 'number', min: 0.5, max: 40 },
+  penWidth: { type: 'number', min: 0.1, max: 40 },
   pressureEnabled: { type: 'boolean' },
   penOnly: { type: 'boolean' },
   tabletButtons: { type: 'tablet-buttons' },

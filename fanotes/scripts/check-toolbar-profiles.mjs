@@ -226,7 +226,7 @@ test('built-in profiles: ids that exist, one slim bar, geometry only where it be
   }
   const bar = (id, surface) => profiles.resolveSurface(surface, subjects.builtinProfile(id).surfaces[surface]).bar
   const menu = (id, surface) => profiles.resolveSurface(surface, subjects.builtinProfile(id).surfaces[surface]).more
-  assert.ok(bar('builtin:math', 'ink').includes('ruler') && bar('builtin:math', 'ink').includes('setSquare') && bar('builtin:math', 'format').includes('superscript'))
+  assert.ok(bar('builtin:math', 'ink').includes('ruler') && bar('builtin:math', 'ink').includes('setSquare') && bar('builtin:math', 'ink').includes('draw') && !menu('builtin:math', 'ink').includes('draw') && bar('builtin:math', 'format').includes('superscript'))
   assert.ok(menu('builtin:math', 'ink').includes('fill') && menu('builtin:math', 'ink').includes('midpoint'))
   assert.ok(!bar('builtin:languages', 'ink').includes('ruler') && menu('builtin:languages', 'ink').includes('ruler'))
   assert.ok(bar('builtin:languages', 'format').includes('highlight') && !bar('builtin:languages', 'format').includes('superscript'))

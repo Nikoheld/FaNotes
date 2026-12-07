@@ -158,7 +158,7 @@ fun shareInkFrom(document: InkDocument, heightPx: Double = document.sourceHeight
         if (kept.isEmpty()) continue
         strokes += ShareInkStroke(
             color = if (HEX_COLOR.matches(stroke.color)) stroke.color else "#20222b",
-            width = stroke.baseWidth.coerceIn(0.5, 48.0),
+            width = stroke.baseWidth.coerceIn(0.1, 48.0),
             opacity = (stroke.opacity ?: 1.0).coerceIn(0.08, 1.0),
             points = kept,
         )

@@ -306,7 +306,7 @@ fn schema() -> &'static [(&'static str, Rule)] {
         (
             "penWidth",
             Rule::Number {
-                min: 0.5,
+                min: 0.1,
                 max: 40.0,
             },
         ),
