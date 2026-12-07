@@ -476,6 +476,16 @@ class FanoteVault {
     for (const sessions of this.byRoot.values()) sessions.stop()
   }
 
+  /** True while any open working copy was edited within `withinMs` (background housekeeping waits for a quiet moment). */
+  isEditing(withinMs = 30_000) {
+    for (const sessions of this.byRoot.values()) {
+      for (const session of sessions.list()) {
+        if (session.dirty || sessions.now() - (session.lastEditAt ?? 0) < withinMs) return true
+      }
+    }
+    return false
+  }
+
   hasSessions() {
     for (const sessions of this.byRoot.values()) if (sessions.list().length) return true
     return false

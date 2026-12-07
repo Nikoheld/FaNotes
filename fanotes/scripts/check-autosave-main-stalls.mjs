@@ -98,7 +98,8 @@ if (FANOTE) {
 }
 
 const inspectPort = 20_500 + Math.floor(Math.random() * 90)
-const app = launch(profile, [`--inspect=${inspectPort}`])
+// FANOTES_AUTOSAVE_STALLS_SWITCH=<seconds>: the app writes its own CPU profile (the --fanotes-profile switch) to <userData>/logs.
+const app = launch(profile, [`--inspect=${inspectPort}`, ...(process.env.FANOTES_AUTOSAVE_STALLS_SWITCH ? [`--fanotes-profile=${process.env.FANOTES_AUTOSAVE_STALLS_SWITCH}`] : [])])
 let browser = null
 let ws = null
 const result = {}
@@ -152,11 +153,13 @@ try {
   await sleep(1500)
   await page.locator('.cm-content, [contenteditable=true], textarea').first().click()
   await page.keyboard.press('Control+End')
-  await mainEval(`globalThis.__loop = process.mainModule.require('perf_hooks').monitorEventLoopDelay({ resolution: 5 }); __loop.enable(); globalThis.__cpu0 = process.cpuUsage(); globalThis.__t0 = Date.now(); 1`)
   await page.evaluate(() => { window.__tasks = []; new PerformanceObserver((entries) => { for (const entry of entries.getEntries()) window.__tasks.push(Math.round(entry.duration)) }).observe({ type: 'longtask' }) })
   await cdp('Profiler.enable')
   await cdp('Profiler.setSamplingInterval', { interval: 500 })
   await cdp('Profiler.start')
+  // The profiler's own start stalls the loop for 40-60 ms: measure after it, not across it.
+  await sleep(500)
+  await mainEval(`globalThis.__loop = process.mainModule.require('perf_hooks').monitorEventLoopDelay({ resolution: 5 }); __loop.enable(); globalThis.__cpu0 = process.cpuUsage(); globalThis.__t0 = Date.now(); 1`)
   for (const dir of ['tree-cache-v1', 'page-stats', 'fanote-work']) fs.mkdirSync(path.join(profile.userData, dir), { recursive: true })
   fs.mkdirSync(path.join(profile.vault, '.fanotes', 'history'), { recursive: true })
   const writes = new Map()
@@ -208,6 +211,12 @@ try {
   result.noteText = fs.readFileSync(path.join(profile.vault, 'Eingang', `Tippen.${extension}`), 'latin1').length
   result.conflictCopies = fs.readdirSync(profile.vault, { recursive: true }).map(String).filter((f) => /Konflikt/u.test(f)).length
 } finally {
+  if (process.env.FANOTES_AUTOSAVE_STALLS_SWITCH_OUT) {
+    const logs = path.join(profile.userData, 'logs')
+    await until(() => fs.existsSync(logs) && fs.readdirSync(logs).some((name) => /^fanotes-profile-.*\.json$/u.test(name)), 'the profile switch wrote its files', 240_000, 500).catch(() => undefined)
+    await sleep(1000)
+    for (const name of fs.existsSync(logs) ? fs.readdirSync(logs) : []) if (/\.(cpuprofile|json)$/u.test(name)) fs.copyFileSync(path.join(logs, name), path.join(process.env.FANOTES_AUTOSAVE_STALLS_SWITCH_OUT, name))
+  }
   if (process.env.FANOTES_AUTOSAVE_STALLS_APPLOG) fs.writeFileSync(process.env.FANOTES_AUTOSAVE_STALLS_APPLOG, app.output())
   ws?.close()
   await stop(app, browser)

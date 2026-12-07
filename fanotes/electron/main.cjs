@@ -2695,7 +2695,9 @@ function askRendererForPreview(request) {
  */
 const recentNoteWrites = new Map()
 const NOTE_BUSY_MS = 15_000
+let lastNoteWriteAt = 0
 function rememberNoteWrite(relativePath) {
+  lastNoteWriteAt = Date.now()
   recentNoteWrites.set(relativePath, Date.now())
   if (recentNoteWrites.size > 2000) {
     for (const [key, at] of recentNoteWrites) if (Date.now() - at > NOTE_BUSY_MS) recentNoteWrites.delete(key)
@@ -2773,13 +2775,16 @@ function runSyncStateCompaction() {
     console.warn('FaNotes: Sync-Zustand konnte nicht aufgeräumt werden:', error?.message ?? error)
   }
 }
-function scheduleSyncStateCompaction() {
-  const first = setTimeout(() => {
+// Never while a note is being edited: starting the worker (a new thread and a new JS context) is a stall of its own.
+const userIsEditing = () => Date.now() - lastNoteWriteAt < 60_000 || Boolean(fanoteVaultInstance?.isEditing(60_000))
+function scheduleSyncStateCompaction(delay = SYNC_GC_DELAY_MS) {
+  const timer = setTimeout(() => {
+    if (userIsEditing()) { scheduleSyncStateCompaction(60_000); return }
     runSyncStateCompaction()
-    const repeat = setInterval(runSyncStateCompaction, SYNC_GC_INTERVAL_MS)
+    const repeat = setTimeout(() => scheduleSyncStateCompaction(0), SYNC_GC_INTERVAL_MS)
     repeat.unref?.()
-  }, SYNC_GC_DELAY_MS)
-  first.unref?.()
+  }, delay)
+  timer.unref?.()
 }
 
 /** Packs the open working copy of an archive, if any (file association: before "Inhalt anzeigen" extracts it). */
