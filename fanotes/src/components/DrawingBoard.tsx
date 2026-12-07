@@ -3235,6 +3235,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       : null
     const markInkPainted = () => {
       if (!inkHydratingRef.current) inkReadyRef.current = true
+      // For the tab snapshot: when the page last showed its ink (an empty page paints nothing worth waiting for).
+      if (inline && strokesRef.current.length > 0) boardRef.current?.setAttribute('data-ink-painted-at', String(performance.now()))
     }
     const painting = inkPaintJobRef.current
     // A job without a queued frame is dead: it must not stand in for a repaint.

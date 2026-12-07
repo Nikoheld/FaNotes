@@ -294,6 +294,7 @@ import {
 } from './lib/overlayInteract'
 import { readDocInputMode, remapDocInputModes, writeDocInputMode } from './lib/docInputMode'
 import { remapSavedNoteCarets } from './lib/noteCaretMemory'
+import { hideTabSnapshot, noteActivated, pruneTabSnapshots, showTabSnapshot, startTabSnapshots } from './lib/tabSnapshot'
 import { drawingSessionFromLoad, INK_OVERLAY_CRASH_TITLE, INK_TOOLBAR_SLOT_ID, overlayAfterNoteSwitch, PDF_TOOLBAR_SLOT_ID, penModeToolbarSlot, SPLIT_PDF_TOOLBAR_SLOT_ID } from './lib/pdfInkHit'
 import { APP_VERSION } from './lib/appVersion'
 import { useWhatsNew } from './lib/useWhatsNew'
@@ -1241,6 +1242,14 @@ export default function App({ startupBootstrap }: AppProps) {
   const [folderPathMoved, setFolderPathMoved] = useState<number | null>(null)
   const [folderPathConflicts, setFolderPathConflicts] = useState<string[]>([])
   const tabsRef = useRef(tabs)
+  // Tab snapshots (lib/tabSnapshot): the settled picture of the last notes with handwriting, for instant tab switches.
+  useEffect(() => startTabSnapshots({
+    activePath: () => activePathRef.current,
+    contentOf: (path) => tabsRef.current.find((tab) => tab.path === path)?.content ?? null,
+    hasInk: () => document.querySelector('.lw-drawing-board.is-inline[data-ink-painted-at]') !== null,
+    penMode: () => drawingOpenRef.current,
+  }), [])
+  useEffect(() => pruneTabSnapshots(tabs.map((tab) => tab.path)), [tabs])
   const activePathRef = useRef(activePath)
   const splitPathRef = useRef<string | null>(null)
   const noteHistoryRef = useRef<NoteHistory>(EMPTY_NOTE_HISTORY)
@@ -2582,10 +2591,22 @@ export default function App({ startupBootstrap }: AppProps) {
     const sequence = ++openSequenceRef.current
     if (existing) {
       if (session !== vaultSessionGenerationRef.current) return false
+      // A note with handwriting returns as its last settled picture, in this frame, while the live board is prepared.
+      const snapshotShown = path !== previousActive && !swapIntoSplit && !splitPathRef.current
+        && showTabSnapshot(path, existing.content, readDocInputMode(path) ?? drawingOpenRef.current)
       if (!isPdfNotePath(path)) await loadMarkdownEditor()
       if (path !== previousActive) await prepareDocumentOpen(path, existing.content)
-      if (session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) return false
+      if (session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) {
+        if (snapshotShown) hideTabSnapshot()
+        return false
+      }
+      if (snapshotShown) {
+        // Let the picture reach the screen before the heavy render of the live note starts.
+        await new Promise<void>((resolve) => { requestAnimationFrame(() => { window.setTimeout(resolve, 0) }) })
+        if (session !== vaultSessionGenerationRef.current || sequence !== openSequenceRef.current) { hideTabSnapshot(); return false }
+      }
       revealOpenedNote(path, existing.content, swapIntoSplit ? previousActive : null)
+      noteActivated()
       return true
     }
     const requestKey = `${session}:${structureRevision}:${path}`

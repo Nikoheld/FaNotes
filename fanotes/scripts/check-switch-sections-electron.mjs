@@ -2,8 +2,9 @@
 //
 // 1. Switching between open notes (a long typed note, an ink-heavy note, a PDF note) shows the target within a time
 //    budget once the notes have been open (SWITCH_BUDGET_MS, default 200 ms for text and PDF; SWITCH_INK_BUDGET_MS,
-//    default 600 ms for 3000 strokes under Xvfb's software rendering, where the page bitmap is 34 MB). SWITCH_BENCH=1
-//    prints every timing.
+//    default 120 ms for 3000 strokes: the note's picture, lib/tabSnapshot, is on screen while the live board paints,
+//    which takes 300-450 ms under Xvfb's software rendering). The picture must equal the live note, never receive
+//    input and never be shown after an edit. SWITCH_BENCH=1 prints every timing.
 // 2. Collapsible sections open and close in keyboard mode, pen mode and touch: <details> blocks and ink section
 //    bands, with the mouse, with Enter and Space on the focused arrow, and without moving the caret.
 // Needs a built renderer (`vite build`), Xvfb and playwright-core (PLAYWRIGHT_CORE); FANOTES_SKIP_BROWSER=1 skips it.
@@ -154,10 +155,12 @@ const setMode = async (page, pen) => {
 // ---- Tab switch timing -------------------------------------------------------------------------------------------
 // Time from the pointerdown on the tab to the first frame in which the target note's content is on screen.
 const SWITCH_BUDGET_MS = Number(process.env.SWITCH_BUDGET_MS || 200)
-const SWITCH_INK_BUDGET_MS = Number(process.env.SWITCH_INK_BUDGET_MS || 600)
+const SWITCH_INK_BUDGET_MS = Number(process.env.SWITCH_INK_BUDGET_MS || 120)
 const timeSwitch = (page, stem, kind) => page.evaluate(({ stem: target, kind: noteKind }) => new Promise((resolve) => {
   const tab = [...document.querySelectorAll('.note-tab-main')].find((button) => (button.textContent ?? '').includes(target))
   const ready = () => {
+    // The tab snapshot is the target note on screen (text and ink) in the first frame; the live board paints underneath.
+    if (noteKind === 'ink' && document.querySelector('.tab-snapshot')) return true
     const active = document.querySelector('.note-tab.active .note-tab-main')
     if (!active || !(active.textContent ?? '').includes(target)) return false
     if (noteKind === 'text') return (document.querySelector('.cm-content')?.textContent ?? '').includes(`${target} Absatz`)
@@ -174,7 +177,7 @@ const timeSwitch = (page, stem, kind) => page.evaluate(({ stem: target, kind: no
     return Boolean(painted)
   }
   let start = 0
-  tab.addEventListener('pointerdown', () => { start = performance.now() }, { once: true, capture: true })
+  tab.addEventListener('pointerdown', () => { start = performance.now(); window.__down = start }, { once: true, capture: true })
   const poll = () => {
     if (start && ready()) { resolve(Math.round(performance.now() - start)); return }
     if (start && performance.now() - start > 8000) { resolve(-1); return }
@@ -196,37 +199,16 @@ try {
   const page1 = app1.page
   
   for (const stem of ['Lang', 'Tinte', 'Buch']) await openFromTree(page1, stem)
-  const profileSwitch = process.env.SWITCH_PROFILE
   const kinds = { Lang: 'text', Tinte: 'ink', Buch: 'pdf' }
   const samples = { Lang: [], Tinte: [], Buch: [] }
   for (let round = 0; round < 4; round += 1) {
     for (const stem of ['Lang', 'Tinte', 'Buch']) {
       const pending = timeSwitch(page1, stem, kinds[stem])
       await sleep(30)
-      const cdp = profileSwitch === stem && round === 2 ? await page1.context().newCDPSession(page1) : null
-      if (cdp) { await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 200 }); await cdp.send('Profiler.start') }
-      const traceChunks = []
-      if (cdp && process.env.SWITCH_TRACE) {
-        cdp.on('Tracing.dataCollected', (event) => traceChunks.push(...event.value))
-        await cdp.send('Tracing.start', { categories: 'devtools.timeline,disabled-by-default-devtools.timeline,v8', transferMode: 'ReportEvents' })
-      }
       await page1.locator('.note-tab-main', { hasText: stem }).first().click()
       const ms = await pending
-      if (cdp && process.env.SWITCH_TRACE) {
-        const done = new Promise((resolve) => cdp.once('Tracing.tracingComplete', resolve))
-        await cdp.send('Tracing.end'); await done
-        const totals = new Map()
-        for (const event of traceChunks) if (event.ph === 'X' && event.dur > 1500) totals.set(event.name, (totals.get(event.name) ?? 0) + event.dur)
-        console.log('TRACE', [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => `${Math.round(v / 1000)}ms ${k}`).join('\n'))
-      }
-      if (cdp) {
-        const { profile } = await cdp.send('Profiler.stop')
-        const self = new Map()
-        const byId = new Map(profile.nodes.map((node) => [node.id, node]))
-        profile.samples.forEach((id, index) => { const node = byId.get(id); const key = `${node.callFrame.functionName || '(anon)'} ${node.callFrame.url.split('/').pop()}:${node.callFrame.lineNumber}`; self.set(key, (self.get(key) ?? 0) + (profile.timeDeltas[index] ?? 0)) })
-        console.log('PROFILE', [...self.entries()].sort((a, b) => b[1] - a[1]).slice(0, 25).map(([k, v]) => `${Math.round(v / 1000)}ms ${k}`).join('\n'))
-      }
-      await sleep(1200)
+      // Long enough for the note to settle and be photographed (the tab snapshot).
+      await sleep(3200)
       if (round > 0) samples[stem].push(ms)
     }
   }
@@ -237,6 +219,61 @@ try {
     if (bench) console.log(`BENCH ${stem}: ${list.join(' ')} ms`)
     ok(`tab switch to ${stem} (${kinds[stem]}) within ${budget} ms`, list.every((value) => value >= 0) && worst <= budget, `${list.join(' ')} ms`)
   }
+  // ---- The snapshot is the note: no visible change when the live board takes over; input never goes to the picture.
+  const overlayCount = () => page1.evaluate(() => document.querySelectorAll('.tab-snapshot').length)
+  const waitOverlay = async (present, timeout = 8000) => until(async () => ((await overlayCount()) > 0) === present, timeout)
+  const viewClip = () => page1.evaluate(() => { const r = document.querySelector('.paper-view').getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) } })
+  const differing = (a, b) => page1.evaluate(async ([first, second]) => {
+    const load = async (data) => createImageBitmap(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: 'image/png' }))
+    const [x, y] = await Promise.all([load(first), load(second)])
+    const draw = (bitmap) => { const canvas = new OffscreenCanvas(bitmap.width, bitmap.height); const context = canvas.getContext('2d'); context.drawImage(bitmap, 0, 0); return context.getImageData(0, 0, bitmap.width, bitmap.height).data }
+    const one = draw(x); const two = draw(y)
+    if (one.length !== two.length) return 1
+    let count = 0
+    for (let i = 0; i < one.length; i += 4) if (Math.abs(one[i] - two[i]) + Math.abs(one[i + 1] - two[i + 1]) + Math.abs(one[i + 2] - two[i + 2]) > 90) count += 1
+    return count / (one.length / 4)
+  }, [a.toString('base64'), b.toString('base64')])
+  const hold = (on) => page1.evaluate((value) => { if (value) document.documentElement.setAttribute('data-tab-snapshot-hold', ''); else document.documentElement.removeAttribute('data-tab-snapshot-hold') }, on)
+  const goTo = async (stem, dwell) => { await page1.locator('.note-tab-main', { hasText: stem }).first().click(); await sleep(dwell) }
+  // 1. Held picture versus the live note.
+  await goTo('Lang', 3500)
+  await hold(true)
+  await goTo('Tinte', 0)
+  const pictureShown = (await overlayCount()) === 1
+  ok('snapshot: the note comes back as a picture', pictureShown)
+  const clip = await viewClip()
+  await sleep(2500)
+  const withPicture = await page1.screenshot({ clip })
+  await hold(false)
+  ok('snapshot: the picture goes once the live note has painted', await waitOverlay(false))
+  await sleep(500)
+  const live = await page1.screenshot({ clip })
+  const changed = await differing(withPicture, live)
+  ok('snapshot: the live note looks like the picture (no visible change on swap)', pictureShown && changed < 0.01, `${(changed * 100).toFixed(2)}% of the pixels differ`)
+  await shot(page1, '1b-live-after-snapshot')
+  // 2. Input never reaches the picture: the first press removes it and lands on the live note.
+  await sleep(2500) // the note is photographed again after it settled
+  await goTo('Lang', 3500)
+  await hold(true)
+  await goTo('Tinte', 0)
+  const shownAgain = (await overlayCount()) === 1
+  await page1.mouse.click(clip.x + 200, clip.y + 200)
+  await hold(false)
+  ok('snapshot: a press removes the picture at once', shownAgain && (await overlayCount()) === 0)
+  await sleep(1500)
+  // 3. A stale picture is never shown: after typing, the next return paints live.
+  await page1.keyboard.type('QQ')
+  await sleep(300)
+  const typed = (await page1.locator('.cm-content').innerText()).includes('QQ')
+  await goTo('Lang', 500)
+  await hold(true)
+  await goTo('Tinte', 0)
+  const staleShown = (await overlayCount()) > 0
+  await hold(false)
+  await sleep(1500)
+  ok('snapshot: after an edit the note returns live, not as a picture', typed && !staleShown)
+  ok('snapshot: the edit is in the note', (await page1.locator('.cm-content').innerText()).includes('QQ'))
+  ok('snapshot: memory stays bounded', Number(await page1.evaluate(() => document.documentElement.dataset.tabSnapshots)) <= 5)
   await shot(page1, '1-after-switches')
   await app1.quit()
   }
