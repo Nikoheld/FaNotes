@@ -514,6 +514,29 @@ function serializeFamd(markdown, payload, encoding) {
   return `${body ? `${body}\n\n` : ''}<!-- fanotes-famd:v1 chars=${json.length} -->\n${json}\n`
 }
 
+const IDENTITY_STAMP = '1970-01-01T00:00:00.000Z'
+
+/**
+ * A note's text as sync and the `.fanote` sessions compare it: no page statistics (they change on every open and
+ * close) and no timestamps. Twin of `identitySyncBytes` in src/lib/famd.ts. Two saves of the same strokes and prose
+ * give the same text; anything that cannot be read is returned as it is.
+ */
+function famdLogicalText(source) {
+  if (typeof source !== 'string' || !source) return source
+  try {
+    const parsed = parseFamd(source)
+    if (!parsed.payload) return source
+    const { pageStats: _pageStats, ink, ...rest } = parsed.payload
+    return serializeFamd(parsed.markdown, {
+      ...rest,
+      updatedAt: IDENTITY_STAMP,
+      ink: ink && typeof ink === 'object' ? { ...ink, updatedAt: IDENTITY_STAMP } : ink,
+    }, v2codec.famdEncodingForSave(source))
+  } catch {
+    return source
+  }
+}
+
 /**
  * The next bytes of a `.famd` note after a text save: the new markdown, the
  * stored payload, and the ink exactly as it is on disk. The main thread runs
@@ -716,6 +739,7 @@ module.exports = {
   famdLooksStored,
   inkHasMarks,
   famdEncodingForSave: v2codec.famdEncodingForSave,
+  famdLogicalText,
   openFamdFile,
   parseFamd,
   readFamdCompanion,

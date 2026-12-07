@@ -88,7 +88,7 @@ export const numberedVariant = (path: string, number: number) => {
 }
 
 const NOTE_TEXT = /\.(?:md|markdown)$/iu
-const noteTitle = (path: string) => splitPath(path).name.replace(/\.(?:md|markdown|famd|pdf)$/iu, '')
+const noteTitle = (path: string) => splitPath(path).name.replace(/\.(?:md|markdown|famd|pdf|fanote)$/iu, '')
 
 /**
  * Open conflicts in a vault: every conflict copy in `present`, grouped by

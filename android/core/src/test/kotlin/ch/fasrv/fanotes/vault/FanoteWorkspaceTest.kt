@@ -476,6 +476,18 @@ class FanoteWorkspaceTest {
         assertNotEquals(present.toList(), otherPreview.toList())
         assertContentEquals(fanoteIdentityBytes(present), fanoteIdentityBytes(otherPreview))
         assertNull(fanoteIdentityBytes(damaged))
+        // Opening and closing a note rewrites its page statistics and timestamps: that is no edit, on any device.
+        fun famdWith(markdown: String, opens: Int, updatedAt: String): ByteArray {
+            val payload = ch.fasrv.fanotes.famd.emptyFamdPayload(updatedAt)
+            payload.put("pageStats", ch.fasrv.fanotes.json.jsonObject("version" to ch.fasrv.fanotes.json.JsonValue.Num("1", 1.0), "openCount" to ch.fasrv.fanotes.json.JsonValue.Num(opens.toString(), opens.toDouble())))
+            return ch.fasrv.fanotes.famd.serializeFamd(markdown, payload).toByteArray()
+        }
+        val visitedOnce = archive(mapOf(ENTRY_NOTE_FAMD to famdWith("# Skizze\n", 1, "2026-12-07T08:00:00.000Z")), kind = "famd")
+        val visitedTwice = archive(mapOf(ENTRY_NOTE_FAMD to famdWith("# Skizze\n", 2, "2026-12-07T09:30:00.000Z")), kind = "famd")
+        val edited = archive(mapOf(ENTRY_NOTE_FAMD to famdWith("# Skizze\n\nneu\n", 2, "2026-12-07T09:30:00.000Z")), kind = "famd")
+        assertNotEquals(visitedOnce.toList(), visitedTwice.toList())
+        assertContentEquals(fanoteIdentityBytes(visitedOnce), fanoteIdentityBytes(visitedTwice))
+        assertNotEquals(fanoteIdentityBytes(visitedOnce)!!.toList(), fanoteIdentityBytes(edited)!!.toList())
     }
 
     @Test

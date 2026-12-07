@@ -2,6 +2,7 @@
 // handwriting, a PDF or an image, decoded from the raw bytes in the vault.
 // Nothing here writes; resolving is the sync engine's job.
 import { parseFamd, stripFamdPayload } from '../famd'
+import { ENTRY_DOCUMENT_PDF, ENTRY_NOTE_FAMD, ENTRY_NOTE_MD, ENTRY_PREVIEW_PDF, ENTRY_STORY_JSON, extractZipEntry, openFanote } from '../fanote'
 import { diffLines } from './markdownConflict'
 import { storyRoleOf } from '../../writing/syncMerge'
 
@@ -137,6 +138,43 @@ export const storyPreview = (path: string, bytes: Uint8Array): ConflictPreview |
 }
 
 /**
+ * A `.fanote` archive as the page shows it: the text and handwriting of `note.md` / `note.famd` (the same preview
+ * as for the legacy files), a PDF note's `document.pdf` (`preview.pdf` when that is all there is), a story's
+ * `story.json`. An archive that does not open, or whose entry fails its checksum, is `damaged`.
+ */
+export const fanotePreview = (path: string, bytes: Uint8Array): ConflictPreview => {
+  const size = bytes.byteLength
+  try {
+    const archive = openFanote(bytes)
+    const read = (name: string) => {
+      const entry = archive.directory.byName.get(name)
+      return entry ? extractZipEntry(bytes, entry) : null
+    }
+    const files: ConflictFileBytes[] = []
+    const markdown = read(ENTRY_NOTE_MD)
+    const famd = read(ENTRY_NOTE_FAMD)
+    if (markdown) files.push({ path: 'note.md', bytes: markdown })
+    if (famd) files.push({ path: 'note.famd', bytes: famd })
+    const document = archive.kind !== 'story' ? read(ENTRY_DOCUMENT_PDF) : null
+    if (document) return { kind: 'pdf', bytes: document, size }
+    if (files.length) {
+      const preview = previewOfVersion(files)
+      return preview.kind === 'damaged' ? { kind: 'damaged', size } : { ...preview, size } as ConflictPreview
+    }
+    const story = read(ENTRY_STORY_JSON)
+    if (story) {
+      const preview = storyPreview(`${path.replace(/\.fanote$/iu, '')}.story/${ENTRY_STORY_JSON}`, story)
+      if (preview) return { ...preview, size } as ConflictPreview
+    }
+    const fallback = read(ENTRY_PREVIEW_PDF)
+    if (fallback) return { kind: 'pdf', bytes: fallback, size }
+    return { kind: 'note', lines: [], words: 0, inkJson: null, strokes: 0, textFields: 0, size }
+  } catch {
+    return { kind: 'damaged', size }
+  }
+}
+
+/**
  * One version of a document from its files: a note's `.md` (text) and `.famd`
  * (text, handwriting, fields) are read together.
  */
@@ -144,6 +182,7 @@ export const previewOfVersion = (files: ConflictFileBytes[]): ConflictPreview =>
   const present = files.filter((file): file is { path: string; bytes: Uint8Array } => Boolean(file.bytes))
   if (!present.length) return { kind: 'missing' }
   const size = present.reduce((sum, file) => sum + file.bytes.byteLength, 0)
+  if (present.length === 1 && extensionOf(present[0].path) === 'fanote') return fanotePreview(present[0].path, present[0].bytes)
   const story = present.length === 1 ? storyPreview(present[0].path, present[0].bytes) : null
   if (story) return story
   const markdown = present.find((file) => /^(md|markdown)$/u.test(extensionOf(file.path)))

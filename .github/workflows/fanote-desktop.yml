@@ -56,6 +56,8 @@ jobs:
         run: node --expose-gc scripts/check-fanote-convert.mjs --big
       - name: Sync engine (.fanote as one note, capability header, server limit, 426)
         run: node scripts/check-fanote-sync.mjs
+      - name: Conflict page shows the pages of .fanote notes
+        run: node scripts/check-conflict-view-fanote.mjs
       - name: Conversion of a synced vault (two devices, server migration steps, undo)
         run: node scripts/check-fanote-migration.mjs
       - name: Linked folders (convert in place, beta.5 repair, two devices)
@@ -78,5 +80,7 @@ jobs:
           test -x node_modules/electron/dist/electron || node node_modules/electron/install.js
       - name: The app with .fanote notes (tree, open/edit/pack, preview, search, new notes, rename, reload, quit, crash recovery)
         run: node scripts/check-fanote-desktop-app.mjs || { echo "::warning::fanote app check failed once; retrying"; node scripts/check-fanote-desktop-app.mjs; }
+      - name: Opening and closing a note never rewrites it (statistics are no edit)
+        run: node scripts/check-fanote-open-close-app.mjs || { echo "::warning::open/close app check failed once; retrying"; node scripts/check-fanote-open-close-app.mjs; }
       - name: The conversion in the app (first start converts, edit packs, convert back restores)
         run: node scripts/check-fanote-convert-app.mjs || { echo "::warning::fanote conversion app check failed once; retrying"; node scripts/check-fanote-convert-app.mjs; }

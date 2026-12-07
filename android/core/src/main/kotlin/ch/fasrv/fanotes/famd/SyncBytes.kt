@@ -237,9 +237,29 @@ fun fanoteSyncKind(source: ch.fasrv.fanotes.fanote.FanoteSource): NoteSyncKind {
 /** [fanoteIdentityBytes] of an archive read by offset. */
 fun fanoteIdentityBytes(source: ch.fasrv.fanotes.fanote.FanoteSource): ByteArray? = try {
     val archive = ch.fasrv.fanotes.fanote.openFanote(source)
-    ("fanote:" + archive.actualContentHash()).toByteArray(Charsets.UTF_8)
+    ("fanote:" + logicalContentHash(archive)).toByteArray(Charsets.UTF_8)
 } catch (_: Exception) {
     null
+}
+
+/**
+ * The content hash of an archive as sync compares it: a note's famd text without its page statistics and
+ * timestamps (every open and close changes them, and two devices doing that were taken for two edits). Every other
+ * entry counts by its bytes. Twin of `fanoteIdentityBytes` in src/lib/famd.ts.
+ */
+private fun logicalContentHash(archive: ch.fasrv.fanotes.fanote.FanoteArchive): String {
+    val records = LinkedHashMap<String, ch.fasrv.fanotes.fanote.FanoteEntryRecord>()
+    for (name in archive.names) {
+        if (name == ch.fasrv.fanotes.fanote.ENTRY_NOTE_FAMD || name == ch.fasrv.fanotes.fanote.ENTRY_SIDE_PAGES) {
+            val logical = try { identitySyncBytes("note.famd", archive.read(name)) } catch (_: Exception) { null }
+            if (logical != null) {
+                records[name] = ch.fasrv.fanotes.fanote.FanoteEntryRecord(ch.fasrv.fanotes.fanote.sha256Hex(logical), logical.size.toLong())
+                continue
+            }
+        }
+        records[name] = ch.fasrv.fanotes.fanote.FanoteEntryRecord(archive.sha256Of(name), archive.directory.byName.getValue(name).size)
+    }
+    return ch.fasrv.fanotes.fanote.fanoteContentHash(records)
 }
 
 private fun fanoteSyncKind(archive: ch.fasrv.fanotes.fanote.FanoteArchive): NoteSyncKind {
@@ -271,7 +291,7 @@ private fun fanoteSyncKind(archive: ch.fasrv.fanotes.fanote.FanoteArchive): Note
  */
 fun fanoteIdentityBytes(bytes: ByteArray): ByteArray? = try {
     val archive = ch.fasrv.fanotes.fanote.openFanote(bytes)
-    ("fanote:" + archive.actualContentHash()).toByteArray(Charsets.UTF_8)
+    ("fanote:" + logicalContentHash(archive)).toByteArray(Charsets.UTF_8)
 } catch (_: Exception) {
     null
 }
