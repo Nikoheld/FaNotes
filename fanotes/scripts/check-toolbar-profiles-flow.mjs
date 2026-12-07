@@ -11,7 +11,8 @@
 //     (the bars differ from each other and from the default), the dialogs say "Automatisch: Mathematik", the toggle
 //     "Fachprofile automatisch anwenden" turns it off and on, a user edit of a built-in is an override in toolbar.json
 //     and "Original wiederherstellen" removes it; nothing is stored until the user changes something;
-//   - the dialog works from the keyboard (tabs, Alt+Arrow, the position buttons).
+//   - the dialog works from the keyboard (tabs, select with Enter + arrow keys, the Ausblenden/Hinzufügen buttons);
+//     drag and drop is covered by check-toolbar-dnd-flow.mjs.
 // Needs a built renderer (`vite build`), xvfb-run and playwright-core (PLAYWRIGHT_CORE). FANOTES_SKIP_BROWSER=1 skips.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -75,7 +76,14 @@ try {
     await page.waitForSelector('.toolbar-dialog', { state: 'detached', timeout: 8000 })
     await sleep(400)
   }
-  const dialogRow = (label) => page.locator('.toolbar-dialog [data-item]', { has: page.locator(`.tbd-label:text-is("${label}")`) })
+  // The dialog is a live preview: chips of the bar and the menu, tiles in the palette; "Ausblenden" hides the selected one.
+  const chip = (id) => page.locator(`.toolbar-dialog [data-chip][data-item="${id}"]`)
+  const hideItem = async (id) => {
+    await chip(id).click()
+    await page.locator('.toolbar-dialog button[data-act="hide"]').click()
+    await sleep(250)
+  }
+  const barIds = () => page.locator('.toolbar-dialog .tbd-bar [data-chip]').evaluateAll((nodes) => nodes.map((node) => node.dataset.item))
 
   await openNote('Frei', [])
   ok('default toolbar shows bold, italic and strike', (await present('Fett')) && (await present('Kursiv')) && (await present('Durchgestrichen')))
@@ -109,7 +117,7 @@ try {
   // Edit the built-in: hide "Hervorheben" in the Mathematik profile (an override).
   await page.locator('.toolbar-dialog select').selectOption('builtin:math')
   await sleep(200)
-  await dialogRow('Hervorheben').locator('[data-ctl="hide"]').click()
+  await hideItem('highlight')
   await closeDialog()
   ok('toggle on again and the Mathematik override applies (highlight hidden, x² still there)', (await present('Text hochgestellt')) && !(await present('Hervorheben')))
   await until(() => readToolbar()?.profiles?.['builtin:math'], 'the override is saved', 8000).catch(() => {})
@@ -134,7 +142,7 @@ try {
   await openNote('Frei', [])
   await openDialog()
   ok('the dialog names the active profile', /Standard/u.test(await page.locator('.tbd-note').innerText()))
-  await dialogRow('Durchgestrichen').locator('[data-ctl="hide"]').click()
+  await hideItem('strike')
   await closeDialog()
   ok('default profile: strike is gone from the bar', !(await present('Durchgestrichen')) && (await present('Kursiv')))
   await until(() => readToolbar()?.default?.surfaces?.format?.hidden?.includes('strike'), 'the default profile is saved to .fanotes/toolbar.json', 8000).catch(() => {})
@@ -146,16 +154,17 @@ try {
   await page.locator('.tbd-new input').fill('Mathe')
   await page.locator('.tbd-new button[type="submit"]').click()
   await sleep(300)
-  ok('the new profile starts as a copy of the current layout (strike still hidden)', (await dialogRow('Durchgestrichen').locator('[data-ctl="hide"][aria-checked="true"]').count()) === 1)
+  ok('the new profile starts as a copy of the current layout (strike still hidden)', (await page.locator('.toolbar-dialog .tbd-palette [data-item="strike"]').count()) === 1)
   if (process.env.FANOTES_TOOLBAR_SHOTS) await page.screenshot({ path: path.join(process.env.FANOTES_TOOLBAR_SHOTS, 'customize-dialog.png') })
-  await dialogRow('Kursiv').locator('[data-ctl="hide"]').click()
-  await dialogRow('Fett').locator('[data-ctl="hide"]').click()
-  // Keyboard: move "Unterstrichen" up with Alt+ArrowUp from its up button.
-  await dialogRow('Unterstrichen').locator('[data-ctl="up"]').focus()
-  await page.keyboard.press('Alt+ArrowUp')
+  await hideItem('italic')
+  await hideItem('bold')
+  // Keyboard: select "Unterstrichen" with Enter, then Alt+ArrowLeft (or a plain arrow while selected) moves it earlier.
+  await chip('underline').focus()
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('ArrowLeft')
   await sleep(300)
-  const order = await page.locator('.toolbar-dialog .tbd-group').first().locator('.tbd-label').allInnerTexts()
-  ok('keyboard: Alt+ArrowUp moves an item up inside its group', order.indexOf('Unterstrichen') >= 0 && order.indexOf('Unterstrichen') < order.indexOf('Hervorheben'), order.join(','))
+  const order = await barIds()
+  ok('keyboard: an arrow key moves the selected item earlier on the bar', order.indexOf('underline') >= 0 && order.indexOf('underline') < order.indexOf('heading'), order.join(','))
   await closeDialog()
 
   // 3. Assign it to the folder "Mathe" from the sidebar's context menu.

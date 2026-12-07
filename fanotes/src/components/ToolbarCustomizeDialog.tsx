@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type DragEvent, type KeyboardEvent } from 'react'
-import { ArrowDown, ArrowUp, Copy, EyeOff, GripVertical, MoreHorizontal, PanelTop, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import { Copy, PanelTop, Pencil, Plus, RotateCcw, Trash2 } from 'lucide-react'
 import { DialogFrame } from './DialogFrame'
 import { translateUiText, uiText } from '../i18n'
-import { TOOLBAR_SURFACES, toolbarItemAllowed, toolbarSurface, type ToolbarPlacement, type ToolbarSurfaceId } from '../lib/toolbar/registry'
+import { TOOLBAR_SURFACES, type ToolbarSurfaceId } from '../lib/toolbar/registry'
 import {
-  DEFAULT_PROFILE_ID, assignFolder, autoSubjectsEnabled, createProfile, deleteProfile, diffFromLayout, foldersOfProfile, moveLayoutItem, nudgeLayoutItem,
+  DEFAULT_PROFILE_ID, assignFolder, autoSubjectsEnabled, createProfile, deleteProfile, diffFromLayout, foldersOfProfile,
   profileDisplayName, profileForPath, renameProfile, resetProfile, resolveProfile, resolveSurface, setAutoSubjects, setProfileSurface, stateOf,
-  type ActiveProfile, type ToolbarDoc,
+  type ActiveProfile, type LayoutState, type ToolbarDoc,
 } from '../lib/toolbar/profiles'
 import { BUILTIN_PROFILES, builtinProfileInfo, isBuiltinProfileId } from '../lib/toolbar/subjects'
+import { ToolbarLayoutEditor } from './ToolbarLayoutEditor'
 import './toolbarCustomize.css'
 
 type Change = (edit: (doc: ToolbarDoc) => ToolbarDoc) => void
@@ -17,12 +18,6 @@ const profileOf = resolveProfile
 const profileName = profileDisplayName
 /** The user's own profiles; the built-in subject profiles (and their overrides) are listed separately. */
 const namedProfiles = (doc: ToolbarDoc) => Object.entries(doc.profiles ?? {}).filter(([id]) => !isBuiltinProfileId(id)).sort(([, a], [, b]) => (a.name ?? '').localeCompare(b.name ?? '', 'de'))
-
-const GROUPS: Array<{ place: ToolbarPlacement; title: string; empty: string; Icon: typeof PanelTop }> = [
-  { place: 'bar', title: 'In der Leiste', empty: 'Nichts in der Leiste. Zieh Einträge hierher.', Icon: PanelTop },
-  { place: 'more', title: 'Im Menü „Mehr“', empty: 'Nichts im Menü.', Icon: MoreHorizontal },
-  { place: 'hidden', title: 'Ausgeblendet', empty: 'Nichts ausgeblendet. Tastenkürzel funktionieren trotzdem.', Icon: EyeOff },
-]
 
 /** Name field that creates a profile from the current layout. */
 function NewProfileForm({ onCreate, onCancel, initial = '' }: { onCreate: (name: string) => void; onCancel: () => void; initial?: string }) {
@@ -59,67 +54,21 @@ export function ToolbarCustomizeDialog({ doc, active, activePath, onChange, onCl
   const [surfaceId, setSurfaceId] = useState<ToolbarSurfaceId>('format')
   const [naming, setNaming] = useState<'new' | 'rename' | 'duplicate' | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
-  const [dragging, setDragging] = useState<string | null>(null)
-  const [dropTarget, setDropTarget] = useState<string | null>(null)
-  const [announce, setAnnounce] = useState('')
-  const bodyRef = useRef<HTMLDivElement>(null)
-  const pendingFocus = useRef<string | null>(null)
 
   const editing = profileOf(doc, editId) ?? (editId === DEFAULT_PROFILE_ID ? {} : undefined)
   const builtin = builtinProfileInfo(editId)
   const overridden = Boolean(builtin && doc.profiles?.[editId])
   const effectiveId = editing ? editId : DEFAULT_PROFILE_ID
-  const surface = toolbarSurface(surfaceId)
   const diff = editing?.surfaces?.[surfaceId]
   const resolved = useMemo(() => resolveSurface(surfaceId, diff), [surfaceId, diff])
-  const itemById = useMemo(() => new Map(surface.items.map((item) => [item.id, item])), [surface])
   const folders = foldersOfProfile(doc, effectiveId)
 
   // A profile deleted elsewhere (sync) while the dialog is open: back to the default.
   useEffect(() => { if (!editing) setEditId(DEFAULT_PROFILE_ID) }, [editing])
 
-  useEffect(() => {
-    const target = pendingFocus.current
-    if (!target) return
-    pendingFocus.current = null
-    const [id, control] = target.split(':')
-    bodyRef.current?.querySelector<HTMLElement>(`[data-item="${id}"] [data-ctl="${control}"]:not(:disabled)`)?.focus()
-    ?? bodyRef.current?.querySelector<HTMLElement>(`[data-item="${id}"] [data-ctl]:not(:disabled)`)?.focus()
-  })
-
-  const commit = useCallback((next: ReturnType<typeof stateOf>, focus?: string) => {
-    if (focus) pendingFocus.current = focus
+  const commit = useCallback((next: LayoutState) => {
     onChange((current) => setProfileSurface(current, effectiveId, surfaceId, diffFromLayout(surfaceId, next, profileOf(current, effectiveId)?.surfaces?.[surfaceId])))
   }, [effectiveId, onChange, surfaceId])
-
-  const place = (id: string, target: ToolbarPlacement, beforeId: string | null = null, control = target === 'bar' ? 'bar' : target === 'more' ? 'more' : 'hide', keepOrder = false) => {
-    const state = stateOf(resolved)
-    const next = moveLayoutItem(surfaceId, state, id, target, beforeId, keepOrder)
-    if (next === state) return
-    const item = itemById.get(id)
-    setAnnounce(`${translateUiText(item?.label ?? id)}: ${translateUiText(GROUPS.find((group) => group.place === target)?.title ?? '')}`)
-    commit(next, `${id}:${control}`)
-  }
-  const nudge = (id: string, direction: -1 | 1) => {
-    const state = stateOf(resolved)
-    const next = nudgeLayoutItem(state, id, direction)
-    if (next !== state) commit(next, `${id}:${direction < 0 ? 'up' : 'down'}`)
-  }
-
-  const onRowKey = (event: KeyboardEvent, id: string) => {
-    if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return
-    event.preventDefault()
-    nudge(id, event.key === 'ArrowUp' ? -1 : 1)
-  }
-
-  const onDrop = (event: DragEvent, target: ToolbarPlacement, beforeId: string | null) => {
-    event.preventDefault()
-    event.stopPropagation()
-    const id = event.dataTransfer.getData('text/plain') || dragging
-    setDragging(null)
-    setDropTarget(null)
-    if (id) place(id, target, beforeId, 'grip')
-  }
 
   const createFromCurrent = (name: string) => {
     const base = profileOf(doc, effectiveId)
@@ -135,40 +84,6 @@ export function ToolbarCustomizeDialog({ doc, active, activePath, onChange, onCl
     // A built-in stays in the list: dropping its override restores the shipped layout.
     if (!isBuiltinProfileId(id)) setEditId(DEFAULT_PROFILE_ID)
     onChange((current) => deleteProfile(current, id))
-  }
-
-  const rowFor = (id: string, group: ToolbarPlacement) => {
-    const item = itemById.get(id)
-    if (!item) return null
-    const allowed = toolbarItemAllowed(item)
-    const members = resolved.order.filter((candidate) => resolved.placement[candidate] === group)
-    const index = members.indexOf(id)
-    const label = uiText(item.label, translateUiText(item.label))
-    return (
-      <li
-        key={id}
-        data-item={id}
-        className={`tbd-row${dragging === id ? ' is-dragging' : ''}${dropTarget === id ? ' is-drop' : ''}`}
-        draggable
-        onDragStart={(event) => { event.dataTransfer.setData('text/plain', id); event.dataTransfer.effectAllowed = 'move'; setDragging(id) }}
-        onDragEnd={() => { setDragging(null); setDropTarget(null) }}
-        onDragOver={(event) => { if (dragging) { event.preventDefault(); event.stopPropagation(); setDropTarget(id) } }}
-        onDrop={(event) => onDrop(event, group, id)}
-        onKeyDown={(event) => onRowKey(event, id)}
-      >
-        <span className="tbd-grip" data-ctl="grip" tabIndex={-1} aria-hidden="true"><GripVertical size={14} /></span>
-        <span className="tbd-label">{label}</span>
-        <span className="tbd-ctls" role="group" aria-label={label}>
-          <button type="button" data-ctl="up" className="tbd-icon" aria-label={uiText(`${label}: nach oben`, `${label}: move up`)} title="Nach oben (Alt+↑)" disabled={index <= 0} onClick={() => nudge(id, -1)}><ArrowUp size={13} /></button>
-          <button type="button" data-ctl="down" className="tbd-icon" aria-label={uiText(`${label}: nach unten`, `${label}: move down`)} title="Nach unten (Alt+↓)" disabled={index < 0 || index >= members.length - 1} onClick={() => nudge(id, 1)}><ArrowDown size={13} /></button>
-          <span className="tbd-where" role="radiogroup" aria-label={uiText(`${label}: Ort`, `${label}: place`)}>
-            <button type="button" role="radio" data-ctl="bar" aria-checked={group === 'bar'} aria-label={uiText(`${label}: in die Leiste`, `${label}: show on the bar`)} title="In der Leiste" disabled={!allowed.includes('bar')} onClick={() => place(id, 'bar', null, undefined, true)}><PanelTop size={13} /></button>
-            <button type="button" role="radio" data-ctl="more" aria-checked={group === 'more'} aria-label={uiText(`${label}: ins Menü`, `${label}: put in the menu`)} title="Im Menü „Mehr“" disabled={!allowed.includes('more')} onClick={() => place(id, 'more', null, undefined, true)}><MoreHorizontal size={13} /></button>
-            <button type="button" role="radio" data-ctl="hide" aria-checked={group === 'hidden'} aria-label={uiText(`${label}: ausblenden`, `${label}: hide`)} title="Ausblenden" onClick={() => place(id, 'hidden', null, undefined, true)}><EyeOff size={13} /></button>
-          </span>
-        </span>
-      </li>
-    )
   }
 
   const surfaceHasChanges = builtin ? overridden : Boolean(diff && (diff.order || diff.hidden || diff.more || diff.bar))
@@ -250,6 +165,11 @@ export function ToolbarCustomizeDialog({ doc, active, activePath, onChange, onCl
             <button type="button" className="secondary-button" onClick={() => setNaming(null)}>Abbrechen</button>
           </form>
         )}
+      </div>
+      <div className="tbd-body" role="tabpanel" id={`${titleId}-panel`} aria-labelledby={`${titleId}-tab-${surfaceId}`}>
+        <ToolbarLayoutEditor key={`${effectiveId}:${surfaceId}`} surfaceId={surfaceId} resolved={resolved} onState={commit} />
+      </div>
+      <div className="tbd-info">
         <label className="tbd-auto">
           <input type="checkbox" checked={autoSubjectsEnabled(doc)} onChange={(event) => onChange((current) => setAutoSubjects(current, event.target.checked))} />
           <span>Fachprofile automatisch anwenden</span>
@@ -266,25 +186,6 @@ export function ToolbarCustomizeDialog({ doc, active, activePath, onChange, onCl
               : <> · Noch keinem Ordner zugewiesen: Rechtsklick auf einen Ordner, „Werkzeugleiste für diesen Ordner …“.</>}
         </p>
       </div>
-      <div className="tbd-body" ref={bodyRef} role="tabpanel" id={`${titleId}-panel`} aria-labelledby={`${titleId}-tab-${surfaceId}`}>
-        <p className="tbd-hint">{surface.hint}. Tastenkürzel funktionieren auch für ausgeblendete Einträge.</p>
-        {GROUPS.map((group) => {
-          const ids = resolved.order.filter((id) => resolved.placement[id] === group.place)
-          return (
-            <section
-              key={group.place}
-              className={`tbd-group${dragging ? ' is-target' : ''}`}
-              aria-label={group.title}
-              onDragOver={(event) => { if (dragging) { event.preventDefault(); setDropTarget(`group:${group.place}`) } }}
-              onDrop={(event) => onDrop(event, group.place, null)}
-            >
-              <h3><group.Icon size={13} aria-hidden="true" /> {group.title} <small>{ids.length}</small></h3>
-              {ids.length ? <ul>{ids.map((id) => rowFor(id, group.place))}</ul> : <p className={`tbd-empty${dropTarget === `group:${group.place}` ? ' is-drop' : ''}`}>{group.empty}</p>}
-            </section>
-          )
-        })}
-      </div>
-      <div className="sr-only" role="status" aria-live="polite">{announce}</div>
     </DialogFrame>
   )
 }

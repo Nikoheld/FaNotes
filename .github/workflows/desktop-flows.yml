@@ -128,6 +128,8 @@ jobs:
         run: npm run check:pdf-pictures || { echo "::warning::pdf pictures check failed once; retrying"; npm run check:pdf-pictures; }
       - name: Customizable toolbars with per-folder profiles (dialog, folder menu, subfolders, rename, hidden shortcuts)
         run: npm run check:toolbar-profiles-flow || { echo "::warning::toolbar profiles flow failed once; retrying"; npm run check:toolbar-profiles-flow; }
+      - name: Toolbar customizer drag and drop (live preview, palette, bar, menu, reorder, keyboard)
+        run: npm run check:toolbar-dnd-flow || { echo "::warning::toolbar dnd flow failed once; retrying"; npm run check:toolbar-dnd-flow; }
       - name: Windows symbol panel (Win+.) text reaches every text surface (insertText, IME composition, window blur)
         run: npm run check:symbol-panel-input || { echo "::warning::symbol panel input check failed once; retrying"; npm run check:symbol-panel-input; }
       - name: Insert PDF into a note (page ranges, marker line, cut and append pages; unit)

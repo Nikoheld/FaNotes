@@ -397,6 +397,7 @@
     "check:sync-meta": "node scripts/meta-merge-vectors.mjs --check && node scripts/check-sync-meta.mjs",
     "check:toolbar-profiles": "node scripts/check-toolbar-profiles.mjs",
     "check:toolbar-profiles-flow": "node scripts/check-toolbar-profiles-flow.mjs",
+    "check:toolbar-dnd-flow": "node scripts/check-toolbar-dnd-flow.mjs",
     "check:symbol-panel-input": "node scripts/check-symbol-panel-input.mjs",
     "check:account-share": "node scripts/check-account-share.mjs",
     "check:share-sync-safety": "node scripts/check-share-sync-safety.mjs",
