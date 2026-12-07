@@ -6060,7 +6060,7 @@ body[class*="app-theme-"] {
 .ai-order-row .icon-button.is-danger { color: var(--danger); }
 .secondary-button.is-on { border-color: var(--accent); color: var(--accent-readable, var(--accent)); }
 /* Settings: confirm dialog of the behaviour reset. */
-.settings-reset-dialog-backdrop { position: fixed; inset: 0; z-index: 260; display: grid; place-items: center; padding: 24px; background: rgba(5, 5, 9, .5); }
+.settings-reset-dialog-backdrop { position: fixed; inset: 0; z-index: 260; display: grid; place-items: center; padding: 24px; background: rgba(5, 5, 9, .5); /* theme-ok */ }
 .settings-reset-dialog { width: min(440px, 100%); display: grid; gap: 10px; padding: 16px 18px; border: 1px solid var(--border-strong); border-radius: 12px; background: var(--panel-strong, var(--panel)); color: var(--text); box-shadow: var(--shadow); }
 .settings-reset-dialog h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; }
 .settings-reset-dialog p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-muted); }
