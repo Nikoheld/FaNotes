@@ -167,7 +167,7 @@ const { createAddonStore, registerAddonIpc } = require('./addons.cjs')
 const { createSyncHost, knownSyncPaths, registerSyncIpc } = require('./sync.cjs')
 const { createCoalescedWriter } = require('./coalesced-write.cjs')
 const { installProfileSwitch } = require('./cpu-profile.cjs')
-const { Worker: SyncGcWorker } = require('node:worker_threads')
+const { spawnCompaction } = require('./sync-state-gc-worker.cjs')
 const { createSchoolBridge } = require('./school-notify.cjs')
 const { newNoteAsArchive, registerFanoteConversionIpc } = require('./fanote-convert.cjs')
 
@@ -2760,9 +2760,7 @@ function runSyncStateCompaction() {
     ? known.map((item) => crypto.createHash('sha256').update(path.resolve(item)).digest('hex').slice(0, 32))
     : null
   try {
-    const worker = new SyncGcWorker(path.join(__dirname, 'sync-state-gc-worker.cjs'), {
-      workerData: { directory: path.join(app.getPath('userData'), 'sync'), configuredVaultIds, limits: { staleVaultMs: SYNC_STALE_VAULT_MS } },
-    })
+    const worker = spawnCompaction({ directory: path.join(app.getPath('userData'), 'sync'), configuredVaultIds, limits: { staleVaultMs: SYNC_STALE_VAULT_MS } })
     const done = () => { syncGcRunning = false }
     worker.once('message', (message) => {
       if (message?.ok && (message.report.removedSlots || message.report.removedVaultStates || message.report.removedTemp)) console.info('FaNotes: Sync-Zustand aufgeräumt:', JSON.stringify(message.report))
