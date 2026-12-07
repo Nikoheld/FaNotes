@@ -4,6 +4,9 @@ import {
   Calculator,
   ChartSpline,
   Compass,
+  PencilRuler,
+  Eye,
+  EyeOff,
   Crosshair,
   Copy,
   Check,
@@ -72,6 +75,7 @@ import { PAPER_STYLES, drawPaperBackground } from '../lib/paperStyles'
 import { MARKER_BRUSH, brushHasKeepColor, inkColorForBrush } from '../lib/inkOptionSurface'
 import { findEnclosedFill } from '../lib/inkFill'
 import { fillCellsToSheet, fillRasterWindow, insertFillStroke, sheetToFillCell } from '../lib/inkFillInsert'
+import { getConstructionView, setConstructionView, subscribeConstructionView } from '../lib/inkConstruction'
 import { midpointMarkSegments, midpointMarkWidth, midpointOf, snapMidpointTap } from '../lib/inkMidpoint'
 import { ART_COLOR_CHOICES, PEN_COLOR_CHOICES, QUICK_ART_COLOR_CHOICES, migratePenColor, migrateRecentColors } from '../lib/inkPalette'
 import { mountPenPointer } from '../lib/penPointer'
@@ -436,6 +440,7 @@ import {
   setParallelMode,
   snapAngle,
   snapToDraftingTools,
+  penDownOnToolBody,
   strokeRunsAlongDraftingTool,
   snapToThroughPoints,
   stepParallelPose,
@@ -828,6 +833,8 @@ type InkStroke = Stroke & {
   opacity?: number
   textureSeed?: number
   keepColor?: boolean
+  /** Helper line of a construction (compass, construction mode): coloured and hidden by the construction view. */
+  construction?: boolean
   symbolId?: ArtSymbolId
   symbolRotation?: number
   /** Configured math stamp. Paths are rebuilt from these, so a reload keeps the same figure. */
@@ -2044,6 +2051,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   /** Tap modes on top of the pen: fill an enclosed area, or mark the middle of two points. */
   const [tapTool, setTapTool] = useState<'fill' | 'midpoint' | null>(null)
   const tapToolRef = useRef<'fill' | 'midpoint' | null>(null)
+  const toolBodyUnderPointerRef = useRef<(native: PointerEvent) => boolean>(() => false)
   const [midpointA, setMidpointA] = useState<{ x: number; y: number } | null>(null)
   const midpointARef = useRef<{ x: number; y: number } | null>(null)
   const [midpointHover, setMidpointHover] = useState<{ x: number; y: number } | null>(null)
@@ -2231,6 +2239,16 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       return next
     })
   }, [])
+
+  // Construction colour and visibility are view settings: the paint and export code read them
+  // from one place, and the committed ink repaints when they change. Strokes are never touched.
+  useEffect(() => {
+    setConstructionView({ visible: draftingSettings.showConstruction, color: draftingSettings.constructionColor })
+  }, [draftingSettings.showConstruction, draftingSettings.constructionColor])
+  useEffect(() => subscribeConstructionView(() => {
+    committedCanvasDirtyRef.current = true
+    redrawRef.current(true)
+  }), [])
 
   /** One setter for all three tools; keeps the refs in step so pointer code sees the pose immediately. */
   const updateDraftingPick = useCallback((next: DraftingPick | null) => {
@@ -6720,6 +6738,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     if (hitTestChrome(event.clientX, event.clientY)) return
     // Picking points for "through two points": a tap marks a point, it never inks or selects.
     if (draftingPickRef.current && handleDraftingPick(event)) return
+    // A pen-down on the body of a ruler or set square never inks: the body is a handle.
+    if (toolBodyUnderPointerRef.current(event.nativeEvent)) return
     // Palm rejection while the pen hovers in range: the hand lands before the tip does.
     if (event.pointerType === 'touch' && isPenNearPalmWindow(lastPenNearRef.current, performance.now())) {
       if (event.cancelable) event.preventDefault()
@@ -7112,6 +7132,10 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
           colorEffect: 'solid',
           opacity: 1,
         }
+      // Konstruktionsmodus: the stroke is a helper line in the construction colour.
+      if (draftingSettingsRef.current.constructionMode) {
+        activeStrokeRef.current = { ...activeStrokeRef.current, construction: true, color: draftingSettingsRef.current.constructionColor }
+      }
       // The live slice has to sit under the visible sheet before the first
       // sample paints; a scroll since the last plan may have left it behind.
       syncInkWindow()
@@ -7599,6 +7623,14 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     }
   }, [inline])
 
+  /** Compass strokes are construction strokes unless the option is off; construction mode makes every stroke one. */
+  const withConstruction = (stroke: InkStroke): InkStroke => {
+    const drafting = draftingSettingsRef.current
+    return drafting.compassConstruction || drafting.constructionMode
+      ? { ...stroke, construction: true, color: drafting.constructionColor }
+      : stroke
+  }
+
   const handleCompassDraw = useCallback((event: CompassDrawEvent) => {
     /**
      * Sheet geometry, read again after every grow: a page that just gained
@@ -7619,7 +7651,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
       tiltY: 0,
       pointerType: 'compass',
     })
-    const makeStroke = (points: StrokePoint[]): InkStroke => (
+    const makeStroke = (points: StrokePoint[]): InkStroke => withConstruction(
       inkMode === 'drawing'
         ? {
             points,
@@ -7642,7 +7674,7 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
             brush: 'fineliner',
             colorEffect: 'solid',
             opacity: 1,
-          }
+          },
     )
     /**
      * Makes room for the whole circle (far corner, then near corner: the sheet
@@ -7868,6 +7900,28 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
   }, [activateDraftingTool, draftingPoseOf, updateDraftingPick])
 
   /** A tap while picking: ink and selections never see it. Returns true when the tap was taken. */
+  /** True when this pen-down lands on a ruler or set square body, deeper than the snap band at its rim. */
+  const toolBodyUnderPointer = (native: PointerEvent): boolean => {
+    if (tool !== 'pen' || tapToolRef.current) return false
+    const guides: DraftingToolState[] = []
+    if (rulerPoseRef.current) guides.push({ kind: 'ruler', pose: rulerPoseRef.current })
+    if (setSquarePoseRef.current) guides.push({ kind: 'setSquare', pose: setSquarePoseRef.current })
+    if (!guides.length) return false
+    const point = pointFromEvent(native, true)
+    if (!point) return false
+    const display = readDraftingDisplay()
+    return penDownOnToolBody(
+      point.x,
+      point.y,
+      guides,
+      sourceWidthRef.current,
+      sourceHeightRef.current,
+      display,
+      { thresholdMm: magnetThresholdMm(draftingSettingsRef.current.magnet) },
+    )
+  }
+  toolBodyUnderPointerRef.current = toolBodyUnderPointer
+
   const handleDraftingPick = useCallback((event: ReactPointerEvent<HTMLElement>): boolean => {
     if (!draftingPickRef.current) return false
     if (event.pointerType === 'mouse' && event.button !== 0) return true
@@ -10991,6 +11045,8 @@ export const DrawingBoard = memo(forwardRef<DrawingBoardHandle, DrawingBoardProp
     compass: { icon: Compass, label: 'Zirkel', title: 'Zirkel: Nadel setzen, gelb Radius messen/übertragen, grün Bogen zeichnen, Kreis-Taste für einen ganzen Kreis', active: Boolean(compassPose), onClick: () => toggleDraftingTool('compass') },
     graph: { icon: ChartSpline, label: 'Funktionsgraph einfügen', title: 'Funktionsgraph einfügen: Formel wählen und auf die Seite tippen', active: graphPanelOpen, onClick: toggleGraphPanel },
     midpoint: { icon: Diameter, label: 'Mittelpunkt', title: 'Mittelpunkt: zwei Punkte antippen, die Mitte wird markiert', active: tapTool === 'midpoint', onClick: toggleMidpoint },
+    constructionMode: { icon: PencilRuler, label: 'Konstruktionsmodus', title: 'Konstruktionsmodus: Alles, was du mit dem Stift zeichnest, wird in der Konstruktionsfarbe gezeichnet', active: draftingSettings.constructionMode, toggle: true, onClick: () => updateDraftingSettings({ constructionMode: !draftingSettings.constructionMode }) },
+    constructionVisible: { icon: draftingSettings.showConstruction ? Eye : EyeOff, label: 'Konstruktion anzeigen', title: 'Konstruktionslinien ein- oder ausblenden (nur die Ansicht: nichts wird gelöscht; Exporte folgen der Einstellung)', active: draftingSettings.showConstruction, toggle: true, onClick: () => updateDraftingSettings({ showConstruction: !draftingSettings.showConstruction }) },
     laser: { icon: Crosshair, label: 'Laserpointer', title: 'Laserpointer: zeigt einen Punkt, ohne zu schreiben', active: tool === 'laser', onClick: activateLaser },
     mathSolver: inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText ? { icon: Calculator, label: 'Mathe-Löser', title: 'Mathematik-Löser ein- oder ausschalten; danach einen Ausdruck doppeltippen', active: mathSolverEnabled, onClick: toggleMathSolver } : null,
     mathChecker: inkMode === 'writing' && tool === 'pen' && settings.experimentalHandwritingToText ? { icon: ListChecks, label: 'Mathe-Korrigierer', title: 'Rechenweg auswählen und den ersten falschen Schritt markieren', active: mathCorrectorEnabled, onClick: toggleMathCorrector } : null,
@@ -12737,6 +12793,7 @@ const drawingBoardStyles = `
 .lw-drafting-group-actions .lw-draw-icon.is-active{color:#fff;background:#c45b2d}
 .lw-drafting-rows{display:flex;flex-direction:column;gap:6px}
 .lw-drafting-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.lw-construction-colour{gap:6px}.lw-construction-colour>span{font-size:12px;color:var(--text-muted)}.lw-construction-swatch{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--border-strong);padding:0;cursor:pointer}.lw-construction-swatch.is-active{outline:2px solid var(--accent);outline-offset:1px}.lw-construction-colour input[type=color]{width:26px;height:22px;padding:0;border:1px solid var(--border-strong);border-radius:6px;background:none;cursor:pointer}
 .lw-drafting-segment{display:flex;align-items:center;gap:6px}
 .lw-drafting-segment>span,.lw-drafting-field>span{color:var(--text-muted,#9999a7);font-size: 12px;white-space:nowrap}
 .lw-drafting-panel .lw-segmented{display:flex;padding:2px;border-radius:9px}

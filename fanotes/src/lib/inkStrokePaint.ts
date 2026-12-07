@@ -1,4 +1,5 @@
 import { inkQuickTurnKeep } from './inkTurn'
+import { resolveConstructionStroke } from './inkConstruction'
 import { inkStrokePaintScale } from './paperGrow'
 import { commitInkPointerSequence, type InkPointerLike } from './inkSampleMap'
 import { markdownInkPageBox } from './noteCanvas'
@@ -32,6 +33,8 @@ export type InkPaintStroke = {
    * already covered by an earlier marker or Textmarker.
    */
   keepColor?: boolean
+  /** Helper line of a construction: painted in the construction colour, hidden with the view toggle. */
+  construction?: boolean
 }
 
 /** Device-pixel coverage of marker and Textmarker ink. 0 empty, 1 claimed. */
@@ -701,6 +704,14 @@ export const drawInkStroke = (
   trimLiftHook = true,
 ) => {
   if (stroke.points.length === 0) return
+  if (stroke.construction === true) {
+    const resolved = resolveConstructionStroke(stroke)
+    if (!resolved) return
+    if (resolved !== stroke) {
+      drawInkStroke(context, { ...resolved, construction: false }, width, height, smoothing, startSegment, sourceWidth, layoutWidth, endSegment, options, trimLiftHook)
+      return
+    }
+  }
   if (!(width > 0) || !(height > 0)) return
   const layout = layoutWidth > 1 ? layoutWidth : width
   const scale = inkStrokePaintScale(width, layout > 1 ? layout : sourceWidth)

@@ -124,6 +124,8 @@ export const TOOLBAR_SURFACES: readonly ToolbarSurfaceDef[] = [
       more('compass', 'Zirkel'),
       more('graph', 'Funktionsgraph einfügen'),
       more('midpoint', 'Mittelpunkt'),
+      more('constructionMode', 'Konstruktionsmodus'),
+      more('constructionVisible', 'Konstruktion anzeigen'),
       more('laser', 'Laserpointer'),
       more('mathSolver', 'Mathe-Löser'),
       more('mathChecker', 'Mathe-Korrigierer'),

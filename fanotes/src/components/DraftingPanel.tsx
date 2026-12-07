@@ -1,3 +1,4 @@
+import { DEFAULT_CONSTRUCTION_COLOR } from '../lib/inkConstruction'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Compass, DraftingCompass, FlipVertical2, LocateFixed, Minus, MoveVertical, Pin, PinOff, Plus, RotateCcw, RotateCw, Ruler, Triangle, Waypoints, X } from 'lucide-react'
 import {
@@ -207,6 +208,12 @@ type ToolSectionProps = {
   onHide: (kind: DraftingKind) => void
   onRecentre: (kind: DraftingKind) => void
   children: ReactNode
+}
+
+const CONSTRUCTION_SWATCHES = [DEFAULT_CONSTRUCTION_COLOR, '#7f8a99', '#b9c0ca', '#5b8def', '#d9822b']
+
+function ToolSectionPlain({ children }: { children: ReactNode }) {
+  return <section className="lw-drafting-group is-construction" aria-label="Konstruktion"><div className="lw-drafting-rows">{children}</div></section>
 }
 
 function ToolSection({ icon, title, caption, kind, pose, onPose, onHide, onRecentre, children }: ToolSectionProps) {
@@ -613,6 +620,50 @@ export function DraftingPanel({
           </div>
         </ToolSection>
       )}
+
+      <ToolSectionPlain>
+        <div className="lw-drafting-row">
+          <Toggle
+            label="Konstruktion anzeigen"
+            checked={settings.showConstruction}
+            title="Konstruktionslinien ein- oder ausblenden. Nur die Ansicht ändert sich: nichts wird gelöscht, Exporte folgen der Einstellung."
+            onChange={(value) => onSettingsChange({ showConstruction: value })}
+          />
+          <Toggle
+            label="Konstruktionsmodus"
+            checked={settings.constructionMode}
+            title="Alles, was du mit dem Stift zeichnest, wird in der Konstruktionsfarbe gezeichnet"
+            onChange={(value) => onSettingsChange({ constructionMode: value })}
+          />
+          <Toggle
+            label="Zirkel in Konstruktionsfarbe"
+            checked={settings.compassConstruction}
+            title="Bögen und Kreise des Zirkels werden Konstruktionslinien"
+            onChange={(value) => onSettingsChange({ compassConstruction: value })}
+          />
+        </div>
+        <div className="lw-drafting-row lw-construction-colour" role="group" aria-label="Konstruktionsfarbe">
+          <span>Konstruktionsfarbe</span>
+          {CONSTRUCTION_SWATCHES.map((color) => (
+            <button
+              key={color}
+              type="button"
+              className={`lw-construction-swatch ${settings.constructionColor === color ? 'is-active' : ''}`}
+              style={{ background: color }}
+              aria-label={`Konstruktionsfarbe ${color}`}
+              aria-pressed={settings.constructionColor === color}
+              onClick={() => onSettingsChange({ constructionColor: color })}
+            />
+          ))}
+          <input
+            type="color"
+            aria-label="Eigene Konstruktionsfarbe"
+            title="Eigene Konstruktionsfarbe wählen"
+            value={settings.constructionColor}
+            onChange={(event) => onSettingsChange({ constructionColor: event.target.value })}
+          />
+        </div>
+      </ToolSectionPlain>
 
       <footer className="lw-drafting-panel-foot">
         Pfeiltasten verschieben das zuletzt berührte Werkzeug um 1 mm (Umschalt: 10 mm), Q/E drehen es, F spiegelt das Geodreieck. Alt beim Ziehen schaltet Winkelraster und Anlegen aus.

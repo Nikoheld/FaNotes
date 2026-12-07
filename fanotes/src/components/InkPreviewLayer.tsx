@@ -79,6 +79,7 @@ const previewStroke = (stroke: Partial<InkPaintStroke> & {
       : undefined,
     symbolPaths: figurePaths.length ? figurePaths : graph?.paths,
     keepColor: stroke.keepColor === true ? true : undefined,
+    construction: (stroke as { construction?: unknown }).construction === true ? true : undefined,
   }
 }
 

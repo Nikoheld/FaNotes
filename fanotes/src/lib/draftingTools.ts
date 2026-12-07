@@ -1,3 +1,4 @@
+import { DEFAULT_CONSTRUCTION_COLOR, normalizeConstructionColor } from './inkConstruction'
 /**
  * Drafting tools (ruler, Geodreieck set square, compass) in real millimetres.
  *
@@ -114,6 +115,14 @@ export type DraftingSettings = {
   panelOpen: boolean
   /** Parallel shift: distance of one step button or arrow key press, in millimetres. */
   parallelStepMm: number
+  /** Colour of construction strokes (Konstruktionsfarbe), `#rrggbb`. */
+  constructionColor: string
+  /** View only: false hides construction strokes in the note and in exports; nothing is deleted. */
+  showConstruction: boolean
+  /** Compass arcs and circles are drawn as construction strokes. */
+  compassConstruction: boolean
+  /** Konstruktionsmodus: every pen stroke is a construction stroke. Never stored: a new session starts with it off. */
+  constructionMode: boolean
 }
 
 export const DEFAULT_DRAFTING_SETTINGS: DraftingSettings = {
@@ -130,6 +139,10 @@ export const DEFAULT_DRAFTING_SETTINGS: DraftingSettings = {
   arcDirection: 'cw',
   panelOpen: true,
   parallelStepMm: 5,
+  constructionColor: DEFAULT_CONSTRUCTION_COLOR,
+  showConstruction: true,
+  compassConstruction: true,
+  constructionMode: false,
 }
 
 export const PARALLEL_STEP_MIN_MM = 0.5
@@ -167,6 +180,10 @@ export const normalizeDraftingSettings = (raw: unknown): DraftingSettings => {
     arcDirection: source.arcDirection === 'ccw' ? 'ccw' : 'cw',
     panelOpen: typeof source.panelOpen === 'boolean' ? source.panelOpen : defaults.panelOpen,
     parallelStepMm: clampNumber(source.parallelStepMm, PARALLEL_STEP_MIN_MM, PARALLEL_STEP_MAX_MM, defaults.parallelStepMm),
+    constructionColor: normalizeConstructionColor(source.constructionColor),
+    showConstruction: typeof source.showConstruction === 'boolean' ? source.showConstruction : defaults.showConstruction,
+    compassConstruction: typeof source.compassConstruction === 'boolean' ? source.compassConstruction : defaults.compassConstruction,
+    constructionMode: false,
   }
 }
 
@@ -913,6 +930,35 @@ const nearestOnEdges = (
   return best
 }
 
+const pointInsideBody = (tool: DraftingToolState, x: number, y: number, sourceWidth: number, sourceHeight: number) => (
+  tool.kind === 'ruler'
+    ? pointInsideRuler(x, y, tool.pose, sourceWidth, sourceHeight)
+    : pointInsideSetSquare(x, y, tool.pose, sourceWidth, sourceHeight)
+)
+
+/** Screen floors of the snap band, so it stays catchable on a zoomed-out page. */
+const SNAP_MIN_OUTSIDE_PX = 10
+const SNAP_MIN_INSIDE_PX = 4
+/** The inside band is this share of the outside one, and never wider than the cap. */
+const SNAP_INSIDE_SHARE = 0.4
+export const SNAP_INSIDE_MAX_MM = 1.5
+
+/**
+ * Capture band of the edge magnet in sheet millimetres: mostly outside the
+ * body, a sliver inside. Millimetres scale with the page zoom by themselves; a
+ * pixel floor keeps the band usable when the page is zoomed far out.
+ */
+export const snapBandMm = (thresholdMm: number, sourceWidth: number, display?: DraftingDisplay) => {
+  if (thresholdMm <= 0) return { outsideMm: 0, insideMm: 0 }
+  const pxPerMm = Math.max(1e-6, pxPerMmOnDisplay(sourceWidth, display))
+  const outsideMm = Math.min(thresholdMm * 2.5, Math.max(thresholdMm, SNAP_MIN_OUTSIDE_PX / pxPerMm))
+  const insideMm = Math.min(
+    SNAP_INSIDE_MAX_MM,
+    Math.max(thresholdMm * SNAP_INSIDE_SHARE, Math.min(SNAP_MIN_INSIDE_PX / pxPerMm, SNAP_INSIDE_MAX_MM)),
+  )
+  return { outsideMm, insideMm: Math.min(insideMm, outsideMm) }
+}
+
 export type DraftingToolState = { kind: DraftingKind; pose: DraftingPose }
 
 export type SnapOptions = {
@@ -951,12 +997,13 @@ export const snapToDraftingTools = (
     }
   }
   if (thresholdMm <= 0) return null
+  const band = snapBandMm(thresholdMm, sourceWidth, display)
   let best: SnapResult | null = null
   let bestDistance = Number.POSITIVE_INFINITY
   for (const tool of tools) {
     if (excluded.includes(tool.kind)) continue
     if (tool.kind === 'compass') {
-      const candidate = projectOnCompass(x, y, asCompassPose(tool.pose), sourceWidth, sourceHeight, thresholdMm, display)
+      const candidate = projectOnCompass(x, y, asCompassPose(tool.pose), sourceWidth, sourceHeight, band.outsideMm, display)
       if (!candidate) continue
       const distance = distanceMm(x, y, candidate.x, candidate.y, sourceWidth, sourceHeight)
       if (distance < bestDistance) {
@@ -966,14 +1013,12 @@ export const snapToDraftingTools = (
       continue
     }
     const edges = draftingEdges(tool.kind, tool.pose, sourceWidth, sourceHeight)
-    const inside = tool.kind === 'ruler'
-      ? pointInsideRuler(x, y, tool.pose, sourceWidth, sourceHeight)
-      : pointInsideSetSquare(x, y, tool.pose, sourceWidth, sourceHeight)
-    const candidate = nearestOnEdges(x, y, tool.kind, edges, sourceWidth, sourceHeight, inside ? Number.POSITIVE_INFINITY : thresholdMm)
+    const inside = pointInsideBody(tool, x, y, sourceWidth, sourceHeight)
+    // Outside the body the magnet reaches the full band; inside only a sliver
+    // at the rim. Deeper in, the body is a handle and nothing snaps.
+    const candidate = nearestOnEdges(x, y, tool.kind, edges, sourceWidth, sourceHeight, inside ? band.insideMm : band.outsideMm)
     if (!candidate) continue
-    // Under the body the pen must always come out on an edge, however far.
-    const distance = inside ? -1 : candidate.distanceMm
-    if (distance < bestDistance) {
+    if (candidate.distanceMm < bestDistance) {
       best = {
         x: candidate.x,
         y: candidate.y,
@@ -982,10 +1027,34 @@ export const snapToDraftingTools = (
         millimetres: candidate.millimetres,
         angle: candidate.angle,
       }
-      bestDistance = distance
+      bestDistance = candidate.distanceMm
     }
   }
   return best
+}
+
+/**
+ * True when a pen landing at this sheet point is on the body of a ruler or set
+ * square, deeper than the inside snap band. Such a pen-down grabs the tool and
+ * never inks.
+ */
+export const penDownOnToolBody = (
+  x: number,
+  y: number,
+  tools: DraftingToolState[],
+  sourceWidth: number,
+  sourceHeight: number,
+  display?: DraftingDisplay,
+  options?: SnapOptions,
+) => {
+  const thresholdMm = options?.thresholdMm ?? SNAP_MM
+  const excluded = options?.exclude ?? []
+  const band = snapBandMm(thresholdMm, sourceWidth, display)
+  return tools.some((tool) => {
+    if (tool.kind === 'compass' || excluded.includes(tool.kind)) return false
+    if (!pointInsideBody(tool, x, y, sourceWidth, sourceHeight)) return false
+    return distanceToDrawingEdgeMm(tool.kind, tool.pose, x, y, sourceWidth, sourceHeight) > (thresholdMm <= 0 ? 0 : band.insideMm)
+  })
 }
 
 /**

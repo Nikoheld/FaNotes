@@ -14,6 +14,7 @@
  *
  * Coordinates are sheet CSS pixels with y down; the caller sets the matrix.
  */
+import { resolveConstructionStroke } from '../inkConstruction'
 import { inkBrushPlan, inkInteriorPull, inkStrokeBitmapWidth, symbolStampLineWidth, type InkPaintPoint, type InkPaintStroke } from '../inkStrokePaint'
 import { inkQuickTurnKeep } from '../inkTurn'
 
@@ -148,7 +149,10 @@ export const emitStroke = (
   height: number,
   smoothing: number,
 ): boolean => {
-  let stroke = input
+  const visibleInput = resolveConstructionStroke(input)
+  // A hidden construction stroke stays out of exports and PDFs, exactly as on screen.
+  if (!visibleInput) return true
+  let stroke = visibleInput
   if (!stroke.points.length || !(width > 0) || !(height > 0)) return true
   if (stroke.symbolPaths?.length) return false
   if (stroke.purpose === 'art' && stroke.brush === 'fill') {

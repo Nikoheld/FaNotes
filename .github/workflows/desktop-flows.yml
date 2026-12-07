@@ -29,6 +29,8 @@ on:
       - 'fanotes/src/components/AiActions.tsx'
       - 'fanotes/scripts/check-select-lasso.mjs'
       - 'fanotes/scripts/check-lasso-electron.mjs'
+      - 'fanotes/scripts/check-ink-tools-electron.mjs'
+      - 'fanotes/scripts/check-drafting-tools.mjs'
       - 'fanotes/scripts/check-office-to-pdf.mjs'
       - 'fanotes/scripts/check-desktop-shell.mjs'
       - 'fanotes/scripts/check-qol-shell.mjs'
@@ -110,6 +112,8 @@ jobs:
         run: npm run check:select-lasso
       - name: Lasso box in the real app (grips, mirror, move, nudge, undo, saved note)
         run: npm run check:lasso-electron || { echo "::warning::lasso check failed once; retrying"; npm run check:lasso-electron; }
+      - name: Drafting tools and construction colour (ruler capture band, compass, Konstruktionsmodus, hide)
+        run: npm run check:drafting && (npm run check:ink-tools-electron || { echo "::warning::ink tools check failed once; retrying"; npm run check:ink-tools-electron; })
       - name: Share presence avatars
         run: npm run check:share-presence
       - name: Note export (unit)
