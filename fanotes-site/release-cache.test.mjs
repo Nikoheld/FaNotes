@@ -167,10 +167,16 @@ test('after a restart the last good list on disk serves while the share is down'
   const dir = await mkdtemp(join(tmpdir(), 'fanotes-release-state-'))
   try {
     const store = createReleaseListStore(dir, { fs: fsPromises, join })
+    // The cache saves the list in the background (fire and forget). Track that write and wait for it instead of
+    // sleeping a fixed time, which a slow or busy disk on a CI runner outlasted.
+    const writes = []
+    const tracked = { read: store.read, write: (...args) => { const done = store.write(...args); writes.push(done); return done } }
     const release = { linux: { version: '2026.11.2', packages: { appimage: { fileName: 'a.AppImage', url: '/download/appimage' } } }, windows: null }
-    const first = createReleaseCache(async () => release, 1_000, () => 0, { persist: store, log: quietLog() })
+    const first = createReleaseCache(async () => release, 1_000, () => 0, { persist: tracked, log: quietLog() })
     await first.get()
-    await new Promise((resolve) => setTimeout(resolve, 50))
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(writes.length, 1, 'the good list is saved once')
+    await Promise.all(writes)
     const log = quietLog()
     const second = createReleaseCache(async () => { throw listFailure() }, 1_000, () => 0, { retryDelayMs: 0, persist: store, log })
     assert.deepEqual(await second.get(), release, 'cold start with a dead share serves the stored list')

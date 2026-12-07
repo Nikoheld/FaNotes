@@ -3,8 +3,8 @@
 // app (src/lib/sync/profile.ts) and must be kept equal.
 export const RESERVED_USERNAMES = new Set([
   'about', 'abuse', 'admin', 'administrator', 'api', 'assets', 'css', 'download', 'fanotes', 'favicon',
-  'help', 'index', 'js', 'kanti', 'login', 'me', 'moderator', 'notes', 'null', 'owner', 'postmaster',
-  'profile', 'public', 'robots', 'root', 'security', 'settings', 'share', 'staff', 'static', 'support',
+  'help', 'index', 'index.html', 'js', 'kanti', 'login', 'me', 'moderator', 'notes', 'null', 'owner', 'postmaster',
+  'profile', 'profile.css', 'profile.js', 'public', 'robots', 'root', 'security', 'settings', 'share', 'staff', 'static', 'support',
   'system', 'team', 'undefined', 'user', 'users', 'viewer', 'webmaster', 'www',
 ])
 

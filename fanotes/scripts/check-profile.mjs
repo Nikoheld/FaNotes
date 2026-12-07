@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,26 +19,26 @@ const scratch = process.env.FANOTES_PROFILE_SCRATCH || ''
 const writeScratch = (name, text) => {
   if (scratch) writeFileSync(join(scratch, name), text)
 }
-const pageName = (name) => join(appRoot, 'public', 'user', name)
-const sitePage = (name) => join(siteRoot, 'public', 'user', name)
-for (const name of ['index.html', 'profile.css', 'profile.js']) {
-  assert.equal(readFileSync(sitePage(name), 'utf8'), readFileSync(pageName(name), 'utf8'), `${name} must match on the site`)
-}
+// The profile page lives only on the site (fanotes-site/public/user). The app used to carry a second copy that
+// drifted from it after the site redesign; it was removed, so the check must not expect one.
+const pageName = (name) => join(siteRoot, 'public', 'user', name)
+assert.ok(!existsSync(join(appRoot, 'public', 'user')), 'the profile page must not be duplicated inside the app')
 const viewerHtml = readFileSync(pageName('index.html'), 'utf8')
 const viewerScript = readFileSync(pageName('profile.js'), 'utf8')
 const viewerStyle = readFileSync(pageName('profile.css'), 'utf8')
 assert.doesNotMatch(viewerHtml, /<style[\s>]/u)
 assert.doesNotMatch(viewerHtml, /<script(?![^>]*\bsrc=)/u)
-assert.match(viewerHtml, /src="\/user\/profile\.js"/u)
-assert.match(viewerHtml, /href="\/user\/profile\.css"/u)
+assert.match(viewerHtml, /src="\/user\/profile\.js(?:\?v=[\w.]+)?"/u)
+assert.match(viewerHtml, /href="\/user\/profile\.css(?:\?v=[\w.]+)?"/u)
 assert.match(viewerScript, /profile-joined/u)
 assert.match(viewerScript, /profile-cal/u)
 assert.match(viewerScript, /profile-cal-year/u)
 assert.doesNotMatch(viewerScript, /letzten Jahr/u)
 assert.match(viewerScript, /data-active-days/u)
 assert.match(viewerScript, /data-appearance/u)
-assert.match(viewerStyle, /#0b0b12/u)
-assert.match(viewerStyle, /#a795ff/u)
+// Without a chosen appearance the page follows the site's paper theme (tokens from /fanotes-base.css); a chosen one overrides them.
+assert.match(viewerStyle, /--bg: var\(--paper\)/u)
+assert.match(viewerStyle, /html\[data-appearance="dark"\]/u)
 assert.match(viewerStyle, /data-appearance="light"/u)
 
 const serverSource = readFileSync(join(siteRoot, 'server.mjs'), 'utf8')
@@ -548,8 +548,9 @@ try {
     mainSource,
     /function sanitizeSettings\(candidate, base = DEFAULT_SETTINGS\) \{\n  return sanitizeStoredSettings\(candidate, base, DEFAULT_SETTINGS\)\n\}/u,
   )
-  assert.match(mainSource, /const nextSettings = sanitizeSettings\(settings, previousSettings\)/u)
-  assert.match(mainSource, /const sanitized = sanitizeSettings\(settingsCandidate\)/u)
+  // Saved settings pass through sanitizeSettings(settings, previousSettings) (now wrapped by the diagnostics and channel-marker helpers).
+  assert.match(mainSource, /let nextSettings = [^\n]*sanitizeSettings\(settings, previousSettings\)/u)
+  assert.match(mainSource, /let sanitized = sanitizeSettings\(settingsCandidate\)/u)
   assert.match(mainSource, /profileOwnerId: ''/u)
   assert.match(mainSource, /profileUsername: ''/u)
   assert.match(mainSource, /profilePublic: false/u)
@@ -696,14 +697,19 @@ try {
     },
     syncState: {
       status: 'idle',
-      account: { email: 'ada@example.com', accountId: 'a'.repeat(32), deviceId: 'device-1' },
+      account: { email: 'ada@example.com', accountId: 'a'.repeat(32), deviceId: 'device-1', username: null, credential: 'password' },
+      vaultSync: true,
       vaultId: 'vault-1',
       lastSyncAt: '2026-01-02T03:04:05.000Z',
       error: null,
       progress: null,
+      pausedUntil: null,
       pendingLocal: 0,
       trackedFiles: 1,
+      heldRemote: 0,
       conflicts: [],
+      openConflicts: 0,
+      failed: [],
       log: [],
       info: {
         accountId: 'a'.repeat(32),
@@ -716,7 +722,13 @@ try {
     },
   })
   const syncRows = signedInSyncHtml.match(/class="setting-row(?: [^"]*)?"/gu)?.length ?? 0
-  assert.equal(syncRows, 7, `signed-in sync rendered ${syncRows} rows`)
+  // The row count used to be pinned at 7 when the remote MCP connector card was the last row. The section has grown
+  // with account, per-folder and history options since, so pin what matters: the rows of the signed-in account are
+  // there, and nothing of the removed connector is.
+  for (const label of ['Notizen in der Cloud synchronisieren', 'Name dieses Geräts', 'Öffentliche Adresse', 'Die öffentliche Aktivitätsübersicht zeigen', 'Konto und alle Daten auf dem Server löschen']) {
+    assert.ok(signedInSyncHtml.includes(label), `signed-in sync shows "${label}"`)
+  }
+  assert.ok(syncRows >= 7, `signed-in sync rendered ${syncRows} rows`)
   assert.doesNotMatch(signedInSyncHtml, /settings-mcp-remote/u)
   const settingsLog = [
     `groups ${groups.join('|')}`,

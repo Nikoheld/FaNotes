@@ -555,7 +555,8 @@ try {
   near(secondBox.y, second.y, 6, 'page 2 y')
   await page.keyboard.type('Seite zwei')
   // toolbar: bigger font and colour live in the "Schriftgröße und Farbe" popover of the unified formatting bar; the
-  // bar's Fett button now writes Markdown into the text, so the box's own bold flag is toggled with Ctrl+B.
+  // bar's Fett button and Ctrl+B write Markdown (**...**) into the text; the box's own bold flag is no longer set from the UI
+  // (older notes that carry it still render bold).
   const sizeMenu = page.locator('.note-text-field-toolbar button[aria-label="Font size and colour"], .note-text-field-toolbar button[aria-label="Schriftgröße und Farbe"]')
   await sizeMenu.click()
   await page.locator('.note-text-field-colors button[aria-label="Blue"], .note-text-field-colors button[aria-label="Blau"]').click()
@@ -568,33 +569,34 @@ try {
   await page.keyboard.press('Control+b')
   await settle()
   list = await boxes()
-  const styledBox = list.find((item) => item.value === 'Seite zwei')
+  const styledBox = list.find((item) => item.value === 'Seite zwei**fetter Text**')
+  assert.ok(styledBox, 'Ctrl+B wraps the (empty) selection in Markdown bold, with a placeholder')
   assert.equal(styledBox.focused, true, 'toolbar buttons do not steal focus from the text')
-  assert.ok(styledBox.weight === '700' || styledBox.weight === 'bold')
+  assert.equal(styledBox.weight, '400', 'Markdown bold does not set the whole-box bold flag')
   assert.equal(styledBox.color, 'rgb(37, 99, 201)')
   assert.equal(styledBox.font > 16, true, 'larger text step applied')
 
   // 5. move with the grip, across no page boundary
   const gripBox = await page.locator('.note-text-field.is-selected .note-text-field-move').boundingBox()
   assert.ok(gripBox && gripBox.width >= 20, 'the drag handle is visible and big enough')
-  const beforeMove = (await boxes()).find((item) => item.value === 'Seite zwei')
+  const beforeMove = (await boxes()).find((item) => item.value.startsWith('Seite zwei'))
   await page.mouse.move(gripBox.x + gripBox.width / 2, gripBox.y + gripBox.height / 2)
   await page.mouse.down()
   await page.mouse.move(gripBox.x + gripBox.width / 2 - 60, gripBox.y + gripBox.height / 2 + 40, { steps: 6 })
   await page.mouse.up()
   await settle()
-  const afterMove = (await boxes()).find((item) => item.value === 'Seite zwei')
+  const afterMove = (await boxes()).find((item) => item.value.startsWith('Seite zwei'))
   near(afterMove.x - beforeMove.x, -60, 8, 'move dx')
   near(afterMove.y - beforeMove.y, 40, 8, 'move dy')
   // 6. resize
   const handle = await page.locator('.note-text-field.is-selected .note-text-field-resize').boundingBox()
-  const widthBefore = (await boxes()).find((item) => item.value === 'Seite zwei').w
+  const widthBefore = (await boxes()).find((item) => item.value.startsWith('Seite zwei')).w
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
   await page.mouse.down()
   await page.mouse.move(handle.x + handle.width / 2 + 80, handle.y + handle.height / 2, { steps: 5 })
   await page.mouse.up()
   await settle()
-  near((await boxes()).find((item) => item.value === 'Seite zwei').w - widthBefore, 80, 10, 'resize dw')
+  near((await boxes()).find((item) => item.value.startsWith('Seite zwei')).w - widthBefore, 80, 10, 'resize dw')
   await shot('pdf-text-box-edited.png')
 
   // dragging into the gutter between pages must not teleport the box
@@ -610,14 +612,14 @@ try {
   await page.mouse.move(gutterGrip.x + gutterGrip.width / 2, gutterY, { steps: 8 })
   await page.mouse.up()
   await settle()
-  const afterGutter = (await boxes()).find((item) => item.value === 'Seite zwei')
+  const afterGutter = (await boxes()).find((item) => item.value.startsWith('Seite zwei'))
   assert.ok(Math.abs(afterGutter.y - gutterY) < 120, `a drop in the gutter keeps the box next to the gutter (${afterGutter.y} vs ${gutterY}), not a jump to the top of page 1`)
   await scrollPaperTo(2)
 
   // 7. typing never fires sheet shortcuts ('[' and ']' rotate the sheet)
   await page.keyboard.type('[]0')
   await settle()
-  assert.ok((await boxes()).some((item) => item.value.endsWith('[]0')), 'tool/view keys type text instead of firing')
+  assert.ok((await boxes()).some((item) => item.value.includes('[]0')), 'tool/view keys type text instead of firing')
   assert.equal(await page.evaluate(() => document.querySelector('.unified-paper')?.className.includes('is-view-rotated') ?? false), false)
 
   await page.keyboard.press('Escape')
@@ -635,7 +637,8 @@ try {
   assert.ok(list.some((item) => item.value.startsWith('Grüße äöü Größ')))
   const reloaded = list.find((item) => item.value.startsWith('Seite zwei'))
   assert.ok(reloaded, 'edited text is saved')
-  assert.ok(reloaded.weight === '700' || reloaded.weight === 'bold', 'bold survives the reload')
+  // The placeholder was still selected when '[]0' was typed in step 7, so it replaced it inside the bold markers.
+  assert.equal(reloaded.value, 'Seite zwei**[]0**', 'Markdown bold survives the reload')
   assert.equal(reloaded.color, 'rgb(37, 99, 201)', 'colour survives the reload')
   assert.equal(await page.evaluate(() => typeof window.fanotes.mergeNoteTextFields), 'function', 'the app saves boxes through the per-box merge')
 
