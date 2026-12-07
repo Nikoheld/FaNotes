@@ -500,6 +500,7 @@ const IPC = Object.freeze({
   desktopThemeChanged: 'fanotes:desktop-theme-changed',
   setFullscreen: 'fanotes:window-fullscreen',
   uiZoom: 'fanotes:ui-zoom',
+  tabletDetect: 'fanotes:tablet-detect',
   fullscreenChanged: 'fanotes:window-fullscreen-changed',
   renderPdfPage: 'fanotes:render-pdf-page',
   fanoteArchiveWritten: 'fanotes:fanote-archive-written',
@@ -574,6 +575,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   pressureEnabled: true,
   penOnly: defaultPenOnlyForPlatform(process.platform),
   tabletButtons: { ...DEFAULT_TABLET_BUTTON_ACTIONS },
+  penBindings: { device: 'auto', profiles: {} },
   smoothing: 0.68,
   beautifyHandwriting: false,
   beautifyStrength: 'subtle',
@@ -8640,6 +8642,7 @@ function registerIpcHandlers() {
       },
     },
   })
+  handle(IPC.tabletDetect, async () => ({ names: await require('./tablet-detect.cjs').detectTabletNames() }))
   handle(IPC.uiZoom, (event, action) => {
     const contents = event.sender
     const factor = shellState.nextZoomFactor(contents.getZoomFactor(), action === 'in' || action === 'out' ? action : 'reset')

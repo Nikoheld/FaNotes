@@ -188,6 +188,7 @@ const CHANNELS = Object.freeze({
   requestClose: 'fanotes:request-close',
   editCommand: 'fanotes:edit-command',
   uiZoom: 'fanotes:ui-zoom',
+  tabletDetect: 'fanotes:tablet-detect',
   sheetZoom: 'fanotes:sheet-zoom',
   captureWindow: 'fanotes:capture-window',
   captureRect: 'fanotes:capture-rect',
@@ -426,6 +427,7 @@ const api = Object.freeze({
   requestClose: () => ipcRenderer.send(CHANNELS.requestClose),
   editCommand: (command) => invoke(CHANNELS.editCommand, command),
   uiZoom: (action) => invoke(CHANNELS.uiZoom, action),
+  tabletDetect: () => invoke(CHANNELS.tabletDetect),
   onSheetZoom: (callback) => {
     if (typeof callback !== 'function') return () => {}
     const listener = (_event, direction) => callback(direction)

@@ -4,6 +4,7 @@
 
 const path = require('node:path')
 const { sanitizeTabletButtonMap } = require('./tablet-buttons.cjs')
+const { sanitizePenBindings } = require('./pen-bindings.cjs')
 
 const DANGEROUS_CUSTOM_CSS = /(?:@import|@charset|@namespace|@font-face|expression\s*\(|url\s*\(|-moz-binding|behavior\s*:|javascript\s*:|vbscript\s*:|<\/)/iu
 
@@ -77,6 +78,7 @@ const SETTINGS_SCHEMA = Object.freeze({
   pressureEnabled: { type: 'boolean' },
   penOnly: { type: 'boolean' },
   tabletButtons: { type: 'tablet-buttons' },
+  penBindings: { type: 'pen-bindings' },
   smoothing: { type: 'number', min: 0, max: 1 },
   beautifyHandwriting: { type: 'boolean' },
   beautifyStrength: { type: 'enum', values: ['subtle', 'medium'] },
@@ -204,6 +206,9 @@ function sanitizeSettings(candidate, base = {}, defaults = {}) {
     }
     if (rule.type === 'tablet-buttons') {
       result[key] = sanitizeTabletButtonMap(value)
+    }
+    if (rule.type === 'pen-bindings') {
+      result[key] = sanitizePenBindings(value)
     }
   }
   if (typeof result.customCss === 'string') result.customCss = sanitizeCustomCss(result.customCss)

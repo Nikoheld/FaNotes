@@ -61,12 +61,12 @@ import { useDesktopTheme } from '../lib/desktopTheme'
 import { clampPaperSquareMm, paperSquareSizeLabel } from '../lib/paperSquare'
 import type { RemoteSupportSession } from '../lib/remoteSupport'
 import {
-  TABLET_BUTTON_ACTION_LABELS,
-  TABLET_BUTTON_ACTIONS,
   sanitizeTabletButtonMap,
+  tabletButtonActionLabel,
   tabletButtonControlsInGroup,
   type TabletButtonAction,
 } from '../lib/tabletButtons'
+import { PEN_ACTION_GROUPS, PEN_ACTIONS, PALETTE_ACTION_PREFIX } from '../lib/penActions'
 import type { AppSettings, BackgroundUpdateInfo, EnhancedMathRecognitionState, QwenVisionState, ServerBackupState, UpdateState } from '../types'
 import type { SyncEngine, SyncPublicState } from '../lib/sync/engine'
 import { SyncSettingsSection } from './SyncSettingsSection'
@@ -126,6 +126,8 @@ export type SettingsModalProps = {
   onOpenAddonStore?: () => void
   /** Opens the toolbar customize dialog (desktop). */
   onCustomizeToolbar?: () => void
+  /** Desktop: open the 3D pen and tablet button configurator. */
+  onConfigurePen?: () => void
   addonSummary?: { installed: number; running: number }
   syncEngine?: SyncEngine
   syncState?: SyncPublicState
@@ -469,6 +471,18 @@ const Range = ({
   </div>
 )
 
+/** The pen-button action choices, grouped like the configurator; a bound palette command stays selectable. */
+const penActionOptions = (current: string) => (
+  <>
+    {PEN_ACTION_GROUPS.filter((group) => group.id !== 'palette').map((group) => (
+      <optgroup key={group.id} label={group.label}>
+        {PEN_ACTIONS.filter((action) => action.group === group.id).map((action) => <option key={action.id} value={action.id}>{action.label}</option>)}
+      </optgroup>
+    ))}
+    {current.startsWith(PALETTE_ACTION_PREFIX) && <option value={current}>{tabletButtonActionLabel(current)}</option>}
+  </>
+)
+
 export function SettingsModal({
   platform,
   settings,
@@ -480,6 +494,7 @@ export function SettingsModal({
   onOpenBackups,
   onOpenAddonStore,
   onCustomizeToolbar,
+  onConfigurePen,
   addonSummary,
   syncEngine,
   syncState,
@@ -1135,7 +1150,8 @@ export function SettingsModal({
                   <div id="settings-tablet-buttons" className="tablet-button-map">
                     <div className="tablet-button-head">
                       <strong>Stift- und Tablett-Tasten</strong>
-                      <p className="tablet-button-note">Belegt die Tasten, die FaNotes vom Stift und vom Tablett wirklich empfängt. ExpressKeys, die nur der Wacom-Treiber sieht, stellst du weiter in Wacom Center ein.</p>
+                      <p className="tablet-button-note">Belegt die Tasten, die FaNotes vom Stift und vom Tablett wirklich empfängt. ExpressKeys, Ringe und Drehräder sendet der Treiber als Tastenkürzel oder Scrollen; im 3D-Konfigurator lernst du sie an.</p>
+                      {onConfigurePen && <button type="button" className="secondary-button" data-testid="open-pen-bindings" onClick={onConfigurePen}>Tablett in 3D konfigurieren …</button>}
                     </div>
                     {(['pen', 'tablet'] as const).map((group) => (
                       <div key={group} className={`tablet-button-group is-${group}`}>
@@ -1156,9 +1172,7 @@ export function SettingsModal({
                                   [control.id]: event.target.value as TabletButtonAction,
                                 })}
                               >
-                                {TABLET_BUTTON_ACTIONS.map((action) => (
-                                  <option key={action} value={action}>{TABLET_BUTTON_ACTION_LABELS[action]}</option>
-                                ))}
+                                {penActionOptions(assignments[control.id])}
                               </select>
                             </label>
                           )

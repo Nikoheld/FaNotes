@@ -76,6 +76,8 @@ import { notifyStoryWritten, storySyncBusy } from './writing/liveSync'
 import { Fragment, lazy, memo, Suspense, useEffect, useLayoutEffect, useMemo, startTransition, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import { useCallback } from './lib/useContextFreeCallback'
 import type { PaletteAction } from './components/CommandPalette'
+import { onPenCommandUnavailable, registerPenCommands, registerPenPaletteProvider } from './lib/penActions'
+import { detectConnectedTablet, installPenBindingsRuntime } from './lib/penBindingsRuntime'
 import type { DrawingBoardHandle, DrawingSavePayload, InkActivity } from './components/DrawingBoard'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { MoveToDialog } from './components/MoveToDialog'
@@ -431,6 +433,7 @@ const AddonStoreModal = lazy(() => import('./components/addons/AddonStoreModal')
 const AddonPanelDock = lazy(() => import('./components/addons/AddonPanelDock').then((module) => ({ default: module.AddonPanelDock })))
 const AddonPromptDialog = lazy(() => import('./components/addons/AddonPromptDialog').then((module) => ({ default: module.AddonPromptDialog })))
 const SearchPanel = lazy(() => import('./components/SearchPanel').then((module) => ({ default: module.SearchPanel })))
+const PenBindingsDialog = lazy(() => import('./components/PenBindingsDialog').then((module) => ({ default: module.PenBindingsDialog })))
 const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({ default: module.SettingsModal })))
 const WorkRequestsPanel = lazy(() => import('./components/WorkRequestsPanel').then((module) => ({ default: module.WorkRequestsPanel })))
 const BugReportModal = lazy(() => import('./components/BugReportModal').then((module) => ({ default: module.BugReportModal })))
@@ -8141,6 +8144,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ] : []),
     { id: 'sidebar', label: 'Dateileiste umschalten', group: 'Ansicht', icon: <PanelLeftClose size={15} />, run: () => setSidebarVisible((value) => !value) },
     { id: 'inspector', label: 'Gliederung umschalten', group: 'Ansicht', icon: <PanelRightClose size={15} />, run: () => setInspectorVisible((value) => !value) },
+    ...(isWeb ? [] : [{ id: 'pen-buttons', label: 'Stift- und Tablett-Tasten belegen …', detail: '3D-Ansicht des Tabletts: Tasten, Ring und Stift mit Aktionen belegen', group: 'Werkzeuge', keywords: 'stift tablett wacom express taste knopf barrel huion xp-pen belegen konfigurieren pen buttons bindings', icon: <PenLine size={15} />, run: () => setPenDialogOpen(true) }]),
     { id: 'shortcuts', label: 'Tastenkürzel anzeigen', detail: 'Alle Kürzel durchsuchen', shortcut: 'Ctrl /', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht tasten', icon: <Keyboard size={15} />, run: () => { setPaletteMode('shortcuts'); setPaletteOpen(true) } },
     { id: 'toggle-theme', label: isLightTheme(effectiveTheme(settings, systemDark, desktopTheme), desktopTheme) ? 'Dunkles Design' : 'Helles Design', detail: 'Zwischen hell und dunkel wechseln', group: 'Ansicht', keywords: 'theme design dunkel hell dark light modus', icon: <Sun size={15} />, run: () => applySettings({ ...settingsRef.current, theme: isLightTheme(effectiveTheme(settingsRef.current, systemDark, desktopTheme), desktopTheme) ? 'dark' : 'light' }) },
     ...(window.fanotes.uiZoom ? [
@@ -8171,6 +8175,54 @@ export default function App({ startupBootstrap }: AppProps) {
   const addonSource = useMemo(() => parseAddonSource(settings.addonSource), [settings.addonSource])
   const buildPaletteActionsRef = useRef(buildPaletteActions)
   buildPaletteActionsRef.current = buildPaletteActions
+  // Pen and tablet bindings (desktop): app-level commands, the palette as a source of bindable actions, the runtime.
+  const [penDialogOpen, setPenDialogOpen] = useState(false)
+  const penAppCommandsRef = useRef<Record<string, () => void>>({})
+  penAppCommandsRef.current = {
+    'edit.penKeyboard': toggleDrawing,
+    'tool.textField': startTextFieldPlacement,
+    'tab.next': () => cycleTabs(1),
+    'tab.prev': () => cycleTabs(-1),
+    'app.palette': () => { setPaletteMode('commands'); setPaletteOpen(true) },
+    'app.save': () => { void saveCurrentWork(true) },
+    'app.ai': () => openAiActions(),
+    'app.search': () => setSearchOpen(true),
+    'app.shortcuts': () => { setPaletteMode('shortcuts'); setPaletteOpen(true) },
+    'app.settings': () => openSettings(),
+    'app.sidebar': () => setSidebarVisible((value) => !value),
+    'app.snip': () => {
+      const capture = window.fanotes.captureWindow
+      if (!capture) { toast('Bildschirmfotos sind in dieser Version nicht verfügbar.', 'info'); return }
+      void capture().then(async (dataUrl) => {
+        const blob = await (await fetch(dataUrl)).blob()
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type || 'image/png']: blob })])
+        toast('Bildschirmfoto in die Zwischenablage kopiert.', 'success')
+      }).catch(() => toast('Das Bildschirmfoto konnte nicht kopiert werden.', 'error'))
+    },
+  }
+  useEffect(() => {
+    if (isWeb) return undefined
+    const ids = Object.keys(penAppCommandsRef.current)
+    const offCommands = registerPenCommands(Object.fromEntries(ids.map((id) => [id, () => penAppCommandsRef.current[id]?.()])))
+    const offPalette = registerPenPaletteProvider(() => buildPaletteActionsRef.current().map((action) => ({ id: action.id, label: action.label, group: action.group, run: action.run })))
+    onPenCommandUnavailable(() => toast('Diese Aktion ist hier gerade nicht verfügbar.', 'info'))
+    const offRuntime = installPenBindingsRuntime(() => ({ tabletButtons: settingsRef.current.tabletButtons, penBindings: settingsRef.current.penBindings }))
+    const open = () => setPenDialogOpen(true)
+    window.addEventListener('fanotes:open-pen-bindings', open)
+    // Which tablet is connected: looked up once the app is idle, and only when a per-tablet profile could use it.
+    const timer = window.setTimeout(() => {
+      const bindings = settingsRef.current.penBindings
+      if (bindings?.device === 'auto' && Object.keys(bindings.profiles).length > 0) void detectConnectedTablet()
+    }, 4000)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('fanotes:open-pen-bindings', open)
+      offRuntime()
+      offPalette()
+      offCommands()
+      onPenCommandUnavailable(null)
+    }
+  }, [])
   const addonNoteChangeTimers = useRef(new Map<string, number>())
   const addonDeps: AppAddonDeps = {
     appVersion: APP_VERSION,
@@ -9876,7 +9928,8 @@ export default function App({ startupBootstrap }: AppProps) {
         </Suspense>
       )}
       {oneNoteDialogOpen && <Suspense fallback={null}><SafeBoundary name="OneNote-Import" fallbackTitle="Der OneNote-Import ist abgestürzt"><OneNoteImportDialog folders={oneNoteFolders} onClose={() => setOneNoteDialogOpen(false)} onImported={finishOneNoteImport} /></SafeBoundary></Suspense>}
-      {settingsOpen && <Suspense fallback={null}><SafeBoundary name="Einstellungen" fallbackTitle="Die Einstellungen sind abgestürzt"><SettingsModal syncEngine={syncApi ? syncEngine : undefined} syncState={syncState} initialSection={settingsSection} initialTarget={settingsTarget} platform={window.fanotes.platform} settings={settings} vaultPath={bootstrap.vaultPath} updateState={updateState} onChange={applySettings} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsTarget(undefined) }} onSelectVault={() => void selectVault()} onOpenGlyphenWerk={() => { setSettingsOpen(false); openGlyphenWerk() }} onOpenBackups={() => { setSettingsOpen(false); openBackupBrowser('all') }} onOpenAddonStore={() => { setSettingsOpen(false); openAddonStore() }} onCustomizeToolbar={toolbarProfiles.available ? () => { setSettingsOpen(false); setToolbarDialog({ kind: 'customize' }) } : undefined} addonSummary={{ installed: addonState.installed.length, running: addonState.installed.filter((record) => addonState.statuses[record.id]?.state === 'running').length }} onImportTraining={importTrainingFromSettings} onImportOneNote={importOneNote} onCheckUpdate={checkForUpdates} onDownloadUpdate={downloadUpdate} onInstallUpdate={installUpdate} onInstallUpdateOnQuit={installUpdateOnQuit} onResetSettings={resetSettings} onResetAppData={resetAppData} onOpenWhatsNew={whatsNew.openManually} onOpenBugReport={() => { setSettingsOpen(false); setBugReportOpen(true) }} onConvertNotes={convertAllNotesToCurrentStandard} onConvertFamd={convertAllFamdNotes} remoteSupportSession={remoteSupportSession} onRemoteSupportStart={startRemoteSupport} onRemoteSupportStop={stopRemoteSupport} /></SafeBoundary></Suspense>}
+      {penDialogOpen && <Suspense fallback={null}><SafeBoundary name="Stift- und Tablett-Tasten"><PenBindingsDialog settings={settings} onChange={applySettings} onClose={() => setPenDialogOpen(false)} /></SafeBoundary></Suspense>}
+      {settingsOpen && <Suspense fallback={null}><SafeBoundary name="Einstellungen" fallbackTitle="Die Einstellungen sind abgestürzt"><SettingsModal syncEngine={syncApi ? syncEngine : undefined} syncState={syncState} initialSection={settingsSection} initialTarget={settingsTarget} platform={window.fanotes.platform} settings={settings} vaultPath={bootstrap.vaultPath} updateState={updateState} onChange={applySettings} onClose={() => { setSettingsOpen(false); setSettingsSection(undefined); setSettingsTarget(undefined) }} onSelectVault={() => void selectVault()} onOpenGlyphenWerk={() => { setSettingsOpen(false); openGlyphenWerk() }} onOpenBackups={() => { setSettingsOpen(false); openBackupBrowser('all') }} onOpenAddonStore={() => { setSettingsOpen(false); openAddonStore() }} onConfigurePen={isWeb ? undefined : () => { setSettingsOpen(false); setPenDialogOpen(true) }} onCustomizeToolbar={toolbarProfiles.available ? () => { setSettingsOpen(false); setToolbarDialog({ kind: 'customize' }) } : undefined} addonSummary={{ installed: addonState.installed.length, running: addonState.installed.filter((record) => addonState.statuses[record.id]?.state === 'running').length }} onImportTraining={importTrainingFromSettings} onImportOneNote={importOneNote} onCheckUpdate={checkForUpdates} onDownloadUpdate={downloadUpdate} onInstallUpdate={installUpdate} onInstallUpdateOnQuit={installUpdateOnQuit} onResetSettings={resetSettings} onResetAppData={resetAppData} onOpenWhatsNew={whatsNew.openManually} onOpenBugReport={() => { setSettingsOpen(false); setBugReportOpen(true) }} onConvertNotes={convertAllNotesToCurrentStandard} onConvertFamd={convertAllFamdNotes} remoteSupportSession={remoteSupportSession} onRemoteSupportStart={startRemoteSupport} onRemoteSupportStop={stopRemoteSupport} /></SafeBoundary></Suspense>}
       {addonStoreOpen && <Suspense fallback={null}><SafeBoundary name="Add-on-Store" fallbackTitle="Der Add-on-Store ist abgestürzt"><AddonStoreModal open onClose={() => setAddonStoreOpen(false)} runtime={addonRuntime} runtimeState={addonState} source={addonSource} fetchText={addonFetchText} onOpenExternal={(url) => { void window.fanotes.openExternal(url).catch(() => toast('Der Link konnte nicht geöffnet werden.', 'error')) }} toast={toast} sourceText={settings.addonSource} onChangeSource={(value) => { addonIndexCache.reset(); applySettings({ ...settingsRef.current, addonSource: value }) }} autoUpdate={settings.addonsAutoUpdate} onChangeAutoUpdate={(value) => applySettings({ ...settingsRef.current, addonsAutoUpdate: value })} /></SafeBoundary></Suspense>}
       {addonPrompt && <Suspense fallback={null}><SafeBoundary name="Add-on-Eingabe" fallbackTitle="Der Add-on-Dialog ist abgestürzt"><AddonPromptDialog request={addonPrompt} /></SafeBoundary></Suspense>}
       {shareJoin && (
