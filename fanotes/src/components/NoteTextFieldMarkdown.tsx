@@ -10,6 +10,7 @@ import { translateUiText } from '../i18n'
 import {
   noteTextVaultLink,
   openableNoteTextLink,
+  remarkNoteTextBlankLines,
   remarkNoteTextDialect,
   remarkNoteTextScripts,
   remarkNoteTextSoftBreaks,
@@ -27,8 +28,8 @@ type NoteTextFieldMarkdownProps = {
 }
 
 const REHYPE_PLUGINS = [rehypeNoteTextSource, rehypeKatex]
-const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkNoteTextDialect, remarkNoteTextScripts, remarkNoteTextSoftBreaks]
-const VAULT_LINK_REMARK_PLUGINS = [remarkGfm, remarkMath, remarkNoteTextDialect, remarkNoteTextWikiLinks, remarkNoteTextScripts, remarkNoteTextSoftBreaks]
+const REMARK_PLUGINS = [remarkGfm, remarkMath, remarkNoteTextDialect, remarkNoteTextScripts, remarkNoteTextSoftBreaks, remarkNoteTextBlankLines]
+const VAULT_LINK_REMARK_PLUGINS = [remarkGfm, remarkMath, remarkNoteTextDialect, remarkNoteTextWikiLinks, remarkNoteTextScripts, remarkNoteTextSoftBreaks, remarkNoteTextBlankLines]
 
 const isElement = (node: ElementContent | undefined): node is HastElement => node?.type === 'element'
 

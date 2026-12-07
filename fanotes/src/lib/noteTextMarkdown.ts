@@ -104,6 +104,40 @@ export function remarkNoteTextSoftBreaks() {
   return (tree: MdRoot, file: { value?: unknown }) => splitSoftBreaks(tree, String(file.value ?? ''))
 }
 
+const blankLine = (): MdNodes => ({
+  type: 'paragraph',
+  children: [],
+  data: { hName: 'div', hProperties: { className: ['note-text-md-gap'], 'aria-hidden': 'true' } },
+} as MdNodes)
+
+/**
+ * remark plugin: empty lines stay visible. Markdown folds any number of blank lines between two blocks into one
+ * paragraph gap and drops the ones before the first and after the last block; in a text box each empty line the
+ * owner typed shows as an empty line. One blank line stays the ordinary gap between two blocks.
+ */
+export function remarkNoteTextBlankLines() {
+  return (tree: MdRoot, file: { value?: unknown }) => {
+    const blocks = tree.children
+    if (!blocks.length) return
+    const source = String(file.value ?? '')
+    const lines = source.split('\n').length
+    const next: MdNodes[] = []
+    blocks.forEach((block, index) => {
+      const start = block.position?.start.line
+      const before = index === 0 ? 1 : blocks[index - 1]?.position?.end.line
+      if (start !== undefined && before !== undefined) {
+        // Between two blocks the first blank line is the paragraph gap itself.
+        const blank = index === 0 ? start - 1 : Math.max(0, start - before - 2)
+        for (let n = 0; n < blank; n += 1) next.push(blankLine())
+      }
+      next.push(block)
+    })
+    const end = blocks[blocks.length - 1]?.position?.end.line
+    if (end !== undefined) for (let n = 0; n < lines - end; n += 1) next.push(blankLine())
+    if (next.length !== blocks.length) tree.children = next as MdRoot['children']
+  }
+}
+
 const splitWikiLinks = (node: MdNodes, source: string) => {
   if (!('children' in node) || node.type === 'link' || node.type === 'linkReference') return
   const next: MdNodes[] = []
