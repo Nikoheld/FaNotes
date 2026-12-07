@@ -1582,7 +1582,7 @@ try {
   assert.match(appSource, /id: 'sync-now'/u)
   assert.match(appSource, /id: 'sync-settings'/u)
   assert.match(appSource, /className=\{`sync-status-item/u)
-  assert.match(appSource, /syncState\.status === 'paused' \? <Clock size=\{12\} \/> : <Cloud size=\{12\} \/>[^]*?syncState\.status === 'paused' \? 'Sync pausiert' : 'Synchron'/u, 'the status bar shows the pause')
+  assert.match(appSource, /syncState\.status === 'paused' \? <Clock size=\{12\} \/> : <Cloud size=\{12\} \/>[^]*?syncState\.status === 'paused' \? 'Sync pausiert' : \(syncState\.openConflicts/u, 'the status bar shows the pause')
   const settingsSource = read('src/components/SettingsModal.tsx')
   assert.match(settingsSource, /\{ id: 'sync', label: 'Konto & Sync'/u)
   assert.match(settingsSource, /<SyncSettingsSection/u)

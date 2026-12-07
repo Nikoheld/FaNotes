@@ -2347,6 +2347,12 @@ function createUpdateManager({
           })
           if (destinationInfo?.isSymbolicLink()) throw new Error('Das Symbolziel ist ein symbolischer Link.')
           await fsp.copyFile(packagedIconPath, installedIconPath, fs.constants.COPYFILE_FICLONE)
+          // Leftover fanotes icons of other sizes (an older logo) would win over the 512px file in the icon theme.
+          const hicolorDirectory = path.dirname(path.dirname(path.dirname(installedIconPath)))
+          for (const entry of await fsp.readdir(hicolorDirectory, { withFileTypes: true }).catch(() => [])) {
+            if (!entry.isDirectory() || entry.name === '512x512') continue
+            for (const name of ['fanotes.png', 'fanotes.svg']) await fsp.rm(path.join(hicolorDirectory, entry.name, 'apps', name), { force: true }).catch(() => undefined)
+          }
           await fsp.chmod(installedIconPath, 0o644)
           iconValue = installedIconPath
         }

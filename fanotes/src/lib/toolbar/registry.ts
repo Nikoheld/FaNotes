@@ -93,7 +93,6 @@ export const TOOLBAR_SURFACES: readonly ToolbarSurfaceDef[] = [
       bar('importSheet', 'Arbeitsblatt importieren', { section: 'tools' }),
       bar('ai', 'AI-Assistent', { section: 'tools' }),
       bar('fullscreen', 'Vollbild', { section: 'tools' }),
-      more('focusMode', 'Fokusmodus', { section: 'view' }),
       more('outline', 'Gliederung anzeigen', { section: 'view' }),
       more('insertDate', 'Datum einfügen', { section: 'write' }),
       more('insertDateTime', 'Datum und Uhrzeit einfügen', { section: 'write' }),

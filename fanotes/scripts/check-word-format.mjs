@@ -516,12 +516,17 @@ try {
       return { page, errors }
     }
     const visibleText = (page) => page.$eval('.cm-content', (node) => node.innerText)
+    /** The heading under the caret keeps a dimmed "# " in Word mode; drop it before looking for hidden markers. */
+    const activeHash = (text) => text.replace(/^#{1,6} /gmu, '')
     const MARKERS = /<\/?(?:sup|sub|u|mark)>|\*\*|~~|`|^#|\]\(/mu
     try {
       await test('browser: Word mode shows no Markdown markers, also on the caret line', async () => {
         const { page, errors } = await open()
         let text = await visibleText(page)
-        assert.doesNotMatch(text, MARKERS, text)
+        // The heading the caret is on shows its dimmed "#"; every other marker stays hidden.
+        const headingLines = text.split('\n').filter((line) => /^#{1,6} /u.test(line))
+        assert.ok(headingLines.length <= 1, `at most the caret heading shows its #: ${text}`)
+        assert.doesNotMatch(activeHash(text), MARKERS, text)
         assert.match(text, /H2O/u)
         assert.match(text, /• erster Punkt/u, 'bullets are drawn')
         assert.match(text, /1\. eins/u, 'numbers are drawn')
@@ -530,7 +535,7 @@ try {
         await page.evaluate(() => window.__setSelection(window.__text().indexOf('2</sub>')))
         await page.waitForTimeout(100)
         text = await visibleText(page)
-        assert.doesNotMatch(text, MARKERS, text)
+        assert.doesNotMatch(activeHash(text), MARKERS, text)
         const sub = await page.$eval('.cm-live-sub', (node) => getComputedStyle(node).verticalAlign)
         assert.equal(sub, 'sub')
         const sup = await page.$eval('.cm-live-sup', (node) => getComputedStyle(node).verticalAlign)
@@ -600,7 +605,7 @@ try {
         await clickMoreRow(page, 'Formatierungszeichen anzeigen')
         await page.waitForTimeout(150)
         text = await visibleText(page)
-        assert.doesNotMatch(text, MARKERS, text)
+        assert.doesNotMatch(activeHash(text), MARKERS, text)
         assert.deepEqual(errors, [])
         await page.close()
       })

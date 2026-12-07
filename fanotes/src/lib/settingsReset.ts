@@ -26,7 +26,8 @@ const same = (a: unknown, b: unknown) => a === b || unquoted(a) === unquoted(b) 
 
 export const settingIsChanged = (settings: AppSettings, defaults: AppSettings, key: keyof AppSettings) => !same(settings[key], defaults[key])
 
-export const changedSettingKeys = (settings: AppSettings, defaults: AppSettings, keys: ReadonlyArray<keyof AppSettings>) => keys.filter((key) => settingIsChanged(settings, defaults, key))
+/** Only settings with a meaningful default can show a "changed" marker or be reset (see RESETTABLE_SETTING_KEYS). */
+export const changedSettingKeys = (settings: AppSettings, defaults: AppSettings, keys: ReadonlyArray<keyof AppSettings>) => keys.filter((key) => isResettableSetting(key) && settingIsChanged(settings, defaults, key))
 
 export const changedSettingCount = (settings: AppSettings, defaults: AppSettings, page: SettingsPageId) => changedSettingKeys(settings, defaults, SETTINGS_PAGE_KEYS[page] ?? []).length
 
@@ -38,26 +39,37 @@ export const resetSettingKeys = (settings: AppSettings, defaults: AppSettings, k
 }
 
 /**
- * Settings the full "Standard wiederherstellen" never touches: what stays on this device or goes to the cloud (sync
- * scope, excluded folders, MCP exclusions), the public identity and share history, and every consent / acceptance
- * flag. Resetting them silently would re-enable vault sync or upload folders the user excluded.
+ * The only settings "Standard wiederherstellen" and the per-setting reset touch: behaviour and tuning options where a
+ * default is meaningful. Personal choices (theme, colours, fonts, language, layout, paths, toolbar profiles, icon),
+ * account, sync, vault, AI providers and keys, consent flags and settings with side effects are never listed: a
+ * "default" for them would silently undo something the user chose on purpose.
  */
-export const FULL_RESET_PRESERVED_KEYS: ReadonlyArray<keyof AppSettings> = [
-  'syncAutomatic', 'syncVaultEnabled', 'syncDeviceName', 'syncExcludedFolders', 'syncHandwritingModel', 'syncNoteHistory', 'syncAttachments',
-  'mcpExcludedFolders', 'shareRecent', 'deviceUsername', 'profileOwnerId', 'profileUsername', 'profilePublic',
-  'enhancedMathLicenseAccepted', 'qwenVisionLicenseAccepted', 'experimentalSendData',
-  'diagnosticsEnabled', 'diagnosticsCrashes', 'diagnosticsLogs', 'diagnosticsPerf', 'diagnosticsUsage', 'diagnosticsSettingsVersion', 'diagnosticsNoticeSeen',
-  'channelAutoStableDoneAt', 'whatsNewSeenVersion', 'experimentalHandwritingToTextSeenVersion',
-  // The AI provider setup (providers, models, order, keys) is not a preference: losing it means typing the keys again.
-  'aiProvider', 'aiProviderOrder', 'aiCliProviders', 'lmStudioBaseUrl', 'lmStudioModel', 'lmStudioApiToken', 'ollamaBaseUrl', 'ollamaModel', 'ollamaApiToken',
-  'openAiModel', 'openAiApiKey', 'geminiModel', 'geminiApiKey', 'anthropicModel', 'anthropicApiKey', 'grokModel', 'grokApiKey', 'grokUsage',
-  'grokBuildAccessToken', 'grokBuildRefreshToken', 'grokBuildExpiresAt', 'openCodeBaseUrl', 'openCodeModel', 'openCodeUsername', 'openCodePassword',
+export const RESETTABLE_SETTING_KEYS: ReadonlyArray<keyof AppSettings> = [
+  // Editor behaviour
+  'readableLineLength', 'contentWidth', 'viewZoomSpeed', 'viewZoomMax', 'showLineNumbers', 'spellcheck', 'autocorrect', 'vimMode',
+  'showWordCount', 'hideMarkdownKeyButtons', 'showFormattingMarks', 'showOutline', 'autosaveDelay',
+  // Pen and handwriting tuning
+  'pressureEnabled', 'penOnly', 'smoothing', 'beautifyHandwriting', 'beautifyStrength', 'scribbleEraseSensitivity', 'shapeSnapSensitivity',
+  'recognitionMode', 'marginTranscript', 'keepDrawingAfterInsert', 'autoOpenConversion',
+  // Performance
+  'memoryBudgetMb', 'ocrThreadLimit', 'desktopOcrModel', 'ocrModelKeepAliveSeconds', 'backgroundTaskLimit',
+  // Update behaviour (not the channel) and add-on updates
+  'autoCheckUpdates', 'autoDownloadUpdates', 'installUpdatesOnQuit', 'backgroundUpdates', 'addonsAutoUpdate',
+  // Experimental toggles without side effects
+  'experimentalHandwritingToText', 'experimentalNoteBackup',
 ]
 
-/** The settings after a full reset: defaults everywhere except the preserved privacy / sync-scope keys. */
+const RESETTABLE = new Set<string>(RESETTABLE_SETTING_KEYS)
+export const isResettableSetting = (key: keyof AppSettings) => RESETTABLE.has(key as string)
+
+/** German confirm text: what the full reset changes and what it leaves alone. */
+export const FULL_RESET_RESETS_TEXT = 'Stiftglättung, Handschrift-Feinabstimmung, Leistungs- und Speicheroptionen, Update-Verhalten, Autospeichern, Editor-Verhalten (Zeilenlänge, Zoom, Rechtschreibung, Formatierungszeichen) und Experimente ohne Nebenwirkung.'
+export const FULL_RESET_KEEPS_TEXT = 'Farbschema und Farben, Sprache, Schriften, Konto, Sync, Vault- und Ordnerpfade, KI-Anbieter und Schlüssel, Werkzeugleisten-Profile, eigenes Symbol und Fensteraufteilung.'
+
+/** The settings after a reset: defaults for the behaviour/tuning keys only, everything else stays exactly as it is. */
 export const settingsAfterFullReset = (current: AppSettings, defaults: AppSettings): AppSettings => {
-  const next = { ...defaults } as Record<string, unknown>
-  for (const key of FULL_RESET_PRESERVED_KEYS) if (key in current) next[key] = current[key]
+  const next = { ...current } as Record<string, unknown>
+  for (const key of RESETTABLE_SETTING_KEYS) if (key in defaults) next[key] = defaults[key]
   return next as AppSettings
 }
 

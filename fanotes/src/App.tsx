@@ -937,7 +937,7 @@ const SETTINGS_DEEP_LINKS: Array<{ label: string; detail: string; section: Setti
 
 /** Sections of the "Weitere Notizaktionen" menu (the toolbar registry gives every item its section). */
 const MAIN_SECTION: Record<string, string> = {
-  focusMode: 'view', outline: 'view', insertDate: 'write', insertDateTime: 'write', insertPdf: 'write', toggleTask: 'write',
+  outline: 'view', insertDate: 'write', insertDateTime: 'write', insertPdf: 'write', toggleTask: 'write',
   duplicate: 'file', wikiLink: 'file', export: 'file', history: 'file', split: 'file', reveal: 'file',
   linkPlace: 'tools', textField: 'tools', importSheet: 'tools', ai: 'tools', fullscreen: 'tools',
 }
@@ -994,7 +994,6 @@ export default function App({ startupBootstrap }: AppProps) {
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [sidebarVisible, setSidebarVisible] = useState(true)
   const [inspectorVisible, setInspectorVisible] = useState(false)
-  const [focusMode, setFocusMode] = useState(false)
   // Window fullscreen where only the toolbar and the document stay. Pure CSS hides the rest, so leaving restores the layout as it was.
   const [toolbarFullscreen, setToolbarFullscreen] = useState(false)
   const [drawingOpen, setDrawingOpen] = useState(false)
@@ -1285,7 +1284,6 @@ export default function App({ startupBootstrap }: AppProps) {
   const worksheetLayerRefs = useRef(new Map<string, WorksheetLayerHandle>())
   const worksheetLayerRefCallbacks = useRef(new Map<string, (handle: WorksheetLayerHandle | null) => void>())
   const worksheetDirtyCallbacks = useRef(new Map<string, (dirty: boolean) => void>())
-  const focusRestoreRef = useRef({ sidebar: true, inspector: true })
   const treeRef = useRef(tree)
   const lastOwnTreeRefreshRef = useRef(0)
   // path -> arrival time. Persisted per vault (localStorage) so the dots survive a restart.
@@ -1672,6 +1670,8 @@ export default function App({ startupBootstrap }: AppProps) {
   )), [activePath, mutatingEntryPaths])
   /** The open note's file was deleted or edited outside FaNotes; it is read-only until the user decides. */
   const activeHeld = Boolean(activePath && tabHolds[activePath])
+  /** The sync chip only shouts on errors, offline with unsent changes, conflicts and files that did not upload; otherwise it is a calm icon. */
+  const syncNeedsAttention = syncState.status === 'error' || (syncState.status === 'offline' && syncState.pendingLocal > 0) || syncState.openConflicts > 0 || syncState.failed.length > 0
   // A paused tab (file deleted or changed outside) is not saved, whatever the last write said.
   const shownSaveState: SaveState = activeHeld && tabHolds[activePath ?? '']?.kind !== 'archive' ? 'error' : saveState
   const counts = useMemo(() => countEntries(tree), [tree])
@@ -6168,27 +6168,23 @@ export default function App({ startupBootstrap }: AppProps) {
     const previous = settingsRef.current
     const revision = settingsRevisionRef.current + 1
     settingsRevisionRef.current = revision
-    // Privacy and sync scope (excluded folders, vault sync, consent flags) survive the reset.
+    // Only behaviour and tuning settings go back to defaults; personal choices, account, sync, AI keys and layout stay.
     const defaults = settingsAfterFullReset(previous, defaultSettingsForPlatform(window.fanotes.platform))
-    const syncScopeChanged = previous.syncVaultEnabled !== defaults.syncVaultEnabled || previous.syncExcludedFolders !== defaults.syncExcludedFolders
     settingsRef.current = { ...defaults }
     writeSharedZoomSpeed(defaults.viewZoomSpeed)
     writeSharedZoomMaxPercent(defaults.viewZoomMax)
     setSettings({ ...defaults })
-    stopRemoteSupport()
-    void syncPublishedHomework({ ...previous, experimentalHomeworkApi: false })
-    void window.fanotes.saveSettings(defaults, { clearProtectedSecrets: true })
+    void window.fanotes.saveSettings(defaults)
       .then((persisted) => {
         settingsPersistedRevisionRef.current = Math.max(settingsPersistedRevisionRef.current, revision)
         if (settingsRevisionRef.current !== revision) return
         secureSettingsLoadRef.current = null
         settingsRef.current = persisted
         setSettings(persisted)
-        if (syncScopeChanged) syncEngine.notifyLocalChange()
-        toast('Standardeinstellungen wiederhergestellt.', 'success')
+        toast('Verhaltensoptionen zurückgesetzt.', 'success')
       })
       .catch(() => toast('Die Standardeinstellungen konnten nicht gespeichert werden.', 'error'))
-  }, [stopRemoteSupport, syncPublishedHomework, toast])
+  }, [toast])
 
   const handleDrawingSettingsChange = useCallback((changes: Partial<AppSettings>) => {
     const { paperStyle: _ignoredPaper, ...rest } = changes
@@ -6497,19 +6493,6 @@ export default function App({ startupBootstrap }: AppProps) {
     void api.setFullscreen(on).catch(() => setToolbarFullscreen(false))
   }, [])
   useEffect(() => window.fanotes?.onFullscreenChange?.((on) => { if (!on) setToolbarFullscreen(false) }), [])
-
-  const toggleFocusMode = useCallback(() => {
-    if (focusMode) {
-      setSidebarVisible(focusRestoreRef.current.sidebar)
-      setInspectorVisible(focusRestoreRef.current.inspector)
-      setFocusMode(false)
-      return
-    }
-    focusRestoreRef.current = { sidebar: sidebarVisible, inspector: inspectorVisible }
-    setSidebarVisible(false)
-    setInspectorVisible(false)
-    setFocusMode(true)
-  }, [focusMode, inspectorVisible, sidebarVisible])
 
   /** ¶ in the toolbar and Ctrl+Shift+8: show the Markdown marks or hide them Word-like. */
   const toggleFormattingMarks = useCallback(() => {
@@ -8100,7 +8083,6 @@ export default function App({ startupBootstrap }: AppProps) {
       { id: 'split-swap', label: 'Geteilte Ansicht tauschen', detail: 'Linke und rechte Notiz wechseln die Seite', shortcut: 'Ctrl ⇧ \\', group: 'Ansicht', keywords: 'split tauschen wechseln', icon: <ArrowLeftRight size={15} />, run: () => void swapSplitPanes() },
       { id: 'split-orientation', label: splitLayout.orientation === 'columns' ? 'Untereinander anordnen' : 'Nebeneinander anordnen', group: 'Ansicht', keywords: 'split zeilen spalten anordnung', icon: splitLayout.orientation === 'columns' ? <Rows2 size={15} /> : <Columns2 size={15} />, run: toggleSplitOrientation },
     ] : []),
-    { id: 'focus', label: focusMode ? 'Fokusmodus verlassen' : 'Fokusmodus starten', detail: 'Blendet Seitenleisten für ungestörtes Schreiben aus', shortcut: 'Ctrl ⇧ E', group: 'Ansicht', icon: <Maximize2 size={15} />, run: toggleFocusMode },
     { id: 'sidebar', label: 'Dateileiste umschalten', group: 'Ansicht', icon: <PanelLeftClose size={15} />, run: () => setSidebarVisible((value) => !value) },
     { id: 'inspector', label: 'Gliederung umschalten', group: 'Ansicht', icon: <PanelRightClose size={15} />, run: () => setInspectorVisible((value) => !value) },
     { id: 'shortcuts', label: 'Tastenkürzel anzeigen', detail: 'Alle Kürzel durchsuchen', shortcut: 'Ctrl /', group: 'FaNotes', keywords: 'hilfe shortcuts keyboard übersicht tasten', icon: <Keyboard size={15} />, run: () => { setPaletteMode('shortcuts'); setPaletteOpen(true) } },
@@ -8121,7 +8103,7 @@ export default function App({ startupBootstrap }: AppProps) {
     ...(workRequestsAllowed ? [{ id: 'work-requests', label: 'Fehler & Wünsche', detail: 'Fehler oder Funktion melden und den Fortschritt verfolgen', shortcut: 'Ctrl ⇧ B', group: 'FaNotes', keywords: 'wunsch funktion anfrage claude fehler bug request', icon: <Lightbulb size={15} />, run: () => setWorkRequestsOpen(true) }] : []),
     { id: 'bug-report', label: 'Fehler melden', detail: 'Kurz beschreiben; die letzten fünf Minuten werden angehängt', group: 'FaNotes', keywords: 'bug report fehler logs support', icon: <Bug size={15} />, run: () => setBugReportOpen(true) },
     { id: 'quit', label: isWeb ? 'Zur FaNotes-Website' : 'FaNotes beenden', shortcut: 'Ctrl Q', group: 'FaNotes', icon: <X size={15} />, run: () => window.fanotes.requestClose() },
-  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, focusMode, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleFocusMode, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
+  ], [addCardFromSelection, whatsNew.openManually, pdfSide.available, pdfSide.shown, pdfSide.toggle, addonPaletteActions, activePath, activeTab, syncApi, syncState, attachBookToSubject, bookOpen, copyWikiLink, createDailyNote, createFolder, createNote, currentBook, drawingOpen, duplicateNote, openExportDialog, importOneNote, importPdfNote, insertStamp, isWeb, navigateHistory, openAdjacentDaily, openCalendar, openGlyphenWerk, openHistory, openBackupBrowser, workRequestsAllowed, openHomework, openLmStudio, openOverview, openSettings, openWorksheetImport, startInsertPdf, openAiActions, closeAllTabs, reopenClosedTab, saveCurrentWork, settings.dailyNotesFolder, splitLayout.orientation, splitPath, startNoteLinkPlacement, startTextFieldPlacement, swapSplitPanes, toast, toggleBookView, toggleDrawing, toggleSplit, toggleTask, toggleSplitOrientation, systemDark, applySettings, settings.theme, desktopTheme])
 
   // ---- Add-ons -------------------------------------------------------------
   // Everything add-ons may touch flows through this bridge. The deps object is
@@ -8628,7 +8610,6 @@ export default function App({ startupBootstrap }: AppProps) {
         }
       }
       if (mod && !event.altKey && event.key === '/' && !event.defaultPrevented) { event.preventDefault(); setPaletteMode('shortcuts'); setPaletteOpen(true) }
-      if (mod && event.shiftKey && letterKey === 'e') { event.preventDefault(); toggleFocusMode() }
       if (mod && event.shiftKey && !event.altKey && letterKey === 'x') { event.preventDefault(); if (!exportOpenRef.current && !isModalOpen()) openExportDialog() }
       if (mod && event.shiftKey && !event.altKey && letterKey === 'd') {
         const target = event.target as HTMLElement | null
@@ -8670,7 +8651,6 @@ export default function App({ startupBootstrap }: AppProps) {
         else if (glyphenWerkOpen) setGlyphenWerkOpen(false)
         else if (drawingOpenRef.current) closeDrawing()
         else if (toolbarFullscreen) setToolbarFullscreenMode(false)
-        else if (focusMode) toggleFocusMode()
       }
     }
     // Mouse back/forward buttons walk the note history like a browser.
@@ -8685,7 +8665,7 @@ export default function App({ startupBootstrap }: AppProps) {
       window.removeEventListener('keydown', handler)
       window.removeEventListener('mouseup', mouseNav)
     }
-  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, focusMode, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFocusMode, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
+  }, [calendarOpen, closeAllTabs, closeDrawing, closeTab, createNote, cycleTabs, duplicateNote, toolbarFullscreen, setToolbarFullscreenMode, glyphenWerkOpen, homeworkOpen, insertStamp, lmStudioOpen, navigateHistory, noteLinkPlacing, openExportDialog, openGlyphenWerk, openAiActions, openSettings, openTabByDigit, openWorkRequestsOrBugReport, openWorksheetImport, overviewOpen, paletteOpen, removeSelectedNoteLink, reopenClosedTab, saveCurrentWork, searchOpen, selectedNoteLinkId, settingsOpen, swapSplitPanes, textFieldPlacing, toast, toggleDrawing, toggleFormattingMarks, toggleSplit, worksheetImportOpen])
 
   useEffect(() => {
     const placeImage = (data: DataTransfer | null, event: Event, failure: string, at?: { x: number; y: number }) => {
@@ -8840,11 +8820,10 @@ export default function App({ startupBootstrap }: AppProps) {
 
   return (
     <ToolbarLayoutProvider value={toolbarLayoutValue}>
-    <div className={`app-shell theme-${theme}${theme === 'hyprland' && desktopTheme && !desktopTheme.dark ? ' theme-hyprland-light' : ''} background-${settings.workspaceBackground} ${focusMode ? 'focus-mode' : ''} ${toolbarFullscreen ? 'toolbar-fullscreen' : ''} ${settings.compactMode ? 'compact' : ''} ${settings.reduceMotion ? 'no-motion' : ''} ${settings.glassEffects ? 'with-glass' : 'no-glass'}`} style={cssVars}>
+    <div className={`app-shell theme-${theme}${theme === 'hyprland' && desktopTheme && !desktopTheme.dark ? ' theme-hyprland-light' : ''} background-${settings.workspaceBackground} ${toolbarFullscreen ? 'toolbar-fullscreen' : ''} ${settings.compactMode ? 'compact' : ''} ${settings.reduceMotion ? 'no-motion' : ''} ${settings.glassEffects ? 'with-glass' : 'no-glass'}`} style={cssVars}>
       {snowLayerActive(theme) ? <SnowLayer reduceMotion={settings.reduceMotion} /> : null}
       {sanitizeCustomCss(settings.customCss) && <style>{sanitizeCustomCss(settings.customCss)}</style>}
       <nav className="ribbon" aria-label="Hauptnavigation">
-        <div className="ribbon-brand"><span aria-hidden="true">F</span><strong>FaNotes</strong></div>
         <button type="button" title={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} aria-label={sidebarVisible ? 'Seitenleiste einklappen' : 'Seitenleiste einblenden'} onClick={() => setSidebarVisible((value) => !value)}>{sidebarVisible ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}</button>
         <button type="button" className={!searchOpen && !overviewOpen && !homeworkOpen && !calendarOpen && !lmStudioOpen && !glyphenWerkOpen ? 'active' : ''} title="Dateien" data-tooltip="Notizen" aria-label="Notizen" onClick={showFiles}><Files size={14} /><span className="ribbon-label">Notizen</span></button>
         <button type="button" className={searchOpen ? 'active' : ''} title="Im Vault suchen (Strg+Umschalt+F)" data-tooltip="Suchen · Strg ⇧ F" aria-label="Im gesamten Vault suchen" onClick={() => { setSearchOpen(true); setSidebarVisible(true) }}><Search size={14} /><span className="ribbon-label">Suchen</span></button>
@@ -8877,12 +8856,14 @@ export default function App({ startupBootstrap }: AppProps) {
           {updateState.status === 'error' && updateState.failedPhase === 'download' && <button type="button" className="update-ready-button is-failed" title="Update-Download fehlgeschlagen. Details und erneut versuchen" onClick={() => openSettings('updates', 'settings-update-automation')}><CircleAlert size={12} /> Update fehlgeschlagen</button>}
           {addonState.statusItems.map((item) => item.clickable ? <button key={`${item.addonId}/${item.id}`} type="button" className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore onClick={() => addonRuntime.clickStatusItem(item.addonId, item.id)}>{item.text}</button> : <span key={`${item.addonId}/${item.id}`} className="addon-status-item" title={item.title ?? undefined} data-i18n-ignore>{item.text}</span>)}
           {addonState.panels.length > 0 && !addonState.dockOpen && <button type="button" className="addon-status-item addon-status-item--dock" title="Add-on-Panels einblenden" onClick={() => addonRuntime.setDockOpen(true)}><Puzzle size={12} /> {addonState.panels.length}</button>}
-          {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status}`} title={syncState.status === 'offline' ? 'Offline: Keine Verbindung zum Sync-Server. Deine Änderungen bleiben auf diesem Gerät und werden automatisch übertragen, sobald die Verbindung wieder steht. Klicken, um es jetzt erneut zu versuchen.' : syncState.status === 'error' ? `Sync-Fehler${syncState.error ? `: ${syncState.error}` : ''}. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen.` : `Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => { if (syncState.status === 'offline' || syncState.status === 'error') void syncEngine.syncNow('manual'); else openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync') }}>{syncState.status === 'syncing' || syncState.status === 'stopping' ? <LoaderCircle className="spin" size={12} /> : syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'stopping' ? 'Sync angehalten …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'idle' && syncState.vaultSync === false ? 'Cloud-Sync aus' : syncState.status === 'paused' ? 'Sync pausiert' : 'Synchron'}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
+          {syncApi && syncState.account && <button type="button" className={`sync-status-item is-${syncState.status} ${syncNeedsAttention ? 'is-alert' : 'is-calm'}`} title={syncState.status === 'offline' ? 'Offline: Keine Verbindung zum Sync-Server. Deine Änderungen bleiben auf diesem Gerät und werden automatisch übertragen, sobald die Verbindung wieder steht. Klicken, um es jetzt erneut zu versuchen.' : syncState.status === 'error' ? `Sync-Fehler${syncState.error ? `: ${syncState.error}` : ''}. Klicken, um es erneut zu versuchen; Details in den Sync-Einstellungen.` : `Sync · ${syncState.account.email} · ${syncStatusLabel(syncState)}${syncState.error ? ` · ${syncState.error}` : ''}`} aria-live="polite" onClick={() => { if (syncState.status === 'offline' || syncState.status === 'error') void syncEngine.syncNow('manual'); else openSettings(syncState.openConflicts > 0 ? 'conflicts' : 'sync') }}>{syncState.status === 'offline' ? <CloudOff size={12} /> : syncState.status === 'error' || syncState.failed.length > 0 ? <CircleAlert size={12} /> : syncState.status === 'paused' ? <Clock size={12} /> : <Cloud size={12} />}{syncNeedsAttention && <>{syncState.status === 'syncing' ? 'Sync …' : syncState.status === 'stopping' ? 'Sync angehalten …' : syncState.status === 'offline' ? 'Offline' : syncState.status === 'error' ? 'Sync-Fehler' : syncState.status === 'idle' && syncState.vaultSync === false ? 'Cloud-Sync aus' : syncState.status === 'paused' ? 'Sync pausiert' : (syncState.openConflicts > 0 ? 'Konflikte' : 'Nicht alles synchronisiert')}</>}{syncState.openConflicts > 0 && <em title={`${syncState.openConflicts} Konflikt(e)`}>{syncState.openConflicts}</em>}{syncState.failed.length > 0 && <em className="sync-failed-badge" title={failedLabel(syncState.failed.length)}>{syncState.failed.length}</em>}</button>}
           {(() => {
             const saveText = shownSaveState === 'saved' ? 'Gespeichert' : shownSaveState === 'saving' ? 'Speichert …' : (activeHeld ? 'Nicht gespeichert' : 'Speicherfehler')
+            // Routine saving stays a calm, static check; only a failed or held save is called out (icon, colour and text).
+            const saveFailed = shownSaveState === 'error'
             return (
               <>
-                <button type="button" className={`save-status ${shownSaveState === 'saved' ? 'save-ok' : 'save-pending'}`} title="Jetzt speichern (Strg+S)" onClick={() => void saveCurrentWork()}>{shownSaveState === 'saved' ? <CheckCircle2 aria-hidden="true" size={12} /> : shownSaveState === 'saving' ? <LoaderCircle aria-hidden="true" className="spin" size={12} /> : <CircleAlert aria-hidden="true" size={12} />}<span>{saveText}</span></button>
+                <button type="button" className={`save-status ${saveFailed ? 'save-pending is-alert' : 'save-ok is-calm'}`} title={shownSaveState === 'saved' ? 'Gespeichert. Jetzt speichern (Strg+S)' : shownSaveState === 'saving' ? 'Speichert … Jetzt speichern (Strg+S)' : activeHeld ? 'Nicht gespeichert. Jetzt speichern (Strg+S)' : 'Speicherfehler. Jetzt speichern (Strg+S)'} onClick={() => void saveCurrentWork()}>{saveFailed ? <CircleAlert aria-hidden="true" size={12} /> : <CheckCircle2 aria-hidden="true" size={12} />}{saveFailed && <span>{saveText}</span>}</button>
                 <span className="sr-only" role="status">{saveText}</span>
               </>
             )
@@ -9328,7 +9309,6 @@ export default function App({ startupBootstrap }: AppProps) {
                   importSheet: isPdfActive ? null : { icon: FileUp, title: 'Bild oder PDF als Arbeitsblatt importieren', aria: 'Arbeitsblatt importieren', short: 'Blatt', hint: 'Bild oder PDF als Arbeitsblatt', onClick: openWorksheetImport },
                   ai: hasConnectedAiProvider(settings) ? { icon: Bot, title: 'AI-Aktionen für Auswahl oder Notiz (Strg+Umschalt+A)', aria: 'AI-Aktionen öffnen', short: 'AI', className: 'ai', hint: 'AI-Aktionen', pressed: lmStudioOpen, onClick: () => openAiActions() } : null,
                   fullscreen: window.fanotes?.setFullscreen ? { icon: toolbarFullscreen ? Minimize : Maximize, title: toolbarFullscreen ? 'Vollbild beenden (Esc)' : 'Vollbild: nur Werkzeugleiste und Dokument', aria: toolbarFullscreen ? 'Vollbild beenden' : 'Vollbild', hint: 'Nur Werkzeugleiste und Dokument', pressed: toolbarFullscreen, onClick: () => setToolbarFullscreenMode(!toolbarFullscreen) } : null,
-                  focusMode: { icon: Maximize2, title: focusMode ? 'Fokusmodus verlassen' : 'Fokusmodus', hint: 'Seitenleisten ausblenden', kbd: '⌃⇧E', checked: focusMode, onClick: toggleFocusMode },
                   outline: { icon: inspectorVisible ? PanelRightClose : PanelRightOpen, title: inspectorVisible ? 'Gliederung ausblenden' : 'Gliederung anzeigen', hint: 'Überschriften und Dokumentinfo', checked: inspectorVisible, switchOn: inspectorVisible, onClick: () => setInspectorVisible((value) => !value) },
                   insertDate: { icon: CalendarDays, title: 'Datum einfügen', hint: 'Setzt das Datumsformat an der Schreibmarke ein', kbd: '⌃⇧D', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(false) },
                   insertDateTime: { icon: Clock, title: 'Datum und Uhrzeit einfügen', hint: 'Datum plus Stunde und Minute', disabled: !activeTab || isPdfActive, onClick: () => insertStamp(true) },

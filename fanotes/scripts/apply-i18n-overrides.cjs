@@ -344,8 +344,6 @@ const overrides = {
   'Erkennungsmodus': 'Recognition mode',
   'Entdecken': 'Explore',
   'FaNotes einrichten': 'Set up FaNotes',
-  'Fokusmodus': 'Focus mode',
-  'Fokusmodus verlassen': 'Exit focus mode',
   'Fächer, Notizen und die Verbindungen dazwischen – vollständig lokal und als offene Markdown-Dateien gespeichert.': 'Subjects, notes, and the connections between them — stored locally as open Markdown files.',
   'FaNotes Eigenschaften': 'FaNotes capabilities',
   'FaNotes Funktionen': 'FaNotes features',

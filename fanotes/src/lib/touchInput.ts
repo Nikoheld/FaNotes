@@ -15,6 +15,8 @@ export const LONG_PRESS_TOLERANCE_PX = 10
 export const TOUCH_DRAG_ARM_MS = 250
 /** The click a finger release produces arrives right after pointerup. */
 const CLICK_SWALLOW_MS = 400
+/** A trusted `contextmenu` this soon after a finger touch (with no mouse or pen in between) came from the finger. */
+const NATIVE_TOUCH_MENU_MS = 1500
 /** A palm resting while a pen or mouse was just in use must not switch the layout. */
 const POINTER_QUIET_MS = 2000
 export const TOUCH_INPUT_CLASS = 'is-touch-input'
@@ -42,6 +44,13 @@ type PressState = {
   transfer: DataTransfer | null
   over: Element | null
   droppable: boolean
+}
+
+/** Set on a touch `contextmenu` event whose finger is already lifted (a double tap), so nothing is left to extend. */
+export const TOUCH_RELEASED_FLAG = 'fanotesTouchReleased'
+
+export function isTouchReleasedEvent(event: Event): boolean {
+  return Boolean((event as unknown as Record<string, unknown>)[TOUCH_RELEASED_FLAG])
 }
 
 export function isTouchLongPressEvent(event: Event): boolean {
@@ -129,6 +138,7 @@ export function installTouchInput(doc: Document = document): () => void {
   syncTouchScreen()
   coarse.addEventListener('change', syncTouchScreen)
   let finePointerAt = -Infinity
+  let touchAt = -Infinity
   let touchModeTimer = 0
 
   /**
@@ -145,6 +155,7 @@ export function installTouchInput(doc: Document = document): () => void {
   }
   const noteTouchUp = (event: PointerEvent): void => {
     if (event.pointerType !== 'touch') return
+    touchAt = performance.now()
     if (performance.now() - finePointerAt < POINTER_QUIET_MS) return
     view.clearTimeout(touchModeTimer)
     touchModeTimer = view.setTimeout(() => doc.documentElement.classList.add(TOUCH_INPUT_CLASS), 0)
@@ -159,14 +170,20 @@ export function installTouchInput(doc: Document = document): () => void {
     if (press !== state || state.fired || state.dragging) return
     state.fired = true
     const target = doc.elementFromPoint(state.x, state.y) ?? state.target
-    const event = new MouseEvent('contextmenu', { ...mouseInit(state.x, state.y, view), button: 2, buttons: 0 })
-    ;(event as unknown as Record<string, unknown>)[TOUCH_CONTEXT_MENU_FLAG] = true
-    target.dispatchEvent(event)
-    if (event.defaultPrevented) swallowClickUntil = Number.POSITIVE_INFINITY
+    if (dispatchTouchContextMenu(target, state.x, state.y)) swallowClickUntil = Number.POSITIVE_INFINITY
     else if (selectWordAt(doc, state.x, state.y)) {
       state.selecting = true
       swallowClickUntil = Number.POSITIVE_INFINITY
     }
+  }
+
+  /** Our own touch menu event (flagged, so the editor's touch selection bar and the page menus answer it). True when something handled it. */
+  const dispatchTouchContextMenu = (target: Element, x: number, y: number, released = false): boolean => {
+    const event = new MouseEvent('contextmenu', { ...mouseInit(x, y, view), button: 2, buttons: 0 })
+    ;(event as unknown as Record<string, unknown>)[TOUCH_CONTEXT_MENU_FLAG] = true
+    if (released) (event as unknown as Record<string, unknown>)[TOUCH_RELEASED_FLAG] = true
+    target.dispatchEvent(event)
+    return event.defaultPrevented
   }
 
   const onDown = (event: PointerEvent): void => {
@@ -174,6 +191,7 @@ export function installTouchInput(doc: Document = document): () => void {
     if (swallowClickUntil === Number.POSITIVE_INFINITY) swallowClickUntil = performance.now() + CLICK_SWALLOW_MS
     noteFinePointer(event)
     if (event.pointerType !== 'touch') return
+    touchAt = performance.now()
     if (followRangeFinger(event)) return
     if (press) { clear(); return }
     if (!(event.target instanceof Element)) return
@@ -285,6 +303,14 @@ export function installTouchInput(doc: Document = document): () => void {
     } else if (performance.now() < swallowClickUntil) {
       event.stopImmediatePropagation()
       event.preventDefault()
+    } else if (touchAt > finePointerAt && performance.now() - touchAt < NATIVE_TOUCH_MENU_MS) {
+      // Chromium raises its own contextmenu when a finger selects a word (double tap) or lifts after a long press. It
+      // must not open a second menu next to ours: swallow it and answer with our own touch menu, exactly once.
+      event.stopImmediatePropagation()
+      event.preventDefault()
+      touchAt = -Infinity
+      const target = doc.elementFromPoint(event.clientX, event.clientY) ?? (event.target instanceof Element ? event.target : null)
+      if (target && !target.closest(IGNORED_FOR_PRESS) && dispatchTouchContextMenu(target, event.clientX, event.clientY, true)) swallowClickUntil = performance.now() + CLICK_SWALLOW_MS
     }
   }
 

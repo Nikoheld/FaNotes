@@ -1,6 +1,6 @@
 import { EditorSelection, type Extension } from '@codemirror/state'
 import { EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view'
-import { isTouchLongPressEvent } from './touchInput'
+import { isTouchLongPressEvent, isTouchReleasedEvent } from './touchInput'
 
 /**
  * Finger text selection for the Markdown editor. Desktop Chromium has no
@@ -58,7 +58,7 @@ class TouchSelectionPlugin {
   }
 
   /** Called by the contextmenu handler when a long press lands in the text. */
-  longPress(event: MouseEvent): boolean {
+  longPress(event: MouseEvent, released = false): boolean {
     const pos = this.view.posAtCoords({ x: event.clientX, y: event.clientY })
     if (pos === null || this.view.state.readOnly) return false
     const word = this.view.state.wordAt(pos)
@@ -66,6 +66,12 @@ class TouchSelectionPlugin {
     this.view.focus()
     this.view.dispatch({ selection: range, userEvent: 'select.pointer' })
     this.active = true
+    if (released) {
+      // A double tap: the finger is already up, so there is no drag to extend; the bar and handles show right away.
+      this.ignoreMouseUntil = performance.now() + RELEASE_MOUSE_MS
+      this.schedule()
+      return true
+    }
     this.ignoreMouseUntil = Number.POSITIVE_INFINITY
     this.extending = { pointerId: this.lastPointerId, anchor: range.anchor }
     window.addEventListener('pointermove', this.onExtendMove, true)
@@ -257,7 +263,7 @@ const plugin = ViewPlugin.fromClass(TouchSelectionPlugin, {
   eventHandlers: {
     contextmenu(event: MouseEvent) {
       if (!isTouchLongPressEvent(event)) return false
-      if (!this.longPress(event)) return false
+      if (!this.longPress(event, isTouchReleasedEvent(event))) return false
       event.preventDefault()
       return true
     },
