@@ -402,6 +402,9 @@ export const inkSelectHandleCursor = (handle: InkSelectHandle, scaleX = 1, scale
  * Applies a resize to the selected strokes of `base` (the ink as the drag found it).
  * Starting from `base` every time means dragging back restores the ink exactly.
  * Only point positions change: pen width, pressure, timing and colour stay as they were.
+ * Width under a one-axis stretch: the pen width stays a fixed size on the page (it is not stretched with the ink),
+ * so a stretched word is neither fatter nor thinner and a 2.5x stretch keeps the same line weight.
+ * The points are mapped at full precision; nothing is resampled, simplified or rounded.
  * Unselected strokes stay the same objects.
  */
 export const resizeInkSelection = <T extends EditableStroke>(

@@ -107,6 +107,7 @@
     "check:select-lasso": "node scripts/check-select-lasso.mjs",
     "check:lasso-electron": "node scripts/check-lasso-electron.mjs",
     "check:lasso-paste-drag-electron": "node scripts/check-lasso-paste-drag-electron.mjs",
+    "check:lasso-quality-electron": "node scripts/check-lasso-quality-electron.mjs",
     "check:section-first-stroke-electron": "node scripts/check-section-first-stroke-electron.mjs",
     "check:ink-tools-electron": "node scripts/check-ink-tools-electron.mjs",
     "check:ui-cleanup-electron": "node scripts/check-ui-cleanup-electron.mjs",
